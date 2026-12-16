@@ -273,6 +273,34 @@ struct Tap:ButtonStyle {
         c.label.contentShape(Rectangle()).scaleEffect(c.isPressed && !reduce ? 0.9 : 1).opacity(c.isPressed ? 0.68 : 1).animation(reduce ? nil : .spring(duration:0.23,bounce:0.23),value:c.isPressed)
     }
 }
+private struct ComposerGrip:NSViewRepresentable {
+    final class Grip:NSView {
+        var offset=NSPoint.zero
+        override var mouseDownCanMoveWindow:Bool { false }
+        override func acceptsFirstMouse(for event:NSEvent?)->Bool { true }
+        override func resetCursorRects(){addCursorRect(bounds,cursor:.openHand)}
+        override func mouseDown(with event:NSEvent){
+            offset=event.locationInWindow
+            if event.clickCount==2 {controller.placeComposer(reset:true)}
+            else {NSCursor.closedHand.push()}
+        }
+        override func mouseDragged(with event:NSEvent){
+            guard event.clickCount<2 else{return}
+            let p=NSEvent.mouseLocation
+            window?.setFrameOrigin(NSPoint(x:p.x-offset.x,y:p.y-offset.y))
+        }
+        override func mouseUp(with event:NSEvent){
+            if event.clickCount<2 {NSCursor.pop();controller.placeComposer(save:true)}
+        }
+    }
+    func makeNSView(context:Context)->Grip {
+        let view=Grip()
+        view.toolTip="Drag to move · Double-click to reset"
+        return view
+    }
+    func updateNSView(_ view:Grip,context:Context){}
+}
+
 struct Bar:View {
     @ObservedObject var a:Agent
     @FocusState var typing:Bool
@@ -373,11 +401,16 @@ struct Bar:View {
         .fixedSize()
         .onGeometryChange(for:CGFloat.self){$0.size.height} action:{value in
             a.panelHeight=value
+            if controller.shown {controller.keepComposerVisible()}
             withAnimation(reduce ? nil : .spring(duration:0.38,bounce:0.04)){height=value}
         }
         .frame(height:height,alignment:.bottom)
         .clipShape(RoundedRectangle(cornerRadius:27,style:.continuous))
         .glassEffect(.regular,in:RoundedRectangle(cornerRadius:27,style:.continuous))
+        .overlay(alignment:.top){
+            Capsule().fill(.primary.opacity(0.26)).frame(width:36,height:4)
+                .frame(width:420,height:15).overlay(ComposerGrip())
+        }
         .shadow(color:.black.opacity(0.16),radius:12,y:5)
         .scaleEffect(reduce || a.presented ? 1:0.89,anchor:.top)
         .offset(y:reduce || a.presented ? 0:-32)
@@ -450,14 +483,21 @@ class Controller:NSObject,NSApplicationDelegate {
         if let leftAt {if Date().timeIntervalSince(leftAt)>0.19 {hide()}}
         else {leftAt=Date()}
     }
+    private lazy var menuIcon:NSImage? = {
+        guard let url=Bundle.main.url(forResource:"Flick",withExtension:"icns"),let icon=NSImage(contentsOf:url) else{return nil}
+        icon.size=NSSize(width:22,height:22)
+        icon.isTemplate=false
+        return icon
+    }()
     func updateIndicator(){
         let phase=a.muted && a.busy ? "Muted · "+a.phase : a.phase
         let key=phase+String(a.unread)+String(shown)
         guard key != lastPhase else{return}
         lastPhase=key
-        item.button?.image=NSImage(systemSymbolName:a.mark,accessibilityDescription:"Flick")
         item.button?.imagePosition = .imageLeading
         item.button?.title=phase=="Ready" || (!a.busy && !a.conversation && !a.failed && !a.unread && phase != "Your turn") ? "" : " "+phase
+        let idle = !a.busy && !a.conversation && !a.paused && !a.failed && !a.unread && !a.listening && !a.preparing
+        item.button?.image=(idle ? menuIcon:nil) ?? NSImage(systemSymbolName:a.mark,accessibilityDescription:"Flick")
         item.button?.toolTip="Flick · "+phase
         item.menu?.item(at:1)?.title=a.conversation ? "End conversation" : "Talk hands-free   ⌘."
         item.menu?.item(at:2)?.isHidden = !a.busy
@@ -508,13 +548,13 @@ class Controller:NSObject,NSApplicationDelegate {
         small.sizingOptions=[];pill.contentView=small;pill.setContentSize(NSSize(width:486,height:76))
         panel.isOpaque=false;panel.backgroundColor = .clear;panel.level = .floating;panel.hidesOnDeactivate=false
         panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.transient]
-        panel.isMovableByWindowBackground=true
+        panel.isMovableByWindowBackground=false
         panel.hasShadow=false
         let host=NSHostingView(rootView:Bar(a:a))
         host.sizingOptions=[]
         panel.contentView=host
         panel.setContentSize(NSSize(width:564,height:532))
-        item.button?.image=NSImage(systemSymbolName:"cursorarrow.rays",accessibilityDescription:"Flick")
+        item.button?.image=menuIcon ?? NSImage(systemSymbolName:"cursorarrow.rays",accessibilityDescription:"Flick")
         let menu=NSMenu()
         for (name,action) in [("Toggle Flick   ⌘→",#selector(toggle)),("Talk hands-free   ⌘.",#selector(talk)),("Stop task   ⌃⌥→",#selector(stopAll)),("Memory, tasks & controls…",#selector(libraryAction)),("New chat",#selector(newChat)),("Quit Flick",#selector(quit))] {
             let entry=menu.addItem(withTitle:name,action:action,keyEquivalent:"");entry.target=self
@@ -612,14 +652,37 @@ class Controller:NSObject,NSApplicationDelegate {
         let front=NSWorkspace.shared.frontmostApplication
         a.icon=front?.icon;a.focus=front?.localizedName ?? "Mac"
     }
+    func keepComposerVisible(){
+        let center=NSPoint(x:panel.frame.midX,y:panel.frame.minY+32+a.panelHeight/2)
+        clampComposer(panel.frame.origin,on:NSScreen.screens.first{$0.frame.contains(center)} ?? panel.screen ?? NSScreen.main!)
+    }
+    func clampComposer(_ point:NSPoint,on screen:NSScreen){
+        let b=screen.visibleFrame.insetBy(dx:8,dy:8)
+        let x=max(b.minX-32,min(point.x,b.maxX-532))
+        let y=max(b.minY-32,min(point.y,b.maxY-32-a.panelHeight))
+        panel.setFrameOrigin(NSPoint(x:round(x),y:round(y)))
+    }
+    func placeComposer(save:Bool=false,reset:Bool=false){
+        let screen=NSScreen.screens.first{$0.frame.contains(NSEvent.mouseLocation)} ?? NSScreen.main!
+        let b=screen.visibleFrame
+        let key="composerPosition."+String((screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0)
+        if reset {defaults.removeObject(forKey:key)}
+        if save {
+            clampComposer(panel.frame.origin,on:screen)
+            defaults.set([panel.frame.midX-b.midX,panel.frame.minY-b.midY],forKey:key)
+        } else {
+            let d=defaults.array(forKey:key) as? [Double] ?? []
+            clampComposer(NSPoint(x:b.midX-282+(d.count==2 ? d[0]:0),y:b.midY+(d.count==2 ? d[1]:-155)),on:screen)
+        }
+        entered=false;leftAt=nil;origin=NSEvent.mouseLocation;opened=Date()
+    }
     func show(){
         if a.inline {closeInline()}
         a.watchNotice=false;a.unread=false;entered=false;leftAt=nil;origin=NSEvent.mouseLocation;opened=Date()
         dismissActivity();panel.ignoresMouseEvents=false
         shown=true;syncEscape();lastPhase=""
         if !a.busy && !a.conversation && !a.paused {captureFocus()}
-        let s=(NSScreen.screens.first{$0.frame.contains(NSEvent.mouseLocation)} ?? NSScreen.main!).visibleFrame
-        panel.setFrameOrigin(NSPoint(x:round(s.midX)-282,y:round(s.midY)-155))
+        placeComposer()
         panel.makeKeyAndOrderFront(nil);a.ticket+=1
         DispatchQueue.main.async {if self.shown {self.a.presented=true}}
     }

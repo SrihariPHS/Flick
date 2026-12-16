@@ -1,3 +1,5 @@
+<img src="Flick.png" width="88" alt="Flick app icon">
+
 # Flick
 
 **Very early developer preview · macOS · Apple silicon**
@@ -18,6 +20,8 @@ open ~/Applications/Flick.app
 ```
 
 Setup downloads the pinned transcribe-cpp-sys 0.4.2 source archive from crates.io, checks its SHA-256, builds it locally, then compiles and ad-hoc signs Flick. See the runtime's LICENSE and THIRD-PARTY-LICENSES.md in the extracted folder. Rebuild with `./build.sh` after Swift or bridge changes. Quit Flick before replacing it. Set `FLICK_DEST` to choose another app path.
+
+Drag the grip along the top of the typing box to move it. Flick remembers its position per display. Double-click the grip to reset it.
 
 ## First run
 
