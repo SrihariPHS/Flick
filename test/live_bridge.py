@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory() as folder:
             if 'status' in event:print(round(time.monotonic()-start,2),event['status'],flush=True)
             if 'done' in event or 'error' in event:
                 print(event.get('outcome'),str(event.get('done',event.get('error')))[:200])
-                assert event.get('outcome')=='verified' and 'com.apple.finder' in event['done'].lower()
+                assert event.get('outcome') in ('verified','observed') and 'com.apple.finder' in event['done'].lower()
                 break
         else:raise RuntimeError('No result')
     finally:

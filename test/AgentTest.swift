@@ -62,17 +62,24 @@ import SwiftUI
     let memory=Agent();memory.learn=true;memory.remember=true;memory.question="Arrange my drafts by author"
     memory.activity=["goal":"Organise draft folder","remaining":"Check sort order","objects":"drafts"]
     memory.saveRecent()
-    let preference=["choice":"Sort drafts by author","basis":"repeated","risk":"reversible"]
-    memory.outcome="partial";precondition(!memory.learnDecision(preference) && memory.book.choiceCounts==nil)
+    let preference=["association":"draft sorting","value":"author","choice":"Sort drafts by author","basis":"repeated","risk":"reversible"]
+    memory.outcome="partial";precondition(!memory.learnDecision(preference) && memory.book.samples==nil)
     memory.outcome="verified";precondition(!memory.learnDecision(preference))
     let restarted=Agent();restarted.learn=true;restarted.remember=true;restarted.loadBook();restarted.recall()
     precondition(restarted.activity==memory.activity)
-    restarted.outcome="verified";precondition(restarted.learnDecision(preference))
+    restarted.outcome="verified";precondition(!restarted.learnDecision(preference))
+    precondition(restarted.learnDecision(preference))
     precondition(restarted.memoryText.contains("Sort drafts by author"))
     let fact=restarted.book.facts.first!
     precondition(restarted.updateFact(fact.id,"Sort drafts by date"))
     restarted.loadBook()
     precondition(restarted.memoryText.contains("by date") && !restarted.memoryText.contains("by author"))
+    for _ in 0..<8 {precondition(!restarted.learnDecision(preference))}
+    precondition(restarted.memoryText.contains("by date") && !restarted.memoryText.contains("by author"))
+    restarted.forgetFact(restarted.book.facts.first!)
+    let other=preference.merging(["value":"size","choice":"Sort drafts by size"]){_,b in b}
+    for choice in [other,preference,other,preference,other,preference] {precondition(!restarted.learnDecision(choice))}
+    precondition(restarted.book.facts.isEmpty)
     restarted.privateMode=true;precondition(!restarted.learnDecision(preference) && restarted.memoryText.isEmpty)
     memory.book=Book();memory.saveBook();memory.clearRecent()
   }
@@ -128,15 +135,43 @@ import SwiftUI
   precondition(learner.sitePreference("always open "+domain+" in Chrome just this time")==nil)
   precondition(learner.sitePreference("Always open "+domain+", in like uhhhhhh umm lets see safari from now on")?.0==domain)
   let oldBook=learner.book
+  learner.outcome="verified";learner.question="Open X in Safari"
   learner.observeBrowser("com.apple.Safari",host:"x.com")
   precondition(learner.book.facts.isEmpty)
   let nextSession=Agent();nextSession.learn=true;nextSession.remember=true;nextSession.loadBook()
+  nextSession.outcome="verified";nextSession.question="Open X in Safari"
+  nextSession.observeBrowser("com.apple.Safari",host:"x.com")
+  precondition(nextSession.book.facts.isEmpty)
   nextSession.observeBrowser("com.apple.Safari",host:"x.com")
   let reload=Agent();reload.learn=true;reload.loadBook()
   let xURL=URL(string:"https://x.com/")!
   precondition(reload.browserAction("go to Twitter")==Quick.site("com.apple.Safari",xURL))
   precondition(reload.browserAction("open X in Chrome")==Quick.site("com.google.Chrome",xURL))
   precondition(reload.browserAction("open X")==Quick.site("com.apple.Safari",xURL))
+  precondition(reload.book.facts.first?.kind=="Inferred")
+  precondition(reload.preferredSite(destination)==nil)
+  reload.remember=true;reload.outcome="verified"
+  for host in ["example.net","example.org"] {
+    reload.question="Open "+host+" in Safari"
+    reload.observeBrowser("com.apple.Safari",host:host)
+  }
+  precondition(reload.preferredSite(destination)==Quick.site("com.apple.Safari",destination))
+  reload.question="Open the project in Safari"
+  reload.activity=["siteHost":"example.org"]
+  precondition(!reload.learnDecision(["risk":"reversible","basis":"explicit","alias":"project","host":"unrelated.example","browser":"Safari","choice":"Open project in Safari"]))
+  reload.question="Save how you opened it in Safari as a favourite"
+  reload.activity=["siteHost":"example.org"]
+  let saved=["route":"preference","risk":"reversible","basis":"explicit","choice":"Open field notes in Safari","alias":"field notes","host":"example.org","browser":"Safari"]
+  precondition(reload.learnDecision(saved))
+  let fresh=Agent();fresh.learn=true;fresh.loadBook()
+  let expected=Quick.site("com.apple.Safari",URL(string:"https://example.org/")!)
+  let start=ProcessInfo.processInfo.systemUptime
+  precondition(fresh.fastSite("open field notes")==expected)
+  print("Saved link first lookup ms:",(ProcessInfo.processInfo.systemUptime-start)*1000)
+  for bad in ["open field notes and send it","do not open field notes","open field notes?","open field notes in Chrome"] {precondition(fresh.fastSite(bad)==nil)}
+  fresh.privateMode=true;precondition(fresh.fastSite("open field notes")==nil)
+  fresh.privateMode=false;fresh.forgetFact(fresh.book.facts.first!)
+  fresh.loadBook();precondition(fresh.fastSite("open field notes")==nil)
   learner.book=oldBook;learner.saveBook()
   precondition(DestinationMemory.key("open my timetable")=="my timetable")
   precondition(DestinationMemory.key("open the latest file")==nil)

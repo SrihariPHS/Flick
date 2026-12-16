@@ -134,7 +134,7 @@ class Agent:ObservableObject {
         didSet {
             defaults.set(remember,forKey:"rememberRecent")
             guard remember != oldValue else{return};if !remember {
-                book.choiceCounts=nil;clearRecent();book.entries=[];book.checkpoint="";book.target="";saveBook()
+                book.samples=nil;book.browserEvidence=nil;book.choiceCounts=nil;clearRecent();book.entries=[];book.checkpoint="";book.target="";saveBook()
                 let other=cache.deletingLastPathComponent().appendingPathComponent(claude ? "luna-recent.json":"sonnet-recent.json")
                 if FileManager.default.fileExists(atPath:other.path) {do {try FileManager.default.removeItem(at:other)} catch {hint="Couldn’t remove the saved chat."}}
             }
@@ -216,7 +216,9 @@ class Agent:ObservableObject {
                             self.cancelProgressCheck();self.accessID=nil;self.accessMessage="";self.answer=s; self.busy=false;self.steerable=false;self.cleanImages()
                             self.failed=d["error"] != nil || (d["failed"] as? Bool == true)
                             self.outcome=d["outcome"] as? String ?? "reply"
+                            let previousSite=self.activity["siteHost"]
                             if let state=d["activity"] as? [String:String] {self.activity=state}
+                            if self.outcome=="planned" {self.activity["siteHost"]=previousSite}
                             if let plan=d["decision"] as? [String:String] {
                                 if self.outcome=="planned" && plan["route"]=="windows" {self.acceptPlan(plan);return}
                                 if self.outcome=="planned" {
@@ -227,7 +229,6 @@ class Agent:ObservableObject {
                                 self.activity["outcome"]=self.outcome;self.activity["lastResult"]=self.answer
                             }
                             self.finishCheck()
-                            self.learnDestination()
                             self.record(self.failed ? "error":self.outcome)
                             self.unread=true
                             controller.finished()

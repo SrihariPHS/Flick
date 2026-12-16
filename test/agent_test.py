@@ -29,7 +29,7 @@ class EvidenceTests(unittest.TestCase):
         result=self.assess()
         self.assertNotIn('All sorted',str(judge.call_args))
         self.assertTrue(agent.retry_allowed(self.plan,result,0,False,False))
-        self.assertFalse(agent.retry_allowed(self.plan,result,2,False,False))
+        self.assertFalse(agent.retry_allowed(self.plan,result,6,False,False))
         self.assertFalse(agent.retry_allowed(self.plan,result,0,True,False))
         self.assertFalse(agent.retry_allowed(self.plan,result,0,False,True))
         self.trace.write_text('{"observation":true,"text":"Sort: Descending"}\n')
@@ -55,3 +55,49 @@ class EvidenceTests(unittest.TestCase):
         decide.side_effect=[ValueError(),self.plan]
         self.assertEqual(agent.understand({},dict(text='sort')),self.plan)
         self.assertEqual(decide.call_count,2)
+
+    def test_recovery_tracks_progress_and_rejects_repeated_route(self):
+        r=agent.Recovery()
+        for count in range(4):
+            self.trace.write_text(json.dumps(dict(tool='state',observation=True,text=str(count))))
+            issue=dict(outcome='retry',done='Items missing',alternative='Use keyboard')
+            self.assertTrue(r.allow(self.plan,issue,self.trace,False,False))
+        self.assertFalse(r.allow(self.plan,issue,self.trace,False,False))
+
+    def test_failed_read_and_uncertain_write_are_distinct(self):
+        for tool,expected in [('state',True),('act',False),('open',False)]:
+            self.plan['risk']='reversible'
+            self.trace.write_text(json.dumps(dict(tool=tool,failed=True,observation=False)))
+            result=self.assess()
+            self.assertEqual(agent.Recovery().allow(self.plan,result,self.trace,False,False),expected)
+
+    def test_post_action_recovery_only_allows_one_inspection(self):
+        self.trace.write_text(json.dumps(dict(tool='act',failed=False,observation=False)))
+        recovery=agent.Recovery()
+        result=self.assess()
+        self.assertTrue(recovery.allow(self.plan,result,self.trace,False,False))
+        self.assertTrue(recovery.inspect)
+        self.assertFalse(recovery.allow(self.plan,result,self.trace,False,False))
+
+    @patch('agent.decide',side_effect=AssertionError('Unnecessary model call'))
+    def test_direct_proposal_and_quoted_observation(self,decide):
+        data={k:'' for k in agent.TURN['properties']}
+        data.update(route='preference',basis='explicit',choice='Open my journal in Safari',
+                    risk='reversible',placement='none',result='done')
+        q=dict(text='Save that as my journal')
+        plan,result=agent.resolve(json.dumps(data),q,self.trace)
+        self.assertEqual(result['outcome'],'planned')
+        for change in ['review','background','context','recovery']:
+            _,result=agent.resolve(json.dumps(data),dict(q,**{change:True}),self.trace)
+            self.assertNotEqual(result['outcome'],'planned')
+        self.trace.write_text(json.dumps(dict(tool='state',observation=True,text='Window title: Garden diary')))
+        plan,result=agent.resolve(json.dumps(data),q,self.trace)
+        self.assertNotEqual(result['outcome'],'planned')
+        result.update(quote='Garden diary',done='Garden diary is visible.')
+        self.assertEqual(agent.assess({},False,plan,'What title?',result,self.trace)['outcome'],'observed')
+
+    def test_invalid_metadata_cannot_dispatch(self):
+        for raw in ['{}','null','{"route":"windows"}','No structured response']:
+            plan,result=agent.resolve(raw,dict(text='Try again'),self.trace)
+            self.assertEqual(plan['risk'],'uncertain')
+            self.assertEqual(result['outcome'],'partial')

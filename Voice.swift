@@ -19,6 +19,7 @@ extension Agent {
         if unread || !conversation {
             switch outcome {
             case "verified":return "Verified"
+            case "observed":return "Observed"
             case "reported":return "Check result"
             case "partial":return "Partial"
             case "stopped":return "Stopped"

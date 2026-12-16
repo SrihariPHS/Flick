@@ -126,23 +126,22 @@ extension Agent {
     }
     func preferredSite(_ url:URL)->Quick? {
         guard !privateMode,!bookLocked,learn else{return nil}
-        for fact in book.facts where ["Preference","Learned browser"].contains(fact.kind) && (fact.scope=="Everywhere" || fact.scope==scope) {
-            if let (host,browser)=sitePreference(fact.text),Quick.sameHost(url.host,host),let id=Quick.ids[browser] {return .site(id,url)}
+        for kind in ["Preference","Inferred","Learned browser"] {
+            for area in [scope,"Everywhere"] {
+                let facts=book.facts.filter{$0.kind==kind && $0.scope==area}
+                for fact in facts {
+                    if let saved=fact.destination,let host=saved.url?.host,Quick.sameHost(url.host,host) {return .site(saved.bundle,url)}
+                    if let (host,browser)=sitePreference(fact.text),Quick.sameHost(url.host,host),let id=Quick.ids[browser] {return .site(id,url)}
+                }
+                if let id=facts.first(where:{$0.dimension=="default browser"})?.browserID {return .site(id,url)}
+            }
         }
         return nil
     }
     func observeBrowser(_ bundle:String,host:String) {
-        guard learn,remember,!privateMode,!bookLocked,!reviewOnly,project.isEmpty,
-              let browser=["safari","chrome"].first(where:{Quick.ids[$0]==bundle}),let site=Quick.siteName(host),
-              !book.facts.contains(where:{$0.kind=="Preference" && sitePreference($0.text)?.0==host}) else{return}
-        if book.browserEvidence?[host]==bundle {
-            book.browserEvidence?[host]=nil
-            book.facts.removeAll{$0.kind=="Learned browser" && sitePreference($0.text)?.0==host}
-            addFact("Always open "+site+" in "+browser.capitalized,scope:"Everywhere",kind:"Learned browser")
-        } else {
-            if book.browserEvidence==nil {book.browserEvidence=[:]}
-            book.browserEvidence?[host]=bundle;saveBook()
-        }
+        guard let browser=Quick.ids.first(where:{$0.value==bundle})?.key else{return}
+        learnDecision(["basis":"repeated","risk":"reversible","browser":browser,"host":host,
+                       "alias":Quick.siteName(host) ?? host,"choice":"Open "+host+" in "+browser.capitalized])
     }
     func browserAction(_ text:String)->Quick? {
         let cmd=Quick.clean(text.lowercased().trimmingCharacters(in:.whitespacesAndNewlines.union(.punctuationCharacters)))
@@ -152,11 +151,27 @@ extension Agent {
         if let app=NSWorkspace.shared.urlForApplication(toOpen: url),let id=Bundle(url:app)?.bundleIdentifier{return .site(id,url)}
         return .destination(url)
     }
+    func fastSite(_ command:String)->Quick? {
+        guard command.hasPrefix("open ") || command.hasPrefix("launch ") || command.hasPrefix("go to ") || command.hasPrefix("visit "),
+              !command.contains("\n"),!command.contains("?"),!command.contains(",") else{return nil}
+        if let (_,browser)=browserChoice(command) {
+            guard command.hasSuffix(" in "+browser) || (browser=="chrome" && command.hasSuffix(" in google chrome")) else{return nil}
+            return browserAction(command)
+        }
+        if let action=learnedAction(command) {return action}
+        guard Quick.exactLaunch(command)==nil,Quick.webDestination(command) != nil else{return nil}
+        return browserAction(command)
+    }
     func runQuick(_ text:String)->Bool {
         guard !Quick.backgroundRequested(text),!reviewOnly,!paused,!hasContext,pinned.isEmpty,!pending else{return false}
         guard !busy,!quickRunning else{return false}
         if let replay=previousSetup(normalized(text)) {return enqueueQuick(replay,text)}
         if let routine=runRoutine(normalized(text)) {return enqueueQuick(routine,text)}
+        let command=text.lowercased().trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"!. ")))
+        if defaults.bool(forKey:"allowComputerUseApps"),let action=fastSite(command),case .site(_,let url)=action {
+            activity=["goal":text,"target":url.host ?? "","outcome":"pending"]
+            return enqueueQuick([action],text)
+        }
         guard let action=Quick.exactLaunch(text),case .open(let name)=action else{return false}
         activity=["goal":text,"target":name,"outcome":"pending"]
         return enqueueQuick([action],text)
@@ -202,7 +217,7 @@ extension Agent {
             rememberSetup(setupCandidate);preparedURLs.removeAll()
             quickRunning=false;quickTarget=nil
             answer=trail.joined(separator:". ")+"."
-            outcome=nativeDecision != nil || (setupCandidate.count==1 && setupCandidate.first.map{if case .open=$0{return true};return false}==true) ? "verified":"reported"
+            outcome=nativeDecision != nil || (setupCandidate.count==1 && setupCandidate.first.map{switch $0 {case .open,.site:return true;default:return false}}==true) ? "verified":"reported"
             setupCandidate=[];activity["outcome"]=outcome;activity["lastResult"]=answer;activity["remaining"]=""
             if let plan=nativeDecision {learnDecision(plan);nativeDecision=nil}
             unread=true;record(outcome)
@@ -326,7 +341,11 @@ extension Agent {
                 func checkSite(_ attempts:Int){
                     guard self.quickID==id else{return}
                     if app.isActive,Self.visibleWindow(app.processIdentifier),Quick.sameHost(DestinationMemory.activeHost(app),host) {
-                        if userChoice {self.observeBrowser(bundle,host:host)}
+                        self.activity["siteHost"]=host
+                        self.activity["siteBrowser"]=app.localizedName ?? bundle
+                        if userChoice && self.setupCandidate.count==1 {
+                            self.outcome="verified";self.observeBrowser(bundle,host:host)
+                        }
                         proceed("Opened "+host+" in "+(app.localizedName ?? "browser"))
                     } else if attempts>0 {DispatchQueue.main.asyncAfter(deadline:.now()+0.12){checkSite(attempts-1)}}
                     else {block("Browser launch accepted but the destination was not verified. No preference learned.")}
@@ -736,42 +755,17 @@ struct DestinationMemory:Codable {
     }
 }
 extension Agent {
-    func learnDestination(){
-        guard learn,remember,!privateMode,!reviewOnly,!bookLocked,!failed,hadTool,updates.isEmpty,
-              !hasContext,pinned.isEmpty,outcome=="verified",
-              let phrase=DestinationMemory.key(normalized(question)),
-              let app=NSWorkspace.shared.frontmostApplication,let id=app.bundleIdentifier,
-              let label=app.localizedName,app.processIdentifier != ProcessInfo.processInfo.processIdentifier else{return}
-        let words=Set(phrase.split(separator:" ").map(String.init)).subtracting(["my","the","a","app","please","website","document","file","me"])
-        guard !words.isEmpty else{return}
-        let appWords=Set(normalized(label).split(separator:" ").map(String.init))
-        var url:URL?
-        if !words.isSubset(of:appWords) {
-            guard let doc=DestinationMemory.document(app),DestinationMemory.valid(doc) else{return}
-            let parts=Set(normalized((doc.host ?? "")+" "+doc.path).split(separator:" ").map(String.init))
-            guard words.isSubset(of:parts) else{return}
-            url=doc
-        } else if firstApp==label && outcome != "verified" {return}
-        let memory=DestinationMemory(phrase:phrase,bundle:id,url:url)
-        let scope=project.isEmpty ? "Everywhere":project
-        book.facts.removeAll{$0.destination?.phrase==phrase && $0.scope==scope}
-        var fact=Fact(scope:scope,text:"Open "+phrase+" → "+(url?.host ?? url?.lastPathComponent ?? label),kind:"Shortcut")
-        fact.destination=memory
-        book.facts.insert(fact,at:0);saveBook()
-    }
     func learnedAction(_ cmd:String)->Quick? {
-        guard learn,remember,!privateMode,!reviewOnly,let phrase=DestinationMemory.key(cmd),
-              let fact=book.facts.first(where:{$0.destination?.phrase==phrase && $0.scope==(project.isEmpty ? "Everywhere":project)}),
-              let target=fact.destination else{return nil}
-        guard NSWorkspace.shared.urlForApplication(withBundleIdentifier:target.bundle) != nil,
-              target.url.map(DestinationMemory.valid) ?? true else{
-            book.facts.removeAll{$0.id==fact.id};saveBook();return nil
+        guard learn,!privateMode,!bookLocked,!reviewOnly,let phrase=DestinationMemory.key(cmd) else{return nil}
+        for kind in ["Preference","Inferred"] {
+            for area in [scope,"Everywhere"] {
+                guard let saved=book.facts.first(where:{$0.kind==kind && $0.scope==area && $0.destination?.phrase==phrase})?.destination,
+                      let url=saved.url,url.scheme=="https",DestinationMemory.valid(url),
+                      NSWorkspace.shared.urlForApplication(withBundleIdentifier:saved.bundle) != nil else{continue}
+                return preferredSite(url) ?? .site(saved.bundle,url)
+            }
         }
-        if let url=target.url {
-            if url.scheme=="https" {return preferredSite(url) ?? .site(target.bundle,url)}
-            return .destination(url)
-        }
-        return .openBundle(target.bundle,phrase)
+        return nil
     }
 }
 

@@ -11,6 +11,7 @@ struct Fact:Identifiable,Codable {
     var trigger:String?,commands:String?
     var setup:LaunchSetup?
     var destination:DestinationMemory?
+    var dimension:String?,browserID:String?
     var controlApp:String?,controlAction:String?,controlMethod:String?
 }
 struct Entry:Identifiable,Codable {
@@ -21,7 +22,13 @@ struct Entry:Identifiable,Codable {
     var state:String
     var elapsed:Int
 }
+struct ChoiceSample:Codable {
+    let value:String
+    let date:Date
+    var source:String?
+}
 struct Book:Codable {
+    var samples:[String:[ChoiceSample]]?
     var facts=[Fact]()
     var entries=[Entry]()
     var choiceCounts:[String:Int]?
@@ -94,7 +101,7 @@ extension Agent {
     var selectedFacts:[Fact] {
         guard !privateMode else{return []}
         let terms=Set<Substring>(question.lowercased().split(whereSeparator:{!$0.isLetter}).filter{$0.count>3})
-        let facts=book.facts.filter{$0.trigger==nil && $0.setup==nil && $0.destination==nil && $0.controlApp==nil && ($0.scope=="Everywhere" || $0.scope==scope || $0.scope==focus) && (learn || !["Preference","Learned browser","Inferred"].contains($0.kind)) && durable($0.text)}
+        let facts=book.facts.filter{$0.trigger==nil && $0.setup==nil && ($0.destination==nil || $0.browserID != nil) && $0.controlApp==nil && ($0.scope=="Everywhere" || $0.scope==scope || $0.scope==focus) && (learn || !["Preference","Learned browser","Inferred"].contains($0.kind)) && durable($0.text)}
         var ranked:[(Int,Fact,Int)]=[]
         for (index,f) in facts.enumerated(){
             let words:[Substring]=f.text.lowercased().split(whereSeparator:{!$0.isLetter})
@@ -102,7 +109,11 @@ extension Agent {
             ranked.append((index,f,score))
         }
         ranked.sort{lhs,rhs in
-            if lhs.2==rhs.2 {return lhs.0<rhs.0}
+            if lhs.2==rhs.2 {
+                if (lhs.1.kind=="Preference") != (rhs.1.kind=="Preference") {return lhs.1.kind=="Preference"}
+                if (lhs.1.scope=="Everywhere") != (rhs.1.scope=="Everywhere") {return rhs.1.scope=="Everywhere"}
+                return lhs.0<rhs.0
+            }
             return lhs.2>rhs.2
         }
         return ranked.prefix(24).map{$0.1}
@@ -271,7 +282,7 @@ struct Library:View {
                             Button("Edit"){editing=f.id;note=f.text;kind="Note"}
                         }
                         if let commands=f.commands {Button("Edit"){editing=nil;kind="Shortcut";note=commands;routineName=f.trigger ?? "";anywhere=f.scope=="Everywhere"}}
-                        Button {if editing==f.id {editing=nil;note=""};a.book.facts.removeAll{$0.id==f.id};a.saveBook();forgotten=f} label:{Image(systemName:"trash")}.help("Forget this memory")
+                        Button {if editing==f.id {editing=nil;note=""};a.forgetFact(f);forgotten=f} label:{Image(systemName:"trash")}.help("Forget this memory")
                     }.padding(.vertical,5)
                 }
                 }
@@ -444,7 +455,7 @@ extension Agent {
     var candidates:[String] {
         guard learn,remember,!privateMode,!reviewOnly,!bookLocked else{return []}
         let prefix=(project.isEmpty ? "Everywhere":project)+"\n"
-        return (book.choiceCounts ?? [:]).keys.filter{$0.hasPrefix(prefix)}.sorted().prefix(40).map{String($0.dropFirst(prefix.count))}
+        return (book.samples ?? [:]).keys.filter{$0.hasPrefix(prefix)}.sorted().prefix(40).map{String($0.dropFirst(prefix.count))}
     }
     func updateFact(_ id:UUID,_ value:String)->Bool {
         let text=value.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -452,33 +463,84 @@ extension Agent {
               let index=book.facts.firstIndex(where:{$0.id==id}) else{return false}
         let old=book
         var fact=book.facts.remove(at:index)
-        fact.text=text;fact.date=Date()
+        fact.text=text;fact.date=Date();fact.browserID=nil
+        if let dimension=fact.dimension {book.samples?[fact.scope+"\n"+dimension]=nil}
         if ["Learned browser","Inferred"].contains(fact.kind) {fact.kind="Preference"}
         book.facts.insert(fact,at:0);saveBook()
         if !memoryError.isEmpty {book=old;return false}
         return true
     }
-    @discardableResult func learnDecision(_ plan:[String:String])->Bool {
+    func forgetFact(_ fact:Fact){
+        book.facts.removeAll{$0.id==fact.id}
+        if let key=fact.dimension {book.samples?[fact.scope+"\n"+key]=nil}
+        saveBook()
+    }
+    @discardableResult func learnDecision(_ plan:[String:String],source:String?=nil)->Bool {
         guard learn,!privateMode,!reviewOnly,!bookLocked,plan["risk"]=="reversible",
               durable(question),let text=plan["choice"],!text.isEmpty,durable(text),
               let basis=plan["basis"],["explicit","repeated"].contains(basis) else{return false}
         let area=project.isEmpty ? "Everywhere":project
-        let old=book
-        if basis=="repeated" {
-            guard outcome=="verified",remember else{return false}
-            let label=plan["association"] ?? ""
-            guard durable(label) else{return false}
-            let key=area+"\n"+normalized(label.isEmpty ? text:label)
-            var counts=book.choiceCounts ?? [:]
-            if counts.count>=100 && counts[key]==nil {counts.removeValue(forKey:counts.keys.sorted().first!)}
-            counts[key,default:0]+=1
-            book.choiceCounts=counts
-            if counts[key]==1 {saveBook();if !memoryError.isEmpty {book=old};return false}
-            book.choiceCounts?[key]=nil
-            if book.facts.contains(where:{$0.kind=="Preference" && $0.scope==area && normalized($0.text)==normalized(text)}) {saveBook();return false}
+        let browser=plan["browser"]?.lowercased() ?? ""
+        let host=plan["host"]?.lowercased() ?? ""
+        let alias=plan["alias"]?.lowercased() ?? ""
+        if basis=="repeated",source==nil,!host.isEmpty,!browser.isEmpty,remember,outcome=="verified",
+           Quick.webDestination("open "+host)?.host==host,durable(host),
+           (question.lowercased().contains(host) || activity["siteHost"]==host ||
+            Quick.sameHost(Quick.webDestination("open "+alias)?.host,host)) {
+            var general=plan
+            general["alias"]="";general["host"]="";general["choice"]="Prefer "+browser.capitalized+" for browsing"
+            learnDecision(general,source:host)
         }
-        addFact(text,scope:area,kind:basis=="explicit" ? "Preference":"Inferred")
+        var link:DestinationMemory?
+        var browserID:String?
+        var dimension=normalized(plan["association"] ?? "")
+        if !browser.isEmpty {
+            guard let id=Quick.bundle(browser),let app=NSWorkspace.shared.urlForApplication(withBundleIdentifier:id),
+                  NSWorkspace.shared.urlsForApplications(toOpen:URL(string:"https://example.org/")!).contains(app) else{return false}
+            browserID=id
+            if !host.isEmpty {
+                guard let url=Quick.webDestination("open "+host),url.host==host,DestinationMemory.valid(url),
+                      let name=DestinationMemory.key("open "+(alias.isEmpty ? host:alias)),
+                      Quick.sameHost(Quick.webDestination("open "+name)?.host,host) ||
+                      question.lowercased().contains(host) || activity["siteHost"]==host else{return false}
+                link=DestinationMemory(phrase:name,bundle:id,url:url)
+                dimension="browser "+host
+            } else {
+                guard alias.isEmpty else{return false}
+                dimension="default browser"
+            }
+        } else if !host.isEmpty || !alias.isEmpty {return false}
+        let value=normalized(browserID ?? plan["value"] ?? "")
+        guard durable(dimension),durable(value) else{return false}
+        let old=book
+        let key=area+"\n"+dimension
+        func matching(_ f:Fact)->Bool {f.scope==area && !dimension.isEmpty && f.dimension==dimension}
+        if basis=="repeated" {
+            guard outcome=="verified",remember,!dimension.isEmpty,!value.isEmpty,
+                  !book.facts.contains(where:{matching($0) && $0.kind=="Preference"}) else{return false}
+            var evidence=book.samples ?? [:]
+            let cutoff=Date().addingTimeInterval(-60*86400)
+            evidence=evidence.mapValues{$0.filter{$0.date>cutoff}}.filter{!$0.value.isEmpty}
+            if evidence.count>=100,evidence[key]==nil,let oldest=evidence.min(by:{($0.value.last?.date ?? .distantPast)<($1.value.last?.date ?? .distantPast)})?.key {evidence[oldest]=nil}
+            // One popular site cannot establish a browser default for unrelated sites.
+            let prior=(evidence[key] ?? []).filter{source==nil || $0.source != source}
+            let recent=Array((prior+[ChoiceSample(value:value,date:Date(),source:source)]).suffix(7))
+            evidence[key]=recent;book.samples=evidence
+            let votes=recent.filter{$0.value==value}.count
+            guard votes>=3,votes*3>=recent.count*2 else {
+                if recent.count>=3,Dictionary(grouping:recent,by:{$0.value}).values.allSatisfy({$0.count*3<recent.count*2}) {
+                    book.facts.removeAll{matching($0) && $0.kind=="Inferred"}
+                }
+                saveBook();if !memoryError.isEmpty {book=old};return false
+            }
+        } else {book.samples?[key]=nil}
+        book.facts.removeAll{matching($0) || ($0.scope==area && $0.text==text && $0.kind=="Inferred")}
+        var fact=Fact(scope:area,text:text,kind:basis=="explicit" ? "Preference":"Inferred")
+        fact.dimension=dimension.isEmpty ? nil:dimension
+        fact.browserID=browserID;fact.destination=link
+        book.facts.insert(fact,at:0);saveBook()
         if !memoryError.isEmpty {book=old;return false}
+        lastLearned=fact.id;memoryNotice="Saved to "+area
         return true
     }
 }
