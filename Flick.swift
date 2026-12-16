@@ -484,9 +484,8 @@ class Controller:NSObject,NSApplicationDelegate {
         else {leftAt=Date()}
     }
     private lazy var menuIcon:NSImage? = {
-        guard let url=Bundle.main.url(forResource:"Flick",withExtension:"icns"),let icon=NSImage(contentsOf:url) else{return nil}
-        icon.size=NSSize(width:22,height:22)
-        icon.isTemplate=false
+        let icon=NSImage(systemSymbolName:"cursorarrow.rays",accessibilityDescription:"Flick")
+        icon?.isTemplate=true
         return icon
     }()
     func updateIndicator(){
