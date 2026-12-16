@@ -214,19 +214,44 @@ extension Agent {
             DispatchQueue.global(qos:.userInitiated).async {
                 let root=AXUIElementCreateApplication(pid)
                 AXUIElementSetMessagingTimeout(root,0.15)
-                var found:AXUIElement?
+                let raw=Quick.attribute(root,kAXFocusedWindowAttribute)
+                let window=raw.map { $0 as! AXUIElement }
+                let title=window.flatMap { Quick.attribute($0,kAXTitleAttribute) as? String } ?? ""
+                let project=title.components(separatedBy:" / ").first ?? ""
+                var found:AXUIElement?, picker:AXUIElement?
                 var remaining=350
                 func visit(_ e:AXUIElement){
                     guard remaining>0,found==nil else{return};remaining-=1
-                    if Quick.attribute(e,kAXRoleAttribute) as? String=="AXButton", [kAXTitleAttribute,kAXDescriptionAttribute].contains(where:{Quick.attribute(e,$0) as? String=="New thread"}) {found=e;return}
+                    if Quick.attribute(e,kAXRoleAttribute) as? String=="AXButton" {
+                        let labels=[kAXTitleAttribute,kAXDescriptionAttribute].compactMap{Quick.attribute(e,$0) as? String}
+                        if title.contains(" / "),labels.contains("New thread in "+project){found=e;return}
+                        if labels.contains("New thread"){picker=e}
+                    }
                     for child in Quick.attribute(e,kAXChildrenAttribute) as? [AXUIElement] ?? [] {visit(child)}
                 }
-                let raw=Quick.attribute(root,kAXFocusedWindowAttribute)
-                if let raw {visit(raw as! AXUIElement)}
+                if let window {visit(window)}
                 DispatchQueue.main.async {
                     guard id==self.quickID else{return}
-                    guard front.isActive,let raw,let now=Quick.attribute(root,kAXFocusedWindowAttribute),CFEqual(raw,now),let found,AXUIElementPerformAction(found,kAXPressAction as CFString) == .success else{block("Couldn’t press New thread in T3.");return}
-                    proceed("Pressed New thread in T3")
+                    guard front.isActive,let raw,let now=Quick.attribute(root,kAXFocusedWindowAttribute),CFEqual(raw,now),let button=found ?? picker,AXUIElementPerformAction(button,kAXPressAction as CFString) == .success else{block("Couldn’t press New thread in T3.");return}
+                    func verifyComposer(_ retries:Int){
+                        guard id==self.quickID else{return}
+                        guard front.isActive else{block("T3 lost focus.");return}
+                        var budget=500
+                        func blank(_ field:AXUIElement)->Bool {
+                            guard budget>0 else{return false};budget-=1
+                            if Quick.attribute(field,kAXRoleAttribute) as? String=="AXTextArea",
+                               Quick.attribute(field,kAXFocusedAttribute) as? Bool==true,
+                               [kAXTitleAttribute,kAXDescriptionAttribute].contains(where:{Quick.attribute(field,$0) as? String=="Message New thread"}),
+                               (Quick.attribute(field,kAXValueAttribute) as? String)?.trimmingCharacters(in:.whitespacesAndNewlines)=="" {return true}
+                            return (Quick.attribute(field,kAXChildrenAttribute) as? [AXUIElement] ?? []).contains(where:blank)
+                        }
+                        if let current=Quick.attribute(root,kAXFocusedWindowAttribute),CFEqual(raw,current),blank(current as! AXUIElement){
+                            proceed("Opened a blank thread in T3");return
+                        }
+                        guard retries>0 else{block("Couldn’t confirm a blank thread. Check the project picker in T3.");return}
+                        DispatchQueue.main.asyncAfter(deadline:.now()+0.1){verifyComposer(retries-1)}
+                    }
+                    verifyComposer(12)
                 }
             }
         case .fullscreen(let desired):
