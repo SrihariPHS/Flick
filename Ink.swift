@@ -5,12 +5,6 @@ struct InkPlan:Decodable {
     let title:String
     let rect:[Double]
     let strokes:[[[Double]]]
-    static func requested(_ text:String,focus:String)->Bool {
-        guard focus=="Freeform" else{return false}
-        let pattern=#"^(?:(?:please|okay|ok|can you|could you|flick)\s+)*(?:(?:draw|sketch|doodle|finish drawing)\s+.+|add (?:a |the )?(?:line|shape|detail|eyes|whiskers|ears|nose|mouth|smile|windows|door)\b.*)"#
-        return text.range(of:pattern,options:[.regularExpression,.caseInsensitive]) != nil &&
-            text.range(of:#"\b(?:don't|not|instead of|erase|delete|send|share|new board|another board|open|switch|other app)\b"#,options:[.regularExpression,.caseInsensitive])==nil
-    }
     func paths()->[[CGPoint]]? {
         guard rect.count==4,rect.allSatisfy({$0.isFinite && abs($0)<100000}),rect[2]>=350,rect[3]>=350,!strokes.isEmpty,strokes.count<=32,strokes.reduce(0,{$0+$1.count})<=400 else{return nil}
         var result=[[CGPoint]](),count=0

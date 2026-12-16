@@ -8,7 +8,7 @@ swiftc -swift-version 5 -target arm64-apple-macos26.0 Flick.swift Companion.swif
 swiftc Foreground.swift -o "$dest/Resources/Foreground"
 codesign --force --sign - "$dest/Resources/Foreground"
 cp Flick.icns "$dest/Resources/"
-cp bridge.py outcomes.py ink.py foreground.py "$dest/Resources/"
+cp agent.py bridge.py outcomes.py ink.py foreground.py "$dest/Resources/"
 cat > "$dest/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>

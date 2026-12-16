@@ -35,6 +35,21 @@ class CanvasTests(unittest.TestCase):
         cu.side_effect=[state,'Freeform [com.apple.freeform] front',state,'Finder [com.apple.finder] front']
         self.assertEqual(ink.board()[0],(123,"Board"))
         with self.assertRaises(ValueError):ink.board()
+    @patch("ink.os.unlink")
+    @patch("ink.cu")
+    @patch("ink.board",return_value=((1,"Test"),'Button "Drawing tool" = "Pen"'))
+    @patch("ink.snapshot")
+    def test_palette_recovery(self,snapshot,board,cu,unlink):
+        small=("palette",[0,0,200,396])
+        usable=("canvas",[0,33,1460,915])
+        snapshot.side_effect=[small,small,usable]
+        self.assertEqual(ink.board_frame((1,"Test")),usable)
+        self.assertEqual(unlink.call_count,2)
+        self.assertIn("Window > Fill",cu.call_args.args[-1])
+        snapshot.side_effect=[small]
+        cu.reset_mock()
+        with self.assertRaises(ValueError):ink.board_frame((2,"Other"))
+        cu.assert_not_called()
     def test_review(self):
         self.assertIsNone(ink.prepare(dict(ink=True,review=True)))
 if __name__=="__main__":unittest.main()

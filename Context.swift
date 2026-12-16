@@ -53,7 +53,6 @@ extension Agent {
     }
     func submit(){
         if busy && !pending && !hasContext {
-            if runQuick(draft) {draft="";return}
             if Intent.read(normalized(draft)) == .pause {draft="";pauseWork();return}
             if Intent.read(normalized(draft)) == .stop {draft="";controller.stop();return}
         }

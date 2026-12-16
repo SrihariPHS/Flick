@@ -74,57 +74,28 @@ def main():
     try:
         for line in sys.stdin:
             req=json.loads(line)
-            result=dispatch(req,call,os.path.isfile(sys.argv[2]),windows)
+            flag=sys.argv[2]
+            name=req.get("params",{}).get("name") if req.get("method")=="tools/call" else None
+            if name and os.path.isfile(flag+".review") and name not in ("state","screenshot","apps","menu"):
+                result=blocked(req)
+            elif name and os.path.isfile(flag+".review"):
+                # Read-only inspection must not activate or unminimize another window.
+                result=call(req)
+            elif name and name not in ("open","state","screenshot","apps","act","menu"):
+                result=blocked(req)
+            else:
+                result=dispatch(req,call,os.path.isfile(flag),windows)
+            if name:
+                body=result.get("result",{})
+                # The audit belongs to this turn. Never persist screenshots or action arguments.
+                snippets=[v.get("text","") for v in body.get("content",[]) if v.get("type")=="text"]
+                observed=name in ("state","apps","open","menu") and not body.get("isError")
+                entry=dict(tool=name,failed=bool(body.get('isError') or 'error' in result),observation=bool(observed and snippets),
+                           text="\n".join(snippets)[:5500] if observed else "")
+                with open(flag+".trace","a") as trace:print(json.dumps(entry),file=trace)
             if result is not None:output(result)
     finally:
         child.terminate()
 
-
-# Only navigate by exact, unambiguous labels in the currently visible browser.
-def navigation(text):
-    import re
-    m=re.fullmatch(r"(?i)(?:(?:yo|hey|flick|please|can you)[ ,]+)*(?:click|press|tap)(?: on)? (?:the )?(home|subscriptions|library|history|explore|trending|shorts|notifications)(?: (?:button|link|tab))?(?: and then click \1 again)?[.!?]*",text.strip())
-    return (m[1].lower(),2 if "again" in text.lower() else 1) if m else None
-
-def direct(app,text):
-    import re,time,shutil
-    route=navigation(text)
-    if not route or app not in ("Safari","Google Chrome") or not shutil.which("cu"):return
-    label,count=route
-    def read():
-        return subprocess.check_output(["cu","state",app],text=True,timeout=3)
-    def target(state):
-        if label=="home" and "YouTube" in state and 'Link "YouTube Home"' in state:
-            return re.findall(r'^(e\d+) Link "YouTube Home"',state,re.M)
-        return re.findall(r'^\s*(e\d+) (?:Link|Button|Tab|RadioButton) "'+label+r'"(?: |$)',state,re.I|re.M)
-    def evidence(state):
-        return [line for line in state.splitlines() if re.search(r'^# window|Address and search bar|Smart Search Field|WebArea "',line)]
-    attempted=False
-    try:
-        for n in range(count):
-            for retry in range(2):
-                token=guard(app)
-                if not token:continue
-                before=read()
-                ids=target(before)
-                if len(ids)!=1:break
-                if guard(app,token)==token:break
-            else:return dict(outcome="blocked",done="The browser lost focus before the click.")
-            if len(ids)!=1:
-                if not attempted:return
-                return dict(outcome="partial",done="The second target was no longer unique.")
-            attempted=True
-            result=subprocess.check_output(["cu","act",app,json.dumps([dict(click=ids[0])])],text=True,timeout=4)
-            if not result.startswith("did: click"):break
-            for delay in (.14,.32,.5):
-                time.sleep(delay)
-                if guard(app,token)!=token:return dict(outcome="partial",done="The window changed after dispatch. I stopped.")
-                after=read()
-                if evidence(before)!=evidence(after) or re.search(r'(?im)^e\d+ (?:Tab|Link|Button|RadioButton) "'+label+r'".*(?:\*selected| = "1")',after):break
-            else:break
-        else:return dict(outcome="verified",done="Observed navigation to "+label.title()+".")
-    except (OSError,subprocess.SubprocessError):
-        if not attempted:return
-    return dict(outcome="partial",done="I couldn’t confirm the click. I didn’t repeat it.")
 
 if __name__=="__main__":main()

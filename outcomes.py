@@ -8,6 +8,8 @@ retry="Inspect current state before doing anything. Try a materially different s
 def visible(text):
     return re.split(r'\[\[(?:FLICK|LESSON):',text)[0].rstrip().split('[[FLI')[0].rstrip()
 def parse(text,correction="",quiet=False):
+    if re.match(r'^\s*(?:```(?:json)?\s*)?\{\s*"strokes"\s*:',text) and not re.search(r'(?i)\b(json|schema|code)\b',correction):
+        return dict(outcome="partial",done="No drawing was applied. I couldn’t confirm a usable plan.",lesson="")
     m=re.search(r'\[\[FLICK:(done|ask|retry|blocked|partial)\]\]\s*$',text)
     body=visible(text)
     state=m[1] if m else ('ask' if body.endswith('?') else 'reply')
@@ -19,7 +21,5 @@ def parse(text,correction="",quiet=False):
         if body.endswith('?'):state='ask'
         elif re.search(r"(?i)\b(could not|couldn.t|can.t|cannot|unable to|unverified|not verified|failed to|not yet|partially|still need|haven.t|didn.t|not sure|not confirm)",body):state='partial'
     return dict(outcome=state,done=body or 'No answer received.',lesson='')
-def may_retry(request,answer):
-    return not re.search(r'(?i)\b(send|submit|publish|post|pay|buy|checkout|delete|remove|transfer|purchase|book|order|install|password|sign.in|login|permission|approval|cancel|stop|unsure|uncertain|already sent|might have|may have|money|payment|credentials)\b',request+' '+answer)
 def escalate(effort):
     return {'low':'medium','medium':'high'}.get(effort,effort)

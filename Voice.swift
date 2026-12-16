@@ -90,7 +90,7 @@ extension Agent {
     func disconnectMic(keepDraft:Bool=false){
         recording+=1
         if tapInstalled {engine.stop();engine.inputNode.removeTap(onBus:0);tapInstalled=false}
-        streamed=[];micWarning="";caption=""
+        micWarning="";caption=""
         listening=false;preparing=false;level=0;hearing=false
         let session=recording
         speechQueue.async {
@@ -180,11 +180,11 @@ extension Agent {
         }
     }
     func finishPhrase(_ text:String){
-        if normalized(text).isEmpty {streamed=[];micWarning="Missed that · try again";return}
+        if normalized(text).isEmpty {micWarning="Missed that · try again";return}
         micWarning="";caption=sensitive(text) ? "Speech detected":String(text.suffix(65))
         let current=caption
         DispatchQueue.main.asyncAfter(deadline:.now()+2){if self.caption==current && !self.hearing {self.caption=""}}
-        if !finishOpening(text) {handleVoice(text)}
+        handleVoice(text)
     }
     func normalized(_ text:String)->String {
         text.lowercased().split(whereSeparator:{!$0.isLetter && !$0.isNumber}).joined(separator:" ")

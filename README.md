@@ -53,15 +53,15 @@ Swift handles hotkeys, local speech recognition, memory, app launches and quit r
 
 Flick brings the app forward and checks its visible window before each control step. Changing focus or switching windows interrupts a batch. A new inspection can bring the target back. A focus change during a single dispatched step cannot undo that step. For a one-request exception, start with “In the background, …”. Some operations still require a visible window. The exception does not carry over to the next request.
 
-With early opening enabled, “Open Safari and open YouTube and find a video” can launch the browser and site as each clause finishes. The remaining request goes to the agent. Partial speech never triggers a quit. Flick prepares later app locations concurrently and serializes focus changes. A requested app launch can wait behind an active computer-use task.
+Final speech and typed requests share the same dispatcher. Partial transcripts may warm the installed app index. Exact app launches and saved shortcuts can run locally. Other requests use a structured model decision. Native window placement checks the final visible geometry of all requested apps. Computer-use tasks pass fresh observations to a separate verification call. Automatic retries require a reversible classification and evidence of an unmet condition. The bridge caps retries at two.
 
-With learning and history on, successful sequences of two to four distinct app launches are remembered per project. Say “Repeat my last setup” to reopen them in order. Memory lists these as App setup. Forget one there to remove it. Private sessions skip learning and replay. Flick keeps up to 20 setups. It never records arbitrary mouse clicks or keystrokes for replay. Multi-step tasks may take tens of seconds.
+Flick records recent task context when history is enabled. Learning can save explicit preferences and infer defaults after two verified matching user choices. These are choices made through Flick. It does not watch unrelated activity in other apps. Memory lets you edit or forget saved preferences. Private sessions skip learning and replay. Model calls may take tens of seconds and use your provider allowance.
 
-Speech recognition runs locally. Transcripts, attached content, relevant memory and computer-use observations can go to the selected provider. Local history and memory live in `~/Library/Application Support/Flick`. Private mode skips Flick's local history and memory. It does not change provider retention. Observe-only is a prompt instruction, not an OS permission boundary. Keep automatic approvals off unless you understand the scope. Avoid sensitive apps and unattended use.
+Speech recognition runs locally. Transcripts, attached content, relevant memory and computer-use observations can go to the selected provider. Local history and memory live in `~/Library/Application Support/Flick`. Private mode skips Flick's local history and memory. It does not change provider retention. Observe-only restricts the local Mac proxy to read operations. It is not an OS sandbox. Keep automatic approvals off unless you understand the scope. Avoid sensitive apps and unattended use.
 
 ## Development
 
-Run `./test/agent-test.sh` after setup to check routing, decoded speech, persistence and follow-ups. Use `./test/agent-test.sh --stream-test` for a live Calculator and Clock launch and replay test with isolated storage. This is a local regression suite. It does not validate a live microphone or provider account.
+Run `zsh test/agent-test.sh` and `python3 -m unittest discover -s test -p '*_test.py'` for local regressions. Opt-in live tests use your provider account or desktop. `python3 test/live_intent.py` evaluates interpretations without dispatching actions. `python3 test/live_bridge.py` observes running apps. Swift flags `--teach`, `--launch` and `--desktop` exercise isolated memory, Calculator and a two-window layout respectively. The latter tests require the fixture apps to be closed, change focus and close the apps they launched. None tests microphone transcription.
 
 The app uses SwiftUI and AppKit. Start with `Flick.swift` for the panel and lifecycle, `Voice.swift` and `Parakeet.swift` for speech, `Quick.swift` for local app routing, and `bridge.py` for provider integration.
 
@@ -69,13 +69,13 @@ MIT licensed. External tools, models and dependencies retain their own terms.
 
 ### Replies and memory
 
-Calls stay quiet after routine commands. Direct questions, requests for an explanation, incomplete work and blockers can expand a text reply below the controls while listening continues. Say “Repeat that” to see the last answer. Flick uses local wording checks, so indirect questions can be missed. Pin a reply to keep it visible, or collapse it with the chevron. The brain button opens Memory. Search by wording, app or project. “Included in last request” shows what Flick supplied as context during this session. It cannot prove the model followed a preference. Older window shortcuts are shown as inactive.
+Calls stay quiet after routine commands. Direct questions, requests for an explanation, incomplete work and blockers can expand a text reply below the controls while listening continues. Say “Repeat that” to see the last answer. Flick uses local wording checks, so indirect questions can be missed. Pin a reply to keep it visible, or collapse it with the chevron. The brain button opens Memory. Search by wording, app or project. “Included in last request” shows what Flick supplied as context during this session. It cannot prove the model followed a preference. Verified window methods appear separately.
 
 ### Saved shortcuts
 
 In Memory, choose Note or Procedure for reference text. Choose Shortcut for an executable sequence. Give it a name, choose an app, project or Everywhere, and enter up to six launch commands joined by “and”. You can edit or forget shortcuts in the list. Only explicitly named shortcuts respond to “Run [name]”. Reusing a name in the same scope replaces its steps. Private mode disables saved shortcuts.
 
-Try “Save shortcut called Morning to open Safari and open YouTube”, then “Run Morning”. “Remember that I prefer short answers” saves a note instead. Shortcuts support installed app launches, YouTube and opening a new thread in T3. They cannot execute arbitrary shell commands. T3 needs Accessibility and a visible New thread button.
+Try “Save shortcut called Morning to open Safari and open YouTube”, then “Run Morning”. “Remember that I prefer short answers” can save a preference. Shortcuts support installed app launches, YouTube and opening a new thread in T3. They cannot execute arbitrary shell commands. T3 needs Accessibility and a visible New thread button.
 
 A background request applies to a single model task. The pill displays Background and Stop cancels remaining work. Opening an app or a window can still bring it forward. During a call, a paused task retains subsequent speech for review without opening the large composer.
 
@@ -83,6 +83,6 @@ A background request applies to a single model task. The pill displays Backgroun
 
 With a board open and Freeform in front, try “Draw a sailboat.” The optional native pen path needs the Codex route, a vision model with structured output support, cu-core, Accessibility and Flick's automatic app-access setting. Only enable automatic access if you trust the provider with your apps. Otherwise Flick uses its usual computer-use route.
 
-Flick sends a board screenshot to the configured provider for a stroke plan, validates the paths and draws with the foreground pointer. Keep the board visible and leave the pointer still during drawing. Switching boards or moving the mouse can interrupt a stroke. The before-and-after check looks for changed pixels along the paths. It cannot judge whether the picture is artistically correct. A partial result stays on the board so you can inspect it before retrying.
+Flick sends a board screenshot to the configured provider for a stroke plan, validates the paths and draws with the foreground pointer. Keep the board visible and leave the pointer still during drawing. Switching boards or moving the mouse can interrupt a stroke. The before-and-after check looks for changed pixels along the paths, then requests a separate visual comparison. It can misjudge content. A partial result stays on the board so you can inspect it before retrying.
 
 Run the canvas checks with `python3 -m unittest discover -s test -p ink_test.py`.

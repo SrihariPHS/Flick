@@ -12,3 +12,9 @@ class QuietTests(unittest.TestCase):
             self.assertEqual(result["outcome"], state)
             self.assertEqual(result["done"], "Choose a window.")
         self.assertEqual(parse("", quiet=True)["outcome"], "blocked")
+
+class RecoveryTests(unittest.TestCase):
+    def test_internal_plan_is_not_a_reply(self):
+        result=parse('{"strokes":[]}',"make 10")
+        self.assertEqual(result['outcome'],'partial')
+        self.assertNotIn('strokes',result['done'])

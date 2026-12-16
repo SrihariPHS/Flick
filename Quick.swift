@@ -1,7 +1,7 @@
 import AppKit
 
 enum Quick:Equatable {
-    case thread, site(String,URL), fullscreen(Bool), openBundle(String,String), tile(String), destination(URL), open(String), quit(String), tab, youtube(String), window(pid_t,String), minimizeAll
+    case thread, site(String,URL), fullscreen(Bool), openBundle(String,String), tile(String), destination(URL), open(String), quit(String), tab, window(pid_t,String), minimizeAll
     static let installed:[String:String] = {
         let folders=["/Applications","/System/Applications","/System/Applications/Utilities",NSHomeDirectory()+"/Applications"]
         var index=[String:Set<String>]()
@@ -23,6 +23,39 @@ enum Quick:Equatable {
         text.replacingOccurrences(of:#"(?i)^(?:(?:yo|hey|cool|i m|your(?= open )|and then|um+|uh+|yeah|okay|ok|so|alright|please|flick|can you|could you|like|how about this|let s see|let[’']s see)\b[\s,.!?]+)+"#,with:"",options:.regularExpression)
     }
     static let sites=["docs":"docs.google.com","google docs":"docs.google.com","x":"x.com","twitter":"x.com","youtube":"www.youtube.com","you tube":"www.youtube.com","gmail":"mail.google.com","github":"github.com","google drive":"drive.google.com","google sheets":"sheets.google.com","google maps":"maps.google.com","reddit":"www.reddit.com"]
+    // Remove speech disfluencies only inside preference grammar, preserving URLs and negation.
+    static func preferenceText(_ input:String)->String {
+        let words=input.lowercased().split{ $0.isWhitespace || ",!?".contains($0) }
+        return clean(words.filter{!matches(String($0),#"^(?:uh+|um+|erm+|like|also)$"#)}.joined(separator:" ").trimmingCharacters(in:.punctuationCharacters))
+            .replacingOccurrences(of:#"\blet[’']?s see\s+"#,with:"",options:.regularExpression)
+            .replacingOccurrences(of:#" (?:from now (?:on|n)|by default|in future)$"#,with:"",options:.regularExpression)
+    }
+    static func teaching(_ input:String)->Bool {
+        matches(input,#"\b(?:always|never|from now on|by default|i prefer|when i say|remember to|in future)\b"#)
+    }
+    static func resolvedSite(_ input:String)->String? {
+        if let url=webDestination("open "+input){return url.host}
+        // A single omitted character is recoverable only with a unique domain.
+        guard input.count>=5,input.allSatisfy({$0.isLetter}) else{return nil}
+        let hosts=Set(sites.compactMap { key,value -> String? in
+            guard key.count==input.count+1 else{return nil}
+            return key.indices.contains{var copy=key;copy.remove(at:$0);return copy==input} ? value:nil
+        })
+        return hosts.count==1 ? hosts.first:nil
+    }
+    static func siteName(_ host:String)->String? {
+        sites.keys.filter{sites[$0]==host}.sorted{($0.count,$0)<($1.count,$1)}.first ?? host
+    }
+    static func webDestination(_ cmd:String)->URL? {
+        guard let verb=["open ","go to ","show ","launch ","visit "].first(where:cmd.hasPrefix),
+              case .destination(let url)?=destination(String(cmd.dropFirst(verb.count))),
+              url.scheme=="https",url.host != nil else{return nil}
+        return url
+    }
+    static func sameHost(_ a:String?,_ b:String)->Bool {
+        func canonical(_ s:String)->String {s.lowercased().replacingOccurrences(of:"^www[.]",with:"",options:.regularExpression)}
+        return a.map{canonical($0)==canonical(b)} ?? false
+    }
     static func destination(_ name:String)->Quick? {
         if let folder=["documents":"Documents","downloads":"Downloads","desktop":"Desktop","applications":"Applications","pictures":"Pictures"][name] {
             return .destination(folder=="Applications" ? URL(fileURLWithPath:"/Applications"):FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(folder))
@@ -46,53 +79,6 @@ enum Quick:Equatable {
         if name.hasSuffix("s"),installed[String(name.dropLast())] != nil {return String(name.dropLast())}
         return nil
     }
-    static func parse(_ input:String)->[Quick] {
-        let cmd=clean(input).replacingOccurrences(of:"^you know what ",with:"",options:.regularExpression)
-        if !cmd.contains(" and ") {
-            for prefix in ["exit full screen","exit fullscreen","full screen","fullscreen","enter full screen"] where cmd==prefix || cmd.hasPrefix(prefix+" ") {
-                let target=clean(String(cmd.dropFirst(prefix.count)).trimmingCharacters(in:.whitespaces))
-                let action=Quick.fullscreen(!prefix.hasPrefix("exit"))
-                if ["","it","this","this window"].contains(target) {return [action]}
-                if let name=appName(target) {return [.open(name),action]}
-            }
-        }
-        let layout=layout(cmd)
-        if !layout.isEmpty {return layout}
-        if let repeated=cmd.range(of:#"^open (?:the )?(.+?)(?: app)? (?:um )?open (?:the )?\1(?: app)?$"#,options:.regularExpression),repeated==cmd.startIndex..<cmd.endIndex {
-            let first=cmd.components(separatedBy:" open ")[0]
-            let key=first.replacingOccurrences(of:#"^open (?:the )?|(?: app)?(?: um)?$"#,with:"",options:.regularExpression)
-            if let name=appName(key) {return [.open(name)]}
-        }
-        if let verb=["open ","launch ","switch to ","go to ","show ","start "].first(where:cmd.hasPrefix) {
-            let requested=clean(String(cmd.dropFirst(verb.count)))
-            if let action=destination(requested) {return [action]}
-            if let key=appName(requested) {return [.open(key)]}
-        }
-        if cmd.contains(" and ") {
-            let clauses=cmd.components(separatedBy:" and ")
-            guard clauses.count<=4 else{return []}
-            let parts=clauses.map{parse($0.hasPrefix("then ") ? String($0.dropFirst(5)):$0)}
-            guard parts.allSatisfy({!$0.isEmpty}),parts.flatMap({$0}).count<=4 else{return []}
-            return parts.flatMap{$0}
-        }
-        var words=cmd.split(separator:" ").map(String.init)[...]
-        if words.first=="actually" {words.removeFirst()}
-        var result=[Quick]()
-        while !words.isEmpty {
-            if words.first=="please" {words.removeFirst()}
-            guard let verb=words.popFirst(),["open","launch","quit","start","switch","go"].contains(verb) else{return []}
-            if (verb=="switch" || verb=="go") && words.popFirst() != "to" {return []}
-            if words.first=="google" {words.removeFirst();guard words.first=="chrome" else{return []}}
-            if words.first=="a" {words.removeFirst()}
-            guard let name=words.popFirst() else{return []}
-            if name=="new" && verb=="open" && words.popFirst()=="tab" {result.append(.tab)}
-            else if ids[name] != nil && !(verb=="quit" && ["finder","t3"].contains(name)) {result.append(verb=="quit" ? .quit(name):.open(name))}
-            else {return []}
-            if words.first=="and" {words.removeFirst();if words.isEmpty{return []}}
-            if words.first=="then" {words.removeFirst();if words.isEmpty{return []}}
-        }
-        return result.count<=4 ? result:[]
-    }
 }
 extension Agent {
     static func visibleWindow(_ pid:pid_t)->Bool {
@@ -110,44 +96,87 @@ extension Agent {
     }
     func noteAppActivity(_ result:String) {
         recentAppActions=Array((recentAppActions+[String(result.prefix(300))]).suffix(4))
-        history=String((history+"\nLocal actions already attempted, do not repeat: "+result).suffix(8000))
+        history=String((history+"\nUser: "+question+"\nLocal actions already attempted, do not repeat: "+result).suffix(8000))
         saveRecent()
+    }
+    func browserChoice(_ text:String,teaching:Bool=false)->(String,String)? {
+        let cmd=Quick.clean(text.lowercased().trimmingCharacters(in:.whitespacesAndNewlines.union(.punctuationCharacters)))
+        guard let verb=["open ","go to ","show ","launch ","visit "].first(where:cmd.hasPrefix) else{return nil}
+        let parts=String(cmd.dropFirst(verb.count)).components(separatedBy:" in ")
+        guard parts.count==2,let host=Quick.webDestination("open "+parts[0])?.host ?? (teaching ? Quick.resolvedSite(parts[0]):nil),let browser=Quick.appName(parts[1]),["safari","chrome"].contains(browser) else{return nil}
+        return (host,browser)
+    }
+    func sitePreference(_ text:String)->(String,String)? {
+        let cmd=Quick.preferenceText(text).replacingOccurrences(of:#"^(?:i told you to |from now on |remember to |remember that i |please )"#,with:"",options:.regularExpression)
+        for prefix in ["always ","in future ","by default ","i prefer to "] where cmd.hasPrefix(prefix) {
+            return browserChoice(String(cmd.dropFirst(prefix.count)),teaching:true)
+        }
+        if Quick.teaching(text),let choice=browserChoice(cmd){return choice}
+        if cmd.hasPrefix("when i say "),let sep=cmd.range(of:#" (?=(?:always )?(?:open|visit|go to|launch|show) )"#,options:.regularExpression,range:cmd.index(cmd.startIndex,offsetBy:11)..<cmd.endIndex) {
+            let trigger=String(cmd[..<sep.lowerBound].dropFirst(11))
+            let action=String(cmd[sep.upperBound...]).replacingOccurrences(of:"^always ",with:"",options:.regularExpression)
+            if let url=Quick.webDestination(trigger),let host=url.host,
+               let choice=browserChoice(action.replacingOccurrences(of:" it in ",with:" "+host+" in ")),Quick.sameHost(choice.0,host){return choice}
+        }
+        if let r=cmd.range(of:" when i say ") {
+            let trigger=String(cmd[r.upperBound...])
+            if let choice=browserChoice(String(cmd[..<r.lowerBound])),browserChoice(trigger+" in "+choice.1)?.0==choice.0 {return choice}
+        }
+        return nil
+    }
+    func preferredSite(_ url:URL)->Quick? {
+        guard !privateMode,!bookLocked,learn else{return nil}
+        for fact in book.facts where ["Preference","Learned browser"].contains(fact.kind) && (fact.scope=="Everywhere" || fact.scope==scope) {
+            if let (host,browser)=sitePreference(fact.text),Quick.sameHost(url.host,host),let id=Quick.ids[browser] {return .site(id,url)}
+        }
+        return nil
+    }
+    func observeBrowser(_ bundle:String,host:String) {
+        guard learn,remember,!privateMode,!bookLocked,!reviewOnly,project.isEmpty,
+              let browser=["safari","chrome"].first(where:{Quick.ids[$0]==bundle}),let site=Quick.siteName(host),
+              !book.facts.contains(where:{$0.kind=="Preference" && sitePreference($0.text)?.0==host}) else{return}
+        if book.browserEvidence?[host]==bundle {
+            book.browserEvidence?[host]=nil
+            book.facts.removeAll{$0.kind=="Learned browser" && sitePreference($0.text)?.0==host}
+            addFact("Always open "+site+" in "+browser.capitalized,scope:"Everywhere",kind:"Learned browser")
+        } else {
+            if book.browserEvidence==nil {book.browserEvidence=[:]}
+            book.browserEvidence?[host]=bundle;saveBook()
+        }
+    }
+    func browserAction(_ text:String)->Quick? {
+        let cmd=Quick.clean(text.lowercased().trimmingCharacters(in:.whitespacesAndNewlines.union(.punctuationCharacters)))
+        if let (host,browser)=browserChoice(cmd),let bundle=Quick.ids[browser],let url=URL(string:"https://"+host+"/"){return .site(bundle,url)}
+        guard let url=Quick.webDestination(cmd) else{return nil}
+        if let preferred=preferredSite(url){return preferred}
+        if let app=NSWorkspace.shared.urlForApplication(toOpen: url),let id=Bundle(url:app)?.bundleIdentifier{return .site(id,url)}
+        return .destination(url)
     }
     func runQuick(_ text:String)->Bool {
         guard !Quick.backgroundRequested(text),!reviewOnly,!paused,!hasContext,pinned.isEmpty,!pending else{return false}
-        let cmd=normalized(text)
-        let replay=previousSetup(cmd)
-        if Quick.replayPhrases.contains(Quick.clean(cmd)) && replay==nil && !busy && !quickRunning {
-            answer="No saved app setup is available here. Open two apps together to learn one."
-            question=text;outcome="reply";unread=true;controller.finished();showReply(answer)
-            return true
+        guard !busy,!quickRunning else{return false}
+        if let replay=previousSetup(normalized(text)) {return enqueueQuick(replay,text)}
+        if let routine=runRoutine(normalized(text)) {return enqueueQuick(routine,text)}
+        guard let action=Quick.exactLaunch(text),case .open(let name)=action else{return false}
+        activity=["goal":text,"target":name,"outcome":"pending"]
+        return enqueueQuick([action],text)
+    }
+    func acceptPlan(_ plan:[String:String]) {
+        let actions=Quick.capabilities(plan)
+        guard !actions.isEmpty,!reviewOnly,!backgroundTurn,defaults.bool(forKey:"allowComputerUseApps") else {
+            draft=question;send(modelOnly:true);return
         }
-        var actions=runRoutine(cmd) ?? replay ?? Quick.appCommands(cmd)
-        if actions.isEmpty,let local=Quick.workflow(cmd) {actions=local}
-        if actions.isEmpty && cmd.hasPrefix("run "),book.facts.contains(where:{$0.trigger==String(cmd.dropFirst(4))}) {
-            answer="Shortcut unavailable in this context.";outcome="blocked";showReply(answer);controller.finished();return true
-        }
-        if actions.isEmpty && !busy && AXIsProcessTrusted() && !cmd.contains(" and then ") {
-            let layout=Quick.layout(cmd)
-            if layout.count==4 || layout.count==2 {actions=layout}
-        }
-        if actions.isEmpty && ["open youtube","go to youtube"].contains(Quick.clean(cmd)),let id=NSWorkspace.shared.frontmostApplication?.bundleIdentifier,["com.apple.Safari","com.google.Chrome"].contains(id) {actions=[.youtube(id)]}
-        if actions.isEmpty {
-            let parts=Quick.clauses(text).map(normalized)
-            let steps=Quick.openingSteps(parts)
-            if steps.count==parts.count {actions=steps}
-            else if let learned=learnedAction(cmd) {actions=[learned]}
-        }
-        guard !actions.isEmpty else{return false}
-        if busy {
-            guard conversation,voiceBacklog.count<8,actions.allSatisfy({if case .open=$0{return true};return false}) else{return false}
-            prepareLaunches(actions)
-            voiceBacklog.append(text)
-            return true
-        }
-        return enqueueQuick(actions,text)
+        nativeDecision=plan
+        _=enqueueQuick(actions,question)
     }
     func enqueueQuick(_ actions:[Quick],_ text:String)->Bool {
+        let actions=actions.map { step -> Quick in
+            if case .destination(let url)=step,!url.isFileURL {
+                if let preferred=preferredSite(url){return preferred}
+                if let app=NSWorkspace.shared.urlForApplication(toOpen:url),let id=Bundle(url:app)?.bundleIdentifier{return .site(id,url)}
+            }
+            return step
+        }
         quickQueue.append(contentsOf:actions)
         if !quickRunning {
             quickRunning=true;quickID+=1;setupCandidate=actions
@@ -160,15 +189,23 @@ extension Agent {
         return true
     }
     func stopQuick(){
-        streamed=[];streamRun=nil;preparedURLs.removeAll();quickID+=1;quickQueue=[];quickRunning=false;quickTarget=nil;outcome="stopped";answer="Stopped.";controller.finished()
+        nativeDecision=nil;activity["outcome"]="stopped";preparedURLs.removeAll();quickID+=1;quickQueue=[];quickRunning=false;quickTarget=nil;outcome="stopped";answer="Stopped.";controller.finished()
     }
     func advanceQuick(_ id:Int){
         guard id==quickID else{return}
         if quickQueue.isEmpty {
-            rememberSetup(setupCandidate);setupCandidate=[];preparedURLs.removeAll()
+            if !Quick.finalPlacement(setupCandidate) {
+                quickRunning=false;quickTarget=nil;nativeDecision=nil
+                draft=question;activity["remaining"]="Final window geometry not confirmed. Inspect before continuing."
+                send(modelOnly:true);return
+            }
+            rememberSetup(setupCandidate);preparedURLs.removeAll()
             quickRunning=false;quickTarget=nil
             answer=trail.joined(separator:". ")+"."
-            outcome="reported";unread=true;record(outcome)
+            outcome=nativeDecision != nil || (setupCandidate.count==1 && setupCandidate.first.map{if case .open=$0{return true};return false}==true) ? "verified":"reported"
+            setupCandidate=[];activity["outcome"]=outcome;activity["lastResult"]=answer;activity["remaining"]=""
+            if let plan=nativeDecision {learnDecision(plan);nativeDecision=nil}
+            unread=true;record(outcome)
             noteAppActivity(answer)
             controller.finished();drainSpeech();return
         }
@@ -187,7 +224,7 @@ extension Agent {
         }
         func block(_ reason:String){
             guard self.quickID==id else{return}
-            self.preparedURLs.removeAll();self.streamRun=nil
+            self.nativeDecision=nil;self.activity["remaining"]=reason;self.preparedURLs.removeAll()
             self.quickRunning=false;self.quickQueue=[];self.quickTarget=nil;self.answer=(self.trail+[reason]).joined(separator:". ")
             let mayRecover:Bool
             switch action {
@@ -196,14 +233,12 @@ extension Agent {
             }
             if mayRecover && self.ready && !self.busy && !self.reviewOnly && !self.paused && !self.hasContext && !self.question.contains(" • ") {
                 let request=self.question,progress=self.answer
-                DispatchQueue.main.async {
-                    guard self.quickID==id,!self.busy,!self.quickRunning,self.draft.isEmpty else{return}
-                    self.draft="Use computer use to complete this request: "+request+"\nLocal progress: "+progress+". Inspect the actual windows first. Do not repeat completed actions. Try visible window controls or the Window menu, and verify the result."
-                    self.send(modelOnly:true)
-                }
+                guard self.draft.isEmpty else{self.outcome="partial";controller.finished();return}
+                self.activity["lastResult"]=progress;self.draft=request
+                self.send(modelOnly:true)
                 return
             }
-            self.outcome="blocked";self.unread=true;self.record("blocked");controller.finished();self.showReply(self.answer)
+            self.outcome="blocked";self.unread=true;self.record("blocked");self.noteAppActivity(self.answer);controller.finished();self.showReply(self.answer)
             if !self.voiceBacklog.isEmpty {self.queue+=self.voiceBacklog;self.voiceBacklog=[]}
         }
         switch action {
@@ -286,7 +321,17 @@ extension Agent {
             quickTarget=bundle
             ws.open([url],withApplicationAt:browser,configuration:NSWorkspace.OpenConfiguration()){app,error in DispatchQueue.main.async {
                 guard error==nil,app?.bundleIdentifier==bundle else{block("Couldn’t open website");return}
-                proceed("Opened "+(url.host ?? "website"))
+                guard let app,let host=url.host else{block("No browser window");return}
+                let userChoice=self.browserChoice(self.question)?.0==host
+                func checkSite(_ attempts:Int){
+                    guard self.quickID==id else{return}
+                    if app.isActive,Self.visibleWindow(app.processIdentifier),Quick.sameHost(DestinationMemory.activeHost(app),host) {
+                        if userChoice {self.observeBrowser(bundle,host:host)}
+                        proceed("Opened "+host+" in "+(app.localizedName ?? "browser"))
+                    } else if attempts>0 {DispatchQueue.main.asyncAfter(deadline:.now()+0.12){checkSite(attempts-1)}}
+                    else {block("Browser launch accepted but the destination was not verified. No preference learned.")}
+                }
+                checkSite(30)
             }}
         case .destination(let url):
             let title=url.host ?? url.lastPathComponent
@@ -416,7 +461,7 @@ extension Agent {
                 }
                 func verifyLaunch(_ remaining:Int){
                     guard id==self.quickID else{return}
-                    if app.isActive && (app.activationPolicy != .regular || Self.visibleWindow(app.processIdentifier)) {
+                    if (!arranging || remaining<=61) && app.isActive && (app.activationPolicy != .regular || Self.visibleWindow(app.processIdentifier)) {
                         proceed("Opened "+name.capitalized)
                     } else if remaining>0 {
                         DispatchQueue.main.asyncAfter(deadline:.now()+0.12){verifyLaunch(remaining-1)}
@@ -424,14 +469,9 @@ extension Agent {
                         block(name.capitalized+" is running but no foreground window was confirmed. Restore an existing window or open one if none exists.")
                     }
                 }
-                verifyLaunch(12)
-            }}
-        case .youtube(let bundle):
-            guard let appURL=ws.urlForApplication(withBundleIdentifier:bundle),let url=URL(string:"https://www.youtube.com/") else{block("Couldn’t find the browser");return}
-            status="Opening YouTube";quickTarget=bundle
-            ws.open([url],withApplicationAt:appURL,configuration:NSWorkspace.OpenConfiguration()){app,error in DispatchQueue.main.async {
-                guard error==nil,app?.bundleIdentifier==bundle else{block("Couldn’t open YouTube");return}
-                proceed("Opened YouTube")
+                // A cold launch can finish registration seconds before the first window.
+                let arranging=self.quickQueue.first.map { if case .tile = $0 {return true};return false } ?? false
+                verifyLaunch(arranging ? 65:12)
             }}
         case .tab:
             status="Opening a tab"
@@ -453,44 +493,11 @@ extension Agent {
     }
     func drainSpeech(){
         guard conversation,!muted,!quickRunning,!pending,ready,draft.isEmpty,!voiceBacklog.isEmpty,(!busy || steerable) else{return}
-        if busy && !Quick.appCommands(normalized(voiceBacklog[0])).isEmpty {return}
         let next=voiceBacklog.removeFirst()
         deliver(next)
     }
 }
 
-extension Quick {
-    static func openingPrefix(_ text:String)->String? {
-        let words=text.split(separator:" ").map(String.init)
-        let start=words.first=="please" ? 1:0
-        guard words.count>=start+2,words[start]=="open",ids[words[start+1]] != nil,
-              words.count==start+2 || ["and","then"].contains(words[start+2]) else{return nil}
-        return words[start+1]
-    }
-}
-struct SpokenRoute {
-    var app:String?
-    var youtube=false
-    var rest:String
-    init(_ text:String){
-        rest=Quick.clean(text.trimmingCharacters(in:.whitespacesAndNewlines))
-        rest=rest.replacingOccurrences(of:#"(?i)^(safari|chrome)[, ]+open \1\b"#,with:"Open $1",options:.regularExpression)
-        func match(_ pattern:String,_ text:String)->Range<String.Index>? {text.range(of:pattern,options:[.regularExpression,.caseInsensitive])}
-        if let r=match(#"^(?:actually[, ]+)?(?:please\s+)?(?:open|go to|switch to|launch)\s+(?:google\s+chrome|safari|chrome|finder)\b"#,rest) {
-            app=rest[r].lowercased().split(separator:" ").last.map(String.init)
-            rest=String(rest[r.upperBound...])
-            if let name=app {
-                rest=rest.replacingOccurrences(of:"(?i)^[\\s,.!?]+(?:open (?:it in )?"+name+"\\b[\\s,.!?]*)+",with:"",options:.regularExpression)
-            }
-        }
-        if let r=match(#"^[\s,.!?]*(?:(?:and|then|uh|um|please)\s+)*(?:open|go to)\s+you\s*tube\b(?![./]\w)"#,rest) {
-            youtube=true;rest=String(rest[r.upperBound...])
-        }
-        if app != nil || youtube {
-            rest=rest.replacingOccurrences(of:#"(?i)^[\s,.!?]*(?:(?:and|then)\b[\s,.!?]*)*"#,with:"",options:.regularExpression)
-        }
-    }
-}
 struct LaunchSetup:Codable {
     let names:[String]
     let bundles:[String]
@@ -526,10 +533,11 @@ extension Quick {
         var name=String(clean.dropFirst(verb.count))
         if name.hasPrefix("the ") {name=String(name.dropFirst(4))}
         if name=="google chrome" {name="chrome"}
-        if let host=sites[name],case .open(let browser)?=previous.last,
-           ["chrome","safari"].contains(browser),let id=ids[browser],let url=URL(string:"https://"+host+"/") {
+        if let url=webDestination(clean),case .open(let browser)?=previous.last,
+           ["chrome","safari"].contains(browser),let id=ids[browser] {
             return .site(id,url)
         }
+        if let url=webDestination(clean){return .destination(url)}
         guard bundle(name) != nil else{return nil}
         return .open(name)
     }
@@ -577,104 +585,12 @@ extension Agent {
         return book.facts.first{$0.setup != nil && $0.scope==key}?.setup?.actions
     }
     func previewOpening(_ text:String){
-        guard !Quick.backgroundRequested(text),earlyOpen,conversation,!muted,mode=="Talk",!busy,!reviewOnly,!paused,!inline,!pending,
-              draft.isEmpty,waitingPhrase.isEmpty,!hasContext,pinned.isEmpty,!sensitive(text) else{return}
-        let parts=Quick.clauses(text)
-        guard parts.count>1,!matches(text,#"\b(?:don't|don’t|do not|never|instead|cancel|scratch that|actually|wait)\b"#) else{return}
-        let steps=Quick.openingSteps(parts.dropLast().map(normalized))
-        guard steps.starts(with:streamed),steps.count>streamed.count else{return}
-        guard streamed.isEmpty || streamRun==quickID else{return}
-        let next=Array(steps.dropFirst(streamed.count))
-        streamed=steps
-        _=enqueueQuick(next,parts.dropFirst(steps.count-next.count).prefix(next.count).joined(separator:" and "))
-        streamRun=quickID
-        setupCandidate=[]
-        if let pending=parts.last,let action=Quick.prefixAction(normalized(pending),after:steps) {prepareLaunches([action])}
-    }
-    func finishOpening(_ text:String)->Bool {
-        let sent=streamed
-        streamed=[]
-        let validRun=streamRun==quickID
-        streamRun=nil
-        guard !sent.isEmpty else{return false}
-        let parts=Quick.clauses(text)
-        let steps=Quick.openingSteps(parts.map(normalized))
-        guard validRun,steps.starts(with:sent) else{
-            if !validRun {return true}
-            // A revised transcript can change the next step. Skip the matching prefix only.
-            let count=zip(steps,sent).prefix(while:{$0==$1}).count
-            let correction=parts.dropFirst(count).joined(separator:" and ")
-            if !correction.isEmpty {handleVoice(correction)}
-            return true
-        }
-        if steps.count>sent.count && !paused && !reviewOnly && !busy && !hasContext && draft.isEmpty {
-            _=enqueueQuick(Array(steps.dropFirst(sent.count)),parts.dropFirst(sent.count).prefix(steps.count-sent.count).joined(separator:" and "))
-        } else if steps.count>sent.count {
-            handleVoice(parts.dropFirst(sent.count).joined(separator:" and "));return true
-        }
-        let rest=parts.dropFirst(steps.count).joined(separator:" and ")
-        if !normalized(rest).isEmpty {handleVoice(rest)}
-        else if quickRunning {setupCandidate=steps}
-        else {rememberSetup(steps)}
-        return true
+        guard earlyOpen,conversation,!muted,!reviewOnly,!busy,!paused else{return}
+        // Partial recognition can be revised or negated. Only warm the app index.
+        DispatchQueue.global(qos:.utility).async { _=Quick.installed }
     }
 }
 extension Quick {
-    static func singleApp(_ input:String)->Quick? {
-        let cmd=clean(input).replacingOccurrences(of:#"^(?:actually |then |you know what )+"#,with:"",options:.regularExpression)
-        guard let verb=["switch to ","go to ","open","launch","start","quit","close"].first(where:cmd.hasPrefix) else{return nil}
-        let suffix=String(cmd.dropFirst(verb.count))
-        let closing=["quit","close"].contains(verb)
-        if closing && !suffix.hasPrefix(" ") {return nil}
-        var name=clean(suffix.trimmingCharacters(in:.whitespaces))
-        if name.hasPrefix("the ") {name=String(name.dropFirst(4))}
-        if name.hasSuffix(" app") {name=String(name.dropLast(4))}
-        guard !name.isEmpty,let key=appName(name) else{return nil}
-        if closing {
-            guard key==name || ["google chrome","t3 code"].contains(name), (ids[key] ?? installed[key]) != Bundle.main.bundleIdentifier else{return nil}
-            return .quit(key)
-        }
-        return .open(key)
-    }
-    static func appCommands(_ cmd:String)->[Quick] {
-        if let action=singleApp(cmd) {return [action]}
-        let chunks=cmd.replacingOccurrences(of:#" (?:and (?:then )?|then )?(?=(?:open|launch|quit|close|start) )"#,with:" and ",options:.regularExpression).components(separatedBy:" and ")
-        guard chunks.count>1,chunks.count<=4 else{return []}
-        let actions=chunks.compactMap(singleApp)
-        return actions.count==chunks.count ? actions:[]
-    }
-}
-
-extension Quick {
-    static func windowCommand(_ input:String)->Quick? {
-        var cmd=clean(input).replacingOccurrences(of:"^you know what ",with:"",options:.regularExpression)
-        if ["minimize","minimise","hide","restore"].contains(cmd) {cmd+=" this window"}
-        if ["minimize everything","minimize all windows","minimize all apps","minimise everything","minimise all apps","minimise all windows"].contains(cmd) {return .minimizeAll}
-        let verbs=["bring ","move ","put ","push ","take ","show ","open ","switch to ","go to ","hide ","send ","minimize ","minimise ","restore "]
-        guard let verb=verbs.first(where:cmd.hasPrefix) else{return nil}
-        var name=clean(String(cmd.dropFirst(verb.count)))
-        if verb=="send " && !matches(name,#" (?:to (?:the )?back|back|backward|to the background)$"#) {return nil}
-        let back=matches(name,#" (?:back|backward|background)$"#)
-        if ["move ","put ","push ","take "].contains(verb) && !back && !matches(name,#" (?:front|forward)$"#) {return nil}
-        name=name.replacingOccurrences(of:#" (?:to (?:the )?(?:front|back|background)|back|backward|forward)$"#,with:"",options:.regularExpression)
-        let front=NSWorkspace.shared.frontmostApplication
-        let running=NSWorkspace.shared.runningApplications.filter{$0.activationPolicy == .regular}
-        let app:NSRunningApplication?
-        if ["this","this app","this window","it","the window","the current window"].contains(name) {app=front}
-        else {
-            let resolved=appName(name) ?? name
-            let bundle=ids[resolved] ?? installed[resolved]
-            let candidates=running.filter{candidate in
-                let label=(candidate.localizedName ?? "").lowercased().replacingOccurrences(of:" (nightly)",with:"")
-                return label==name || (candidate.bundleIdentifier != nil && bundle==candidate.bundleIdentifier)
-            }
-            guard candidates.count==1 else{return nil}
-            app=candidates.first
-        }
-        guard let app,app.processIdentifier != ProcessInfo.processInfo.processIdentifier else{return nil}
-        let op=verb=="hide " ? "hide":back ? "back":verb.hasPrefix("mini") ? "minimize":"raise"
-        return .window(app.processIdentifier,op)
-    }
     static func setMinimized(_ app:NSRunningApplication,_ flag:Bool,all:Bool=false)->Int {
         let ax=AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(ax,0.15)
@@ -690,91 +606,71 @@ extension Quick {
 }
 
 extension Quick {
-    static func layout(_ command:String)->[Quick] {
-        let cmd=clean(command).replacingOccurrences(of:"^and (then )?",with:"",options:.regularExpression)
-        if ["split screen","split screen these two","split these two windows"].contains(cmd) {
-            let windows=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
-            var keys=[String]()
-            for row in windows where row[kCGWindowLayer as String] as? Int==0 {
-                guard let pid=row[kCGWindowOwnerPID as String] as? Int32,let app=NSRunningApplication(processIdentifier:pid),
-                      app.activationPolicy == .regular,let label=app.localizedName,let key=appName(label.lowercased()),
-                      (ids[key] ?? installed[key])==app.bundleIdentifier,!keys.contains(key) else{continue}
-                keys.append(key)
-                if keys.count==2 {return [.open(keys[0]),.tile("left"),.open(keys[1]),.tile("right")]}
-            }
-        }
-        func place(_ name:String,_ side:String)->[Quick] {
-            if ["it","this","this window","the window",""].contains(name) {return [.tile(side)]}
-            guard let key=appName(name) else{return []}
-            return [.open(key),.tile(side)]
-        }
-        for prefix in ["split screen ","split ","tile ","snap ","put ","move ","open "] where cmd.hasPrefix(prefix) {
-            let body=String(cmd.dropFirst(prefix.count))
-            if ["split screen ","split ","tile "].contains(prefix) {
-                // A spoken "and" can arrive as a separate n or attach to the next app.
-                for join in [" and "," with "," n "," n"] {
-                    let pair=body.components(separatedBy:join)
-                    guard pair.count==2 else{continue}
-                    if join==" n" {
-                        let suffix="n"+pair[1]
-                        if appName(suffix) != nil || appName(body) != nil {continue}
-                    }
-                    if let one=appName(pair[0]),let two=appName(pair[1]),one != two {
-                        return [.open(one),.tile("left"),.open(two),.tile("right")]
-                    }
-                }
-            }
-            for side in ["left","right"] {
-                if let range=body.range(of:"(?:^| )(?:(?:on|to|in) )?(?:the )?"+side+"(?: side| half)?(?: of (?:the )?screen)?$",options:.regularExpression) {
-                    return place(String(body[..<range.lowerBound]),side)
-                }
-            }
-        }
-        if cmd=="maximize" || cmd=="maximise" {return [.tile("full")]}
-        if cmd.hasPrefix("maximize ") {return place(String(cmd.dropFirst(9)),"full")}
-        return []
-    }
     static func tileWindow(_ app:NSRunningApplication,_ side:String,preferMenu:Bool,current:@escaping ()->Bool,completion:@escaping (String?)->Void){
         let root=AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root,0.25)
         var raw:CFTypeRef?
         guard AXUIElementCopyAttributeValue(root,kAXFocusedWindowAttribute as CFString,&raw) == .success,let raw else{completion(nil);return}
         let window=raw as! AXUIElement
-        func frame()->CGRect? {
-            var p:CFTypeRef?,s:CFTypeRef?,point=CGPoint.zero,size=CGSize.zero
-            guard AXUIElementCopyAttributeValue(window,kAXPositionAttribute as CFString,&p) == .success,
-                  AXUIElementCopyAttributeValue(window,kAXSizeAttribute as CFString,&s) == .success,
-                  let p,let s,AXValueGetValue(p as! AXValue,.cgPoint,&point),AXValueGetValue(s as! AXValue,.cgSize,&size) else{return nil}
-            return CGRect(origin:point,size:size)
-        }
-        guard let before=frame(),let first=NSScreen.screens.first else{completion(nil);return}
-        let top=first.frame.maxY
-        let screen=NSScreen.screens.first{$0.frame.contains(CGPoint(x:before.midX,y:top-before.midY))} ?? first
-        let area=screen.visibleFrame
-        let width=side=="full" ? area.width:floor(area.width/2)
-        var pos=CGPoint(x:side=="right" ? area.maxX-width:area.minX,y:top-area.maxY)
-        var size=CGSize(width:width,height:area.height)
-        let point=AXValueCreate(.cgPoint,&pos)!,dimensions=AXValueCreate(.cgSize,&size)!
-        func fits(_ tolerance:CGFloat)->Bool {
-            guard let actual=frame() else{return false}
-            return abs(actual.minX-pos.x)<tolerance && abs(actual.minY-pos.y)<tolerance && abs(actual.width-size.width)<tolerance && abs(actual.height-size.height)<tolerance
-        }
-        func resize(){
-            guard current(),app.isActive else {completion(nil);return}
-            AXUIElementSetAttributeValue(window,kAXSizeAttribute as CFString,dimensions)
-            AXUIElementSetAttributeValue(window,kAXPositionAttribute as CFString,point)
-            AXUIElementSetAttributeValue(window,kAXSizeAttribute as CFString,dimensions)
-            DispatchQueue.main.asyncAfter(deadline:.now()+0.24){
-                if current(){completion(fits(12) ? "Accessibility":nil)}
-            }
-        }
-        let path=side=="full" ? ["Fill"]:["Move & Resize",side.capitalized]
-        if preferMenu && pressWindowMenu(app,path) {
-            DispatchQueue.main.asyncAfter(deadline:.now()+0.4){
+        // A native full-screen Space disables Move & Resize. Wait for the
+        // original window to return to the desktop before measuring its screen.
+        if attribute(window,"AXFullScreen") as? Bool == true {
+            guard current(),app.isActive,AXUIElementSetAttributeValue(window,"AXFullScreen" as CFString,kCFBooleanFalse) == .success else{completion(nil);return}
+            func waitForDesktop(_ remaining:Int){
                 guard current() else{return}
-                if fits(36) {completion("Window menu")} else {resize()}
+                guard remaining>0 else{completion(nil);return}
+                if app.isActive,let focused=attribute(root,kAXFocusedWindowAttribute),CFEqual(focused,window),
+                   attribute(window,"AXFullScreen") as? Bool == false {
+                    arrange()
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline:.now()+0.1){waitForDesktop(remaining-1)}
+                }
             }
-        } else {resize()}
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.95){waitForDesktop(25)}
+        } else {arrange()}
+        func arrange(){
+            guard current(),app.isActive else{completion(nil);return}
+            func frame()->CGRect? {
+                var p:CFTypeRef?,s:CFTypeRef?,point=CGPoint.zero,size=CGSize.zero
+                guard AXUIElementCopyAttributeValue(window,kAXPositionAttribute as CFString,&p) == .success,
+                      AXUIElementCopyAttributeValue(window,kAXSizeAttribute as CFString,&s) == .success,
+                      let p,let s,AXValueGetValue(p as! AXValue,.cgPoint,&point),AXValueGetValue(s as! AXValue,.cgSize,&size) else{return nil}
+                return CGRect(origin:point,size:size)
+            }
+            guard let before=frame(),let first=NSScreen.screens.first else{completion(nil);return}
+            let top=first.frame.maxY
+            let screen=NSScreen.screens.first{$0.frame.contains(CGPoint(x:before.midX,y:top-before.midY))} ?? first
+            let area=screen.visibleFrame
+            let width=side=="full" ? area.width:floor(area.width/2)
+            var pos=CGPoint(x:side=="right" ? area.maxX-width:area.minX,y:top-area.maxY)
+            var size=CGSize(width:width,height:area.height)
+            let point=AXValueCreate(.cgPoint,&pos)!,dimensions=AXValueCreate(.cgSize,&size)!
+            func fits(_ tolerance:CGFloat)->Bool {
+                guard let actual=frame() else{return false}
+                return abs(actual.minX-pos.x)<tolerance && abs(actual.minY-pos.y)<tolerance && abs(actual.width-size.width)<tolerance && abs(actual.height-size.height)<tolerance
+            }
+            let path=side=="full" ? ["Fill"]:["Move & Resize",side.capitalized]
+            func resize(){
+                guard current(),app.isActive else {completion(nil);return}
+                AXUIElementSetAttributeValue(window,kAXSizeAttribute as CFString,dimensions)
+                AXUIElementSetAttributeValue(window,kAXPositionAttribute as CFString,point)
+                AXUIElementSetAttributeValue(window,kAXSizeAttribute as CFString,dimensions)
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.24){
+                    guard current(),app.isActive,let focused=attribute(root,kAXFocusedWindowAttribute),CFEqual(focused,window) else{completion(nil);return}
+                    if fits(12) {completion("Accessibility");return}
+                    guard !preferMenu,pressWindowMenu(app,path) else{completion(nil);return}
+                    DispatchQueue.main.asyncAfter(deadline:.now()+0.55) {
+                        if current(){completion(app.isActive && fits(32) ? "Window menu":nil)}
+                    }
+                }
+            }
+            if preferMenu && pressWindowMenu(app,path) {
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.4){
+                    guard current() else{return}
+                    if fits(36) {completion("Window menu")} else {resize()}
+                }
+            } else {resize()}
+        }
     }
 }
 
@@ -789,6 +685,37 @@ struct DestinationMemory:Codable {
         let name=String(command.dropFirst(verb.count))
         guard !name.isEmpty,!matches(name,#"\b(and|then|it|this|that|them|current|last|latest|new|recent|today|yesterday|tomorrow|first|second|other|next|again|not|instead|delete|close|quit|play|send|change|post|share|submit|buy|click|type|download|search)\b"#) else{return nil}
         return name
+    }
+    // Some browsers expose the active URL only on the web area or toolbar.
+    // Never inspect arbitrary page text, inactive tabs, or descendants of web content.
+    static func activeHost(_ app:NSRunningApplication)->String? {
+        guard app.isActive else{return nil}
+        if let host=document(app)?.host{return host}
+        let root=AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root,0.08)
+        guard let window=Quick.attribute(root,kAXFocusedWindowAttribute) else{return nil}
+        var stack=[window as! AXUIElement]
+        let deadline=ProcessInfo.processInfo.systemUptime+0.10
+        var address:String?
+        for _ in 0..<180 {
+            guard let node=stack.popLast(),ProcessInfo.processInfo.systemUptime<deadline else{break}
+            let role=Quick.attribute(node,kAXRoleAttribute) as? String
+            if role=="AXWebArea" {
+                if let host=(Quick.attribute(node,"AXURL") as? URL)?.host{return host}
+                continue
+            }
+            if role=="AXTextField" {
+                guard Quick.attribute(node,"AXIdentifier") as? String=="WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD" ||
+                      Quick.attribute(node,"AXDescription") as? String=="Address and search bar",
+                      let value=Quick.attribute(node,"AXValue") as? String else{continue}
+                address=URL(string:value.contains("://") ? value:"https://"+value)?.host
+                continue
+            }
+            if let children=Quick.attribute(node,kAXChildrenAttribute) as? [AXUIElement] {
+                stack.append(contentsOf:children.prefix(80).reversed())
+            }
+        }
+        return address
     }
     static func document(_ app:NSRunningApplication)->URL? {
         let root=AXUIElementCreateApplication(app.processIdentifier)
@@ -811,7 +738,7 @@ struct DestinationMemory:Codable {
 extension Agent {
     func learnDestination(){
         guard learn,remember,!privateMode,!reviewOnly,!bookLocked,!failed,hadTool,updates.isEmpty,
-              !hasContext,pinned.isEmpty,["verified","reported"].contains(outcome),
+              !hasContext,pinned.isEmpty,outcome=="verified",
               let phrase=DestinationMemory.key(normalized(question)),
               let app=NSWorkspace.shared.frontmostApplication,let id=app.bundleIdentifier,
               let label=app.localizedName,app.processIdentifier != ProcessInfo.processInfo.processIdentifier else{return}
@@ -840,7 +767,10 @@ extension Agent {
               target.url.map(DestinationMemory.valid) ?? true else{
             book.facts.removeAll{$0.id==fact.id};saveBook();return nil
         }
-        if let url=target.url {return .destination(url)}
+        if let url=target.url {
+            if url.scheme=="https" {return preferredSite(url) ?? .site(target.bundle,url)}
+            return .destination(url)
+        }
         return .openBundle(target.bundle,phrase)
     }
 }
@@ -937,7 +867,7 @@ extension Agent {
         if windowMethod(app,op)==routes.last?.0 {routes.reverse()}
         func attempt(_ index:Int) {
             guard self.quickID==id else{return}
-            guard index<routes.count,!app.isTerminated,let data=try? JSONSerialization.data(withJSONObject:routes[index].1),let json=String(data:data,encoding:.utf8) else{done(false);return}
+            guard app.isActive,index<routes.count,!app.isTerminated,let data=try? JSONSerialization.data(withJSONObject:routes[index].1),let json=String(data:data,encoding:.utf8) else{done(false);return}
             let process=Process()
             process.executableURL=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/cu")
             process.arguments=["act",String(pid),json]
@@ -964,9 +894,9 @@ extension Quick {
         var steps=[Quick]()
         for part in parts {
             let cmd=clean(part.lowercased().trimmingCharacters(in:.whitespacesAndNewlines))
-            if ["open youtube","go to youtube"].contains(cmd) {
-                if case .open(let name)?=steps.last,let id=ids[name],["chrome","safari"].contains(name) {steps.append(.youtube(id))}
-                else {steps.append(.destination(URL(string:"https://www.youtube.com/")!))}
+            if let url=webDestination(cmd) {
+                if case .open(let name)?=steps.last,let id=ids[name],["chrome","safari"].contains(name) {steps.append(.site(id,url))}
+                else {steps.append(.destination(url))}
             } else if ["new thread in t3","open a new thread in t3","open a new thread in t3 code","new t3 thread","open a new thread in t three"].contains(cmd) {
                 steps += [.open("t3"),.thread]
             } else if case .open(let name)?=prefixAction(cmd,after:[]) {steps.append(.open(name))}
@@ -997,5 +927,52 @@ extension Agent {
             if let commands=book.facts.first(where:{$0.trigger==key && $0.scope==context})?.commands {return Quick.workflow(commands)}
         }
         return nil
+    }
+}
+
+extension Quick {
+    static func exactLaunch(_ input:String)->Quick? {
+        let text=input.lowercased().trimmingCharacters(in:.whitespacesAndNewlines)
+        guard let verb=["open ","launch "].first(where:text.hasPrefix) else{return nil}
+        let key=String(text.dropFirst(verb.count))
+        guard bundle(key) != nil else{return nil}
+        return .open(key)
+    }
+    static func capabilities(_ plan:[String:String])->[Quick] {
+        guard plan["risk"]=="reversible",plan["route"]=="windows",
+              let name=plan["first"]?.lowercased(),let first=bundle(name),
+              let side=plan["placement"],let other=plan["second"]?.lowercased() else{return []}
+        if !other.isEmpty {
+            guard let second=bundle(other),first != second,["left","right"].contains(side) else{return []}
+            return [.open(name),.tile(side),.open(other),.tile(side=="left" ? "right":"left")]
+        }
+        switch side {
+        case "none":return [.open(name)]
+        case "full","left","right":return [.open(name),.tile(side)]
+        case "fullscreen","desktop":return [.open(name),.fullscreen(side=="fullscreen")]
+        default:return []
+        }
+    }
+    static func finalPlacement(_ actions:[Quick])->Bool {
+        guard actions.contains(where:{if case .tile=$0{return true};return false}) else{return true}
+        guard let top=NSScreen.screens.first?.frame.maxY,
+              let rows=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],0) as? [[String:Any]] else{return false}
+        return NSScreen.screens.contains { screen in
+            let area=screen.visibleFrame
+            for (index,step) in actions.enumerated() {
+                guard case .tile(let side)=step else{continue}
+                guard index>0,case .open(let name)=actions[index-1],let id=bundle(name),
+                      let row=rows.first(where:{ row in
+                          guard row[kCGWindowLayer as String] as? Int==0,let pid=row[kCGWindowOwnerPID as String] as? Int32 else{return false}
+                          return NSRunningApplication(processIdentifier:pid)?.bundleIdentifier==id
+                      }),let raw=row[kCGWindowBounds as String] as? NSDictionary,
+                      let box=CGRect(dictionaryRepresentation:raw) else{return false}
+                let width=side=="full" ? area.width:floor(area.width/2)
+                let x=side=="right" ? area.maxX-width:area.minX
+                if abs(box.minX-x)>24 || abs(box.minY-(top-area.maxY))>24 ||
+                    abs(box.width-width)>32 || abs(box.height-area.height)>32 {return false}
+            }
+            return true
+        }
     }
 }

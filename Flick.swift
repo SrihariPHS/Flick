@@ -64,8 +64,6 @@ class Agent:ObservableObject {
     var quickID=0,quickQueue=[Quick](),quickTarget:String?
     var voiceBacklog=[String]()
     @Published var inline=false
-    var streamed=[Quick]()
-    var streamRun:Int?
     var preparedURLs=[String:URL]()
     var setupCandidate=[Quick]()
     var phraseStarted=Date.distantPast
@@ -135,13 +133,15 @@ class Agent:ObservableObject {
     @Published var remember=defaults.object(forKey:"rememberRecent") as? Bool ?? true {
         didSet {
             defaults.set(remember,forKey:"rememberRecent")
-            if remember {saveRecent()} else {
-                clearRecent();book.entries=[];book.checkpoint="";book.target="";saveBook()
+            guard remember != oldValue else{return};if !remember {
+                book.choiceCounts=nil;clearRecent();book.entries=[];book.checkpoint="";book.target="";saveBook()
                 let other=cache.deletingLastPathComponent().appendingPathComponent(claude ? "luna-recent.json":"sonnet-recent.json")
                 if FileManager.default.fileExists(atPath:other.path) {do {try FileManager.default.removeItem(at:other)} catch {hint="Couldn’t remove the saved chat."}}
             }
         }
     }
+    var activity=[String:String]()
+    var nativeDecision:[String:String]?
     var recentAppActions=[String]()
     var history="", process:Process?, input:Pipe?, generation=0
     let engine=AVAudioEngine()
@@ -199,7 +199,7 @@ class Agent:ObservableObject {
                         if let enabled=d["steerable"] as? Bool {self.steerable=enabled;if enabled {self.drainSpeech()}}
                         if d["steered"] != nil {
                             self.pending=false
-                            self.updates+="\nCorrection: "+self.draft;self.learnFrom(self.draft)
+                            self.updates+="\nCorrection: "+self.draft
                             self.history=String((self.history+"\nUser update: "+self.draft).suffix(8000))
                             self.draft="";self.detach()
                             self.hint="Context added"
@@ -216,13 +216,23 @@ class Agent:ObservableObject {
                             self.cancelProgressCheck();self.accessID=nil;self.accessMessage="";self.answer=s; self.busy=false;self.steerable=false;self.cleanImages()
                             self.failed=d["error"] != nil || (d["failed"] as? Bool == true)
                             self.outcome=d["outcome"] as? String ?? "reply"
+                            if let state=d["activity"] as? [String:String] {self.activity=state}
+                            if let plan=d["decision"] as? [String:String] {
+                                if self.outcome=="planned" && plan["route"]=="windows" {self.acceptPlan(plan);return}
+                                if self.outcome=="planned" {
+                                    let saved=self.learnDecision(plan)
+                                    self.outcome=saved ? "verified":"blocked"
+                                    self.answer=saved ? "Saved. "+(plan["choice"] ?? ""):"I couldn’t save that preference."
+                                } else if self.outcome=="verified" {self.learnDecision(plan)}
+                                self.activity["outcome"]=self.outcome;self.activity["lastResult"]=self.answer
+                            }
                             self.finishCheck()
                             self.learnDestination()
                             self.record(self.failed ? "error":self.outcome)
                             self.unread=true
                             controller.finished()
                             self.presentCallResult()
-                            self.history=String((self.history+"\nAssistant: "+s).suffix(8000))
+                            self.history=String((self.history+"\nAssistant ("+self.outcome+"): "+self.answer).suffix(8000))
                             self.saveRecent();self.drainSpeech()
                         }
                     }
@@ -232,27 +242,27 @@ class Agent:ObservableObject {
         }
     }
     func reset(){
-        sentFacts=[];recentAppActions=[];clearCheckpoint();pinned="";queue=[];trail=[];held="";unread=false;outcome="";stopVoice();detach();cleanImages();clearRecent();history="";answer="";question="";draft="";settings=false;boot();ticket+=1
+        activity=[:];sentFacts=[];recentAppActions=[];clearCheckpoint();pinned="";queue=[];trail=[];held="";unread=false;outcome="";stopVoice();detach();cleanImages();clearRecent();history="";answer="";question="";draft="";settings=false;boot();ticket+=1
     }
     func send(modelOnly:Bool=false){
         if busy {voiceBacklog=[];hush();boot();cleanImages();answer="Stopped.";outcome="stopped";record("stopped");event("Stopped");history=String((history+"\nTask interrupted. Check current state before resuming.").suffix(8000));saveRecent();return}
         let text=draft.trimmingCharacters(in:.whitespacesAndNewlines)
         guard ready,!text.isEmpty || hasContext else{return}
-        if intercept(text) {return}
+        if !modelOnly && !hasContext && pinned.isEmpty && !reviewOnly && intercept(text) {return}
         if !modelOnly && !text.isEmpty && runQuick(text) {draft="";return}
         if input==nil {boot(connect:true)}
         guard process?.isRunning==true || (process==nil && input != nil) else {input=nil;answer="Couldn’t start the agent.";failed=true;return}
         let payload=requestText
         if paused {clearCheckpoint()}
         lastTool = .distantPast;updates="";trail=[];hadTool=false;started=Date();firstApp=NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
-        learnFrom(text)
         event("Thinking")
         unread=false;outcome="";failed=false;settings=false;question=text.isEmpty ? attachmentName:text;draft="";answer="";busy=true;status="Thinking"
         expectProgress()
         backgroundTurn=Quick.backgroundRequested(text)
-        inkAllowed = !Quick.backgroundRequested(text) && !reviewOnly && !claude && !hasContext && AXIsProcessTrusted() && UserDefaults.standard.bool(forKey:"allowComputerUseApps") && InkPlan.requested(text,focus:focus)
+        let foreground=NSWorkspace.shared.frontmostApplication?.localizedName ?? focus
+        inkAllowed = foreground=="Freeform" && !backgroundTurn && !reviewOnly && !hasContext && pinned.isEmpty && AXIsProcessTrusted() && defaults.bool(forKey:"allowComputerUseApps")
         let chosen=Set(selectedFacts.map(\.id))
-        let obj:[String:Any]=["direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":Quick.backgroundRequested(text),"ink":inkAllowed,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":focus,"effort":levels[Int(effort)],"notes":memoryText,"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history]
+        let obj:[String:Any]=["direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":Quick.backgroundRequested(text),"activity":activity,"candidates":candidates,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"canDraw":inkAllowed,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText,"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history]
         do {
             let bytes=try JSONSerialization.data(withJSONObject:obj)+Data([10])
             if let pipe=input,process != nil {
