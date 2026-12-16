@@ -986,3 +986,25 @@ extension Quick {
         }
     }
 }
+
+extension Quick {
+    // Keep the installed catalogue on device. Only send aliases for matching
+    // bundles to the local bridge, never the entire inventory to the provider.
+    static func namedApps(_ text:String)->Set<String> {
+        var words=" "+text.lowercased().split{!$0.isLetter && !$0.isNumber}.joined(separator:" ")+" "
+        let index=installed.merging(ids){_,id in id}
+        var found=Set<String>()
+        for name in index.keys.sorted(by:{$0.count>$1.count}) where name.count>1 {
+            let term=" "+name+" "
+            if words.contains(term),let bundle=index[name] {
+                found.insert(bundle)
+                words=words.replacingOccurrences(of:term,with:" ")
+            }
+        }
+        return found
+    }
+    static func aliases(in text:String)->[String:String] {
+        let matches=namedApps(text)
+        return installed.merging(ids){_,id in id}.filter{matches.contains($0.value)}
+    }
+}

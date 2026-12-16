@@ -13,7 +13,8 @@ class EvidenceTests(unittest.TestCase):
         self.plan=dict(route='computer',risk='reversible',goal='Sort descending')
     def assess(self):
         return agent.assess({},False,self.plan,'Reverse the order',dict(outcome='done',done='All sorted.'),self.trace)
-    def test_claim_or_stale_observation_cannot_verify(self):
+    @patch("agent.decide",return_value=dict(verdict="boundary",method="",remaining=""))
+    def test_claim_or_stale_observation_cannot_verify(self,judge):
         self.assertEqual(self.assess()['outcome'],'partial')
         self.trace.write_text('{"observation":true}\n{"observation":false}\n')
         self.assertEqual(self.assess()['outcome'],'partial')
@@ -118,3 +119,110 @@ class EvidenceTests(unittest.TestCase):
         data['route']='answer'
         plan,result=agent.resolve(json.dumps(data),q,self.trace,steered=True)
         self.assertNotEqual(result['outcome'],'reply')
+
+    @patch('agent.decide')
+    def test_handoff_audits_unfinished_goals_even_without_a_tool_call(self,judge):
+        judge.return_value=dict(verdict='recover',remaining='Sort not changed',method='Inspect the View menu')
+        recovery=agent.Recovery()
+        for state in ('ask','blocked','partial','done'):
+            result=agent.assess({},False,self.plan,'Sort descending',dict(outcome=state,done='Please sort it yourself'),self.trace)
+            self.assertEqual(result['outcome'],'retry')
+            self.assertEqual(recovery.allow(self.plan,result,self.trace,False,False),state=='ask')
+        self.assertEqual(judge.call_count,4)
+
+    @patch('agent.decide')
+    def test_distinguish_preparation_from_actual_authorization(self,judge):
+        plan=dict(self.plan,risk='protected')
+        self.trace.write_text(json.dumps(dict(tool='state',observation=True,text='Invoice list')))
+        judge.return_value=dict(verdict='prepare',remaining='Select invoice',method='Inspect its row')
+        answer=dict(outcome='ask',done='Select it for me')
+        result=agent.assess({},False,plan,'Prepare invoice for sending',answer,self.trace)
+        recovery=agent.Recovery()
+        self.assertTrue(recovery.allow(plan,result,self.trace,False,False))
+        self.assertTrue(recovery.prepare)
+        flag=str(self.trace)+'.turn'
+        recovery.configure(flag,self.trace)
+        self.assertTrue(Path(flag+'.prepare').is_file())
+        judge.return_value=dict(verdict='boundary',remaining='Confirm sending',method='')
+        self.assertEqual(agent.assess({},False,plan,'Prepare invoice',answer,self.trace),answer)
+        plan['noRecovery']='true'
+        judge.reset_mock()
+        self.assertEqual(agent.assess({},False,plan,'Prepare invoice',answer,self.trace),answer)
+        judge.assert_not_called()
+
+    @patch('agent.decide')
+    def test_observation_can_reopen_safe_work_without_repeating_the_previous_click(self,judge):
+        goal='Open the mixer and show the input meters'
+        request=dict(text=goal)
+        r=agent.Recovery()
+        flag=str(self.trace)+'.flag'
+        self.trace.write_text(json.dumps(dict(tool='act',observation=False)))
+        plan=dict(self.plan,goal=goal)
+        result=r.evaluate({},False,request,plan,dict(outcome='done',done='Opened mixer'),goal,self.trace)
+        self.assertTrue(r.allow(plan,result,self.trace,False,False))
+        r.configure(flag,self.trace)
+        self.assertTrue(Path(flag+'.review').exists())
+        with self.trace.open('a') as f:
+            f.write('\n'+json.dumps(dict(tool='state',observation=True,text='Mixer visible. Input meters off.')))
+        judge.return_value=dict(verdict='incomplete',remaining='Meters are off')
+        request['recovering']=True
+        plan=dict(self.plan,goal='Open mixer')
+        result=r.evaluate({},False,request,plan,dict(outcome='done',done='Mixer visible'),goal,self.trace)
+        self.assertTrue(r.allow(plan,result,self.trace,False,False))
+        r.configure(flag,self.trace)
+        self.assertFalse(Path(flag+'.review').exists())
+        self.assertEqual(plan['goal'],goal)
+        self.assertIn(goal,r.prompt(goal,result))
+        self.trace.write_text(json.dumps(dict(tool='state',observation=True,text='Mixer visible. Input meters on.')))
+        judge.return_value=dict(verdict='complete',evidence='Mixer and meters visible',method='')
+        result=r.evaluate({},False,request,plan,dict(outcome='done',done='Done'),goal,self.trace)
+        self.assertEqual(result['outcome'],'verified')
+        self.assertFalse(r.allow(plan,result,self.trace,False,False))
+
+    @patch('agent.decide',side_effect=AssertionError('Must respect denial'))
+    def test_denial_and_review_prevent_recovery(self,judge):
+        for key in ('review','denied','background'):
+            plan=self.plan.copy()
+            r=agent.Recovery()
+            result=r.evaluate({},False,{key:True},plan,dict(outcome='blocked',done='Permission required'),'Show mixer',self.trace)
+            self.assertEqual(result['outcome'],'blocked')
+            self.assertFalse(r.allow(plan,result,self.trace,False,False))
+
+class TaskSwitchTests(unittest.TestCase):
+    def request(self,text):
+        return agent.scope_request(dict(utterance=text,text=text+'\nLocal app activity since the last request (context only, do not repeat): Old Editor',
+            applications={'old editor':'test.old','safari':'com.apple.Safari','studio':'test.studio',
+                          'tempo studio':'test.tempo','ts':'test.tempo'},focus='Old Editor',canDraw=True,
+            history='User: Expand the timeline in Tempo Studio.\nUser update: Keep the ruler visible.\nUser: Sort entries in Old Editor.\nAssistant: Pick a row.',
+            activity={'goal':'Sort entries in Old Editor','remaining':'Select a row'}))
+
+    def test_named_app_without_matching_goal(self):
+        q=self.request('do this safari task asap')
+        self.assertEqual(q['allowedApps'],['com.apple.safari','safari'])
+        self.assertFalse(q['canDraw'])
+        self.assertFalse(q['history'] or q['focus'] or q.get('activity'))
+        self.assertNotIn('Old Editor',agent.objective(q))
+        self.assertNotIn('applications',q)
+
+    def test_verifier_and_model_share_relevant_goal_and_correction(self):
+        q=self.request('Finish that Tempo Studio task')
+        self.assertEqual(set(q['allowedApps']),{'tempo studio','ts','test.tempo'})
+        for text in (q['history'],agent.objective(q)):
+            self.assertIn('Expand the timeline',text)
+            self.assertIn('Keep the ruler',text)
+            self.assertNotIn('Old Editor',text)
+
+    def test_cross_app_request_and_neutral_followup(self):
+        q=self.request('Compare Tempo Studio and Safari')
+        self.assertEqual(set(q['targetNames']),{'tempo studio','safari'})
+        for text in ['Other way round','safariland']:
+            q=self.request(text)
+            self.assertNotIn('allowedApps',q)
+            self.assertIn('Sort entries',q['activity']['goal'])
+
+    def test_wrong_native_window_proposal(self):
+        q=self.request('Show Safari')
+        plan=dict(route='windows',first='Old Editor',second='')
+        result=agent.constrain_proposal(plan,dict(outcome='planned'),q)
+        self.assertEqual(plan['route'],'computer')
+        self.assertNotEqual(result['outcome'],'planned')

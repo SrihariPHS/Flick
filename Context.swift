@@ -58,6 +58,13 @@ extension Agent {
         }
         guard canSubmit else{return}
         if !busy {send();return}
+        // A change of application is a new task, not an edit to a running
+        // provider conversation. Invalidate old callbacks before dispatching.
+        let next=Quick.namedApps(draft)
+        if !next.isEmpty && next != Quick.namedApps(question) {
+            boot();recentAppActions=[];activity=[:]
+            send();return
+        }
         let obj:[String:Any]=["steer":true,"voice":conversation,"text":requestText,"image":imageURL?.path ?? ""]
         do {
             pending=true;hint="Adding context…"
