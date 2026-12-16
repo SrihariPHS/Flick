@@ -382,11 +382,11 @@ extension Agent {
         guard !cmd.isEmpty else{return}
         let intent=Intent.read(cmd)
         if cmd=="stop everything" {controller.stopAll();return}
-        if intent == .stop {cancelPhrase();held="";mode="Talk";hush();if busy || quickRunning {controller.stop()} else if paused {clearCheckpoint()};return}
+        if intent == .stop {clearCallContext();voiceBacklog=[];cancelPhrase();held="";mode="Talk";hush();if busy || quickRunning {controller.stop()} else if paused {clearCheckpoint()};return}
         if intent == .hangup {stopVoice();return}
         if intent == .mute {toggleMute();return}
         if cmd=="stop dictation" && mode=="Dictating" {mode="Talk";controller.show();return}
-        if intent == .pause {if !waitingPhrase.isEmpty {held += " "+waitingPhrase};cancelPhrase();hush();if busy {pauseWork()} else {mode="Listen only"};return}
+        if intent == .pause {clearCallContext();if !waitingPhrase.isEmpty {held += " "+waitingPhrase};cancelPhrase();hush();if busy {pauseWork()} else {mode="Listen only"};return}
         hush()
         if cmd=="talk me through it" {showReply(status);return}
         if cmd=="just the result" {hush();return}
@@ -402,8 +402,8 @@ extension Agent {
         case .audible:showReply("Replies appear here");return
         case .repeatReply:showReply(answer);return
         case .status:showReply(paused ? "Paused" : busy ? status : answer.isEmpty ? "Ready":answer);return
-        case .collect:if !waitingPhrase.isEmpty {held += " "+waitingPhrase};mode="Listen only";cancelPhrase();return
-        case .dictate:mode="Dictating";controller.show();return
+        case .collect:clearCallContext();if !waitingPhrase.isEmpty {held += " "+waitingPhrase};mode="Listen only";cancelPhrase();return
+        case .dictate:clearCallContext();mode="Dictating";controller.show();return
         case .discard:held="";mode="Talk";cancelPhrase();return
         case .show:controller.show();return
         case .hide:controller.hide();return
@@ -440,14 +440,17 @@ extension Agent {
             holdForReview(text,"Review voice request · press Return to send");return
         }
         if paused {holdForReview(text,"Paused · review your follow-up");return}
-        if (quickRunning || pending || (busy && !steerable && !claude)) && voiceBacklog.count<8 {
+        if continueLaunch(text) {return}
+        if (quickRunning || pending || (busy && !steerable)) && voiceBacklog.count<8 {
             voiceBacklog.append(text);return
         }
         if pending || !ready || !draft.isEmpty || (busy && !steerable) || quickRunning {
             if pending {queue.append(text);return}
             holdForReview(text,"Voice draft · review and send");return
         }
+        let updating=busy
         draft=text;submit()
+        if updating && pending {pendingSpeech=text}
     }
 }
 

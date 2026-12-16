@@ -159,7 +159,7 @@ def resolve(raw,q,trace,steered=False):
     reply=data['reply'].strip()
     result=dict(outcome=data['result'],done=reply or plan['remaining'] or 'No result confirmed.',
                 quote=data['quote'],alternative=data['alternative'].strip())
-    if not touched and not steered:
+    if not touched and (not steered or proposed=='answer'):
         if plan['route']=='ask':result['outcome']='ask'
         elif plan['route'] in ('preference','windows') and data['result']=='done':
             if proposed=='preference' and plan['basis']!='explicit':

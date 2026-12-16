@@ -97,7 +97,11 @@ def run():
                         active=d['result']['turn']['id'];emit(steerable=not bool(ink))
                 elif d['id']==4:
                     if 'error' in d:emit(rejected=d['error']['message'])
-                    else:emit(steered=True)
+                    else:
+                        if active and active==update_turn:
+                            steered=True
+                            correction+=' '+update_text
+                        emit(steered=True)
                 continue
             if 'id' in d and m:
                 meta=a.get('_meta') or {}
@@ -193,10 +197,11 @@ def run():
         if q.get('steer'):
             if not active:
                 emit(rejected="That turn has ended. Send as a follow-up.");continue
-            steered=True
-            correction+=' '+q['text']
-            intent.update(risk='uncertain',route='computer',basis='none',remaining=correction[-500:])
-            if os.path.exists(trace):os.unlink(trace)
+            if q.get('voice'):
+                inputs[0]['text']="Live spoken continuation. Integrate with the current goal, respect corrections, preserve completed steps and do not repeat actions. Use tools for the remaining work. Keep the required final JSON format.\n"+q['text']
+            update_turn,update_text=active,q['text']
+            # Keep the original action evidence until a fresh observation arrives.
+            # A rejected update must not alter the objective or erase the trace.
             send("turn/steer",dict(threadId=thread,expectedTurnId=active,input=inputs),4)
             continue
         if active:emit(rejected="A request is already running.");continue
@@ -226,7 +231,7 @@ def run():
         prompt+='\nCandidate keys (context only): '+json.dumps(q.get('candidates',[]))
         if not q['ink']:prompt+='\nRequired final JSON schema: '+json.dumps(agent.TURN)
         if q.get('review'):prompt="Observe only. Do not click, type, change anything or perform actions. Explain the requested steps instead. "+prompt
-        if q.get('voice'):prompt='Voice call. The user may refer to the active app or an earlier task. Distinguish questions, dictation and actions. Resolve ambiguous references with the smallest necessary lookup. If the input sounds like unrelated conversation or incomplete dictation, do not act. Never paste words into another app without a clear destination and intent. No narration. Never repeat completed steps. '+prompt
+        if q.get('voice'):prompt='Continuous voice call. Successive lines are chronological speech fragments. Interpret them together. A short fragment can complete the previous request, supply an argument for the active app, or correct an unfinished step. Preserve the chosen app and already completed work unless the user changes direction. The user may refer to the active app or an earlier task. Distinguish questions, dictation and actions. Resolve ambiguous references with the smallest necessary lookup. If the input sounds like unrelated conversation or incomplete dictation, do not act. Never paste words into another app without a clear destination and intent. No narration. Never repeat completed steps. '+prompt
         if quiet:prompt='Quiet voice action. Keep reply brief. '+prompt
         prompt=('BACKGROUND explicitly requested for this turn only. ' if background else 'FOREGROUND only. ')+prompt
         if q.get('canDraw') and not q.get('ink'):

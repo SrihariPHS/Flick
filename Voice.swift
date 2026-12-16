@@ -74,7 +74,7 @@ extension Agent {
         }
     }
     func stopVoice(){
-        voiceBacklog=[];mode="Talk";held="";cancelPhrase()
+        clearCallContext();voiceBacklog=[];mode="Talk";held="";cancelPhrase()
         conversation=false;muted=false;hush()
         disconnectMic()
         if !controller.shown && !busy {controller.dismissActivity()}
@@ -83,7 +83,8 @@ extension Agent {
         guard conversation else{return}
         if muted {muted=false;startListening()}
         else {
-            hush()
+            clearCallContext();hush()
+            queue+=voiceBacklog;voiceBacklog=[]
             if !waitingPhrase.isEmpty {draft += (draft.isEmpty ? "":" ")+waitingPhrase}
             cancelPhrase();muted=true;disconnectMic(keepDraft:true)
         }
@@ -189,5 +190,72 @@ extension Agent {
     }
     func normalized(_ text:String)->String {
         text.lowercased().split(whereSeparator:{!$0.isLetter && !$0.isNumber}).joined(separator:" ")
+    }
+}
+
+// Short-lived, per-call context. Only a confirmed browser launch or a launch
+// already owned by the native queue can give a bare destination its meaning.
+struct CallLaunch {
+    let bundle:String
+    let id:Int
+    var completed:TimeInterval?
+    func accepts(_ current:Int,running:Bool,front:String?,now:TimeInterval)->Bool {
+        guard current==id else{return false}
+        guard let completed else{return running}
+        return !running && now-completed<12 && front==bundle
+    }
+}
+extension Agent {
+    func clearCallContext(){
+        callLaunch=nil
+        pendingSpeech=nil
+    }
+    func rejectUpdate(){
+        pending=false
+        defer {pendingSpeech=nil}
+        guard let speech=pendingSpeech,conversation,!muted,!paused,draft==speech,!hasContext else {
+            hint="Not added. Send your draft as a follow-up.";return
+        }
+        draft="";voiceBacklog.insert(speech,at:0)
+        // An explicit rejection means the old turn did not consume the words.
+        // Wait for completion instead of steering the same turn repeatedly.
+        steerable=false
+        if !busy {pendingSpeech=nil;drainSpeech()}
+    }
+    static let webHandlers:Set<String> = Set(NSWorkspace.shared.urlsForApplications(toOpen:URL(string:"https://example.org")!).compactMap{Bundle(url:$0)?.bundleIdentifier})
+    func spokenSite(_ text:String)->URL? {
+        let name=text.lowercased().trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"!.")))
+        guard !name.contains("\n"),!name.contains("?"),!name.contains(",") else{return nil}
+        if case .site(_,let url)?=learnedAction("open "+name) {return url}
+        guard let url=Quick.webDestination("open "+name),DestinationMemory.valid(url) else{return nil}
+        return url
+    }
+    func spokenLaunch(_ command:String)->(String,URL)? {
+        guard defaults.bool(forKey:"allowComputerUseApps"),!command.contains("\n"),
+              let verb=["open ","launch "].first(where:command.hasPrefix) else{return nil}
+        let rest=String(command.dropFirst(verb.count))
+        for split in rest.indices where rest[split]==" " || rest[split]=="," {
+            let name=String(rest[..<split])
+            guard let id=Quick.bundle(name),Self.webHandlers.contains(id),
+                  let url=spokenSite(String(rest[rest.index(after:split)...])) else{continue}
+            return (id,url)
+        }
+        return nil
+    }
+    func continueLaunch(_ text:String)->Bool {
+        guard conversation,!muted,!paused,!reviewOnly,!busy,!pending,!hasContext,pinned.isEmpty,
+              draft.isEmpty,voiceBacklog.isEmpty,defaults.bool(forKey:"allowComputerUseApps"),
+              let launch=callLaunch,launch.accepts(quickID,running:quickRunning,
+                  front:NSWorkspace.shared.frontmostApplication?.bundleIdentifier,now:ProcessInfo.processInfo.systemUptime),
+              Self.webHandlers.contains(launch.bundle),let url=spokenSite(text) else{return false}
+        callLaunch=nil
+        let step=Quick.site(launch.bundle,url)
+        let goal=question+" → "+text
+        activity=["goal":goal,"target":url.host ?? "","outcome":"pending"]
+        if quickRunning {
+            quickQueue.append(step);setupCandidate.append(step);question=goal
+            nativeDecision=nil
+        } else {_=enqueueQuick([step],goal)}
+        return true
     }
 }

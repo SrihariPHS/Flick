@@ -63,6 +63,8 @@ class Agent:ObservableObject {
     @Published var quickRunning=false
     var quickID=0,quickQueue=[Quick](),quickTarget:String?
     var voiceBacklog=[String]()
+    var callLaunch:CallLaunch?
+    var pendingSpeech:String?
     @Published var inline=false
     var preparedURLs=[String:URL]()
     var setupCandidate=[Quick]()
@@ -147,7 +149,7 @@ class Agent:ObservableObject {
     let engine=AVAudioEngine()
     var recording=0
     func boot(connect:Bool=false){
-        inkAllowed=false;cancelProgressCheck();accessID=nil;accessMessage="";generation+=1;steerable=false;pending=false
+        pendingSpeech=nil;inkAllowed=false;cancelProgressCheck();accessID=nil;accessMessage="";generation+=1;steerable=false;pending=false
         let id=generation
         if let p=process,p.isRunning { kill(-p.processIdentifier,SIGTERM);p.terminate() }
         process=nil;input=nil
@@ -198,7 +200,7 @@ class Agent:ObservableObject {
                         }
                         if let enabled=d["steerable"] as? Bool {self.steerable=enabled;if enabled {self.drainSpeech()}}
                         if d["steered"] != nil {
-                            self.pending=false
+                            self.pending=false;self.pendingSpeech=nil
                             self.updates+="\nCorrection: "+self.draft
                             self.history=String((self.history+"\nUser update: "+self.draft).suffix(8000))
                             self.draft="";self.detach()
@@ -207,7 +209,7 @@ class Agent:ObservableObject {
                             if self.autoTuck && self.busy {controller.hide(keepVoice:true)}
                             DispatchQueue.main.asyncAfter(deadline:.now()+1.8){if self.hint=="Context added" {self.hint=""}}
                         }
-                        if d["rejected"] != nil {self.pending=false;self.hint="Not added. Send your draft as a follow-up."}
+                        if d["rejected"] != nil {self.rejectUpdate()}
                         if d["ready"] != nil { self.ready=true }
                         if let s=d["status"] as? String {self.expectProgress(after:d["tool"] != nil ? 30:45);self.status=s;self.event(s);if d["tool"] != nil {self.hadTool=true;self.lastTool=Date()
                         }}
@@ -249,6 +251,7 @@ class Agent:ObservableObject {
         if busy {voiceBacklog=[];hush();boot();cleanImages();answer="Stopped.";outcome="stopped";record("stopped");event("Stopped");history=String((history+"\nTask interrupted. Check current state before resuming.").suffix(8000));saveRecent();return}
         let text=draft.trimmingCharacters(in:.whitespacesAndNewlines)
         guard ready,!text.isEmpty || hasContext else{return}
+        if !modelOnly {callLaunch=nil}
         if !modelOnly && !hasContext && pinned.isEmpty && !reviewOnly && intercept(text) {return}
         if !modelOnly && !text.isEmpty && runQuick(text) {draft="";return}
         if input==nil {boot(connect:true)}
@@ -525,7 +528,7 @@ class Controller:NSObject,NSApplicationDelegate {
         if a.paused {a.clearCheckpoint()}
         a.stopVoice();if a.busy {stop()};dismissActivity()
     }
-    @objc func stop(){a.voiceBacklog=[];if a.quickRunning {a.stopQuick();return};if a.busy {a.send();if !a.conversation {dismissActivity()}}}
+    @objc func stop(){a.clearCallContext();a.voiceBacklog=[];if a.quickRunning {a.stopQuick();return};if a.busy {a.send();if !a.conversation {dismissActivity()}}}
 
     var hot:EventHotKeyRef?
     func applicationDidFinishLaunching(_ n:Notification){

@@ -13,6 +13,44 @@ import SwiftUI
   }
   let a=controller.a
   do {
+    let call=Agent();call.conversation=true;call.ready=true
+    defaults.set(true,forKey:"allowComputerUseApps")
+    let safari="com.apple.Safari"
+    let launch=CallLaunch(bundle:safari,id:9,completed:100)
+    precondition(launch.accepts(9,running:false,front:safari,now:101))
+    precondition(!launch.accepts(9,running:false,front:safari,now:113))
+    precondition(!launch.accepts(9,running:false,front:"com.apple.finder",now:101))
+    precondition(!launch.accepts(10,running:false,front:safari,now:101))
+    call.quickRunning=true;call.quickID=9;call.question="Open Safari"
+    call.setupCandidate=[.open("safari")]
+    call.callLaunch=CallLaunch(bundle:safari,id:9)
+    for phrase in ["Don't open YouTube","YouTube and share it","Is YouTube open?","find a video","delete it"] {
+        precondition(!call.continueLaunch(phrase))
+    }
+    call.finishPhrase("YouTube.")
+    precondition(call.quickQueue==[.site(safari,URL(string:"https://www.youtube.com/")!)])
+    precondition(call.voiceBacklog.isEmpty && call.callLaunch==nil && call.question.contains("YouTube"))
+    call.finishPhrase("Find a video about how glaciers move")
+    call.finishPhrase("Actually, make it about Iceland")
+    precondition(call.voiceBacklog.count==2)
+    call.quickRunning=false;call.input=Pipe()
+    call.drainSpeech()
+    precondition(call.busy && call.question=="Find a video about how glaciers move\nActually, make it about Iceland")
+    let bytes=call.input!.fileHandleForReading.availableData
+    let request=try! JSONSerialization.jsonObject(with:bytes) as! [String:Any]
+    precondition((request["activity"] as? [String:String])?["target"]=="www.youtube.com")
+    call.busy=false;call.cancelProgressCheck()
+    precondition(call.spokenLaunch("open safari, github")?.1.host=="github.com")
+    precondition(call.spokenLaunch("open safari example.org")?.1.host=="example.org")
+    precondition(call.spokenLaunch("open calculator youtube")==nil)
+    precondition(call.spokenLaunch("open safari and then delete it")==nil)
+    call.callLaunch=CallLaunch(bundle:safari,id:9)
+    call.handleVoice("stop")
+    precondition(call.callLaunch==nil)
+    defaults.removeObject(forKey:"allowComputerUseApps")
+    call.clearRecent()
+  }
+  do {
     let x=Agent();x.conversation=true;x.paused=true;x.checkpoint="Existing task"
     x.deliver("Add more detail")
     precondition(!controller.shown && x.draft=="Add more detail" && x.checkpoint=="Existing task")
@@ -271,7 +309,12 @@ import SwiftUI
   a.handleVoice("Sort by size")
   precondition(a.voiceBacklog==["Use the other window","Sort by size"])
   a.steerable=true;a.drainSpeech()
-  precondition(a.pending && a.draft=="Use the other window" && a.voiceBacklog==["Sort by size"])
+  precondition(a.pending && a.draft=="Use the other window\nSort by size" && a.voiceBacklog.isEmpty)
+  a.rejectUpdate()
+  precondition(!a.pending && !a.steerable && a.draft.isEmpty && a.voiceBacklog==["Use the other window\nSort by size"])
+  a.busy=false;a.drainSpeech()
+  precondition(a.busy && a.question=="Use the other window\nSort by size" && a.voiceBacklog.isEmpty)
+  a.cancelProgressCheck()
   a.pending=false;a.draft="";a.voiceBacklog=[]
   a.busy=false;a.handleVoice("Mute");precondition(a.muted)
   a.muted=false;a.mode="Dictating";a.handleVoice("A test sentence");precondition(a.draft=="A test sentence" && !a.busy)

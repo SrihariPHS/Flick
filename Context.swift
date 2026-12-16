@@ -58,7 +58,7 @@ extension Agent {
         }
         guard canSubmit else{return}
         if !busy {send();return}
-        let obj:[String:Any]=["steer":true,"text":requestText,"image":imageURL?.path ?? ""]
+        let obj:[String:Any]=["steer":true,"voice":conversation,"text":requestText,"image":imageURL?.path ?? ""]
         do {
             pending=true;hint="Adding context…"
             try input?.fileHandleForWriting.write(contentsOf:JSONSerialization.data(withJSONObject:obj)+Data([10]))

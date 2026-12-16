@@ -101,3 +101,20 @@ class EvidenceTests(unittest.TestCase):
             plan,result=agent.resolve(raw,dict(text='Try again'),self.trace)
             self.assertEqual(plan['risk'],'uncertain')
             self.assertEqual(result['outcome'],'partial')
+
+    def test_voice_correction_preserves_answer_without_authorizing_native_actions(self):
+        data={k:'' for k in agent.TURN['properties']}
+        data.update(route='answer',basis='none',risk='reversible',placement='none',result='done',reply='Buenos días')
+        q=dict(text='Translate this',voice=True)
+        plan,result=agent.resolve(json.dumps(data),q,self.trace,steered=True)
+        self.assertEqual(result['outcome'],'reply')
+        self.assertEqual(plan['risk'],'uncertain')
+        for route in ['preference','windows','computer']:
+            data['route']=route
+            plan,result=agent.resolve(json.dumps(data),q,self.trace,steered=True)
+            self.assertEqual(plan['route'],'computer')
+            self.assertNotIn(result['outcome'],['planned','reply'])
+        self.trace.write_text('{"tool":"act","observation":false}\n')
+        data['route']='answer'
+        plan,result=agent.resolve(json.dumps(data),q,self.trace,steered=True)
+        self.assertNotEqual(result['outcome'],'reply')

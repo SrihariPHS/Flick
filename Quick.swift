@@ -172,7 +172,11 @@ extension Agent {
             activity=["goal":text,"target":url.host ?? "","outcome":"pending"]
             return enqueueQuick([action],text)
         }
-        guard let action=Quick.exactLaunch(text),case .open(let name)=action else{return false}
+        if conversation,let pair=spokenLaunch(command) {
+            activity=["goal":text,"target":pair.1.host ?? "","outcome":"pending"]
+            return enqueueQuick([.site(pair.0,pair.1)],text)
+        }
+        guard let action=Quick.exactLaunch(conversation ? command:text),case .open(let name)=action else{return false}
         activity=["goal":text,"target":name,"outcome":"pending"]
         return enqueueQuick([action],text)
     }
@@ -195,6 +199,10 @@ extension Agent {
         quickQueue.append(contentsOf:actions)
         if !quickRunning {
             quickRunning=true;quickID+=1;setupCandidate=actions
+            callLaunch=nil
+            if conversation,actions.count==1,case .open(let name)=actions[0],let bundle=Quick.bundle(name) {
+                callLaunch=CallLaunch(bundle:bundle,id:quickID)
+            }
             prepareLaunches(Array(actions.dropFirst()))
             question=text;started=Date();answer="";outcome="";failed=false;unread=false;trail=[]
             if controller.shown {controller.hide()}
@@ -204,7 +212,7 @@ extension Agent {
         return true
     }
     func stopQuick(){
-        nativeDecision=nil;activity["outcome"]="stopped";preparedURLs.removeAll();quickID+=1;quickQueue=[];quickRunning=false;quickTarget=nil;outcome="stopped";answer="Stopped.";controller.finished()
+        clearCallContext();nativeDecision=nil;activity["outcome"]="stopped";preparedURLs.removeAll();quickID+=1;quickQueue=[];quickRunning=false;quickTarget=nil;outcome="stopped";answer="Stopped.";controller.finished()
     }
     func advanceQuick(_ id:Int){
         guard id==quickID else{return}
@@ -215,9 +223,16 @@ extension Agent {
                 send(modelOnly:true);return
             }
             rememberSetup(setupCandidate);preparedURLs.removeAll()
+            if callLaunch?.id==id {callLaunch?.completed=ProcessInfo.processInfo.systemUptime}
             quickRunning=false;quickTarget=nil
             answer=trail.joined(separator:". ")+"."
-            outcome=nativeDecision != nil || (setupCandidate.count==1 && setupCandidate.first.map{switch $0 {case .open,.site:return true;default:return false}}==true) ? "verified":"reported"
+            let verifiedLaunch:Bool
+            switch setupCandidate.last {
+            case .site:verifiedLaunch=activity["siteHost"] != nil
+            case .open:verifiedLaunch=setupCandidate.count==1
+            default:verifiedLaunch=false
+            }
+            outcome=nativeDecision != nil || verifiedLaunch ? "verified":"reported"
             setupCandidate=[];activity["outcome"]=outcome;activity["lastResult"]=answer;activity["remaining"]=""
             if let plan=nativeDecision {learnDecision(plan);nativeDecision=nil}
             unread=true;record(outcome)
@@ -239,7 +254,7 @@ extension Agent {
         }
         func block(_ reason:String){
             guard self.quickID==id else{return}
-            self.nativeDecision=nil;self.activity["remaining"]=reason;self.preparedURLs.removeAll()
+            self.callLaunch=nil;self.nativeDecision=nil;self.activity["remaining"]=reason;self.preparedURLs.removeAll()
             self.quickRunning=false;self.quickQueue=[];self.quickTarget=nil;self.answer=(self.trail+[reason]).joined(separator:". ")
             let mayRecover:Bool
             switch action {
@@ -512,7 +527,8 @@ extension Agent {
     }
     func drainSpeech(){
         guard conversation,!muted,!quickRunning,!pending,ready,draft.isEmpty,!voiceBacklog.isEmpty,(!busy || steerable) else{return}
-        let next=voiceBacklog.removeFirst()
+        let next=voiceBacklog.joined(separator:"\n")
+        voiceBacklog=[]
         deliver(next)
     }
 }
