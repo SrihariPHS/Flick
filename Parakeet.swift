@@ -1,0 +1,160 @@
+import Foundation
+import AVFoundation
+
+// One serial queue owns both models, the detector's rolling state and the audio converter.
+final class Parakeet {
+    private var decoder:OpaquePointer?
+    private var detector:OpaquePointer?
+    private var vadModel:OpaquePointer?
+    private var pending=[Float](), phrase=[Float]()
+    private var voiced=0, quiet=0
+    var partial:((String)->Void)?
+    private var lastPreview=0
+    private var streaming=false,streamFailed=false
+    private var previous=""
+    private var finalText:String?
+    private func preview(_ final:Bool){
+        guard let decoder,large,partial != nil,!streamFailed else{return}
+        if !streaming {
+            var run=transcribe_run_params();transcribe_run_params_init(&run)
+            var config=transcribe_stream_params();transcribe_stream_params_init(&config)
+            var ext=transcribe_parakeet_buffered_stream_ext();transcribe_parakeet_buffered_stream_ext_init(&ext)
+            ext.chunk_ms=560;ext.right_ms=160
+            let result=withUnsafePointer(to:&ext){ptr in
+                config.family=UnsafeRawPointer(ptr).assumingMemoryBound(to:transcribe_ext.self)
+                return "en".withCString{run.language=$0;return transcribe_stream_begin(decoder,&run,&config)}
+            }
+            guard result.rawValue==0 else{streamFailed=true;return}
+            streaming=true
+        }
+        if final {
+            var update=transcribe_stream_update();transcribe_stream_update_init(&update)
+            let count=phrase.count-lastPreview
+            let ok=count==0 || phrase.withUnsafeBufferPointer{transcribe_stream_feed(decoder,$0.baseAddress!+lastPreview,Int32(count),&update)}.rawValue==0
+            if ok && transcribe_stream_finalize(decoder,&update).rawValue==0 {
+                finalText=transcribe_full_text(decoder).map{String(cString:$0).trimmingCharacters(in:.whitespacesAndNewlines)}
+            }
+            transcribe_stream_reset(decoder);streaming=false;previous="";return
+        }
+        let n=phrase.count-lastPreview
+        guard n>=2048 else{return}
+        var update=transcribe_stream_update();transcribe_stream_update_init(&update)
+        let result=phrase.withUnsafeBufferPointer{transcribe_stream_feed(decoder,$0.baseAddress!+lastPreview,Int32(n),&update)}
+        lastPreview=phrase.count
+        guard result.rawValue==0 else {transcribe_stream_reset(decoder);streaming=false;streamFailed=true;return}
+        let text=(transcribe_full_text(decoder).map{String(cString:$0)} ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
+        if !text.isEmpty && text != previous {previous=text;partial?(text)}
+    }
+    var began:()->Void = {}
+    var decoded:(String)->Void = {_ in}
+    var fault:(String)->Void = {_ in}
+    private var converter:AVAudioConverter?
+    private let mono=AVAudioFormat(standardFormatWithSampleRate:16000,channels:1)!
+    private var large=false
+    private var modelPath:String? {
+        let name=large ? "parakeet-unified-en-0.6b":"parakeet-tdt_ctc-110m"
+        let root=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache/huggingface/hub/models--handy-computer--\(name)-gguf/snapshots")
+        let subdirs=(try? FileManager.default.contentsOfDirectory(at:root,includingPropertiesForKeys:nil)) ?? []
+        return subdirs.map{$0.appendingPathComponent("\(name)-Q8_0.gguf").path}.first{FileManager.default.isReadableFile(atPath:$0)}
+    }
+    func load(useLarge:Bool=false) throws {
+        if large != useLarge {
+            if let decoder {transcribe_session_free(decoder);self.decoder=nil}
+            large=useLarge
+        }
+        guard let path=modelPath else {throw failure("Install the selected Parakeet model in Handy.")}
+        var load=transcribe_model_load_params()
+        transcribe_model_load_params_init(&load)
+        load.backend=TRANSCRIBE_BACKEND_CPU
+        var params=transcribe_session_params()
+        transcribe_session_params_init(&params);params.n_threads=4
+        if decoder==nil {
+            let rc=transcribe_open(path,&load,&params,&decoder)
+            guard rc.rawValue==0 else {throw failure("Couldn’t load Parakeet (\(rc.rawValue)).")}
+        }
+        if vadModel==nil {
+            let vad="/Applications/Handy.app/Contents/Resources/resources/models/silero-vad-v6.2-F32.gguf"
+            guard transcribe_model_load_file(vad,&load,&vadModel).rawValue==0 else {throw failure("Handy’s Silero speech detector is missing.")}
+        }
+        if detector==nil {
+            var config=transcribe_vad_session_params()
+            transcribe_vad_session_params_init(&config);config.n_threads=1
+            guard transcribe_vad_session_init(vadModel,&config,&detector).rawValue==0 else {throw failure("Couldn’t start speech detection.")}
+        }
+        reset()
+    }
+    private func failure(_ text:String)->NSError {NSError(domain:"FlickSpeech",code:1,userInfo:[NSLocalizedDescriptionKey:text])}
+    func reset(){
+        if let decoder,streaming {transcribe_stream_reset(decoder)}
+        streaming=false;streamFailed=false;previous=""
+        if let detector {transcribe_vad_stream_reset(detector)}
+        pending=[];phrase=[];lastPreview=0;quiet=0;voiced=0;converter=nil
+    }
+    deinit {
+        if let detector {transcribe_vad_session_free(detector)}
+        if let vadModel {transcribe_model_free(vadModel)}
+        if let decoder {transcribe_session_free(decoder)}
+    }
+    func accept(_ audio:AVAudioPCMBuffer) {
+        if converter?.inputFormat != audio.format {converter=AVAudioConverter(from:audio.format,to:mono)}
+        let capacity=AVAudioFrameCount(ceil(Double(audio.frameLength)*16000/audio.format.sampleRate))+32
+        guard let converter,let output=AVAudioPCMBuffer(pcmFormat:mono,frameCapacity:capacity) else {fault("Unsupported microphone format.");return}
+        var given=false
+        var error:NSError?
+        converter.convert(to:output,error:&error){_,status in
+            if given {status.pointee = .noDataNow;return nil}
+            given=true;status.pointee = .haveData;return audio
+        }
+        if let error {fault(error.localizedDescription);return}
+        if let data=output.floatChannelData?[0] {feed(Array(UnsafeBufferPointer(start:data,count:Int(output.frameLength))))}
+    }
+    func finishPending()->String? {
+        guard voiced>=5,detector != nil else{return nil}
+        var result:String?
+        let original=decoded
+        decoded={if !$0.isEmpty {result=$0}}
+        feed(Array(repeating:0,count:16000))
+        decoded=original
+        return result
+    }
+    func feed(_ samples:[Float]){
+        pending.append(contentsOf:samples)
+        var offset=0
+        while pending.count-offset>=512 {
+            let block=Array(pending[offset..<(offset+512)]);offset+=512
+            guard transcribe_vad_stream_feed(detector,block,512).rawValue==0,let probability=transcribe_vad_probs(detector) else {fault("Speech detection interrupted.");return}
+            phrase.append(contentsOf:block)
+            if probability.pointee > (voiced>2 ? 0.35:0.62) {
+                voiced+=1;quiet=0
+                if voiced==5 {began()}
+            } else {quiet+=1}
+            if voiced<5 {
+                if quiet>=3 {voiced=0}
+                if phrase.count>8192 {phrase.removeFirst(phrase.count-8192)}
+                continue
+            }
+            let final=quiet>=14 || phrase.count>=16000*40
+            finalText=nil
+            preview(final)
+            if final,let text=finalText,!text.isEmpty {
+                phrase=[];voiced=0;quiet=0;lastPreview=0;finalText=nil
+                decoded(text);continue
+            }
+            if final || ((!large || streamFailed) && partial != nil && phrase.count-lastPreview >= (large ? (lastPreview==0 ? 14800:24000):11200) && quiet<6) {
+                lastPreview=phrase.count
+                var params=transcribe_run_params()
+                transcribe_run_params_init(&params)
+                let samples=final ? phrase:Array(phrase.suffix(96000))
+                let result="en".withCString {lang in
+                    params.language=lang
+                    return transcribe_run(decoder,samples,Int32(samples.count),&params)
+                }
+                if final {phrase=[];voiced=0;quiet=0;lastPreview=0}
+                guard result.rawValue==0 else {fault("Transcription failed.");return}
+                let text=(transcribe_full_text(decoder).map{String(cString:$0)} ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
+                if final {decoded(text)} else if !text.isEmpty {partial?(text)}
+            }
+        }
+        pending.removeFirst(offset)
+    }
+}

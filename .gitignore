@@ -1,0 +1,13 @@
+.DS_Store
+__pycache__/
+*.pyc
+*.app/
+*.log
+.env*
+dist/
+runtime/build/
+runtime/transcribe-cpp-sys-*/
+*.gguf
+*.wav
+*.m4a
+models.json

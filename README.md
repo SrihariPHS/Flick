@@ -1,0 +1,58 @@
+# Flick
+
+**Very early developer preview · macOS · Apple silicon**
+
+Flick is a small voice and text companion for controlling your Mac. Start a call, ask it to do something, and keep talking while it works. A floating pill shows progress and lets you add context, pause or stop. Replies appear as text.
+
+This is experimental software that can interact with real apps. Expect recognition errors, slow turns and occasional incorrect success reports. Start with reversible tasks and check the result yourself.
+
+## Build from source
+
+You need macOS 26 or newer on Apple silicon, current Xcode Command Line Tools with the macOS 26 SDK or newer, CMake, and a signed-in Codex CLI. The bridge runs with `/usr/bin/python3`. Install the CLI in a standard Homebrew location or `~/.local/bin`. Your account and model need access to computer-use tools for desktop actions.
+
+```sh
+git clone https://github.com/SrihariPHS/Flick.git
+cd Flick
+./setup.sh
+open ~/Applications/Flick.app
+```
+
+Setup downloads the pinned transcribe-cpp-sys 0.4.2 source archive from crates.io, checks its SHA-256, builds it locally, then compiles and ad-hoc signs Flick. See the runtime's LICENSE and THIRD-PARTY-LICENSES.md in the extracted folder. Rebuild with `./build.sh` after Swift or bridge changes. Quit Flick before replacing it. Set `FLICK_DEST` to choose another app path.
+
+## First run
+
+- **⌘ →** opens the text composer. Try “Open Calculator.”
+- **⌘ .** starts or ends a voice call. Wait for Listening. Mute pauses microphone input. Use the pill to add a typed follow-up during a task.
+- **Escape** dismisses the composer. Use Stop to cancel work.
+
+For voice, install Handy at `/Applications/Handy.app` and download Parakeet Unified English 0.6B Q8_0 or Parakeet TDT-CTC 110M Q8_0 in Handy. Flick reads the GGUF from Handy's Hugging Face cache and Silero VAD v6.2 from Handy's app bundle. Select the matching model in Flick. These paths are version-dependent. Text works without Handy.
+
+Grant microphone permission for calls and Accessibility for window control in System Settings → Privacy & Security. Your computer-use provider may also request screen recording or app-specific access. Rebuilding an ad-hoc signed app can require granting access again.
+
+## Bring your own model
+
+Flick uses your own CLI sign-in and usage allowance. It starts Codex app-server and inherits the CLI's default model. No model weights, credentials or subscription are included. To override the model, create `~/Library/Application Support/Flick/models.json` and restart Flick. For example, if your account supports these settings,
+
+```json
+{
+  "model": "gpt-6-luna",
+  "serviceTier": "priority",
+  "claude": "sonnet"
+}
+```
+
+All keys are optional. Remove unsupported tier or model settings. For the experimental Claude route, install and sign in to the Claude CLI and install a compatible cu-core executable named `cu` with MCP support. Codex is still required to initialize the bridge. Arbitrary HTTP endpoints are not supported.
+
+## What runs where
+
+Swift handles hotkeys, local speech recognition, memory, app launches and quit requests. Other desktop actions go to the model through Codex computer use or the optional cu-core MCP server. A simple launch can run while the model is working. Multi-step tasks may take tens of seconds.
+
+Speech recognition runs locally. Transcripts, attached content, relevant memory and computer-use observations can go to the selected provider. Local history and memory live in `~/Library/Application Support/Flick`. Private mode skips Flick's local history and memory. It does not change provider retention. Observe-only is a prompt instruction, not an OS permission boundary. Keep automatic approvals off unless you understand the scope. Avoid sensitive apps and unattended use.
+
+## Development
+
+Run `./test/agent-test.sh` after setup to check routing, decoded speech, persistence and follow-ups. This is a local regression suite. It does not validate a live microphone or provider account.
+
+The app uses SwiftUI and AppKit. Start with `Flick.swift` for the panel and lifecycle, `Voice.swift` and `Parakeet.swift` for speech, `Quick.swift` for local app routing, and `bridge.py` for provider integration.
+
+MIT licensed. External tools, models and dependencies retain their own terms.

@@ -1,0 +1,583 @@
+import Combine
+import SwiftUI
+import AppKit
+import Carbon
+import AVFoundation
+
+let levels = ["low","medium","high","xhigh","max"]
+let names = ["Low","Medium","High","Extra high","Max"]
+let defaults = UserDefaults.standard
+class Panel:NSPanel { override var canBecomeKey:Bool { true } }
+class Agent:ObservableObject {
+    @Published var draft=""; @Published var answer=""; @Published var question=""; @Published var status=""; @Published var focus=""
+    @Published var busy=false; @Published var listening=false; @Published var ready=false; @Published var settings=false
+    @Published var effort=defaults.double(forKey:"effort") { didSet { defaults.set(effort,forKey:"effort") } }
+    @Published var notes=defaults.string(forKey:"notes") ?? "" { didSet { defaults.set(notes,forKey:"notes") } }
+    @Published var claude=false
+    @Published var ticket=0
+    @Published var conversation=false
+    @Published var preparing=false
+    @Published var failed=false
+    @Published var level=0.0
+    @Published var muted=false
+    @Published var callStarted=Date()
+    @Published var book=Book()
+    @Published var project=""
+    @Published var pinned=""
+    @Published var lastLearned:UUID?
+    @Published var queue=[String]()
+    @Published var trail=[String]()
+    @Published var privateMode=false
+    @Published var reviewOnly=false
+    @Published var adaptive=defaults.object(forKey:"adaptive") as? Bool ?? true {didSet{defaults.set(adaptive,forKey:"adaptive")}}
+    @Published var pointing=true
+    @Published var yieldControl=defaults.bool(forKey:"yieldControl") {didSet{defaults.set(yieldControl,forKey:"yieldControl")}}
+    @Published var paused=false
+    @Published var checkpoint=""
+    @Published var watchURL:URL?
+    @Published var watchNotice=false
+    @Published var mode="Talk"
+    @Published var held=""
+    @Published var waitingPhrase=""
+    var phraseTimer:Timer?
+    var pointer=CGPoint.zero
+    var watchStamp=""
+    var bookLocked=false
+    var hadTool=false
+    var firstApp=""
+    var lastTool=Date.distantPast
+    var permissionID:Int?
+    @Published var outcome=""
+    @Published var unread=false
+    @Published var lessons=defaults.stringArray(forKey:"lessons") ?? [] {
+        didSet {defaults.set(lessons,forKey:"lessons")}
+    }
+    @Published var learn=defaults.object(forKey:"learn") as? Bool ?? true {
+        didSet {defaults.set(learn,forKey:"learn")}
+    }
+    var panelHeight:CGFloat=97
+    @Published var hearing=false
+    var recognizer=Parakeet()
+    let speechQueue=DispatchQueue(label:"Flick.Parakeet",qos:.userInitiated)
+    var tapInstalled=false
+    var lastBuffer=Date(),lastSignal=Date()
+    @Published var quickRunning=false
+    var quickID=0,quickQueue=[Quick](),quickTarget:String?
+    var voiceBacklog=[String]()
+    @Published var inline=false
+    var earlyApp:String?
+    var phraseStarted=Date.distantPast
+    @Published var earlyOpen=defaults.object(forKey:"earlyOpen") as? Bool ?? true {didSet{defaults.set(earlyOpen,forKey:"earlyOpen")}}
+    @Published var largeSpeech=defaults.object(forKey:"largeSpeech") as? Bool ?? true{didSet{defaults.set(largeSpeech,forKey:"largeSpeech")}}
+    @Published var caption=""
+    @Published var micWarning=""
+    var micTest=false
+    var bufferCount=0
+    var maximumLevel=0.0
+    var updates=""
+    @Published var replyText=""
+    var replyID=0
+    var openedSite=false
+    @Published var pillVisible=false
+    @Published var started=Date()
+    @Published var presented=false
+    @Published var autoTuck=defaults.object(forKey:"autoTuck") as? Bool ?? true {didSet{defaults.set(autoTuck,forKey:"autoTuck")}}
+    @Published var imageURL:URL?
+    @Published var excerpt=""
+    @Published var hint=""
+    @Published var attachmentName=""
+    @Published var accessMessage=""
+    var accessID:Any?
+    func answerAccess(_ allow:Bool){
+        guard let request=accessID,let input else{return}
+        accessID=nil;accessMessage=""
+        do {
+            let response:[String:Any]=["accessID":request,"allow":allow]
+            try input.fileHandleForWriting.write(contentsOf:JSONSerialization.data(withJSONObject:response)+Data([10]))
+        } catch {boot()}
+    }
+    @Published var pending=false
+    @Published var steerable=false
+    var tempImages=[URL]()
+    var icon:NSImage?
+    @Published var remember=defaults.object(forKey:"rememberRecent") as? Bool ?? true {
+        didSet {
+            defaults.set(remember,forKey:"rememberRecent")
+            if remember {saveRecent()} else {
+                clearRecent();book.entries=[];book.checkpoint="";book.target="";saveBook()
+                let other=cache.deletingLastPathComponent().appendingPathComponent(claude ? "luna-recent.json":"sonnet-recent.json")
+                if FileManager.default.fileExists(atPath:other.path) {do {try FileManager.default.removeItem(at:other)} catch {hint="Couldn’t remove the saved chat."}}
+            }
+        }
+    }
+    var history="", process:Process?, input:Pipe?, generation=0
+    let engine=AVAudioEngine()
+    var recording=0
+    func boot(connect:Bool=false){
+        accessID=nil;accessMessage="";generation+=1;steerable=false;pending=false
+        let id=generation
+        if let p=process,p.isRunning { kill(-p.processIdentifier,SIGTERM);p.terminate() }
+        process=nil;input=nil
+        ready=true;busy=false;failed=false
+        guard connect else{return}
+        let p=Process(),i=Pipe(),o=Pipe()
+        process=p;input=i
+        let home=NSHomeDirectory()
+        let work=URL(fileURLWithPath:home+"/Library/Application Support/Flick")
+        try? FileManager.default.createDirectory(at:work,withIntermediateDirectories:true)
+        p.currentDirectoryURL=work
+        p.executableURL=URL(fileURLWithPath:"/usr/bin/python3")
+        p.arguments=[Bundle.main.path(forResource:"bridge",ofType:"py")!]
+        p.environment=["PATH":home+"/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin","HOME":home,"USER":NSUserName(),"LANG":"en_US.UTF-8","TMPDIR":NSTemporaryDirectory()]
+        p.standardInput=i;p.standardOutput=o;p.standardError=FileHandle.nullDevice
+        do {try p.run()} catch {answer=error.localizedDescription;return}
+        DispatchQueue.global().async {
+            var buffer=Data()
+            while true {
+                let data=o.fileHandleForReading.availableData
+                if data.isEmpty {break}
+                buffer.append(data)
+                while let n=buffer.firstIndex(of:10){
+                    let line=buffer.prefix(upTo:n)
+                    buffer.removeSubrange(...n)
+                    guard let d=try? JSONSerialization.jsonObject(with:line) as? [String:Any] else {continue}
+                    DispatchQueue.main.async {
+                        guard self.generation==id else{return}
+                        if let message=d["accessMessage"] as? String,let request=d["accessID"] {
+                            self.accessID=request
+                            if UserDefaults.standard.bool(forKey:"allowComputerUseApps") {
+                                self.answerAccess(true);return
+                            }
+                            self.accessMessage=message
+                            if controller.shown {controller.hide()}
+                            controller.presentActivity()
+                        }
+                        if let enabled=d["steerable"] as? Bool {self.steerable=enabled;if enabled {self.drainSpeech()}}
+                        if d["steered"] != nil {
+                            self.pending=false
+                            self.updates+="\nCorrection: "+self.draft;self.learnFrom(self.draft)
+                            self.history=String((self.history+"\nUser update: "+self.draft).suffix(8000))
+                            self.draft="";self.detach()
+                            self.hint="Context added"
+                            self.drainSpeech()
+                            if self.autoTuck && self.busy {controller.hide(keepVoice:true)}
+                            DispatchQueue.main.asyncAfter(deadline:.now()+1.8){if self.hint=="Context added" {self.hint=""}}
+                        }
+                        if d["rejected"] != nil {self.pending=false;self.hint="Not added. Send your draft as a follow-up."}
+                        if d["ready"] != nil { self.ready=true }
+                        if let s=d["status"] as? String {self.status=s;self.event(s);if d["tool"] != nil {self.hadTool=true;self.lastTool=Date()
+                        }}
+                        if let s=d["part"] as? String {self.answer=s;if self.conversation && !self.hadTool {self.showReply(s)}}
+                        if let s=(d["done"] ?? d["error"]) as? String {
+                            self.accessID=nil;self.accessMessage="";self.answer=s; self.busy=false;self.steerable=false;self.cleanImages()
+                            self.failed=d["error"] != nil || (d["failed"] as? Bool == true)
+                            self.outcome=d["outcome"] as? String ?? "reply"
+                            self.finishCheck()
+                            self.learnDestination()
+                            self.record(self.failed ? "error":self.outcome)
+                            self.unread=true
+                            controller.finished()
+                            if self.conversation {self.showReply(s)}
+                            self.history=String((self.history+"\nAssistant: "+s).suffix(8000))
+                            self.saveRecent();self.drainSpeech()
+                        }
+                    }
+                }
+            }
+            DispatchQueue.main.async {if self.generation==id { self.input=nil;self.process=nil;self.ready=true;self.busy=false;self.failed=true;self.stopVoice();if self.answer.isEmpty {self.answer="Disconnected. Start a new chat to retry."} }}
+        }
+    }
+    func reset(){
+        clearCheckpoint();pinned="";queue=[];trail=[];held="";unread=false;outcome="";stopVoice();detach();cleanImages();clearRecent();history="";answer="";question="";draft="";settings=false;boot();ticket+=1
+    }
+    func send(modelOnly:Bool=false){
+        if busy {voiceBacklog=[];hush();boot();cleanImages();answer="Stopped.";outcome="stopped";record("stopped");event("Stopped");history=String((history+"\nTask interrupted. Check current state before resuming.").suffix(8000));saveRecent();return}
+        let text=draft.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard ready,!text.isEmpty || hasContext else{return}
+        if intercept(text) {return}
+        if !modelOnly && !text.isEmpty && runQuick(text) {draft="";return}
+        if input==nil {boot(connect:true)}
+        guard process?.isRunning==true || (process==nil && input != nil) else {input=nil;answer="Couldn’t start the agent.";failed=true;return}
+        let payload=requestText
+        if paused {clearCheckpoint()}
+        lastTool = .distantPast;updates="";trail=[];hadTool=false;started=Date();firstApp=NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
+        learnFrom(text)
+        event("Thinking")
+        unread=false;outcome="";failed=false;settings=false;question=text.isEmpty ? attachmentName:text;draft="";answer="";busy=true;status="Thinking"
+        let obj:[String:Any]=["voice":conversation,"text":payload,"image":imageURL?.path ?? "","focus":focus,"effort":levels[Int(effort)],"notes":memoryText,"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history]
+        do {
+            let bytes=try JSONSerialization.data(withJSONObject:obj)+Data([10])
+            if let pipe=input,process != nil {
+                let ticket=generation
+                DispatchQueue.global().async {
+                    do {try pipe.fileHandleForWriting.write(contentsOf:bytes)}
+                    catch {DispatchQueue.main.async {if self.generation==ticket {self.boot();self.voiceFailure(error.localizedDescription)}}}
+                }
+            } else {try input?.fileHandleForWriting.write(contentsOf:bytes)}
+            history=String((history+"\nUser: "+question).suffix(8000));saveRecent();detach()}
+        catch {busy=false;voiceFailure(error.localizedDescription)}
+    }
+
+}
+struct Tap:ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) var reduce
+    func makeBody(configuration c:Configuration)->some View {
+        c.label.contentShape(Rectangle()).scaleEffect(c.isPressed && !reduce ? 0.9 : 1).opacity(c.isPressed ? 0.68 : 1).animation(reduce ? nil : .spring(duration:0.23,bounce:0.23),value:c.isPressed)
+    }
+}
+struct Bar:View {
+    @ObservedObject var a:Agent
+    @FocusState var typing:Bool
+    @Environment(\.accessibilityReduceMotion) var reduce
+    @State var oldNotes=""
+    @State var height:CGFloat=97
+    @AppStorage("allowComputerUseApps") var allowApps=false
+    @State var expanded=false
+    @State var revealed=false
+    var body:some View {
+        VStack(spacing:12){
+            if expanded {
+                VStack(alignment:.leading,spacing:9){
+                    Picker("Agent",selection:$a.claude){
+                        Text("Codex").tag(false)
+                        Text("Claude · cu-core").tag(true)
+                    }.pickerStyle(.segmented).disabled(a.busy || a.hasContext).onChange(of:a.claude){_,_ in a.recall();a.boot()}
+                    if !a.claude {
+                        HStack{ Text("Thinking");Slider(value:$a.effort,in:0...4,step:1);Text(names[Int(a.effort)]).frame(width:74,alignment:.trailing)}
+                    }
+                    if !a.claude {Toggle("Allow Codex to use all apps",isOn:$allowApps).toggleStyle(.switch).controlSize(.small)}
+                    Toggle("Move aside while working",isOn:$a.autoTuck).toggleStyle(.switch).controlSize(.small)
+                    Text("Talk  ⌘.   ·   Parakeet \(a.largeSpeech ? "0.6B":"110M")   ·   Pause to send").foregroundStyle(.secondary).font(.caption)
+                    Toggle("Remember recent chat on this Mac",isOn:$a.remember).disabled(a.privateMode).toggleStyle(.switch).controlSize(.small)
+                    HStack {
+                        Toggle("Learn from corrections",isOn:$a.learn).toggleStyle(.switch).controlSize(.small)
+                        Spacer()
+                        Button("Memory & activity"){controller.openLibrary()}.buttonStyle(.bordered)
+                    }
+                    if !a.privateMode {Text("Memory").fontWeight(.medium)
+                    TextField("Preferences to include with every request",text:$a.notes,axis:.vertical).lineLimit(1...2).textFieldStyle(.plain).padding(9).background(.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:9))
+                    Text("Saved on this Mac and shared with the selected model.").foregroundStyle(.secondary).font(.caption)}
+                }.padding(6).opacity(revealed ? 1:0).allowsHitTesting(revealed)
+                Divider()
+            } else if !a.answer.isEmpty || a.busy {
+                VStack(alignment:.leading,spacing:8){
+                    HStack{
+                        Text(a.question).lineLimit(1).foregroundStyle(.secondary)
+                        Spacer()
+                        Button {a.reset()} label:{Image(systemName:"square.and.pencil").frame(width:24,height:24)}.help("New chat · clear saved conversation").disabled(a.busy)
+                    }
+                    if !a.answer.isEmpty {
+                        ScrollView {Text(a.formatted).textSelection(.enabled).font(.system(size:15)).lineSpacing(3).frame(maxWidth:.infinity,alignment:.leading)}
+                            .frame(height:min(157,max(26,ceil((a.answer as NSString).boundingRect(with:NSSize(width:444,height:10000),options:[.usesLineFragmentOrigin,.usesFontLeading],attributes:[.font:NSFont.systemFont(ofSize:15)]).height*1.27))))
+                    }
+
+                }.padding(.horizontal,6).transition(.opacity)
+                Divider()
+            }
+            if !expanded && (a.paused || !a.pinned.isEmpty || a.lastLearned != nil || a.mode != "Talk") {
+                HStack {
+                    if a.paused {Button("Resume"){a.resumeWork()}.disabled(!a.ready || !a.draft.isEmpty);Button("Discard"){a.clearCheckpoint()}}
+                    if !a.pinned.isEmpty {Button("Unpin selection"){a.pinned="";a.hint=""}}
+                    if let id=a.lastLearned {Button("Learned · Undo"){a.book.facts.removeAll{$0.id==id};a.lastLearned=nil;a.saveBook()}}
+                    if a.mode=="Listen only" {Text(a.held.isEmpty ? "Say “go” when ready":String(a.held.suffix(48))).lineLimit(1);Button("Go"){a.handleVoice("go")}}
+                    Spacer()
+                }.font(.caption).foregroundStyle(.tint)
+            }
+            if !expanded && (a.hasContext || !a.hint.isEmpty) {Attachment(a:a)}
+            HStack(spacing:12){
+                Menu {
+                    Button("Memory, tasks & controls…"){controller.openLibrary()}
+                    if a.paused {Button("Resume task"){a.resumeWork()}.disabled(!a.draft.isEmpty)}
+                    if !a.draft.isEmpty {Button("Queue draft"){a.queue.append(a.draft);a.draft=""}.disabled(a.hasContext || a.pending)}
+                    if !a.queue.isEmpty {Button("Next draft (\(a.queue.count))"){a.nextDraft()}.disabled(a.busy || !a.draft.isEmpty)}
+                    Button(a.pinned.isEmpty ? "Pin selected text":"Unpin selection"){if a.pinned.isEmpty {a.pinSelection()} else {a.pinned="";a.hint=""}}
+                    Button("Attach file…"){a.chooseFile()}
+                    Button("Add clipboard"){a.clipboard()}
+                    Button("Include active app"){if let name=NSWorkspace.shared.frontmostApplication?.localizedName {a.draft+=" [App: "+name+"]"}}
+                } label:{Image(systemName:a.busy ? "plus.circle":"paperclip").font(.system(size:22,weight:.medium)).foregroundStyle(.tint).symbolEffect(.pulse,isActive:(a.busy) && !reduce).frame(width:25,height:32)}.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().disabled(a.pending).help("Add context").accessibilityLabel("Add context")
+                TextField(a.busy ? (a.claude ? "Draft a follow-up…" : "Add context or redirect…") : a.listening ? "Listening… pause to send" : "Ask or do something…",text:$a.draft,axis:.vertical).lineLimit(1...4).font(.system(size:19)).textFieldStyle(.plain).focused($typing)
+                    .onKeyPress(keys:[.return]){key in if key.modifiers.contains(.shift){return .ignored};a.submit();return .handled}
+                .disabled(a.pending)
+                if a.busy {
+                    Button {a.pauseWork()} label:{Image(systemName:"pause.fill").frame(width:20,height:30)}.help("Pause task")
+                    Button {controller.stop()} label:{Image(systemName:"stop.fill").frame(width:24,height:30)}.help("Stop task")
+                }
+                if a.conversation {CallButtons(a:a)} else {
+                Button {if a.draft.isEmpty || a.conversation {controller.talk()} else {a.voice()}} label:{Image(systemName:"mic").font(.system(size:18)).foregroundStyle(a.conversation ? Color.red : .primary).frame(width:26,height:34)}.help(a.conversation ? "End voice conversation":"Talk hands-free · ⌘. · Pause to send").accessibilityLabel(a.conversation ? "End conversation":"Talk hands-free").disabled(!a.conversation && (a.busy || !a.ready))
+                }
+                Button {a.submit()} label:{Image(systemName:"arrow.up").font(.system(size:17,weight:.semibold)).foregroundStyle(Color.white).frame(width:34,height:34).background(Color.accentColor,in:Circle())}.disabled(!a.canSubmit).opacity(a.canSubmit ? 1:0.42).help(a.busy ? "Add to current task":"Send")
+
+            }
+            HStack(spacing:7){
+                if let icon=a.icon {Image(nsImage:icon).resizable().frame(width:15,height:15)}
+                Text(a.privateMode ? "Private" : a.focus).lineLimit(1).truncationMode(.tail)
+                Circle().fill(a.failed ? Color.orange : a.listening ? Color.green : a.busy ? Color.accentColor : Color.secondary).frame(width:6,height:6)
+                Text(a.phase).lineLimit(1).layoutPriority(1)
+                Spacer()
+                Button {if !a.settings {oldNotes=a.notes};a.settings.toggle();if !a.settings {if oldNotes != a.notes {a.boot()};typing=true}} label:{
+                    HStack(spacing:6){
+                        Text(a.settings ? "Done" : !a.ready ? "Connecting…" : a.claude ? "Claude · cu-core" : "Codex · "+names[Int(a.effort)])
+                        Image(systemName:a.settings ? "checkmark":"slider.horizontal.3")
+                    }.frame(height:21)
+                }.disabled(a.busy || a.conversation).help("Model, thinking and memory")
+            }.font(.system(size:12,weight:.medium)).foregroundStyle(.primary.opacity(0.78)).padding(.horizontal,4)
+        }.padding(.horizontal,18).padding(.vertical,15).frame(width:500).buttonStyle(Tap())
+        .fixedSize()
+        .onGeometryChange(for:CGFloat.self){$0.size.height} action:{value in
+            a.panelHeight=value
+            withAnimation(reduce ? nil : .spring(duration:0.38,bounce:0.04)){height=value}
+        }
+        .frame(height:height,alignment:.bottom)
+        .clipShape(RoundedRectangle(cornerRadius:27,style:.continuous))
+        .glassEffect(.regular,in:RoundedRectangle(cornerRadius:27,style:.continuous))
+        .shadow(color:.black.opacity(0.16),radius:12,y:5)
+        .scaleEffect(reduce || a.presented ? 1:0.89,anchor:.top)
+        .offset(y:reduce || a.presented ? 0:-32)
+        .opacity(a.presented ? 1:0)
+        .animation(reduce ? nil:(a.presented ? .spring(duration:0.32,bounce:0.08):.easeIn(duration:0.16)),value:a.presented)
+        .frame(width:564,height:500,alignment:.bottom).padding(.bottom,32)
+        .task(id:a.settings) {
+            if reduce {expanded=a.settings;revealed=a.settings;return}
+            if a.settings {
+                expanded=true
+                try? await Task.sleep(for:.milliseconds(75))
+                guard !Task.isCancelled else{return}
+                withAnimation(.easeOut(duration:0.16)){revealed=true}
+            } else {
+                withAnimation(.easeOut(duration:0.08)){revealed=false}
+                try? await Task.sleep(for:.milliseconds(80))
+                guard !Task.isCancelled else{return}
+                expanded=false
+            }
+        }
+        .onAppear{typing=true}.onChange(of:a.ticket){_,_ in typing=true}
+    }
+}
+let app=NSApplication.shared
+class Controller:NSObject,NSApplicationDelegate {
+    let a=Agent(),panel=Panel(contentRect:.zero,styleMask:[.nonactivatingPanel,.borderless],backing:.buffered,defer:false)
+    let item=NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
+    let library=Panel(contentRect:.zero,styleMask:[.titled,.closable,.nonactivatingPanel],backing:.buffered,defer:false)
+    let pill=ActivityPanel(contentRect:.zero,styleMask:[.nonactivatingPanel,.borderless],backing:.buffered,defer:false)
+    var wasBusy=false,wasActive=false
+    var voiceHot:EventHotKeyRef?, stopHot:EventHotKeyRef?
+    var escapeHot:EventHotKeyRef?
+    var choosingFile=false
+    func syncEscape(){
+        if shown && !trackingMenu && !choosingFile {
+            if escapeHot==nil {RegisterEventHotKey(UInt32(kVK_Escape),0,EventHotKeyID(signature:0x464c4943,id:4),GetApplicationEventTarget(),0,&escapeHot)}
+        } else if let key=escapeHot {UnregisterEventHotKey(key);escapeHot=nil}
+    }
+    var lastPhase=""
+    var entered=false,trackingMenu=false
+    var origin=NSPoint.zero
+    var leftAt:Date?
+    var opened=Date.distantPast
+    var resultID=0
+    func finished(){
+        resultID+=1
+        let id=resultID
+        lastPhase=""
+        if !shown {presentActivity()}
+        if !a.conversation && !a.failed && ["reply","reported","verified"].contains(a.outcome) {NSSound(named:"Pop")?.play()}
+        DispatchQueue.main.asyncAfter(deadline:.now()+8){
+            guard self.resultID==id,!self.a.busy,!self.a.paused,!self.a.watchNotice else{return}
+            if self.a.conversation || self.shown {self.a.unread=false}
+            if !self.a.conversation && !self.a.failed && !["ask","blocked","retry","partial"].contains(self.a.outcome) {self.dismissActivity()}
+        }
+    }
+    func checkPointer(){
+        guard shown,!trackingMenu,!choosingFile,NSApp.modalWindow==nil,!NSApp.windows.contains(where:{$0 is NSOpenPanel && $0.isVisible}),NSEvent.pressedMouseButtons==0 else {leftAt=nil;return}
+        let p=NSEvent.mouseLocation
+        let box=NSRect(x:panel.frame.minX+32,y:panel.frame.minY+32,width:500,height:a.panelHeight)
+        if box.insetBy(dx:-14,dy:-14).contains(p) {entered=true;leftAt=nil;return}
+        if !entered {
+            let distance={ (point:NSPoint) in hypot(max(0,box.minX-point.x,point.x-box.maxX),max(0,box.minY-point.y,point.y-box.maxY)) }
+            if distance(p)<distance(origin)+24 {leftAt=nil;return}
+        }
+        guard Date().timeIntervalSince(opened)>0.35 else{return}
+        if let leftAt {if Date().timeIntervalSince(leftAt)>0.19 {hide()}}
+        else {leftAt=Date()}
+    }
+    func updateIndicator(){
+        let phase=a.muted && a.busy ? "Muted · "+a.phase : a.phase
+        let key=phase+String(a.unread)+String(shown)
+        guard key != lastPhase else{return}
+        lastPhase=key
+        item.button?.image=NSImage(systemSymbolName:a.mark,accessibilityDescription:"Flick")
+        item.button?.imagePosition = .imageLeading
+        item.button?.title=phase=="Ready" || (!a.busy && !a.conversation && !a.failed && !a.unread && phase != "Your turn") ? "" : " "+phase
+        item.button?.toolTip="Flick · "+phase
+        item.menu?.item(at:1)?.title=a.conversation ? "End conversation" : "Talk hands-free   ⌘."
+        item.menu?.item(at:2)?.isHidden = !a.busy
+    }
+    @objc func talk(){
+        if a.conversation {a.stopVoice();return}
+        guard a.ready,a.draft.isEmpty else {show();return}
+        if !a.busy && !a.paused {captureFocus()}
+        if shown {hide(keepVoice:true)}
+        a.voice()
+        presentActivity()
+    }
+    @objc func stopAll(){
+        if a.quickRunning {a.stopQuick()}
+        if a.paused {a.clearCheckpoint()}
+        a.stopVoice();if a.busy {stop()};dismissActivity()
+    }
+    @objc func stop(){a.voiceBacklog=[];if a.quickRunning {a.stopQuick();return};if a.busy {a.send();if !a.conversation {dismissActivity()}}}
+
+    var hot:EventHotKeyRef?
+    func applicationDidFinishLaunching(_ n:Notification){
+        if CommandLine.arguments.contains("--check-access") {
+            print("Accessibility",AXIsProcessTrusted(),"Microphone",AVCaptureDevice.authorizationStatus(for:.audio) == .authorized)
+            exit(0)
+        }
+        if CommandLine.arguments.contains("--check-mic-level") {
+            a.micTest=true
+            AVCaptureDevice.requestAccess(for:.audio){ok in DispatchQueue.main.async {
+                guard ok else {print("Mic permission unavailable");exit(2)}
+                self.a.openMic(self.a.recording)
+                DispatchQueue.main.asyncAfter(deadline:.now()+4){
+                    self.a.disconnectMic()
+                    print("Buffers",self.a.bufferCount,"signal",self.a.maximumLevel>0)
+                    exit(self.a.maximumLevel>0 ? 0:1)
+                }
+            }}
+            return
+        }
+        DistributedNotificationCenter.default().addObserver(self,selector:#selector(reportAccess),name:Notification.Name("dev.flickpreview.Flick.checkAccess"),object:nil)
+        if CommandLine.arguments.contains("--request-access") {
+            let key=kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+            _=AXIsProcessTrustedWithOptions([key:true] as CFDictionary)
+        }
+        pill.isOpaque=false;pill.backgroundColor = .clear;pill.hasShadow=false;pill.level = .statusBar
+        pill.hidesOnDeactivate=false;pill.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.transient]
+        pill.isMovableByWindowBackground=true
+        let small=NSHostingView(rootView:Activity(a:a))
+        small.sizingOptions=[];pill.contentView=small;pill.setContentSize(NSSize(width:486,height:76))
+        panel.isOpaque=false;panel.backgroundColor = .clear;panel.level = .floating;panel.hidesOnDeactivate=false
+        panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.transient]
+        panel.isMovableByWindowBackground=true
+        panel.hasShadow=false
+        let host=NSHostingView(rootView:Bar(a:a))
+        host.sizingOptions=[]
+        panel.contentView=host
+        panel.setContentSize(NSSize(width:564,height:532))
+        item.button?.image=NSImage(systemSymbolName:"cursorarrow.rays",accessibilityDescription:"Flick")
+        let menu=NSMenu()
+        for (name,action) in [("Toggle Flick   ⌘→",#selector(toggle)),("Talk hands-free   ⌘.",#selector(talk)),("Stop task   ⌃⌥→",#selector(stopAll)),("Memory, tasks & controls…",#selector(libraryAction)),("New chat",#selector(newChat)),("Quit Flick",#selector(quit))] {
+            let entry=menu.addItem(withTitle:name,action:action,keyEquivalent:"");entry.target=self
+        }
+        item.menu=menu
+        var spec=EventTypeSpec(eventClass:OSType(kEventClassKeyboard),eventKind:UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(),{_,event,_ in
+            var key=EventHotKeyID()
+            GetEventParameter(event,EventParamName(kEventParamDirectObject),EventParamType(typeEventHotKeyID),nil,MemoryLayout<EventHotKeyID>.size,nil,&key)
+            if key.id==4 {if controller.shown {controller.hide()}} else if key.id==3 {controller.stopAll()} else if key.id==2 {controller.talk()} else {controller.toggle()}
+            return noErr},1,&spec,nil,nil)
+        let code=RegisterEventHotKey(UInt32(kVK_RightArrow),UInt32(cmdKey),EventHotKeyID(signature:0x464c4943,id:1),GetApplicationEventTarget(),0,&hot)
+        let voiceCode=RegisterEventHotKey(UInt32(kVK_ANSI_Period),UInt32(cmdKey),EventHotKeyID(signature:0x464c4943,id:2),GetApplicationEventTarget(),0,&voiceHot)
+        let stopCode=RegisterEventHotKey(UInt32(kVK_RightArrow),UInt32(optionKey | controlKey),EventHotKeyID(signature:0x464c4943,id:3),GetApplicationEventTarget(),0,&stopHot)
+        if stopCode != noErr {a.answer="Stop shortcut unavailable. Use the stop button."}
+        if voiceCode != noErr {a.answer="Voice shortcut unavailable. Use the microphone."}
+        NotificationCenter.default.addObserver(forName:NSMenu.didBeginTrackingNotification,object:nil,queue:.main){_ in self.trackingMenu=true;self.syncEscape()}
+        NotificationCenter.default.addObserver(forName:NSMenu.didEndTrackingNotification,object:nil,queue:.main){_ in self.trackingMenu=false;self.syncEscape();self.opened=Date()}
+        activityObserver=a.objectWillChange.sink { [weak self] _ in
+            guard let self,!self.updateQueued else{return}
+            self.updateQueued=true
+            DispatchQueue.main.async {self.updateQueued=false;self.refreshActivity()}
+        }
+        if code != noErr {a.answer="Command–Right Arrow is in use. Open Flick from the menu bar."}
+        NSEvent.addLocalMonitorForEvents(matching:.keyDown){e in
+            if self.a.inline && self.pill.isKeyWindow {
+                if e.keyCode==53 {self.closeInline();return nil}
+                if e.keyCode==36 {self.sendInline();return nil}
+                return e
+            }
+            if e.keyCode==9 && e.modifierFlags.contains(.command) && self.panel.isKeyWindow && !self.a.settings {
+                if NSPasteboard.general.availableType(from:[.png,.tiff]) != nil {self.a.clipboard();return nil}
+                if let editor=self.panel.firstResponder as? NSTextView {editor.pasteAsPlainText(nil);return nil}
+            }
+            if e.keyCode==36 && !e.modifierFlags.contains(.shift) && !self.a.settings && self.panel.isKeyWindow {self.a.submit();return nil}
+            if e.keyCode==53 && self.shown && !self.trackingMenu && NSApp.modalWindow==nil && !NSApp.windows.contains(where:{$0 is NSOpenPanel && $0.isVisible}) {self.hide();return nil};return e
+        }
+        let conflict = !a.answer.isEmpty
+        a.loadBook()
+        if !a.book.checkpoint.isEmpty {a.checkpoint=a.book.checkpoint;a.focus=a.book.target;a.paused=true}
+
+        if !conflict {a.recall()};a.boot();if conflict || CommandLine.arguments.contains("--compose") {show()} else if a.paused {presentActivity()}
+    }
+    @objc func libraryAction(){openLibrary()}
+    @objc func quit(){app.terminate(nil)}
+    @objc func newChat(){a.reset();show()}
+    @objc func toggle(){
+        if shown {hide()} else if a.inline {closeInline()} else if a.pillVisible {beginInline()} else {show()}
+    }
+    var inputMonitor:Any?
+    var activityObserver:AnyCancellable?
+    var updateQueued=false
+    var pointerTimer:Timer?,fileTimer:Timer?
+    var idleRelease:DispatchWorkItem?
+    var shown=false {didSet {DispatchQueue.main.async {self.refreshActivity()}}}
+    func refreshActivity(){
+        if a.busy && a.yieldControl && inputMonitor==nil {
+        inputMonitor=NSEvent.addGlobalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown,.keyDown]){e in
+            guard self.a.yieldControl,self.a.busy,!self.shown,Date().timeIntervalSince(self.a.lastTool)<15 else{return}
+            if e.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID)==0 {self.a.pauseWork()}
+        }
+        } else if !a.busy || !a.yieldControl {
+            if let monitor=inputMonitor {NSEvent.removeMonitor(monitor);inputMonitor=nil}
+        }
+        if shown && pointerTimer==nil {
+            pointerTimer=Timer.scheduledTimer(withTimeInterval:0.06,repeats:true){[weak self] _ in self?.checkPointer()}
+        } else if !shown {pointerTimer?.invalidate();pointerTimer=nil}
+        if a.watchURL != nil && fileTimer==nil {
+            fileTimer=Timer.scheduledTimer(withTimeInterval:2,repeats:true){[weak self] _ in self?.a.pollWatch()}
+        } else if a.watchURL==nil {fileTimer?.invalidate();fileTimer=nil}
+        if !shown && !a.busy && !a.conversation && !a.quickRunning && a.process != nil {
+            if idleRelease==nil {
+                let task=DispatchWorkItem { [weak self] in
+                    guard let self else{return}
+                    self.idleRelease=nil
+                    guard !self.shown,!self.a.busy,!self.a.conversation,!self.a.quickRunning else{return}
+                    let failed=self.a.failed
+                    self.a.boot();self.a.failed=failed
+                }
+                idleRelease=task
+                DispatchQueue.main.asyncAfter(deadline:.now()+20,execute:task)
+            }
+        } else {idleRelease?.cancel();idleRelease=nil}
+        track();updateIndicator()
+    }
+    func hide(keepVoice:Bool=true){
+        shown=false;syncEscape();lastPhase="";a.unread=false
+        if !keepVoice {a.stopVoice()}
+        a.presented=false
+        panel.ignoresMouseEvents=true
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.18){if !self.shown {self.panel.orderOut(nil)}}
+    }
+    func captureFocus(){
+        a.pointer=CGEvent(source:nil)?.location ?? .zero
+        let front=NSWorkspace.shared.frontmostApplication
+        a.icon=front?.icon;a.focus=front?.localizedName ?? "Mac"
+    }
+    func show(){
+        if a.inline {closeInline()}
+        a.watchNotice=false;a.unread=false;entered=false;leftAt=nil;origin=NSEvent.mouseLocation;opened=Date()
+        dismissActivity();panel.ignoresMouseEvents=false
+        shown=true;syncEscape();lastPhase=""
+        if !a.busy && !a.conversation && !a.paused {captureFocus()}
+        let s=(NSScreen.screens.first{$0.frame.contains(NSEvent.mouseLocation)} ?? NSScreen.main!).visibleFrame
+        panel.setFrameOrigin(NSPoint(x:round(s.midX)-282,y:round(s.midY)-155))
+        panel.makeKeyAndOrderFront(nil);a.ticket+=1
+        DispatchQueue.main.async {if self.shown {self.a.presented=true}}
+    }
+    @objc func reportAccess(){
+        let url=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Flick/access-status")
+        try? (AXIsProcessTrusted() ? "enabled":"disabled").write(to:url,atomically:true,encoding:.utf8)
+    }
+    func applicationWillTerminate(_ n:Notification){a.stopVoice();a.detach();a.cleanImages();if let p=a.process,p.isRunning {kill(-p.processIdentifier,SIGTERM);p.terminate()}}
+}
+let controller=Controller()
+@main struct FlickApp { static func main(){app.delegate=controller
+app.run()}}

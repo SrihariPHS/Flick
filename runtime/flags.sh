@@ -1,0 +1,1 @@
+flags=(-I runtime/transcribe-cpp-sys-0.4.2/include -import-objc-header SpeechRuntime.h runtime/build/src/libtranscribe.a runtime/build/ggml/src/libggml{,-cpu,-base}.a -lc++ -framework Accelerate -framework Foundation)

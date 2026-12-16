@@ -1,0 +1,163 @@
+import SwiftUI
+import AppKit
+
+final class ActivityPanel:NSPanel {
+    override var canBecomeKey:Bool {true}
+    override var canBecomeMain:Bool {false}
+}
+struct Activity:View {
+    @ObservedObject var a:Agent
+    @Environment(\.accessibilityReduceMotion) var reduce
+    @FocusState var writing:Bool
+    var showingReply:Bool {a.conversation && !a.replyText.isEmpty && !a.inline}
+    var active:Bool {a.busy || a.conversation}
+    var body:some View {
+        HStack(spacing:8) {
+            if !a.accessMessage.isEmpty {
+                Image(systemName:"hand.raised").foregroundStyle(.cyan)
+                Text(a.accessMessage).font(.system(size:13,weight:.medium)).lineLimit(2).frame(maxWidth:210).help(a.accessMessage)
+                Button("Deny"){a.answerAccess(false)}.padding(.horizontal,5)
+                Button {a.answerAccess(true)} label:{
+                    Text("Allow").fontWeight(.semibold).padding(.horizontal,12).frame(height:29).background(.blue,in:Capsule())
+                }
+                if a.conversation {CallButtons(a:a)}
+            } else if a.inline {
+                Button {controller.show()} label:{Image(systemName:"arrow.up.left.and.arrow.down.right").frame(width:23,height:28)}.help("Open full composer")
+                TextField(a.busy ? "Add context…" : "Ask Flick…",text:$a.draft)
+                    .textFieldStyle(.plain).font(.system(size:15)).frame(width:195).focused($writing)
+                    .disabled(a.pending).onSubmit{controller.sendInline()}
+                    .onAppear{DispatchQueue.main.async{writing=true}}
+                    .onExitCommand{controller.closeInline()}
+                Button {controller.sendInline()} label:{Image(systemName:"arrow.up.circle.fill").font(.system(size:24)).foregroundStyle(.cyan)}.disabled(!a.canSubmit).help("Send")
+                Button {controller.closeInline()} label:{Image(systemName:"xmark").frame(width:24,height:28)}.help("Keep draft and collapse")
+            } else {
+            Button {controller.beginInline()} label:{
+                HStack(spacing:9) {
+                    if a.listening {
+                        HStack(spacing:2) {
+                            ForEach(0..<5){i in Capsule().fill(.mint).frame(width:2.5,height:reduce ? 13:4+a.level*[8,15,20,13,8][i])}
+                        }.frame(width:22,height:24).animation(reduce ? nil:.linear(duration:0.075),value:a.level)
+                    } else {
+                        Image(systemName:a.mark).font(.system(size:15,weight:.medium)).frame(width:22)
+                            .foregroundStyle(a.failed || a.phase=="Blocked" ? Color.orange : active ? .cyan : .mint)
+                            .symbolEffect(.pulse,isActive:active && !reduce)
+                            .contentTransition(.symbolEffect(.replace))
+                    }
+                    VStack(alignment:.leading,spacing:2){
+                        if showingReply {
+                            Text(a.replyText).font(.system(size:13,weight:.medium)).multilineTextAlignment(.leading).lineLimit(2).truncationMode(.tail)
+                                .transition(.opacity)
+                        }
+                        if a.conversation && !a.caption.isEmpty {
+                            Text(a.caption).font(.system(size:12,weight:.medium)).italic().lineLimit(1).truncationMode(.head)
+                        }
+                        if !showingReply {Text(a.phase)
+                        .truncationMode(.head).lineLimit(1).font(.system(size:13,weight:.medium))}
+                    }.frame(maxWidth:showingReply ? 240:a.caption.isEmpty ? nil:160,alignment:.leading)
+                    if !showingReply && (a.busy || a.conversation) {
+                        Text(a.conversation ? a.callStarted:a.started,style:.timer).monospacedDigit().font(.caption).foregroundStyle(.secondary).fixedSize()
+                    }
+                }.frame(height:showingReply ? 53:34)
+            }.help("Type here")
+            Button {controller.beginInline()} label:{Image(systemName:"keyboard").frame(width:23,height:28)}.accessibilityLabel("Type here")
+            if !a.conversation {Button {controller.talk()} label:{Image(systemName:"mic.fill").frame(width:21,height:28)}.accessibilityLabel("Talk here").disabled(!a.ready || !a.draft.isEmpty)}
+            Button {controller.show()} label:{Image(systemName:"arrow.up.left.and.arrow.down.right").font(.system(size:11)).frame(width:18,height:28)}.accessibilityLabel("Open full composer")
+            Divider().frame(height:14)
+            if a.paused {
+                Button {a.resumeWork()} label:{Image(systemName:"play.fill").frame(width:24,height:26)}.disabled(!a.ready || !a.draft.isEmpty).help("Resume task")
+            }
+            if a.quickRunning {
+                Button {controller.stop()} label:{Image(systemName:"stop.fill").frame(width:24,height:26)}.help("Stop task")
+            }
+            if a.busy {
+                Button {a.pauseWork()} label:{Image(systemName:"pause.fill").frame(width:22,height:26)}.help("Pause task")
+                Button {controller.stop()} label:{
+                    Image(systemName:"stop.fill").font(.system(size:10)).frame(width:26,height:26).background(.white.opacity(0.12),in:Circle())
+                }.help("Stop task, stay on call").accessibilityLabel("Stop task")
+            }
+            if a.conversation {CallButtons(a:a)}
+            else if !a.busy {
+                Button {a.unread=false;a.watchNotice=false;controller.dismissActivity()} label:{Image(systemName:"xmark").frame(width:26,height:26)}.help("Dismiss")
+            }
+            }
+        }.buttonStyle(Tap()).padding(.leading,13).padding(.trailing,8).frame(height:showingReply ? 62:43)
+        .glassEffect(.regular,in:RoundedRectangle(cornerRadius:22,style:.continuous)).animation(reduce ? nil:.easeOut(duration:0.18),value:showingReply).environment(\.colorScheme,.dark)
+        .shadow(color:.black.opacity(0.17),radius:8,y:3)
+        .animation(reduce ? nil:.spring(duration:0.22,bounce:0.04),value:a.inline)
+        .animation(reduce ? nil:.spring(duration:0.3,bounce:0.08),value:a.phase)
+        .scaleEffect(a.pillVisible || reduce ? 1:0.86,anchor:.top)
+        .offset(y:a.pillVisible || reduce ? 0:-13).opacity(a.pillVisible ? 1:0)
+        .animation(reduce ? nil:.spring(duration:0.34,bounce:0.12),value:a.pillVisible)
+        .frame(width:486,height:76)
+    }
+}
+extension Controller {
+    func beginInline(){
+        if !a.busy && !a.conversation && !a.paused {captureFocus()}
+        a.hush();a.inline=true;presentActivity();pill.makeKeyAndOrderFront(nil);DispatchQueue.main.async {if self.a.inline {self.pill.makeKey()}}
+    }
+    func closeInline(){
+        a.inline=false;pill.resignKey()
+    }
+    func sendInline(){
+        guard a.canSubmit else{return}
+        a.submit()
+        if a.pending || a.draft.isEmpty {closeInline()}
+    }
+    func presentActivity(){
+        guard !shown,!a.pillVisible else{return}
+        if !pill.isVisible {
+            let s=(NSScreen.screens.first{$0.frame.contains(NSEvent.mouseLocation)} ?? NSScreen.main!).visibleFrame
+            pill.setFrameOrigin(NSPoint(x:round(s.midX)-243,y:s.maxY-68))
+            pill.orderFrontRegardless()
+        }
+        a.pillVisible=true
+    }
+    func dismissActivity(){
+        guard !a.inline else{return}
+        a.pillVisible=false
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.32){
+            if !self.a.pillVisible {self.pill.orderOut(nil)}
+        }
+    }
+    func track(){
+        let busy=a.busy
+        let active=busy || a.conversation || a.quickRunning
+        let phase=a.phase
+        if busy && !wasBusy {
+            a.started=Date()
+            if shown && a.autoTuck {hide(keepVoice:true)}
+        }
+        if active && !shown {presentActivity()}
+        if wasActive && !active && !shown && a.pillVisible {
+            if a.paused || a.unread {presentActivity()} else if a.answer.isEmpty {dismissActivity()}
+            else {
+                presentActivity()
+                let started=a.started
+                if phase != "Your turn" && !a.failed {
+                    DispatchQueue.main.asyncAfter(deadline:.now()+4){
+                        if self.a.started==started && !self.a.busy && !self.a.conversation {self.dismissActivity()}
+                    }
+                }
+            }
+        }
+        wasBusy=busy;wasActive=active
+    }
+}
+
+struct CallButtons:View {
+    @ObservedObject var a:Agent
+    var body:some View {
+        HStack(spacing:6){
+            Button {a.toggleMute()} label:{
+                Image(systemName:a.muted ? "mic.slash.fill":"mic.fill")
+                    .foregroundStyle(a.muted ? Color.black:Color.primary).frame(width:29,height:29)
+                    .background(a.muted ? Color.orange:Color.primary.opacity(0.11),in:Circle())
+            }.help(a.muted ? "Unmute microphone":"Mute microphone").accessibilityLabel(a.muted ? "Unmute":"Mute")
+            Button {a.stopVoice()} label:{
+                Image(systemName:"phone.down.fill").foregroundStyle(.white)
+                    .frame(width:36,height:29).background(Color.red,in:Capsule())
+            }.help("End call · Task continues").accessibilityLabel("End call")
+        }.font(.system(size:12,weight:.medium))
+    }
+}
