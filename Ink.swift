@@ -22,7 +22,7 @@ struct InkPlan:Decodable {
                 let end=CGPoint(x:rect[0]+pair[0],y:rect[1]+pair[1])
                 if let start=path.last {
                     let dx=end.x-start.x,dy=end.y-start.y
-                    let n=max(1,Int(ceil(hypot(dx,dy)/5)))
+                    let n=max(1,Int(ceil(hypot(dx,dy)/7)))
                     guard count+n<=2000 else{return nil}
                     for i in 1...n {path.append(CGPoint(x:start.x+dx*Double(i)/Double(n),y:start.y+dy*Double(i)/Double(n)))}
                     count+=n
@@ -67,7 +67,7 @@ struct InkPlan:Decodable {
                 post(.leftMouseUp,pt);last=nil;index=0;line+=1
                 if line==lines.count {done(line);return}
             }
-            DispatchQueue.main.asyncAfter(deadline:.now()+(index==0 ? 0.12:(index==1 ? 0.065:0.012))){step()}
+            DispatchQueue.main.asyncAfter(deadline:.now()+(index==0 ? 0.09:(index==1 ? 0.055:0.008))){step()}
         }
         step()
     }

@@ -27,3 +27,24 @@ class FocusTests(unittest.TestCase):
         guard.assert_not_called()
         self.assertTrue(dispatch(self.action,self.call)["result"]["isError"])
         self.assertEqual(self.call.call_count,1)
+
+class Navigation(unittest.TestCase):
+    def test_commands(self):
+        from foreground import navigation
+        self.assertEqual(navigation("Yo, click home"),("home",1))
+        self.assertEqual(navigation("Click home and then click home again"),("home",2))
+        for s in ["don't click home","click send","click home or library","click home then post"]:
+            self.assertIsNone(navigation(s))
+    @patch("foreground.shutil",create=True)
+    def test_reacquire(self,_):
+        from foreground import direct
+        state='# window "Video"\ne5 Link "Home"'
+        with patch("foreground.guard",side_effect=["first",None,"second","second","second"]),patch("subprocess.check_output",side_effect=[state,state.replace("e5","e7"),"did: click Link", '# window "Home"']) as calls:
+            self.assertEqual(direct("Safari","Click home")["outcome"],"verified")
+            self.assertIn("e7",calls.call_args_list[2].args[0][-1])
+    def test_no_repeat(self):
+        from foreground import direct
+        state='# window "Video"\ne5 Link "Home"'
+        with patch("foreground.guard",return_value="same"),patch("subprocess.check_output",side_effect=[state,"did: click",state,state,state]) as calls:
+            self.assertEqual(direct("Safari","Click home")["outcome"],"partial")
+            self.assertEqual(sum(c.args[0][1]=="act" for c in calls.call_args_list),1)

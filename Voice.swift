@@ -3,11 +3,13 @@ import AVFoundation
 
 extension Agent {
     var phase:String {
+        if backgroundTurn && busy {return "Background"}
         if conversation && muted {return draft.isEmpty ? "Muted":"Muted · draft ready"}
         if conversation && !micWarning.isEmpty {return micWarning}
         if hearing {return "Hearing you…"}
         if watchNotice && !busy {return "File changed"}
-        if paused {return "Paused"}
+        if paused {return draft.isEmpty ? "Paused":"Paused · draft ready"}
+        if conversation && !draft.isEmpty && !busy {return "Review draft"}
         if mode != "Talk" && !muted {return mode}
         if !waitingPhrase.isEmpty {return "Go on…"}
         if preparing {return "Starting mic"}

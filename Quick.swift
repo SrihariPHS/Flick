@@ -1,7 +1,7 @@
 import AppKit
 
 enum Quick:Equatable {
-    case site(String,URL), fullscreen(Bool), openBundle(String,String), tile(String), destination(URL), open(String), quit(String), tab, youtube(String), window(pid_t,String), minimizeAll
+    case thread, site(String,URL), fullscreen(Bool), openBundle(String,String), tile(String), destination(URL), open(String), quit(String), tab, youtube(String), window(pid_t,String), minimizeAll
     static let installed:[String:String] = {
         let folders=["/Applications","/System/Applications","/System/Applications/Utilities",NSHomeDirectory()+"/Applications"]
         var index=[String:Set<String>]()
@@ -122,7 +122,16 @@ extension Agent {
             question=text;outcome="reply";unread=true;controller.finished();showReply(answer)
             return true
         }
-        var actions=replay ?? Quick.appCommands(cmd)
+        var actions=runRoutine(cmd) ?? replay ?? Quick.appCommands(cmd)
+        if actions.isEmpty,let local=Quick.workflow(cmd) {actions=local}
+        if actions.isEmpty && cmd.hasPrefix("run "),book.facts.contains(where:{$0.trigger==String(cmd.dropFirst(4))}) {
+            answer="Shortcut unavailable in this context.";outcome="blocked";showReply(answer);controller.finished();return true
+        }
+        if actions.isEmpty && !busy && AXIsProcessTrusted() && !cmd.contains(" and then ") {
+            let layout=Quick.layout(cmd)
+            if layout.count==4 || layout.count==2 {actions=layout}
+        }
+        if actions.isEmpty && ["open youtube","go to youtube"].contains(Quick.clean(cmd)),let id=NSWorkspace.shared.frontmostApplication?.bundleIdentifier,["com.apple.Safari","com.google.Chrome"].contains(id) {actions=[.youtube(id)]}
         if actions.isEmpty {
             let parts=Quick.clauses(text).map(normalized)
             let steps=Quick.openingSteps(parts)
@@ -198,6 +207,28 @@ extension Agent {
             if !self.voiceBacklog.isEmpty {self.queue+=self.voiceBacklog;self.voiceBacklog=[]}
         }
         switch action {
+        case .thread:
+            guard let front=ws.frontmostApplication,front.bundleIdentifier==Quick.ids["t3"],AXIsProcessTrusted() else{block("Bring T3 forward and enable Accessibility.");return}
+            status="Opening thread"
+            let pid=front.processIdentifier
+            DispatchQueue.global(qos:.userInitiated).async {
+                let root=AXUIElementCreateApplication(pid)
+                AXUIElementSetMessagingTimeout(root,0.15)
+                var found:AXUIElement?
+                var remaining=350
+                func visit(_ e:AXUIElement){
+                    guard remaining>0,found==nil else{return};remaining-=1
+                    if Quick.attribute(e,kAXRoleAttribute) as? String=="AXButton", [kAXTitleAttribute,kAXDescriptionAttribute].contains(where:{Quick.attribute(e,$0) as? String=="New thread"}) {found=e;return}
+                    for child in Quick.attribute(e,kAXChildrenAttribute) as? [AXUIElement] ?? [] {visit(child)}
+                }
+                let raw=Quick.attribute(root,kAXFocusedWindowAttribute)
+                if let raw {visit(raw as! AXUIElement)}
+                DispatchQueue.main.async {
+                    guard id==self.quickID else{return}
+                    guard front.isActive,let raw,let now=Quick.attribute(root,kAXFocusedWindowAttribute),CFEqual(raw,now),let found,AXUIElementPerformAction(found,kAXPressAction as CFString) == .success else{block("Couldn’t press New thread in T3.");return}
+                    proceed("Pressed New thread in T3")
+                }
+            }
         case .fullscreen(let desired):
             status=desired ? "Entering full screen":"Leaving full screen"
             guard AXIsProcessTrusted(),let app=ws.frontmostApplication,app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
@@ -221,7 +252,7 @@ extension Agent {
                 helperWindow(app,side,id){ok in if ok {proceed("Positioned "+(app.localizedName ?? "window")+" "+side)} else {block("Couldn’t tile this window. Check Flick Accessibility access.")}}
                 return
             }
-            Quick.tileWindow(app,side,preferMenu:windowMethod(app,side) != "Accessibility",current:{self.quickID==id}){method in
+            Quick.tileWindow(app,side,preferMenu:windowMethod(app,side)=="Window menu",current:{self.quickID==id}){method in
                 if let method {self.rememberMethod(app,side,method);proceed("Positioned "+(app.localizedName ?? "window")+" "+side)}
                 else {block("Window did not fit. Check full screen, minimum size or Accessibility.")}
             }
@@ -898,5 +929,48 @@ extension Agent {
             do {try process.run()} catch {done(false)}
         }
         attempt(0)
+    }
+}
+
+extension Quick {
+    static func workflow(_ text:String)->[Quick]? {
+        let parts=clauses(text)
+        guard (1...6).contains(parts.count) else{return nil}
+        var steps=[Quick]()
+        for part in parts {
+            let cmd=clean(part.lowercased().trimmingCharacters(in:.whitespacesAndNewlines))
+            if ["open youtube","go to youtube"].contains(cmd) {
+                if case .open(let name)?=steps.last,let id=ids[name],["chrome","safari"].contains(name) {steps.append(.youtube(id))}
+                else {steps.append(.destination(URL(string:"https://www.youtube.com/")!))}
+            } else if ["new thread in t3","open a new thread in t3","open a new thread in t3 code","new t3 thread","open a new thread in t three"].contains(cmd) {
+                steps += [.open("t3"),.thread]
+            } else if case .open(let name)?=prefixAction(cmd,after:[]) {steps.append(.open(name))}
+            else {return nil}
+        }
+        return steps
+    }
+}
+extension Agent {
+    func saveRoutine(_ name:String,_ commands:String,_ scope:String)->Bool {
+        let key=normalized(name)
+        guard !privateMode,!bookLocked,!key.isEmpty,durable(name),durable(commands),Quick.workflow(commands) != nil else{
+            memoryNotice="Use app launches, Open YouTube or Open a new thread in T3, joined by and.";return false
+        }
+        var fact=Fact(scope:scope,text:name+" → "+commands,kind:"Shortcut")
+        fact.trigger=key;fact.commands=commands
+        let old=book.facts
+        book.facts.removeAll{$0.trigger==key && $0.scope==scope}
+        book.facts.insert(fact,at:0);saveBook()
+        if !memoryError.isEmpty {book.facts=old;return false}
+        memoryNotice="Saved shortcut · Run "+name
+        return true
+    }
+    func runRoutine(_ cmd:String)->[Quick]? {
+        guard !privateMode,!bookLocked,cmd.hasPrefix("run ") else{return nil}
+        let key=String(cmd.dropFirst(4))
+        for context in [scope,"Everywhere"] {
+            if let commands=book.facts.first(where:{$0.trigger==key && $0.scope==context})?.commands {return Quick.workflow(commands)}
+        }
+        return nil
     }
 }

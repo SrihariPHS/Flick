@@ -67,6 +67,14 @@ MIT licensed. External tools, models and dependencies retain their own terms.
 
 Calls stay quiet after routine commands. Direct questions, requests for an explanation, incomplete work and blockers can expand a text reply below the controls while listening continues. Say “Repeat that” to see the last answer. Flick uses local wording checks, so indirect questions can be missed. Pin a reply to keep it visible, or collapse it with the chevron. The brain button opens Memory. Search by wording, app or project. “Included in last request” shows what Flick supplied as context during this session. It cannot prove the model followed a preference. Older window shortcuts are shown as inactive.
 
+### Saved shortcuts
+
+In Memory, choose Note or Procedure for reference text. Choose Shortcut for an executable sequence. Give it a name, choose an app, project or Everywhere, and enter up to six launch commands joined by “and”. You can edit or forget shortcuts in the list. Only explicitly named shortcuts respond to “Run [name]”. Reusing a name in the same scope replaces its steps. Private mode disables saved shortcuts.
+
+Try “Save shortcut called Morning to open Safari and open YouTube”, then “Run Morning”. “Remember that I prefer short answers” saves a note instead. Shortcuts support installed app launches, YouTube and opening a new thread in T3. They cannot execute arbitrary shell commands. T3 needs Accessibility and a visible New thread button.
+
+A background request applies to a single model task. The pill displays Background and Stop cancels remaining work. Opening an app or a window can still bring it forward. During a call, a paused task retains subsequent speech for review without opening the large composer.
+
 ### Freeform drawing
 
 With a board open and Freeform in front, try “Draw a sailboat.” The optional native pen path needs the Codex route, a vision model with structured output support, cu-core, Accessibility and Flick's automatic app-access setting. Only enable automatic access if you trust the provider with your apps. Otherwise Flick uses its usual computer-use route.

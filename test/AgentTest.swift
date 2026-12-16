@@ -40,6 +40,18 @@ import SwiftUI
   }
   let a=controller.a
   do {
+    let x=Agent();x.conversation=true;x.paused=true;x.checkpoint="Existing task"
+    x.deliver("Add more detail")
+    precondition(!controller.shown && x.draft=="Add more detail" && x.checkpoint=="Existing task")
+    x.deliver("Another detail");precondition(x.queue==["Another detail"])
+    x.paused=false;x.draft="";x.question="Yo, click Home";x.outcome="done";x.finishCheck();precondition(x.outcome=="partial")
+    precondition(x.saveRoutine("Studio","Open Safari and open YouTube","Everywhere"))
+    precondition(x.runRoutine("run studio")==[.open("safari"),.youtube("com.apple.Safari")])
+    precondition(x.selectedFacts.isEmpty && !x.saveRoutine("Oops","Quit Safari","Everywhere"))
+    precondition(Quick.workflow("open a new thread in t3")==[.open("t3"),.thread])
+    x.book=Book();x.saveBook()
+  }
+  do {
     let probe=Agent()
     probe.conversation=true;probe.listening=true;probe.answer="Finished.";probe.question="Can you open Safari?"
     for state in ["verified","reported","reply"] {
@@ -206,7 +218,7 @@ import SwiftUI
   precondition(a.requestText.contains("Opened Notes") && a.requestText.hasPrefix("Draw a circle"))
   a.draft=""
   a.conversation=true
-  for phrase in ["Full screen Chrome","Exit full screen Chrome","Send Safari to the back","Split screen Safari and Chrome","Open YouTube"] {
+  for phrase in ["Full screen Chrome","Exit full screen Chrome","Send Safari to the back","Explain a browser tab"] {
     a.finishPhrase(phrase)
     let deadline=Date().addingTimeInterval(1.5)
     while !a.busy && Date()<deadline {RunLoop.current.run(until:Date().addingTimeInterval(0.03))}

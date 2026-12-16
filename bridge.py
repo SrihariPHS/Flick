@@ -5,6 +5,7 @@ rules="""You are Flick, a concise Mac voice and text assistant. Use only flick_m
 from outcomes import guidance,parse,visible,retry,may_retry,escalate
 rules+=guidance+" For NATIVE INK PLAN requests, skip tools, tags and commentary entirely. Output the requested JSON only."
 import ink as drawing
+import foreground
 import tempfile
 def release_frame():
     global ink
@@ -132,6 +133,8 @@ def run():
                         release_frame()
                     continue
                 result=parse(answer,correction,quiet)
+                if foreground.navigation(correction.split('\n')[0]) and result['outcome'] in ('done','reported','reply'):
+                    result=dict(outcome='partial',done='I couldn’t independently confirm the navigation.')
                 if result['outcome']=='retry' and retries<2 and may_retry(correction,answer):
                     if adaptive:effort=escalate(effort)
                     retries+=1;active='starting';answer=''
@@ -169,6 +172,11 @@ def run():
         quiet=bool(q.get('voice') and q.get('quiet') and not review)
         adaptive=q.get('adaptive',False)
         correction=q['text'].split('\nAttached reference material')[0];retries=0;effort=q.get('effort','low')
+        if q.get('direct') and not background and not review:
+            local=foreground.direct(q['focus'],q['text'].split('\n')[0])
+            if local:
+                emit(**local)
+                continue
         prompt='Focus: '+q['focus']+'\nUser notes: '+q['notes']+'\nRequest: '+q['text']
         if q.get('review'):prompt="Observe only. Do not click, type, change anything or perform actions. Explain the requested steps instead. "+prompt
         if q.get('voice'):prompt='Voice call. The user may refer to the active app or an earlier task. Distinguish questions, dictation and actions. Resolve ambiguous references with the smallest necessary lookup. If the input sounds like unrelated conversation or incomplete dictation, do not act. Never paste words into another app without a clear destination and intent. No narration. Never repeat completed steps. '+prompt

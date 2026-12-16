@@ -8,6 +8,7 @@ struct Fact:Identifiable,Codable {
     var text:String
     var date=Date()
     var kind:String
+    var trigger:String?,commands:String?
     var setup:LaunchSetup?
     var destination:DestinationMemory?
     var controlApp:String?,controlAction:String?,controlMethod:String?
@@ -100,7 +101,7 @@ extension Agent {
     var selectedFacts:[Fact] {
         guard !privateMode else{return []}
         let terms=Set<Substring>(question.lowercased().split(whereSeparator:{!$0.isLetter}).filter{$0.count>3})
-        let facts=book.facts.filter{$0.setup==nil && $0.destination==nil && $0.controlApp==nil && ($0.scope=="Everywhere" || $0.scope==scope || $0.scope==focus) && (learn || $0.kind != "Preference") && durable($0.text)}
+        let facts=book.facts.filter{$0.trigger==nil && $0.setup==nil && $0.destination==nil && $0.controlApp==nil && ($0.scope=="Everywhere" || $0.scope==scope || $0.scope==focus) && (learn || $0.kind != "Preference") && durable($0.text)}
         var ranked:[(Int,Fact,Int)]=[]
         for (index,f) in facts.enumerated(){
             let words:[Substring]=f.text.lowercased().split(whereSeparator:{!$0.isLetter})
@@ -201,6 +202,7 @@ struct Library:View {
     @State private var query=""
     @State private var note=""
     @State private var anywhere=false
+    @State private var routineName=""
     @State private var kind="Note"
     @State private var forgotten:Fact?
     var filtered:[Fact] {a.book.facts.filter{query.isEmpty || ($0.text+" "+$0.scope+" "+$0.kind).localizedCaseInsensitiveContains(query)}}
@@ -233,14 +235,22 @@ struct Library:View {
                     TextField("Project or app",text:$a.project).frame(width:170)
                 }
                 HStack{
-                    Picker("Type",selection:$kind){Text("Note").tag("Note");Text("Procedure").tag("Procedure")}.labelsHidden().frame(width:120)
+                    Picker("Type",selection:$kind){Text("Note").tag("Note");Text("Procedure").tag("Procedure");Text("Shortcut").tag("Shortcut")}.labelsHidden().frame(width:120)
                     Toggle("Everywhere",isOn:$anywhere)
                     Spacer()
                     Text(anywhere ? "All apps":a.scope).lineLimit(1).foregroundStyle(.secondary)
                 }
                 HStack{
-                    TextField("What should Flick remember?",text:$note)
-                    Button("Save"){a.addFact(note,scope:anywhere ? "Everywhere":a.scope,kind:kind);note=""}.disabled(note.isEmpty || !durable(note))
+                    if kind=="Shortcut" {TextField("Name",text:$routineName).frame(width:110)}
+                    TextField(kind=="Shortcut" ? "Open Safari and open YouTube":"What should Flick remember?",text:$note)
+                    Button("Save"){
+                        let scope=anywhere ? "Everywhere":a.scope
+                        if kind=="Shortcut" {
+                            guard a.saveRoutine(routineName,note,scope) else{return}
+                            routineName=""
+                        } else {a.addFact(note,scope:scope,kind:kind)}
+                        note=""
+                    }.disabled(note.isEmpty || !durable(note))
                 }
                 if !note.isEmpty && !durable(note){Text("Keep notes short, general and free of sensitive details.").font(.caption)}
                 if let f=forgotten {Button("Undo removal"){a.book.facts.insert(f,at:0);a.saveBook();forgotten=nil}}
@@ -250,13 +260,15 @@ struct Library:View {
                     HStack{
                         VStack(alignment:.leading,spacing:4){
                             Text(f.text).font(.system(size:15,weight:.medium)).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
-                            if a.sentFacts.contains(f.id){Label("Included in last request",systemImage:"checkmark.circle.fill").foregroundStyle(.tint)}
+                            if let trigger=f.trigger {Text("Say “Run "+trigger+"” · Local only").foregroundStyle(.secondary)}
+                            else if a.sentFacts.contains(f.id){Label("Included in last request",systemImage:"checkmark.circle.fill").foregroundStyle(.tint)}
                             else if f.controlApp != nil {Text("Older window shortcut · inactive").foregroundStyle(.secondary)}
                             else if f.setup != nil {Text("Local app setup").foregroundStyle(.secondary)}
                             else if f.destination != nil {Text("Local shortcut").foregroundStyle(.secondary)}
                             else if a.selectedFacts.contains(where:{$0.id==f.id}) {Text("Available in this context").foregroundStyle(.secondary)}
                             Text(f.scope+" · "+f.kind+" · "+f.date.formatted(date:.abbreviated,time:.omitted)).font(.caption).foregroundStyle(.secondary)
                         };Spacer()
+                        if let commands=f.commands {Button("Edit"){kind="Shortcut";note=commands;routineName=f.trigger ?? "";anywhere=f.scope=="Everywhere"}}
                         Button {a.book.facts.removeAll{$0.id==f.id};a.saveBook();forgotten=f} label:{Image(systemName:"trash")}.help("Forget this memory")
                     }.padding(.vertical,5)
                 }
@@ -334,10 +346,15 @@ extension Agent {
         if ["resume task","resume","continue"].contains(cmd) && paused {
             draft="";resumeWork();return true
         }
-        if cmd.hasPrefix("remember that "),let r=text.range(of:"remember that ",options:.caseInsensitive),r.lowerBound==text.startIndex {
+        if let r=text.range(of:#"(?i)^(?:please )?save (?:a )?shortcut (?:called )?(.+?) (?:to|for) "#,options:.regularExpression) {
+            let name=String(text[r]).replacingOccurrences(of:#"(?i)^(?:please )?save (?:a )?shortcut (?:called )?| (?:to|for) $"#,with:"",options:.regularExpression)
+            let ok=saveRoutine(name,String(text[r.upperBound...]).trimmingCharacters(in:.punctuationCharacters),"Everywhere")
+            answer=memoryError.isEmpty ? memoryNotice:memoryError;outcome=ok ? "verified":"blocked";draft="";question=text;controller.finished();if !ok {showReply(answer)};return true
+        }
+        if let r=text.range(of:#"(?i)^(?:please )?(?:remember(?: that)?|save (?:this )?(?:to|in) (?:my )?memory)[:, ]+"#,options:.regularExpression) {
             let value=String(text[r.upperBound...])
             guard !privateMode,!bookLocked,!value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,durable(value) else {hint="This looks temporary or sensitive. Nothing was saved.";return true}
-            addFact(value,scope:"Everywhere",kind:"Note");guard hint != "Memory couldn’t be saved." else{return true};draft="";answer="Saved in Flick memory.";question="Remember that…";outcome="verified";unread=true;controller.finished()
+            addFact(value,scope:"Everywhere",kind:"Note");guard memoryError.isEmpty else{showReply(memoryError);return true};draft="";answer="Saved in Flick memory.";question="Remember that…";outcome="verified";unread=true;controller.finished()
             if conversation {unread=false}
             return true
         }
@@ -345,6 +362,9 @@ extension Agent {
     }
     func finishCheck(){
         if failed {outcome="error";return}
+        if matches(normalized(question),#"^(?:(?:yo|hey|please|can you|flick) )*(?:click|tap|press)\b"#) && ["done","reply","reported"].contains(outcome) {
+            outcome="partial";answer="I couldn’t verify the click.";return
+        }
         if outcome=="done" {
             let cmd=normalized(question)
             let front=NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
@@ -409,24 +429,29 @@ extension Agent {
         } else {deliver(combined)}
     }
     func cancelPhrase(){waitingPhrase=""}
+    func holdForReview(_ text:String,_ reason:String){
+        if draft.isEmpty {draft=text} else if queue.count<30 {queue.append(text)}
+        hint=reason
+        if conversation {controller.presentActivity()}
+        else {controller.show()}
+    }
     func deliver(_ text:String){
         guard !text.isEmpty else{return}
         if !busy && !paused {let point=pointer;controller.captureFocus();pointer=point}
-        if !busy && !paused && normalized(text).hasPrefix("remember that ") && draft.isEmpty && !hasContext && intercept(text) {return}
+        if !busy && !paused && !quickRunning && draft.isEmpty && !hasContext && intercept(text) {return}
         let movingBack=matches(normalized(text),#"^(?:please )?send (?:[a-z0-9 ]{1,40}) (?:to (?:the )?)?(?:back|background)$"#)
         if (!movingBack && matches(text,#"\b(send|submit|publish|post|purchase|pay|buy|delete|erase|transfer|checkout|order|book a|change my password)\b"#)) || sensitive(text) {
             if busy {pauseWork()}
-            draft += (draft.isEmpty ? "":" ")+text;hint="Review voice request · press Return to send";controller.show();return
+            holdForReview(text,"Review voice request · press Return to send");return
         }
-        if paused {draft += (draft.isEmpty ? "":" ")+text;hint="Paused · review your follow-up";controller.show();return}
+        if paused {holdForReview(text,"Paused · review your follow-up");return}
         if draft.isEmpty && runQuick(text) {return}
         if (quickRunning || pending || (busy && !steerable && !claude)) && voiceBacklog.count<8 {
             voiceBacklog.append(text);return
         }
         if pending || !ready || !draft.isEmpty || (busy && !steerable) || quickRunning {
             if pending {queue.append(text);return}
-            draft += (draft.isEmpty ? "":" ")+text
-            hint="Voice draft · review and send";controller.show();return
+            holdForReview(text,"Voice draft · review and send");return
         }
         draft=text;submit()
     }

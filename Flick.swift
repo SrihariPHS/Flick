@@ -95,6 +95,7 @@ class Agent:ObservableObject {
     @Published var attachmentName=""
     @Published var accessMessage=""
     var accessID:Any?
+    @Published var backgroundTurn=false
     private var inkAllowed=false
     private var watchdog:DispatchWorkItem?
     private var progressSequence=0
@@ -248,9 +249,10 @@ class Agent:ObservableObject {
         event("Thinking")
         unread=false;outcome="";failed=false;settings=false;question=text.isEmpty ? attachmentName:text;draft="";answer="";busy=true;status="Thinking"
         expectProgress()
+        backgroundTurn=Quick.backgroundRequested(text)
         inkAllowed = !Quick.backgroundRequested(text) && !reviewOnly && !claude && !hasContext && AXIsProcessTrusted() && UserDefaults.standard.bool(forKey:"allowComputerUseApps") && InkPlan.requested(text,focus:focus)
         let chosen=Set(selectedFacts.map(\.id))
-        let obj:[String:Any]=["background":Quick.backgroundRequested(text),"ink":inkAllowed,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":focus,"effort":levels[Int(effort)],"notes":memoryText,"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history]
+        let obj:[String:Any]=["direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":Quick.backgroundRequested(text),"ink":inkAllowed,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":focus,"effort":levels[Int(effort)],"notes":memoryText,"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history]
         do {
             let bytes=try JSONSerialization.data(withJSONObject:obj)+Data([10])
             if let pipe=input,process != nil {
@@ -462,7 +464,7 @@ class Controller:NSObject,NSApplicationDelegate {
     }
     @objc func talk(){
         if a.conversation {a.stopVoice();return}
-        guard a.ready,a.draft.isEmpty else {show();return}
+        guard a.ready,a.draft.isEmpty else {beginInline();return}
         if !a.busy && !a.paused {captureFocus()}
         if shown {hide(keepVoice:true)}
         a.voice()
