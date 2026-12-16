@@ -166,6 +166,18 @@ import SwiftUI
   a.muted=false;a.mode="Dictating";a.handleVoice("A test sentence");precondition(a.draft=="A test sentence" && !a.busy)
   a.question="Open Finder";a.outcome="done";a.finishCheck();precondition(["verified","reported"].contains(a.outcome))
   a.question="Explain rain";a.outcome="done";a.finishCheck();precondition(a.outcome=="reply")
+  let stalled=Agent()
+  stalled.privateMode=true;stalled.ready=true;stalled.busy=true;stalled.question="Draw a cat";stalled.status="Checking the drawing"
+  stalled.expectProgress(after:0.01)
+  stalled.expectProgress(after:1)
+  RunLoop.current.run(until:Date().addingTimeInterval(0.04))
+  precondition(stalled.busy && !stalled.paused)
+  stalled.accessID=0;stalled.expectProgress(after:0.01)
+  RunLoop.current.run(until:Date().addingTimeInterval(0.04))
+  precondition(stalled.busy && !stalled.paused)
+  stalled.accessID=nil;stalled.expectProgress(after:0.01)
+  RunLoop.current.run(until:Date().addingTimeInterval(0.08))
+  precondition(!stalled.busy && stalled.paused && stalled.checkpoint=="Draw a cat" && stalled.answer.contains("Checking the drawing"))
   print("Passed scoped persistence, privacy, intent, collection, dictation, outcome tests")
   if CommandLine.arguments.contains("--preview") {
    app.setActivationPolicy(.accessory);a.privateMode=false;a.conversation=false;a.focus="Finder"

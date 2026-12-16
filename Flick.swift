@@ -88,9 +88,31 @@ class Agent:ObservableObject {
     @Published var attachmentName=""
     @Published var accessMessage=""
     var accessID:Any?
+    private var watchdog:DispatchWorkItem?
+    private var progressSequence=0
+    func cancelProgressCheck(){
+        progressSequence+=1;watchdog?.cancel();watchdog=nil
+    }
+    func expectProgress(after delay:TimeInterval=45){
+        cancelProgressCheck()
+        guard busy,accessID==nil else{return}
+        let sequence=progressSequence
+        let check=DispatchWorkItem{[weak self] in
+            guard let self,self.progressSequence==sequence,self.busy,self.accessID==nil else{return}
+            let step=String(self.status.prefix(80))
+            self.pauseWork()
+            self.answer="Paused after no response during “"+step+"”. Resume to check the current screen and continue."
+            self.hint="No response · progress saved"
+            self.event("No response during "+step)
+            self.showReply("No response · paused. Press Play to resume.")
+            self.saveRecent()
+        }
+        watchdog=check
+        DispatchQueue.main.asyncAfter(deadline:.now()+delay,execute:check)
+    }
     func answerAccess(_ allow:Bool){
         guard let request=accessID,let input else{return}
-        accessID=nil;accessMessage=""
+        accessID=nil;accessMessage="";expectProgress(after:30)
         do {
             let response:[String:Any]=["accessID":request,"allow":allow]
             try input.fileHandleForWriting.write(contentsOf:JSONSerialization.data(withJSONObject:response)+Data([10]))
@@ -115,7 +137,7 @@ class Agent:ObservableObject {
     let engine=AVAudioEngine()
     var recording=0
     func boot(connect:Bool=false){
-        accessID=nil;accessMessage="";generation+=1;steerable=false;pending=false
+        cancelProgressCheck();accessID=nil;accessMessage="";generation+=1;steerable=false;pending=false
         let id=generation
         if let p=process,p.isRunning { kill(-p.processIdentifier,SIGTERM);p.terminate() }
         process=nil;input=nil
@@ -145,7 +167,7 @@ class Agent:ObservableObject {
                     DispatchQueue.main.async {
                         guard self.generation==id else{return}
                         if let message=d["accessMessage"] as? String,let request=d["accessID"] {
-                            self.accessID=request
+                            self.cancelProgressCheck();self.accessID=request
                             if UserDefaults.standard.bool(forKey:"allowComputerUseApps") {
                                 self.answerAccess(true);return
                             }
@@ -166,11 +188,11 @@ class Agent:ObservableObject {
                         }
                         if d["rejected"] != nil {self.pending=false;self.hint="Not added. Send your draft as a follow-up."}
                         if d["ready"] != nil { self.ready=true }
-                        if let s=d["status"] as? String {self.status=s;self.event(s);if d["tool"] != nil {self.hadTool=true;self.lastTool=Date()
+                        if let s=d["status"] as? String {self.expectProgress(after:d["tool"] != nil ? 30:45);self.status=s;self.event(s);if d["tool"] != nil {self.hadTool=true;self.lastTool=Date()
                         }}
-                        if let s=d["part"] as? String {self.answer=s;if self.conversation && !self.hadTool {self.showReply(s)}}
+                        if let s=d["part"] as? String {self.expectProgress();self.answer=s;if self.conversation && !self.hadTool {self.showReply(s)}}
                         if let s=(d["done"] ?? d["error"]) as? String {
-                            self.accessID=nil;self.accessMessage="";self.answer=s; self.busy=false;self.steerable=false;self.cleanImages()
+                            self.cancelProgressCheck();self.accessID=nil;self.accessMessage="";self.answer=s; self.busy=false;self.steerable=false;self.cleanImages()
                             self.failed=d["error"] != nil || (d["failed"] as? Bool == true)
                             self.outcome=d["outcome"] as? String ?? "reply"
                             self.finishCheck()
@@ -185,7 +207,7 @@ class Agent:ObservableObject {
                     }
                 }
             }
-            DispatchQueue.main.async {if self.generation==id { self.input=nil;self.process=nil;self.ready=true;self.busy=false;self.failed=true;self.stopVoice();if self.answer.isEmpty {self.answer="Disconnected. Start a new chat to retry."} }}
+            DispatchQueue.main.async {if self.generation==id { self.input=nil;self.process=nil;self.ready=true;self.busy=false;self.failed=true;self.cancelProgressCheck();if self.answer.isEmpty {self.answer="Disconnected. Start a new chat to retry."} }}
         }
     }
     func reset(){
@@ -205,6 +227,7 @@ class Agent:ObservableObject {
         learnFrom(text)
         event("Thinking")
         unread=false;outcome="";failed=false;settings=false;question=text.isEmpty ? attachmentName:text;draft="";answer="";busy=true;status="Thinking"
+        expectProgress()
         let obj:[String:Any]=["voice":conversation,"text":payload,"image":imageURL?.path ?? "","focus":focus,"effort":levels[Int(effort)],"notes":memoryText,"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history]
         do {
             let bytes=try JSONSerialization.data(withJSONObject:obj)+Data([10])
