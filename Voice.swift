@@ -45,15 +45,15 @@ extension Agent {
         if !answer.isEmpty {return "text.bubble"}
         return "cursorarrow.rays"
     }
-    func hush(){replyID+=1;replyText=""}
+    func hush(){replyID+=1;replyText="";replyHeld=false}
     func showReply(_ text:String){
         guard conversation,!text.isEmpty else{return}
         replyID+=1
         let id=replyID
         let clean=text.replacingOccurrences(of:"*",with:"").replacingOccurrences(of:"\n",with:" ")
-        replyText=sensitive(clean) ? "Open Flick to read the reply" : String(clean.prefix(140))
-        DispatchQueue.main.asyncAfter(deadline:.now()+min(10,max(4,Double(replyText.count)/14))){[weak self] in
-            if self?.replyID==id {self?.hush()}
+        replyText=sensitive(clean) ? "Open Flick to read the reply" : clean
+        DispatchQueue.main.asyncAfter(deadline:.now()+min(45,max(8,Double(replyText.count)/12))){[weak self] in
+            if self?.replyID==id && self?.replyHeld==false {self?.hush()}
         }
     }
     func stopVoice(){

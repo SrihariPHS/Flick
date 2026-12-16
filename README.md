@@ -56,3 +56,15 @@ Run `./test/agent-test.sh` after setup to check routing, decoded speech, persist
 The app uses SwiftUI and AppKit. Start with `Flick.swift` for the panel and lifecycle, `Voice.swift` and `Parakeet.swift` for speech, `Quick.swift` for local app routing, and `bridge.py` for provider integration.
 
 MIT licensed. External tools, models and dependencies retain their own terms.
+
+### Replies and memory
+
+During calls, text replies expand below the controls while listening continues. Pin a reply to keep it visible, or collapse it with the chevron. The brain button opens Memory. Search by wording, app or project. “Included in last request” shows what Flick supplied as context during this session. It cannot prove the model followed a preference. Older window shortcuts are shown as inactive.
+
+### Freeform drawing
+
+With a board open and Freeform in front, try “Draw a sailboat.” The optional native pen path needs the Codex route, a vision model with structured output support, cu-core, Accessibility and Flick's automatic app-access setting. Only enable automatic access if you trust the provider with your apps. Otherwise Flick uses its usual computer-use route.
+
+Flick sends a board screenshot to the configured provider for a stroke plan, validates the paths and draws with the foreground pointer. Keep the board visible and leave the pointer still during drawing. Switching boards or moving the mouse can interrupt a stroke. The before-and-after check looks for changed pixels along the paths. It cannot judge whether the picture is artistically correct. A partial result stays on the board so you can inspect it before retrying.
+
+Run the canvas checks with `python3 -m unittest discover -s test -p ink_test.py`.

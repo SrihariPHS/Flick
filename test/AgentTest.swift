@@ -152,6 +152,12 @@ import SwiftUI
   let b=Agent();b.loadBook();precondition(b.book.facts.count==1)
   a.learnFrom("No, use the toolbar instead of the menu")
   precondition(a.memoryText.contains("toolbar"))
+  a.draft="What do I prefer in this app?"
+  a.send()
+  let sent=try! JSONSerialization.jsonObject(with:a.input!.fileHandleForReading.availableData) as! [String:Any]
+  precondition(a.sentFacts==Set(a.selectedFacts.map(\.id)) && !a.sentFacts.isEmpty)
+  precondition((sent["notes"] as? String)?.contains("toolbar")==true)
+  a.busy=false
   a.privateMode=true;precondition(a.memoryText.isEmpty)
   a.conversation=true;a.handleVoice("Just listen.");a.handleVoice("Show me the red folder")
   precondition(!a.busy && a.held.contains("red folder"))
@@ -166,6 +172,17 @@ import SwiftUI
   a.muted=false;a.mode="Dictating";a.handleVoice("A test sentence");precondition(a.draft=="A test sentence" && !a.busy)
   a.question="Open Finder";a.outcome="done";a.finishCheck();precondition(["verified","reported"].contains(a.outcome))
   a.question="Explain rain";a.outcome="done";a.finishCheck();precondition(a.outcome=="reply")
+  precondition(InkPlan.requested("Draw me a cat",focus:"Freeform"))
+  precondition(InkPlan.requested("Add whiskers",focus:"Freeform"))
+  for phrase in ["Do not draw", "Draw on a new board", "Draw and send", "drawing failed", "Withdraw"] {
+      precondition(!InkPlan.requested(phrase,focus:"Freeform"))
+  }
+  precondition(!InkPlan.requested("Draw me a cat",focus:"Safari"))
+  func plan(_ paths:[[[Double]]])->InkPlan { InkPlan(pid:0,title:"test",rect:[100,40,800,600],strokes:paths) }
+  precondition(plan([[[110,140],[200,260]]]).paths()?.first?.first==CGPoint(x:210,y:180))
+  precondition(plan([[[10,10],[300,300]]]).paths()==nil)
+  precondition(plan([[[120,140],[320,350]],[[0,0]]]).paths()==nil)
+  precondition(plan(Array(repeating:[[110,140],[200,260]],count:33)).paths()==nil)
   let stalled=Agent()
   stalled.privateMode=true;stalled.ready=true;stalled.busy=true;stalled.question="Draw a cat";stalled.status="Checking the drawing"
   stalled.expectProgress(after:0.01)

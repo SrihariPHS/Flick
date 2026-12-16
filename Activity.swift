@@ -9,9 +9,11 @@ struct Activity:View {
     @ObservedObject var a:Agent
     @Environment(\.accessibilityReduceMotion) var reduce
     @FocusState var writing:Bool
-    var showingReply:Bool {a.conversation && !a.replyText.isEmpty && !a.inline}
+    var showingReply:Bool {a.conversation && !a.replyText.isEmpty && !a.inline && a.accessMessage.isEmpty}
+    var bodyHeight:CGFloat {a.replyText.count<70 ? 58:a.replyText.count<150 ? 104:174}
     var active:Bool {a.busy || a.conversation}
     var body:some View {
+        VStack(alignment:.leading,spacing:0) {
         HStack(spacing:8) {
             if !a.accessMessage.isEmpty {
                 Image(systemName:"hand.raised").foregroundStyle(.cyan)
@@ -45,20 +47,25 @@ struct Activity:View {
                     }
                     VStack(alignment:.leading,spacing:2){
                         if showingReply {
-                            Text(a.replyText).font(.system(size:13,weight:.medium)).multilineTextAlignment(.leading).lineLimit(2).truncationMode(.tail)
-                                .transition(.opacity)
+                            Text(a.muted ? "Muted":a.hearing ? "Hearing you…":a.busy ? "Working…":"Listening").font(.system(size:14,weight:.semibold))
                         }
-                        if a.conversation && !a.caption.isEmpty {
+                        if !showingReply && a.conversation && !a.caption.isEmpty {
                             Text(a.caption).font(.system(size:12,weight:.medium)).italic().lineLimit(1).truncationMode(.head)
                         }
                         if !showingReply {Text(a.phase)
                         .truncationMode(.head).lineLimit(1).font(.system(size:13,weight:.medium))}
-                    }.frame(maxWidth:showingReply ? 240:a.caption.isEmpty ? nil:160,alignment:.leading)
+                    }.frame(maxWidth:showingReply ? 116:a.caption.isEmpty ? nil:160,alignment:.leading)
                     if !showingReply && (a.busy || a.conversation) {
                         Text(a.conversation ? a.callStarted:a.started,style:.timer).monospacedDigit().font(.caption).foregroundStyle(.secondary).fixedSize()
                     }
-                }.frame(height:showingReply ? 53:34)
+                }.frame(height:34)
             }.help("Type here")
+            if showingReply {
+                Spacer(minLength:2)
+                Button {controller.openLibrary()} label:{Image(systemName:"brain").frame(width:24,height:28)}.accessibilityLabel("Memory").help("Memory")
+                Button {a.replyHeld.toggle();if !a.replyHeld {a.showReply(a.replyText)}} label:{Image(systemName:a.replyHeld ? "pin.fill":"pin").frame(width:24,height:28)}.help(a.replyHeld ? "Resume auto-dismiss":"Keep reply visible")
+                Button {a.hush()} label:{Image(systemName:"chevron.up").frame(width:24,height:28)}.help("Collapse reply")
+            }
             Button {controller.beginInline()} label:{Image(systemName:"keyboard").frame(width:23,height:28)}.accessibilityLabel("Type here")
             if !a.conversation {Button {controller.talk()} label:{Image(systemName:"mic.fill").frame(width:21,height:28)}.accessibilityLabel("Talk here").disabled(!a.ready || !a.draft.isEmpty)}
             Button {controller.show()} label:{Image(systemName:"arrow.up.left.and.arrow.down.right").font(.system(size:11)).frame(width:18,height:28)}.accessibilityLabel("Open full composer")
@@ -80,7 +87,17 @@ struct Activity:View {
                 Button {a.unread=false;a.watchNotice=false;controller.dismissActivity()} label:{Image(systemName:"xmark").frame(width:26,height:26)}.help("Dismiss")
             }
             }
-        }.buttonStyle(Tap()).padding(.leading,13).padding(.trailing,8).frame(height:showingReply ? 62:43)
+        }.padding(.leading,13).padding(.trailing,8).frame(height:43)
+        if showingReply {
+            Divider().padding(.horizontal,16)
+            ScrollView {
+                Text(a.replyText).font(.system(size:19,weight:.medium)).lineSpacing(4)
+                    .textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                    .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,18).padding(.vertical,11)
+            }.scrollBounceBehavior(.basedOnSize).frame(height:bodyHeight)
+            .transition(.opacity.combined(with:.move(edge:.top)))
+        }
+        }.buttonStyle(Tap()).frame(width:showingReply ? 452:nil).clipped()
         .glassEffect(.regular,in:RoundedRectangle(cornerRadius:22,style:.continuous)).animation(reduce ? nil:.easeOut(duration:0.18),value:showingReply).environment(\.colorScheme,.dark)
         .shadow(color:.black.opacity(0.17),radius:8,y:3)
         .animation(reduce ? nil:.spring(duration:0.22,bounce:0.04),value:a.inline)
@@ -88,10 +105,19 @@ struct Activity:View {
         .scaleEffect(a.pillVisible || reduce ? 1:0.86,anchor:.top)
         .offset(y:a.pillVisible || reduce ? 0:-13).opacity(a.pillVisible ? 1:0)
         .animation(reduce ? nil:.spring(duration:0.34,bounce:0.12),value:a.pillVisible)
-        .frame(width:486,height:76)
+        .padding(.top,16)
+        .frame(width:486,height:showingReply ? 77+bodyHeight:76,alignment:.top)
+        .onChange(of:showingReply ? 77+bodyHeight:76,initial:true){_,height in
+            controller.sizeActivity(height)
+        }
     }
 }
 extension Controller {
+    func sizeActivity(_ height:CGFloat){
+        let top=pill.frame.maxY
+        var frame=pill.frame;frame.origin.y=top-height;frame.size.height=height
+        if pill.frame != frame {pill.setFrame(frame,display:true)}
+    }
     func beginInline(){
         if !a.busy && !a.conversation && !a.paused {captureFocus()}
         a.hush();a.inline=true;presentActivity();pill.makeKeyAndOrderFront(nil);DispatchQueue.main.async {if self.a.inline {self.pill.makeKey()}}
@@ -108,7 +134,7 @@ extension Controller {
         guard !shown,!a.pillVisible else{return}
         if !pill.isVisible {
             let s=(NSScreen.screens.first{$0.frame.contains(NSEvent.mouseLocation)} ?? NSScreen.main!).visibleFrame
-            pill.setFrameOrigin(NSPoint(x:round(s.midX)-243,y:s.maxY-68))
+            pill.setFrameOrigin(NSPoint(x:round(s.midX)-243,y:s.maxY+8-pill.frame.height))
             pill.orderFrontRegardless()
         }
         a.pillVisible=true

@@ -76,6 +76,11 @@ class Agent:ObservableObject {
     var maximumLevel=0.0
     var updates=""
     @Published var replyText=""
+    @Published var replyHeld=false
+    @Published var libraryTab=0
+    @Published var sentFacts=Set<UUID>()
+    @Published var memoryError=""
+    @Published var memoryNotice=""
     var replyID=0
     var openedSite=false
     @Published var pillVisible=false
@@ -88,6 +93,7 @@ class Agent:ObservableObject {
     @Published var attachmentName=""
     @Published var accessMessage=""
     var accessID:Any?
+    private var inkAllowed=false
     private var watchdog:DispatchWorkItem?
     private var progressSequence=0
     func cancelProgressCheck(){
@@ -138,7 +144,7 @@ class Agent:ObservableObject {
     let engine=AVAudioEngine()
     var recording=0
     func boot(connect:Bool=false){
-        cancelProgressCheck();accessID=nil;accessMessage="";generation+=1;steerable=false;pending=false
+        inkAllowed=false;cancelProgressCheck();accessID=nil;accessMessage="";generation+=1;steerable=false;pending=false
         let id=generation
         if let p=process,p.isRunning { kill(-p.processIdentifier,SIGTERM);p.terminate() }
         process=nil;input=nil
@@ -167,6 +173,17 @@ class Agent:ObservableObject {
                     guard let d=try? JSONSerialization.jsonObject(with:line) as? [String:Any] else {continue}
                     DispatchQueue.main.async {
                         guard self.generation==id else{return}
+                        if let object=d["ink"],self.busy,self.inkAllowed {
+                            self.inkAllowed=false;self.steerable=false
+                            guard let data=try? JSONSerialization.data(withJSONObject:object),let plan=try? JSONDecoder().decode(InkPlan.self,from:data) else{self.pauseWork();return}
+                            self.status="Drawing";self.hadTool=true;self.expectProgress()
+                            plan.draw(active:{self.generation==id && self.busy && !self.reviewOnly}){count in
+                                guard self.generation==id,self.busy,let input=self.input else{return}
+                                do {try input.fileHandleForWriting.write(contentsOf:JSONSerialization.data(withJSONObject:["inkComplete":count])+Data([10]))}
+                                catch {self.pauseWork()}
+                            }
+                            return
+                        }
                         if let message=d["accessMessage"] as? String,let request=d["accessID"] {
                             self.cancelProgressCheck();self.accessID=request
                             if UserDefaults.standard.bool(forKey:"allowComputerUseApps") {
@@ -212,7 +229,7 @@ class Agent:ObservableObject {
         }
     }
     func reset(){
-        recentAppActions=[];clearCheckpoint();pinned="";queue=[];trail=[];held="";unread=false;outcome="";stopVoice();detach();cleanImages();clearRecent();history="";answer="";question="";draft="";settings=false;boot();ticket+=1
+        sentFacts=[];recentAppActions=[];clearCheckpoint();pinned="";queue=[];trail=[];held="";unread=false;outcome="";stopVoice();detach();cleanImages();clearRecent();history="";answer="";question="";draft="";settings=false;boot();ticket+=1
     }
     func send(modelOnly:Bool=false){
         if busy {voiceBacklog=[];hush();boot();cleanImages();answer="Stopped.";outcome="stopped";record("stopped");event("Stopped");history=String((history+"\nTask interrupted. Check current state before resuming.").suffix(8000));saveRecent();return}
@@ -229,16 +246,18 @@ class Agent:ObservableObject {
         event("Thinking")
         unread=false;outcome="";failed=false;settings=false;question=text.isEmpty ? attachmentName:text;draft="";answer="";busy=true;status="Thinking"
         expectProgress()
-        let obj:[String:Any]=["voice":conversation,"text":payload,"image":imageURL?.path ?? "","focus":focus,"effort":levels[Int(effort)],"notes":memoryText,"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history]
+        inkAllowed = !reviewOnly && !claude && !hasContext && AXIsProcessTrusted() && UserDefaults.standard.bool(forKey:"allowComputerUseApps") && InkPlan.requested(text,focus:focus)
+        let chosen=Set(selectedFacts.map(\.id))
+        let obj:[String:Any]=["ink":inkAllowed,"voice":conversation,"text":payload,"image":imageURL?.path ?? "","focus":focus,"effort":levels[Int(effort)],"notes":memoryText,"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history]
         do {
             let bytes=try JSONSerialization.data(withJSONObject:obj)+Data([10])
             if let pipe=input,process != nil {
                 let ticket=generation
                 DispatchQueue.global().async {
-                    do {try pipe.fileHandleForWriting.write(contentsOf:bytes)}
+                    do {try pipe.fileHandleForWriting.write(contentsOf:bytes);DispatchQueue.main.async {if self.generation==ticket {self.sentFacts=chosen}}}
                     catch {DispatchQueue.main.async {if self.generation==ticket {self.boot();self.voiceFailure(error.localizedDescription)}}}
                 }
-            } else {try input?.fileHandleForWriting.write(contentsOf:bytes)}
+            } else {try input?.fileHandleForWriting.write(contentsOf:bytes);sentFacts=chosen}
             recentAppActions=[];history=String((history+"\nUser: "+question).suffix(8000));saveRecent();detach()}
         catch {busy=false;voiceFailure(error.localizedDescription)}
     }
@@ -374,6 +393,9 @@ struct Bar:View {
                 guard !Task.isCancelled else{return}
                 expanded=false
             }
+        }
+        .onChange(of:a.draft.isEmpty){_,empty in
+            if !empty && controller.shown && !a.claude && !a.busy && !a.paused && a.ready && a.input==nil {a.boot(connect:true)}
         }
         .onAppear{typing=true}.onChange(of:a.ticket){_,_ in typing=true}
     }
