@@ -114,7 +114,7 @@ extension Agent {
     }
     func switchPrivacy(){
         guard !busy,!conversation,!paused else{return}
-        privateMode.toggle();draft="";question="";answer="";history="";outcome="";unread=false;detach();cleanImages()
+        recentAppActions=[];privateMode.toggle();draft="";question="";answer="";history="";outcome="";unread=false;detach();cleanImages()
         pinned="";project="";paused=false;checkpoint="";queue=[];trail=[];lastLearned=nil;watchURL=nil;watchNotice=false;held="";cancelPhrase();mode="Talk";hint=""
         if !privateMode {recall()}
         boot()

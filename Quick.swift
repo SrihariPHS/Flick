@@ -95,6 +95,24 @@ enum Quick:Equatable {
     }
 }
 extension Agent {
+    static func visibleWindow(_ pid:pid_t)->Bool {
+        let rows=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
+        return rows.contains { row in
+            guard row[kCGWindowOwnerPID as String] as? pid_t == pid,
+                  row[kCGWindowLayer as String] as? Int == 0,
+                  let box=row[kCGWindowBounds as String] as? NSDictionary,
+                  let rect=CGRect(dictionaryRepresentation:box) else{return false}
+            return rect.width>40 && rect.height>40 && NSScreen.screens.contains { screen in
+                guard let number=screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else{return false}
+                return CGDisplayBounds(number.uint32Value).intersects(rect)
+            }
+        }
+    }
+    func noteAppActivity(_ result:String) {
+        recentAppActions=Array((recentAppActions+[String(result.prefix(300))]).suffix(4))
+        history=String((history+"\nLocal actions already attempted, do not repeat: "+result).suffix(8000))
+        saveRecent()
+    }
     func runQuick(_ text:String)->Bool {
         guard !reviewOnly,!paused,!hasContext,pinned.isEmpty,!pending else{return false}
         let cmd=normalized(text)
@@ -108,9 +126,13 @@ extension Agent {
             guard actions.count==1,case .open(let name)=actions[0],
                   let bundle=Quick.ids[name] ?? Quick.installed[name],
                   let url=NSWorkspace.shared.urlForApplication(withBundleIdentifier:bundle) else{return false}
+            let turn=generation
             NSWorkspace.shared.openApplication(at:url,configuration:NSWorkspace.OpenConfiguration()){app,error in
                 DispatchQueue.main.async {
-                    self.showReply(error==nil && app?.bundleIdentifier==bundle ? "Opened "+name.capitalized:"Couldn’t open "+name.capitalized)
+                    guard self.generation==turn else{return}
+                    let result=error==nil && app?.bundleIdentifier==bundle ? ((app.map{Self.visibleWindow($0.processIdentifier)} == true ? "Opened ":"Requested launch of ")+name.capitalized):"Couldn’t open "+name.capitalized
+                    self.noteAppActivity(result)
+                    self.showReply(result)
                 }
             }
             return true
@@ -137,7 +159,7 @@ extension Agent {
             quickRunning=false;quickTarget=nil
             answer=trail.joined(separator:". ")+"."
             outcome="reported";unread=true;record(outcome)
-            history=String((history+"\nLocal actions already attempted, do not repeat: "+answer).suffix(8000));saveRecent()
+            noteAppActivity(answer)
             controller.finished();drainSpeech();return
         }
         let action=quickQueue.removeFirst()
@@ -312,12 +334,17 @@ extension Agent {
                         AXUIElementPerformAction(window,kAXRaiseAction as CFString)
                     }
                 }
-                DispatchQueue.main.asyncAfter(deadline:.now()+0.25){
+                func verifyLaunch(_ remaining:Int){
                     guard id==self.quickID else{return}
-                    if !app.isActive {
-                        block(name.capitalized+" is running but didn’t come forward")
-                    } else {proceed("Opened "+name.capitalized)}
+                    if app.isActive && (app.activationPolicy != .regular || Self.visibleWindow(app.processIdentifier)) {
+                        proceed("Opened "+name.capitalized)
+                    } else if remaining>0 {
+                        DispatchQueue.main.asyncAfter(deadline:.now()+0.12){verifyLaunch(remaining-1)}
+                    } else {
+                        block(name.capitalized+" is running but no foreground window was confirmed. Restore an existing window or open one if none exists.")
+                    }
                 }
+                verifyLaunch(12)
             }}
         case .youtube(let bundle):
             guard let appURL=ws.urlForApplication(withBundleIdentifier:bundle),let url=URL(string:"https://www.youtube.com/") else{block("Couldn’t find the browser");return}

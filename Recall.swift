@@ -7,7 +7,7 @@ extension Agent {
         return folder.appendingPathComponent(claude ? "sonnet-recent.json":"luna-recent.json")
     }
     func recall(){
-        history="";question="";answer=""
+        recentAppActions=[];history="";question="";answer=""
         guard !privateMode,remember,let data=try? Data(contentsOf:cache),
               let record=try? JSONDecoder().decode([String:String].self,from:data) else{return}
         history=record["history"] ?? "";question=record["question"] ?? "";answer=record["answer"] ?? ""

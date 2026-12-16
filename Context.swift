@@ -68,6 +68,9 @@ extension Agent {
     var requestText:String {
         let base=draft.isEmpty ? "Use this as context for the current task." : draft
         var value=base
+        if !recentAppActions.isEmpty {
+            value+="\nLocal app activity since the last request (context only, do not repeat): "+recentAppActions.joined(separator:" • ")
+        }
         if pointing && matches(base,#"\b(this|here|under my (pointer|cursor)|pointing at)\b"#) {
             value+="\nPointer when referenced (global screen points from top-left): "+String(Int(pointer.x))+", "+String(Int(pointer.y))+". Inspect live target before using."
         }

@@ -127,12 +127,16 @@ import SwiftUI
   precondition(!SpokenRoute("do not open YouTube").youtube)
   a.conversation=true;a.hearing=true;a.listening=true;a.showReply("Test reply");precondition(a.hearing && a.listening && a.replyText=="Test reply");a.hush();a.hearing=false;a.listening=false;a.conversation=false
   a.focus="Finder";a.ready=true;a.input=Pipe()
+  a.recentAppActions=["Opened Notes"]
+  a.draft="Draw a circle"
+  precondition(a.requestText.contains("Opened Notes") && a.requestText.hasPrefix("Draw a circle"))
+  a.draft=""
   a.conversation=true
   for phrase in ["Full screen Chrome","Exit full screen Chrome","Send Safari to the back","Split screen Safari and Chrome","Open YouTube"] {
     a.finishPhrase(phrase)
     let deadline=Date().addingTimeInterval(1.5)
     while !a.busy && Date()<deadline {RunLoop.current.run(until:Date().addingTimeInterval(0.03))}
-    precondition(a.busy && !a.quickRunning && a.question==phrase,phrase)
+    precondition(a.busy && !a.quickRunning && a.question==phrase && a.recentAppActions.isEmpty,phrase)
     let bytes=a.input!.fileHandleForReading.availableData
     let request=try! JSONSerialization.jsonObject(with:bytes) as! [String:Any]
     precondition((request["text"] as? String)?.contains(phrase)==true)

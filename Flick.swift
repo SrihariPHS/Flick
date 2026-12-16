@@ -110,6 +110,7 @@ class Agent:ObservableObject {
             }
         }
     }
+    var recentAppActions=[String]()
     var history="", process:Process?, input:Pipe?, generation=0
     let engine=AVAudioEngine()
     var recording=0
@@ -188,7 +189,7 @@ class Agent:ObservableObject {
         }
     }
     func reset(){
-        clearCheckpoint();pinned="";queue=[];trail=[];held="";unread=false;outcome="";stopVoice();detach();cleanImages();clearRecent();history="";answer="";question="";draft="";settings=false;boot();ticket+=1
+        recentAppActions=[];clearCheckpoint();pinned="";queue=[];trail=[];held="";unread=false;outcome="";stopVoice();detach();cleanImages();clearRecent();history="";answer="";question="";draft="";settings=false;boot();ticket+=1
     }
     func send(modelOnly:Bool=false){
         if busy {voiceBacklog=[];hush();boot();cleanImages();answer="Stopped.";outcome="stopped";record("stopped");event("Stopped");history=String((history+"\nTask interrupted. Check current state before resuming.").suffix(8000));saveRecent();return}
@@ -214,7 +215,7 @@ class Agent:ObservableObject {
                     catch {DispatchQueue.main.async {if self.generation==ticket {self.boot();self.voiceFailure(error.localizedDescription)}}}
                 }
             } else {try input?.fileHandleForWriting.write(contentsOf:bytes)}
-            history=String((history+"\nUser: "+question).suffix(8000));saveRecent();detach()}
+            recentAppActions=[];history=String((history+"\nUser: "+question).suffix(8000));saveRecent();detach()}
         catch {busy=false;voiceFailure(error.localizedDescription)}
     }
 
