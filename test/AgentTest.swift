@@ -33,6 +33,11 @@ import SwiftUI
   precondition(Quick.parse("okay um how about this let s see uh can you open clocks")==[.open("clock")])
   precondition(Quick.installed["clock"]=="com.apple.clock")
   precondition(Quick.parse("can you not quit safari").isEmpty)
+  precondition(Quick.backgroundRequested("Open Notes in the background."))
+  precondition(Quick.backgroundRequested("In the background, check Clock"))
+  for text in ["Open Safari","Do not open Safari in the background","Tell me what is in the background","Move this to the background","Open the background image","Open Notes in the background?"] {
+    precondition(!Quick.backgroundRequested(text),text)
+  }
   let a=controller.a
   do {
     let probe=Agent()

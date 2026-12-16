@@ -40,7 +40,7 @@ struct InkPlan:Decodable {
         guard AXUIElementCopyAttributeValue(ax,kAXFocusedWindowAttribute as CFString,&window) == .success,let window,
               AXUIElementCopyAttributeValue(window as! AXUIElement,kAXTitleAttribute as CFString,&name) == .success,name as? String==title else{return false}
         let rows=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],0) as? [[String:Any]]
-        guard let row=rows?.first(where:{$0["kCGWindowOwnerPID"] as? Int32==pid && $0["kCGWindowLayer"] as? Int==0}),
+        guard let row=rows?.first(where:{$0["kCGWindowLayer"] as? Int==0}),row["kCGWindowOwnerPID"] as? Int32==pid,
               let box=row["kCGWindowBounds"] as? NSDictionary,let r=CGRect(dictionaryRepresentation:box) else{return false}
         return [r.minX,r.minY,r.width,r.height]==rect
     }
@@ -54,7 +54,7 @@ struct InkPlan:Decodable {
         }
         func step(){
             guard active(),NSWorkspace.shared.frontmostApplication?.processIdentifier==pid,
-                  (index != 0 || current()),(index != 0 || !CGEventSource.buttonState(.hidSystemState,button:.left)),
+                  (index % 6 != 0 || current()),(index != 0 || !CGEventSource.buttonState(.hidSystemState,button:.left)),
                   CGEventSource.secondsSinceLastEventType(.hidSystemState,eventType:.mouseMoved)>0.06 else{
                 if let last {post(.leftMouseUp,last)}
                 done(line);return

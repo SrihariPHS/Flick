@@ -114,7 +114,7 @@ extension Agent {
         saveRecent()
     }
     func runQuick(_ text:String)->Bool {
-        guard !reviewOnly,!paused,!hasContext,pinned.isEmpty,!pending else{return false}
+        guard !Quick.backgroundRequested(text),!reviewOnly,!paused,!hasContext,pinned.isEmpty,!pending else{return false}
         let cmd=normalized(text)
         let replay=previousSetup(cmd)
         if Quick.replayPhrases.contains(Quick.clean(cmd)) && replay==nil && !busy && !quickRunning {
@@ -308,15 +308,28 @@ extension Agent {
             guard let bundle=Quick.ids[name] ?? Quick.installed[name] else{block("Unknown application");return}
             guard let running=NSRunningApplication.runningApplications(withBundleIdentifier:bundle).first else{proceed(name.capitalized+" already closed");return}
             if quickTarget==running.bundleIdentifier {quickTarget=nil}
-            guard running.terminate() else{block("Couldn’t request quit for "+name.capitalized);return}
-            if !quickQueue.isEmpty {proceed("Asked "+name.capitalized+" to quit");return}
+            if !running.isActive || !Self.visibleWindow(running.processIdentifier) {
+                running.unhide();running.activate(options:[])
+                if AXIsProcessTrusted() {_=Quick.setMinimized(running,false)}
+            }
+            func requestQuit(_ attempts:Int){
+                guard self.quickID==id else{return}
+                if running.isTerminated {proceed(name.capitalized+" already closed");return}
+                guard running.isActive && Self.visibleWindow(running.processIdentifier) else{
+                    if attempts==0 {block("Bring "+name.capitalized+" into view to quit.");return}
+                    DispatchQueue.main.asyncAfter(deadline:.now()+0.1){requestQuit(attempts-1)}
+                    return
+                }
+                guard running.terminate() else{block("Couldn’t request quit for "+name.capitalized);return}
+                checkExit(30)
+            }
             func checkExit(_ attempts:Int){
                 guard self.quickID==id else{return}
                 if running.isTerminated {proceed(name.capitalized+" quit");return}
                 if attempts==0 {block(name.capitalized+" is still open. Check for a confirmation.");return}
                 DispatchQueue.main.asyncAfter(deadline:.now()+0.1){checkExit(attempts-1)}
             }
-            checkExit(30)
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.2){requestQuit(15)}
         case .open(let name),.openBundle(_,let name):
             status="Opening "+name.capitalized
             let destination:String?
@@ -434,6 +447,11 @@ struct LaunchSetup:Codable {
     }
 }
 extension Quick {
+    static func backgroundRequested(_ text:String)->Bool {
+        let phrase=text.lowercased().trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !phrase.contains("?"),!matches(phrase,#"\b(?:not|never|don.t|avoid|without|instead|unless|whether|example|quote|say|type|write|explain|ask|why|what|how)\b"#) else{return false}
+        return matches(phrase,#"^(?:please |can you |could you )?(?:(?:do (?:this|it) |run (?:this|it) )?in the background[, :]+\S|(?:open|launch|run|check|read|find|do|use|look|search|update|work|keep|play|perform|switch|go|close|quit)\b.+ in the background[.!]?$)"#)
+    }
     static let replayPhrases=["repeat my last setup","open my last setup","reopen my last setup"]
     static func bundle(_ name:String)->String? {ids[name] ?? installed[name]}
     static func clauses(_ text:String)->[String] {
@@ -503,7 +521,7 @@ extension Agent {
         return book.facts.first{$0.setup != nil && $0.scope==key}?.setup?.actions
     }
     func previewOpening(_ text:String){
-        guard earlyOpen,conversation,!muted,mode=="Talk",!busy,!reviewOnly,!paused,!inline,!pending,
+        guard !Quick.backgroundRequested(text),earlyOpen,conversation,!muted,mode=="Talk",!busy,!reviewOnly,!paused,!inline,!pending,
               draft.isEmpty,waitingPhrase.isEmpty,!hasContext,pinned.isEmpty,!sensitive(text) else{return}
         let parts=Quick.clauses(text)
         guard parts.count>1,!matches(text,#"\b(?:don't|don’t|do not|never|instead|cancel|scratch that|actually|wait)\b"#) else{return}

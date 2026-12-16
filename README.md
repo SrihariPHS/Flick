@@ -45,7 +45,11 @@ All keys are optional. Remove unsupported tier or model settings. For the experi
 
 ## What runs where
 
-Swift handles hotkeys, local speech recognition, memory, app launches and quit requests. Other desktop actions go to the model through Codex computer use or the optional cu-core MCP server. With early opening enabled, “Open Safari and open YouTube and find a video” can launch the browser and site as each clause finishes. The remaining request goes to the agent. Partial speech never triggers a quit. Flick prepares later app locations concurrently and serializes focus changes. A requested app launch can wait behind an active computer-use task.
+Swift handles hotkeys, local speech recognition, memory, app launches and quit requests. Model-driven Mac actions require a compatible `cu` executable with MCP support. Flick uses a local foreground guard with both Codex and Claude. It disables alternate computer-use routes in its own Codex process. This leaves the global provider configuration unchanged.
+
+Flick brings the app forward and checks its visible window before each control step. Changing focus or switching windows interrupts a batch. A new inspection can bring the target back. A focus change during a single dispatched step cannot undo that step. For a one-request exception, start with “In the background, …”. Some operations still require a visible window. The exception does not carry over to the next request.
+
+With early opening enabled, “Open Safari and open YouTube and find a video” can launch the browser and site as each clause finishes. The remaining request goes to the agent. Partial speech never triggers a quit. Flick prepares later app locations concurrently and serializes focus changes. A requested app launch can wait behind an active computer-use task.
 
 With learning and history on, successful sequences of two to four distinct app launches are remembered per project. Say “Repeat my last setup” to reopen them in order. Memory lists these as App setup. Forget one there to remove it. Private sessions skip learning and replay. Flick keeps up to 20 setups. It never records arbitrary mouse clicks or keystrokes for replay. Multi-step tasks may take tens of seconds.
 

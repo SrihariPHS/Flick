@@ -248,9 +248,9 @@ class Agent:ObservableObject {
         event("Thinking")
         unread=false;outcome="";failed=false;settings=false;question=text.isEmpty ? attachmentName:text;draft="";answer="";busy=true;status="Thinking"
         expectProgress()
-        inkAllowed = !reviewOnly && !claude && !hasContext && AXIsProcessTrusted() && UserDefaults.standard.bool(forKey:"allowComputerUseApps") && InkPlan.requested(text,focus:focus)
+        inkAllowed = !Quick.backgroundRequested(text) && !reviewOnly && !claude && !hasContext && AXIsProcessTrusted() && UserDefaults.standard.bool(forKey:"allowComputerUseApps") && InkPlan.requested(text,focus:focus)
         let chosen=Set(selectedFacts.map(\.id))
-        let obj:[String:Any]=["ink":inkAllowed,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":focus,"effort":levels[Int(effort)],"notes":memoryText,"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history]
+        let obj:[String:Any]=["background":Quick.backgroundRequested(text),"ink":inkAllowed,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":focus,"effort":levels[Int(effort)],"notes":memoryText,"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history]
         do {
             let bytes=try JSONSerialization.data(withJSONObject:obj)+Data([10])
             if let pipe=input,process != nil {
