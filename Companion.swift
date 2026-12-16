@@ -8,6 +8,7 @@ struct Fact:Identifiable,Codable {
     var text:String
     var date=Date()
     var kind:String
+    var setup:LaunchSetup?
     var destination:DestinationMemory?
     var controlApp:String?,controlAction:String?,controlMethod:String?
 }
@@ -99,7 +100,7 @@ extension Agent {
     var selectedFacts:[Fact] {
         guard !privateMode else{return []}
         let terms=Set<Substring>(question.lowercased().split(whereSeparator:{!$0.isLetter}).filter{$0.count>3})
-        let facts=book.facts.filter{$0.destination==nil && $0.controlApp==nil && ($0.scope=="Everywhere" || $0.scope==scope || $0.scope==focus) && (learn || $0.kind != "Preference") && durable($0.text)}
+        let facts=book.facts.filter{$0.setup==nil && $0.destination==nil && $0.controlApp==nil && ($0.scope=="Everywhere" || $0.scope==scope || $0.scope==focus) && (learn || $0.kind != "Preference") && durable($0.text)}
         var ranked:[(Int,Fact,Int)]=[]
         for (index,f) in facts.enumerated(){
             let words:[Substring]=f.text.lowercased().split(whereSeparator:{!$0.isLetter})
@@ -251,6 +252,7 @@ struct Library:View {
                             Text(f.text).font(.system(size:15,weight:.medium)).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
                             if a.sentFacts.contains(f.id){Label("Included in last request",systemImage:"checkmark.circle.fill").foregroundStyle(.tint)}
                             else if f.controlApp != nil {Text("Older window shortcut · inactive").foregroundStyle(.secondary)}
+                            else if f.setup != nil {Text("Local app setup").foregroundStyle(.secondary)}
                             else if f.destination != nil {Text("Local shortcut").foregroundStyle(.secondary)}
                             else if a.selectedFacts.contains(where:{$0.id==f.id}) {Text("Available in this context").foregroundStyle(.secondary)}
                             Text(f.scope+" · "+f.kind+" · "+f.date.formatted(date:.abbreviated,time:.omitted)).font(.caption).foregroundStyle(.secondary)

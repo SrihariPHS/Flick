@@ -74,7 +74,7 @@ extension Agent {
     func disconnectMic(keepDraft:Bool=false){
         recording+=1
         if tapInstalled {engine.stop();engine.inputNode.removeTap(onBus:0);tapInstalled=false}
-        openedSite=false;earlyApp=nil;micWarning="";caption=""
+        streamed=[];micWarning="";caption=""
         listening=false;preparing=false;level=0;hearing=false
         let session=recording
         speechQueue.async {
@@ -97,6 +97,7 @@ extension Agent {
         guard ready,draft.isEmpty else{return}
         if input==nil && !busy {boot(connect:true)}
         conversation=true;settings=false;failed=false;muted=false;callStarted=Date()
+        DispatchQueue.global(qos:.userInitiated).async {_ = Quick.installed}
         startListening()
     }
     func startListening(){
@@ -163,7 +164,7 @@ extension Agent {
         }
     }
     func finishPhrase(_ text:String){
-        if normalized(text).isEmpty {openedSite=false;earlyApp=nil;micWarning="Missed that · try again";return}
+        if normalized(text).isEmpty {streamed=[];micWarning="Missed that · try again";return}
         micWarning="";caption=sensitive(text) ? "Speech detected":String(text.suffix(65))
         let current=caption
         DispatchQueue.main.asyncAfter(deadline:.now()+2){if self.caption==current && !self.hearing {self.caption=""}}

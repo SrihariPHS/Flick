@@ -1,7 +1,7 @@
 import AppKit
 
 enum Quick:Equatable {
-    case fullscreen(Bool), openBundle(String,String), tile(String), destination(URL), open(String), quit(String), tab, youtube(String), window(pid_t,String), minimizeAll
+    case site(String,URL), fullscreen(Bool), openBundle(String,String), tile(String), destination(URL), open(String), quit(String), tab, youtube(String), window(pid_t,String), minimizeAll
     static let installed:[String:String] = {
         let folders=["/Applications","/System/Applications","/System/Applications/Utilities",NSHomeDirectory()+"/Applications"]
         var index=[String:Set<String>]()
@@ -116,25 +116,24 @@ extension Agent {
     func runQuick(_ text:String)->Bool {
         guard !reviewOnly,!paused,!hasContext,pinned.isEmpty,!pending else{return false}
         let cmd=normalized(text)
-        var actions=Quick.appCommands(cmd)
-        if actions.isEmpty,["open ","launch ","start "].contains(where:Quick.clean(cmd).hasPrefix),case .openBundle(let bundle,let name)?=learnedAction(cmd) {
-            actions=[.openBundle(bundle,name)]
+        let replay=previousSetup(cmd)
+        if Quick.replayPhrases.contains(Quick.clean(cmd)) && replay==nil && !busy && !quickRunning {
+            answer="No saved app setup is available here. Open two apps together to learn one."
+            question=text;outcome="reply";unread=true;controller.finished();showReply(answer)
+            return true
+        }
+        var actions=replay ?? Quick.appCommands(cmd)
+        if actions.isEmpty {
+            let parts=Quick.clauses(text).map(normalized)
+            let steps=Quick.openingSteps(parts)
+            if steps.count==parts.count {actions=steps}
+            else if let learned=learnedAction(cmd) {actions=[learned]}
         }
         guard !actions.isEmpty else{return false}
         if busy {
-            // Independent launches leave the current model turn and its transcript intact.
-            guard actions.count==1,case .open(let name)=actions[0],
-                  let bundle=Quick.ids[name] ?? Quick.installed[name],
-                  let url=NSWorkspace.shared.urlForApplication(withBundleIdentifier:bundle) else{return false}
-            let turn=generation
-            NSWorkspace.shared.openApplication(at:url,configuration:NSWorkspace.OpenConfiguration()){app,error in
-                DispatchQueue.main.async {
-                    guard self.generation==turn else{return}
-                    let result=error==nil && app?.bundleIdentifier==bundle ? ((app.map{Self.visibleWindow($0.processIdentifier)} == true ? "Opened ":"Requested launch of ")+name.capitalized):"Couldn’t open "+name.capitalized
-                    self.noteAppActivity(result)
-                    self.showReply(result)
-                }
-            }
+            guard conversation,voiceBacklog.count<8,actions.allSatisfy({if case .open=$0{return true};return false}) else{return false}
+            prepareLaunches(actions)
+            voiceBacklog.append(text)
             return true
         }
         return enqueueQuick(actions,text)
@@ -142,20 +141,22 @@ extension Agent {
     func enqueueQuick(_ actions:[Quick],_ text:String)->Bool {
         quickQueue.append(contentsOf:actions)
         if !quickRunning {
-            quickRunning=true;quickID+=1
+            quickRunning=true;quickID+=1;setupCandidate=actions
+            prepareLaunches(Array(actions.dropFirst()))
             question=text;started=Date();answer="";outcome="";failed=false;unread=false;trail=[]
             if controller.shown {controller.hide()}
             controller.presentActivity()
             advanceQuick(quickID)
-        } else {question+=" • "+text}
+        } else {setupCandidate=[];prepareLaunches(actions);question+=" • "+text}
         return true
     }
     func stopQuick(){
-        quickID+=1;quickQueue=[];quickRunning=false;quickTarget=nil;outcome="stopped";answer="Stopped.";controller.finished()
+        streamed=[];streamRun=nil;preparedURLs.removeAll();quickID+=1;quickQueue=[];quickRunning=false;quickTarget=nil;outcome="stopped";answer="Stopped.";controller.finished()
     }
     func advanceQuick(_ id:Int){
         guard id==quickID else{return}
         if quickQueue.isEmpty {
+            rememberSetup(setupCandidate);setupCandidate=[];preparedURLs.removeAll()
             quickRunning=false;quickTarget=nil
             answer=trail.joined(separator:". ")+"."
             outcome="reported";unread=true;record(outcome)
@@ -177,6 +178,7 @@ extension Agent {
         }
         func block(_ reason:String){
             guard self.quickID==id else{return}
+            self.preparedURLs.removeAll();self.streamRun=nil
             self.quickRunning=false;self.quickQueue=[];self.quickTarget=nil;self.answer=(self.trail+[reason]).joined(separator:". ")
             let mayRecover:Bool
             switch action {
@@ -223,6 +225,13 @@ extension Agent {
                 if let method {self.rememberMethod(app,side,method);proceed("Positioned "+(app.localizedName ?? "window")+" "+side)}
                 else {block("Window did not fit. Check full screen, minimum size or Accessibility.")}
             }
+        case .site(let bundle,let url):
+            guard let browser=ws.urlForApplication(withBundleIdentifier:bundle) else{block("Browser unavailable");return}
+            quickTarget=bundle
+            ws.open([url],withApplicationAt:browser,configuration:NSWorkspace.OpenConfiguration()){app,error in DispatchQueue.main.async {
+                guard error==nil,app?.bundleIdentifier==bundle else{block("Couldn’t open website");return}
+                proceed("Opened "+(url.host ?? "website"))
+            }}
         case .destination(let url):
             let title=url.host ?? url.lastPathComponent
             if !url.isFileURL,let target=quickTarget,["com.apple.Safari","com.google.Chrome"].contains(target),let browser=ws.urlForApplication(withBundleIdentifier:target) {
@@ -314,7 +323,9 @@ extension Agent {
             if case .openBundle(let id,_) = action {destination=id} else {destination=Quick.ids[name] ?? Quick.installed[name]}
             guard let bundle=destination else{block("App unavailable");return}
             quickTarget=bundle
-            guard let url=ws.urlForApplication(withBundleIdentifier:bundle) else{block("Can’t find "+name.capitalized);return}
+            let cached=preparedURLs.removeValue(forKey:bundle)
+            let valid=cached.flatMap{Bundle(url:$0)?.bundleIdentifier==bundle ? $0:nil}
+            guard let url=valid ?? ws.urlForApplication(withBundleIdentifier:bundle) else{block("Can’t find "+name.capitalized);return}
             let config=NSWorkspace.OpenConfiguration();config.activates=true;config.hides=false
             ws.openApplication(at:url,configuration:config){app,error in DispatchQueue.main.async {
                 guard app?.bundleIdentifier==bundle,error==nil else{block("Couldn’t open "+name.capitalized);return}
@@ -373,6 +384,7 @@ extension Agent {
     }
     func drainSpeech(){
         guard conversation,!muted,!quickRunning,!pending,ready,draft.isEmpty,!voiceBacklog.isEmpty,(!busy || steerable) else{return}
+        if busy && !Quick.appCommands(normalized(voiceBacklog[0])).isEmpty {return}
         let next=voiceBacklog.removeFirst()
         deliver(next)
     }
@@ -410,25 +422,126 @@ struct SpokenRoute {
         }
     }
 }
+struct LaunchSetup:Codable {
+    let names:[String]
+    let bundles:[String]
+    var actions:[Quick]? {
+        guard (2...4).contains(names.count),names.count==bundles.count else{return nil}
+        for (name,id) in zip(names,bundles) {
+            guard Quick.bundle(name)==id,NSWorkspace.shared.urlForApplication(withBundleIdentifier:id) != nil else{return nil}
+        }
+        return zip(bundles,names).map{.openBundle($0,$1)}
+    }
+}
+extension Quick {
+    static let replayPhrases=["repeat my last setup","open my last setup","reopen my last setup"]
+    static func bundle(_ name:String)->String? {ids[name] ?? installed[name]}
+    static func clauses(_ text:String)->[String] {
+        let separator=try! NSRegularExpression(pattern:#"(?i)\s+\b(?:and\s+then|and|then)\b[\s,]*"#)
+        var start=text.startIndex,parts=[String]()
+        for match in separator.matches(in:text,range:NSRange(text.startIndex...,in:text)) {
+            guard let r=Range(match.range,in:text) else{continue}
+            parts.append(String(text[start..<r.lowerBound]));start=r.upperBound
+        }
+        return parts+[String(text[start...])]
+    }
+    // Speculative launches require exact names. Never guess from a partial transcript.
+    static func prefixAction(_ cmd:String,after previous:[Quick])->Quick? {
+        let clean=Quick.clean(cmd)
+        guard let verb=["open ","launch ","start ","switch to ","go to "].first(where:clean.hasPrefix) else{return nil}
+        var name=String(clean.dropFirst(verb.count))
+        if name.hasPrefix("the ") {name=String(name.dropFirst(4))}
+        if name=="google chrome" {name="chrome"}
+        if let host=sites[name],case .open(let browser)?=previous.last,
+           ["chrome","safari"].contains(browser),let id=ids[browser],let url=URL(string:"https://"+host+"/") {
+            return .site(id,url)
+        }
+        guard bundle(name) != nil else{return nil}
+        return .open(name)
+    }
+    static func openingSteps(_ clauses:[String])->[Quick] {
+        var steps=[Quick]()
+        for clause in clauses.prefix(4) {
+            guard let step=prefixAction(clause,after:steps) else{break}
+            steps.append(step)
+        }
+        return steps
+    }
+}
 extension Agent {
+    func prepareLaunches(_ actions:[Quick]){
+        let token=quickID
+        for case .open(let name) in actions {
+            guard let id=Quick.bundle(name),preparedURLs[id]==nil else{continue}
+            DispatchQueue.global(qos:.userInitiated).async {
+                guard let url=NSWorkspace.shared.urlForApplication(withBundleIdentifier:id) else{return}
+                DispatchQueue.main.async {
+                    if (self.quickRunning || self.busy) && self.quickID==token {self.preparedURLs[id]=url}
+                }
+            }
+        }
+    }
+    func rememberSetup(_ actions:[Quick]){
+        guard learn,remember,!privateMode,!reviewOnly,!bookLocked,(2...4).contains(actions.count) else{return}
+        let names=actions.compactMap{if case .open(let n)=$0{return n};return nil}
+        let ids=names.compactMap(Quick.bundle)
+        let label=names.map{$0.capitalized}.joined(separator:" → ")
+        guard names.count==actions.count,ids.count==names.count,Set(ids).count==ids.count,durable(label) else{return}
+        let key=project.isEmpty ? "Everywhere":project
+        book.facts.removeAll{$0.scope==key && $0.setup?.bundles==ids}
+        var fact=Fact(scope:key,text:label,kind:"App setup")
+        fact.setup=LaunchSetup(names:names,bundles:ids)
+        book.facts.insert(fact,at:0)
+        let excess=Set(book.facts.filter{$0.setup != nil}.dropFirst(20).map(\.id))
+        book.facts.removeAll{excess.contains($0.id)}
+        saveBook()
+    }
+    func previousSetup(_ cmd:String)->[Quick]? {
+        guard Quick.replayPhrases.contains(Quick.clean(cmd)),
+              learn,remember,!privateMode,!bookLocked,!reviewOnly else{return nil}
+        let key=project.isEmpty ? "Everywhere":project
+        return book.facts.first{$0.setup != nil && $0.scope==key}?.setup?.actions
+    }
     func previewOpening(_ text:String){
-        guard earlyOpen,conversation,!muted,mode=="Talk",!busy,!reviewOnly,!paused,!inline,
-              earlyApp==nil,draft.isEmpty,waitingPhrase.isEmpty,!hasContext,pinned.isEmpty else{return}
-        let cmd=normalized(text)
-        // Only launch once a clause is complete. Never act on a partial quit.
-        guard let boundary=cmd.range(of:" and "),case .open(let app)?=Quick.singleApp(String(cmd[..<boundary.lowerBound])) else{return}
-        if runQuick("open "+app) {earlyApp=app}
+        guard earlyOpen,conversation,!muted,mode=="Talk",!busy,!reviewOnly,!paused,!inline,!pending,
+              draft.isEmpty,waitingPhrase.isEmpty,!hasContext,pinned.isEmpty,!sensitive(text) else{return}
+        let parts=Quick.clauses(text)
+        guard parts.count>1,!matches(text,#"\b(?:don't|don’t|do not|never|instead|cancel|scratch that|actually|wait)\b"#) else{return}
+        let steps=Quick.openingSteps(parts.dropLast().map(normalized))
+        guard steps.starts(with:streamed),steps.count>streamed.count else{return}
+        guard streamed.isEmpty || streamRun==quickID else{return}
+        let next=Array(steps.dropFirst(streamed.count))
+        streamed=steps
+        _=enqueueQuick(next,parts.dropFirst(steps.count-next.count).prefix(next.count).joined(separator:" and "))
+        streamRun=quickID
+        setupCandidate=[]
+        if let pending=parts.last,let action=Quick.prefixAction(normalized(pending),after:steps) {prepareLaunches([action])}
     }
     func finishOpening(_ text:String)->Bool {
-        guard let name=earlyApp else{return false}
-        earlyApp=nil
-        let cmd=normalized(text)
-        if Quick.singleApp(cmd) == .open(name) {return true}
-        if let split=cmd.range(of:" and "), Quick.singleApp(String(cmd[..<split.lowerBound])) == .open(name) {
-            let rest=String(cmd[split.upperBound...])
-            if !Quick.appCommands(rest).isEmpty {handleVoice(rest);return true}
+        let sent=streamed
+        streamed=[]
+        let validRun=streamRun==quickID
+        streamRun=nil
+        guard !sent.isEmpty else{return false}
+        let parts=Quick.clauses(text)
+        let steps=Quick.openingSteps(parts.map(normalized))
+        guard validRun,steps.starts(with:sent) else{
+            if !validRun {return true}
+            // A revised transcript can change the next step. Skip the matching prefix only.
+            let count=zip(steps,sent).prefix(while:{$0==$1}).count
+            let correction=parts.dropFirst(count).joined(separator:" and ")
+            if !correction.isEmpty {handleVoice(correction)}
+            return true
         }
-        handleVoice("The speech preview requested opening "+name+". Continue with the original request without repeating completed steps: "+text)
+        if steps.count>sent.count && !paused && !reviewOnly && !busy && !hasContext && draft.isEmpty {
+            _=enqueueQuick(Array(steps.dropFirst(sent.count)),parts.dropFirst(sent.count).prefix(steps.count-sent.count).joined(separator:" and "))
+        } else if steps.count>sent.count {
+            handleVoice(parts.dropFirst(sent.count).joined(separator:" and "));return true
+        }
+        let rest=parts.dropFirst(steps.count).joined(separator:" and ")
+        if !normalized(rest).isEmpty {handleVoice(rest)}
+        else if quickRunning {setupCandidate=steps}
+        else {rememberSetup(steps)}
         return true
     }
 }

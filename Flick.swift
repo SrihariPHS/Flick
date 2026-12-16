@@ -65,7 +65,10 @@ class Agent:ObservableObject {
     var quickID=0,quickQueue=[Quick](),quickTarget:String?
     var voiceBacklog=[String]()
     @Published var inline=false
-    var earlyApp:String?
+    var streamed=[Quick]()
+    var streamRun:Int?
+    var preparedURLs=[String:URL]()
+    var setupCandidate=[Quick]()
     var phraseStarted=Date.distantPast
     @Published var earlyOpen=defaults.object(forKey:"earlyOpen") as? Bool ?? true {didSet{defaults.set(earlyOpen,forKey:"earlyOpen")}}
     @Published var largeSpeech=defaults.object(forKey:"largeSpeech") as? Bool ?? true{didSet{defaults.set(largeSpeech,forKey:"largeSpeech")}}
@@ -82,7 +85,7 @@ class Agent:ObservableObject {
     @Published var memoryError=""
     @Published var memoryNotice=""
     var replyID=0
-    var openedSite=false
+
     @Published var pillVisible=false
     @Published var started=Date()
     @Published var presented=false

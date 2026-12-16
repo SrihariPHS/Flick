@@ -45,13 +45,15 @@ All keys are optional. Remove unsupported tier or model settings. For the experi
 
 ## What runs where
 
-Swift handles hotkeys, local speech recognition, memory, app launches and quit requests. Other desktop actions go to the model through Codex computer use or the optional cu-core MCP server. A simple launch can run while the model is working. Multi-step tasks may take tens of seconds.
+Swift handles hotkeys, local speech recognition, memory, app launches and quit requests. Other desktop actions go to the model through Codex computer use or the optional cu-core MCP server. With early opening enabled, “Open Safari and open YouTube and find a video” can launch the browser and site as each clause finishes. The remaining request goes to the agent. Partial speech never triggers a quit. Flick prepares later app locations concurrently and serializes focus changes. A requested app launch can wait behind an active computer-use task.
+
+With learning and history on, successful sequences of two to four distinct app launches are remembered per project. Say “Repeat my last setup” to reopen them in order. Memory lists these as App setup. Forget one there to remove it. Private sessions skip learning and replay. Flick keeps up to 20 setups. It never records arbitrary mouse clicks or keystrokes for replay. Multi-step tasks may take tens of seconds.
 
 Speech recognition runs locally. Transcripts, attached content, relevant memory and computer-use observations can go to the selected provider. Local history and memory live in `~/Library/Application Support/Flick`. Private mode skips Flick's local history and memory. It does not change provider retention. Observe-only is a prompt instruction, not an OS permission boundary. Keep automatic approvals off unless you understand the scope. Avoid sensitive apps and unattended use.
 
 ## Development
 
-Run `./test/agent-test.sh` after setup to check routing, decoded speech, persistence and follow-ups. This is a local regression suite. It does not validate a live microphone or provider account.
+Run `./test/agent-test.sh` after setup to check routing, decoded speech, persistence and follow-ups. Use `./test/agent-test.sh --stream-test` for a live Calculator and Clock launch and replay test with isolated storage. This is a local regression suite. It does not validate a live microphone or provider account.
 
 The app uses SwiftUI and AppKit. Start with `Flick.swift` for the panel and lifecycle, `Voice.swift` and `Parakeet.swift` for speech, `Quick.swift` for local app routing, and `bridge.py` for provider integration.
 

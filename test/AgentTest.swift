@@ -34,6 +34,59 @@ import SwiftUI
   precondition(Quick.installed["clock"]=="com.apple.clock")
   precondition(Quick.parse("can you not quit safari").isEmpty)
   let a=controller.a
+  let steps=Quick.openingSteps(["open safari","open youtube","find my video"])
+  precondition(steps == [.open("safari"),.site("com.apple.Safari",URL(string:"https://www.youtube.com/")!)])
+  precondition(Quick.openingSteps(["quit safari","open chrome"]).isEmpty)
+  precondition(Quick.openingSteps(["open chrode"]).isEmpty)
+  precondition(Quick.openingSteps(["for example open safari"]).isEmpty)
+  precondition(Quick.clauses("Open Safari, and then open Notes then search").count==3)
+  // Hold the executor so routing, preparation and correction can be tested without opening apps.
+  do {
+    let probe=Agent()
+    probe.conversation=true;probe.quickRunning=true;probe.privateMode=true
+    probe.previewOpening("open safari and open youtube and find")
+    probe.previewOpening("open safari and open youtube and find the video")
+    precondition(probe.quickQueue==steps)
+    probe.finishPhrase("Open Safari and open YouTube and find the latest video")
+    precondition(probe.quickQueue==steps && probe.voiceBacklog==["find the latest video"])
+    probe.quickQueue=[];probe.voiceBacklog=[]
+    probe.previewOpening("open safari and open clock")
+    let deadline=Date().addingTimeInterval(2)
+    while probe.preparedURLs["com.apple.clock"]==nil && Date()<deadline {RunLoop.current.run(until:Date().addingTimeInterval(0.02))}
+    precondition(probe.preparedURLs["com.apple.clock"] != nil && probe.quickQueue == [.open("safari")])
+    probe.finishPhrase("open safari and open calculator")
+    precondition(probe.quickQueue == [.open("safari"),.open("calculator")])
+    probe.muted=true;probe.previewOpening("open clock and open safari")
+    precondition(probe.streamed.isEmpty)
+  }
+  if CommandLine.arguments.contains("--stream-test") {
+    a.ready=true;a.conversation=true;a.learn=true;a.remember=true;a.earlyOpen=true;a.privateMode=false
+    a.project="Stream test"
+    func settle(){
+      let until=Date().addingTimeInterval(6)
+      while a.quickRunning && Date()<until {RunLoop.current.run(until:Date().addingTimeInterval(0.03))}
+      precondition(!a.quickRunning && !a.busy && a.outcome=="reported",a.answer)
+    }
+    a.previewOpening("Open Calculator and open")
+    precondition(a.streamed == [.open("calculator")])
+    let first=a.quickID
+    a.previewOpening("Open Calculator and open")
+    precondition(a.quickQueue.isEmpty && a.quickID==first)
+    a.previewOpening("Open Calculator and open Clock and then check")
+    precondition(a.quickQueue == [.open("clock")])
+    a.finishPhrase("Open Calculator and open Clock")
+    settle()
+    precondition(a.trail.count==2 && a.book.facts.filter{$0.setup != nil}.count==1)
+    print("Streamed before final transcript:",a.trail)
+    a.book=Book();a.loadBook()
+    precondition(a.previousSetup("repeat my last setup")?.count==2)
+    a.project="Other";precondition(a.previousSetup("repeat my last setup")==nil)
+    a.project="Stream test";a.privateMode=true;precondition(a.previousSetup("repeat my last setup")==nil)
+    a.privateMode=false;a.finishPhrase("Repeat my last setup");settle()
+    precondition(a.trail.count==2)
+    print("Replayed after reloading:",a.trail)
+    return
+  }
   precondition(Quick.parse("open chrode")==[.open("chrome")])
   precondition(Quick.parse("quit chrode").isEmpty)
   precondition(Quick.parse("open app store")==[.open("app store")])
