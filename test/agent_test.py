@@ -248,6 +248,48 @@ class ContextBudgetTests(unittest.TestCase):
         self.assertFalse(agent.screen_reference(dict(request,direct=False)))
         self.assertFalse(agent.screen_reference(dict(request,focus='')))
 
+    def test_replies_must_rest_on_something_that_happened(self):
+        with tempfile.TemporaryDirectory() as folder:
+            trace=Path(folder)/'trace'
+            def gap(outcome,done='What?',quote='',route='computer',**extra):
+                q=dict(dict(text='sort that out',direct=True,focus='Current'),**extra)
+                return agent.unfounded(q,dict(route=route,risk='uncertain'),dict(outcome=outcome,done=done,quote=quote),trace)
+            # Nothing was read or done.
+            self.assertEqual(gap('ask'),'look')
+            self.assertEqual(gap('done','Closed the window.','Harbour',initial='Harbour'),'look')
+            self.assertEqual(gap('partial','I will inspect it first.'),'look')
+            self.assertEqual(gap('ask',initial='Harbour'),'decide')
+            self.assertIsNone(gap('ask',initial='Harbour',nudged=['decide']))
+            self.assertIsNone(gap('done','It says Total 41','Total 41',initial='Sheet Total 41'))
+            self.assertIsNone(gap('done','250','',route='answer'))
+            for key in ('denied','review','background','context','image','recovery','recovering'):
+                self.assertIsNone(gap('ask',**{key:True}))
+            self.assertIsNone(gap('ask',direct=False))
+            self.assertEqual(gap('ask',nudged=['look']),'decide')
+            # Only reads ran, yet the reply claims an action.
+            trace.write_text(json.dumps(dict(tool='state',observation=True,text='Meadow')))
+            self.assertEqual(gap('done','Deleted Meadow.','Meadow'),'act')
+            self.assertIsNone(gap('done','There are two items.'))
+            self.assertEqual(gap('ask'),'decide')
+            trace.write_text(json.dumps(dict(tool='act',observation=True,text='Index')))
+            self.assertIsNone(gap('done','Deleted Meadow.'))
+
+    @patch('agent.decide',return_value=dict(verdict='incomplete',evidence='',remaining='Unsure',method=''))
+    def test_recovery_remembers_changes_already_made(self,judge):
+        with tempfile.TemporaryDirectory() as folder:
+            trace=Path(folder)/'trace'
+            trace.write_text(json.dumps(dict(tool='act',observation=True,text='# change since the last read: 1 window closed\n# window "B"')))
+            r=agent.Recovery();plan=dict(route='computer',risk='reversible',goal='Close it',remaining='')
+            result=r.evaluate({},False,dict(text='close it'),plan,dict(outcome='done',done='Closed it.',quote='window "B"'),'close it',trace)
+            judge.assert_called_once()
+            self.assertIn('1 window closed',str(judge.call_args))
+            self.assertIn('1 window closed',r.prompt('close it',result))
+            r.configure(str(trace)+'.flag',trace)
+            trace.write_text(json.dumps(dict(tool='state',observation=True,text='# window "B"')))
+            r.evaluate({},False,dict(text='close it',recovering=True),plan,dict(outcome='done',done='Closed it.'),'close it',trace)
+            self.assertEqual(len(r.changes),1)
+            self.assertIn("'any_action_ran': True",str(judge.call_args))
+
     def test_evidence_budget_preserves_latest(self):
         final=dict(tool='act',observation=True,text='final'*2200)
         events=[dict(tool='state',observation=True,text='previous'*1500),final,final]

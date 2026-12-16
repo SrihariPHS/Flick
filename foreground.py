@@ -1,5 +1,6 @@
 """Serialize cu MCP actions, checking the actual front window before each step."""
 import json, os, re, subprocess, sys, queue, threading, time
+from collections import Counter
 
 def guard(app, expected="-"):
     helper=os.path.join(os.path.dirname(os.path.realpath(__file__)), "Foreground")
@@ -11,6 +12,110 @@ def guard(app, expected="-"):
 def blocked(request, count=0):
     return dict(jsonrpc="2.0", id=request["id"], result=dict(isError=True,content=[
         dict(type="text",text=f"Stopped before step {count+1}. Target window is not in front or changed. Inspect the visible window before continuing. Do not repeat completed steps.")]))
+
+# The controls reject these before doing anything, so state is known.
+UNRESOLVED=re.compile(r'(?i)(unknown id|nothing labelled|no menu item|unknown key|unknown step|is disabled|not found in text|'
+                      r'is a screen spot|no installed app|no running app|which app)')
+
+# Steps that can lose content, reach someone or spend money. The host confirms
+# these with the user. Model judgement alone has chosen between two drafts.
+PREFIX=r"(?i)^(?:yes,? |ok,? |confirm,? |permanently )?"
+LOSS=re.compile(PREFIX+r"(?:delete|erase|remove|uninstall|discard|don[’']t save|move .{0,60}\b(?:trash|bin)\b|"
+                r"empty .{0,20}\b(?:trash|bin)\b|pay|buy|purchase|place (?:your )?order|transfer)\b")
+REACH=re.compile(PREFIX+r"(?:send|submit|publish|post)\b")
+# The user's own words already authorise sending when they asked for it.
+ASKED=re.compile(r"(?i)\b(?:send|submit|publish|post|message|text|email|reply|respond|tell|ask|thread|chat|prompt)\b")
+
+CONTROL=re.compile(r'^(e\d+) (\w+)(?:\[[^\]]*\])?[^"]*"([^"]*)"')
+PRESSABLE=('Button','MenuItem','MenuButton','Link')
+
+def consequence(args,seen,view,utterance=""):
+    """Name the first step needing the user's confirmation, or return None."""
+    reach=not ASKED.search(utterance)
+    def risky(label):return bool(LOSS.search(label) or (reach and REACH.search(label)))
+    focus=next((line for line in view.splitlines() if line.startswith('# focus:')),'')
+    for step in args.get('steps') or []:
+        if not isinstance(step,dict):continue
+        target=step.get('click')
+        if isinstance(target,str):
+            role,label=seen.get(target,('Button',target))
+            if role in PRESSABLE and risky(label):return label
+        if isinstance(step.get('menu'),str):
+            label=step['menu'].split('>')[-1].strip()
+            if risky(label):return label
+        key=str(step.get('key','')).lower().replace(' ','')
+        if key in ('cmd+delete','cmd+backspace') and not re.search(r'Text(?:Field|Area)|SearchField|ComboBox',focus):
+            return 'Delete the selection'
+        if reach and key in ('cmd+return','cmd+enter'):return 'Press Command-Return'
+        if key in ('return','enter'):
+            if reach and re.search(r'(?i)message|reply|comment',focus):return 'Press Return to send'
+            if re.search(r'(?m)^# window .*(?:modal|sheet open)',view):
+                for line in view.splitlines():
+                    found=CONTROL.match(line)
+                    if found and found[2]=='Button' and risky(found[3]):return found[3]
+    return None
+
+def message(request,text):
+    return dict(jsonrpc='2.0',id=request['id'],result=dict(content=[dict(type='text',text=text)]))
+
+OTHERS='# other windows (state all:true to read): '
+def annotate(reply):
+    for item in (reply or {}).get('result',{}).get('content',[]):
+        if item.get('type')=='text':
+            item['text']=item['text'].replace(OTHERS,'# other windows ALREADY OPEN (switch with {menu:"Window > title"}, '
+                                              'do not open another copy; state all:true reads them): ')
+    return reply
+
+def failed(reply):
+    return 'error' in reply or bool(reply['result'].get('isError'))
+
+def window_titles(text):
+    shown,others=[],[]
+    for line in text.splitlines():
+        if line.startswith('# window "'):shown.append(line[10:].partition('"')[0])
+        elif line.startswith('# other windows'):others+=re.findall(r'"([^"]*)"',line.partition('): ')[2])
+    return shown+others
+
+def window_change(before,after,moved):
+    """State what happened to the windows. Two windows can look identical, so a
+    reader comparing text alone can repeat a close that already worked."""
+    closed,opened=Counter(before)-Counter(after),Counter(after)-Counter(before)
+    def names(group):return ', '.join('"'+t+'"' for t in group.elements())
+    if not moved and len(before)==len(after):return ''
+    parts=[]
+    if len(after)<len(before):parts.append(f'{len(before)-len(after)} window closed'+(': '+names(closed) if closed else ''))
+    elif len(after)>len(before):parts.append(f'{len(after)-len(before)} window opened'+(': '+names(opened) if opened else ''))
+    if not after:parts.append('no windows remain')
+    elif moved and len(after)<len(before):
+        parts.append('"'+after[0]+'", which was already open behind it, is now in front and was not touched')
+    elif moved:parts.append('"'+after[0]+'" is now in front')
+    note='# change since the last read: '+'; '.join(parts)+f'. {len(after)} open now.'
+    copies=[t for t in opened if t and t in before]
+    if copies:note+=' "'+copies[0]+'" was ALREADY open, so this is a second copy. Unless a second copy was requested, close this new one and use the first.'
+    return note
+
+def current(request,call,app,windows,note=''):
+    """Adopt whichever window of this app is in front now and read it.
+
+    Closing a window, opening one or raising a dialog is an ordinary result of an
+    action. Only another application coming to the front counts as lost focus.
+    """
+    read=dict(request,params=dict(name='state',arguments=dict(app=app)))
+    for _ in range(3):
+        token=guard(app,'now')
+        if not token:return None
+        after=call(read)
+        if guard(app,'now')==token:
+            previous,titles=windows.get(app),windows.get((app,'titles'))
+            windows[app]=token
+            if not failed(after):
+                windows[app,'titles']=window_titles(state_text(after))
+                if previous and titles is not None:
+                    change=window_change(titles,windows[app,'titles'],previous!=token)
+                    note='\n'.join(filter(None,(note,change)))
+            if failed(after) or not note:return after
+            return message(request,note+'\nFresh state:\n'+state_text(after))
+    return None
 
 def row_cells(text):
     """Map a visible label ID to its containing table cell, never by label alone."""
@@ -64,21 +169,30 @@ def dispatch(request, call, background=False, windows=None):
     if not app:return blocked(request)
     if name=="open":
         reply=call(request)
-        if reply.get("result",{}).get("isError"):return reply
-        token=guard(app)
-        if not token:return blocked(request)
-        windows[app]=token
+        if failed(reply):
+            if UNRESOLVED.search(state_text(reply)):
+                return message(request,'Nothing opened. '+state_text(reply)+' Use apps or the full application name.')
+            return reply
+        guard(app)
         # The original open response may describe the window before activation.
-        after=call(dict(request,params=dict(name="state",arguments=dict(app=app))))
-        return after if guard(app,token)==token else blocked(request)
+        return current(request,call,app,windows) or blocked(request)
     if name not in ("state","screenshot","act","menu"):return blocked(request)
     previous=windows.get(app) if name=="act" else None
     token=guard(app,previous or "-")
-    if not token or (previous and token!=previous):return blocked(request)
+    if not token:
+        now=guard(app,"now")
+        if previous and now and now!=previous:
+            return current(request,call,app,windows,'No step ran. The window changed since it was last read.') or blocked(request)
+        # An app can be in front with every window closed. Its menus still work.
+        if not now:return blocked(request)
+        token=now
     windows[app]=token
     if name!="act":
         reply=call(request)
-        return reply if guard(app,token)==token else blocked(request)
+        if guard(app,"now")!=token:return blocked(request)
+        if name=="state" and not failed(reply) and not args.get('find') and not args.get('menu'):
+            windows[app,'titles']=window_titles(state_text(reply))
+        return reply
     steps=args.get("steps",[])
     if not steps:return blocked(request)
     if any('selectRow' in step for step in steps):
@@ -89,23 +203,27 @@ def dispatch(request, call, background=False, windows=None):
         if 'error' in fresh or fresh['result'].get('isError'):return fresh
         cell=row_cells(state_text(fresh)).get(steps[0]['selectRow'])
         if not cell:return selection_error(request)
-        if guard(app,token)!=token:return blocked(request)
-        click=dict(request,params=dict(params,arguments=dict(app=app,steps=[dict(click=cell)])))
-        reply=call(click)
-        if 'error' in reply or reply['result'].get('isError'):return reply
-        if guard(app,token)!=token:return blocked(request,1)
-        after=call(read)
-        return after if guard(app,token)==token else blocked(request,1)
+        if guard(app,'now')!=token:
+            return current(request,call,app,windows,'No step ran. The window changed.') or blocked(request)
+        reply=call(dict(request,params=dict(params,arguments=dict(app=app,steps=[dict(click=cell)]))))
+        if failed(reply):return reply
+        return current(request,call,app,windows) or blocked(request,1)
+    total=len(steps)
     for i,step in enumerate(steps):
-        if i and guard(app,token)!=token:return blocked(request,i)
-        part=dict(request,params=dict(params,arguments=dict(args,steps=[step])))
-        reply=call(part)
-        if "error" in reply or reply["result"].get("isError"):return reply
-    # The action delta is not proof. Read the same guarded window immediately,
+        if i and guard(app,'now')!=token:
+            return current(request,call,app,windows,f'{i} of {total} steps ran, then the window changed. '
+                           'The rest did not run. Continue from this state.') or blocked(request,i)
+        reply=call(dict(request,params=dict(params,arguments=dict(args,steps=[step]))))
+        if failed(reply):
+            reason=state_text(reply)
+            if not UNRESOLVED.search(reason.partition('\n')[0]):return reply
+            return current(request,call,app,windows,f'{i} of {total} steps ran. Step {i+1} could not run: '
+                           +reason.partition('\n')[0][:200]+'. It had no effect.') or reply
+    # The action delta is not proof. Read the window that is in front now,
     # without a second model turn. Never expose action arguments as evidence.
-    if guard(app,token)!=token:return blocked(request,len(steps))
-    after=call(dict(request,params=dict(name="state",arguments=dict(app=app))))
-    return after if guard(app,token)==token else blocked(request,len(steps))
+    return current(request,call,app,windows) or message(request,
+        'All steps ran. Another application is now in front, so the result is unconfirmed. Read the app that '
+        'holds the result. Do not repeat the steps.')
 
 def preparation_allowed(name,args):
     if name in ('state','apps','open','screenshot'):return True
@@ -118,6 +236,7 @@ def visible_context(desktop,app):
     reply=desktop.rpc('flick/observe',dict(app=app))
     token=reply.get('token')
     text=reply.get('text','')
+    desktop.notice(text)
     if not token or not text.strip() or '(no windows)' in text:return None
     if re.search(r'(?i)securetextfield|passwordfield|password field',text):return None
     if len(text)>5600:text=text[:2800]+'\n[... omitted ...]\n'+text[-2800:]
@@ -129,14 +248,13 @@ def bind_window(flag,view):
         json.dump([view['app'],view['token']] if view else None,f)
     os.replace(path+'.tmp',path)
 
-def first_window_matches(flag,name,args):
+def stale_window(flag,name,args):
+    """True when the app read with the request is no longer in front at all."""
     path=flag+'.window'
-    if not os.path.exists(path) or name=='apps':return True
+    if not os.path.exists(path) or name=='apps':return False
     with open(path) as f:bound=json.load(f)
-    if not bound:return True
-    app,token=bound
-    if str(args.get('app','')).casefold()!=app.casefold():return True
-    return guard(app,token)==token
+    if not bound or str(args.get('app','')).casefold()!=bound[0].casefold():return False
+    return guard(bound[0],'now') is None
 
 def bind_targets(flag,targets):
     path=flag+'.targets'
@@ -154,6 +272,8 @@ class Desktop:
     def __init__(self,proxy):
         self.child=subprocess.Popen([sys.executable,*proxy],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
         self.sequence=0
+        self.seen={}
+        self.view=''
         self.replies=queue.Queue()
         def collect():
             try:
@@ -187,8 +307,16 @@ class Desktop:
                 return reply.get('result',dict(isError=True,content=[dict(type='text',text='Tool failed; check actual state.')]))
         raise EOFError('Mac controls disconnected')
 
+    def notice(self,text):
+        """Remember labels by ID so a click can be judged by what it presses."""
+        self.view=text
+        for line in text.splitlines():
+            found=CONTROL.match(line)
+            if found:self.seen[found[1]]=(found[2],found[3])
+
     def invoke(self,name,args):
         reply=self.rpc('tools/call',dict(name=name,arguments=args))
+        self.notice('\n'.join(i['text'] for i in reply.get('content',[]) if i['type']=='text'))
         items=[]
         for item in reply.get('content',[]):
             if item['type']=='text':items.append(dict(type='inputText',text=item['text']))
@@ -203,7 +331,7 @@ def observe(req,call,flag):
     read=dict(req,method='tools/call',params=dict(name='state',arguments=dict(app=app)))
     reply=call(read)
     if 'error' in reply or reply['result'].get('isError') or guard(app,token)!=token:return {}
-    return dict(token=token,text=state_text(reply))
+    return dict(token=token,text=state_text(annotate(reply)))
 
 def main():
     child=subprocess.Popen([sys.argv[1],"mcp"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
@@ -225,7 +353,9 @@ def main():
                 if req['method']=='flick/reset':
                     windows.clear()
                     value={}
-                else:value=observe(req,call,flag)
+                else:
+                    value=observe(req,call,flag)
+                    if value:windows[req['params']['app'],'titles']=window_titles(value['text'])
                 output(dict(jsonrpc='2.0',id=req['id'],result=value))
                 continue
             name=req.get("params",{}).get("name") if req.get("method")=="tools/call" else None
@@ -235,7 +365,7 @@ def main():
             if refused:
                 result=dict(jsonrpc='2.0',id=req['id'],result=dict(isError=True,content=[
                     dict(type='text',text='No action performed. Wrong application for this request. Use the explicitly named app or ask for the missing objective.')]))
-            elif name and not first_window_matches(flag,name,req['params'].get('arguments',{})):
+            elif name and stale_window(flag,name,req['params'].get('arguments',{})):
                 result=blocked(req)
             elif name and os.path.isfile(flag+".review") and name not in ("state","screenshot","apps","menu"):
                 result=blocked(req)
@@ -252,13 +382,15 @@ def main():
                     target=req['params']['arguments'].get('app','')
                     if bound and target.casefold()==bound[0].casefold():windows[target]=bound[1]
                 result=dispatch(req,call,os.path.isfile(flag),windows)
-                if name=='act' and not result.get('result',{}).get('isError') and 'error' not in result:
+                if name and name!='apps' and not failed(result):
                     bind_window(flag,None)
+            if name:annotate(result)
             if name and not refused:
                 body=result.get("result",{})
                 # The audit belongs to this turn. Never persist screenshots or action arguments.
                 snippets=[v.get("text","") for v in body.get("content",[]) if v.get("type")=="text"]
-                observed=(name in ("state","apps","open","menu") or
+                unread=any(v.startswith(('All steps ran. Another','Nothing opened.')) for v in snippets)
+                observed=not unread and (name in ("state","apps","open","menu") or
                           (name=="act" and not os.path.isfile(flag))) and not body.get("isError") and 'error' not in result
                 entry=dict(tool=name,failed=bool(body.get('isError') or 'error' in result),observation=bool(observed and snippets),
                            text=observation("\n".join(snippets)) if observed else "")

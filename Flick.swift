@@ -192,7 +192,8 @@ class Agent:ObservableObject {
                         if d["clearAccess"] as? Bool == true {self.accessID=nil;self.accessMessage="";self.expectProgress(after:30)}
                         if let message=d["accessMessage"] as? String,let request=d["accessID"] {
                             self.cancelProgressCheck();self.accessID=request
-                            if UserDefaults.standard.bool(forKey:"allowComputerUseApps") {
+                            // Consequential steps always wait for a person.
+                            if d["confirm"] as? Bool != true && UserDefaults.standard.bool(forKey:"allowComputerUseApps") {
                                 self.answerAccess(true);return
                             }
                             self.accessMessage=message

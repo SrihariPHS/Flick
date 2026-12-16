@@ -30,6 +30,14 @@ if expected == "observe" {
     guard let id=visible() else{exit(4)}
     print(id);exit(0)
 }
+// Report the app's own front window after an action, or that it has none left.
+if expected == "now" {
+    if let id=visible(){print(id);exit(0)}
+    let rows=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],0) as? [[String:Any]] ?? []
+    guard workspace.frontmostApplication?.processIdentifier==pid,
+          !rows.contains(where:{$0[kCGWindowOwnerPID as String] as? Int32==pid && $0[kCGWindowLayer as String] as? Int==0}) else{exit(4)}
+    print("\(pid)/none");exit(0)
+}
 if expected != "-" {
     guard visible()==expected else{exit(4)}
     print(expected);exit(0)

@@ -9,17 +9,17 @@ class FocusTests(unittest.TestCase):
     def setUp(self):
         self.call=Mock(return_value=dict(result=dict(content=[])))
         self.action=request("act",steps=[{"wait":50},{"click":"Start"}])
-    @patch("foreground.guard",side_effect=["1/20",None])
+    @patch("foreground.guard",side_effect=["1/20",None,None])
     def test_focus_loss(self,guard):
         self.assertTrue(dispatch(self.action,self.call)["result"]["isError"])
         self.assertEqual(self.call.call_count,1)
         self.assertEqual(self.call.call_args.args[0]["params"]["arguments"]["steps"],[{"wait":50}])
-    @patch("foreground.guard",side_effect=["1/20","1/20",None])
+    @patch("foreground.guard",side_effect=["1/20","1/20",None,None])
     def test_window_changed_since_read(self,guard):
         windows={}
         dispatch(request("state"),self.call,windows=windows)
         self.assertTrue(dispatch(self.action,self.call,windows=windows)["result"]["isError"])
-        guard.assert_called_with("Clock","1/20")
+        self.assertEqual(guard.call_args_list[2].args,("Clock","1/20"))
         self.assertEqual(self.call.call_count,1)
     @patch("foreground.guard",return_value=None)
     def test_exception_does_not_carry_over(self,guard):
@@ -27,6 +27,73 @@ class FocusTests(unittest.TestCase):
         guard.assert_not_called()
         self.assertTrue(dispatch(self.action,self.call)["result"]["isError"])
         self.assertEqual(self.call.call_count,1)
+
+    def desk(self,*fronts,errors={}):
+        """An app whose front window follows the number of mutating steps run."""
+        ran=[]
+        def call(q):
+            p=q['params']
+            for step in p['arguments'].get('steps',[]):
+                if len(ran) in errors:return dict(result=dict(isError=True,content=[dict(type='text',text=errors[len(ran)])]))
+                ran.append(step)
+            return dict(result=dict(content=[dict(type='text',text='window '+str(fronts[len(ran)]))]))
+        def guard(app,expected='-'):
+            now=fronts[len(ran)]
+            if expected=='now':return now
+            if not now or now.endswith('none'):return None
+            return now if expected in ('-',now) else None
+        patcher=patch('foreground.guard',side_effect=guard)
+        patcher.start();self.addCleanup(patcher.stop)
+        return call,ran
+
+    def outcome(self,result):
+        return bool(result['result'].get('isError')),result['result']['content'][0]['text']
+
+    def test_an_action_may_change_its_own_window(self):
+        for after in ('1/21','1/none'):
+            call,ran=self.desk('1/20',after)
+            windows={}
+            failed,text=self.outcome(dispatch(request('act',steps=[dict(click='x')]),call,windows=windows))
+            self.assertFalse(failed)
+            self.assertEqual(text,'window '+after)
+            self.assertEqual(windows['Clock'],after)
+
+    def test_closing_one_of_two_identical_windows_is_reported(self):
+        from foreground import window_change,window_titles
+        before=window_titles('# other windows ALREADY OPEN (x): "Same", "Index"\n# window "Same"\ne1 Button "A"')
+        self.assertEqual(sorted(before),['Index','Same','Same'])
+        text=window_change(['Same','Same','Index'],['Same','Index'],True)
+        self.assertIn('1 window closed: "Same"',text)
+        self.assertIn('"Same", which was already open behind it, is now in front',text)
+        self.assertEqual(window_change(['A'],['B'],False),'')
+        self.assertIn('1 window opened: "B"',window_change(['A'],['B','A'],True))
+        self.assertIn('no windows remain',window_change(['A'],[],True))
+
+    def test_batch_pauses_at_a_new_window_without_running_the_rest(self):
+        call,ran=self.desk('1/20','1/21','1/21')
+        windows={}
+        failed,text=self.outcome(dispatch(self.action,call,windows=windows))
+        self.assertFalse(failed)
+        self.assertEqual(ran,[{'wait':50}])
+        self.assertIn('1 of 2 steps ran',text)
+        self.assertIn('window 1/21',text)
+        self.assertFalse(self.outcome(dispatch(request('act',steps=[dict(click='y')]),call,windows=windows))[0])
+
+    def test_another_app_in_front_is_never_operated(self):
+        call,ran=self.desk('1/20',None)
+        failed,text=self.outcome(dispatch(request('act',steps=[dict(click='link')]),call))
+        self.assertFalse(failed)
+        self.assertIn('unconfirmed',text)
+        self.assertTrue(self.outcome(dispatch(self.action,call))[0])
+        self.assertEqual(len(ran),1)
+
+    def test_steps_rejected_before_running_return_state_but_unknown_effects_stop(self):
+        for reason,stops in [('step 1 failed: unknown id e4: call state again\ndid: nothing',False),
+                             ('step 1 failed: menu item did not press (-25204)',True)]:
+            call,ran=self.desk('1/20','1/20',errors={1:reason})
+            failed,text=self.outcome(dispatch(self.action,call))
+            self.assertEqual(failed,stops)
+            if not stops:self.assertIn('window 1/20',text)
 
     @patch("foreground.guard",return_value="1/20")
     def test_select_visible_label_via_fresh_cell(self,guard):
@@ -52,6 +119,26 @@ class FocusTests(unittest.TestCase):
         result=dispatch(request('act',steps=[dict(click='Expand')]),self.call)
         self.assertEqual(self.call.call_args.args[0]['params']['name'],'state')
         self.assertEqual(result['result']['content'][0]['text'],'Still compact. View options available.')
+
+    def test_consequential_controls_need_a_person(self):
+        from foreground import consequence
+        seen=dict(e1=('Button','Delete Draft one'),e2=('StaticText','Delete history'),e3=('Button','Close'),e4=('Button','Don’t Save'))
+        plain='# window "Notes"\ne3 Button "Close"'
+        for step in [dict(click='e1'),dict(click='e4'),dict(click='Send'),dict(menu='Mailbox > Empty Trash'),
+                     dict(menu='File > Move to Bin'),dict(key='cmd+delete'),dict(key='cmd+return')]:
+            self.assertTrue(consequence(dict(steps=[dict(wait=5),step]),seen,plain),step)
+        for step in [dict(click='e2'),dict(click='e3'),dict(menu='File > Close'),dict(key='return'),dict(key='cmd+w'),
+                     dict(type='Send it'),dict(set='e1',value='x'),dict(click=[4,5]),dict(click='Sent')]:
+            self.assertIsNone(consequence(dict(steps=[step]),seen,plain),step)
+        self.assertTrue(consequence(dict(steps=[dict(key='return')]),seen,'# window "A" (modal: answer it first)\ne9 Button "Erase"'))
+        self.assertTrue(consequence(dict(steps=[dict(key='return')]),seen,'# focus: e7 TextArea "Message Ana"'))
+        self.assertIsNone(consequence(dict(steps=[dict(key='cmd+delete')]),seen,'# focus: e7 TextField "Name"'))
+
+    def test_asking_to_send_is_consent_to_send_but_not_to_delete(self):
+        from foreground import consequence
+        for said,label,stops in [('tell sam im late','Send',False),('start a thread about trains','Send',False),
+                                 ('tidy this up','Send',True),('tell sam im late','Delete chat',True),('post it','Buy now',True)]:
+            self.assertEqual(bool(consequence(dict(steps=[dict(click=label)]),{},'',said)),stops,(said,label))
 
     def test_tool_scope_replaced_between_requests(self):
         import tempfile

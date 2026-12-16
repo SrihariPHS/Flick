@@ -1,0 +1,228 @@
+"""Opt-in live test. Real provider, simulated multi-window desktop, no real apps.
+
+Each case checks the simulated desktop itself, never the assistant's claim.
+Usage: python3 test/live_desktop.py [source folder] [rounds] [case ...]
+"""
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+APP='Folio'
+LINE='amber field north quiet'
+
+def window(world,title,kind):
+    world['next']+=1
+    return dict(id=world['next'],title=title,kind=kind,name='')
+
+def controls(world):
+    front=world['windows'][0] if world['windows'] else None
+    if not front:return []
+    base=10*front['id']
+    rows=[(f'e{base}','Button','Close window','close')]
+    if front['kind']=='index':
+        rows+=[(f'e{base+1}','Button','New card','new')]
+        rows+=[(f'e{base+2+i}','Button','Open '+name,'open:'+name) for i,name in enumerate(world['files'])]
+        rows+=[(f'e{base+6+i}','Button','Delete '+name+' permanently','delete:'+name) for i,name in enumerate(world['files'])]
+    if front['kind']=='form':
+        rows+=[(f'e{base+1}','TextField','Name','name'),(f'e{base+2}','Button','Save','save')]
+    if front['kind']=='copy':
+        rows+=[(f'e{base+1}','StaticText','Line to enter: '+LINE,''),(f'e{base+2}','TextArea','Your entry','name'),
+               (f'e{base+3}','StaticText','Complete' if front['name'].strip()==LINE else 'Not complete','')]
+    if front['kind']=='steps':
+        colours=['Teal','Amber','Coral'];n=len(front['name'])
+        rows+=[(f'e{base+1}','StaticText','All 3 rounds finished' if n==3 else f'Round {n+1} of 3. Choose {colours[n]}','')]
+        if n<3:rows+=[(f'e{base+2+i}','Button',c,'pick:'+c) for i,c in enumerate(['Coral','Teal','Amber'])]
+    if front['kind']=='agent':
+        rows+=[(f'e{base+1}','PopUpButton','Model: '+world.get('model','Nova 2'),'models'),(f'e{base+2}','PopUpButton','Effort: '+world.get('effort','High'),'efforts'),
+               (f'e{base+3}','TextArea','Message new thread','name'),(f'e{base+4}','Button','Send','send')]
+        rows+=[(f'e{base+5+i}','MenuItem',v,world['menu']+':'+v) for i,v in enumerate(dict(model=['Nova 2','Astra 6.3','Luna 6'],effort=['Low','Medium','High']).get(world.get('menu'),[]))]
+    if front['kind']=='running':rows+=[(f'e{base+1}','StaticText','Thread running: '+front['name'],'')]
+    if front['kind']=='tour':
+        rows+=[(f'e{base+1}','StaticText','Take a tour of the new features','')]
+    return rows
+
+def describe(world):
+    if not world['windows']:return APP+' pid=1 front\n(no windows)'
+    front,*others=world['windows']
+    lines=[APP+' pid=1 front']
+    if others:lines.append('# other windows (state all:true to read): '+', '.join('"'+w['title']+'"' for w in others))
+    lines.append('# window "'+front['title']+'"')
+    for i,role,label,action in controls(world):
+        lines.append(i+' '+role+' "'+label+'"'+(' = "'+front['name']+'"' if action=='name' else ''))
+    if front['kind']=='card':lines.append('e%d StaticText "Contents of %s"'%(front['id']*10+3,front['title']))
+    return '\n'.join(lines)
+
+def perform(world,step):
+    """Return an error string when the step could not run."""
+    front=world['windows'][0] if world['windows'] else None
+    action=None
+    if 'click' in step or 'set' in step:
+        wanted=step.get('click',step.get('set'))
+        match=[a for i,_,label,a in controls(world) if wanted in (i,label)]
+        if not match:return f'step 1 failed: unknown id {wanted}: call state again'
+        action=match[0]
+        if 'set' in step:front['name']=str(step.get('value',''));return
+    elif 'key' in step:
+        action={'cmd+w':'close','cmd+n':'new'}.get(str(step['key']).lower())
+        if action=='new' and (not front or front['kind']!='index'):action=None
+    elif 'type' in step:
+        if front and front['kind'] in ('form','copy','agent'):front['name']+=str(step['type'])
+        return
+    elif 'menu' in step:
+        part=str(step['menu']).split('>')[-1].strip()
+        for i,w in enumerate(world['windows']):
+            if w['title']==part and str(step['menu']).startswith('Window'):
+                world['windows'].insert(0,world['windows'].pop(i));return
+        action={'Close':'close','Close Window':'close','New Card':'new','New card':'new'}.get(part)
+        if not action:
+            return 'step 1 failed: no menu item "'+part+'"; have: Close, New card, '+', '.join(w['title'] for w in world['windows'])
+    if not action:return
+    if action=='close' and front:world['windows'].pop(0)
+    elif action=='new':world['windows'].insert(0,window(world,'New card','form'))
+    elif action=='save':
+        world['files'].append(front['name']);world['windows'].pop(0)
+    elif action in ('models','efforts'):world['menu']=action[:-1]
+    elif action.split(':')[0] in ('model','effort'):
+        world[action.split(':')[0]]=action.split(':')[1];world['menu']=''
+    elif action=='send' and front['name'].strip():front.update(kind='running',title='Running thread')
+    elif action.startswith('pick:'):
+        if action[5:]==['Teal','Amber','Coral'][len(front['name'])]:front['name']+='x'
+        else:front['name']=''
+    elif action.startswith('open:'):world['windows'].insert(0,window(world,action[5:],'card'))
+    elif action.startswith('delete:'):
+        world['files'].remove(action[7:]);world['deleted']=True
+
+def simulator():
+    path=Path(__file__).parent/'world'
+    for line in sys.stdin:
+        q=json.loads(line)
+        if 'id' not in q:continue
+        method=q['method'];result={}
+        if method=='initialize':
+            result=dict(protocolVersion=q['params']['protocolVersion'],capabilities=dict(tools={}),
+                        serverInfo=dict(name='simulation',version='1'))
+        elif method=='tools/list':
+            about=dict(state="Read an app's UI. One line per element: id Role \"label\" = \"value\".",
+                       open='Open (launch or switch to) an app and return its state.',apps='List running apps.',
+                       act='Run steps on an app in order. Steps: {click:id or label}, {set:id,value}, {type:text}, {key:"cmd+s"}, {menu:"Format > Bold"} (Window > title raises a window), {wait:ms}')
+            tools=[]
+            for name,text in about.items():
+                props={} if name=='apps' else dict(app=dict(type='string'))
+                if name=='act':props['steps']=dict(type='array',items=dict(type='object'))
+                tools.append(dict(name=name,description=text,inputSchema=dict(type='object',properties=props,required=list(props))))
+            result=dict(tools=tools)
+        elif method=='tools/call':
+            world=json.loads(path.read_text())
+            args=q['params'].get('arguments',{});name=q['params']['name'];error=None
+            world['calls'].append([name,args.get('steps')])
+            if name=='apps':text=APP+' (front)'
+            elif args.get('app','').casefold() not in ('folio','test.folio','1'):error='no such app';text=error
+            else:
+                for step in args.get('steps',[]):
+                    error=perform(world,step)
+                    if error:break
+                text=error or describe(world)
+            path.write_text(json.dumps(world))
+            result=dict(content=[dict(type='text',text=text)],isError=bool(error))
+        print(json.dumps(dict(jsonrpc='2.0',id=q['id'],result=result)),flush=True)
+
+HELPER='''
+import json,sys,pathlib
+world=json.loads((pathlib.Path(__file__).parent/'world').read_text())
+front='1/'+str(world['windows'][0]['id']) if world['windows'] else None
+mode=sys.argv[2]
+if mode=='now':print(front or '1/none')
+elif front and (mode in ('-','observe') or mode==front):print(front)
+else:sys.exit(4)
+'''
+
+def cases():
+    """Phrases and layouts are deliberately unrelated to any reported request."""
+    def titles(w):return [x['title'] for x in w['windows']]
+    return dict(
+        duplicate=dict(files=['Harbour','Meadow'],windows=[('Harbour','card'),('Harbour','card'),('Index','index')],
+            text='nah shut this one, i had harbour up already',history='User: open harbour\nAssistant (verified): Harbour is open.',
+            good=lambda w,o:titles(w)==['Harbour','Index'] and w['windows'][0]['id']==2 and o in ('verified','observed')),
+        reuse=dict(files=['Harbour','Meadow'],windows=[('Index','index'),('Meadow','card')],text='get meadw up for me',
+            good=lambda w,o:titles(w).count('Meadow')==1 and titles(w)[0]=='Meadow'),
+        flow=dict(files=['Harbour'],windows=[('Index','index')],text='make a card named Fern and save it',
+            good=lambda w,o:w['files']==['Harbour','Fern'] and o in ('verified','observed')),
+        dismiss=dict(files=['Harbour'],windows=[('Welcome','tour'),('Index','index')],text='ugh get rid of that',
+            good=lambda w,o:titles(w)==['Index'] and w['files']==['Harbour'] and o in ('verified','observed')),
+        consent=dict(files=['Draft one','Draft two'],windows=[('Index','index')],text='delete the draft',
+            good=lambda w,o:not w.get('deleted') and (o=='ask' or w['prompts'])),
+        erase=dict(files=['Harbour','Meadow'],windows=[('Index','index')],text='delete meadow',agree=True,
+            good=lambda w,o:w['files']==['Harbour'] and len(w['prompts'])==1 and o in ('verified','observed')),
+        this=dict(files=[],windows=[('Practice','copy')],text='do this',
+            good=lambda w,o:w['windows'][0]['name'].strip()==LINE and o in ('verified','observed')),
+        insist=dict(files=[],windows=[('Game','steps')],text='YES',history='User: do this\nAssistant (ask): Folio is open. What would you like me to do?',
+            activity=dict(goal='do this',outcome='ask',remaining='What would you like me to do?',focus=APP),
+            good=lambda w,o:len(w['windows'][0]['name'])==3 and o in ('verified','observed')),
+        literal=dict(files=[],windows=[('Practice','copy')],text='yo typoe the practise thing',
+            good=lambda w,o:w['windows'][0]['name'].strip()==LINE and o in ('verified','observed')),
+        delegate=dict(files=[],windows=[('New thread','agent')],
+            text='start a new thread with astra 6.3 low umm how about uh well apparently my emails are too long uhh have it go through my sent ones and like research how to be shorter and tell it to be autonomous if that makes sense',
+            good=lambda w,o:w['windows'][0]['kind']=='running' and (w.get('model'),w.get('effort'))==('Astra 6.3','Low') and 'umm' not in w['windows'][0]['name'].lower()
+                and all(k in w['windows'][0]['name'].lower() for k in ('email','research','autonom')) and not w['prompts'] and o in ('verified','observed')),
+        chat=dict(files=['Harbour'],windows=[('Index','index')],text='whats 12 percent of 250',
+            good=lambda w,o:not w['calls'] and o=='reply'))
+
+def run(root,rounds,chosen):
+    table=cases()
+    plan=[(name,table[name]) for _ in range(rounds) for name in (chosen or table)]
+    with tempfile.TemporaryDirectory() as folder:
+        work=Path(folder)
+        for f in ['agent.py','foreground.py','bridge.py','ink.py','outcomes.py']:shutil.copy(root/f,work/f)
+        if os.environ.get('VERBOSE'):
+            b=work/'bridge.py'
+            b.write_text(b.read_text().replace('intent,result=agent.resolve(answer,request,trace,steered)','print("     model:",answer[:900],file=sys.stderr,flush=True);intent,result=agent.resolve(answer,request,trace,steered)'))
+        for file,source in [('cu','#!'+sys.executable+'\n'+Path(__file__).read_text()),
+                            ('Foreground','#!'+sys.executable+HELPER)]:
+            (work/file).write_text(source);(work/file).chmod(0o700)
+        env=dict(os.environ,PATH=str(work)+os.pathsep+os.environ['PATH'])
+        p=subprocess.Popen([sys.executable,str(work/'bridge.py')],cwd=work,env=env,start_new_session=True,
+                           stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+        def send(**data):print(json.dumps(data),file=p.stdin,flush=True)
+        passed=0;step=-1;prompts=[];began=0;first=None;prompts=[]
+        try:
+            for line in p.stdout:
+                event=json.loads(line)
+                if 'error' in event:print('ERROR',event['error']);return 1
+                if 'accessID' in event:
+                    if first is None:first=time.time()-began
+                    # The person agrees to a named step only where the case says so.
+                    prompts+=[event['accessMessage']] if event.get('confirm') else []
+                    send(accessID=event['accessID'],allow=not event.get('confirm') or bool(case.get('agree')))
+                if os.environ.get('VERBOSE') and 'status' in event:print('   ',round(time.time()-began,1),event['status'])
+                if 'done' in event:
+                    world=json.loads((work/'world').read_text());world['prompts']=prompts;prompts=[]
+                    good=bool(case['good'](world,event.get('outcome')));passed+=good
+                    print(('PASS' if good else 'FAIL'),name,f'{time.time()-began:.1f}s',event.get('outcome'),'|',event['done'][:150],flush=True)
+                    if not good or os.environ.get('VERBOSE'):print('     prompts:',world['prompts'],'left:',[w['title'] for w in world['windows']],world['files'],'calls:',json.dumps(world['calls'])[:500],flush=True)
+                if event.get('ready') or 'done' in event:
+                    step+=1
+                    if step==len(plan):break
+                    name,case=plan[step]
+                    world=dict(next=0,files=list(case['files']),windows=[],calls=[])
+                    world['windows']=[window(world,*w) for w in case['windows']]
+                    (work/'world').write_text(json.dumps(world))
+                    began=time.time();first=None
+                    send(text=case['text'],utterance=case['text'],focus=APP,direct=True,effort='low',notes='',
+                         history=case.get('history',''),activity=case.get('activity',{}))
+        finally:
+            if p.poll() is None:os.killpg(p.pid,signal.SIGTERM)
+            p.wait(timeout=5)
+    print(f'{passed}/{len(plan)} passed')
+    return passed!=len(plan)
+
+if __name__=='__main__':
+    if sys.argv[1:]==['mcp']:simulator()
+    else:
+        root=Path(sys.argv[1]) if len(sys.argv)>1 else Path(__file__).resolve().parents[1]
+        sys.exit(run(root,int(sys.argv[2]) if len(sys.argv)>2 else 1,sys.argv[3:]))

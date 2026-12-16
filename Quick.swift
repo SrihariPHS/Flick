@@ -349,24 +349,36 @@ extension Agent {
         case .site(let bundle,let url):
             guard let browser=ws.urlForApplication(withBundleIdentifier:bundle) else{block("Browser unavailable");return}
             quickTarget=bundle
-            ws.open([url],withApplicationAt:browser,configuration:NSWorkspace.OpenConfiguration()){app,error in DispatchQueue.main.async {
-                guard error==nil,app?.bundleIdentifier==bundle else{block("Couldn’t open website");return}
-                guard let app,let host=url.host else{block("No browser window");return}
-                let userChoice=self.browserChoice(self.question)?.0==host
-                func checkSite(_ attempts:Int){
+            guard let host=url.host else{block("No browser window");return}
+            let userChoice=self.browserChoice(self.question)?.0==host
+            func checkSite(_ app:NSRunningApplication,_ attempts:Int,reused:Bool){
+                guard self.quickID==id else{return}
+                if app.isActive,Self.visibleWindow(app.processIdentifier),Quick.sameHost(DestinationMemory.activeHost(app),host) {
+                    self.activity["siteHost"]=host
+                    self.activity["siteBrowser"]=app.localizedName ?? bundle
+                    if userChoice && self.setupCandidate.count==1 {
+                        self.outcome="verified";self.observeBrowser(bundle,host:host)
+                    }
+                    let place=host+" in "+(app.localizedName ?? "browser")
+                    proceed(reused ? "Switched to "+place+", already open":"Opened "+place)
+                } else if attempts>0 {DispatchQueue.main.asyncAfter(deadline:.now()+0.12){checkSite(app,attempts-1,reused:reused)}}
+                else if reused {launch()}
+                else {block("Browser launch accepted but the destination was not verified. No preference learned.")}
+            }
+            func launch(){
+                ws.open([url],withApplicationAt:browser,configuration:NSWorkspace.OpenConfiguration()){app,error in DispatchQueue.main.async {
                     guard self.quickID==id else{return}
-                    if app.isActive,Self.visibleWindow(app.processIdentifier),Quick.sameHost(DestinationMemory.activeHost(app),host) {
-                        self.activity["siteHost"]=host
-                        self.activity["siteBrowser"]=app.localizedName ?? bundle
-                        if userChoice && self.setupCandidate.count==1 {
-                            self.outcome="verified";self.observeBrowser(bundle,host:host)
-                        }
-                        proceed("Opened "+host+" in "+(app.localizedName ?? "browser"))
-                    } else if attempts>0 {DispatchQueue.main.asyncAfter(deadline:.now()+0.12){checkSite(attempts-1)}}
-                    else {block("Browser launch accepted but the destination was not verified. No preference learned.")}
-                }
-                checkSite(30)
-            }}
+                    guard error==nil,let app,app.bundleIdentifier==bundle else{block("Couldn’t open website");return}
+                    checkSite(app,30,reused:false)
+                }}
+            }
+            if let (app,window)=DestinationMemory.openWindow(bundle,url) {
+                AXUIElementSetAttributeValue(window,kAXMinimizedAttribute as CFString,kCFBooleanFalse)
+                AXUIElementSetAttributeValue(window,kAXMainAttribute as CFString,kCFBooleanTrue)
+                AXUIElementPerformAction(window,kAXRaiseAction as CFString)
+                app.unhide();app.activate(options:[])
+                checkSite(app,8,reused:true)
+            } else {launch()}
         case .destination(let url):
             let title=url.host ?? url.lastPathComponent
             if !url.isFileURL,let target=quickTarget,["com.apple.Safari","com.google.Chrome"].contains(target),let browser=ws.urlForApplication(withBundleIdentifier:target) {
@@ -729,21 +741,26 @@ struct DestinationMemory:Codable {
         let root=AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root,0.08)
         guard let window=Quick.attribute(root,kAXFocusedWindowAttribute) else{return nil}
-        var stack=[window as! AXUIElement]
+        return page(window as! AXUIElement)?.host
+    }
+    // The page shown by one browser window, without reading its contents.
+    static func page(_ window:AXUIElement)->URL? {
+        if let text=Quick.attribute(window,kAXDocumentAttribute) as? String,let url=URL(string:text),url.host != nil {return url}
+        var stack=[window]
         let deadline=ProcessInfo.processInfo.systemUptime+0.10
-        var address:String?
+        var address:URL?
         for _ in 0..<180 {
             guard let node=stack.popLast(),ProcessInfo.processInfo.systemUptime<deadline else{break}
             let role=Quick.attribute(node,kAXRoleAttribute) as? String
             if role=="AXWebArea" {
-                if let host=(Quick.attribute(node,"AXURL") as? URL)?.host{return host}
+                if let url=Quick.attribute(node,"AXURL") as? URL,url.host != nil{return url}
                 continue
             }
             if role=="AXTextField" {
                 guard Quick.attribute(node,"AXIdentifier") as? String=="WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD" ||
                       Quick.attribute(node,"AXDescription") as? String=="Address and search bar",
                       let value=Quick.attribute(node,"AXValue") as? String else{continue}
-                address=URL(string:value.contains("://") ? value:"https://"+value)?.host
+                address=URL(string:value.contains("://") ? value:"https://"+value)
                 continue
             }
             if let children=Quick.attribute(node,kAXChildrenAttribute) as? [AXUIElement] {
@@ -751,6 +768,23 @@ struct DestinationMemory:Codable {
             }
         }
         return address
+    }
+    static func samePage(_ a:URL?,_ b:URL)->Bool {
+        func path(_ u:URL)->String {u.path.trimmingCharacters(in:CharacterSet(charactersIn:"/"))}
+        guard let a else{return false}
+        return Quick.sameHost(a.host,b.host ?? "") && path(a)==path(b) && (a.query ?? "")==(b.query ?? "")
+    }
+    // Switch to a window already showing this page instead of opening a copy.
+    static func openWindow(_ bundle:String,_ url:URL)->(NSRunningApplication,AXUIElement)? {
+        guard AXIsProcessTrusted(),let app=NSRunningApplication.runningApplications(withBundleIdentifier:bundle).first else{return nil}
+        let root=AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root,0.08)
+        let deadline=ProcessInfo.processInfo.systemUptime+0.35
+        for window in (Quick.attribute(root,kAXWindowsAttribute) as? [AXUIElement] ?? []).prefix(12) {
+            guard ProcessInfo.processInfo.systemUptime<deadline else{return nil}
+            if samePage(page(window),url) {return (app,window)}
+        }
+        return nil
     }
     static func document(_ app:NSRunningApplication)->URL? {
         let root=AXUIElementCreateApplication(app.processIdentifier)
@@ -945,8 +979,16 @@ extension Quick {
         let text=input.lowercased().trimmingCharacters(in:.whitespacesAndNewlines)
         guard let verb=["open ","launch "].first(where:text.hasPrefix) else{return nil}
         let key=String(text.dropFirst(verb.count))
-        guard bundle(key) != nil else{return nil}
-        return .open(key)
+        if bundle(key) != nil {return .open(key)}
+        return fullName(key).map{.open($0)}
+    }
+    // People drop the first word of a name. Accept the ending of exactly one
+    // installed application's name and nothing looser.
+    static func fullName(_ key:String)->String? {
+        guard key.count>=5,key.allSatisfy({$0.isLetter || $0==" "}) else{return nil}
+        let found=installed.filter{$0.key.hasSuffix(" "+key)}
+        guard Set(found.values).count==1 else{return nil}
+        return found.keys.min{($0.count,$0)<($1.count,$1)}
     }
     static func capabilities(_ plan:[String:String])->[Quick] {
         guard plan["risk"]=="reversible",plan["route"]=="windows",
