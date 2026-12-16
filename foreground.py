@@ -1,5 +1,5 @@
 """Serialize cu MCP actions, checking the actual front window before each step."""
-import json, os, re, subprocess, sys
+import json, os, re, subprocess, sys, queue, threading, time
 
 def guard(app, expected="-"):
     helper=os.path.join(os.path.dirname(os.path.realpath(__file__)), "Foreground")
@@ -71,7 +71,7 @@ def dispatch(request, call, background=False, windows=None):
         # The original open response may describe the window before activation.
         after=call(dict(request,params=dict(name="state",arguments=dict(app=app))))
         return after if guard(app,token)==token else blocked(request)
-    if name not in ("state","screenshot","act"):return blocked(request)
+    if name not in ("state","screenshot","act","menu"):return blocked(request)
     previous=windows.get(app) if name=="act" else None
     token=guard(app,previous or "-")
     if not token or (previous and token!=previous):return blocked(request)
@@ -113,6 +113,31 @@ def preparation_allowed(name,args):
     return (name=='act' and isinstance(steps,list) and len(steps)==1 and isinstance(steps[0],dict)
             and set(steps[0])=={'selectRow'} and isinstance(steps[0]['selectRow'],str))
 
+def visible_context(desktop,app):
+    """Read through the action connection so element IDs share its lifetime."""
+    reply=desktop.rpc('flick/observe',dict(app=app))
+    token=reply.get('token')
+    text=reply.get('text','')
+    if not token or not text.strip() or '(no windows)' in text:return None
+    if re.search(r'(?i)securetextfield|passwordfield|password field',text):return None
+    if len(text)>5600:text=text[:2800]+'\n[... omitted ...]\n'+text[-2800:]
+    return dict(app=app,token=token,text=text)
+
+def bind_window(flag,view):
+    path=flag+'.window'
+    with open(path+'.tmp','w') as f:
+        json.dump([view['app'],view['token']] if view else None,f)
+    os.replace(path+'.tmp',path)
+
+def first_window_matches(flag,name,args):
+    path=flag+'.window'
+    if not os.path.exists(path) or name=='apps':return True
+    with open(path) as f:bound=json.load(f)
+    if not bound:return True
+    app,token=bound
+    if str(args.get('app','')).casefold()!=app.casefold():return True
+    return guard(app,token)==token
+
 def bind_targets(flag,targets):
     path=flag+'.targets'
     with open(path+'.tmp','w') as f:json.dump(targets,f)
@@ -123,6 +148,62 @@ def allowed_target(flag,name,args):
     with open(flag+'.targets') as f:allowed=json.load(f)
     if not allowed or name=='apps':return True
     return str(args.get('app','')).strip().casefold() in allowed
+
+class Desktop:
+    """One guarded MCP connection per bridge, with tools bound at thread start."""
+    def __init__(self,proxy):
+        self.child=subprocess.Popen([sys.executable,*proxy],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+        self.sequence=0
+        self.replies=queue.Queue()
+        def collect():
+            try:
+                for line in self.child.stdout:self.replies.put(json.loads(line))
+            finally:self.replies.put(None)
+        threading.Thread(target=collect,daemon=True).start()
+        self.rpc('initialize',dict(protocolVersion='2024-11-05',capabilities={},clientInfo=dict(name='Flick',version='1')))
+        self.rpc('notifications/initialized',{},notify=True)
+        tools=self.rpc('tools/list',{})['tools']
+        self.specs=[dict(type='function',name='flick_mac_'+t['name'],description=t['description'],
+                         inputSchema=t['inputSchema'],deferLoading=False) for t in tools
+                    if t['name'] in ('apps','state','act','open','screenshot','menu')]
+
+    def rpc(self,method,params,notify=False):
+        self.sequence+=1
+        msg=dict(jsonrpc='2.0',method=method,params=params)
+        if not notify:msg['id']=self.sequence
+        print(json.dumps(msg),file=self.child.stdin,flush=True)
+        if notify:return
+        deadline=time.monotonic()+{'flick/observe':1.5,'tools/call':25}.get(method,6)
+        while True:
+            try:reply=self.replies.get(timeout=max(0,deadline-time.monotonic()))
+            except queue.Empty:
+                # Only speculative reads may be abandoned without ending the session.
+                # A late reply has a different id and cannot satisfy the next call.
+                if method=='flick/observe':return {}
+                self.child.terminate()
+                raise RuntimeError('Mac controls timed out. Check current state before continuing.')
+            if reply is None:break
+            if reply.get('id')==self.sequence and 'method' not in reply:
+                return reply.get('result',dict(isError=True,content=[dict(type='text',text='Tool failed; check actual state.')]))
+        raise EOFError('Mac controls disconnected')
+
+    def invoke(self,name,args):
+        reply=self.rpc('tools/call',dict(name=name,arguments=args))
+        items=[]
+        for item in reply.get('content',[]):
+            if item['type']=='text':items.append(dict(type='inputText',text=item['text']))
+            if item['type']=='image':items.append(dict(type='inputImage',imageUrl='data:'+item['mimeType']+';base64,'+item['data']))
+        return dict(success=not reply.get('isError'),contentItems=items)
+
+def observe(req,call,flag):
+    app=req['params']['app']
+    if not allowed_target(flag,'state',dict(app=app)):return {}
+    token=guard(app,'observe')
+    if not token:return {}
+    read=dict(req,method='tools/call',params=dict(name='state',arguments=dict(app=app)))
+    reply=call(read)
+    if 'error' in reply or reply['result'].get('isError') or guard(app,token)!=token:return {}
+    return dict(token=token,text=state_text(reply))
 
 def main():
     child=subprocess.Popen([sys.argv[1],"mcp"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
@@ -140,11 +221,22 @@ def main():
         for line in sys.stdin:
             req=json.loads(line)
             flag=sys.argv[2]
+            if req.get('method') in ('flick/reset','flick/observe'):
+                if req['method']=='flick/reset':
+                    windows.clear()
+                    value={}
+                else:value=observe(req,call,flag)
+                output(dict(jsonrpc='2.0',id=req['id'],result=value))
+                continue
             name=req.get("params",{}).get("name") if req.get("method")=="tools/call" else None
             refused=bool(name and not allowed_target(flag,name,req['params'].get('arguments',{})))
+            if name and os.path.exists(flag+'.checking'):
+                output(blocked(req));continue
             if refused:
                 result=dict(jsonrpc='2.0',id=req['id'],result=dict(isError=True,content=[
                     dict(type='text',text='No action performed. Wrong application for this request. Use the explicitly named app or ask for the missing objective.')]))
+            elif name and not first_window_matches(flag,name,req['params'].get('arguments',{})):
+                result=blocked(req)
             elif name and os.path.isfile(flag+".review") and name not in ("state","screenshot","apps","menu"):
                 result=blocked(req)
             elif name and os.path.isfile(flag+".review"):
@@ -155,7 +247,13 @@ def main():
             elif name and name not in ("open","state","screenshot","apps","act","menu"):
                 result=blocked(req)
             else:
+                if name=='act' and os.path.exists(flag+'.window'):
+                    with open(flag+'.window') as f:bound=json.load(f)
+                    target=req['params']['arguments'].get('app','')
+                    if bound and target.casefold()==bound[0].casefold():windows[target]=bound[1]
                 result=dispatch(req,call,os.path.isfile(flag),windows)
+                if name=='act' and not result.get('result',{}).get('isError') and 'error' not in result:
+                    bind_window(flag,None)
             if name and not refused:
                 body=result.get("result",{})
                 # The audit belongs to this turn. Never persist screenshots or action arguments.

@@ -226,3 +226,32 @@ class TaskSwitchTests(unittest.TestCase):
         result=agent.constrain_proposal(plan,dict(outcome='planned'),q)
         self.assertEqual(plan['route'],'computer')
         self.assertNotEqual(result['outcome'],'planned')
+
+class ContextBudgetTests(unittest.TestCase):
+    def test_pending_turn_survives_compaction(self):
+        goal='g'*2300
+        history='User: Original\nAssistant: '+'x'*5500+'\nUser: '+goal+'\nUser update: Keep this constraint\nAssistant (ask): Proceed?'
+        q=agent.compact(dict(text='yes',history=history,focus='A',direct=True,
+            activity=dict(goal=goal,remaining='Proceed?',outcome='ask',focus='A',lastResult='Proceed?')))
+        self.assertIn(goal,q['history'])
+        self.assertIn('Keep this constraint',q['history'])
+        self.assertIn('Proceed?',q['history'])
+        self.assertNotIn('x'*100,q['history'])
+        self.assertTrue(agent.screen_reference(q))
+        self.assertFalse(agent.screen_reference(dict(q,focus='B')))
+        self.assertIn(goal,agent.objective(q))
+
+    def test_speculative_reads_respect_boundaries(self):
+        request=dict(text='this',direct=True,focus='Current')
+        for key in ('review','background','image','context','canDraw','recovery'):
+            self.assertFalse(agent.screen_reference(dict(request,**{key:True})))
+        self.assertFalse(agent.screen_reference(dict(request,direct=False)))
+        self.assertFalse(agent.screen_reference(dict(request,focus='')))
+
+    def test_evidence_budget_preserves_latest(self):
+        final=dict(tool='act',observation=True,text='final'*2200)
+        events=[dict(tool='state',observation=True,text='previous'*1500),final,final]
+        kept=agent.evidence(events)
+        self.assertEqual(kept[-1],final)
+        self.assertEqual(len(kept),2)
+        self.assertLess(sum(len(e['text']) for e in kept),16010)

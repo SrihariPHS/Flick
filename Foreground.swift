@@ -25,6 +25,11 @@ func visible()->String? {
     }
     return nil
 }
+// Observation must never bring a background app to the front.
+if expected == "observe" {
+    guard let id=visible() else{exit(4)}
+    print(id);exit(0)
+}
 if expected != "-" {
     guard visible()==expected else{exit(4)}
     print(expected);exit(0)

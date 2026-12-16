@@ -69,3 +69,54 @@ class FocusTests(unittest.TestCase):
             self.assertFalse(allowed_target(flag,'act',dict(app='Tempo Studio')))
             bind_targets(flag,[])
             self.assertTrue(allowed_target(flag,'state',dict(app='Tempo Studio')))
+
+    @patch('foreground.guard',side_effect=['1/7',None])
+    def test_preload_discards_changed_window(self,guard):
+        from foreground import observe
+        self.assertEqual(observe(dict(params=dict(app='Current')),self.call,'unused'),{})
+        self.assertEqual(guard.call_args_list[0].args,('Current','observe'))
+        self.assertEqual(guard.call_args_list[1].args,('Current','1/7'))
+        self.assertEqual(self.call.call_args.args[0]['params']['name'],'state')
+
+    @patch('foreground.guard',return_value=None)
+    def test_preload_never_activates_or_reads_background_window(self,guard):
+        from foreground import observe
+        self.assertEqual(observe(dict(params=dict(app='Inactive')),self.call,'unused'),{})
+        self.call.assert_not_called()
+
+    def test_preload_filters_sensitive_controls(self):
+        from foreground import visible_context
+        desktop=Mock()
+        desktop.rpc.return_value=dict(token='1/7',text='SecureTextField')
+        self.assertIsNone(visible_context(desktop,'Current'))
+
+    def test_abandoned_read_cannot_satisfy_a_later_call(self):
+        from foreground import Desktop
+        import queue
+        desktop=Desktop.__new__(Desktop)
+        desktop.child=Mock()
+        desktop.sequence=0
+        desktop.replies=Mock()
+        desktop.replies.get.side_effect=[queue.Empty,dict(id=1,result='old'),dict(id=2,result='fresh')]
+        self.assertEqual(desktop.rpc('flick/observe',{}),{})
+        self.assertEqual(desktop.rpc('tools/call',{}),'fresh')
+        desktop.child.terminate.assert_not_called()
+
+    @patch('foreground.guard',side_effect=['1/7',None])
+    def test_menu_read_discarded_on_focus_loss(self,guard):
+        result=dispatch(request('menu'),self.call)
+        self.call.assert_called_once()
+        self.assertTrue(result['result']['isError'])
+
+    def test_timeout_does_not_replay_mutation(self):
+        from foreground import Desktop
+        import queue
+        desktop=Desktop.__new__(Desktop)
+        desktop.child=Mock()
+        desktop.sequence=0
+        desktop.replies=Mock()
+        desktop.replies.get.side_effect=queue.Empty
+        with self.assertRaises(RuntimeError):
+            desktop.invoke('act',dict(app='Synthetic',steps=[dict(click='e1')]))
+        desktop.child.terminate.assert_called_once()
+        self.assertEqual(desktop.sequence,1)

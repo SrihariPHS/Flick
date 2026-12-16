@@ -189,6 +189,7 @@ class Agent:ObservableObject {
                             }
                             return
                         }
+                        if d["clearAccess"] as? Bool == true {self.accessID=nil;self.accessMessage="";self.expectProgress(after:30)}
                         if let message=d["accessMessage"] as? String,let request=d["accessID"] {
                             self.cancelProgressCheck();self.accessID=request
                             if UserDefaults.standard.bool(forKey:"allowComputerUseApps") {
@@ -694,6 +695,8 @@ class Controller:NSObject,NSApplicationDelegate {
         a.watchNotice=false;a.unread=false;entered=false;leftAt=nil;origin=NSEvent.mouseLocation;opened=Date()
         dismissActivity();panel.ignoresMouseEvents=false
         shown=true;syncEscape();lastPhase=""
+        // Warm the local provider and tool connection while the user composes.
+        if !a.busy && !a.paused && a.ready && a.input==nil && !a.claude {a.boot(connect:true)}
         if !a.busy && !a.conversation && !a.paused {captureFocus()}
         placeComposer()
         panel.makeKeyAndOrderFront(nil);a.ticket+=1
