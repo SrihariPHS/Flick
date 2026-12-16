@@ -177,7 +177,7 @@ import SwiftUI
   precondition(stalled.busy && !stalled.paused)
   stalled.accessID=nil;stalled.expectProgress(after:0.01)
   RunLoop.current.run(until:Date().addingTimeInterval(0.08))
-  precondition(!stalled.busy && stalled.paused && stalled.checkpoint=="Draw a cat" && stalled.answer.contains("Checking the drawing"))
+  precondition(!stalled.busy && stalled.paused && stalled.checkpoint.hasPrefix("Draw a cat") && stalled.checkpoint.contains("different inspection tool") && stalled.answer.contains("Checking the drawing"))
   print("Passed scoped persistence, privacy, intent, collection, dictation, outcome tests")
   if CommandLine.arguments.contains("--preview") {
    app.setActivationPolicy(.accessory);a.privateMode=false;a.conversation=false;a.focus="Finder"

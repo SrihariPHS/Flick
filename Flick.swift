@@ -100,6 +100,7 @@ class Agent:ObservableObject {
         let check=DispatchWorkItem{[weak self] in
             guard let self,self.progressSequence==sequence,self.busy,self.accessID==nil else{return}
             let step=String(self.status.prefix(80))
+            self.updates+="\nRecovery context: No response while "+step+". Use a different inspection tool. Inspect existing work first, never replay uncertain actions."
             self.pauseWork()
             self.answer="Paused after no response during “"+step+"”. Resume to check the current screen and continue."
             self.hint="No response · progress saved"
