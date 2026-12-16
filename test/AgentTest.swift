@@ -34,6 +34,22 @@ import SwiftUI
   precondition(Quick.installed["clock"]=="com.apple.clock")
   precondition(Quick.parse("can you not quit safari").isEmpty)
   let a=controller.a
+  do {
+    let probe=Agent()
+    probe.conversation=true;probe.listening=true;probe.answer="Finished.";probe.question="Can you open Safari?"
+    for state in ["verified","reported","reply"] {
+      probe.outcome=state;probe.unread=true;probe.presentCallResult()
+      precondition(probe.replyText.isEmpty && !probe.unread && probe.listening)
+    }
+    for state in ["ask","partial","blocked","error"] {
+      probe.outcome=state;probe.presentCallResult();precondition(probe.replyText==probe.answer);probe.hush()
+    }
+    probe.outcome="reply"
+    for text in ["What is on the board?", "Explain that", "Can you tell me the time?", "Did that work?"] {
+      probe.question=text;probe.presentCallResult();precondition(probe.replyText==probe.answer,text);probe.hush()
+    }
+    probe.handleVoice("repeat that");precondition(probe.replyText==probe.answer && probe.listening)
+  }
   let steps=Quick.openingSteps(["open safari","open youtube","find my video"])
   precondition(steps == [.open("safari"),.site("com.apple.Safari",URL(string:"https://www.youtube.com/")!)])
   precondition(Quick.openingSteps(["quit safari","open chrome"]).isEmpty)
@@ -173,7 +189,7 @@ import SwiftUI
   }
   precondition(Quick.windowCommand("minimize all apps") == .minimizeAll)
   precondition(Quick.windowCommand("do not minimize all apps")==nil)
-  a.conversation=true;a.handleVoice("I was thinking um");a.phraseTimer?.fire();precondition(a.mode=="Talk" && a.held.isEmpty);a.cancelPhrase();a.conversation=false
+  a.conversation=true;a.handleVoice("I was thinking um");precondition(a.replyText.isEmpty && !a.waitingPhrase.isEmpty && a.mode=="Talk" && a.held.isEmpty);a.cancelPhrase();a.conversation=false
   let route=SpokenRoute("Open Safari, and then open YouTube and find the latest video")
   precondition(route.app=="safari" && route.youtube && route.rest=="find the latest video")
   precondition(SpokenRoute("For example open Safari").app==nil)

@@ -45,6 +45,20 @@ extension Agent {
         if !answer.isEmpty {return "text.bubble"}
         return "cursorarrow.rays"
     }
+    func wantsAnswer(_ text:String)->Bool {
+        let cmd=Quick.clean(normalized(text))
+        return matches(cmd,#"^(what|why|when|where|who|whose|which|how|is|are|was|were|does|did|do|has|have|had|will|would|should|can i|could i|can we|could we|can you see|can you tell|any idea|any suggestions)\b"#)
+            || matches(cmd,#"\b(tell me|let me know|explain|describe|summari[sz]e|translate|compare|recommend|suggest|give me an overview|answer|read out|report back|write me|list the|what s|how many|how much)\b"#)
+    }
+    func presentCallResult(){
+        guard conversation else{return}
+        let needsHelp=failed || ["ask","blocked","partial","error","retry"].contains(outcome)
+        if needsHelp || reviewOnly || wantsAnswer(question+" "+updates) {
+            showReply(answer)
+        } else {
+            unread=false
+        }
+    }
     func hush(){replyID+=1;replyText="";replyHeld=false}
     func showReply(_ text:String){
         guard conversation,!text.isEmpty else{return}

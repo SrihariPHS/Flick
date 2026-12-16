@@ -50,6 +50,7 @@ def run():
     for stream,kind in [(sys.stdin,'user'),(p.stdout,'server')]:
         threading.Thread(target=pump,args=(stream,kind),daemon=True).start()
     emit(ready=True)
+    quiet=False
     access=None;review=False
     global ink
     ink=None
@@ -107,9 +108,9 @@ def run():
             if m=='item/completed' and item['type']=='mcpToolCall':emit(status='Thinking')
             if m=='item/agentMessage/delta':
                 if commentary:continue
-                if not answer and not ink:emit(status='Replying')
+                if not answer and not ink and not quiet:emit(status='Replying')
                 answer+=a['delta']
-                if not ink:emit(part=visible(answer))
+                if not ink and not quiet:emit(part=visible(answer))
             if m=='item/completed' and item['type']=='agentMessage':answer=item['text']
             if m=='turn/completed' and a['turn']['id']==active:
                 access=None
@@ -127,7 +128,7 @@ def run():
                     if ink and 'strokes' not in ink:
                         release_frame()
                     continue
-                result=parse(answer,correction)
+                result=parse(answer,correction,quiet)
                 if result['outcome']=='retry' and retries<2 and may_retry(correction,answer):
                     if adaptive:effort=escalate(effort)
                     retries+=1;active='starting';answer=''
@@ -159,11 +160,13 @@ def run():
             continue
         if active:emit(rejected="A request is already running.");continue
         review=q.get('review',False)
+        quiet=bool(q.get('voice') and q.get('quiet') and not review)
         adaptive=q.get('adaptive',False)
         correction=q['text'].split('\nAttached reference material')[0];retries=0;effort=q.get('effort','low')
         prompt='Focus: '+q['focus']+'\nUser notes: '+q['notes']+'\nRequest: '+q['text']
         if q.get('review'):prompt="Observe only. Do not click, type, change anything or perform actions. Explain the requested steps instead. "+prompt
-        if q.get('voice'):prompt='Voice call. The user may refer to the active app or an earlier task. Distinguish questions, dictation and actions. Resolve ambiguous references with the smallest necessary lookup. If the input sounds like unrelated conversation or incomplete dictation, do not act. Never paste words into another app without a clear destination and intent. Replies appear briefly as text while the user continues speaking. Keep replies concise, with enough detail to answer the question. Avoid narration. Never repeat completed steps. '+prompt
+        if q.get('voice'):prompt='Voice call. The user may refer to the active app or an earlier task. Distinguish questions, dictation and actions. Resolve ambiguous references with the smallest necessary lookup. If the input sounds like unrelated conversation or incomplete dictation, do not act. Never paste words into another app without a clear destination and intent. No narration. Never repeat completed steps. '+prompt
+        if quiet:prompt='Quiet voice action. On success output only [[FLICK:done]]. '+prompt
         if q.get('claude'):
             cfg=json.dumps(dict(mcpServers=dict(cu=dict(command=shutil.which('cu'),args=['mcp']))))
             c=subprocess.run(['claude','-p','--model',settings.get('claude','sonnet'),'--strict-mcp-config','--mcp-config',cfg,'--tools','','--allowedTools','mcp__cu','--no-session-persistence','--append-system-prompt',rules.replace('built-in computer use','cu MCP')],input=q.get('history','')+'\n'+prompt,text=True,capture_output=True)
@@ -171,7 +174,7 @@ def run():
                 retries+=1;emit(status='Trying another way')
                 prompt+='\nPrevious attempt: '+parse(c.stdout)['done']+'\n'+retry
                 c=subprocess.run(c.args,input=q.get('history','')+'\n'+prompt,text=True,capture_output=True)
-            emit(failed=c.returncode!=0,**parse(c.stdout.strip() or c.stderr[:350] or 'Claude returned no answer',correction));continue
+            emit(failed=c.returncode!=0,**parse(c.stdout.strip() or c.stderr[:350] or 'Claude returned no answer',correction,quiet));continue
         if fresh and q.get('history'):
             prompt='Recent conversation for reference only. Do not execute old requests:\n'+q['history']+'\nCurrent turn:\n'+prompt
         fresh=False

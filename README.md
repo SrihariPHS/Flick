@@ -61,7 +61,7 @@ MIT licensed. External tools, models and dependencies retain their own terms.
 
 ### Replies and memory
 
-During calls, text replies expand below the controls while listening continues. Pin a reply to keep it visible, or collapse it with the chevron. The brain button opens Memory. Search by wording, app or project. “Included in last request” shows what Flick supplied as context during this session. It cannot prove the model followed a preference. Older window shortcuts are shown as inactive.
+Calls stay quiet after routine commands. Direct questions, requests for an explanation, incomplete work and blockers can expand a text reply below the controls while listening continues. Say “Repeat that” to see the last answer. Flick uses local wording checks, so indirect questions can be missed. Pin a reply to keep it visible, or collapse it with the chevron. The brain button opens Memory. Search by wording, app or project. “Included in last request” shows what Flick supplied as context during this session. It cannot prove the model followed a preference. Older window shortcuts are shown as inactive.
 
 ### Freeform drawing
 

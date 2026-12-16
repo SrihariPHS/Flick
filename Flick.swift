@@ -39,7 +39,6 @@ class Agent:ObservableObject {
     @Published var mode="Talk"
     @Published var held=""
     @Published var waitingPhrase=""
-    var phraseTimer:Timer?
     var pointer=CGPoint.zero
     var watchStamp=""
     var bookLocked=false
@@ -211,7 +210,7 @@ class Agent:ObservableObject {
                         if d["ready"] != nil { self.ready=true }
                         if let s=d["status"] as? String {self.expectProgress(after:d["tool"] != nil ? 30:45);self.status=s;self.event(s);if d["tool"] != nil {self.hadTool=true;self.lastTool=Date()
                         }}
-                        if let s=d["part"] as? String {self.expectProgress();self.answer=s;if self.conversation && !self.hadTool {self.showReply(s)}}
+                        if let s=d["part"] as? String {self.expectProgress();self.answer=s}
                         if let s=(d["done"] ?? d["error"]) as? String {
                             self.cancelProgressCheck();self.accessID=nil;self.accessMessage="";self.answer=s; self.busy=false;self.steerable=false;self.cleanImages()
                             self.failed=d["error"] != nil || (d["failed"] as? Bool == true)
@@ -221,7 +220,7 @@ class Agent:ObservableObject {
                             self.record(self.failed ? "error":self.outcome)
                             self.unread=true
                             controller.finished()
-                            if self.conversation {self.showReply(s)}
+                            self.presentCallResult()
                             self.history=String((self.history+"\nAssistant: "+s).suffix(8000))
                             self.saveRecent();self.drainSpeech()
                         }
@@ -251,7 +250,7 @@ class Agent:ObservableObject {
         expectProgress()
         inkAllowed = !reviewOnly && !claude && !hasContext && AXIsProcessTrusted() && UserDefaults.standard.bool(forKey:"allowComputerUseApps") && InkPlan.requested(text,focus:focus)
         let chosen=Set(selectedFacts.map(\.id))
-        let obj:[String:Any]=["ink":inkAllowed,"voice":conversation,"text":payload,"image":imageURL?.path ?? "","focus":focus,"effort":levels[Int(effort)],"notes":memoryText,"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history]
+        let obj:[String:Any]=["ink":inkAllowed,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":focus,"effort":levels[Int(effort)],"notes":memoryText,"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history]
         do {
             let bytes=try JSONSerialization.data(withJSONObject:obj)+Data([10])
             if let pipe=input,process != nil {

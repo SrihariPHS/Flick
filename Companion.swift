@@ -338,7 +338,7 @@ extension Agent {
             let value=String(text[r.upperBound...])
             guard !privateMode,!bookLocked,!value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,durable(value) else {hint="This looks temporary or sensitive. Nothing was saved.";return true}
             addFact(value,scope:"Everywhere",kind:"Note");guard hint != "Memory couldn’t be saved." else{return true};draft="";answer="Saved in Flick memory.";question="Remember that…";outcome="verified";unread=true;controller.finished()
-            if conversation {showReply(answer)}
+            if conversation {unread=false}
             return true
         }
         return false
@@ -406,14 +406,9 @@ extension Agent {
         cancelPhrase()
         if matches(cmd,#"\b(and|but|actually|because|um|uh|then|or|with|let me think|hang on)$"#) {
             waitingPhrase=combined
-            phraseTimer=Timer.scheduledTimer(withTimeInterval:2.4,repeats:false){_ in
-                guard self.conversation,!self.muted,!self.waitingPhrase.isEmpty else{return}
-                if self.hearing {return}
-                self.showReply("Waiting for the rest…")
-            }
         } else {deliver(combined)}
     }
-    func cancelPhrase(){phraseTimer?.invalidate();waitingPhrase=""}
+    func cancelPhrase(){waitingPhrase=""}
     func deliver(_ text:String){
         guard !text.isEmpty else{return}
         if !busy && !paused {let point=pointer;controller.captureFocus();pointer=point}
