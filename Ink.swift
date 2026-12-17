@@ -66,3 +66,30 @@ struct InkPlan:Decodable {
         step()
     }
 }
+
+/// Paths arrive one by one while the model is still writing. Each is drawn as soon as it lands.
+final class InkStream {
+    let pid:Int32,title:String,rect:[Double]
+    private var waiting=[[[Double]]](),drawing=false,drawn=0,total:Int?,stopped=false
+    init(pid:Int32,title:String,rect:[Double]){self.pid=pid;self.title=title;self.rect=rect}
+    func add(_ line:[[Double]],active:@escaping ()->Bool,report:@escaping (Int)->Void){
+        guard !stopped else{return}
+        waiting.append(line);next(active,report)
+    }
+    func finish(_ count:Int,report:@escaping (Int)->Void){
+        total=count
+        if !drawing && (waiting.isEmpty || stopped) {stopped=true;report(drawn)}
+    }
+    private func next(_ active:@escaping ()->Bool,_ report:@escaping (Int)->Void){
+        guard !drawing,!stopped,!waiting.isEmpty else{return}
+        drawing=true
+        InkPlan(pid:pid,title:title,rect:rect,strokes:[waiting.removeFirst()]).draw(active:active){[self] done in
+            drawing=false
+            // A path that could not be drawn ends the drawing, so nothing lands out of place.
+            if done==0 {stopped=true;waiting=[];if total != nil {report(drawn)};return}
+            drawn+=done
+            if let total,waiting.isEmpty,drawn>=total {stopped=true;report(drawn);return}
+            next(active,report)
+        }
+    }
+}

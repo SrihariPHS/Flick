@@ -44,7 +44,8 @@ enum Intent:String {
         case "pause","pause task","wait","wait wait","hold on","let me take over","pause for a second":return .pause
         case "resume","resume task","continue","keep going","okay continue","ok continue":return .resume
         case "hang up","end call","end the call","stop listening","end conversation":return .hangup
-        case "mute","mute microphone","mute mic","mute yourself","mute the microphone":return .mute
+        case "mute","mute microphone","mute mic","mute yourself","mute the microphone","mute me","mute please","please mute","mute now","go on mute","mued","muted":return .mute
+        case "unmute","unmute me","unmute yourself":return .ignore
         case "quiet","stop talking","stop speaking":return .quiet
         case "silent mode","silence replies","go quiet":return .silence
         case "speak replies","speak again","voice on":return .audible
@@ -100,12 +101,15 @@ extension Agent {
     var scope:String {project.isEmpty ? focus:project}
     var selectedFacts:[Fact] {
         guard !privateMode else{return []}
-        let terms=Set<Substring>(question.lowercased().split(whereSeparator:{!$0.isLetter}).filter{$0.count>3})
+        // "emails" and "email", or "writing" and "write", are the same subject.
+        func stems(_ s:String)->Set<String> {Set(s.lowercased().split(whereSeparator:{!$0.isLetter}).filter{$0.count>3}.map{
+            $0.replacingOccurrences(of:"(?:ies|ing|ed|es|s|e|y)$",with:"",options:.regularExpression)})}
+        let terms=stems(question)
         let facts=book.facts.filter{$0.trigger==nil && $0.setup==nil && ($0.destination==nil || $0.browserID != nil) && $0.controlApp==nil && ($0.scope=="Everywhere" || $0.scope==scope || $0.scope==focus) && (learn || !["Preference","Learned browser","Inferred"].contains($0.kind)) && durable($0.text)}
         var ranked:[(Int,Fact,Int)]=[]
         for (index,f) in facts.enumerated(){
-            let words:[Substring]=f.text.lowercased().split(whereSeparator:{!$0.isLetter})
-            let score=terms.intersection(words).count
+            if f.kind=="Meaning",let pair=Agent.readMeaning(f.text),!question.localizedCaseInsensitiveContains(pair.meant) {continue}
+            let score=terms.intersection(stems(f.text)).count
             ranked.append((index,f,score))
         }
         ranked.sort{lhs,rhs in
@@ -116,7 +120,8 @@ extension Agent {
             }
             return lhs.2>rhs.2
         }
-        return ranked.prefix(24).map{$0.1}
+        // What fits the request, then a few standing preferences. The rest only costs tokens.
+        return (ranked.filter{$0.2>0}.prefix(10)+ranked.filter{$0.2==0 && $0.1.kind != "Note" && $0.1.kind != "Procedure"}.prefix(5)).map{$0.1}
     }
     var memoryText:String {
         guard !privateMode else{return ""}
@@ -219,7 +224,7 @@ struct Library:View {
                 Button("Close"){controller.library.orderOut(nil)}
             }
             Picker("View",selection:$a.libraryTab){
-                Text("Memory").tag(0);Text("Activity").tag(1);Text("Tasks").tag(2);Text("Controls").tag(3)
+                Text("Memory").tag(0);Text("Activity").tag(1);Text("Tasks").tag(2);Text("Calls").tag(4);Text("Controls").tag(3)
             }.labelsHidden().pickerStyle(.segmented)
             if a.privateMode && tab<2 {
                 ContentUnavailableView("Private session",systemImage:"eye.slash",description:Text("Saved memories and activity are hidden."))
@@ -315,8 +320,9 @@ struct Library:View {
                 Text("Choose a draft to review before sending.").foregroundStyle(.secondary)
                 List(Array(a.queue.indices),id:\.self){i in HStack{Text(a.queue[i]).lineLimit(2);Spacer();Button("Open"){a.draft=a.queue.remove(at:i);controller.show()}.disabled(a.busy || !a.draft.isEmpty);Button("Remove"){a.queue.remove(at:i)}}}
                 if let url=a.watchURL {Text(url.lastPathComponent);Button("Stop watching"){a.watchURL=nil}} else {Button("Notify me when a file changes…"){a.watch()}}
+            } else if tab==4 {
+                CallSettings(a:a)
             } else {
-                Picker("Speech recognition",selection:$a.largeSpeech){Text("110M · Fast").tag(false);Text("0.6B").tag(true)}.pickerStyle(.segmented).disabled(a.conversation)
                 Button(AXIsProcessTrusted() ? "Window access enabled":"Allow window control in Accessibility…"){
                     NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
                 }
@@ -334,8 +340,8 @@ struct Library:View {
     }
 }
 extension Controller {
-    func openLibrary(){
-        a.libraryTab=0
+    func openLibrary(_ tab:Int=0){
+        a.libraryTab=tab
         hide()
         if !(library.contentView is NSHostingView<Library>) {
             library.title="Flick";library.isReleasedWhenClosed=false
@@ -356,6 +362,7 @@ extension Controller {
 extension Agent {
     func intercept(_ text:String)->Bool {
         lastLearned=nil
+        if rememberLocally(text) {draft="";return true}
         let cmd=normalized(text)
         if ["resume task","resume","continue"].contains(cmd) && paused {
             draft="";resumeWork();return true
@@ -376,28 +383,44 @@ extension Agent {
         if outcome=="retry" {outcome="partial"}
         if outcome=="ask" || outcome=="blocked" || outcome=="partial" {event(outcome.capitalized)}
     }
-    func handleVoice(_ text:String){
-        guard conversation,!muted else{return}
+    func handleVoice(_ spoken:String){
+        guard conversation else{return}
+        if muted {
+            if Agent.unmuted(spoken) {toggleMute()}
+            return
+        }
+        if mode != "Dictating",mode != "Choose chat",!accessMessage.isEmpty,phraseStarted>accessShown,let yes=spokenApproval(normalized(Agent.named(spoken) ?? spoken),named:Agent.named(spoken) != nil) {answerAccess(yes);return}
+        guard let text=addressed(spoken) else{return}
+        speechQueue.async {self.recognizer.trust()}
         let cmd=normalized(text)
-        guard !cmd.isEmpty else{return}
+        guard !cmd.isEmpty else{caption="I’m listening";return}
         let intent=Intent.read(cmd)
+        if mode=="Dictating" && (Agent.endTyping(cmd) || [.stop,.pause,.mute,.hangup,.discard].contains(intent)) {cancelPreview()}
         if cmd=="stop everything" {controller.stopAll();return}
-        // Flick is asking about one step. An answer spoken after it appeared is the answer.
-        if !accessMessage.isEmpty,phraseStarted>accessShown,let yes=Agent.spokenAnswer(cmd) {answerAccess(yes);return}
         if intent == .stop {clearCallContext();voiceBacklog=[];cancelPhrase();held="";mode="Talk";hush();if busy || quickRunning {controller.stop()} else if paused {clearCheckpoint()};return}
         if intent == .hangup {stopVoice();return}
         if intent == .mute {toggleMute();return}
-        if cmd=="stop dictation" && mode=="Dictating" {mode="Talk";controller.show();return}
+        if mode=="Dictating" || mode=="Choose chat" {
+            if Agent.endTyping(cmd) || intent == .discard {
+                let local=mode=="Dictating" && liveField==nil
+                if intent == .discard {pendingWords="";if local {draft=""}}
+                leaveTyping()
+                if local || !draft.isEmpty {controller.show()}
+                return
+            }
+            if intent != .pause {
+                if mode=="Choose chat" {pendingWords+=(pendingWords.isEmpty ? "":" ")+text}
+                else if liveField != nil {writeSpeech(text,final:true)}
+                else {draft += (draft.isEmpty ? "":" ")+text}
+                return
+            }
+        }
+        if Agent.typingRequest(cmd) {startTyping(cmd);return}
         if intent == .pause {clearCallContext();if !waitingPhrase.isEmpty {held += " "+waitingPhrase};cancelPhrase();hush();if busy {pauseWork()} else {mode="Listen only"};return}
         hush()
+        if callSetting(cmd) {return}
         if cmd=="talk me through it" {showReply(status);return}
         if cmd=="just the result" {hush();return}
-        if mode=="Dictating" {
-            if ["finish dictation","end dictation","stop dictation"].contains(cmd) {mode="Talk";controller.show()}
-            else if intent == .discard {draft="";mode="Talk"}
-            else {draft += (draft.isEmpty ? "":" ")+text}
-            return
-        }
         switch intent {
         case .quiet:return
         case .silence:hush();return
@@ -405,7 +428,7 @@ extension Agent {
         case .repeatReply:showReply(answer);return
         case .status:showReply(paused ? "Paused" : busy ? status : answer.isEmpty ? "Ready":answer);return
         case .collect:clearCallContext();if !waitingPhrase.isEmpty {held += " "+waitingPhrase};mode="Listen only";cancelPhrase();return
-        case .dictate:clearCallContext();mode="Dictating";controller.show();return
+        case .dictate:startTyping(cmd);return
         case .discard:held="";mode="Talk";cancelPhrase();return
         case .show:controller.show();return
         case .hide:controller.hide();return
@@ -447,7 +470,7 @@ extension Agent {
             holdForReview(text,"Review voice request · press Return to send");return
         }
         if paused {holdForReview(text,"Paused · review your follow-up");return}
-        if continueLaunch(text) {return}
+        if rememberLocally(text) || continueLaunch(text) {return}
         if (quickRunning || pending || (busy && !steerable)) && voiceBacklog.count<8 {
             voiceBacklog.append(text);return
         }

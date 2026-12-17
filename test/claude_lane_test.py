@@ -51,6 +51,17 @@ class BillingTests(unittest.TestCase):
             self.assertEqual(calls,[],name)
         self.assertIn('{"fastMode":false}',claude_lane.CLAUDE);self.assertEqual(os.environ['CLAUDE_CODE_DISABLE_FAST_MODE'],'1')
 
+class AuthorityTests(unittest.TestCase):
+    SEEN={'e5':('Button','Publish'),'e6':('Button','Delete draft')}
+    VIEW='e5 Button "Publish"\ne6 Button "Delete draft"'
+    def ask(self,step,words,said=None):return foreground.consequence(dict(steps=[step]),self.SEEN,self.VIEW,words,said)
+    def test_a_saved_meaning_never_gives_permission(self):
+        self.assertIsNone(self.ask(dict(click='e5'),'publish the article','publish the article'))
+        self.assertTrue(self.ask(dict(click='e5'),'publish the article','ship it'))
+    def test_a_correction_replaces_earlier_permission(self):
+        self.assertTrue(self.ask(dict(click='e5'),'publish it\nwait, leave that','wait, leave that'))
+    def test_deleting_always_asks(self):self.assertTrue(self.ask(dict(click='e6'),'delete the draft','delete the draft'))
+
 class AgreementTests(unittest.TestCase):
     def test_the_careful_route_cannot_delete_or_press_blind_spots(self):
         with tempfile.TemporaryDirectory() as d:

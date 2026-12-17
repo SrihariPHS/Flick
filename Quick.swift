@@ -221,6 +221,30 @@ extension Agent {
         guard Quick.exactLaunch(command)==nil,Quick.webDestination(command) != nil else{return nil}
         return browserAction(command)
     }
+    /// "Minimize Safari", "hide Notes", "send Safari to the dock", "minimize this".
+    /// A running app's windows need no model, so this answers at once.
+    static func windowCommand(_ text:String,running:[NSRunningApplication],front:NSRunningApplication?)->(app:NSRunningApplication,op:String)? {
+        let s=Quick.clean(text.lowercased().trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"!.?"))))
+        let shapes:[(String,String)]=[
+            (#"^(?:minimi[sz]e|minimi[sz]ed) (.+?)$"#,"minimize"),
+            (#"^(?:send|move|put|drop) (.+?) (?:back |down )?(?:in|into|to) (?:the )?(?:dock|duck|doc|dok)$"#,"minimize"),
+            (#"^hide (.+?)$"#,"hide")]
+        for (shape,op) in shapes {
+            guard let m=try? NSRegularExpression(pattern:shape).firstMatch(in:s,range:NSRange(s.startIndex...,in:s)),
+                  let r=Range(m.range(at:1),in:s) else{continue}
+            var name=String(s[r]).replacingOccurrences(of:#"^(?:the|my|this|that) (?=\S)"#,with:"",options:.regularExpression)
+            name=name.replacingOccurrences(of:#" (?:window|windows|app|application)$"#,with:"",options:.regularExpression)
+            if ["this","it","that","window","this window","that window","the window","everything","all","all windows","windows"].contains(name) {
+                // "Minimize this" means the app in front. "Minimize everything" is not one app.
+                guard name.count<12,!name.contains("all"),!name.contains("every"),let front,front.activationPolicy == .regular,front.bundleIdentifier != Bundle.main.bundleIdentifier else{return nil}
+                return (front,op)
+            }
+            let id=Quick.bundle(name)
+            let match=running.first{$0.activationPolicy == .regular && ($0.localizedName?.lowercased()==name || (id != nil && $0.bundleIdentifier==id))}
+            if let match {return (match,op)}
+        }
+        return nil
+    }
     func runQuick(_ text:String)->Bool {
         guard !Quick.backgroundRequested(text),!reviewOnly,!paused,!hasContext,pinned.isEmpty,!pending else{return false}
         guard !busy,!quickRunning else{return false}
@@ -237,6 +261,11 @@ extension Agent {
             activity=["goal":text,"target":NSWorkspace.shared.frontmostApplication?.localizedName ?? "","outcome":"pending"]
             lastGesture=action;lastGestureAt=Date()
             return enqueueQuick([action],text)
+        }
+        if defaults.bool(forKey:"allowComputerUseApps"),
+           let hit=Agent.windowCommand(text,running:NSWorkspace.shared.runningApplications,front:visibleFront) {
+            activity=["goal":text,"target":hit.app.localizedName ?? "","outcome":"pending"]
+            return enqueueQuick([.window(hit.app.processIdentifier,hit.op)],text)
         }
         if defaults.bool(forKey:"allowComputerUseApps"),let front=NSWorkspace.shared.frontmostApplication,
            let actions=Quick.chain(text,browser:Self.webHandlers.contains(front.bundleIdentifier ?? "") && AXIsProcessTrusted(),

@@ -57,10 +57,11 @@ extension Agent {
             if Intent.read(normalized(draft)) == .stop {draft="";controller.stop();return}
         }
         guard canSubmit else{return}
+        ownWords=draft;draft=applyMeanings(draft)
         if !busy {send();return}
         // The bridge stops the old plan and does the newest words first, so a
         // request about another app needs no restart.
-        let obj:[String:Any]=["steer":true,"points":points,"applications":Quick.aliases(in:draft),"background":Quick.backgroundRequested(draft),"focus":visibleFront?.localizedName ?? focus,"voice":conversation,"text":requestText,"image":imageURL?.path ?? ""]
+        let obj:[String:Any]=["steer":true,"authority":ownWords,"points":points,"applications":Quick.aliases(in:draft),"background":Quick.backgroundRequested(draft),"focus":visibleFront?.localizedName ?? focus,"voice":conversation,"text":requestText,"image":imageURL?.path ?? ""]
         do {
             pending=true;hint="Adding context…"
             let bytes=try JSONSerialization.data(withJSONObject:obj)+Data([10])

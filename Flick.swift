@@ -7,21 +7,25 @@ import AVFoundation
 let levels = ["low","medium","high","xhigh","max"]
 let names = ["Low","Medium","High","Extra high","Max"]
 let defaults = UserDefaults.standard
-/// What the bridge runs when nothing is chosen here. Keep in step with bridge.py.
+/// What runs when nothing is chosen here: Terra where this sign-in offers it, otherwise the CLI's own default.
 let standardClaude=false
-let standardModel:(id:String,fast:Bool)=("",false)
+let standardModel:(id:String,fast:Bool)=Model.offered().contains{$0.id=="gpt-6.1-terra"} ? ("gpt-6.1-terra",true):("",false)
 struct Model:Identifiable,Hashable {
     static let claude=[Model(id:"sonnet",name:"Sonnet",about:"Quick to start and strong at using the screen."),
                        Model(id:"opus",name:"Opus",about:"Best for hard, long tasks. Slower."),
                        Model(id:"haiku",name:"Haiku",about:"Lightest. For simple steps.")]
     let id:String,name:String,about:String
+    /// The provider says its fast tier counts for more.
+    var costly=false
     /// The models this Codex sign-in offers, as the CLI last saved them.
     static func offered()->[Model] {
         let url=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/models_cache.json")
         guard let data=try? Data(contentsOf:url),let root=try? JSONSerialization.jsonObject(with:data) as? [String:Any],let rows=root["models"] as? [[String:Any]] else{return []}
         return rows.filter{$0["visibility"] as? String=="list"}.compactMap{row in
             guard let id=row["slug"] as? String else{return nil}
-            return Model(id:id,name:short(id),about:row["description"] as? String ?? "")
+            let tiers=row["service_tiers"] as? [[String:Any]] ?? []
+            let costly=tiers.contains{$0["id"] as? String=="priority" && ($0["description"] as? String ?? "").localizedCaseInsensitiveContains("usage")}
+            return Model(id:id,name:short(id),about:row["description"] as? String ?? "",costly:costly)
         }
     }
     static func short(_ id:String)->String {
@@ -72,7 +76,15 @@ class Agent:ObservableObject {
     @Published var checkpoint=""
     @Published var watchURL:URL?
     @Published var watchNotice=false
-    @Published var mode="Talk"
+    var liveField:LiveField?
+    var chatClick:Any?
+    var pendingWords=""
+    var chatTicket=0
+    @Published var mode="Talk" {didSet{
+        if mode != "Choose chat",let monitor=chatClick {NSEvent.removeMonitor(monitor);chatClick=nil}
+        if mode != "Dictating" {liveField=nil}
+        if mode != "Choose chat" && mode != "Dictating" {pendingWords=""}
+    }}
     @Published var held=""
     @Published var waitingPhrase=""
     /// One message at a time, so two long writes can never mix.
@@ -82,6 +94,9 @@ class Agent:ObservableObject {
     var watchStamp=""
     var bookLocked=false
     var hadTool=false
+    var addressedUntil=Date.distantPast
+    /// The request as the person put it, before any saved meaning was applied.
+    var ownWords=""
     var firstApp=""
     var lastTool=Date.distantPast
     var permissionID:Int?
@@ -170,6 +185,14 @@ class Agent:ObservableObject {
         } catch {boot()}
     }
     @Published var pending=false
+    var pen:InkStream?
+    /// Tell the bridge how many paths reached the board, once the last one is down.
+    func reportInk(_ count:Int){
+        pen=nil
+        guard busy,let input else{return}
+        do {try input.fileHandleForWriting.write(contentsOf:JSONSerialization.data(withJSONObject:["inkComplete":count])+Data([10]))}
+        catch {pauseWork()}
+    }
     @Published var steerable=false
     var tempImages=[URL]()
     var icon:NSImage?
@@ -206,8 +229,8 @@ class Agent:ObservableObject {
         p.arguments=[Bundle.main.path(forResource:"bridge",ofType:"py")!]
         p.environment=["PATH":home+"/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin","HOME":home,"USER":NSUserName(),"LANG":"en_US.UTF-8","TMPDIR":NSTemporaryDirectory()]
         if claude {p.environment?["FLICK_CLAUDE"]=claudeModel;p.environment?["FLICK_EFFORT"]=levels[Int(effort)]}
-        if !model.isEmpty {p.environment?["FLICK_MODEL"]=model}
-        if let fast {p.environment?["FLICK_TIER"]=fast ? "priority":"default"}
+        if !runningModel.isEmpty {p.environment?["FLICK_MODEL"]=runningModel}
+        if fast != nil || runningFast {p.environment?["FLICK_TIER"]=runningFast ? "priority":"default"}
         p.standardInput=i;p.standardOutput=o;p.standardError=FileHandle.nullDevice
         do {try p.run()} catch {answer=error.localizedDescription;return}
         DispatchQueue.global().async {
@@ -222,6 +245,13 @@ class Agent:ObservableObject {
                     guard let d=try? JSONSerialization.jsonObject(with:line) as? [String:Any] else {continue}
                     DispatchQueue.main.async {
                         guard self.generation==id else{return}
+                        if let start=d["inkStart"] as? [String:Any],self.busy,self.inkAllowed,let pid=start["pid"] as? Int32,let title=start["title"] as? String,let rect=start["rect"] as? [Double] {
+                            self.inkAllowed=false;self.steerable=false;self.status="Drawing";self.hadTool=true;self.expectProgress()
+                            self.pen=InkStream(pid:pid,title:title,rect:rect)
+                            return
+                        }
+                        if let line=d["inkStroke"] as? [[Double]],let pen=self.pen {self.expectProgress();pen.add(line,active:{self.generation==id && self.busy && !self.reviewOnly},report:self.reportInk);return}
+                        if let total=d["inkEnd"] as? Int,let pen=self.pen {pen.finish(total,report:self.reportInk);return}
                         if let object=d["ink"],self.busy,self.inkAllowed {
                             self.inkAllowed=false;self.steerable=false
                             guard let data=try? JSONSerialization.data(withJSONObject:object),let plan=try? JSONDecoder().decode(InkPlan.self,from:data) else{self.pauseWork();return}
@@ -277,6 +307,7 @@ class Agent:ObservableObject {
                                 } else if self.outcome=="verified" {self.learnDecision(plan)}
                                 self.activity["outcome"]=self.outcome;self.activity["lastResult"]=self.answer
                             }
+                            if self.conversation && self.outcome=="ask" {self.addressedUntil=Date()+20}
                             self.finishCheck()
                             self.record(self.failed ? "error":self.outcome)
                             self.unread=true
@@ -313,7 +344,8 @@ class Agent:ObservableObject {
         let foreground=visibleFront?.localizedName ?? focus
         inkAllowed = foreground=="Freeform" && !backgroundTurn && !reviewOnly && !hasContext && pinned.isEmpty && AXIsProcessTrusted() && defaults.bool(forKey:"allowComputerUseApps")
         let chosen=Set(selectedFacts.map(\.id))
-        let obj:[String:Any]=["utterance":text,"points":points,"applications":Quick.aliases(in:text),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":Quick.backgroundRequested(text),"activity":activity,"candidates":candidates,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"canDraw":inkAllowed,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText,"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history]
+        defer {ownWords=""}
+        let obj:[String:Any]=["utterance":text,"authority":ownWords.isEmpty || modelOnly ? text:ownWords,"points":points,"applications":Quick.aliases(in:text),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":Quick.backgroundRequested(text),"activity":activity,"candidates":candidates,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"canDraw":inkAllowed,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText,"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history]
         do {
             let bytes=try JSONSerialization.data(withJSONObject:obj)+Data([10])
             if let channel=input,process != nil {
@@ -330,8 +362,22 @@ class Agent:ObservableObject {
 }
 struct Tap:ButtonStyle {
     @Environment(\.accessibilityReduceMotion) var reduce
+    /// Small icon buttons show their whole clickable area under the pointer.
+    var lit=false
     func makeBody(configuration c:Configuration)->some View {
-        c.label.contentShape(Rectangle()).scaleEffect(c.isPressed && !reduce ? 0.9 : 1).opacity(c.isPressed ? 0.68 : 1).animation(reduce ? nil : .spring(duration:0.23,bounce:0.23),value:c.isPressed)
+        Face(c:c,lit:lit,reduce:reduce)
+    }
+    struct Face:View {
+        let c:Configuration,lit:Bool,reduce:Bool
+        @State private var over=false
+        @Environment(\.isEnabled) private var enabled
+        var body:some View {
+        c.label.contentShape(Rectangle())
+            .background{if lit {RoundedRectangle(cornerRadius:8,style:.continuous).fill(.primary.opacity(over && enabled ? 0.13:0))}}
+            .brightness(!lit && over && enabled ? 0.06:0)
+            .onHover{over=$0}.animation(.easeOut(duration:0.12),value:over)
+           .scaleEffect(c.isPressed && !reduce ? 0.9 : 1).opacity(c.isPressed ? 0.68 : 1).animation(reduce ? nil : .spring(duration:0.23,bounce:0.23),value:c.isPressed)
+        }
     }
 }
 private struct ComposerGrip:NSViewRepresentable {
@@ -399,13 +445,13 @@ struct Bar:View {
                                 Text("Normal").tag(false);Text("Fast").tag(true)
                             }.labelsHidden().pickerStyle(.segmented).frame(width:150,alignment:.trailing).accessibilityLabel("Speed")
                         }.disabled(a.busy || a.conversation)
-                        Text((a.offered.first{$0.id==a.runningModel}?.about ?? "Uses your Codex default.")+(a.runningFast ? " Fast can use more of your allowance.":"")).foregroundStyle(.secondary).font(.caption).lineLimit(2).fixedSize(horizontal:false,vertical:true)
+                        Text((a.offered.first{$0.id==a.runningModel}?.about ?? "Uses your Codex default.")+(a.runningFast && a.offered.first{$0.id==a.runningModel}?.costly != false ? " Fast uses more of your allowance.":"")).foregroundStyle(.secondary).font(.caption).lineLimit(2).fixedSize(horizontal:false,vertical:true)
                     }
                     HStack{ Text("Thinking");Slider(value:$a.effort,in:0...4,step:1);Text(names[Int(a.effort)]).frame(width:74,alignment:.trailing)}
                         .onChange(of:a.effort){_,_ in if a.claude && !a.busy {a.boot()}}
                     Toggle("Allow Flick to use all apps",isOn:$allowApps).toggleStyle(.switch).controlSize(.small)
                     Toggle("Move aside while working",isOn:$a.autoTuck).toggleStyle(.switch).controlSize(.small)
-                    Text("Talk  ⌘.   ·   Parakeet \(a.largeSpeech ? "0.6B":"110M")   ·   Pause to send").foregroundStyle(.secondary).font(.caption)
+                    Text("Talk  ⌘.   ·   \(a.room.title)   ·   Pause to send").foregroundStyle(.secondary).font(.caption)
                     Toggle("Remember recent chat on this Mac",isOn:$a.remember).disabled(a.privateMode).toggleStyle(.switch).controlSize(.small)
                     HStack {
                         Toggle("Learn from corrections",isOn:$a.learn).toggleStyle(.switch).controlSize(.small)
@@ -444,7 +490,7 @@ struct Bar:View {
             if !expanded && (a.hasContext || !a.hint.isEmpty) {Attachment(a:a)}
             HStack(spacing:12){
                 Menu {
-                    Button("Memory, tasks & controls…"){controller.openLibrary()}
+                    Button("Memory, calls & controls…"){controller.openLibrary()}
                     if a.paused {Button("Resume task"){a.resumeWork()}.disabled(!a.draft.isEmpty)}
                     if !a.draft.isEmpty {Button("Queue draft"){a.queue.append(a.draft);a.draft=""}.disabled(a.hasContext || a.pending)}
                     if !a.queue.isEmpty {Button("Next draft (\(a.queue.count))"){a.nextDraft()}.disabled(a.busy || !a.draft.isEmpty)}
@@ -520,7 +566,8 @@ struct Bar:View {
     }
 }
 let app=NSApplication.shared
-class Controller:NSObject,NSApplicationDelegate {
+class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
+    var welcome:NSWindow?
     let a=Agent(),panel=Panel(contentRect:.zero,styleMask:[.nonactivatingPanel,.borderless],backing:.buffered,defer:false)
     let item=NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
     let library=Panel(contentRect:.zero,styleMask:[.titled,.closable,.nonactivatingPanel],backing:.buffered,defer:false)
@@ -611,7 +658,7 @@ class Controller:NSObject,NSApplicationDelegate {
                 self.a.openMic(self.a.recording)
                 DispatchQueue.main.asyncAfter(deadline:.now()+4){
                     self.a.disconnectMic()
-                    print("Buffers",self.a.bufferCount,"signal",self.a.maximumLevel>0)
+                    print("Buffers",self.a.bufferCount,"signal",self.a.maximumLevel>0,"video mode",self.a.engine.inputNode.isVoiceProcessingEnabled,self.a.engine.inputNode.outputFormat(forBus:0))
                     exit(self.a.maximumLevel>0 ? 0:1)
                 }
             }}
@@ -646,7 +693,7 @@ class Controller:NSObject,NSApplicationDelegate {
         panel.setContentSize(NSSize(width:564,height:532))
         item.button?.image=menuIcon ?? NSImage(systemSymbolName:"cursorarrow.rays",accessibilityDescription:"Flick")
         let menu=NSMenu()
-        for (name,action) in [("Toggle Flick   ⌘→",#selector(toggle)),("Talk hands-free   ⌘.",#selector(talk)),("Stop task   ⌃⌥→",#selector(stopAll)),("Memory, tasks & controls…",#selector(libraryAction)),("New chat",#selector(newChat)),("Quit Flick",#selector(quit))] {
+        for (name,action) in [("Toggle Flick   ⌘→",#selector(toggle)),("Talk hands-free   ⌘.",#selector(talk)),("Stop task   ⌃⌥→",#selector(stopAll)),("Memory, calls & controls…",#selector(libraryAction)),("Welcome guide",#selector(welcomeGuide)),("New chat",#selector(newChat)),("Quit Flick",#selector(quit))] {
             let entry=menu.addItem(withTitle:name,action:action,keyEquivalent:"");entry.target=self
         }
         item.menu=menu
@@ -687,6 +734,7 @@ class Controller:NSObject,NSApplicationDelegate {
         if !a.book.checkpoint.isEmpty {a.checkpoint=a.book.checkpoint;a.focus=a.book.target;a.paused=true}
 
         if !conflict {a.recall()};a.boot();if conflict || CommandLine.arguments.contains("--compose") {show()} else if a.paused {presentActivity()}
+        if !defaults.bool(forKey:"welcomed") {welcomeGuide()}
     }
     @objc func libraryAction(){openLibrary()}
     @objc func quit(){app.terminate(nil)}
@@ -725,7 +773,7 @@ class Controller:NSObject,NSApplicationDelegate {
                     self.a.boot();self.a.failed=failed
                 }
                 idleRelease=task
-                DispatchQueue.main.asyncAfter(deadline:.now()+20,execute:task)
+                DispatchQueue.main.asyncAfter(deadline:.now()+180,execute:task)
             }
         } else {idleRelease?.cancel();idleRelease=nil}
         track();updateIndicator()

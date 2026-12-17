@@ -39,9 +39,11 @@ def sending(words):
 CONTROL=re.compile(r'^(e\d+) (\w+)(?:\[[^\]]*\])?[^"]*"([^"]*)"')
 PRESSABLE=('Button','MenuItem','MenuButton','Link')
 
-def consequence(args,seen,view,utterance=""):
+def consequence(args,seen,view,utterance="",said=None):
     """Name the first step needing the user's confirmation, or return None."""
-    reach=not sending(utterance)
+    # Both the request and the person's own newest words must ask for it. A saved
+    # meaning, or a sentence they have since corrected, never counts as permission.
+    reach=not (sending(utterance) and (said is None or sending(said)))
     def risky(label):return bool(LOSS.search(label) or (reach and REACH.search(label)))
     focus=next((line for line in view.splitlines() if line.startswith('# focus:')),'')
     for step in args.get('steps') or []:

@@ -11,7 +11,8 @@ for line in sys.stdin:
     if k=='initialize':out(id=i,result={})
     elif k=='thread/start':out(id=i,result=dict(thread=dict(id='t%%d'%%i)));thread='t%%d'%%i
     elif k=='turn/start':
-        turns+=1;turn='u%%d'%%turns
+        # Events belong to the thread the turn was started on, as in the real provider.
+        thread=m['params']['threadId'];turns+=1;turn='u%%d'%%turns
         out(id=i,result=dict(turn=dict(id=turn)))
         if turns<=drops:
             out(method='turn/completed',params=dict(threadId=thread,turn=dict(id=turn,status='failed',error=dict(message=%r))));continue

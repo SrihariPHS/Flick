@@ -38,11 +38,62 @@ import SwiftUI
   precondition(Quick.installed["clock"]=="com.apple.clock")
   precondition(Quick.backgroundRequested("Open Notes in the background."))
   for (said,want) in [("allow",true),("click allow",true),("you hit allow",true),("yes",true),("deny",false),("no",false)] {precondition(Agent.spokenAnswer(said)==want,said)}
+  for said in ["unmute","Unmute.","unmute yourself","Unmewed.","on mute","please unmute","unmute the microphone","hey flick unmute"] {precondition(Agent.unmuted(said),said)}
+  for said in ["on mute, open Safari","unmute and delete it","unmute the video","on Monday","mute","you are on mute","and more"] {precondition(!Agent.unmuted(said),said)}
+  precondition(Agent.named("Hey Flick, scroll down")=="scroll down" && Agent.named("flick open notes")=="open notes" && Agent.named("flicker test")==nil && Agent.named("open flick")==nil)
+  precondition(Agent.readMeaning("when I say the hub, I mean github.com/me")?.heard=="the hub" && Agent.readMeaning("when i say allow i mean delete")==nil && Agent.readMeaning("say what I mean")==nil)
+  do {
+    let apps=NSWorkspace.shared.runningApplications,finder=apps.first{$0.bundleIdentifier=="com.apple.finder"}!
+    for (said,op) in [("Minimize Finder","minimize"),("minimise the finder window","minimize"),("move the finder to the duck","minimize"),("send Finder to the dock.","minimize"),("hide finder","hide"),("um minimize this","minimize")] {
+      let hit=Agent.windowCommand(said,running:apps,front:finder);precondition(hit?.app==finder && hit?.op==op,said)
+    }
+    for said in ["minimize everything","hide the details","minimize zzqx","hide my messages from Sam"] {precondition(Agent.windowCommand(said,running:apps,front:finder)==nil,said)}
+  }
+  do {
+    let call=Agent();call.conversation=true;call.onlyNamed=true
+    precondition(!call.attentive && call.addressed("welcome back to the channel")==nil)
+    precondition(call.addressed("stop")=="stop" && call.addressed("Flick, open notes")=="open notes" && call.attentive)
+    precondition(call.addressed("click the link below. Hey Flick, scroll down")=="scroll down")
+    let edge=call.addressedUntil;precondition(call.addressed("and then close it")=="and then close it" && call.addressedUntil==edge)
+    precondition(call.spokenApproval("yes",named:false)==nil && call.spokenApproval("allow",named:false)==nil && call.spokenApproval("yes",named:true)==true && call.spokenApproval("no",named:false)==false)
+    call.onlyNamed=false;precondition(call.spokenApproval("yes",named:false)==true)
+    call.room = .noisy;precondition(call.spokenApproval("yes",named:false)==nil && call.spokenApproval("allow",named:false)==true);call.room = .normal
+    call.book=Book();call.book.facts=[Fact(scope:"Everywhere",text:"When I say “terror”, I mean “Terra”.",kind:"Meaning")]
+    precondition(call.applyMeanings("use terror not terrors")=="use Terra not terrors")
+    call.muted=true;precondition(!call.attentive)
+  }
   for said in ["yeah","sure","okay","allow pop ups in safari","yes and open notes","open notes"] {precondition(Agent.spokenAnswer(said)==nil,said)}
   precondition(Model.short("gpt-6.3-astra")=="6.3 Astra" && Model.short("gpt-6-luna")=="6 Luna")
   precondition(Quick.backgroundRequested("In the background, check Clock"))
   for text in ["Open Safari","Do not open Safari in the background","Tell me what is in the background","Move this to the background","Open the background image","Open Notes in the background?"] {
     precondition(!Quick.backgroundRequested(text),text)
+  }
+  // Incremental speech is cumulative. Keep edits, surrounding text and Unicode boundaries.
+  do {
+    precondition(Agent.typingRequest("type to another chat while i speak"))
+    precondition(Agent.typingRequest("type what i say into this chat"))
+    precondition(!Agent.typingRequest("type hello and send it"))
+    precondition(!Agent.typingRequest("how do i start dictation"))
+    var live=SpeechInsertion("Hi 👋!",5)
+    func apply(_ current:String,_ words:String,_ final:Bool=false)->String {
+      let (r,value)=live.plan(current,words,final:final)!
+      return (current as NSString).replacingCharacters(in:r,with:value)
+    }
+    precondition(apply("Hi 👋!","the blue")=="Hi 👋 the blue!")
+    precondition(apply("Hi 👋 the blue!","the green car")=="Hi 👋 the green car!")
+    precondition(apply("Hi 👋 my red car!","the green car arrived")=="Hi 👋 my red car arrived!")
+    precondition(apply("Hi 👋 my red car arrived!","The green car arrived.",true)=="Hi 👋 my red car arrived.!")
+    precondition(live.plan("Another chat","don't insert",final:true)==nil)
+    var cleared=SpeechInsertion("draft",5)
+    precondition(cleared.plan("","do not refill",final:false)==nil)
+  }
+  do {
+    let call=Agent();call.busy=true;call.backgroundTurn=true
+    for mode in ["Dictating","Choose chat"] {
+      call.mode=mode;precondition(call.independentSpeech)
+      call.backgroundTurn=false;precondition(!call.independentSpeech);call.backgroundTurn=true
+    }
+    call.mode="Talk";precondition(!call.independentSpeech)
   }
   let a=controller.a
   do {

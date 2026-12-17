@@ -14,6 +14,21 @@ final class Parakeet {
     private var previous=""
     private var finalText:String?
     private var early=false
+    private var parked:String?
+    private var loudness=[Float](),latest:Float=0
+    var room=Room.quiet
+    /// A video is playing, so follow the loudest usual voice whatever the room.
+    var overVideo=false
+    private var near:Float {overVideo ? Room.noisy.near:room.near}
+    /// How loud this person usually is, learned from what they say. Zero until known.
+    var voice:Float=0
+    var ignored:()->Void = {}
+    /// The last phrase was really for Flick, so it says how loud this person is.
+    func trust(){if latest>0 {voice=voice==0 ? latest:voice*0.8+latest*0.2};latest=0}
+    /// Requests that are hard to take back get the longer pause, in case more is coming.
+    static func weighty(_ text:String)->Bool {
+        text.range(of:#"(?i)\b(delete|erase|remove|discard|send|submit|post|publish|pay|buy|order|close|quit|log out|sign out|shut down|restart)\b"#,options:.regularExpression) != nil
+    }
     static func unfinished(_ text:String)->Bool {
         let words=text.lowercased().split(whereSeparator:{!$0.isLetter && $0 != "'"})
         guard let last=words.last else{return true}
@@ -67,19 +82,29 @@ final class Parakeet {
     var fault:(String)->Void = {_ in}
     private var converter:AVAudioConverter?
     private let mono=AVAudioFormat(standardFormatWithSampleRate:16000,channels:1)!
-    private var large=false
-    private var modelPath:String? {
+    private var large=false,wanted=false
+    static let shelf=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Flick/models")
+    /// The speech model on this Mac, from Flick's own folder or from Handy.
+    static func find(_ large:Bool)->String? {
         let name=large ? "parakeet-unified-en-0.6b":"parakeet-tdt_ctc-110m"
+        let own=shelf.appendingPathComponent(name+"-Q8_0.gguf").path
+        if FileManager.default.isReadableFile(atPath:own) {return own}
         let root=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache/huggingface/hub/models--handy-computer--\(name)-gguf/snapshots")
         let subdirs=(try? FileManager.default.contentsOfDirectory(at:root,includingPropertiesForKeys:nil)) ?? []
         return subdirs.map{$0.appendingPathComponent("\(name)-Q8_0.gguf").path}.first{FileManager.default.isReadableFile(atPath:$0)}
     }
     func load(useLarge:Bool=false) throws {
-        if large != useLarge {
+        if wanted != useLarge {
             if let decoder {transcribe_session_free(decoder);self.decoder=nil}
-            large=useLarge
+            large=useLarge;wanted=useLarge
         }
-        guard let path=modelPath else {throw failure("Install the selected Parakeet model in Handy.")}
+        // Either model will do if only one is here.
+        var path=Parakeet.find(large)
+        if path==nil {
+            path=Parakeet.find(!large)
+            if path != nil {if let decoder {transcribe_session_free(decoder);self.decoder=nil};large.toggle()}
+        }
+        guard let path else {throw failure("Flick has no speech model yet. Run its installer again, or install Parakeet in Handy.")}
         var load=transcribe_model_load_params()
         transcribe_model_load_params_init(&load)
         load.backend=TRANSCRIBE_BACKEND_CPU
@@ -90,8 +115,9 @@ final class Parakeet {
             guard rc.rawValue==0 else {throw failure("Couldn’t load Parakeet (\(rc.rawValue)).")}
         }
         if vadModel==nil {
-            let vad="/Applications/Handy.app/Contents/Resources/resources/models/silero-vad-v6.2-F32.gguf"
-            guard transcribe_model_load_file(vad,&load,&vadModel).rawValue==0 else {throw failure("Handy’s Silero speech detector is missing.")}
+            let name="silero-vad-v6.2-F32.gguf",own=Parakeet.shelf.appendingPathComponent(name).path
+            let vad=FileManager.default.isReadableFile(atPath:own) ? own:"/Applications/Handy.app/Contents/Resources/resources/models/"+name
+            guard transcribe_model_load_file(vad,&load,&vadModel).rawValue==0 else {throw failure("The speech detector is missing. Run Flick’s installer again.")}
         }
         if detector==nil {
             var config=transcribe_vad_session_params()
@@ -105,7 +131,7 @@ final class Parakeet {
         if let decoder,streaming {transcribe_stream_reset(decoder)}
         streaming=false;streamFailed=false;previous=""
         if let detector {transcribe_vad_stream_reset(detector)}
-        pending=[];phrase=[];lastPreview=0;quiet=0;voiced=0;converter=nil
+        pending=[];phrase=[];lastPreview=0;quiet=0;voiced=0;converter=nil;parked=nil;finalText=nil;loudness=[]
     }
     deinit {
         if let detector {transcribe_vad_session_free(detector)}
@@ -134,6 +160,10 @@ final class Parakeet {
         decoded=original
         return result
     }
+    private func drop(){
+        if let decoder,streaming {transcribe_stream_reset(decoder)}
+        streaming=false;previous="";phrase=[];voiced=0;quiet=0;lastPreview=0;finalText=nil;parked=nil;loudness=[]
+    }
     func feed(_ samples:[Float]){
         pending.append(contentsOf:samples)
         var offset=0
@@ -141,27 +171,37 @@ final class Parakeet {
             let block=Array(pending[offset..<(offset+512)]);offset+=512
             guard transcribe_vad_stream_feed(detector,block,512).rawValue==0,let probability=transcribe_vad_probs(detector) else {fault("Speech detection interrupted.");return}
             phrase.append(contentsOf:block)
-            if probability.pointee > (voiced>2 ? 0.35:0.62) {
-                voiced+=1;quiet=0
+            var energy:Float=0
+            for x in block {energy+=x*x}
+            let level=(energy/512).squareRoot()
+            // In a noisy place, a voice well below the usual one is someone else.
+            if probability.pointee > (voiced>2 ? room.stay:room.start),level>=voice*near*0.8 {
+                voiced+=1;quiet=0;parked=nil;loudness.append(level)
                 if voiced==5 {began()}
             } else {quiet+=1}
             if voiced<5 {
-                if quiet>=3 {voiced=0}
+                if quiet>=3 {voiced=0;loudness=[]}
                 if phrase.count>8192 {phrase.removeFirst(phrase.count-8192)}
                 continue
             }
             // A sentence that sounds finished ends after 0.32 s of quiet. One that trails off gets 0.7 s.
             let long=phrase.count>=16000*40
-            if quiet==10,!long,!large,previewText().map(Parakeet.unfinished) == false {early=true}
-            let final=early || quiet>=22 || (large && quiet>=14) || long
-            early=false
-            let settled=finalText;finalText=nil
-            preview(final)
-            if final,finalText==nil,quiet==10 {finalText=settled}
-            if final,let text=finalText,!text.isEmpty {
-                phrase=[];voiced=0;quiet=0;lastPreview=0;finalText=nil
-                decoded(text);continue
+            if quiet==10,!long {
+                let usual=loudness.sorted().suffix(max(1,loudness.count/2)),mine=usual.reduce(0,+)/Float(usual.count)
+                if voice>0,mine<voice*near {
+                    // Ease off very slowly. A quieter day gets through in the end, a TV does not for long.
+                    voice*=0.99;drop();ignored();continue
+                }
+                latest=mine
+                if large {preview(true);parked=finalText;lastPreview=0} else {parked=previewText()}
+                finalText=nil
+                early=parked.map{Parakeet.unfinished($0) || Parakeet.weighty($0)} == false
             }
+            let final=early || quiet>=22 || (large && parked==nil && quiet>=14) || long
+            early=false
+            if final,let text=parked {drop();decoded(text);continue}
+            if parked == nil {preview(final)} else {continue}
+            if final,let text=finalText,!text.isEmpty {drop();decoded(text);continue}
             if final || ((!large || streamFailed) && partial != nil && phrase.count-lastPreview >= (large ? (lastPreview==0 ? 14800:24000):11200) && quiet<6) {
                 lastPreview=phrase.count
                 var params=transcribe_run_params()
@@ -171,7 +211,7 @@ final class Parakeet {
                     params.language=lang
                     return transcribe_run(decoder,samples,Int32(samples.count),&params)
                 }
-                if final {phrase=[];voiced=0;quiet=0;lastPreview=0}
+                if final {drop()}
                 guard result.rawValue==0 else {fault("Transcription failed.");return}
                 let text=(transcribe_full_text(decoder).map{String(cString:$0)} ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
                 if final {decoded(text)} else if !text.isEmpty {partial?(text)}

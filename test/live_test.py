@@ -109,6 +109,23 @@ class ProofTests(unittest.TestCase):
     def run_one(self,before,after,proof,word='done'):
         l=lane(before);l.accept(dict(verb='click',on='e1',text=''));l.accept(dict(verb=word,on=proof,text='Saved'));step(l,after);l.writing=False
         return l.judge()
+    def test_opening_existing_item_does_not_verify_failed_creation(self):
+        l=lane('Index');l.acted=True;l.view='Fern'
+        l.accept(dict(verb='done',on='Fern',text='Fern already exists and is open; a duplicate could not be created.'))
+        l.writing=False
+        self.assertEqual(l.judge()[1]['outcome'],'partial')
+    def test_typed_value_on_next_read(self):
+        for screen,want in [('Copy blue sky','continue'),('Copy blue sky Entry blue sky','finish')]:
+            l=lane('Copy blue sky');l.accept(dict(verb='type',on='',text='blue sky'));step(l,screen)
+            l.begin();l.accept(dict(verb='done',on='',text='Entered text'));l.writing=False
+            self.assertEqual(l.judge()[0],want)
+    def test_fresh_read_needs_evidence(self):
+        for risky in (False,True):
+            for after,proof in [('Save',''),('Save 09:22',''),('Save 09:22','Save'),('Clock','Save')]:
+                l=lane('Save',risky=risky);l.acted=True;l.view=after;l.begin()
+                l.accept(dict(verb='done',on=proof,text='Saved'));l.writing=False
+                self.assertEqual(l.judge()[0],'continue')
+                if not risky:self.assertEqual(l.settle_for()['outcome'],'partial')
     def test_new_wording_is_proof(self):self.assertEqual(self.run_one('Draft','Draft Fern','Fern')[0],'finish')
     def test_old_wording_is_not(self):self.assertEqual(self.run_one('Fern','Fern','Fern')[0],'continue')
     def test_disappearance(self):
@@ -131,6 +148,114 @@ class ProofTests(unittest.TestCase):
     def test_words_after_acting_are_not_a_result(self):
         l=lane();l.accept(dict(verb='click',on='e1',text=''));l.accept(dict(verb='say',on='',text='All sorted'));step(l,'view');l.writing=False
         self.assertEqual(l.judge()[0],'continue')
+class PlainDoneTests(unittest.TestCase):
+    """A "done" written before its result could be read stands only on what the last step did."""
+    FORM='App pid=1 front\n# window "New card"\ne11 TextField "Name" = ""\ne12 Button "Save"'
+    PLAYER='App pid=1 front\n# window "Player"\ne1 Button "Play"\ne2 StaticText "0:41 of 3:10"\ne3 CheckBox "Shuffle" = 0'
+    WINDOWS='App pid=1 front\n# other windows (state all:true to read): "Meadow"\n# window "Index"\ne10 Button "Close window"'
+    def judge(self,before,commands,after,**kw):
+        l=lane(before,**kw)
+        for verb,on,text in commands:l.accept(dict(verb=verb,on=on,text=text))
+        while l.lines:step(l,after)
+        l.writing=False;return l.judge()
+    def test_a_failure_message_outweighs_the_claim_and_the_typed_proof(self):
+        failed=self.FORM.replace('= ""','= "Fern"')+'\ne13 StaticText "A card named Fern already exists."'
+        for proof in ('','Fern'):
+            verdict,data=self.judge(self.FORM,[('set','e11','Fern'),('click','e12',''),('done',proof,'Saved Fern.')],failed)
+            self.assertEqual(verdict,'continue',proof);self.assertIn('already exists',data['note'])
+    def test_a_failure_message_that_was_already_there_is_not_new(self):
+        before=self.PLAYER+'\ne9 StaticText "Last sync failed"'
+        self.assertEqual(self.judge(before,[('click','e3',''),('done','','Shuffle on.')],before.replace('= 0','= 1'))[0],'finish')
+    def test_numbers_that_move_by_themselves_prove_nothing(self):
+        verdict,data=self.judge(self.PLAYER,[('click','e1',''),('done','','Pressed play.')],self.PLAYER.replace('0:41','0:44'))
+        self.assertEqual(verdict,'continue');self.assertIn('could not see',data['note'])
+    def test_the_pressed_control_reading_differently_is_proof(self):
+        verdict,data=self.judge(self.PLAYER,[('click','e3',''),('done','','Turned on shuffle.')],self.PLAYER.replace('= 0','= 1'))
+        self.assertEqual((verdict,data['outcome']),('finish','verified'))
+    def test_a_new_line_after_the_press_is_observed(self):
+        verdict,data=self.judge(self.PLAYER,[('click','e1',''),('done','','Pressed play.')],self.PLAYER+'\ne4 Button "Pause"')
+        self.assertEqual((verdict,data['outcome']),('finish','observed'))
+    def test_a_window_change_from_an_earlier_round_is_not_this_ones(self):
+        l=lane('x');l.accept(dict(verb='click',on='e1',text=''));l.accept(dict(verb='look',on='',text=''))
+        step(l,'# change since the last read: 1 window opened: "A". 2 open now.\ny');l.writing=False;l.judge()
+        l.begin();l.accept(dict(verb='click',on='e9',text=''));l.accept(dict(verb='done',on='',text='Done'));step(l,'y');l.writing=False
+        self.assertEqual(l.judge()[0],'continue')
+    def test_a_window_change_across_the_last_step_is_proof(self):
+        after='# change since the last read: 1 window closed: "Tips". 1 open now.\nFresh state:\nApp pid=1 front\n# window "Index"'
+        verdict,data=self.judge('App pid=1 front\n# window "Tips"\ne2 Button "Close"',[('click','e2',''),('done','','Closed Tips.')],after)
+        self.assertEqual((verdict,data['outcome']),('finish','verified'))
+    def test_a_window_menu_item_is_judged_by_what_is_in_front(self):
+        moved='App pid=1 front\n# other windows (state all:true to read): "Index"\n# window "Meadow"\ne20 Button "Close window"'
+        for after,want in ((moved,'finish'),(self.WINDOWS,'continue'),(self.WINDOWS+'\ne11 StaticText "Synced"','continue')):
+            self.assertEqual(self.judge(self.WINDOWS,[('menu','','Window > Meadow'),('done','','Meadow is in front.')],after)[0],want,after)
+    def test_entered_text_must_appear(self):
+        for after,want in ((self.FORM.replace('= ""','= "Fern"'),'finish'),(self.FORM,'continue')):
+            self.assertEqual(self.judge(self.FORM,[('set','e11','Fern'),('done','','Named it Fern.')],after)[0],want)
+    def test_what_a_companion_step_wrote_is_not_the_press_working(self):
+        self.assertEqual(self.judge(self.FORM,[('set','e11','Fern'),('click','e12',''),('done','','Saved Fern.')],self.FORM.replace('= ""','= "Fern"'))[0],'continue')
+    def test_a_cut_read_is_no_baseline(self):
+        cut=self.PLAYER.replace('e2','[... omitted ...]\ne2')
+        self.assertEqual(self.judge(cut,[('click','e1',''),('done','','Pressed play.')],cut+'\ne4 Button "Pause"')[0],'continue')
+    def test_a_risky_request_never_stands_on_a_plain_done(self):
+        after=self.PLAYER+'\ne4 StaticText "Moved to Trash"'
+        self.assertEqual(self.judge(self.PLAYER,[('click','e1',''),('done','','Deleted it.')],after,risky=True)[0],'continue')
+    def test_a_proof_that_is_on_screen_with_an_effect_stands(self):
+        after=self.WINDOWS.replace('"Meadow"\n# window "Index"','"Index"\n# window "Meadow"')
+        self.assertEqual(self.judge(self.WINDOWS,[('menu','','Window > Meadow'),('done','Meadow','Brought it up.')],after)[0],'finish')
+        self.assertEqual(self.judge(self.WINDOWS,[('menu','','Window > Meadow'),('done','Harbour','Brought it up.')],after)[0],'continue')
+
+class FreshReadTests(unittest.TestCase):
+    """A result whose wording was already on screen stands only on a relevant line that is new since the request began."""
+    PRACTICE='App pid=1 front\n# window "Practice"\ne11 StaticText "Line to enter: amber field north quiet"\ne12 TextArea "Your entry" = ""\ne13 StaticText "Not complete"'
+    def after_look(self,before,after,proof,risky=False):
+        l=lane(before,risky=risky)
+        for verb,on,text in (('click','e12',''),('type','','amber field north quiet'),('look','','')):l.accept(dict(verb=verb,on=on,text=text))
+        while l.lines:step(l,after)
+        l.writing=False;l.judge()
+        l.begin();l.accept(dict(verb='done',on=proof,text='Completed it.'));l.writing=False
+        return l.judge()
+    def bare(self,before,after,proof):
+        l=live.Live('App',before);l.acted=True;l.view=after;l.begin()
+        l.accept(dict(verb='done',on=proof,text='Saved'));l.writing=False
+        return l.judge()[0]
+    def test_a_status_that_flipped_is_proof(self):
+        after=self.PRACTICE.replace('= ""','= "amber field north quiet"').replace('"Not complete"','"Complete"')
+        for proof in ('Complete',''):self.assertEqual(self.after_look(self.PRACTICE,after,proof)[0],'finish',proof)
+        self.assertEqual(self.bare('e1 StaticText "Not complete"','e1 StaticText "Complete"','Complete'),'finish')
+        self.assertEqual(self.bare('e1 StaticText "Not saved"','e1 StaticText "Saved"','Saved'),'finish')
+        self.assertEqual(self.bare('e1 Button "Mark complete"\ne2 StaticText "Open"','e1 Button "Mark incomplete"\ne2 StaticText "Complete"','Complete'),'finish')
+    def test_a_flip_in_the_same_round_is_settled_at_once(self):
+        l=lane(self.PRACTICE);l.accept(dict(verb='click',on='e12',text=''));l.accept(dict(verb='done',on='Complete',text='Done'))
+        step(l,self.PRACTICE.replace('"Not complete"','"Complete"'));l.writing=False
+        self.assertTrue(l.settled());self.assertEqual(l.judge()[0],'finish')
+    def test_a_failure_that_contains_the_words_is_not_proof(self):
+        for before,after,proof in [('Save','Save failed','Save'),('e1 Button "Save"','e1 Button "Save"\ne2 StaticText "Save failed"','Save'),
+                                   ('e1 Button "Mark complete"\ne2 StaticText "Open"','e1 Button "Mark incomplete"\ne2 StaticText "Complete"\ne3 StaticText "Could not sync"','Complete'),
+                                   ('e1 StaticText "Complete"','e1 StaticText "Not complete"','Complete'),
+                                   ('e1 StaticText "Saved"','e1 StaticText "Not saved"','Saved')]:
+            self.assertEqual(self.bare(before,after,proof),'continue',(before,after))
+    def test_an_unrelated_notification_is_not_proof(self):
+        before='e1 StaticText "Not complete"'
+        for after,proof in [(before+'\ne2 StaticText "New message from Sam"',''),(before+'\ne2 StaticText "New message from Sam"','Complete'),
+                            (before+'\ne2 StaticText "Updated 09:22"','Complete')]:
+            self.assertEqual(self.bare(before,after,proof),'continue',(after,proof))
+    def test_wording_that_was_already_there_is_not(self):
+        self.assertEqual(self.after_look(self.PRACTICE,self.PRACTICE,'Not complete')[0],'continue')
+        self.assertEqual(self.after_look(self.PRACTICE,self.PRACTICE,'')[0],'continue')
+    def test_only_numbers_moving_is_not(self):
+        clock='e1 StaticText "Complete 1 of 3"'
+        self.assertEqual(self.bare(clock,clock.replace('1 of 3','2 of 3'),'Complete'),'continue')
+    def test_a_cut_start_is_no_baseline(self):
+        cut=self.PRACTICE.replace('e13','[... omitted ...]\ne13')
+        self.assertEqual(self.after_look(cut,cut.replace('"Not complete"','"Complete"'),'')[0],'continue')
+        self.assertFalse(live.flipped(('if','Complete'),cut,cut.replace('"Not complete"','"Complete"')))
+        self.assertFalse(live.flipped(('if','Complete'),'','e1 StaticText "Complete"'))
+    def test_a_risky_request_still_names_its_proof(self):
+        after=self.PRACTICE.replace('"Not complete"','"Complete"')
+        self.assertEqual(self.after_look(self.PRACTICE,after,'',risky=True)[0],'continue')
+        self.assertEqual(self.after_look(self.PRACTICE,after,'Complete',risky=True)[0],'finish')
+
+class QuestionTests(unittest.TestCase):
     def test_question_is_pushed_back_once_unless_risky(self):
         for risky,want in ((False,'continue'),(True,'finish')):
             l=lane(risky=risky);l.accept(dict(verb='ask',on='',text='Which?'));l.writing=False;self.assertEqual(l.judge()[0],want)

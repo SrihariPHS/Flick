@@ -8,6 +8,14 @@ Flick is a small voice and text companion for controlling your Mac. Start a call
 
 This is experimental software that can interact with real apps. Expect recognition errors, slow turns and occasional incorrect success reports. Start with reversible tasks and check the result yourself.
 
+## Install with one command
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/SrihariPHS/Flick/main/install.sh | bash
+```
+
+The script builds Flick on your Mac from this repository, so there is no downloaded app for macOS to block, and it needs no sudo. It installs the Xcode Command Line Tools if they are missing, downloads the speech models at pinned checksums into `~/Library/Application Support/Flick/models` (or reuses Handy's copies), and installs `~/Applications/Flick.app`. Add `bash -s -- --small-speech` for only the 110M speech model, `--no-open` to build without opening Flick, or `--uninstall` to remove it. You approve Accessibility and the microphone yourself inside Flick.
+
 ## Build from source
 
 You need macOS 26 or newer on Apple silicon, current Xcode Command Line Tools with the macOS 26 SDK or newer, CMake, and a signed-in Codex CLI. The bridge runs with `/usr/bin/python3`. Install the CLI in a standard Homebrew location or `~/.local/bin`. Your account and model need access to computer-use tools for desktop actions.
@@ -57,7 +65,7 @@ Swift handles hotkeys, local speech recognition, memory, app launches and quit r
 
 Flick brings the app forward and checks its visible window before each control step. Closing, opening or switching a window inside the same app pauses a batch, reports the measured change and continues from fresh state. Another app coming to the front stops it. A new inspection can bring the target back. A focus change during a single dispatched step cannot undo that step. For a one-request exception, start with “In the background, …”. Some operations still require a visible window. The exception does not carry over to the next request.
 
-Final speech and typed requests share the same dispatcher. Partial transcripts may warm the installed app index. Exact launches, saved site favourites and shortcuts can run locally. The normal tool-using turn returns both the answer and structured task details. Freeform can require a separate routing step before capturing the board. Window placement checks final geometry. A read with an exact supporting excerpt can be labelled Observed. Changes and ambiguous results still use a separate evidence check. Reversible tasks can try different approaches while the observed state changes, with a limit of six recovery turns. Missing evidence after a successful action allows a read-only check. Uncertain writes are never automatically replayed.
+Final speech and typed requests share the same dispatcher. Partial transcripts may warm the installed app index. Exact launches, saved site favourites and shortcuts can run locally. The normal tool-using turn returns both the answer and structured task details. Freeform can require a separate routing step before capturing the board. Window placement checks final geometry. A read with an exact supporting excerpt can be labelled Observed. Changes and ambiguous results still use a separate evidence check. Reversible tasks can try different approaches while the observed state changes, with a limit of six recovery turns. Missing evidence after a successful action allows a read-only check. A result whose wording was already on screen counts only when it sits on a line that is new since the request began, such as a status that flips from Not complete to Complete. A failure message or a negation that contains the same words, a line where only numbers changed, and unrelated new lines never count. Uncertain writes are never automatically replayed.
 
 Try “Open X”, then “Save that in Safari as a favourite”. Once Flick confirms the save, “Open X” can dispatch directly to Safari without a model call. The browser may still need time to launch and load the page. Favourites store an HTTPS host, browser and spoken name. They do not store page paths, credentials or arbitrary commands. To change a favourite, teach the new browser for the same site. Forget it in Memory.
 

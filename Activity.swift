@@ -24,7 +24,7 @@ struct Activity:View {
                 }
                 if a.conversation {CallButtons(a:a)}
             } else if a.inline {
-                Button {controller.show()} label:{Image(systemName:"arrow.up.left.and.arrow.down.right").frame(width:23,height:28)}.help("Open full composer")
+                Button {controller.show()} label:{Image(systemName:"arrow.up.left.and.arrow.down.right").frame(width:23,height:28)}.help("Open full composer").buttonStyle(Tap(lit:true))
                 TextField(a.busy ? "Add context…" : "Ask Flick…",text:$a.draft)
                     .textFieldStyle(.plain).font(.system(size:15)).frame(width:195).focused($writing)
                     .disabled(a.pending).onSubmit{controller.sendInline()}
@@ -35,7 +35,7 @@ struct Activity:View {
             } else {
             Button {controller.beginInline()} label:{
                 HStack(spacing:9) {
-                    if a.listening {
+                    if a.listening && !a.muted {
                         HStack(spacing:2) {
                             ForEach(0..<5){i in Capsule().fill(.mint).frame(width:2.5,height:reduce ? 13:4+a.level*[8,15,20,13,8][i])}
                         }.frame(width:22,height:24).animation(reduce ? nil:.linear(duration:0.075),value:a.level)
@@ -62,29 +62,29 @@ struct Activity:View {
             }.help("Type here")
             if showingReply {
                 Spacer(minLength:2)
-                Button {controller.openLibrary()} label:{Image(systemName:"brain").frame(width:24,height:28)}.accessibilityLabel("Memory").help("Memory")
+                Button {controller.openLibrary()} label:{Image(systemName:"brain").frame(width:24,height:28)}.accessibilityLabel("Memory").help("Memory").buttonStyle(Tap(lit:true))
                 Button {a.replyHeld.toggle();if !a.replyHeld {a.showReply(a.replyText)}} label:{Image(systemName:a.replyHeld ? "pin.fill":"pin").frame(width:24,height:28)}.help(a.replyHeld ? "Resume auto-dismiss":"Keep reply visible")
-                Button {a.hush()} label:{Image(systemName:"chevron.up").frame(width:24,height:28)}.help("Collapse reply")
+                Button {a.hush()} label:{Image(systemName:"chevron.up").frame(width:24,height:28)}.help("Collapse reply").buttonStyle(Tap(lit:true))
             }
-            Button {controller.beginInline()} label:{Image(systemName:"keyboard").frame(width:23,height:28)}.accessibilityLabel("Type here")
+            Button {controller.beginInline()} label:{Image(systemName:"keyboard").frame(width:23,height:28)}.help("Type here").accessibilityLabel("Type here").buttonStyle(Tap(lit:true))
             if !a.conversation {Button {controller.talk()} label:{Image(systemName:"mic.fill").frame(width:21,height:28)}.accessibilityLabel("Talk here").disabled(!a.ready || !a.draft.isEmpty)}
-            Button {controller.show()} label:{Image(systemName:"arrow.up.left.and.arrow.down.right").font(.system(size:11)).frame(width:18,height:28)}.accessibilityLabel("Open full composer")
+            Button {controller.show()} label:{Image(systemName:"arrow.up.left.and.arrow.down.right").font(.system(size:11)).frame(width:24,height:28)}.help("Open full composer").accessibilityLabel("Open full composer").buttonStyle(Tap(lit:true))
             Divider().frame(height:14)
             if a.paused {
-                Button {a.resumeWork()} label:{Image(systemName:"play.fill").frame(width:24,height:26)}.disabled(!a.ready || !a.draft.isEmpty).help("Resume task")
+                Button {a.resumeWork()} label:{Image(systemName:"play.fill").frame(width:24,height:26)}.disabled(!a.ready || !a.draft.isEmpty).help("Resume task").buttonStyle(Tap(lit:true))
             }
             if a.quickRunning {
                 Button {controller.stop()} label:{Image(systemName:"stop.fill").frame(width:24,height:26)}.help("Stop task")
             }
             if a.busy {
-                Button {a.pauseWork()} label:{Image(systemName:"pause.fill").frame(width:22,height:26)}.help("Pause task")
+                Button {a.pauseWork()} label:{Image(systemName:"pause.fill").frame(width:22,height:26)}.help("Pause task").buttonStyle(Tap(lit:true))
                 Button {controller.stop()} label:{
                     Image(systemName:"stop.fill").font(.system(size:10)).frame(width:26,height:26).background(.white.opacity(0.12),in:Circle())
                 }.help("Stop task, stay on call").accessibilityLabel("Stop task")
             }
             if a.conversation {CallButtons(a:a)}
             else if !a.busy {
-                Button {a.unread=false;a.watchNotice=false;controller.dismissActivity()} label:{Image(systemName:"xmark").frame(width:26,height:26)}.help("Dismiss")
+                Button {a.unread=false;a.watchNotice=false;controller.dismissActivity()} label:{Image(systemName:"xmark").frame(width:26,height:26)}.help("Dismiss").buttonStyle(Tap(lit:true))
             }
             }
         }.padding(.leading,13).padding(.trailing,8).frame(height:43)
@@ -179,7 +179,13 @@ struct CallButtons:View {
                 Image(systemName:a.muted ? "mic.slash.fill":"mic.fill")
                     .foregroundStyle(a.muted ? Color.black:Color.primary).frame(width:29,height:29)
                     .background(a.muted ? Color.orange:Color.primary.opacity(0.11),in:Circle())
-            }.help(a.muted ? "Unmute microphone":"Mute microphone").accessibilityLabel(a.muted ? "Unmute":"Mute")
+            }.help(a.muted ? (a.voiceUnmute ? "Unmute, or say “unmute”":"Unmute"):"Mute, or say “mute”").accessibilityLabel(a.muted ? "Unmute":"Mute")
+            Menu {
+                CallChoices(a:a)
+                Divider()
+                Button("All call settings…"){controller.openLibrary(4)}
+            } label:{Image(systemName:a.videoMode ? "play.rectangle":a.room == .noisy ? "person.wave.2":"slider.horizontal.3").frame(width:26,height:28)}
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Call settings").accessibilityLabel("Call settings")
             Button {a.stopVoice()} label:{
                 Image(systemName:"phone.down.fill").foregroundStyle(.white)
                     .frame(width:36,height:29).background(Color.red,in:Capsule())

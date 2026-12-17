@@ -6,8 +6,9 @@ other step, then checks the stated result against a fresh read. No step adds
 permission: consequential steps still wait for the user.
 """
 import json, re
-from collections import deque
+from collections import Counter, deque
 from foreground import portion
+import outcomes
 
 VERBS='app click set type key menu row scroll wait look see say done gone ask hard'.split()
 SHAPE=dict(type='object',additionalProperties=False,required=['do'],properties=dict(do=dict(type='array',items=dict(
@@ -29,7 +30,7 @@ wait    text: milliseconds, only when something must load
 look    stop for a fresh read. text: another app to read, or ""
 see     stop for a picture, only when a read lacks what you need
 say     text: the answer to a question they asked. Never to describe the screen unasked, or to ask what they want
-done    the request is finished. text: the short result. on: exact words the screen will NEWLY show because it worked, such as a new title, value or status. Use "" when you have already seen the result in a read
+done    the request is finished. text: the short result. on: exact words the screen will NEWLY show because it worked, such as a new title, value or status. Name that evidence even after a fresh read. Use "" only if no textual proof exists
 gone    same as done, when the proof is that something disappears. on: its exact title or label
 ask     text: a question, last resort
 hard    alone and first, only when the request teaches a lasting preference, or tiles, splits or fullscreens windows
@@ -124,16 +125,53 @@ def count(view,text):
     wanted=flat(text)
     return (' '+flat(view).replace(' ','  ')+' ').count(' '+wanted.replace(' ','  ')+' ') if wanted else 0
 def screen(view):return '\n'.join(line for line in view.splitlines() if not line.startswith('# change'))
+def state(view):
+    """Only the window contents of a read, without the host's notes about it."""
+    return screen(view.rpartition('Fresh state:\n')[2] if 'Fresh state:\n' in view else view)
+def shapes(text):
+    """Lines with their numbers blanked. Clocks, timers, counters, positions and renumbered IDs
+    change by themselves, so a change in numbers alone is never evidence of an effect."""
+    return Counter(re.sub(r'\d+','#',line).strip() for line in text.splitlines() if line.strip())
+FAILURE=re.compile(r"(?i)\b(?:error|failed|failure|couldn.t|could not|can.t be|cannot|unable to|invalid|not found|not allowed|"
+                   r"already (?:exists|in use|taken)|try again|denied|incorrect|went wrong|is required|must (?:be|contain|include))\b")
+NEGATION=r"(?:not|no|never|without|isn t|wasn t|aren t|weren t|didn t|doesn t|don t|won t|hasn t|haven t)"
+def stated(line,text):
+    """How often a line states the result plainly: never inside a failure message, and never right after
+    a negation, so "Save failed" or "Not complete" does not count as "Save" or "Complete"."""
+    n=count(line,text)
+    if not n or FAILURE.search(line) and not FAILURE.search(text):return 0
+    wanted=flat(text)
+    if not re.match(NEGATION+r'\b',wanted) and re.search(r'\b'+NEGATION+r'(?: \w+)? '+re.escape(wanted)+r'\b',flat(line)):return 0
+    return n
+def gist(line):return ' '.join(flat(re.sub(r'\d+',' ',line)).split())
+def flipped(proof,before,view):
+    """The stated result is a line of the latest read that was not on screen when the request began,
+    as when a status flips and the same wording was already elsewhere on screen.
+
+    A line that differs only in its numbers, a start that was cut short, or any new line
+    reporting a failure means it does not count.
+    """
+    word,text=proof
+    was,now=state(before),state(view)
+    if word=='gone' or not was.strip() or '[... omitted ...]' in was or not flat(text):return False
+    extra=Counter(gist(line) for line in now.splitlines() if line.strip())-Counter(gist(line) for line in was.splitlines() if line.strip())
+    new=[]
+    for line in now.splitlines():
+        if extra[gist(line)]>0:extra[gist(line)]-=1;new.append(line)
+    if not FAILURE.search(text) and any(FAILURE.search(line) for line in new):return False
+    return any(stated(line,text) for line in new)
 def proven(proof,before,view,changes=()):
     '''The stated result is on screen and was not there before this request.
 
     Wording already present at the start proves nothing, so it goes back to the
-    model with a fresh read. Case and punctuation may differ.
+    model with a fresh read. Case and punctuation may differ. Only plain statements
+    count, so a failure or a negation that contains the words is no evidence.
     '''
     word,text=proof
     if word=='gone' and any('window closed' in c and count(c.partition(';')[0],text) for c in changes):return True
-    was,now=count(screen(before),text),count(screen(view),text)
-    return now<was if word=='gone' else now>was
+    if word=='gone':return count(screen(view),text)<count(screen(before),text)
+    plain=lambda view:sum(stated(line,text) for line in screen(view).splitlines())
+    return plain(view)>plain(before)
 
 QUESTION=re.compile(r"(?i)\?|\b(?:what|whats|who|whos|when|where|wheres|why|how|which|whose|explain|tell me|read (?:it|this|that|me)|summari[sz]e|describe|translate|calculate|"
                     r"(?:is|are|was|were|does|did|should|will|has) (?:it|this|that|there|they|he|she|we|i|the|my)|do (?:i|we|you|they)|(?:can|could) i|hi|hey|hello|thanks|thank you|never ?mind)\b")
@@ -167,6 +205,9 @@ class Live:
         self.doubts=0           # claims the read could not back up
         self.pictured=False     # the model has just seen a picture of the screen
         self.changes=[]         # what the host measured happening to the windows
+        # The last step that could change something in this round, the read just before it,
+        # the steps that ran with it, and window changes measured across it.
+        self.last=None;self.prior=before;self.earlier=[];self.moved=[]
 
     def stuck(self,data):
         """Three reports in a row with the same screen and the same complaint."""
@@ -176,6 +217,10 @@ class Live:
 
     def begin(self):
         self.stream=Stream();self.lines.clear();self.writing=True;self.halt='';self.end=None;self.ran=[];self.shut=False
+        # A read-only round may repeat a completion claim after typing.
+        # Keep the exact typed value and its baseline until the next action.
+        if not self.last or 'type' not in self.last:self.last=None
+        self.earlier=[];self.moved=[]
         self.rounds+=1
 
     def feed(self,delta):
@@ -239,13 +284,15 @@ class Live:
         rest=re.match(r'(\d+) of (\d+) steps ran, then the (window changed|user started speaking)',text)
         steps=args.get('steps') or []
         done=int(rest[1]) if rest else len(steps)
+        old=self.view
         if text:self.view=text
-        self.changes+=[line for line in text.splitlines() if line.startswith('# change')]
+        moved=[line for line in text.splitlines() if line.startswith('# change')]
+        self.changes+=moved
         if tool=='open':
             if text.startswith('Nothing opened'):ok=False;self.app=self.previous
             self.ran.append('app '+args['app']+('' if ok else ' FAILED'))
             if not ok:self.halt=text[:300]
-            else:self.acted=True
+            else:self.acted=True;self.last,self.prior,self.earlier,self.moved=dict(app=args['app']),old,[],moved
             return
         failed=not ok or re.match(r'\d+ of \d+ steps ran\. Step|No step ran|No selection made|All steps ran\. Another',text)
         counted=re.match(r'(\d+) of \d+ steps ran\. Step',text)
@@ -253,6 +300,8 @@ class Live:
         elif failed and not text.startswith('All steps ran'):done=0
         self.ran+=[json.dumps(s,ensure_ascii=False)[:160] for s in steps[:done]]
         self.acted=self.acted or done>0
+        acting=[s for s in steps[:done] if isinstance(s,dict) and not set(s)<={'wait','scroll','dy'}]
+        if acting:self.last,self.prior,self.earlier,self.moved=acting[-1],old,acting[:-1],moved
         if 'this is a second copy' in text:self.copied=True
         closed=re.search(r'# change since the last read: \d+ window closed',text)
         if failed:self.halt=text.partition('\n')[0][:300]
@@ -268,7 +317,8 @@ class Live:
         """False while a predicted result may simply not have appeared yet."""
         return not (self.end and self.end[0]=='done' and self.end[1][1] and self.acted and not self.halt and not self.copied
                     and not TARGET.match(self.end[1][1][1])
-                    and not proven(self.end[1][1],self.before,self.view,self.changes))
+                    and not proven(self.end[1][1],self.before,self.view,self.changes)
+                    and not flipped(self.end[1][1],self.before,self.view))
 
     def idle(self):return not self.writing and not self.lines
 
@@ -279,13 +329,13 @@ class Live:
         if kind=='hard' and not self.acted:return 'hard',None
         if kind=='say':
             # Words after acting are a reply, never proof that the work is done.
-            if self.acted and self.ran and not self.question:return 'continue',self.report('Check this read. If the request is finished, reply only with done. If not, finish it.')
+            if self.acted and self.ran and not self.question:return 'continue',self.report('Check this read. If the request is finished, use done with the exact new result or gone with the missing label. If not, finish it.')
             if not self.acted and not self.question and 'ask' not in self.nudged:
                 self.nudged.add('ask')
                 return 'continue',self.report(self.INSIST+' Start with the command that does it. Only speech that was plainly not meant for you gets a short say.')
             if self.acted and not self.question and 'say' not in self.nudged:
                 self.nudged.add('say')
-                return 'continue',self.report('Never stop part way or wait to be told to go on. If anything asked for is unfinished, finish it now. If it is all finished, reply only with done.')
+                return 'continue',self.report('Never stop part way or wait to be told to go on. If anything asked for is unfinished, finish it now. If it is all finished, use done with the exact new result or gone with the missing label.')
             return 'finish',dict(outcome='reply',done=value)
         if kind=='ask':
             if 'ask' not in self.nudged and not self.risky:
@@ -298,13 +348,38 @@ class Live:
             if self.copied:
                 self.copied=False
                 return 'continue',self.report('That opened a second copy of something already open. Close this new one, then bring the first forward with menu Window > Title.')
+            # Opening an existing item can produce real screen evidence even
+            # when the requested creation failed. Respect an explicit failure.
+            if outcomes.parse(said+' [[FLICK:done]]')['outcome']=='partial' or re.search(r"(?i)\b(did not|was not|wasn.t|no duplicate was)\b",said):
+                return 'finish',dict(outcome='partial',done=said)
             if proof and TARGET.match(proof[1]):proof=''
+            # A failure message that came up with these steps outweighs any claim, including a value
+            # the same steps typed, which is on screen whether or not the save that followed worked.
+            alarm=self.alarm() if self.ran else ''
+            if alarm:
+                self.doubts+=1
+                return 'continue',self.report('Something new on screen may say it did not work: '+json.dumps(alarm[:160],ensure_ascii=False)
+                                              +'. Check this read. If the request is finished anyway, use done with the exact new result or gone with the missing label. If not, fix it another way.')
             if proof and self.acted and proven(proof,self.before,self.view,self.changes):
                 return 'finish',dict(outcome='verified',done=said,evidence=proof[1])
-            # Only a result read before this reply can stand without stated proof.
-            # It read this screen, then called it finished. Proof it names must at least be there.
-            # A name that was there at the start and has since gone is that result too, as after a delete.
-            if not self.ran and self.acted and self.fresh(proof):return 'finish',dict(outcome='verified',done=said)
+            # A result whose words were already on screen stands when it sits on a line that is new since
+            # the request began, such as a status that flipped. Nothing else new counts.
+            if proof and self.acted and flipped(proof,self.before,self.view):
+                return 'finish',dict(outcome='verified',done=said,evidence=proof[1])
+            if not self.ran and self.last and 'type' in self.last and not self.risky and not proof:
+                typed=flat(self.last['type'])
+                if typed and count(state(self.view),typed)>count(state(self.prior),typed):
+                    return 'finish',dict(outcome='verified',done=said,evidence='Entered text visible in the new read')
+            # A fresh read alone proves nothing. Some models name a deleted
+            # item with done instead of gone. Require an actual disappearance.
+            if not self.ran and self.acted and proof and proof[0]!='gone' and re.search(r'(?i)\b(deleted|closed|removed|dismissed|hidden|hid)\b',said) and proven(('gone',proof[1]),self.before,self.view,self.changes):
+                return 'finish',dict(outcome='verified',done=said,evidence='Gone: '+proof[1])
+            # Written before its result could be seen, "done" stands only on what the last step that could
+            # change anything measurably did, so another round would only confirm it. Changes from earlier
+            # rounds, from other steps, or from the screen itself (clocks, counters) are no evidence.
+            effect=self.effect() if self.ran and self.acted and not self.risky else None
+            if effect and (not proof or proof[0]!='gone' and count(state(self.view),proof[1])):
+                return 'finish',dict(outcome=effect[0],done=said,evidence=effect[1])
             if self.pictured and self.acted and not self.ran and not self.risky:
                 return 'finish',dict(outcome='observed',done=said)
             if not self.acted and 'act' not in self.nudged:
@@ -312,23 +387,59 @@ class Live:
                 return 'continue',self.report('Nothing has run yet, so nothing has changed. Do it now, or use say if this only needed an answer.')
             # Text did not settle it, so the next look includes a picture.
             self.doubts+=1
-            return 'continue',self.report('Check this read. If the request is finished, reply only with done. If not, finish it.' if not proof else
-                ('I could not confirm the end of ' if proof[0]=='gone' else 'I could not confirm ')+json.dumps(proof[1],ensure_ascii=False)+'. Check this read. If the request is finished anyway, reply only with done. If not, finish it another way.','see' if self.doubts>1 and not self.risky else 'look')
+            if not proof and self.ran and self.last:
+                return 'continue',self.report('I could not see anything your last step changed. Check this read. If the request is finished anyway, use done with the exact new result or gone with the missing label. If not, finish it another way.',
+                                              'see' if self.doubts>1 and not self.risky else 'look')
+            return 'continue',self.report('Check this read. If the request is finished, use done with the exact new result or gone with the missing label. If not, finish it.' if not proof else
+                ('I could not confirm the end of ' if proof[0]=='gone' else 'I could not confirm ')+json.dumps(proof[1],ensure_ascii=False)+'. Check this read. If the request is finished anyway, use done with the exact new result or gone with the missing label. If not, finish it another way.','see' if self.doubts>1 and not self.risky else 'look')
         if kind in ('look','see'):return 'continue',self.report('',kind,value)
         return 'continue',self.report('Continue.')
 
-    def fresh(self,proof):
-        """Does a screen read after the last step fit the claim? A risky request needs a measured difference."""
-        if not proof:return not self.risky or screen(self.view)!=screen(self.before)
-        word,text=proof
-        if proven(('gone',text),self.before,self.view,self.changes):return True
-        there=count(self.view,' '.join(flat(text).split()[:8]))
-        return not self.risky and bool(there if word!='gone' else not there)
+    def alarm(self):
+        """A line saying something failed that was not there before the last step that could change anything."""
+        if not self.last:return ''
+        was=shapes(state(self.prior))
+        for line in state(self.view).splitlines():
+            if FAILURE.search(line) and not was[re.sub(r'\d+','#',line).strip()]:return line.strip()
+        return ''
+
+    def effect(self):
+        """What the last step that could change anything visibly did, as (outcome, evidence), or None.
+
+        Each kind of step is judged by its own result: an app by opening, a Window menu item by
+        that window being in front, entered text by the text appearing. Anything else needs a
+        window the host saw open, close or come forward across that step, or a new line in the
+        window that the step's companions did not write and that is more than a changed number.
+        """
+        step,now,was=self.last,state(self.view),state(self.prior)
+        if not step:return None
+        if 'app' in step:return 'verified',step['app']+' is open'
+        if 'set' in step or 'type' in step:
+            value=str(step.get('value',step.get('type','')))
+            words=' '.join(flat(value).split()[:8])
+            return ('verified','entered '+json.dumps(value[:60],ensure_ascii=False)) if words and count(now,words)>count(was,words) else None
+        title=str(step.get('menu','')).partition('>')[2].strip() if re.match(r'(?i)\s*window\s*>',str(step.get('menu',''))) else ''
+        if title:
+            front=re.search(r'(?m)^# window "([^"]*)"',now)
+            if front and count(front[1],title):return 'verified',title+' is in front'
+            # Naming a window that is open but still behind: it did not come forward.
+            if count(was,title):return None
+        if self.moved:return 'verified',self.moved[-1].partition(': ')[2][:160]
+        # The pressed control itself now reads differently, as a switch, checkbox or stepper does.
+        aim=step.get('click',step.get('selectRow'))
+        if isinstance(aim,str) and TARGET.match(aim):
+            old,new=(re.search(r'(?m)^'+aim+r' (.*)$',text) for text in (was,now))
+            if old and new and old[1]!=new[1] and old[1].partition(' = ')[0]==new[1].partition(' = ')[0]:
+                return 'verified',new[0][:120]
+        if not was.strip() or '[... omitted ...]' in was:return None
+        companions=[w for w in (' '.join(flat(str(s.get('value',s.get('type','')))).split()[:8]) for s in self.earlier) if w]
+        new=[line for line in shapes(now)-shapes(was) if not any(count(line,w) for w in companions)]
+        return ('observed','new on screen after '+json.dumps(step,ensure_ascii=False)[:80]+': '+new[0][:80]) if new else None
 
     def settle_for(self):
         """Stuck after acting on something harmless: say what was done instead of starting over."""
         if self.acted and not self.risky and not self.halt and self.end and self.end[0]=='done':
-            return dict(outcome='reported',done=(self.end[1][0] or 'Done.'))
+            return dict(outcome='partial',done='I couldn’t verify the result. Check the last action before retrying.')
 
     def report(self,note,kind='look',app=''):
         return dict(note='\n'.join(filter(None,(note,*self.changes[-3:]))),kind=kind,app=app or self.app,ran=self.ran)

@@ -44,6 +44,9 @@ class Thread:
                 self.text+=e['delta']['text']
                 self.event('item/agentMessage/delta',turnId=self.turn,delta=e['delta']['text'])
             elif d.get('type')=='result':
+                used=d.get('usage') or {};reused=used.get('cache_read_input_tokens') or 0
+                self.event('thread/tokenUsage/updated',tokenUsage=dict(last=dict(inputTokens=(used.get('input_tokens') or 0)+(used.get('cache_creation_input_tokens') or 0)+reused,
+                    cachedInputTokens=reused,outputTokens=used.get('output_tokens') or 0)))
                 if d.get('is_error'):self.close_turn('interrupted' if 'interrupt' in json.dumps(d).lower() or d.get('subtype')=='error_during_execution' else 'failed',str(d.get('result') or 'Claude could not answer.')[:300])
                 else:
                     if self.turn and self.text.strip():self.event('item/completed',turnId=self.turn,item=dict(type='agentMessage',text=self.text))
