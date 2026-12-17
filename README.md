@@ -49,7 +49,7 @@ Flick uses your own CLI sign-in and usage allowance. It starts Codex app-server 
 }
 ```
 
-All keys are optional. Remove unsupported tier or model settings. For the experimental Claude route, install and sign in to the Claude CLI and install a compatible cu-core executable named `cu` with MCP support. Codex is still required to initialize the bridge. Arbitrary HTTP endpoints are not supported.
+All keys are optional. Remove unsupported tier or model settings. You can also choose the agent, model and speed in Flick's settings. Those choices take priority over the file. The Codex menu lists the models your own account offers, with a Normal or Fast switch. Claude offers Sonnet, Opus and Haiku and needs a signed-in Claude CLI. Flick always runs Claude with fast mode off, because that is billed separately from a plan. Codex is still required to initialize the bridge. Arbitrary HTTP endpoints are not supported.
 
 ## What runs where
 
@@ -63,11 +63,11 @@ Try “Open X”, then “Save that in Safari as a favourite”. Once Flick conf
 
 Opening the composer can warm the provider and the guarded control connection. For an instruction that names no other app, a request with a pointing word (such as this, that or it), or a short follow-up, with automatic computer access enabled, Flick may send a bounded accessibility read of the foreground window with the request. It also names the control under your pointer and any text you have selected, so “close this one” or “fix this” needs no description. If that spot has no readable label, it may attach a picture of the window. Password fields are never read. Plain questions do not send the screen. Turn off pointer location in Controls to stop sending it. It skips this prefetch for attachments, review, background work and drawing. A changed window invalidates the read. Prefetch never counts as evidence that an action succeeded. The verifier uses a separate ephemeral thread on the running provider.
 
-On the Codex route, requests start in a fast lane (`live.py`). The model streams short commands, and Flick runs each one as soon as it arrives, so the first click can land while the rest of the plan is still being written. Risky steps and Return always run alone. A task counts as done when the result appears on screen or a window measurably changes. If the fast lane gets stuck, it hands what it has learned to the slower, more thorough lane described below. A brief outline marks the control Flick is about to use. During a call, Flick holds its next step while you are speaking and replaces the remaining plan when you correct it. It also waits for a gap in your typing before it types.
+Requests start in a fast lane (`live.py`, with `claude_lane.py` for Claude). The model streams short commands, and Flick runs each one as soon as it arrives, so the first click can land while the rest of the plan is still being written. Risky steps and Return always run alone. A task counts as done when the result appears on screen or a window measurably changes. If the fast lane gets stuck, it hands what it has learned to the slower, more thorough lane described below. A brief outline marks the control Flick is about to use. The newest request comes first, and earlier work that is still wanted follows. During a call, Flick holds its next step while you are speaking and replaces the remaining plan when you correct it. It also waits for a gap in your typing before it types.
 
 Each new model request starts with fresh provider context. When a request names an installed application, Flick filters prior turns by application, uses the matching context for both execution and verification, and checks tool targets against the named apps and their aliases. Changing the named apps mid-turn interrupts the old worker. A request without an app name can still use conversational context. Matching uses whole names, so ordinary words that are also app names can be ambiguous. Name all required apps for cross-app work.
 
-Flick acts by default. If a reply asks a question, or claims an action when no tool ran, the host sends one continuation to look, act or decide. Deleting, discarding and paying always pause for Allow or Deny in the pill, even with automatic access on. Sending pauses too unless your request asked for it. Asking for a draft is not asking to send. Each Allow covers one step. This works on visible English labels and common keys with the Codex route, so it can miss an unlabelled control, a coordinate click or the Claude route.
+Flick acts by default. If a reply asks a question, or claims an action when no tool ran, the host sends one continuation to look, act or decide. Deleting, discarding and paying always pause for Allow or Deny in the pill, even with automatic access on. Sending pauses too unless your request asked for it. Asking for a draft is not asking to send. Each Allow covers one step. During a call you can say “allow” or “deny” once the prompt is showing. If Claude falls back to the thorough lane, that lane has no prompt, so it stops and asks in text instead. The check works on visible English labels and common keys, so it can miss an unlabelled control.
 
 Opening a site switches to a browser window already showing that page. Background tabs are not searched. “Open settings” works when one installed app's name ends that way.
 
@@ -89,7 +89,7 @@ MIT licensed. External tools, models and dependencies retain their own terms.
 
 Press **⌘ .** and wait for Listening. Say “Open Safari”, then “YouTube”. A known site or saved favourite can join an in-progress browser launch. For up to 12 seconds after launch, a bare destination can also use that browser while it stays in front. Say a full request if you switch apps.
 
-Keep talking during model work. Flick steers the active Codex turn when possible and groups waiting fragments in spoken order when the provider is busy. Claude processes waiting speech after the current turn finishes. If the provider explicitly rejects an update as the turn ends, Flick carries the voice input into the following turn. Stop cancels queued speech. Mute clears the browser context. Only final transcripts can trigger actions.
+Keep talking during model work. Flick steers the active Codex turn when possible and groups waiting fragments in spoken order when the provider is busy. Claude takes new speech straight away too. If the provider explicitly rejects an update as the turn ends, Flick carries the voice input into the following turn. Stop cancels queued speech. Mute clears the browser context. Only final transcripts can trigger actions.
 
 ### Replies and memory
 
@@ -101,7 +101,7 @@ In Memory, choose Note or Procedure for reference text. Choose Shortcut for an e
 
 Try “Save shortcut called Morning to open Safari and open YouTube”, then “Run Morning”. “Remember that I prefer short answers” can save a preference. Shortcuts support installed app launches, YouTube and opening a new thread in T3. They cannot execute arbitrary shell commands. T3 needs Accessibility and a visible New thread button.
 
-A background request applies to a single model task. The pill displays Background and Stop cancels remaining work. Opening an app or a window can still bring it forward. During a call, a paused task retains subsequent speech for review without opening the large composer.
+A background request applies to a single model task. It works by control, label or menu without bringing the app forward, and it cannot click a bare point on the screen. The pill displays Background and Stop cancels remaining work. Opening an app or a window can still bring it forward. During a call, a paused task retains subsequent speech for review without opening the large composer.
 
 ### Freeform drawing
 

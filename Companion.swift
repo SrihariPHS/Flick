@@ -382,6 +382,8 @@ extension Agent {
         guard !cmd.isEmpty else{return}
         let intent=Intent.read(cmd)
         if cmd=="stop everything" {controller.stopAll();return}
+        // Flick is asking about one step. An answer spoken after it appeared is the answer.
+        if !accessMessage.isEmpty,phraseStarted>accessShown,let yes=Agent.spokenAnswer(cmd) {answerAccess(yes);return}
         if intent == .stop {clearCallContext();voiceBacklog=[];cancelPhrase();held="";mode="Talk";hush();if busy || quickRunning {controller.stop()} else if paused {clearCheckpoint()};return}
         if intent == .hangup {stopVoice();return}
         if intent == .mute {toggleMute();return}
@@ -423,6 +425,11 @@ extension Agent {
         if matches(cmd,#"\b(and|but|actually|because|um|uh|then|or|with|let me think|hang on)$"#) {
             waitingPhrase=combined
         } else {deliver(combined)}
+    }
+    static func spokenAnswer(_ cmd:String)->Bool? {
+        if matches(cmd,#"^(?:(?:yes|yeah|ok|okay) )?(?:(?:click|hit|press|tap|you (?:click|hit|press)) )?(?:allow|allow it|allow that)(?: please)?$|^(?:yes|confirm|yes confirm)$"#) {return true}
+        if matches(cmd,#"^(?:(?:no|nah) )?(?:(?:click|hit|press|tap) )?(?:deny|deny it|deny that|don t allow|do not allow)$|^(?:no|nah|nope|no don t|don t|don t do that)$"#) {return false}
+        return nil
     }
     func cancelPhrase(){waitingPhrase=""}
     func holdForReview(_ text:String,_ reason:String){

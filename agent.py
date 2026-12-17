@@ -1,4 +1,5 @@
 """Semantic decisions are data. Only the host can dispatch a capability."""
+from claude_lane import CLAUDE
 import json
 import re
 import os
@@ -28,7 +29,7 @@ def decide(settings, claude, instruction, data, shape, images=()):
     if not claude and not images and settings.get('_check'):
         value=settings['_check'](prompt,shape)
     elif claude:
-        command = ['claude','-p','--model',settings.get('claude','sonnet'),'--tools','',
+        command = [*CLAUDE,'--model',settings.get('claude','sonnet'),'--tools','',
                    '--strict-mcp-config','--no-session-persistence','--output-format','json',
                    '--json-schema',json.dumps(shape)]
         if images:
@@ -290,6 +291,9 @@ class Recovery:
         except (OSError,ValueError):events=[]
         self.changes=self.past+[line[2:] for e in events for line in e.get('text','').splitlines() if line.startswith('# change')]
         self.performed=self.performed or acted(events)
+        # Asking before something that cannot be undone, with nothing done yet, is the
+        # right place to stop. There is no outcome to check.
+        if result['outcome']=='ask' and plan['risk']=='protected' and not self.performed:return result
         result=assess(settings,claude,plan,objective,result,trace,self.history,request.get('initial',''),
                       self.changes,self.performed)
         if result['outcome']=='retry':
@@ -341,9 +345,12 @@ class Recovery:
             os.unlink(trace)
 
 
+ORDINARY_APPS=set("messages notes photos mail music calendar reminders contacts maps books files pages numbers preview shortcuts home news weather stocks settings zoom".split())
+
 def explicit_targets(text,index):
     """Resolve installed application names only from the current utterance."""
     words=' '.join(re.findall(r'\w+',text.casefold()))
+    original=words
     found={}
     # Longest names win over embedded names, e.g. Calendar inside Calendar Pro.
     for label in sorted(index,key=len,reverse=True):
@@ -351,6 +358,9 @@ def explicit_targets(text,index):
         if len(name)<2 or not name:continue
         pattern=r'(?<!\w)'+re.escape(name)+r'(?!\w)'
         if not re.search(pattern,words):continue
+        if name in ORDINARY_APPS and not re.search(
+            r'\b(?:open|launch|quit|close|activate|switch to|go to|bring up|in|into|from|using|on|to|via|with) (?:the |apple )?'+pattern+
+            r'(?! (?:in|out)\b)|'+pattern+r' app\b',original):continue
         words=re.sub(pattern,' ',words)
         found[index[label]]=label
     return found
@@ -359,7 +369,18 @@ def scope_request(q):
     q=q.copy()
     index=q.pop('applications',{})
     utterance=q.get('utterance',q['text'].split('\n',1)[0])
-    targets=explicit_targets(utterance,index)
+    # A verb is not a target app. Preserve the source of a transfer even if
+    # the destination is the only app mentioned by name.
+    scope_words=re.sub(r"(?i)\bzoom (?=in\b|out\b)", "", utterance)
+    targets=explicit_targets(scope_words,index)
+    focus=q.get('focus','')
+    source=bool(focus and q.get('direct') and not any(q.get(k) for k in
+                ('review','background','context','image','recovery')) and re.search(
+        r"(?i)\b(?:zoom (?:in|out)(?: (?:of|on))? (?:this|the|my|your) (?:window|page|tab|[a-z0-9]+ (?:window|tab|page))|"
+        r"(?:copy|move|take|share|use|paste|send) (?:this|that|these|the selection) (?:to|in|into|from|with)|"
+        r"to (?:this|that|the selected) (?:chat|contact|conversation)|"
+        r"(?:this|that|selected) (?:chat|contact|conversation|selection|link|file) (?:in|on|to|into|from)|"
+        r"(?:what |the (?:one|chat|contact) )?i(?:'m| am|’m) pointing (?:at|to))\b",utterance))
     aliases={label.casefold() for label,bundle in index.items() if bundle in targets}
     aliases.update(bundle.casefold() for bundle in targets)
     if targets:
@@ -374,9 +395,63 @@ def scope_request(q):
             set(explicit_targets(c.split('\n',1)[0],index)).intersection(targets))[-3500:]
         q['canDraw']=bool(q.get('canDraw') and q.get('focus','').casefold() in aliases)
         q['targetNames']=list(targets.values())
-        if q.get('focus','').casefold() not in aliases:q['focus']=''
+        if source:aliases.add(focus.casefold())
+        elif focus.casefold() not in aliases:q['focus']=''
         q['allowedApps']=sorted(aliases)
     return q
+
+def navigation_prefix(q,view):
+    """Return only unambiguous navigation, after saving the original pointer read."""
+    names=q.get('targetNames') or []
+    if (len(names)!=1 or not q.get('direct') or any(q.get(k) for k in
+            ('review','background','context','image','recovery','_full','canDraw'))):return []
+    name=names[0]
+    words=' '.join(re.findall(r"\w+|'",(q.get('utterance') or q['text']).casefold().replace("’","'")))
+    words=re.sub(r"\bdon ' t\b","dont",words)
+    words=re.sub(r'^(?:please |okay |can you |could you |hey flick )+','',words)
+    app=re.escape(name.casefold())
+    join=r' (?:and then|then|and|also) '
+    # The tail must be navigation only. No conditions, corrections or sends.
+    tail=rf'(?:open {app}{join})*(?:open {app} (?:to |and open |(?:and )?open it to )?|open it to |open )(?:this|that|the selected) (?:chat|contact|conversation)(?: (?:on|in) {app})?'
+    match=re.fullmatch(rf'(?:(zoom (?:in|out) .+?){join})?({tail})',words)
+    if not match or not re.search(rf'\b{app}\b',match[2]):return []
+    steps=[]
+    if match[1]:
+        if not view or q.get('focus') not in ('Safari','Google Chrome','Firefox','Microsoft Edge','Brave Browser','Arc'):return []
+        titles=re.findall(r'(?m)^# window "([^"\n]*)"(.*)$',view['text'])
+        if len(titles)!=1 or titles[0][1].strip():return []
+        zoom=re.fullmatch(r"zoom (in|out)(?: (?:of|on))? (?:this|my|the|your) (?:window|tab|page)(?: (?:the|my|your|this) (\w+) (?:window|tab|page))?(?: (?:dont|do not) make (?:it|this|that) full ?screen)?",match[1])
+        if not zoom or (zoom[2] and not re.search(r'\b'+re.escape(zoom[2])+r'\b',titles[0][0].casefold())):return []
+        steps.append(('step',dict(key='cmd+-' if zoom[1]=='out' else 'cmd+=')))
+    if q.get('focus','').casefold()!=name.casefold():steps.append(('app',name))
+    return steps
+
+def direct_chat(pointed,current):
+    """Only a unique visible list cell may be selected. Never press a generic button."""
+    if not re.search(r'(?im)^e\d+ (?:Heading|List|Table|StaticText) (?:= )?"(?:chats|conversations)"$',current):return None
+    if current.count('# window "')!=1 or 'has a sheet open' in current or '(modal:' in current:return None
+    labels=set()
+    for line in pointed.splitlines():
+        try:data=json.loads(line.partition(': ')[2])
+        except ValueError:return None
+        if not isinstance(data,str):return None
+        if line.startswith('Selected text in '):label=data
+        else:
+            found=re.search(r'(?m)^control: e\d+ (?:Link|StaticText|Cell|Heading)(?:\[[^\]]+\])? (?:= )?"([^"\n]+)"(?: \*focused)?$',data)
+            if not found:return None
+            label=found[1]
+        if not re.fullmatch(r"[\w][\w .’'&-]{1,79}",label) or label.endswith('...'):return None
+        labels.add(label.casefold())
+    if len(labels)!=1:return None
+    label=labels.pop()
+    # A second row with the same name makes the target ambiguous.
+    rows=re.findall(r'(?m)^(e\d+) Cell\[r\d+,c\d+\] "([^"\n]+)"(.*)$',current)
+    hits=[(key,text,suffix) for key,text,suffix in rows if text.casefold()==label]
+    if len(hits)!=1 or hits[0][2] or current.casefold().count('"'+label+'"')!=1:return None
+    return hits[0][:2]
+
+def chat_opened(label,current):
+    return bool(re.search(r'(?im)^(?:# window|e\d+ Heading) (?:= )?"'+re.escape(label)+r'"$',current))
 
 def constrain_proposal(plan,result,request):
     allowed=request.get('allowedApps')
@@ -442,7 +517,7 @@ def screen_reference(q):
     pending=(prior.get('outcome') in ('ask','partial','blocked') and
              (not prior.get('focus') or prior['focus']==q['focus']))
     if len(words)>1500:return False
-    visible=bool(re.search(r'(?i)\b(visible|on screen|on my screen|in front of me|this window|this page|this app)\b',words))
+    visible=bool(re.search(r'(?i)\b(visible|on screen|on my screen|in front of me|this window|this page|this app|pointing at|pointing to|selected chat|selected contact|the selection|zoom out of)\b',words))
     # Pointing words can fall anywhere in a sentence. The read costs milliseconds.
     pointing=bool(re.search(r'(?i)\b(this|that|these|those|it|here|them)\b',words))
     if prior.get('outcome') in ('ask','partial','blocked') and not pending and len(words.split())<=6 and not (visible or pointing):

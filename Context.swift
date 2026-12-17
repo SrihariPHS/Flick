@@ -58,14 +58,9 @@ extension Agent {
         }
         guard canSubmit else{return}
         if !busy {send();return}
-        // A change of application is a new task, not an edit to a running
-        // provider conversation. Invalidate old callbacks before dispatching.
-        let next=Quick.namedApps(draft)
-        if !next.isEmpty && next != Quick.namedApps(question) {
-            boot();recentAppActions=[];activity=[:]
-            send();return
-        }
-        let obj:[String:Any]=["steer":true,"points":points,"focus":NSWorkspace.shared.frontmostApplication?.localizedName ?? focus,"voice":conversation,"text":requestText,"image":imageURL?.path ?? ""]
+        // The bridge stops the old plan and does the newest words first, so a
+        // request about another app needs no restart.
+        let obj:[String:Any]=["steer":true,"points":points,"applications":Quick.aliases(in:draft),"background":Quick.backgroundRequested(draft),"focus":visibleFront?.localizedName ?? focus,"voice":conversation,"text":requestText,"image":imageURL?.path ?? ""]
         do {
             pending=true;hint="Adding context…"
             let bytes=try JSONSerialization.data(withJSONObject:obj)+Data([10])
@@ -75,6 +70,20 @@ extension Agent {
                 catch {DispatchQueue.main.async {self.pending=false;self.hint="Couldn’t send. Your draft is still here."}}
             }
         } catch {pending=false;hint="Couldn’t send. Your draft is still here."}
+    }
+    /// The app the user is looking at. After its last window closes an app can
+    /// keep the menu bar while another app's window fills the screen.
+    var visibleFront:NSRunningApplication? {
+        let front=NSWorkspace.shared.frontmostApplication
+        let rows=(CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],0) as? [[String:Any]]) ?? []
+        let owners=rows.compactMap{row->pid_t? in
+            guard row[kCGWindowLayer as String] as? Int==0,(row[kCGWindowAlpha as String] as? Double ?? 1)>0,
+                  let box=row[kCGWindowBounds as String] as? NSDictionary,let rect=CGRect(dictionaryRepresentation:box),rect.width>80,rect.height>80 else{return nil}
+            return row[kCGWindowOwnerPID as String] as? pid_t
+        }
+        guard let front,!owners.contains(front.processIdentifier),let top=owners.first,
+              let app=NSRunningApplication(processIdentifier:top),app.activationPolicy == .regular else{return front}
+        return app
     }
     /// Where the user was pointing as the request began and, when spoken, as it ended.
     var points:[[Int]] {

@@ -1262,6 +1262,12 @@ func withKeyWindow(_ app: NSRunningApplication, _ body: () throws -> Void) throw
     guard postRecord != nil, let user = NSWorkspace.shared.frontmostApplication, user.processIdentifier != app.processIdentifier else {
         return try body()
     }
+    // Anything typed while the other window holds the keyboard would land there: wait for a gap.
+    let stop = CACurrentMediaTime() + 10
+    while CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) < 0.6 {
+        if CACurrentMediaTime() > stop { throw CUError("you are typing, so nothing was typed or clicked behind") }
+        Thread.sleep(forTimeInterval: 0.05)
+    }
     moveKeyFocus(from: user.processIdentifier, to: app.processIdentifier)
     Thread.sleep(forTimeInterval: 0.02)
     preferKeyEvents = true
@@ -1286,6 +1292,8 @@ func act(_ args: [String: Any]) throws -> String {
         throw CUError("steps must be a list like [{\"click\":\"e3\"}]")
     }
     let returnState = (args["return_state"] as? Bool) ?? true
+    let user = NSWorkspace.shared.frontmostApplication, start = CACurrentMediaTime()
+    defer { stayBehind(args, user, since: start) }
     actNotes = []
     skipReturn = false
     let before = latest[pid] ?? snapshot(pid)
@@ -1565,7 +1573,19 @@ func realpathOrSelf(_ p: String) -> String {
     return String(cString: r)
 }
 
+/// Work asked to stay behind: if the app pulled itself forward, give the front back. Not when the user clicked there.
+func stayBehind(_ args: [String: Any], _ user: NSRunningApplication?, since start: CFTimeInterval) {
+    guard args["behind"] as? Bool == true, let user, let app = runningApp(args["app"] as? String ?? ""),
+          user.processIdentifier != app.processIdentifier, isFront(app.processIdentifier),
+          CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseDown) > CACurrentMediaTime() - start else { return }
+    user.activate()
+    Thread.sleep(forTimeInterval: 0.15)
+    if isFront(app.processIdentifier) { launchActivate(user) }
+}
+
 func openApp(_ args: [String: Any]) throws -> String {
+    let user = NSWorkspace.shared.frontmostApplication, start = CACurrentMediaTime()
+    defer { stayBehind(args, user, since: start) }
     let name = args["app"] as? String ?? ""
     if let path = args["path"] as? String, !path.isEmpty {
         let windows = runningApp(name).map { ((attr(AXUIElementCreateApplication($0.processIdentifier), kAXWindowsAttribute) as? [AnyObject]) ?? []).count } ?? 0

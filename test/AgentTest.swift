@@ -1,6 +1,18 @@
 import SwiftUI
 @main struct AgentTest {
  static func main(){
+  func chain(_ s:String,_ host:String="www.youtube.com")->[Quick]? {
+    Quick.chain(s,browser:true,host:{host},resolve:{["whatsapp","notes","safari"].contains($0) ? $0:nil})
+  }
+  precondition(!Quick.namedApps("read my WhatsApp messages").contains("com.apple.MobileSMS"))
+  precondition(Quick.namedApps("open Messages").contains("com.apple.MobileSMS"))
+  precondition(chain("leave full screen then open Notes")==[.fullscreen(false),.open("notes")])
+  precondition(chain("zoom out of this window and open Notes")==[.gesture("Zoomed out","key:cmd+-"),.open("notes")])
+  let zoom=Quick.gesture("Zoomed out","key:cmd+-")
+  precondition(chain("Zoom out of this window, your YouTube window, don't make it full screen, and then open WhatsApp and then open WhatsApp")==[zoom,.open("whatsapp")])
+  precondition(chain("zoom out of YouTube","youtube.com.example.org")==nil)
+  precondition(chain("open Notes and open Safari")==[.open("notes"),.open("safari")])
+  for s in ["zoom out then open WhatsApp to this chat","don't zoom out and open Notes","open Notes and then delete this","zoom out of another window","zoom in and open Safari if I ask","open WhatsApp and send it","zoom out and don't open Notes"] {precondition(chain(s)==nil,s)}
   // Old regression inputs may never trigger speculative or fuzzy local actions.
   for phrase in ["Actually, go to Chrome.", "Add whiskers", "Draw me a cat", "For example open Safari", "Hey, do not open YouTube", "Oh Draw the flower", "Oh, please sketch a tree", "Open Safari, and then open YouTube and find the latest video", "Safari, open Safari, open it in Safari.", "Yo, um yeah, open YouTube", "actually go to chrome and search for trains", "actually go to chrome and then quit safari", "and split screen it on the left side", "can you not quit safari", "cool i m open safari", "do not minimize all apps", "do not open YouTube", "do not quit chrome", "do not spliit screen safari and chrome", "exit full screen", "exit full screen safari", "for example open safari and read", "full screen safari", "maximise safari", "minimize all apps", "minimize t3 code", "okay can you full screen safari and full screen t3 code", "okay can you split screen safari nt3 code", "okay um can you um minimize uh t3 code", "okay um how about this let s see uh can you open clocks", "okay you know what open the t3 um open the t3 app", "open app store", "open calculator and open textedit", "open calculator and then quit calculator", "open chrode", "open chrome and send a message", "open docs and open x", "open docs and share it", "open example dot org", "open safari", "open safari and read the page", "open t3 code", "open um freeform", "opent3 code", "please splitt screeen chrome and safari", "quit chrode", "quit chrome and open safari", "quit chrome and then open safari and open a new tab", "quit chrome open safari", "quit t3", "spliit screen safari and chrome", "split screen safari and chrome", "split screen safari n chrome", "split screen safari notes", "uh can you like um quit safari", "your open safari"] {
     if case .open(let name)?=Quick.exactLaunch(phrase) {precondition(phrase=="open "+name || phrase=="launch "+name)}
@@ -25,6 +37,9 @@ import SwiftUI
   precondition(!Quick.namedApps("safariland").contains("com.apple.Safari"))
   precondition(Quick.installed["clock"]=="com.apple.clock")
   precondition(Quick.backgroundRequested("Open Notes in the background."))
+  for (said,want) in [("allow",true),("click allow",true),("you hit allow",true),("yes",true),("deny",false),("no",false)] {precondition(Agent.spokenAnswer(said)==want,said)}
+  for said in ["yeah","sure","okay","allow pop ups in safari","yes and open notes","open notes"] {precondition(Agent.spokenAnswer(said)==nil,said)}
+  precondition(Model.short("gpt-6.3-astra")=="6.3 Astra" && Model.short("gpt-6-luna")=="6 Luna")
   precondition(Quick.backgroundRequested("In the background, check Clock"))
   for text in ["Open Safari","Do not open Safari in the background","Tell me what is in the background","Move this to the background","Open the background image","Open Notes in the background?"] {
     precondition(!Quick.backgroundRequested(text),text)

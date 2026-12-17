@@ -196,6 +196,50 @@ class TaskSwitchTests(unittest.TestCase):
             history='User: Expand the timeline in Tempo Studio.\nUser update: Keep the ruler visible.\nUser: Sort entries in Old Editor.\nAssistant: Pick a row.',
             activity={'goal':'Sort entries in Old Editor','remaining':'Select a row'}))
 
+    def test_pointed_navigation_prefix(self):
+        def plan(text,title='# window "Music - YouTube"',**kw):
+            return agent.navigation_prefix(dict(utterance=text,focus="Safari",direct=True,targetNames=['whatsapp'],**kw),dict(text=title))
+        full="Zoom out of this window, your YouTube window, don’t make it full screen, and then open WhatsApp and then open WhatsApp, open it to this chat in WhatsApp."
+        self.assertEqual(plan(full),[('step',{'key':'cmd+-'}),('app','whatsapp')])
+        self.assertEqual(plan("open this chat in WhatsApp"),[('app','whatsapp')])
+        self.assertFalse(plan(full,'# window "Inbox"'))
+        self.assertFalse(plan(full,background=True))
+        self.assertFalse(plan(full,review=True))
+        for text in ["don't open this chat in WhatsApp","open this chat in WhatsApp if safe","open WhatsApp to this chat and send hello","zoom out of this window then don't open WhatsApp to this chat"]:
+            self.assertFalse(plan(text),text)
+
+    def test_only_unique_chat_cells(self):
+        read='# window "WhatsApp"\ne5 Heading "Chats"\ne6 Cell[r1,c1] "Harbour Club"'
+        point='Selected text in Safari: "Harbour Club"'
+        self.assertEqual(agent.direct_chat(point,read),('e6','Harbour Club'))
+        self.assertFalse(agent.chat_opened('Harbour Club',read))
+        self.assertTrue(agent.chat_opened('Harbour Club',read+'\ne9 Heading "Harbour Club"'))
+        self.assertIsNone(agent.direct_chat(point,read+'\ne8 Cell[r2,c1] "Harbour Club"'))
+        self.assertIsNone(agent.direct_chat(point,read+' (disabled)'))
+        self.assertIsNone(agent.direct_chat(point,read.replace('Cell[r1,c1]','Button')))
+        self.assertIsNone(agent.direct_chat(point+'\nSelected text in Safari: "River Club"',read))
+
+    def test_common_words_need_an_app_cue(self):
+        index={'whatsapp':'w','messages':'m','notes':'n','photos':'p'}
+        self.assertEqual(agent.explicit_targets('read my WhatsApp messages and photos',index),{'w':'whatsapp'})
+        self.assertEqual(agent.explicit_targets('open Messages and then open Notes',index),{'m':'messages','n':'notes'})
+        self.assertEqual(agent.explicit_targets('copy photos from WhatsApp into Notes',index),{'w':'whatsapp','n':'notes'})
+        self.assertFalse(agent.explicit_targets('read the last three messages',index))
+
+    def test_source_survives_a_named_destination(self):
+        def scope(text,**kw):
+            return agent.scope_request(dict(text=text,focus='Safari',direct=True,
+                applications={'whatsapp':'net.whatsapp','zoom':'us.zoom'},**kw))
+        q=scope("Zoom out of this window, don't make it full screen, then open WhatsApp to this chat")
+        self.assertEqual(q['focus'],'Safari')
+        self.assertEqual(set(q['allowedApps']),{'safari','whatsapp','net.whatsapp'})
+        self.assertEqual(q['targetNames'],['whatsapp'])
+        self.assertTrue(agent.screen_reference(q))
+        self.assertEqual(scope('Open this chat in WhatsApp')['focus'],'Safari')
+        self.assertEqual(scope('Open WhatsApp')['focus'],'')
+        self.assertEqual(scope('Open this chat in WhatsApp',review=True)['focus'],'')
+        self.assertEqual(scope('Open Zoom')['targetNames'],['zoom'])
+
     def test_named_app_without_matching_goal(self):
         q=self.request('do this safari task asap')
         self.assertEqual(q['allowedApps'],['com.apple.safari','safari'])

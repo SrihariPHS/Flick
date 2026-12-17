@@ -186,7 +186,7 @@ extension Agent {
     /// Speech pauses the next step at once, and warms the front app when nothing is running.
     func tellHearing(_ on:Bool){
         guard let input,process?.isRunning==true,defaults.bool(forKey:"allowComputerUseApps"),!reviewOnly else{return}
-        let front=NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
+        let front=visibleFront?.localizedName ?? ""
         guard let data=try? JSONSerialization.data(withJSONObject:["hearing":on,"focus":front]) else{return}
         pipe.async {try? input.fileHandleForWriting.write(contentsOf:data+Data([10]))}
         // The hold lasts 12 s at a time. Renew it for as long as the sentence goes on.

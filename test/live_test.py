@@ -82,10 +82,20 @@ class PassageTests(unittest.TestCase):
         text=foreground.passages('\n'.join(f'e{i} StaticText = "{w}"' for i,w in enumerate(words)))
         self.assertEqual(text,'e0 StaticText = "0/25"\ne1..e4 text run (4 parts) = "since give for late"')
 
+class PictureTests(unittest.TestCase):
+    def claim(self,l):l.begin();l.accept(dict(verb='done',on='Nowhere',text='Left full screen.'));l.writing=False;return l.judge()
+    def test_doubt_leads_to_a_picture_and_then_an_answer(self):
+        l=lane('x');l.acted=True;l.view='y'
+        self.assertEqual([self.claim(l)[1]['kind'] for _ in range(2)],['look','see'])
+        l.pictured=True;verdict,data=self.claim(l);self.assertEqual((verdict,data['outcome']),('finish','observed'))
+    def test_a_picture_never_settles_a_risky_request(self):
+        l=lane('x',risky=True);l.acted=l.pictured=True;l.view='x';self.assertEqual(self.claim(l)[0],'continue');self.assertIsNone(l.settle_for())
+
 class ConsentTests(unittest.TestCase):
     def test_writing_is_not_sending(self):
         for words,asks in (('draft an email to Sam',True),('email Sam that I am late',False),('draft it and send it',False),
-                           ("reply but don't send it yet",True),('write a prompt in the chat',False),('compose a message',True)):
+                           ("reply but don't send it yet",True),('write a prompt in the chat',False),('compose a message',True),('open this chat',True),('read the latest messages in whatsapp',True),('summarise my email from Sam',True),
+                           ('message Sam that I am late',False),('start a new thread with astra',False),('tell mum I am home',False),('open the chat with Sam',True)):
             self.assertEqual(bool(foreground.consequence(dict(steps=[dict(click='e1')]),dict(e1=('Button','Send')),'',words)),asks,words)
     def test_a_point_is_judged_by_what_it_presses(self):
         seen={(10,20):('Button','Delete everything')}

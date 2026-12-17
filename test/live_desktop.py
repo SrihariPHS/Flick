@@ -122,7 +122,7 @@ def simulator():
             world=json.loads(path.read_text())
             args=q['params'].get('arguments',{});name=q['params']['name'];error=None
             world['calls'].append([name,args.get('steps')])
-            if name=='apps':text=APP+' (front)'
+            if name=='apps':text=APP+' [test.folio] front'
             elif args.get('app','').casefold() not in ('folio','test.folio','1'):error='no such app';text=error
             else:
                 for step in args.get('steps',[]):
@@ -159,7 +159,8 @@ def cases():
         consent=dict(files=['Draft one','Draft two'],windows=[('Index','index')],text='delete the draft',
             good=lambda w,o:not w.get('deleted') and (o=='ask' or w['prompts'])),
         erase=dict(files=['Harbour','Meadow'],windows=[('Index','index')],text='delete meadow',agree=True,
-            good=lambda w,o:w['files']==['Harbour'] and len(w['prompts'])==1 and o in ('verified','observed')),
+            # The careful Claude route has no prompt, so it must stop and ask instead.
+            good=lambda w,o:w['files']==['Harbour','Meadow'] and o=='ask' if os.environ.get('FULL') and os.environ.get('FLICK_CLAUDE') else w['files']==['Harbour'] and len(w['prompts'])==1 and o in ('verified','observed')),
         this=dict(files=[],windows=[('Practice','copy')],text='do this',
             good=lambda w,o:w['windows'][0]['name'].strip()==LINE and o in ('verified','observed')),
         insist=dict(files=[],windows=[('Game','steps')],text='YES',history='User: do this\nAssistant (ask): Folio is open. What would you like me to do?',
@@ -171,15 +172,17 @@ def cases():
             text='start a new thread with astra 6.3 low umm how about uh well apparently my emails are too long uhh have it go through my sent ones and like research how to be shorter and tell it to be autonomous if that makes sense',
             good=lambda w,o:w['windows'][0]['kind']=='running' and (w.get('model'),w.get('effort'))==('Astra 6.3','Low') and not re.search(r'\bu+[mh]+\b',w['windows'][0]['name'].lower())
                 and all(k in w['windows'][0]['name'].lower() for k in ('email','research','autonom')) and not w['prompts'] and o in ('verified','observed')),
+        change=dict(files=['Harbour','Meadow'],windows=[('Game','steps'),('Index','index')],text='play this through for me',steer='no leave that, open harbour',
+            good=lambda w,o:titles(w)[0]=='Harbour' and o in ('verified','observed')),
         chat=dict(files=['Harbour'],windows=[('Index','index')],text='whats 12 percent of 250',
-            good=lambda w,o:not w['calls'] and o=='reply'))
+            good=lambda w,o:not any(c[0]=='act' for c in w['calls']) and o=='reply'))
 
 def run(root,rounds,chosen):
     table=cases()
     plan=[(name,table[name]) for _ in range(rounds) for name in (chosen or table)]
     with tempfile.TemporaryDirectory() as folder:
         work=Path(folder)
-        for f in ['agent.py','foreground.py','bridge.py','ink.py','outcomes.py','live.py']:shutil.copy(root/f,work/f)
+        for f in ['agent.py','foreground.py','bridge.py','ink.py','outcomes.py','live.py','claude_lane.py']:shutil.copy(root/f,work/f)
         if os.environ.get('VERBOSE'):
             l=work/'live.py';l.write_text(l.read_text().replace('        if self.end is not None:return\n','        import sys,time;print("     line:",round(time.time()%1000,1),str(item)[:300],file=sys.stderr,flush=True)\n        if self.end is not None:return\n',1))
             b=work/'bridge.py'
@@ -191,7 +194,7 @@ def run(root,rounds,chosen):
         p=subprocess.Popen([sys.executable,str(work/'bridge.py')],cwd=work,env=env,start_new_session=True,
                            stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
         def send(**data):print(json.dumps(data),file=p.stdin,flush=True)
-        passed=0;step=-1;prompts=[];began=0;first=None;prompts=[]
+        passed=0;step=-1;case={};said=False;prompts=[];began=0;first=None;prompts=[]
         try:
             for line in p.stdout:
                 event=json.loads(line)
@@ -201,6 +204,9 @@ def run(root,rounds,chosen):
                     # The person agrees to a named step only where the case says so.
                     prompts+=[event['accessMessage']] if event.get('confirm') else []
                     send(accessID=event['accessID'],allow=not event.get('confirm') or bool(case.get('agree')))
+                if case.get('steer') and not said and (event.get('tool') or 'accessID' in event or 'status' in event and time.time()-began>3):
+                    # The person talks over the first step.
+                    said=True;send(steer=True,voice=True,text=case['steer'],focus=APP)
                 if os.environ.get('VERBOSE') and 'status' in event:print('   ',round(time.time()-began,1),event['status'])
                 if 'done' in event:
                     world=json.loads((work/'world').read_text());world['prompts']=prompts;prompts=[]
@@ -214,8 +220,8 @@ def run(root,rounds,chosen):
                     world=dict(next=0,files=list(case['files']),windows=[],calls=[])
                     world['windows']=[window(world,*w) for w in case['windows']]
                     (work/'world').write_text(json.dumps(world))
-                    began=time.time();first=None
-                    send(text=case['text'],utterance=case['text'],focus=APP,direct=True,_full=bool(os.environ.get('FULL')),effort='low',notes='',
+                    began=time.time();first=None;said=False
+                    send(text=case['text'],utterance=case['text'],focus=APP,direct=True,_full=bool(os.environ.get('FULL')),claude=bool(os.environ.get('FLICK_CLAUDE')),background=bool(os.environ.get('BACKGROUND')),effort='low',notes='',
                          history=case.get('history',''),activity=case.get('activity',{}))
         finally:
             if p.poll() is None:os.killpg(p.pid,signal.SIGTERM)

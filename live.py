@@ -14,7 +14,7 @@ SHAPE=dict(type='object',additionalProperties=False,required=['do'],properties=d
     type='object',additionalProperties=False,required=['verb','on','text'],
     properties=dict(verb=dict(type='string',enum=VERBS),on=dict(type='string'),text=dict(type='string'))))))
 
-RULES='''You are Flick, an autonomous Mac agent on a live call. You already control this Mac. Your reply is a list of commands, and the Mac carries out each one the instant you finish writing it, while you write the next. That reply is your only tool and it always works. exec, wait, request_user_input and every other function are switched off and only waste the user's time, so never call one. Never reason in prose and never say you lack access. Put the first useful command first. Leave unused fields as "".
+RULES='''You are Flick, an autonomous Mac agent on a live call. You already control this Mac. Your reply is a list of commands, and the Mac carries out each one the instant you finish writing it, while you write the next. That reply is your only tool. Commands can fail. Check their results. exec, wait, request_user_input and every other function are switched off and only waste the user's time, so never call one. Never reason in prose and never say you lack access. Put the first useful command first. Leave unused fields as "".
 
 verb    on / text
 app     text: open or switch to this app. Needed only to change app
@@ -48,11 +48,17 @@ Examples
 {"do":[{"verb":"menu","on":"","text":"Window > Plum"},{"verb":"look","on":"","text":""}]}
 
 How to work
+- Preserve every distinct goal and negative constraint. Collapse repeated launch words. Zoom out of a page or browser window means cmd+-, never full screen. Finish actions on the source window before switching apps.
+- For "open this chat", identify the contact from the original selection or pointed row before switching. Match one conversation, verify its header, and stop without typing a message. If the identity is missing or ambiguous, open the requested app and ask which chat. Never guess a contact or reuse an old control ID after switching apps.
 - Act on the supplied read straight away. Look only after something changed that you need to see.
 - Act, do not converse. "do this", "go on" and the like, with nothing singled out, mean complete what the window in front asks the user to do: the form, exercise, question, dialog or draft it shows. A short, messy or misspelled instruction means finish the whole activity in front, through to its end state. Speech rambles: drop fillers, keep every real requirement. Frustration or agreement ("yes") means carry on with the unfinished work now.
 - Write every step you are sure of in one go, then done or gone. When a step opens something you have not seen, look after it and continue from the read.
 - The content to enter comes from the screen, never from the words of the command. Type a whole passage in one type command, exactly as shown. A text run lists consecutive words of one passage.
 - Pressing one thing is finished once the press ran, even when nothing readable changes. Then use done with "" and say what you pressed.
+- To leave a full screen video press escape. To leave a full screen window press ctrl+cmd+f. Neither is closing or minimizing it.
+- Asked to read, check or summarise more than is shown: scroll back and look, several times if needed, then say what you found from everything you read. Do not stop because the first read is short.
+- The newest thing the user said comes first. If it is a separate request, do it right away, then finish what is still wanted from before. Never hold it back for an earlier step that will not work.
+- If the app has no window, or the content is in another app that is open, switch to the app that has it.
 - Work that comes in rounds: do the visible round, look, and continue until the end state.
 - this, that, it, here and unnamed things mean what the user is pointing at: selected text, then the control under the pointer, then the window or dialog in front, whichever fits the verb. Close means the window. Act on exactly that spot when one thing is singled out.
 - The first window listed is in front. Windows can look identical. Closing one leaves the other, which looks the same, and that is success. Lines starting with # change report what really happened. Never repeat a step they show as done.
@@ -158,6 +164,8 @@ class Live:
         self.seen=[]
         self.copied=False
         self.shut=False         # a window closed, so steps written for it are void
+        self.doubts=0           # claims the read could not back up
+        self.pictured=False     # the model has just seen a picture of the screen
         self.changes=[]         # what the host measured happening to the windows
 
     def stuck(self,data):
@@ -271,10 +279,13 @@ class Live:
         if kind=='hard' and not self.acted:return 'hard',None
         if kind=='say':
             # Words after acting are a reply, never proof that the work is done.
-            if self.acted and self.ran:return 'continue',self.report('Check this read. If the request is finished, reply only with done. If not, finish it.')
+            if self.acted and self.ran and not self.question:return 'continue',self.report('Check this read. If the request is finished, reply only with done. If not, finish it.')
             if not self.acted and not self.question and 'ask' not in self.nudged:
                 self.nudged.add('ask')
                 return 'continue',self.report(self.INSIST+' Start with the command that does it. Only speech that was plainly not meant for you gets a short say.')
+            if self.acted and not self.question and 'say' not in self.nudged:
+                self.nudged.add('say')
+                return 'continue',self.report('Never stop part way or wait to be told to go on. If anything asked for is unfinished, finish it now. If it is all finished, reply only with done.')
             return 'finish',dict(outcome='reply',done=value)
         if kind=='ask':
             if 'ask' not in self.nudged and not self.risky:
@@ -294,11 +305,15 @@ class Live:
             # It read this screen, then called it finished. Proof it names must at least be there.
             # A name that was there at the start and has since gone is that result too, as after a delete.
             if not self.ran and self.acted and self.fresh(proof):return 'finish',dict(outcome='verified',done=said)
+            if self.pictured and self.acted and not self.ran and not self.risky:
+                return 'finish',dict(outcome='observed',done=said)
             if not self.acted and 'act' not in self.nudged:
                 self.nudged.add('act')
                 return 'continue',self.report('Nothing has run yet, so nothing has changed. Do it now, or use say if this only needed an answer.')
+            # Text did not settle it, so the next look includes a picture.
+            self.doubts+=1
             return 'continue',self.report('Check this read. If the request is finished, reply only with done. If not, finish it.' if not proof else
-                ('I could not confirm the end of ' if proof[0]=='gone' else 'I could not confirm ')+json.dumps(proof[1],ensure_ascii=False)+'. Check this read. If the request is finished anyway, reply only with done. If not, finish it another way.')
+                ('I could not confirm the end of ' if proof[0]=='gone' else 'I could not confirm ')+json.dumps(proof[1],ensure_ascii=False)+'. Check this read. If the request is finished anyway, reply only with done. If not, finish it another way.','see' if self.doubts>1 and not self.risky else 'look')
         if kind in ('look','see'):return 'continue',self.report('',kind,value)
         return 'continue',self.report('Continue.')
 
@@ -309,6 +324,11 @@ class Live:
         if proven(('gone',text),self.before,self.view,self.changes):return True
         there=count(self.view,' '.join(flat(text).split()[:8]))
         return not self.risky and bool(there if word!='gone' else not there)
+
+    def settle_for(self):
+        """Stuck after acting on something harmless: say what was done instead of starting over."""
+        if self.acted and not self.risky and not self.halt and self.end and self.end[0]=='done':
+            return dict(outcome='reported',done=(self.end[1][0] or 'Done.'))
 
     def report(self,note,kind='look',app=''):
         return dict(note='\n'.join(filter(None,(note,*self.changes[-3:]))),kind=kind,app=app or self.app,ran=self.ran)

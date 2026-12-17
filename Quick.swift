@@ -26,7 +26,36 @@ enum Quick:Equatable {
         guard let hit=keys.first(where:{matches(t,"^(?:"+$0.0+")$")}) else{return nil}
         return .gesture(hit.1,"key:"+hit.2)
     }
-    /// Page navigation keys mean something else outside these apps, so the model decides there.
+    // Parse the entire request before dispatch. An unfinished tail (such as
+    // "to this chat") needs the original selection and goes to computer use.
+    static func chain(_ text:String, browser:Bool, host:()->String?, resolve:(String)->String? = Quick.bundle)->[Quick]? {
+        let words=clean(text.lowercased()).replacingOccurrences(of:"’",with:"'")
+            .split(whereSeparator:{!$0.isLetter && !$0.isNumber && $0 != "'"}).joined(separator:" ")
+        let parts=words.replacingOccurrences(of:#" (?:and then|and|then|also) (?=open |launch |also open )"#,with:"|",options:.regularExpression)
+            .components(separatedBy:"|")
+        guard parts.count<=5 else{return nil}
+        var actions=[Quick](),lastID:String?
+        for (i,part) in parts.enumerated() {
+            if i==0,part.hasPrefix("zoom ") {
+                guard browser,let m=part.wholeMatch(of:#/zoom (in|out)(?: (?:of |on )?(?:(?:this|the|my|your) )?(?:window|page|tab))?(?: (?:of |on )?(?:(?:this|the|your|my) )?([a-z0-9]+(?: [a-z0-9]+)?)(?: window| tab| page)?)?(?: (?:don't|dont|do not) make (?:it|this|that) full ?screen)?/#) else{return nil}
+                if let site=m.2 {
+                    let name=String(site).replacingOccurrences(of:#" (window|tab|page)$"#,with:"",options:.regularExpression)
+                    guard let expected=sites[name],sameHost(host(),expected) else{return nil}
+                }
+                actions.append(m.1=="in" ? .gesture("Zoomed in","key:cmd+="):.gesture("Zoomed out","key:cmd+-"))
+            } else if i==0, matches(part,#"^(?:exit|leave|get out of|take (?:it|this|this window) out of) full ?screen(?: mode)?$"#) {
+                actions.append(.fullscreen(false))
+            } else {
+                guard parts.count>1,let m=part.wholeMatch(of:#/(?:also )?(?:open|launch) (.+)/#) else{return nil}
+                let name=String(m.1)
+                guard let id=resolve(name) else{return nil}
+                if lastID != id {actions.append(.open(name))}
+                lastID=id
+            }
+        }
+        return actions.isEmpty ? nil:actions
+    }
+    /// Page navigation keys mean something else outside browsers.
     static func gestureFits(_ action:Quick,_ bundle:String?)->Bool {
         guard case .gesture(_,let step)=action else{return false}
         let browser=["com.apple.Safari","com.google.Chrome","company.thebrowser.Browser","com.microsoft.edgemac","com.brave.Browser","org.mozilla.firefox"].contains(bundle ?? "")
@@ -209,6 +238,13 @@ extension Agent {
             lastGesture=action;lastGestureAt=Date()
             return enqueueQuick([action],text)
         }
+        if defaults.bool(forKey:"allowComputerUseApps"),let front=NSWorkspace.shared.frontmostApplication,
+           let actions=Quick.chain(text,browser:Self.webHandlers.contains(front.bundleIdentifier ?? "") && AXIsProcessTrusted(),
+                                   host:{DestinationMemory.activeHost(front)}),front.isActive {
+            warmLaunches(actions)
+            activity=["goal":text,"target":front.localizedName ?? "","outcome":"pending"]
+            return enqueueQuick(actions,text)
+        }
         if conversation,let pair=spokenLaunch(command) {
             activity=["goal":text,"target":pair.1.host ?? "","outcome":"pending"]
             return enqueueQuick([.site(pair.0,pair.1)],text)
@@ -369,10 +405,13 @@ extension Agent {
             let result=label+(desired ? " in full screen":" out of full screen")
             if before==desired {proceed(result);return}
             guard AXUIElementSetAttributeValue(window,"AXFullScreen" as CFString,desired ? kCFBooleanTrue:kCFBooleanFalse) == .success else{block("Couldn’t change full screen for "+label);return}
-            DispatchQueue.main.asyncAfter(deadline:.now()+0.95) {
+            func verifySpace(_ remaining:Int) {
                 guard self.quickID==id else{return}
-                if state()==desired {proceed(result)} else {block("Couldn’t confirm full screen for "+label)}
+                if state()==desired {proceed(result);return}
+                guard remaining>0 else{block("Couldn’t confirm full screen for "+label);return}
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.08){verifySpace(remaining-1)}
             }
+            verifySpace(24)
         case .tile(let side):
             guard let app=ws.frontmostApplication,app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
                   quickTarget==nil || quickTarget==app.bundleIdentifier else{block("Cannot identify the window to resize.");return}
@@ -656,6 +695,20 @@ extension Quick {
     }
 }
 extension Agent {
+    // Start independent cold apps together. Only the normal queue brings
+    // windows forward, in spoken order. Never speculate past a UI operation.
+    func warmLaunches(_ actions:[Quick]) {
+        guard actions.count>1,actions.allSatisfy({if case .open = $0 {return true};return false}) else{return}
+        var seen=Set<String>()
+        for case .open(let name) in actions.dropFirst() {
+            guard let bundle=Quick.bundle(name),seen.insert(bundle).inserted,
+                  NSRunningApplication.runningApplications(withBundleIdentifier:bundle).isEmpty,
+                  let url=NSWorkspace.shared.urlForApplication(withBundleIdentifier:bundle) else{continue}
+            let config=NSWorkspace.OpenConfiguration()
+            config.activates=false
+            NSWorkspace.shared.openApplication(at:url,configuration:config){_,_ in }
+        }
+    }
     func prepareLaunches(_ actions:[Quick]){
         let token=quickID
         for case .open(let name) in actions {
@@ -1090,13 +1143,23 @@ extension Quick {
 extension Quick {
     // Keep the installed catalogue on device. Only send aliases for matching
     // bundles to the local bridge, never the entire inventory to the provider.
+    static let ordinaryAppWords:Set<String>=["messages","notes","photos","mail","music","calendar","reminders","contacts","maps","books","files","pages","numbers","preview","shortcuts","home","news","weather","stocks","settings","zoom"]
+    static func appMention(_ name:String,in words:String)->Bool {
+        guard ordinaryAppWords.contains(name) else{return true}
+        let escaped=NSRegularExpression.escapedPattern(for:name)
+        return matches(words,#" (?:open|launch|quit|close|activate|switch to|go to|bring up|in|into|from|using|on|to|via|with) (?:the |apple )?"#+escaped+#" (?!in |out )"#)
+            || words.contains(" "+name+" app ")
+    }
+    static let appIndex=installed.merging(ids){_,id in id}
+    static let appNames=appIndex.keys.sorted{$0.count>$1.count}
     static func namedApps(_ text:String)->Set<String> {
         var words=" "+text.lowercased().split{!$0.isLetter && !$0.isNumber}.joined(separator:" ")+" "
-        let index=installed.merging(ids){_,id in id}
+        let original=words
+        let index=appIndex
         var found=Set<String>()
-        for name in index.keys.sorted(by:{$0.count>$1.count}) where name.count>1 {
+        for name in appNames where name.count>1 {
             let term=" "+name+" "
-            if words.contains(term),let bundle=index[name] {
+            if words.contains(term),appMention(name,in:original),let bundle=index[name] {
                 found.insert(bundle)
                 words=words.replacingOccurrences(of:term,with:" ")
             }
@@ -1105,6 +1168,6 @@ extension Quick {
     }
     static func aliases(in text:String)->[String:String] {
         let matches=namedApps(text)
-        return installed.merging(ids){_,id in id}.filter{matches.contains($0.value)}
+        return appIndex.filter{matches.contains($0.value)}
     }
 }

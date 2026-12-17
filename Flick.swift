@@ -7,13 +7,49 @@ import AVFoundation
 let levels = ["low","medium","high","xhigh","max"]
 let names = ["Low","Medium","High","Extra high","Max"]
 let defaults = UserDefaults.standard
+/// What the bridge runs when nothing is chosen here. Keep in step with bridge.py.
+let standardClaude=false
+let standardModel:(id:String,fast:Bool)=("",false)
+struct Model:Identifiable,Hashable {
+    static let claude=[Model(id:"sonnet",name:"Sonnet",about:"Quick to start and strong at using the screen."),
+                       Model(id:"opus",name:"Opus",about:"Best for hard, long tasks. Slower."),
+                       Model(id:"haiku",name:"Haiku",about:"Lightest. For simple steps.")]
+    let id:String,name:String,about:String
+    /// The models this Codex sign-in offers, as the CLI last saved them.
+    static func offered()->[Model] {
+        let url=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/models_cache.json")
+        guard let data=try? Data(contentsOf:url),let root=try? JSONSerialization.jsonObject(with:data) as? [String:Any],let rows=root["models"] as? [[String:Any]] else{return []}
+        return rows.filter{$0["visibility"] as? String=="list"}.compactMap{row in
+            guard let id=row["slug"] as? String else{return nil}
+            return Model(id:id,name:short(id),about:row["description"] as? String ?? "")
+        }
+    }
+    static func short(_ id:String)->String {
+        id.replacingOccurrences(of:"gpt-",with:"").split(separator:"-").map{$0.first?.isNumber==true ? String($0):$0.capitalized}.joined(separator:" ")
+    }
+}
 class Panel:NSPanel { override var canBecomeKey:Bool { true } }
 class Agent:ObservableObject {
     @Published var draft=""; @Published var answer=""; @Published var question=""; @Published var status=""; @Published var focus=""
     @Published var busy=false; @Published var listening=false; @Published var ready=false; @Published var settings=false
     @Published var effort=defaults.double(forKey:"effort") { didSet { defaults.set(effort,forKey:"effort") } }
     @Published var notes=defaults.string(forKey:"notes") ?? "" { didSet { defaults.set(notes,forKey:"notes") } }
-    @Published var claude=false
+    @Published var claude=defaults.object(forKey:"claude") as? Bool ?? standardClaude {didSet{defaults.set(claude,forKey:"claude")}}
+    @Published var claudeModel=defaults.string(forKey:"claudeModel") ?? "sonnet" {didSet{defaults.set(claudeModel,forKey:"claudeModel")}}
+    /// Empty and nil mean "whatever Flick or models.json is set to".
+    @Published var model=defaults.string(forKey:"model") ?? "" {didSet{defaults.set(model,forKey:"model")}}
+    @Published var fast=defaults.object(forKey:"fast") as? Bool {didSet{defaults.set(fast,forKey:"fast")}}
+    @Published var offered=Model.offered()
+    var fileModel:[String:String] {
+        let url=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Flick/models.json")
+        return (try? Data(contentsOf:url)).flatMap{try? JSONDecoder().decode([String:String].self,from:$0)} ?? ["model":standardModel.id,"serviceTier":standardModel.fast ? "priority":""]
+    }
+    var runningModel:String {model.isEmpty ? fileModel["model"] ?? "":model}
+    var runningFast:Bool {fast ?? (fileModel["serviceTier"]=="priority")}
+    var engineName:String {
+        if claude {return (Model.claude.first{$0.id==claudeModel}?.name ?? "Claude")+" · "+names[Int(effort)]}
+        return (runningModel.isEmpty ? "Codex":Model.short(runningModel))+(runningFast ? " · Fast · ":" · ")+names[Int(effort)]
+    }
     @Published var ticket=0
     @Published var conversation=false
     @Published var preparing=false
@@ -96,7 +132,8 @@ class Agent:ObservableObject {
     @Published var excerpt=""
     @Published var hint=""
     @Published var attachmentName=""
-    @Published var accessMessage=""
+    @Published var accessMessage="" {didSet{if !accessMessage.isEmpty && oldValue.isEmpty {accessShown=Date()}}}
+    var accessShown=Date.distantPast
     var accessID:Any?
     @Published var backgroundTurn=false
     private var inkAllowed=false
@@ -168,6 +205,9 @@ class Agent:ObservableObject {
         p.executableURL=URL(fileURLWithPath:"/usr/bin/python3")
         p.arguments=[Bundle.main.path(forResource:"bridge",ofType:"py")!]
         p.environment=["PATH":home+"/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin","HOME":home,"USER":NSUserName(),"LANG":"en_US.UTF-8","TMPDIR":NSTemporaryDirectory()]
+        if claude {p.environment?["FLICK_CLAUDE"]=claudeModel;p.environment?["FLICK_EFFORT"]=levels[Int(effort)]}
+        if !model.isEmpty {p.environment?["FLICK_MODEL"]=model}
+        if let fast {p.environment?["FLICK_TIER"]=fast ? "priority":"default"}
         p.standardInput=i;p.standardOutput=o;p.standardError=FileHandle.nullDevice
         do {try p.run()} catch {answer=error.localizedDescription;return}
         DispatchQueue.global().async {
@@ -270,7 +310,7 @@ class Agent:ObservableObject {
         unread=false;outcome="";failed=false;settings=false;question=text.isEmpty ? attachmentName:text;draft="";answer="";busy=true;status="Thinking"
         expectProgress()
         backgroundTurn=Quick.backgroundRequested(text)
-        let foreground=NSWorkspace.shared.frontmostApplication?.localizedName ?? focus
+        let foreground=visibleFront?.localizedName ?? focus
         inkAllowed = foreground=="Freeform" && !backgroundTurn && !reviewOnly && !hasContext && pinned.isEmpty && AXIsProcessTrusted() && defaults.bool(forKey:"allowComputerUseApps")
         let chosen=Set(selectedFacts.map(\.id))
         let obj:[String:Any]=["utterance":text,"points":points,"applications":Quick.aliases(in:text),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":Quick.backgroundRequested(text),"activity":activity,"candidates":candidates,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"canDraw":inkAllowed,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText,"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history]
@@ -337,12 +377,33 @@ struct Bar:View {
                 VStack(alignment:.leading,spacing:9){
                     Picker("Agent",selection:$a.claude){
                         Text("Codex").tag(false)
-                        Text("Claude · cu-core").tag(true)
+                        Text("Claude").tag(true)
                     }.pickerStyle(.segmented).disabled(a.busy || a.hasContext).onChange(of:a.claude){_,_ in a.recall();a.boot()}
-                    if !a.claude {
-                        HStack{ Text("Thinking");Slider(value:$a.effort,in:0...4,step:1);Text(names[Int(a.effort)]).frame(width:74,alignment:.trailing)}
+                    if a.claude {
+                        HStack(spacing:10){
+                            Text("Model")
+                            Picker("Model",selection:Binding(get:{a.claudeModel},set:{a.claudeModel=$0;a.boot()})){
+                                ForEach(Model.claude){Text($0.name).tag($0.id)}
+                            }.labelsHidden().pickerStyle(.segmented).accessibilityLabel("Model")
+                        }.disabled(a.busy || a.conversation)
+                        Text((Model.claude.first{$0.id==a.claudeModel}?.about ?? "")+" Uses your Claude plan.").foregroundStyle(.secondary).font(.caption)
+                    } else {
+                        HStack(spacing:10){
+                            Text("Model")
+                            Picker("Model",selection:Binding(get:{a.runningModel},set:{a.model=$0;a.boot()})){
+                                if !a.offered.contains(where:{$0.id==a.runningModel}) {Text(a.runningModel.isEmpty ? "Codex default":Model.short(a.runningModel)).tag(a.runningModel)}
+                                ForEach(a.offered){Text($0.name).tag($0.id)}
+                            }.labelsHidden().pickerStyle(.menu).fixedSize().accessibilityLabel("Model")
+                            Spacer(minLength:8)
+                            Picker("Speed",selection:Binding(get:{a.runningFast},set:{a.fast=$0;a.boot()})){
+                                Text("Normal").tag(false);Text("Fast").tag(true)
+                            }.labelsHidden().pickerStyle(.segmented).frame(width:150,alignment:.trailing).accessibilityLabel("Speed")
+                        }.disabled(a.busy || a.conversation)
+                        Text((a.offered.first{$0.id==a.runningModel}?.about ?? "Uses your Codex default.")+(a.runningFast ? " Fast can use more of your allowance.":"")).foregroundStyle(.secondary).font(.caption).lineLimit(2).fixedSize(horizontal:false,vertical:true)
                     }
-                    if !a.claude {Toggle("Allow Codex to use all apps",isOn:$allowApps).toggleStyle(.switch).controlSize(.small)}
+                    HStack{ Text("Thinking");Slider(value:$a.effort,in:0...4,step:1);Text(names[Int(a.effort)]).frame(width:74,alignment:.trailing)}
+                        .onChange(of:a.effort){_,_ in if a.claude && !a.busy {a.boot()}}
+                    Toggle("Allow Flick to use all apps",isOn:$allowApps).toggleStyle(.switch).controlSize(.small)
                     Toggle("Move aside while working",isOn:$a.autoTuck).toggleStyle(.switch).controlSize(.small)
                     Text("Talk  ⌘.   ·   Parakeet \(a.largeSpeech ? "0.6B":"110M")   ·   Pause to send").foregroundStyle(.secondary).font(.caption)
                     Toggle("Remember recent chat on this Mac",isOn:$a.remember).disabled(a.privateMode).toggleStyle(.switch).controlSize(.small)
@@ -392,7 +453,7 @@ struct Bar:View {
                     Button("Add clipboard"){a.clipboard()}
                     Button("Include active app"){if let name=NSWorkspace.shared.frontmostApplication?.localizedName {a.draft+=" [App: "+name+"]"}}
                 } label:{Image(systemName:a.busy ? "plus.circle":"paperclip").font(.system(size:22,weight:.medium)).foregroundStyle(.tint).symbolEffect(.pulse,isActive:(a.busy) && !reduce).frame(width:25,height:32)}.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().disabled(a.pending).help("Add context").accessibilityLabel("Add context")
-                TextField(a.busy ? (a.claude ? "Draft a follow-up…" : "Add context or redirect…") : a.listening ? "Listening… pause to send" : "Ask or do something…",text:$a.draft,axis:.vertical).lineLimit(1...4).font(.system(size:19)).textFieldStyle(.plain).focused($typing)
+                TextField(a.busy ? "Add context or redirect…" : a.listening ? "Listening… pause to send" : "Ask or do something…",text:$a.draft,axis:.vertical).lineLimit(1...4).font(.system(size:19)).textFieldStyle(.plain).focused($typing)
                     .onKeyPress(keys:[.return]){key in if key.modifiers.contains(.shift){return .ignored};a.submit();return .handled}
                 .disabled(a.pending)
                 if a.busy {
@@ -411,9 +472,9 @@ struct Bar:View {
                 Circle().fill(a.failed ? Color.orange : a.listening ? Color.green : a.busy ? Color.accentColor : Color.secondary).frame(width:6,height:6)
                 Text(a.phase).lineLimit(1).layoutPriority(1)
                 Spacer()
-                Button {if !a.settings {oldNotes=a.notes};a.settings.toggle();if !a.settings {if oldNotes != a.notes {a.boot()};typing=true}} label:{
+                Button {if !a.settings {oldNotes=a.notes;a.offered=Model.offered()};a.settings.toggle();if !a.settings {if oldNotes != a.notes {a.boot()};typing=true}} label:{
                     HStack(spacing:6){
-                        Text(a.settings ? "Done" : !a.ready ? "Connecting…" : a.claude ? "Claude · cu-core" : "Codex · "+names[Int(a.effort)])
+                        Text(a.settings ? "Done" : !a.ready ? "Connecting…" : a.engineName)
                         Image(systemName:a.settings ? "checkmark":"slider.horizontal.3")
                     }.frame(height:21)
                 }.disabled(a.busy || a.conversation).help("Model, thinking and memory")
@@ -453,7 +514,7 @@ struct Bar:View {
             }
         }
         .onChange(of:a.draft.isEmpty){_,empty in
-            if !empty && controller.shown && !a.claude && !a.busy && !a.paused && a.ready && a.input==nil {a.boot(connect:true)}
+            if !empty && controller.shown && !a.busy && !a.paused && a.ready && a.input==nil {a.boot(connect:true)}
         }
         .onAppear{typing=true}.onChange(of:a.ticket){_,_ in typing=true}
     }
@@ -642,7 +703,7 @@ class Controller:NSObject,NSApplicationDelegate {
     func refreshActivity(){
         if a.busy && a.yieldControl && inputMonitor==nil {
         inputMonitor=NSEvent.addGlobalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown,.keyDown]){e in
-            guard self.a.yieldControl,self.a.busy,!self.shown,Date().timeIntervalSince(self.a.lastTool)<15 else{return}
+            guard self.a.yieldControl,self.a.busy,!self.a.backgroundTurn,!self.shown,Date().timeIntervalSince(self.a.lastTool)<15 else{return}
             if e.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID)==0 {self.a.pauseWork()}
         }
         } else if !a.busy || !a.yieldControl {
@@ -678,7 +739,7 @@ class Controller:NSObject,NSApplicationDelegate {
     }
     func captureFocus(){
         a.pointer=CGEvent(source:nil)?.location ?? .zero;a.pointerEnd = .zero
-        let front=NSWorkspace.shared.frontmostApplication
+        let front=a.visibleFront
         a.icon=front?.icon;a.focus=front?.localizedName ?? "Mac"
     }
     func keepComposerVisible(){
@@ -711,7 +772,7 @@ class Controller:NSObject,NSApplicationDelegate {
         dismissActivity();panel.ignoresMouseEvents=false
         shown=true;syncEscape();lastPhase=""
         // Warm the local provider and tool connection while the user composes.
-        if !a.busy && !a.paused && a.ready && a.input==nil && !a.claude {a.boot(connect:true)}
+        if !a.busy && !a.paused && a.ready && a.input==nil {a.boot(connect:true)}
         if !a.busy && !a.conversation && !a.paused {captureFocus()}
         placeComposer()
         panel.makeKeyAndOrderFront(nil);a.ticket+=1

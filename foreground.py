@@ -24,7 +24,10 @@ LOSS=re.compile(PREFIX+r"(?:delete|erase|remove|uninstall|discard|don[’']t sav
                 r"empty .{0,20}\b(?:trash|bin)\b|pay|buy|purchase|place (?:your )?order|transfer)\b")
 REACH=re.compile(PREFIX+r"(?:send|submit|publish|post)\b")
 # The user's own words already authorise sending when they asked for it.
-ASKED=re.compile(r"(?i)\b(?:message|text|e-?mail|reply|respond|tell|ask|thread|chat|prompt)\b")
+# Only as something to do: "message Sam", "start a new chat". A chat, message or
+# email that is merely named ("open this chat", "read my messages") is not.
+ASKED=re.compile(r"(?i)(?<!this )(?<!that )(?<!the )(?<!my )(?<!an )(?<!a )(?<!your )(?<!last )(?<!new )(?<!open )(?<!read )(?<!of )\b(?:message|text|e-?mail|tell|ask)\s+(?!chat|thread|app|from|window|list|box|field|on\b|in\b|is\b|and\b|that\b|it\b)\w"
+                 r"|\b(?:reply|respond)\b|\b(?:start|begin|create|make|launch|kick off)\b.{0,30}\b(?:thread|chat|agent)\b|\bprompt\b")
 SENDING=re.compile(r"(?i)\b(?:send|submit|publish|post)(?:ing)?\b")
 WITHHELD=re.compile(r"(?i)\b(?:don[’']?t|do not|not|never|without|before|no)\s+(?:\w+\s+){0,2}?(?:send|submit|publish|post)(?:ing)?\b")
 WRITING=re.compile(r"(?i)\b(?:draft|compose|prepare|write)\b")
@@ -193,6 +196,59 @@ def selection_error(request):
     return dict(jsonrpc='2.0',id=request['id'],result=dict(isError=True,content=[
         dict(type='text',text='No selection made. Inspect fresh state and choose a visible StaticText ID inside a Cell. Use selectRow as a single step.')]))
 
+def behind(request,call,windows,held=lambda:False):
+    """Work in an app that stays behind the user's own. Nothing is brought forward.
+
+    The controls reach a background app by element, menu or key. A screen point
+    would land on whatever covers it, so points are refused here.
+    """
+    params=request['params'];name=params['name'];args=params.get('arguments',{});app=args.get('app')
+    def read():return call(dict(request,params=dict(name='state',arguments=dict(app=app))))
+    def adopt(reply,note=''):
+        if failed(reply):return reply
+        text=state_text(reply);before,after=windows.get((app,'titles')),window_titles(text)
+        windows[app,'titles']=after
+        change=window_change(before,after,before[:1]!=after[:1]) if before is not None else ''
+        note='\n'.join(filter(None,(note,change)))
+        return message(request,note+'\nFresh state:\n'+text) if note else reply
+    if name=='open':
+        reply=call(dict(request,params=dict(params,arguments=dict(args,behind=True))))
+        if failed(reply) and UNRESOLVED.search(state_text(reply)):
+            return message(request,'Nothing opened. '+state_text(reply)+' Use apps or the full application name.')
+        if not failed(reply):windows[app,'titles']=window_titles(state_text(reply))
+        return reply
+    if name!='act':
+        reply=call(request)
+        if name=='state' and not failed(reply) and not args.get('find') and not args.get('menu'):
+            windows[app,'titles']=window_titles(state_text(reply))
+        return reply
+    steps=args.get('steps')
+    if not isinstance(steps,list) or not steps:return call(request)
+    if (app,'titles') not in windows:
+        first=read()
+        if not failed(first):windows[app,'titles']=window_titles(state_text(first))
+    total,notes=len(steps),[]
+    for i,step in enumerate(steps):
+        if i and held():return adopt(read(),f'{i} of {total} steps ran, then the user started speaking. The rest did not run yet.')
+        if isinstance(step,dict) and ('focus' in step or any(isinstance(step.get(k),list) for k in ('click','scroll','drag'))):
+            return adopt(read(),f'{i} of {total} steps ran. Step {i+1} could not run: the app stays in the background, where only control IDs, labels, menus and keys work. It had no effect.')
+        if isinstance(step,dict) and 'selectRow' in step:
+            cell=row_cells(state_text(read())).get(step['selectRow'])
+            if not cell:return selection_error(request)
+            step=dict(click=cell)
+        reply=call(dict(request,params=dict(params,arguments=dict(args,steps=[step],behind=True))))
+        reason=state_text(reply)
+        if failed(reply):
+            if not UNRESOLVED.search(reason.partition('\n')[0]):return reply
+            return adopt(read(),f'{i} of {total} steps ran. Step {i+1} could not run: '+reason.partition('\n')[0][:200]+'. It had no effect.')
+        if 'ignored that click in the background' in reason:
+            return adopt(read(),f'{i} of {total} steps ran. Step {i+1} could not run: this control ignores clicks while its app is behind. Use its menu, a key or another control. It had no effect.')
+        if i+1<total:
+            now=read()
+            if not failed(now) and window_titles(state_text(now))!=windows.get((app,'titles')):
+                return adopt(now,f'{i+1} of {total} steps ran, then the window changed. The rest did not run. Continue from this state.')
+    return adopt(read())
+
 def dispatch(request, call, background=False, windows=None, held=lambda:False):
     method=request.get("method")
     if method=="tools/list":
@@ -203,9 +259,7 @@ def dispatch(request, call, background=False, windows=None, held=lambda:False):
         return reply
     if method!="tools/call":return call(request)
     if windows is None:windows={}
-    if background:
-        windows.clear()
-        return call(request)
+    if background:return behind(request,call,windows,held)
     params=request["params"]
     name=params["name"]
     args=params.get("arguments",{})
@@ -431,6 +485,16 @@ def observe(req,call,flag):
     if 'error' in reply or reply['result'].get('isError') or guard(app,token)!=token:return {}
     return dict(token=token,text=state_text(annotate(reply)))
 
+UNREAD='unread'
+def needs_agreement(args,seen,view,flag):
+    """The step to hold back on a route that cannot show Flick's own prompt."""
+    with open(flag+'.confirm') as f:words=f.read()
+    if any(isinstance(s,dict) and isinstance(s.get('click'),list) for s in args.get('steps') or []):return 'A click on a bare screen point'
+    for step in args.get('steps') or []:
+        # An ID this guard has not read itself could be any control.
+        if isinstance(step,dict) and any(isinstance(step.get(k),str) and re.match(r'e\d+$',step[k]) and step[k] not in seen for k in ('click','set','selectRow')):return UNREAD
+    return consequence(args,seen,view,words)
+
 def main():
     child=subprocess.Popen([sys.argv[1],"mcp"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
     def output(msg):print(json.dumps(msg),flush=True)
@@ -442,7 +506,7 @@ def main():
             if reply.get("id")==msg["id"] and "method" not in reply:return reply
             output(reply)
         raise EOFError()
-    windows={}
+    windows={};seen={};view=''
     try:
         for line in sys.stdin:
             req=json.loads(line)
@@ -483,6 +547,10 @@ def main():
             elif name and os.path.isfile(flag+".review"):
                 # Read-only inspection must not activate or unminimize another window.
                 result=call(req)
+            elif name=='act' and os.path.isfile(flag+'.confirm') and (held_back:=needs_agreement(req['params'].get('arguments',{}),seen,view,flag)):
+                result=dict(jsonrpc='2.0',id=req['id'],result=dict(isError=True,content=[dict(type='text',text=
+                    'No step ran. Read the app with state first and use the IDs it returns. IDs from anywhere else are not valid here.' if held_back==UNREAD else
+                    f'No step ran. "{held_back}" needs the user to agree first. Stop here and ask them, naming exactly what it affects.')]))
             elif name and os.path.isfile(flag+".prepare") and not preparation_allowed(name,req["params"].get("arguments",{})):
                 result=selection_error(req)
             elif name and name not in ("open","state","screenshot","apps","act","menu"):
@@ -495,14 +563,20 @@ def main():
                 result=dispatch(req,call,os.path.isfile(flag),windows,lambda:os.path.exists(flag+'.hold'))
                 if name and name!='apps' and not failed(result):
                     bind_window(flag,None)
-            if name:annotate(result)
+            if name:
+                annotate(result)
+                if not failed(result):
+                    view=state_text(result) or view
+                    for shown in view.splitlines():
+                        control=CONTROL.match(shown)
+                        if control:seen[control[1]]=(control[2],control[3])
             if name and not refused:
                 body=result.get("result",{})
                 # The audit belongs to this turn. Never persist screenshots or action arguments.
                 snippets=[v.get("text","") for v in body.get("content",[]) if v.get("type")=="text"]
                 unread=any(v.startswith(('All steps ran. Another','Nothing opened.')) for v in snippets)
                 observed=not unread and (name in ("state","apps","open","menu") or
-                          (name=="act" and not os.path.isfile(flag))) and not body.get("isError") and 'error' not in result
+                          name=="act") and not body.get("isError") and 'error' not in result
                 entry=dict(tool=name,failed=bool(body.get('isError') or 'error' in result),observation=bool(observed and snippets),
                            text=observation("\n".join(snippets)) if observed else "")
                 with open(flag+".trace","a") as trace:print(json.dumps(entry),file=trace)

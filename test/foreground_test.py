@@ -25,8 +25,31 @@ class FocusTests(unittest.TestCase):
     def test_exception_does_not_carry_over(self,guard):
         dispatch(self.action,self.call,background=True)
         guard.assert_not_called()
+        before=self.call.call_count
         self.assertTrue(dispatch(self.action,self.call)["result"]["isError"])
-        self.assertEqual(self.call.call_count,1)
+        self.assertEqual(self.call.call_count,before)
+
+    def behind(self,steps,titles=("A",),after=("A",),fail=""):
+        """An app behind the user's. `after` is its windows once a step has run."""
+        acts=[]
+        def call(q):
+            a=q["params"]["arguments"]
+            if q["params"]["name"]=="act":
+                acts.append(a["steps"][0]);return dict(result=dict(isError=bool(fail),content=[dict(type="text",text=fail or "did")]))
+            now=after if acts else titles
+            return dict(result=dict(content=[dict(type="text",text="\n".join(f'# window "{t}"' for t in now))]))
+        with patch("foreground.guard") as guard:
+            reply=dispatch(request("act",steps=steps),call,background=True,windows={})
+            guard.assert_not_called()
+        return acts,reply["result"]["content"][0]["text"]
+    def test_background_never_uses_screen_points_or_takes_the_front(self):
+        for step in ({"click":[10,20]},{"focus":True}):
+            acts,text=self.behind([{"click":"e1"},step]);self.assertEqual(acts,[{"click":"e1"}]);self.assertIn("could not run",text)
+    def test_background_stops_when_its_window_changes(self):
+        acts,text=self.behind([{"key":"cmd+w"},{"type":"x"}],titles=("A","B"),after=("B",))
+        self.assertEqual(len(acts),1);self.assertIn("1 of 2 steps ran, then the window changed",text);self.assertIn("1 window closed",text)
+    def test_background_reports_a_step_that_had_no_effect(self):
+        self.assertIn("It had no effect",self.behind([{"click":"e9"}],fail="step 1 failed: unknown id e9")[1])
 
     def desk(self,*fronts,errors={}):
         """An app whose front window follows the number of mutating steps run."""
