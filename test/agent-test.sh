@@ -8,5 +8,5 @@ sed '/^@main struct FlickApp/,$d;s/UserDefaults.standard/UserDefaults(suiteName:
 sed "s|FileManager.default.homeDirectoryForCurrentUser|URL(fileURLWithPath:\"$work\")|" Recall.swift > "$work/Recall.swift"
 swiftc -swift-version 5 -target arm64-apple-macos26.0 "$work/Copy.swift" "$work/Recall.swift" test/AgentTest.swift Voice.swift Activity.swift Context.swift Companion.swift Quick.swift Ink.swift Parakeet.swift "${flags[@]}" -o "$work/AgentTest"
 swiftc Foreground.swift -o "$work/Foreground"
-cp agent.py bridge.py outcomes.py ink.py foreground.py "$work/"
+cp agent.py live.py bridge.py outcomes.py ink.py foreground.py "$work/"
 "$work/AgentTest" "$@"

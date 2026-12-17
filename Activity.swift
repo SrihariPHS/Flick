@@ -187,3 +187,38 @@ struct CallButtons:View {
         }.font(.system(size:12,weight:.medium))
     }
 }
+
+/// A brief outline on the control Flick is about to use. It never takes clicks or adds a wait.
+final class Aim {
+    static let shared=Aim()
+    private let panel=NSPanel(contentRect:.zero,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:true)
+    private let ring=CAShapeLayer(),halo=CAShapeLayer()
+    private var serial=0
+    private init(){
+        panel.isOpaque=false;panel.backgroundColor = .clear;panel.hasShadow=false;panel.level = .statusBar
+        panel.ignoresMouseEvents=true;panel.hidesOnDeactivate=false
+        panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.transient,.ignoresCycle]
+        let view=NSView();view.wantsLayer=true;panel.contentView=view
+        for (layer,width) in [(halo,5.0),(ring,2.5)] {layer.fillColor=nil;layer.lineWidth=width;view.layer?.addSublayer(layer)}
+    }
+    func show(_ rect:CGRect){
+        guard let primary=NSScreen.screens.first,rect.width>0,rect.height>0,rect.width<1400,rect.height<900 else{return}
+        serial+=1
+        let id=serial,outer=rect.insetBy(dx:-10,dy:-10)
+        panel.setFrame(CGRect(x:outer.minX,y:primary.frame.maxY-outer.maxY,width:outer.width,height:outer.height),display:false)
+        let box=CGRect(origin:.zero,size:outer.size).insetBy(dx:6,dy:6),radius=min(9,box.height/2,box.width/2)
+        let path=CGPath(roundedRect:box,cornerWidth:radius,cornerHeight:radius,transform:nil)
+        CATransaction.begin();CATransaction.setDisableActions(true)
+        let scale=NSScreen.screens.first{$0.frame.intersects(panel.frame)}?.backingScaleFactor ?? 2
+        for layer in [halo,ring] {layer.contentsScale=scale;layer.frame=CGRect(origin:.zero,size:outer.size);layer.path=path}
+        halo.strokeColor=NSColor.white.withAlphaComponent(0.85).cgColor;ring.strokeColor=NSColor.controlAccentColor.cgColor
+        CATransaction.commit()
+        panel.alphaValue=1;panel.orderFrontRegardless()
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.5){[self] in
+            guard serial==id else{return}
+            NSAnimationContext.runAnimationGroup({$0.duration=NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0:0.18;panel.animator().alphaValue=0}){[self] in
+                if serial==id {panel.orderOut(nil)}
+            }
+        }
+    }
+}

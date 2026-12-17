@@ -548,7 +548,24 @@ let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSear
 
 var preferKeyEvents = false  // set while an act runs with the app's window key: real keystrokes then work
 
+/// Never mix keystrokes with the user's own: wait for a short gap in their typing.
+/// If they keep typing, or move to another field meanwhile, the keyboard stays theirs.
+func yieldKeyboard(_ pid: pid_t) throws {
+    guard isFront(pid) else { return }
+    func focus() -> AXUIElement? { attr(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute).map { $0 as! AXUIElement } }
+    func busy() -> Bool { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) < 0.5 }
+    guard busy() else { return }
+    let before = focus(), stop = CACurrentMediaTime() + 3
+    while busy() {
+        if CACurrentMediaTime() > stop { throw CUError("you are typing, so nothing was typed") }
+        Thread.sleep(forTimeInterval: 0.05)
+    }
+    if let before, let now = focus(), !CFEqual(before, now) { throw CUError("the focus moved while you were typing, so nothing was typed") }
+    if !isFront(pid) { throw CUError("another app came to the front, so nothing was typed") }
+}
+
 func typeText(_ string: String, _ pid: pid_t) throws {
+    try yieldKeyboard(pid)
     let focusedEl = attr(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute).map { $0 as! AXUIElement }
     // A path typed into a save panel's name field: save there (typing "/" can't open Go To here).
     if let f = focusedEl, isSaveNameField(f), string.contains("/") { return try savePanelGo(f, string) }
@@ -1644,6 +1661,11 @@ func call(_ tool: String, _ args: [String: Any]) throws -> String {
     case "apps", "ax.apps": return apps()
     case "point": return try pointed(args)
     case "selection": return try selectedText(args)
+    case "where":
+        // The frame of a control from the last read, for showing where a step lands.
+        guard let id = args["id"] as? String, let app = runningApp(args["app"] as? String ?? ""),
+              case .element(let e)? = latest[app.processIdentifier]?.targets[id], let f = frame(e) else { return "" }
+        return "\(Int(f.minX)) \(Int(f.minY)) \(Int(f.width)) \(Int(f.height))"
     case "state", "ax.state": return try state(args)
     case "act": return try act(args)
     case "screenshot", "shot", "screen.shot": return try screenshot(args)

@@ -13,7 +13,7 @@ swiftc Foreground.swift -o "$dest/Resources/Foreground"
 swiftc -O -whole-module-optimization -swift-version 5 engine/main.swift -o "$dest/Resources/cu"
 for tool in Foreground cu; do codesign --force --sign "$sign" "$dest/Resources/$tool"; done
 cp Flick.icns "$dest/Resources/"
-cp agent.py bridge.py outcomes.py ink.py foreground.py "$dest/Resources/"
+cp agent.py live.py bridge.py outcomes.py ink.py foreground.py "$dest/Resources/"
 cat > "$dest/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>

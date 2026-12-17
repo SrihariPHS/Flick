@@ -434,8 +434,8 @@ extension Agent {
     func deliver(_ text:String){
         guard !text.isEmpty else{return}
         if !busy && !paused {let point=pointer;controller.captureFocus();pointer=point}
-        let movingBack=matches(normalized(text),#"^(?:please )?send (?:[a-z0-9 ]{1,40}) (?:to (?:the )?)?(?:back|background)$"#)
-        if (!movingBack && matches(text,#"\b(send|submit|publish|post|purchase|pay|buy|delete|erase|transfer|checkout|order|book a|change my password)\b"#)) || sensitive(text) {
+        // Deleting and paying are confirmed at that exact step. Only spoken secrets wait here.
+        if matches(text,#"(?i)\b(password|passcode|one.time code|recovery code|private key|card number|api.?key|my pin)\b"#) {
             if busy {pauseWork()}
             holdForReview(text,"Review voice request · press Return to send");return
         }

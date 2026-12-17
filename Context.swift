@@ -68,7 +68,12 @@ extension Agent {
         let obj:[String:Any]=["steer":true,"points":points,"focus":NSWorkspace.shared.frontmostApplication?.localizedName ?? focus,"voice":conversation,"text":requestText,"image":imageURL?.path ?? ""]
         do {
             pending=true;hint="Adding context…"
-            try input?.fileHandleForWriting.write(contentsOf:JSONSerialization.data(withJSONObject:obj)+Data([10]))
+            let bytes=try JSONSerialization.data(withJSONObject:obj)+Data([10])
+            let writer=input?.fileHandleForWriting
+            pipe.async {
+                do {try writer?.write(contentsOf:bytes)}
+                catch {DispatchQueue.main.async {self.pending=false;self.hint="Couldn’t send. Your draft is still here."}}
+            }
         } catch {pending=false;hint="Couldn’t send. Your draft is still here."}
     }
     /// Where the user was pointing as the request began and, when spoken, as it ended.

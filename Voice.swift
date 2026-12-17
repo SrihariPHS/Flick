@@ -92,7 +92,8 @@ extension Agent {
         recording+=1
         if tapInstalled {engine.stop();engine.inputNode.removeTap(onBus:0);tapInstalled=false}
         micWarning="";caption=""
-        listening=false;preparing=false;level=0;hearing=false
+        listening=false;preparing=false;level=0
+        if hearing {hearing=false;tellHearing(false)}
         let session=recording
         speechQueue.async {
             if keepDraft,let text=self.recognizer.finishPending() {
@@ -135,11 +136,12 @@ extension Agent {
                     self.recognizer.began={ [weak self] in DispatchQueue.main.async {
                         guard let self,self.recording==id else{return}
                         self.pointer=CGEvent(source:nil)?.location ?? .zero;self.pointerEnd = .zero;self.phraseStarted=Date();self.caption="";self.hearing=true
+                        self.tellHearing(true)
                     }}
                     self.recognizer.decoded={ [weak self] text in DispatchQueue.main.async {
                         guard let self,self.recording==id else{return}
                         self.pointerEnd=CGEvent(source:nil)?.location ?? .zero
-                        self.hearing=false;self.finishPhrase(text)
+                        self.hearing=false;self.finishPhrase(text);self.tellHearing(false)
                     }}
                     self.recognizer.fault={ [weak self] message in DispatchQueue.main.async {
                         if let self,self.recording==id {self.voiceFailure(message)}
@@ -179,6 +181,19 @@ extension Agent {
             guard let self,self.recording==id,self.listening else {timer.invalidate();return}
             if Date().timeIntervalSince(self.lastBuffer)>3 {self.voiceFailure("No microphone audio. Check Sound → Input and restart the call.")}
             else if Date().timeIntervalSince(self.lastSignal)>5 {self.micWarning="No mic signal"}
+        }
+    }
+    /// Speech pauses the next step at once, and warms the front app when nothing is running.
+    func tellHearing(_ on:Bool){
+        guard let input,process?.isRunning==true,defaults.bool(forKey:"allowComputerUseApps"),!reviewOnly else{return}
+        let front=NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
+        guard let data=try? JSONSerialization.data(withJSONObject:["hearing":on,"focus":front]) else{return}
+        pipe.async {try? input.fileHandleForWriting.write(contentsOf:data+Data([10]))}
+        // The hold lasts 12 s at a time. Renew it for as long as the sentence goes on.
+        guard on else{return}
+        let started=phraseStarted
+        DispatchQueue.main.asyncAfter(deadline:.now()+6){[weak self] in
+            if let self,self.hearing,self.phraseStarted==started {self.tellHearing(true)}
         }
     }
     func finishPhrase(_ text:String){

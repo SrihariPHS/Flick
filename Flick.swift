@@ -39,6 +39,8 @@ class Agent:ObservableObject {
     @Published var mode="Talk"
     @Published var held=""
     @Published var waitingPhrase=""
+    /// One message at a time, so two long writes can never mix.
+    let pipe=DispatchQueue(label:"Flick.pipe")
     var pointer=CGPoint.zero,pointerEnd=CGPoint.zero
     var lastGesture:Quick?,lastGestureAt=Date.distantPast
     var watchStamp=""
@@ -126,7 +128,8 @@ class Agent:ObservableObject {
         accessID=nil;accessMessage="";expectProgress(after:30)
         do {
             let response:[String:Any]=["accessID":request,"allow":allow]
-            try input.fileHandleForWriting.write(contentsOf:JSONSerialization.data(withJSONObject:response)+Data([10]))
+            let bytes=try JSONSerialization.data(withJSONObject:response)+Data([10])
+            try pipe.sync {try input.fileHandleForWriting.write(contentsOf:bytes)}
         } catch {boot()}
     }
     @Published var pending=false
@@ -214,6 +217,7 @@ class Agent:ObservableObject {
                         }
                         if d["rejected"] != nil {self.rejectUpdate()}
                         if d["ready"] != nil { self.ready=true }
+                        if let box=d["target"] as? [Double],box.count==4 {Aim.shared.show(CGRect(x:box[0],y:box[1],width:box[2],height:box[3]))}
                         if let s=d["status"] as? String {self.expectProgress(after:d["tool"] != nil ? 30:45);self.status=s;self.event(s);if d["tool"] != nil {self.hadTool=true;self.lastTool=Date()
                         }}
                         if let s=d["part"] as? String {self.expectProgress();self.answer=s}
@@ -272,10 +276,10 @@ class Agent:ObservableObject {
         let obj:[String:Any]=["utterance":text,"points":points,"applications":Quick.aliases(in:text),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":Quick.backgroundRequested(text),"activity":activity,"candidates":candidates,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"canDraw":inkAllowed,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText,"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history]
         do {
             let bytes=try JSONSerialization.data(withJSONObject:obj)+Data([10])
-            if let pipe=input,process != nil {
+            if let channel=input,process != nil {
                 let ticket=generation
-                DispatchQueue.global().async {
-                    do {try pipe.fileHandleForWriting.write(contentsOf:bytes);DispatchQueue.main.async {if self.generation==ticket {self.sentFacts=chosen}}}
+                pipe.async {
+                    do {try channel.fileHandleForWriting.write(contentsOf:bytes);DispatchQueue.main.async {if self.generation==ticket {self.sentFacts=chosen}}}
                     catch {DispatchQueue.main.async {if self.generation==ticket {self.boot();self.voiceFailure(error.localizedDescription)}}}
                 }
             } else {try input?.fileHandleForWriting.write(contentsOf:bytes);sentFacts=chosen}
@@ -556,6 +560,15 @@ class Controller:NSObject,NSApplicationDelegate {
         if CommandLine.arguments.contains("--request-access") {
             let key=kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
             _=AXIsProcessTrustedWithOptions([key:true] as CFDictionary)
+        }
+        // The controls start with whatever permission macOS gave. Restart them once Flick is approved.
+        if !AXIsProcessTrusted() {
+            Timer.scheduledTimer(withTimeInterval:1.5,repeats:true){[weak self] timer in
+                guard let self else{timer.invalidate();return}
+                guard AXIsProcessTrusted(),!self.a.busy else{return}
+                timer.invalidate();self.reportAccess();self.a.objectWillChange.send()
+                if self.a.input != nil {self.a.boot(connect:true)}
+            }
         }
         pill.isOpaque=false;pill.backgroundColor = .clear;pill.hasShadow=false;pill.level = .statusBar
         pill.hidesOnDeactivate=false;pill.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.transient]

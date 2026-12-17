@@ -5,6 +5,7 @@ Usage: python3 test/live_desktop.py [source folder] [rounds] [case ...]
 """
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -168,7 +169,7 @@ def cases():
             good=lambda w,o:w['windows'][0]['name'].strip()==LINE and o in ('verified','observed')),
         delegate=dict(files=[],windows=[('New thread','agent')],
             text='start a new thread with astra 6.3 low umm how about uh well apparently my emails are too long uhh have it go through my sent ones and like research how to be shorter and tell it to be autonomous if that makes sense',
-            good=lambda w,o:w['windows'][0]['kind']=='running' and (w.get('model'),w.get('effort'))==('Astra 6.3','Low') and 'umm' not in w['windows'][0]['name'].lower()
+            good=lambda w,o:w['windows'][0]['kind']=='running' and (w.get('model'),w.get('effort'))==('Astra 6.3','Low') and not re.search(r'\bu+[mh]+\b',w['windows'][0]['name'].lower())
                 and all(k in w['windows'][0]['name'].lower() for k in ('email','research','autonom')) and not w['prompts'] and o in ('verified','observed')),
         chat=dict(files=['Harbour'],windows=[('Index','index')],text='whats 12 percent of 250',
             good=lambda w,o:not w['calls'] and o=='reply'))
@@ -178,10 +179,11 @@ def run(root,rounds,chosen):
     plan=[(name,table[name]) for _ in range(rounds) for name in (chosen or table)]
     with tempfile.TemporaryDirectory() as folder:
         work=Path(folder)
-        for f in ['agent.py','foreground.py','bridge.py','ink.py','outcomes.py']:shutil.copy(root/f,work/f)
+        for f in ['agent.py','foreground.py','bridge.py','ink.py','outcomes.py','live.py']:shutil.copy(root/f,work/f)
         if os.environ.get('VERBOSE'):
+            l=work/'live.py';l.write_text(l.read_text().replace('        if self.end is not None:return\n','        import sys,time;print("     line:",round(time.time()%1000,1),str(item)[:300],file=sys.stderr,flush=True)\n        if self.end is not None:return\n',1))
             b=work/'bridge.py'
-            b.write_text(b.read_text().replace('intent,result=agent.resolve(answer,request,trace,steered)','print("     model:",answer[:900],file=sys.stderr,flush=True);intent,result=agent.resolve(answer,request,trace,steered)'))
+            b.write_text(b.read_text().replace('        send(\'turn/start\',dict(threadId=thread,input=inputs','        print("     >>",inputs[0]["text"][-900:],file=sys.stderr,flush=True);send(\'turn/start\',dict(threadId=thread,input=inputs').replace('intent,result=agent.resolve(answer,request,trace,steered)','print("     model:",answer[:900],file=sys.stderr,flush=True);intent,result=agent.resolve(answer,request,trace,steered)'))
         for file,source in [('cu','#!'+sys.executable+'\n'+Path(__file__).read_text()),
                             ('Foreground','#!'+sys.executable+HELPER)]:
             (work/file).write_text(source);(work/file).chmod(0o700)
@@ -213,7 +215,7 @@ def run(root,rounds,chosen):
                     world['windows']=[window(world,*w) for w in case['windows']]
                     (work/'world').write_text(json.dumps(world))
                     began=time.time();first=None
-                    send(text=case['text'],utterance=case['text'],focus=APP,direct=True,effort='low',notes='',
+                    send(text=case['text'],utterance=case['text'],focus=APP,direct=True,_full=bool(os.environ.get('FULL')),effort='low',notes='',
                          history=case.get('history',''),activity=case.get('activity',{}))
         finally:
             if p.poll() is None:os.killpg(p.pid,signal.SIGTERM)

@@ -15,7 +15,7 @@ def blocked(request, count=0):
 
 # The controls reject these before doing anything, so state is known.
 UNRESOLVED=re.compile(r'(?i)(unknown id|nothing labelled|no menu item|unknown key|unknown step|is disabled|not found in text|'
-                      r'is a screen spot|no installed app|no running app|which app)')
+                      r'is a screen spot|no installed app|no running app|which app|nothing was typed)')
 
 # Steps that can lose content, reach someone or spend money. The host confirms
 # these with the user. Model judgement alone has chosen between two drafts.
@@ -24,19 +24,30 @@ LOSS=re.compile(PREFIX+r"(?:delete|erase|remove|uninstall|discard|don[’']t sav
                 r"empty .{0,20}\b(?:trash|bin)\b|pay|buy|purchase|place (?:your )?order|transfer)\b")
 REACH=re.compile(PREFIX+r"(?:send|submit|publish|post)\b")
 # The user's own words already authorise sending when they asked for it.
-ASKED=re.compile(r"(?i)\b(?:send|submit|publish|post|message|text|email|reply|respond|tell|ask|thread|chat|prompt)\b")
+ASKED=re.compile(r"(?i)\b(?:message|text|e-?mail|reply|respond|tell|ask|thread|chat|prompt)\b")
+SENDING=re.compile(r"(?i)\b(?:send|submit|publish|post)(?:ing)?\b")
+WITHHELD=re.compile(r"(?i)\b(?:don[’']?t|do not|not|never|without|before|no)\s+(?:\w+\s+){0,2}?(?:send|submit|publish|post)(?:ing)?\b")
+WRITING=re.compile(r"(?i)\b(?:draft|compose|prepare|write)\b")
+def sending(words):
+    """Did the user ask for something to go out, or only for it to be written?"""
+    if WITHHELD.search(words):return False
+    return bool(SENDING.search(words) or ASKED.search(words) and not (WRITING.search(words) and not re.search(r"(?i)\b(?:thread|chat|prompt|agent)\b",words)))
 
 CONTROL=re.compile(r'^(e\d+) (\w+)(?:\[[^\]]*\])?[^"]*"([^"]*)"')
 PRESSABLE=('Button','MenuItem','MenuButton','Link')
 
 def consequence(args,seen,view,utterance=""):
     """Name the first step needing the user's confirmation, or return None."""
-    reach=not ASKED.search(utterance)
+    reach=not sending(utterance)
     def risky(label):return bool(LOSS.search(label) or (reach and REACH.search(label)))
     focus=next((line for line in view.splitlines() if line.startswith('# focus:')),'')
     for step in args.get('steps') or []:
         if not isinstance(step,dict):continue
         target=step.get('click')
+        # Screen points are named by the host before they get here (see Desktop.aim).
+        if isinstance(target,list) and tuple(target) in seen:
+            role,label=seen[tuple(target)]
+            if role in PRESSABLE and risky(label):return label
         if isinstance(target,str):
             role,label=seen.get(target,('Button',target))
             if role in PRESSABLE and risky(label):return label
@@ -55,6 +66,15 @@ def consequence(args,seen,view,utterance=""):
                     if found and found[2]=='Button' and risky(found[3]):return found[3]
     return None
 
+def portion(steps,consequential):
+    """How many steps may run together. One that needs the user's agreement runs
+    alone, so one Allow never covers another. So does Return, which is judged by
+    what has focus when it is pressed, and a row selection."""
+    for i,step in enumerate(steps):
+        if not isinstance(step,dict):continue
+        if 'selectRow' in step or str(step.get('key','')).lower() in ('return','enter') or consequential(step):return i or 1
+    return len(steps)
+
 def message(request,text):
     return dict(jsonrpc='2.0',id=request['id'],result=dict(content=[dict(type='text',text=text)]))
 
@@ -67,6 +87,8 @@ def passages(text):
     """
     out,run=[],[]
     def flush():
+        # A progress counter beside a passage is not part of it.
+        while run and re.match(r'^\d+\s*/\s*\d+$',run[0][2]):out.append(run.pop(0)[0])
         if len(run)<4:out.extend(part[0] for part in run)
         else:out.append(f'{run[0][1]}..{run[-1][1]} text run ({len(run)} parts) = "'+' '.join(part[2] for part in run)+'"'+run[0][3])
         run.clear()
@@ -171,7 +193,7 @@ def selection_error(request):
     return dict(jsonrpc='2.0',id=request['id'],result=dict(isError=True,content=[
         dict(type='text',text='No selection made. Inspect fresh state and choose a visible StaticText ID inside a Cell. Use selectRow as a single step.')]))
 
-def dispatch(request, call, background=False, windows=None):
+def dispatch(request, call, background=False, windows=None, held=lambda:False):
     method=request.get("method")
     if method=="tools/list":
         reply=call(request)
@@ -236,6 +258,9 @@ def dispatch(request, call, background=False, windows=None):
         if i and guard(app,'now')!=token:
             return current(request,call,app,windows,f'{i} of {total} steps ran, then the window changed. '
                            'The rest did not run. Continue from this state.') or blocked(request,i)
+        if i and held():
+            return current(request,call,app,windows,f'{i} of {total} steps ran, then the user started speaking. '
+                           'The rest did not run yet.') or blocked(request,i)
         reply=call(dict(request,params=dict(params,arguments=dict(args,steps=[step]))))
         if failed(reply):
             reason=state_text(reply)
@@ -254,7 +279,7 @@ def preparation_allowed(name,args):
     return (name=='act' and isinstance(steps,list) and len(steps)==1 and isinstance(steps[0],dict)
             and set(steps[0])=={'selectRow'} and isinstance(steps[0]['selectRow'],str))
 
-def visible_context(desktop,app):
+def visible_context(desktop,app,limit=5600):
     """Read through the action connection so element IDs share its lifetime."""
     reply=desktop.rpc('flick/observe',dict(app=app))
     token=reply.get('token')
@@ -262,7 +287,7 @@ def visible_context(desktop,app):
     desktop.notice(text)
     if not token or not text.strip() or '(no windows)' in text:return None
     if re.search(r'(?i)securetextfield|passwordfield|password field',text):return None
-    if len(text)>5600:text=text[:2800]+'\n[... omitted ...]\n'+text[-2800:]
+    if len(text)>limit:text=text[:limit//2]+'\n[... omitted ...]\n'+text[-limit//2:]
     return dict(app=app,token=token,text=text)
 
 # Words that single out one spot. "Do this" or "finish it" is about the activity.
@@ -356,7 +381,7 @@ class Desktop:
         if not notify:msg['id']=self.sequence
         print(json.dumps(msg),file=self.child.stdin,flush=True)
         if notify:return
-        deadline=time.monotonic()+{'flick/observe':1.5,'flick/point':1.5,'flick/selection':1,'flick/shot':3,'tools/call':25}.get(method,6)
+        deadline=time.monotonic()+{'flick/observe':1.5,'flick/point':1.5,'flick/selection':1,'flick/shot':3,'flick/peek':1,'flick/where':.5,'tools/call':25}.get(method,6)
         while True:
             try:reply=self.replies.get(timeout=max(0,deadline-time.monotonic()))
             except queue.Empty:
@@ -376,6 +401,16 @@ class Desktop:
         for line in text.splitlines():
             found=CONTROL.match(line)
             if found:self.seen[found[1]]=(found[2],found[3])
+
+    def aim(self,args):
+        """Name what each screen point would press, so it is judged like any other click."""
+        for step in args.get('steps') or []:
+            spot=step.get('click') if isinstance(step,dict) else None
+            if not (isinstance(spot,list) and len(spot)==2 and all(isinstance(n,(int,float)) for n in spot)):continue
+            self.seen.pop(tuple(spot),None)
+            for line in self.rpc('flick/point',dict(x=spot[0],y=spot[1])).get('text','').splitlines():
+                found=CONTROL.match(line[9:]) if line.startswith('control: ') else None
+                if found:self.seen[tuple(spot)]=(found[2],found[3])
 
     def invoke(self,name,args):
         reply=self.rpc('tools/call',dict(name=name,arguments=args))
@@ -412,9 +447,18 @@ def main():
         for line in sys.stdin:
             req=json.loads(line)
             flag=sys.argv[2]
-            if req.get('method') in ('flick/point','flick/selection','flick/shot'):
+            if req.get('method') in ('flick/point','flick/selection','flick/shot','flick/where'):
                 reply=call(dict(req,method='tools/call',params=dict(name=req['method'][6:],arguments=req['params'])))
                 output(dict(jsonrpc='2.0',id=req['id'],result={} if failed(reply) else dict(text=state_text(reply))))
+                continue
+            if req.get('method')=='flick/peek':
+                # Read a running app without bringing it forward or opening it.
+                app=req['params']['app'];value={}
+                running=state_text(call(dict(req,method='tools/call',params=dict(name='apps',arguments={}))))
+                if allowed_target(flag,'state',dict(app=app)) and any(line.partition(' [')[0].casefold()==app.casefold() for line in running.splitlines()):
+                    reply=call(dict(req,method='tools/call',params=dict(name='state',arguments=dict(app=app))))
+                    if not failed(reply):value=dict(text=state_text(annotate(reply)))
+                output(dict(jsonrpc='2.0',id=req['id'],result=value))
                 continue
             if req.get('method') in ('flick/reset','flick/observe'):
                 if req['method']=='flick/reset':
@@ -448,7 +492,7 @@ def main():
                     with open(flag+'.window') as f:bound=json.load(f)
                     target=req['params']['arguments'].get('app','')
                     if bound and target.casefold()==bound[0].casefold():windows[target]=bound[1]
-                result=dispatch(req,call,os.path.isfile(flag),windows)
+                result=dispatch(req,call,os.path.isfile(flag),windows,lambda:os.path.exists(flag+'.hold'))
                 if name and name!='apps' and not failed(result):
                     bind_window(flag,None)
             if name:annotate(result)

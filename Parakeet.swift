@@ -13,6 +13,23 @@ final class Parakeet {
     private var streaming=false,streamFailed=false
     private var previous=""
     private var finalText:String?
+    private var early=false
+    static func unfinished(_ text:String)->Bool {
+        let words=text.lowercased().split(whereSeparator:{!$0.isLetter && $0 != "'"})
+        guard let last=words.last else{return true}
+        return ["a","an","the","to","and","or","but","of","in","on","at","for","with","from","by","into","my","your","is","are","um","umm","uh","uhh","like","so","then","because","if","when","called","named","saying","says","about","as","actually","it's","i","i'm","also"].contains(String(last))
+            || text.hasSuffix(",") || text.hasSuffix("…")
+    }
+    /// The whole phrase so far, decoded during the pause so a finished sentence need not wait longer.
+    private func previewText()->String? {
+        var params=transcribe_run_params()
+        transcribe_run_params_init(&params)
+        let result="en".withCString {lang in params.language=lang;return transcribe_run(decoder,phrase,Int32(phrase.count),&params)}
+        guard result.rawValue==0 else{return nil}
+        let text=(transcribe_full_text(decoder).map{String(cString:$0)} ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
+        finalText=text.isEmpty ? nil:text
+        return text
+    }
     private func preview(_ final:Bool){
         guard let decoder,large,partial != nil,!streamFailed else{return}
         if !streaming {
@@ -133,9 +150,14 @@ final class Parakeet {
                 if phrase.count>8192 {phrase.removeFirst(phrase.count-8192)}
                 continue
             }
-            let final=quiet>=14 || phrase.count>=16000*40
-            finalText=nil
+            // A sentence that sounds finished ends after 0.32 s of quiet. One that trails off gets 0.7 s.
+            let long=phrase.count>=16000*40
+            if quiet==10,!long,!large,previewText().map(Parakeet.unfinished) == false {early=true}
+            let final=early || quiet>=22 || (large && quiet>=14) || long
+            early=false
+            let settled=finalText;finalText=nil
             preview(final)
+            if final,finalText==nil,quiet==10 {finalText=settled}
             if final,let text=finalText,!text.isEmpty {
                 phrase=[];voiced=0;quiet=0;lastPreview=0;finalText=nil
                 decoded(text);continue
