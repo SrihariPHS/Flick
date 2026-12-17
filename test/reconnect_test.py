@@ -1,0 +1,49 @@
+"""A dropped provider connection must continue the request, not end it."""
+import json, os, subprocess, sys, tempfile, unittest
+from pathlib import Path
+ROOT=Path(__file__).resolve().parents[1]
+CODEX='''#!%s
+import json,sys
+drops=%d;turns=0
+def out(**m):print(json.dumps(m),flush=True)
+for line in sys.stdin:
+    m=json.loads(line);i=m.get('id');k=m.get('method')
+    if k=='initialize':out(id=i,result={})
+    elif k=='thread/start':out(id=i,result=dict(thread=dict(id='t%%d'%%i)));thread='t%%d'%%i
+    elif k=='turn/start':
+        turns+=1;turn='u%%d'%%turns
+        out(id=i,result=dict(turn=dict(id=turn)))
+        if turns<=drops:
+            out(method='turn/completed',params=dict(threadId=thread,turn=dict(id=turn,status='failed',error=dict(message=%r))));continue
+        answer=dict.fromkeys(%r,'');answer.update(route='answer',placement='none',basis='none',risk='reversible',result='done',reply='Back')
+        out(method='item/completed',params=dict(threadId=thread,item=dict(type='agentMessage',text=json.dumps(answer))))
+        out(method='turn/completed',params=dict(threadId=thread,turn=dict(id=turn,status='completed')))
+'''
+class Reconnect(unittest.TestCase):
+    def ask(self,drops,error):
+        sys.path.insert(0,str(ROOT));import agent
+        with tempfile.TemporaryDirectory() as folder:
+            fake=Path(folder)/'codex'
+            fake.write_text(CODEX%(sys.executable,drops,error,list(agent.TURN['properties'])));fake.chmod(0o755)
+            child=subprocess.Popen([sys.executable,str(ROOT/'bridge.py')],stdin=-1,stdout=-1,text=True,cwd=folder,start_new_session=True,
+                                   env=dict(os.environ,PATH=folder+':/usr/bin:/bin'))
+            try:
+                seen=[]
+                for line in child.stdout:
+                    d=json.loads(line);seen.append(d)
+                    if d.get('ready'):
+                        child.stdin.write(json.dumps(dict(utterance='what is up',text='what is up',focus='',effort='low',notes='',history='',activity={}))+'\n');child.stdin.flush()
+                    if d.get('done') is not None or d.get('error'):return seen
+            finally:
+                child.terminate();child.wait();child.stdin.close();child.stdout.close()
+    def test_dropped_stream_continues(self):
+        seen=self.ask(1,'stream disconnected before completion')
+        self.assertIn('Reconnecting',[d.get('status') for d in seen])
+        self.assertEqual(seen[-1].get('done'),'Back')
+    def test_other_failures_are_reported(self):
+        seen=self.ask(1,'You have hit your usage limit.')
+        self.assertTrue(seen[-1].get('failed'));self.assertNotIn('Reconnecting',[d.get('status') for d in seen])
+    def test_retries_are_bounded(self):
+        seen=self.ask(9,'connection reset')
+        self.assertEqual([d.get('status') for d in seen].count('Reconnecting'),3);self.assertTrue(seen[-1].get('failed'))
+if __name__=='__main__':unittest.main()

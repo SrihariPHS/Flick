@@ -4,9 +4,14 @@ cd "${0:A:h}"
 dest="${FLICK_DEST:-$HOME/Applications/Flick.app}/Contents"
 mkdir -p "$dest"/{MacOS,Resources}
 source runtime/flags.sh
+# macOS ties Accessibility to the signature. An ad hoc signature changes with every
+# build, so use a "Flick Local Signing" certificate when this Mac has one.
+sign=$(security find-identity -p codesigning 2>/dev/null | awk '/"Flick Local Signing"/{print $2; exit}')
+sign=${sign:--}
 swiftc -swift-version 5 -target arm64-apple-macos26.0 Flick.swift Companion.swift Quick.swift Ink.swift Voice.swift Activity.swift Context.swift Recall.swift Parakeet.swift "${flags[@]}" -o "$dest/MacOS/Flick"
 swiftc Foreground.swift -o "$dest/Resources/Foreground"
-codesign --force --sign - "$dest/Resources/Foreground"
+swiftc -O -whole-module-optimization -swift-version 5 engine/main.swift -o "$dest/Resources/cu"
+for tool in Foreground cu; do codesign --force --sign "$sign" "$dest/Resources/$tool"; done
 cp Flick.icns "$dest/Resources/"
 cp agent.py bridge.py outcomes.py ink.py foreground.py "$dest/Resources/"
 cat > "$dest/Info.plist" <<'EOF'
@@ -21,4 +26,4 @@ cat > "$dest/Info.plist" <<'EOF'
 <key>NSMicrophoneUsageDescription</key><string>Listen continuously in voice mode and transcribe on this Mac using the selected Parakeet model.</string>
 </dict></plist>
 EOF
-codesign --force --sign - "$dest/.."
+codesign --force --sign "$sign" "$dest/.."

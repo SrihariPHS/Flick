@@ -15,7 +15,7 @@ def board():
     return (int(front[1]),title[1]),state
 
 def snapshot():
-    info=cu('screenshot','Freeform').strip()
+    info=cu('screenshot','Freeform').strip().partition('\n')[0]
     m=re.fullmatch(r'(.+\.png) origin=(-?\d+),(-?\d+) size=(\d+)x(\d+)',info)
     if not m or not os.path.basename(m[1]).startswith('cu-') or os.path.realpath(os.path.dirname(m[1]))!=os.path.realpath(tempfile.gettempdir()):
         raise ValueError('Cannot locate the board.')

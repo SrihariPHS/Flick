@@ -1,7 +1,37 @@
 import AppKit
 
 enum Quick:Equatable {
-    case thread, site(String,URL), fullscreen(Bool), openBundle(String,String), tile(String), destination(URL), open(String), quit(String), tab, window(pid_t,String), minimizeAll
+    case thread, site(String,URL), fullscreen(Bool), openBundle(String,String), tile(String), destination(URL), open(String), quit(String), tab, window(pid_t,String), minimizeAll, gesture(String,String)
+    /// Whole-sentence navigation that needs no model: what it is called when done, and the engine step.
+    /// Anything longer or with a target in it is a task and goes to the model.
+    static func gesture(_ text:String,last:Quick?=nil)->Quick? {
+        var t=clean(text.lowercased()).split(whereSeparator:{!$0.isLetter && !$0.isNumber}).joined(separator:" ")
+        t=t.replacingOccurrences(of:#"^(?:(?:can|could) you|please|just|now) | (?:please|now|for me|thanks?)$"#,with:"",options:.regularExpression)
+        if let last,matches(t,#"^(?:again|more|(?:a (?:little |bit )?|some )?more|keep going|once more|do (?:that|it) again)$"#) {return last}
+        if let m=t.wholeMatch(of:#/(?:scroll|page) (up|down)(?: (?:a (?:little|bit|little bit|page|lot)|more|further|again))?|scroll/#) {
+            let up=m.1=="up",small=t.contains("little") || t.contains("bit"),large=t.contains("lot") || t.hasPrefix("page") || t.contains(" page")
+            let amount=(small ? 200:large ? 900:500)*(up ? -1:1)
+            return .gesture("Scrolled "+(up ? "up":"down"),"scroll:"+String(amount))
+        }
+        let keys:[(String,String,String)]=[
+            (#"(?:scroll|go) (?:all the way )?(?:to the )?(?:very )?(?:top|up to the top)(?: of (?:the|this) page)?"#,"Went to the top","home"),
+            (#"(?:scroll|go) (?:all the way )?(?:down )?(?:to the )?(?:very )?bottom(?: of (?:the|this) page)?"#,"Went to the bottom","end"),
+            (#"(?:go )?back(?: a page)?|previous page"#,"Went back","cmd+["),(#"(?:go )?forward(?: a page)?"#,"Went forward","cmd+]"),
+            (#"(?:reload|refresh)(?: (?:the|this) (?:page|tab))?"#,"Reloaded","cmd+r"),
+            (#"(?:go to )?(?:the )?next tab"#,"Next tab","ctrl+tab"),(#"(?:go to )?(?:the )?(?:previous|last) tab"#,"Previous tab","ctrl+shift+tab"),
+            (#"(?:reopen|bring back) (?:the |that )?(?:last |closed |last closed )?tab"#,"Reopened the tab","cmd+shift+t"),
+            (#"zoom in(?: (?:a (?:little|bit)|more))?"#,"Zoomed in","cmd+="),(#"zoom out(?: (?:a (?:little|bit)|more))?"#,"Zoomed out","cmd+-"),
+            (#"select (?:all|everything)(?: of it)?"#,"Selected everything","cmd+a"),(#"copy(?: (?:this|that|it))?"#,"Copied","cmd+c"),
+            (#"redo(?: (?:that|it))?"#,"Redid it","cmd+shift+z")]
+        guard let hit=keys.first(where:{matches(t,"^(?:"+$0.0+")$")}) else{return nil}
+        return .gesture(hit.1,"key:"+hit.2)
+    }
+    /// Page navigation keys mean something else outside these apps, so the model decides there.
+    static func gestureFits(_ action:Quick,_ bundle:String?)->Bool {
+        guard case .gesture(_,let step)=action else{return false}
+        let browser=["com.apple.Safari","com.google.Chrome","company.thebrowser.Browser","com.microsoft.edgemac","com.brave.Browser","org.mozilla.firefox"].contains(bundle ?? "")
+        return browser || !["key:cmd+[","key:cmd+]","key:cmd+r","key:ctrl+tab","key:ctrl+shift+tab","key:cmd+shift+t"].contains(step)
+    }
     static let installed:[String:String] = {
         let folders=["/Applications","/System/Applications","/System/Applications/Utilities",NSHomeDirectory()+"/Applications"]
         var index=[String:Set<String>]()
@@ -172,6 +202,13 @@ extension Agent {
             activity=["goal":text,"target":url.host ?? "","outcome":"pending"]
             return enqueueQuick([action],text)
         }
+        if defaults.bool(forKey:"allowComputerUseApps"),AXIsProcessTrusted(),
+           let action=Quick.gesture(text,last:Date().timeIntervalSince(lastGestureAt)<20 ? lastGesture:nil),
+           Quick.gestureFits(action,NSWorkspace.shared.frontmostApplication?.bundleIdentifier) {
+            activity=["goal":text,"target":NSWorkspace.shared.frontmostApplication?.localizedName ?? "","outcome":"pending"]
+            lastGesture=action;lastGestureAt=Date()
+            return enqueueQuick([action],text)
+        }
         if conversation,let pair=spokenLaunch(command) {
             activity=["goal":text,"target":pair.1.host ?? "","outcome":"pending"]
             return enqueueQuick([.site(pair.0,pair.1)],text)
@@ -230,6 +267,7 @@ extension Agent {
             switch setupCandidate.last {
             case .site:verifiedLaunch=activity["siteHost"] != nil
             case .open:verifiedLaunch=setupCandidate.count==1
+            case .gesture:verifiedLaunch=true
             default:verifiedLaunch=false
             }
             outcome=nativeDecision != nil || verifiedLaunch ? "verified":"reported"
@@ -519,6 +557,26 @@ extension Agent {
                 let arranging=self.quickQueue.first.map { if case .tile = $0 {return true};return false } ?? false
                 verifyLaunch(arranging ? 65:12)
             }}
+        case .gesture(let label,let step):
+            status=label.hasPrefix("Scrolled") ? "Scrolling":label
+            guard let front=ws.frontmostApplication,let engine=Bundle.main.url(forResource:"cu",withExtension:nil) else{block("No app is in front");return}
+            let steps:[[String:Any]]
+            if step.hasPrefix("scroll:") {
+                // Scroll what the pointer is over, or the middle of the front window.
+                let rows=(CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],0) as? [[String:Any]]) ?? []
+                guard let row=rows.first(where:{($0[kCGWindowOwnerPID as String] as? pid_t)==front.processIdentifier && ($0[kCGWindowLayer as String] as? Int)==0}),
+                      let b=row[kCGWindowBounds as String] as? NSDictionary,let rect=CGRect(dictionaryRepresentation:b) else{block("No window to scroll");return}
+                let mouse=CGEvent(source:nil)?.location ?? .zero,p=rect.contains(mouse) ? mouse:CGPoint(x:rect.midX,y:rect.midY)
+                steps=[["scroll":[Int(p.x),Int(p.y)],"dy":Int(step.dropFirst(7)) ?? 500]]
+            } else {steps=[["key":String(step.dropFirst(4))]]}
+            guard let data=try? JSONSerialization.data(withJSONObject:steps),let json=String(data:data,encoding:.utf8) else{block("Couldn’t prepare that");return}
+            let process=Process();process.executableURL=engine
+            process.arguments=["act",String(front.processIdentifier),json]
+            process.standardOutput=FileHandle.nullDevice;process.standardError=FileHandle.nullDevice
+            process.terminationHandler={p in DispatchQueue.main.async {
+                if p.terminationStatus==0 {proceed(label)} else {block("That didn’t work in "+(front.localizedName ?? "this app"))}
+            }}
+            do {try process.run()} catch {block("Couldn’t reach the controls")}
         case .tab:
             status="Opening a tab"
             let target=quickTarget ?? ws.frontmostApplication?.bundleIdentifier
@@ -913,7 +971,7 @@ extension Agent {
             guard self.quickID==id else{return}
             guard app.isActive,index<routes.count,!app.isTerminated,let data=try? JSONSerialization.data(withJSONObject:routes[index].1),let json=String(data:data,encoding:.utf8) else{done(false);return}
             let process=Process()
-            process.executableURL=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/cu")
+            process.executableURL=Bundle.main.url(forResource:"cu",withExtension:nil) ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/cu")
             process.arguments=["act",String(pid),json]
             process.standardOutput=FileHandle.nullDevice;process.standardError=FileHandle.nullDevice
             process.terminationHandler={p in DispatchQueue.main.asyncAfter(deadline:.now()+0.44) {

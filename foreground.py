@@ -58,11 +58,34 @@ def consequence(args,seen,view,utterance=""):
 def message(request,text):
     return dict(jsonrpc='2.0',id=request['id'],result=dict(content=[dict(type='text',text=text)]))
 
+WORD=re.compile(r'^(e\d+) StaticText = "([^"]{1,40})"( \(off-screen\))?$')
+def passages(text):
+    """Join runs of single words into the sentence a person sees.
+
+    Pages often expose each word as its own element. Read one per line, a
+    paragraph looks like a list and gets worked through a few words at a time.
+    """
+    out,run=[],[]
+    def flush():
+        if len(run)<4:out.extend(part[0] for part in run)
+        else:out.append(f'{run[0][1]}..{run[-1][1]} text run ({len(run)} parts) = "'+' '.join(part[2] for part in run)+'"'+run[0][3])
+        run.clear()
+    for line in text.split('\n'):
+        found=WORD.match(line)
+        if found:
+            away=found[3] or ''
+            if run and run[-1][3]!=away:flush()
+            run.append((line,found[1],found[2],away))
+        else:
+            flush();out.append(line)
+    flush()
+    return '\n'.join(out)
+
 OTHERS='# other windows (state all:true to read): '
 def annotate(reply):
     for item in (reply or {}).get('result',{}).get('content',[]):
         if item.get('type')=='text':
-            item['text']=item['text'].replace(OTHERS,'# other windows ALREADY OPEN (switch with {menu:"Window > title"}, '
+            item['text']=passages(item['text']).replace(OTHERS,'# other windows ALREADY OPEN (switch with {menu:"Window > title"}, '
                                               'do not open another copy; state all:true reads them): ')
     return reply
 
@@ -242,6 +265,46 @@ def visible_context(desktop,app):
     if len(text)>5600:text=text[:2800]+'\n[... omitted ...]\n'+text[-2800:]
     return dict(app=app,token=token,text=text)
 
+# Words that single out one spot. "Do this" or "finish it" is about the activity.
+SPOT=re.compile(r"(?i)\b(one|here|there|click|tap|press|hit|select|pick|choose|open|play|drag|drop|move|delete|remove|close|copy|zoom|what|whats|what's|who|which|read|explain|point(?:ing)?|pointer|cursor|mouse)\b")
+
+def pointing(desktop,q):
+    """Name what the user is pointing at: selected text, then the control under the pointer."""
+    found=[]
+    for x,y in (q.get('points') or [])[:2]:
+        text=desktop.rpc('flick/point',dict(x=x,y=y)).get('text','').strip()
+        # A spot with nothing readable says something only when the words pick it out.
+        if 'no readable control' in text and not SPOT.search(q.get('utterance') or q.get('text') or ''):continue
+        if text and text not in found:
+            found.append(text)
+            for line in text.splitlines():
+                control=CONTROL.match(line[9:]) if line.startswith('control: ') else None
+                if control:desktop.seen[control[1]]=(control[2],control[3])
+    chosen=desktop.rpc('flick/selection',dict(app=q['focus'])).get('text','').strip() if q.get('focus') else ''
+    lines=[]
+    if chosen:lines.append('Selected text in '+q['focus']+': '+json.dumps(chosen,ensure_ascii=False))
+    if found:lines.append('Under the pointer when the request began: '+json.dumps(found[0],ensure_ascii=False))
+    if len(found)>1:lines.append('Under the pointer when it ended: '+json.dumps(found[1],ensure_ascii=False))
+    return '\n'.join(lines)
+
+def picture(desktop,q,pointed):
+    """A window picture for targets with no readable label, such as a canvas or an image."""
+    if not pointed or re.search(r'control: e\d+ \w+(?:\[[^\]]*\])? ?(?:=|\\")',pointed) or 'Selected text' in pointed:return None,''
+    x,y=q['points'][-1]
+    reply=desktop.rpc('flick/shot',dict(app=q['focus'])).get('text','')
+    found=re.match(r'(\S+\.png) origin=(-?\d+),(-?\d+) size=(\d+)x(\d+)',reply)
+    if not found:return None,''
+    path,(left,top,width,height)=found[1],map(int,found.groups()[1:])
+    if not (left<=x<left+width and top<=y<top+height):
+        os.unlink(path);return None,''
+    scale=min(1,1100/width)
+    try:subprocess.run(['/usr/bin/sips','-z',str(round(height*scale)),str(round(width*scale)),path],check=True,capture_output=True,timeout=3)
+    except (OSError,subprocess.SubprocessError):
+        os.unlink(path);return None,''
+    return path,(f'The spot has no readable label, so look at the attached picture of the {q["focus"]} window to see what is there. The pointer rests at picture pixel ({round((x-left)*scale)},{round((y-top)*scale)}), which is screen point [{x},{y}]. '
+                 f'To act on exactly what is pointed at, use {{"click":[{x},{y}]}}. Click steps take screen points, never picture pixels: '
+                 f'another spot (px,py) is [{left}+px/{scale:.3f}, {top}+py/{scale:.3f}].')
+
 def bind_window(flag,view):
     path=flag+'.window'
     with open(path+'.tmp','w') as f:
@@ -293,13 +356,13 @@ class Desktop:
         if not notify:msg['id']=self.sequence
         print(json.dumps(msg),file=self.child.stdin,flush=True)
         if notify:return
-        deadline=time.monotonic()+{'flick/observe':1.5,'tools/call':25}.get(method,6)
+        deadline=time.monotonic()+{'flick/observe':1.5,'flick/point':1.5,'flick/selection':1,'flick/shot':3,'tools/call':25}.get(method,6)
         while True:
             try:reply=self.replies.get(timeout=max(0,deadline-time.monotonic()))
             except queue.Empty:
                 # Only speculative reads may be abandoned without ending the session.
                 # A late reply has a different id and cannot satisfy the next call.
-                if method=='flick/observe':return {}
+                if method.startswith('flick/'):return {}
                 self.child.terminate()
                 raise RuntimeError('Mac controls timed out. Check current state before continuing.')
             if reply is None:break
@@ -349,6 +412,10 @@ def main():
         for line in sys.stdin:
             req=json.loads(line)
             flag=sys.argv[2]
+            if req.get('method') in ('flick/point','flick/selection','flick/shot'):
+                reply=call(dict(req,method='tools/call',params=dict(name=req['method'][6:],arguments=req['params'])))
+                output(dict(jsonrpc='2.0',id=req['id'],result={} if failed(reply) else dict(text=state_text(reply))))
+                continue
             if req.get('method') in ('flick/reset','flick/observe'):
                 if req['method']=='flick/reset':
                     windows.clear()

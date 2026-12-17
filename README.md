@@ -31,7 +31,11 @@ Drag the grip along the top of the typing box to move it. Flick remembers its po
 
 For voice, install Handy at `/Applications/Handy.app` and download Parakeet Unified English 0.6B Q8_0 or Parakeet TDT-CTC 110M Q8_0 in Handy. Flick reads the GGUF from Handy's Hugging Face cache and Silero VAD v6.2 from Handy's app bundle. Select the matching model in Flick. These paths are version-dependent. Text works without Handy.
 
-Grant microphone permission for calls and Accessibility for window control in System Settings → Privacy & Security. Your computer-use provider may also request screen recording or app-specific access. Rebuilding an ad-hoc signed app can require granting access again.
+Grant microphone permission for calls and Accessibility for window control in System Settings → Privacy & Security. Your computer-use provider may also request screen recording or app-specific access. Rebuilding an ad-hoc signed app can require granting access again. To keep permissions across builds, create a code-signing certificate named `Flick Local Signing` in Keychain Access (Certificate Assistant, Create a Certificate, type Code Signing). `build.sh` uses it when present.
+
+Flick includes its own copy of the cu-core controls (`engine/`), which run inside the app and share its Accessibility permission. If Flick is not yet approved, it falls back to a separately installed `cu`.
+
+Navigation such as “scroll down”, “go back”, “next tab”, “zoom in” and “again” runs at once without a model.
 
 ## Bring your own model
 
@@ -57,7 +61,7 @@ Final speech and typed requests share the same dispatcher. Partial transcripts m
 
 Try “Open X”, then “Save that in Safari as a favourite”. Once Flick confirms the save, “Open X” can dispatch directly to Safari without a model call. The browser may still need time to launch and load the page. Favourites store an HTTPS host, browser and spoken name. They do not store page paths, credentials or arbitrary commands. To change a favourite, teach the new browser for the same site. Forget it in Memory.
 
-Opening the composer can warm the provider and the guarded control connection. For requests with a pointing word (such as this, that or it) and short follow-ups with automatic computer access enabled, Flick may send a bounded accessibility read of the foreground window with the request. It skips this prefetch for attachments, review, background work and drawing. A changed window invalidates the read. Prefetch never counts as evidence that an action succeeded. The verifier uses a separate ephemeral thread on the running provider.
+Opening the composer can warm the provider and the guarded control connection. For an instruction that names no other app, a request with a pointing word (such as this, that or it), or a short follow-up, with automatic computer access enabled, Flick may send a bounded accessibility read of the foreground window with the request. It also names the control under your pointer and any text you have selected, so “close this one” or “fix this” needs no description. If that spot has no readable label, it may attach a picture of the window. Password fields are never read. Plain questions do not send the screen. Turn off pointer location in Controls to stop sending it. It skips this prefetch for attachments, review, background work and drawing. A changed window invalidates the read. Prefetch never counts as evidence that an action succeeded. The verifier uses a separate ephemeral thread on the running provider.
 
 Each new model request starts with fresh provider context. When a request names an installed application, Flick filters prior turns by application, uses the matching context for both execution and verification, and checks tool targets against the named apps and their aliases. Changing the named apps mid-turn interrupts the old worker. A request without an app name can still use conversational context. Matching uses whole names, so ordinary words that are also app names can be ambiguous. Name all required apps for cross-app work.
 

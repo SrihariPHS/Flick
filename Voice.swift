@@ -134,10 +134,11 @@ extension Agent {
                     }}
                     self.recognizer.began={ [weak self] in DispatchQueue.main.async {
                         guard let self,self.recording==id else{return}
-                        self.pointer=CGEvent(source:nil)?.location ?? .zero;self.phraseStarted=Date();self.caption="";self.hearing=true
+                        self.pointer=CGEvent(source:nil)?.location ?? .zero;self.pointerEnd = .zero;self.phraseStarted=Date();self.caption="";self.hearing=true
                     }}
                     self.recognizer.decoded={ [weak self] text in DispatchQueue.main.async {
                         guard let self,self.recording==id else{return}
+                        self.pointerEnd=CGEvent(source:nil)?.location ?? .zero
                         self.hearing=false;self.finishPhrase(text)
                     }}
                     self.recognizer.fault={ [weak self] message in DispatchQueue.main.async {

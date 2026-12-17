@@ -207,3 +207,28 @@ class FocusTests(unittest.TestCase):
             desktop.invoke('act',dict(app='Synthetic',steps=[dict(click='e1')]))
         desktop.child.terminate.assert_called_once()
         self.assertEqual(desktop.sequence,1)
+
+class PointingTests(unittest.TestCase):
+    def test_words_read_as_the_sentence_a_person_sees(self):
+        from foreground import passages
+        words='\n'.join(f'e{i} StaticText = "{w}"' for i,w in enumerate('since give for late come'.split(),20))
+        text=passages('# window "P"\ne1 Button "Go"\n'+words+'\ne40 StaticText = "far" (off-screen)')
+        self.assertIn('e20..e24 text run (5 parts) = "since give for late come"',text)
+        self.assertIn('e1 Button "Go"',text)
+        self.assertIn('e40 StaticText = "far" (off-screen)',text)
+        self.assertEqual(passages('e1 StaticText = "a"\ne2 StaticText = "b"'),'e1 StaticText = "a"\ne2 StaticText = "b"')
+
+    def test_pointing_names_selection_and_control(self):
+        from foreground import pointing,consequence
+        class Desk:
+            seen={}
+            def rpc(self,method,args):
+                if method=='flick/selection':return dict(text='teh cat')
+                return dict(text='app: A\nwindow: "W"\ncontrol: e9 Button "Delete"')
+        desk=Desk()
+        text=pointing(desk,dict(points=[[1,2],[1,3]],focus='A'))
+        self.assertIn('teh cat',text);self.assertIn('Delete',text)
+        self.assertNotIn('when it ended',text)
+        # A control found by pointing is still guarded by its real label.
+        self.assertEqual(consequence(dict(steps=[dict(click='e9')]),desk.seen,''),'Delete')
+

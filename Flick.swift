@@ -39,7 +39,8 @@ class Agent:ObservableObject {
     @Published var mode="Talk"
     @Published var held=""
     @Published var waitingPhrase=""
-    var pointer=CGPoint.zero
+    var pointer=CGPoint.zero,pointerEnd=CGPoint.zero
+    var lastGesture:Quick?,lastGestureAt=Date.distantPast
     var watchStamp=""
     var bookLocked=false
     var hadTool=false
@@ -268,7 +269,7 @@ class Agent:ObservableObject {
         let foreground=NSWorkspace.shared.frontmostApplication?.localizedName ?? focus
         inkAllowed = foreground=="Freeform" && !backgroundTurn && !reviewOnly && !hasContext && pinned.isEmpty && AXIsProcessTrusted() && defaults.bool(forKey:"allowComputerUseApps")
         let chosen=Set(selectedFacts.map(\.id))
-        let obj:[String:Any]=["utterance":text,"applications":Quick.aliases(in:text),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":Quick.backgroundRequested(text),"activity":activity,"candidates":candidates,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"canDraw":inkAllowed,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText,"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history]
+        let obj:[String:Any]=["utterance":text,"points":points,"applications":Quick.aliases(in:text),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":Quick.backgroundRequested(text),"activity":activity,"candidates":candidates,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"canDraw":inkAllowed,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText,"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history]
         do {
             let bytes=try JSONSerialization.data(withJSONObject:obj)+Data([10])
             if let pipe=input,process != nil {
@@ -663,7 +664,7 @@ class Controller:NSObject,NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline:.now()+0.18){if !self.shown {self.panel.orderOut(nil)}}
     }
     func captureFocus(){
-        a.pointer=CGEvent(source:nil)?.location ?? .zero
+        a.pointer=CGEvent(source:nil)?.location ?? .zero;a.pointerEnd = .zero
         let front=NSWorkspace.shared.frontmostApplication
         a.icon=front?.icon;a.focus=front?.localizedName ?? "Mac"
     }
