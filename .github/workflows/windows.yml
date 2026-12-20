@@ -62,6 +62,7 @@ jobs:
           Get-Item "Flick-Windows-${{ matrix.arch }}.exe" | Format-List Name, Length
 
       - name: Run and drive the real app
+        timeout-minutes: 30
         run: ./ci/drive.ps1 -Exe "Flick-Windows-${{ matrix.arch }}.exe" -Out "shots-${{ matrix.arch }}"
 
       - name: Screenshots and logs

@@ -66,6 +66,10 @@ function Shot([string]$name) {
 }
 function Check([bool]$ok, [string]$what) {
     if ($ok) { $results.Add("PASS $what") } else { $results.Add("FAIL $what"); $script:failures++ }
+    # Written as it goes, so a run that's cut short still shows how far it got.
+    $results | Set-Content (Join-Path $Out 'results.txt')
+    $l = Join-Path $env:LOCALAPPDATA 'Flick\flick.log'
+    if (Test-Path $l) { Copy-Item $l (Join-Path $Out 'flick.log') -ErrorAction SilentlyContinue }
     Write-Host ($(if ($ok) { 'PASS' } else { 'FAIL' }) + " $what")
 }
 $local = Join-Path $env:LOCALAPPDATA 'Flick'
@@ -163,8 +167,10 @@ function Composer() {
 function CallKey() { [In]::Chord([uint16[]]@(0x11, 0x12, 0xBE)); Start-Sleep -Milliseconds 700 }
 function Run-Exe([string]$path, [string[]]$args2, [hashtable]$envs = @{}) {
     foreach ($k in $envs.Keys) { Set-Item -Path "Env:$k" -Value $envs[$k] }
-    $p = Start-Process -FilePath $path -ArgumentList $args2 -PassThru -Wait
+    $p = Start-Process -FilePath $path -ArgumentList $args2 -PassThru
     foreach ($k in $envs.Keys) { Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue }
+    # A run that waits on a dialog or hangs fails its check instead of stalling the job.
+    if (-not $p.WaitForExit(60000)) { Shot "hung-$(Split-Path $path -Leaf)"; $p.Kill(); return -999 }
     return $p.ExitCode
 }
 function Wait-Gone([string]$path, [int]$seconds = 20) {
@@ -422,7 +428,8 @@ $pipe = '\\.\pipe\Flick.Nook.ci'
 $flick = Start-Flick ($base + @{ FLICK_NOOK_PIPE = $pipe }) @('--nook-test')
 $probeOut = Join-Path $Out 'nook-probe.txt'
 $env:FLICK_NOOK_PIPE = $pipe
-$probe = Start-Process -FilePath $installed -ArgumentList '--nook-probe', '--portable' -PassThru -Wait -RedirectStandardOutput $probeOut
+$probe = Start-Process -FilePath $installed -ArgumentList '--nook-probe', '--portable' -PassThru -RedirectStandardOutput $probeOut
+if (-not $probe.WaitForExit(30000)) { $probe.Kill() }
 Remove-Item Env:FLICK_NOOK_PIPE
 $said = Get-Content $probeOut -Raw
 Check ($probe.ExitCode -eq 0) 'Nook client gets the hello and a full state'

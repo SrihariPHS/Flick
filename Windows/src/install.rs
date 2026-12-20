@@ -282,7 +282,9 @@ pub fn install(quiet: bool) -> i32 {
     close_running();
     let dir = install_dir();
     if std::fs::create_dir_all(&dir).is_err() {
-        message("Flick couldn't create its folder in your user profile.");
+        if !quiet {
+            message("Flick couldn't create its folder in your user profile.");
+        }
         return 2;
     }
     let me = util::exe_path();
@@ -295,11 +297,13 @@ pub fn install(quiet: bool) -> i32 {
         if !updating {
             let _ = std::fs::remove_dir_all(&dir);
         }
-        message(match f {
+        if !quiet {
+            message(match f {
             Failure::Copy => "Flick couldn't write its program file. Check there's free space, then run the installer again.",
             Failure::Busy => "Flick couldn't replace its program file. Quit Flick from the notification area and run the installer again.",
             Failure::Check | Failure::Place => if updating { "This copy of Flick didn't start correctly, so your installed Flick was kept as it was." } else { "This copy of Flick didn't start correctly, so nothing was installed." },
         });
+        }
         return 3;
     }
     let link = util::programs_menu().join("Flick.lnk");
@@ -330,7 +334,9 @@ pub fn install(quiet: bool) -> i32 {
             unregister();
             let _ = std::fs::remove_dir_all(&dir);
         }
-        message("Flick couldn't add itself to the Start menu and Installed apps. Run the installer again.");
+        if !quiet {
+            message("Flick couldn't add itself to the Start menu and Installed apps. Run the installer again.");
+        }
         return 4;
     }
     let settings = crate::settings::Settings::load();
