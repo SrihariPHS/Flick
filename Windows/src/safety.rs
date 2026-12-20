@@ -205,11 +205,6 @@ fn asked(words: &str) -> bool {
     false
 }
 
-/// Read-only tools that never change anything.
-pub fn read_only(tool: &str) -> bool {
-    matches!(tool, "apps" | "state" | "screenshot")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

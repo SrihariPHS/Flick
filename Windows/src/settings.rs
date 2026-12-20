@@ -60,7 +60,7 @@ impl Settings {
         paths::data_dir().join("settings.json")
     }
     pub fn load() -> Settings {
-        std::fs::read(Self::path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).map(Self::sane).unwrap_or_default()
+        std::fs::read(Self::path()).ok().and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&b)).ok()).map(Self::sane).unwrap_or_default()
     }
     fn sane(mut s: Settings) -> Settings {
         s.effort = s.effort.min(4);

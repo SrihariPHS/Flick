@@ -29,7 +29,6 @@ pub enum Event {
     Status(String),
     Steerable(bool),
     Operation { label: String, ok: bool, mutating: bool },
-    Focus(String),
     Ask(Access),
     ClearAccess,
     Remember(String),

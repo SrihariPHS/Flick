@@ -213,7 +213,7 @@ pub fn composer(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, fi
     }
     let mut mx = mic_x;
     if st.call {
-        let look = crate::pill::Look { st, th, hover: l.hover, pressed: l.pressed, focus: l.focus, reply_pinned: false, inline_reply: false, now: 0.0 };
+        let look = crate::pill::Look { st, th, hover: l.hover, pressed: l.pressed, focus: l.focus, reply_pinned: false, now: 0.0 };
         crate::pill::call_buttons_at(p, &look, &mut mx, cy, hits);
     } else {
         button(hits, rect(mx, cy - 17.0 * s, 26.0 * s, 34.0 * s), Act::Talk, "Talk hands-free · Ctrl+Alt+. · Pause to send", st.ready && !st.busy, G_MIC, 16.0);

@@ -413,6 +413,9 @@ impl Uia {
                 Some("••• (password, never read)".to_string())
             } else if has_value {
                 el.GetCachedPropertyValue(UIA_ValueValuePropertyId).ok().and_then(|v| BSTR::try_from(&v).ok()).map(|b| clean(&b.to_string(), 2000))
+            } else if matches!(role, "Document" | "Edit") {
+                // Rich editors expose their text through the text pattern instead.
+                el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok().and_then(|p| p.DocumentRange().ok()).and_then(|r| r.GetText(2000).ok()).map(|b| clean(&b.to_string(), 2000))
             } else {
                 None
             };
@@ -1017,11 +1020,18 @@ fn alias(app: &str) -> String {
     }
 }
 
+/// ShellExecute wants a single-threaded apartment, so it gets one of its own.
 fn shell(target: &str, args: &str) -> bool {
-    let t = wide(target);
-    let a = wide(args);
-    let r = unsafe { ShellExecuteW(None, windows::core::w!("open"), pcw(&t), if args.is_empty() { PCWSTR::null() } else { pcw(&a) }, PCWSTR::null(), SW_SHOWNORMAL) };
-    r.0 as isize > 32
+    let (t, a) = (target.to_string(), args.to_string());
+    std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let (t, a) = (wide(&t), wide(&a));
+        let r = ShellExecuteW(None, windows::core::w!("open"), pcw(&t), if a.len() <= 1 { PCWSTR::null() } else { pcw(&a) }, PCWSTR::null(), SW_SHOWNORMAL);
+        CoUninitialize();
+        r.0 as isize > 32
+    })
+    .join()
+    .unwrap_or(false)
 }
 
 fn open(app: &str, path: &str) -> Result<Window, String> {

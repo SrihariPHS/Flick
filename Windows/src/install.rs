@@ -89,27 +89,111 @@ pub fn ask_with(title: &str, body: &str, yes: &str, no: &str, check: Option<&str
 
 use windows::core::BOOL;
 
-fn set_string(root: HKEY, key: &str, name: &str, value: &str) {
+fn set_string(root: HKEY, key: &str, name: &str, value: &str) -> bool {
     let (k, n, v) = (wide(key), wide(name), wide(value));
     unsafe {
         let mut h = HKEY::default();
-        if RegCreateKeyExW(root, pcw(&k), None, None, REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, None, &mut h, None) == ERROR_SUCCESS {
-            let bytes = std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 2);
-            let _ = RegSetValueExW(h, pcw(&n), None, REG_SZ, Some(bytes));
-            let _ = RegCloseKey(h);
+        if RegCreateKeyExW(root, pcw(&k), None, None, REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, None, &mut h, None) != ERROR_SUCCESS {
+            return false;
         }
+        let bytes = std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 2);
+        let ok = RegSetValueExW(h, pcw(&n), None, REG_SZ, Some(bytes)) == ERROR_SUCCESS;
+        let _ = RegCloseKey(h);
+        ok
     }
 }
 
-fn set_dword(root: HKEY, key: &str, name: &str, value: u32) {
+fn set_dword(root: HKEY, key: &str, name: &str, value: u32) -> bool {
     let (k, n) = (wide(key), wide(name));
     unsafe {
         let mut h = HKEY::default();
-        if RegCreateKeyExW(root, pcw(&k), None, None, REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, None, &mut h, None) == ERROR_SUCCESS {
-            let _ = RegSetValueExW(h, pcw(&n), None, REG_DWORD, Some(&value.to_le_bytes()));
+        if RegCreateKeyExW(root, pcw(&k), None, None, REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, None, &mut h, None) != ERROR_SUCCESS {
+            return false;
+        }
+        let ok = RegSetValueExW(h, pcw(&n), None, REG_DWORD, Some(&value.to_le_bytes())) == ERROR_SUCCESS;
+        let _ = RegCloseKey(h);
+        ok
+    }
+}
+
+fn key_exists(key: &str) -> bool {
+    let k = wide(key);
+    unsafe {
+        let mut h = HKEY::default();
+        let ok = RegOpenKeyExW(HKEY_CURRENT_USER, pcw(&k), None, KEY_READ, &mut h) == ERROR_SUCCESS;
+        if ok {
             let _ = RegCloseKey(h);
         }
+        ok
     }
+}
+
+fn value_exists(key: &str, name: &str) -> bool {
+    let (k, n) = (wide(key), wide(name));
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, pcw(&k), pcw(&n), RRF_RT_ANY, None, None, None) == ERROR_SUCCESS }
+}
+
+fn unregister() {
+    let _ = std::fs::remove_file(util::programs_menu().join("Flick.lnk"));
+    delete_value(RUN_KEY, "Flick");
+    let k = wide(UNINSTALL_KEY);
+    unsafe {
+        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, pcw(&k));
+    }
+}
+
+/// What is still registered or on disk after an uninstall, in plain words.
+fn leftovers(include_program: bool) -> Vec<&'static str> {
+    let mut left = vec![];
+    if util::programs_menu().join("Flick.lnk").exists() {
+        left.push("Start menu entry");
+    }
+    if value_exists(RUN_KEY, "Flick") {
+        left.push("start at sign-in");
+    }
+    if key_exists(UNINSTALL_KEY) {
+        left.push("Installed apps entry");
+    }
+    if include_program && install_dir().exists() {
+        left.push("program folder");
+    }
+    left
+}
+
+/// Starts `exe --version` and checks it reports this version within ten seconds.
+fn runs(exe: &Path, stage: &str) -> bool {
+    if std::env::var("FLICK_TEST_INSTALL_FAIL").map(|v| v == stage).unwrap_or(false) {
+        log(&format!("install check failed on purpose: {stage}"));
+        return false;
+    }
+    use std::os::windows::process::CommandExt;
+    let Ok(mut child) = std::process::Command::new(exe)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(0x0800_0000)
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                return false;
+            }
+        }
+    }
+    let mut out = String::new();
+    if let Some(mut so) = child.stdout.take() {
+        use std::io::Read;
+        let _ = so.read_to_string(&mut out);
+    }
+    out.trim() == format!("Flick {}", env!("CARGO_PKG_VERSION"))
 }
 
 fn delete_value(key: &str, name: &str) {
@@ -203,16 +287,19 @@ pub fn install(quiet: bool) -> i32 {
     }
     let me = util::exe_path();
     let dest = installed_exe();
-    let mut copied = false;
-    for _ in 0..20 {
-        if std::fs::copy(&me, &dest).is_ok() {
-            copied = true;
-            break;
+    // The new copy is checked before and after it takes the old one's place; the old one
+    // stays as a backup until then and goes back if anything fails.
+    if let Err(f) = crate::swap::replace(&me, &dest, 20, |p| runs(p, if p == dest.as_path() { "placed" } else { "staged" })) {
+        use crate::swap::Failure;
+        log(&format!("install failed: {f:?}"));
+        if !updating {
+            let _ = std::fs::remove_dir_all(&dir);
         }
-        std::thread::sleep(std::time::Duration::from_millis(250));
-    }
-    if !copied {
-        message("Flick couldn't replace its program file. Quit Flick from the notification area and run the installer again.");
+        message(match f {
+            Failure::Copy => "Flick couldn't write its program file. Check there's free space, then run the installer again.",
+            Failure::Busy => "Flick couldn't replace its program file. Quit Flick from the notification area and run the installer again.",
+            Failure::Check | Failure::Place => if updating { "This copy of Flick didn't start correctly, so your installed Flick was kept as it was." } else { "This copy of Flick didn't start correctly, so nothing was installed." },
+        });
         return 3;
     }
     let link = util::programs_menu().join("Flick.lnk");
@@ -221,6 +308,7 @@ pub fn install(quiet: bool) -> i32 {
     }
     let size = std::fs::metadata(&dest).map(|m| (m.len() / 1024) as u32).unwrap_or(0);
     let d = dest.display().to_string();
+    let mut ok = true;
     for (name, value) in [
         ("DisplayName", "Flick".to_string()),
         ("DisplayVersion", env!("CARGO_PKG_VERSION").to_string()),
@@ -231,11 +319,20 @@ pub fn install(quiet: bool) -> i32 {
         ("InstallLocation", dir.display().to_string()),
         ("URLInfoAbout", "https://github.com/SrihariPHS/Flick".to_string()),
     ] {
-        set_string(HKEY_CURRENT_USER, UNINSTALL_KEY, name, &value);
+        ok &= set_string(HKEY_CURRENT_USER, UNINSTALL_KEY, name, &value);
     }
-    set_dword(HKEY_CURRENT_USER, UNINSTALL_KEY, "EstimatedSize", size);
-    set_dword(HKEY_CURRENT_USER, UNINSTALL_KEY, "NoModify", 1);
-    set_dword(HKEY_CURRENT_USER, UNINSTALL_KEY, "NoRepair", 1);
+    ok &= set_dword(HKEY_CURRENT_USER, UNINSTALL_KEY, "EstimatedSize", size);
+    ok &= set_dword(HKEY_CURRENT_USER, UNINSTALL_KEY, "NoModify", 1);
+    ok &= set_dword(HKEY_CURRENT_USER, UNINSTALL_KEY, "NoRepair", 1);
+    if !ok || !link.exists() {
+        log("install failed: registration");
+        if !updating {
+            unregister();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        message("Flick couldn't add itself to the Start menu and Installed apps. Run the installer again.");
+        return 4;
+    }
     let settings = crate::settings::Settings::load();
     if settings.start_with_windows {
         set_autostart(true);
@@ -259,24 +356,35 @@ pub fn uninstall(quiet: bool) -> i32 {
         wipe = check;
     }
     close_running();
-    let _ = std::fs::remove_file(util::programs_menu().join("Flick.lnk"));
-    delete_value(RUN_KEY, "Flick");
-    let k = wide(UNINSTALL_KEY);
-    unsafe {
-        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, pcw(&k));
-    }
+    unregister();
     if wipe {
         let _ = std::fs::remove_dir_all(util::data_dir());
         let _ = std::fs::remove_dir_all(util::local_dir());
     }
-    // A running exe can't delete itself, so a hidden shell does it once Flick has exited.
     let dir = install_dir();
+    let inside = util::exe_path().starts_with(&dir);
+    if dir.exists() && !inside {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    let left = leftovers(!inside);
+    if !left.is_empty() {
+        log(&format!("uninstall left: {}", left.join(", ")));
+        if !quiet {
+            message(&format!("Flick couldn't remove everything. Still there: {}.", left.join(", ")));
+        }
+        return 4;
+    }
+    // A running exe can't delete itself, so a hidden shell removes the folder once this
+    // copy has exited. It runs from the temp folder so it isn't holding the folder open.
     if dir.exists() {
         let cmd = format!("/c ping 127.0.0.1 -n 3 >nul & rmdir /s /q \"{}\"", dir.display());
-        let c = wide(&cmd);
+        let (c, tmp) = (wide(&cmd), wide(&std::env::temp_dir().display().to_string()));
         unsafe {
-            ShellExecuteW(None, w!("open"), w!("cmd.exe"), pcw(&c), PCWSTR::null(), SW_HIDE);
+            ShellExecuteW(None, w!("open"), w!("cmd.exe"), pcw(&c), pcw(&tmp), SW_HIDE);
         }
+    }
+    if !wipe {
+        log("uninstalled");
     }
     if !quiet {
         message("Flick was removed.");

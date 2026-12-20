@@ -5,7 +5,6 @@
 use std::cell::RefCell;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -45,9 +44,9 @@ const T_SHRINK: usize = 7;
 pub enum AppEvent {
     Agent(Event),
     AgentGone(String),
-    Voice(crate::voice::Event),
+    /// A speech event and the recognition session it came from.
+    Voice(u64, crate::voice::Event),
     Nook(crate::nook::Event),
-    Show,
 }
 
 static OUTBOX: OnceLock<Mutex<Option<Sender<AppEvent>>>> = OnceLock::new();
@@ -88,6 +87,11 @@ pub struct App {
     inbox: Receiver<AppEvent>,
     agent: Option<AgentLink>,
     voice: Option<crate::voice::Voice>,
+    /// The recognition session speech is accepted from; 0 when none is.
+    voice_session: u64,
+    sessions: u64,
+    /// The approval prompt on screen when the current phrase began.
+    access_at_phrase: Option<String>,
     nook: crate::nook::Link,
     nook_attached: bool,
     composer_shown: bool,
@@ -105,7 +109,6 @@ pub struct App {
     selecting: bool,
     pausing: bool,
     hotkeys: (bool, bool),
-    started_at: Instant,
     last_reply: String,
     tray: NOTIFYICONDATAW,
 }
@@ -158,6 +161,9 @@ pub fn run() -> i32 {
             inbox: rx,
             agent: None,
             voice: None,
+            voice_session: 0,
+            sessions: 0,
+            access_at_phrase: None,
             nook: crate::nook::Link::default(),
             nook_attached: false,
             composer_shown: false,
@@ -175,7 +181,6 @@ pub fn run() -> i32 {
             selecting: false,
             pausing: false,
             hotkeys: (false, false),
-            started_at: Instant::now(),
             last_reply: String::new(),
             tray: NOTIFYICONDATAW::default(),
         };
@@ -367,7 +372,6 @@ impl App {
                 st.operation_count += 1;
                 st.last_operation = if ok { label } else { format!("{label} (failed)") };
             }
-            Event::Focus(f) => st.focus = f,
             Event::Ask(a) => {
                 log(&format!("approval asked: confirm={} scope={}", a.confirm, a.scope.is_some()));
                 st.access = Some(a);
@@ -543,6 +547,7 @@ impl App {
 
     fn answer_access(&mut self, allow: bool) {
         if let Some(a) = self.st.access.take() {
+            log(&format!("approval answered: allow={allow}"));
             self.send(Command::Answer { key: a.key, allow });
             self.st.status = if allow { "Continuing".into() } else { "Stopping".into() };
         }
@@ -575,30 +580,97 @@ impl App {
         self.st.reply.clear();
         self.st.mic_warning.clear();
         self.st.call_started = now();
-        self.voice = Some(crate::voice::Voice::start());
+        self.listen(false);
         self.present_pill();
         self.refresh();
     }
 
-    fn end_call(&mut self) {
+    /// Starts a recognition session. Anything still arriving from an earlier one is dropped.
+    fn listen(&mut self, resumed: bool) {
+        self.quiet();
+        self.sessions += 1;
+        self.voice_session = self.sessions;
+        self.voice = Some(crate::voice::Voice::start(self.voice_session, resumed));
+        if resumed {
+            log("recognition resumed");
+        }
+    }
+
+    /// Stops listening. Late transcripts from the stopped session are ignored from here on.
+    fn quiet(&mut self) {
         if let Some(v) = self.voice.take() {
             v.stop();
         }
+        self.voice_session = 0;
+        self.access_at_phrase = None;
+        if self.st.hearing {
+            self.send(Command::Hearing(false));
+        }
+        self.st.hearing = false;
+        self.st.listening = false;
+        self.st.level = 0.0;
+    }
+
+    fn end_call(&mut self) {
+        if !self.st.call {
+            return;
+        }
+        self.quiet();
         let st = &mut self.st;
         st.call = false;
-        st.listening = false;
-        st.hearing = false;
         st.preparing = false;
         st.muted = false;
         st.caption.clear();
         st.reply.clear();
-        st.level = 0.0;
-        self.send(Command::Hearing(false));
+        log("call ended");
         self.refresh();
     }
 
-    fn voice_event(&mut self, e: crate::voice::Event) {
+    /// Mute keeps the call. With "Unmute by voice" on, Flick still listens, but only for
+    /// "unmute"; with it off, the microphone is released until the person unmutes.
+    fn set_muted(&mut self, on: bool) {
+        if !self.st.call || self.st.muted == on {
+            self.st.muted = on && self.st.call;
+            return self.refresh();
+        }
+        self.st.muted = on;
+        if self.st.hearing {
+            self.st.hearing = false;
+            self.send(Command::Hearing(false));
+        }
+        self.st.caption.clear();
+        self.access_at_phrase = None;
+        log(if on { "call muted" } else { "call unmuted" });
+        if on && !self.st.voice_unmute {
+            self.quiet();
+            log("recognition suspended");
+        } else if !on && self.voice.is_none() {
+            self.st.preparing = true;
+            self.listen(true);
+        }
+        self.refresh();
+    }
+
+    /// Changing "Unmute by voice" while muted takes the microphone or gives it back.
+    fn voice_unmute_changed(&mut self) {
+        if self.st.call && self.st.muted {
+            if self.st.voice_unmute && self.voice.is_none() {
+                self.listen(true);
+            } else if !self.st.voice_unmute && self.voice.is_some() {
+                self.quiet();
+                log("recognition suspended");
+            }
+        }
+    }
+
+    fn voice_event(&mut self, session: u64, e: crate::voice::Event) {
         use crate::voice::Event as V;
+        if session == 0 || session != self.voice_session || !self.st.call {
+            if matches!(e, V::Heard(_)) {
+                log("speech ignored: stale session");
+            }
+            return;
+        }
         match e {
             V::Listening => {
                 self.st.preparing = false;
@@ -608,6 +680,7 @@ impl App {
             V::Hearing(text) => {
                 if !self.st.muted {
                     if !self.st.hearing {
+                        self.access_at_phrase = self.st.access.as_ref().map(|a| a.key.clone());
                         self.send(Command::Hearing(true));
                     }
                     self.st.hearing = true;
@@ -620,8 +693,21 @@ impl App {
                 if was {
                     self.send(Command::Hearing(false));
                 }
-                self.st.caption = util::clip(&text, 300);
-                self.heard(text);
+                if !self.st.muted {
+                    self.st.caption = util::clip(&text, 300);
+                }
+                let at_start = if was { self.access_at_phrase.take() } else { None };
+                self.heard(session, text, at_start);
+            }
+            V::Interrupted => {
+                if self.st.hearing {
+                    self.st.hearing = false;
+                    self.send(Command::Hearing(false));
+                }
+                self.access_at_phrase = None;
+                self.st.listening = false;
+                self.st.preparing = true;
+                log("recognition interrupted; restarting");
             }
             V::Problem(m, fatal) => {
                 self.st.mic_warning = m.clone();
@@ -629,57 +715,53 @@ impl App {
                 if fatal {
                     self.st.preparing = false;
                     self.st.listening = false;
+                    log("recognition failed");
                 }
-            }
-            V::Level(l) => {
-                self.st.level = l;
             }
             V::Ended => {
                 self.st.listening = false;
+                self.st.preparing = false;
             }
         }
     }
 
-    /// One finished phrase from the call. Control words act at once, as on the Mac.
-    fn heard(&mut self, text: String) {
-        let cmd = crate::text::normalized(&text);
-        let cmd = cmd.trim_end_matches(" please").trim_start_matches("please ").trim_start_matches("flick ").to_string();
-        if cmd.is_empty() {
-            return;
-        }
-        if self.st.muted {
-            if self.st.voice_unmute && (cmd == "unmute" || cmd == "un mute") {
-                self.st.muted = false;
+    /// One finished phrase from the call. Control words act at once, as on the Mac; what
+    /// a phrase may do is decided in `call::decide`.
+    fn heard(&mut self, session: u64, text: String, access_at_start: Option<String>) {
+        use crate::call::{decide, Gate, Heard, Phrase};
+        let gate = Gate {
+            session: self.voice_session,
+            muted: self.st.muted,
+            voice_unmute: self.st.voice_unmute,
+            only_named: self.st.only_named,
+            busy: self.st.busy,
+            paused: self.st.paused && !self.st.busy,
+            access: self.st.access.as_ref().map(|a| a.key.clone()),
+        };
+        let verdict = decide(&gate, &Phrase { session, text: &text, access_at_start: access_at_start.as_deref() });
+        if verdict == Heard::Ignore {
+            if !text.trim().is_empty() {
+                log(if self.st.muted { "speech ignored: muted" } else { "speech ignored" });
             }
             return;
         }
-        if self.st.only_named && !crate::text::normalized(&text).starts_with("flick") {
-            return;
-        }
-        match cmd.as_str() {
-            "mute" => {
-                self.st.muted = true;
-                return;
-            }
-            "hang up" | "end call" | "end the call" | "goodbye flick" => return self.end_call(),
-            "stop" | "stop that" | "cancel" | "never mind" if self.st.busy => return self.stop(),
-            "pause" if self.st.busy => return self.pause_work(),
-            "resume" | "continue" if self.st.paused => return self.resume_work(),
-            "repeat that" | "say that again" => {
-                self.st.reply = self.last_reply.clone();
-                return;
-            }
-            _ => {}
-        }
-        if self.st.access.is_some() {
-            match cmd.as_str() {
-                "allow" | "allow it" | "yes allow" | "approve" => return self.answer_access(true),
-                "deny" | "deny it" | "don't" | "no deny" | "don't allow" => return self.answer_access(false),
-                _ => {}
+        log(&format!("speech: {}", match &verdict { Heard::Request(_) => "request", Heard::Allow => "allow", Heard::Deny => "deny", Heard::Mute => "mute", Heard::Unmute => "unmute", Heard::EndCall => "hang up", Heard::Stop => "stop", Heard::Pause => "pause", Heard::Resume => "resume", Heard::Repeat => "repeat", Heard::Ignore => "" }));
+        match verdict {
+            Heard::Ignore => {}
+            Heard::Mute => self.set_muted(true),
+            Heard::Unmute => self.set_muted(false),
+            Heard::EndCall => self.end_call(),
+            Heard::Stop => self.stop(),
+            Heard::Pause => self.pause_work(),
+            Heard::Resume => self.resume_work(),
+            Heard::Repeat => self.st.reply = self.last_reply.clone(),
+            Heard::Allow => self.answer_access(true),
+            Heard::Deny => self.answer_access(false),
+            Heard::Request(t) => {
+                self.st.reply.clear();
+                self.dispatch(t, true);
             }
         }
-        self.st.reply.clear();
-        self.dispatch(text, true);
     }
 
     // ---------------------------------------------------------------- nook
@@ -738,7 +820,7 @@ impl App {
                 }
             }
             "hangup" => self.end_call(),
-            "mute" => self.st.muted = !self.st.muted,
+            "mute" => self.set_muted(!self.st.muted),
             "stop" => self.stop(),
             "pause" => self.pause_work(),
             "resume" => self.resume_work(),
@@ -796,7 +878,10 @@ impl App {
             }
             "onlyNamed" => self.st.only_named = d["on"].as_bool().unwrap_or(false),
             "videoMode" => self.st.video_mode = d["on"].as_bool().unwrap_or(false),
-            "voiceUnmute" => self.st.voice_unmute = d["on"].as_bool().unwrap_or(true),
+            "voiceUnmute" => {
+                self.st.voice_unmute = d["on"].as_bool().unwrap_or(true);
+                self.voice_unmute_changed();
+            }
             "quit" => unsafe { PostQuitMessage(0) },
             _ => {}
         }
@@ -821,9 +906,8 @@ impl App {
                     self.st.ready = false;
                     self.st.hint = m;
                 }
-                AppEvent::Voice(e) => self.voice_event(e),
+                AppEvent::Voice(session, e) => self.voice_event(session, e),
                 AppEvent::Nook(e) => self.nook_event(e),
-                AppEvent::Show => self.show_composer(),
             }
         }
         self.track();
@@ -995,7 +1079,7 @@ impl App {
 
     fn draw_pill(&mut self) {
         let s = self.pill.scale();
-        let look = pill::Look { st: &self.st, th: &self.theme, hover: self.pill.hover, pressed: self.pill.pressed, focus: self.pill.focused(), reply_pinned: self.reply_held, inline_reply: false, now: now() };
+        let look = pill::Look { st: &self.st, th: &self.theme, hover: self.pill.hover, pressed: self.pill.pressed, focus: self.pill.focused(), reply_pinned: self.reply_held, now: now() };
         let dw = self.gfx.dwrite.clone();
         let measure = Painter { dc: None, dw: &dw, s };
         let mut hits = vec![];
@@ -1584,7 +1668,7 @@ impl App {
             Act::Allow => self.answer_access(true),
             Act::Deny => self.answer_access(false),
             Act::Talk => self.talk(),
-            Act::Mute => self.st.muted = !self.st.muted,
+            Act::Mute => self.set_muted(!self.st.muted),
             Act::EndCall => self.end_call(),
             Act::CallMenu => self.call_menu(),
             Act::Pause => self.pause_work(),
@@ -1795,6 +1879,7 @@ impl App {
         self.settings.video_mode = self.st.video_mode;
         self.settings.voice_unmute = self.st.voice_unmute;
         self.settings.save();
+        self.voice_unmute_changed();
         self.refresh();
     }
 

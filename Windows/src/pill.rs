@@ -36,7 +36,6 @@ pub struct Look<'a> {
     pub pressed: Option<Act>,
     pub focus: Option<Act>,
     pub reply_pinned: bool,
-    pub inline_reply: bool,
     pub now: f64,
 }
 

@@ -5,13 +5,21 @@
 //! The microphone level comes from the capture endpoint's own meter, read only while a
 //! call is on screen.
 //!
+//! Every event carries the recognition session it came from, so the app can drop anything
+//! that arrives after hang-up, mute or a redial. If Windows ends the session on its own
+//! (silence timeout, network blip), it is started again with a short backoff; only
+//! problems that need the person (privacy setting, no microphone) end the call.
+//!
 //! `FLICK_TEST_TRANSCRIPT` replaces the microphone with phrases separated by `|`, so the
-//! whole call path can run on a PC with no microphone, such as a CI runner.
+//! whole call path can run on a PC with no microphone, such as a CI runner. In it, `!drop`
+//! makes the session end unexpectedly and come back. `FLICK_TEST_LATE` is a phrase delivered
+//! after the call has been stopped, to prove late transcripts do nothing.
+//! `FLICK_TEST_TRANSCRIPT_RESUME` is the script used when listening resumes after a mute.
 
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::core::HSTRING;
 use windows::Foundation::{TimeSpan, TypedEventHandler};
@@ -28,17 +36,23 @@ pub enum Event {
     Listening,
     Hearing(String),
     Heard(String),
+    /// The recognition session stopped by itself and is being started again.
+    Interrupted,
     Problem(String, bool),
-    Level(f64),
     Ended,
 }
 
-fn emit(e: Event) {
-    post(AppEvent::Voice(e));
+fn emit(session: u64, e: Event) {
+    post(AppEvent::Voice(session, e));
+}
+
+enum Msg {
+    Stop,
+    Ended(Option<SpeechRecognitionResultStatus>),
 }
 
 pub struct Voice {
-    stop: Sender<()>,
+    stop: Sender<Msg>,
     meter: Option<IAudioMeterInformation>,
     test: bool,
     level: Arc<std::sync::atomic::AtomicU32>,
@@ -54,44 +68,79 @@ fn meter() -> Option<IAudioMeterInformation> {
 
 const PRIVACY: i32 = 0x80045509u32 as i32;
 
+/// Waits for `d`, or returns true if the voice was stopped first.
+fn stopped(rx: &Receiver<Msg>, d: Duration) -> bool {
+    match rx.recv_timeout(d) {
+        Ok(Msg::Stop) | Err(RecvTimeoutError::Disconnected) => true,
+        _ => false,
+    }
+}
+
+fn rehearse(session: u64, script: String, rx: Receiver<Msg>, lv: Arc<std::sync::atomic::AtomicU32>) {
+    let late = std::env::var("FLICK_TEST_LATE").ok().filter(|l| !l.trim().is_empty());
+    let finish = |late: Option<String>| {
+        // A transcript that the service delivers only after the call was stopped.
+        if let Some(l) = late {
+            std::thread::sleep(Duration::from_millis(400));
+            emit(session, Event::Hearing(l.clone()));
+            emit(session, Event::Heard(l));
+        }
+    };
+    let gap = Duration::from_millis(std::env::var("FLICK_TEST_GAP").ok().and_then(|g| g.parse().ok()).unwrap_or(9000));
+    if stopped(&rx, Duration::from_millis(600)) {
+        return finish(late);
+    }
+    emit(session, Event::Listening);
+    for phrase in script.split('|').map(str::trim).filter(|p| !p.is_empty()) {
+        if stopped(&rx, Duration::from_millis(1500)) {
+            return finish(late);
+        }
+        if phrase == "!drop" {
+            emit(session, Event::Hearing("half a".into()));
+            emit(session, Event::Interrupted);
+            if stopped(&rx, Duration::from_millis(700)) {
+                return finish(late);
+            }
+            emit(session, Event::Listening);
+            continue;
+        }
+        let words: Vec<&str> = phrase.split_whitespace().collect();
+        for i in 1..=words.len() {
+            lv.store(((0.35 + 0.5 * ((i % 3) as f32 / 2.0)) * 1000.0) as u32, Ordering::Relaxed);
+            emit(session, Event::Hearing(words[..i].join(" ")));
+            if stopped(&rx, Duration::from_millis(220)) {
+                return finish(late);
+            }
+        }
+        lv.store(0, Ordering::Relaxed);
+        emit(session, Event::Heard(phrase.to_string()));
+        // Long enough for a screenshot of the work that follows.
+        if stopped(&rx, gap) {
+            return finish(late);
+        }
+    }
+    while !stopped(&rx, Duration::from_secs(3600)) {}
+    finish(late)
+}
+
 impl Voice {
-    pub fn start() -> Voice {
-        let (tx, rx) = channel::<()>();
+    /// `resumed` is true when listening comes back after a mute in the same call.
+    pub fn start(session: u64, resumed: bool) -> Voice {
+        let (tx, rx) = channel::<Msg>();
         let level = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        if let Ok(script) = std::env::var("FLICK_TEST_TRANSCRIPT") {
+        if let Ok(first) = std::env::var("FLICK_TEST_TRANSCRIPT") {
+            let script = if resumed { std::env::var("FLICK_TEST_TRANSCRIPT_RESUME").unwrap_or_default() } else { first };
             let lv = level.clone();
-            util::spawn("voice-test", move || {
-                std::thread::sleep(Duration::from_millis(600));
-                emit(Event::Listening);
-                for phrase in script.split('|').map(str::trim).filter(|p| !p.is_empty()) {
-                    if rx.recv_timeout(Duration::from_millis(1500)).is_ok() {
-                        return;
-                    }
-                    let words: Vec<&str> = phrase.split_whitespace().collect();
-                    for i in 1..=words.len() {
-                        lv.store(((0.35 + 0.5 * ((i % 3) as f32 / 2.0)) * 1000.0) as u32, Ordering::Relaxed);
-                        emit(Event::Hearing(words[..i].join(" ")));
-                        if rx.recv_timeout(Duration::from_millis(220)).is_ok() {
-                            return;
-                        }
-                    }
-                    lv.store(0, Ordering::Relaxed);
-                    emit(Event::Heard(phrase.to_string()));
-                    // Long enough for a screenshot of the work that follows.
-                    if rx.recv_timeout(Duration::from_secs(9)).is_ok() {
-                        return;
-                    }
-                }
-                let _ = rx.recv();
-            });
+            util::spawn("voice-test", move || rehearse(session, script, rx, lv));
             return Voice { stop: tx, meter: None, test: true, level };
         }
-        util::spawn("voice", move || listen(rx));
+        let ended = tx.clone();
+        util::spawn("voice", move || listen(session, rx, ended));
         Voice { stop: tx, meter: meter(), test: false, level }
     }
 
     pub fn stop(self) {
-        let _ = self.stop.send(());
+        let _ = self.stop.send(Msg::Stop);
     }
 
     /// The microphone level from 0 to 1, shaped so speech fills the bars.
@@ -113,7 +162,45 @@ fn explain(e: &windows::core::Error) -> (String, Option<&'static str>) {
     }
 }
 
-fn listen(stop: std::sync::mpsc::Receiver<()>) {
+fn prepare(session: u64, recognizer: &SpeechRecognizer, ended: Sender<Msg>) -> windows::core::Result<SpeechContinuousRecognitionSession> {
+    let topic = SpeechRecognitionTopicConstraint::Create(SpeechRecognitionScenario::Dictation, &HSTRING::from("dictation"))?;
+    recognizer.Constraints()?.Append(&topic)?;
+    let compiled = recognizer.CompileConstraintsAsync()?.get()?;
+    if compiled.Status()? != SpeechRecognitionResultStatus::Success {
+        return Err(windows::core::Error::from(windows::core::HRESULT(PRIVACY)));
+    }
+    let t = recognizer.Timeouts()?;
+    // About the Mac's pause before a phrase is sent.
+    t.SetEndSilenceTimeout(TimeSpan { Duration: 7_000_000 })?;
+    t.SetInitialSilenceTimeout(TimeSpan { Duration: 3_000_000_000 })?;
+    let rs = recognizer.ContinuousRecognitionSession()?;
+    rs.SetAutoStopSilenceTimeout(TimeSpan { Duration: 36_000_000_000 })?;
+    recognizer.HypothesisGenerated(&TypedEventHandler::new(move |_, args: windows::core::Ref<SpeechRecognitionHypothesisGeneratedEventArgs>| {
+        if let Some(a) = args.as_ref() {
+            if let Ok(text) = a.Hypothesis().and_then(|h| h.Text()) {
+                emit(session, Event::Hearing(text.to_string()));
+            }
+        }
+        Ok(())
+    }))?;
+    rs.ResultGenerated(&TypedEventHandler::new(move |_, args: windows::core::Ref<SpeechContinuousRecognitionResultGeneratedEventArgs>| {
+        if let Some(a) = args.as_ref() {
+            if let Ok(r) = a.Result() {
+                let rejected = r.Confidence().map(|c| c == SpeechRecognitionConfidence::Rejected).unwrap_or(false);
+                let text = r.Text().map(|t| t.to_string()).unwrap_or_default();
+                emit(session, Event::Heard(if rejected { String::new() } else { text }));
+            }
+        }
+        Ok(())
+    }))?;
+    rs.Completed(&TypedEventHandler::new(move |_, args: windows::core::Ref<SpeechContinuousRecognitionCompletedEventArgs>| {
+        let _ = ended.send(Msg::Ended(args.as_ref().and_then(|a| a.Status().ok())));
+        Ok(())
+    }))?;
+    Ok(rs)
+}
+
+fn listen(session: u64, rx: Receiver<Msg>, ended: Sender<Msg>) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
@@ -123,69 +210,65 @@ fn listen(stop: std::sync::mpsc::Receiver<()>) {
         if let Some(p) = page {
             util::shell_open(p);
         }
-        emit(Event::Problem(m, true));
+        emit(session, Event::Problem(m, true));
     };
     let recognizer = match SpeechRecognizer::new() {
         Ok(r) => r,
         Err(e) => return fail(e),
     };
-    let setup = (|| -> windows::core::Result<()> {
-        let topic = SpeechRecognitionTopicConstraint::Create(SpeechRecognitionScenario::Dictation, &HSTRING::from("dictation"))?;
-        recognizer.Constraints()?.Append(&topic)?;
-        let compiled = recognizer.CompileConstraintsAsync()?.get()?;
-        if compiled.Status()? != SpeechRecognitionResultStatus::Success {
-            return Err(windows::core::Error::from(windows::core::HRESULT(PRIVACY)));
+    let rs = match prepare(session, &recognizer, ended).and_then(|rs| rs.StartAsync()?.get().map(|_| rs)) {
+        Ok(rs) => rs,
+        Err(e) => {
+            let _ = recognizer.Close();
+            return fail(e);
         }
-        let t = recognizer.Timeouts()?;
-        // About the Mac's pause before a phrase is sent.
-        t.SetEndSilenceTimeout(TimeSpan { Duration: 7_000_000 })?;
-        t.SetInitialSilenceTimeout(TimeSpan { Duration: 3_000_000_000 })?;
-        let session = recognizer.ContinuousRecognitionSession()?;
-        session.SetAutoStopSilenceTimeout(TimeSpan { Duration: 36_000_000_000 })?;
-        recognizer.HypothesisGenerated(&TypedEventHandler::new(|_, args: windows::core::Ref<SpeechRecognitionHypothesisGeneratedEventArgs>| {
-            if let Some(a) = args.as_ref() {
-                if let Ok(text) = a.Hypothesis().and_then(|h| h.Text()) {
-                    emit(Event::Hearing(text.to_string()));
+    };
+    emit(session, Event::Listening);
+    let mut retries = 0u32;
+    let mut since = Instant::now();
+    loop {
+        match rx.recv() {
+            Ok(Msg::Stop) | Err(_) => break,
+            Ok(Msg::Ended(status)) => {
+                log(&format!("speech session ended: {status:?}"));
+                if status == Some(SpeechRecognitionResultStatus::MicrophoneUnavailable) {
+                    emit(session, Event::Problem("The microphone isn't available. Check it's plugged in, then start the call again.".into(), true));
+                    emit(session, Event::Ended);
+                    break;
                 }
-            }
-            Ok(())
-        }))?;
-        session.ResultGenerated(&TypedEventHandler::new(|_, args: windows::core::Ref<SpeechContinuousRecognitionResultGeneratedEventArgs>| {
-            if let Some(a) = args.as_ref() {
-                if let Ok(r) = a.Result() {
-                    let rejected = r.Confidence().map(|c| c == SpeechRecognitionConfidence::Rejected).unwrap_or(false);
-                    let text = r.Text().map(|t| t.to_string()).unwrap_or_default();
-                    if !rejected && !text.trim().is_empty() {
-                        emit(Event::Heard(text));
-                    } else {
-                        emit(Event::Heard(String::new()));
+                emit(session, Event::Interrupted);
+                // A session that ran for a while earns a fresh set of retries.
+                if since.elapsed() > Duration::from_secs(30) {
+                    retries = 0;
+                }
+                let mut back = false;
+                while retries < 5 {
+                    let wait = Duration::from_millis(250u64 << retries.min(4));
+                    retries += 1;
+                    if stopped(&rx, wait) {
+                        let _ = recognizer.Close();
+                        return;
+                    }
+                    match rs.StartAsync().and_then(|a| a.get()) {
+                        Ok(()) => {
+                            back = true;
+                            break;
+                        }
+                        Err(e) => log(&format!("speech restart: {:#x}", e.code().0)),
                     }
                 }
+                if !back {
+                    let m = if status == Some(SpeechRecognitionResultStatus::NetworkFailure) { "Speech recognition lost its connection. Check the network, then start the call again." } else { "Speech recognition stopped and didn't come back. Start the call again." };
+                    emit(session, Event::Problem(m.into(), true));
+                    emit(session, Event::Ended);
+                    break;
+                }
+                log("speech session restarted");
+                since = Instant::now();
+                emit(session, Event::Listening);
             }
-            Ok(())
-        }))?;
-        session.Completed(&TypedEventHandler::new(|_, args: windows::core::Ref<SpeechContinuousRecognitionCompletedEventArgs>| {
-            let status = args.as_ref().and_then(|a| a.Status().ok());
-            match status {
-                Some(SpeechRecognitionResultStatus::NetworkFailure) => emit(Event::Problem("Speech recognition lost its connection. Check the network.".into(), false)),
-                Some(SpeechRecognitionResultStatus::MicrophoneUnavailable) => emit(Event::Problem("The microphone isn't available.".into(), true)),
-                Some(SpeechRecognitionResultStatus::UserCanceled) | None => {}
-                _ => {}
-            }
-            emit(Event::Ended);
-            Ok(())
-        }))?;
-        session.StartAsync()?.get()?;
-        Ok(())
-    })();
-    if let Err(e) = setup {
-        return fail(e);
+        }
     }
-    emit(Event::Listening);
-    let _ = stop.recv();
-    if let Ok(s) = recognizer.ContinuousRecognitionSession() {
-        let _ = s.CancelAsync().map(|a| a.get());
-    }
+    let _ = rs.CancelAsync().map(|a| a.get());
     let _ = recognizer.Close();
-    let _ = Event::Level(0.0);
 }

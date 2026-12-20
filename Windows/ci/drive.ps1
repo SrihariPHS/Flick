@@ -71,18 +71,42 @@ function Check([bool]$ok, [string]$what) {
 $local = Join-Path $env:LOCALAPPDATA 'Flick'
 $log = Join-Path $local 'flick.log'
 $hits = Join-Path $local 'hits.json'
+$settingsFile = Join-Path $env:APPDATA 'Flick\settings.json'
+
+# Every log check reads only what was written after the last Mark, so a line from an
+# earlier step can never pass a later check.
+$script:mark = 0
+function ReadLog() {
+    if (-not (Test-Path $log)) { return '' }
+    try {
+        $fs = [System.IO.File]::Open($log, 'Open', 'Read', 'ReadWrite')
+        $r = New-Object System.IO.StreamReader($fs)
+        $t = $r.ReadToEnd(); $r.Dispose(); return $t
+    } catch { return '' }
+}
+function Mark() { $script:mark = (ReadLog).Length }
+function Fresh() {
+    $t = ReadLog
+    if ($t.Length -lt $script:mark) { $script:mark = 0 }   # the log rotated
+    return $t.Substring($script:mark)
+}
 function LogHas([string]$text, [int]$seconds = 20) {
     $end = (Get-Date).AddSeconds($seconds)
     while ((Get-Date) -lt $end) {
-        if ((Test-Path $log) -and ((Get-Content $log -Raw) -match [regex]::Escape($text))) { return $true }
+        if ((Fresh) -match [regex]::Escape($text)) { return $true }
         Start-Sleep -Milliseconds 250
     }
     return $false
 }
-function Hit([string]$surface, [string]$act, [int]$seconds = 15) {
+function LogCount([string]$text) { ([regex]::Matches((Fresh), [regex]::Escape($text))).Count }
+function LogLacks([string]$text) { -not ((Fresh) -match [regex]::Escape($text)) }
+
+# Hits come from the last frame Flick drew. After a click, `$after` makes Hit wait for a
+# frame drawn after that click, so a button from before can't be pressed twice.
+function Hit([string]$surface, [string]$act, [int]$seconds = 15, [datetime]$after = [datetime]::MinValue) {
     $end = (Get-Date).AddSeconds($seconds)
     while ((Get-Date) -lt $end) {
-        if (Test-Path $hits) {
+        if ((Test-Path $hits) -and ((Get-Item $hits).LastWriteTime -gt $after)) {
             try {
                 $j = Get-Content $hits -Raw | ConvertFrom-Json
                 $h = @($j.$surface) | Where-Object { $_.act -eq $act } | Select-Object -First 1
@@ -93,25 +117,62 @@ function Hit([string]$surface, [string]$act, [int]$seconds = 15) {
     }
     return $null
 }
-function Press([string]$surface, [string]$act) {
-    $h = Hit $surface $act
-    if ($h) { [In]::Click($h.x, $h.y); Start-Sleep -Milliseconds 400; return $true }
+$script:pressed = [datetime]::MinValue
+function Press([string]$surface, [string]$act, [datetime]$after = [datetime]::MinValue) {
+    $h = Hit $surface $act 15 $after
+    if ($h) { $script:pressed = Get-Date; [In]::Click($h.x, $h.y); Start-Sleep -Milliseconds 400; return $true }
     Write-Host "no $act on $surface"; return $false
 }
 function Phase() { try { (Get-Content $hits -Raw | ConvertFrom-Json).phase } catch { '' } }
 $installed = Join-Path $env:LOCALAPPDATA 'Programs\Flick\Flick.exe'
+$installDir = Split-Path $installed
+$menuLink = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Flick.lnk'
+$uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Flick'
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+function RunValue() { (Get-ItemProperty $runKey -Name Flick -ErrorAction SilentlyContinue).Flick }
 function Start-Flick([hashtable]$envs, [string[]]$extra = @()) {
     Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 500
     if (Test-Path $hits) { Remove-Item $hits -Force }
+    Mark
     foreach ($k in $envs.Keys) { Set-Item -Path "Env:$k" -Value $envs[$k] }
     $p = Start-Process -FilePath $installed -ArgumentList $extra -PassThru
     foreach ($k in $envs.Keys) { Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue }
     Start-Sleep -Seconds 3
     return $p
 }
-function Composer() { [In]::Chord([uint16[]]@(0x11, 0x12, 0x27)); Start-Sleep -Milliseconds 700 }
+function Set-Setting([string]$name, $value) {
+    $j = if (Test-Path $settingsFile) { Get-Content $settingsFile -Raw | ConvertFrom-Json } else { [pscustomobject]@{} }
+    $j | Add-Member -NotePropertyName $name -NotePropertyValue $value -Force
+    [System.IO.File]::WriteAllText($settingsFile, ($j | ConvertTo-Json -Depth 6))
+}
+# Makes sure the composer has the keyboard before typing into it.
+function Focus-Composer() {
+    for ($i = 0; $i -lt 3; $i++) {
+        if ([In]::Front() -eq 'Flick composer') { return $true }
+        $h = Hit 'composer' 'Field' 2
+        if ($h) { [In]::Click($h.x, $h.y); Start-Sleep -Milliseconds 300 }
+    }
+    return ([In]::Front() -eq 'Flick composer')
+}
+function Composer() {
+    [In]::Chord([uint16[]]@(0x11, 0x12, 0x27)); Start-Sleep -Milliseconds 700
+    if (-not (Hit 'composer' 'Field' 2)) { [In]::Chord([uint16[]]@(0x11, 0x12, 0x27)); Start-Sleep -Milliseconds 700 }
+    Focus-Composer | Out-Null
+}
 function CallKey() { [In]::Chord([uint16[]]@(0x11, 0x12, 0xBE)); Start-Sleep -Milliseconds 700 }
+function Run-Exe([string]$path, [string[]]$args2, [hashtable]$envs = @{}) {
+    foreach ($k in $envs.Keys) { Set-Item -Path "Env:$k" -Value $envs[$k] }
+    $p = Start-Process -FilePath $path -ArgumentList $args2 -PassThru -Wait
+    foreach ($k in $envs.Keys) { Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue }
+    return $p.ExitCode
+}
+function Wait-Gone([string]$path, [int]$seconds = 20) {
+    $end = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $end) { if (-not (Test-Path $path)) { return $true }; Start-Sleep -Milliseconds 250 }
+    return $false
+}
+function Kill-Notepad() { Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue }
 
 # Transparency on, so the glass can be seen. The theme comes from FLICK_THEME per run.
 $personalize = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
@@ -135,63 +196,95 @@ Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public static cl
 Start-Sleep -Seconds 1
 
 # ------------------------------------------------------------------ install
-$env:FLICK_NO_LAUNCH = '1'
-$p = Start-Process -FilePath $Exe -ArgumentList '--quiet' -PassThru -Wait
-Remove-Item Env:FLICK_NO_LAUNCH
-Check ($p.ExitCode -eq 0) 'installer exits cleanly'
+$quietNoLaunch = @{ FLICK_NO_LAUNCH = '1' }
+# A copy that fails its own check must not leave anything behind on a clean PC.
+$code = Run-Exe $Exe @('--quiet') ($quietNoLaunch + @{ FLICK_TEST_INSTALL_FAIL = 'staged' })
+Check ($code -eq 3) 'a broken copy reports a failed install'
+Check (-not (Test-Path $installDir) -and -not (Test-Path $menuLink) -and -not (Test-Path $uninstallKey)) 'a failed first install leaves nothing behind'
+
+$code = Run-Exe $Exe @('--quiet') $quietNoLaunch
+Check ($code -eq 0) 'installer exits cleanly'
 Check (Test-Path $installed) 'installs to %LOCALAPPDATA%\Programs\Flick'
-Check (Test-Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Flick.lnk')) 'adds a Start menu entry'
-$un = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Flick' -ErrorAction SilentlyContinue
+Check (Test-Path $menuLink) 'adds a Start menu entry'
+$un = Get-ItemProperty $uninstallKey -ErrorAction SilentlyContinue
 Check ($null -ne $un -and $un.UninstallString -match '--uninstall') 'adds an Installed apps entry with an uninstaller'
-$run = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Flick -ErrorAction SilentlyContinue
-Check ($null -ne $run) 'starts at sign-in'
+Check ((RunValue) -match [regex]::Escape($installed)) 'starts at sign-in from the installed copy'
+$version = (& $installed --version | Out-String).Trim()
+Check ($version -match '^Flick \d+\.\d+\.\d+$') "the installed copy runs ($version)"
 $sizeMB = [math]::Round((Get-Item $installed).Length / 1MB, 2)
 $results.Add("INFO exe size $sizeMB MB")
+
+# Updates: mark the installed program so it can be told apart from the new one, then make
+# the update fail before and after the swap. The marked program must come back each time.
+Add-Content -Path $installed -Value 'FLICK-CI-OLD-COPY' -Encoding Ascii
+$oldHash = (Get-FileHash $installed).Hash
+foreach ($stage in 'staged', 'placed') {
+    $code = Run-Exe $Exe @('--quiet') ($quietNoLaunch + @{ FLICK_TEST_INSTALL_FAIL = $stage })
+    Check ($code -eq 3) "a failed update ($stage) reports failure"
+    Check ((Get-FileHash $installed).Hash -eq $oldHash) "a failed update ($stage) puts the old program back"
+    Check (-not (Test-Path (Join-Path $installDir 'Flick.new.exe')) -and -not (Test-Path "$installed.old")) "a failed update ($stage) cleans up its copies"
+    Check ((Test-Path $menuLink) -and (Test-Path $uninstallKey)) "a failed update ($stage) keeps Flick registered"
+}
+$code = Run-Exe $Exe @('--quiet') $quietNoLaunch
+Check ($code -eq 0 -and (Get-FileHash $installed).Hash -eq (Get-FileHash $Exe).Hash) 'a good update replaces the program'
+Check (-not (Test-Path "$installed.old")) 'a good update removes the backup'
 
 # ------------------------------------------------------------------ text loop, dark
 $base = @{ FLICK_FAKE_AGENT = '1'; FLICK_TEST_HITS = '1' }
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark' })
 Check (-not $flick.HasExited) 'Flick starts and stays running'
 Check (LogHas 'starting') 'Flick logs its start'
+Check ($null -ne (Hit 'composer' 'Field' 5)) 'first run opens the composer'
+Check (Focus-Composer) 'the composer takes the keyboard'
 Shot '01-first-run-composer-dark'
-Check ((Hit 'composer' 'Send' 2) -eq $null) 'Send is off while the box is empty'
+Check ($null -eq (Hit 'composer' 'Send' 2)) 'Send is off while the box is empty'
 [In]::Type('Open Notepad and type hello from Flick')
+Check ($null -ne (Hit 'composer' 'Send' 3)) 'Send turns on once there is text'
 Shot '02-typed-dark'
+Mark
 [In]::Chord([uint16[]]@(0x0D))
 Check (LogHas 'approval asked: confirm=false scope=true') 'asks before opening an app'
 Shot '03-approval-open-dark'
+Mark
 Check (Press 'pill' 'Allow') 'Always allow can be pressed'
-Check (LogHas 'approval asked: confirm=false scope=true' 10) 'asks before using the app'
-for ($i = 0; $i -lt 3; $i++) { if (Hit 'pill' 'Allow' 3) { Start-Sleep -Milliseconds 300; Shot "04-approval-step-$i-dark"; Press 'pill' 'Allow' | Out-Null } }
+Check (LogHas 'approval answered: allow=true' 5) 'the press answers the prompt'
+for ($i = 0; $i -lt 4; $i++) {
+    # Only a prompt drawn after the last press counts.
+    if (Hit 'pill' 'Allow' 4 $script:pressed) { Shot "04-approval-step-$i-dark"; Press 'pill' 'Allow' $script:pressed | Out-Null }
+}
 Check (LogHas 'task finished: verified' 30) 'Notepad task is verified from what Flick saw'
 Shot '05-done-dark'
-$np = Get-Process notepad -ErrorAction SilentlyContinue
-Check ($null -ne $np) 'Notepad really opened'
+Check ($null -ne (Get-Process notepad -ErrorAction SilentlyContinue)) 'Notepad really opened'
+Kill-Notepad
 
 # ------------------------------------------------------------------ Send waits, Deny stops it
 Composer
 [In]::Type('send it')
+Mark
 [In]::Chord([uint16[]]@(0x0D))
 Check (LogHas 'approval asked: confirm=true scope=false') 'Send waits for approval'
 Start-Sleep -Milliseconds 600
 Shot '06-send-approval-dark'
+Mark
 Check (Press 'pill' 'Deny') 'Deny can be pressed'
+Check (LogHas 'approval answered: allow=false' 5) 'Deny answers the prompt'
 Check (LogHas 'task finished: blocked' 20) 'Deny stops the step and the result says so'
 Shot '07-denied-dark'
 
 # ------------------------------------------------------------------ Stop and pause
 Composer
 [In]::Type('count slowly')
+Mark
 [In]::Chord([uint16[]]@(0x0D))
 Start-Sleep -Seconds 3
 Shot '08-working-dark'
+Mark
 Check (Press 'pill' 'Pause') 'Pause can be pressed'
 Check (LogHas 'task finished: stopped' 15) 'Pause stops the turn'
 Start-Sleep -Milliseconds 500
 Shot '09-paused-dark'
 
 # ------------------------------------------------------------------ idle
-Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 6
 $f = Get-Process -Id $flick.Id
 $cpu0 = $f.TotalProcessorTime.TotalMilliseconds
@@ -203,16 +296,85 @@ $results.Add("INFO idle CPU over 20 s: $([math]::Round($cpu)) ms; working set $m
 Check ($cpu -lt 400) 'close to no CPU at rest'
 
 # ------------------------------------------------------------------ call, dark
-$flick = Start-Flick ($base + @{ FLICK_THEME = 'dark'; FLICK_TEST_TRANSCRIPT = 'what can you do|repeat that' })
+# The microphone is replaced by a scripted transcript (FLICK_TEST_TRANSCRIPT). The phrase in
+# FLICK_TEST_LATE arrives after hang-up, as a slow transcript from the service would.
+$flick = Start-Flick ($base + @{ FLICK_THEME = 'dark'; FLICK_TEST_TRANSCRIPT = 'what can you do'; FLICK_TEST_LATE = 'open notepad' })
 [In]::Chord([uint16[]]@(0x1B))
+Mark
 CallKey
 Start-Sleep -Milliseconds 900
 Shot '10-call-hearing-dark'
+Check (LogHas 'speech: request' 20) 'a spoken phrase becomes a request'
 Check (LogHas 'task finished: answer' 20) 'a spoken question is answered'
 Start-Sleep -Milliseconds 600
 Shot '11-call-reply-dark'
+Mark
 Check (Press 'pill' 'EndCall') 'End call can be pressed'
+Check (LogHas 'call ended' 5) 'the call ends'
+Check (LogHas 'speech ignored: stale session' 10) 'a transcript arriving after hang-up is dropped'
+Start-Sleep -Seconds 2
+Check ((LogLacks 'speech: request') -and (LogLacks 'approval asked')) 'the late transcript starts nothing'
+Check ($null -eq (Get-Process notepad -ErrorAction SilentlyContinue)) 'the late "open notepad" opened nothing'
 Shot '12-call-ended-dark'
+
+# A spoken "allow" that arrives after hang-up must not approve the waiting step.
+$flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = 'send it'; FLICK_TEST_LATE = 'allow' })
+[In]::Chord([uint16[]]@(0x1B))
+Mark
+CallKey
+Check (LogHas 'approval asked: confirm=true' 25) 'a spoken send waits for approval'
+Mark
+Check (Press 'pill' 'EndCall') 'the call can end while a step waits'
+Check (LogHas 'speech ignored: stale session' 10) 'a late "allow" is dropped'
+Start-Sleep -Seconds 2
+Check (LogLacks 'approval answered') 'a late "allow" approves nothing'
+Mark
+Press 'pill' 'Deny' | Out-Null
+Check (LogHas 'task finished: blocked' 20) 'the waiting step still needs a person and Deny ends it'
+
+# Muted, with "Unmute by voice" on: only "unmute" gets through.
+$flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = 'mute|open notepad|allow|unmute|what can you do'; FLICK_TEST_GAP = '2500' })
+[In]::Chord([uint16[]]@(0x1B))
+Mark
+CallKey
+Check (LogHas 'call muted' 20) 'saying "mute" mutes'
+Start-Sleep -Milliseconds 300
+Shot '20-call-muted-dark'
+Check (LogHas 'call unmuted' 30) 'saying "unmute" unmutes'
+Check ((LogCount 'speech ignored: muted') -ge 2) 'phrases while muted are ignored'
+Check (LogHas 'task finished: answer' 25) 'after unmuting, a question is answered'
+Check (((LogCount 'speech: request') -eq 1) -and (LogLacks 'approval asked')) 'nothing said while muted ran'
+Check ($null -eq (Get-Process notepad -ErrorAction SilentlyContinue)) 'the muted "open notepad" opened nothing'
+Press 'pill' 'EndCall' | Out-Null
+
+# Muted, with "Unmute by voice" off: the microphone is let go until Unmute is pressed.
+Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Set-Setting 'voice_unmute' $false
+$flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = 'mute|open notepad|unmute'; FLICK_TEST_TRANSCRIPT_RESUME = 'what can you do'; FLICK_TEST_GAP = '2500' })
+[In]::Chord([uint16[]]@(0x1B))
+Mark
+CallKey
+Check (LogHas 'recognition suspended' 20) 'muting without voice unmute stops listening'
+Start-Sleep -Seconds 8
+Check ((LogLacks 'speech ignored') -and (LogLacks 'speech: ')) 'nothing is heard while listening is off'
+Mark
+Check (Press 'pill' 'Mute') 'Unmute can be pressed'
+Check (LogHas 'recognition resumed' 5) 'unmuting starts listening again'
+Check (LogHas 'task finished: answer' 25) 'speech after unmuting works'
+Check ($null -eq (Get-Process notepad -ErrorAction SilentlyContinue)) 'nothing from the muted time ran'
+Press 'pill' 'EndCall' | Out-Null
+Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Set-Setting 'voice_unmute' $true
+
+# The recognition session ends by itself mid-call and comes back.
+$flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = '!drop|what can you do'; FLICK_TEST_GAP = '2500' })
+[In]::Chord([uint16[]]@(0x1B))
+Mark
+CallKey
+Check (LogHas 'recognition interrupted; restarting' 20) 'a dropped recognition session is noticed'
+Check (LogHas 'task finished: answer' 25) 'the call keeps working after the session comes back'
+Check (-not (LogLacks 'speech: request')) 'the phrase after the drop is heard'
+Press 'pill' 'EndCall' | Out-Null
 
 # ------------------------------------------------------------------ light theme
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'light' })
@@ -220,6 +382,7 @@ $flick = Start-Flick ($base + @{ FLICK_THEME = 'light' })
 Composer
 [In]::Type('What is on my screen?')
 Shot '13-composer-light'
+Mark
 [In]::Chord([uint16[]]@(0x0D))
 Check (LogHas 'task finished: answer' 20) 'typed question answered in light theme'
 Start-Sleep -Milliseconds 600
@@ -230,6 +393,7 @@ Shot '15-composer-answer-light'
 [In]::Chord([uint16[]]@(0x1B))
 Composer
 [In]::Type('send it')
+Mark
 [In]::Chord([uint16[]]@(0x0D))
 Check (LogHas 'approval asked: confirm=true' 20) 'Send asks in light theme too'
 Start-Sleep -Milliseconds 600
@@ -237,10 +401,11 @@ Shot '16-send-approval-light'
 Press 'pill' 'Deny' | Out-Null
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'light'; FLICK_TEST_TRANSCRIPT = 'what can you do' })
 [In]::Chord([uint16[]]@(0x1B))
+Mark
 CallKey
 Start-Sleep -Milliseconds 900
 Shot '17-call-hearing-light'
-LogHas 'task finished: answer' 20 | Out-Null
+Check (LogHas 'task finished: answer' 20) 'a spoken question is answered in light theme'
 Start-Sleep -Milliseconds 600
 Shot '18-call-reply-light'
 Press 'pill' 'EndCall' | Out-Null
@@ -252,26 +417,32 @@ Composer
 Shot '19-reduced-motion-dark'
 [In]::Chord([uint16[]]@(0x1B))
 
-# ------------------------------------------------------------------ Nook link
+# ------------------------------------------------------------------ Nook link (test pipe)
 $pipe = '\\.\pipe\Flick.Nook.ci'
 $flick = Start-Flick ($base + @{ FLICK_NOOK_PIPE = $pipe }) @('--nook-test')
+$probeOut = Join-Path $Out 'nook-probe.txt'
 $env:FLICK_NOOK_PIPE = $pipe
-$probe = Start-Process -FilePath $installed -ArgumentList '--nook-probe', '--portable' -PassThru -Wait -RedirectStandardOutput (Join-Path $Out 'nook-probe.txt')
+$probe = Start-Process -FilePath $installed -ArgumentList '--nook-probe', '--portable' -PassThru -Wait -RedirectStandardOutput $probeOut
 Remove-Item Env:FLICK_NOOK_PIPE
-$said = Get-Content (Join-Path $Out 'nook-probe.txt') -Raw
+$said = Get-Content $probeOut -Raw
 Check ($probe.ExitCode -eq 0) 'Nook client gets the hello and a full state'
 Check ($said -match '"accessKey"' -and $said -match '"canSubmit"') 'Nook state carries every field'
 
 # ------------------------------------------------------------------ uninstall
-Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-$u = Start-Process -FilePath $installed -ArgumentList '--uninstall', '--quiet' -PassThru -Wait
-Start-Sleep -Seconds 5
-Check ($u.ExitCode -eq 0) 'uninstaller exits cleanly'
-Check (-not (Test-Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Flick.lnk'))) 'uninstall removes the Start menu entry'
-Check ($null -eq (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Flick' -ErrorAction SilentlyContinue)) 'uninstall removes the Installed apps entry'
-Check (-not (Test-Path $installed)) 'uninstall removes the program'
-
+# Flick is left running: the uninstaller has to close it itself.
 if (Test-Path $log) { Copy-Item $log (Join-Path $Out 'flick.log') }
+$running = Get-Process Flick -ErrorAction SilentlyContinue
+Check ($null -ne $running) 'Flick is running before uninstall'
+$code = Run-Exe $installed @('--uninstall', '--quiet')
+Check ($code -eq 0) 'uninstaller exits cleanly'
+Check (Wait-Gone $installDir 20) 'uninstall removes the program folder'
+Check (-not (Test-Path $menuLink)) 'uninstall removes the Start menu entry'
+Check (-not (Test-Path $uninstallKey)) 'uninstall removes the Installed apps entry'
+Check ($null -eq (RunValue)) 'uninstall removes the start at sign-in'
+Start-Sleep -Seconds 1
+Check ($null -eq (Get-Process Flick -ErrorAction SilentlyContinue)) 'no Flick is left running'
+Check (Test-Path $settingsFile) 'a quiet uninstall keeps settings'
+
 $results | Set-Content (Join-Path $Out 'results.txt')
 $results | ForEach-Object { Write-Host $_ }
 if ($failures -gt 0) { Write-Host "$failures checks failed"; exit 1 }

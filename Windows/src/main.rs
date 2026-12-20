@@ -4,6 +4,7 @@
 #![recursion_limit = "512"]
 
 mod agent;
+mod call;
 mod editor;
 mod fake;
 mod outcome;
@@ -11,6 +12,7 @@ mod prompts;
 mod safety;
 mod settings;
 mod state;
+mod swap;
 mod text;
 
 #[cfg(windows)]

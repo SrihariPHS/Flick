@@ -139,9 +139,6 @@ impl Theme {
         }
         t
     }
-    pub fn surface(&self) -> Rgba {
-        if self.solid { self.solid_fill } else { self.tint }
-    }
 }
 
 pub fn font_exists(name: &str) -> bool {
