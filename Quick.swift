@@ -20,6 +20,8 @@ enum Quick:Equatable {
             (#"(?:reload|refresh)(?: (?:the|this) (?:page|tab))?"#,"Reloaded","cmd+r"),
             (#"(?:go to )?(?:the )?next tab"#,"Next tab","ctrl+tab"),(#"(?:go to )?(?:the )?(?:previous|last) tab"#,"Previous tab","ctrl+shift+tab"),
             (#"(?:reopen|bring back) (?:the |that )?(?:last |closed |last closed )?tab"#,"Reopened the tab","cmd+shift+t"),
+            (#"(?:find|search) (?:on |in )?(?:(?:this|the) )?page"#,"Find on page","cmd+f"),
+            (#"(?:reset zoom|actual size|zoom to (?:100|one hundred)(?: percent)?)"#,"Reset zoom","cmd+0"),
             (#"zoom in(?: (?:a (?:little|bit)|more))?"#,"Zoomed in","cmd+="),(#"zoom out(?: (?:a (?:little|bit)|more))?"#,"Zoomed out","cmd+-"),
             (#"select (?:all|everything)(?: of it)?"#,"Selected everything","cmd+a"),(#"copy(?: (?:this|that|it))?"#,"Copied","cmd+c"),
             (#"redo(?: (?:that|it))?"#,"Redid it","cmd+shift+z")]
@@ -59,7 +61,26 @@ enum Quick:Equatable {
     static func gestureFits(_ action:Quick,_ bundle:String?)->Bool {
         guard case .gesture(_,let step)=action else{return false}
         let browser=["com.apple.Safari","com.google.Chrome","company.thebrowser.Browser","com.microsoft.edgemac","com.brave.Browser","org.mozilla.firefox"].contains(bundle ?? "")
-        return browser || !["key:cmd+[","key:cmd+]","key:cmd+r","key:ctrl+tab","key:ctrl+shift+tab","key:cmd+shift+t"].contains(step)
+        return browser || !["key:cmd+f","key:cmd+0","key:cmd+[","key:cmd+]","key:cmd+r","key:ctrl+tab","key:ctrl+shift+tab","key:cmd+shift+t"].contains(step)
+    }
+    // Fixed navigation keys only. No arbitrary keystrokes, Return or Send.
+    static func navigationEvents(_ key:String)->(CGEvent,CGEvent)? {
+        let spec:(CGKeyCode,CGEventFlags)
+        switch key {
+        case "cmd+f":spec=(3,.maskCommand)
+        case "cmd+0":spec=(29,.maskCommand)
+        case "cmd+=":spec=(24,.maskCommand)
+        case "cmd+-":spec=(27,.maskCommand)
+        case "ctrl+tab":spec=(48,.maskControl)
+        case "ctrl+shift+tab":spec=(48,[.maskControl,.maskShift])
+        case "home":spec=(115,[])
+        case "end":spec=(119,[])
+        default:return nil
+        }
+        guard let down=CGEvent(keyboardEventSource:nil,virtualKey:spec.0,keyDown:true),
+              let up=CGEvent(keyboardEventSource:nil,virtualKey:spec.0,keyDown:false) else{return nil}
+        down.flags=spec.1;up.flags=spec.1
+        return (down,up)
     }
     static let installed:[String:String] = {
         let folders=["/Applications","/System/Applications","/System/Applications/Utilities",NSHomeDirectory()+"/Applications"]
@@ -245,12 +266,34 @@ extension Agent {
         }
         return nil
     }
+    // Only normalize the launch candidate. Preserve the complete request for
+    // chat, chains, corrections and any fallback to the model.
+    static func voiceLaunchCandidate(_ raw:String)->String {
+        guard !raw.contains("?"),!raw.contains("\n") else{return raw}
+        let cleaned=Quick.clean(raw).replacingOccurrences(of:#"^(?:actually|let[’']s|to)[, ]+(?=(?:open|launch|go to|visit) )"#,with:"",options:.regularExpression)
+        guard matches(cleaned,#"^(open|launch|go to|visit) "#) else{return raw}
+        return cleaned
+    }
     func runQuick(_ text:String)->Bool {
         guard !Quick.backgroundRequested(text),!reviewOnly,!paused,!hasContext,pinned.isEmpty,!pending else{return false}
         guard !busy,!quickRunning else{return false}
+        if defaults.bool(forKey:"allowComputerUseApps"),let action=OutputVolume.parse(text) {
+            question=text;started=Date();trail=[];callLaunch=nil
+            let result=OutputVolume.run(action)
+            answer=result.0;failed = !result.1;outcome=result.1 ? "verified":"blocked"
+            activity=["goal":text,"target":"Mac output volume","outcome":outcome,"lastResult":answer]
+            unread=true;record(outcome);controller.finished();presentCallResult();drainSpeech();return true
+        }
+        if defaults.bool(forKey:"allowComputerUseApps"),let (url,_,_)=Quick.mapDetails(text) {
+            activity=["goal":text,"target":"Maps","outcome":"pending"]
+            return enqueueQuick([.destination(url)],text)
+        }
+        // In a call “back” can mean the current game's own control.
+        if conversation && matches(normalized(text),#"^(?:please )?(?:(?:can|could) you )?(?:go )?back(?: please)?$"#) {return false}
         if let replay=previousSetup(normalized(text)) {return enqueueQuick(replay,text)}
         if let routine=runRoutine(normalized(text)) {return enqueueQuick(routine,text)}
-        let command=text.lowercased().trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"!. ")))
+        let raw=text.lowercased().trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"!. ")))
+        let command=conversation ? Self.voiceLaunchCandidate(raw):raw
         if defaults.bool(forKey:"allowComputerUseApps"),let action=fastSite(command),case .site(_,let url)=action {
             activity=["goal":text,"target":url.host ?? "","outcome":"pending"]
             return enqueueQuick([action],text)
@@ -292,7 +335,7 @@ extension Agent {
     }
     func enqueueQuick(_ actions:[Quick],_ text:String)->Bool {
         let actions=actions.map { step -> Quick in
-            if case .destination(let url)=step,!url.isFileURL {
+            if case .destination(let url)=step,!url.isFileURL,url.scheme != "maps",!(url.host=="www.google.com" && url.path.hasPrefix("/maps/")) {
                 if let preferred=preferredSite(url){return preferred}
                 if let app=NSWorkspace.shared.urlForApplication(toOpen:url),let id=Bundle(url:app)?.bundleIdentifier{return .site(id,url)}
             }
@@ -332,7 +375,7 @@ extension Agent {
             switch setupCandidate.last {
             case .site:verifiedLaunch=activity["siteHost"] != nil
             case .open:verifiedLaunch=setupCandidate.count==1
-            case .gesture:verifiedLaunch=true
+            case .gesture:verifiedLaunch=false
             default:verifiedLaunch=false
             }
             outcome=nativeDecision != nil || verifiedLaunch ? "verified":"reported"
@@ -486,6 +529,16 @@ extension Agent {
                 checkSite(app,8,reused:true)
             } else {launch()}
         case .destination(let url):
+            if url.scheme=="maps" {
+                guard ws.open(url) else{block("Couldn’t open Apple Maps");return}
+                inspectMap(url,id:id);return
+            }
+            if (url.host=="www.google.com" && url.path.hasPrefix("/maps/")) {
+                let service="Google Maps"
+                guard ws.open(url) else{block("Couldn’t open "+service);return}
+                proceed("Sent the "+(url.absoluteString.contains("daddr=") || url.path.contains("/dir") ? "route":"search")+" to "+service)
+                return
+            }
             let title=url.host ?? url.lastPathComponent
             if !url.isFileURL,let target=quickTarget,["com.apple.Safari","com.google.Chrome"].contains(target),let browser=ws.urlForApplication(withBundleIdentifier:target) {
                 ws.open([url],withApplicationAt:browser,configuration:NSWorkspace.OpenConfiguration()){app,error in DispatchQueue.main.async {
@@ -629,13 +682,24 @@ extension Agent {
             status=label.hasPrefix("Scrolled") ? "Scrolling":label
             guard let front=ws.frontmostApplication,let engine=Bundle.main.url(forResource:"cu",withExtension:nil) else{block("No app is in front");return}
             let steps:[[String:Any]]
+            let pid=front.processIdentifier
+            guard Quick.gestureFits(action,front.bundleIdentifier),AXIsProcessTrusted(),pid != ProcessInfo.processInfo.processIdentifier else {block("Choose the app again");return}
+            if step.hasPrefix("key:"),let (down,up)=Quick.navigationEvents(String(step.dropFirst(4))) {
+                guard ws.frontmostApplication?.processIdentifier==pid else {block("The active app changed");return}
+                down.postToPid(pid);up.postToPid(pid)
+                proceed("Sent shortcut · "+label);return
+            }
             if step.hasPrefix("scroll:") {
                 // Scroll what the pointer is over, or the middle of the front window.
                 let rows=(CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],0) as? [[String:Any]]) ?? []
                 guard let row=rows.first(where:{($0[kCGWindowOwnerPID as String] as? pid_t)==front.processIdentifier && ($0[kCGWindowLayer as String] as? Int)==0}),
                       let b=row[kCGWindowBounds as String] as? NSDictionary,let rect=CGRect(dictionaryRepresentation:b) else{block("No window to scroll");return}
                 let mouse=CGEvent(source:nil)?.location ?? .zero,p=rect.contains(mouse) ? mouse:CGPoint(x:rect.midX,y:rect.midY)
-                steps=[["scroll":[Int(p.x),Int(p.y)],"dy":Int(step.dropFirst(7)) ?? 500]]
+                guard let amount=Int32(step.dropFirst(7)),(-900...900).contains(amount),
+                      let wheel=CGEvent(scrollWheelEvent2Source:nil,units:.pixel,wheelCount:1,wheel1:-amount,wheel2:0,wheel3:0),
+                      ws.frontmostApplication?.processIdentifier==pid else {block("The active app changed");return}
+                wheel.location=p;wheel.postToPid(pid)
+                proceed("Sent scroll · "+(amount>0 ? "down":"up"));return
             } else {steps=[["key":String(step.dropFirst(4))]]}
             guard let data=try? JSONSerialization.data(withJSONObject:steps),let json=String(data:data,encoding:.utf8) else{block("Couldn’t prepare that");return}
             let process=Process();process.executableURL=engine
@@ -685,6 +749,8 @@ struct LaunchSetup:Codable {
 extension Quick {
     static func backgroundRequested(_ text:String)->Bool {
         let phrase=text.lowercased().trimmingCharacters(in:.whitespacesAndNewlines)
+        if matches(phrase,#"^(?:(?:please|can you|could you) )?(?:in the background|while i (?:keep )?work|without (?:taking focus|interrupting me))[, :]+\S"#) {return true}
+        if matches(phrase,#"^(?:can|could|would) you (?:please )?(?:check|read|find|search|open|look|use) .+ in the background[?.!]?$"#) {return true}
         guard !phrase.contains("?"),!matches(phrase,#"\b(?:not|never|don.t|avoid|without|instead|unless|whether|example|quote|say|type|write|explain|ask|why|what|how)\b"#) else{return false}
         return matches(phrase,#"^(?:please |can you |could you )?(?:(?:do (?:this|it) |run (?:this|it) )?in the background[, :]+\S|(?:open|launch|run|check|read|find|do|use|look|search|update|work|keep|play|perform|switch|go|close|quit)\b.+ in the background[.!]?$)"#)
     }
@@ -965,6 +1031,31 @@ extension Quick {
         guard AXUIElementCopyAttributeValue(element,key as CFString,&value) == .success else{return nil}
         return value
     }
+    // Point inspection never reads editable text, opens menus or dispatches clicks.
+    static func control(at point:CGPoint,pid:pid_t)->(String,CGRect)? {
+        let system=AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system,0.12)
+        var hit:AXUIElement?
+        guard AXUIElementCopyElementAtPosition(system,Float(point.x),Float(point.y),&hit) == .success, var item=hit else{return nil}
+        for _ in 0..<4 {
+            var owner:pid_t=0
+            AXUIElementSetMessagingTimeout(item,0.12)
+            guard AXUIElementGetPid(item,&owner) == .success,owner==pid,
+                  let role=attribute(item,kAXRoleAttribute) as? String else{return nil}
+            if ["AXButton","AXPopUpButton","AXCheckBox","AXRadioButton","AXMenuButton"].contains(role) {
+                var pos=CGPoint.zero,size=CGSize.zero
+                guard let name=[kAXTitleAttribute,kAXDescriptionAttribute].compactMap({attribute(item,$0) as? String}).first(where:{!$0.isEmpty && $0.count<=80}),
+                      let p=attribute(item,kAXPositionAttribute),CFGetTypeID(p)==AXValueGetTypeID(),
+                      let s=attribute(item,kAXSizeAttribute),CFGetTypeID(s)==AXValueGetTypeID(),
+                      AXValueGetValue(p as! AXValue,.cgPoint,&pos),AXValueGetValue(s as! AXValue,.cgSize,&size) else{return nil}
+                let box=CGRect(origin:pos,size:size)
+                return box.contains(point) ? (name,box):nil
+            }
+            guard ["AXGroup","AXImage","AXStaticText"].contains(role),let parent=attribute(item,kAXParentAttribute),CFGetTypeID(parent)==AXUIElementGetTypeID() else{return nil}
+            item=parent as! AXUIElement
+        }
+        return nil
+    }
     static func pressWindowMenu(_ app:NSRunningApplication,_ path:[String])->Bool {
         guard app.isActive,let bar=attribute(AXUIElementCreateApplication(app.processIdentifier),kAXMenuBarAttribute) else{return false}
         var current=bar as! AXUIElement
@@ -1119,6 +1210,7 @@ extension Quick {
         let text=input.lowercased().trimmingCharacters(in:.whitespacesAndNewlines)
         guard let verb=["open ","launch "].first(where:text.hasPrefix) else{return nil}
         let key=String(text.dropFirst(verb.count))
+        if key=="apple maps" {return .open("maps")}
         if bundle(key) != nil {return .open(key)}
         return fullName(key).map{.open($0)}
     }
@@ -1198,5 +1290,159 @@ extension Quick {
     static func aliases(in text:String)->[String:String] {
         let matches=namedApps(text)
         return appIndex.filter{matches.contains($0.value)}
+    }
+}
+
+extension Quick {
+    // Only complete, unambiguous requests. Leave comparisons, corrections,
+    // multiple stops and follow-up questions to the full computer-use lane.
+    static func mapRequest(_ raw:String)->URL? {
+        let s=clean(raw.lowercased().trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"!."))))
+        guard !matches(s,#"[?;\n]|\b(then|and|instead|actually|unless|don't|not|except|without|via|after|before|send|share|save|book|compare|tell me|zoom|avoid|which|how|why)\b"#) else{return nil}
+        let place=#"[\p{L}\d][\p{L}\d .,'’&-]{1,89}"#
+        let provider=#"(apple maps|google maps|maps)"#
+        var service="",origin="",destination=""
+        if let m=s.wholeMatch(of:try! Regex("(?:(?:get|show|give me) )?(?:directions|a route|route) from ("+place+") to ("+place+") (?:in|on|using) "+provider)) {
+            origin=String(m[1].substring!);destination=String(m[2].substring!);service=String(m[3].substring!)
+            if origin.contains(" to ") || destination.contains(" to "){return nil}
+        } else if let m=s.wholeMatch(of:try! Regex("(?:find|show me|show|look up|search for|open) ("+place+") (?:in|on|using) "+provider)) {
+            destination=String(m[1].substring!);service=String(m[2].substring!)
+        } else if let m=s.wholeMatch(of:try! Regex("(?:search |(?:in |on )?)"+provider+"[, ]+(?:for |find |search for |look up )("+place+")")) {
+            service=String(m[1].substring!);destination=String(m[2].substring!)
+        } else {return nil}
+        guard !matches(destination,#"\b(it|there|this|that|directions|route|selected|them|him|her)\b"#) else{return nil}
+        var c=URLComponents()
+        if service=="google maps" {
+            c.scheme="https";c.host="www.google.com";c.path=origin.isEmpty ? "/maps/search/":"/maps/dir/"
+            c.queryItems=[URLQueryItem(name:"api",value:"1"),URLQueryItem(name:origin.isEmpty ? "query":"destination",value:destination)]
+            if !origin.isEmpty {c.queryItems?.append(URLQueryItem(name:"origin",value:origin))}
+        } else {
+            c.scheme="maps";c.host=""
+            c.queryItems=[URLQueryItem(name:origin.isEmpty ? "q":"daddr",value:destination)]
+            if !origin.isEmpty {c.queryItems?.append(URLQueryItem(name:"saddr",value:origin))}
+        }
+        return c.url
+    }
+}
+
+extension Quick {
+    static func mapDetails(_ raw:String)->(URL,Int,Bool)? {
+        guard raw.localizedCaseInsensitiveContains("maps") else{return nil}
+        let lower=raw.lowercased().trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"!.")))
+        let tail=#/^(.+?)[, ]+(?:(?:and |then )?zoom in (twice|once|two times|three times|3 times|2 times))?(?:[, ]*(?:and |then )?(?:tell me|read|show me) (?:the |its )?(?:street )?address(?: shown)?(?: on the (?:place )?card)?)?$/#
+        if let m=lower.wholeMatch(of:tail),let url=mapRequest(String(m.1)),url.scheme=="maps",url.absoluteString.contains("?q=") {
+            let zoom=m.2.map{["once":1,"twice":2,"2 times":2,"two times":2,"three times":3,"3 times":3][String($0)] ?? 0} ?? 0
+            return (url,zoom,lower.contains("address"))
+        }
+        return mapRequest(raw).map{($0,0,false)}
+    }
+}
+
+extension Agent {
+    /// Read Maps off the main thread. A search field alone is never proof of a place.
+    func inspectMap(_ url:URL,id:Int,attempt:Int=0){
+        guard id==quickID,quickRunning,let items=URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems else{return}
+        let query=items.first{$0.name=="q"}?.value
+        let details=Quick.mapDetails(question)
+        status=attempt==0 ? "Opening Maps":"Checking Maps"
+        let app=NSRunningApplication.runningApplications(withBundleIdentifier:"com.apple.Maps").first
+        let pid=app?.processIdentifier ?? 0
+        DispatchQueue.global(qos:.userInitiated).async {
+            var headings=[String](),stops=[String](),descriptions=[String](),buttons=[AXUIElement]()
+            var route=false,nodes=0,rows=[String]()
+            let deadline=ProcessInfo.processInfo.systemUptime+0.45
+            func visit(_ el:AXUIElement,_ depth:Int){
+                guard depth<24,nodes<900,ProcessInfo.processInfo.systemUptime<deadline else{return}
+                nodes+=1
+                let role=Quick.attribute(el,"AXRole") as? String ?? ""
+                if ["AXButton","AXHeading","AXGenericElement"].contains(role),let label=Quick.attribute(el,"AXDescription") as? String {
+                    if role=="AXHeading" {headings.append(label)}
+                    if role=="AXButton" && label.contains(" · ") {rows.append(label)}
+                    if role=="AXButton" && label=="Zoom in" {buttons.append(el)}
+                    if role=="AXButton" && label.hasPrefix("Reorder ") {stops.append(String(label.dropFirst(8)))}
+                    if role=="AXGenericElement" && label.hasPrefix("Active route,") {route=true}
+                }
+                if role=="AXTextArea",let text=Quick.attribute(el,"AXValue") as? String {descriptions.append(text)}
+                for c in Quick.attribute(el,"AXChildren") as? [AXUIElement] ?? [] {visit(c,depth+1)}
+            }
+            if pid>0 {
+                let root=AXUIElementCreateApplication(pid);AXUIElementSetMessagingTimeout(root,0.12)
+                if let win=Quick.attribute(root,"AXFocusedWindow"){visit(win as! AXUIElement,0)}
+            }
+            let choices=MapRead.categories(query ?? "",rows)
+            let result=MapRead(headings:headings,stops:stops,descriptions:descriptions,buttons:buttons,route:route)
+            DispatchQueue.main.async {
+                guard self.quickID==id,self.quickRunning else{return}
+                func finish(_ message:String,_ verified:Bool){
+                    self.quickRunning=false;self.setupCandidate=[];self.quickQueue=[];self.quickTarget=nil
+                    self.answer=message;self.outcome=verified ? "verified":"reported";self.unread=true
+                    self.activity["outcome"]=self.outcome;self.activity["lastResult"]=message
+                    self.record(self.outcome);self.controllerResult()
+                }
+                if pid>0,NSWorkspace.shared.frontmostApplication?.processIdentifier==pid {
+                    if query != nil,attempt>=3,choices.count>1 {
+                        return finish("Maps shows multiple matches. Which one do you mean? "+choices.prefix(4).joined(separator:" or ")+"?",false)
+                    }
+                    if let q=query,let title=result.title(q) {
+                        let zoom=details?.1 ?? 0,needsAddress=details?.2==true
+                        let address=needsAddress ? result.address:nil
+                        if (!needsAddress || address != nil || attempt>=7) && (zoom==0 || result.buttons.count==1 || attempt>=7) {
+                            var report=address.map{"\(title) · \($0)."} ?? "Opened \(title)."
+                            if needsAddress && address==nil {report+=" I couldn’t read an address on the card."}
+                            var count=0
+                            if result.buttons.count==1 {
+                                for _ in 0..<zoom {
+                                    guard NSWorkspace.shared.frontmostApplication?.processIdentifier==pid,AXUIElementPerformAction(result.buttons[0],kAXPressAction as CFString) == .success else{break}
+                                    count+=1
+                                }
+                            }
+                            if zoom>0 {report+=" Sent \(count) of \(zoom) zoom clicks."}
+                            return finish(report,zoom==0 && (!needsAddress || address != nil))
+                        }
+                    } else if query==nil,result.route,result.stops.count==2,
+                              items.allSatisfy({i in MapRead.related(i.value ?? "",result.stops[i.name=="saddr" ? 0:1])}) {
+                        return finish("Maps shows a route from "+result.stops[0]+" to "+result.stops[1]+".",true)
+                    }
+                }
+                if attempt>=10 {return finish(query==nil ? "Sent the route to Maps. I couldn’t confirm both stops.":"Sent the search to Maps. I couldn’t confirm a single place.",false)}
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.22){self.inspectMap(url,id:id,attempt:attempt+1)}
+            }
+        }
+    }
+    private func controllerResult(){controller.finished();presentCallResult();drainSpeech()}
+}
+
+struct MapRead {
+    let headings:[String],stops:[String],descriptions:[String],buttons:[AXUIElement],route:Bool
+    static func categories(_ query:String,_ rows:[String])->[String] {
+        func name(_ text:String)->String {
+            let s=text.lowercased().trimmingCharacters(in:.whitespaces)
+            return s.hasPrefix("the ") ? String(s.dropFirst(4)):s
+        }
+        var choices=[String]()
+        for row in rows {
+            let parts=row.components(separatedBy:" · ")[0].components(separatedBy:", ")
+            guard parts.count==2,name(parts[0])==name(query),!parts[1].isEmpty else{continue}
+            if !choices.contains(parts[1]) {choices.append(parts[1])}
+        }
+        return choices
+    }
+    static func related(_ query:String,_ actual:String)->Bool {
+        let a=query.lowercased().split(separator:" "),b=actual.lowercased().split(separator:" ")
+        guard !a.isEmpty,!b.isEmpty else{return false}
+        if a==b || a.sorted()==b.sorted(){return true}
+        // A card can omit the city or include a venue type.
+        return min(a.count,b.count)>=2 && (a.starts(with:b) || b.starts(with:a))
+    }
+    func title(_ q:String)->String? {
+        let hits=headings.map{String($0.prefix{$0 != ","})}.filter{Self.related(q,$0)}
+        return hits.count==1 ? hits[0]:nil
+    }
+    var address:String? {
+        for text in descriptions {
+            if let detector=try? NSDataDetector(types:NSTextCheckingResult.CheckingType.address.rawValue),
+               let match=detector.firstMatch(in:text,range:NSRange(text.startIndex...,in:text)),let r=Range(match.range,in:text){return String(text[r])}
+        }
+        return nil
     }
 }

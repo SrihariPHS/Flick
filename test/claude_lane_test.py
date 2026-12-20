@@ -56,7 +56,7 @@ class AuthorityTests(unittest.TestCase):
     VIEW='e5 Button "Publish"\ne6 Button "Delete draft"'
     def ask(self,step,words,said=None):return foreground.consequence(dict(steps=[step]),self.SEEN,self.VIEW,words,said)
     def test_a_saved_meaning_never_gives_permission(self):
-        self.assertIsNone(self.ask(dict(click='e5'),'publish the article','publish the article'))
+        self.assertTrue(self.ask(dict(click='e5'),'publish the article','publish the article'))
         self.assertTrue(self.ask(dict(click='e5'),'publish the article','ship it'))
     def test_a_correction_replaces_earlier_permission(self):
         self.assertTrue(self.ask(dict(click='e5'),'publish it\nwait, leave that','wait, leave that'))

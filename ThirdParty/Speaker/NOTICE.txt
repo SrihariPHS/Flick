@@ -1,0 +1,6 @@
+3D-Speaker CAMPPlus English VoxCeleb speaker embedding model, via k2-fsa/sherpa-onnx.
+https://github.com/modelscope/3D-Speaker
+sherpa-onnx 2.0.4 native C runtime, Apache 2.0
+https://github.com/k2-fsa/sherpa-onnx
+ONNX Runtime, MIT
+https://github.com/microsoft/onnxruntime

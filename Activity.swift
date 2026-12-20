@@ -4,13 +4,36 @@ import AppKit
 final class ActivityPanel:NSPanel {
     override var canBecomeKey:Bool {true}
     override var canBecomeMain:Bool {false}
+    static func fitted(_ frame:NSRect,height:CGFloat,in area:NSRect)->NSRect {
+        let x=max(area.minX,min(frame.minX,area.maxX-frame.width))
+        let top=min(area.maxY,max(frame.maxY,area.minY+height))
+        return NSRect(x:x,y:top-height,width:frame.width,height:height)
+    }
+    func fit(_ height:CGFloat) {
+        guard let area=(screen ?? NSScreen.main)?.visibleFrame else{return}
+        let next=Self.fitted(frame,height:height,in:area)
+        if next != frame {setFrame(next,display:true)}
+    }
+    override func sendEvent(_ event:NSEvent) {
+        super.sendEvent(event)
+        if event.type == .leftMouseUp {fit(frame.height)}
+    }
 }
 struct Activity:View {
     @ObservedObject var a:Agent
     @Environment(\.accessibilityReduceMotion) var reduce
     @FocusState var writing:Bool
-    var showingReply:Bool {a.conversation && !a.replyText.isEmpty && !a.inline && a.accessMessage.isEmpty}
-    var bodyHeight:CGFloat {a.replyText.count<70 ? 58:a.replyText.count<150 ? 104:174}
+    var showingProgress:Bool {a.conversation && (a.muted || ((a.busy || a.quickRunning) && !a.hearing))}
+    var showingReply:Bool {(!a.busy && !a.quickRunning || a.replyHeld) && a.conversation && !a.replyText.isEmpty && !a.inline && a.accessMessage.isEmpty}
+    var bodyHeight:CGFloat {
+        let style=NSMutableParagraphStyle()
+        style.lineSpacing=4
+        let box=(a.replyText as NSString).boundingRect(
+            with:NSSize(width:400,height:CGFloat.greatestFiniteMagnitude),
+            options:[.usesLineFragmentOrigin,.usesFontLeading],
+            attributes:[.font:NSFont.systemFont(ofSize:19,weight:.medium),.paragraphStyle:style])
+        return min(216,max(58,ceil(box.height)+32))
+    }
     var active:Bool {a.busy || a.conversation}
     var body:some View {
         VStack(alignment:.leading,spacing:0) {
@@ -20,13 +43,20 @@ struct Activity:View {
                 Text(a.accessMessage).font(.system(size:13,weight:.medium)).lineLimit(2).frame(maxWidth:210).help(a.accessMessage)
                 Button("Deny"){a.answerAccess(false)}.padding(.horizontal,5)
                 Button {a.answerAccess(true)} label:{
-                    Text("Allow").fontWeight(.semibold).padding(.horizontal,12).frame(height:29).background(.blue,in:Capsule())
+                    Text(a.permissionKey != nil && !a.privateMode && !a.pendingSend ? "Always allow":"Allow").fontWeight(.semibold).padding(.horizontal,12).frame(height:29).background(.blue,in:Capsule())
                 }
                 if a.conversation {CallButtons(a:a)}
             } else if a.inline {
                 Button {controller.show()} label:{Image(systemName:"arrow.up.left.and.arrow.down.right").frame(width:23,height:28)}.help("Open full composer").buttonStyle(Tap(lit:true))
-                TextField(a.busy ? "Add context…" : "Ask Flick…",text:$a.draft)
-                    .textFieldStyle(.plain).font(.system(size:15)).frame(width:195).focused($writing)
+                if !a.busy {
+                    Button {a.backgroundNext.toggle();writing=true} label:{
+                        Image(systemName:"rectangle.on.rectangle").foregroundStyle(a.backgroundNext ? Color.cyan : Color.primary)
+                            .frame(width:26,height:28).background(a.backgroundNext ? Color.cyan.opacity(0.14) : Color.clear,in:Circle())
+                    }.buttonStyle(Tap(lit:true)).accessibilityLabel(a.backgroundNext ? "Background on":"Run in background")
+                     .help("Keep working in another app during this request")
+                }
+                TextField(a.busy ? "Add context…" : a.backgroundNext ? "Name the app and task…" : "Ask Flick…",text:$a.draft)
+                    .textFieldStyle(.plain).font(.system(size:15)).frame(width:a.busy ? 195:161).focused($writing)
                     .disabled(a.pending).onSubmit{controller.sendInline()}
                     .onAppear{DispatchQueue.main.async{writing=true}}
                     .onExitCommand{controller.closeInline()}
@@ -41,22 +71,27 @@ struct Activity:View {
                         }.frame(width:22,height:24).animation(reduce ? nil:.linear(duration:0.075),value:a.level)
                     } else {
                         Image(systemName:a.mark).font(.system(size:15,weight:.medium)).frame(width:22)
-                            .foregroundStyle(a.failed || a.phase=="Blocked" ? Color.orange : active ? .cyan : .mint)
-                            .symbolEffect(.pulse,isActive:active && !reduce)
+                            .foregroundStyle(a.failed || a.waitingForProgress || a.phase=="Blocked" ? Color.orange : active ? .cyan : .mint)
+                            .symbolEffect(.pulse,isActive:active && !reduce && (!a.muted || ((a.busy || a.quickRunning) && !a.waitingForProgress)))
                             .contentTransition(.symbolEffect(.replace))
                     }
                     VStack(alignment:.leading,spacing:2){
-                        if showingReply {
-                            Text(a.muted ? "Muted":a.hearing ? "Hearing you…":a.busy ? "Working…":"Listening").font(.system(size:14,weight:.semibold))
+                        if showingProgress {
+                            Text(a.taskPhase).font(.system(size:13,weight:.semibold)).lineLimit(1)
+                                .foregroundStyle(Color.white)
+                            Text(a.taskDetail).font(.system(size:11,weight:.medium)).foregroundStyle(.white.opacity(0.82)).lineLimit(1)
+                        } else if showingReply {
+                            Text(["partial","blocked","retry","error"].contains(a.outcome) ? "Needs attention":a.hearing ? "Hearing you…":a.busy ? "Working…":"Listening").font(.system(size:14,weight:.semibold))
                         }
-                        if !showingReply && a.conversation && !a.caption.isEmpty {
+                        if !showingReply && a.conversation && !showingProgress && !a.caption.isEmpty {
                             Text(a.caption).font(.system(size:12,weight:.medium)).italic().lineLimit(1).truncationMode(.head)
                         }
-                        if !showingReply {Text(a.phase)
+                        if !showingReply && !showingProgress {Text(a.phase)
                         .truncationMode(.head).lineLimit(1).font(.system(size:13,weight:.medium))}
-                    }.frame(maxWidth:showingReply ? 116:a.caption.isEmpty ? nil:160,alignment:.leading)
+                    }.frame(maxWidth:showingProgress ? (showingReply ? 146:150):showingReply ? 116:a.caption.isEmpty ? nil:160,alignment:.leading)
+                    .help(showingProgress ? a.taskPhase+" · "+a.taskDetail:"Type here")
                     if !showingReply && (a.busy || a.conversation) {
-                        Text(a.conversation ? a.callStarted:a.started,style:.timer).monospacedDigit().font(.caption).foregroundStyle(.secondary).fixedSize()
+                        Text(a.conversation && !a.busy ? a.callStarted:a.started,style:.timer).monospacedDigit().font(.caption).foregroundStyle(.secondary).fixedSize()
                     }
                 }.frame(height:34)
             }.help("Type here")
@@ -94,10 +129,12 @@ struct Activity:View {
                 Text(a.replyText).font(.system(size:19,weight:.medium)).lineSpacing(4)
                     .textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
                     .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,18).padding(.vertical,11)
-            }.scrollBounceBehavior(.basedOnSize).frame(height:bodyHeight)
+            }.scrollBounceBehavior(.basedOnSize).frame(height:bodyHeight).id(a.replyText)
             .transition(.opacity.combined(with:.move(edge:.top)))
         }
         }.buttonStyle(Tap()).frame(width:showingReply ? 452:nil).clipped()
+        .foregroundStyle(.white)
+        .background(Color.black.opacity(a.muted ? 0.65:0.46),in:RoundedRectangle(cornerRadius:22,style:.continuous))
         .glassEffect(.regular,in:RoundedRectangle(cornerRadius:22,style:.continuous)).animation(reduce ? nil:.easeOut(duration:0.18),value:showingReply).environment(\.colorScheme,.dark)
         .shadow(color:.black.opacity(0.17),radius:8,y:3)
         .animation(reduce ? nil:.spring(duration:0.22,bounce:0.04),value:a.inline)
@@ -114,16 +151,15 @@ struct Activity:View {
 }
 extension Controller {
     func sizeActivity(_ height:CGFloat){
-        let top=pill.frame.maxY
-        var frame=pill.frame;frame.origin.y=top-height;frame.size.height=height
-        if pill.frame != frame {pill.setFrame(frame,display:true)}
+        pill.fit(height)
     }
     func beginInline(){
-        if !a.busy && !a.conversation && !a.paused {captureFocus()}
+        if NotchLink.shared.attached {show();return}
+        if !a.busy && !a.quickRunning && !a.paused {captureFocus()}
         a.hush();a.inline=true;presentActivity();pill.makeKeyAndOrderFront(nil);DispatchQueue.main.async {if self.a.inline {self.pill.makeKey()}}
     }
     func closeInline(){
-        a.inline=false;pill.resignKey()
+        a.backgroundNext=false;a.inline=false;pill.resignKey()
     }
     func sendInline(){
         guard a.canSubmit else{return}
@@ -131,10 +167,11 @@ extension Controller {
         if a.pending || a.draft.isEmpty {closeInline()}
     }
     func presentActivity(){
-        guard !shown,!a.pillVisible else{return}
+        guard !shown,!a.pillVisible,!NotchLink.shared.attached else{return}
         if !pill.isVisible {
             let s=(NSScreen.screens.first{$0.frame.contains(NSEvent.mouseLocation)} ?? NSScreen.main!).visibleFrame
-            pill.setFrameOrigin(NSPoint(x:round(s.midX)-243,y:s.maxY+8-pill.frame.height))
+            pill.setFrameOrigin(NSPoint(x:round(s.midX)-243,y:s.maxY-pill.frame.height))
+            pill.fit(pill.frame.height)
             pill.orderFrontRegardless()
         }
         a.pillVisible=true
@@ -202,25 +239,39 @@ final class Aim {
     private var serial=0
     private init(){
         panel.isOpaque=false;panel.backgroundColor = .clear;panel.hasShadow=false;panel.level = .statusBar
-        panel.ignoresMouseEvents=true;panel.hidesOnDeactivate=false
+        panel.sharingType = .none;panel.ignoresMouseEvents=true;panel.hidesOnDeactivate=false
         panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.transient,.ignoresCycle]
         let view=NSView();view.wantsLayer=true;panel.contentView=view
         for (layer,width) in [(halo,5.0),(ring,2.5)] {layer.fillColor=nil;layer.lineWidth=width;view.layer?.addSublayer(layer)}
     }
-    func show(_ rect:CGRect){
+    func dismiss(){serial+=1;panel.orderOut(nil)}
+    func spotlight(_ point:CGPoint){
+        show(CGRect(x:point.x-22,y:point.y-22,width:44,height:44),guidance:true,cursor:true)
+    }
+    func show(_ rect:CGRect,guidance:Bool=false,cursor:Bool=false){
         guard let primary=NSScreen.screens.first,rect.width>0,rect.height>0,rect.width<1400,rect.height<900 else{return}
         serial+=1
         let id=serial,outer=rect.insetBy(dx:-10,dy:-10)
         panel.setFrame(CGRect(x:outer.minX,y:primary.frame.maxY-outer.maxY,width:outer.width,height:outer.height),display:false)
-        let box=CGRect(origin:.zero,size:outer.size).insetBy(dx:6,dy:6),radius=min(9,box.height/2,box.width/2)
+        let box=CGRect(origin:.zero,size:outer.size).insetBy(dx:6,dy:6),radius=cursor ? box.width/2:min(9,box.height/2,box.width/2)
         let path=CGPath(roundedRect:box,cornerWidth:radius,cornerHeight:radius,transform:nil)
         CATransaction.begin();CATransaction.setDisableActions(true)
         let scale=NSScreen.screens.first{$0.frame.intersects(panel.frame)}?.backingScaleFactor ?? 2
         for layer in [halo,ring] {layer.contentsScale=scale;layer.frame=CGRect(origin:.zero,size:outer.size);layer.path=path}
         halo.strokeColor=NSColor.white.withAlphaComponent(0.85).cgColor;ring.strokeColor=NSColor.controlAccentColor.cgColor
         CATransaction.commit()
+
         panel.alphaValue=1;panel.orderFrontRegardless()
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.5){[self] in
+        for layer in [halo,ring] {
+            layer.removeAnimation(forKey:"focus")
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                let settle=CASpringAnimation(keyPath:"transform.scale")
+                settle.fromValue=cursor ? 0.65:0.94;settle.toValue=1
+                settle.stiffness=330;settle.damping=30;settle.duration=0.36
+                layer.add(settle,forKey:"focus")
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline:.now()+(guidance ? 3.5:0.5)){[self] in
             guard serial==id else{return}
             NSAnimationContext.runAnimationGroup({$0.duration=NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0:0.18;panel.animator().alphaValue=0}){[self] in
                 if serial==id {panel.orderOut(nil)}

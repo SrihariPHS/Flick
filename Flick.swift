@@ -58,6 +58,7 @@ class Agent:ObservableObject {
     @Published var conversation=false
     @Published var preparing=false
     @Published var failed=false
+    var updatingMeter=false
     @Published var level=0.0
     @Published var muted=false
     @Published var callStarted=Date()
@@ -131,6 +132,7 @@ class Agent:ObservableObject {
     var bufferCount=0
     var maximumLevel=0.0
     var updates=""
+    var notePanel:NSPanel?
     @Published var replyText=""
     @Published var replyHeld=false
     @Published var libraryTab=0
@@ -149,18 +151,58 @@ class Agent:ObservableObject {
     @Published var attachmentName=""
     @Published var accessMessage="" {didSet{if !accessMessage.isEmpty && oldValue.isEmpty {accessShown=Date()}}}
     var accessShown=Date.distantPast
-    var accessID:Any?
+    var accessID:Any? {didSet{if accessID == nil {permissionKey=nil;pendingSend=false}}}
+    var permissionKey:String?
+    var pendingSend=false
+    static func directSendKey(app:String,bundle:String?)->String? {
+        guard !app.isEmpty,let bundle,!bundle.isEmpty else{return nil}
+        return "spoken-send|"+bundle+"|"+app
+    }
+    func allowsDirectSend(_ words:String,app:String,bundle:String?)->Bool {
+        guard conversation,!muted,!busy,!paused,!reviewOnly,!quickRunning,!pending,
+              !hasContext,pinned.isEmpty,mode=="Talk",!videoMode,room != .noisy,
+              matches(words,#"^(?:please )?send (?:it|this|that|the message|the email)(?: now| please)?$"#) else{return false}
+        return remembers(Self.directSendKey(app:app,bundle:bundle))
+    }
+    var sendConsent:(app:String,expires:Date)?
+    func consumeSendConsent(_ event:[String:Any],front:String)->Bool {
+        defer {sendConsent=nil}
+        guard let consent=sendConsent,consent.expires>Date(),conversation,!muted,!paused,!pending,!reviewOnly,
+              !front.isEmpty,front==consent.app,event["actionApp"] as? String==front else{return false}
+        return Agent.isSendPrompt(event)
+    }
+    static func permissionScope(_ event:[String:Any])->String? {
+        guard event["confirm"] == nil,let app=event["permissionApp"] as? String,
+              !app.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,app != "your Mac",
+              let tool=event["permissionTool"] as? String,
+              ["state","act","screenshot","menu","open","apps"].contains(tool) else{return nil}
+        return tool+"|"+app
+    }
+    func remembers(_ scope:String?)->Bool {
+        guard let scope,!privateMode else{return false}
+        return defaults.stringArray(forKey:"approvedAppOperations")?.contains(scope)==true
+    }
+    @Published var backgroundNext=false
     @Published var backgroundTurn=false
     private var inkAllowed=false
     private var watchdog:DispatchWorkItem?
     private var progressSequence=0
+    @Published var waitingForProgress=false
+    @Published var operationCount=0
+    @Published var lastOperation=""
+    @Published var operationFailed=false
     func cancelProgressCheck(){
         progressSequence+=1;watchdog?.cancel();watchdog=nil
+        if waitingForProgress {waitingForProgress=false}
     }
     func expectProgress(after delay:TimeInterval=45){
         cancelProgressCheck()
         guard busy,accessID==nil else{return}
         let sequence=progressSequence
+        DispatchQueue.main.asyncAfter(deadline:.now()+10){[weak self] in
+            guard let self,self.progressSequence==sequence,self.busy,self.accessID==nil else{return}
+            self.waitingForProgress=true
+        }
         let check=DispatchWorkItem{[weak self] in
             guard let self,self.progressSequence==sequence,self.busy,self.accessID==nil else{return}
             let step=String(self.status.prefix(80))
@@ -175,13 +217,17 @@ class Agent:ObservableObject {
         watchdog=check
         DispatchQueue.main.asyncAfter(deadline:.now()+delay,execute:check)
     }
-    func answerAccess(_ allow:Bool){
+    func answerAccess(_ allow:Bool,manual:Bool=true){
         guard let request=accessID,let input else{return}
+        let scope=permissionKey
         accessID=nil;accessMessage="";expectProgress(after:30)
         do {
             let response:[String:Any]=["accessID":request,"allow":allow]
             let bytes=try JSONSerialization.data(withJSONObject:response)+Data([10])
             try pipe.sync {try input.fileHandleForWriting.write(contentsOf:bytes)}
+            if manual && allow && !privateMode,let scope,!remembers(scope) {
+                defaults.set((defaults.stringArray(forKey:"approvedAppOperations") ?? [])+[scope],forKey:"approvedAppOperations")
+            }
         } catch {boot()}
     }
     @Published var pending=false
@@ -210,9 +256,28 @@ class Agent:ObservableObject {
     var nativeDecision:[String:String]?
     var recentAppActions=[String]()
     var history="", process:Process?, input:Pipe?, generation=0
-    let engine=AVAudioEngine()
+    var engine=AVAudioEngine()
+    var audioWatch=MicrophoneAudioWatch(timeout:3)
+    var reconnects=0
+    var connectionAttempts=0
+    var fallbackInput=false
+    var testingCall=false
+    @Published var training:SpeakerTraining?
+    @Published var trainingCount=0
+    @Published var trainingNote=""
+    @Published var hasVoiceProfile=FileManager.default.fileExists(atPath:SpeakerProfile.file.path)
+    @Published var useVoiceProfile=defaults.bool(forKey:"useVoiceProfile") {didSet{defaults.set(useVoiceProfile,forKey:"useVoiceProfile")}}
+    var testingRoom=false
+    var roomStart=Date.distantPast
+    var testDecoded=false
+    var decoderSession:Int? // speechQueue only
+    var releaseSpeech:DispatchWorkItem?
+    var captureStarted=false
+    var speechReady=false
+    var signalSeen=false
     var recording=0
     func boot(connect:Bool=false){
+        sendConsent=nil
         pendingSpeech=nil;inkAllowed=false;cancelProgressCheck();accessID=nil;accessMessage="";generation+=1;steerable=false;pending=false
         let id=generation
         if let p=process,p.isRunning { kill(-p.processIdentifier,SIGTERM);p.terminate() }
@@ -266,9 +331,20 @@ class Agent:ObservableObject {
                         if d["clearAccess"] as? Bool == true {self.accessID=nil;self.accessMessage="";self.expectProgress(after:30)}
                         if let message=d["accessMessage"] as? String,let request=d["accessID"] {
                             self.cancelProgressCheck();self.accessID=request
-                            // Consequential steps always wait for a person.
-                            if d["confirm"] as? Bool != true && UserDefaults.standard.bool(forKey:"allowComputerUseApps") {
-                                self.answerAccess(true);return
+                            self.permissionKey=Agent.permissionScope(d)
+                            self.accessShown=Date()
+                            self.pendingSend=Agent.isSendPrompt(d)
+                            if self.pendingSend,let front=self.visibleFront,let name=front.localizedName,
+                               name==d["actionApp"] as? String {
+                                self.permissionKey=Agent.directSendKey(app:name,bundle:front.bundleIdentifier)
+                            }
+                            if d["confirm"] as? Bool == true,self.sendConsent != nil,
+                               self.consumeSendConsent(d,front:self.visibleFront?.localizedName ?? "") {
+                                self.answerAccess(true,manual:false);return
+                            }
+                            // Ordinary grants never authorize consequential steps.
+                            if d["confirm"] == nil && (defaults.bool(forKey:"allowComputerUseApps") || self.remembers(self.permissionKey)) {
+                                self.answerAccess(true,manual:false);return
                             }
                             self.accessMessage=message
                             if controller.shown {controller.hide()}
@@ -287,12 +363,19 @@ class Agent:ObservableObject {
                         }
                         if d["rejected"] != nil {self.rejectUpdate()}
                         if d["ready"] != nil { self.ready=true }
-                        if let box=d["target"] as? [Double],box.count==4 {Aim.shared.show(CGRect(x:box[0],y:box[1],width:box[2],height:box[3]))}
+                        if let box=d["target"] as? [Double],box.count==4 {Aim.shared.show(CGRect(x:box[0],y:box[1],width:box[2],height:box[3]),guidance:d["guidance"] as? Bool == true)}
+                        if let operation=d["activity"] as? String,self.busy {
+                            if d["mutating"] as? Bool == true {self.sendConsent=nil}
+                            self.operationCount+=1;self.lastOperation=operation
+                            self.operationFailed=d["ok"] as? Bool != true
+                            self.status=self.operationFailed ? "Checking a problem":"Checking the result"
+                            self.expectProgress()
+                        }
                         if let s=d["status"] as? String {self.expectProgress(after:d["tool"] != nil ? 30:45);self.status=s;self.event(s);if d["tool"] != nil {self.hadTool=true;self.lastTool=Date()
                         }}
                         if let s=d["part"] as? String {self.expectProgress();self.answer=s}
                         if let s=(d["done"] ?? d["error"]) as? String {
-                            self.cancelProgressCheck();self.accessID=nil;self.accessMessage="";self.answer=s; self.busy=false;self.steerable=false;self.cleanImages()
+                            self.sendConsent=nil;self.cancelProgressCheck();self.accessID=nil;self.accessMessage="";self.answer=s; self.busy=false;self.steerable=false;self.cleanImages()
                             self.failed=d["error"] != nil || (d["failed"] as? Bool == true)
                             self.outcome=d["outcome"] as? String ?? "reply"
                             let previousSite=self.activity["siteHost"]
@@ -306,6 +389,13 @@ class Agent:ObservableObject {
                                     self.answer=saved ? "Saved. "+(plan["choice"] ?? ""):"I couldn’t save that preference."
                                 } else if self.outcome=="verified" {self.learnDecision(plan)}
                                 self.activity["outcome"]=self.outcome;self.activity["lastResult"]=self.answer
+                            }
+                            // A slider action or a model's estimate is not output-device evidence.
+                            if matches(self.answer,#"(?i)\b(?:output volume|mac[’']?s? volume|system volume)\b.*[0-9]+%"#),
+                               !self.reviewOnly,!self.backgroundTurn {
+                                let result=OutputVolume.run(.read)
+                                self.answer=result.0;self.outcome="reported"
+                                self.activity["lastResult"]=self.answer;self.activity["outcome"]=self.outcome
                             }
                             if self.conversation && self.outcome=="ask" {self.addressedUntil=Date()+20}
                             self.finishCheck()
@@ -325,38 +415,44 @@ class Agent:ObservableObject {
     func reset(){
         activity=[:];sentFacts=[];recentAppActions=[];clearCheckpoint();pinned="";queue=[];trail=[];held="";unread=false;outcome="";stopVoice();detach();cleanImages();clearRecent();history="";answer="";question="";draft="";settings=false;boot();ticket+=1
     }
-    func send(modelOnly:Bool=false){
+    func send(modelOnly:Bool=false,spokenSend:Bool=false){
+        sendConsent=nil
         if busy {voiceBacklog=[];hush();boot();cleanImages();answer="Stopped.";outcome="stopped";record("stopped");event("Stopped");history=String((history+"\nTask interrupted. Check current state before resuming.").suffix(8000));saveRecent();return}
         let text=draft.trimmingCharacters(in:.whitespacesAndNewlines)
         guard ready,!text.isEmpty || hasContext else{return}
         if !modelOnly {callLaunch=nil}
-        if !modelOnly && !hasContext && pinned.isEmpty && !reviewOnly && intercept(text) {return}
-        if !modelOnly && !text.isEmpty && runQuick(text) {draft="";return}
+        let runBehind=Quick.backgroundRequested(text) || (inline && backgroundNext && !spokenSend) || (modelOnly && backgroundTurn)
+        if !runBehind && !modelOnly && !hasContext && pinned.isEmpty && !reviewOnly && intercept(text) {return}
+        if !runBehind && !modelOnly && !text.isEmpty && runQuick(text) {draft="";return}
         if input==nil {boot(connect:true)}
         guard process?.isRunning==true || (process==nil && input != nil) else {input=nil;answer="Couldn’t start the agent.";failed=true;return}
         let payload=requestText
         if paused {clearCheckpoint()}
+        operationCount=0;lastOperation="";operationFailed=false
         lastTool = .distantPast;updates="";trail=[];hadTool=false;started=Date();firstApp=NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
         event("Thinking")
         unread=false;outcome="";failed=false;settings=false;question=text.isEmpty ? attachmentName:text;draft="";answer="";busy=true;status="Thinking"
         expectProgress()
-        backgroundTurn=Quick.backgroundRequested(text)
+        backgroundTurn=runBehind;backgroundNext=false
         let foreground=visibleFront?.localizedName ?? focus
+        if spokenSend && !modelOnly && !hasContext && pinned.isEmpty && !backgroundTurn && !reviewOnly && conversation && !muted {
+            sendConsent=(foreground,Date()+45)
+        }
         inkAllowed = foreground=="Freeform" && !backgroundTurn && !reviewOnly && !hasContext && pinned.isEmpty && AXIsProcessTrusted() && defaults.bool(forKey:"allowComputerUseApps")
         let chosen=Set(selectedFacts.map(\.id))
         defer {ownWords=""}
-        let obj:[String:Any]=["utterance":text,"authority":ownWords.isEmpty || modelOnly ? text:ownWords,"points":points,"applications":Quick.aliases(in:text),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":Quick.backgroundRequested(text),"activity":activity,"candidates":candidates,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"canDraw":inkAllowed,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText,"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history]
+        let obj:[String:Any]=["utterance":text,"authority":ownWords.isEmpty || modelOnly ? text:ownWords,"points":runBehind ? []:points,"applications":Quick.aliases(in:text),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":runBehind,"activity":activity,"candidates":candidates,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"canDraw":inkAllowed,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText,"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history]
         do {
             let bytes=try JSONSerialization.data(withJSONObject:obj)+Data([10])
             if let channel=input,process != nil {
                 let ticket=generation
                 pipe.async {
                     do {try channel.fileHandleForWriting.write(contentsOf:bytes);DispatchQueue.main.async {if self.generation==ticket {self.sentFacts=chosen}}}
-                    catch {DispatchQueue.main.async {if self.generation==ticket {self.boot();self.voiceFailure(error.localizedDescription)}}}
+                    catch {DispatchQueue.main.async {if self.generation==ticket {self.boot();self.transportFailure(error.localizedDescription)}}}
                 }
             } else {try input?.fileHandleForWriting.write(contentsOf:bytes);sentFacts=chosen}
             recentAppActions=[];history=String((history+"\nUser: "+question).suffix(8000));saveRecent();detach()}
-        catch {busy=false;voiceFailure(error.localizedDescription)}
+        catch {busy=false;transportFailure(error.localizedDescription)}
     }
 
 }
@@ -449,7 +545,14 @@ struct Bar:View {
                     }
                     HStack{ Text("Thinking");Slider(value:$a.effort,in:0...4,step:1);Text(names[Int(a.effort)]).frame(width:74,alignment:.trailing)}
                         .onChange(of:a.effort){_,_ in if a.claude && !a.busy {a.boot()}}
-                    Toggle("Allow Flick to use all apps",isOn:$allowApps).toggleStyle(.switch).controlSize(.small)
+                    HStack {
+                        Toggle("Allow Flick to use all apps",isOn:$allowApps).toggleStyle(.switch).controlSize(.small)
+                        if !(defaults.stringArray(forKey:"approvedAppOperations") ?? []).isEmpty {
+                            Button("Forget approvals") {
+                                defaults.removeObject(forKey:"approvedAppOperations");a.objectWillChange.send()
+                            }.controlSize(.small)
+                        }
+                    }
                     Toggle("Move aside while working",isOn:$a.autoTuck).toggleStyle(.switch).controlSize(.small)
                     Text("Talk  ⌘.   ·   \(a.room.title)   ·   Pause to send").foregroundStyle(.secondary).font(.caption)
                     Toggle("Remember recent chat on this Mac",isOn:$a.remember).disabled(a.privateMode).toggleStyle(.switch).controlSize(.small)
@@ -592,7 +695,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         let id=resultID
         lastPhase=""
         if !shown {presentActivity()}
-        if !a.conversation && !a.failed && ["reply","reported","verified"].contains(a.outcome) {NSSound(named:"Pop")?.play()}
+        if !a.conversation && !a.failed && ["answer","reply","reported","verified"].contains(a.outcome) {NSSound(named:"Pop")?.play()}
         DispatchQueue.main.asyncAfter(deadline:.now()+8){
             guard self.resultID==id,!self.a.busy,!self.a.paused,!self.a.watchNotice else{return}
             if self.a.conversation || self.shown {self.a.unread=false}
@@ -618,15 +721,15 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         return icon
     }()
     func updateIndicator(){
-        let phase=a.muted && a.busy ? "Muted · "+a.phase : a.phase
-        let key=phase+String(a.unread)+String(shown)
+        let phase=a.phase
+        let key=phase+String(a.unread)+String(shown)+String(a.muted)
         guard key != lastPhase else{return}
         lastPhase=key
         item.button?.imagePosition = .imageLeading
         item.button?.title=phase=="Ready" || (!a.busy && !a.conversation && !a.failed && !a.unread && phase != "Your turn") ? "" : " "+phase
         let idle = !a.busy && !a.conversation && !a.paused && !a.failed && !a.unread && !a.listening && !a.preparing
         item.button?.image=(idle ? menuIcon:nil) ?? NSImage(systemSymbolName:a.mark,accessibilityDescription:"Flick")
-        item.button?.toolTip="Flick · "+phase
+        item.button?.toolTip="Flick · "+phase+(a.muted ? " · Microphone muted":"")
         item.menu?.item(at:1)?.title=a.conversation ? "End conversation" : "Talk hands-free   ⌘."
         item.menu?.item(at:2)?.isHidden = !a.busy
     }
@@ -647,6 +750,8 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
 
     var hot:EventHotKeyRef?
     func applicationDidFinishLaunching(_ n:Notification){
+        if CommandLine.arguments.contains("--test-room") {a.testRoom();return}
+        if CommandLine.arguments.contains("--exercise-call") {a.exerciseCall();return}
         if CommandLine.arguments.contains("--check-access") {
             print("Accessibility",AXIsProcessTrusted(),"Microphone",AVCaptureDevice.authorizationStatus(for:.audio) == .authorized)
             exit(0)
@@ -664,7 +769,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
             }}
             return
         }
-        DistributedNotificationCenter.default().addObserver(self,selector:#selector(reportAccess),name:Notification.Name("dev.flickpreview.Flick.checkAccess"),object:nil)
+        DistributedNotificationCenter.default().addObserver(self,selector:#selector(reportAccess),name:Notification.Name("local.srihari.Flick.checkAccess"),object:nil)
         if CommandLine.arguments.contains("--request-access") {
             let key=kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
             _=AXIsProcessTrustedWithOptions([key:true] as CFDictionary)
@@ -681,6 +786,9 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         pill.isOpaque=false;pill.backgroundColor = .clear;pill.hasShadow=false;pill.level = .statusBar
         pill.hidesOnDeactivate=false;pill.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.transient]
         pill.isMovableByWindowBackground=true
+        NotificationCenter.default.addObserver(forName:NSApplication.didChangeScreenParametersNotification,object:nil,queue:.main){[weak self] _ in
+            MainActor.assumeIsolated {if let p=self?.pill,p.isVisible {p.fit(p.frame.height)}}
+        }
         let small=NSHostingView(rootView:Activity(a:a))
         small.sizingOptions=[];pill.contentView=small;pill.setContentSize(NSSize(width:486,height:76))
         panel.isOpaque=false;panel.backgroundColor = .clear;panel.level = .floating;panel.hidesOnDeactivate=false
@@ -711,7 +819,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         NotificationCenter.default.addObserver(forName:NSMenu.didBeginTrackingNotification,object:nil,queue:.main){_ in self.trackingMenu=true;self.syncEscape()}
         NotificationCenter.default.addObserver(forName:NSMenu.didEndTrackingNotification,object:nil,queue:.main){_ in self.trackingMenu=false;self.syncEscape();self.opened=Date()}
         activityObserver=a.objectWillChange.sink { [weak self] _ in
-            guard let self,!self.updateQueued else{return}
+            guard let self,!self.a.updatingMeter,!self.updateQueued else{return}
             self.updateQueued=true
             DispatchQueue.main.async {self.updateQueued=false;self.refreshActivity()}
         }
@@ -733,13 +841,19 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         a.loadBook()
         if !a.book.checkpoint.isEmpty {a.checkpoint=a.book.checkpoint;a.focus=a.book.target;a.paused=true}
 
-        if !conflict {a.recall()};a.boot();if conflict || CommandLine.arguments.contains("--compose") {show()} else if a.paused {presentActivity()}
+        if !conflict {a.recall()}
+        // Prepare the provider at login without submitting a turn or opening the mic.
+        a.boot(connect:defaults.bool(forKey:"welcomed") && !conflict && !a.paused && !a.claude)
+        if CommandLine.arguments.contains("--voice-setup") {openLibrary(4)}
+        else if conflict || CommandLine.arguments.contains("--compose") {show()} else if a.paused {presentActivity()}
+        NotchLink.shared.start()
         if !defaults.bool(forKey:"welcomed") {welcomeGuide()}
     }
     @objc func libraryAction(){openLibrary()}
     @objc func quit(){app.terminate(nil)}
     @objc func newChat(){a.reset();show()}
     @objc func toggle(){
+        if NotchLink.shared.attached {prepareComposer();NotchLink.shared.show("toggle");return}
         if shown {hide()} else if a.inline {closeInline()} else if a.pillVisible {beginInline()} else {show()}
     }
     var inputMonitor:Any?
@@ -752,7 +866,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         if a.busy && a.yieldControl && inputMonitor==nil {
         inputMonitor=NSEvent.addGlobalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown,.keyDown]){e in
             guard self.a.yieldControl,self.a.busy,!self.a.backgroundTurn,!self.shown,Date().timeIntervalSince(self.a.lastTool)<15 else{return}
-            if e.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID)==0 {self.a.pauseWork()}
+            if e.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID)==0,!NotchLink.shared.owns(e) {self.a.pauseWork()}
         }
         } else if !a.busy || !a.yieldControl {
             if let monitor=inputMonitor {NSEvent.removeMonitor(monitor);inputMonitor=nil}
@@ -773,10 +887,10 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
                     self.a.boot();self.a.failed=failed
                 }
                 idleRelease=task
-                DispatchQueue.main.asyncAfter(deadline:.now()+180,execute:task)
+                DispatchQueue.main.asyncAfter(deadline:.now()+(a.claude ? 180 : 900),execute:task)
             }
         } else {idleRelease?.cancel();idleRelease=nil}
-        track();updateIndicator()
+        track();updateIndicator();NotchLink.shared.push()
     }
     func hide(keepVoice:Bool=true){
         shown=false;syncEscape();lastPhase="";a.unread=false
@@ -814,7 +928,13 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         }
         entered=false;leftAt=nil;origin=NSEvent.mouseLocation;opened=Date()
     }
+    func prepareComposer(){
+        a.watchNotice=false;a.unread=false
+        if !a.busy && !a.paused && a.ready && a.input==nil {a.boot(connect:true)}
+        if !a.busy && !a.conversation && !a.paused {captureFocus()}
+    }
     func show(){
+        if NotchLink.shared.attached {prepareComposer();NotchLink.shared.show();return}
         if a.inline {closeInline()}
         a.watchNotice=false;a.unread=false;entered=false;leftAt=nil;origin=NSEvent.mouseLocation;opened=Date()
         dismissActivity();panel.ignoresMouseEvents=false
@@ -830,7 +950,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         let url=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Flick/access-status")
         try? (AXIsProcessTrusted() ? "enabled":"disabled").write(to:url,atomically:true,encoding:.utf8)
     }
-    func applicationWillTerminate(_ n:Notification){a.stopVoice();a.detach();a.cleanImages();if let p=a.process,p.isRunning {kill(-p.processIdentifier,SIGTERM);p.terminate()}}
+    func applicationWillTerminate(_ n:Notification){NotchLink.shared.stop();a.stopVoice();a.detach();a.cleanImages();if let p=a.process,p.isRunning {kill(-p.processIdentifier,SIGTERM);p.terminate()}}
 }
 let controller=Controller()
 @main struct FlickApp { static func main(){app.delegate=controller

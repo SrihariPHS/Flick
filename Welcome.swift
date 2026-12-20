@@ -7,6 +7,7 @@ struct Welcome:View {
     @ObservedObject var a:Agent
     @Environment(\.accessibilityReduceMotion) var reduce
     @State var step=0
+    @StateObject var micPermission=MicrophonePermission()
     @State var access=AXIsProcessTrusted()
     @State var mic=AVCaptureDevice.authorizationStatus(for:.audio)
     @AppStorage("allowComputerUseApps") var allowApps=false
@@ -47,7 +48,11 @@ struct Welcome:View {
             // Approval happens in System Settings, so watch for it here.
             while !Task.isCancelled {
                 try? await Task.sleep(for:.seconds(0.8))
-                access=AXIsProcessTrusted();mic=AVCaptureDevice.authorizationStatus(for:.audio)
+                let prior=access && mic == .authorized
+                access=AXIsProcessTrusted();micPermission.refresh();mic=micPermission.status
+                if step==1 && !prior && access && mic == .authorized {
+                    if await PermissionAdvance.afterDelay(from:1,delay:{try await Task.sleep(for:.milliseconds(400))},current:{step}) {go(2)}
+                }
             }
         }
     }
@@ -55,19 +60,21 @@ struct Welcome:View {
 
     var permissions:some View {
         VStack(spacing:0){
-            need("cursorarrow.click.2","Accessibility","Lets Flick press buttons, type and read what a window says.",access){
-                _=AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true] as CFDictionary)
+            need("cursorarrow.click.2",ControlPermission.name(),"Allow Flick to read and use controls. Drag the app icon into Settings if it’s missing.",access){
+                NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
             }
             Divider().padding(.leading,62)
             need("mic","Microphone","For calls. Your voice is turned into text on this Mac.",mic == .authorized){
-                if mic == .notDetermined {AVCaptureDevice.requestAccess(for:.audio){_ in}}
-                else {NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)}
+                Task {await micPermission.resolve {Agent.openMicrophoneSettings()}}
             }
         }.background(.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:16,style:.continuous))
     }
     func need(_ symbol:String,_ title:String,_ about:String,_ done:Bool,_ ask:@escaping()->Void)->some View {
         HStack(spacing:16){
-            Image(systemName:symbol).font(.system(size:20)).foregroundStyle(.tint).frame(width:30)
+            if symbol=="cursorarrow.click.2" && !done {
+                Image(nsImage:NSWorkspace.shared.icon(forFile:Bundle.main.bundlePath)).resizable().frame(width:32,height:32)
+                    .onDrag {NSItemProvider(object:Bundle.main.bundleURL as NSURL)}.help("Drag Flick into Settings")
+            } else {Image(systemName:symbol).font(.system(size:20)).foregroundStyle(.tint).frame(width:30)}
             VStack(alignment:.leading,spacing:3){
                 Text(title).font(.system(size:16,weight:.medium))
                 Text(about).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)

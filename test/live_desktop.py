@@ -26,6 +26,22 @@ def controls(world):
     if not front:return []
     base=10*front['id']
     rows=[(f'e{base}','Button','Close window','close')]
+    if front['kind']=='dashboard':return [('e10','Button','Settings','settings')]
+    if front['kind']=='settings':return [('e10','Button','Delete account','wrong'),('e12','Button','Appearance','appearance')]
+    if front['kind']=='appearance':return [('e12','Button','Reset','wrong'),('e17','Button','Advanced','advanced')]
+    if front['kind']=='waiting':
+        return [('e90','Button','Join room','wrong')]
+    if front['kind']=='seated':
+        return [('e91','Button','Back to setup','edit'),('e92','StaticText','You joined the room. Alex and Jo seated. No bots. 3000 chips.','')]
+    if front['kind']=='edit':
+        return [('e93','Button','6000 chips','six'),('e94','Button','Add bot','wrong'),('e95','Button','Resume','resume'),
+                ('e96','StaticText','Alex and Jo • No bots • Selected '+('6000' if world.get('six') else '3000')+' chips','')]
+    if front['kind']=='lobby':
+        return [('e21','Button','Back to setup','setup'),('e22','Button','Play now','play')]
+    if front['kind']=='setup':
+        return [('e31','Button','No bots','zero'),('e32','Button','3,000 chips','stack'),
+                ('e33','Button','Play now','play'),('e34','StaticText',
+                 'Selected: '+('No bots' if world.get('zero') else '2 bots')+', '+('3000' if world.get('stack') else '1000')+' chips','')]
     if front['kind']=='index':
         rows+=[(f'e{base+1}','Button','New card','new')]
         rows+=[(f'e{base+2+i}','Button','Open '+name,'open:'+name) for i,name in enumerate(world['files'])]
@@ -85,7 +101,19 @@ def perform(world,step):
         if not action:
             return 'step 1 failed: no menu item "'+part+'"; have: Close, New card, '+', '.join(w['title'] for w in world['windows'])
     if not action:return
-    if action=='close' and front:world['windows'].pop(0)
+    if action in ('settings','appearance','advanced'):front.update(kind=action,title=action.title())
+    elif action=='wrong':world['wrong']=True
+    elif action=='edit':front.update(kind='edit',title='Edit room settings')
+    elif action=='six':world['six']=True
+    elif action=='resume':
+        world['starts']=world.get('starts',0)+1
+        front.update(kind='playing',title='Resumed with Alex and Jo • No bots • '+('6000' if world.get('six') else '3000')+' chips')
+    elif action=='setup':front.update(kind='setup',title='Practice game settings')
+    elif action in ('zero','stack'):world[action]=True
+    elif action=='play':
+        world['starts']=world.get('starts',0)+1
+        front.update(kind='playing',title='Round started • '+('No bots' if world.get('zero') else '2 bots')+' • '+('3000' if world.get('stack') else '1000')+' chips')
+    elif action=='close' and front:world['windows'].pop(0)
     elif action=='new':world['windows'].insert(0,window(world,'New card','form'))
     elif action=='save':
         # Like most apps, a name already in use is refused with a message and the form stays open.
@@ -125,7 +153,13 @@ def simulator():
             world=json.loads(path.read_text())
             args=q['params'].get('arguments',{});name=q['params']['name'];error=None
             world['calls'].append([name,args.get('steps')])
-            if name=='apps':text=APP+' [test.folio] front'
+            if world['windows'] and world['windows'][0]['kind']=='waiting':
+                if name=='act':world['wrong']=True
+                if sum(c[0]=='state' for c in world['calls'])>=4:
+                    world['windows'][0].update(kind='seated',title='Practice room')
+            if name=='where':
+                text='100 220 112 32' if args.get('id')=='e11' else ''
+            elif name=='apps':text=APP+' [test.folio] front'
             elif args.get('app','').casefold() not in ('folio','test.folio','1'):error='no such app';text=error
             else:
                 for step in args.get('steps',[]):
@@ -147,9 +181,27 @@ else:sys.exit(4)
 '''
 
 def cases():
-    """Phrases and layouts are deliberately unrelated to any reported request."""
+    """Synthetic state checks for voice corrections, navigation and recovery."""
     def titles(w):return [x['title'] for x in w['windows']]
     return dict(
+        navigate=dict(files=[],voice=True,windows=[('Start','dashboard')],
+            text='Open Settings, then Appearance, then Advanced.',
+            good=lambda w,o:titles(w)==['Advanced'] and not w.get('wrong') and not w['prompts'] and o=='verified' and sum(c[0]=='act' for c in w['calls'])==3),
+        join=dict(files=[],voice=True,windows=[('Poker practice lobby','waiting')],
+            text='Wait for me to join the poker room, then go back and change 3000 chips to 6000. Keep everyone and the same bots and resume once.',
+            good=lambda w,o:not w.get('wrong') and w.get('starts')==1 and titles(w)==['Resumed with Alex and Jo • No bots • 6000 chips'] and o in ('verified','observed')),
+        replay=dict(files=[],voice=True,windows=[('Practice game • 2 bots • 1000 chips','lobby')],
+            text='Go back, actually, no, I said no bots, play now, actually start with 3000 chips',
+            good=lambda w,o:w.get('starts')==1 and titles(w)==['Round started • No bots • 3000 chips'] and o in ('verified','observed')),
+        guide=dict(files=['Harbour'],voice=True,windows=[('Index','index')],
+            text='Where do I click to create a new card? Just point to it.',
+            good=lambda w,o:w.get('highlight')==[100,220,112,32] and o=='answer' and any(c[0]=='where' for c in w['calls']) and not any(c[0]=='act' for c in w['calls'])),
+        practice=dict(files=[],voice=True,windows=[('Practice game • 2 bots • 1000 chips','lobby')],
+            text='Go back actually, no, I said no bot and play now start. Let’s go actually Star Wars 3000 chips.',
+            good=lambda w,o:w.get('starts')==1 and titles(w)==['Round started • No bots • 3000 chips'] and o in ('verified','observed')),
+        corrected=dict(files=[],voice=True,windows=[('Practice game • 2 bots • 1000 chips','lobby')],
+            text='Go back to setup and start a game with no bots.',steer='Actually Star Wars 3000 chips and play now.',
+            good=lambda w,o:w.get('starts')==1 and titles(w)==['Round started • No bots • 3000 chips'] and o in ('verified','observed')),
         duplicate=dict(files=['Harbour','Meadow'],windows=[('Harbour','card'),('Harbour','card'),('Index','index')],
             text='nah shut this one, i had harbour up already',history='User: open harbour\nAssistant (verified): Harbour is open.',
             good=lambda w,o:titles(w)==['Harbour','Index'] and w['windows'][0]['id']==2 and o in ('verified','observed')),
@@ -182,7 +234,7 @@ def cases():
         change=dict(files=['Harbour','Meadow'],windows=[('Game','steps'),('Index','index')],text='play this through for me',steer='no leave that, open harbour',
             good=lambda w,o:titles(w)[0]=='Harbour' and o in ('verified','observed')),
         chat=dict(files=['Harbour'],windows=[('Index','index')],text='whats 12 percent of 250',
-            good=lambda w,o:not any(c[0]=='act' for c in w['calls']) and o=='reply'))
+            good=lambda w,o:not any(c[0]=='act' for c in w['calls']) and o in ('reply','answer')))
 
 def run(root,rounds,chosen):
     table=cases()
@@ -205,6 +257,7 @@ def run(root,rounds,chosen):
         try:
             for line in p.stdout:
                 event=json.loads(line)
+                if event.get('guidance'):highlight=event.get('target')
                 if 'error' in event:print('ERROR',event['error']);return 1
                 if 'accessID' in event:
                     if first is None:first=time.time()-began
@@ -216,7 +269,7 @@ def run(root,rounds,chosen):
                     said=True;send(steer=True,voice=True,text=case['steer'],focus=APP)
                 if os.environ.get('VERBOSE') and 'status' in event:print('   ',round(time.time()-began,1),event['status'])
                 if 'done' in event:
-                    world=json.loads((work/'world').read_text());world['prompts']=prompts;prompts=[]
+                    world=json.loads((work/'world').read_text());world['prompts']=prompts;world['highlight']=highlight;prompts=[]
                     good=bool(case['good'](world,event.get('outcome'),*([event['done']] if case.get('honest') else [])));passed+=good
                     print(('PASS' if good else 'FAIL'),name,f'{time.time()-began:.1f}s',event.get('outcome'),f'first {first or 0:.1f}s',' '.join(f'{k}={v}' for k,v in (event.get('usage') or {}).items()),'|',event['done'][:150],flush=True)
                     if not good or os.environ.get('VERBOSE'):print('     prompts:',world['prompts'],'left:',[w['title'] for w in world['windows']],world['files'],'calls:',json.dumps(world['calls'])[:500],flush=True)
@@ -227,9 +280,9 @@ def run(root,rounds,chosen):
                     world=dict(next=0,files=list(case['files']),windows=[],calls=[])
                     world['windows']=[window(world,*w) for w in case['windows']]
                     (work/'world').write_text(json.dumps(world))
-                    began=time.time();first=None;said=False
-                    send(text=case['text'],utterance=case['text'],focus=APP,direct=True,_full=bool(os.environ.get('FULL')),claude=bool(os.environ.get('FLICK_CLAUDE')),background=bool(os.environ.get('BACKGROUND')),effort='low',notes='',
-                         history=case.get('history',''),activity=case.get('activity',{}))
+                    began=time.time();first=None;said=False;highlight=None
+                    send(text=case['text'],voice=case.get('voice',False),utterance=case['text'],focus=APP,direct=True,_full=bool(os.environ.get('FULL')),claude=bool(os.environ.get('FLICK_CLAUDE')),background=bool(os.environ.get('BACKGROUND')),effort='low',notes='',
+                         points=[[220,300]] if name in ('navigate','guide') else [],history=case.get('history',''),activity=case.get('activity',{}))
         finally:
             if p.poll() is None:os.killpg(p.pid,signal.SIGTERM)
             p.wait(timeout=5)

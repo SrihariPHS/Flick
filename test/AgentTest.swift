@@ -1,6 +1,190 @@
 import SwiftUI
 @main struct AgentTest {
  static func main(){
+  precondition(Quick.mapRequest("Find Manly Beach in Apple Maps")?.scheme=="maps")
+  precondition(Quick.mapRequest("Show directions from Hyde Park Sydney to Town Hall Sydney in Apple Maps")?.absoluteString.contains("saddr=hyde%20park%20sydney")==true)
+  precondition(Quick.mapRequest("Search Google Maps for art galleries")?.host=="www.google.com")
+  precondition(MapRead.related("Town Hall Sydney","Sydney Town Hall"))
+  precondition(!MapRead.related("Town Hall Sydney","Town Hall Station"))
+  precondition(MapRead.categories("the Gallery",["Gallery, Museum · Sydney","Gallery, Cafe · Sydney","Another Gallery, Store · Sydney"])==["Museum","Cafe"])
+  let tour=Quick.mapDetails("Find Luna Park Sydney in Apple Maps, zoom in twice, then tell me the address shown on the place card.")
+  precondition(tour?.1==2 && tour?.2==true)
+  for request in ["Don’t open Melbourne in Maps","Find parks in Maps then share the location","Find coffee and tell me the rating in Maps","Open it in Maps","Find a park in Maps, actually open Notes"] {precondition(Quick.mapDetails(request)==nil,request)}
+  precondition(!MapRead.related("Town Hall","Opera House"))
+  precondition(MapRead.related("Hyde Park Sydney","Hyde Park"))
+  precondition(OutputVolume.parse("Increase the volume")==OutputVolume.Action.move(10))
+  precondition(OutputVolume.parse("Set my Mac’s output volume to 50 percent.") == .set(50))
+  precondition(OutputVolume.parse("Turn the volume down by 5%") == .move(-5))
+  precondition(OutputVolume.parse("What's the volume?") == .read)
+  for phrase in ["don’t increase the volume","set volume to 150%","set volume to -1","raise YouTube volume","increase the volume and open Notes"] {precondition(OutputVolume.parse(phrase)==nil,phrase)}
+  do {
+    let key="approvedAppOperations",saved=defaults.object(forKey:key)
+    defer {defaults.set(saved,forKey:key)}
+    defaults.removeObject(forKey:key)
+    let a=Agent(),channel=Pipe()
+    let event=["permissionApp":"Safari","permissionTool":"state"]
+    let scope=Agent.permissionScope(event)!
+    precondition(Agent.permissionScope(["permissionApp":"Safari","permissionTool":"state","confirm":true])==nil)
+    a.input=channel;a.conversation=true;a.onlyNamed=false;a.room = .normal;a.videoMode=false
+    a.accessID=12;a.permissionKey=scope;a.accessMessage="Allow access?"
+    a.phraseStarted=a.accessShown.addingTimeInterval(0.1)
+    a.handleVoice("Click.")
+    precondition(a.accessID==nil && a.accessMessage.isEmpty && Agent().remembers(scope))
+    precondition(!a.remembers("state|Mail") && !a.remembers("act|Safari"))
+    a.privateMode=true;precondition(!a.remembers(scope))
+    a.accessID=13;a.permissionKey="state|Mail";a.answerAccess(true)
+    a.privateMode=false;precondition(!a.remembers("state|Mail"))
+    a.accessID=14;a.permissionKey="state|Mail";a.answerAccess(false)
+    precondition(!a.remembers("state|Mail"))
+    precondition(Agent.spokenAnswer("click accept")==true && Agent.spokenAnswer("click the link")==nil && Agent.spokenAnswer("don t click")==nil)
+  }
+  do {
+    let a=Agent();a.input=Pipe();a.conversation=true;a.onlyNamed=false;a.mode="Talk";a.room = .normal;a.videoMode=false
+    let send:[String:Any]=["confirm":true,"actionLabel":"Send","actionApp":"Mail"]
+    let delete:[String:Any]=["confirm":true,"actionLabel":"Delete","actionApp":"Mail"]
+    for text in ["send it allow","send this and allow","please send the email click allow"] {precondition(Agent.sendAndAllow(text))}
+    for text in ["do not send it allow","send it","allow","say send it allow","send it allow and delete it"] {precondition(!Agent.sendAndAllow(text))}
+    a.sendConsent=("Mail",Date()+45)
+    precondition(a.consumeSendConsent(send,front:"Mail") && !a.consumeSendConsent(send,front:"Mail"))
+    a.sendConsent=("Mail",Date()+45);precondition(!a.consumeSendConsent(delete,front:"Mail"))
+    a.sendConsent=("Mail",Date()+45);precondition(!a.consumeSendConsent(send,front:"Messages"))
+    a.sendConsent=("Mail",Date()-1);precondition(!a.consumeSendConsent(send,front:"Mail"))
+    a.accessID=15;a.pendingSend=false;a.accessMessage="Delete?";a.phraseStarted=Date()+0.1
+    a.handleVoice("Send it, allow.");precondition(a.accessID != nil)
+    a.pendingSend=true;a.accessMessage="Send?";a.phraseStarted=a.accessShown-1
+    a.handleVoice("Send it, allow.");precondition(a.accessID != nil)
+    a.phraseStarted=Date()+0.1;a.handleVoice("Send it, allow.");precondition(a.accessID==nil)
+    // Exercise the entire speech-to-request route with an in-memory transport.
+    a.input=Pipe();a.ready=true;a.privateMode=true
+    a.handleVoice("Send it, allow.")
+    precondition(a.busy && a.question=="send it" && a.sendConsent != nil)
+    let wire=try! JSONSerialization.jsonObject(with:a.input!.fileHandleForReading.availableData) as! [String:Any]
+    precondition(wire["authority"] as? String=="send it")
+    a.toggleMute();precondition(a.sendConsent==nil)
+  }
+  do {
+    let r=Parakeet();r.voice=0.04
+    precondition(r.isSpeech(probability:0.56,level:0.002,continuing:false))
+    for _ in 0..<40 {_=r.isSpeech(probability:0.02,level:0.012,continuing:false)}
+    precondition(!r.isSpeech(probability:0.56,level:0.012,continuing:false))
+    precondition(r.isSpeech(probability:0.96,level:0.03,continuing:false))
+    precondition(r.isSpeech(probability:0.7,level:0.006,continuing:true))
+    r.reset();precondition(r.isSpeech(probability:0.56,level:0.002,continuing:false))
+    let key="approvedAppOperations",saved=defaults.object(forKey:key)
+    defer {defaults.set(saved,forKey:key)}
+    defaults.removeObject(forKey:key)
+    let a=Agent();a.input=Pipe();a.accessID=62;a.pendingSend=true
+    a.permissionKey=Agent.directSendKey(app:"Mail",bundle:"com.apple.mail")
+    a.answerAccess(true)
+    let b=Agent();b.conversation=true;b.room = .normal;b.videoMode=false
+    precondition(b.allowsDirectSend("send it",app:"Mail",bundle:"com.apple.mail"))
+    precondition(!b.allowsDirectSend("send it",app:"Mail",bundle:"fake"))
+    precondition(!b.allowsDirectSend("do not send it",app:"Mail",bundle:"com.apple.mail"))
+    b.privateMode=true;precondition(!b.allowsDirectSend("send it",app:"Mail",bundle:"com.apple.mail"))
+  }
+  do {
+    let check=SpeakerCheck()
+    precondition(!check.rejected)
+    check.add(0.22);precondition(!check.rejected)
+    check.add(0.23);precondition(check.rejected)
+    check.add(0.62);precondition(!check.rejected)
+    let tmp=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer {try? FileManager.default.removeItem(at:tmp)}
+    let vector=[Float](repeating:1,count:512)
+    try! SpeakerProfile.save(vector,to:tmp)
+    let stored=SpeakerProfile.load(tmp)!
+    precondition(abs(SpeakerModel.similarity(stored,stored)-1)<0.001)
+    precondition((try! FileManager.default.attributesOfItem(atPath:tmp.path)[.posixPermissions] as! NSNumber).intValue==0o600)
+    try! Data([1,2]).write(to:tmp);precondition(SpeakerProfile.load(tmp)==nil)
+    precondition(SpeakerModel.unit([Float](repeating:0,count:512))==nil)
+  }
+  var snaps=SnapPair()
+  let click=(0..<512).map{ i -> Float in i<14 ? (i%2==0 ? 0.2 : -0.2):0 }
+  let quietBlock=[Float](repeating:0,count:512)
+  precondition(!snaps.consume(click[...]))
+  for _ in 0..<9 {precondition(!snaps.consume(quietBlock[...]))}
+  precondition(snaps.consume(click[...]))
+  for _ in 0..<64 {precondition(!snaps.consume([Float](repeating:0.1,count:512)[...]))}
+  var retriesForSpeech=0
+  func replaySpeech()->String? {retriesForSpeech+=1;return "Open Clock"}
+  precondition(Parakeet.endpoint("Open Maps",retry:replaySpeech)=="Open Maps" && retriesForSpeech==0)
+  precondition(Parakeet.endpoint("",retry:replaySpeech)=="Open Clock" && retriesForSpeech==1)
+  precondition(Parakeet.endpoint(nil,retry:replaySpeech)=="Open Clock" && retriesForSpeech==2)
+  precondition(Parakeet.endpoint(""){nil}==nil)
+  precondition(Parakeet.navigation("Zoom in."))
+  precondition(!Parakeet.navigation("Zoom in and send it"))
+  precondition(!Parakeet.navigation("scroll down actually"))
+  precondition(Quick.navigationEvents("cmd+return")==nil)
+  precondition(Quick.gesture("find on this page") == .gesture("Find on page","key:cmd+f"))
+  precondition(!Quick.gestureFits(Quick.gesture("reset zoom")!,"com.apple.mail"))
+  let startClock=ProcessInfo.processInfo.systemUptime
+  for _ in 0..<1000 {precondition(Quick.navigationEvents("ctrl+tab") != nil)}
+  print("Native event pair preparation mean ms:",(ProcessInfo.processInfo.systemUptime-startClock))
+  precondition(Agent.dictated("Question mark.")=="?")
+  precondition(Agent.dictated("A comma goes here")=="A comma goes here")
+  precondition(Agent.popupText("Show a pop-up saying, Remember to check the oven")=="Remember to check the oven")
+  precondition(Agent.popupText("How do I show a popup?")==nil)
+  precondition(Agent.popupText("Open popup menu")==nil)
+  precondition(!Agent.privateReply("Started with 3000 chips."))
+  precondition(Agent.privateReply("Code 1234, then 3000 chips."))
+  precondition(Agent.privateReply("Password 3000 chips."))
+  do {
+    let mic=Agent()
+    mic.conversation=true;mic.preparing=true;mic.testingCall=true
+    mic.captureStarted=true;mic.updateMicReadiness()
+    precondition(!mic.listening && mic.preparing)
+    mic.speechReady=true;mic.updateMicReadiness()
+    precondition(mic.listening && !mic.preparing)
+    mic.replyText="Earlier reply";mic.finishPhrase("Select blue")
+    precondition(mic.replyText.isEmpty && mic.testDecoded)
+    mic.replyText="Held";mic.replyHeld=true;mic.finishPhrase("Select blue")
+    precondition(mic.replyText=="Held")
+    mic.disconnectMic()
+    precondition(!mic.speechReady && !mic.captureStarted && !mic.listening)
+    mic.speechReady=true;mic.updateMicReadiness()
+    precondition(!mic.listening)
+  }
+  do {
+    let a=Agent();a.conversation=true;a.ready=true;a.listening=true;a.voiceUnmute=true
+    a.outcome="verified";a.answer="Opened Clock.";a.presentCallResult()
+    precondition(a.replyText=="Opened Clock." && a.listening && !a.muted)
+    a.outcome="answer";a.answer="Stopwatch is selected.";a.presentCallResult()
+    precondition(a.replyText==a.answer && a.listening)
+    a.outcome="";a.hush()
+    a.replyText="Existing reply";a.toggleMute()
+    precondition(a.muted && a.replyText=="Existing reply" && a.phase=="Reply ready")
+    a.replyText="";a.busy=true;a.status="Reading Safari";a.focus="Safari"
+    precondition(a.phase=="Reading Safari" && a.taskDetail=="Task running")
+    a.waitingForProgress=true
+    precondition(a.phase=="Waiting for update" && a.taskDetail=="Reading Safari")
+    a.cancelProgressCheck()
+    precondition(a.phase=="Reading Safari")
+    a.accessMessage="Send?";precondition(a.phase=="Needs approval")
+    a.accessMessage="";a.paused=true;precondition(a.phase=="Task paused")
+    a.busy=false;a.paused=false;a.outcome="verified";a.answer="Saved."
+    a.presentCallResult()
+    precondition(a.phase=="Done" && a.replyText=="Saved.")
+    a.outcome="partial";precondition(a.phase=="Check result")
+    a.outcome="";a.hush();a.failed=true;precondition(a.phase=="Needs attention")
+    a.failed=false;precondition(a.phase=="Ready" && a.taskDetail.contains("unmute"))
+  }
+  do {
+    let a=Agent();a.conversation=true;a.busy=true;a.status="Checking the result"
+    a.operationCount=3;a.lastOperation="Using a menu";a.focus="Safari";a.hadTool=true
+    precondition(a.phase=="Checking the result" && a.taskDetail=="Step 3 · Using a menu")
+    a.replyText="Earlier result"
+    precondition(Activity(a:a).showingProgress && !Activity(a:a).showingReply)
+    a.busy=false;a.answer="The requested change is still unverified.";a.outcome="partial"
+    a.finishCheck()
+    precondition(a.answer.contains("Safari") && a.answer.contains("using a menu") && a.outcome=="partial")
+    a.answer="The requested change is still unverified. The canvas was locked."
+    a.finishCheck();precondition(a.answer.contains("locked"))
+  }
+  let read=Agent()
+  read.hadTool=true;read.outcome="answer";read.answer="The blue button is selected.";read.finishCheck()
+  precondition(read.outcome=="answer" && read.answer=="The blue button is selected.")
+  read.outcome="done";read.finishCheck()
+  precondition(read.outcome=="partial" && read.answer.hasPrefix("The blue button"))
   func chain(_ s:String,_ host:String="www.youtube.com")->[Quick]? {
     Quick.chain(s,browser:true,host:{host},resolve:{["whatsapp","notes","safari"].contains($0) ? $0:nil})
   }
@@ -23,6 +207,10 @@ import SwiftUI
   for text in ["scroll down to the pricing section","go back to safari and close it","copy this into notes","select all the unread emails","again","type hello","back up my files","next","do this"] {precondition(Quick.gesture(text)==nil,text)}
   precondition(Quick.gesture("again",last:.gesture("x","key:end"))==Quick.gesture("x","key:end") || Quick.gesture("again",last:.gesture("x","key:end")) == .gesture("x","key:end"))
   precondition(!Quick.gestureFits(.gesture("x","key:cmd+["),"com.apple.finder") && Quick.gestureFits(.gesture("x","key:cmd+["),"com.apple.Safari"))
+  precondition(Agent.voiceLaunchCandidate("actually, open safari")=="open safari")
+  precondition(Agent.voiceLaunchCandidate("to open youtube")=="open youtube")
+  precondition(Agent.voiceLaunchCandidate("okay, go to youtube")=="go to youtube")
+  for phrase in ["don’t open safari","why open safari?","how to open youtube","to open youtube?","actually, don’t open safari"] {precondition(Agent.voiceLaunchCandidate(phrase)==phrase)}
   precondition(Quick.exactLaunch("open settings")==Quick.open("system settings"))
   precondition(Quick.exactLaunch("open monitor")==Quick.open("activity monitor"))
   for text in ["open ings","open the settings page","open settings and turn on wifi","open this","open a new window"] {precondition(Quick.exactLaunch(text)==nil,text)}
@@ -64,7 +252,15 @@ import SwiftUI
   }
   for said in ["yeah","sure","okay","allow pop ups in safari","yes and open notes","open notes"] {precondition(Agent.spokenAnswer(said)==nil,said)}
   precondition(Model.short("gpt-6.3-astra")=="6.3 Astra" && Model.short("gpt-6-luna")=="6 Luna")
+  let bounds=NSRect(x:-1440,y:32,width:1440,height:860)
+  let clipped=NSRect(x:-350,y:870,width:486,height:76)
+  let fitted=ActivityPanel.fitted(clipped,height:158,in:bounds)
+  precondition(bounds.contains(fitted) && fitted.maxY==bounds.maxY)
+  precondition(ActivityPanel.fitted(fitted,height:76,in:bounds).maxY==fitted.maxY)
   precondition(Quick.backgroundRequested("In the background, check Clock"))
+  precondition(Quick.backgroundRequested("In the background, what tab is selected in Clock?"))
+  precondition(Quick.backgroundRequested("Without interrupting me, read Clock"))
+  precondition(Quick.backgroundRequested("Can you check Clock in the background?"))
   for text in ["Open Safari","Do not open Safari in the background","Tell me what is in the background","Move this to the background","Open the background image","Open Notes in the background?"] {
     precondition(!Quick.backgroundRequested(text),text)
   }
@@ -100,6 +296,11 @@ import SwiftUI
     let call=Agent();call.conversation=true;call.ready=true
     defaults.set(true,forKey:"allowComputerUseApps")
     let safari="com.apple.Safari"
+    call.mode="Talk";call.onlyNamed=false
+    call.handleVoice("Okay, cool.")
+    precondition(call.caption=="Listening" && !call.busy && !call.quickRunning && call.draft.isEmpty)
+    precondition(call.fastSite(Agent.voiceLaunchCandidate("to open youtube")) != nil)
+    precondition(Quick.exactLaunch(Agent.voiceLaunchCandidate("actually, open safari")) == .open("safari"))
     let launch=CallLaunch(bundle:safari,id:9,completed:100)
     precondition(launch.accepts(9,running:false,front:safari,now:101))
     precondition(!launch.accepts(9,running:false,front:safari,now:113))
@@ -149,11 +350,11 @@ import SwiftUI
   do {
     let probe=Agent()
     probe.conversation=true;probe.listening=true;probe.answer="Finished.";probe.question="Can you open Safari?"
-    for state in ["verified","reported","reply"] {
+    for state in ["reported","reply"] {
       probe.outcome=state;probe.unread=true;probe.presentCallResult()
       precondition(probe.replyText.isEmpty && !probe.unread && probe.listening)
     }
-    for state in ["ask","partial","blocked","error"] {
+    for state in ["verified","ask","partial","blocked","error"] {
       probe.outcome=state;probe.presentCallResult();precondition(probe.replyText==probe.answer);probe.hush()
     }
     probe.outcome="reply"

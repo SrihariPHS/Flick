@@ -284,7 +284,16 @@ class Recovery:
         self.protected=self.protected or plan['risk']=='protected'
         if self.protected and plan['risk']=='reversible':plan['risk']='protected'
         result=constrain_proposal(plan,result,request)
-        if result['outcome'] in ('planned','reply'):return result
+        if result['outcome']=='planned':return result
+        if result['outcome']=='reply':
+            try:
+                reads=read_events(trace)
+            except (OSError,ValueError):
+                return result
+            if not self.performed and reads and all(e.get('tool') in ('state','apps','screenshot','flick/observe') for e in reads) and not CLAIM.search(result['done']):
+                return dict(result,outcome='answer')
+            if not acted(reads) and not self.performed:return result
+            result=dict(result,outcome='done')
         # The read sent with the request is the "before" side of a comparison. It
         # must not count as an action, a result or a reason to skip native routing.
         try:events=read_events(trace)
@@ -525,4 +534,41 @@ def screen_reference(q):
     # An instruction that names no application is about what is in front. A plain
     # question is not, so its wording alone never sends the screen.
     asking=bool(re.match(r"(?i)\s*(?:(?:hey|ok|so|um+|uh+|and|well)[, ]+)*(?:what|who|whom|whose|when|why|how|which|is|are|was|were|does|did|explain|define|tell me)(?:['’]?s|['’]?re)?\b",words))
-    return visible or pointing or not (asking or q.get('targetNames')) or (len(words.split())<=6 and pending)
+    tab_question=bool(re.search(r"(?i)\b(?:which|what) tab is (?:selected|active|open)\b",words))
+    return tab_question or visible or pointing or not (asking or q.get('targetNames')) or (len(words.split())<=6 and pending)
+
+def instant_browser(q,app):
+    """Freefall's local grammar, limited to browser shortcuts with no external effect."""
+    if app not in ('Safari','Google Chrome','Firefox','Microsoft Edge','Brave Browser','Arc') or app!=q.get('focus'):return None
+    if any(q.get(k) for k in ('background','review','recovery','context','image','points','_full')):return None
+    from ThirdParty.Freefall.freefall.instant import match
+    hit=match(q.get('utterance') or q['text'],platform='macos',app=app)
+    if not hit:return None
+    if hit.kind=='scroll' and abs(hit.pages)==1:
+        return ('pagedown','Page Down') if hit.pages>0 else ('pageup','Page Up')
+    if hit.kind!='press':return None
+    return {('cmd','['):('cmd+[','Back'),('cmd',']'):('cmd+]','Forward'),
+            ('cmd','t'):('cmd+t','New Tab'),('cmd','f'):('cmd+f','Find'),('control','tab'):('ctrl+tab','Next Tab'),
+            ('control','shift','tab'):('ctrl+shift+tab','Previous Tab'),
+            ('cmd','='):('cmd+=','Zoom In'),('cmd','-'):('cmd+-','Zoom Out'),
+            ('cmd','0'):('cmd+0','Actual Size')}.get(hit.keys)
+
+def mac_help(words,app,view):
+    """Choose evidence to inspect. An alert's own branding is never proof."""
+    if not re.search(r'(?i)\b(?:pop[ -]?ups?|mcafee|malware|virus|antivirus|scam|startup|start[ -]?up apps?|opens? (?:itself|automatically|on (?:its|their) own)|login items?|at login|uninstall|fix my mac)\b',words):
+        return ''
+    advice=['Mac help: use everyday language. Inspect first, make one reversible change at a time and re-read the resulting state. Avoid restarts, downloads and terminal commands.']
+    if re.search(r'(?i)login|startup|start[ -]?up|opens? ',words):
+        advice.append('Inspect System Settings > General > Login Items & Extensions > Open at Login. Distinguish restored windows, app preferences, browser startup pages and background helpers. Confirm the exact identified item before disabling it. Verify its new state, explain what to check at next login.')
+    if re.search(r'(?i)pop[ -]?up|mcafee|malware|virus|antivirus|scam',words):
+        if app in ('Safari','Google Chrome','Firefox','Brave Browser','Microsoft Edge','Arc'):
+            advice.append('A browser is in front. Check whether this is page content or a site notification. Verify its origin via browser settings. Never use the warning’s links, downloads, telephone number, close or scan buttons.')
+        elif app in ('Notification Center','NotificationCentre','NotificationCenter'):
+            advice.append('Read the notification sender. A browser notification can impersonate an installed application. Check its website permission in that browser.')
+        else:
+            advice.append('Source unknown. Identify the owning app and sender. Independently check the installed app or System Settings. Do not declare infection or authenticity from a logo.')
+        if re.search(r'(?i)call (?:now|us|support)|renew now|your (?:mac|computer) is infected',view):
+            advice.append('The visible urgency or phone prompt is suspicious. Avoid interacting with the alert. Explain why and inspect its source separately.')
+    if re.search(r'(?i)uninstall|remove',words):
+        advice.append('Verify the exact app and publisher first. Explain consequences. Use its installed uninstaller only with confirmation, never delete personal data. Recheck Applications and Login Items afterwards. Hand off private credentials to the user.')
+    return '\n'.join(advice)

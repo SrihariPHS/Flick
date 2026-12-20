@@ -2,13 +2,64 @@
 
 # Flick
 
-**Very early developer preview · macOS · Apple silicon**
+**Apple silicon Mac · Windows x64 preview**
 
-Flick is a small voice and text companion for controlling your Mac. Start a call, ask it to do something, and keep talking while it works. A floating pill shows progress and lets you add context, pause or stop. Replies appear as text.
+## Windows
+
+[Download Flick Setup for Windows](https://github.com/SrihariPHS/Flick/releases/download/windows-preview-1/Flick-Setup-x64.exe) · [Portable ZIP](https://github.com/SrihariPHS/Flick/releases/download/windows-preview-1/Flick-Windows.zip) · [Setup guide](Windows/README.md)
+
+1. Run the unsigned installer on a 64-bit Windows PC. It installs for your account and adds Flick to Start. Python is included.
+2. For local use, choose **Get Ollama for Windows**, install Ollama and open it. Flick checks automatically. Choose **Download Gemma 3** (about 3 GB) if you have no compatible vision model. Alternatively, enter your own supported API key. Hosted providers receive screen images and may charge you.
+3. Open Calculator, then ask Flick “Which mode is Calculator in?” Start with **Preview**. Enable **Allow mouse and keyboard** only when ready to let Flick act. Press **Esc twice** to stop screen control.
+
+Windows uses the [Freefall engine](ThirdParty/FreefallEngine/NOTICE.md) under its MIT licence. Use Win + H for dictation. Background mode reads a chosen window and can scroll some standard documents. Continuous calls and Nook integration are Mac features. This preview has not been validated on a physical Windows PC.
+
+## Mac
+
+Flick is a small voice and text companion for controlling your Mac. Start a call, ask it to do something, and keep talking while it works. A floating pill shows progress and lets you add context, pause or stop. Answers appear as text in the pill.
 
 This is experimental software that can interact with real apps. Expect recognition errors, slow turns and occasional incorrect success reports. Start with reversible tasks and check the result yourself.
 
-## Install with one command
+## Fast navigation and pointing
+
+- Say “scroll down”, “zoom in”, “next tab”, “reset zoom” or “find on this page”. Short, complete navigation requests can finish recognition after ten quiet audio blocks (320 ms). Longer instructions and consequential actions retain more time for corrections.
+- Say “show my cursor” or double-snap during a call to highlight the pointer. The experimental detector listens for two sharp sounds about 0.2 to 0.7 seconds apart. Similar sounds can trigger it. It only highlights the cursor. It cannot approve, click or send.
+- Hover over a button and ask “What is this button?” Flick checks the front app’s accessibility label locally when computer use is enabled. Keep the pointer still. “Hide highlight” clears the ring.
+- Direct navigation reports dispatched input. It cannot always verify that the receiving app responded. The native test harness measures event preparation and the call preview checks delivery inside an isolated process.
+
+## Local call build
+
+Use `~/Applications/Flick.app` for daily use. Older development builds can register the same app name and shortcuts. Quit any other copy of Flick before opening it so the global shortcut belongs to just one process. To build locally with the prepared speech runtime, run `FLICK_DEST="$PWD/dist/Flick.app" ./build.sh`.
+
+- Flick listens to voice requests and displays replies as text. Say “Repeat that” to show the last answer again.
+- Say “Help me fix my Mac” for a local help prompt or “Show startup apps” to open Login Items. Show Flick an alert and ask where it came from. Only approve removal after checking the exact app.
+- During dictation, say “comma”, “full stop”, “question mark”, “exclamation mark”, “colon” or “semicolon” on its own to insert punctuation.
+- For a practice room, try “Wait for me to join, then go back and change 3,000 chips to 6,000. Keep the players and bots and resume once.” Flick can wait for evidence of joining in the active app. If the app does not expose that status, say “I’m in”. Use practice games without real stakes.
+- Say “Show a popup saying remember the oven” or “Dismiss popup”. The local note floats over the current app. Flick keeps a single note and replaces it on the next request.
+- Ask “Where do I click to create a new card?” for guidance. A control with a readable location can be highlighted without clicking it.
+- Correct an active request with “Actually…” and the revised choice. Flick can use the current screen to interpret misheard words. Old choices alone do not authorize a new action.
+
+Run `python3 test/live_desktop.py "$PWD" 1 practice corrected replay guide` to exercise the configured model on fictional screens. These tests use the signed-in account. The replay case supplies a transcript. The standalone audio harness in `test/SpeechReplay.swift` accepts audio file paths and exercises the local recognizer separately.
+
+### Microphone and transcript checks
+
+Flick opens the microphone while Parakeet loads. “Listening” requires both the first input buffer and a ready speech decoder. After a call the decoder stays loaded for 45 seconds for quick redials. Its phrase state is reset immediately. A stalled input restarts automatically. Silence alone never triggers a restart.
+
+To test a local build outside an active call, create a synthetic sample with `say -o /tmp/flick-blue.aiff "Please choose the blue color and show me the next page."`. Run `FLICK_TEST_SPEECH=/tmp/flick-blue.aiff ~/Applications/Flick.app/Contents/MacOS/Flick --exercise-call`. This opens the real microphone, injects the sample directly into the recognizer, forces a device interruption and redials. Each phase must recognize “blue”. It sends no commands to the provider and prints no transcript.
+
+### Personal voice focus
+
+Open Calls → Personal voice focus → Set up my voice with no call running. Turn down nearby speech and read the passage until the progress bar fills. Setup checks three samples for consistency and stores a single 512-value speaker profile in `~/Library/Application Support/Flick/speaker-camp-v1.dat` with owner-only permissions. Setup audio stays in memory. Use Delete profile to erase it, or switch matching off between calls.
+
+The speaker model checks phrases locally alongside transcription. It filters strong mismatches. Very short, late and uncertain samples pass through normal speech checks. It cannot separate two simultaneous voices or authenticate the user. Accepted words still follow Flick’s usual provider settings. The first source build downloads a checksum-pinned Apple Silicon sherpa-onnx runtime and CAMPPlus model. Later builds reuse the local cache.
+
+### Using Flick in Nook
+
+Turn on Flick in Nook and approve the connection in Flick. Nook can then display requests, drafts, transcripts, answers and approval prompts, including during private sessions. Flick still runs the call and controls the Mac. The same shortcuts work in the notch. Disconnect Nook or turn off **Let Nook show Flick in the notch** in Flick’s Controls to return to the standalone interface.
+
+The local connection uses a private Unix socket. Flick checks the peer’s code signature and saves the approved signing requirement. Each action approval must match the currently displayed request.
+
+## Public release installer
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/SrihariPHS/Flick/main/install.sh | bash
@@ -43,11 +94,11 @@ Grant microphone permission for calls and Accessibility for window control in Sy
 
 Flick includes its own copy of the cu-core controls (`engine/`), which run inside the app and share its Accessibility permission. If Flick is not yet approved, it falls back to a separately installed `cu`.
 
-Navigation such as “scroll down”, “go back”, “next tab”, “zoom in” and “again” runs at once without a model.
+Simple navigation can run locally. During calls, “go back” uses screen context so Flick can choose an in-app control.
 
 ## Bring your own model
 
-Flick uses your own CLI sign-in and usage allowance. It starts Codex app-server and inherits the CLI's default model. No model weights, credentials or subscription are included. To override the model, create `~/Library/Application Support/Flick/models.json` and restart Flick. For example, if your account supports these settings,
+Flick uses your own CLI sign-in and usage allowance. It starts Codex app-server and starts with the local model defaults in `bridge.py`. No model weights, credentials or subscription are included. To override the model, create `~/Library/Application Support/Flick/models.json` and restart Flick. For example, if your account supports these settings,
 
 ```json
 {
@@ -75,7 +126,7 @@ Requests start in a fast lane (`live.py`, with `claude_lane.py` for Claude). The
 
 Each new model request starts with fresh provider context. When a request names an installed application, Flick filters prior turns by application, uses the matching context for both execution and verification, and checks tool targets against the named apps and their aliases. Changing the named apps mid-turn interrupts the old worker. A request without an app name can still use conversational context. Matching uses whole names, so ordinary words that are also app names can be ambiguous. Name all required apps for cross-app work.
 
-Flick acts by default. If a reply asks a question, or claims an action when no tool ran, the host sends one continuation to look, act or decide. Deleting, discarding and paying always pause for Allow or Deny in the pill, even with automatic access on. Sending pauses too unless your request asked for it. Asking for a draft is not asking to send. Each Allow covers one step. During a call you can say “allow” or “deny” once the prompt is showing. If Claude falls back to the thorough lane, that lane has no prompt, so it stops and asks in text instead. The check works on visible English labels and common keys, so it can miss an unlabelled control.
+Flick acts by default. If a reply asks a question, or claims an action when no tool ran, the host sends one continuation to look, act or decide. Deleting, discarding and paying always pause for Allow or Deny in the pill, even with automatic access on. Recognised Send, Publish, Post and Submit controls require approval even when the instruction asks for them. Asking for a draft is not asking to send. Each Allow covers one step. During a call you can say “allow” or “deny” once the prompt is showing. If Claude falls back to the thorough lane, that lane has no prompt, so it stops and asks in text instead. The check works on visible English labels and common keys, so it can miss an unlabelled control.
 
 Opening a site switches to a browser window already showing that page. Background tabs are not searched. “Open settings” works when one installed app's name ends that way.
 
@@ -101,7 +152,7 @@ Keep talking during model work. Flick steers the active Codex turn when possible
 
 ### Replies and memory
 
-Calls stay quiet after routine commands. Direct questions, requests for an explanation, incomplete work and blockers can expand a text reply below the controls while listening continues. Say “Repeat that” to see the last answer. Flick uses local wording checks, so indirect questions can be missed. Pin a reply to keep it visible, or collapse it with the chevron. The brain button opens Memory. Search by wording, app or project. “Included in last request” shows what Flick supplied as context during this session. It cannot prove the model followed a preference. Verified window methods appear separately.
+Answers, verified results and blockers appear below the call controls. Pin a reply to keep it visible. Sensitive replies open in the full composer.
 
 ### Saved shortcuts
 
@@ -118,3 +169,15 @@ With a board open and Freeform in front, try “Draw a sailboat.” The optional
 Flick sends a board screenshot to the configured provider for a stroke plan, validates the paths and draws with the foreground pointer. Keep the board visible and leave the pointer still during drawing. Switching boards or moving the mouse can interrupt a stroke. The before-and-after check looks for changed pixels along the paths, then requests a separate visual comparison. It can misjudge content. A partial result stays on the board so you can inspect it before retrying.
 
 Run the canvas checks with `python3 -m unittest discover -s test -p ink_test.py`.
+
+## Freefall components
+
+Flick uses Freefall’s microphone watchdog, audio format selection, permission helpers and a restricted set of local browser commands. See [source and integration notes](ThirdParty/Freefall/README.md) and the [MIT licence](ThirdParty/Freefall/LICENSE). The app includes a copy of the licence. Model availability and usage limits depend on the connected account.
+
+### Navigating several screens
+
+Try “Open Settings, then Appearance, then Advanced” in an app that exposes those controls. Flick resolves each step from the current window, checks the new page or selected tab and discards old targets. It can also highlight a uniquely labelled control for “Where is the New Card button?” without a model request. This path needs automatic computer access, a supported navigation label and readable native controls. Unknown layouts still use the regular assistant. If a click cannot be verified, Flick stops before repeating it.
+
+In a clearly marked practice room, Flick can wait for a visible join and change a chip count before resuming once. Local execution needs readable player names, bot count, old value, new selection and resume status. It stops when those details conflict or financial language appears. A custom canvas may expose none of these details. Use only practice games with no real stakes.
+
+Run `python3 test/native_route.py` on the Mac to time a disposable AppKit window using the installed control engine. Pass one or more paths to `cu` to compare builds. This measures the engine and route logic, excluding speech, the provider and the chat interface. The fixture receives all clicks itself.

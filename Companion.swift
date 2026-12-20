@@ -332,6 +332,7 @@ struct Library:View {
                 Toggle("Ask the model to observe only",isOn:$a.reviewOnly).disabled(a.busy)
                 Text("Observe only is a model instruction. It does not restrict OS permissions.").font(.caption).foregroundStyle(.secondary)
                 Toggle("Use pointer location for “this” and “here”",isOn:$a.pointing)
+                Toggle("Let Nook show Flick in the notch",isOn:Binding(get:{NotchLink.allowed},set:{a.objectWillChange.send();NotchLink.allowed=$0}))
                 Button(a.privateMode ? "Leave private session":"Start private session"){a.switchPrivacy()}.disabled(a.busy || a.conversation || a.paused)
                 Text("Private sessions skip local history, memory and activity. Requests still go to the model provider. Changing sessions clears the current draft.").foregroundStyle(.secondary)
                 Spacer()
@@ -362,6 +363,7 @@ extension Controller {
 extension Agent {
     func intercept(_ text:String)->Bool {
         lastLearned=nil
+        if popupCommand(text) {draft="";return true}
         if rememberLocally(text) {draft="";return true}
         let cmd=normalized(text)
         if ["resume task","resume","continue"].contains(cmd) && paused {
@@ -375,9 +377,27 @@ extension Agent {
         return false
     }
     func finishCheck(){
+        // A generic model verdict is not evidence. Report only a recorded attempt.
+        let verdict=answer.trimmingCharacters(in:.whitespacesAndNewlines)
+        if matches(verdict,#"(?i)^(?:I could not verify completion\.\s*)?(?:the |your )?(?:requested )?(?:change|action|result|task|outcome) (?:is |was |remains )?(?:still )?(?:unverified|not verified|not confirmed|could not be verified)[.!]?$"#) {
+            outcome="partial"
+            let whereText=focus.isEmpty || privateMode ? "the app":focus
+            if operationCount>0 && !lastOperation.isEmpty {
+                answer="Last step in "+whereText+" — "+lastOperation.lowercased()+". "+(operationFailed ? "That step returned an error.":"I couldn’t confirm the result. Check before repeating it.")
+            } else if hadTool {
+                answer="I couldn’t confirm the result in "+whereText+". Check the screen before trying again."
+            } else {
+                answer="I couldn’t confirm a change in "+whereText+". I have no recorded action to show."
+            }
+        }
         if failed {outcome="error";return}
         if ["done","reported","reply"].contains(outcome) {
-            if hadTool {outcome="partial";answer="The requested change is still unverified."}
+            if hadTool {
+                outcome="partial"
+                let detail=answer.trimmingCharacters(in:.whitespacesAndNewlines)
+                let caution="I couldn’t confirm the final state. Check the app before repeating the action."
+                answer=["","Done.","Reported complete. Check the result."].contains(detail) ? caution : detail+"\n\n"+caution
+            }
             else {outcome="reply"}
         }
         if outcome=="retry" {outcome="partial"}
@@ -389,7 +409,15 @@ extension Agent {
             if Agent.unmuted(spoken) {toggleMute()}
             return
         }
-        if mode != "Dictating",mode != "Choose chat",!accessMessage.isEmpty,phraseStarted>accessShown,let yes=spokenApproval(normalized(Agent.named(spoken) ?? spoken),named:Agent.named(spoken) != nil) {answerAccess(yes);return}
+        let named=Agent.named(spoken)
+        let sendNow=Agent.sendAndAllow(normalized(named ?? spoken)) && spokenApproval("allow",named:named != nil)==true
+        if mode != "Dictating",mode != "Choose chat",!accessMessage.isEmpty {
+            if sendNow {
+                if pendingSend && phraseStarted>accessShown {answerAccess(true)}
+                return
+            }
+            if phraseStarted>accessShown,let yes=spokenApproval(normalized(named ?? spoken),named:named != nil) {answerAccess(yes);return}
+        }
         guard let text=addressed(spoken) else{return}
         speechQueue.async {self.recognizer.trust()}
         let cmd=normalized(text)
@@ -410,21 +438,26 @@ extension Agent {
             }
             if intent != .pause {
                 if mode=="Choose chat" {pendingWords+=(pendingWords.isEmpty ? "":" ")+text}
-                else if liveField != nil {writeSpeech(text,final:true)}
-                else {draft += (draft.isEmpty ? "":" ")+text}
+                else if liveField != nil {writeSpeech(Agent.dictated(text),final:true)}
+                else {
+                    let words=Agent.dictated(text)
+                    draft += (draft.isEmpty || ",.!?:;".contains(words.first ?? " ") ? "":" ")+words
+                }
                 return
             }
         }
         if Agent.typingRequest(cmd) {startTyping(cmd);return}
         if intent == .pause {clearCallContext();if !waitingPhrase.isEmpty {held += " "+waitingPhrase};cancelPhrase();hush();if busy {pauseWork()} else {mode="Listen only"};return}
         hush()
+        if mode=="Talk",popupCommand(text) {return}
         if callSetting(cmd) {return}
-        if cmd=="talk me through it" {showReply(status);return}
+        if ["talk me through it","read out results","tell me when you re done"].contains(cmd) {
+            showReply(busy ? status:"Results will appear here.");return
+        }
         if cmd=="just the result" {hush();return}
         switch intent {
         case .quiet:return
-        case .silence:hush();return
-        case .audible:showReply("Replies appear here");return
+        case .silence,.audible:showReply("Replies are text only.");return
         case .repeatReply:showReply(answer);return
         case .status:showReply(paused ? "Paused" : busy ? status : answer.isEmpty ? "Ready":answer);return
         case .collect:clearCallContext();if !waitingPhrase.isEmpty {held += " "+waitingPhrase};mode="Listen only";cancelPhrase();return
@@ -432,7 +465,8 @@ extension Agent {
         case .discard:held="";mode="Talk";cancelPhrase();return
         case .show:controller.show();return
         case .hide:controller.hide();return
-        case .slower,.faster:return
+        case .slower,.faster:
+            showReply("Replies are text only.");return
         case .ignore:return
         case .resume where paused && mode != "Listen only":resumeWork();return
         case .commit,.resume:
@@ -443,13 +477,35 @@ extension Agent {
         default:break
         }
         if mode=="Listen only" {held += (held.isEmpty ? "":" ")+text;return}
+        if mode=="Talk",waitingPhrase.isEmpty,!busy,!pending,!paused,!quickRunning,
+           draft.isEmpty,accessMessage.isEmpty,outcome != "ask",
+           ["okay cool","ok cool","cool thanks","okay thanks","ok thanks","thanks flick","thank you flick"].contains(cmd) {
+            caption="Listening";return
+        }
         let combined=waitingPhrase.isEmpty ? text : waitingPhrase+" "+text
         cancelPhrase()
         if matches(cmd,#"\b(and|but|actually|because|um|uh|then|or|with|let me think|hang on)$"#) {
             waitingPhrase=combined
-        } else {deliver(combined)}
+        } else {
+            var approved=sendNow
+            // Only a fresh, direct voice instruction can reuse an approved send.
+            // No inferred sends, dictation, queued transcripts or generated text.
+            if !approved,cmd.contains("send"),!onlyNamed || named != nil,
+               let front=visibleFront,let app=front.localizedName {
+                approved=allowsDirectSend(cmd,app:app,bundle:front.bundleIdentifier)
+            }
+            deliver(combined,spokenSend:approved && combined==text && mode=="Talk")
+        }
+    }
+    static func sendAndAllow(_ cmd:String)->Bool {
+        matches(cmd,#"^(?:please )?send (?:it|this|that|the message|the email) (?:and )?(?:click )?allow(?: it)?(?: please)?$"#)
+    }
+    static func isSendPrompt(_ event:[String:Any])->Bool {
+        guard event["confirm"] as? Bool==true,let label=event["actionLabel"] as? String else{return false}
+        return matches(label,#"^send(?: now| message| mail| email)?$|^press return to send$"#)
     }
     static func spokenAnswer(_ cmd:String)->Bool? {
+        if matches(cmd,#"^(?:click|click it|click accept|accept|accept it)(?: please)?$"#) {return true}
         if matches(cmd,#"^(?:(?:yes|yeah|ok|okay) )?(?:(?:click|hit|press|tap|you (?:click|hit|press)) )?(?:allow|allow it|allow that)(?: please)?$|^(?:yes|confirm|yes confirm)$"#) {return true}
         if matches(cmd,#"^(?:(?:no|nah) )?(?:(?:click|hit|press|tap) )?(?:deny|deny it|deny that|don t allow|do not allow)$|^(?:no|nah|nope|no don t|don t|don t do that)$"#) {return false}
         return nil
@@ -461,7 +517,7 @@ extension Agent {
         if conversation {controller.presentActivity()}
         else {controller.show()}
     }
-    func deliver(_ text:String){
+    func deliver(_ text:String,spokenSend:Bool=false){
         guard !text.isEmpty else{return}
         if !busy && !paused {let point=pointer;controller.captureFocus();pointer=point}
         // Deleting and paying are confirmed at that exact step. Only spoken secrets wait here.
@@ -474,12 +530,14 @@ extension Agent {
         if (quickRunning || pending || (busy && !steerable)) && voiceBacklog.count<8 {
             voiceBacklog.append(text);return
         }
+        if !ready && !busy && draft.isEmpty && accessMessage.isEmpty && Quick.gesture(text) != nil && runQuick(text) {return}
         if pending || !ready || !draft.isEmpty || (busy && !steerable) || quickRunning {
             if pending {queue.append(text);return}
             holdForReview(text,"Voice draft · review and send");return
         }
         let updating=busy
-        draft=text;submit()
+        draft=spokenSend ? normalized(text).replacingOccurrences(of:#" (?:and )?(?:click )?allow(?: it)?(?: please)?$"#,with:"",options:.regularExpression):text
+        submit(spokenSend:spokenSend)
         if updating && pending {pendingSpeech=text}
     }
 }

@@ -1,0 +1,270 @@
+import os
+import sys
+import threading
+import time
+import ctypes
+from pathlib import Path
+if sys.stdout is None:sys.stdout=open(os.devnull,'w')
+if sys.stderr is None:sys.stderr=sys.stdout
+if sys.platform=='win32':
+    import pywin32_bootstrap
+from PySide6.QtCore import Qt, Signal, QTimer, QUrl, QSettings
+from PySide6.QtGui import QDesktopServices, QIcon
+from PySide6.QtWidgets import (QApplication,QWidget,QHBoxLayout,QVBoxLayout,QLabel,
+    QPushButton,QComboBox,QLineEdit,QTextBrowser,QMessageBox,QCheckBox)
+from session import Session, SERVICES, local_models, download_model
+
+STYLE="""
+QWidget {background:#15191e; color:#f6f7fa; font: 15px 'Segoe UI';}
+QLabel#brand {font: 600 22px 'Segoe UI';}
+QLabel#hint {color:#b9c3cb;font-size:14px;}
+QLabel#status {color:#6ce7ce;font-weight:600;}
+QPushButton,QComboBox,QLineEdit,QTextBrowser {background:#242b33; border:1px solid #404953;border-radius:9px;padding:10px;}
+QPushButton:hover {background:#35414c;}
+QPushButton:pressed {background:#20252a;}
+QLineEdit:focus,QComboBox:focus,QPushButton:focus {border-color:#6ce7ce;}
+QPushButton#primary {background:#68e2c7;color:#071b19;font-weight:600;border:none;padding:12px 22px;}
+QPushButton#primary:hover {background:#93f1db;}
+QPushButton#stop {background:#ff6669;color:white;border:0;border-radius:17px;padding:7px 15px;font-weight:600;}
+QWidget#capsule {background:#29292b;border:1px solid #48484a;border-radius:22px;}
+QWidget#capsule QLabel {background:transparent;color:#fafafa;font-weight:600;}
+QWidget#capsule QLabel#wave {color:#41f1df;font-size:17px;}
+QWidget#capsule QLabel#body {border-top:1px solid #525254;padding-top:9px;font-size:17px;}
+QPushButton:disabled,QPushButton#primary:disabled {background:#242b33;color:#9ba6af;}
+QTextBrowser {background:#101418;selection-background-color:#276457;}
+QComboBox QAbstractItemView {selection-background-color:#276457;}
+"""
+def label(text,name='hint'):
+    x=QLabel(text);x.setObjectName(name);x.setWordWrap(True)
+    x.setTextFormat(Qt.PlainText)
+    return x
+
+def row(layout,*controls):
+    r=QHBoxLayout();layout.addLayout(r)
+    for c in controls:
+        if c is None:r.addStretch()
+        else:r.addWidget(c)
+
+class Panel(QWidget):
+    progress=Signal(str)
+    done=Signal(str)
+    permission=Signal(str,object)
+    discovered=Signal(int,object)
+    download_status=Signal(str)
+    downloaded=Signal(str)
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle('Flick')
+        self.setWindowIcon(QIcon(str(Path(__file__).with_name('Flick.png'))))
+        self.setMinimumWidth(510);self.resize(570,490)
+        self.settings=QSettings('Flick','Desktop')
+        self.worker=None
+        self.dialog=None
+        layout=QVBoxLayout(self);layout.setContentsMargins(24,22,24,22);layout.setSpacing(13)
+        self.state=label('Ready','status')
+        row(layout,label('Flick','brand'),None,self.state)
+        self.provider=QComboBox()
+        for k,v in SERVICES.items():self.provider.addItem(v,k)
+        self.model=QComboBox();self.model.setEditable(True);self.model.setMinimumWidth(190)
+        self.reload=QPushButton('Refresh')
+        row(layout,self.provider,self.model,self.reload)
+        self.key=QLineEdit();self.key.setEchoMode(QLineEdit.Password)
+        self.key.setPlaceholderText('API key for this session')
+        layout.addWidget(self.key)
+        self.info=label('');layout.addWidget(self.info)
+        self.setup=QPushButton('Get Ollama')
+        self.scan_id=0
+        self.downloading=None
+        self.online=False
+        self.check_local=QTimer(self)
+        self.check_local.setInterval(3500)
+        self.check_local.timeout.connect(self.change)
+        self.setup.clicked.connect(self.install_local)
+        self.download_status.connect(self.info.setText)
+        self.downloaded.connect(self.after_download)
+        layout.addWidget(self.setup)
+        self.reply=QTextBrowser();self.reply.setOpenLinks(False)
+        self.reply.setPlaceholderText('Your answer and progress will appear here.')
+        layout.addWidget(self.reply,1)
+        self.task=QLineEdit();self.task.setPlaceholderText('What should Flick do?')
+        self.task.setAccessibleName('Ask Flick')
+        layout.addWidget(self.task)
+        layout.addWidget(label('Type or press Win + H to dictate. Esc twice stops a task.'))
+        self.behind=QCheckBox('Work in background')
+        self.target=QComboBox();self.target.setFixedWidth(258)
+        self.refresh_windows=QPushButton('Refresh')
+        row(layout,self.behind,self.target,self.refresh_windows)
+        self.behind.toggled.connect(self.select_window)
+        self.refresh_windows.clicked.connect(lambda:self.select_window(True))
+        self.target.hide();self.refresh_windows.hide()
+        self.act=QCheckBox('Allow mouse and keyboard')
+        self.go=QPushButton('Preview');self.go.setObjectName('primary')
+        row(layout,self.act,None,self.go)
+        self.bar=QWidget(None,Qt.Tool|Qt.WindowStaysOnTopHint|Qt.FramelessWindowHint|Qt.WindowDoesNotAcceptFocus)
+        self.bar.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.bar.setWindowTitle('Flick activity')
+        self.bar.setAttribute(Qt.WA_TranslucentBackground)
+        surround=QVBoxLayout(self.bar);surround.setContentsMargins(0,0,0,0)
+        capsule=QWidget();capsule.setObjectName('capsule');surround.addWidget(capsule)
+        capsule.setFixedWidth(490)
+        b=QVBoxLayout(capsule);b.setContentsMargins(17,10,17,15)
+        self.activity=label('','status');self.activity.setWordWrap(False)
+        self.bartext=label('','body');self.bartext.setFixedWidth(454)
+        self.stop=QPushButton('Stop');self.stop.setObjectName('stop')
+        row(b,label('▏▎▌▎▏','wave'),self.activity,None,self.stop)
+        b.addWidget(self.bartext)
+        self.timer=QTimer(self);self.timer.timeout.connect(self.tick)
+        self.stop.clicked.connect(self.cancel)
+        self.act.toggled.connect(lambda on:self.go.setText('Run' if on else 'Preview'))
+        self.go.clicked.connect(self.start);self.task.returnPressed.connect(self.start)
+        self.progress.connect(self.update_state);self.done.connect(self.finish)
+        self.permission.connect(self.ask);self.discovered.connect(self.models)
+        self.provider.currentIndexChanged.connect(self.change)
+        self.reload.clicked.connect(self.change)
+        self.change()
+    def install_local(self):
+        if self.downloading:
+            self.downloading.set()
+            self.setup.setEnabled(False)
+            self.setup.setText('Stopping download…')
+            return
+        if not self.online:
+            QDesktopServices.openUrl(QUrl('https://ollama.com/download/windows'))
+            self.check_local.start()
+            return
+        cancel=threading.Event()
+        self.downloading=cancel
+        self.setup.setText('Cancel download')
+        self.provider.setEnabled(False);self.reload.setEnabled(False)
+        self.state.setText('Downloading')
+        self.info.setText('Starting download…')
+        def pull():
+            try:
+                ok=download_model(self.download_status.emit,cancel)
+                result='' if ok else 'Download paused. Choose Download to resume.'
+            except Exception as exc:result='Could not download Gemma 3. '+str(exc)[:140]
+            self.downloaded.emit(result)
+        threading.Thread(target=pull,daemon=True).start()
+    def after_download(self,error):
+        self.downloading=None
+        self.provider.setEnabled(True);self.reload.setEnabled(True);self.setup.setEnabled(True)
+        if error:self.state.setText("Setup");self.info.setText(error);self.setup.setText('Download Gemma 3 · about 3 GB')
+        else:self.change()
+    def change(self):
+        self.check_local.stop()
+        self.state.setText("Setup" if self.provider.currentData()=="ollama" else "Ready")
+        self.scan_id+=1
+        generation=self.scan_id
+        vendor=self.provider.currentData();local=vendor=='ollama'
+        self.key.clear();self.key.setVisible(not local);self.reload.setVisible(local)
+        self.model.clear();self.model.setEditable(not local)
+        self.setup.setVisible(False);self.go.setEnabled(not local)
+        if not local:
+            self.model.addItem(self.settings.value(vendor,'gemini-2.5-flash' if vendor=='gemini' else 'gpt-4.1-mini'))
+            self.info.setText('Both Preview and Run send your request and display images to '+SERVICES[vendor]+'. API charges may apply.')
+            return
+        self.info.setText('Looking for vision models on this PC…')
+        def scan():
+            try:found=[m for m in local_models() if 'cloud' not in m.lower()]
+            except Exception:found=None
+            self.discovered.emit(generation,found)
+        threading.Thread(target=scan,daemon=True).start()
+    def models(self,generation,found):
+        if generation!=self.scan_id:return
+        self.online=found is not None
+        found=found or []
+        if self.provider.currentData()!='ollama' or self.worker:return
+        self.model.clear();self.model.addItems(found)
+        self.model.setPlaceholderText("Choose a model" if found else "No vision model")
+        saved=self.settings.value('ollama','')
+        if found:self.model.setCurrentText(saved if saved in found else found[0])
+        self.go.setEnabled(bool(found));self.setup.setVisible(not found)
+        if found:
+            self.state.setText('Ready')
+            self.info.setText('Images go to Ollama on this PC. Preview suggests steps without controlling the screen.')
+        elif self.online:
+            self.info.setText('Ollama is ready. Download a vision model to read your screen locally. No API key needed.')
+            self.setup.setText('Download Gemma 3 · about 3 GB')
+        else:
+            self.info.setText('Install and open Ollama to use Flick locally. Flick will check again automatically.')
+            self.setup.setText('Get Ollama for Windows')
+            self.check_local.start()
+    def select_window(self,on):
+        self.act.setChecked(False);self.act.setEnabled(not on)
+        self.go.setText('Check window' if on else 'Preview')
+        self.target.setVisible(on);self.refresh_windows.setVisible(on)
+        self.target.clear()
+        if on:
+            from background import windows
+            self.target.addItem('Choose a window…',None)
+            if sys.platform=='win32':
+                for title,identity in windows():self.target.addItem(title,identity)
+            self.reply.setPlainText('Ask about one open window or say “scroll down” in a supported document. Other actions require screen control.')
+        else:self.reply.clear()
+    def update_state(self,text):
+        self.detail=text;self.tick()
+    def tick(self):
+        if self.worker:
+            mode='Background' if self.behind.isChecked() else 'Working' if self.act.isChecked() else 'Preview'
+            self.activity.setText(f'{mode}  ·  {int(time.monotonic()-self.start_time)}s')
+            self.bartext.setText(self.detail[:110]);self.bar.adjustSize()
+    def start(self):
+        if self.worker or not self.go.isEnabled():return
+        vendor=self.provider.currentData();model=self.model.currentText().strip()
+        task=self.task.text().strip();key=self.key.text().strip();live=self.act.isChecked()
+        target=self.target.currentData() if self.behind.isChecked() else None
+        if self.behind.isChecked() and not target:self.target.showPopup();return
+        if not task:self.task.setFocus();return
+        if vendor!='ollama' and not key:self.key.setFocus();self.reply.setPlainText('Enter a key to use this provider.');return
+        if live and QMessageBox.question(self,'Allow screen control?',
+             'Flick can click and type on the display under your pointer for this request. Close sensitive windows first. Press Esc twice to stop.',
+             QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return
+        self.settings.setValue(vendor,model)
+        self.worker=Session(self.progress.emit,self.permission.emit)
+        self.start_time=time.monotonic();self.update_state('Preparing')
+        self.hide();self.bar.adjustSize()
+        area=QApplication.primaryScreen().availableGeometry()
+        self.bar.move(area.center().x()-self.bar.width()//2,area.top()+12)
+        self.bar.show();self.bar.adjustSize()
+        if sys.platform=='win32':
+            ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(int(self.bar.winId())),0x11)
+        self.timer.start(500)
+        def run():
+            try:result=self.worker.run(vendor,model,key,task,live,target)
+            except Exception as exc:
+                detail=str(exc).replace(key,'[hidden]') if key else str(exc)
+                result='Could not finish. '+detail[:400]
+            self.done.emit(result)
+        QTimer.singleShot(250,lambda:threading.Thread(target=run,daemon=True).start())
+    def ask(self,text,respond):
+        if not self.worker or self.worker.stopped.is_set():respond(False);return
+        box=QMessageBox();self.dialog=box
+        box.setWindowTitle('Flick · Approval required');box.setTextFormat(Qt.PlainText)
+        box.setText(text);box.setStandardButtons(QMessageBox.Yes|QMessageBox.No)
+        box.setDefaultButton(QMessageBox.No);box.setWindowFlag(Qt.WindowStaysOnTopHint)
+        timeout=QTimer(box);timeout.setSingleShot(True);timeout.timeout.connect(box.reject);timeout.start(55000)
+        respond(box.exec()==QMessageBox.Yes);self.dialog=None
+    def cancel(self):
+        if not self.worker:
+            self.bar.hide();self.stop.setText('Stop');self.restore_panel();return
+        if self.worker:self.worker.stop();self.update_state('Stopping')
+        if self.dialog:self.dialog.reject()
+    def finish(self,result):
+        self.timer.stop();self.worker=None
+        self.state.setText('Ready');self.reply.setPlainText(result)
+        if self.behind.isChecked():
+            self.activity.setText('Background · Finished')
+            self.bartext.setText(result[:130]+('…' if len(result)>130 else ''))
+            self.stop.setText('Open');self.bar.adjustSize();return
+        self.bar.hide();self.restore_panel()
+    def restore_panel(self):
+        self.show();self.raise_();self.activateWindow();self.task.setFocus();self.task.selectAll()
+    def closeEvent(self,event):
+        if self.downloading:self.downloading.set()
+        if self.worker:self.cancel();event.ignore()
+        else:self.bar.close();event.accept()
+
+if __name__=='__main__':
+    app=QApplication(sys.argv);app.setStyle('Fusion');app.setStyleSheet(STYLE)
+    panel=Panel();panel.show()
+    sys.exit(app.exec())

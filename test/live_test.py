@@ -93,9 +93,9 @@ class PictureTests(unittest.TestCase):
 
 class ConsentTests(unittest.TestCase):
     def test_writing_is_not_sending(self):
-        for words,asks in (('draft an email to Sam',True),('email Sam that I am late',False),('draft it and send it',False),
-                           ("reply but don't send it yet",True),('write a prompt in the chat',False),('compose a message',True),('open this chat',True),('read the latest messages in whatsapp',True),('summarise my email from Sam',True),
-                           ('message Sam that I am late',False),('start a new thread with astra',False),('tell mum I am home',False),('open the chat with Sam',True)):
+        for words,asks in (('draft an email to Sam',True),('email Sam that I am late',True),('draft it and send it',True),
+                           ("reply but don't send it yet",True),('write a prompt in the chat',True),('compose a message',True),('open this chat',True),('read the latest messages in whatsapp',True),('summarise my email from Sam',True),
+                           ('message Sam that I am late',True),('start a new thread with astra',True),('tell mum I am home',True),('open the chat with Sam',True)):
             self.assertEqual(bool(foreground.consequence(dict(steps=[dict(click='e1')]),dict(e1=('Button','Send')),'',words)),asks,words)
     def test_a_point_is_judged_by_what_it_presses(self):
         seen={(10,20):('Button','Delete everything')}
@@ -259,4 +259,89 @@ class QuestionTests(unittest.TestCase):
     def test_question_is_pushed_back_once_unless_risky(self):
         for risky,want in ((False,'continue'),(True,'finish')):
             l=lane(risky=risky);l.accept(dict(verb='ask',on='',text='Which?'));l.writing=False;self.assertEqual(l.judge()[0],want)
+
+class MeasuredZoomTests(unittest.TestCase):
+    words="In Freeform zoom out twice, read the zoom percentage, then restore 100% and tell me both percentages. Leave the artwork untouched."
+    def route(self,**flags):
+        return live.ZoomRoute.parse(dict(direct=True,focus='Freeform',text=self.words,**flags))
+    def view(self,n,title='Test'):
+        return f'# window "{title}"\ne1 Button "Decrease zoom"\ne2 MenuButton "Zoom" = "{n}%"\ne3 Button "Increase zoom"'
+    def test_read_each_step(self):
+        r=self.route()
+        self.assertEqual([r.advance(self.view(n)) for n in [100,75,50,75,100]],[('click','e1'),('click','e1'),('click','e3'),('click','e3'),('done','Zoom reached 50%, then returned to 100%.')])
+    def test_no_repeated_click_or_wrong_board(self):
+        r=self.route();r.advance(self.view(100))
+        for state in [self.view(100),self.view(125),self.view(75,'Other')]:
+            self.assertEqual(r.advance(state)[0],'inspect')
+        self.assertEqual(self.route().advance(self.view(80))[0],'fallback')
+        for flag in ('review','background','context','image','recovery'):self.assertIsNone(self.route(**{flag:True}))
+class MissingRowTests(unittest.TestCase):
+    def test_only_unique_unvalued_requested_rows(self):
+        row='e91 Button "Address"'
+        self.assertEqual(live.missing_row('Read the street address',row),('e91','Address'))
+        for words in ('read my email address','show IP address','read the price','close it'):
+            self.assertIsNone(live.missing_row(words,row))
+        for view in (row+' = "Sydney"',row+'\ne92 Button "Address"',row+'\nFresh state:\ne9 Button "Close"'):
+            self.assertIsNone(live.missing_row('Read address',view))
+
+class PlaceChoiceTests(unittest.TestCase):
+    def test_category_and_card_must_match(self):
+        view='e1 Button "Harbour, Cafe · Sydney"\ne2 Button "Harbour, Restaurant · Sydney"'
+        words='The cafe one. Open its place card and read the street address. Do not add a stop.'
+        route=live.PlaceChoice.parse(words,view)
+        self.assertEqual(route.advance(view),('click','e1'))
+        self.assertEqual(route.advance(view)[0],'inspect')
+        for title in ('Harbour, Restaurant','Other, Cafe','Harbour, Cafe'):
+            card=f'e3 Heading "{title}"\ne4 Button "Address"'
+            self.assertEqual(route.advance(card)[0],'read' if title=='Harbour, Cafe' else 'inspect')
+        for bad in (view+'\nAdd Stop',view+'\n'+view,view.splitlines()[0]):
+            self.assertIsNone(live.PlaceChoice.parse(words,bad))
+        self.assertIsNone(live.PlaceChoice.parse(words+' Send it.',view))
+
+class ObservationTests(unittest.TestCase):
+    def test_selection_not_assumed(self):
+        words='Open Clock and tell me which tab is selected and the names of the other tabs. Do not start or change anything.'
+        view='e1 RadioButton "World Clock" = "0"\ne2 RadioButton "Timers" = "1"'
+        self.assertEqual(live.tab_answer(words,'Clock',view),'Timers is selected. Other tabs: World Clock.')
+        self.assertIsNone(live.tab_answer(words,'Clock',view.replace('"0"','"1"')))
+        self.assertIsNone(live.tab_answer(words+' Start a timer','Clock',view))
+        self.assertIsNone(live.tab_answer(words,'Maps',view))
+    def test_offscreen_and_retry(self):
+        self.assertEqual(live.missing_row('address','e4 Button "Address" (off-screen)'),('e4','Address'))
+        r=live.ZoomRoute.parse(dict(direct=True,text='Zoom in twice',focus='Freeform'))
+        v='# window "Board"\ne1 Button "Increase zoom"\ne2 MenuButton "Zoom" = "100%"'
+        r.advance(v)
+        self.assertFalse(r.retry_unchanged(v.replace('Board','Other')))
+        self.assertFalse(r.retry_unchanged(v.replace('100','125')))
+        self.assertTrue(r.retry_unchanged(v))
+        self.assertFalse(r.retry_unchanged(v))
+
 if __name__=='__main__':unittest.main()
+
+class LongTaskTests(unittest.TestCase):
+    def test_revisit_and_recovery(self):
+        task=live.Live('Clock')
+        task.rounds=6
+        for i,label in enumerate(['A','B','A','B']):
+            note=task.checkpoint('Clock',f'e{i} Button "{label}"',['click'])
+            if i==1:self.assertEqual(task.effort_for_step('low'),'low')
+        self.assertIn('different route',note)
+        self.assertEqual(task.effort_for_step('low'),'medium')
+        task.checkpoint('Clock','e45 Button "Next"',['click'])
+        self.assertEqual(task.effort_for_step('low'),'low')
+        self.assertEqual(task.effort_for_step('high'),'high')
+
+    def test_background_tab_question(self):
+        view='e1 RadioButton "Clock" = "0"\ne2 RadioButton "Timers" = "1"'
+        self.assertEqual(live.tab_answer('In the background, which tab is selected in Clock and list the other tabs?', 'Clock',view),'Timers is selected. Other tabs: Clock.')
+
+    def test_return_to_initial_screen(self):
+        for risky in [False,True]:
+            task=lane('Lap No.',risky=risky)
+            task.return_requested=True
+            task.record('act',dict(steps=[dict(click='e1')]),True,'Timer duration')
+            task.record('act',dict(steps=[dict(click='e2')]),True,'Lap No.')
+            task.begin()
+            task.accept(dict(verb='done',on='Lap No.',text='Back on Stopwatch.'))
+            task.writing=False
+            self.assertEqual(task.judge()[0]=='finish',not risky)

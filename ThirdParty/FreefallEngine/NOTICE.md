@@ -1,0 +1,2 @@
+Freefall 0.3.0 by Freefall contributors, MIT. Source https://github.com/walidboulanouar/freefall/tree/67d375713405aab12cea4bc5eadab121d822af71
+Flick vendors the Python engine, metadata and Windows dependency lock. Flick adds optional desktop callbacks in src/freefall/cli.py for text status, approval, cancellation and final results. The original command line remains available. See LICENSE. The Windows launcher and frontend are Flick components. This is an independent adaptation.

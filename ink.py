@@ -59,7 +59,28 @@ def prepare(q):
         cu('act','Freeform','[{"click":"Drawing Tools"},{"wait":220}]')
         now,state=board()
         if now!=target:raise ValueError('Board changed.')
-    if not pen(state):raise ValueError('Select a pen on the board first.')
+    def palette(view):
+        return 'CheckBox "Eraser"' in view and 'Button "Extra-fine"' in view
+    def press(label):
+        cu('act','Freeform',json.dumps([dict(click=label),dict(wait=360)]))
+        now,view=board()
+        if now!=target:raise ValueError('Board changed.')
+        return view
+    # The pen value persists while the selection tool is active. A second
+    # press on the active nib can itself open the tool picker.
+    # The picker is anchored on the active drawing nib. Close it directly
+    # instead of toggling the nib and opening it again.
+    picking=palette(state)
+    if picking:state=press('Choose a drawing tool')
+    if not pen(state):
+        if 'Button "Choose a drawing tool"' not in state:raise ValueError('Open Drawing Tools on the board first.')
+        state=press('Choose a drawing tool')
+        if 'CheckBox "Pen"' not in state:raise ValueError('I couldn’t find the pen in Drawing Tools.')
+        state=press('Pen')
+    if palette(state):state=press('Choose a drawing tool')
+    if not picking:state=press('Drawing tool')
+    if palette(state):state=press('Choose a drawing tool')
+    if palette(state) or not pen(state):raise ValueError('The pen menu is still open. Close it and try again.')
     path,rect=board_frame(target)
     return dict(path=path,rect=rect,pid=target[0],title=target[1],new=bool(re.match(r'(?i)^(?:draw|sketch|doodle) (?:a |an |me )',q.get('text',''))))
 
@@ -69,7 +90,9 @@ def wanted(q):
     """A drawing request, read from the words alone, so no model call is spent deciding."""
     words=q.get('utterance') or q.get('text') or ''
     after=(q.get('activity') or {}).get('target','')=='board'
-    return bool(DRAW.search(words) or after and FOLLOW.search(words))
+    if re.search(r"(?i)\b(?:do not|don.t|never|stop|how (?:do|can)|why|can you explain|select|move|resize|erase|delete|undo)\b",words):return False
+    retry=after and (q.get('activity') or {}).get('outcome') in ('blocked','partial') and re.fullmatch(r'(?i)(?:please )?(?:try again|retry|continue|finish it)[.! ]*',words)
+    return bool(DRAW.search(words) or after and FOLLOW.search(words) or retry)
 
 def finished(text,ink):
     """Paths whose closing bracket has arrived, ready to draw while the rest is written."""
@@ -128,7 +151,7 @@ def pixels(path):
     return width,abs(height),sample
 
 def verify(ink,completed,review=None):
-    if not completed:return dict(outcome='partial',done='Drawing interrupted. Check the canvas before continuing.')
+    if not completed:return dict(outcome='partial',done='I stopped before finishing a stroke. Keep the board in front and the pointer still, then say “try again”.')
     target,state=board()
     if target!=(ink['pid'],ink['title']):raise ValueError('Board changed.')
     time.sleep(0.25)

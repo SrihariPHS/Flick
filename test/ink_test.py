@@ -50,6 +50,26 @@ class CanvasTests(unittest.TestCase):
         cu.reset_mock()
         with self.assertRaises(ValueError):ink.board_frame((2,"Other"))
         cu.assert_not_called()
+    @patch('ink.shutil.which',return_value='cu')
+    @patch('ink.board_frame',return_value=('frame',[0,33,1470,923]))
+    @patch('ink.board')
+    @patch('ink.cu')
+    def test_full_size_picker(self,cu,board,*_):
+        state='Button "Drawing tool" = "Pen"'
+        board.side_effect=[((1,'Test'),state+' Button "Extra-fine" CheckBox "Eraser"'),((1,'Test'),state)]
+        self.assertEqual(ink.prepare(dict(ink=True))['title'],'Test')
+        self.assertEqual(cu.call_count,1)
+        self.assertIn('Choose a drawing tool',cu.call_args.args[-1])
+    def test_retry_and_select(self):
+        previous=dict(target='board',outcome='partial')
+        self.assertTrue(ink.wanted(dict(text='Try again',activity=previous)))
+        for text in ['Select the drawing','Move the sketch','Do not draw','Stop drawing','Undo the sketch']:
+            self.assertFalse(ink.wanted(dict(text=text,activity=previous)))
+        self.assertFalse(ink.wanted(dict(text='Try again',activity=dict(target='board',outcome='verified'))))
+    def test_drag(self):
+        import live
+        self.assertEqual(live.command(dict(verb='drag',on='10,20;30,40;50,60',text='')),('step',dict(drag=[[10,20],[30,40],[50,60]])))
+        self.assertIsNone(live.command(dict(verb='drag',on='10,20;e3',text='')))
     def test_review(self):
         self.assertIsNone(ink.prepare(dict(ink=True,review=True)))
 if __name__=="__main__":unittest.main()

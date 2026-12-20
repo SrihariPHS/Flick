@@ -25,7 +25,7 @@ extension Agent {
         do {
             let size=try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
             if ["jpg","jpeg","png"].contains(url.pathExtension.lowercased()) {
-                guard !claude,size<=10_000_000,NSImage(contentsOf:url) != nil else {hint="Use a PNG or JPEG up to 10 MB with Codex.";return}
+                guard !claude,size<=10_000_000,NSImage(contentsOf:url) != nil else {hint="Use a PNG or JPEG up to 10 MB with Luna.";return}
                 detach();imageURL=url
             } else {
                 guard size<=60_000 else {hint="Choose a text file under 60 KB.";return}
@@ -45,23 +45,24 @@ extension Agent {
             catch {hint="Couldn’t prepare that image."}
         } else if let value=board.string(forType:.string),!value.isEmpty,value.utf8.count<=60000 {
             detach();excerpt=value;attachmentName="Clipboard · "+String(value.prefix(44)).replacingOccurrences(of:"\n",with:" ")
-        } else {hint="Copy text under 60 KB or a small image for Codex."}
+        } else {hint="Copy text under 60 KB or a small image for Luna."}
     }
     func cleanImages(){
         for url in tempImages where url != imageURL {try? FileManager.default.removeItem(at:url)}
         tempImages.removeAll{$0 != imageURL}
     }
-    func submit(){
+    func submit(spokenSend:Bool=false){
+        sendConsent=nil
         if busy && !pending && !hasContext {
             if Intent.read(normalized(draft)) == .pause {draft="";pauseWork();return}
             if Intent.read(normalized(draft)) == .stop {draft="";controller.stop();return}
         }
         guard canSubmit else{return}
         ownWords=draft;draft=applyMeanings(draft)
-        if !busy {send();return}
+        if !busy {send(spokenSend:spokenSend && ownWords==draft);return}
         // The bridge stops the old plan and does the newest words first, so a
         // request about another app needs no restart.
-        let obj:[String:Any]=["steer":true,"authority":ownWords,"points":points,"applications":Quick.aliases(in:draft),"background":Quick.backgroundRequested(draft),"focus":visibleFront?.localizedName ?? focus,"voice":conversation,"text":requestText,"image":imageURL?.path ?? ""]
+        let obj:[String:Any]=["steer":true,"authority":ownWords,"points":points,"applications":Quick.aliases(in:draft),"background":backgroundTurn || Quick.backgroundRequested(draft),"focus":visibleFront?.localizedName ?? focus,"voice":conversation,"text":requestText,"image":imageURL?.path ?? ""]
         do {
             pending=true;hint="Adding context…"
             let bytes=try JSONSerialization.data(withJSONObject:obj)+Data([10])

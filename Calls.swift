@@ -168,6 +168,8 @@ struct CallSettings:View {
     var body:some View {
         ScrollView {
             VStack(alignment:.leading,spacing:18){
+                VoiceSetup(a:a)
+                Divider()
                 VStack(alignment:.leading,spacing:8){
                     Text("Background noise").fontWeight(.medium)
                     Picker("Background noise",selection:Binding(get:{a.room},set:{a.room=$0})){ForEach(Room.allCases){Text($0.title).tag($0)}}.labelsHidden().pickerStyle(.segmented)

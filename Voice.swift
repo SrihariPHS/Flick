@@ -2,9 +2,51 @@ import AppKit
 import AVFoundation
 
 extension Agent {
+    static let noSignal="No audio yet · check input"
+    var taskPhase:String {
+        if !accessMessage.isEmpty {return "Needs approval"}
+        if paused {return "Task paused"}
+        if busy || quickRunning {
+            if waitingForProgress {return "Waiting for update"}
+            if !status.isEmpty && status != "Working" {return status}
+            return backgroundTurn ? "Background task":"Working"
+        }
+        if failed || ["blocked","retry"].contains(outcome) {return "Needs attention"}
+        if !micWarning.isEmpty {return micWarning}
+        if preparing {return "Connecting mic"}
+        if !draft.isEmpty {return "Draft ready"}
+        if !ready {return "Connecting"}
+        switch outcome {
+        case "verified","observed":return "Done"
+        case "partial","reported":return "Check result"
+        case "ask":return "Your turn"
+        default:return !replyText.isEmpty || outcome=="answer" ? "Reply ready":"Ready"
+        }
+    }
+    var taskDetail:String {
+        if !accessMessage.isEmpty {return "Review the request"}
+        if paused {return "Resume when ready"}
+        if busy || quickRunning {
+            if waitingForProgress {return status.isEmpty ? "No update for 10s+":status}
+            if !micWarning.isEmpty {return micWarning}
+            if operationCount>0 && !quickRunning && !lastOperation.isEmpty {
+                return "Step "+String(operationCount)+" · "+lastOperation
+            }
+            if backgroundTurn {return "In the background"}
+            if !focus.isEmpty && !privateMode && !taskPhase.localizedCaseInsensitiveContains(focus) {return focus}
+            if let previous=trail.reversed().first(where:{$0 != status && $0 != "Working" && !$0.isEmpty}) {return "After "+previous}
+            return backgroundTurn ? "In the background":"Task running"
+        }
+        if failed || ["blocked","retry","partial","reported"].contains(outcome) {return "Open Flick for details"}
+        if !draft.isEmpty {return "Review before sending"}
+        if preparing || !ready {return "No task running"}
+        if !replyText.isEmpty {return "Reply in text"}
+        if voiceUnmute && listening {return "Say “unmute” or type"}
+        return "Type or tap the mic"
+    }
     var phase:String {
+        if conversation && (muted || ((busy || quickRunning) && !hearing)) {return taskPhase}
         if backgroundTurn && busy && mode=="Talk" {return "Background"}
-        if conversation && muted {return draft.isEmpty ? (listening ? "Muted · say “unmute”":"Muted"):"Muted · draft ready"}
         if conversation && !micWarning.isEmpty {return micWarning}
         if mode=="Choose chat" {return "Click the message box"}
         if let field=liveField {return "Typing in "+field.name}
@@ -24,7 +66,7 @@ extension Agent {
             case "reported":return "Check result"
             case "partial":return "Partial"
             case "stopped":return "Stopped"
-            case "reply":return "Reply ready"
+            case "reply","answer":return "Reply ready"
             case "ask":return "Your turn"
             case "retry","blocked":return "Blocked"
             default:break
@@ -38,7 +80,13 @@ extension Agent {
         return "Ready"
     }
     var mark:String {
-        if muted {return "mic.slash.fill"}
+        if muted {
+            if paused {return "pause.circle"}
+            if failed || waitingForProgress {return "clock.badge.exclamationmark"}
+            if busy || quickRunning {return "gearshape.2.fill"}
+            if ["verified","observed"].contains(outcome) {return "checkmark.circle.fill"}
+            return "text.bubble"
+        }
         if listening || preparing {return "waveform"}
         if busy {return status=="Using your Mac" ? "cursorarrow.motionlines":"ellipsis.circle"}
         if failed {return "exclamationmark.circle"}
@@ -57,7 +105,7 @@ extension Agent {
     func presentCallResult(){
         guard conversation else{return}
         let needsHelp=failed || ["ask","blocked","partial","error","retry"].contains(outcome)
-        if needsHelp || reviewOnly || wantsAnswer(question+" "+updates) {
+        if muted || needsHelp || outcome=="verified" || outcome=="observed" || outcome=="answer" || reviewOnly || wantsAnswer(question+" "+updates) {
             showReply(answer)
         } else {
             unread=false
@@ -69,7 +117,7 @@ extension Agent {
         replyID+=1
         let id=replyID
         let clean=text.replacingOccurrences(of:"*",with:"").replacingOccurrences(of:"\n",with:" ")
-        replyText=sensitive(clean) ? "Open Flick to read the reply" : clean
+        replyText=Agent.privateReply(clean) ? "Open Flick to read the reply" : clean
         DispatchQueue.main.asyncAfter(deadline:.now()+min(45,max(8,Double(replyText.count)/12))){[weak self] in
             if self?.replyID==id && self?.replyHeld==false {self?.hush()}
         }
@@ -77,12 +125,14 @@ extension Agent {
     /// Loudness depends on the microphone, so each one keeps its own.
     static var levelKey:String {"voiceLevel."+(AVCaptureDevice.default(for:.audio)?.uniqueID ?? "")}
     func stopVoice(){
+        sendConsent=nil
         clearCallContext();voiceBacklog=[];mode="Talk";held="";cancelPhrase()
         conversation=false;muted=false;hush()
         disconnectMic()
         if !controller.shown && !busy {controller.dismissActivity()}
     }
     func toggleMute(){
+        sendConsent=nil
         guard conversation else{return}
         if muted {
             muted=false;caption="";level=0
@@ -90,7 +140,7 @@ extension Agent {
         }
         else {
             if liveField != nil || mode=="Choose chat" {leaveTyping()}
-            clearCallContext();hush()
+            clearCallContext()
             queue+=voiceBacklog;voiceBacklog=[]
             if !waitingPhrase.isEmpty {draft += (draft.isEmpty ? "":" ")+waitingPhrase}
             cancelPhrase();muted=true;caption="";level=0;addressedUntil = .distantPast
@@ -100,14 +150,17 @@ extension Agent {
         }
     }
     func disconnectMic(keepDraft:Bool=false){
-        recording+=1
+        recording+=1;audioWatch.stop()
+        releaseSpeech?.cancel();releaseSpeech=nil
+        captureStarted=false;speechReady=false
         if tapInstalled {engine.stop();engine.inputNode.removeTap(onBus:0);tapInstalled=false}
+        engine=AVAudioEngine()
         micWarning="";caption=""
         listening=false;preparing=false;level=0
         if hearing {hearing=false;tellHearing(false)}
         let session=recording
         speechQueue.async {
-            if self.recognizer.voice>0 {defaults.set(self.recognizer.voice,forKey:Agent.levelKey)}
+            if self.recognizer.training==nil && self.recognizer.voice>0 {defaults.set(self.recognizer.voice,forKey:Agent.levelKey)}
             if keepDraft,let text=self.recognizer.finishPending() {
                 DispatchQueue.main.async {
                     guard self.recording==session,self.conversation,self.muted else{return}
@@ -115,42 +168,80 @@ extension Agent {
                     self.hint="Paused speech · review before sending"
                 }
             }
-            if keepDraft {self.recognizer.reset()} else {self.recognizer=Parakeet()}
+            self.recognizer.profile=nil;self.recognizer.training=nil
+            self.decoderSession=nil
+            self.recognizer.reset()
         }
+        // Reuse the model for reconnects and quick redials, never the last phrase.
+        let release=DispatchWorkItem { [weak self] in
+            guard let self,self.recording==session else{return}
+            self.speechQueue.async {if self.decoderSession==nil {self.recognizer=Parakeet()}}
+        }
+        releaseSpeech=release
+        DispatchQueue.main.asyncAfter(deadline:.now()+45,execute:release)
     }
     func voiceFailure(_ message:String){
+        if training != nil {endTraining();trainingNote=message;return}
         stopVoice();failed=true;answer=message
         if !controller.shown {controller.show()}
     }
     func voice(){
+        guard training==nil else{return}
         if conversation {stopVoice();return}
         guard ready,draft.isEmpty else{return}
         if input==nil && !busy {boot(connect:true)}
-        conversation=true;settings=false;failed=false;muted=false;callStarted=Date();addressedUntil = .distantPast
+        connectionAttempts=0;fallbackInput=false;conversation=true;settings=false;failed=false;muted=false;callStarted=Date();addressedUntil = .distantPast
         DispatchQueue.global(qos:.userInitiated).async {_ = Quick.installed}
         startListening()
     }
     func startListening(){
+        guard !tapInstalled else{return}
+        releaseSpeech?.cancel();releaseSpeech=nil
+        captureStarted=false;speechReady=false;signalSeen=false
         preparing=true;recording+=1
         let id=recording
         AVCaptureDevice.requestAccess(for:.audio){ok in DispatchQueue.main.async {
             guard self.recording==id else{return}
-            guard ok else {self.voiceFailure("Allow Flick in System Settings → Privacy & Security → Microphone.");return}
+            guard ok else {self.waitForMicrophone(id);return}
+            let session=self.training
+            let personal=self.useVoiceProfile && self.hasVoiceProfile && session==nil
             let large=self.largeSpeech
+            let room=self.room,video=self.videoMode
+            let level=defaults.float(forKey:Agent.levelKey)*0.85
             self.speechQueue.async { [self] in
                 do {
                     try self.recognizer.load(useLarge:large)
-                    self.recognizer.room=self.room;self.recognizer.overVideo=self.videoMode
+                    self.recognizer.training=session
+                    self.recognizer.profile=personal ? SpeakerProfile.load():nil
+                    if personal {
+                        let unavailable:()->Void={ [weak self] in DispatchQueue.main.async {
+                            guard let self,self.recording==id else{return}
+                            self.trainingNote="Voice focus unavailable. Standard listening is active."
+                            self.hint=self.trainingNote
+                        }}
+                        if self.recognizer.profile != nil {self.recognizer.worker.warm(failed:unavailable)}
+                        else {unavailable()}
+                    }
+                    self.recognizer.room=room;self.recognizer.overVideo=video
                     // Start a little below the last call's level, in case today is quieter.
-                    self.recognizer.voice=defaults.float(forKey:Agent.levelKey)*0.85
+                    self.recognizer.voice=level
+                    self.recognizer.snap={ [weak self] in DispatchQueue.main.async {
+                        guard let self,self.recording==id,self.conversation,!self.testingCall,!self.muted,
+                              self.mode=="Talk",!self.hearing,self.accessMessage.isEmpty,
+                              let point=CGEvent(source:nil)?.location else{return}
+                        Aim.shared.spotlight(point)
+                    }}
                     self.recognizer.ignored={ [weak self] in DispatchQueue.main.async {
                         guard let self,self.recording==id,!self.muted else{return}
                         self.hearing=false;self.tellHearing(false)
                         self.cancelPreview()
-                        self.caption="Skipped a quieter voice"
-                        DispatchQueue.main.asyncAfter(deadline:.now()+2){if self.caption=="Skipped a quieter voice" {self.caption=""}}
+                        self.caption="Skipped background speech"
+                        DispatchQueue.main.asyncAfter(deadline:.now()+2){if self.caption=="Skipped background speech" {self.caption=""}}
                     }}
-                    self.recognizer.partial={ [weak self] text in DispatchQueue.main.async {
+                    self.recognizer.partial={ [weak self] text in
+                        let emitted=ProcessInfo.processInfo.systemUptime
+                        DispatchQueue.main.async {
+                        guard ProcessInfo.processInfo.systemUptime-emitted<0.35 else{return}
                         guard let self,self.recording==id,self.attentive || (!self.muted && Agent.named(text) != nil) else{return}
                         // Hearing its name is enough to hold the next step while the rest is said.
                         if !self.hearing {self.hearing=true;self.tellHearing(true)}
@@ -158,6 +249,8 @@ extension Agent {
                             let intent=Intent.read(self.normalized(Agent.named(text) ?? text))
                             if [.stop,.pause,.hangup,.mute].contains(intent) {self.tellHearing(true,control:true)}
                         }
+                        if !self.replyText.isEmpty && !self.replyHeld {self.hush()}
+                        if self.testingCall {if self.testingRoom {self.roomResult(text,final:false)};self.caption="Speech detected";return}
                         if self.mode=="Dictating" {self.previewSpeech(text)}
                         else if self.mode=="Talk" {self.previewOpening(Agent.named(text) ?? text)}
                         self.caption=sensitive(text) ? "Speech detected":String(text.suffix(65))
@@ -176,29 +269,42 @@ extension Agent {
                         if heard {self.tellHearing(false)}
                     }}
                     self.recognizer.fault={ [weak self] message in DispatchQueue.main.async {
-                        if let self,self.recording==id {self.voiceFailure(message)}
+                        if let self,self.recording==id {self.recoverAudio(id,message)}
                     }}
-                    DispatchQueue.main.async {if self.recording==id {self.openMic(id)}}
+                    self.decoderSession=id
+                    DispatchQueue.main.async {if self.recording==id {
+                        self.speechReady=true;self.updateMicReadiness()
+                    }}
                 } catch {DispatchQueue.main.async {if self.recording==id {self.voiceFailure(error.localizedDescription)}}}
             }
+            // Enqueue model setup first. PCM arriving while it loads waits on
+            // the same serial queue so the opening words aren't discarded.
+            self.openMic(id)
         }}
+    }
+    func updateMicReadiness(){
+        if captureStarted && (speechReady || micTest) {
+            preparing=false;listening=true
+        }
     }
     func openMic(_ id:Int){
         let node=engine.inputNode
+        let echoCancellation = !fallbackInput && (videoMode || conversation || training != nil)
         // Beta. The system's own voice processing takes this Mac's sound out of the microphone.
-        if node.isVoiceProcessingEnabled != videoMode {
-            do {try node.setVoiceProcessingEnabled(videoMode)}
+        if node.isVoiceProcessingEnabled != echoCancellation {
+            do {try node.setVoiceProcessingEnabled(echoCancellation)}
             catch {if videoMode {hint="Couldn’t ignore videos with this microphone. The call still works."}}
         }
         let cleaned=node.isVoiceProcessingEnabled
         if cleaned {
             node.isVoiceProcessingAGCEnabled=false
-            node.voiceProcessingOtherAudioDuckingConfiguration=AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking:true,duckingLevel:.max)
+            node.voiceProcessingOtherAudioDuckingConfiguration=AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking:false,duckingLevel:.min)
         }
         lastBuffer=Date();lastSignal=Date();micWarning=""
-        let format=node.outputFormat(forBus:0)
-        guard format.sampleRate>0,format.channelCount>0 else {voiceFailure("No microphone available.");return}
-        node.installTap(onBus:0,bufferSize:1536,format:format){[weak self] audio,_ in
+        let output=node.outputFormat(forBus:0)
+        let format=cleaned ? output:MicStreamer.tapFormat(hardware:node.inputFormat(forBus:0),node:output)
+        guard format.sampleRate>0,format.channelCount>0 else {recoverAudio(id,"No microphone available");return}
+        node.installTap(onBus:0,bufferSize:768,format:format){[weak self] audio,_ in
             guard let self,let source=audio.floatChannelData, audio.frameLength>0,
                   // Cleaned audio can arrive with extra channels. The first one holds the voice.
                   let shape=cleaned ? AVAudioFormat(standardFormatWithSampleRate:format.sampleRate,channels:1):format,
@@ -206,26 +312,58 @@ extension Agent {
                   let target=copy.floatChannelData else{return}
             copy.frameLength=audio.frameLength
             for ch in 0..<Int(shape.channelCount){memcpy(target[ch],source[ch],Int(audio.frameLength)*4)}
+            // Timestamp capture before decoding. A busy recognizer must never
+            // make a healthy input device appear disconnected.
+            let arrived=ProcessInfo.processInfo.systemUptime
+            DispatchQueue.main.async {
+                guard self.recording==id else{return}
+                self.audioWatch.pcm(now:arrived)
+                self.lastBuffer=Date();self.bufferCount+=1
+                if !self.captureStarted {
+                    if self.testingCall {print("First buffer",id,"after",Date().timeIntervalSince(self.callStarted));fflush(stdout)}
+                    self.captureStarted=true;self.updateMicReadiness()
+                }
+                self.connectionAttempts=0
+            }
             self.speechQueue.async {
-                if !self.micTest {self.recognizer.accept(copy)}
+                guard self.recording==id else{return}
+                if self.decoderSession==id {
+                    self.recognizer.behind=ProcessInfo.processInfo.systemUptime-arrived>0.32
+                    self.recognizer.accept(copy)
+                }
                 var peak:Float=0
                 for n in stride(from:0,to:Int(copy.frameLength),by:8){peak=max(peak,abs(copy.floatChannelData![0][n]))}
                 let intensity=min(1,Double(peak)*8)
                 DispatchQueue.main.async {if self.recording==id {
-                    self.lastBuffer=Date();self.bufferCount+=1;self.maximumLevel=max(self.maximumLevel,intensity)
-                    if intensity>0.00008 {self.lastSignal=Date();self.micWarning=""}
-                    self.level=self.muted ? 0:max(intensity,self.level*0.7)
+                    self.maximumLevel=max(self.maximumLevel,intensity)
+                    if intensity>0.00008 {
+                        self.lastSignal=Date();self.signalSeen=true
+                        if self.micWarning==Agent.noSignal {self.micWarning=""}
+                    }
+                    let next=self.muted ? 0:max(intensity,self.level*0.7)
+                    if next != self.level {
+                        self.updatingMeter=true
+                        self.level=next
+                        self.updatingMeter=false
+                        if self.conversation {NotchLink.shared.pushLevel(next)}
+                    }
                 }}
             }
         }
         tapInstalled=true
-        do {try engine.start()} catch {voiceFailure(error.localizedDescription);return}
-        preparing=false;listening=true
-        Timer.scheduledTimer(withTimeInterval:1,repeats:true){[weak self] timer in
-            guard let self,self.recording==id,self.listening else {timer.invalidate();return}
-            if Date().timeIntervalSince(self.lastBuffer)>3 {self.voiceFailure("No microphone audio. Check Sound → Input and restart the call.")}
-            else if !cleaned && Date().timeIntervalSince(self.lastSignal)>5 {self.micWarning="No mic signal"}
+        do {try engine.start()} catch {recoverAudio(id,error.localizedDescription);return}
+        // Device initialization itself can block for several seconds.
+        audioWatch.start(now:ProcessInfo.processInfo.systemUptime)
+        lastSignal=Date()
+        let watch=Timer(timeInterval:0.5,repeats:true){[weak self] timer in
+            guard let self,self.recording==id,self.tapInstalled else {timer.invalidate();return}
+            if self.audioWatch.check(now:ProcessInfo.processInfo.systemUptime) {
+                self.recoverAudio(id,"Audio input interrupted")
+            } else if self.listening && !self.muted && !self.signalSeen && Date().timeIntervalSince(self.lastSignal)>6 && self.micWarning.isEmpty {
+                self.micWarning=Agent.noSignal
+            }
         }
+        RunLoop.main.add(watch,forMode:.common)
     }
     // Only a command should interrupt independent work. Keep hearing true for
     // the mic and captions, but do not set the bridge's batch hold for dictation.
@@ -248,6 +386,12 @@ extension Agent {
         }
     }
     func finishPhrase(_ text:String){
+        if !replyText.isEmpty && !replyHeld && !normalized(text).isEmpty && attentive {hush()}
+        if testingCall {
+            if testingRoom {roomResult(text,final:true);return}
+            if normalized(text).contains("blue") {testDecoded=true}
+            return
+        }
         if muted {handleVoice(text);return}
         if normalized(text).isEmpty {cancelPreview();if attentive {micWarning="Missed that · try again"};return}
         guard attentive || Agent.named(text) != nil || [.stop,.mute,.hangup].contains(Intent.read(normalized(text))) else{cancelPreview();return}
@@ -523,6 +667,10 @@ extension Agent {
         if !pendingWords.isEmpty {draft += (draft.isEmpty ? "":" ")+pendingWords;pendingWords=""}
         mode="Talk";caption=""
     }
+    static func dictated(_ text:String)->String {
+        let command=text.lowercased().trimmingCharacters(in:.whitespacesAndNewlines.union(.punctuationCharacters))
+        return ["comma":",","full stop":".","question mark":"?","exclamation mark":"!","semicolon":";","colon":":"][command] ?? text
+    }
     func writeSpeech(_ words:String,final:Bool){
         guard let field=liveField else{return}
         guard canTypeLive,field.update(words,final:final) else {
@@ -542,7 +690,7 @@ extension Agent {
         let cmd=normalized(value)
         guard !cmd.isEmpty,!Self.endTyping(cmd),![.stop,.pause,.mute,.hangup,.discard].contains(Intent.read(cmd)),
               !["finish","end","discard","done","hang","stop","pause","mute","cancel"].contains(String(cmd.split(separator:" ").first ?? "")) else{return}
-        writeSpeech(value,final:false)
+        writeSpeech(Self.dictated(value),final:false)
     }
 }
 
@@ -553,5 +701,83 @@ extension LiveField {
               let z=Self.read(field,kAXSizeAttribute),CFGetTypeID(z)==AXValueGetTypeID(),
               AXValueGetValue(v as! AXValue,.cgPoint,&p),AXValueGetValue(z as! AXValue,.cgSize,&s) else{return false}
         return CGRect(origin:p,size:s).contains(point)
+    }
+}
+
+extension Agent {
+    static func privateReply(_ text:String)->Bool {
+        // A game score is safe to read. Keep the existing check for codes,
+        // contact details, account numbers and any other sensitive wording.
+        sensitive(text.replacingOccurrences(of:#"(?i)\b[0-9]{4,6} (?=chips?\b)"#,with:"",options:.regularExpression))
+    }
+    static func popupText(_ text:String)->String? {
+        guard let prefix=text.range(of:#"(?i)^\s*(?:please )?(?:show|make|create|display|open) (?:me )?(?:a )?pop[ -]?up(?: (?:that says|saying|with|reading)\s*[:,]?|\s*:)\s+"#,options:.regularExpression) else{return nil}
+        let body=text[prefix.upperBound...].trimmingCharacters(in:.whitespacesAndNewlines)
+        return body.isEmpty ? nil:body
+    }
+    func popupCommand(_ text:String)->Bool {
+        let cmd=normalized(text)
+        if ["what is this button","what s this button","identify this button","highlight this button"].contains(cmd),
+           defaults.bool(forKey:"allowComputerUseApps"),AXIsProcessTrusted(),
+           let point=CGEvent(source:nil)?.location,let app=NSWorkspace.shared.frontmostApplication,
+           app.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            let pid=app.processIdentifier,session=recording
+            Aim.shared.spotlight(point)
+            DispatchQueue.global(qos:.userInitiated).async {
+                let hit=Quick.control(at:point,pid:pid)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self,self.recording==session,NSWorkspace.shared.frontmostApplication?.processIdentifier==pid,
+                          let now=CGEvent(source:nil)?.location,hypot(now.x-point.x,now.y-point.y)<12 else{return}
+                    if let (name,box)=hit,!Agent.privateReply(name) {
+                        Aim.shared.show(box,guidance:true)
+                        self.hint=name
+                        if self.conversation {self.showReply(name)}
+                    } else {
+                        self.hint="I can’t read a button name here."
+                        if self.conversation {self.showReply(self.hint)}
+                    }
+                }
+            }
+            return true
+        }
+        if ["show cursor","show my cursor","show pointer","show my pointer","where is my cursor","where s my cursor","highlight my cursor"].contains(cmd),let point=CGEvent(source:nil)?.location {
+            Aim.shared.spotlight(point);return true
+        }
+        if ["hide highlight","hide overlay","dismiss highlight"].contains(cmd) {Aim.shared.dismiss();return true}
+        if ["help me fix my mac","help with my mac","fix my mac","mac help"].contains(cmd) {
+            let intro="What’s going wrong? Tell me what opens by itself, show me a warning, or say “show startup apps”."
+            _=popupCommand("show a popup saying "+intro)
+            if conversation {showReply(intro)}
+            return true
+        }
+        if ["show startup apps","show login items","open login items","show my startup apps","show what opens at login"].contains(cmd) {
+            let opened=NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.LoginItems-Settings.extension")!)
+            hint=opened ? "Look under Open at Login. Tell me which app you don’t recognise." : "Open System Settings, then General, then Login Items."
+            if conversation {showReply(hint)}
+            return true
+        }
+        if ["dismiss popup","dismiss pop up","close popup","close pop up"].contains(cmd),let panel=notePanel {
+            panel.orderOut(nil);notePanel=nil;return true
+        }
+        guard let message=Agent.popupText(text) else{return false}
+        if sensitive(message) {
+            hint="Private text kept out of the popup"
+            if conversation {showReply(hint)}
+            return true
+        }
+        notePanel?.orderOut(nil)
+        let panel=NSPanel(contentRect:NSRect(x:0,y:0,width:370,height:200),styleMask:[.titled,.closable,.resizable,.nonactivatingPanel],backing:.buffered,defer:false)
+        panel.title="Flick";panel.level = .floating;panel.hidesOnDeactivate=false
+        panel.isReleasedWhenClosed=false;panel.collectionBehavior=[.moveToActiveSpace,.fullScreenAuxiliary]
+        panel.minSize=NSSize(width:260,height:130)
+        let scroll=NSTextView.scrollableTextView()
+        let view=scroll.documentView as! NSTextView
+        view.isEditable=false;view.isSelectable=true;view.font = .systemFont(ofSize:19,weight:.medium)
+        view.textContainerInset=NSSize(width:16,height:16);view.string=message
+        panel.contentView=scroll
+        let frame=NSScreen.screens.first{$0.frame.contains(NSEvent.mouseLocation)}?.visibleFrame ?? NSScreen.main!.visibleFrame
+        panel.setFrameTopLeftPoint(NSPoint(x:frame.maxX-panel.frame.width-22,y:frame.maxY-22))
+        notePanel=panel;panel.orderFrontRegardless()
+        return true
     }
 }

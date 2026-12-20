@@ -287,7 +287,33 @@ func snapshot(_ pid: pid_t, all: Bool = false) -> Snapshot {
             if !others.isEmpty { note("# other windows (state all:true to read): " + others.joined(separator: ", ")) }
         }
     }
-    for window in windows {
+    // A transient menu or popover can sit outside AXWindows even while the
+    // document is open. Follow the focused branch only, never every hidden menu.
+    var transient: AXUIElement?
+    if !all, let focus = attr(app, kAXFocusedUIElementAttribute),
+       CFGetTypeID(focus) == AXUIElementGetTypeID() {
+        var node = focus as! AXUIElement
+        let limit = min(deadline, CACurrentMediaTime() + 0.09)
+        for _ in 0..<12 {
+            if CACurrentMediaTime() > limit { break }
+            let kind = role(node)
+            if ["AXMenu", "AXPopover"].contains(kind) ||
+                (kind == "AXWindow" && attr(node, kAXSubroleAttribute) as? String == "AXPopover") {
+                transient = node
+                break
+            }
+            if ["AXWindow", "AXApplication", "AXSheet"].contains(kind) { break }
+            guard let parent = attr(node, kAXParentAttribute),
+                  CFGetTypeID(parent) == AXUIElementGetTypeID(), !CFEqual(node, parent) else { break }
+            node = parent as! AXUIElement
+        }
+    }
+    if let overlay = transient {
+        note("# focused popup (resolve this before using the window behind it)")
+        view = frame(overlay) ?? .null
+        walk(overlay, depth: 0, cell: "")
+    }
+    for window in (transient == nil ? windows : []) {
         let title = (attr(window, kAXTitleAttribute) as? String) ?? ""
         let modal = (attr(window, kAXModalAttribute) as? Bool) == true ? " (modal: answer it first)" : ""
         // A sheet blocks its window: show only the sheet, so the agent sees what to answer.
@@ -306,7 +332,7 @@ func snapshot(_ pid: pid_t, all: Bool = false) -> Snapshot {
         inPanel = false
     }
     // Sheets/popovers/menus opened from the app hang off the app, not a window.
-    if let focused = attr(app, kAXFocusedUIElementAttribute), windows.isEmpty {
+    if transient == nil, windows.isEmpty, let focused = attr(app, kAXFocusedUIElementAttribute) {
         walk(focused as! AXUIElement, depth: 0, cell: "")
     }
     if windows.isEmpty && snap.lines.isEmpty { note("(no windows)") }
@@ -984,9 +1010,44 @@ func selectRow(_ element: AXUIElement) -> Bool {
     return false
 }
 
+/// A continuous drag is one bounded gesture on the front window. Never leave
+/// the mouse down on cancellation or continue onto another app.
+func dragPath(_ points:[[Double]], _ app:NSRunningApplication) throws {
+    let pid=app.processIdentifier
+    guard app.isActive,let window=windowInfo(pid),(2...128).contains(points.count),
+          !CGEventSource.buttonState(.hidSystemState,button:.left) else {throw CUError("Bring the target window forward and release the mouse first")}
+    var path=[CGPoint]()
+    for pair in points {
+        guard pair.count==2 else {throw CUError("Expected [x,y]")}
+        let end=CGPoint(x:pair[0],y:pair[1])
+        guard window.bounds.contains(end),topWindowOwner(at:end)==pid else {throw CUError("Drag must stay inside the visible target window")}
+        if let start=path.last {
+            let dx=end.x-start.x,dy=end.y-start.y
+            let n=max(1,Int(ceil(hypot(dx,dy)/6)))
+            guard path.count+n<=800 else {throw CUError("Split this long path into smaller gestures")}
+            for i in 1...n {path.append(CGPoint(x:start.x+dx*Double(i)/Double(n),y:start.y+dy*Double(i)/Double(n)))}
+        } else {path.append(end)}
+    }
+    func postMouse(_ type:CGEventType,_ p:CGPoint) {
+        let event=CGEvent(mouseEventSource:nil,mouseType:type,mouseCursorPosition:p,mouseButton:.left)
+        event?.setIntegerValueField(.mouseEventClickState,value:1)
+        event?.post(tap:.cghidEventTap)
+    }
+    var last=path[0]
+    postMouse(.mouseMoved,last);postMouse(.leftMouseDown,last)
+    defer {postMouse(.leftMouseUp,last)}
+    usleep(65000)
+    for (i,p) in path.dropFirst().enumerated() {
+        guard app.isActive,CGEventSource.secondsSinceLastEventType(.hidSystemState,eventType:.mouseMoved)>0.04,
+              i%6 != 0 || (windowInfo(pid)?.id==window.id && topWindowOwner(at:p)==pid) else {throw CUError("Drag interrupted. Inspect the result before continuing.")}
+        postMouse(.leftMouseDragged,p);last=p;usleep(6000)
+    }
+}
+
 func runStep(_ step: [String: Any], _ app: NSRunningApplication) throws {
     let pid = app.processIdentifier
     defer { syncEvents() }
+    if let path=step["drag"] as? [[Double]] {try dragPath(path,app);return}
     if let id = step["click"] {
         switch try target(id, pid) {
         case .point(let p): mouseClick(p, app)
@@ -1154,6 +1215,7 @@ func describe(_ steps: [[String: Any]], _ snap: Snapshot) -> String {
         return "\(id ?? "")"
     }
     let parts: [String] = steps.map { st in
+        if st["drag"] != nil {return "drag"}
         if let id = st["click"] { return "click " + name(id) }
         if let id = st["set"] { return "set " + name(id) }
         if let id = st["replace"] { return "replace in " + name(id) }
@@ -1406,7 +1468,10 @@ func state(_ args: [String: Any]) throws -> String {
             return body.contains("\"") && !titles.contains(String(body))
         }.count
     }
-    if firstLook || real() == 0 {
+    // A named native control can be resolved without waiting for eight
+    // elements or running OCR. Keep the full read when the tree is empty.
+    let quickRead = args["quickRead"] as? Bool == true && real() > 0
+    if !quickRead && (firstLook || real() == 0) {
         // Web views build their tree only once asked, over the first moments: an empty window is not yet an answer.
         let stop = Date().addingTimeInterval(isChromium(pid) ? 2 : 1.2)
         var last = -1
@@ -1416,7 +1481,7 @@ func state(_ args: [String: Any]) throws -> String {
         }
     }
     let find = (args["find"] as? String ?? "").lowercased()
-    if (args["ocr"] as? Bool) == true || (find.isEmpty && real() < 3) { try? ocr(pid, into: snap) }
+    if (args["ocr"] as? Bool) == true || (!quickRead && find.isEmpty && real() < 3) { try? ocr(pid, into: snap) }
     let wanted = find.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }  // "save|cancel"
     var lines = wanted.isEmpty ? snap.lines : snap.lines.filter { l in l.hasPrefix("# window") || wanted.contains { l.lowercased().contains($0) } }
     // A long table would push the rest of the window out of view: show its first rows only, unless searching.
@@ -1681,6 +1746,59 @@ func call(_ tool: String, _ args: [String: Any]) throws -> String {
     case "apps", "ax.apps": return apps()
     case "point": return try pointed(args)
     case "selection": return try selectedText(args)
+    case "readrow":
+        // Read only the requested visible control. Never fall back to the whole display.
+        guard let id = args["id"] as? String, let app = runningApp(args["app"] as? String ?? ""),
+              app.isActive, !screenLocked(), let win = windowInfo(app.processIdentifier),
+              case .element(let e)? = latest[app.processIdentifier]?.targets[id],
+              var f = frame(e), f.width > 30, f.height > 10, f.height < 220 else { return "" }
+        if args["reveal"] as? Bool == true, app.bundleIdentifier == "com.apple.Maps",
+           attr(e,kAXIdentifierAttribute) as? String == "LabeledValueActionRow" {
+            // A Maps card is a clipped group, not an AXScrollArea. Its
+            // AXScrollToVisible may report success without moving anything.
+            var parent = e
+            for _ in 0..<8 {
+                guard let next = attr(parent,kAXParentAttribute) else { break }
+                parent = next as! AXUIElement
+                guard let clip = frame(parent), clip.height > 240, win.bounds.contains(clip),
+                      clip.width < 600, clip.contains(CGPoint(x:f.midX,y:clip.midY)) else { continue }
+                let p = CGPoint(x:f.midX,y:clip.midY)
+                for _ in 0..<2 where !clip.contains(f) {
+                    guard app.isActive, windowAt(p,app.processIdentifier)==win.id else {return ""}
+                    var distance = Int(max(-2500,min(2500,f.midY-p.y)))
+                    while distance != 0 {
+                        guard isFront(app.processIdentifier),topWindowOwner(at:p)==app.processIdentifier else {return ""}
+                        let step = max(-120,min(120,distance))
+                        distance -= step
+                        let event = CGEvent(scrollWheelEvent2Source:nil,units:.pixel,wheelCount:1,wheel1:Int32(-step),wheel2:0,wheel3:0)
+                        event?.location = p
+                        event?.post(tap:.cgSessionEventTap)
+                        Thread.sleep(forTimeInterval:0.008)
+                    }
+                    Thread.sleep(forTimeInterval:0.18)
+                    guard let updated = frame(e), updated != f else { return "" }
+                    f = updated
+                }
+                guard clip.contains(f) else {return ""}
+                break
+            }
+        }
+        guard win.bounds.contains(f) else {return ""}
+        let file = try capture(win.id)
+        defer { try? FileManager.default.removeItem(atPath: file) }
+        guard app.isActive, frame(e) == f, windowInfo(app.processIdentifier)?.id == win.id,
+              let source = CGImageSourceCreateWithURL(URL(fileURLWithPath:file) as CFURL,nil),
+              let image = CGImageSourceCreateImageAtIndex(source,0,nil) else { return "" }
+        let rect = f.offsetBy(dx:-win.bounds.minX,dy:-win.bounds.minY)
+            .applying(CGAffineTransform(scaleX:CGFloat(image.width)/win.bounds.width,y:CGFloat(image.height)/win.bounds.height))
+        guard let crop = image.cropping(to:rect) else { return "" }
+        let read = VNRecognizeTextRequest()
+        read.recognitionLevel = .accurate
+        try VNImageRequestHandler(cgImage:crop).perform([read])
+        return (read.results ?? []).compactMap { item -> String? in
+            guard let t = item.topCandidates(1).first,t.confidence > 0.6 else { return nil }
+            return t.string
+        }.joined(separator:" | ")
     case "where":
         // The frame of a control from the last read, for showing where a step lands.
         guard let id = args["id"] as? String, let app = runningApp(args["app"] as? String ?? ""),
@@ -1730,7 +1848,7 @@ let tools: [[String: Any]] = [
      "inputSchema": ["type": "object", "required": ["app"], "properties": [
         "app": ["type": "string", "description": "name, bundle id or pid"], "find": ["type": "string", "description": "only lines containing this (case-insensitive; a|b for either)"],
         "menu": ["type": "string"], "ocr": ["type": "boolean"], "all": ["type": "boolean"]]]],
-    ["name": "act", "description": "Run steps on an app in order, in the background (the user keeps their mouse, keyboard and screen), then return `did:` plus only what changed on screen (+ new line, - gone line); that is your verification, so batch every step you can predict into one act. Steps: {click:id, label or [x,y]}, {set:id,value} (a search field also searches; a Save panel's name field takes a full path like /tmp/a/b.txt and goes there), {type:text} (inserted into the focused field), {key:\"cmd+s\"} (menu shortcuts run the menu item; return/escape press a dialog's default/cancel button), {replace:id,find,with} (edit text in place), {select:id,find} (select text, e.g. before a Format menu item), {menu:\"Format > Bold\"}, {scroll:id} (bring an (off-screen) element into view), {scroll:id,dy} (dy in points, + down), {wait:ms}, {move:[x,y]}, {size:[w,h]}, {quit:true}, {focus:true} (bring to front, only if a step truly needs it).",
+    ["name": "act", "description": "Run steps on an app in order, in the background (the user keeps their mouse, keyboard and screen), then return `did:` plus only what changed on screen (+ new line, - gone line); that is your verification, so batch every step you can predict into one act. Steps: {drag:[[x,y],[x,y],...]} for continuous foreground selection, moving and drawing with screen points in one visible window, {click:id, label or [x,y]}, {set:id,value} (a search field also searches; a Save panel's name field takes a full path like /tmp/a/b.txt and goes there), {type:text} (inserted into the focused field), {key:\"cmd+s\"} (menu shortcuts run the menu item; return/escape press a dialog's default/cancel button), {replace:id,find,with} (edit text in place), {select:id,find} (select text, e.g. before a Format menu item), {menu:\"Format > Bold\"}, {scroll:id} (bring an (off-screen) element into view), {scroll:id,dy} (dy in points, + down), {wait:ms}, {move:[x,y]}, {size:[w,h]}, {quit:true}, {focus:true} (bring to front, only if a step truly needs it).",
      "inputSchema": ["type": "object", "required": ["app", "steps"], "properties": [
         "app": ["type": "string"], "steps": ["type": "array", "items": ["type": "object"]], "return_state": ["type": "boolean"]]]],
     ["name": "screenshot", "description": "Picture of an app's front window (or the whole screen), returned as an image you can see. Image pixel (x,y) is screen point (origin.x+x, origin.y+y): click a spot with {click:[x,y]} in screen points. Prefer state: use this only for what state can't show (images, maps, canvases).",

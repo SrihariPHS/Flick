@@ -20,10 +20,10 @@ UNRESOLVED=re.compile(r'(?i)(unknown id|nothing labelled|no menu item|unknown ke
 # Steps that can lose content, reach someone or spend money. The host confirms
 # these with the user. Model judgement alone has chosen between two drafts.
 PREFIX=r"(?i)^(?:yes,? |ok,? |confirm,? |permanently )?"
-LOSS=re.compile(PREFIX+r"(?:delete|erase|remove|uninstall|discard|don[’']t save|move .{0,60}\b(?:trash|bin)\b|"
+LOSS=re.compile(PREFIX+r"(?:disable protection|disable security|allow full access|turn off protection|place bet|bet now|cash out|deposit|buy in|leave table|forfeit|delete|erase|remove|uninstall|discard|don[’']t save|move .{0,60}\b(?:trash|bin)\b|"
                 r"empty .{0,20}\b(?:trash|bin)\b|pay|buy|purchase|place (?:your )?order|transfer)\b")
 REACH=re.compile(PREFIX+r"(?:send|submit|publish|post)\b")
-# The user's own words already authorise sending when they asked for it.
+# Interpret intent separately from the approval required at dispatch.
 # Only as something to do: "message Sam", "start a new chat". A chat, message or
 # email that is merely named ("open this chat", "read my messages") is not.
 ASKED=re.compile(r"(?i)(?<!this )(?<!that )(?<!the )(?<!my )(?<!an )(?<!a )(?<!your )(?<!last )(?<!new )(?<!open )(?<!read )(?<!of )\b(?:message|text|e-?mail|tell|ask)\s+(?!chat|thread|app|from|window|list|box|field|on\b|in\b|is\b|and\b|that\b|it\b)\w"
@@ -41,13 +41,11 @@ PRESSABLE=('Button','MenuItem','MenuButton','Link')
 
 def consequence(args,seen,view,utterance="",said=None):
     """Name the first step needing the user's confirmation, or return None."""
-    # Both the request and the person's own newest words must ask for it. A saved
-    # meaning, or a sentence they have since corrected, never counts as permission.
-    reach=not (sending(utterance) and (said is None or sending(said)))
-    def risky(label):return bool(LOSS.search(label) or (reach and REACH.search(label)))
+    def risky(label):return bool(LOSS.search(label) or REACH.search(label))
     focus=next((line for line in view.splitlines() if line.startswith('# focus:')),'')
     for step in args.get('steps') or []:
         if not isinstance(step,dict):continue
+        if 'drag' in step and re.search(r'(?i)\b(?:trash|delete|remove|send|upload|share|publish|discard|pay|buy)\b',utterance or ''):return 'Drag to a consequential destination'
         target=step.get('click')
         # Screen points are named by the host before they get here (see Desktop.aim).
         if isinstance(target,list) and tuple(target) in seen:
@@ -62,9 +60,10 @@ def consequence(args,seen,view,utterance="",said=None):
         key=str(step.get('key','')).lower().replace(' ','')
         if key in ('cmd+delete','cmd+backspace') and not re.search(r'Text(?:Field|Area)|SearchField|ComboBox',focus):
             return 'Delete the selection'
-        if reach and key in ('cmd+return','cmd+enter'):return 'Press Command-Return'
+        if key in ('cmd+return','cmd+enter'):return 'Press Command-Return'
+        if key in ('cmd+shift+d','shift+cmd+d') and 'mail' in args.get('app','').lower():return 'Send mail'
         if key in ('return','enter'):
-            if reach and re.search(r'(?i)message|reply|comment',focus):return 'Press Return to send'
+            if re.search(r'(?i)message|reply|comment',focus):return 'Press Return to send'
             if re.search(r'(?m)^# window .*(?:modal|sheet open)',view):
                 for line in view.splitlines():
                     found=CONTROL.match(line)
@@ -150,7 +149,9 @@ def current(request,call,app,windows,note=''):
     Closing a window, opening one or raising a dialog is an ordinary result of an
     action. Only another application coming to the front counts as lost focus.
     """
-    read=dict(request,params=dict(name='state',arguments=dict(app=app)))
+    args=dict(app=app)
+    if request.get('params',{}).get('arguments',{}).get('quickRead'):args['quickRead']=True
+    read=dict(request,params=dict(name='state',arguments=args))
     for _ in range(3):
         token=guard(app,'now')
         if not token:return None
@@ -335,9 +336,9 @@ def preparation_allowed(name,args):
     return (name=='act' and isinstance(steps,list) and len(steps)==1 and isinstance(steps[0],dict)
             and set(steps[0])=={'selectRow'} and isinstance(steps[0]['selectRow'],str))
 
-def visible_context(desktop,app,limit=5600):
+def visible_context(desktop,app,limit=5600,quick=False):
     """Read through the action connection so element IDs share its lifetime."""
-    reply=desktop.rpc('flick/observe',dict(app=app))
+    reply=desktop.rpc('flick/observe',dict(app=app,quickRead=True) if quick else dict(app=app))
     token=reply.get('token')
     text=reply.get('text','')
     desktop.notice(text)
@@ -437,7 +438,7 @@ class Desktop:
         if not notify:msg['id']=self.sequence
         print(json.dumps(msg),file=self.child.stdin,flush=True)
         if notify:return
-        deadline=time.monotonic()+{'flick/observe':1.5,'flick/point':1.5,'flick/selection':1,'flick/shot':3,'flick/peek':1,'flick/where':.5,'tools/call':25}.get(method,6)
+        deadline=time.monotonic()+{'flick/observe':3.2,'flick/point':1.5,'flick/selection':1,'flick/shot':3,'flick/peek':1,'flick/where':.5,'flick/readrow':3,'tools/call':25}.get(method,6)
         while True:
             try:reply=self.replies.get(timeout=max(0,deadline-time.monotonic()))
             except queue.Empty:
@@ -482,7 +483,9 @@ def observe(req,call,flag):
     if not allowed_target(flag,'state',dict(app=app)):return {}
     token=guard(app,'observe')
     if not token:return {}
-    read=dict(req,method='tools/call',params=dict(name='state',arguments=dict(app=app)))
+    args=dict(app=app)
+    if req['params'].get('quickRead'):args['quickRead']=True
+    read=dict(req,method='tools/call',params=dict(name='state',arguments=args))
     reply=call(read)
     if 'error' in reply or reply['result'].get('isError') or guard(app,token)!=token:return {}
     return dict(token=token,text=state_text(annotate(reply)))
@@ -491,6 +494,7 @@ UNREAD='unread'
 def needs_agreement(args,seen,view,flag):
     """The step to hold back on a route that cannot show Flick's own prompt."""
     with open(flag+'.confirm') as f:words=f.read()
+    if any(isinstance(s,dict) and 'drag' in s for s in args.get('steps') or []):return 'A foreground drag'
     if any(isinstance(s,dict) and isinstance(s.get('click'),list) for s in args.get('steps') or []):return 'A click on a bare screen point'
     for step in args.get('steps') or []:
         # An ID this guard has not read itself could be any control.
@@ -513,7 +517,7 @@ def main():
         for line in sys.stdin:
             req=json.loads(line)
             flag=sys.argv[2]
-            if req.get('method') in ('flick/point','flick/selection','flick/shot','flick/where'):
+            if req.get('method') in ('flick/point','flick/selection','flick/shot','flick/where','flick/readrow'):
                 reply=call(dict(req,method='tools/call',params=dict(name=req['method'][6:],arguments=req['params'])))
                 output(dict(jsonrpc='2.0',id=req['id'],result={} if failed(reply) else dict(text=state_text(reply))))
                 continue

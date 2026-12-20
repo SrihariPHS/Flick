@@ -157,9 +157,9 @@ class FocusTests(unittest.TestCase):
         self.assertTrue(consequence(dict(steps=[dict(key='return')]),seen,'# focus: e7 TextArea "Message Ana"'))
         self.assertIsNone(consequence(dict(steps=[dict(key='cmd+delete')]),seen,'# focus: e7 TextField "Name"'))
 
-    def test_asking_to_send_is_consent_to_send_but_not_to_delete(self):
+    def test_sending_requires_final_approval_even_when_requested(self):
         from foreground import consequence
-        for said,label,stops in [('tell sam im late','Send',False),('start a thread about trains','Send',False),
+        for said,label,stops in [('tell sam im late','Send',True),('start a thread about trains','Send',True),
                                  ('tidy this up','Send',True),('tell sam im late','Delete chat',True),('post it','Buy now',True)]:
             self.assertEqual(bool(consequence(dict(steps=[dict(click=label)]),{},'',said)),stops,(said,label))
 

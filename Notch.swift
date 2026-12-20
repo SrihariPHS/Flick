@@ -1,0 +1,241 @@
+import AppKit
+import Security
+
+/// Shows Flick in the Mac's notch, for people who use Nook. Flick still hears, thinks and acts. Nook draws what
+/// this sends and returns what was pressed. Without Nook it is one waiting socket, and Flick looks as it always has.
+///
+/// Whatever is on the other end can make Flick act, so it is trusted by its code signature, once, by you.
+final class NotchLink {
+    static let shared=NotchLink()
+    static let key="notchLink",peerKey="notchPeer"
+    static var folder:URL {FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Flick")}
+    static var path:String {ProcessInfo.processInfo.environment["FLICK_NOTCH_SOCKET"] ?? folder.appendingPathComponent("notch.sock").path}
+    /// On unless you turn it off. Nothing is shared until you also approve Nook.
+    static var allowed:Bool {
+        get {defaults.object(forKey:key) as? Bool ?? true}
+        set {defaults.set(newValue,forKey:key);if newValue {shared.start()} else {shared.stop();defaults.removeObject(forKey:peerKey)}}
+    }
+    private(set) var attached=false
+    private var door:Int32 = -1,client:Int32 = -1
+    private var doorSource:DispatchSourceRead?,source:DispatchSourceRead?
+    private var buffer=Data(),last=Data(),lastLevel = -1.0
+    private var watching=false,front=false,peer:pid_t=0,asking=false,refused=false
+    private var draftNumber=0
+
+    func start(){
+        guard Self.allowed,door<0 else{return}
+        try? FileManager.default.createDirectory(at:Self.folder,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+        var address=sockaddr_un();address.sun_family=sa_family_t(AF_UNIX)
+        let path=Self.path,room=MemoryLayout.size(ofValue:address.sun_path)
+        guard path.utf8.count<room else{return}
+        withUnsafeMutableBytes(of:&address.sun_path){raw in for (i,b) in path.utf8.enumerated(){raw[i]=b}}
+        let fd=socket(AF_UNIX,SOCK_STREAM,0)
+        guard fd>=0 else{return}
+        unlink(path)
+        let mask=umask(0o077)
+        let bound=withUnsafePointer(to:&address){$0.withMemoryRebound(to:sockaddr.self,capacity:1){bind(fd,$0,socklen_t(MemoryLayout<sockaddr_un>.size))}}
+        umask(mask)
+        guard bound==0,listen(fd,4)==0 else{close(fd);return}
+        chmod(path,0o600)
+        door=fd
+        let s=DispatchSource.makeReadSource(fileDescriptor:fd,queue:.main)
+        s.setEventHandler{[weak self] in self?.knock()}
+        s.setCancelHandler{close(fd)}
+        s.resume();doorSource=s
+    }
+    func stop(){
+        letGo()
+        guard door>=0 else{return}
+        doorSource?.cancel();doorSource=nil;door = -1
+        unlink(Self.path)
+    }
+
+    // MARK: Who is it?
+
+    private func knock(){
+        let fd=accept(door,nil,nil)
+        guard fd>=0 else{return}
+        guard let peer=Peer(fd) else{close(fd);return}
+        if let saved=defaults.string(forKey:Self.peerKey),peer.matches(saved) {attach(fd,peer.pid);return}
+        // Only Nook may ask, and once until Flick next opens.
+        guard peer.id=="app.nook.Nook",!asking,!refused else{close(fd);return}
+        asking=true
+        DispatchQueue.main.async {
+            let alert=NSAlert()
+            alert.messageText="Show Flick in Nook’s notch?"
+            alert.informativeText="You can then type, talk and answer Flick from the notch. Nook will see your requests and Flick’s replies, and can send requests to Flick. You can turn this off in Flick under Memory, calls & controls → Controls."
+            alert.addButton(withTitle:"Allow");alert.addButton(withTitle:"Don’t Allow")
+            NSApp.activate(ignoringOtherApps:true)
+            let yes=alert.runModal() == .alertFirstButtonReturn
+            self.asking=false
+            if yes && Self.allowed && self.door>=0 {defaults.set(peer.requirement,forKey:Self.peerKey);self.attach(fd,peer.pid)} else {self.refused=true;close(fd)}
+        }
+    }
+
+    /// The process on the other end, as macOS knows it. A process ID could be reused, so this uses its audit token.
+    private struct Peer {
+        let id:String,requirement:String,pid:pid_t
+        private let code:SecCode
+        init?(_ fd:Int32){
+            var uid=uid_t(),gid=gid_t()
+            guard getpeereid(fd,&uid,&gid)==0,uid==getuid() else{return nil}
+            var token=audit_token_t(),size=socklen_t(MemoryLayout<audit_token_t>.size)
+            guard getsockopt(fd,SOL_LOCAL,LOCAL_PEERTOKEN,&token,&size)==0 else{return nil}
+            let data=withUnsafeBytes(of:&token){Data($0)}
+            var code:SecCode?,fixed:SecStaticCode?,rule:SecRequirement?,text:CFString?,info:CFDictionary?
+            guard SecCodeCopyGuestWithAttributes(nil,[kSecGuestAttributeAudit:data] as CFDictionary,[],&code)==errSecSuccess,let code,
+                  SecCodeCheckValidity(code,[],nil)==errSecSuccess,
+                  SecCodeCopyStaticCode(code,[],&fixed)==errSecSuccess,let fixed,
+                  SecCodeCopyDesignatedRequirement(fixed,[],&rule)==errSecSuccess,let rule,
+                  SecRequirementCopyString(rule,[],&text)==errSecSuccess,let text,
+                  SecCodeCopySigningInformation(fixed,[],&info)==errSecSuccess,
+                  let id=(info as? [String:Any])?[kSecCodeInfoIdentifier as String] as? String else{return nil}
+            self.code=code;self.id=id;requirement=text as String
+            var other=pid_t(),length=socklen_t(MemoryLayout<pid_t>.size)
+            pid=getsockopt(fd,SOL_LOCAL,LOCAL_PEERPID,&other,&length)==0 ? other:0
+        }
+        func matches(_ saved:String)->Bool {
+            var rule:SecRequirement?
+            return SecRequirementCreateWithString(saved as CFString,[],&rule)==errSecSuccess && rule != nil && SecCodeCheckValidity(code,[],rule)==errSecSuccess
+        }
+    }
+
+    /// Using Flick from the notch isn’t taking the Mac back from it.
+    func owns(_ e:NSEvent)->Bool {
+        guard attached,front else{return false}
+        if e.type == .keyDown {return true}
+        let window=NSWindow.windowNumber(at:NSEvent.mouseLocation,belowWindowWithWindowNumber:0)
+        let info=(CGWindowListCopyWindowInfo([.optionIncludingWindow],CGWindowID(window)) as? [[String:Any]])?.first
+        return info?[kCGWindowOwnerPID as String] as? pid_t==peer
+    }
+
+    // MARK: The link
+
+    private func attach(_ fd:Int32,_ pid:pid_t){
+        letGo()
+        var on:Int32=1;setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&on,socklen_t(MemoryLayout<Int32>.size))
+        _=fcntl(fd,F_SETFL,O_NONBLOCK)
+        client=fd;peer=pid;attached=true;buffer=Data();last=Data();lastLevel = -1
+        let s=DispatchSource.makeReadSource(fileDescriptor:fd,queue:.main)
+        s.setEventHandler{[weak self] in self?.read()}
+        s.setCancelHandler{close(fd)}
+        s.resume();source=s
+        if controller.shown {controller.hide()}
+        controller.a.inline=false
+        controller.a.pillVisible=false;controller.pill.orderOut(nil)
+        controller.item.isVisible=false
+        write(["hello":"flick","version":1]);push()
+    }
+    private func letGo(){
+        guard attached else{return}
+        shutdown(client,SHUT_RDWR)
+        attached=false;watching=false;front=false;client = -1;source?.cancel();source=nil
+        controller.item.isVisible=true
+        // Back to Flick's own look, with anything still going on in view.
+        if controller.a.busy || controller.a.conversation || controller.a.paused || !controller.a.accessMessage.isEmpty {controller.presentActivity()}
+    }
+    private func read(){
+        var bytes=[UInt8](repeating:0,count:65536)
+        while true {
+            let n=Darwin.read(client,&bytes,bytes.count)
+            if n>0 {
+                buffer.append(contentsOf:bytes[0..<n])
+                guard buffer.count<1_000_000 else{letGo();return}
+            } else if n<0 && (errno==EAGAIN || errno==EINTR) {break}
+            else {letGo();return}
+        }
+        while let end=buffer.firstIndex(of:10) {
+            let line=Data(buffer[buffer.startIndex..<end]);buffer=Data(buffer[buffer.index(after:end)...])
+            if let d=try? JSONSerialization.jsonObject(with:line) as? [String:Any] {act(d)}
+            guard attached else{return}
+        }
+    }
+    private func write(_ object:[String:Any]){
+        guard attached,let body=try? JSONSerialization.data(withJSONObject:object,options:.sortedKeys) else{return}
+        send(body+Data([10]))
+    }
+    private func send(_ data:Data){
+        var sent=0,tries=0
+        data.withUnsafeBytes{raw in
+            while sent<data.count && tries<50 {
+                let n=Darwin.write(client,raw.baseAddress!+sent,data.count-sent)
+                if n>0 {sent+=n}
+                else if n<0 && errno==EAGAIN {var p=pollfd(fd:client,events:Int16(POLLOUT),revents:0);_=poll(&p,1,10);tries+=1}
+                else if n<0 && errno==EINTR {continue}
+                else {break}
+            }
+        }
+        // A reader that has stopped reading must not hold Flick up.
+        if sent<data.count {DispatchQueue.main.async {self.letGo()}}
+    }
+
+    /// Flick wants its typing box. The notch is where it is now.
+    func show(_ how:String="show"){write(["show":how])}
+
+    /// Sends what changed. Called whenever Flick redraws itself, so nothing has to ask.
+    func pushLevel(_ level:Double){
+        guard attached,watching,abs(level-lastLevel)>0.04 else{return}
+        lastLevel=level;write(["level":(level*100).rounded()/100])
+    }
+    func push(){
+        guard attached else{return}
+        let a=controller.a
+        if a.conversation {pushLevel(a.level)}
+        var state:[String:Any]=["phase":a.phase,"mark":a.mark,"busy":a.busy,"quick":a.quickRunning,"call":a.conversation,"paused":a.paused,"failed":a.failed,"muted":a.muted,
+            "hearing":a.hearing,"listening":a.listening,"preparing":a.preparing,"ready":a.ready,"pending":a.pending,"canSubmit":a.ready && !a.pending && !a.quickRunning && (!a.busy || a.steerable),
+            "question":String(a.question.prefix(1000)),"answer":String(a.answer.prefix(20000)),"reply":a.replyText,"caption":a.muted || ((a.busy || a.quickRunning) && !a.hearing) ? a.taskDetail:a.caption,"hint":a.hint,"attachment":a.hasContext ? a.attachmentName:"","pinned":!a.pinned.isEmpty,
+            "focus":a.privateMode ? "Private":a.focus,"private":a.privateMode,"draft":a.draft,"draftNumber":draftNumber,"outcome":a.outcome,"unread":a.unread,"queue":a.queue.count,
+            "started":a.started.timeIntervalSince1970,"callStarted":a.callStarted.timeIntervalSince1970,"access":a.accessMessage,"accessKey":a.accessID.map{String(describing:$0)} ?? "",
+            "engine":a.engineName,"claude":a.claude,"model":a.claude ? a.claudeModel:a.runningModel,"fast":a.runningFast,"effort":Int(a.effort),
+            "room":a.room.rawValue,"onlyNamed":a.onlyNamed,"videoMode":a.videoMode,"voiceUnmute":a.voiceUnmute,"tuck":a.autoTuck,"control":AXIsProcessTrusted()]
+        state["models"]=(a.claude ? Model.claude:a.offered).map{["id":$0.id,"name":$0.name]}
+        guard let body=try? JSONSerialization.data(withJSONObject:["state":state],options:.sortedKeys),body != last else{return}
+        last=body;send(body+Data([10]))
+    }
+
+    private func act(_ d:[String:Any]){
+        let a=controller.a,text=d["text"] as? String ?? ""
+        switch d["do"] as? String {
+        case "watch":watching=d["on"] as? Bool ?? false
+        case "front":front=d["on"] as? Bool ?? false
+        case "opened":controller.prepareComposer()
+        case "draft":
+            a.draft=String(text.prefix(20000));draftNumber=d["number"] as? Int ?? 0
+            if !a.draft.isEmpty && !a.busy && !a.paused && a.ready && a.input==nil {a.boot(connect:true)}
+        case "submit":a.draft=String(text.prefix(20000));draftNumber=d["number"] as? Int ?? 0;a.submit()
+        case "talk":if !a.conversation {controller.talk()}
+        case "hangup":a.stopVoice()
+        case "mute":a.toggleMute()
+        case "stop":controller.stop()
+        case "pause":a.pauseWork()
+        case "resume":a.resumeWork()
+        case "discard":a.clearCheckpoint()
+        case "answer":
+            // Only the question that was on screen. A newer one needs its own answer.
+            guard let key=d["key"] as? String,!key.isEmpty,a.accessID.map({String(describing:$0)})==key,let allow=d["allow"] as? Bool else{break}
+            a.answerAccess(allow)
+        case "new":if !a.busy {a.reset()}
+        case "seen":a.unread=false;a.watchNotice=false;a.hush()
+        case "attach":if let path=d["path"] as? String {a.attach(URL(fileURLWithPath:path))}
+        case "clipboard":a.clipboard()
+        case "pin":if a.pinned.isEmpty {a.pinSelection()} else {a.pinned="";a.hint=""}
+        case "detach":a.detach()
+        case "next":if !a.busy,a.draft.isEmpty,!a.queue.isEmpty {a.draft=a.queue.removeFirst()}
+        case "library":controller.openLibrary(d["tab"] as? Int ?? 0)
+        case "engine":
+            guard !a.busy,!a.conversation else{break}
+            if let claude=d["claude"] as? Bool,claude != a.claude {a.claude=claude;a.recall()}
+            if let model=d["model"] as? String {if a.claude {a.claudeModel=model} else {a.model=model}}
+            if let fast=d["fast"] as? Bool {a.fast=fast}
+            if let effort=d["effort"] as? Int,levels.indices.contains(effort) {a.effort=Double(effort)}
+            a.offered=Model.offered();a.boot()
+        case "room":if let room=Room(rawValue:text) {a.room=room}
+        case "onlyNamed":a.onlyNamed=d["on"] as? Bool ?? false
+        case "videoMode":a.videoMode=d["on"] as? Bool ?? false
+        case "voiceUnmute":a.voiceUnmute=d["on"] as? Bool ?? true
+        case "quit":controller.quit()
+        default:break
+        }
+        push()
+    }
+}
