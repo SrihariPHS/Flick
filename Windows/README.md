@@ -1,4 +1,4 @@
-Flick for Windows • x64 preview
+Flick for Windows • x64 Beta 2
 
 Run Flick-Setup-x64.exe and choose Finish to open Flick. For the portable edition, extract the entire ZIP. Open Flick.exe from the extracted folder. Keep the runtime folder next to it. No administrator access, Python setup or separate Freefall installation is required. The app is unsigned. Follow your organization's software policy.
 

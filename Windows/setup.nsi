@@ -1,5 +1,5 @@
 Unicode true
-Name "Flick"
+Name "Flick Beta 2"
 OutFile "../dist/Flick-Setup-x64.exe"
 RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Programs\Flick"
@@ -25,6 +25,8 @@ Section
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Flick.lnk" "$INSTDIR\Flick.exe"
   WriteRegStr HKCU "${APPKEY}" "DisplayName" "Flick"
+  WriteRegStr HKCU "${APPKEY}" "DisplayVersion" "Beta 2"
+  WriteRegStr HKCU "${APPKEY}" "DisplayIcon" "$INSTDIR\Flick.exe"
   WriteRegStr HKCU "${APPKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegDWORD HKCU "${APPKEY}" "NoModify" 1
   WriteRegDWORD HKCU "${APPKEY}" "NoRepair" 1

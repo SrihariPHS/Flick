@@ -2,17 +2,21 @@
 
 # Flick
 
-**Apple silicon Mac · Windows x64 Beta 1**
+[**Download Flick Beta 2 for Mac**](https://github.com/SrihariPHS/Flick/releases/download/beta-2/Flick-Mac-arm64.zip) · Apple silicon, macOS 27.2 or later
+
+Extract the ZIP, quit the previous copy and move Flick.app to Applications. This build is locally signed and not notarized. macOS may block it. For AI tasks, install and sign in to the Codex CLI. See the Mac setup instructions below for speech models and permissions.
+
+**Apple silicon Mac · Windows x64 Beta 2**
 
 ## Windows
 
-[Download Flick Beta 1 for Windows (.exe)](https://github.com/SrihariPHS/Flick/releases/download/windows-beta-1/Flick-Setup-x64.exe) · [Portable ZIP](https://github.com/SrihariPHS/Flick/releases/download/windows-beta-1/Flick-Windows.zip) · [Setup guide](Windows/README.md)
+[Download Flick Beta 2 for Windows (.exe)](https://github.com/SrihariPHS/Flick/releases/download/beta-2/Flick-Setup-x64.exe) · [Portable ZIP](https://github.com/SrihariPHS/Flick/releases/download/beta-2/Flick-Windows.zip) · [Setup guide](Windows/README.md)
 
 1. Run the unsigned installer on a 64-bit Windows PC. It installs for your account and adds Flick to Start. Python is included.
 2. For local use, choose **Get Ollama for Windows**, install Ollama and open it. Flick checks automatically. Choose **Download Gemma 3** (about 3 GB) if you have no compatible vision model. Alternatively, enter your own supported API key. Hosted providers receive screen images and may charge you.
 3. Open Calculator, then ask Flick “Which mode is Calculator in?” Start with **Preview**. Enable **Allow mouse and keyboard** only when ready to let Flick act. Press **Esc twice** to stop screen control.
 
-Windows uses the [Freefall engine](ThirdParty/FreefallEngine/NOTICE.md) under its MIT licence. Use Win + H for dictation. Background mode reads a chosen window and can scroll some standard documents. Choose **Start call** for local speech recognition (670 MB on first use). [Nook for Windows](https://github.com/SrihariPHS/menu-nook/releases/tag/windows-beta-1) can open a draft for you to review. This beta has not been validated on a physical Windows PC.
+Windows uses the [Freefall engine](ThirdParty/FreefallEngine/NOTICE.md) under its MIT licence. Use Win + H for dictation. Background mode reads a chosen window and can scroll some standard documents. Choose **Start call** for local speech recognition (670 MB on first use). [Nook for Windows](https://github.com/SrihariPHS/menu-nook/releases/tag/beta-2) can open a draft for you to review. This beta has not been validated on a physical Windows PC.
 
 ## Mac
 

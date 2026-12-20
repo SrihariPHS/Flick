@@ -15,25 +15,83 @@ from PySide6.QtWidgets import (QApplication,QWidget,QHBoxLayout,QVBoxLayout,QLab
 from session import Session, SERVICES, local_models, download_model
 
 STYLE="""
-QWidget {background:#15191e; color:#f6f7fa; font: 15px 'Segoe UI';}
-QLabel#brand {font: 600 22px 'Segoe UI';}
-QLabel#hint {color:#b9c3cb;font-size:14px;}
-QLabel#status {color:#6ce7ce;font-weight:600;}
-QPushButton,QComboBox,QLineEdit,QTextBrowser {background:#242b33; border:1px solid #404953;border-radius:9px;padding:10px;}
-QPushButton:hover {background:#35414c;}
-QPushButton:pressed {background:#20252a;}
-QLineEdit:focus,QComboBox:focus,QPushButton:focus {border-color:#6ce7ce;}
-QPushButton#primary {background:#68e2c7;color:#071b19;font-weight:600;border:none;padding:12px 22px;}
-QPushButton#primary:hover {background:#93f1db;}
-QPushButton#stop {background:#ff6669;color:white;border:0;border-radius:17px;padding:7px 15px;font-weight:600;}
-QWidget#capsule {background:#29292b;border:1px solid #48484a;border-radius:22px;}
-QWidget#capsule QLabel {background:transparent;color:#fafafa;font-weight:600;}
-QWidget#capsule QLabel#wave {color:#41f1df;font-size:17px;}
-QWidget#capsule QLabel#body {border-top:1px solid #525254;padding-top:9px;font-size:17px;}
-QPushButton:disabled,QPushButton#primary:disabled {background:#242b33;color:#9ba6af;}
-QTextBrowser {background:#101418;selection-background-color:#276457;}
-QComboBox QAbstractItemView {selection-background-color:#276457;}
+QWidget {color:#203847; font: 15px 'Segoe UI';}
+QWidget#editor,QMessageBox {background:#e9f1f6;}
+QWidget#editor[glass="true"] {background:rgba(231,242,250,191);}
+QLabel,QCheckBox {background:transparent;}
+QLabel#brand {font: 600 23px 'Segoe UI'; color:#132e40;}
+QLabel#hint {color:#415d6c;font-size:14px;}
+QLabel#status {color:#00675f;font-weight:600;}
+QPushButton,QComboBox,QLineEdit,QTextBrowser {background:rgba(255,255,255,153);border:1px solid rgba(30,69,92,38);border-radius:14px;padding:10px 12px;}
+QPushButton:hover {background:rgba(255,255,255,228);border-color:rgba(17,107,105,80);}
+QPushButton:pressed {background:#c5e2e5;}
+QLineEdit:focus,QComboBox:focus,QPushButton:focus {border-color:#00847c;}
+QPushButton#primary {background:#006e67;color:white;font-weight:600;border:none;border-radius:20px;padding:12px 24px;}
+QPushButton#primary:hover {background:#005e59;}
+QPushButton#stop {background:#bf3849;color:white;border:0;border-radius:16px;padding:7px 15px;font-weight:600;}
+QWidget#capsule {background:rgba(237,246,251,245);border:1px solid rgba(49,81,101,55);border-radius:23px;}
+QWidget#capsule[glass="true"] {background:rgba(237,246,251,201);}
+QWidget#capsule QLabel {background:transparent;font-weight:600;}
+QWidget#capsule QLabel#wave {color:#00766e;font-size:17px;}
+QWidget#capsule QLabel#body {border-top:1px solid rgba(29,71,91,36);padding-top:10px;font-size:17px;}
+QPushButton:disabled,QPushButton#primary:disabled {background:#d8e4eb;color:#526977;}
+QTextBrowser {background:rgba(255,255,255,105);selection-background-color:#006e67;}
+QComboBox QAbstractItemView {background:#f4f9fc;selection-background-color:#006e67;selection-color:white;}
+QComboBox::drop-down {border:none;width:30px;}
+QCheckBox {spacing:8px;}
+QCheckBox::indicator {width:16px;height:16px;border:1px solid #708996;border-radius:5px;background:#f8fcff;}
+QCheckBox::indicator:checked {background:#006e67;border-color:#006e67;}
+QCheckBox::indicator:focus {border:2px solid #00766e;}
 """
+
+def backdrop(window,surface):
+    # Desktop Acrylic is optional. Keep an opaque, readable base on older builds.
+    if sys.platform!='win32' or sys.getwindowsversion().build<22621:return
+    try:
+        from winreg import OpenKey,HKEY_CURRENT_USER,QueryValueEx
+        with OpenKey(HKEY_CURRENT_USER,r'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize') as key:
+            if not QueryValueEx(key,'EnableTransparency')[0]:return
+        hwnd=ctypes.c_void_p(int(window.winId()))
+        dwm=ctypes.windll.dwmapi
+        margins=(ctypes.c_int*4)(-1,-1,-1,-1)
+        acrylic=ctypes.c_int(3)
+        if dwm.DwmSetWindowAttribute(hwnd,38,ctypes.byref(acrylic),4)!=0:return
+        if dwm.DwmExtendFrameIntoClientArea(hwnd,ctypes.byref(margins))!=0:return
+        surface.setProperty('glass',True)
+        surface.style().unpolish(surface)
+        surface.style().polish(surface)
+    except (OSError,AttributeError):
+        return
+
+class Picker(QComboBox):
+    def paintEvent(self,event):
+        super().paintEvent(event)
+        from PySide6.QtGui import QPainter,QPen,QColor
+        painter=QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QColor("#416171"),1.6,Qt.SolidLine,Qt.RoundCap))
+        painter.translate(self.width()-17,self.height()//2)
+        painter.drawLine(-4,-2,0,2)
+        painter.drawLine(0,2,4,-2)
+        painter.end()
+
+class Option(QCheckBox):
+    def paintEvent(self,event):
+        super().paintEvent(event)
+        if not self.isChecked():return
+        from PySide6.QtGui import QPainter,QPen,QColor
+        from PySide6.QtWidgets import QStyle,QStyleOptionButton
+        option=QStyleOptionButton()
+        self.initStyleOption(option)
+        box=self.style().subElementRect(QStyle.SE_CheckBoxIndicator,option,self)
+        painter=QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QColor("white"),2,Qt.SolidLine,Qt.RoundCap))
+        painter.translate(box.center())
+        painter.drawLine(-4,0,-1,3)
+        painter.drawLine(-1,3,5,-3)
+        painter.end()
+
 def label(text,name='hint'):
     x=QLabel(text);x.setObjectName(name);x.setWordWrap(True)
     x.setTextFormat(Qt.PlainText)
@@ -57,6 +115,7 @@ class Panel(QWidget):
     downloaded=Signal(str)
     def __init__(self):
         super().__init__()
+        self.setObjectName('editor')
         self.setWindowTitle('Flick')
         self.setWindowIcon(QIcon(str(Path(__file__).with_name('Flick.png'))))
         self.setMinimumWidth(510);self.resize(570,490)
@@ -68,9 +127,9 @@ class Panel(QWidget):
         layout=QVBoxLayout(self);layout.setContentsMargins(24,22,24,22);layout.setSpacing(13)
         self.state=label('Ready','status')
         row(layout,label('Flick','brand'),None,self.state)
-        self.provider=QComboBox()
+        self.provider=Picker()
         for k,v in SERVICES.items():self.provider.addItem(v,k)
-        self.model=QComboBox();self.model.setEditable(True);self.model.setMinimumWidth(190)
+        self.model=Picker();self.model.setEditable(True);self.model.setMinimumWidth(190)
         self.reload=QPushButton('Refresh')
         row(layout,self.provider,self.model,self.reload)
         self.key=QLineEdit();self.key.setEchoMode(QLineEdit.Password)
@@ -104,14 +163,14 @@ class Panel(QWidget):
         self.voice_status.connect(self.voice_update)
         self.transcript.connect(self.on_words)
         self.ended.connect(self.call_ended)
-        self.behind=QCheckBox('Work in background')
-        self.target=QComboBox();self.target.setFixedWidth(258)
+        self.behind=Option('Work in background')
+        self.target=Picker();self.target.setFixedWidth(258)
         self.refresh_windows=QPushButton('Refresh')
         row(layout,self.behind,self.target,self.refresh_windows)
         self.behind.toggled.connect(self.select_window)
         self.refresh_windows.clicked.connect(lambda:self.select_window(True))
         self.target.hide();self.refresh_windows.hide()
-        self.act=QCheckBox('Allow mouse and keyboard')
+        self.act=Option('Allow mouse and keyboard')
         self.go=QPushButton('Preview');self.go.setObjectName('primary')
         row(layout,self.act,None,self.go)
         self.bar=QWidget(None,Qt.Tool|Qt.WindowStaysOnTopHint|Qt.FramelessWindowHint|Qt.WindowDoesNotAcceptFocus)
@@ -121,6 +180,8 @@ class Panel(QWidget):
         surround=QVBoxLayout(self.bar);surround.setContentsMargins(0,0,0,0)
         capsule=QWidget();capsule.setObjectName('capsule');surround.addWidget(capsule)
         capsule.setFixedWidth(490)
+        backdrop(self,self)
+        backdrop(self.bar,capsule)
         b=QVBoxLayout(capsule);b.setContentsMargins(17,10,17,15)
         self.activity=label('','status');self.activity.setWordWrap(False)
         self.bartext=label('','body');self.bartext.setFixedWidth(454)

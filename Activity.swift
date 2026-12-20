@@ -19,7 +19,46 @@ final class ActivityPanel:NSPanel {
         if event.type == .leftMouseUp {fit(frame.height)}
     }
 }
+// Nook's continuous glass edge, shared by the compact call and full composer.
+extension View {
+    func flickSurface(_ radius: CGFloat) -> some View {
+        modifier(FlickSurface(radius: radius))
+    }
+}
+
+private struct FlickSurface: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var solid
+    let radius: CGFloat
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let strong = solid || contrast == .increased
+        let dark = scheme == .dark
+        let tint = dark ? Color(red: 0.18, green: 0.24, blue: 0.29)
+                        : Color(red: 0.94, green: 0.98, blue: 1)
+        Group {
+            if strong {
+                content.background(Color(nsColor: .windowBackgroundColor), in: shape)
+            } else {
+                content.background(tint.opacity(dark ? 0.24 : 0.16), in: shape)
+                    .glassEffect(.regular, in: shape)
+            }
+        }
+        .clipShape(shape)
+        .overlay {
+            shape.strokeBorder(Color.primary.opacity(strong ? 0.48 : dark ? 0.14 : 0.10),
+                               lineWidth: strong ? 1.4 : 0.65).allowsHitTesting(false)
+        }
+    }
+}
+
 struct Activity:View {
+    @Environment(\.colorScheme) private var scheme
+    private var signal: Color {
+        scheme == .dark ? .mint : Color(red: 0.0, green: 0.42, blue: 0.39)
+    }
     @ObservedObject var a:Agent
     @Environment(\.accessibilityReduceMotion) var reduce
     @FocusState var writing:Bool
@@ -39,18 +78,18 @@ struct Activity:View {
         VStack(alignment:.leading,spacing:0) {
         HStack(spacing:8) {
             if !a.accessMessage.isEmpty {
-                Image(systemName:"hand.raised").foregroundStyle(.cyan)
+                Image(systemName:"hand.raised").foregroundStyle(signal)
                 Text(a.accessMessage).font(.system(size:13,weight:.medium)).lineLimit(2).frame(maxWidth:210).help(a.accessMessage)
                 Button("Deny"){a.answerAccess(false)}.padding(.horizontal,5)
                 Button {a.answerAccess(true)} label:{
-                    Text(a.permissionKey != nil && !a.privateMode && !a.pendingSend ? "Always allow":"Allow").fontWeight(.semibold).padding(.horizontal,12).frame(height:29).background(.blue,in:Capsule())
+                    Text(a.permissionKey != nil && !a.privateMode && !a.pendingSend ? "Always allow":"Allow").fontWeight(.semibold).padding(.horizontal,12).frame(height:29).foregroundStyle(.white).background(.blue,in:Capsule())
                 }
                 if a.conversation {CallButtons(a:a)}
             } else if a.inline {
                 Button {controller.show()} label:{Image(systemName:"arrow.up.left.and.arrow.down.right").frame(width:23,height:28)}.help("Open full composer").buttonStyle(Tap(lit:true))
                 if !a.busy {
                     Button {a.backgroundNext.toggle();writing=true} label:{
-                        Image(systemName:"rectangle.on.rectangle").foregroundStyle(a.backgroundNext ? Color.cyan : Color.primary)
+                        Image(systemName:"rectangle.on.rectangle").foregroundStyle(a.backgroundNext ? signal : Color.primary)
                             .frame(width:26,height:28).background(a.backgroundNext ? Color.cyan.opacity(0.14) : Color.clear,in:Circle())
                     }.buttonStyle(Tap(lit:true)).accessibilityLabel(a.backgroundNext ? "Background on":"Run in background")
                      .help("Keep working in another app during this request")
@@ -60,26 +99,26 @@ struct Activity:View {
                     .disabled(a.pending).onSubmit{controller.sendInline()}
                     .onAppear{DispatchQueue.main.async{writing=true}}
                     .onExitCommand{controller.closeInline()}
-                Button {controller.sendInline()} label:{Image(systemName:"arrow.up.circle.fill").font(.system(size:24)).foregroundStyle(.cyan)}.disabled(!a.canSubmit).help("Send")
+                Button {controller.sendInline()} label:{Image(systemName:"arrow.up.circle.fill").font(.system(size:24)).foregroundStyle(signal)}.disabled(!a.canSubmit).help("Send")
                 Button {controller.closeInline()} label:{Image(systemName:"xmark").frame(width:24,height:28)}.help("Keep draft and collapse")
             } else {
             Button {controller.beginInline()} label:{
                 HStack(spacing:9) {
                     if a.listening && !a.muted {
                         HStack(spacing:2) {
-                            ForEach(0..<5){i in Capsule().fill(.mint).frame(width:2.5,height:reduce ? 13:4+a.level*[8,15,20,13,8][i])}
+                            ForEach(0..<5){i in Capsule().fill(signal).frame(width:2.5,height:reduce ? 13:4+a.level*[8,15,20,13,8][i])}
                         }.frame(width:22,height:24).animation(reduce ? nil:.linear(duration:0.075),value:a.level)
                     } else {
                         Image(systemName:a.mark).font(.system(size:15,weight:.medium)).frame(width:22)
-                            .foregroundStyle(a.failed || a.waitingForProgress || a.phase=="Blocked" ? Color.orange : active ? .cyan : .mint)
+                            .foregroundStyle(a.failed || a.waitingForProgress || a.phase=="Blocked" ? Color.orange : signal)
                             .symbolEffect(.pulse,isActive:active && !reduce && (!a.muted || ((a.busy || a.quickRunning) && !a.waitingForProgress)))
                             .contentTransition(.symbolEffect(.replace))
                     }
                     VStack(alignment:.leading,spacing:2){
                         if showingProgress {
                             Text(a.taskPhase).font(.system(size:13,weight:.semibold)).lineLimit(1)
-                                .foregroundStyle(Color.white)
-                            Text(a.taskDetail).font(.system(size:11,weight:.medium)).foregroundStyle(.white.opacity(0.82)).lineLimit(1)
+                                .foregroundStyle(Color.primary)
+                            Text(a.taskDetail).font(.system(size:11,weight:.medium)).foregroundStyle(.primary.opacity(0.78)).lineLimit(1)
                         } else if showingReply {
                             Text(["partial","blocked","retry","error"].contains(a.outcome) ? "Needs attention":a.hearing ? "Hearing you…":a.busy ? "Working…":"Listening").font(.system(size:14,weight:.semibold))
                         }
@@ -114,7 +153,7 @@ struct Activity:View {
             if a.busy {
                 Button {a.pauseWork()} label:{Image(systemName:"pause.fill").frame(width:22,height:26)}.help("Pause task").buttonStyle(Tap(lit:true))
                 Button {controller.stop()} label:{
-                    Image(systemName:"stop.fill").font(.system(size:10)).frame(width:26,height:26).background(.white.opacity(0.12),in:Circle())
+                    Image(systemName:"stop.fill").font(.system(size:10)).frame(width:26,height:26).background(.primary.opacity(0.09),in:Circle())
                 }.help("Stop task, stay on call").accessibilityLabel("Stop task")
             }
             if a.conversation {CallButtons(a:a)}
@@ -133,10 +172,10 @@ struct Activity:View {
             .transition(.opacity.combined(with:.move(edge:.top)))
         }
         }.buttonStyle(Tap()).frame(width:showingReply ? 452:nil).clipped()
-        .foregroundStyle(.white)
-        .background(Color.black.opacity(a.muted ? 0.65:0.46),in:RoundedRectangle(cornerRadius:22,style:.continuous))
-        .glassEffect(.regular,in:RoundedRectangle(cornerRadius:22,style:.continuous)).animation(reduce ? nil:.easeOut(duration:0.18),value:showingReply).environment(\.colorScheme,.dark)
-        .shadow(color:.black.opacity(0.17),radius:8,y:3)
+        .foregroundStyle(.primary)
+        .flickSurface(showingReply ? 25 : 22)
+        .animation(reduce ? nil:.spring(duration:0.24,bounce:0.03),value:showingReply)
+        .shadow(color:.black.opacity(0.10),radius:7,y:3)
         .animation(reduce ? nil:.spring(duration:0.22,bounce:0.04),value:a.inline)
         .animation(reduce ? nil:.spring(duration:0.3,bounce:0.08),value:a.phase)
         .scaleEffect(a.pillVisible || reduce ? 1:0.86,anchor:.top)

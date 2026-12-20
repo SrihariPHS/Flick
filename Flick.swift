@@ -636,13 +636,12 @@ struct Bar:View {
             withAnimation(reduce ? nil : .spring(duration:0.38,bounce:0.04)){height=value}
         }
         .frame(height:height,alignment:.bottom)
-        .clipShape(RoundedRectangle(cornerRadius:27,style:.continuous))
-        .glassEffect(.regular,in:RoundedRectangle(cornerRadius:27,style:.continuous))
+        .flickSurface(27)
         .overlay(alignment:.top){
             Capsule().fill(.primary.opacity(0.26)).frame(width:36,height:4)
                 .frame(width:420,height:15).overlay(ComposerGrip())
         }
-        .shadow(color:.black.opacity(0.16),radius:12,y:5)
+        .shadow(color:.black.opacity(0.11),radius:10,y:4)
         .scaleEffect(reduce || a.presented ? 1:0.89,anchor:.top)
         .offset(y:reduce || a.presented ? 0:-32)
         .opacity(a.presented ? 1:0)
