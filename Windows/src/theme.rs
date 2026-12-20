@@ -77,6 +77,29 @@ pub fn reduced_motion() -> bool {
     std::env::var("FLICK_REDUCED_MOTION").is_ok() || !on.as_bool()
 }
 
+/// Whether Windows will actually blur behind the glass. Like WinUI's Acrylic, Flick uses a
+/// solid surface instead when it won't: in a remote session, with energy saver on, and on
+/// Windows Server, where the host backdrop draws black. `FLICK_GLASS=1` forces the glass.
+fn blur_available() -> bool {
+    if std::env::var("FLICK_GLASS").as_deref() == Ok("1") {
+        return true;
+    }
+    unsafe {
+        if GetSystemMetrics(SM_REMOTESESSION) != 0 {
+            return false;
+        }
+        let mut power = windows::Win32::System::Power::SYSTEM_POWER_STATUS::default();
+        if windows::Win32::System::Power::GetSystemPowerStatus(&mut power).is_ok() && power.SystemStatusFlag == 1 {
+            return false;
+        }
+    }
+    let (k, v) = (wide("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"), wide("InstallationType"));
+    let mut buf = [0u16; 32];
+    let mut size = (buf.len() * 2) as u32;
+    let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, pcw(&k), pcw(&v), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as _), Some(&mut size)) };
+    !(r == ERROR_SUCCESS && String::from_utf16_lossy(&buf).trim_end_matches('\0').starts_with("Server"))
+}
+
 fn high_contrast() -> bool {
     let mut hc = HIGHCONTRASTW { cbSize: std::mem::size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
     unsafe {
@@ -105,7 +128,7 @@ impl Theme {
         let signal = if dark { swatch(1, 0x99EBFF) } else { swatch(4, 0x005FB8) };
         let mut t = if dark {
             Theme {
-                dark, reduced_motion: reduced_motion(), solid: !transparency || hc, high_contrast: hc, accent, signal,
+                dark, reduced_motion: reduced_motion(), solid: !transparency || hc || !blur_available(), high_contrast: hc, accent, signal,
                 on_accent: Rgba::hex(0x000000, 1.0), text: Rgba::hex(0xFFFFFF, 1.0), secondary: Rgba::hex(0xFFFFFF, 0.72),
                 // The Mac's dark tint, rgb(0.18, 0.24, 0.29), over the blur.
                 tint: Rgba(0.13, 0.17, 0.21, 0.62), solid_fill: Rgba::hex(0x202020, 1.0), stroke: Rgba::hex(0xFFFFFF, 0.14),
@@ -114,7 +137,7 @@ impl Theme {
             }
         } else {
             Theme {
-                dark, reduced_motion: reduced_motion(), solid: !transparency || hc, high_contrast: hc, accent, signal,
+                dark, reduced_motion: reduced_motion(), solid: !transparency || hc || !blur_available(), high_contrast: hc, accent, signal,
                 on_accent: Rgba::hex(0xFFFFFF, 1.0), text: Rgba::hex(0x000000, 0.9), secondary: Rgba::hex(0x000000, 0.62),
                 // The Mac's light tint, rgb(0.94, 0.98, 1).
                 tint: Rgba(0.95, 0.975, 1.0, 0.58), solid_fill: Rgba::hex(0xF3F3F3, 1.0), stroke: Rgba::hex(0x000000, 0.10),

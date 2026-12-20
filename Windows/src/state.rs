@@ -155,7 +155,19 @@ impl State {
         if self.failed || ["blocked", "retry", "partial", "reported"].contains(&self.outcome.as_str()) {
             return "Open Flick for details".into();
         }
-        String::new()
+        if !self.draft.is_empty() {
+            return "Review before sending".into();
+        }
+        if self.preparing || !self.ready {
+            return "No task running".into();
+        }
+        if !self.reply.is_empty() {
+            return "Reply in text".into();
+        }
+        if self.voice_unmute && self.listening {
+            return "Say “unmute” or type".into();
+        }
+        "Type or tap the mic".into()
     }
 
     pub fn phase(&self) -> String {

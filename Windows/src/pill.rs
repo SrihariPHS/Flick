@@ -153,8 +153,13 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
     if progress {
         col_w = col_w.max(p.measure(&st.task_phase(), text_font(), 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)).max(p.measure(&st.task_detail(), text_font(), 11.0, DWRITE_FONT_WEIGHT_MEDIUM));
         col_w = col_w.min(col_max);
-        p.text(&st.task_phase(), text_font(), 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(x, cy - 16.0 * s, col_w, 17.0 * s), th.text, Align::Left);
-        p.text(&st.task_detail(), text_font(), 11.0, DWRITE_FONT_WEIGHT_MEDIUM, rect(x, cy + 1.0 * s, col_w, 15.0 * s), th.text.alpha(0.78), Align::Left);
+        let detail = st.task_detail();
+        if detail.is_empty() {
+            p.text(&st.task_phase(), text_font(), 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(x, cy - 10.0 * s, col_w, 20.0 * s), th.text, Align::Left);
+        } else {
+            p.text(&st.task_phase(), text_font(), 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(x, cy - 16.0 * s, col_w, 17.0 * s), th.text, Align::Left);
+            p.text(&detail, text_font(), 11.0, DWRITE_FONT_WEIGHT_MEDIUM, rect(x, cy + 1.0 * s, col_w, 15.0 * s), th.text.alpha(0.78), Align::Left);
+        }
     } else {
         let label = if reply {
             if ["partial", "blocked", "retry", "error"].contains(&st.outcome.as_str()) { "Needs attention".to_string() }

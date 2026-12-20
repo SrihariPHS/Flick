@@ -198,6 +198,15 @@ $g.DrawString('Flick on Windows · backdrop test', $font, [System.Drawing.Brushe
 $bmp.Save($wall, [System.Drawing.Imaging.ImageFormat]::Bmp); $g.Dispose(); $bmp.Dispose()
 Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public static class Wall { [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int SystemParametersInfo(int a, int b, string c, int d); }'
 [Wall]::SystemParametersInfo(20, 0, $wall, 3) | Out-Null
+# Some runner images open Windows' first-run privacy screen on top of everything, which takes
+# the keyboard and mouse. Turn it off and close any stray window before driving Flick.
+New-Item -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' -Force -ErrorAction SilentlyContinue | Out-Null
+Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' -Name DisablePrivacyExperience -Value 1 -Type DWord -ErrorAction SilentlyContinue
+$keep = 'explorer', 'pwsh', 'powershell', 'conhost', 'WindowsTerminal', 'OpenConsole', 'Runner.Listener', 'Runner.Worker', 'TextInputHost', 'SearchHost', 'StartMenuExperienceHost', 'ShellExperienceHost', 'SystemSettings'
+foreach ($w in Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Id -ne $PID }) {
+    $results.Add("INFO window at start: $($w.ProcessName) '$($w.MainWindowTitle)'")
+    if ($keep -notcontains $w.ProcessName) { Stop-Process -Id $w.Id -Force -ErrorAction SilentlyContinue }
+}
 (New-Object -ComObject Shell.Application).MinimizeAll()
 Start-Sleep -Seconds 1
 
@@ -329,8 +338,12 @@ $flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = 'send it'; FLICK_TEST_L
 Mark
 CallKey
 Check (LogHas 'approval asked: confirm=true' 25) 'a spoken send waits for approval'
+# Press End call from a frame that already shows the approval row.
+Check ($null -ne (Hit 'pill' 'Allow' 5)) 'the approval row shows during the call'
+Start-Sleep -Milliseconds 700
 Mark
-Check (Press 'pill' 'EndCall') 'the call can end while a step waits'
+Check (Press 'pill' 'EndCall' (Get-Date).AddSeconds(-0.5)) 'End call can be pressed while a step waits'
+Check (LogHas 'call ended' 5) 'the call ends while the step still waits'
 Check (LogHas 'speech ignored: stale session' 10) 'a late "allow" is dropped'
 Start-Sleep -Seconds 2
 Check (LogLacks 'approval answered') 'a late "allow" approves nothing'
@@ -361,6 +374,7 @@ $flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = 'mute|open notepad|unmu
 Mark
 CallKey
 Check (LogHas 'recognition suspended' 20) 'muting without voice unmute stops listening'
+Mark
 Start-Sleep -Seconds 8
 Check ((LogLacks 'speech ignored') -and (LogLacks 'speech: ')) 'nothing is heard while listening is off'
 Mark
