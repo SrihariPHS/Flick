@@ -6,17 +6,15 @@
 
 Extract the ZIP, quit the previous copy and move Flick.app to Applications. This build is locally signed and not notarized. macOS may block it. For AI tasks, install and sign in to the Codex CLI. See the Mac setup instructions below for speech models and permissions.
 
-**Apple silicon Mac · Windows x64 Beta 2**
+## Windows x64 · Beta 3
 
-## Windows
+[**Download the Windows installer**](https://github.com/SrihariPHS/Flick/releases/download/beta-3/Flick-Setup-x64.exe) · [Portable ZIP](https://github.com/SrihariPHS/Flick/releases/download/beta-3/Flick-Windows.zip) · [Optional PowerShell updater](https://github.com/SrihariPHS/Flick/releases/download/beta-3/Update-Flick.ps1)
 
-[Download Flick Beta 2 for Windows (.exe)](https://github.com/SrihariPHS/Flick/releases/download/beta-2/Flick-Setup-x64.exe) · [Portable ZIP](https://github.com/SrihariPHS/Flick/releases/download/beta-2/Flick-Windows.zip) · [Setup guide](Windows/README.md)
+Quit Flick from the tray, then run the installer. It updates the existing per-user installation. For portable use, extract the entire ZIP into a fresh folder. Sign in with ChatGPT to use Codex. See the [Windows guide](Windows/README.md) for permissions, local dictation and screen controls.
 
-1. Run the unsigned installer on a 64-bit Windows PC. It installs for your account and adds Flick to Start. Python is included.
-2. For local use, choose **Get Ollama for Windows**, install Ollama and open it. Flick checks automatically. Choose **Download Gemma 3** (about 3 GB) if you have no compatible vision model. Alternatively, enter your own supported API key. Hosted providers receive screen images and may charge you.
-3. Open Calculator, then ask Flick “Which mode is Calculator in?” Start with **Preview**. Enable **Allow mouse and keyboard** only when ready to let Flick act. Press **Esc twice** to stop screen control.
+The installer and script are unsigned. Windows may warn or block them. Keep security protections enabled. Compare the installer SHA-256 with the [release](https://github.com/SrihariPHS/Flick/releases/tag/beta-3). A checksum verifies the download against GitHub, not the publisher's identity.
 
-Windows uses the [Freefall engine](ThirdParty/FreefallEngine/NOTICE.md) under its MIT licence. Use Win + H for dictation. Background mode reads a chosen window and can scroll some standard documents. Choose **Start call** for local speech recognition (670 MB on first use). [Nook for Windows](https://github.com/SrihariPHS/menu-nook/releases/tag/beta-2) can open a draft for you to review. This beta has not been validated on a physical Windows PC.
+To check for future Windows betas, run `./Update-Flick.ps1` in PowerShell from the download folder if your policy permits it. The updater checks GitHub, asks before downloading, verifies the installer and opens normal setup. Use `-CheckOnly` to check without installing. If scripts are restricted, use the installer directly.
 
 ## Mac
 

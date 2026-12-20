@@ -1,35 +1,57 @@
-"""Flick's local Freefall speech session. Microphone opens only on Start."""
-import asyncio
-import threading
-from dataclasses import replace
-from freefall.audio import local_speech as local
-from freefall.audio.sources import mic_chunks,resample
+"""Local, text-only Flick calls with a 20 ms capture cadence."""
+import asyncio,re,threading
+from types import SimpleNamespace
+import parakeet as local
+import numpy as np
+
+def is_stop(words):
+    return bool(re.fullmatch(r'(?i)(?:flick[, ]+)?(?:stop|cancel|stop that|never mind)[.! ]*',words.strip()))
+
+def clean_transcript(words):
+    return ' '.join(words.split())
+
+def heard_speech(pcm,rate):
+    return len(pcm)>=rate*.38
 
 async def microphone():
     import sounddevice as sd
     rate=16000
-    try:
-        sd.check_input_settings(channels=1,dtype='int16',samplerate=rate)
-    except sd.PortAudioError:
-        rate=int(sd.query_devices(kind='input')['default_samplerate'])
-    stream=mic_chunks(rate=rate)
-    try:
-        async for chunk,hz in stream:
-            yield resample(chunk,hz,16000),16000
-    finally:
-        await stream.aclose()
+    try:sd.check_input_settings(channels=1,dtype='int16',samplerate=rate)
+    except sd.PortAudioError:rate=int(sd.query_devices(kind='input')['default_samplerate'])
+    loop=asyncio.get_running_loop()
+    queue=asyncio.Queue(maxsize=100)
+    def push(chunk):
+        if queue.full():queue.get_nowait()
+        queue.put_nowait(chunk)
+    def receive(data,frames,when,status):
+        loop.call_soon_threadsafe(push,bytes(data))
+    with sd.RawInputStream(samplerate=rate,channels=1,dtype='int16',blocksize=rate//50,callback=receive):
+        while True:
+            frame=await queue.get()
+            if rate!=16000:
+                samples=np.frombuffer(frame,dtype=np.int16)
+                frame=np.interp(np.arange(320)*rate/16000,np.arange(len(samples)),samples).astype(np.int16).tobytes()
+            yield frame,16000
 
-from freefall.audio.utterance import clean_transcript,heard_speech
-from freefall.audio.vad import EnergyVAD
-
-SPEC=local.DEFAULT
-# Keep the verified Windows download separate from other Freefall installations.
-model=local.MODELS[SPEC]
-local.MODELS[SPEC]=replace(model,folder='flick-parakeet-v3-2b137cc',revision='2b137ccbd5ba5421c1e1391a227af0ab94a9beb5',
-    files={**model.files,
-        'config.json':('config.json',221,'eaab520009b972fb278a2ecdadb80661031aac7d14cda8b23b6a89eefe1ddd1c'),
-        'decoder_joint-model.int8.onnx':('decoder_joint-model.int8.onnx',23543873,'d72f8bc415771d70a03ce0bc5cb4d585ea1affb38d6c8177b44552915e5863b6'),
-        'encoder-model.int8.onnx':('encoder-model.int8.onnx',636386400,'e8d4ad9e39f32d3fa75d7b688bd125fb9e4e471f84ef633254d8407982c80642')})
+class EnergyVAD:
+    def __init__(self,hangover_ms):
+        self.frames=[];self.floor=65;self.active=False;self.quiet=0;self.delay=hangover_ms//20
+    def feed(self,chunk,emit_speech=False):
+        level=np.sqrt(np.mean(np.frombuffer(chunk,dtype=np.int16).astype(float)**2))
+        self.frames.append(chunk)
+        if not self.active:
+            self.frames=self.frames[-10:]
+            if level<max(180,self.floor*2.7):
+                self.floor=.95*self.floor+.05*level
+                return []
+            self.active=True
+            return [SimpleNamespace(kind='start')]
+        self.quiet=self.quiet+1 if level<max(130,self.floor*1.8) else 0
+        if self.quiet>=self.delay or len(self.frames)>=1250:
+            pcm=b''.join(self.frames)
+            self.frames=[];self.active=False;self.quiet=0
+            return [SimpleNamespace(kind='end',pcm=pcm)]
+        return []
 
 class Call:
     def __init__(self,status,text):
@@ -55,13 +77,13 @@ class Call:
             if self.end.is_set():raise InterruptedError()
             pct=int(value*100)
             if pct!=previous:self.status(f'Preparing Parakeet · {pct}%');previous=pct
-        if not local.installed(SPEC):local.install(SPEC,report)
+        if not local.installed():local.install(report)
         if self.end.is_set():return
         self.status('Warming up voice recognition…')
-        local.preload(SPEC)
+        local.preload()
 
     async def listen(self,source=microphone,recognizer=None):
-        stt=recognizer or local.LocalTranscription(SPEC)
+        stt=recognizer or local.LocalTranscription()
         while not self.end.is_set():
             if self.mute.is_set():
                 await asyncio.sleep(.08)

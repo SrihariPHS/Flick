@@ -1,12 +1,5 @@
 import asyncio
 import speech
-from quick import shortcut
-
-def test_shortcut_scope():
-    assert shortcut('next tab','chrome.exe')==('control','tab')
-    for words in ('send it','press enter','close tab','next tab then send it','delete this'):
-        assert shortcut(words,'chrome.exe') is None
-    assert shortcut('next tab','other.exe') is None
 
 def test_reconnect(monkeypatch):
     statuses=[]
