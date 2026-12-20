@@ -9,6 +9,7 @@ bundle=dist/'Flick-Windows'
 runtime=bundle/'runtime'
 cache=dist/'windows-deps'
 cache.mkdir(exist_ok=True)
+(base.parent/'dist/voice-deps').mkdir(exist_ok=True)
 embed=cache/'python-3.13.17-embed-amd64.zip'
 if not embed.exists():
     urllib.request.urlretrieve('https://www.python.org/ftp/python/3.13.17/'+embed.name,embed)
@@ -20,13 +21,13 @@ with zipfile.ZipFile(embed) as archive:archive.extractall(runtime)
 site=runtime/'Lib/site-packages'
 subprocess.run([sys.executable,'-m','pip','install','--no-compile','--no-deps','--only-binary=:all:',
     '--require-hashes','--platform','win_amd64','--python-version','3.13','--target',str(site),
-    '--find-links',str(cache),'-r',str(source/'scripts/brain-lock-windows.txt'),'-r',str(base/'ui-lock.txt')],check=True)
+    '--find-links',str(cache),'--find-links',str(dist/'voice-deps'),'-r',str(base/'voice-lock.txt'),'-r',str(source/'scripts/brain-lock-windows.txt'),'-r',str(base/'ui-lock.txt')],check=True)
 shutil.rmtree(site/'bin',ignore_errors=True)
 # All paths are relative to the signed embedded interpreter, including the
 # directories pywin32 normally registers via a site .pth file.
 (runtime/'python313._pth').write_text('python313.zip\n.\nLib/site-packages\nLib/site-packages/win32\nLib/site-packages/win32/lib\nLib/site-packages/Pythonwin\nimport site\n')
 shutil.copytree(source/'src/freefall',site/'freefall',ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
-for name in ('session.py','flick.py','background.py'):shutil.copy(base/name,runtime)
+for name in ('session.py','flick.py','background.py','speech.py','handoff.py','quick.py'):shutil.copy(base/name,runtime)
 shutil.copy(base.parent/'Flick.png',runtime)
 shutil.copy(source/'LICENSE',bundle/'Freefall-LICENSE.txt')
 shutil.copy(source/'NOTICE.md',bundle/'Freefall-NOTICE.txt')

@@ -108,6 +108,11 @@ class Session:
         from freefall.cli import _run_async
         if not task.strip():raise ValueError('Enter a request.')
         self.live=live
+        if self.stopped.is_set():return 'Stopped.'
+        if live and not target and '\n' not in task:
+            from quick import browser_task
+            result=browser_task(task,self.stopped)
+            if result:return result
         args=SimpleNamespace(text=task,live=live,quiet=False,no_tap=False,no_confirm=False,
                              capture_backend='auto',voice=False,voice_file=None)
         with tempfile.TemporaryDirectory(prefix='flick-') as folder:
