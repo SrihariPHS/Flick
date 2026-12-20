@@ -1,0 +1,28 @@
+#include <winres.h>
+1 ICON "flick.ico"
+1 RT_MANIFEST "app.manifest"
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION FLICK_V1,FLICK_V2,FLICK_V3,0
+ PRODUCTVERSION FLICK_V1,FLICK_V2,FLICK_V3,0
+ FILEOS 0x40004
+ FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "CompanyName", "Flick (open source)"
+      VALUE "FileDescription", "Flick"
+      VALUE "FileVersion", FLICK_VS
+      VALUE "InternalName", "Flick"
+      VALUE "LegalCopyright", "MIT licence"
+      VALUE "OriginalFilename", "Flick.exe"
+      VALUE "ProductName", "Flick"
+      VALUE "ProductVersion", FLICK_VS
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

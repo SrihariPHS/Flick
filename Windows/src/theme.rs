@@ -1,0 +1,179 @@
+//! Light and dark, accent, reduced motion, transparency and contrast, as Windows reports them.
+//! Colours follow the Mac's glass surface: a faint cool tint over a real backdrop blur.
+
+use windows::core::BOOL;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::{GetSysColor, SYS_COLOR_INDEX, COLOR_WINDOW, COLOR_WINDOWTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT};
+use windows::Win32::System::Registry::*;
+use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use crate::util::{pcw, wide};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rgba(pub f32, pub f32, pub f32, pub f32);
+
+impl Rgba {
+    pub const fn hex(v: u32, a: f32) -> Rgba {
+        Rgba(((v >> 16) & 255) as f32 / 255.0, ((v >> 8) & 255) as f32 / 255.0, (v & 255) as f32 / 255.0, a)
+    }
+    pub fn alpha(self, a: f32) -> Rgba {
+        Rgba(self.0, self.1, self.2, self.3 * a)
+    }
+    pub fn mix(self, o: Rgba, t: f32) -> Rgba {
+        Rgba(self.0 + (o.0 - self.0) * t, self.1 + (o.1 - self.1) * t, self.2 + (o.2 - self.2) * t, self.3 + (o.3 - self.3) * t)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Theme {
+    pub dark: bool,
+    pub reduced_motion: bool,
+    /// Transparency effects off, or high contrast: draw solid surfaces.
+    pub solid: bool,
+    pub high_contrast: bool,
+    pub accent: Rgba,
+    /// The accent as text or fill on the glass, light or dark as the theme needs.
+    pub signal: Rgba,
+    pub on_accent: Rgba,
+    pub text: Rgba,
+    pub secondary: Rgba,
+    pub tint: Rgba,
+    pub solid_fill: Rgba,
+    pub stroke: Rgba,
+    pub hover: Rgba,
+    pub field: Rgba,
+    pub warning: Rgba,
+    pub danger: Rgba,
+    pub on_danger: Rgba,
+}
+
+fn dword(key: &str, value: &str) -> Option<u32> {
+    let k = wide(key);
+    let v = wide(value);
+    let mut data = 0u32;
+    let mut size = 4u32;
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, pcw(&k), pcw(&v), RRF_RT_REG_DWORD, None, Some(&mut data as *mut u32 as _), Some(&mut size)) };
+    (r == ERROR_SUCCESS).then_some(data)
+}
+
+fn binary(key: &str, value: &str) -> Option<Vec<u8>> {
+    let k = wide(key);
+    let v = wide(value);
+    let mut buf = vec![0u8; 64];
+    let mut size = buf.len() as u32;
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, pcw(&k), pcw(&v), RRF_RT_REG_BINARY, None, Some(buf.as_mut_ptr() as _), Some(&mut size)) };
+    (r == ERROR_SUCCESS).then(|| {
+        buf.truncate(size as usize);
+        buf
+    })
+}
+
+pub fn reduced_motion() -> bool {
+    let mut on = BOOL(1);
+    unsafe {
+        let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut BOOL as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+    }
+    std::env::var("FLICK_REDUCED_MOTION").is_ok() || !on.as_bool()
+}
+
+fn high_contrast() -> bool {
+    let mut hc = HIGHCONTRASTW { cbSize: std::mem::size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
+    unsafe {
+        let _ = SystemParametersInfoW(SPI_GETHIGHCONTRAST, hc.cbSize, Some(&mut hc as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+    }
+    hc.dwFlags.contains(HCF_HIGHCONTRASTON)
+}
+
+impl Theme {
+    pub fn current() -> Theme {
+        const PERSONALIZE: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+        let dark = match std::env::var("FLICK_THEME").as_deref() {
+            Ok("dark") => true,
+            Ok("light") => false,
+            _ => dword(PERSONALIZE, "AppsUseLightTheme") == Some(0),
+        };
+        let transparency = dword(PERSONALIZE, "EnableTransparency").unwrap_or(1) != 0;
+        let hc = high_contrast();
+        // AccentPalette holds eight RGBA swatches from lightest to darkest. Windows' own
+        // controls use Light 2 on dark and Dark 1 on light.
+        let palette = binary("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent", "AccentPalette");
+        let swatch = |i: usize, fallback: u32| {
+            palette.as_ref().filter(|p| p.len() >= 32).map(|p| Rgba(p[i * 4] as f32 / 255.0, p[i * 4 + 1] as f32 / 255.0, p[i * 4 + 2] as f32 / 255.0, 1.0)).unwrap_or(Rgba::hex(fallback, 1.0))
+        };
+        let accent = swatch(3, 0x0078D4);
+        let signal = if dark { swatch(1, 0x99EBFF) } else { swatch(4, 0x005FB8) };
+        let mut t = if dark {
+            Theme {
+                dark, reduced_motion: reduced_motion(), solid: !transparency || hc, high_contrast: hc, accent, signal,
+                on_accent: Rgba::hex(0x000000, 1.0), text: Rgba::hex(0xFFFFFF, 1.0), secondary: Rgba::hex(0xFFFFFF, 0.72),
+                // The Mac's dark tint, rgb(0.18, 0.24, 0.29), over the blur.
+                tint: Rgba(0.13, 0.17, 0.21, 0.62), solid_fill: Rgba::hex(0x202020, 1.0), stroke: Rgba::hex(0xFFFFFF, 0.14),
+                hover: Rgba::hex(0xFFFFFF, 0.10), field: Rgba::hex(0xFFFFFF, 0.06), warning: Rgba::hex(0xFCB040, 1.0),
+                danger: Rgba::hex(0xE81123, 1.0), on_danger: Rgba::hex(0xFFFFFF, 1.0),
+            }
+        } else {
+            Theme {
+                dark, reduced_motion: reduced_motion(), solid: !transparency || hc, high_contrast: hc, accent, signal,
+                on_accent: Rgba::hex(0xFFFFFF, 1.0), text: Rgba::hex(0x000000, 0.9), secondary: Rgba::hex(0x000000, 0.62),
+                // The Mac's light tint, rgb(0.94, 0.98, 1).
+                tint: Rgba(0.95, 0.975, 1.0, 0.58), solid_fill: Rgba::hex(0xF3F3F3, 1.0), stroke: Rgba::hex(0x000000, 0.10),
+                hover: Rgba::hex(0x000000, 0.07), field: Rgba::hex(0x000000, 0.045), warning: Rgba::hex(0xC25700, 1.0),
+                danger: Rgba::hex(0xC42B1C, 1.0), on_danger: Rgba::hex(0xFFFFFF, 1.0),
+            }
+        };
+        if hc {
+            let sys = |i: SYS_COLOR_INDEX| {
+                let c = unsafe { GetSysColor(i) };
+                Rgba((c & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, ((c >> 16) & 255) as f32 / 255.0, 1.0)
+            };
+            t.solid_fill = sys(COLOR_WINDOW);
+            t.text = sys(COLOR_WINDOWTEXT);
+            t.secondary = sys(COLOR_WINDOWTEXT);
+            t.stroke = sys(COLOR_WINDOWTEXT);
+            t.signal = sys(COLOR_HIGHLIGHT);
+            t.accent = t.signal;
+            t.on_accent = sys(COLOR_HIGHLIGHTTEXT);
+            t.hover = sys(COLOR_HIGHLIGHT).alpha(0.35);
+            t.field = sys(COLOR_WINDOW);
+        }
+        t
+    }
+    pub fn surface(&self) -> Rgba {
+        if self.solid { self.solid_fill } else { self.tint }
+    }
+}
+
+pub fn font_exists(name: &str) -> bool {
+    use windows::Win32::Graphics::Gdi::*;
+    unsafe extern "system" fn found(_: *const LOGFONTW, _: *const TEXTMETRICW, _: u32, l: LPARAM) -> i32 {
+        *(l.0 as *mut bool) = true;
+        0
+    }
+    let mut lf = LOGFONTW::default();
+    for (i, c) in name.encode_utf16().take(31).enumerate() {
+        lf.lfFaceName[i] = c;
+    }
+    let mut hit = false;
+    unsafe {
+        let dc = GetDC(None);
+        EnumFontFamiliesExW(dc, &lf, Some(found), LPARAM(&mut hit as *mut bool as isize), 0);
+        ReleaseDC(None, dc);
+    }
+    hit
+}
+
+/// Segoe UI Variable on Windows 11, Segoe UI before it.
+pub fn text_font() -> &'static str {
+    static F: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    F.get_or_init(|| if font_exists("Segoe UI Variable Text") { "Segoe UI Variable Text" } else { "Segoe UI" })
+}
+pub fn display_font() -> &'static str {
+    static F: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    F.get_or_init(|| if font_exists("Segoe UI Variable Display") { "Segoe UI Variable Display" } else { "Segoe UI" })
+}
+/// Segoe Fluent Icons on Windows 11, Segoe MDL2 Assets on Windows 10.
+pub fn icon_font() -> &'static str {
+    static F: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    F.get_or_init(|| if font_exists("Segoe Fluent Icons") { "Segoe Fluent Icons" } else { "Segoe MDL2 Assets" })
+}

@@ -1,0 +1,101 @@
+//! Flick for Windows. A native port of the Mac app: Rust on raw Win32, drawn with
+//! Direct2D and DirectWrite through the Windows compositor, with real backdrop blur.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+#![recursion_limit = "512"]
+
+mod agent;
+mod editor;
+mod fake;
+mod outcome;
+mod prompts;
+mod safety;
+mod settings;
+mod state;
+mod text;
+
+#[cfg(windows)]
+mod app;
+#[cfg(windows)]
+mod codex;
+#[cfg(windows)]
+mod composer;
+#[cfg(windows)]
+mod desktop;
+#[cfg(windows)]
+mod gfx;
+#[cfg(windows)]
+mod install;
+#[cfg(windows)]
+mod nook;
+#[cfg(windows)]
+mod pill;
+#[cfg(windows)]
+mod theme;
+#[cfg(windows)]
+mod ui;
+#[cfg(windows)]
+mod util;
+#[cfg(windows)]
+mod voice;
+
+#[cfg(not(windows))]
+mod paths {
+    pub fn data_dir() -> std::path::PathBuf {
+        let d = std::env::temp_dir().join("flick-test");
+        let _ = std::fs::create_dir_all(&d);
+        d
+    }
+}
+#[cfg(windows)]
+mod paths {
+    pub use crate::util::data_dir;
+}
+
+#[cfg(not(windows))]
+fn main() {
+    if std::env::args().any(|a| a == "--fake-codex") {
+        fake::serve(std::io::BufReader::new(std::io::stdin()), std::io::stdout());
+        return;
+    }
+    eprintln!("Flick for Windows only runs on Windows. Run `cargo test` here for the shared logic.");
+}
+
+#[cfg(windows)]
+fn main() {
+    let has = |flag: &str| std::env::args().any(|a| a == flag);
+    if has("--fake-codex") {
+        fake::serve(std::io::BufReader::new(std::io::stdin()), std::io::stdout());
+        return;
+    }
+    if has("--version") {
+        println!("Flick {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    if has("--nook-probe") {
+        std::process::exit(nook::probe());
+    }
+    if has("--uninstall") {
+        std::process::exit(install::uninstall(has("--quiet")));
+    }
+    let portable = has("--portable") || std::env::var("FLICK_PORTABLE").is_ok();
+    if !portable && !install::is_installed_copy() {
+        std::process::exit(install::install(has("--quiet")));
+    }
+    // One Flick per user session. A second launch opens the composer of the first.
+    unsafe {
+        use windows::core::w;
+        use windows::Win32::Foundation::*;
+        use windows::Win32::System::Threading::CreateMutexW;
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        let m = CreateMutexW(None, true, w!("Local\\Flick.SingleInstance.v1"));
+        if m.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS {
+            if let Ok(h) = FindWindowW(w!("Flick.Host"), None) {
+                let _ = PostMessageW(Some(h), app::WM_SHOW_COMPOSER, WPARAM(0), LPARAM(0));
+            }
+            return;
+        }
+        std::mem::forget(m);
+    }
+    util::log(&format!("Flick {} starting", env!("CARGO_PKG_VERSION")));
+    std::process::exit(app::run());
+}

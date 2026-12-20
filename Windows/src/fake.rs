@@ -1,0 +1,219 @@
+//! A stand-in for `codex app-server`, for automated checks where no real provider can
+//! sign in. It speaks the same JSON-RPC and follows short scripts chosen by the request:
+//!
+//! * "notepad": opens Notepad, types "Hello from Flick", reads it back, reports done.
+//! * "send": asks to press Send, which Flick must hold for approval.
+//! * "slowly": streams for about 20 seconds, so Stop and Pause can be tried.
+//! * anything else: a plain text answer with no tools.
+//!
+//! Started with `Flick.exe --fake-codex`, or in-process by the tests.
+
+use std::io::{BufRead, Write};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+struct Fake<W: Write> {
+    out: W,
+    lines: Receiver<Option<String>>,
+    next: u64,
+    threads: u64,
+    judges: Vec<String>,
+}
+
+enum Wait {
+    Reply(Value),
+    Interrupted,
+    Closed,
+}
+
+pub fn serve<R: BufRead + Send + 'static, W: Write>(input: R, out: W) {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        for line in input.lines() {
+            match line {
+                Ok(l) => {
+                    if tx.send(Some(l)).is_err() {
+                        return;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = tx.send(None);
+    });
+    let mut f = Fake { out, lines: rx, next: 1000, threads: 0, judges: vec![] };
+    f.run();
+}
+
+impl<W: Write> Fake<W> {
+    fn send(&mut self, v: Value) {
+        let _ = writeln!(self.out, "{v}");
+        let _ = self.out.flush();
+    }
+    fn notify(&mut self, method: &str, params: Value) {
+        self.send(json!({"method": method, "params": params}));
+    }
+
+    fn run(&mut self) {
+        while let Ok(Some(line)) = self.lines.recv() {
+            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            self.handle(v, None);
+        }
+    }
+
+    /// Handles a message that arrives outside a script. Returns true for an interrupt of `turn`.
+    fn handle(&mut self, v: Value, turn: Option<&str>) -> bool {
+        let id = v.get("id").cloned();
+        match v["method"].as_str().unwrap_or("") {
+            "initialize" => self.send(json!({"id": id, "result": {"userAgent": "flick-fake/1"}})),
+            "thread/start" => {
+                self.threads += 1;
+                let tid = format!("thread-{}", self.threads);
+                if v["params"]["baseInstructions"].as_str().unwrap_or("").contains("independent evaluator") {
+                    self.judges.push(tid.clone());
+                }
+                self.send(json!({"id": id, "result": {"thread": {"id": tid}}}));
+            }
+            "turn/start" => {
+                let thread = v["params"]["threadId"].as_str().unwrap_or("").to_string();
+                let text = v["params"]["input"][0]["text"].as_str().unwrap_or("").to_string();
+                self.next += 1;
+                let tid = format!("turn-{}", self.next);
+                self.send(json!({"id": id, "result": {"turn": {"id": tid}}}));
+                self.notify("turn/started", json!({"threadId": thread, "turn": {"id": tid}}));
+                self.script(&thread, &tid, &text);
+            }
+            "turn/steer" => self.send(json!({"id": id, "result": {"turnId": v["params"]["expectedTurnId"]}})),
+            "turn/interrupt" => {
+                self.send(json!({"id": id, "result": {}}));
+                if let Some(t) = turn {
+                    if v["params"]["turnId"].as_str() == Some(t) {
+                        return true;
+                    }
+                }
+            }
+            _ => {
+                if id.is_some() && v.get("method").is_some() {
+                    self.send(json!({"id": id, "result": {}}));
+                }
+            }
+        }
+        false
+    }
+
+    fn wait_reply(&mut self, call: u64, turn: &str) -> Wait {
+        loop {
+            match self.lines.recv() {
+                Ok(Some(line)) => {
+                    let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                    if v.get("method").is_none() && v["id"].as_u64() == Some(call) {
+                        return Wait::Reply(v);
+                    }
+                    if self.handle(v, Some(turn)) {
+                        return Wait::Interrupted;
+                    }
+                }
+                _ => return Wait::Closed,
+            }
+        }
+    }
+
+    /// Lets other messages through for `ms`, as a model would while thinking.
+    fn pause(&mut self, ms: u64, turn: &str) -> bool {
+        let end = Instant::now() + Duration::from_millis(ms);
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            match self.lines.recv_timeout(left) {
+                Ok(Some(line)) => {
+                    if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                        if self.handle(v, Some(turn)) {
+                            return true;
+                        }
+                    }
+                }
+                Ok(None) => return true,
+                Err(RecvTimeoutError::Timeout) => return false,
+                Err(RecvTimeoutError::Disconnected) => return true,
+            }
+        }
+    }
+
+    fn tool(&mut self, thread: &str, turn: &str, name: &str, args: Value) -> Option<(bool, String)> {
+        self.next += 1;
+        let call = self.next;
+        self.send(json!({"id": call, "method": "item/tool/call", "params": {"threadId": thread, "turnId": turn, "callId": format!("call-{call}"), "tool": format!("flick_pc_{name}"), "arguments": args}}));
+        match self.wait_reply(call, turn) {
+            Wait::Reply(v) => {
+                let ok = v["result"]["success"].as_bool().unwrap_or(false);
+                let text = v["result"]["contentItems"].as_array().map(|a| a.iter().filter_map(|i| i["text"].as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+                Some((ok, text))
+            }
+            _ => None,
+        }
+    }
+
+    fn say(&mut self, thread: &str, turn: &str, result: Value) {
+        let text = result.to_string();
+        self.notify("item/started", json!({"threadId": thread, "turnId": turn, "item": {"type": "agentMessage", "id": "m1"}}));
+        for chunk in text.as_bytes().chunks(24) {
+            self.notify("item/agentMessage/delta", json!({"threadId": thread, "turnId": turn, "delta": String::from_utf8_lossy(chunk)}));
+        }
+        self.notify("item/completed", json!({"threadId": thread, "turnId": turn, "item": {"type": "agentMessage", "id": "m1", "text": text}}));
+        self.complete(thread, turn, "completed");
+    }
+
+    fn complete(&mut self, thread: &str, turn: &str, status: &str) {
+        self.notify("turn/completed", json!({"threadId": thread, "turn": {"id": turn, "status": status}}));
+    }
+
+    fn script(&mut self, thread: &str, turn: &str, text: &str) {
+        if self.judges.iter().any(|j| j == thread) {
+            let verdict = if text.contains("Hello from Flick") { "complete" } else { "uncertain" };
+            self.say(thread, turn, json!({"verdict": verdict, "evidence": "fake check", "remaining": ""}));
+            return;
+        }
+        let request = text.rsplit("CURRENT USER REQUEST (takes priority): ").next().unwrap_or(text).to_lowercase();
+        let interrupted = |f: &mut Self| {
+            f.complete(thread, turn, "interrupted");
+        };
+        if self.pause(300, turn) {
+            return interrupted(self);
+        }
+        if request.contains("notepad") {
+            let Some((ok, _)) = self.tool(thread, turn, "open", json!({"app": "Notepad"})) else { return interrupted(self) };
+            if !ok {
+                return self.say(thread, turn, json!({"result": "blocked", "reply": "I couldn't open Notepad.", "quote": "", "goal": "type hello in Notepad"}));
+            }
+            let Some((ok, _)) = self.tool(thread, turn, "act", json!({"app": "Notepad", "steps": [{"wait": 300}, {"type": "Hello from Flick"}]})) else { return interrupted(self) };
+            if !ok {
+                return self.say(thread, turn, json!({"result": "blocked", "reply": "Typing into Notepad failed.", "quote": "", "goal": "type hello in Notepad"}));
+            }
+            let Some((_, seen)) = self.tool(thread, turn, "state", json!({"app": "Notepad", "find": "Hello"})) else { return interrupted(self) };
+            let quote = if seen.contains("Hello from Flick") { "Hello from Flick" } else { "" };
+            return self.say(thread, turn, json!({"result": "done", "reply": "Opened Notepad and typed “Hello from Flick”.", "quote": quote, "goal": "type hello in Notepad"}));
+        }
+        if request.contains("send") {
+            let Some((ok, said)) = self.tool(thread, turn, "act", json!({"app": "Notepad", "steps": [{"click": "Send"}]})) else { return interrupted(self) };
+            let reply = if ok { json!({"result": "done", "reply": "Pressed Send.", "quote": "", "goal": "send"}) }
+                else if said.to_lowercase().contains("denied") { json!({"result": "blocked", "reply": "I stopped before sending, as you asked.", "quote": "", "goal": "send"}) }
+                else { json!({"result": "blocked", "reply": "There is no Send button here.", "quote": "", "goal": "send"}) };
+            return self.say(thread, turn, reply);
+        }
+        if request.contains("slowly") {
+            self.notify("item/started", json!({"threadId": thread, "turnId": turn, "item": {"type": "agentMessage", "id": "m0", "phase": "commentary"}}));
+            for _ in 0..40 {
+                if self.pause(500, turn) {
+                    return interrupted(self);
+                }
+            }
+            return self.say(thread, turn, json!({"result": "done", "reply": "Counted slowly to forty.", "quote": "", "goal": "count"}));
+        }
+        let short = request.lines().next().unwrap_or("").trim().to_string();
+        self.say(thread, turn, json!({"result": "done", "reply": format!("This is Flick's test agent. You asked: {short}"), "quote": "", "goal": "answer"}));
+    }
+}

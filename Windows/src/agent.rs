@@ -1,0 +1,874 @@
+//! One Codex app-server session, as the Mac's `bridge.py` runs it, minus the Mac-only lanes.
+//!
+//! Flick offers its PC controls to Codex as dynamic tools and runs every call itself, so
+//! each step passes Flick's safety rules first. Consequential steps always wait for the
+//! person. Every reply is checked against what Flick saw before it is called done.
+//!
+//! The session is plain message passing over a writer and a channel, so the same code runs
+//! against the real Codex, the fake server used on CI, and the unit tests on any OS.
+
+use std::collections::HashMap;
+use std::io::Write;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
+
+use regex::Regex;
+use serde_json::{json, Value};
+
+use crate::outcome;
+use crate::prompts::{self, TOOL_PREFIX};
+use crate::safety::{self, Seen};
+use crate::settings::LEVELS;
+use crate::state::Access;
+
+/// What the session tells the UI.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    Ready,
+    Unavailable(String),
+    Status(String),
+    Steerable(bool),
+    Operation { label: String, ok: bool, mutating: bool },
+    Focus(String),
+    Ask(Access),
+    ClearAccess,
+    Remember(String),
+    Steered,
+    Rejected(String),
+    Delta,
+    Done { outcome: String, reply: String, goal: String },
+    Failed(String),
+}
+
+/// What the UI asks of the session.
+#[derive(Debug, Clone)]
+pub enum Command {
+    Submit(Request),
+    Steer { text: String, voice: bool },
+    Stop,
+    Answer { key: String, allow: bool },
+    Hearing(bool),
+    Configure { model: String, fast: bool, effort: usize },
+    Quit,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Request {
+    pub text: String,
+    pub focus: String,
+    pub background: bool,
+    pub voice: bool,
+    pub history: String,
+    pub auto_access: bool,
+    pub approved: Vec<String>,
+    pub private: bool,
+    /// What the window in front showed before anything ran, for verification.
+    pub before: String,
+}
+
+/// Everything that reaches the session's loop.
+pub enum Input {
+    Ui(Command),
+    Server(Option<String>),
+    ToolDone { rpc: Value, native: String, result: Value, labels: Vec<(String, String)> },
+}
+
+/// Runs PC tools off the session thread and posts `Input::ToolDone` when finished.
+pub trait Tools: Send {
+    fn run(&self, rpc: Value, native: String, args: Value, background: bool, done: Sender<Input>);
+    /// What is under a screen point, for judging a click by where it lands.
+    fn point(&self, x: i64, y: i64) -> Option<(String, String)>;
+}
+
+struct Pending {
+    rpc: Value,
+    native: String,
+    args: Value,
+    access: Access,
+}
+
+#[derive(Default)]
+struct Job {
+    request: Request,
+    thread: Option<String>,
+    turn: Option<String>,
+    answer: String,
+    commentary: bool,
+    used_tools: bool,
+    mutated: bool,
+    observations: Vec<String>,
+    pressed: Vec<String>,
+    seen: Seen,
+    points: HashMap<String, (String, String)>,
+    pending: Option<Pending>,
+    running_tool: bool,
+    held: Vec<(Value, String, Value)>,
+    nudged: bool,
+    reconnects: u32,
+    judging: Option<(outcome::Turn, &'static str)>,
+    judge_thread: Option<String>,
+    stopped: bool,
+    allowed_once: Vec<String>,
+    approved: Vec<String>,
+}
+
+pub struct Session<W: Write> {
+    out: W,
+    emit: Box<dyn Fn(Event) + Send>,
+    tools: Box<dyn Tools>,
+    me: Sender<Input>,
+    next_id: u64,
+    waiting: HashMap<u64, &'static str>,
+    model: String,
+    fast: bool,
+    effort: usize,
+    job: Option<Job>,
+    ready: bool,
+    hearing: bool,
+    hearing_since: Option<Instant>,
+    access_serial: u64,
+    minimal: bool,
+}
+
+fn dropped(reason: &str) -> bool {
+    Regex::new(r"(?i)disconnect|connection|network|stream|websocket|timed? ?out|timeout|unreachable|overloaded|temporar|\b50[234]\b")
+        .unwrap()
+        .is_match(reason)
+}
+
+impl<W: Write> Session<W> {
+    pub fn new(out: W, emit: Box<dyn Fn(Event) + Send>, tools: Box<dyn Tools>, me: Sender<Input>, model: String, fast: bool, effort: usize) -> Self {
+        Session { out, emit, tools, me, next_id: 10, waiting: HashMap::new(), model, fast, effort, job: None, ready: false, hearing: false,
+            hearing_since: None, access_serial: 0, minimal: false }
+    }
+
+    fn send(&mut self, method: &str, params: Value, purpose: Option<&'static str>) {
+        let mut msg = json!({"method": method, "params": params});
+        if let Some(p) = purpose {
+            self.next_id += 1;
+            msg["id"] = json!(self.next_id);
+            self.waiting.insert(self.next_id, p);
+        }
+        let _ = writeln!(self.out, "{msg}");
+        let _ = self.out.flush();
+    }
+    fn reply(&mut self, id: &Value, result: Value) {
+        let _ = writeln!(self.out, "{}", json!({"id": id, "result": result}));
+        let _ = self.out.flush();
+    }
+    fn reply_error(&mut self, id: &Value, message: &str) {
+        let _ = writeln!(self.out, "{}", json!({"id": id, "error": {"code": -32601, "message": message}}));
+        let _ = self.out.flush();
+    }
+    fn tool_text(&mut self, id: &Value, ok: bool, text: &str) {
+        self.reply(id, json!({"success": ok, "contentItems": [{"type": "inputText", "text": text}]}));
+    }
+
+    /// The loop. Returns when the server closes or the UI quits.
+    pub fn run(&mut self, inbox: Receiver<Input>) {
+        self.send("initialize", json!({"capabilities": {"experimentalApi": true}, "clientInfo": {"name": "flick", "title": "Flick", "version": env!("CARGO_PKG_VERSION")}}), Some("init"));
+        loop {
+            let timeout = if self.hearing { Duration::from_millis(400) } else { Duration::from_secs(3600) };
+            match inbox.recv_timeout(timeout) {
+                Ok(Input::Ui(Command::Quit)) => return,
+                Ok(Input::Ui(c)) => self.command(c),
+                Ok(Input::Server(Some(line))) => {
+                    if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                        self.server(v);
+                    }
+                }
+                Ok(Input::Server(None)) => {
+                    let had = self.job.is_some();
+                    self.job = None;
+                    self.ready = false;
+                    if had {
+                        (self.emit)(Event::Failed("Codex stopped unexpectedly. Nothing more will run. Check the current state.".into()));
+                    }
+                    (self.emit)(Event::Unavailable("Codex stopped. Flick will reconnect on your next request.".into()));
+                    return;
+                }
+                Ok(Input::ToolDone { rpc, native, result, labels }) => self.tool_done(rpc, native, result, labels),
+                Err(RecvTimeoutError::Timeout) => self.release_held(),
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
+
+    fn options(&self, judge: bool) -> Value {
+        let mut o = json!({"ephemeral": true, "sandbox": "read-only", "approvalPolicy": "on-request"});
+        if !self.model.is_empty() {
+            o["model"] = json!(self.model);
+        }
+        if self.fast {
+            o["serviceTier"] = json!("priority");
+        }
+        if judge {
+            o["baseInstructions"] = json!(prompts::JUDGE_BASE);
+            o["developerInstructions"] = json!(prompts::JUDGE);
+            o["dynamicTools"] = json!([]);
+        } else {
+            o["baseInstructions"] = json!(prompts::BASE);
+            o["developerInstructions"] = json!(format!("{} {}", prompts::RULES, prompts::CONTRACT));
+            o["dynamicTools"] = prompts::tools();
+        }
+        if !self.minimal {
+            o["config"] = prompts::lean_config();
+            o["environments"] = json!([]);
+            o["selectedCapabilityRoots"] = json!([]);
+            o["multiAgentMode"] = json!({"custom": "Never delegate."});
+            o["useSearchMcp"] = json!(false);
+        }
+        o
+    }
+
+    fn command(&mut self, c: Command) {
+        match c {
+            Command::Submit(r) => {
+                if !self.ready {
+                    (self.emit)(Event::Failed("Codex isn't connected yet.".into()));
+                    return;
+                }
+                if self.job.is_some() {
+                    (self.emit)(Event::Rejected("A request is already running.".into()));
+                    return;
+                }
+                let approved = r.approved.clone();
+                self.job = Some(Job { request: r, approved, ..Default::default() });
+                (self.emit)(Event::Status("Thinking".into()));
+                let o = self.options(false);
+                self.send("thread/start", o, Some("thread"));
+            }
+            Command::Steer { text, voice } => self.steer(text, voice),
+            Command::Stop => self.stop(),
+            Command::Answer { key, allow } => self.answer(key, allow),
+            Command::Hearing(on) => {
+                self.hearing = on;
+                self.hearing_since = on.then(Instant::now);
+                if !on {
+                    self.release_held();
+                }
+            }
+            Command::Configure { model, fast, effort } => {
+                self.model = model;
+                self.fast = fast;
+                self.effort = effort.min(4);
+            }
+            Command::Quit => {}
+        }
+    }
+
+    fn start_turn(&mut self, text: String, schema: Value, purpose: &'static str) {
+        let Some(job) = &self.job else { return };
+        let thread = if purpose == "judge" { job.judge_thread.clone() } else { job.thread.clone() };
+        let Some(thread) = thread else { return };
+        let params = json!({"threadId": thread, "input": [{"type": "text", "text": text, "text_elements": []}],
+                             "effort": LEVELS[if purpose == "judge" { 0 } else { self.effort }], "outputSchema": schema});
+        if let Some(j) = &mut self.job {
+            j.answer.clear();
+            j.turn = Some("starting".into());
+        }
+        self.send("turn/start", params, Some(purpose));
+    }
+
+    fn steer(&mut self, text: String, voice: bool) {
+        let Some(job) = &mut self.job else {
+            (self.emit)(Event::Rejected("That request has ended. Send it as a new one.".into()));
+            return;
+        };
+        // A correction invalidates an outstanding approval.
+        if let Some(p) = job.pending.take() {
+            let id = p.rpc.clone();
+            (self.emit)(Event::ClearAccess);
+            self.tool_text(&id, false, "Cancelled by a user update. Reassess before acting.");
+        }
+        let Some(job) = &mut self.job else { return };
+        job.request.text.push_str("\nUpdate: ");
+        job.request.text.push_str(&text);
+        let (Some(thread), Some(turn)) = (job.thread.clone(), job.turn.clone()) else {
+            (self.emit)(Event::Rejected("That request has ended. Send it as a new one.".into()));
+            return;
+        };
+        if turn == "starting" || job.judging.is_some() {
+            (self.emit)(Event::Rejected("That request is finishing. Send it as a new one.".into()));
+            return;
+        }
+        let body = if voice {
+            format!("Live spoken continuation. Integrate with the current goal, respect corrections, preserve completed steps and do not repeat actions. Keep the required final JSON format.\n{text}")
+        } else {
+            format!("User update: {text}")
+        };
+        self.send("turn/steer", json!({"threadId": thread, "expectedTurnId": turn, "input": [{"type": "text", "text": body, "text_elements": []}]}), Some("steer"));
+    }
+
+    fn stop(&mut self) {
+        let Some(job) = &mut self.job else { return };
+        job.stopped = true;
+        let pending = job.pending.take();
+        let held: Vec<_> = job.held.drain(..).collect();
+        let (thread, turn) = (job.thread.clone(), job.turn.clone());
+        if pending.is_some() {
+            (self.emit)(Event::ClearAccess);
+        }
+        if let Some(p) = pending {
+            self.tool_text(&p.rpc, false, "Stopped by the user. Do nothing more.");
+        }
+        for (rpc, _, _) in held {
+            self.tool_text(&rpc, false, "Stopped by the user. Do nothing more.");
+        }
+        match (thread, turn) {
+            (Some(th), Some(t)) if t != "starting" => self.send("turn/interrupt", json!({"threadId": th, "turnId": t}), Some("interrupt")),
+            _ => {}
+        }
+        self.job = None;
+        (self.emit)(Event::Done { outcome: "stopped".into(), reply: "Stopped. Check the current state before continuing.".into(), goal: String::new() });
+    }
+
+    fn answer(&mut self, key: String, allow: bool) {
+        let Some(job) = &mut self.job else { return };
+        let Some(p) = job.pending.take_if(|p| p.access.key == key) else { return };
+        (self.emit)(Event::ClearAccess);
+        if !allow {
+            let target = if p.access.confirm { format!("Stopped before “{}”. That step did not run.", p.access.message.trim_end_matches('?')) } else { "Access was denied. Stop and report.".into() };
+            self.tool_text(&p.rpc, false, &format!("{target} The user denied it. Do not try another way to do the same step."));
+            return;
+        }
+        if let Some(scope) = &p.access.scope {
+            job.approved.push(scope.clone());
+            if !job.request.private {
+                (self.emit)(Event::Remember(scope.clone()));
+            }
+        }
+        if p.access.confirm {
+            job.allowed_once.push(p.access.message.clone());
+        }
+        let background = job.request.background;
+        self.dispatch(p.rpc, p.native, p.args, background);
+    }
+
+    fn dispatch(&mut self, rpc: Value, native: String, args: Value, background: bool) {
+        if let Some(j) = &mut self.job {
+            j.running_tool = true;
+        }
+        (self.emit)(Event::Status(prompts::action_label(&native, &args).into()));
+        self.tools.run(rpc, native, args, background, self.me.clone());
+    }
+
+    fn release_held(&mut self) {
+        // The next step waits while the person is speaking, for at most four seconds.
+        if self.hearing && self.hearing_since.is_some_and(|t| t.elapsed() < Duration::from_secs(4)) {
+            return;
+        }
+        let Some(job) = &mut self.job else { return };
+        let held: Vec<_> = job.held.drain(..).collect();
+        for (rpc, tool, args) in held {
+            self.tool_call(rpc, tool, args);
+        }
+    }
+
+    fn tool_call(&mut self, rpc: Value, tool: String, mut args: Value) {
+        let Some(job) = &self.job else {
+            self.reply_error(&rpc, "No request is running.");
+            return;
+        };
+        if job.stopped || job.judging.is_some() {
+            self.tool_text(&rpc, false, "Stopped. Do nothing more.");
+            return;
+        }
+        let Some(native) = tool.strip_prefix(TOOL_PREFIX).map(str::to_string) else {
+            self.reply_error(&rpc, "Tool unavailable in this context");
+            return;
+        };
+        if !["apps", "state", "act", "screenshot", "open"].contains(&native.as_str()) {
+            self.reply_error(&rpc, "Tool unavailable in this context");
+            return;
+        }
+        if self.hearing {
+            if let Some(j) = &mut self.job {
+                j.held.push((rpc, tool, args));
+            }
+            return;
+        }
+        let app = args.get("app").and_then(|a| a.as_str()).unwrap_or("").trim().to_string();
+        let steps = args.get("steps").and_then(|s| s.as_array()).cloned().unwrap_or_default();
+        // Name what each screen point would press, so it is judged like any other click.
+        let mut under = Vec::new();
+        for step in &steps {
+            if let Some(Value::Array(p)) = step.get("click") {
+                if p.len() == 2 {
+                    let (x, y) = (p[0].as_f64().unwrap_or(0.0) as i64, p[1].as_f64().unwrap_or(0.0) as i64);
+                    if let Some(found) = self.tools.point(x, y) {
+                        under.push((format!("{x},{y}"), found));
+                    }
+                }
+            }
+        }
+        let Some(job) = &mut self.job else { return };
+        job.points.extend(under);
+        let words = job.request.text.clone();
+        let mut confirm = None;
+        if native == "act" {
+            let n = {
+                let consequential = |s: &Value| safety::consequence(&app, std::slice::from_ref(s), &job.seen, &job.points, &words).is_some();
+                safety::portion(&steps, consequential).min(steps.len())
+            };
+            if n < steps.len() {
+                args["steps"] = json!(steps[..n]);
+                args["_note"] = json!(format!("Only the first {n} of {} steps ran, because a step that needs the user's say-so, Enter or a selection runs alone. Send the rest again if they are still needed.", steps.len()));
+            }
+            confirm = safety::consequence(&app, &steps[..n], &job.seen, &job.points, &words);
+        }
+        let target = if app.is_empty() { "your PC".to_string() } else { app.clone() };
+        if let Some(label) = confirm {
+            let message = format!("{} in {}?", crate::text::clip(&label, 90), target);
+            if job.allowed_once.contains(&message) {
+                // That exact step already ran on an Allow. Never twice.
+                self.tool_text(&rpc, false, "That step was already allowed once and ran. Inspect its result without repeating it.");
+                return;
+            }
+            self.access_serial += 1;
+            let access = Access { key: format!("a{}", self.access_serial), message, confirm: true, scope: None,
+                unasked: safety::reach_label(&label) && !safety::sending(&words) };
+            job.pending = Some(Pending { rpc, native, args, access: access.clone() });
+            (self.emit)(Event::Ask(access));
+            return;
+        }
+        let scope = format!("{native}|{}", app.to_lowercase());
+        let needs = native != "apps" && !job.request.auto_access && !job.approved.iter().any(|s| *s == scope);
+        if needs {
+            self.access_serial += 1;
+            let verb = match native.as_str() {
+                "state" => format!("read {target}"),
+                "screenshot" if app.is_empty() => "see your screen".to_string(),
+                "screenshot" => format!("see {target}"),
+                "open" => format!("open {target}"),
+                _ => format!("use {target}"),
+            };
+            let access = Access { key: format!("a{}", self.access_serial), message: format!("Let Flick {verb}?"), confirm: false, scope: Some(scope), unasked: false };
+            job.pending = Some(Pending { rpc, native, args, access: access.clone() });
+            (self.emit)(Event::Ask(access));
+            return;
+        }
+        let background = job.request.background;
+        self.dispatch(rpc, native, args, background);
+    }
+
+    fn tool_done(&mut self, rpc: Value, native: String, mut result: Value, labels: Vec<(String, String)>) {
+        let Some(job) = &mut self.job else {
+            self.tool_text(&rpc, false, "Stopped. Do nothing more.");
+            return;
+        };
+        job.running_tool = false;
+        job.used_tools = true;
+        let ok = result["success"].as_bool().unwrap_or(false);
+        let text: String = result["contentItems"].as_array().map(|a| a.iter().filter_map(|i| i["text"].as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+        if !text.is_empty() {
+            job.seen.notice(&text);
+            job.observations.push(crate::text::clip(&text, 30000));
+            if job.observations.len() > 8 {
+                job.observations.remove(0);
+            }
+        }
+        let mutating = ok && (native == "act" || native == "open");
+        if mutating {
+            job.mutated = true;
+            job.pressed.extend(labels.iter().map(|(r, l)| format!("{r} \"{l}\"")));
+        }
+        (self.emit)(Event::Operation { label: prompts::action_label(&native, &Value::Null).into(), ok, mutating });
+        if job.stopped {
+            self.tool_text(&rpc, false, "Stopped by the user. Do nothing more.");
+            return;
+        }
+        if let Some(items) = result["contentItems"].as_array_mut() {
+            if items.is_empty() {
+                items.push(json!({"type": "inputText", "text": if ok { "done" } else { "failed" }}));
+            }
+        }
+        (self.emit)(Event::Status("Thinking".into()));
+        self.reply(&rpc, result);
+    }
+
+    fn server(&mut self, v: Value) {
+        let method = v.get("method").and_then(|m| m.as_str()).map(str::to_string);
+        let id = v.get("id").cloned();
+        match (id, method) {
+            (Some(id), None) => self.response(id, v),
+            (Some(id), Some(m)) => {
+                if m == "item/tool/call" {
+                    let p = &v["params"];
+                    let ours = self.job.as_ref().is_some_and(|j| j.thread.as_deref() == p["threadId"].as_str());
+                    if !ours {
+                        self.reply_error(&id, "Tool unavailable in this context");
+                        return;
+                    }
+                    let tool = p["tool"].as_str().unwrap_or("").to_string();
+                    let args = if p["arguments"].is_object() { p["arguments"].clone() } else { json!({}) };
+                    self.tool_call(id, tool, args);
+                } else {
+                    // Shell and file approvals: Flick never runs code.
+                    self.reply_error(&id, "Approval unavailable. Flick never runs commands. Use the PC tools or ask in the reply.");
+                }
+            }
+            (None, Some(m)) => self.notification(&m, &v["params"]),
+            _ => {}
+        }
+    }
+
+    fn response(&mut self, id: Value, v: Value) {
+        let purpose = id.as_u64().and_then(|n| self.waiting.remove(&n));
+        let error = v.get("error").and_then(|e| e["message"].as_str()).map(str::to_string);
+        match purpose {
+            Some("init") => {
+                if let Some(e) = error {
+                    (self.emit)(Event::Unavailable(format!("Codex didn't start: {e}")));
+                    return;
+                }
+                self.send("initialized", json!({}), None);
+                self.ready = true;
+                (self.emit)(Event::Ready);
+            }
+            Some("thread") => {
+                if let Some(e) = error {
+                    if !self.minimal && e.to_lowercase().contains("unknown") {
+                        // An older Codex: retry with only the settings every version knows.
+                        self.minimal = true;
+                        let o = self.options(false);
+                        self.send("thread/start", o, Some("thread"));
+                        return;
+                    }
+                    self.job = None;
+                    (self.emit)(Event::Failed(format!("Codex couldn't start a conversation: {e}")));
+                    return;
+                }
+                let thread = v["result"]["thread"]["id"].as_str().map(str::to_string);
+                let Some(job) = &mut self.job else { return };
+                job.thread = thread;
+                let r = &job.request;
+                let text = prompts::request_prompt(&r.text, &r.focus, r.background, r.voice, &r.history);
+                self.start_turn(text, prompts::turn_schema(), "turn");
+            }
+            Some("judge_thread") => {
+                let thread = v["result"]["thread"]["id"].as_str().map(str::to_string);
+                let Some(job) = &mut self.job else { return };
+                if error.is_some() || thread.is_none() {
+                    self.finish_judged(None);
+                    return;
+                }
+                job.judge_thread = thread;
+                let data = json!({"request": job.request.text, "before_any_action": crate::text::clip(&job.request.before, 6000),
+                    "observations": job.observations.iter().rev().take(3).map(|o| crate::text::clip(o, 6000)).collect::<Vec<_>>(),
+                    "any_action_ran": job.mutated, "controls_pressed": job.pressed, "assistant_claim": job.judging.as_ref().map(|j| j.0.reply.clone())});
+                let text = format!("{}\n{}", prompts::JUDGE, data);
+                self.start_turn(text, prompts::check_schema(), "judge");
+            }
+            Some("turn") | Some("judge") => {
+                if let Some(e) = error {
+                    if purpose == Some("judge") {
+                        self.finish_judged(None);
+                        return;
+                    }
+                    self.job = None;
+                    (self.emit)(Event::Failed(format!("Codex refused the request: {e}")));
+                    return;
+                }
+                let turn = v["result"]["turn"]["id"].as_str().map(str::to_string);
+                if let Some(j) = &mut self.job {
+                    j.turn = turn;
+                }
+                if purpose == Some("turn") {
+                    (self.emit)(Event::Steerable(true));
+                }
+            }
+            Some("steer") => {
+                if let Some(e) = error {
+                    (self.emit)(Event::Rejected(e));
+                } else {
+                    (self.emit)(Event::Steered);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn notification(&mut self, m: &str, p: &Value) {
+        let Some(job) = &mut self.job else { return };
+        let judge = job.judging.is_some();
+        let thread_ok = p["threadId"].as_str().is_none_or(|t| Some(t) == if judge { job.judge_thread.as_deref() } else { job.thread.as_deref() });
+        if !thread_ok {
+            return;
+        }
+        match m {
+            "item/started" if p["item"]["type"] == "agentMessage" => {
+                job.answer.clear();
+                job.commentary = p["item"]["phase"] == "commentary";
+            }
+            "item/agentMessage/delta" if !job.commentary => {
+                if job.answer.is_empty() && !judge {
+                    (self.emit)(Event::Status("Replying".into()));
+                }
+                job.answer.push_str(p["delta"].as_str().unwrap_or(""));
+                (self.emit)(Event::Delta);
+            }
+            "item/completed" if p["item"]["type"] == "agentMessage" && p["item"]["phase"] != "commentary" => {
+                job.answer = p["item"]["text"].as_str().unwrap_or("").to_string();
+            }
+            "turn/completed" => {
+                let t = &p["turn"];
+                if t["id"].as_str().is_some() && job.turn.as_deref().is_some_and(|a| a != "starting" && Some(a) != t["id"].as_str()) {
+                    return;
+                }
+                job.turn = None;
+                let status = t["status"].as_str().unwrap_or("completed");
+                if judge {
+                    let parsed: Option<Value> = serde_json::from_str(job.answer.trim()).ok();
+                    self.finish_judged(parsed);
+                    return;
+                }
+                (self.emit)(Event::Steerable(false));
+                if status != "completed" {
+                    let reason = t["error"]["message"].as_str().unwrap_or("").to_string();
+                    if dropped(&reason) && job.reconnects < 3 {
+                        job.reconnects += 1;
+                        (self.emit)(Event::Status("Reconnecting".into()));
+                        std::thread::sleep(Duration::from_millis(500 << job.reconnects));
+                        self.start_turn("The connection dropped during this request. Read fresh state, then continue the same request from there. Never repeat a step that already took effect.".into(), prompts::turn_schema(), "turn");
+                        return;
+                    }
+                    self.job = None;
+                    (self.emit)(Event::Failed(if reason.is_empty() { "Request interrupted.".into() } else { reason }));
+                    return;
+                }
+                self.finish_turn();
+            }
+            _ => {}
+        }
+    }
+
+    fn finish_turn(&mut self) {
+        let Some(job) = &mut self.job else { return };
+        let turn = match outcome::parse(&job.answer) {
+            Ok(t) => t,
+            Err(e) => {
+                let mutated = job.mutated;
+                self.job = None;
+                (self.emit)(Event::Done { outcome: "partial".into(), reply: if mutated { format!("{e} Some steps ran, so check the result.") } else { e }, goal: String::new() });
+                return;
+            }
+        };
+        // A reply that claims PC work when no tool ran gets one chance to actually do it.
+        if turn.result == "done" && !job.used_tools && !job.nudged && !prompts::wants_answer(&job.request.text) && outcome::claims_action(&turn.reply) {
+            job.nudged = true;
+            self.start_turn("No PC tool ran in this request, so nothing on the PC has changed. Use the tools now to do it, or say what blocks you. Keep the final JSON format.".into(), prompts::turn_schema(), "turn");
+            return;
+        }
+        let settled = outcome::settle(&turn, job.mutated, job.used_tools, &job.request.before, &job.observations);
+        if settled == "reported" {
+            // A separate check on a fresh thread, with no tools, from observations only.
+            job.judging = Some((turn, settled));
+            (self.emit)(Event::Status("Checking the result".into()));
+            let o = self.options(true);
+            self.send("thread/start", o, Some("judge_thread"));
+            return;
+        }
+        let goal = turn.goal.clone();
+        self.job = None;
+        (self.emit)(Event::Done { outcome: settled.into(), reply: turn.reply, goal });
+    }
+
+    fn finish_judged(&mut self, verdict: Option<Value>) {
+        let Some(job) = self.job.take() else { return };
+        let Some((turn, fallback)) = job.judging else { return };
+        let outcome = match verdict.as_ref().and_then(|v| v["verdict"].as_str()) {
+            Some("complete") => "verified",
+            Some("incomplete") => "partial",
+            _ => fallback,
+        };
+        let mut reply = turn.reply;
+        if outcome == "partial" {
+            if let Some(r) = verdict.as_ref().and_then(|v| v["remaining"].as_str()).filter(|r| !r.is_empty()) {
+                reply = format!("{reply}\nNot finished: {r}");
+            }
+        }
+        (self.emit)(Event::Done { outcome: outcome.into(), reply, goal: turn.goal });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::BufRead;
+    use std::sync::mpsc::channel;
+    use std::sync::{Arc, Mutex};
+
+    struct Desk {
+        typed: Arc<Mutex<Vec<String>>>,
+    }
+    impl Tools for Desk {
+        fn run(&self, rpc: Value, native: String, args: Value, _bg: bool, done: Sender<Input>) {
+            let typed = self.typed.clone();
+            std::thread::spawn(move || {
+                let mut log = typed.lock().unwrap();
+                log.push(format!("{native} {args}"));
+                let has = log.iter().any(|l| l.contains("Hello from Flick"));
+                let text = match native.as_str() {
+                    "open" => "# window \"Untitled - Notepad\" (app)\n# focus: e1 Document \"Text editor\"\ne1 Document \"Text editor\" = \"\"".to_string(),
+                    "act" if args.to_string().contains("Send") => "unknown control Send".to_string(),
+                    "act" => "did: typed 16 characters\n+ e1 Document \"Text editor\" = \"Hello from Flick\"".to_string(),
+                    _ => format!("# window \"Untitled - Notepad\" (app)\ne1 Document \"Text editor\" = \"{}\"", if has { "Hello from Flick" } else { "" }),
+                };
+                let ok = !text.starts_with("unknown");
+                let _ = done.send(Input::ToolDone { rpc, native, result: json!({"success": ok, "contentItems": [{"type": "inputText", "text": text}]}), labels: vec![] });
+            });
+        }
+        fn point(&self, _x: i64, _y: i64) -> Option<(String, String)> {
+            None
+        }
+    }
+
+    /// Starts a session wired to the fake server. Returns its inbox, its events and the tool log.
+    fn start() -> (Sender<Input>, std::sync::mpsc::Receiver<Event>, Arc<Mutex<Vec<String>>>) {
+        let (to_fake_r, to_fake_w) = std::io::pipe().unwrap();
+        let (from_fake_r, from_fake_w) = std::io::pipe().unwrap();
+        std::thread::spawn(move || crate::fake::serve(std::io::BufReader::new(to_fake_r), from_fake_w));
+        let (inbox_tx, inbox_rx) = channel();
+        let reader = inbox_tx.clone();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(from_fake_r).lines() {
+                if reader.send(Input::Server(line.ok())).is_err() {
+                    return;
+                }
+            }
+            let _ = reader.send(Input::Server(None));
+        });
+        let (ev_tx, ev_rx) = channel();
+        let typed = Arc::new(Mutex::new(vec![]));
+        let desk = Desk { typed: typed.clone() };
+        let me = inbox_tx.clone();
+        std::thread::spawn(move || {
+            let mut s = Session::new(to_fake_w, Box::new(move |e| {
+                let _ = ev_tx.send(e);
+            }), Box::new(desk), me, String::new(), false, 1);
+            s.run(inbox_rx);
+        });
+        (inbox_tx, ev_rx, typed)
+    }
+
+    fn until(events: &std::sync::mpsc::Receiver<Event>, inbox: &Sender<Input>, mut on_ask: impl FnMut(&Access) -> Option<bool>) -> (Vec<Event>, Event) {
+        let mut seen = vec![];
+        loop {
+            let e = events.recv_timeout(Duration::from_secs(20)).expect("an event");
+            if let Event::Ask(a) = &e {
+                if let Some(allow) = on_ask(a) {
+                    inbox.send(Input::Ui(Command::Answer { key: a.key.clone(), allow })).unwrap();
+                }
+            }
+            if matches!(e, Event::Done { .. } | Event::Failed(_)) {
+                return (seen, e);
+            }
+            seen.push(e);
+        }
+    }
+
+    fn submit(inbox: &Sender<Input>, events: &std::sync::mpsc::Receiver<Event>, text: &str, auto: bool) {
+        assert_eq!(events.recv_timeout(Duration::from_secs(5)).unwrap(), Event::Ready);
+        inbox.send(Input::Ui(Command::Submit(Request { text: text.into(), auto_access: auto, ..Default::default() }))).unwrap();
+    }
+
+    #[test]
+    fn notepad_task_is_verified_from_what_was_seen() {
+        let (inbox, events, typed) = start();
+        submit(&inbox, &events, "Open Notepad and type hello from Flick", true);
+        let (seen, done) = until(&events, &inbox, |_| None);
+        assert!(!seen.iter().any(|e| matches!(e, Event::Ask(_))), "auto access asks nothing");
+        assert_eq!(done, Event::Done { outcome: "verified".into(), reply: "Opened Notepad and typed “Hello from Flick”.".into(), goal: "type hello in Notepad".into() });
+        assert_eq!(typed.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn app_access_is_asked_once_per_tool_and_app() {
+        let (inbox, events, _) = start();
+        submit(&inbox, &events, "Open Notepad and type hello", false);
+        let mut asked = vec![];
+        let (seen, done) = until(&events, &inbox, |a| {
+            asked.push(a.message.clone());
+            Some(true)
+        });
+        assert_eq!(asked, vec!["Let Flick open Notepad?", "Let Flick use Notepad?", "Let Flick read Notepad?"]);
+        assert!(seen.iter().any(|e| *e == Event::Remember("open|notepad".into())));
+        assert!(matches!(done, Event::Done { ref outcome, .. } if outcome == "verified"));
+    }
+
+    #[test]
+    fn send_waits_for_approval_and_deny_stops_it() {
+        let (inbox, events, typed) = start();
+        submit(&inbox, &events, "send it", true);
+        let mut prompt = None;
+        let (_, done) = until(&events, &inbox, |a| {
+            prompt = Some(a.clone());
+            Some(false)
+        });
+        let prompt = prompt.expect("asked before Send");
+        assert_eq!(prompt.message, "Send in Notepad?");
+        assert!(prompt.confirm && prompt.scope.is_none());
+        assert!(typed.lock().unwrap().is_empty(), "nothing ran");
+        assert_eq!(done, Event::Done { outcome: "blocked".into(), reply: "I stopped before sending, as you asked.".into(), goal: "send".into() });
+    }
+
+    #[test]
+    fn a_draft_request_marks_send_as_unasked() {
+        let (inbox, events, _) = start();
+        submit(&inbox, &events, "draft a reply but don't send", true);
+        let mut prompt = None;
+        let _ = until(&events, &inbox, |a| {
+            prompt = Some(a.clone());
+            Some(false)
+        });
+        assert!(prompt.unwrap().unasked);
+    }
+
+    #[test]
+    fn stop_ends_a_running_turn() {
+        let (inbox, events, _) = start();
+        submit(&inbox, &events, "count slowly", true);
+        loop {
+            if let Event::Steerable(true) = events.recv_timeout(Duration::from_secs(5)).unwrap() {
+                break;
+            }
+        }
+        inbox.send(Input::Ui(Command::Stop)).unwrap();
+        let (_, done) = until(&events, &inbox, |_| None);
+        assert!(matches!(done, Event::Done { ref outcome, .. } if outcome == "stopped"));
+        // The session stays usable.
+        inbox.send(Input::Ui(Command::Submit(Request { text: "what is two plus two".into(), auto_access: true, ..Default::default() }))).unwrap();
+        let (_, done) = until(&events, &inbox, |_| None);
+        assert!(matches!(done, Event::Done { ref outcome, .. } if outcome == "answer"));
+    }
+
+    #[test]
+    fn steering_reaches_the_running_turn() {
+        let (inbox, events, _) = start();
+        submit(&inbox, &events, "count slowly", true);
+        loop {
+            if let Event::Steerable(true) = events.recv_timeout(Duration::from_secs(5)).unwrap() {
+                break;
+            }
+        }
+        inbox.send(Input::Ui(Command::Steer { text: "and faster".into(), voice: false })).unwrap();
+        loop {
+            match events.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Event::Steered => break,
+                Event::Rejected(r) => panic!("{r}"),
+                _ => {}
+            }
+        }
+        inbox.send(Input::Ui(Command::Stop)).unwrap();
+    }
+
+    #[test]
+    fn questions_are_answers_not_claims() {
+        let (inbox, events, typed) = start();
+        submit(&inbox, &events, "What can you do?", true);
+        let (_, done) = until(&events, &inbox, |_| None);
+        assert!(matches!(done, Event::Done { ref outcome, .. } if outcome == "answer"));
+        assert!(typed.lock().unwrap().is_empty());
+    }
+}

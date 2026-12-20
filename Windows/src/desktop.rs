@@ -1,0 +1,1194 @@
+//! The PC controls Codex can call, run by Flick itself: UI Automation to read and press,
+//! SendInput for keys, typing and pointer, GDI and WIC for pictures, and the Start menu's
+//! app list to open things. The Windows counterpart of the Mac's `engine/main.swift`.
+//!
+//! Foreground steps check, before each one, that the target window is still in front.
+//! If the person has switched to something else, the batch stops and says so.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use windows::core::{Interface, BSTR, PCWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::Storage::FileSystem::*;
+use windows::Win32::System::Com::StructuredStorage::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use crate::agent::{Input, Tools};
+use crate::util::{self, pcw, wide};
+
+/// The last window the person was using before Flick came forward.
+pub static FRONT: AtomicIsize = AtomicIsize::new(0);
+
+// ------------------------------------------------------------------------------- windows
+
+#[derive(Clone, Debug)]
+pub struct Window {
+    pub hwnd: HWND,
+    pub pid: u32,
+    pub title: String,
+    pub exe: String,
+    pub app: String,
+}
+
+fn title(h: HWND) -> String {
+    let mut buf = [0u16; 512];
+    let n = unsafe { GetWindowTextW(h, &mut buf) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+fn cloaked(h: HWND) -> bool {
+    let mut c = 0u32;
+    unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut c as *mut u32 as _, 4).is_ok() && c != 0 }
+}
+
+fn pid_of(h: HWND) -> u32 {
+    let mut pid = 0;
+    unsafe {
+        GetWindowThreadProcessId(h, Some(&mut pid));
+    }
+    pid
+}
+
+/// An exe's "File description", the name people know an app by.
+fn description(path: &str) -> Option<String> {
+    unsafe {
+        let p = wide(path);
+        let size = GetFileVersionInfoSizeW(pcw(&p), None);
+        if size == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; size as usize];
+        GetFileVersionInfoW(pcw(&p), None, size, buf.as_mut_ptr() as _).ok()?;
+        let mut ptr = std::ptr::null_mut();
+        let mut len = 0u32;
+        let q = wide("\\VarFileInfo\\Translation");
+        if !VerQueryValueW(buf.as_ptr() as _, pcw(&q), &mut ptr, &mut len).as_bool() || len < 4 {
+            return None;
+        }
+        let t = std::slice::from_raw_parts(ptr as *const u16, 2);
+        let q = wide(&format!("\\StringFileInfo\\{:04x}{:04x}\\FileDescription", t[0], t[1]));
+        if !VerQueryValueW(buf.as_ptr() as _, pcw(&q), &mut ptr, &mut len).as_bool() || len == 0 {
+            return None;
+        }
+        let s = String::from_utf16_lossy(std::slice::from_raw_parts(ptr as *const u16, len as usize)).trim_end_matches('\0').trim().to_string();
+        (!s.is_empty()).then_some(s)
+    }
+}
+
+fn stem(path: &str) -> String {
+    std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
+}
+
+pub fn describe(h: HWND) -> Window {
+    let pid = pid_of(h);
+    let exe = util::pid_image(pid).unwrap_or_default();
+    let t = title(h);
+    let app = if stem(&exe).eq_ignore_ascii_case("ApplicationFrameHost") || exe.is_empty() {
+        t.clone()
+    } else {
+        description(&exe).unwrap_or_else(|| stem(&exe))
+    };
+    Window { hwnd: h, pid, title: t, exe, app }
+}
+
+/// The name of the app that owns a window, for the composer's footer.
+pub fn app_name(h: HWND) -> String {
+    FRONT.store(h.0 as isize, Ordering::Relaxed);
+    let w = describe(unsafe { GetAncestor(h, GA_ROOTOWNER) });
+    let a = w.app;
+    // "Windows Explorer" is the desktop and taskbar too.
+    if a.is_empty() { "PC".into() } else { a }
+}
+
+pub fn windows() -> Vec<Window> {
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> windows::core::BOOL {
+        let list = &mut *(l.0 as *mut Vec<HWND>);
+        if IsWindowVisible(h).as_bool() && GetWindow(h, GW_OWNER).map(|o| o.is_invalid()).unwrap_or(true) {
+            let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+            if ex & WS_EX_TOOLWINDOW.0 == 0 {
+                list.push(h);
+            }
+        }
+        true.into()
+    }
+    let mut hs: Vec<HWND> = vec![];
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut hs as *mut _ as isize));
+    }
+    let me = std::process::id();
+    let mut out: Vec<Window> = hs
+        .into_iter()
+        .filter(|h| !cloaked(*h) && !title(*h).is_empty())
+        .map(describe)
+        .filter(|w| w.pid != me && w.title != "Program Manager")
+        .collect();
+    let fg = unsafe { GetForegroundWindow() };
+    if let Some(i) = out.iter().position(|w| w.hwnd == fg) {
+        let w = out.remove(i);
+        out.insert(0, w);
+    }
+    out
+}
+
+fn score(w: &Window, want: &str) -> u32 {
+    let want = want.trim().to_lowercase();
+    let want = want.trim_end_matches(".exe");
+    let app = w.app.to_lowercase();
+    let exe = stem(&w.exe).to_lowercase();
+    let t = w.title.to_lowercase();
+    if app == want || exe == want {
+        return 4;
+    }
+    if t.ends_with(&format!("- {want}")) || t.ends_with(&format!("– {want}")) || t == want {
+        return 3;
+    }
+    if app.contains(want) || exe.contains(want) {
+        return 2;
+    }
+    if t.contains(want) {
+        return 1;
+    }
+    0
+}
+
+/// The window an `app` argument means. "front" or empty is the window in front, or the one
+/// the person was using before Flick came forward.
+pub fn find(app: &str) -> Option<Window> {
+    let all = windows();
+    let a = app.trim();
+    if a.is_empty() || a.eq_ignore_ascii_case("front") {
+        let fg = unsafe { GetForegroundWindow() };
+        let fg = if pid_of(fg) == std::process::id() { HWND(FRONT.load(Ordering::Relaxed) as _) } else { fg };
+        return all.into_iter().find(|w| w.hwnd == fg).or_else(|| windows().into_iter().next());
+    }
+    if let Ok(pid) = a.parse::<u32>() {
+        return all.into_iter().find(|w| w.pid == pid);
+    }
+    let best = all.iter().map(|w| score(w, a)).max().unwrap_or(0);
+    if best == 0 {
+        return None;
+    }
+    all.into_iter().find(|w| score(w, a) == best)
+}
+
+fn same_app(a: HWND, target: &Window) -> bool {
+    let root = unsafe { GetAncestor(a, GA_ROOTOWNER) };
+    root == target.hwnd || pid_of(root) == target.pid || pid_of(a) == target.pid
+}
+
+/// Brings a window forward. Windows only lets the foreground app do this, so Flick joins
+/// the foreground thread's input queue for the moment it asks.
+pub fn bring(h: HWND) -> bool {
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        let fg = GetForegroundWindow();
+        if fg == h {
+            return true;
+        }
+        let me = GetCurrentThreadId();
+        let theirs = GetWindowThreadProcessId(fg, None);
+        let joined = theirs != 0 && theirs != me && AttachThreadInput(me, theirs, true).as_bool();
+        let _ = SetForegroundWindow(h);
+        let _ = BringWindowToTop(h);
+        if joined {
+            let _ = AttachThreadInput(me, theirs, false);
+        }
+        let end = Instant::now() + Duration::from_millis(600);
+        while Instant::now() < end {
+            if GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == h || GetForegroundWindow() == h {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // A tap of Alt unlocks SetForegroundWindow for this process.
+        tap(VK_MENU);
+        let _ = SetForegroundWindow(h);
+        std::thread::sleep(Duration::from_millis(80));
+        GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == h
+    }
+}
+
+// ------------------------------------------------------------------------------- input
+
+fn send(inputs: &[INPUT]) {
+    unsafe {
+        SendInput(inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
+    let extended = matches!(vk, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END | VK_PRIOR | VK_NEXT | VK_INSERT | VK_DELETE | VK_RMENU | VK_RCONTROL | VK_LWIN | VK_RWIN);
+    let mut flags = if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) };
+    if extended {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } } }
+}
+
+fn tap(vk: VIRTUAL_KEY) {
+    send(&[key(vk, false), key(vk, true)]);
+}
+
+/// Types text as Unicode key events, in one batch per line.
+pub fn type_text(text: &str) {
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            tap(VK_RETURN);
+        }
+        let mut batch = vec![];
+        for u in line.encode_utf16() {
+            for up in [false, true] {
+                batch.push(INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: u, dwFlags: KEYEVENTF_UNICODE | if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, time: 0, dwExtraInfo: 0 } },
+                });
+            }
+        }
+        for chunk in batch.chunks(200) {
+            send(chunk);
+            std::thread::sleep(Duration::from_millis(4));
+        }
+    }
+}
+
+/// "ctrl+shift+s", "enter", "alt+f4", "win+d". On Windows cmd means ctrl.
+pub fn parse_keys(combo: &str) -> Result<Vec<VIRTUAL_KEY>, String> {
+    let mut out = vec![];
+    for part in combo.to_lowercase().split('+').map(str::trim).filter(|p| !p.is_empty()) {
+        let vk = match part {
+            "ctrl" | "control" | "cmd" | "command" => VK_CONTROL,
+            "alt" | "option" | "opt" => VK_MENU,
+            "shift" => VK_SHIFT,
+            "win" | "windows" | "super" | "meta" => VK_LWIN,
+            "enter" | "return" => VK_RETURN,
+            "escape" | "esc" => VK_ESCAPE,
+            "tab" => VK_TAB,
+            "space" | "spacebar" => VK_SPACE,
+            "backspace" => VK_BACK,
+            "delete" | "del" | "forwarddelete" => VK_DELETE,
+            "insert" | "ins" => VK_INSERT,
+            "up" | "uparrow" => VK_UP,
+            "down" | "downarrow" => VK_DOWN,
+            "left" | "leftarrow" => VK_LEFT,
+            "right" | "rightarrow" => VK_RIGHT,
+            "home" => VK_HOME,
+            "end" => VK_END,
+            "pageup" | "pgup" => VK_PRIOR,
+            "pagedown" | "pgdn" => VK_NEXT,
+            "plus" => VK_OEM_PLUS,
+            "minus" => VK_OEM_MINUS,
+            f if f.starts_with('f') && f.len() > 1 && f[1..].parse::<u16>().is_ok_and(|n| (1..=24).contains(&n)) => VIRTUAL_KEY(VK_F1.0 + f[1..].parse::<u16>().unwrap() - 1),
+            c if c.chars().count() == 1 => {
+                let ch = c.chars().next().unwrap();
+                if ch.is_ascii_alphanumeric() {
+                    VIRTUAL_KEY(ch.to_ascii_uppercase() as u16)
+                } else {
+                    let r = unsafe { VkKeyScanW(ch as u16) };
+                    if r == -1 {
+                        return Err(format!("unknown key {part}"));
+                    }
+                    VIRTUAL_KEY((r & 0xFF) as u16)
+                }
+            }
+            _ => return Err(format!("unknown key {part}")),
+        };
+        out.push(vk);
+    }
+    if out.is_empty() {
+        return Err("unknown key".into());
+    }
+    Ok(out)
+}
+
+fn press(keys: &[VIRTUAL_KEY]) {
+    let mut v: Vec<INPUT> = keys.iter().map(|k| key(*k, false)).collect();
+    v.extend(keys.iter().rev().map(|k| key(*k, true)));
+    send(&v);
+}
+
+fn mouse_to(x: i32, y: i32) -> INPUT {
+    unsafe {
+        let (vx, vy) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+        let (vw, vh) = (GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1), GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1));
+        let nx = ((x - vx) as f64 * 65535.0 / (vw - 1).max(1) as f64).round() as i32;
+        let ny = ((y - vy) as f64 * 65535.0 / (vh - 1).max(1) as f64).round() as i32;
+        INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: nx, dy: ny, mouseData: 0, dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, time: 0, dwExtraInfo: 0 } } }
+    }
+}
+fn button(flags: MOUSE_EVENT_FLAGS, data: i32) -> INPUT {
+    INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: data as u32, dwFlags: flags, time: 0, dwExtraInfo: 0 } } }
+}
+pub fn click_at(x: i32, y: i32) {
+    send(&[mouse_to(x, y), button(MOUSEEVENTF_LEFTDOWN, 0), button(MOUSEEVENTF_LEFTUP, 0)]);
+}
+fn wheel_at(x: i32, y: i32, dy: i32) {
+    send(&[mouse_to(x, y), button(MOUSEEVENTF_WHEEL, -dy * 120 / 40)]);
+}
+fn drag(points: &[(i32, i32)]) {
+    if points.len() < 2 {
+        return;
+    }
+    send(&[mouse_to(points[0].0, points[0].1), button(MOUSEEVENTF_LEFTDOWN, 0)]);
+    for p in &points[1..] {
+        std::thread::sleep(Duration::from_millis(12));
+        send(&[mouse_to(p.0, p.1)]);
+    }
+    send(&[button(MOUSEEVENTF_LEFTUP, 0)]);
+}
+
+// ------------------------------------------------------------------------------- UI Automation
+
+const ROLES: [&str; 41] = ["Button", "Calendar", "CheckBox", "ComboBox", "Edit", "Hyperlink", "Image", "ListItem", "List", "Menu", "MenuBar", "MenuItem", "ProgressBar",
+    "RadioButton", "ScrollBar", "Slider", "Spinner", "StatusBar", "Tab", "TabItem", "Text", "ToolBar", "ToolTip", "Tree", "TreeItem", "Custom", "Group", "Thumb",
+    "DataGrid", "DataItem", "Document", "SplitButton", "Window", "Pane", "Header", "HeaderItem", "Table", "TitleBar", "Separator", "SemanticZoom", "AppBar"];
+
+fn role(id: UIA_CONTROLTYPE_ID) -> &'static str {
+    ROLES.get((id.0 - 50000).max(0) as usize).copied().unwrap_or("Custom")
+}
+
+pub struct Node {
+    pub role: &'static str,
+    pub name: String,
+    pub value: Option<String>,
+    pub flags: Vec<&'static str>,
+    pub rect: RECT,
+    pub el: IUIAutomationElement,
+    pub focused: bool,
+}
+
+pub struct View {
+    pub window: Window,
+    pub nodes: Vec<Node>,
+    pub text: String,
+}
+
+fn clean(s: &str, n: usize) -> String {
+    let s = s.replace(['\r', '\n', '\t'], " ").replace('"', "'");
+    util::clip(s.trim(), n)
+}
+
+pub struct Uia {
+    pub a: IUIAutomation,
+    cache: IUIAutomationCacheRequest,
+}
+
+impl Uia {
+    pub fn new() -> windows::core::Result<Uia> {
+        unsafe {
+            let a: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
+            let cache = a.CreateCacheRequest()?;
+            for p in [UIA_NamePropertyId, UIA_ControlTypePropertyId, UIA_BoundingRectanglePropertyId, UIA_IsOffscreenPropertyId, UIA_IsEnabledPropertyId,
+                UIA_IsPasswordPropertyId, UIA_HasKeyboardFocusPropertyId, UIA_ValueValuePropertyId, UIA_ToggleToggleStatePropertyId,
+                UIA_SelectionItemIsSelectedPropertyId, UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_IsValuePatternAvailablePropertyId] {
+                cache.AddProperty(p)?;
+            }
+            cache.SetTreeScope(TreeScope_Element)?;
+            Ok(Uia { a, cache })
+        }
+    }
+
+    fn node(&self, el: IUIAutomationElement) -> Option<Node> {
+        unsafe {
+            let ct = el.CachedControlType().ok()?;
+            let role = role(ct);
+            let name = clean(&el.CachedName().map(|b| b.to_string()).unwrap_or_default(), 120);
+            let password = el.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(false);
+            let has_value = el.GetCachedPropertyValue(UIA_IsValuePatternAvailablePropertyId).ok().and_then(|v| bool::try_from(&v).ok()).unwrap_or(false);
+            let value = if password {
+                Some("••• (password, never read)".to_string())
+            } else if has_value {
+                el.GetCachedPropertyValue(UIA_ValueValuePropertyId).ok().and_then(|v| BSTR::try_from(&v).ok()).map(|b| clean(&b.to_string(), 2000))
+            } else {
+                None
+            };
+            let mut flags = vec![];
+            if el.CachedIsOffscreen().map(|b| b.as_bool()).unwrap_or(false) {
+                flags.push("off-screen");
+            }
+            if !el.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(true) {
+                flags.push("disabled");
+            }
+            let focused = el.CachedHasKeyboardFocus().map(|b| b.as_bool()).unwrap_or(false);
+            if let Ok(v) = el.GetCachedPropertyValue(UIA_ToggleToggleStatePropertyId) {
+                if let Ok(n) = i32::try_from(&v) {
+                    if matches!(role, "CheckBox" | "Button" | "MenuItem" | "ListItem" | "TreeItem") {
+                        flags.push(if n == 1 { "on" } else if n == 0 { "off" } else { "mixed" });
+                    }
+                }
+            }
+            if let Ok(v) = el.GetCachedPropertyValue(UIA_SelectionItemIsSelectedPropertyId) {
+                if bool::try_from(&v).unwrap_or(false) {
+                    flags.push("selected");
+                }
+            }
+            if let Ok(v) = el.GetCachedPropertyValue(UIA_ExpandCollapseExpandCollapseStatePropertyId) {
+                match i32::try_from(&v) {
+                    Ok(1) => flags.push("expanded"),
+                    Ok(0) if matches!(role, "ComboBox" | "MenuItem" | "TreeItem" | "SplitButton") => flags.push("collapsed"),
+                    _ => {}
+                }
+            }
+            let rect = el.CachedBoundingRectangle().unwrap_or_default();
+            // Layout containers with nothing to say are noise.
+            if name.is_empty() && value.is_none() && matches!(role, "Pane" | "Group" | "Custom" | "Separator" | "ScrollBar" | "Thumb" | "TitleBar" | "Image" | "Window" | "Text") && !focused {
+                return None;
+            }
+            Some(Node { role, name, value, flags, rect, el, focused })
+        }
+    }
+
+    /// Reads a window. At most `limit` elements, in tree order.
+    pub fn view(&self, w: &Window, find: &str, limit: usize) -> windows::core::Result<View> {
+        unsafe {
+            let root = self.a.ElementFromHandle(w.hwnd)?;
+            let cache = self.a.CreateCacheRequest()?;
+            for p in [UIA_NamePropertyId, UIA_ControlTypePropertyId, UIA_BoundingRectanglePropertyId, UIA_IsOffscreenPropertyId, UIA_IsEnabledPropertyId,
+                UIA_IsPasswordPropertyId, UIA_HasKeyboardFocusPropertyId, UIA_ValueValuePropertyId, UIA_ToggleToggleStatePropertyId,
+                UIA_SelectionItemIsSelectedPropertyId, UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_IsValuePatternAvailablePropertyId] {
+                cache.AddProperty(p)?;
+            }
+            let all = root.FindAllBuildCache(TreeScope_Descendants, &self.a.ControlViewCondition()?, &cache)?;
+            let n = all.Length()?.max(0) as usize;
+            let mut nodes = vec![];
+            for i in 0..n {
+                if nodes.len() >= limit {
+                    break;
+                }
+                if let Ok(el) = all.GetElement(i as i32) {
+                    if let Some(node) = self.node(el) {
+                        nodes.push(node);
+                    }
+                }
+            }
+            let dialog = (GetWindowLongW(w.hwnd, GWL_STYLE) as u32 & WS_POPUP.0) != 0 && (GetWindowLongW(w.hwnd, GWL_EXSTYLE) as u32 & WS_EX_DLGMODALFRAME.0) != 0;
+            let mut r = RECT::default();
+            let _ = GetWindowRect(w.hwnd, &mut r);
+            let mut text = format!("# window \"{}\" ({}{}) at [{},{},{},{}]\n", clean(&w.title, 120), clean(&w.app, 60), if dialog { ", dialog" } else { "" }, r.left, r.top, r.right - r.left, r.bottom - r.top);
+            let wanted: Vec<String> = find.to_lowercase().split('|').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            let mut focus_line = None;
+            for (i, nd) in nodes.iter().enumerate() {
+                let mut line = format!("e{} {} \"{}\"", i + 1, nd.role, nd.name);
+                if let Some(v) = &nd.value {
+                    line.push_str(&format!(" = \"{v}\""));
+                }
+                if !nd.flags.is_empty() {
+                    line.push_str(&format!(" ({})", nd.flags.join(", ")));
+                }
+                if nd.focused {
+                    focus_line = Some(line.clone());
+                }
+                if wanted.is_empty() || wanted.iter().any(|w| line.to_lowercase().contains(w)) {
+                    text.push_str(&line);
+                    text.push('\n');
+                }
+            }
+            if let Some(f) = focus_line {
+                text.push_str(&format!("# focus: {f}\n"));
+            }
+            if nodes.len() >= limit {
+                text.push_str(&format!("# showing the first {limit} elements; use find to narrow\n"));
+            }
+            let others: Vec<String> = windows().into_iter().filter(|o| o.hwnd != w.hwnd).take(12).map(|o| format!("\"{}\" ({})", clean(&o.title, 60), clean(&o.app, 40))).collect();
+            if !others.is_empty() {
+                text.push_str(&format!("# other windows ALREADY OPEN (switch with open, do not open another copy): {}\n", others.join(", ")));
+            }
+            Ok(View { window: w.clone(), nodes, text })
+        }
+    }
+
+    pub fn point(&self, x: i32, y: i32) -> Option<(String, String)> {
+        unsafe {
+            let el = self.a.ElementFromPointBuildCache(POINT { x, y }, &self.cache).ok()?;
+            let n = self.node(el)?;
+            Some((n.role.to_string(), n.name))
+        }
+    }
+}
+
+/// A quick look at a window, before anything runs, so later reads can be compared with it.
+pub fn glance(h: HWND) -> String {
+    if h.is_invalid() || pid_of(h) == std::process::id() {
+        return String::new();
+    }
+    let Ok(u) = Uia::new() else { return String::new() };
+    let w = describe(unsafe { GetAncestor(h, GA_ROOTOWNER) });
+    u.view(&w, "", 150).map(|v| v.text).unwrap_or_default()
+}
+
+// ------------------------------------------------------------------------------- tools
+
+struct Job {
+    rpc: Value,
+    native: String,
+    args: Value,
+    background: bool,
+    done: Sender<Input>,
+}
+
+enum Work {
+    Run(Job),
+    Point(i32, i32, Sender<Option<(String, String)>>),
+}
+
+pub struct Desk {
+    tx: Sender<Work>,
+}
+
+impl Desk {
+    pub fn new() -> Desk {
+        let (tx, rx) = channel::<Work>();
+        util::spawn("desktop", move || worker(rx));
+        Desk { tx }
+    }
+}
+
+impl Tools for Desk {
+    fn run(&self, rpc: Value, native: String, args: Value, background: bool, done: Sender<Input>) {
+        let _ = self.tx.send(Work::Run(Job { rpc, native, args, background, done }));
+    }
+    fn point(&self, x: i64, y: i64) -> Option<(String, String)> {
+        let (tx, rx) = channel();
+        self.tx.send(Work::Point(x as i32, y as i32, tx)).ok()?;
+        rx.recv_timeout(Duration::from_millis(1500)).ok().flatten()
+    }
+}
+
+fn worker(rx: Receiver<Work>) {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    let uia = match Uia::new() {
+        Ok(u) => u,
+        Err(e) => {
+            util::log(&format!("UI Automation unavailable: {e}"));
+            for w in rx {
+                if let Work::Run(j) = w {
+                    let _ = j.done.send(Input::ToolDone { rpc: j.rpc, native: j.native, result: fail("UI Automation is unavailable on this PC."), labels: vec![] });
+                }
+            }
+            return;
+        }
+    };
+    let mut views: HashMap<isize, View> = HashMap::new();
+    for w in rx {
+        match w {
+            Work::Point(x, y, tx) => {
+                let _ = tx.send(uia.point(x, y));
+            }
+            Work::Run(j) => {
+                let mut labels = vec![];
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&uia, &mut views, &j, &mut labels)));
+                let result = match r {
+                    Ok(Ok(v)) => v,
+                    Ok(Err(e)) => fail(&e),
+                    Err(_) => fail("The control step failed unexpectedly. Check the current state before continuing."),
+                };
+                let _ = j.done.send(Input::ToolDone { rpc: j.rpc, native: j.native, result, labels });
+            }
+        }
+    }
+}
+
+fn ok(text: String) -> Value {
+    json!({"success": true, "contentItems": [{"type": "inputText", "text": text}]})
+}
+fn fail(text: &str) -> Value {
+    json!({"success": false, "contentItems": [{"type": "inputText", "text": text}]})
+}
+
+fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, labels: &mut Vec<(String, String)>) -> Result<Value, String> {
+    let app = j.args["app"].as_str().unwrap_or("");
+    let find_ = j.args["find"].as_str().unwrap_or("");
+    match j.native.as_str() {
+        "apps" => Ok(ok(apps_text())),
+        "state" => {
+            let w = find(app).ok_or_else(|| format!("No open window matches “{app}”. Use apps to list them, or open to start the app."))?;
+            let limit = if j.args["all"].as_bool() == Some(true) { 900 } else { 450 };
+            let v = uia.view(&w, find_, limit).map_err(|e| format!("Couldn't read {}: {e}", w.app))?;
+            let text = v.text.clone();
+            views.insert(w.hwnd.0 as isize, v);
+            Ok(ok(text))
+        }
+        "screenshot" => screenshot(app),
+        "open" => {
+            let w = open(app, j.args["path"].as_str().unwrap_or(""))?;
+            std::thread::sleep(Duration::from_millis(250));
+            let v = uia.view(&w, find_, 450).map_err(|e| format!("Opened {}, but couldn't read it: {e}", w.app))?;
+            let text = v.text.clone();
+            views.insert(w.hwnd.0 as isize, v);
+            Ok(ok(text))
+        }
+        "act" => act(uia, views, app, &j.args, j.background, labels),
+        other => Err(format!("unknown tool {other}")),
+    }
+}
+
+fn apps_text() -> String {
+    let now = unsafe { GetLocalTime() };
+    const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let mut s = format!("Today is {} {} {} {}, {:02}:{:02}.\nOpen windows (first is in front):\n", DAYS[now.wDayOfWeek as usize % 7], now.wDay, MONTHS[(now.wMonth as usize + 11) % 12], now.wYear, now.wHour, now.wMinute);
+    for w in windows().iter().take(40) {
+        s.push_str(&format!("{} — \"{}\"\n", clean(&w.app, 60), clean(&w.title, 100)));
+    }
+    s
+}
+
+// ------------------------------------------------------------------------------- act
+
+fn center(r: RECT) -> (i32, i32) {
+    ((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+}
+
+fn element<'a>(view: &'a View, target: &Value) -> Option<&'a Node> {
+    match target {
+        Value::String(s) => {
+            if let Some(n) = s.strip_prefix('e').and_then(|n| n.parse::<usize>().ok()) {
+                return view.nodes.get(n.wrapping_sub(1));
+            }
+            let want = s.trim().to_lowercase();
+            view.nodes.iter().find(|n| n.name.to_lowercase() == want && !n.flags.contains(&"disabled"))
+                .or_else(|| view.nodes.iter().find(|n| n.name.to_lowercase() == want))
+                .or_else(|| view.nodes.iter().find(|n| n.name.to_lowercase().starts_with(&want) && matches!(n.role, "Button" | "MenuItem" | "Hyperlink" | "TabItem" | "ListItem" | "SplitButton")))
+        }
+        _ => None,
+    }
+}
+
+unsafe fn pattern<T: Interface>(el: &IUIAutomationElement, id: UIA_PATTERN_ID) -> Option<T> {
+    el.GetCurrentPatternAs::<T>(id).ok()
+}
+
+/// Presses a control the way it wants to be pressed, falling back to the pointer.
+fn press_node(n: &Node, background: bool) -> Result<String, String> {
+    unsafe {
+        if n.flags.contains(&"disabled") {
+            return Err(format!("{} \"{}\" is disabled", n.role, n.name));
+        }
+        if let Some(p) = pattern::<IUIAutomationInvokePattern>(&n.el, UIA_InvokePatternId) {
+            if p.Invoke().is_ok() {
+                return Ok(format!("pressed {} \"{}\"", n.role, n.name));
+            }
+        }
+        if let Some(p) = pattern::<IUIAutomationTogglePattern>(&n.el, UIA_TogglePatternId) {
+            if p.Toggle().is_ok() {
+                return Ok(format!("toggled {} \"{}\"", n.role, n.name));
+            }
+        }
+        if let Some(p) = pattern::<IUIAutomationSelectionItemPattern>(&n.el, UIA_SelectionItemPatternId) {
+            if p.Select().is_ok() {
+                return Ok(format!("selected {} \"{}\"", n.role, n.name));
+            }
+        }
+        if let Some(p) = pattern::<IUIAutomationExpandCollapsePattern>(&n.el, UIA_ExpandCollapsePatternId) {
+            if p.Expand().is_ok() {
+                return Ok(format!("opened {} \"{}\"", n.role, n.name));
+            }
+        }
+        if background {
+            return Err(format!("{} \"{}\" can only be clicked with the pointer, which needs the window in front", n.role, n.name));
+        }
+        let r = n.el.CurrentBoundingRectangle().unwrap_or(n.rect);
+        if r.right <= r.left {
+            return Err(format!("{} \"{}\" is not on screen. Scroll it into view first.", n.role, n.name));
+        }
+        let (x, y) = center(r);
+        click_at(x, y);
+        Ok(format!("clicked {} \"{}\"", n.role, n.name))
+    }
+}
+
+fn menu_path(uia: &Uia, w: &Window, path: &str, labels: &mut Vec<(String, String)>) -> Result<String, String> {
+    let parts: Vec<String> = path.split('>').map(|p| p.trim().to_lowercase()).filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() {
+        return Err("empty menu path".into());
+    }
+    for (i, part) in parts.iter().enumerate() {
+        let mut found = None;
+        let end = Instant::now() + Duration::from_millis(1500);
+        while found.is_none() && Instant::now() < end {
+            // The menu bar lives in the window. Open menus are their own popups.
+            let mut places = vec![w.clone()];
+            places.extend(windows().into_iter().filter(|o| o.pid == w.pid && o.hwnd != w.hwnd));
+            unsafe {
+                let mut h = FindWindowExW(None, None, windows::core::w!("#32768"), PCWSTR::null()).unwrap_or_default();
+                while !h.is_invalid() {
+                    places.push(describe(h));
+                    h = FindWindowExW(None, Some(h), windows::core::w!("#32768"), PCWSTR::null()).unwrap_or_default();
+                }
+            }
+            for p in places {
+                if let Ok(v) = uia.view(&p, "", 600) {
+                    if let Some(idx) = v.nodes.iter().position(|n| n.role == "MenuItem" && n.name.to_lowercase().replace('&', "") == *part) {
+                        found = Some((v, idx));
+                        break;
+                    }
+                }
+            }
+            if found.is_none() {
+                std::thread::sleep(Duration::from_millis(120));
+            }
+        }
+        let Some((v, idx)) = found else {
+            return Err(format!("no menu item “{}”", part));
+        };
+        let n = &v.nodes[idx];
+        unsafe {
+            let last = i + 1 == parts.len();
+            if !last {
+                if let Some(p) = pattern::<IUIAutomationExpandCollapsePattern>(&n.el, UIA_ExpandCollapsePatternId) {
+                    if p.Expand().is_ok() {
+                        continue;
+                    }
+                }
+            }
+            labels.push(("MenuItem".into(), n.name.clone()));
+            press_node(n, false)?;
+        }
+    }
+    Ok(format!("chose {path}"))
+}
+
+fn window_list(pid: u32) -> Vec<(isize, String)> {
+    windows().into_iter().filter(|w| w.pid == pid).map(|w| (w.hwnd.0 as isize, w.title)).collect()
+}
+
+fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, background: bool, labels: &mut Vec<(String, String)>) -> Result<Value, String> {
+    let w = find(app).ok_or_else(|| format!("No open window matches “{app}”. Use open first."))?;
+    let steps = args["steps"].as_array().cloned().unwrap_or_default();
+    if steps.is_empty() {
+        return Err("No steps given.".into());
+    }
+    let needs_front = !background || steps.iter().any(|s| s.get("drag").is_some() || s.get("focus").is_some() || matches!(s.get("click"), Some(Value::Array(_))));
+    if background && steps.iter().any(|s| matches!(s.get("click"), Some(Value::Array(_))) || s.get("drag").is_some()) {
+        return Err("In the background Flick can't click a screen point. Use control ids, names, menus or keys.".into());
+    }
+    if needs_front && !bring(w.hwnd) {
+        return Err(format!("Couldn't bring {} to the front. Ask the person to click it, then try again.", w.app));
+    }
+    let before_view = uia.view(&w, "", 450).map_err(|e| format!("Couldn't read {}: {e}", w.app))?;
+    let before = before_view.text.clone();
+    // Ids refer to the last read the model saw, when there was one.
+    let ids = views.remove(&(w.hwnd.0 as isize)).unwrap_or(before_view);
+    let before_windows = window_list(w.pid);
+    let mut did = vec![];
+    for (i, step) in steps.iter().enumerate() {
+        if needs_front && !background {
+            let fg = unsafe { GetForegroundWindow() };
+            if !same_app(fg, &w) && pid_of(fg) != std::process::id() {
+                let note = format!("Stopped before step {}. {} is no longer in front, so the person may be using the PC. Inspect the visible window before continuing. Do not repeat completed steps.", i + 1, w.app);
+                did.push(note);
+                break;
+            }
+        }
+        let r: Result<String, String> = (|| unsafe {
+            if let Some(t) = step.get("click") {
+                if let Value::Array(p) = t {
+                    let (x, y) = (p.first().and_then(|v| v.as_f64()).unwrap_or(0.0) as i32, p.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0) as i32);
+                    if let Some((role, name)) = uia.point(x, y) {
+                        labels.push((role, name));
+                    }
+                    click_at(x, y);
+                    return Ok(format!("clicked at {x},{y}"));
+                }
+                let n = element(&ids, t).ok_or_else(|| format!("nothing labelled {t} in {}", w.app))?;
+                labels.push((n.role.to_string(), n.name.clone()));
+                return press_node(n, background);
+            }
+            if let Some(t) = step.get("set") {
+                let n = element(&ids, t).ok_or_else(|| format!("unknown id {t}"))?;
+                let value = step["value"].as_str().unwrap_or("");
+                if let Some(p) = pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId) {
+                    p.SetValue(&BSTR::from(value)).map_err(|e| format!("couldn't set {} \"{}\": {e}", n.role, n.name))?;
+                    return Ok(format!("set {} \"{}\"", n.role, n.name));
+                }
+                if background {
+                    return Err(format!("{} \"{}\" can't be set in the background", n.role, n.name));
+                }
+                let _ = n.el.SetFocus();
+                press(&[VK_CONTROL, VIRTUAL_KEY('A' as u16)]);
+                type_text(value);
+                return Ok(format!("replaced the text of {} \"{}\"", n.role, n.name));
+            }
+            if let Some(t) = step.get("type").and_then(|v| v.as_str()) {
+                if background {
+                    let f = uia.a.GetFocusedElement().map_err(|_| "nothing has focus".to_string())?;
+                    let p = pattern::<IUIAutomationValuePattern>(&f, UIA_ValuePatternId).ok_or("nothing was typed: the focused control takes no text in the background")?;
+                    let old = p.CurrentValue().map(|b| b.to_string()).unwrap_or_default();
+                    p.SetValue(&BSTR::from(format!("{old}{t}"))).map_err(|e| format!("nothing was typed: {e}"))?;
+                    return Ok(format!("typed {} characters", t.chars().count()));
+                }
+                type_text(t);
+                return Ok(format!("typed {} characters", t.chars().count()));
+            }
+            if let Some(k) = step.get("key").and_then(|v| v.as_str()) {
+                if background {
+                    return Err("keys need the window in front".into());
+                }
+                let keys = parse_keys(k)?;
+                press(&keys);
+                return Ok(format!("pressed {k}"));
+            }
+            for (name, pid, verb) in [("select", UIA_SelectionItemPatternId, "selected"), ("toggle", UIA_TogglePatternId, "toggled"), ("expand", UIA_ExpandCollapsePatternId, "opened")] {
+                if let Some(t) = step.get(name) {
+                    let n = element(&ids, t).ok_or_else(|| format!("unknown id {t}"))?;
+                    let ok = match name {
+                        "select" => pattern::<IUIAutomationSelectionItemPattern>(&n.el, pid).map(|p| p.Select().is_ok()),
+                        "toggle" => pattern::<IUIAutomationTogglePattern>(&n.el, pid).map(|p| p.Toggle().is_ok()),
+                        _ => pattern::<IUIAutomationExpandCollapsePattern>(&n.el, pid).map(|p| p.Expand().is_ok()),
+                    };
+                    if ok == Some(true) {
+                        labels.push((n.role.to_string(), n.name.clone()));
+                        return Ok(format!("{verb} {} \"{}\"", n.role, n.name));
+                    }
+                    return press_node(n, background);
+                }
+            }
+            if let Some(t) = step.get("scroll") {
+                let n = element(&ids, t).ok_or_else(|| format!("unknown id {t}"))?;
+                if let Some(dy) = step.get("dy").and_then(|v| v.as_f64()) {
+                    if background {
+                        return Err("scrolling by distance needs the window in front".into());
+                    }
+                    let (x, y) = center(n.el.CurrentBoundingRectangle().unwrap_or(n.rect));
+                    wheel_at(x, y, dy as i32);
+                    return Ok(format!("scrolled {} by {dy}", n.role));
+                }
+                if let Some(p) = pattern::<IUIAutomationScrollItemPattern>(&n.el, UIA_ScrollItemPatternId) {
+                    let _ = p.ScrollIntoView();
+                    return Ok(format!("scrolled \"{}\" into view", n.name));
+                }
+                return Err(format!("{} \"{}\" can't be scrolled into view", n.role, n.name));
+            }
+            if let Some(m) = step.get("menu").and_then(|v| v.as_str()) {
+                return menu_path(uia, &w, m, labels);
+            }
+            if let Some(ms) = step.get("wait").and_then(|v| v.as_f64()) {
+                std::thread::sleep(Duration::from_millis(ms.clamp(0.0, 5000.0) as u64));
+                return Ok(format!("waited {} ms", ms as u64));
+            }
+            if let Some(Value::Array(p)) = step.get("move") {
+                let (x, y) = (p.first().and_then(|v| v.as_f64()).unwrap_or(0.0) as i32, p.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0) as i32);
+                let _ = SetWindowPos(w.hwnd, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                return Ok(format!("moved the window to {x},{y}"));
+            }
+            if let Some(Value::Array(p)) = step.get("size") {
+                let (x, y) = (p.first().and_then(|v| v.as_f64()).unwrap_or(0.0) as i32, p.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0) as i32);
+                let _ = ShowWindow(w.hwnd, SW_RESTORE);
+                let _ = SetWindowPos(w.hwnd, None, 0, 0, x, y, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                return Ok(format!("resized the window to {x}×{y}"));
+            }
+            if let Some(Value::Array(pts)) = step.get("drag") {
+                let points: Vec<(i32, i32)> = pts.iter().filter_map(|p| Some((p.get(0)?.as_f64()? as i32, p.get(1)?.as_f64()? as i32))).collect();
+                drag(&points);
+                return Ok(format!("dragged through {} points", points.len()));
+            }
+            if step.get("focus").is_some() {
+                return if bring(w.hwnd) { Ok(format!("brought {} to the front", w.app)) } else { Err("couldn't bring it to the front".into()) };
+            }
+            if step.get("quit").is_some() {
+                let _ = PostMessageW(Some(w.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                return Ok(format!("asked {} to close", w.app));
+            }
+            Err(format!("unknown step {step}"))
+        })();
+        match r {
+            Ok(s) => did.push(s),
+            Err(e) => {
+                did.push(format!("step {} failed: {e}. The steps after it did not run.", i + 1));
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    std::thread::sleep(Duration::from_millis(320));
+    let failed = did.last().is_some_and(|d| d.contains("failed") || d.starts_with("Stopped"));
+    // What changed, measured here rather than claimed by anyone.
+    let mut out = format!("did: {}\n", did.join("; "));
+    if let Some(n) = args.get("_note").and_then(|v| v.as_str()) {
+        out.push_str(n);
+        out.push('\n');
+    }
+    let after_windows = window_list(w.pid);
+    for (h, t) in &after_windows {
+        if !before_windows.iter().any(|(b, _)| b == h) {
+            out.push_str(&format!("# change: a new window opened: \"{}\"\n", clean(t, 80)));
+        }
+    }
+    for (h, t) in &before_windows {
+        if !after_windows.iter().any(|(a, _)| a == h) {
+            out.push_str(&format!("# change: window \"{}\" closed\n", clean(t, 80)));
+        }
+    }
+    let target = find(&format!("{}", w.pid)).unwrap_or(w.clone());
+    match uia.view(&target, "", 450) {
+        Ok(v) => {
+            let diff = crate::outcome::new_lines(&before, &v.text);
+            let gone = crate::outcome::new_lines(&v.text, &before);
+            let mut shown = 0;
+            for l in diff.iter().filter(|l| !l.starts_with("# other windows")) {
+                if shown < 60 {
+                    out.push_str(&format!("+ {l}\n"));
+                }
+                shown += 1;
+            }
+            for l in gone.iter().filter(|l| !l.starts_with("# other windows")) {
+                if shown < 90 {
+                    out.push_str(&format!("- {l}\n"));
+                }
+                shown += 1;
+            }
+            if shown == 0 {
+                out.push_str("No visible change in the window.\n");
+            }
+            if let Some(f) = v.text.lines().find(|l| l.starts_with("# focus:")) {
+                out.push_str(f);
+                out.push('\n');
+            }
+            views.insert(target.hwnd.0 as isize, v);
+        }
+        Err(_) => out.push_str("# change: the window can no longer be read\n"),
+    }
+    Ok(json!({"success": !failed, "contentItems": [{"type": "inputText", "text": out}]}))
+}
+
+// ------------------------------------------------------------------------------- open
+
+struct Launchable {
+    name: String,
+    id: String,
+}
+
+fn start_menu() -> Vec<Launchable> {
+    let mut out = vec![];
+    unsafe {
+        let Ok(folder) = SHGetKnownFolderItem::<IShellItem>(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None) else { return out };
+        let Ok(items) = folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) else { return out };
+        loop {
+            let mut got = [None];
+            let mut n = 0;
+            if items.Next(&mut got, Some(&mut n)).is_err() || n == 0 {
+                break;
+            }
+            let Some(item) = got[0].take() else { break };
+            let name = item.GetDisplayName(SIGDN_NORMALDISPLAY).ok().and_then(|p| {
+                let s = p.to_string().ok();
+                CoTaskMemFree(Some(p.0 as _));
+                s
+            });
+            let id = item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING).ok().and_then(|p| {
+                let s = p.to_string().ok();
+                CoTaskMemFree(Some(p.0 as _));
+                s
+            });
+            if let (Some(name), Some(id)) = (name, id) {
+                out.push(Launchable { name, id });
+            }
+        }
+    }
+    out
+}
+
+fn alias(app: &str) -> String {
+    match app.trim().to_lowercase().trim_end_matches(".exe") {
+        "edge" | "browser" | "msedge" => "Microsoft Edge".into(),
+        "explorer" | "files" | "file manager" => "File Explorer".into(),
+        "terminal" | "cmd" | "command prompt" => "Terminal".into(),
+        "calc" => "Calculator".into(),
+        "word" => "Word".into(),
+        "excel" => "Excel".into(),
+        "outlook" => "Outlook".into(),
+        other => other.to_string(),
+    }
+}
+
+fn shell(target: &str, args: &str) -> bool {
+    let t = wide(target);
+    let a = wide(args);
+    let r = unsafe { ShellExecuteW(None, windows::core::w!("open"), pcw(&t), if args.is_empty() { PCWSTR::null() } else { pcw(&a) }, PCWSTR::null(), SW_SHOWNORMAL) };
+    r.0 as isize > 32
+}
+
+fn open(app: &str, path: &str) -> Result<Window, String> {
+    let want = alias(app);
+    let before: Vec<isize> = windows().iter().map(|w| w.hwnd.0 as isize).collect();
+    if path.is_empty() {
+        if let Some(w) = find(&want).filter(|w| score(w, &want) >= 2) {
+            // Already open: switch to it rather than starting a second copy.
+            bring(w.hwnd);
+            return Ok(w);
+        }
+    }
+    let launched = if !path.is_empty() && (path.starts_with("https://") || path.starts_with("http://")) {
+        shell(path, "")
+    } else if !path.is_empty() {
+        if !std::path::Path::new(path).exists() {
+            return Err(format!("{path} doesn't exist"));
+        }
+        shell(path, "")
+    } else {
+        let apps = start_menu();
+        let lower = want.to_lowercase();
+        let pick = apps.iter().filter(|a| a.name.to_lowercase() == lower).min_by_key(|a| a.name.len())
+            .or_else(|| apps.iter().filter(|a| a.name.to_lowercase().starts_with(&lower)).min_by_key(|a| a.name.len()))
+            .or_else(|| apps.iter().filter(|a| a.name.to_lowercase().contains(&lower)).min_by_key(|a| a.name.len()));
+        match pick {
+            Some(a) => shell(&format!("shell:AppsFolder\\{}", a.id), ""),
+            None => shell(&format!("{}.exe", app.trim().trim_end_matches(".exe")), ""),
+        }
+    };
+    if !launched {
+        return Err(format!("No installed app is called “{app}”."));
+    }
+    let end = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(150));
+        let all = windows();
+        let fresh = all.iter().find(|w| !before.contains(&(w.hwnd.0 as isize)) && (path.is_empty() && score(w, &want) > 0 || !path.is_empty()));
+        if let Some(w) = fresh.or_else(|| all.iter().find(|w| score(w, &want) >= 2)) {
+            let w = w.clone();
+            bring(w.hwnd);
+            return Ok(w);
+        }
+    }
+    Err(format!("{app} started, but no window appeared within 10 seconds."))
+}
+
+// ------------------------------------------------------------------------------- screenshot
+
+pub fn capture(r: RECT) -> Result<(Vec<u8>, i32, i32), String> {
+    unsafe {
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        if w <= 0 || h <= 0 {
+            return Err("nothing to capture".into());
+        }
+        let screen = GetDC(None);
+        let mem = CreateCompatibleDC(Some(screen));
+        let bmp = CreateCompatibleBitmap(screen, w, h);
+        let old = SelectObject(mem, bmp.into());
+        let _ = BitBlt(mem, 0, 0, w, h, Some(screen), r.left, r.top, SRCCOPY | CAPTUREBLT);
+        let mut info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        GetDIBits(mem, bmp, 0, h as u32, Some(px.as_mut_ptr() as _), &mut info, DIB_RGB_COLORS);
+        SelectObject(mem, old);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, screen);
+        for p in px.chunks_mut(4) {
+            p[3] = 255;
+        }
+        Ok((px, w, h))
+    }
+}
+
+fn shrink(px: &[u8], w: i32, h: i32, max: i32) -> (Vec<u8>, i32, i32, f32) {
+    let f = (w.max(h) as f32 / max as f32).max(1.0);
+    if f <= 1.0 {
+        return (px.to_vec(), w, h, 1.0);
+    }
+    let (nw, nh) = ((w as f32 / f) as i32, (h as f32 / f) as i32);
+    let mut out = vec![0u8; (nw * nh * 4) as usize];
+    for y in 0..nh {
+        for x in 0..nw {
+            let (x0, y0) = ((x as f32 * f) as i32, (y as f32 * f) as i32);
+            let x1 = (((x + 1) as f32 * f) as i32).min(w);
+            let y1 = (((y + 1) as f32 * f) as i32).min(h).max(y0 + 1);
+            let x1 = x1.max(x0 + 1);
+            let mut acc = [0u32; 4];
+            let mut n = 0;
+            for yy in y0..y1 {
+                for xx in x0..x1 {
+                    let i = ((yy * w + xx) * 4) as usize;
+                    for c in 0..4 {
+                        acc[c] += px[i + c] as u32;
+                    }
+                    n += 1;
+                }
+            }
+            let o = ((y * nw + x) * 4) as usize;
+            for c in 0..4 {
+                out[o + c] = (acc[c] / n.max(1)) as u8;
+            }
+        }
+    }
+    (out, nw, nh, f)
+}
+
+pub fn png(px: &[u8], w: i32, h: i32) -> Result<Vec<u8>, String> {
+    unsafe {
+        let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).map_err(|e| e.to_string())?;
+        let bmp = f.CreateBitmapFromMemory(w as u32, h as u32, &GUID_WICPixelFormat32bppBGRA, (w * 4) as u32, px).map_err(|e| e.to_string())?;
+        let stream = CreateStreamOnHGlobal(HGLOBAL::default(), true).map_err(|e| e.to_string())?;
+        let enc = f.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null()).map_err(|e| e.to_string())?;
+        enc.Initialize(&stream, WICBitmapEncoderNoCache).map_err(|e| e.to_string())?;
+        let mut frame = None;
+        enc.CreateNewFrame(&mut frame, std::ptr::null_mut()).map_err(|e| e.to_string())?;
+        let frame = frame.ok_or("no frame")?;
+        frame.Initialize(None).map_err(|e| e.to_string())?;
+        frame.SetSize(w as u32, h as u32).map_err(|e| e.to_string())?;
+        let mut fmt = GUID_WICPixelFormat32bppBGRA;
+        frame.SetPixelFormat(&mut fmt).map_err(|e| e.to_string())?;
+        frame.WriteSource(&bmp, std::ptr::null()).map_err(|e| e.to_string())?;
+        frame.Commit().map_err(|e| e.to_string())?;
+        enc.Commit().map_err(|e| e.to_string())?;
+        let mut stat = STATSTG::default();
+        stream.Stat(&mut stat, STATFLAG_NONAME).map_err(|e| e.to_string())?;
+        let size = stat.cbSize as usize;
+        stream.Seek(0, STREAM_SEEK_SET, None).map_err(|e| e.to_string())?;
+        let mut out = vec![0u8; size];
+        let mut read = 0u32;
+        let _ = stream.Read(out.as_mut_ptr() as _, size as u32, Some(&mut read));
+        out.truncate(read as usize);
+        Ok(out)
+    }
+}
+
+fn screenshot(app: &str) -> Result<Value, String> {
+    let r = if app.trim().is_empty() {
+        unsafe { RECT { left: GetSystemMetrics(SM_XVIRTUALSCREEN), top: GetSystemMetrics(SM_YVIRTUALSCREEN), right: GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN), bottom: GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN) } }
+    } else {
+        let w = find(app).ok_or_else(|| format!("No open window matches “{app}”."))?;
+        bring(w.hwnd);
+        std::thread::sleep(Duration::from_millis(150));
+        let mut r = RECT::default();
+        unsafe {
+            if DwmGetWindowAttribute(w.hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut RECT as _, std::mem::size_of::<RECT>() as u32).is_err() {
+                let _ = GetWindowRect(w.hwnd, &mut r);
+            }
+        }
+        r
+    };
+    let (px, w, h) = capture(r)?;
+    let (px, nw, nh, f) = shrink(&px, w, h, 1600);
+    let data = png(&px, nw, nh)?;
+    let text = format!("Screen area at origin ({},{}), {}×{} pixels. The image is {}×{}; screen pixel = origin + image pixel × {:.3}.", r.left, r.top, w, h, nw, nh, f);
+    Ok(json!({"success": true, "contentItems": [{"type": "inputText", "text": text}, {"type": "inputImage", "imageUrl": format!("data:image/png;base64,{}", util::base64(&data))}]}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn keys_parse() {
+        assert_eq!(parse_keys("ctrl+s").unwrap(), vec![VK_CONTROL, VIRTUAL_KEY('S' as u16)]);
+        assert_eq!(parse_keys("cmd+Shift+T").unwrap(), vec![VK_CONTROL, VK_SHIFT, VIRTUAL_KEY('T' as u16)]);
+        assert_eq!(parse_keys("enter").unwrap(), vec![VK_RETURN]);
+        assert_eq!(parse_keys("alt+f4").unwrap(), vec![VK_MENU, VK_F4]);
+        assert!(parse_keys("hyper+q").is_err());
+    }
+}

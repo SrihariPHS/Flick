@@ -1,0 +1,292 @@
+//! Which steps need the person's say-so. A port of the Mac's `foreground.py` rules.
+//!
+//! Deleting, discarding, paying, sending, submitting, publishing and posting always pause
+//! for Allow or Deny, even when the instruction asked for them and even with automatic
+//! access on. Each Allow covers one step. These checks read visible English labels and
+//! common keys, so an unlabelled control can slip past them. That limit is stated in the
+//! README.
+
+use regex::Regex;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+fn re(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
+    cell.get_or_init(|| Regex::new(pattern).expect("valid pattern"))
+}
+
+const PREFIX: &str = r"(?i)^(?:yes,? |ok,? |confirm,? |permanently )?";
+
+/// Steps that can lose content, reach someone or spend money.
+fn loss() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, &format!(
+        r"{PREFIX}(?:disable protection|disable security|allow full access|turn off protection|place bet|bet now|cash out|deposit|buy in|leave table|forfeit|delete|erase|remove|uninstall|discard|don[’']t save|move .{{0,60}}\b(?:trash|bin|recycle bin)\b|empty .{{0,20}}\b(?:trash|bin|recycle bin)\b|pay|buy|purchase|place (?:your )?order|transfer|format|reset this pc)\b"
+    ))
+}
+fn reach() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, &format!(r"{PREFIX}(?:send|submit|publish|post|reply all|forward)\b"))
+}
+
+/// A label that reaches someone: send, submit, publish, post.
+pub fn reach_label(label: &str) -> bool {
+    reach().is_match(label.trim())
+}
+
+pub fn risky(label: &str) -> bool {
+    loss().is_match(label.trim()) || reach().is_match(label.trim())
+}
+
+/// Roles whose label says what pressing them does.
+const PRESSABLE: [&str; 6] = ["Button", "MenuItem", "SplitButton", "Hyperlink", "Link", "MenuButton"];
+
+/// `e12 Button "Send"` → ("e12", "Button", "Send").
+pub fn control(line: &str) -> Option<(String, String, String)> {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let r = re(&R, r#"^(e\d+) (\w+)(?:\[[^\]]*\])?[^"]*"([^"]*)""#);
+    let c = r.captures(line)?;
+    Some((c[1].to_string(), c[2].to_string(), c[3].to_string()))
+}
+
+/// What Flick has seen on screen, so a click can be judged by what it presses.
+#[derive(Default, Clone)]
+pub struct Seen {
+    pub labels: HashMap<String, (String, String)>,
+    pub view: String,
+}
+
+impl Seen {
+    pub fn notice(&mut self, text: &str) {
+        self.view = text.to_string();
+        for line in text.lines() {
+            if let Some((id, role, label)) = control(line) {
+                self.labels.insert(id, (role, label));
+            }
+        }
+    }
+    fn focus(&self) -> &str {
+        self.view.lines().find(|l| l.starts_with("# focus:")).unwrap_or("")
+    }
+}
+
+fn key_of(step: &Value) -> String {
+    step.get("key").and_then(|k| k.as_str()).unwrap_or("").to_lowercase().replace(' ', "")
+}
+
+/// Names the first step that needs the person's confirmation, or None.
+/// `points` maps a screen point "x,y" to what is under it.
+pub fn consequence(app: &str, steps: &[Value], seen: &Seen, points: &HashMap<String, (String, String)>, utterance: &str) -> Option<String> {
+    static DRAG: OnceLock<Regex> = OnceLock::new();
+    static TEXTY: OnceLock<Regex> = OnceLock::new();
+    static MESSAGE: OnceLock<Regex> = OnceLock::new();
+    static MODAL: OnceLock<Regex> = OnceLock::new();
+    let focus = seen.focus();
+    let texty = re(&TEXTY, r"Edit|Document|ComboBox|Text(?:Field|Area)").is_match(focus);
+    for step in steps {
+        if !step.is_object() {
+            continue;
+        }
+        if step.get("drag").is_some()
+            && re(&DRAG, r"(?i)\b(?:trash|recycle|delete|remove|send|upload|share|publish|discard|pay|buy)\b").is_match(utterance)
+        {
+            return Some("Drag to a consequential destination".into());
+        }
+        match step.get("click") {
+            Some(Value::Array(p)) if p.len() == 2 => {
+                let key = format!("{},{}", p[0].as_f64().unwrap_or(0.0) as i64, p[1].as_f64().unwrap_or(0.0) as i64);
+                if let Some((role, label)) = points.get(&key) {
+                    if PRESSABLE.contains(&role.as_str()) && risky(label) {
+                        return Some(label.clone());
+                    }
+                }
+            }
+            Some(Value::String(target)) => {
+                let (role, label) = seen.labels.get(target).cloned().unwrap_or(("Button".into(), target.clone()));
+                if PRESSABLE.contains(&role.as_str()) && risky(&label) {
+                    return Some(label);
+                }
+            }
+            _ => {}
+        }
+        if let Some(Value::String(menu)) = step.get("menu") {
+            let label = menu.rsplit('>').next().unwrap_or("").trim().to_string();
+            if risky(&label) {
+                return Some(label);
+            }
+        }
+        if let Some(Value::String(id)) = step.get("invoke").or_else(|| step.get("toggle")) {
+            if let Some((_, label)) = seen.labels.get(id) {
+                if risky(label) {
+                    return Some(label.clone());
+                }
+            }
+        }
+        let key = key_of(step);
+        match key.as_str() {
+            "delete" | "shift+delete" | "ctrl+d" | "del" if !texty => return Some("Delete the selection".into()),
+            "ctrl+enter" | "ctrl+return" => return Some("Press Ctrl+Enter".into()),
+            "alt+s" if re(&MESSAGE, r"(?i)outlook|mail|thunderbird").is_match(app) => return Some("Send mail".into()),
+            "return" | "enter" => {
+                static SENDS: OnceLock<Regex> = OnceLock::new();
+                if re(&SENDS, r"(?i)message|reply|comment|chat|compose|send").is_match(focus) {
+                    return Some("Press Enter to send".into());
+                }
+                if re(&MODAL, r"(?m)^# window .*\((?:dialog|modal)").is_match(&seen.view) {
+                    for line in seen.view.lines() {
+                        if let Some((_, role, label)) = control(line) {
+                            if role == "Button" && risky(&label) {
+                                return Some(label);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// How many steps may run together. A step that needs the person's agreement runs alone,
+/// so one Allow never covers another. So do Enter, judged by what has focus when it is
+/// pressed, and a row selection.
+pub fn portion(steps: &[Value], consequential: impl Fn(&Value) -> bool) -> usize {
+    for (i, step) in steps.iter().enumerate() {
+        if !step.is_object() {
+            continue;
+        }
+        let key = key_of(step);
+        if step.get("selectRow").is_some() || key == "return" || key == "enter" || consequential(step) {
+            return i.max(1);
+        }
+    }
+    steps.len()
+}
+
+/// Did the person ask for something to go out, or only for it to be written?
+pub fn sending(words: &str) -> bool {
+    static SENDING: OnceLock<Regex> = OnceLock::new();
+    static WITHHELD: OnceLock<Regex> = OnceLock::new();
+    static WRITING: OnceLock<Regex> = OnceLock::new();
+    static AGENTISH: OnceLock<Regex> = OnceLock::new();
+    if re(&WITHHELD, r"(?i)\b(?:don[’']?t|do not|not|never|without|before|no)\s+(?:\w+\s+){0,2}?(?:send|submit|publish|post)(?:ing)?\b").is_match(words) {
+        return false;
+    }
+    re(&SENDING, r"(?i)\b(?:send|submit|publish|post)(?:ing)?\b").is_match(words)
+        || asked(words)
+            && !(re(&WRITING, r"(?i)\b(?:draft|compose|prepare|write)\b").is_match(words)
+                && !re(&AGENTISH, r"(?i)\b(?:thread|chat|prompt|agent)\b").is_match(words))
+}
+
+/// "message Sam", "start a new chat". A chat or message that is only named is not.
+fn asked(words: &str) -> bool {
+    static OTHER: OnceLock<Regex> = OnceLock::new();
+    if re(&OTHER, r"(?i)\b(?:reply|respond)\b|\b(?:start|begin|create|make|launch|kick off)\b.{0,30}\b(?:thread|chat|agent)\b|\bprompt\b").is_match(words) {
+        return true;
+    }
+    const BEFORE: [&str; 12] = ["this", "that", "the", "my", "an", "a", "your", "last", "new", "open", "read", "of"];
+    const AFTER: [&str; 14] = ["chat", "thread", "app", "from", "window", "list", "box", "field", "on", "in", "is", "and", "that", "it"];
+    let lower = words.to_lowercase();
+    let tokens: Vec<&str> = lower.split(|c: char| !(c.is_alphanumeric() || c == '-')).filter(|t| !t.is_empty()).collect();
+    for (i, t) in tokens.iter().enumerate() {
+        if !["message", "text", "email", "e-mail", "tell", "ask"].contains(t) {
+            continue;
+        }
+        if i > 0 && BEFORE.contains(&tokens[i - 1]) {
+            continue;
+        }
+        let Some(next) = tokens.get(i + 1) else { continue };
+        if AFTER.iter().any(|a| next.starts_with(a)) {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
+/// Read-only tools that never change anything.
+pub fn read_only(tool: &str) -> bool {
+    matches!(tool, "apps" | "state" | "screenshot")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn seen(view: &str) -> Seen {
+        let mut s = Seen::default();
+        s.notice(view);
+        s
+    }
+
+    #[test]
+    fn labels_that_need_approval() {
+        for l in ["Send", "Submit", "Delete", "Pay now", "Don't save", "Move to Recycle Bin", "Empty Recycle Bin", "Yes, delete", "Post", "Reply all"] {
+            assert!(risky(l), "{l}");
+        }
+        for l in ["Sender", "Settings", "Save", "Open", "Deleted items", "Payment methods", "Remover"] {
+            assert!(!risky(l), "{l}");
+        }
+    }
+
+    #[test]
+    fn clicking_send_by_id_label_or_point_asks() {
+        let s = seen("# window \"Mail\" (app)\ne1 Button \"Send\"\ne2 Button \"Bold\"");
+        let none = HashMap::new();
+        assert_eq!(consequence("Mail", &[json!({"click":"e1"})], &s, &none, "send it"), Some("Send".into()));
+        assert_eq!(consequence("Mail", &[json!({"click":"e2"})], &s, &none, ""), None);
+        assert_eq!(consequence("Mail", &[json!({"click":"Send"})], &s, &none, ""), Some("Send".into()));
+        let mut points = HashMap::new();
+        points.insert("10,20".to_string(), ("Button".to_string(), "Delete".to_string()));
+        assert_eq!(consequence("Files", &[json!({"click":[10,20]})], &s, &points, ""), Some("Delete".into()));
+    }
+
+    #[test]
+    fn keys_that_send_or_delete() {
+        let chat = seen("# window \"Teams\" (app)\n# focus: e4 Edit \"Type a message\"");
+        let list = seen("# window \"Explorer\" (app)\n# focus: e9 ListItem \"report.docx\"");
+        let none = HashMap::new();
+        assert_eq!(consequence("Teams", &[json!({"key":"enter"})], &chat, &none, ""), Some("Press Enter to send".into()));
+        assert_eq!(consequence("Explorer", &[json!({"key":"Delete"})], &list, &none, ""), Some("Delete the selection".into()));
+        assert_eq!(consequence("Teams", &[json!({"key":"delete"})], &chat, &none, ""), None);
+        assert_eq!(consequence("Outlook", &[json!({"key":"ctrl+enter"})], &chat, &none, ""), Some("Press Ctrl+Enter".into()));
+        assert_eq!(consequence("Outlook", &[json!({"key":"alt+s"})], &chat, &none, ""), Some("Send mail".into()));
+        assert_eq!(consequence("Word", &[json!({"key":"alt+s"})], &chat, &none, ""), None);
+        let dialog = seen("# window \"Confirm\" (dialog)\ne1 Button \"Delete\"\ne2 Button \"Cancel\"\n# focus: e1 Button \"Delete\"");
+        assert_eq!(consequence("Files", &[json!({"key":"return"})], &dialog, &none, ""), Some("Delete".into()));
+    }
+
+    #[test]
+    fn menus_and_drags() {
+        let s = Seen::default();
+        let none = HashMap::new();
+        assert_eq!(consequence("Mail", &[json!({"menu":"File > Delete"})], &s, &none, ""), Some("Delete".into()));
+        assert_eq!(consequence("Mail", &[json!({"menu":"File > Save"})], &s, &none, ""), None);
+        assert!(consequence("Files", &[json!({"drag":[[1,1],[2,2]]})], &s, &none, "drag it to the recycle bin").is_some());
+        assert!(consequence("Paint", &[json!({"drag":[[1,1],[2,2]]})], &s, &none, "draw a line").is_none());
+    }
+
+    #[test]
+    fn risky_and_enter_steps_run_alone() {
+        let steps = vec![json!({"click":"e1"}), json!({"type":"hi"}), json!({"key":"enter"}), json!({"click":"e3"})];
+        assert_eq!(portion(&steps, |_| false), 2);
+        assert_eq!(portion(&steps[2..], |_| false), 1);
+        assert_eq!(portion(&steps, |s| s.get("click") == Some(&json!("e1"))), 1);
+        assert_eq!(portion(&[json!({"type":"a"}), json!({"type":"b"})], |_| false), 2);
+    }
+
+    #[test]
+    fn asking_for_a_draft_is_not_asking_to_send() {
+        assert!(sending("send Sam the report"));
+        assert!(sending("message Sam that I'm late"));
+        assert!(sending("reply to the last email"));
+        assert!(sending("start a new chat with codex"));
+        assert!(!sending("draft a message to Sam"));
+        assert!(!sending("write an email but don't send it"));
+        assert!(!sending("open this chat"));
+        assert!(!sending("read my messages"));
+        assert!(!sending("text in the box"));
+    }
+}

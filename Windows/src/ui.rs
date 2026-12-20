@@ -1,0 +1,187 @@
+//! What the pill and composer share: a glass window, its clickable areas, hover and press.
+
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+use windows::Win32::UI::Controls::*;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use crate::gfx::{Gfx, Layer};
+use crate::util::{pcw, wide};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Act {
+    Allow,
+    Deny,
+    Talk,
+    Mute,
+    EndCall,
+    CallMenu,
+    Pause,
+    Resume,
+    Discard,
+    Stop,
+    Dismiss,
+    Composer,
+    Pin,
+    Collapse,
+    Send,
+    Engine,
+    NewChat,
+    Clip,
+    Field,
+    Grip,
+    Body,
+    Speech,
+    SpeechLater,
+    Next,
+}
+
+#[derive(Clone, Debug)]
+pub struct Hit {
+    pub act: Act,
+    pub r: D2D_RECT_F,
+    pub tip: String,
+    pub enabled: bool,
+}
+
+pub struct Win {
+    pub hwnd: HWND,
+    pub layer: Option<Layer>,
+    pub hits: Vec<Hit>,
+    pub hover: Option<Act>,
+    pub pressed: Option<Act>,
+    pub focus: Option<usize>,
+    pub keyboard: bool,
+    pub shown: bool,
+    pub tip: HWND,
+    tip_text: Vec<u16>,
+    pub hide_at: u64,
+}
+
+impl Win {
+    pub fn new(hwnd: HWND, gfx: &Gfx) -> Win {
+        let layer = Layer::new(gfx, hwnd).map_err(|e| crate::util::log(&format!("layer: {e}"))).ok();
+        let tip = unsafe {
+            CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, None, WINDOW_STYLE(TTS_NOPREFIX | TTS_ALWAYSTIP), CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, Some(hwnd), None, None, None)
+                .unwrap_or_default()
+        };
+        let mut w = Win { hwnd, layer, hits: vec![], hover: None, pressed: None, focus: None, keyboard: false, shown: false, tip, tip_text: wide(""), hide_at: 0 };
+        w.add_tool();
+        w
+    }
+
+    fn tool(&mut self) -> TTTOOLINFOW {
+        let mut r = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut r);
+        }
+        TTTOOLINFOW {
+            cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
+            uFlags: TTF_SUBCLASS,
+            hwnd: self.hwnd,
+            uId: 1,
+            rect: r,
+            lpszText: windows::core::PWSTR(self.tip_text.as_mut_ptr()),
+            ..Default::default()
+        }
+    }
+    fn add_tool(&mut self) {
+        let t = self.tool();
+        unsafe {
+            SendMessageW(self.tip, TTM_ADDTOOLW, None, Some(LPARAM(&t as *const _ as isize)));
+            SendMessageW(self.tip, TTM_SETMAXTIPWIDTH, None, Some(LPARAM(360)));
+        }
+    }
+
+    pub fn scale(&self) -> f32 {
+        unsafe { GetDpiForWindow(self.hwnd) as f32 / 96.0 }.max(1.0)
+    }
+
+    pub fn at(&self, x: f32, y: f32) -> Option<&Hit> {
+        self.hits.iter().rev().find(|h| x >= h.r.left && x < h.r.right && y >= h.r.top && y < h.r.bottom)
+    }
+
+    /// Updates hover. Returns true when it changed.
+    pub fn track(&mut self, x: f32, y: f32) -> bool {
+        let now = self.at(x, y).filter(|h| h.enabled).map(|h| (h.act, h.tip.clone()));
+        let act = now.as_ref().map(|n| n.0);
+        if act == self.hover {
+            return false;
+        }
+        self.hover = act;
+        self.keyboard = false;
+        let text = now.map(|n| n.1).unwrap_or_default();
+        self.tip_text = wide(&text);
+        let mut t = self.tool();
+        unsafe {
+            SendMessageW(self.tip, TTM_ACTIVATE, Some(WPARAM(0)), None);
+            SendMessageW(self.tip, TTM_NEWTOOLRECTW, None, Some(LPARAM(&t as *const _ as isize)));
+            t.lpszText = windows::core::PWSTR(self.tip_text.as_mut_ptr());
+            SendMessageW(self.tip, TTM_UPDATETIPTEXTW, None, Some(LPARAM(&t as *const _ as isize)));
+            if !text.is_empty() {
+                SendMessageW(self.tip, TTM_ACTIVATE, Some(WPARAM(1)), None);
+            }
+        }
+        true
+    }
+
+    pub fn focused(&self) -> Option<Act> {
+        if !self.keyboard {
+            return None;
+        }
+        self.focus.and_then(|i| self.focusable().get(i).copied())
+    }
+    fn focusable(&self) -> Vec<Act> {
+        self.hits.iter().filter(|h| h.enabled && !matches!(h.act, Act::Grip | Act::Body)).map(|h| h.act).collect()
+    }
+    /// Tab and Shift+Tab move a visible focus ring across the buttons.
+    pub fn tab(&mut self, back: bool) {
+        let n = self.focusable().len();
+        if n == 0 {
+            return;
+        }
+        self.keyboard = true;
+        self.focus = Some(match (self.focus, back) {
+            (None, false) => 0,
+            (None, true) => n - 1,
+            (Some(i), false) => (i + 1) % n,
+            (Some(i), true) => (i + n - 1) % n,
+        });
+    }
+
+    /// Moves and sizes the window in pixels without activating it.
+    pub fn place(&self, x: i32, y: i32, w: i32, h: i32, show: bool) {
+        unsafe {
+            let flags = SWP_NOACTIVATE | if show { SWP_SHOWWINDOW } else { SET_WINDOW_POS_FLAGS(0) };
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, flags);
+        }
+    }
+
+    pub fn rect(&self) -> RECT {
+        let mut r = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(self.hwnd, &mut r);
+        }
+        r
+    }
+}
+
+pub fn class(name: &str, proc_: WNDPROC, dbl: bool) -> Vec<u16> {
+    let n = wide(name);
+    unsafe {
+        let hinst = windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap_or_default();
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: if dbl { CS_DBLCLKS } else { WNDCLASS_STYLES(0) },
+            lpfnWndProc: proc_,
+            hInstance: hinst.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hIcon: LoadIconW(Some(hinst.into()), windows::core::PCWSTR(1 as _)).unwrap_or_default(),
+            lpszClassName: pcw(&n),
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+    }
+    n
+}
