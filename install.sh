@@ -60,11 +60,7 @@ main() {
   fi
 
   say "Getting the speech models (kept on this Mac)"
-  model "$models" silero-vad-v6.2-F32.gguf silero-vad-v6.2-gguf a9b2d61c20ae4ddf3644edb34969e8185a485448 0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6
-  model "$models" parakeet-tdt_ctc-110m-Q8_0.gguf parakeet-tdt_ctc-110m-gguf 1c3f0d5378fdd358905cc410a93ed9e64f52d170 7dd44c74a331d788a4e5f8b16913b3feb29ced22cf5613aad0e0f6cd30516296
-  if ((!small)); then
-    model "$models" parakeet-unified-en-0.6b-Q8_0.gguf parakeet-unified-en-0.6b-gguf 843b1b175ace04f5a89d379c79e2518c0d065b25 4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795
-  fi
+  if ((small)); then speech_models "$models" small; else speech_models "$models" full; fi
 
   identity "$home/signing"
 
@@ -91,17 +87,29 @@ main() {
 say() { printf '\033[1m›\033[0m %s\n' "$*"; }
 die() { printf 'Flick: %s\n' "$*" >&2; exit 1; }
 
+speech_models() {
+  local models="$1" mode="$2"
+  mkdir -p "$models"
+  model "$models" silero-vad-v6.2-F32.gguf silero-vad-v6.2-gguf a9b2d61c20ae4ddf3644edb34969e8185a485448 0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6
+  if [[ "$mode" != detector ]]; then
+    model "$models" parakeet-tdt_ctc-110m-Q8_0.gguf parakeet-tdt_ctc-110m-gguf 1c3f0d5378fdd358905cc410a93ed9e64f52d170 7dd44c74a331d788a4e5f8b16913b3feb29ced22cf5613aad0e0f6cd30516296
+  fi
+  if [[ "$mode" == full ]]; then
+    model "$models" parakeet-unified-en-0.6b-Q8_0.gguf parakeet-unified-en-0.6b-gguf 843b1b175ace04f5a89d379c79e2518c0d065b25 4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795
+  fi
+}
+
 # Fetch one model at a fixed revision and check it before it is used.
 model() {
   local file="$1/$2" url="https://huggingface.co/handy-computer/$3/resolve/$4/$2" sum="$5" have
   if [[ ! -f "$file" ]]; then
     # Handy keeps the same files. Reuse them instead of downloading again.
     for have in "$HOME/.cache/huggingface/hub/models--handy-computer--$3/snapshots"/*/"$2" "/Applications/Handy.app/Contents/Resources/resources/models/$2"; do
-      [[ -f "$have" ]] && { cp -c -L "$have" "$file.part" 2>/dev/null || cp -L "$have" "$file.part"; break; }
+      [[ -f "$have" ]] && { cp -c -L "$have" "$file.part.$$" 2>/dev/null || cp -L "$have" "$file.part.$$"; break; }
     done
-    [[ -f "$file.part" ]] && echo "$sum  $file.part" | shasum -a 256 -c - >/dev/null 2>&1 || curl -fL --retry 3 --progress-bar -o "$file.part" "$url"
-    echo "$sum  $file.part" | shasum -a 256 -c - >/dev/null 2>&1 || { rm -f "$file.part"; die "$2 did not match its checksum, so it was not used."; }
-    mv "$file.part" "$file"
+    [[ -f "$file.part.$$" ]] && echo "$sum  $file.part.$$" | shasum -a 256 -c - >/dev/null 2>&1 || curl -q -fsSL --connect-timeout 10 --max-time 300 --retry 2 -o "$file.part.$$" "$url" || { rm -f "$file.part.$$"; die "Could not download $2."; }
+    echo "$sum  $file.part.$$" | shasum -a 256 -c - >/dev/null 2>&1 || { rm -f "$file.part.$$"; die "$2 did not match its checksum, so it was not used."; }
+    mv "$file.part.$$" "$file"
   fi
 }
 
@@ -126,4 +134,10 @@ identity() {
   export FLICK_KEYCHAIN="$chain"
 }
 
-main "$@"
+# The signed app can restore missing speech assets without reinstalling itself.
+if [[ "${1:-}" == --repair-speech ]]; then
+  [[ "$#" == 3 && ( "$3" == small || "$3" == detector ) ]] || exit 2
+  speech_models "$2" "$3"
+else
+  main "$@"
+fi

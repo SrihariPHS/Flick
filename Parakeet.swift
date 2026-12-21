@@ -127,7 +127,34 @@ final class Parakeet {
         let subdirs=(try? FileManager.default.contentsOfDirectory(at:root,includingPropertiesForKeys:nil)) ?? []
         return subdirs.map{$0.appendingPathComponent("\(name)-Q8_0.gguf").path}.first{FileManager.default.isReadableFile(atPath:$0)}
     }
+    private static var detectorPath:String? {
+        let name="silero-vad-v6.2-F32.gguf"
+        return [shelf.appendingPathComponent(name).path,
+                "/Applications/Handy.app/Contents/Resources/resources/models/"+name]
+            .first {FileManager.default.isReadableFile(atPath:$0)}
+    }
+
+    // Runs on the serial speech queue before microphone capture starts.
+    private func restoreSpeech(missingModel:Bool) throws {
+        guard let script=Bundle.main.url(forResource:"install",withExtension:"sh") else {
+            throw failure("Speech setup is missing. Reinstall Flick to restore it.")
+        }
+        let task=Process()
+        task.executableURL=URL(fileURLWithPath:"/bin/bash")
+        task.arguments=[script.path,"--repair-speech",Self.shelf.path,missingModel ? "small":"detector"]
+        task.standardInput=FileHandle.nullDevice
+        try task.run()
+        task.waitUntilExit()
+        guard task.terminationStatus==0 else {
+            throw failure("Couldn’t download speech files. Check your connection and free space, then try the mic again.")
+        }
+    }
+
     func load(useLarge:Bool=false) throws {
+        let missingModel=Self.find(useLarge)==nil && Self.find(!useLarge)==nil
+        if missingModel || (vadModel==nil && Self.detectorPath==nil) {
+            try restoreSpeech(missingModel:missingModel)
+        }
         if wanted != useLarge {
             if let decoder {transcribe_session_free(decoder);self.decoder=nil}
             large=useLarge;wanted=useLarge
@@ -138,7 +165,7 @@ final class Parakeet {
             path=Parakeet.find(!large)
             if path != nil {if let decoder {transcribe_session_free(decoder);self.decoder=nil};large.toggle()}
         }
-        guard let path else {throw failure("Flick has no speech model yet. Run its installer again, or install Parakeet in Handy.")}
+        guard let path else {throw failure("Couldn’t find Parakeet after speech setup. Try the mic again.")}
         var load=transcribe_model_load_params()
         transcribe_model_load_params_init(&load)
         load.backend=TRANSCRIBE_BACKEND_CPU
@@ -149,8 +176,7 @@ final class Parakeet {
             guard rc.rawValue==0 else {throw failure("Couldn’t load Parakeet (\(rc.rawValue)).")}
         }
         if vadModel==nil {
-            let name="silero-vad-v6.2-F32.gguf",own=Parakeet.shelf.appendingPathComponent(name).path
-            let vad=FileManager.default.isReadableFile(atPath:own) ? own:"/Applications/Handy.app/Contents/Resources/resources/models/"+name
+            guard let vad=Self.detectorPath else {throw failure("Couldn’t find the speech detector after setup.")}
             guard transcribe_model_load_file(vad,&load,&vadModel).rawValue==0 else {throw failure("The speech detector is missing. Run Flick’s installer again.")}
         }
         if detector==nil {

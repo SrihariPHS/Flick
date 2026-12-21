@@ -100,7 +100,7 @@ Drag the grip along the top of the typing box to move it. Flick remembers its po
 - **⌘ .** starts or ends a voice call. Wait for Listening. Mute pauses microphone input. Use the pill to add a typed follow-up during a task.
 - **Escape** dismisses the composer. Use Stop to cancel work.
 
-For voice, install Handy at `/Applications/Handy.app` and download Parakeet Unified English 0.6B Q8_0 or Parakeet TDT-CTC 110M Q8_0 in Handy. Flick reads the GGUF from Handy's Hugging Face cache and Silero VAD v6.2 from Handy's app bundle. Select the matching model in Flick. These paths are version-dependent. Text works without Handy.
+On first microphone use, Flick reuses compatible local Parakeet and Silero files from Flick or Handy. If neither Parakeet model is available, Flick downloads the 110M model (about 130 MB) and checks its SHA-256 before use. A missing Silero detector is restored independently. Keep an internet connection during setup. Later calls transcribe locally. The full installer also includes the larger 0.6B model.
 
 Grant microphone permission for calls and Accessibility for window control in System Settings → Privacy & Security. Your computer-use provider may also request screen recording or app-specific access. Rebuilding an ad-hoc signed app can require granting access again. To keep permissions across builds, create a code-signing certificate named `Flick Local Signing` in Keychain Access (Certificate Assistant, Create a Certificate, type Code Signing). `build.sh` uses it when present.
 

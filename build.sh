@@ -23,6 +23,7 @@ cp ThirdParty/Freefall/LICENSE "$dest/Resources/Freefall-LICENSE.txt"
 mkdir -p "$dest/Resources/ThirdParty/Freefall/freefall/act"
 cp ThirdParty/Freefall/freefall/*.py "$dest/Resources/ThirdParty/Freefall/freefall/"
 cp ThirdParty/Freefall/freefall/act/*.py "$dest/Resources/ThirdParty/Freefall/freefall/act/"
+cp install.sh "$dest/Resources/"
 cp Flick.icns "$dest/Resources/"
 cp agent.py live.py claude_lane.py bridge.py outcomes.py ink.py foreground.py "$dest/Resources/"
 cat > "$dest/Info.plist" <<'EOF'
