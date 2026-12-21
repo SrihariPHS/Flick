@@ -9,14 +9,84 @@ final class ActivityPanel:NSPanel {
         let top=min(area.maxY,max(frame.maxY,area.minY+height))
         return NSRect(x:x,y:top-height,width:frame.width,height:height)
     }
+    // The window includes transparent padding for expansion and shadows.
+    var surfaceWidth:CGFloat=486
+    private var spring:Timer?
+    override func constrainFrameRect(_ rect:NSRect,to screen:NSScreen?)->NSRect {rect}
+
+    func resting(_ rect:NSRect,in area:NSRect,snap:Bool)->NSRect {
+        let side=max(0,(rect.width-surfaceWidth)/2)
+        let limits=area.insetBy(dx:8-side,dy:-8)
+        var result=Self.fitted(rect,height:rect.height,in:limits)
+        if snap {
+            if result.minX-limits.minX<28 {result.origin.x=limits.minX}
+            else if limits.maxX-result.maxX<28 {result.origin.x=limits.maxX-result.width}
+            if result.minY-limits.minY<28 {result.origin.y=limits.minY}
+            else if limits.maxY-result.maxY<28 {result.origin.y=limits.maxY-result.height}
+        }
+        return result
+    }
     func fit(_ height:CGFloat) {
         guard let area=(screen ?? NSScreen.main)?.visibleFrame else{return}
-        let next=Self.fitted(frame,height:height,in:area)
-        if next != frame {setFrame(next,display:true)}
+        var target=frame
+        target.origin.y=frame.maxY-height
+        target.size.height=height
+        settle(resting(target,in:area,snap:false),animate:false)
     }
+    func settle(_ target:NSRect,animate:Bool){
+        spring?.invalidate();spring=nil
+        let from=frame
+        guard animate,from != target,!NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else{
+            if from != target {setFrame(target,display:true)}
+            return
+        }
+        let start=CACurrentMediaTime()
+        let timer=Timer(timeInterval:1/120,repeats:true){[weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else{timer.invalidate();return}
+                let t=CACurrentMediaTime()-start
+                if t>=0.32 {
+                    timer.invalidate();self.spring=nil;self.setFrame(target,display:true);return
+                }
+                let u=t*22,k=(1+u)*exp(-u)
+                self.setFrameOrigin(NSPoint(x:target.minX+(from.minX-target.minX)*k,
+                                            y:target.minY+(from.minY-target.minY)*k))
+            }
+        }
+        spring=timer
+        RunLoop.main.add(timer,forMode:.common)
+    }
+
     override func sendEvent(_ event:NSEvent) {
-        super.sendEvent(event)
-        if event.type == .leftMouseUp {fit(frame.height)}
+        let anchor=event.locationInWindow
+        let depth=frame.height-anchor.y
+        guard event.type == .leftMouseDown,depth>=16,depth<=59,
+              abs(anchor.x-frame.width/2)<=surfaceWidth/2,
+              !controller.a.inline || depth<=24 else {super.sendEvent(event);return}
+        spring?.invalidate();spring=nil
+        // Decide before SwiftUI starts tracking a button. Leave mouse-up queued
+        // for a click, so a drag can never also pause, approve or hang up.
+        let mask:NSEvent.EventTypeMask=[.leftMouseDragged,.leftMouseUp]
+        let origin=convertPoint(toScreen:anchor)
+        var moving=false
+        defer {if moving {NSCursor.pop()}}
+        while let next=NSApp.nextEvent(matching:mask,until:.distantFuture,inMode:.eventTracking,dequeue:false) {
+            if next.type == .leftMouseUp && !moving {
+                super.sendEvent(event)
+                return
+            }
+            guard let sample=NSApp.nextEvent(matching:mask,until:.distantFuture,inMode:.eventTracking,dequeue:true) else{return}
+            let point=convertPoint(toScreen:sample.locationInWindow)
+            if !moving {
+                guard hypot(point.x-origin.x,point.y-origin.y)>=4 else{continue}
+                moving=true;NSCursor.closedHand.push()
+            }
+            setFrameOrigin(NSPoint(x:point.x-anchor.x,y:point.y-anchor.y))
+            if sample.type == .leftMouseUp {
+                controller.placeActivity(save:true)
+                return
+            }
+        }
     }
 }
 // Nook's continuous glass edge, shared by the compact call and full composer.
@@ -174,6 +244,10 @@ struct Activity:View {
         }.buttonStyle(Tap()).frame(width:showingReply ? 452:nil).clipped()
         .foregroundStyle(.primary)
         .flickSurface(showingReply ? 25 : 22)
+        .onGeometryChange(for:CGFloat.self){$0.size.width} action:{width in
+            controller.pill.surfaceWidth=width
+            if controller.pill.isVisible {controller.pill.fit(controller.pill.frame.height)}
+        }
         .overlay(alignment:.top){
             Capsule().fill(.primary.opacity(0.28)).frame(width:26,height:2)
                 .frame(maxWidth:.infinity).frame(height:8).overlay(ComposerGrip()).padding(.horizontal,24)
@@ -220,8 +294,8 @@ extension Controller {
             frame.origin=NSPoint(x:round(area.midX-frame.width/2)+(d.count==2 ? d[0]:0),
                                  y:area.maxY-frame.height+(d.count==2 ? d[1]:0))
         }
-        let next=ActivityPanel.fitted(frame,height:frame.height,in:area)
-        pill.setFrame(next,display:true)
+        let next=pill.resting(frame,in:area,snap:save)
+        pill.settle(next,animate:(save || reset) && pill.isVisible)
         if save {defaults.set([next.midX-area.midX,next.maxY-area.maxY],forKey:key)}
     }
     func presentActivity(){

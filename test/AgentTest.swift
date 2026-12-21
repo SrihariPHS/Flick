@@ -334,6 +334,18 @@ import SwiftUI
     precondition(panel.frame==high)
     controller.placeComposer(reset:true)
     pill.setFrame(NSRect(x:b.midX-230,y:b.midY-40,width:486,height:76),display:false)
+    // The visible capsule, not its transparent window, docks eight points in.
+    pill.surfaceWidth=300
+    for dx in [-1.0,1.0] {
+        for dy in [-1.0,1.0] {
+            let edge=NSRect(x:b.midX+dx*(b.width/2-170)-243,y:b.midY+dy*(b.height/2-42)-38,width:486,height:76)
+            let dock=pill.resting(edge,in:b,snap:true)
+            precondition(abs(dock.midX-b.midX)==b.width/2-158)
+            precondition(abs(dock.midY-b.midY)==b.height/2-30)
+        }
+    }
+    precondition(pill.resting(pill.frame,in:b,snap:true)==pill.frame)
+    pill.surfaceWidth=486
     let moved=pill.frame
     controller.placeActivity(save:true);controller.placeActivity(reset:false)
     precondition(pill.frame==moved)
