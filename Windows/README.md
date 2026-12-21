@@ -38,14 +38,26 @@ opens the right page if either is off.
 ## What Flick can do on your PC
 
 Flick reads windows through UI Automation, types and clicks with ordinary input, and can
-take a screenshot when asked. It asks before it opens or uses an app, and it asks every
-time before a step that sends, deletes, buys or submits something. It never reads password
-fields. Results say what Flick actually saw change. A step it couldn't confirm is reported
-as unconfirmed.
+take a screenshot when asked. It asks before it opens or uses an app, and before a step
+that sends, posts, submits, deletes or buys something. It never reads password fields.
+Results say what Flick actually saw change. A step it couldn't confirm is reported as
+unconfirmed.
 
-During a call, say "mute", "unmute", "stop", "pause", "resume", "repeat that", "allow",
-"deny" or "hang up". A spoken "allow" only answers the prompt that was on screen when you
-started speaking. Nothing said after you hang up or while you're muted does anything, apart
+Flick remembers what you allow, so long tasks keep going:
+
+- **Opening or using an app**, and **sending, posting or submitting** in an app: after you
+  choose Always allow (or say "allow", or "send it" for a send), Flick does that in that
+  app without asking again.
+- **Deleting or buying**: an Allow covers the rest of that task only. The next task asks
+  again.
+- Betting, uninstalling, formatting and turning off protection ask every time. So does a
+  send you didn't ask for, such as one in a task that said "draft, don't send".
+- Private mode neither uses nor saves approvals. **Forget app approvals** in Flick's menu
+  clears them all.
+
+During a call, say "mute", "unmute", "stop", "pause", "resume", "repeat that", "allow"
+(or "send it" for a send), "deny" or "hang up". A spoken answer only counts for the prompt
+that was on screen when you started speaking. Nothing said after you hang up or while you're muted does anything, apart
 from "unmute" when "Unmute by voice" is on. With that setting off, muting releases the
 microphone.
 

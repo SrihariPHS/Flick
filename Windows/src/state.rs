@@ -16,6 +16,9 @@ pub struct Access {
     pub scope: Option<String>,
     /// The person didn't ask for this step to go out.
     pub unasked: bool,
+    /// An Allow on this consequential step is remembered for this kind of step in this app
+    /// from now on, so the button reads "Always allow".
+    pub lasting: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -332,7 +335,7 @@ mod tests {
         s.busy = true;
         s.status = "Opening app".into();
         assert_eq!(s.phase(), "Opening app");
-        s.access = Some(Access { key: "1".into(), message: "Send in Mail?".into(), confirm: true, scope: None, unasked: false });
+        s.access = Some(Access { key: "1".into(), message: "Send in Mail?".into(), confirm: true, scope: None, unasked: false, lasting: false });
         assert_eq!(s.task_phase(), "Needs approval");
         s.access = None;
         s.busy = false;

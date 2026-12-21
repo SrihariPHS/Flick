@@ -56,7 +56,9 @@ static HOST: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::ne
 /// Sends an event to the UI thread from anywhere.
 pub fn post(e: AppEvent) {
     if let Some(tx) = OUTBOX.get().and_then(|m| m.lock().ok()).and_then(|g| g.clone()) {
-        let _ = tx.send(e);
+        if tx.send(e).is_err() {
+            crate::util::log("event lost: the app has gone");
+        }
         let h = HOST.load(std::sync::atomic::Ordering::Relaxed);
         if h != 0 {
             unsafe {
@@ -212,8 +214,8 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_FLICK => {
             // If the app is busy inside another handler, try again shortly, so an event
             // can't sit in the inbox until something else happens to arrive.
-            if with(|a| a.drain()).is_none() {
-                SetTimer(Some(hwnd), T_DRAIN, 20, None);
+            if with(|a| a.drain()).is_none() && SetTimer(Some(hwnd), T_DRAIN, 20, None) == 0 {
+                log("events deferred, and the retry timer failed");
             }
             LRESULT(0)
         }
@@ -404,6 +406,7 @@ impl App {
                     self.settings.save();
                 }
             }
+            Event::Reused(key) => log(&format!("approval remembered: {key}")),
             Event::Steered => {
                 st.hint.clear();
             }
@@ -517,7 +520,8 @@ impl App {
             voice,
             history: if st.private { String::new() } else { self.history.clone() },
             auto_access: self.settings.auto_access,
-            approved: self.settings.approved.clone(),
+            // Private mode uses no saved approvals, as on the Mac.
+            approved: if st.private { vec![] } else { self.settings.approved.clone() },
             private: st.private,
             before,
         };
@@ -683,8 +687,10 @@ impl App {
     fn voice_event(&mut self, session: u64, e: crate::voice::Event) {
         use crate::voice::Event as V;
         if session == 0 || session != self.voice_session || !self.st.call {
-            if matches!(e, V::Heard(_)) {
-                log("speech ignored: stale session");
+            match e {
+                V::Heard(_) => log("speech ignored: stale session"),
+                V::Hearing(_) => log("speech event ignored: stale session (hearing)"),
+                _ => {}
             }
             return;
         }
@@ -754,6 +760,11 @@ impl App {
             busy: self.st.busy,
             paused: self.st.paused && !self.st.busy,
             access: self.st.access.as_ref().map(|a| a.key.clone()),
+            sending: self.st.access.as_ref().is_some_and(|a| {
+                let label = a.message.rsplit_once(" in ").map_or(a.message.as_str(), |(l, _)| l);
+                a.confirm && crate::safety::memory(label, "app").is_some_and(|(k, _)| k.starts_with("allow|send|"))
+            }),
+            strict: self.st.room == "noisy" || self.st.video_mode,
         };
         let verdict = decide(&gate, &Phrase { session, text: &text, access_at_start: access_at_start.as_deref() });
         if verdict == Heard::Ignore {
@@ -1070,6 +1081,7 @@ impl App {
                 let _ = l.appear(&self.gfx, &self.theme, true, self.pill.scale());
             }
             self.pill.shown = true;
+            self.dump_hits();
         }
     }
 
@@ -1119,7 +1131,6 @@ impl App {
             log(&format!("draw pill: {e}"));
         }
         self.pill.hits = hits;
-        self.dump_hits();
         if self.pill.shown && (w, h) != old {
             let wa = self.work_area();
             let rr = self.pill.rect();
@@ -1139,6 +1150,8 @@ impl App {
                 self.pill.place(cx - w / 2, rr.top, w, h, false);
             }
         }
+        // After the window has moved, so the positions are where the buttons are now.
+        self.dump_hits();
     }
 
     // ---------------------------------------------------------------- composer

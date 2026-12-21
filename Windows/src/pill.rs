@@ -98,7 +98,8 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         button(hits, &mut x, deny_w, 28.0, Act::Deny, "Don't let this step run", true, &|r, ink| {
             p.text("Deny", text_font(), 13.0, DWRITE_FONT_WEIGHT_NORMAL, r, ink, Align::Center);
         });
-        let label = if a.scope.is_some() && !st.private { "Always allow" } else { "Allow" };
+        let always = (a.scope.is_some() || a.lasting) && !st.private;
+        let label = if always { "Always allow" } else { "Allow" };
         let aw = p.measure(label, text_font(), 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD) / s + 24.0;
         let r = rect(x, cy - 14.5 * s, aw * s, 29.0 * s);
         let fill = if l.hover == Some(Act::Allow) { th.blue.mix(Rgba(1.0, 1.0, 1.0, 1.0), 0.12) } else { th.blue };
@@ -107,7 +108,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         if l.focus == Some(Act::Allow) {
             p.stroke_round(r, 14.5 * s, th.text, 2.0 * s);
         }
-        hits.push(Hit { act: Act::Allow, r, tip: if a.confirm { "Allow this one step".into() } else { "Allow, and remember for this app".into() }, enabled: true });
+        hits.push(Hit { act: Act::Allow, r, tip: if always { "Allow, and remember for this app".into() } else if a.confirm { "Allow this step".into() } else { "Allow".into() }, enabled: true });
         x += aw * s + 8.0 * s;
         if st.call {
             call_buttons_at(p, l, &mut x, cy, hits);

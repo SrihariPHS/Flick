@@ -1,10 +1,11 @@
 //! Which steps need the person's say-so. A port of the Mac's `foreground.py` rules.
 //!
-//! Deleting, discarding, paying, sending, submitting, publishing and posting always pause
-//! for Allow or Deny, even when the instruction asked for them and even with automatic
-//! access on. Each Allow covers one step. These checks read visible English labels and
-//! common keys, so an unlabelled control can slip past them. That limit is stated in the
-//! README.
+//! Deleting, discarding, paying, sending, submitting, publishing and posting pause for Allow
+//! or Deny, even when the instruction asked for them and even with automatic access on.
+//! An Allow is remembered for that kind of step in that app (see `memory`): sends, submits
+//! and posts from then on, deletes and payments for the rest of the task. These checks read
+//! visible English labels and common keys, so an unlabelled control can slip past them.
+//! That limit is stated in the README.
 
 use regex::Regex;
 use serde_json::Value;
@@ -32,6 +33,38 @@ fn reach() -> &'static Regex {
 /// A label that reaches someone: send, submit, publish, post.
 pub fn reach_label(label: &str) -> bool {
     reach().is_match(label.trim())
+}
+
+/// What an Allow on a consequential step lets Flick remember for this app: the kind of step
+/// as a key, and whether it lasts beyond the task. Sends, submits and posts last, so a reply
+/// you've allowed once in an app doesn't ask again. Deletes and payments last for the rest
+/// of the task only, so a long run doesn't stop on every item but the next task asks again.
+/// Anything else (bets, uninstalling, formatting, turning protection off) asks every time.
+pub fn memory(label: &str, app: &str) -> Option<(String, bool)> {
+    static SEND: OnceLock<Regex> = OnceLock::new();
+    static SUBMIT: OnceLock<Regex> = OnceLock::new();
+    static POST: OnceLock<Regex> = OnceLock::new();
+    static DELETE: OnceLock<Regex> = OnceLock::new();
+    static SPEND: OnceLock<Regex> = OnceLock::new();
+    let app = app.trim().to_lowercase();
+    let l = label.trim();
+    if app.is_empty() || l.is_empty() {
+        return None;
+    }
+    let (kind, lasting) = if re(&SEND, &format!(r"{PREFIX}(?:send|reply all|forward)\b|^press (?:enter|ctrl\+enter)(?: to send)?$")).is_match(l) {
+        ("send", true)
+    } else if re(&SUBMIT, &format!(r"{PREFIX}submit\b")).is_match(l) {
+        ("submit", true)
+    } else if re(&POST, &format!(r"{PREFIX}(?:publish|post)\b")).is_match(l) {
+        ("post", true)
+    } else if re(&DELETE, &format!(r"{PREFIX}(?:delete|erase|remove|discard|don[’']t save|move .{{0,60}}\b(?:trash|bin|recycle bin)\b|empty .{{0,20}}\b(?:trash|bin|recycle bin)\b)\b")).is_match(l) {
+        ("delete", false)
+    } else if re(&SPEND, &format!(r"{PREFIX}(?:pay|buy|purchase|place (?:your )?order|transfer)\b")).is_match(l) {
+        ("spend", false)
+    } else {
+        return None;
+    };
+    Some((format!("allow|{kind}|{app}"), lasting))
 }
 
 pub fn risky(label: &str) -> bool {
@@ -214,6 +247,27 @@ mod tests {
         let mut s = Seen::default();
         s.notice(view);
         s
+    }
+
+    #[test]
+    fn allows_remember_the_kind_of_step_per_app() {
+        let m = |l: &str| memory(l, "Slack");
+        assert_eq!(m("Send"), Some(("allow|send|slack".into(), true)));
+        assert_eq!(m("Press Enter to send"), Some(("allow|send|slack".into(), true)));
+        assert_eq!(memory("Send mail", "Outlook"), Some(("allow|send|outlook".into(), true)));
+        assert_eq!(m("Reply all"), Some(("allow|send|slack".into(), true)));
+        assert_eq!(m("Submit"), Some(("allow|submit|slack".into(), true)));
+        assert_eq!(m("Post"), Some(("allow|post|slack".into(), true)));
+        // Losing content or money: only for the rest of the task.
+        assert_eq!(m("Delete the selection"), Some(("allow|delete|slack".into(), false)));
+        assert_eq!(m("Move to Recycle Bin"), Some(("allow|delete|slack".into(), false)));
+        assert_eq!(m("Place order"), Some(("allow|spend|slack".into(), false)));
+        // Never remembered.
+        assert_eq!(m("Place bet"), None);
+        assert_eq!(m("Uninstall"), None);
+        assert_eq!(m("Turn off protection"), None);
+        assert_eq!(m("Drag to a consequential destination"), None);
+        assert_eq!(memory("Send", ""), None);
     }
 
     #[test]

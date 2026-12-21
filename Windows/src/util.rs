@@ -80,8 +80,16 @@ pub fn log(line: &str) {
             let _ = std::fs::rename(&path, local_dir().join("flick.old.log"));
         }
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = writeln!(f, "{:.3} {}", now(), line);
+    // One write per line, so lines from different threads never interleave, and a few
+    // tries, so a scanner or reader holding the file a moment doesn't lose a line.
+    let text = format!("{:.3} {}\n", now(), line);
+    for i in 0..5 {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            if f.write_all(text.as_bytes()).is_ok() {
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5 << i));
     }
     if std::env::var("FLICK_STDERR_LOG").is_ok() {
         eprintln!("{line}");

@@ -32,6 +32,8 @@ pub enum Event {
     Ask(Access),
     ClearAccess,
     Remember(String),
+    /// A consequential step went ahead on an earlier Allow for this kind of step and app.
+    Reused(String),
     Steered,
     Rejected(String),
     Delta,
@@ -84,6 +86,10 @@ struct Pending {
     native: String,
     args: Value,
     access: Access,
+    /// What an Allow here is remembered as, and whether beyond this task.
+    memory: Option<(String, bool)>,
+    /// The step and the screen it was asked on, for the never-twice check.
+    step: String,
 }
 
 #[derive(Default)]
@@ -107,6 +113,8 @@ struct Job {
     judging: Option<(outcome::Turn, &'static str)>,
     judge_thread: Option<String>,
     stopped: bool,
+    /// Consequential steps that have run, as step and screen together. The same step on an
+    /// unchanged screen never runs twice, as in the Mac's bridge (`approvedSteps`).
     allowed_once: Vec<String>,
     approved: Vec<String>,
 }
@@ -337,8 +345,15 @@ impl<W: Write> Session<W> {
                 (self.emit)(Event::Remember(scope.clone()));
             }
         }
+        if let Some((key, lasting)) = &p.memory {
+            // This kind of step in this app goes ahead from now on: for good, or for this task.
+            job.approved.push(key.clone());
+            if *lasting {
+                (self.emit)(Event::Remember(key.clone()));
+            }
+        }
         if p.access.confirm {
-            job.allowed_once.push(p.access.message.clone());
+            job.allowed_once.push(p.step.clone());
         }
         let background = job.request.background;
         self.dispatch(p.rpc, p.native, p.args, background);
@@ -419,15 +434,29 @@ impl<W: Write> Session<W> {
         let target = if app.is_empty() { "your PC".to_string() } else { app.clone() };
         if let Some(label) = confirm {
             let message = format!("{} in {}?", crate::text::clip(&label, 90), target);
-            if job.allowed_once.contains(&message) {
-                // That exact step already ran on an Allow. Never twice.
-                self.tool_text(&rpc, false, "That step was already allowed once and ran. Inspect its result without repeating it.");
+            let unasked = safety::reach_label(&label) && !safety::sending(&words);
+            let step = format!("{native}\n{args}\n{}", job.seen.view);
+            if job.allowed_once.contains(&step) {
+                // That exact step already ran on this screen. Never twice.
+                self.tool_text(&rpc, false, "That step already ran and the screen hasn't changed. Inspect its result without repeating it.");
                 return;
             }
+            // Private mode remembers nothing, as on the Mac.
+            let memory = if job.request.private { None } else { safety::memory(&label, &app) };
+            if let Some((key, _)) = &memory {
+                // Allowed before for this app. Something the person didn't ask to send still asks.
+                if !unasked && job.approved.iter().any(|s| s == key) {
+                    (self.emit)(Event::Reused(key.clone()));
+                    job.allowed_once.push(step);
+                    let background = job.request.background;
+                    self.dispatch(rpc, native, args, background);
+                    return;
+                }
+            }
             self.access_serial += 1;
-            let access = Access { key: format!("a{}", self.access_serial), message, confirm: true, scope: None,
-                unasked: safety::reach_label(&label) && !safety::sending(&words) };
-            job.pending = Some(Pending { rpc, native, args, access: access.clone() });
+            let lasting = memory.as_ref().is_some_and(|m| m.1) && !unasked;
+            let access = Access { key: format!("a{}", self.access_serial), message, confirm: true, scope: None, unasked, lasting };
+            job.pending = Some(Pending { rpc, native, args, access: access.clone(), memory: if unasked { None } else { memory }, step });
             (self.emit)(Event::Ask(access));
             return;
         }
@@ -442,8 +471,8 @@ impl<W: Write> Session<W> {
                 "open" => format!("open {target}"),
                 _ => format!("use {target}"),
             };
-            let access = Access { key: format!("a{}", self.access_serial), message: format!("Let Flick {verb}?"), confirm: false, scope: Some(scope), unasked: false };
-            job.pending = Some(Pending { rpc, native, args, access: access.clone() });
+            let access = Access { key: format!("a{}", self.access_serial), message: format!("Let Flick {verb}?"), confirm: false, scope: Some(scope), unasked: false, lasting: false };
+            job.pending = Some(Pending { rpc, native, args, access: access.clone(), memory: None, step: String::new() });
             (self.emit)(Event::Ask(access));
             return;
         }
@@ -810,6 +839,35 @@ mod tests {
         assert!(prompt.confirm && prompt.scope.is_none());
         assert!(typed.lock().unwrap().is_empty(), "nothing ran");
         assert_eq!(done, Event::Done { outcome: "blocked".into(), reply: "I stopped before sending, as you asked.".into(), goal: "send".into() });
+    }
+
+    #[test]
+    fn an_allowed_send_is_remembered_for_that_app() {
+        let (inbox, events, _) = start();
+        submit(&inbox, &events, "send it", true);
+        let mut prompt = None;
+        let (seen, _) = until(&events, &inbox, |a| {
+            prompt = Some(a.clone());
+            Some(true)
+        });
+        assert!(prompt.expect("asked the first time").lasting, "the button says Always allow");
+        assert!(seen.iter().any(|e| *e == Event::Remember("allow|send|notepad".into())));
+        // Next time, with that approval saved, it goes ahead without asking.
+        let approved = vec!["allow|send|notepad".to_string()];
+        inbox.send(Input::Ui(Command::Submit(Request { text: "send it".into(), auto_access: true, approved: approved.clone(), ..Default::default() }))).unwrap();
+        let (seen, _) = until(&events, &inbox, |_| Some(false));
+        assert!(!seen.iter().any(|e| matches!(e, Event::Ask(_))), "asked again");
+        assert!(seen.iter().any(|e| *e == Event::Reused("allow|send|notepad".into())));
+        // Private mode neither uses nor saves it.
+        inbox.send(Input::Ui(Command::Submit(Request { text: "send it".into(), auto_access: true, approved, private: true, ..Default::default() }))).unwrap();
+        let mut asked = false;
+        let (seen, _) = until(&events, &inbox, |a| {
+            asked = true;
+            assert!(!a.lasting);
+            Some(true)
+        });
+        assert!(asked, "private mode asks");
+        assert!(!seen.iter().any(|e| matches!(e, Event::Remember(_))), "private mode saves nothing");
     }
 
     #[test]

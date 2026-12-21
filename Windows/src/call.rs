@@ -34,6 +34,10 @@ pub struct Gate {
     pub paused: bool,
     /// The key of the approval prompt showing now, if any.
     pub access: Option<String>,
+    /// That prompt asks to send, so "send it" answers it.
+    pub sending: bool,
+    /// A noisy room or video mode: a bare "yes" could be someone else, so it needs the name.
+    pub strict: bool,
 }
 
 pub struct Phrase<'a> {
@@ -81,8 +85,15 @@ pub fn decide(g: &Gate, p: &Phrase) -> Heard {
         "repeat that" | "say that again" => return Heard::Repeat,
         _ => {}
     }
-    let approving = matches!(cmd.as_str(), "allow" | "allow it" | "yes allow" | "approve" | "allow that");
-    let denying = matches!(cmd.as_str(), "deny" | "deny it" | "don't" | "no deny" | "don't allow" | "deny that");
+    // The Mac's spoken answers (`Agent.spokenAnswer`), and "send it" for a send prompt.
+    let c = cmd.as_str();
+    let approving = matches!(c, "allow" | "allow it" | "allow that" | "yes allow" | "yes allow it" | "ok allow" | "okay allow" | "approve"
+        | "click allow" | "press allow" | "hit allow" | "click it" | "accept" | "accept it" | "click accept")
+        || ((!g.strict || addressed(p.text)) && matches!(c, "yes" | "confirm" | "yes confirm"))
+        || (g.sending && matches!(c, "send" | "send it" | "send that" | "send this" | "send the message" | "send the email" | "yes send" | "yes send it"
+            | "send it and allow" | "send and allow" | "send it and click allow"));
+    let denying = matches!(c, "deny" | "deny it" | "deny that" | "no deny" | "don't" | "don't allow" | "do not allow" | "no" | "nope" | "nah"
+        | "no don't" | "don't do that" | "don't send" | "don't send it");
     if approving || denying {
         // Only the prompt that was on screen when the person began to speak.
         return match (&g.access, p.access_at_start) {
@@ -137,6 +148,23 @@ mod tests {
         assert_eq!(decide(&g, &Phrase { session: 7, text: "allow", access_at_start: None }), Heard::Ignore);
         // No prompt: "allow" is not a request either.
         assert_eq!(decide(&live(), &Phrase { session: 7, text: "allow", access_at_start: Some("a2") }), Heard::Ignore);
+    }
+
+    #[test]
+    fn saying_send_answers_only_a_send_prompt() {
+        let send = Gate { access: Some("a3".into()), sending: true, ..live() };
+        let at = |t: &'static str| Phrase { session: 7, text: t, access_at_start: Some("a3") };
+        assert_eq!(decide(&send, &at("Send it.")), Heard::Allow);
+        assert_eq!(decide(&send, &at("send it and allow")), Heard::Allow);
+        assert_eq!(decide(&send, &at("Don't send it")), Heard::Deny);
+        let open = Gate { sending: false, ..send.clone() };
+        assert_eq!(decide(&open, &at("send it")), Heard::Request("send it".into()));
+        assert_eq!(decide(&open, &at("click allow")), Heard::Allow);
+        // A bare "yes" counts in a quiet room, and needs the name in a noisy one.
+        assert_eq!(decide(&open, &at("yes")), Heard::Allow);
+        let noisy = Gate { strict: true, ..open.clone() };
+        assert_eq!(decide(&noisy, &at("yes")), Heard::Request("yes".into()));
+        assert_eq!(decide(&noisy, &at("Flick, yes")), Heard::Allow);
     }
 
     #[test]

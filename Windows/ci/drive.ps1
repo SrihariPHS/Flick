@@ -150,6 +150,14 @@ function RunValue() { (Get-ItemProperty $runKey -Name Flick -ErrorAction Silentl
 function Start-Flick([hashtable]$envs, [string[]]$extra = @()) {
     Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 500
+    # Each run starts with no remembered sends or deletes, so its prompts are its own.
+    if (Test-Path $settingsFile) {
+        $j = Get-Content $settingsFile -Raw | ConvertFrom-Json
+        if ($j.approved) {
+            $j.approved = @($j.approved | Where-Object { -not $_.StartsWith('allow|') })
+            [System.IO.File]::WriteAllText($settingsFile, ($j | ConvertTo-Json -Depth 6))
+        }
+    }
     if (Test-Path $hits) { Remove-Item $hits -Force }
     Mark
     foreach ($k in $envs.Keys) { Set-Item -Path "Env:$k" -Value $envs[$k] }
@@ -314,6 +322,25 @@ Check (Press 'pill' 'Deny') 'Deny can be pressed'
 Check (LogHas 'approval answered: allow=false' 5) 'Deny answers the prompt'
 Check (LogHas 'task finished: blocked' 20) 'Deny stops the step and the result says so'
 Shot '07-denied-dark'
+
+# ------------------------------------------------------------------ an allowed send is remembered
+# Nothing is really sent: the fake presses a Send that Notepad doesn't have.
+Composer
+[In]::Type('send it')
+Mark
+[In]::Chord([uint16[]]@(0x0D))
+Check (LogHas 'approval asked: confirm=true scope=false') 'a send asks while none is remembered'
+Check (Press 'pill' 'Allow') 'Always allow can be pressed for a send'
+Check (LogHas 'approval answered: allow=true' 5) 'allowing the send answers the prompt'
+Check (LogHas 'task finished' 20) 'the allowed send finishes'
+Check ((Get-Content $settingsFile -Raw) -match 'allow\|send\|notepad') 'the allowed send is saved for Notepad'
+Composer
+[In]::Type('send it')
+Mark
+[In]::Chord([uint16[]]@(0x0D))
+Check (LogHas 'approval remembered: allow|send|notepad' 20) 'the next send in Notepad goes without asking'
+Check (LogHas 'task finished' 20) 'the remembered send finishes'
+Check (LogLacks 'approval asked') 'the remembered send asks nothing'
 
 # ------------------------------------------------------------------ Stop and pause
 Composer
