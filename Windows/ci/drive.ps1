@@ -26,6 +26,17 @@ public static class In {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string c, string t);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+    // Windows dialogs the runner itself raises (paging file, crash reports) take the foreground
+    // and swallow clicks. Close them; they have nothing to do with Flick.
+    public static int CloseStray() {
+        int n = 0;
+        foreach (var t in new[] { "System Properties", "Windows Error Reporting", "Problem Reporting" }) {
+            for (var h = FindWindow("#32770", t); h != IntPtr.Zero && n < 10; h = FindWindow("#32770", t)) { PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero); System.Threading.Thread.Sleep(150); n++; }
+        }
+        return n;
+    }
     static INPUT Key(ushort vk, bool up, bool ext) { var i = new INPUT(); i.type = 1; i.u.k.wVk = vk; i.u.k.dwFlags = (up ? 2u : 0u) | (ext ? 1u : 0u); return i; }
     public static void Chord(ushort[] keys) {
         var l = new System.Collections.Generic.List<INPUT>();
@@ -54,6 +65,7 @@ public static class In {
 '@
 
 function Shot([string]$name) {
+    if ([In]::CloseStray() -gt 0) { $results.Add("INFO closed a stray Windows dialog before $name") }
     Start-Sleep -Milliseconds 450
     $w = [In]::GetSystemMetrics(78); $h = [In]::GetSystemMetrics(79)
     $x = [In]::GetSystemMetrics(76); $y = [In]::GetSystemMetrics(77)
@@ -123,6 +135,7 @@ function Hit([string]$surface, [string]$act, [int]$seconds = 15, [datetime]$afte
 }
 $script:pressed = [datetime]::MinValue
 function Press([string]$surface, [string]$act, [datetime]$after = [datetime]::MinValue) {
+    if ([In]::CloseStray() -gt 0) { $results.Add('INFO closed a stray Windows dialog'); Start-Sleep -Milliseconds 300 }
     $h = Hit $surface $act 15 $after
     if ($h) { $script:pressed = Get-Date; [In]::Click($h.x, $h.y); Start-Sleep -Milliseconds 400; return $true }
     Write-Host "no $act on $surface"; return $false
@@ -206,6 +219,12 @@ $keep = 'explorer', 'pwsh', 'powershell', 'conhost', 'WindowsTerminal', 'OpenCon
 foreach ($w in Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Id -ne $PID }) {
     $results.Add("INFO window at start: $($w.ProcessName) '$($w.MainWindowTitle)'")
     if ($keep -notcontains $w.ProcessName) { Stop-Process -Id $w.Id -Force -ErrorAction SilentlyContinue }
+}
+# The privacy screen is a UWP page: its window belongs to its host, not to a process of its
+# own, so close the hosts by name too.
+Get-Process -Name 'CloudExperienceHost', 'CloudExperienceHostBroker', 'UserOOBEBroker', 'WWAHost', 'ApplicationFrameHost' -ErrorAction SilentlyContinue | ForEach-Object {
+    $results.Add("INFO closed first-run host: $($_.ProcessName)")
+    Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
 }
 (New-Object -ComObject Shell.Application).MinimizeAll()
 Start-Sleep -Seconds 1
