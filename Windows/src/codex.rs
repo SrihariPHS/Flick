@@ -15,7 +15,7 @@ use crate::agent::{Input, Session};
 use crate::app::{post, AppEvent};
 use crate::util::{self, log};
 
-fn on_path(name: &str) -> Option<PathBuf> {
+pub fn on_path(name: &str) -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join(name)).find(|f| f.is_file()))
 }
 
@@ -84,10 +84,13 @@ fn bind(child: &std::process::Child) {
     }
 }
 
-pub fn start(model: String, fast: bool, effort: usize) -> Result<(Sender<Input>, Option<std::process::Child>), String> {
+pub fn start(generation:u64, model: String, fast: bool, effort: usize) -> Result<(Sender<Input>, Option<std::process::Child>), String> {
     let fake = std::env::var("FLICK_FAKE_AGENT").is_ok();
     let (program, args) = if fake {
         (util::exe_path(), vec!["--fake-codex".to_string()])
+    } else if model.starts_with("claude-") {
+        if crate::claude::find().is_none(){return Err("Install the native Claude CLI and sign in, or select Codex in Settings.".into());}
+        (util::exe_path(),vec!["--claude-adapter".into()])
     } else {
         let Some(codex) = find() else {
             return Err("Install the Codex CLI and sign in to use Flick: run `npm install -g @openai/codex`, then `codex login`.".into());
@@ -127,9 +130,9 @@ pub fn start(model: String, fast: bool, effort: usize) -> Result<(Sender<Input>,
         unsafe {
             let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
         }
-        let mut s = Session::new(stdin, Box::new(|e| post(AppEvent::Agent(e))), Box::new(crate::desktop::Desk::new()), me, model, fast, effort);
+        let mut s = Session::new(stdin, Box::new(move |e| post(AppEvent::Agent(generation,e))), Box::new(crate::desktop::Desk::new()), me, model, fast, effort);
         s.run(rx);
-        post(AppEvent::AgentGone("Codex stopped. Flick will reconnect on your next request.".into()));
+        post(AppEvent::AgentGone(generation,"The provider stopped. Flick will reconnect on your next request.".into()));
     });
     Ok((tx, Some(child)))
 }

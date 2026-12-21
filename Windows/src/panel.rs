@@ -41,7 +41,11 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
     };
     let page = st.panel;
     let t = st.transition;
-    let dy = if st.changed.is_none() {6. * (1. - t)} else {0.};
+    let dy = if st.changed.is_none() {
+        6. * (1. - t)
+    } else {
+        0.
+    };
     if st.setup {
         // Flick's voice bars, held in the same small capsule that appears during a call.
         let cy = 53. + dy;
@@ -92,7 +96,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         let detail = if connected {
             "Ready to try a question"
         } else if missing {
-            "Install the Codex CLI, then return here"
+            "Install with Windows Package Manager"
         } else {
             "Finish signing in with your account"
         };
@@ -184,6 +188,113 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         );
         hot(Act::SetupDone, title, 30., 404., 440., 44., 22., true);
         label(title, 30., 404., 440., 44., 15., bold, white, center);
+        return (500. * s, 474. * s);
+    }
+    if page == 4 {
+        label("Memory", 27., 19., 360., 36., 23., bold, ink, left);
+        hot(Act::Back, "Back to Flick", 438., 20., 36., 36., 18., true);
+        p.glyph(G_CLOSE, 14., r(438., 20., 36., 36.), ink);
+        label(
+            "Notes are included with requests outside private sessions.",
+            27.,
+            59.,
+            448.,
+            23.,
+            13.,
+            med,
+            muted,
+            left,
+        );
+        let notes = &l.settings.memories;
+        if notes.is_empty() {
+            p.glyph('\u{E8F1}', 32., r(214., 160., 72., 52.), th.signal);
+            label(
+                "What should Flick remember?",
+                20.,
+                219.,
+                460.,
+                31.,
+                18.,
+                bold,
+                ink,
+                center,
+            );
+            label(
+                "Try “Remember that I prefer short replies.”",
+                20.,
+                253.,
+                460.,
+                25.,
+                14.,
+                med,
+                muted,
+                center,
+            );
+        }
+        for (row, (i, note)) in notes
+            .iter()
+            .enumerate()
+            .skip(st.library_page * 5)
+            .take(5)
+            .enumerate()
+        {
+            let y = 94. + row as f32 * 58. + dy;
+            hot(Act::ViewNote(i), "Read note", 19., y, 408., 54., 13., true);
+            if let Some(layout) = p.layout(note, text_font(), 14., med, 382. * s, 2, false) {
+                let h = Painter::text_size(&layout).1;
+                p.draw_layout(&layout, ox + 31. * s, oy + (y + 27.) * s - h / 2., ink);
+            }
+            hot(
+                Act::ForgetNote(i),
+                "Forget note",
+                431.,
+                y + 8.,
+                38.,
+                38.,
+                19.,
+                true,
+            );
+            p.glyph('\u{E74D}', 14., r(431., y + 8., 38., 38.), muted);
+        }
+        if notes.len() > 5 {
+            for (a, x, title, enabled) in [
+                (Act::Page(10), 23., "Previous", st.library_page > 0),
+                (
+                    Act::Page(11),
+                    113.,
+                    "Next",
+                    (st.library_page + 1) * 5 < notes.len(),
+                ),
+            ] {
+                hot(a, title, x, 404., 84., 41., 20., enabled);
+                label(
+                    title,
+                    x,
+                    404.,
+                    84.,
+                    41.,
+                    14.,
+                    med,
+                    ink.alpha(if enabled { 1. } else { 0.38 }),
+                    center,
+                );
+            }
+        }
+        let can = st.draft.is_empty() && notes.len() < 20;
+        let title = if !st.draft.is_empty() {
+            "Finish your draft first"
+        } else if !can {
+            "Library full"
+        } else {
+            "Add a note"
+        };
+        p.fill_round(
+            r(288., 404., 181., 41.),
+            20.5 * s,
+            th.accent.alpha(if can { 1. } else { 0.45 }),
+        );
+        hot(Act::NewNote, title, 288., 404., 181., 41., 20., can);
+        label(title, 288., 404., 181., 41., 14., bold, white, center);
         return (500. * s, 474. * s);
     }
     label("Settings", 27., 19., 365., 36., 23., bold, ink, left);

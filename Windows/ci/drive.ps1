@@ -270,18 +270,21 @@ $results.Add("INFO exe size $sizeMB MB")
 if ($Exe.EndsWith('x64.exe')) {
     & {
         $candidate = $Exe
-        $script:badHash = $true
+        $fixtureHash = Join-Path $Out 'fixture.sha256'
+        ('0' * 64 + '  Flick-Windows-x64.exe') | Set-Content -LiteralPath $fixtureHash
+        $stamp = (Get-Item $installed).LastWriteTimeUtc
         function Invoke-WebRequest([string]$Uri, [switch]$UseBasicParsing, [string]$OutFile) {
             if ($Uri.EndsWith('.sha256')) {
-                if ($script:badHash) { ('0' * 64 + '  Flick-Windows-x64.exe') | Set-Content $OutFile }
-                else { Copy-Item "$candidate.sha256" $OutFile }
+                Copy-Item -LiteralPath $fixtureHash -Destination $OutFile
+                Write-Host "Supplied checksum: $(Get-Content -LiteralPath $OutFile)"
             } elseif ($Uri.EndsWith('Flick-Windows-x64.exe')) { Copy-Item $candidate $OutFile }
             else { throw "Unexpected installer URL $Uri" }
         }
         $rejected = $false
-        try { & "$PSScriptRoot/../Install.ps1" -NoLaunch } catch { $rejected = $_.Exception.Message -like '*could not be verified*' }
+        try { & "$PSScriptRoot/../Install.ps1" -NoLaunch } catch { Write-Host $_.Exception.Message; $rejected = $_.Exception.Message -like '*could not be verified*' }
         Check $rejected 'script rejects a mismatched SHA-256 before launch'
-        $script:badHash = $false
+        Check ($stamp -eq (Get-Item $installed).LastWriteTimeUtc) 'bad checksum leaves the installed file untouched'
+        Copy-Item "$candidate.sha256" $fixtureHash -Force
         & "$PSScriptRoot/../Install.ps1" -NoLaunch
         Check ((Get-FileHash $installed).Hash -eq (Get-FileHash $Exe).Hash) 'script updates and verifies the installed app'
     }
@@ -319,6 +322,12 @@ Shot '01-first-run-composer-dark'
 Check (Press 'composer' 'SetupDone') 'finish setup from the first-run composer'
 Check (Focus-Composer) 'the composer remains usable after onboarding'
 Shot '01b-after-setup'
+[In]::Chord([uint16[]]@(0x1B))
+Start-Sleep -Milliseconds 65
+[In]::Chord([uint16[]]@(0x11, 0x12, 0x27))
+Start-Sleep -Milliseconds 500
+Check (Focus-Composer) 'reopen during exit restores focus'
+Shot '01b-reopened'
 Check (Press 'composer' 'Engine') 'open settings'
 Shot '01c-settings-dark'
 $toggle = Hit 'composer' 'Option(402)' 3
@@ -333,6 +342,20 @@ Shot '01d-voice-dark'
 Check (Press 'composer' 'Page(3)') 'open agent preferences'
 Shot '01e-agent-dark'
 Check (Press 'composer' 'Back') 'return to composer'
+Check (Press 'composer' 'Library') 'open the memory library'
+Shot '01f-library'
+Check (Press 'composer' 'NewNote') 'start a local note'
+[In]::Type('I prefer short replies')
+[In]::Chord([uint16[]]@(0x0D))
+Start-Sleep -Milliseconds 450
+Check ((Get-Content $settingsFile -Raw | ConvertFrom-Json).memories -contains 'I prefer short replies') 'a user note is saved locally'
+[In]::Type('Show a popup saying Review the draft')
+[In]::Chord([uint16[]]@(0x0D))
+Shot '01g-popup'
+[In]::Type('Dismiss popup')
+[In]::Chord([uint16[]]@(0x0D))
+Start-Sleep -Milliseconds 400
+Check (Focus-Composer) 'popup leaves the composer focused'
 Check ($null -eq (Hit 'composer' 'Send' 2)) 'Send is off while the box is empty'
 [In]::Type('Open Notepad and type hello from Flick')
 Check ($null -ne (Hit 'composer' 'Send' 3)) 'Send turns on once there is text'

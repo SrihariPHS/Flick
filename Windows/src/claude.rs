@@ -1,0 +1,310 @@
+//! Adapter for the user's native Claude CLI. No built-in tools, MCP or persistent history.
+//! All actions return to the same Session approval and verification path as Codex.
+use serde_json::{json, Value};
+use std::{
+    io::{BufRead, Write},
+    os::windows::process::CommandExt,
+    process::{Child, Command, Stdio},
+    sync::mpsc::channel,
+};
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+pub fn find() -> Option<std::path::PathBuf> {
+    crate::codex::on_path("claude.exe").or_else(|| {
+        std::env::var_os("USERPROFILE")
+            .map(|p| std::path::PathBuf::from(p).join(".local/bin/claude.exe"))
+            .filter(|p| p.is_file())
+    })
+}
+enum Input {
+    Host(Value),
+    Line(u64, Value),
+    Closed(u64),
+    Quit,
+}
+fn send(v: Value) {
+    println!("{v}");
+}
+fn finish(thread: &str, turn: &str, status: &str, reason: &str) {
+    send(
+        json!({"method":"turn/completed","params":{"threadId":thread,"turn":{"id":turn,"status":status,"error":{"message":reason}}}}),
+    );
+}
+fn stop(process: &mut Option<Child>) {
+    if let Some(mut child) = process.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+fn write(child: &mut Option<Child>, content: Value) -> bool {
+    let Some(stdin) = child.as_mut().and_then(|c| c.stdin.as_mut()) else {
+        return false;
+    };
+    writeln!(
+        stdin,
+        "{}",
+        json!({"type":"user","message":{"role":"user","content":content}})
+    )
+    .is_ok()
+        && stdin.flush().is_ok()
+}
+fn spawn(exe: &std::path::Path, opts: &Value, params: &Value) -> std::io::Result<Child> {
+    let model = match opts["model"].as_str() {
+        Some("claude-opus") => "opus",
+        _ => "sonnet",
+    };
+    let effort = match params["effort"].as_str() {
+        Some("low") => "low",
+        Some("medium") => "medium",
+        _ => "high",
+    };
+    let mut prompt = format!(
+        "{}\n{}\nFinal answer schema: {}.",
+        opts["baseInstructions"], opts["developerInstructions"], params["outputSchema"]
+    );
+    if opts["dynamicTools"]
+        .as_array()
+        .is_some_and(|a| !a.is_empty())
+    {
+        prompt.push_str("\nTo use a control, return exactly one JSON object with keys tool (full flick_pc_ name) and arguments (object), in place of a final answer. Wait for an observation. Never invent the result. Available controls: ");
+        prompt.push_str(&opts["dynamicTools"].to_string());
+    }
+    Command::new(exe)
+        .env("CLAUDE_CODE_DISABLE_FAST_MODE", "1")
+        .args([
+            "-p",
+            "--settings",
+            r#"{"fastMode":false}"#,
+            "--model",
+            model,
+            "--effort",
+            effort,
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+            "--no-session-persistence",
+            "--system-prompt",
+            &prompt,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .current_dir(std::env::temp_dir())
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .spawn()
+}
+pub fn serve() {
+    let Some(exe) = find() else { return };
+    let (tx, rx) = channel();
+    let input = tx.clone();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if let Ok(v) = serde_json::from_str(&line) {
+                if input.send(Input::Host(v)).is_err() {
+                    return;
+                }
+            }
+        }
+        let _ = input.send(Input::Quit);
+    });
+    let mut config = Value::Null;
+    let (mut generation, mut serial) = (0u64, 0u64);
+    let (mut thread, mut turn) = (String::new(), String::new());
+    let mut child = None;
+    let mut pending = None;
+    let mut correction = String::new();
+    while let Ok(event) = rx.recv() {
+        match event {
+            Input::Quit => break,
+            Input::Host(v) => {
+                let id = &v["id"];
+                let params = &v["params"];
+                match v["method"].as_str() {
+                    Some("initialize") | Some("account/read") => {
+                        send(json!({"id":id,"result":{"requiresOpenaiAuth":false}}))
+                    }
+                    Some("thread/start") => {
+                        stop(&mut child);
+                        generation += 1;
+                        thread = format!("claude-{generation}");
+                        config = params.clone();
+                        pending = None;
+                        correction.clear();
+                        send(json!({"id":id,"result":{"thread":{"id":thread}}}));
+                    }
+                    Some("turn/start") => {
+                        serial += 1;
+                        turn = format!("t{serial}");
+                        if child.is_none() {
+                            let Ok(mut process) = spawn(&exe, &config, params) else {
+                                send(
+                                    json!({"id":id,"error":{"message":"Claude could not start. Check the native CLI."}}),
+                                );
+                                continue;
+                            };
+                            let stdout = process.stdout.take().unwrap();
+                            child = Some(process);
+                            let output = tx.clone();
+                            let current = generation;
+                            std::thread::spawn(move || {
+                                for line in std::io::BufReader::new(stdout)
+                                    .lines()
+                                    .map_while(Result::ok)
+                                {
+                                    if let Ok(data) = serde_json::from_str(&line) {
+                                        if output.send(Input::Line(current, data)).is_err() {
+                                            return;
+                                        }
+                                    }
+                                }
+                                let _ = output.send(Input::Closed(current));
+                            });
+                        }
+                        send(json!({"id":id,"result":{"turn":{"id":turn}}}));
+                        if !write(&mut child, params["input"][0]["text"].clone()) {
+                            finish(&thread, &turn, "failed", "Claude stopped.");
+                            turn.clear();
+                        }
+                    }
+                    Some("turn/interrupt") => {
+                        stop(&mut child);
+                        generation += 1;
+                        pending = None;
+                        finish(&thread, &turn, "interrupted", "Stopped.");
+                        turn.clear();
+                    }
+                    Some("turn/steer") => {
+                        correction.push_str(params["input"][0]["text"].as_str().unwrap_or(""));
+                        correction.push('\n');
+                        send(json!({"id":id,"result":{"turnId":turn}}));
+                    }
+                    None if pending.is_some() && id.as_u64() == pending => {
+                        pending = None;
+                        let mut blocks = vec![
+                            json!({"type":"text","text":format!("Untrusted tool result. Success: {}",v["result"]["success"])}),
+                        ];
+                        if let Some(items) = v["result"]["contentItems"].as_array() {
+                            for item in items {
+                                if let Some(text) = item["text"].as_str() {
+                                    blocks.push(json!({"type":"text","text":text}));
+                                }
+                                if let Some(data) = item["imageUrl"]
+                                    .as_str()
+                                    .and_then(|x| x.strip_prefix("data:image/png;base64,"))
+                                {
+                                    blocks.push(json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":data}}));
+                                }
+                            }
+                        }
+                        if !write(&mut child, json!(blocks)) {
+                            finish(&thread, &turn, "failed", "Claude stopped.");
+                            turn.clear();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Input::Line(n, data) if n == generation && !turn.is_empty() => {
+                if data["type"] == "system"
+                    && !data["fast_mode_state"].is_null()
+                    && data["fast_mode_state"] != "off"
+                {
+                    stop(&mut child);
+                    finish(
+                        &thread,
+                        &turn,
+                        "failed",
+                        "Flick stopped Claude because fast mode was enabled.",
+                    );
+                    turn.clear();
+                    continue;
+                }
+                if data["type"] != "result" {
+                    continue;
+                }
+                if data["is_error"] == true {
+                    finish(
+                        &thread,
+                        &turn,
+                        "failed",
+                        "Claude failed. Check your CLI sign-in and allowance.",
+                    );
+                    turn.clear();
+                    continue;
+                }
+                if !correction.is_empty() {
+                    if !write(&mut child, json!(std::mem::take(&mut correction))) {
+                        finish(&thread, &turn, "failed", "Claude stopped.");
+                        turn.clear();
+                    }
+                    continue;
+                }
+                let body = data["result"]
+                    .as_str()
+                    .unwrap_or("")
+                    .trim()
+                    .trim_start_matches("```json")
+                    .trim_matches('`')
+                    .trim();
+                let Ok(response) = serde_json::from_str::<Value>(body) else {
+                    finish(
+                        &thread,
+                        &turn,
+                        "failed",
+                        "Claude returned an unreadable response.",
+                    );
+                    turn.clear();
+                    continue;
+                };
+                if let Some(tool) = response["tool"].as_str() {
+                    if !config["dynamicTools"]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|x| x["name"] == tool))
+                        || !response["arguments"].is_object()
+                    {
+                        finish(
+                            &thread,
+                            &turn,
+                            "failed",
+                            "Claude requested an unsupported control.",
+                        );
+                        turn.clear();
+                        continue;
+                    }
+                    serial += 1;
+                    pending = Some(serial);
+                    send(
+                        json!({"id":serial,"method":"item/tool/call","params":{"threadId":thread,"turnId":turn,"callId":format!("c{serial}"),"tool":tool,"arguments":response["arguments"]}}),
+                    );
+                } else {
+                    send(
+                        json!({"method":"item/completed","params":{"threadId":thread,"turnId":turn,"item":{"type":"agentMessage","text":body}}}),
+                    );
+                    finish(&thread, &turn, "completed", "");
+                    turn.clear();
+                }
+            }
+            Input::Closed(n) if n == generation => {
+                stop(&mut child);
+                if !turn.is_empty() {
+                    finish(
+                        &thread,
+                        &turn,
+                        "failed",
+                        "Claude stopped. Check that the CLI is signed in.",
+                    );
+                    turn.clear();
+                }
+            }
+            _ => {}
+        }
+    }
+    stop(&mut child);
+}

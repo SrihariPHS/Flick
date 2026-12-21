@@ -26,6 +26,8 @@ mod extras;
 #[cfg(windows)]
 mod codex;
 #[cfg(windows)]
+mod claude;
+#[cfg(windows)]
 mod composer;
 #[cfg(windows)]
 mod desktop;
@@ -75,6 +77,7 @@ fn main() {
 #[cfg(windows)]
 fn main() {
     let has = |flag: &str| std::env::args().any(|a| a == flag);
+    if has("--claude-adapter") { claude::serve(); return; }
     if has("--fake-codex") {
         fake::serve(std::io::BufReader::new(std::io::stdin()), std::io::stdout());
         return;

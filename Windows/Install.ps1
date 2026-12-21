@@ -21,11 +21,12 @@ try {
     Invoke-WebRequest "$base/$file" -UseBasicParsing -OutFile $exe
     Invoke-WebRequest "$base/$file.sha256" -UseBasicParsing -OutFile "$exe.sha256"
     $sum = (Get-Content -LiteralPath "$exe.sha256" -Raw).Trim()
-    if ($sum -notmatch '^([0-9a-f]{64})  Flick-Windows-x64\.exe$' -or
-        $Matches[1] -ne (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash) {
+    $record = [regex]::Match($sum, '^([0-9a-fA-F]{64})  Flick-Windows-x64\.exe$')
+    $expected = $record.Groups[1].Value
+    $actual = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+    if (-not $record.Success -or $actual -ne $expected) {
         throw 'Flick could not be verified. Nothing was installed.'
     }
-    $expected = $Matches[1]
     $previous = $env:FLICK_NO_LAUNCH
     if ($NoLaunch) { $env:FLICK_NO_LAUNCH = '1' }
     try {

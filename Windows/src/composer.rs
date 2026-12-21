@@ -257,7 +257,7 @@ pub fn composer(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, fi
     // The footer: what's in front, the status, and the engine.
     let fy2 = y;
     let mut x = ox + pad_x + 4.0 * s;
-    button(hits, rect(x,fy2,24.0*s,22.0*s), Act::Library, "Memory library", !st.private && !st.busy, '\u{E8F1}', 14.0);
+    button(hits, rect(x,fy2,24.0*s,22.0*s), Act::Library, "Memory library", !st.private && !st.busy && !st.call, '\u{E8F1}', 14.0);
     x += 30.0*s;
     let focus = if st.private { "Private".to_string() } else { st.focus.clone() };
     let ink = th.text.alpha(0.78);

@@ -32,6 +32,7 @@ pub struct State {
     pub caption: String,
     pub setup: bool,
     pub panel: u8,
+    pub library_page: usize,
     pub transition: f32,
     #[cfg(windows)]
     pub changed: Option<crate::ui::Act>,

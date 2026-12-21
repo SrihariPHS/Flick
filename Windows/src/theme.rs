@@ -118,7 +118,7 @@ impl Theme {
                 on_accent: Rgba::hex(0xFFFFFF, 1.0), blue: Rgba::hex(0x29B8FF, 1.0), text: Rgba::hex(0xFFFFFF, 1.0), secondary: Rgba::hex(0xFFFFFF, 0.6),
                 // The Mac's dark tint, rgb(0.18, 0.24, 0.29), over its glass. Windows' blur has no
                 // frosting of its own, so this carries what Liquid Glass adds, measured from the Mac.
-                tint: Rgba(0.13, 0.17, 0.21, 0.66), solid_fill: Rgba::hex(0x252A30, 1.0), stroke: Rgba::hex(0xFFFFFF, 0.14),
+                tint: Rgba(0.13, 0.17, 0.21, 0.77), solid_fill: Rgba::hex(0x252A30, 1.0), stroke: Rgba::hex(0xFFFFFF, 0.14),
                 hover: Rgba::hex(0xFFFFFF, 0.10), field: Rgba::hex(0xFFFFFF, 0.06), warning: Rgba::hex(0xFFCE60, 1.0),
                 danger: Rgba::hex(0xFF7875, 1.0), on_danger: Rgba::hex(0xFFFFFF, 1.0),
             }
@@ -127,7 +127,7 @@ impl Theme {
                 dark, reduced_motion: reduced_motion(), solid: !transparency || hc || !blur_available(), high_contrast: hc, accent, signal,
                 on_accent: Rgba::hex(0xFFFFFF, 1.0), blue: Rgba::hex(0x0072E8, 1.0), text: Rgba::hex(0x000000, 0.88), secondary: Rgba::hex(0x000000, 0.55),
                 // The Mac's light tint, rgb(0.94, 0.98, 1), with Liquid Glass's frosting.
-                tint: Rgba(0.96, 0.98, 1.0, 0.6), solid_fill: Rgba::hex(0xECF1F6, 1.0), stroke: Rgba::hex(0x000000, 0.10),
+                tint: Rgba(0.96, 0.98, 1.0, 0.74), solid_fill: Rgba::hex(0xECF1F6, 1.0), stroke: Rgba::hex(0x000000, 0.10),
                 hover: Rgba::hex(0x000000, 0.07), field: Rgba::hex(0x000000, 0.045), warning: Rgba::hex(0xDE7212, 1.0),
                 danger: Rgba::hex(0xE31F20, 1.0), on_danger: Rgba::hex(0xFFFFFF, 1.0),
             }

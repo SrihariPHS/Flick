@@ -40,15 +40,18 @@ const T_DISMISS: usize = 4;
 const T_HIDE_COMPOSER: usize = 5;
 const T_LEVEL: usize = 6;
 const T_SHRINK: usize = 7;
+const T_SETTLE_COMP:usize=10;
+const T_SETTLE_PILL:usize=11;
 const T_PANEL: usize = 9;
 const T_DRAIN: usize = 8;
 
 pub enum AppEvent {
-    Agent(Event),
+    Agent(u64,Event),
+    InstalledCodex(bool),
     LoginFinished(bool),
     Snap(u64),
     Enrolled(bool),
-    AgentGone(String),
+    AgentGone(u64,String),
     /// A speech event and the recognition session it came from.
     Voice(u64, crate::voice::Event),
     Nook(crate::nook::Event),
@@ -89,6 +92,7 @@ pub struct App {
     host: HWND,
     pill: Win,
     comp: Win,
+    note: Option<Win>,
     ed: Editor,
     field: Field,
     inbox: Receiver<AppEvent>,
@@ -112,6 +116,8 @@ pub struct App {
     answer_scroll: f32,
     panel_start: f64,
     fallback: bool,
+    connecting: bool,
+    generation: u64,
     training: bool,
     history: String,
     front: HWND,
@@ -161,6 +167,7 @@ pub fn run() -> i32 {
         let app = App {
             theme: Theme::current(),
             pill: Win::new(pill_hwnd, &gfx),
+            note: None,
             comp: {
                 let mut w = Win::new(comp_hwnd, &gfx);
                 if let Some(l) = w.layer.as_mut() {
@@ -193,6 +200,8 @@ pub fn run() -> i32 {
             answer_scroll: 0.0,
             panel_start: 0.,
             fallback: false,
+            connecting: false,
+            generation: 0,
             training: false,
             history: String::new(),
             front: HWND::default(),
@@ -356,7 +365,8 @@ impl App {
             return;
         }
         self.st.ready = false;
-        match crate::codex::start(self.st.model.clone(), self.st.fast, self.st.effort) {
+        self.generation+=1;
+        match crate::codex::start(self.generation,self.st.model.clone(), self.st.fast, self.st.effort) {
             Ok((tx, process)) => self.agent = Some(AgentLink { tx, _process: process }),
             Err(e) => {
                 self.st.hint = e;
@@ -379,7 +389,7 @@ impl App {
                 st.ready = false;
                 st.setup = true;
                 st.transition = 1.;
-                st.hint = "Codex needs you to sign in. Choose Set up Codex and finish in your browser.".into();
+                st.hint = "Choose Sign in and finish in your browser.".into();
             }
             Event::Ready => {
                 st.ready = true;
@@ -515,25 +525,52 @@ impl App {
     }
 
     fn library(&mut self) {
-        if self.st.private || self.st.busy { return; }
-        let mut items = vec![(1, "Remember something…".into(), false, true)];
-        for (i, note) in self.settings.memories.iter().enumerate() {
-            items.push((10+i as u32, util::clip(note, 72).replace('&', "&&"), false, true));
-        }
-        let owner = if self.composer_shown { self.comp.hwnd } else { self.host };
-        let choice = self.popup(owner, &items);
-        if choice == 1 {
-            if self.ed.text.is_empty() { self.ed.set("Remember that "); }
-            self.show_composer();
-        } else if choice >= 10 {
-            let i = (choice-10) as usize;
-            let note = self.settings.memories[i].clone();
-            match self.popup(owner, &[(1,"View note".into(),false,true),(2,"Forget this note".into(),false,true)]) {
-                1 => { self.st.hint = note; self.show_composer(); }
-                2 => { self.settings.memories.remove(i); self.settings.save(); self.st.hint.clear(); }
-                _ => {}
-            }
-        }
+        if self.st.private || self.st.busy || self.st.call { return; }
+        self.st.panel = 4;
+        self.st.library_page = 0;
+        self.st.setup = false;
+        self.animate_panel(None);
+        if !self.composer_shown { self.show_composer(); } else {self.refresh();}
+    }
+
+    fn dismiss_note(&mut self) {
+        if let Some(w)=self.note.take() {unsafe {let _=DestroyWindow(w.hwnd);}}
+    }
+    fn show_note(&mut self, text:&str)->bool {
+        use windows::Win32::Graphics::DirectWrite::*;
+        use crate::{theme::text_font,gfx::rect};
+        self.dismiss_note();
+        let Ok(hwnd)=(unsafe {CreateWindowExW(WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_NOREDIRECTIONBITMAP,
+            w!("Flick.Pill"),w!("Flick note"),WS_POPUP,0,0,10,10,None,None,Some(hinstance()),None)}) else{return false};
+        let mut note=Win::new(hwnd,&self.gfx);
+        let s=note.scale();
+        let margin=(20.*s) as i32;
+        let m=margin as f32;
+        let th=self.theme;
+        let dw=&self.gfx.dwrite;
+        let p=Painter{dc:None,dw,s};
+        let Some(layout)=p.layout(text,text_font(),16.,DWRITE_FONT_WEIGHT_MEDIUM,300.*s,12,false) else {unsafe{let _=DestroyWindow(hwnd);}return false};
+        let height=Painter::text_size(&layout).1+72.*s;
+        let width=340.*s;
+        let radius=21.*s;
+        let wa=self.work_area();
+        let result=(|| ->windows::core::Result<()> {
+            let l=note.layer.as_mut().ok_or_else(windows::core::Error::from_win32)?;
+            l.shape(&self.gfx,&th,width.ceil() as i32,height.ceil() as i32,radius,margin,false)?;
+            l.draw(|dc|{
+                let p=Painter{dc:Some(dc),dw,s};
+                surface(&p,&th,m,width,height,radius);
+                p.text("Flick",text_font(),13.,DWRITE_FONT_WEIGHT_SEMI_BOLD,rect(m+20.*s,m+10.*s,210.*s,28.*s),th.signal,crate::gfx::Align::Left);
+                p.glyph(pill::G_CLOSE,13.,rect(m+298.*s,m+7.*s,32.*s,32.*s),th.text);
+                p.draw_layout(&layout,m+20.*s,m+44.*s,th.text);
+            })?;
+            l.hidden_pose(&th,s)?;
+            unsafe {SetWindowPos(hwnd,Some(HWND_TOPMOST),wa.right-l.w,wa.top,l.w,l.h,SWP_SHOWWINDOW|SWP_NOACTIVATE)?;}
+            l.appear(&self.gfx,&th,true,s)
+        })();
+        if result.is_err(){unsafe{let _=DestroyWindow(hwnd);}return false}
+        self.note=Some(note);
+        true
     }
 
     fn local_command(&mut self, text: &str) -> Option<String> {
@@ -581,12 +618,12 @@ impl App {
                 util::shell_open("ms-settings:troubleshoot"); Some("Requested Windows troubleshooting.".into())
             }
             "dismiss popup" | "dismiss the popup" => {
-                crate::extras::dismiss(); Some("Popup dismissed.".into())
+                self.dismiss_note(); Some("Popup dismissed.".into())
             }
             _ => {
                 for prefix in ["show a popup saying ", "show popup saying ", "show a popup ", "show popup "] {
                     if lower.starts_with(prefix) {
-                        crate::extras::note(&text[prefix.len()..]);
+                        if !self.show_note(&text[prefix.len()..]) { return Some("Couldn’t display the note.".into()); }
                         return Some("Say “dismiss popup” to close the note.".into());
                     }
                 }
@@ -607,7 +644,7 @@ impl App {
         }
         if self.agent.is_none() {
             self.connect();
-            self.st.hint = "Connecting to Codex… try again in a moment.".into();
+            if self.agent.is_some() {self.st.hint = "Connecting… try again in a moment.".into();} else {self.st.setup=true;}
             self.st.draft = text.clone();
             self.ed.set(&text);
             self.refresh();
@@ -1053,10 +1090,19 @@ impl App {
     }
 
     fn save_engine(&mut self) {
+        let switching = self.st.model.starts_with("claude-") != self.settings.model.starts_with("claude-");
+        if self.st.model.starts_with("claude-"){self.st.fast=false;}
         self.settings.model = self.st.model.clone();
         self.settings.fast = Some(self.st.fast);
         self.settings.effort = self.st.effort;
         self.settings.save();
+        if switching {
+            self.send(Command::Quit);
+            self.agent=None;
+            self.new_chat();
+            self.st.hint.clear();
+            self.connect();
+        }
         self.send(Command::Configure { model: self.st.model.clone(), fast: self.st.fast, effort: self.st.effort });
     }
 
@@ -1065,19 +1111,29 @@ impl App {
     fn drain(&mut self) {
         while let Ok(e) = self.inbox.try_recv() {
             match e {
-                AppEvent::Agent(e) => self.agent_event(e),
+                AppEvent::Agent(id,e) => if id==self.generation {self.agent_event(e)},
                 AppEvent::Snap(id) => { if id == self.voice_session && self.st.call && !self.st.muted { crate::extras::highlight(); } }
                 AppEvent::Enrolled(ok) => { self.training = false; self.st.hint = if ok { "Voice filter enabled." } else { "Could not learn your voice. Check the voice pack and microphone, then try again." }.into(); self.refresh(); }
+                AppEvent::InstalledCodex(ok) => {
+                    self.connecting=false;
+                    if ok { self.connect(); }
+                    else { util::shell_open("https://developers.openai.com/codex/cli/"); }
+                    self.st.hint=if ok {"Codex installed. Checking sign-in…"}else{"WinGet couldn’t install Codex. Follow the CLI guide, then reopen Flick."}.into();
+                    if self.st.setup && !self.composer_shown { self.show_composer(); }
+                }
                 AppEvent::LoginFinished(ok) => {
+                    self.connecting=false;
                     if ok {
                         self.connect();
                         self.send(Command::CheckAccount);
                     } else {
-                        self.st.hint = "Sign-in didn’t finish. Choose Set up Codex to retry.".into();
+                        self.st.hint = "Sign-in didn’t finish. Choose Sign in to retry.".into();
                     }
+                    if self.st.setup && !self.composer_shown {self.show_composer();}
                     self.refresh();
                 }
-                AppEvent::AgentGone(m) => {
+                AppEvent::AgentGone(id,m) => {
+                    if id!=self.generation {continue;}
                     self.agent = None;
                     self.st.ready = false;
                     self.st.hint = m;
@@ -1093,6 +1149,13 @@ impl App {
     fn timer(&mut self, id: usize) {
         unsafe {
             match id {
+                T_SETTLE_COMP | T_SETTLE_PILL => {
+                    let _=KillTimer(Some(self.host),id);
+                    let win=if id==T_SETTLE_COMP {&self.comp} else {&self.pill};
+                    if win.shown && (id!=T_SETTLE_PILL || self.pill_visible) {
+                        if let Some(layer)=&win.layer {let _=layer.settle();}
+                    }
+                }
                 T_PANEL => {
                     let t = ((now()-self.panel_start)/0.24).clamp(0.,1.) as f32;
                     self.st.transition = 1. - (1.-t).powi(4);
@@ -1226,7 +1289,7 @@ impl App {
             self.pill_visible = true;
             self.draw_pill();
             if let Some(l) = &self.pill.layer {
-                let _ = l.hidden_pose(&self.theme, self.pill.scale());
+                if !self.pill.shown { let _ = l.hidden_pose(&self.theme, self.pill.scale()); }
             }
             let wa = self.work_area();
             let (w, h) = self.pill.layer.as_ref().map(|l| (l.w, l.h)).unwrap_or((486, 76));
@@ -1235,6 +1298,7 @@ impl App {
                 let _ = l.appear(&self.gfx, &self.theme, true, self.pill.scale());
             }
             self.pill.shown = true;
+            unsafe { SetTimer(Some(self.host),T_SETTLE_PILL,400,None); }
             self.dump_hits();
         }
     }
@@ -1343,7 +1407,7 @@ impl App {
         let (w, h) = self.comp.layer.as_ref().map(|l| (l.w, l.h)).unwrap_or((532, 160));
         let (x, y) = self.composer_origin(w, h);
         if let Some(l) = &self.comp.layer {
-            let _ = l.hidden_pose(&self.theme, self.comp.scale());
+            if !unsafe { IsWindowVisible(self.comp.hwnd).as_bool() } { let _ = l.hidden_pose(&self.theme, self.comp.scale()); }
         }
         unsafe {
             let _ = KillTimer(Some(self.host), T_HIDE_COMPOSER);
@@ -1355,6 +1419,7 @@ impl App {
             let _ = l.appear(&self.gfx, &self.theme, true, self.comp.scale());
         }
         self.comp.shown = true;
+        unsafe { SetTimer(Some(self.host),T_SETTLE_COMP,400,None); }
         self.blink();
         self.refresh();
     }
@@ -1529,6 +1594,17 @@ impl App {
     // ---------------------------------------------------------------- input
 
     fn window(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        if let Some(note)=self.note.as_ref().filter(|n|n.hwnd==hwnd){
+            if msg==WM_NCHITTEST {
+                let r=note.rect();
+                let (x,y)=xy(lp);
+                let s=note.scale();
+                let close=x>=r.right as f32-64.*s && y<=r.top as f32+62.*s;
+                return Some(LRESULT(if close {HTCLIENT} else {HTCAPTION} as isize));
+            }
+            if matches!(msg,WM_LBUTTONUP|WM_CLOSE){ self.dismiss_note(); return Some(LRESULT(0)); }
+            return None;
+        }
         let is_comp = hwnd == self.comp.hwnd;
         match msg {
             WM_MOUSEACTIVATE if !is_comp => Some(LRESULT(MA_NOACTIVATE as isize)),
@@ -1719,7 +1795,7 @@ impl App {
                 None
             }
             WM_CHAR if is_comp => {
-                if self.st.setup || self.st.panel != 0 { return Some(LRESULT(0)); }
+                if self.st.setup || self.st.panel != 0 || (wp.0 == 32 && self.comp.focused().is_some()) { return Some(LRESULT(0)); }
                 let c = wp.0 as u32;
                 if c >= 0x20 && c != 0x7F && !self.st.pending {
                     // Surrogate pairs arrive as two WM_CHARs.
@@ -1894,25 +1970,58 @@ impl App {
             }
             Act::FullComposer => self.show_composer(),
             Act::Composer => {
-                self.st.compact = !from_composer && self.st.access.is_none();
+                self.st.compact = !from_composer && self.st.access.is_none() && !self.st.setup;
                 self.show_composer();
             }
             Act::Library => self.library(),
+            Act::NewNote => {
+                self.st.panel=0;
+                self.animate_panel(None);
+                self.ed.set("Remember that ");
+                self.blink();
+            }
+            Act::ViewNote(i) => {
+                if let Some(note)=self.settings.memories.get(i) {
+                    self.st.hint=note.clone();
+                    self.st.panel=0;
+                    self.animate_panel(None);
+                }
+            }
+            Act::ForgetNote(i) => {
+                if i<self.settings.memories.len() && crate::install::ask("Forget this note?", &self.settings.memories[i], "Forget", "Cancel") {
+                    self.settings.memories.remove(i);
+                    self.st.library_page=self.st.library_page.min(self.settings.memories.len().saturating_sub(1)/5);
+                    self.settings.save();
+                    self.st.hint.clear();
+                }
+            }
+            Act::Page(10) => { self.st.library_page=self.st.library_page.saturating_sub(1);self.animate_panel(None); }
+            Act::Page(11) => { self.st.library_page+=1;self.animate_panel(None); }
             Act::SetupDone => { self.finish_setup(); self.blink(); }
             Act::SetupSpeech => util::shell_open("ms-settings:privacy-speech"),
             Act::SetupMic => util::shell_open("ms-settings:privacy-microphone"),
             Act::SetupAgent => {
+                if self.connecting {return}
                 if self.st.ready {
-                    self.ed.set("What can you help me do on Windows?");
+                    if self.ed.text.is_empty(){self.ed.set("What can you help me do on Windows?");}
                     self.finish_setup();
                 } else if let Some(exe) = crate::codex::find() {
+                    self.connecting=true;
                     self.st.hint = "Codex will open your browser. Finish signing in there.".into();
                     util::spawn("codex-login", move || {
                         let ok = std::process::Command::new(exe).arg("login").status().is_ok_and(|s| s.success());
                         post(AppEvent::LoginFinished(ok));
                     });
-                } else {
-                    util::shell_open("https://developers.openai.com/codex/cli/");
+                } else if crate::install::ask("Install Codex?", "Flick uses the OpenAI Codex CLI for tasks. Windows Package Manager will install it for this account. You’ll sign in separately.", "Install Codex", "Cancel") {
+                    self.connecting=true;
+                    self.st.hint="Installing Codex with Windows Package Manager…".into();
+                    util::spawn("get-codex",||{
+                        use std::os::windows::process::CommandExt;
+                        let winget=util::local_app_data().join("Microsoft/WindowsApps/winget.exe");
+                        let _=std::process::Command::new(winget).args(["install","--id","OpenAI.Codex","--exact","--source","winget","--scope","user","--disable-interactivity"])
+                            .creation_flags(0x08000000).status();
+                        post(AppEvent::InstalledCodex(crate::codex::find().is_some()));
+                    });
                 }
             }
             Act::Pin => self.reply_held = !self.reply_held,
@@ -2010,10 +2119,14 @@ impl App {
         let st = &self.st;
         let free = !st.busy && !st.call;
         let mut items = vec![(100, "Model/Codex default".to_string(), st.model.is_empty(), free)];
-        for (i, m) in st.offered.iter().enumerate() {
+        for (i, m) in st.offered.iter().take(96).enumerate() {
             items.push((101 + i as u32, format!("Model/{}", m.name), st.model == m.id, free));
         }
-        if !st.model.is_empty() && !st.offered.iter().any(|m| m.id == st.model) {
+        if crate::claude::find().is_some() {
+            items.push((197,"Model/Claude Sonnet".into(),st.model=="claude-sonnet",free));
+            items.push((198,"Model/Claude Opus".into(),st.model=="claude-opus",free));
+        }
+        if !st.model.starts_with("claude-") && !st.model.is_empty() && !st.offered.iter().any(|m| m.id == st.model) {
             items.push((199, format!("Model/{}", settings::short_name(&st.model)), true, free));
         }
         items.push((200, "Speed/Normal".into(), !st.fast, free));
@@ -2035,7 +2148,9 @@ impl App {
     fn engine_choice(&mut self, id: u32) {
         match id {
             100 => self.st.model.clear(),
-            101..=198 => {
+            197 => self.st.model="claude-sonnet".into(),
+            198 => self.st.model="claude-opus".into(),
+            101..=196 => {
                 if let Some(m) = self.st.offered.get((id - 101) as usize) {
                     self.st.model = m.id.clone();
                 }
@@ -2084,7 +2199,7 @@ impl App {
                 self.show_composer();
             }
             909 => util::shell_open("https://github.com/SrihariPHS/Flick/blob/main/Windows/README.md#voice-filter"),
-            910 => crate::extras::dismiss(),
+            910 => self.dismiss_note(),
             911 => { self.st.setup=false; self.st.panel=1; self.animate_panel(None); self.show_composer(); }
             904 => { self.st.setup = true; self.animate_panel(None); if !self.composer_shown {self.show_composer();} }
             905 => self.library(),
@@ -2108,9 +2223,9 @@ impl App {
             (901, format!("{}{}", if self.st.call { "End call" } else { "Start a call" }, hot(self.hotkeys.1, "Ctrl+Alt+.")), false, true),
             (0, "-".into(), false, true),
         ];
-        items.push((911,"Settings…".into(),false,!self.st.busy));
+        items.push((911,"Settings…".into(),false,!self.st.busy && !self.st.call));
         items.push((0, "-".into(), false, true));
-        items.push((910, "Dismiss popup".into(), false, crate::extras::visible()));
+        items.push((910, "Dismiss popup".into(), false, self.note.is_some()));
         if cfg!(target_arch = "x86_64") {
             if crate::speaker::installed() {
                 items.push((907, "Learn my voice (7 seconds)…".into(), false, !self.st.call && !self.training && !self.st.private));
@@ -2119,8 +2234,8 @@ impl App {
                 items.push((908, "Forget my voice".into(), false, !self.st.call && !self.training));
             }
         }
-        items.push((904, "Set up Flick…".into(), false, !self.st.busy));
-        items.push((905, "Memory library…".into(), false, !self.st.private));
+        items.push((904, "Set up Flick…".into(), false, !self.st.busy && !self.st.call));
+        items.push((905, "Memory library…".into(), false, !self.st.private && !self.st.busy && !self.st.call));
         if !self.st.ready { items.push((906, "Reconnect".into(), false, true)); }
         items.push((902, "Uninstall Flick…".into(), false, true));
         items.push((903, "Quit Flick".into(), false, true));
