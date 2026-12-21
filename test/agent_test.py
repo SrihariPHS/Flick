@@ -20,19 +20,18 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(self.assess()['outcome'],'partial')
     def test_blocked_and_protected_do_not_retry(self):
         for risk in ['protected','uncertain']:
-            self.assertFalse(agent.retry_allowed(dict(risk=risk),dict(outcome='retry'),0,False,False))
+            self.assertFalse(agent.retry_allowed(dict(risk=risk),dict(outcome='retry'),False,False))
         for state in ['ask','blocked','partial','verified']:
-            self.assertFalse(agent.retry_allowed(self.plan,dict(outcome=state),0,False,False))
+            self.assertFalse(agent.retry_allowed(self.plan,dict(outcome=state),False,False))
     @patch('agent.decide')
     def test_judge_only_receives_observed_state_and_request(self,judge):
         self.trace.write_text('{"observation":true,"text":"Sort: Ascending"}\n')
         judge.return_value=dict(verdict='incomplete',remaining='Descending sort is not active')
         result=self.assess()
         self.assertNotIn('All sorted',str(judge.call_args))
-        self.assertTrue(agent.retry_allowed(self.plan,result,0,False,False))
-        self.assertFalse(agent.retry_allowed(self.plan,result,6,False,False))
-        self.assertFalse(agent.retry_allowed(self.plan,result,0,True,False))
-        self.assertFalse(agent.retry_allowed(self.plan,result,0,False,True))
+        self.assertTrue(agent.retry_allowed(self.plan,result,False,False))
+        self.assertFalse(agent.retry_allowed(self.plan,result,True,False))
+        self.assertFalse(agent.retry_allowed(self.plan,result,False,True))
         self.trace.write_text('{"observation":true,"text":"Sort: Descending"}\n')
         judge.return_value=dict(verdict='complete',evidence='Descending is selected',method='')
         self.assertEqual(self.assess()['outcome'],'verified')
@@ -66,16 +65,22 @@ class EvidenceTests(unittest.TestCase):
         self.assertFalse(r.allow(self.plan,issue,self.trace,False,False))
 
     @patch('agent.decide')
-    def test_long_job_extends_only_on_progress_then_inspects_once(self,judge):
+    def test_long_job_continues_until_stalled_then_inspects_once(self,judge):
         r=agent.Recovery()
         flag=str(self.trace)+'.flag'
-        for i in range(9):
+        for i in range(101):
             self.trace.write_text(json.dumps(dict(tool='act',observation=True,text=f'# change section {i} visible')))
             judge.return_value=dict(verdict='incomplete',remaining=f'Check section {i+1}')
             result=r.evaluate({},False,{},self.plan,dict(outcome='done',done='Checked'),'Check sections',self.trace)
             self.assertTrue(r.allow(self.plan,result,self.trace,False,False))
             r.configure(flag,self.trace)
-            self.assertEqual(Path(flag+'.review').exists(),i==8)
+            self.assertFalse(Path(flag+'.review').exists())
+        self.assertLessEqual(len(r.history),6)
+        self.assertLessEqual(len(r.tried),32)
+        self.trace.write_text(json.dumps(dict(tool='act',observation=True,text='# change section 100 visible')))
+        self.assertTrue(r.allow(self.plan,result,self.trace,False,False))
+        r.configure(flag,self.trace)
+        self.assertTrue(Path(flag+'.review').exists())
         self.assertFalse(r.allow(self.plan,result,self.trace,False,False))
         judge.return_value=dict(verdict='complete',evidence='All visible',method='')
         def check():
@@ -84,6 +89,13 @@ class EvidenceTests(unittest.TestCase):
         with self.trace.open('a') as f:
             f.write('\n'+json.dumps(dict(tool='state',observation=True,text='All visible')))
         self.assertEqual(check()['outcome'],'verified')
+
+    def test_alternating_views_with_new_excuses_still_stop(self):
+        r=agent.Recovery()
+        for i,view in enumerate(('A','B','A','B')):
+            self.trace.write_text(json.dumps(dict(tool='state',observation=True,text=f'e{i} Button {view}')))
+            issue=dict(outcome='retry',done=f'Attempt {i}')
+            self.assertEqual(r.allow(self.plan,issue,self.trace,False,False),i<3)
 
     def test_long_history_keeps_earlier_actions_and_latest_view(self):
         events=[dict(tool='act',observation=True,text=str(i)+'x'*11000) for i in range(101)]

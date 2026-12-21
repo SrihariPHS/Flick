@@ -1,4 +1,5 @@
 """Semantic decisions are data. Only the host can dispatch a capability."""
+from collections import deque
 from claude_lane import CLAUDE
 import json
 import re
@@ -171,10 +172,10 @@ def assess(settings,claude,plan,request,result,trace,history=(),before='',change
         if stopping and result['outcome']!='retry':return result
         return dict(outcome='partial',done='I could not confirm the requested result from fresh observations.')
 
-def retry_allowed(plan,result,attempts,review,background):
+def retry_allowed(plan,result,review,background):
     return (not review and not background and not plan.get('noRecovery')
             and (plan['risk']=='reversible' or (plan['risk']=='protected' and result.get('prepare')))
-            and result['outcome']=='retry' and attempts<6)
+            and result['outcome']=='retry')
 
 # The tool-using turn returns its decision alongside the reply. No classifier on
 # the critical path. Native requests are proposals until the host accepts them.
@@ -261,9 +262,8 @@ def unfounded(request,plan,result,trace):
 
 class Recovery:
     def __init__(self):
-        self.tried=set()
+        self.tried=deque(maxlen=32)
         self.stagnant=0
-        self.last=None
         self.inspect=False
         self.prepare=False
         self.history=[]
@@ -316,8 +316,7 @@ class Recovery:
 
 
     def allow(self,plan,result,trace,review,background):
-        if self.final_read is not None or not retry_allowed(plan,result,0,review,background):return False
-        exhausted=not retry_allowed(plan,result,len(self.tried),review,background)
+        if self.final_read is not None or not retry_allowed(plan,result,review,background):return False
         try:
             events=[]
             if os.path.exists(trace):
@@ -329,16 +328,12 @@ class Recovery:
         state=next((e.get('text','') for e in reversed(events) if e.get('observation')),'')
         method=' '.join((result.get('alternative') or result['done']).lower().split())
         if not method:return False
-        self.stagnant=self.stagnant+1 if state==self.last else 0
-        # Two extra turns only when the latest reversible work actually changed
-        # the observed state and the outstanding condition has also changed.
-        progress=(exhausted and len(self.tried)<8 and self.history and self.last and state
-                  and state!=self.last and result['done'][:500]!=self.history[-1]['remaining']
-                  and not self.inspect and not self.prepare and plan['risk']=='reversible'
-                  and not result.get('prepare') and events[-1].get('observation')
-                  and any(e.get('tool')=='act' and e.get('observation') and not e.get('failed')
-                          and any(line.startswith('# change ') for line in e.get('text','').splitlines()) for e in events))
-        if (exhausted and not progress) or (state,method) in self.tried or self.stagnant>=2:
+        # Count stalls, not turns. Cycling through the same views isn't progress.
+        # Accessibility IDs can change on every read of an unchanged window.
+        view=hash(re.sub(r'(?m)^([ \t]*)e\d+ ',r'\1',state))
+        seen=any(previous==view for previous,_ in self.tried)
+        self.stagnant=self.stagnant+1 if seen or not state else 0
+        if (view,method) in self.tried or self.stagnant>=2:
             # Once normal recovery stops, never grant another write. Long jobs
             # can still verify earlier work that has scrolled out of the view.
             if (self.inspect or self.prepare or result.get('prepare') or not self.performed
@@ -346,11 +341,11 @@ class Recovery:
                 return False
             self.final_read=len(events)
             result.update(inspect=True,alternative='Read the relevant existing views to verify the outstanding conditions. No edits or navigation. Report any gap precisely.')
-        self.tried.add((state,method))
+        self.tried.append((view,method))
         self.history.append(dict(remaining=result['done'][:500],method=method[:400]))
         self.prepare=self.prepare or bool(result.get('prepare'))
         self.inspect=bool(result.get('inspect'))
-        self.last=state
+        self.history=self.history[-6:]
         return True
 
     def prompt(self,request,result):
@@ -371,7 +366,7 @@ class Recovery:
             if os.path.exists(flag+'.review'):os.unlink(flag+'.review')
             if self.prepare:open(flag+'.prepare','a').close()
         if not self.inspect and os.path.exists(trace):
-            self.past=self.changes
+            self.past=self.changes[-20:]
             os.unlink(trace)
 
 
