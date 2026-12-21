@@ -13,7 +13,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
     let st = l.st;
     let th = l.th;
     let ink = th.text;
-    let muted = ink.alpha(0.70);
+    let muted = th.secondary;
     let r = |x: f32, y: f32, w: f32, h: f32| rect(ox + x * s, oy + y * s, w * s, h * s);
     let label = |t: &str, x, y, w, h, size, weight, c, align| {
         p.text(t, text_font(), size, weight, r(x, y, w, h), c, align);
@@ -22,12 +22,21 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
     let bold = DWRITE_FONT_WEIGHT_SEMI_BOLD;
     let left = Align::Left;
     let center = Align::Center;
-    let white = Rgba::hex(0xffffff, 1.);
+    let white = th.on_accent;
+    let inset = |x, y, w, h, rad: f32| {
+        let area = r(x, y, w, h);
+        p.fill_round(area, rad * s, th.field);
+        p.stroke_round(area, rad * s, th.stroke.alpha(0.52), s * 0.85);
+    };
     let mut hot = |a: Act, title: &str, x, y, w, h, rad: f32, enabled: bool| {
         let area = r(x, y, w, h);
         let down = l.pressed == Some(a);
         if enabled && (down || l.hover == Some(a)) {
-            p.fill_round(area, rad * s, ink.alpha(if down { 0.14 } else { 0.065 }));
+            p.fill_round(
+                area,
+                rad * s,
+                th.accent.alpha(if down { 0.18 } else { 0.09 }),
+            );
         }
         if l.focus == Some(a) {
             p.stroke_round(area, rad * s, th.signal, 1.6 * s);
@@ -85,7 +94,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             center,
         );
         label(
-            "Type a request or talk while you work.",
+            "Talk or type. Keep working.",
             15.,
             130. + dy,
             470.,
@@ -95,6 +104,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             muted,
             center,
         );
+        inset(20., 170. + dy, 460., 181., 20.);
         let connected = st.ready;
         let missing = l.missing;
         let claude = st.model.starts_with("claude-");
@@ -107,7 +117,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         } else if claude && !connected {
             "Claude unavailable. Switch to Codex."
         } else if connected {
-            "Ready to try a question"
+            "Ready"
         } else if missing {
             "Install with Windows Package Manager"
         } else {
@@ -135,7 +145,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 Act::SetupMic,
                 G_MIC,
                 "Microphone",
-                "Allow desktop apps to use your mic",
+                "Allow microphone access",
                 "Settings",
             ),
             (
@@ -149,7 +159,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 if l.settings.offline {
                     "Use a speech language installed on this PC"
                 } else {
-                    "Calls send audio to Microsoft for transcription"
+                    "Microsoft transcribes your calls"
                 },
                 "Change",
             ),
@@ -158,7 +168,8 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         .enumerate()
         {
             let y = 172. + i as f32 * 60. + dy;
-            hot(a, title, 19., y, 462., 58., 14., i != 0 || !l.connecting);
+            p.fill_round(r(378., y + 13., 86., 32.), 16. * s, th.accent.alpha(0.115));
+            hot(a, title, 21., y, 458., 58., 19., i != 0 || !l.connecting);
             if i == 2 {
                 for j in 0..5 {
                     let h = [6., 14., 22., 12., 6.][j];
@@ -177,8 +188,8 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 );
             }
             label(title, 72., y + 6., 280., 24., 15., bold, ink, left);
-            label(sub, 72., y + 29., 314., 20., 12.5, med, muted, left);
-            label(value, 382., y, 79., 58., 13., bold, th.signal, Align::Right);
+            label(sub, 72., y + 29., 300., 20., 12.5, med, muted, left);
+            label(value, 378., y, 86., 58., 13., bold, th.signal, center);
             if i < 2 {
                 p.line(
                     ox + 72. * s,
@@ -201,9 +212,9 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         };
         label(note, 20., 364., 460., 26., 12.5, med, muted, center);
         let title = if connected {
-            "Start using Flick"
+            "Open Flick"
         } else {
-            "Continue to Flick"
+            "Set up later"
         };
         let d = if l.pressed == Some(Act::SetupDone) {
             2.
@@ -221,10 +232,11 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
     }
     if page == 4 {
         label("Memory", 27., 19., 360., 36., 23., bold, ink, left);
+        inset(438., 20., 36., 36., 18.);
         hot(Act::Back, "Back to Flick", 438., 20., 36., 36., 18., true);
         p.glyph(G_CLOSE, 14., r(438., 20., 36., 36.), ink);
         label(
-            "Notes are included with requests outside private sessions.",
+            "Notes go with requests unless you’re in private mode.",
             27.,
             59.,
             448.,
@@ -235,6 +247,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             left,
         );
         let notes = l.settings.library();
+        inset(19., 92., 462., 292., 20.);
         if notes.is_empty() {
             p.glyph('\u{E8F1}', 32., r(214., 160., 72., 52.), th.signal);
             label(
@@ -310,6 +323,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             }
         }
         let add = st.draft.is_empty() && l.settings.routines.len() < 20;
+        inset(196., 404., 88., 41., 20.);
         hot(Act::NewRoutine, "Shortcut", 200., 404., 88., 41., 20., add);
         label(
             "Shortcut",
@@ -339,10 +353,19 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         label(title, 288., 404., 181., 41., 14., bold, white, center);
         return (500. * s, 474. * s);
     }
-    label("Settings", 27., 19., 365., 36., 23., bold, ink, left);
+    // The same waveform used by the listening pill.
+    for (i, h) in [9., 18., 26., 15., 7.].into_iter().enumerate() {
+        p.fill_round(
+            r(27. + i as f32 * 5., 38. - h / 2., 3., h),
+            1.5 * s,
+            th.signal,
+        );
+    }
+    label("Settings", 62., 19., 345., 36., 23., bold, ink, left);
+    inset(438., 20., 36., 36., 18.);
     hot(Act::Back, "Back to Flick", 438., 20., 36., 36., 18., true);
     p.glyph(G_CLOSE, 14., r(438., 20., 36., 36.), ink);
-    p.fill_round(r(24., 70., 452., 40.), 20. * s, ink.alpha(0.06));
+    inset(24., 70., 452., 40., 20.);
     let index = (page - 1) as f32;
     let old = if (1..=3).contains(&st.old_page) && st.changed.is_none() {
         (st.old_page - 1) as f32
@@ -352,15 +375,11 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
     p.fill_round(
         r(27. + 149. * (old + (index - old) * t), 73., 148., 34.),
         17. * s,
-        if th.dark {
-            ink.alpha(0.13)
-        } else {
-            white.alpha(0.92)
-        },
+        th.accent,
     );
     for (i, title) in ["General", "Voice", "Agent"].iter().enumerate() {
         let x = 27. + i as f32 * 149.;
-        let selected = page == i as u8 + 1;
+        let selected = i == (old+(index-old)*t).round() as usize;
         hot(Act::Page(i as u8 + 1), title, x, 73., 148., 34., 17., true);
         label(
             title,
@@ -370,7 +389,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             34.,
             14.,
             bold,
-            if selected { ink } else { muted },
+            if selected { th.on_accent } else { ink },
             center,
         );
     }
@@ -380,24 +399,21 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         crate::settings::short_name(&st.model)
     };
     let prefs = l.settings;
+    // Group related controls on a single material, without repeating the label as a subtitle.
     let values = match page {
         2 => vec![
             (
                 Act::Option(406),
+                G_MIC,
                 "Local dictation",
-                if prefs.offline {
-                    "Use Windows speech on this PC"
-                } else {
-                    "Call audio goes to Microsoft"
-                },
                 Some(prefs.offline),
                 "",
                 !st.call,
             ),
             (
                 Act::Room,
-                "Room",
-                "Adjust how closely Flick listens",
+                '\u{E994}',
+                "Room noise",
                 None,
                 match st.room.as_str() {
                     "quiet" => "Quiet",
@@ -408,32 +424,32 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             ),
             (
                 Act::Option(4),
-                "Require “Flick”",
-                "Ignore requests without the wake word",
+                '\u{E8BD}',
+                "Listen only after “Flick”",
                 Some(st.only_named),
                 "",
                 true,
             ),
             (
                 Act::Option(5),
-                "Video mode",
-                "Filter background voices more strictly",
+                '\u{E714}',
+                "Filter video audio",
                 Some(st.video_mode),
                 "",
                 true,
             ),
             (
                 Act::Option(6),
-                "Unmute by voice",
-                "Keep listening for “unmute” while muted",
+                '\u{E74F}',
+                "Listen for “unmute” while muted",
                 Some(st.voice_unmute),
                 "",
                 true,
             ),
             (
                 Act::Option(l.voice_action),
-                "Voice filter",
-                "Optional speaker matching on this PC",
+                '\u{E77B}',
+                "My voice",
                 None,
                 l.voice_title,
                 !st.call && !st.private && !l.training,
@@ -442,45 +458,45 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         3 => vec![
             (
                 Act::Model,
+                '\u{E950}',
                 "Model",
-                "Choose a provider and model",
                 None,
                 model.as_str(),
                 !st.busy && !st.call,
             ),
             (
                 Act::Effort,
-                "Thinking",
-                "Change the reasoning effort",
+                G_SLIDERS,
+                "Reasoning",
                 None,
                 crate::settings::LEVEL_NAMES[st.effort.min(4)],
                 !st.busy && !st.call,
             ),
             (
                 Act::Option(201),
+                '\u{E945}',
                 "Fast mode",
-                "Uses more of your allowance",
                 Some(st.fast),
                 "",
                 !st.busy && !st.call && !st.model.starts_with("claude-"),
             ),
             (
                 Act::Option(400),
+                '\u{E8A9}',
                 "Allow access to all apps",
-                "Action approvals still apply",
                 Some(prefs.auto_access),
                 "",
                 !st.busy,
             ),
             (
                 Act::Option(401),
-                "Forget approvals",
-                "Ask again before using apps and sending",
+                '\u{E72E}',
+                "Saved approvals",
                 None,
                 if prefs.approved.is_empty() {
-                    "None saved"
+                    "None"
                 } else {
-                    "Forget"
+                    "Forget all"
                 },
                 !prefs.approved.is_empty() && !st.busy,
             ),
@@ -488,71 +504,72 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         _ => vec![
             (
                 Act::Option(405),
-                "Start at sign-in",
-                "Keep Flick in the notification area",
+                '\u{E7E8}',
+                "Open Flick at sign-in",
                 Some(prefs.start_with_windows),
                 "",
                 true,
             ),
             (
                 Act::Option(402),
-                "Move aside while working",
-                "Collapse the composer into the pill",
+                '\u{E73F}',
+                "Collapse to the pill while working",
                 Some(st.tuck),
                 "",
                 true,
             ),
             (
                 Act::Option(403),
+                '\u{E72E}',
                 "Private session",
-                "Skip history, saved notes and approvals",
                 Some(st.private),
                 "",
                 !st.busy,
             ),
             (
                 Act::Option(404),
-                "Use Nook",
-                "Move the pill to Nook when connected",
+                '\u{E8C8}',
+                "Show the pill in Nook",
                 Some(prefs.nook_allowed),
                 "",
                 true,
             ),
             (
                 Act::Option(904),
+                '\u{E713}',
                 "Set up Flick",
-                "Shortcuts, account and microphone",
                 None,
                 "Open",
                 !st.busy,
             ),
         ],
     };
-    let pitch = if page == 2 { 52. } else { 62. };
-    for (i, (a, title, sub, on, value, enabled)) in values.into_iter().enumerate() {
-        let y = 124. + i as f32 * pitch + dy;
-        hot(a, title, 17., y, 466., pitch - 1., 14., enabled);
-        let alpha = if enabled { 1. } else { 0.46 };
-        label(
-            title,
-            31.,
-            y + (pitch - 62.) / 2. + 7.,
-            308.,
-            24.,
-            15.,
-            bold,
-            ink.alpha(alpha),
-            left,
+    let pitch = if page == 2 { 50. } else { 60. };
+    let group = if page == 2 { 3 } else { 2 };
+    let split = group as f32 * pitch;
+    inset(24., 124. + dy, 452., split, 19.);
+    inset(24., 136. + dy + split, 452., 300. - split, 19.);
+    let count = values.len();
+    for (i, (a, g, title, on, value, enabled)) in values.into_iter().enumerate() {
+        let y = 124. + i as f32 * pitch + dy + if i >= group { 12. } else { 0. };
+        let cy = y + pitch / 2.;
+        hot(a, title, 26., y + 1., 448., pitch - 2., 17., enabled);
+        let color = if enabled { ink } else { muted };
+        p.glyph(
+            g,
+            16.,
+            r(38., cy - 15., 30., 30.),
+            if enabled { th.signal } else { muted },
         );
         label(
-            sub,
-            31.,
-            y + (pitch - 62.) / 2. + 31.,
-            345.,
-            21.,
-            12.5,
+            title,
+            79.,
+            y,
+            if on.is_some() { 323. } else { 192. },
+            pitch,
+            15.,
             med,
-            muted.alpha(alpha),
+            color,
             left,
         );
         if let Some(on) = on {
@@ -567,45 +584,64 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             } else {
                 0.
             };
+            let track = if th.high_contrast {
+                th.secondary
+            } else if th.dark {
+                Rgba::hex(0x577173, 1.)
+            } else {
+                Rgba::hex(0x748F90, 1.)
+            };
             p.fill_round(
-                r(425., y + pitch / 2. - 12., 42., 24.),
+                r(414., cy - 12., 42., 24.),
                 12. * s,
-                ink.alpha(0.21).mix(th.accent, f).alpha(alpha),
+                track.mix(th.accent, f),
             );
             p.fill_circle(
-                ox + (437. + f * 18.) * s,
-                oy + (y + pitch / 2.) * s,
-                if l.pressed == Some(a) {
-                    8. * s
-                } else {
-                    9.5 * s
-                },
-                white.alpha(alpha),
+                ox + (426. + 18. * f) * s,
+                oy + cy * s,
+                if l.pressed == Some(a) { 8. } else { 9.5 } * s,
+                Rgba::hex(0xffffff, 1.).mix(th.on_accent, f),
             );
         } else {
+            let width = (p.measure(value, text_font(), 13., bold) / s + 30.).clamp(70., 178.);
+            if enabled {
+                p.fill_round(
+                    r(456. - width, cy - 16., width, 32.),
+                    16. * s,
+                    th.signal.alpha(0.115),
+                );
+            }
             label(
                 value,
-                368.,
+                456. - width,
                 y,
-                99.,
+                width,
                 pitch,
                 13.,
                 bold,
-                th.signal.alpha(alpha),
-                Align::Right,
+                if enabled { th.signal } else { muted },
+                center,
             );
         }
-        if i < if page == 2 { 5 } else { 4 } {
+        if i + 1 != group && i + 1 < count {
             p.line(
-                ox + 31. * s,
+                ox + 79. * s,
                 oy + (y + pitch) * s,
-                ox + 467. * s,
+                ox + 455. * s,
                 oy + (y + pitch) * s,
-                ink.alpha(0.085),
+                th.stroke.alpha(0.58),
                 s,
             );
         }
     }
-    label(l.shortcut, 15., 437., 470., 25., 12., med, muted, center);
+    let foot = match page {
+        2 if prefs.offline => "Windows transcribes speech on this PC.",
+        2 => "Microsoft transcribes speech online.",
+        3 if st.fast => "Fast mode uses more of your allowance.",
+        3 => "Consequential actions still need approval.",
+        _ if st.private => "Private sessions skip history, notes and saved approvals.",
+        _ => l.shortcut,
+    };
+    label(foot, 15., 439., 470., 28., 12., med, muted, center);
     (500. * s, 474. * s)
 }

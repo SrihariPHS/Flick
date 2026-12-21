@@ -86,18 +86,6 @@ impl Gfx {
         a.SetDuration(TimeSpan { Duration: (ms * 10_000.0) as i64 })?;
         Ok(a)
     }
-    fn scalar_in(&self, ms: f32, value: f32) -> windows::core::Result<ScalarKeyFrameAnimation> {
-        let a = self.compositor.CreateScalarKeyFrameAnimation()?;
-        a.InsertKeyFrameWithEasingFunction(1.0, value, &self.ease_in()?)?;
-        a.SetDuration(TimeSpan { Duration: (ms * 10_000.0) as i64 })?;
-        Ok(a)
-    }
-    pub fn scalar(&self, ms: f32, bounce: f32, value: f32) -> windows::core::Result<ScalarKeyFrameAnimation> {
-        let a = self.compositor.CreateScalarKeyFrameAnimation()?;
-        a.InsertKeyFrameWithEasingFunction(1.0, value, &self.ease(bounce)?)?;
-        a.SetDuration(TimeSpan { Duration: (ms * 10_000.0) as i64 })?;
-        Ok(a)
-    }
     pub fn vec3(&self, ms: f32, bounce: f32, value: Vector3) -> windows::core::Result<Vector3KeyFrameAnimation> {
         let a = self.compositor.CreateVector3KeyFrameAnimation()?;
         a.InsertKeyFrameWithEasingFunction(1.0, value, &self.ease(bounce)?)?;
@@ -132,10 +120,9 @@ pub struct Motion {
 impl Motion {
     /// `.scaleEffect(0.86, anchor: .top)`, `.offset(y: -13)`, `.spring(duration: 0.34, bounce: 0.12)`,
     /// `.shadow(color: .black.opacity(0.10), radius: 7, y: 3)`.
-    pub const PILL: Motion = Motion { scale: 0.86, offset: 13.0, show_ms: 340.0, bounce: 0.12, hide_ease_in: None, shadow: (0.10, 7.0, 3.0), room: 16.0 };
-    /// `.scaleEffect(0.89, anchor: .top)`, `.offset(y: -32)`, `.spring(duration: 0.32, bounce: 0.08)`
-    /// in and `.easeIn(duration: 0.16)` out, `.shadow(color: .black.opacity(0.11), radius: 10, y: 4)`.
-    pub const COMPOSER: Motion = Motion { scale: 0.89, offset: 32.0, show_ms: 320.0, bounce: 0.08, hide_ease_in: Some(160.0), shadow: (0.11, 10.0, 4.0), room: 32.0 };
+    pub const PILL: Motion = Motion { scale: 0.94, offset: 7.0, show_ms: 240.0, bounce: 0.08, hide_ease_in: Some(95.0), shadow: (0.10, 7.0, 3.0), room: 16.0 };
+    /// A short lift, keeping text legible throughout.
+    pub const COMPOSER: Motion = Motion { scale: 0.972, offset: 9.0, show_ms: 245.0, bounce: 0.045, hide_ease_in: Some(105.0), shadow: (0.11, 10.0, 4.0), room: 32.0 };
 }
 
 /// One glass window: a blurred backdrop clipped to a rounded shape, a soft shadow, and
@@ -284,8 +271,7 @@ impl Layer {
         Ok(())
     }
 
-    /// The Mac's appear and disappear: from the hidden scale at the top edge, a few points up
-    /// and transparent, to rest, with the window's own spring.
+    /// Finish an interrupted entrance at its resting pose.
     pub fn settle(&self) -> windows::core::Result<()> {
         for property in ["Opacity","Scale","Offset"] {
             self.root.StopAnimation(&HSTRING::from(property))?;
@@ -308,10 +294,12 @@ impl Layer {
         let r = &self.root;
         let m = self.motion;
         r.SetCenterPoint(Vector3 { X: self.w as f32 / 2.0, Y: self.margin as f32, Z: 0.0 })?;
-        let (o, s, y) = if shown { (1.0, 1.0, 0.0) } else { (0.0, m.scale, -m.offset * scale) };
+        // Only the backdrop is translucent. Never interpolate the ink or control opacity.
+        r.SetOpacity(1.)?;
+        let (s,y)=if shown {(1.,0.)}else{(m.scale,-m.offset*scale)};
         if theme.reduced_motion {
             // SwiftUI drops the animation: it appears and goes at once.
-            r.SetOpacity(o)?;
+
             r.SetScale(Vector3 { X: 1.0, Y: 1.0, Z: 1.0 })?;
             r.SetOffset(Vector3 { X: 0.0, Y: 0.0, Z: 0.0 })?;
             return Ok(());
@@ -320,13 +308,10 @@ impl Layer {
         let lift = Vector3 { X: 0.0, Y: y, Z: 0.0 };
         match (shown, m.hide_ease_in) {
             (false, Some(ms)) => {
-                r.StartAnimation(&HSTRING::from("Opacity"), &gfx.scalar_in(ms, o)?)?;
                 r.StartAnimation(&HSTRING::from("Scale"), &gfx.vec3_in(ms, pose)?)?;
                 r.StartAnimation(&HSTRING::from("Offset"), &gfx.vec3_in(ms, lift)?)?;
             }
             _ => {
-                // Opacity has no overshoot to show, so it settles a little sooner than the shape.
-                r.StartAnimation(&HSTRING::from("Opacity"), &gfx.scalar(m.show_ms * 0.7, 0.0, o)?)?;
                 r.StartAnimation(&HSTRING::from("Scale"), &gfx.vec3(m.show_ms, m.bounce, pose)?)?;
                 r.StartAnimation(&HSTRING::from("Offset"), &gfx.vec3(m.show_ms, m.bounce, lift)?)?;
             }
@@ -346,7 +331,7 @@ impl Layer {
         }
         let m = self.motion;
         self.root.SetCenterPoint(Vector3 { X: self.w as f32 / 2.0, Y: self.margin as f32, Z: 0.0 })?;
-        self.root.SetOpacity(0.0)?;
+        self.root.SetOpacity(1.0)?;
         self.root.SetScale(Vector3 { X: m.scale, Y: m.scale, Z: 1.0 })?;
         self.root.SetOffset(Vector3 { X: 0.0, Y: -m.offset * scale, Z: 0.0 })
     }

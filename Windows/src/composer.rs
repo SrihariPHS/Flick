@@ -174,6 +174,11 @@ pub fn composer(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, fi
     field.line = line;
     field.content_h = content_h;
 
+    if !st.compact {
+        let well=rect(ox+9.*s,y-5.*s,w-18.*s,row_h+10.*s);
+        p.fill_round(well,20.*s,th.field);
+        p.stroke_round(well,20.*s,th.stroke.alpha(0.6),0.85*s);
+    }
     let clip_r = rect(ox + pad_x, cy - 16.0 * s, 25.0 * s, 32.0 * s);
     if st.compact {
         button(hits,clip_r,Act::FullComposer,"Open full composer",true,G_EXPAND,14.);
@@ -188,7 +193,7 @@ pub fn composer(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, fi
         p.fill_round(clip_r, 8.0 * s, th.hover);
     }
     // The Mac's paperclip renders in the secondary ink inside its menu label.
-    p.glyph(if st.busy { G_ADD } else { G_ATTACH }, 20.0, clip_r, th.text.alpha(if th.dark { 0.75 } else { 0.6 }));
+    p.glyph(if st.busy { G_ADD } else { G_ATTACH }, 20.0, clip_r, th.secondary);
     hits.push(Hit { act: Act::Clip, r: clip_r, tip: "Add context".into(), enabled: !st.pending });
 
     }
@@ -199,7 +204,7 @@ pub fn composer(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, fi
         }
         let top = fy - l.scroll;
         if text.is_empty() {
-            p.text(placeholder(st), text_font(), font, DWRITE_FONT_WEIGHT_NORMAL, rect(fx, fy, fw, line), th.secondary.alpha(0.85), Align::Left);
+            p.text(placeholder(st), text_font(), font, DWRITE_FONT_WEIGHT_NORMAL, rect(fx, fy, fw, line), th.secondary, Align::Left);
         }
         if let Some(t) = &lay {
             let (a, b) = l.ed.selection();
@@ -250,10 +255,10 @@ pub fn composer(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, fi
     let send_r = rect(send_r.left, cy - 17.0 * s, 34.0 * s, 34.0 * s);
     let can = st.can_submit();
     let fill = if st.compact {th.blue} else if l.hover == Some(Act::Send) && can { th.accent.mix(Rgba(1.0, 1.0, 1.0, 1.0), 0.12) } else { th.accent };
-    p.fill_circle((send_r.left + send_r.right) / 2.0, cy, if st.compact {13.*s} else {17.0*s}, fill.alpha(if can { if l.pressed == Some(Act::Send) { 0.75 } else { 1.0 } } else { 0.42 }));
+    p.fill_circle((send_r.left + send_r.right) / 2.0, cy, if st.compact {13.*s} else {17.0*s}, if !can {th.secondary} else if l.pressed==Some(Act::Send){fill.mix(th.text,0.14)}else{fill});
     // `arrow.up` at 17 points, semibold, white.
     let (ax, ay) = ((send_r.left + send_r.right) / 2.0, cy);
-    p.path(None, Some((Rgba(1.0, 1.0, 1.0, if can { 1.0 } else { 0.8 }), 2.1 * s)), |g| unsafe {
+    p.path(None, Some((th.on_accent, 2.1 * s)), |g| unsafe {
         use windows_numerics::Vector2;
         g.BeginFigure(Vector2 { X: ax, Y: ay + 7.0 * s }, windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_HOLLOW);
         g.AddLine(Vector2 { X: ax, Y: ay - 7.0 * s });
@@ -273,12 +278,13 @@ pub fn composer(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, fi
     // The footer: what's in front, the status, and the engine.
     let fy2 = y;
     let mut x = ox + pad_x + 4.0 * s;
+    p.fill_round(rect(x-2.*s,fy2-3.*s,28.*s,28.*s),14.*s,th.field);
     button(hits, rect(x,fy2,24.0*s,22.0*s), Act::Library, "Memory library", !st.private && !st.busy && !st.call, '\u{E8F1}', 14.0);
-    x += 30.0*s;
+    x += 34.0*s;
     let focus = if st.private { "Private".to_string() } else { st.focus.clone() };
-    let ink = th.text.alpha(0.78);
+    let ink = th.text;
     if !focus.is_empty() {
-        let fw = p.measure(&focus, text_font(), 12.0, DWRITE_FONT_WEIGHT_MEDIUM).min(150.0 * s);
+        let fw = p.measure(&focus, text_font(), 12.0, DWRITE_FONT_WEIGHT_MEDIUM).min(126.0 * s);
         p.text(&focus, text_font(), 12.0, DWRITE_FONT_WEIGHT_MEDIUM, rect(x, fy2, fw, 21.0 * s), ink, Align::Left);
         x += fw + 7.0 * s;
     }
@@ -286,20 +292,21 @@ pub fn composer(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, fi
     p.fill_circle(x + 3.0 * s, fy2 + 10.5 * s, 3.0 * s, dot);
     x += 13.0 * s;
     let engine = if !st.ready { "Connecting…".to_string() } else { st.engine_name() };
-    let ew = p.measure(&engine, text_font(), 12.0, DWRITE_FONT_WEIGHT_MEDIUM) + 26.0 * s;
-    let er = rect(ox + w - pad_x - 4.0 * s - ew, fy2, ew, 21.0 * s);
+    let ew = p.measure(&engine, text_font(), 12.0, DWRITE_FONT_WEIGHT_MEDIUM) + 43.0 * s;
+    let er = rect(ox + w - pad_x + 2.0 * s - ew, fy2-4.*s, ew, 29.0 * s);
+    p.fill_round(er,14.5*s,th.field);
     let phase_w = (er.left - x - 8.0 * s).max(0.0);
     p.text(&st.phase(), text_font(), 12.0, DWRITE_FONT_WEIGHT_MEDIUM, rect(x, fy2, phase_w, 21.0 * s), ink, Align::Left);
     let enabled = !st.busy && !st.call;
     if l.hover == Some(Act::Engine) && enabled {
-        p.fill_round(er, 6.0 * s, th.hover);
+        p.fill_round(er, 14.5 * s, th.hover);
     }
-    p.text(&engine, text_font(), 12.0, DWRITE_FONT_WEIGHT_MEDIUM, rect(er.left + 4.0 * s, fy2, ew - 26.0 * s, 21.0 * s), if enabled { ink } else { ink.alpha(0.6) }, Align::Left);
-    p.glyph(G_SLIDERS, 11.0, rect(er.right - 20.0 * s, fy2, 18.0 * s, 21.0 * s), ink);
+    p.text(&engine, text_font(), 12.0, DWRITE_FONT_WEIGHT_MEDIUM, rect(er.left + 11.0 * s, fy2, ew - 40.0 * s, 21.0 * s), if enabled { th.signal } else { th.secondary }, Align::Left);
+    p.glyph(G_SLIDERS, 11.0, rect(er.right - 27.0 * s, fy2, 18.0 * s, 21.0 * s), ink);
     if l.focus == Some(Act::Engine) {
-        p.stroke_round(er, 6.0 * s, th.signal, 2.0 * s);
+        p.stroke_round(er, 14.5 * s, th.signal, 2.0 * s);
     }
-    hits.push(Hit { act: Act::Engine, r: er, tip: "Model, thinking and controls".into(), enabled });
+    hits.push(Hit { act: Act::Engine, r: er, tip: "Settings".into(), enabled });
     y += 21.0 * s + 15.0 * s;
     (w, y - oy)
 }

@@ -614,6 +614,16 @@ Start-Sleep -Milliseconds 600
 Shot '18-call-reply-light'
 Press 'pill' 'EndCall' | Out-Null
 
+# Inspect the actual host backdrop separately from the Windows Server fallback.
+foreach ($appearance in 'light','dark') {
+    $flick = Start-Flick ($base + @{ FLICK_THEME = $appearance; FLICK_GLASS = '1' })
+    [In]::Chord([uint16[]]@(0x1B))
+    Composer
+    Shot "21-input-$appearance"
+    Check (Press 'composer' 'Engine') "open $appearance settings over host backdrop"
+    [In]::Move(10,10)
+    Shot "22-settings-$appearance"
+}
 # ------------------------------------------------------------------ reduced motion
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark'; FLICK_REDUCED_MOTION = '1' })
 [In]::Chord([uint16[]]@(0x1B))
