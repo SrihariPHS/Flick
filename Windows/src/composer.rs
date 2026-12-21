@@ -163,7 +163,8 @@ pub fn composer(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, fi
     if l.hover == Some(Act::Clip) {
         p.fill_round(clip_r, 8.0 * s, th.hover);
     }
-    p.glyph(if st.busy { G_ADD } else { G_ATTACH }, 18.0, clip_r, th.signal);
+    // The Mac's paperclip renders in the secondary ink inside its menu label.
+    p.glyph(if st.busy { G_ADD } else { G_ATTACH }, 20.0, clip_r, th.text.alpha(if th.dark { 0.75 } else { 0.6 }));
     hits.push(Hit { act: Act::Clip, r: clip_r, tip: "Add context".into(), enabled: !st.pending });
 
     hits.push(Hit { act: Act::Field, r: rect(fx - 4.0 * s, y, fw + 8.0 * s, row_h), tip: String::new(), enabled: true });
@@ -207,22 +208,36 @@ pub fn composer(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, fi
 
     let mut x = right + 12.0 * s;
     if st.busy {
-        button(hits, rect(x, cy - 15.0 * s, 20.0 * s, 30.0 * s), Act::Pause, "Pause task", true, G_PAUSE, 13.0);
+        let r = rect(x, cy - 15.0 * s, 20.0 * s, 30.0 * s);
+        button(hits, r, Act::Pause, "Pause task", true, ' ', 13.0);
+        crate::icons::pause(p, x + 10.0 * s, cy, if l.pressed == Some(Act::Pause) { th.text.alpha(0.68) } else { th.text });
         x += 32.0 * s;
-        button(hits, rect(x, cy - 15.0 * s, 24.0 * s, 30.0 * s), Act::Stop, "Stop task", true, G_STOP, 13.0);
+        button(hits, rect(x, cy - 15.0 * s, 24.0 * s, 30.0 * s), Act::Stop, "Stop task", true, ' ', 13.0);
+        crate::icons::stop(p, x + 12.0 * s, cy, 10.0, if l.pressed == Some(Act::Stop) { th.text.alpha(0.68) } else { th.text });
     }
     let mut mx = mic_x;
     if st.call {
         let look = crate::pill::Look { st, th, hover: l.hover, pressed: l.pressed, focus: l.focus, reply_pinned: false, now: 0.0 };
         crate::pill::call_buttons_at(p, &look, &mut mx, cy, hits);
     } else {
-        button(hits, rect(mx, cy - 17.0 * s, 26.0 * s, 34.0 * s), Act::Talk, "Talk hands-free · Ctrl+Alt+. · Pause to send", st.ready && !st.busy, G_MIC, 16.0);
+        button(hits, rect(mx, cy - 17.0 * s, 26.0 * s, 34.0 * s), Act::Talk, "Talk hands-free · Ctrl+Alt+. · Pause to send", st.ready && !st.busy, G_MIC, 18.0);
     }
     let send_r = rect(send_r.left, cy - 17.0 * s, 34.0 * s, 34.0 * s);
     let can = st.can_submit();
     let fill = if l.hover == Some(Act::Send) && can { th.accent.mix(Rgba(1.0, 1.0, 1.0, 1.0), 0.12) } else { th.accent };
     p.fill_circle((send_r.left + send_r.right) / 2.0, cy, 17.0 * s, fill.alpha(if can { if l.pressed == Some(Act::Send) { 0.75 } else { 1.0 } } else { 0.42 }));
-    p.glyph(G_UP, 15.0, send_r, Rgba(1.0, 1.0, 1.0, if can { 1.0 } else { 0.8 }));
+    // `arrow.up` at 17 points, semibold, white.
+    let (ax, ay) = ((send_r.left + send_r.right) / 2.0, cy);
+    p.path(None, Some((Rgba(1.0, 1.0, 1.0, if can { 1.0 } else { 0.8 }), 2.1 * s)), |g| unsafe {
+        use windows_numerics::Vector2;
+        g.BeginFigure(Vector2 { X: ax, Y: ay + 7.0 * s }, windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_HOLLOW);
+        g.AddLine(Vector2 { X: ax, Y: ay - 7.0 * s });
+        g.EndFigure(windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_OPEN);
+        g.BeginFigure(Vector2 { X: ax - 6.2 * s, Y: ay - 0.8 * s }, windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_HOLLOW);
+        g.AddLine(Vector2 { X: ax, Y: ay - 7.0 * s });
+        g.AddLine(Vector2 { X: ax + 6.2 * s, Y: ay - 0.8 * s });
+        g.EndFigure(windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_OPEN);
+    });
     if l.focus == Some(Act::Send) {
         p.stroke_round(send_r, 17.0 * s, th.text, 2.0 * s);
     }

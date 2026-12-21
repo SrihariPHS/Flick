@@ -82,6 +82,7 @@ fn rehearse(session: u64, script: String, rx: Receiver<Msg>, lv: Arc<std::sync::
         // A transcript that the service delivers only after the call was stopped.
         if let Some(l) = late {
             std::thread::sleep(Duration::from_millis(400));
+            crate::util::log("test: late phrase sent");
             emit(session, Event::Hearing(l.clone()));
             emit(session, Event::Heard(l));
         }

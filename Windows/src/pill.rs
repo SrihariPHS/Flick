@@ -5,27 +5,21 @@ use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::DirectWrite::*;
 
 use crate::gfx::{rect, Align, Painter};
+use crate::icons;
 use crate::state::{glyph, State};
 use crate::theme::{text_font, Rgba, Theme};
 use crate::ui::{Act, Hit};
 
 pub const G_KEYBOARD: char = '\u{E765}';
 pub const G_MIC: char = '\u{E720}';
-pub const G_MIC_OFF: char = '\u{EC54}';
 pub const G_EXPAND: char = '\u{E740}';
-pub const G_PLAY: char = '\u{E768}';
-pub const G_PAUSE: char = '\u{E769}';
-pub const G_STOP: char = '\u{E71A}';
 pub const G_CLOSE: char = '\u{E711}';
 pub const G_PIN: char = '\u{E718}';
 pub const G_PINNED: char = '\u{E840}';
 pub const G_UP_CHEVRON: char = '\u{E70E}';
-pub const G_SHIELD: char = '\u{EA18}';
 pub const G_SLIDERS: char = '\u{E9E9}';
-pub const G_HANGUP: char = '\u{E778}';
 pub const G_ATTACH: char = '\u{E723}';
 pub const G_ADD: char = '\u{E710}';
-pub const G_UP: char = '\u{E74A}';
 pub const G_EDIT: char = '\u{E70F}';
 pub const G_DOWNLOAD: char = '\u{E896}';
 
@@ -89,14 +83,16 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
     let icon = |g: char, size: f32| move |r: D2D_RECT_F, ink: Rgba| p.glyph(g, size, r, ink);
 
     if let Some(a) = &st.access {
-        p.glyph(G_SHIELD, 15.0, rect(x, cy - 11.0 * s, 22.0 * s, 22.0 * s), signal);
-        x += 30.0 * s;
+        // `hand.raised` in the signal colour, then the question in a 210-point frame, centred.
+        icons::hand(p, x + 8.0 * s, cy, signal);
+        x += 16.0 * s + 8.0 * s;
         let msg_w = 210.0 * s;
         if let Some(t) = p.layout(&a.message, text_font(), 13.0, DWRITE_FONT_WEIGHT_MEDIUM, msg_w, 2, false) {
             let (tw, th_) = Painter::text_size(&t);
-            p.draw_layout(&t, x, cy - th_ / 2.0, th.text);
-            hits.push(Hit { act: Act::Body, r: rect(x, oy, tw, row), tip: a.message.clone(), enabled: true });
-            x += tw.min(msg_w) + 8.0 * s;
+            let tw = tw.min(msg_w);
+            p.draw_layout(&t, x + (msg_w - tw) / 2.0, cy - th_ / 2.0, th.text);
+            hits.push(Hit { act: Act::Body, r: rect(x, oy, msg_w, row), tip: a.message.clone(), enabled: true });
+            x += msg_w + 8.0 * s;
         }
         let deny_w = p.measure("Deny", text_font(), 13.0, DWRITE_FONT_WEIGHT_NORMAL) / s + 10.0;
         button(hits, &mut x, deny_w, 28.0, Act::Deny, "Don't let this step run", true, &|r, ink| {
@@ -105,7 +101,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         let label = if a.scope.is_some() && !st.private { "Always allow" } else { "Allow" };
         let aw = p.measure(label, text_font(), 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD) / s + 24.0;
         let r = rect(x, cy - 14.5 * s, aw * s, 29.0 * s);
-        let fill = if l.hover == Some(Act::Allow) { th.accent.mix(Rgba(1.0, 1.0, 1.0, 1.0), 0.12) } else { th.accent };
+        let fill = if l.hover == Some(Act::Allow) { th.blue.mix(Rgba(1.0, 1.0, 1.0, 1.0), 0.12) } else { th.blue };
         p.fill_round(r, 14.5 * s, if l.pressed == Some(Act::Allow) { fill.alpha(0.75) } else { fill });
         p.text(label, text_font(), 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, r, Rgba(1.0, 1.0, 1.0, 1.0), Align::Center);
         if l.focus == Some(Act::Allow) {
@@ -147,12 +143,15 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
     x += 22.0 * s + 9.0 * s;
 
     // The words.
-    let col_max = if progress { if reply { 146.0 } else { 150.0 } } else if reply { 116.0 } else if !st.caption.is_empty() && st.call { 160.0 } else { 260.0 } * s;
+    // SwiftUI's `.frame(maxWidth:)` takes the whole width it is offered, so these columns are
+    // that wide whatever the words: 150 for progress, 116 beside a reply, 160 with a caption.
+    let fixed = if progress { Some(if reply { 146.0 } else { 150.0 }) } else if reply { Some(116.0) } else if !st.caption.is_empty() && st.call { Some(160.0) } else { None };
+    let col_max = fixed.unwrap_or(260.0) * s;
     let col_x = x;
     let mut col_w: f32 = 0.0;
     if progress {
         col_w = col_w.max(p.measure(&st.task_phase(), text_font(), 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)).max(p.measure(&st.task_detail(), text_font(), 11.0, DWRITE_FONT_WEIGHT_MEDIUM));
-        col_w = col_w.min(col_max);
+        col_w = if fixed.is_some() { col_max } else { col_w.min(col_max) };
         let detail = st.task_detail();
         if detail.is_empty() {
             p.text(&st.task_phase(), text_font(), 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(x, cy - 10.0 * s, col_w, 20.0 * s), th.text, Align::Left);
@@ -169,13 +168,15 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         };
         let caption = (!reply && st.call && !st.caption.is_empty()).then(|| st.caption.clone());
         let lw = p.measure(&label, text_font(), if reply { 14.0 } else { 13.0 }, if reply { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_MEDIUM });
-        col_w = lw.min(col_max);
+        col_w = if fixed.is_some() { col_max } else { lw.min(col_max) };
         if let Some(c) = &caption {
-            col_w = col_w.max(p.measure(c, text_font(), 12.0, DWRITE_FONT_WEIGHT_MEDIUM).min(col_max));
-            p.text(c, text_font(), 12.0, DWRITE_FONT_WEIGHT_MEDIUM, rect(x, cy - 16.0 * s, col_w, 16.0 * s), th.text.alpha(0.85), Align::Left);
-            p.text(&label, text_font(), 13.0, DWRITE_FONT_WEIGHT_MEDIUM, rect(x, cy + 1.0 * s, col_w, 16.0 * s), th.text, Align::Left);
+            // What was heard, italic, losing its start when long; the phase under it.
+            p.text_head(c, text_font(), 12.0, DWRITE_FONT_WEIGHT_MEDIUM, true, rect(x, cy - 16.0 * s, col_w, 16.0 * s), th.text);
+            p.text_head(&label, text_font(), 13.0, DWRITE_FONT_WEIGHT_MEDIUM, false, rect(x, cy + 1.0 * s, col_w, 16.0 * s), th.text);
+        } else if reply {
+            p.text(&label, text_font(), 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(x, cy - 10.0 * s, col_w, 20.0 * s), th.text, Align::Left);
         } else {
-            p.text(&label, text_font(), if reply { 14.0 } else { 13.0 }, if reply { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_MEDIUM }, rect(x, cy - 10.0 * s, col_w, 20.0 * s), th.text, Align::Left);
+            p.text_head(&label, text_font(), 13.0, DWRITE_FONT_WEIGHT_MEDIUM, false, rect(x, cy - 10.0 * s, col_w, 20.0 * s), th.text);
         }
     }
     hits.push(Hit { act: Act::Composer, r: rect(col_x, oy, col_w, row), tip: if progress { format!("{} · {}", st.task_phase(), st.task_detail()) } else { "Type here".into() }, enabled: true });
@@ -183,38 +184,56 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
     if !reply && (st.busy || st.call) {
         let since = if st.call && !st.busy { st.call_started } else { st.started };
         let t = clock(l.now - since);
-        let w = p.measure(&t, text_font(), 12.0, DWRITE_FONT_WEIGHT_NORMAL) + 2.0 * s;
-        p.text(&t, text_font(), 12.0, DWRITE_FONT_WEIGHT_NORMAL, rect(x, cy - 8.0 * s, w, 16.0 * s), th.secondary, Align::Left);
-        x += w + 8.0 * s;
+        // `.font(.caption)`, 10 points, `.monospacedDigit()`.
+        let w = p.text_tabular(&t, text_font(), 10.0, DWRITE_FONT_WEIGHT_NORMAL, x, cy, th.secondary);
+        x += w + 9.0 * s;
     }
     if reply {
         x += 2.0 * s;
         let pinned = l.reply_pinned;
-        button(hits, &mut x, 24.0, 28.0, Act::Pin, if pinned { "Resume auto-dismiss" } else { "Keep reply visible" }, true, &icon(if pinned { G_PINNED } else { G_PIN }, 13.0));
+        button(hits, &mut x, 24.0, 28.0, Act::Pin, if pinned { "Resume auto-dismiss" } else { "Keep reply visible" }, true, &icon(if pinned { G_PINNED } else { G_PIN }, 14.0));
         button(hits, &mut x, 24.0, 28.0, Act::Collapse, "Collapse reply", true, &icon(G_UP_CHEVRON, 12.0));
     }
-    button(hits, &mut x, 23.0, 28.0, Act::Composer, "Type here", true, &icon(G_KEYBOARD, 14.0));
+    let mid = |r: D2D_RECT_F| ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+    button(hits, &mut x, 23.0, 28.0, Act::Composer, "Type here", true, &icon(G_KEYBOARD, 16.0));
     if !st.call {
-        button(hits, &mut x, 21.0, 28.0, Act::Talk, "Talk here", st.ready && st.draft.is_empty(), &icon(G_MIC, 14.0));
+        button(hits, &mut x, 21.0, 28.0, Act::Talk, "Talk here", st.ready && st.draft.is_empty(), &|r, ink| {
+            let (cx, cy) = mid(r);
+            icons::mic(p, cx, cy, ink, None);
+        });
     }
-    button(hits, &mut x, 24.0, 28.0, Act::Composer, "Open full composer", true, &icon(G_EXPAND, 11.0));
-    p.line(x, cy - 7.0 * s, x, cy + 7.0 * s, th.stroke, 1.0 * s);
+    // `arrow.up.left.and.arrow.down.right`: Fluent's full-screen arrows, turned to face the same way.
+    button(hits, &mut x, 24.0, 28.0, Act::Composer, "Open full composer", true, &|r, ink| p.glyph_mirrored(G_EXPAND, 12.0, r, ink));
+    p.line(x, cy - 7.0 * s, x, cy + 7.0 * s, th.text.alpha(if th.dark { 0.2 } else { 0.16 }), 1.0 * s);
     x += 9.0 * s;
     if st.paused {
-        button(hits, &mut x, 24.0, 26.0, Act::Resume, "Resume task", st.ready && st.draft.is_empty(), &icon(G_PLAY, 12.0));
+        button(hits, &mut x, 24.0, 26.0, Act::Resume, "Resume task", st.ready && st.draft.is_empty(), &|r, ink| {
+            let (cx, cy) = mid(r);
+            icons::play(p, cx, cy, ink);
+        });
+    }
+    if st.quick {
+        button(hits, &mut x, 24.0, 26.0, Act::Stop, "Stop task", true, &|r, ink| {
+            let (cx, cy) = mid(r);
+            icons::stop(p, cx, cy, 10.0, ink);
+        });
     }
     if st.busy {
-        button(hits, &mut x, 22.0, 26.0, Act::Pause, "Pause task", true, &icon(G_PAUSE, 12.0));
+        button(hits, &mut x, 22.0, 26.0, Act::Pause, "Pause task", true, &|r, ink| {
+            let (cx, cy) = mid(r);
+            icons::pause(p, cx, cy, ink);
+        });
         let circle = th.text.alpha(0.09);
         button(hits, &mut x, 26.0, 26.0, Act::Stop, if st.call { "Stop task, stay on call" } else { "Stop task" }, true, &|r, ink| {
-            p.fill_circle((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, 13.0 * s, circle);
-            p.glyph(G_STOP, 10.0, r, ink);
+            let (cx, cy) = mid(r);
+            p.fill_circle(cx, cy, 13.0 * s, circle);
+            icons::stop(p, cx, cy, 8.0, ink);
         });
     }
     if st.call {
         call_buttons_at(p, l, &mut x, cy, hits);
     } else if !st.busy {
-        button(hits, &mut x, 26.0, 26.0, Act::Dismiss, "Dismiss", true, &icon(G_CLOSE, 11.0));
+        button(hits, &mut x, 26.0, 26.0, Act::Dismiss, "Dismiss", true, &icon(G_CLOSE, 12.0));
     }
     let w = x - ox;
     let mut h = row;
@@ -256,7 +275,8 @@ pub fn call_buttons_at(p: &Painter, l: &Look, x: &mut f32, cy: f32, hits: &mut V
     let r = rect(*x, cy - 14.5 * s, 29.0 * s, 29.0 * s);
     let fill = if st.muted { th.warning } else { th.text.alpha(if l.hover == Some(Act::Mute) { 0.17 } else { 0.11 }) };
     p.fill_circle(*x + 14.5 * s, cy, 14.5 * s, fill);
-    p.glyph(if st.muted { G_MIC_OFF } else { G_MIC }, 13.0, r, if st.muted { Rgba(0.0, 0.0, 0.0, 1.0) } else { th.text });
+    let ink = if st.muted { Rgba(0.0, 0.0, 0.0, 1.0) } else { th.text };
+    icons::mic(p, *x + 14.5 * s, cy, ink, st.muted.then_some(fill));
     if l.focus == Some(Act::Mute) {
         p.stroke_round(r, 14.5 * s, th.signal, 2.0 * s);
     }
@@ -266,14 +286,14 @@ pub fn call_buttons_at(p: &Painter, l: &Look, x: &mut f32, cy: f32, hits: &mut V
     if l.hover == Some(Act::CallMenu) {
         p.fill_round(r, 8.0 * s, th.hover);
     }
-    p.glyph(G_SLIDERS, 13.0, r, th.text);
+    p.glyph(G_SLIDERS, 15.0, r, th.text);
     hits.push(Hit { act: Act::CallMenu, r, tip: "Call settings".into(), enabled: true });
     *x += 26.0 * s + 6.0 * s;
     // End call: a red capsule.
     let r = rect(*x, cy - 14.5 * s, 36.0 * s, 29.0 * s);
     let red = if l.hover == Some(Act::EndCall) { th.danger.mix(Rgba(1.0, 1.0, 1.0, 1.0), 0.1) } else { th.danger };
     p.fill_round(r, 14.5 * s, if l.pressed == Some(Act::EndCall) { red.alpha(0.75) } else { red });
-    p.glyph(G_HANGUP, 13.0, r, th.on_danger);
+    icons::phone_down(p, *x + 18.0 * s, cy, th.on_danger);
     if l.focus == Some(Act::EndCall) {
         p.stroke_round(r, 14.5 * s, th.text, 2.0 * s);
     }

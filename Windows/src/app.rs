@@ -40,6 +40,7 @@ const T_DISMISS: usize = 4;
 const T_HIDE_COMPOSER: usize = 5;
 const T_LEVEL: usize = 6;
 const T_SHRINK: usize = 7;
+const T_DRAIN: usize = 8;
 
 pub enum AppEvent {
     Agent(Event),
@@ -151,7 +152,13 @@ pub fn run() -> i32 {
         let app = App {
             theme: Theme::current(),
             pill: Win::new(pill_hwnd, &gfx),
-            comp: Win::new(comp_hwnd, &gfx),
+            comp: {
+                let mut w = Win::new(comp_hwnd, &gfx);
+                if let Some(l) = w.layer.as_mut() {
+                    l.motion = crate::gfx::Motion::COMPOSER;
+                }
+                w
+            },
             gfx,
             settings,
             st,
@@ -203,7 +210,11 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_FLICK => {
-            with(|a| a.drain());
+            // If the app is busy inside another handler, try again shortly, so an event
+            // can't sit in the inbox until something else happens to arrive.
+            if with(|a| a.drain()).is_none() {
+                SetTimer(Some(hwnd), T_DRAIN, 20, None);
+            }
             LRESULT(0)
         }
         WM_SHOW_COMPOSER => {
@@ -232,6 +243,12 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             LRESULT(0)
         }
         WM_TIMER => {
+            if wp.0 == T_DRAIN {
+                if with(|a| a.drain()).is_some() {
+                    let _ = KillTimer(Some(hwnd), T_DRAIN);
+                }
+                return LRESULT(0);
+            }
             with(|a| a.timer(wp.0));
             LRESULT(0)
         }
@@ -1066,7 +1083,7 @@ impl App {
             let _ = l.appear(&self.gfx, &self.theme, false, self.pill.scale());
         }
         unsafe {
-            SetTimer(Some(self.host), T_HIDE_PILL, if self.theme.reduced_motion { 1 } else { 260 }, None);
+            SetTimer(Some(self.host), T_HIDE_PILL, if self.theme.reduced_motion { 1 } else { self.pill.layer.as_ref().map_or(1, |l| l.hide_ms()) }, None);
         }
     }
 
@@ -1185,7 +1202,7 @@ impl App {
             let _ = l.appear(&self.gfx, &self.theme, false, self.comp.scale());
         }
         unsafe {
-            SetTimer(Some(self.host), T_HIDE_COMPOSER, if self.theme.reduced_motion { 1 } else { 200 }, None);
+            SetTimer(Some(self.host), T_HIDE_COMPOSER, if self.theme.reduced_motion { 1 } else { self.comp.layer.as_ref().map_or(1, |l| l.hide_ms()) }, None);
             let _ = KillTimer(Some(self.host), T_CARET);
             if !self.front.is_invalid() && IsWindow(Some(self.front)).as_bool() && GetForegroundWindow() == self.comp.hwnd {
                 let _ = SetForegroundWindow(self.front);
@@ -1950,7 +1967,7 @@ fn surface(p: &Painter, th: &Theme, m: f32, w: f32, h: f32, radius: f32) {
     if !th.solid {
         p.fill_round(r, radius, th.tint);
     }
-    let edge = if th.high_contrast { 1.4 } else { 0.8 } * p.s;
+    let edge = if th.high_contrast { 1.4 } else { 0.65 } * p.s;
     let inset = crate::gfx::rect(m + edge / 2.0, m + edge / 2.0, w - edge, h - edge);
     p.stroke_round(inset, radius - edge / 2.0, th.stroke, edge);
 }

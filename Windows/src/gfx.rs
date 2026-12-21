@@ -76,6 +76,22 @@ impl Gfx {
     fn ease(&self, bounce: f32) -> windows::core::Result<CubicBezierEasingFunction> {
         self.compositor.CreateCubicBezierEasingFunction(Vector2 { X: 0.2, Y: 1.0 + bounce }, Vector2 { X: 0.32, Y: 1.0 })
     }
+    /// SwiftUI's `.easeIn`, for the composer leaving.
+    fn ease_in(&self) -> windows::core::Result<CubicBezierEasingFunction> {
+        self.compositor.CreateCubicBezierEasingFunction(Vector2 { X: 0.42, Y: 0.0 }, Vector2 { X: 1.0, Y: 1.0 })
+    }
+    fn vec3_in(&self, ms: f32, value: Vector3) -> windows::core::Result<Vector3KeyFrameAnimation> {
+        let a = self.compositor.CreateVector3KeyFrameAnimation()?;
+        a.InsertKeyFrameWithEasingFunction(1.0, value, &self.ease_in()?)?;
+        a.SetDuration(TimeSpan { Duration: (ms * 10_000.0) as i64 })?;
+        Ok(a)
+    }
+    fn scalar_in(&self, ms: f32, value: f32) -> windows::core::Result<ScalarKeyFrameAnimation> {
+        let a = self.compositor.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrameWithEasingFunction(1.0, value, &self.ease_in()?)?;
+        a.SetDuration(TimeSpan { Duration: (ms * 10_000.0) as i64 })?;
+        Ok(a)
+    }
     pub fn scalar(&self, ms: f32, bounce: f32, value: f32) -> windows::core::Result<ScalarKeyFrameAnimation> {
         let a = self.compositor.CreateScalarKeyFrameAnimation()?;
         a.InsertKeyFrameWithEasingFunction(1.0, value, &self.ease(bounce)?)?;
@@ -96,12 +112,40 @@ impl Gfx {
     }
 }
 
+/// How a glass window comes and goes, from the Mac's view modifiers.
+#[derive(Clone, Copy, Debug)]
+pub struct Motion {
+    /// Scale and upward offset, in points, while hidden.
+    pub scale: f32,
+    pub offset: f32,
+    /// The spring that brings it in: duration in ms and bounce.
+    pub show_ms: f32,
+    pub bounce: f32,
+    /// How it leaves: the same spring, or an ease-in of this many ms.
+    pub hide_ease_in: Option<f32>,
+    /// Shadow: opacity, radius and drop, in points.
+    pub shadow: (f32, f32, f32),
+    /// Room left around the shape for the shadow, in points.
+    pub room: f32,
+}
+
+impl Motion {
+    /// `.scaleEffect(0.86, anchor: .top)`, `.offset(y: -13)`, `.spring(duration: 0.34, bounce: 0.12)`,
+    /// `.shadow(color: .black.opacity(0.10), radius: 7, y: 3)`.
+    pub const PILL: Motion = Motion { scale: 0.86, offset: 13.0, show_ms: 340.0, bounce: 0.12, hide_ease_in: None, shadow: (0.10, 7.0, 3.0), room: 16.0 };
+    /// `.scaleEffect(0.89, anchor: .top)`, `.offset(y: -32)`, `.spring(duration: 0.32, bounce: 0.08)`
+    /// in and `.easeIn(duration: 0.16)` out, `.shadow(color: .black.opacity(0.11), radius: 10, y: 4)`.
+    pub const COMPOSER: Motion = Motion { scale: 0.89, offset: 32.0, show_ms: 320.0, bounce: 0.08, hide_ease_in: Some(160.0), shadow: (0.11, 10.0, 4.0), room: 32.0 };
+}
+
 /// One glass window: a blurred backdrop clipped to a rounded shape, a soft shadow, and
 /// content drawn with Direct2D on top.
 pub struct Layer {
     _target: DesktopWindowTarget,
     pub root: ContainerVisual,
     shadow: SpriteVisual,
+    drop: DropShadow,
+    pub motion: Motion,
     mask: CompositionDrawingSurface,
     backdrop: SpriteVisual,
     geometry: CompositionRoundedRectangleGeometry,
@@ -137,10 +181,7 @@ impl Layer {
             shadow.SetBrush(&mask_brush)?;
             let drop = c.CreateDropShadow()?;
             drop.SetMask(&mask_brush)?;
-            drop.SetBlurRadius(16.0)?;
-            drop.SetOffset(Vector3 { X: 0.0, Y: 4.0, Z: 0.0 })?;
             drop.SetColor(Color { A: 255, R: 0, G: 0, B: 0 })?;
-            drop.SetOpacity(0.16)?;
             shadow.SetShadow(&drop)?;
             let backdrop = c.CreateSpriteVisual()?;
             let geometry = c.CreateRoundedRectangleGeometry()?;
@@ -153,7 +194,7 @@ impl Layer {
             children.InsertAtTop(&shadow)?;
             children.InsertAtTop(&backdrop)?;
             children.InsertAtTop(&content)?;
-            Ok(Layer { _target: target, root, shadow, mask, backdrop, geometry, content, surface, w: 0, h: 0, margin: 0, radius: 0.0, shape_h: 0.0, solid: None })
+            Ok(Layer { _target: target, root, shadow, drop, motion: Motion::PILL, mask, backdrop, geometry, content, surface, w: 0, h: 0, margin: 0, radius: 0.0, shape_h: 0.0, solid: None })
         }
     }
 
@@ -180,6 +221,12 @@ impl Layer {
         self.shadow.SetSize(body)?;
         self.backdrop.SetSize(Vector2 { X: sw as f32, Y: h as f32 })?;
         self.geometry.SetCornerRadius(Vector2 { X: radius, Y: radius })?;
+        // SwiftUI's shadow radius is a blur radius; the compositor's is about twice as wide a spread.
+        let k = (margin as f32 / self.motion.room).max(1.0);
+        let (o, blur, y) = self.motion.shadow;
+        self.drop.SetOpacity(o)?;
+        self.drop.SetBlurRadius(blur * 2.0 * k)?;
+        self.drop.SetOffset(Vector3 { X: 0.0, Y: y * k, Z: 0.0 })?;
         if animate && !theme.reduced_motion && self.shape_h > 0.0 && moved_shape {
             let a = gfx.vec2(380.0, 0.04, body)?;
             self.geometry.StartAnimation(&HSTRING::from("Size"), &a)?;
@@ -237,22 +284,41 @@ impl Layer {
         Ok(())
     }
 
-    /// The Mac's appear: from 86% at the top edge, 13 points up, transparent, to rest.
+    /// The Mac's appear and disappear: from the hidden scale at the top edge, a few points up
+    /// and transparent, to rest, with the window's own spring.
     pub fn appear(&self, gfx: &Gfx, theme: &Theme, shown: bool, scale: f32) -> windows::core::Result<()> {
         let r = &self.root;
+        let m = self.motion;
         r.SetCenterPoint(Vector3 { X: self.w as f32 / 2.0, Y: self.margin as f32, Z: 0.0 })?;
-        let (o, s, y) = if shown { (1.0, 1.0, 0.0) } else { (0.0, 0.86, -13.0 * scale) };
+        let (o, s, y) = if shown { (1.0, 1.0, 0.0) } else { (0.0, m.scale, -m.offset * scale) };
         if theme.reduced_motion {
+            // SwiftUI drops the animation: it appears and goes at once.
             r.SetOpacity(o)?;
             r.SetScale(Vector3 { X: 1.0, Y: 1.0, Z: 1.0 })?;
             r.SetOffset(Vector3 { X: 0.0, Y: 0.0, Z: 0.0 })?;
             return Ok(());
         }
-        let ms = if shown { 340.0 } else { 220.0 };
-        r.StartAnimation(&HSTRING::from("Opacity"), &gfx.scalar(ms * 0.7, 0.0, o)?)?;
-        r.StartAnimation(&HSTRING::from("Scale"), &gfx.vec3(ms, if shown { 0.12 } else { 0.0 }, Vector3 { X: s, Y: s, Z: 1.0 })?)?;
-        r.StartAnimation(&HSTRING::from("Offset"), &gfx.vec3(ms, if shown { 0.12 } else { 0.0 }, Vector3 { X: 0.0, Y: y, Z: 0.0 })?)?;
+        let pose = Vector3 { X: s, Y: s, Z: 1.0 };
+        let lift = Vector3 { X: 0.0, Y: y, Z: 0.0 };
+        match (shown, m.hide_ease_in) {
+            (false, Some(ms)) => {
+                r.StartAnimation(&HSTRING::from("Opacity"), &gfx.scalar_in(ms, o)?)?;
+                r.StartAnimation(&HSTRING::from("Scale"), &gfx.vec3_in(ms, pose)?)?;
+                r.StartAnimation(&HSTRING::from("Offset"), &gfx.vec3_in(ms, lift)?)?;
+            }
+            _ => {
+                // Opacity has no overshoot to show, so it settles a little sooner than the shape.
+                r.StartAnimation(&HSTRING::from("Opacity"), &gfx.scalar(m.show_ms * 0.7, 0.0, o)?)?;
+                r.StartAnimation(&HSTRING::from("Scale"), &gfx.vec3(m.show_ms, m.bounce, pose)?)?;
+                r.StartAnimation(&HSTRING::from("Offset"), &gfx.vec3(m.show_ms, m.bounce, lift)?)?;
+            }
+        }
         Ok(())
+    }
+
+    /// How long `appear(false)` takes, so the window can be hidden once it has finished.
+    pub fn hide_ms(&self) -> u32 {
+        self.motion.hide_ease_in.unwrap_or(self.motion.show_ms) as u32 + 20
     }
 
     /// Puts the hidden pose in place before a window is shown, so it can grow in.
@@ -260,10 +326,11 @@ impl Layer {
         if theme.reduced_motion {
             return self.root.SetOpacity(1.0);
         }
+        let m = self.motion;
         self.root.SetCenterPoint(Vector3 { X: self.w as f32 / 2.0, Y: self.margin as f32, Z: 0.0 })?;
         self.root.SetOpacity(0.0)?;
-        self.root.SetScale(Vector3 { X: 0.86, Y: 0.86, Z: 1.0 })?;
-        self.root.SetOffset(Vector3 { X: 0.0, Y: -13.0 * scale, Z: 0.0 })
+        self.root.SetScale(Vector3 { X: m.scale, Y: m.scale, Z: 1.0 })?;
+        self.root.SetOffset(Vector3 { X: 0.0, Y: -m.offset * scale, Z: 0.0 })
     }
 }
 
@@ -367,8 +434,133 @@ impl Painter<'_> {
         self.draw_layout(&l, r.left, r.top, c);
         w.min(r.right - r.left)
     }
+    /// Text with tabular figures, like SwiftUI's `.monospacedDigit()`, so a ticking clock
+    /// doesn't shuffle. Returns its width.
+    pub fn text_tabular(&self, text: &str, family: &str, size: f32, weight: DWRITE_FONT_WEIGHT, x: f32, cy: f32, c: Rgba) -> f32 {
+        let Some(l) = self.layout(text, family, size, weight, 10_000.0, 1, false) else { return 0.0 };
+        unsafe {
+            if let Ok(t) = self.dw.CreateTypography() {
+                let _ = t.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 });
+                let _ = l.SetTypography(&t, DWRITE_TEXT_RANGE { startPosition: 0, length: text.encode_utf16().count() as u32 });
+            }
+        }
+        let (w, h) = Self::text_size(&l);
+        if self.dc.is_some() {
+            self.draw_layout(&l, x, cy - h / 2.0, c);
+        }
+        w
+    }
+    /// One line that, when too wide, loses its start rather than its end: `.truncationMode(.head)`.
+    pub fn text_head(&self, text: &str, family: &str, size: f32, weight: DWRITE_FONT_WEIGHT, italic: bool, r: D2D_RECT_F, c: Rgba) {
+        let w = r.right - r.left;
+        let fits = |t: &str| self.layout(t, family, size, weight, 10_000.0, 1, italic).map(|l| Self::text_size(&l).0).unwrap_or(0.0) <= w;
+        let mut shown = text.to_string();
+        if !fits(&shown) {
+            let chars: Vec<char> = text.chars().collect();
+            let (mut lo, mut hi) = (0usize, chars.len());
+            // The fewest dropped characters that fit, found by halving.
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                let t: String = std::iter::once('…').chain(chars[mid..].iter().copied()).collect();
+                if fits(&t) { hi = mid } else { lo = mid + 1 }
+            }
+            shown = std::iter::once('…').chain(chars[lo..].iter().copied()).collect();
+        }
+        let Some(l) = self.layout(&shown, family, size, weight, w, 1, italic) else { return };
+        unsafe {
+            let _ = l.SetMaxHeight((r.bottom - r.top).max(1.0));
+            let _ = l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        }
+        self.draw_layout(&l, r.left, r.top, c);
+    }
     pub fn glyph(&self, g: char, size: f32, r: D2D_RECT_F, c: Rgba) {
         self.text(&g.to_string(), crate::theme::icon_font(), size, DWRITE_FONT_WEIGHT_NORMAL, r, c, Align::Center);
+    }
+    /// A glyph flipped left to right, for icons whose Fluent form faces the other way.
+    pub fn glyph_mirrored(&self, g: char, size: f32, r: D2D_RECT_F, c: Rgba) {
+        let Some(dc) = self.dc else { return };
+        unsafe {
+            let mut old = windows_numerics::Matrix3x2::identity();
+            dc.GetTransform(&mut old);
+            let cx = (r.left + r.right) / 2.0;
+            let flip = windows_numerics::Matrix3x2 { M11: -1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: 2.0 * cx, M32: 0.0 };
+            dc.SetTransform(&(flip * old));
+            self.glyph(g, size, r, c);
+            dc.SetTransform(&old);
+        }
+    }
+    /// A rounded rectangle turned by `angle` degrees about its centre.
+    pub fn fill_round_turned(&self, r: D2D_RECT_F, radius: f32, angle: f32, c: Rgba) {
+        let Some(dc) = self.dc else { return };
+        unsafe {
+            let mut old = windows_numerics::Matrix3x2::identity();
+            dc.GetTransform(&mut old);
+            let centre = windows_numerics::Vector2 { X: (r.left + r.right) / 2.0, Y: (r.top + r.bottom) / 2.0 };
+            dc.SetTransform(&(windows_numerics::Matrix3x2::rotation_around(angle, centre) * old));
+            self.fill_round(r, radius, c);
+            dc.SetTransform(&old);
+        }
+    }
+    /// A path built by `f`, filled and/or stroked with round joins and caps.
+    pub fn path(&self, fill: Option<Rgba>, stroke: Option<(Rgba, f32)>, f: impl FnOnce(&ID2D1GeometrySink)) {
+        let Some(dc) = self.dc else { return };
+        unsafe {
+            let Ok(factory) = dc.GetFactory() else { return };
+            let Ok(geo) = factory.CreatePathGeometry() else { return };
+            let Ok(sink) = geo.Open() else { return };
+            sink.SetFillMode(D2D1_FILL_MODE_WINDING);
+            f(&sink);
+            if sink.Close().is_err() {
+                return;
+            }
+            if let Some(c) = fill {
+                if let Some(b) = self.brush(c) {
+                    dc.FillGeometry(&geo, &b, None);
+                }
+            }
+            if let Some((c, w)) = stroke {
+                let props = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, dashCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, ..Default::default() };
+                let style = factory.CreateStrokeStyle(&props, None).ok();
+                if let Some(b) = self.brush(c) {
+                    dc.DrawGeometry(&geo, &b, w, style.as_ref());
+                }
+            }
+        }
+    }
+    /// The outline of several rounded rectangles merged into one shape, each turned by an angle
+    /// in degrees about its centre: how the hand is drawn.
+    pub fn stroke_union(&self, parts: &[(D2D_RECT_F, f32, f32)], c: Rgba, width: f32) {
+        let Some(dc) = self.dc else { return };
+        unsafe {
+            let Ok(factory) = dc.GetFactory() else { return };
+            let mut shape: Option<ID2D1Geometry> = None;
+            for &(r, radius, angle) in parts {
+                let Ok(rr) = factory.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }) else { continue };
+                let centre = windows_numerics::Vector2 { X: (r.left + r.right) / 2.0, Y: (r.top + r.bottom) / 2.0 };
+                let turn = windows_numerics::Matrix3x2::rotation_around(angle, centre);
+                let Ok(part) = factory.CreateTransformedGeometry(&rr, &turn) else { continue };
+                let part: ID2D1Geometry = part.into();
+                shape = Some(match shape.take() {
+                    None => part,
+                    Some(acc) => {
+                        let merged = (|| -> windows::core::Result<ID2D1Geometry> {
+                            let out = factory.CreatePathGeometry()?;
+                            let sink = out.Open()?;
+                            acc.CombineWithGeometry(&part, D2D1_COMBINE_MODE_UNION, None, 0.05, &sink)?;
+                            sink.Close()?;
+                            Ok(out.into())
+                        })();
+                        merged.unwrap_or(acc)
+                    }
+                });
+            }
+            let Some(shape) = shape else { return };
+            let props = D2D1_STROKE_STYLE_PROPERTIES { lineJoin: D2D1_LINE_JOIN_ROUND, ..Default::default() };
+            let style = factory.CreateStrokeStyle(&props, None).ok();
+            if let Some(b) = self.brush(c) {
+                dc.DrawGeometry(&shape, &b, width, style.as_ref());
+            }
+        }
     }
     pub fn measure(&self, text: &str, family: &str, size: f32, weight: DWRITE_FONT_WEIGHT) -> f32 {
         self.layout(text, family, size, weight, 10_000.0, 1, false).map(|l| Self::text_size(&l).0).unwrap_or(0.0)

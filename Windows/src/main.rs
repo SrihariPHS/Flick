@@ -26,6 +26,8 @@ mod desktop;
 #[cfg(windows)]
 mod gfx;
 #[cfg(windows)]
+mod icons;
+#[cfg(windows)]
 mod install;
 #[cfg(windows)]
 mod nook;
