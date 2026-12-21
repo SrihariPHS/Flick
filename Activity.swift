@@ -82,7 +82,7 @@ struct Activity:View {
                 Text(a.accessMessage).font(.system(size:13,weight:.medium)).lineLimit(2).frame(maxWidth:210).help(a.accessMessage)
                 Button("Deny"){a.answerAccess(false)}.padding(.horizontal,5)
                 Button {a.answerAccess(true)} label:{
-                    Text(a.permissionKey != nil && !a.privateMode && !a.pendingSend ? "Always allow":"Allow").fontWeight(.semibold).padding(.horizontal,12).frame(height:29).foregroundStyle(.white).background(.blue,in:Capsule())
+                    Text(!a.privateMode && (a.permissionKey != nil && !a.pendingSend || a.consequenceKey?.lasting == true) ? "Always allow":"Allow").fontWeight(.semibold).padding(.horizontal,12).frame(height:29).foregroundStyle(.white).background(.blue,in:Capsule())
                 }
                 if a.conversation {CallButtons(a:a)}
             } else if a.inline {

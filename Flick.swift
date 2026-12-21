@@ -151,8 +151,13 @@ class Agent:ObservableObject {
     @Published var attachmentName=""
     @Published var accessMessage="" {didSet{if !accessMessage.isEmpty && oldValue.isEmpty {accessShown=Date()}}}
     var accessShown=Date.distantPast
-    var accessID:Any? {didSet{if accessID == nil {permissionKey=nil;pendingSend=false}}}
+    var accessID:Any? {didSet{if accessID == nil {permissionKey=nil;pendingSend=false;consequenceKey=nil}}}
     var permissionKey:String?
+    /// What an Allow on the consequential step showing now is remembered as: that kind of
+    /// step in that app, and whether beyond this task. See `consequenceMemory`.
+    var consequenceKey:(key:String,lasting:Bool)?
+    /// Deletes and payments allowed during this task. The next task asks again.
+    var taskApprovals=Set<String>()
     var pendingSend=false
     static func directSendKey(app:String,bundle:String?)->String? {
         guard !app.isEmpty,let bundle,!bundle.isEmpty else{return nil}
@@ -177,6 +182,30 @@ class Agent:ObservableObject {
               let tool=event["permissionTool"] as? String,
               ["state","act","screenshot","menu","open","apps"].contains(tool) else{return nil}
         return tool+"|"+app
+    }
+    /// Sends, submits and posts are remembered for the app, so a long task doesn't stop on
+    /// each one. Deletes and payments only for the rest of the task. Bets, uninstalling and
+    /// turning protection off ask every time.
+    static func consequenceMemory(label:String,app:String)->(key:String,lasting:Bool)? {
+        let app=app.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+        let l=label.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !app.isEmpty,!l.isEmpty,app != "your mac" else{return nil}
+        let lead=#"^(?:yes,? |ok,? |confirm,? |permanently )?"#
+        let kinds:[(String,String,Bool)]=[
+            ("send",lead+#"(?:send|reply all|forward)\b|^press (?:return|enter|command-return)(?: to send)?$"#,true),
+            ("submit",lead+#"submit\b"#,true),
+            ("post",lead+#"(?:publish|post)\b"#,true),
+            ("delete",lead+#"(?:delete|erase|remove|discard|don[’']t save|move .{0,60}\b(?:trash|bin)\b|empty .{0,20}\b(?:trash|bin)\b)\b"#,false),
+            ("spend",lead+#"(?:pay|buy|purchase|place (?:your )?order|transfer)\b"#,false)]
+        guard let kind=kinds.first(where:{matches(l,$0.1)}) else{return nil}
+        return ("allow|"+kind.0+"|"+app,kind.2)
+    }
+    /// The bridge's `foreground.sending`: did the request ask for something to go out?
+    static func sendingAsked(_ words:String)->Bool {
+        if matches(words,#"\b(?:don[’']?t|do not|not|never|without|before|no)\s+(?:\w+\s+){0,2}?(?:send|submit|publish|post)(?:ing)?\b"#) {return false}
+        if matches(words,#"\b(?:send|submit|publish|post)(?:ing)?\b"#) {return true}
+        let asked=matches(words,#"(?<!this )(?<!that )(?<!the )(?<!my )(?<!an )(?<!a )(?<!your )(?<!last )(?<!new )(?<!open )(?<!read )(?<!of )\b(?:message|text|e-?mail|tell|ask)\s+(?!chat|thread|app|from|window|list|box|field|on\b|in\b|is\b|and\b|that\b|it\b)\w|\b(?:reply|respond)\b|\b(?:start|begin|create|make|launch|kick off)\b.{0,30}\b(?:thread|chat|agent)\b|\bprompt\b"#)
+        return asked && !(matches(words,#"\b(?:draft|compose|prepare|write)\b"#) && !matches(words,#"\b(?:thread|chat|prompt|agent)\b"#))
     }
     func remembers(_ scope:String?)->Bool {
         guard let scope,!privateMode else{return false}
@@ -219,7 +248,7 @@ class Agent:ObservableObject {
     }
     func answerAccess(_ allow:Bool,manual:Bool=true){
         guard let request=accessID,let input else{return}
-        let scope=permissionKey
+        let scope=permissionKey,memory=consequenceKey
         accessID=nil;accessMessage="";expectProgress(after:30)
         do {
             let response:[String:Any]=["accessID":request,"allow":allow]
@@ -227,6 +256,12 @@ class Agent:ObservableObject {
             try pipe.sync {try input.fileHandleForWriting.write(contentsOf:bytes)}
             if manual && allow && !privateMode,let scope,!remembers(scope) {
                 defaults.set((defaults.stringArray(forKey:"approvedAppOperations") ?? [])+[scope],forKey:"approvedAppOperations")
+            }
+            if manual && allow && !privateMode,let memory {
+                if !memory.lasting {taskApprovals.insert(memory.key)}
+                else if !remembers(memory.key) {
+                    defaults.set((defaults.stringArray(forKey:"approvedAppOperations") ?? [])+[memory.key],forKey:"approvedAppOperations")
+                }
             }
         } catch {boot()}
     }
@@ -342,6 +377,17 @@ class Agent:ObservableObject {
                                self.consumeSendConsent(d,front:self.visibleFront?.localizedName ?? "") {
                                 self.answerAccess(true,manual:false);return
                             }
+                            // An earlier Allow for this kind of step in this app. A send the request
+                            // didn't ask for still asks, and private mode neither uses nor saves these.
+                            if d["confirm"] as? Bool == true,!self.privateMode,
+                               let label=d["actionLabel"] as? String,let app=d["actionApp"] as? String,
+                               let memory=Agent.consequenceMemory(label:label,app:app),
+                               !(matches(label,#"^(?:yes,? |ok,? |confirm,? )?(?:send|submit|publish|post|reply all|forward)\b"#) && !Agent.sendingAsked(self.question)) {
+                                if self.remembers(memory.key) || self.taskApprovals.contains(memory.key) {
+                                    self.answerAccess(true,manual:false);return
+                                }
+                                self.consequenceKey=memory
+                            }
                             // Ordinary grants never authorize consequential steps.
                             if d["confirm"] == nil && (defaults.bool(forKey:"allowComputerUseApps") || self.remembers(self.permissionKey)) {
                                 self.answerAccess(true,manual:false);return
@@ -428,7 +474,7 @@ class Agent:ObservableObject {
         guard process?.isRunning==true || (process==nil && input != nil) else {input=nil;answer="Couldn’t start the agent.";failed=true;return}
         let payload=requestText
         if paused {clearCheckpoint()}
-        operationCount=0;lastOperation="";operationFailed=false
+        operationCount=0;lastOperation="";operationFailed=false;taskApprovals=[]
         lastTool = .distantPast;updates="";trail=[];hadTool=false;started=Date();firstApp=NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
         event("Thinking")
         unread=false;outcome="";failed=false;settings=false;question=text.isEmpty ? attachmentName:text;draft="";answer="";busy=true;status="Thinking"

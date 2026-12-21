@@ -410,7 +410,9 @@ extension Agent {
             return
         }
         let named=Agent.named(spoken)
-        let sendNow=Agent.sendAndAllow(normalized(named ?? spoken)) && spokenApproval("allow",named:named != nil)==true
+        // "Send it" answers a send prompt that is showing, like "send it and allow".
+        let sendNow=(Agent.sendAndAllow(normalized(named ?? spoken)) || pendingSend && Agent.plainSend(normalized(named ?? spoken)))
+            && spokenApproval("allow",named:named != nil)==true
         if mode != "Dictating",mode != "Choose chat",!accessMessage.isEmpty {
             if sendNow {
                 if pendingSend && phraseStarted>accessShown {answerAccess(true)}
@@ -496,6 +498,9 @@ extension Agent {
             }
             deliver(combined,spokenSend:approved && combined==text && mode=="Talk")
         }
+    }
+    static func plainSend(_ cmd:String)->Bool {
+        matches(cmd,#"^(?:(?:yes|ok|okay) )?send(?: it| this| that| the message| the email)?(?: now)?(?: please)?$"#)
     }
     static func sendAndAllow(_ cmd:String)->Bool {
         matches(cmd,#"^(?:please )?send (?:it|this|that|the message|the email) (?:and )?(?:click )?allow(?: it)?(?: please)?$"#)

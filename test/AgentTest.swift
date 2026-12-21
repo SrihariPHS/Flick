@@ -44,6 +44,27 @@ import SwiftUI
     let delete:[String:Any]=["confirm":true,"actionLabel":"Delete","actionApp":"Mail"]
     for text in ["send it allow","send this and allow","please send the email click allow"] {precondition(Agent.sendAndAllow(text))}
     for text in ["do not send it allow","send it","allow","say send it allow","send it allow and delete it"] {precondition(!Agent.sendAndAllow(text))}
+    // An Allow is remembered by kind of step and app: sends for good, deletes and payments for the task.
+    precondition(Agent.consequenceMemory(label:"Send",app:"Messages")! == ("allow|send|messages",true))
+    precondition(Agent.consequenceMemory(label:"Press Return to send",app:"Slack")! == ("allow|send|slack",true))
+    precondition(Agent.consequenceMemory(label:"Post",app:"Safari")! == ("allow|post|safari",true))
+    precondition(Agent.consequenceMemory(label:"Move to Trash",app:"Finder")! == ("allow|delete|finder",false))
+    precondition(Agent.consequenceMemory(label:"Place order",app:"Safari")! == ("allow|spend|safari",false))
+    for label in ["Place bet","Uninstall","Turn off protection","Drag to a consequential destination"] {precondition(Agent.consequenceMemory(label:label,app:"Safari")==nil)}
+    precondition(Agent.consequenceMemory(label:"Send",app:"your Mac")==nil)
+    for words in ["send it","reply to Sam","post this on the forum"] {precondition(Agent.sendingAsked(words))}
+    for words in ["draft a reply but don't send","open my messages","write an email to Sam"] {precondition(!Agent.sendingAsked(words))}
+    for text in ["send it","send","yes send it","send the message please"] {precondition(Agent.plainSend(text))}
+    for text in ["send it to Sam","resend it","don't send it"] {precondition(!Agent.plainSend(text))}
+    do {
+        let a=Agent();a.input=Pipe()
+        a.accessID=20;a.consequenceKey=("allow|send|testapp",true);a.answerAccess(true)
+        precondition(a.remembers("allow|send|testapp"))
+        a.accessID=21;a.consequenceKey=("allow|delete|testapp",false);a.answerAccess(true)
+        precondition(a.taskApprovals.contains("allow|delete|testapp") && !a.remembers("allow|delete|testapp"))
+        a.privateMode=true;a.accessID=22;a.consequenceKey=("allow|post|testapp",true);a.answerAccess(true)
+        a.privateMode=false;precondition(!a.remembers("allow|post|testapp"))
+    }
     a.sendConsent=("Mail",Date()+45)
     precondition(a.consumeSendConsent(send,front:"Mail") && !a.consumeSendConsent(send,front:"Mail"))
     a.sendConsent=("Mail",Date()+45);precondition(!a.consumeSendConsent(delete,front:"Mail"))
