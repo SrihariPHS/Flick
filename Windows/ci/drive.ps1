@@ -39,7 +39,17 @@ public static class In {
         return n;
     }
     static INPUT Key(ushort vk, bool up, bool ext) { var i = new INPUT(); i.type = 1; i.u.k.wVk = vk; i.u.k.dwFlags = (up ? 2u : 0u) | (ext ? 1u : 0u); return i; }
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    public static int AppPid;
+    static void RequireComposer() {
+        uint pid;
+        var h = GetForegroundWindow();
+        GetWindowThreadProcessId(h, out pid);
+        if (pid != AppPid || Front() != "Flick composer" || h != GetForegroundWindow())
+            throw new InvalidOperationException("Stopped test input because Flick lost focus.");
+    }
     public static void Chord(ushort[] keys) {
+        if (keys.Length == 1 && keys[0] == 0x0D) RequireComposer();
         var l = new System.Collections.Generic.List<INPUT>();
         foreach (var k in keys) l.Add(Key(k, false, k == 0x27 || k == 0x25));
         for (int j = keys.Length - 1; j >= 0; j--) l.Add(Key(keys[j], true, keys[j] == 0x27 || keys[j] == 0x25));
@@ -47,6 +57,7 @@ public static class In {
     }
     public static void Type(string s) {
         foreach (char c in s) {
+            RequireComposer();
             var a = new INPUT(); a.type = 1; a.u.k.wScan = c; a.u.k.dwFlags = 4;
             var b = a; b.u.k.dwFlags = 6;
             SendInput(2, new[] { a, b }, Marshal.SizeOf(typeof(INPUT)));
@@ -164,6 +175,7 @@ function Start-Flick([hashtable]$envs, [string[]]$extra = @()) {
     foreach ($k in $envs.Keys) { Set-Item -Path "Env:$k" -Value $envs[$k] }
     [In]::CloseStray() | Out-Null
     $p = Start-Process -FilePath $installed -ArgumentList $extra -PassThru
+    [In]::AppPid = $p.Id
     foreach ($k in $envs.Keys) { Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue }
     Start-Sleep -Seconds 3
     return $p
@@ -318,6 +330,13 @@ $code = Run-Exe $Exe @('--quiet') $quietNoLaunch
 Check ($code -eq 0 -and (Get-FileHash $installed).Hash -eq (Get-FileHash $Exe).Hash) 'a good update replaces the program'
 Check (-not (Test-Path "$installed.old")) 'a good update removes the backup'
 
+# The ARM image raises an interactive WSL upgrade prompt during desktop startup.
+# Allow its 60-second timeout to elapse before sending any test keystrokes.
+if ($Exe.EndsWith('arm64.exe')) {
+    Start-Sleep -Seconds 95
+    (New-Object -ComObject Shell.Application).MinimizeAll()
+    Start-Sleep -Seconds 1
+}
 # ------------------------------------------------------------------ text loop, dark
 $base = @{ FLICK_FAKE_AGENT = '1'; FLICK_TEST_HITS = '1' }
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark' })
