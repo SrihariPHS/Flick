@@ -484,11 +484,16 @@ Mark
 [In]::Chord([uint16[]]@(0x0D))
 Start-Sleep -Seconds 3
 Shot '08-working-dark'
-$grip = Hit 'pill' 'Grip' 2
+$grip = Hit 'pill' 'Composer' 2
 if ($grip) { [In]::Drag($grip.x,$grip.y,-145,174) }
-$moved = Hit 'pill' 'Grip' 2
+$moved = Hit 'pill' 'Composer' 2
 Check ($grip -and $moved -and ($moved.y - $grip.y) -gt 160 -and ($grip.x - $moved.x) -gt 130) 'the working pill follows a diagonal drag'
 Shot '08b-moved'
+$pause = Hit 'pill' 'Pause' 2
+if ($pause) { [In]::Drag($pause.x,$pause.y,90,(38-$pause.y)) }
+$docked = Hit 'pill' 'Pause' 2
+Check ($pause -and $docked -and $docked.y -lt 36 -and $docked.y -gt 18) 'dragging Pause docks the pill without pausing'
+Shot '08c-docked'
 Mark
 Check (Press 'pill' 'Pause') 'Pause can be pressed'
 Check (LogHas 'task finished: stopped' 15) 'Pause stops the turn'

@@ -39,6 +39,7 @@ const T_HIDE_PILL: usize = 3;
 const T_DISMISS: usize = 4;
 const T_HIDE_COMPOSER: usize = 5;
 const T_LEVEL: usize = 6;
+const T_DOCK: usize = 12;
 const T_SHRINK: usize = 7;
 const T_SETTLE_COMP:usize=10;
 const T_SETTLE_PILL:usize=11;
@@ -123,6 +124,8 @@ pub struct App {
     history: String,
     front: HWND,
     drag: Option<(i32, i32)>,
+    pill_press: Option<(i32,i32)>,
+    dock: Option<(f64, RECT, i32, i32)>,
     selecting: bool,
     pausing: bool,
     hotkeys: (bool, bool),
@@ -208,6 +211,8 @@ pub fn run() -> i32 {
             history: String::new(),
             front: HWND::default(),
             drag: None,
+            pill_press: None,
+            dock: None,
             selecting: false,
             pausing: false,
             hotkeys: (false, false),
@@ -1231,6 +1236,22 @@ impl App {
                         self.dismiss_pill();
                     }
                 }
+                T_DOCK => {
+                    if let Some((start,r,x,y))=self.dock {
+                        let t=(now()-start).max(0.);
+                        let u=22.*t;
+                        let k=if t>=0.32 {1.} else {1.-(1.+u)*(-u).exp()};
+                        let blend=|a:i32,b:i32| a+((b-a) as f64*k).round() as i32;
+                        let current=self.pill.rect();
+                        if self.pill_visible && current.right-current.left==r.right-r.left && current.bottom-current.top==r.bottom-r.top {
+                            self.pill.place(blend(r.left,x),blend(r.top,y),r.right-r.left,r.bottom-r.top,false);
+                            if k<1. {return}
+                        }
+                    }
+                    self.dock=None;
+                    let _=KillTimer(Some(self.host),T_DOCK);
+                    self.dump_hits();
+                }
                 T_SHRINK => {
                     let _ = KillTimer(Some(self.host), T_SHRINK);
                     self.draw_pill();
@@ -1357,6 +1378,9 @@ impl App {
     }
 
     fn hide_pill_now(&mut self) {
+        self.dock=None;
+        self.pill_press=None;
+        self.drag=None;
         unsafe {
             let _ = ShowWindow(self.pill.hwnd, SW_HIDE);
         }
@@ -1527,10 +1551,23 @@ impl App {
         let (w,h)=(r.right-r.left,r.bottom-r.top);
         self.settings.composer_at.retain(|e|e.0!=key);
         if !reset {
-            self.settings.composer_at.push((key,r.left-(wa.left+wa.right-w)/2,r.top-wa.top));
+            let scale=self.pill.scale();
+            let margin=(8.*scale).round() as i32; // 16px shadow minus 8px visible inset
+            let snap=|v:i32,lo:i32,hi:i32| {
+                let range=(28.*scale).round() as i32;
+                if v<=lo+range {lo} else if v>=hi-range {hi} else {v}
+            };
+            let x=snap(r.left,wa.left-margin,wa.right-w+margin);
+            let y=snap(r.top,wa.top-margin,wa.bottom-h+margin);
+            self.settings.composer_at.push((key,x-(wa.left+wa.right-w)/2,y-wa.top));
         }
         let (x,y)=self.pill_origin(w,h,wa);
-        self.pill.place(x,y,w,h,false);
+        if !self.theme.reduced_motion && (x,y)!=(r.left,r.top)
+            && unsafe {SetTimer(Some(self.host),T_DOCK,15,None)}!=0 {
+            self.dock=Some((now(),r,x,y));
+        } else {
+            self.pill.place(x,y,w,h,false);
+        }
         self.settings.save();
         self.dump_hits();
     }
@@ -1711,6 +1748,14 @@ impl App {
                     let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                     let _ = TrackMouseEvent(&mut tme);
                 }
+                if !is_comp {
+                    if let Some((ox,oy))=self.pill_press {
+                        if (x-ox as f32).hypot(y-oy as f32)<4.*self.pill.scale() {return Some(LRESULT(0))}
+                        self.drag=self.pill_press.take();
+                        self.pill.pressed=None;
+                        self.draw_pill();
+                    }
+                }
                 if let Some((ox, oy)) = self.drag {
                         let mut p = POINT::default();
                         unsafe {
@@ -1738,6 +1783,7 @@ impl App {
                 Some(LRESULT(0))
             }
             WM_CAPTURECHANGED => {
+                self.pill_press=None;
                 self.drag=None;
                 self.selecting=false;
                 None
@@ -1761,12 +1807,13 @@ impl App {
                 unsafe {
                     SetCapture(hwnd);
                 }
-                if !is_comp && hit==Some(Act::Grip){
-                    self.drag=Some((x as i32,y as i32));
-                    if msg==WM_LBUTTONDBLCLK {
-                        self.drag=None;
+                if !is_comp {
+                    self.dock=None;
+                    self.pill_press=Some((x as i32,y as i32));
+                    if msg==WM_LBUTTONDBLCLK && hit==Some(Act::Grip) {
+                        self.pill_press=None;
                         self.drop_pill(true);
-                    }
+                    } else {self.draw_pill();}
                     return Some(LRESULT(0));
                 }
                 if is_comp {
@@ -1807,6 +1854,7 @@ impl App {
                 Some(LRESULT(0))
             }
             WM_LBUTTONUP => {
+                self.pill_press=None;
                 let (x, y) = xy(lp);
                 unsafe {
                     let _ = ReleaseCapture();
