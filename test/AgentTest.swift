@@ -147,6 +147,7 @@ import SwiftUI
   precondition(Agent.popupText("How do I show a popup?")==nil)
   precondition(Agent.popupText("Open popup menu")==nil)
   precondition(!Agent.privateReply("Started with 3000 chips."))
+  precondition(!Agent.privateReply("The forecast for 26 December 2026 is 24 degrees.") && Agent.privateReply("Card 2019 4412.") && Agent.privateReply("Your PIN is 2019."))
   precondition(Agent.privateReply("Code 1234, then 3000 chips."))
   precondition(Agent.privateReply("Password 3000 chips."))
   do {
@@ -666,6 +667,20 @@ import SwiftUI
   a.muted=false;a.mode="Dictating";a.handleVoice("A test sentence");precondition(a.draft=="A test sentence" && !a.busy)
   a.question="Open Finder";a.hadTool=true;a.outcome="done";a.finishCheck();precondition(a.outcome=="partial");a.hadTool=false
   a.question="Explain rain";a.outcome="done";a.finishCheck();precondition(a.outcome=="reply")
+  for cut in ["i think there s a part there s a","open the","can you check my","i was wondering if","open safari and"] {precondition(Agent.brokenOff(a.normalized(cut)),cut)}
+  for whole in ["press a","choose option a","what is it about","turn it on","what if","who is that for","open notes","the"] {precondition(!Agent.brokenOff(a.normalized(whole)),whole)}
+  for other in ["No, I was talking to someone, sorry","I'm talking to my brother","Sorry, that wasn't for you","I wasn't talking to you"] {precondition(Agent.aside(a.normalized(other)),other)}
+  for asked in ["I was talking to Sam about the report, open it","Is that for you?","Send that to someone","What was I talking to you about?"] {precondition(!Agent.aside(a.normalized(asked)),asked)}
+  do {
+    // A spent allowance pauses the work. Attempts that fail after it never replace it.
+    let x=Agent();x.conversation=true;x.question="Plan the trip in Notes";x.updates="\nCorrection: leave earlier";x.failed=true;x.answer="Out of credits. I saved this request."
+    x.shelve();precondition(x.paused && !x.failed && x.outcome=="paused" && x.checkpoint=="Plan the trip in Notes\nCorrection: leave earlier" && x.replyText==x.answer)
+    x.paused=false;x.checkpoint="";x.question="Open the map";x.updates="";x.shelve();precondition(x.checkpoint.hasPrefix("Plan the trip"))
+    x.clearCheckpoint();x.question="Open the map";x.shelve();precondition(x.checkpoint=="Open the map");x.clearCheckpoint()
+    // Words said to someone else leave no reply, no result and no trace in the conversation.
+    x.history="User: Earlier\nUser: Yeah, Ben";x.question="Yeah, Ben";x.hush();x.overheard()
+    precondition(x.history=="User: Earlier" && x.replyText.isEmpty && x.answer.isEmpty && x.outcome.isEmpty && x.conversation)
+  }
   func plan(_ paths:[[[Double]]])->InkPlan { InkPlan(pid:0,title:"test",rect:[100,40,800,600],strokes:paths) }
   precondition(plan([[[110,140],[200,260]]]).paths()?.first?.first==CGPoint(x:210,y:180))
   precondition(plan([[[10,10],[300,300]]]).paths()==nil)

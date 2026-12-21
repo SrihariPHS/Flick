@@ -115,16 +115,18 @@ def audit_handoff(settings,claude,plan,request,result,events,history=()):
     choice=decision['verdict']
     if choice=='boundary' or not decision['method'].strip() or not decision['remaining'].strip():
         if result['outcome']=='retry':
-            return dict(outcome='partial',done=decision['remaining'] or result['done'])
+            return dict(outcome='partial',done=decision['remaining'],reply=result.get('reply') or result['done'])
         return result
     if plan['risk']=='uncertain':return result
     prepare=choice=='prepare' or plan['risk']=='protected'
     return dict(outcome='retry',done=decision['remaining'],alternative=decision['method'],
-                prepare=prepare,original=result['done'])
+                prepare=prepare,original=result.get('reply') or result['done'])
 
 def assess(settings,claude,plan,request,result,trace,history=(),before='',changes=(),performed=False):
     if result['outcome']=='reply' and plan['route']=='answer' and not os.path.exists(trace):return result
     stopping=result['outcome'] in ('ask','blocked','partial','retry')
+    # Whatever the check decides, what the agent found or did is still what the user asked for.
+    said=result.get('original') or result['done']
     try:
         events=[]
         if os.path.exists(trace):
@@ -136,17 +138,17 @@ def assess(settings,claude,plan,request,result,trace,history=(),before='',change
         if events and not unsafe and not events[-1]['observation'] and any(
                 e.get('tool') in ('act','open') for e in events):
             if plan.get('noRecovery') or plan['risk']!='reversible':
-                return result if stopping else dict(outcome='partial',done='Missing a post-action observation.')
-            return dict(outcome='retry',done='The last action needs a fresh observation.',
+                return result if stopping else dict(outcome='partial',done='',reply=said)
+            return dict(outcome='retry',done='The last action needs a fresh observation.',reply=said,
                         inspect=True,alternative='Inspect only. Do not repeat any action.')
         if (stopping or not events) and not unsafe and plan['risk']!='uncertain' and not plan.get('noRecovery'):
             if not events and not stopping:
-                result=dict(outcome='partial',done='No action or observation confirmed the requested outcome.')
+                result=dict(outcome='partial',done='No action or observation confirmed the requested outcome.',reply=said)
             return audit_handoff(settings,claude,plan,request,result,events,history)
         if result['outcome'] in ('ask','blocked'):return result
         if events and not unsafe and not events[-1]['observation'] and all(
                 e.get('tool') in ('state','apps','screenshot') for e in events):
-            return dict(outcome='retry',done='No fresh observation available.',alternative=alternative or 'Use another read-only inspection')
+            return dict(outcome='retry',done='No fresh observation available.',reply=said,alternative=alternative or 'Use another read-only inspection')
         if not events or not events[-1]['observation']:
             raise ValueError('No post-action observation')
         quote=result.get('quote','').strip()
@@ -162,15 +164,27 @@ def assess(settings,claude,plan,request,result,trace,history=(),before='',change
 
         if check['verdict']=='complete' and check['evidence'].strip():
             plan['remaining']=''
-            reply=result['done'].strip()
-            brief=reply if performed and CLAIM.search(reply) and len(reply)<=160 else check['evidence']
-            return dict(outcome='verified',done=brief,evidence=check['evidence'],method=check['method'])
+            return dict(outcome='verified',done=said.strip() or check['evidence'],evidence=check['evidence'],method=check['method'])
         plan['remaining']=check['remaining']
         return dict(outcome='retry' if check['verdict']=='incomplete' else 'partial',
-                    done=check['remaining'] or 'The result is still uncertain.',alternative=alternative)
+                    done=check['remaining'] or ('Part of the request is still open.' if check['verdict']=='incomplete' else ''),reply=said,alternative=alternative)
     except (OSError,subprocess.SubprocessError,ValueError,KeyError,TypeError) as error:
         if stopping and result['outcome']!='retry':return result
-        return dict(outcome='partial',done='I could not confirm the requested result from fresh observations.')
+        return dict(outcome='partial',done='',reply=said)
+
+UNSURE='I couldn’t confirm this on screen.'
+def settle(result,question=False):
+    """What the user reads when a check did not confirm the work: the agent's own words, then what is
+    still open. The checker's note alone hides the answer or the work that was done."""
+    stopped=result.get('outcome')
+    if stopped not in ('retry','partial') or 'reply' not in result and 'original' not in result:
+        return dict(result,outcome='partial') if stopped=='retry' else result
+    gap=result['done'].strip();result=dict(result,outcome='partial')
+    reply=(result.pop('reply','') or result.pop('original','') or '').strip()
+    if question and reply:result['outcome']='answer'
+    if not reply or reply==gap:return dict(result,done=reply or gap or UNSURE)
+    note=('Not finished: ' if stopped=='retry' else 'Not confirmed: ')+gap if gap else '' if question else UNSURE
+    return dict(result,done='\n\n'.join(filter(None,(reply,note))))
 
 def retry_allowed(plan,result,review,background):
     return (not review and not background and not plan.get('noRecovery')
@@ -307,7 +321,7 @@ class Recovery:
         # A last inspection must supply a new observation. A reply alone cannot
         # turn the previous incomplete verdict into success.
         if self.final_read is not None and not any(e.get('observation') for e in events[self.final_read:]):
-            return dict(outcome='partial',done=self.history[-1]['remaining'])
+            return dict(outcome='partial',done=self.history[-1]['remaining'],reply=result['done'])
         result=assess(settings,claude,plan,objective,result,trace,self.history,request.get('initial',''),
                       self.changes,self.performed)
         if result['outcome']=='retry':

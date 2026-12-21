@@ -16,7 +16,7 @@ pub fn parse(raw: &str) -> Result<Turn, String> {
     let v: Value = serde_json::from_str(trimmed).map_err(|_| "The response was incomplete. No action will be repeated automatically.".to_string())?;
     let get = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
     let result = get("result").unwrap_or_default();
-    if !["done", "partial", "ask", "retry", "blocked"].contains(&result.as_str()) {
+    if !["done", "partial", "ask", "retry", "blocked", "ignore"].contains(&result.as_str()) {
         return Err("The response was incomplete. No action will be repeated automatically.".into());
     }
     let reply = get("reply").unwrap_or_default();
@@ -147,6 +147,16 @@ pub fn settle(turn: &Turn, mutated: bool, used_tools: bool, before: &str, observ
     }
 }
 
+/// The agent's own words, then what a check left open, as in the Mac's `agent.settle`.
+pub fn noted(reply: &str, verdict: &str, gap: &str) -> String {
+    let (reply, gap) = (reply.trim(), gap.trim());
+    if gap.is_empty() || reply == gap {
+        return reply.to_string();
+    }
+    let label = if verdict == "incomplete" { "Not finished: " } else { "Not confirmed: " };
+    if reply.is_empty() { gap.to_string() } else { format!("{reply}\n\n{label}{gap}") }
+}
+
 /// A reply that says it did something on the PC when no tool ran.
 pub fn claims_action(reply: &str) -> bool {
     let r = reply.to_lowercase();
@@ -165,6 +175,13 @@ mod tests {
         assert_eq!(t.result, "done");
         assert!(parse("Sure! I did it.").is_err());
         assert!(parse(r#"{"result":"great","reply":""}"#).is_err());
+    }
+
+    #[test]
+    fn the_agents_own_words_survive_the_check() {
+        assert_eq!(noted("Wrote the plan.", "incomplete", "No dates."), "Wrote the plan.\n\nNot finished: No dates.");
+        assert_eq!(noted("Wrote the plan.", "uncertain", "The train times."), "Wrote the plan.\n\nNot confirmed: The train times.");
+        assert_eq!(noted("Wrote the plan.", "uncertain", " "), "Wrote the plan.");
     }
 
     #[test]

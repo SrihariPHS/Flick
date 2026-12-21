@@ -22,6 +22,35 @@ pub enum Heard {
     Allow,
     Deny,
     Request(String),
+    /// The sentence stopped where more words must follow.
+    Unfinished(String),
+}
+
+/// The sentence stops where more words must follow, so it waits instead of running half a
+/// request. The Mac's `Agent.brokenOff`.
+fn broken_off(cmd: &str) -> bool {
+    let words: Vec<&str> = cmd.split_whitespace().collect();
+    let Some(last) = words.last() else { return false };
+    let before = if words.len() > 1 { words[words.len() - 2] } else { "" };
+    if ["and", "but", "actually", "because", "um", "uh", "then", "or", "with"].contains(last) || cmd.ends_with("let me think") || cmd.ends_with("hang on") {
+        return true;
+    }
+    if words.len() < 2 {
+        return false;
+    }
+    match *last {
+        "the" | "an" | "my" | "your" | "our" | "their" => true,
+        "if" => !["what", "as"].contains(&before),
+        "a" => !["letter", "option", "press", "key", "type", "grade", "section", "part", "column", "row", "answer", "choose", "select", "pick", "click", "plan",
+            "team", "group", "vitamin", "shift", "control", "ctrl", "command", "alt"].contains(&before),
+        _ => false,
+    }
+}
+
+/// "Sorry, I was talking to someone else" needs no reply and no task. The Mac's `Agent.aside`.
+fn aside(cmd: &str) -> bool {
+    static ASIDE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    ASIDE.get_or_init(|| regex::Regex::new(r"^(?:(?:no|sorry|oh|wait|hey|yeah) )*(?:(?:i'm|i (?:was|am|wasn't|was not)) (?:just |actually |not )?(?:talking|speaking) (?:in)?to (?:you|someone|somebody|him|her|them|my \w+)(?: else)?|(?:that (?:was|wasn't|was not) |not )(?:meant )?(?:for|to) (?:you|someone else))(?: sorry)?$").unwrap()).is_match(cmd)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -105,6 +134,12 @@ pub fn decide(g: &Gate, p: &Phrase) -> Heard {
             _ => Heard::Ignore,
         };
     }
+    if !g.busy && aside(c) {
+        return Heard::Ignore;
+    }
+    if broken_off(c) {
+        return Heard::Unfinished(p.text.trim().to_string());
+    }
     Heard::Request(p.text.trim().to_string())
 }
 
@@ -169,6 +204,22 @@ mod tests {
         let noisy = Gate { strict: true, ..open.clone() };
         assert_eq!(decide(&noisy, &at("yes")), Heard::Request("yes".into()));
         assert_eq!(decide(&noisy, &at("Flick, yes")), Heard::Allow);
+    }
+
+    #[test]
+    fn half_sentences_wait_and_asides_are_ignored() {
+        for cut in ["I think there's a part there's a", "open the", "can you check my", "I was wondering if", "open notepad and"] {
+            assert_eq!(decide(&live(), &said(7, cut)), Heard::Unfinished(cut.into()));
+        }
+        for whole in ["press a", "choose option a", "what is it about", "turn it on", "what if", "who is that for", "open notes", "the"] {
+            assert_eq!(decide(&live(), &said(7, whole)), Heard::Request(whole.into()));
+        }
+        for other in ["No, I was talking to someone, sorry", "I'm talking to my brother", "Sorry, that wasn't for you", "I wasn't talking to you"] {
+            assert_eq!(decide(&live(), &said(7, other)), Heard::Ignore, "{other}");
+        }
+        for asked in ["I was talking to Sam about the report, open it", "Is that for you?", "Send that to someone"] {
+            assert_eq!(decide(&live(), &said(7, asked)), Heard::Request(asked.into()));
+        }
     }
 
     #[test]

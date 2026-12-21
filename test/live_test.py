@@ -109,6 +109,28 @@ class PushbackTests(unittest.TestCase):
             self.assertEqual(l.judge()[0],want,words)
             l.begin();l.accept(dict(verb='say',on='',text='Hello.'));l.writing=False;self.assertEqual(l.judge()[0],'finish')
 
+class DrawingTests(unittest.TestCase):
+    """A canvas reads the same however much is drawn on it, so measured strokes stand in for the read."""
+    BOARD='# window "Board"\ne1 CheckBox "Pen" = 1'
+    def draw(self,l,text):
+        l.begin();l.accept(dict(verb='drag',on='1,1;9,9',text=''));l.accept(dict(verb='look',on='',text=''));l.writing=False
+        l.record(*l.next(),True,text)
+        data=l.judge()[1];return data,l.checkpoint('Board',self.BOARD,l.ran),l.stuck(data)
+    def test_strokes_are_progress_on_an_unchanged_read(self):
+        l=lane(self.BOARD)
+        for _ in range(live.Live.ROUNDS+10):self.assertEqual(self.draw(l,'# drawn: the picture changed along 1 drag\nFresh state:\n'+self.BOARD)[1:],('',False))
+        self.assertFalse(l.spent());self.assertEqual(l.strokes,live.Live.ROUNDS+10)
+    def test_a_blank_drag_says_to_choose_the_tool_and_repeats_do_not_run_forever(self):
+        l=lane(self.BOARD)
+        runs=[self.draw(l,'1 of 1 steps ran, then a drag drew nothing.\nFresh state:\n'+self.BOARD) for _ in range(3)]
+        self.assertIn('drawing tool',runs[0][0]['note']);self.assertEqual(l.strokes,0);self.assertTrue(runs[-1][1] and runs[-1][2])
+    def test_a_finished_drawing_is_looked_at_before_it_counts(self):
+        l=lane(self.BOARD);l.begin();l.accept(dict(verb='drag',on='1,1;9,9',text=''));l.accept(dict(verb='done',on='',text='Drew it.'));l.writing=False
+        l.record(*l.next(),True,'# drawn: the picture changed along 1 drag\nFresh state:\n'+self.BOARD)
+        self.assertEqual(l.judge()[1]['kind'],'see')
+        l.begin();l.pictured=True;l.accept(dict(verb='done',on='',text='Drew it.'));l.writing=False
+        self.assertEqual(l.judge(),('finish',dict(outcome='observed',done='Drew it.')))
+
 class PassageTests(unittest.TestCase):
     def test_a_counter_is_not_part_of_the_passage(self):
         words=['0/25','since','give','for','late']

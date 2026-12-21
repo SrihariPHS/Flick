@@ -62,6 +62,8 @@ pub struct State {
 
     pub access: Option<Access>,
     pub checkpoint: String,
+    /// Work a spent allowance stopped. It outlives the attempts that fail after it.
+    pub shelf: String,
     pub operation_count: u32,
     pub last_operation: String,
     pub trail: Vec<String>,

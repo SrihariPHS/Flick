@@ -4,6 +4,7 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import ScreenCaptureKit
 import Vision
 import Darwin
 
@@ -80,6 +81,7 @@ final class Snapshot {
     var targets: [String: Target] = [:]
     var hidden = 0                  // elements past maxLines
     var partial = false             // app too slow to read in time
+    var windowed = false            // a long table was read around the rows on screen
     var busy = false                // a spinner / indeterminate progress bar is showing
 }
 
@@ -144,7 +146,7 @@ func lists(_ e: AXUIElement, _ depth: Int = 0) -> [AXUIElement] {
     return children(e).flatMap { lists($0, depth + 1) }
 }
 
-func snapshot(_ pid: pid_t, all: Bool = false) -> Snapshot {
+func snapshot(_ pid: pid_t, all: Bool = false, everyRow: Bool = false) -> Snapshot {
     let snap = Snapshot()
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.5)
@@ -250,16 +252,36 @@ func snapshot(_ pid: pid_t, all: Bool = false) -> Snapshot {
                 }
                 if titles.contains(where: { !$0.isEmpty }) { note("# columns: " + titles.enumerated().map { "c\($0.offset + 1) \($0.element)" }.joined(separator: " | ")) }
             }
+            func read(_ row: Int, _ child: AXUIElement) {
+                // Selecting a row is how tables are driven: give the row an id too.
+                if (attr(child, kAXSelectedAttribute) as? Bool) == true { emit("Row[r\(row)] *selected", .element(child)) }
+                for (col, c) in ((attr(child, kAXChildrenAttribute) as? [AXUIElement]) ?? []).prefix(60).enumerated() {
+                    walk(c, depth: depth + 2, cell: "[r\(row),c\(col + 1)]")
+                }
+            }
+            // Every row costs several slow calls, so a long list is read where it is scrolled to.
+            if !everyRow, !all, children.count > 45, let rows = attr(element, kAXRowsAttribute) as? [AXUIElement], rows.count > 40,
+               let shown = attr(element, kAXVisibleRowsAttribute) as? [AXUIElement], let top = shown.first,
+               let first = rows.firstIndex(where: { CFEqual($0, top) }) {
+                let start = first < 10 ? 0 : first
+                let end = min(rows.count, max(start + 40, first + min(shown.count, 60)))
+                var picked = IndexSet(start..<end)
+                for chosen in ((attr(element, kAXSelectedRowsAttribute) as? [AXUIElement]) ?? []).prefix(10) {
+                    if let i = rows.firstIndex(where: { CFEqual($0, chosen) }) { picked.insert(i) }
+                }
+                note("# table rows \(start + 1)-\(end) of \(rows.count) shown: scroll for more, or pass find to search them all")
+                let known = NSSet(array: rows + ((attr(element, kAXColumnsAttribute) as? [AXUIElement]) ?? []))
+                for child in children.prefix(400) where !known.contains(child) { walk(child, depth: depth + 1, cell: "") }
+                for i in picked { read(i + 1, rows[i]) }
+                snap.windowed = true
+                return
+            }
             var row = 0
             for child in children.prefix(400) {
                 guard let cr = attr(child, kAXRoleAttribute) as? String else { continue }
                 if cr == "AXRow" {
                     row += 1
-                    // Selecting a row is how tables are driven: give the row an id too.
-                    if (attr(child, kAXSelectedAttribute) as? Bool) == true { emit("Row[r\(row)] *selected", .element(child)) }
-                    for (col, c) in ((attr(child, kAXChildrenAttribute) as? [AXUIElement]) ?? []).prefix(60).enumerated() {
-                        walk(c, depth: depth + 2, cell: "[r\(row),c\(col + 1)]")
-                    }
+                    read(row, child)
                 } else if cr != "AXColumn" {
                     walk(child, depth: depth + 1, cell: "")
                 }
@@ -822,7 +844,7 @@ func target(_ id: Any?, _ pid: pid_t) throws -> Target {
     // A label (not an id) the last read doesn't show yet: read again once before giving up.
     if !key.isEmpty, key.range(of: #"^[et]\d+$"#, options: .regularExpression) == nil,
        latest[pid].map({ !$0.lines.contains { $0.contains("\"\(key)\"") || $0.lowercased().contains(key.lowercased()) } }) ?? true {
-        _ = snapshot(pid)
+        _ = snapshot(pid, everyRow: true)
     }
     // Not an id: treat it as a label ("All Clear", "Save"), exact match first, then contains.
     if let snap = latest[pid], !key.isEmpty, key.range(of: #"^[et]\d+$"#, options: .regularExpression) == nil {
@@ -1010,6 +1032,46 @@ func selectRow(_ element: AXUIElement) -> Bool {
     return false
 }
 
+/// What is drawn on a canvas never reaches the accessibility tree, so a drag is judged by its pixels.
+struct Picture { let window: CGWindowID, gray: [UInt8], width: Int, height: Int }
+var lastPicture: (Picture, at: CFTimeInterval)?
+
+func picture(_ window: (id: CGWindowID, bounds: CGRect)) -> Picture? {
+    guard CGPreflightScreenCaptureAccess() else { return nil }
+    let done = DispatchSemaphore(value: 0)
+    final class Box { var image: CGImage? }
+    let box = Box()
+    SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: true) { content, _ in
+        guard let target = content?.windows.first(where: { $0.windowID == window.id }) else { done.signal(); return }
+        let setup = SCStreamConfiguration()
+        setup.width = Int(window.bounds.width); setup.height = Int(window.bounds.height)
+        setup.showsCursor = false; setup.ignoreShadowsSingleWindow = true
+        SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: target), configuration: setup) { image, _ in
+            box.image = image; done.signal()
+        }
+    }
+    guard done.wait(timeout: .now() + 1.2) == .success, let image = box.image else { return nil }
+    var gray = [UInt8](repeating: 0, count: image.width * image.height)
+    let drawn = gray.withUnsafeMutableBytes { bytes -> Bool in
+        guard let context = CGContext(data: bytes.baseAddress, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height)); return true
+    }
+    return drawn ? Picture(window: window.id, gray: gray, width: image.width, height: image.height) : nil
+}
+
+/// Whether the area a drag covered looks different afterwards. A few stray pixels do not count.
+func marked(_ a: Picture, _ b: Picture, _ area: CGRect) -> Bool? {
+    guard a.window == b.window, a.width == b.width, a.height == b.height else { return nil }
+    let r = area.insetBy(dx: -10, dy: -10).intersection(CGRect(x: 0, y: 0, width: a.width, height: a.height))
+    guard !r.isNull else { return nil }
+    var changed = 0
+    for y in Int(r.minY)..<Int(r.maxY) { for x in Int(r.minX)..<Int(r.maxX) {
+        if abs(Int(a.gray[y * a.width + x]) - Int(b.gray[y * a.width + x])) > 20 { changed += 1; if changed >= 20 { return true } }
+    } }
+    return false
+}
+
 /// A continuous drag is one bounded gesture on the front window. Never leave
 /// the mouse down on cancellation or continue onto another app.
 func dragPath(_ points:[[Double]], _ app:NSRunningApplication) throws {
@@ -1033,14 +1095,32 @@ func dragPath(_ points:[[Double]], _ app:NSRunningApplication) throws {
         event?.setIntegerValueField(.mouseEventClickState,value:1)
         event?.post(tap:.cghidEventTap)
     }
+    // Strokes follow each other, so the picture after one is the picture before the next.
+    let recent=lastPicture.flatMap{$0.0.window==window.id && CACurrentMediaTime()-$0.at<3 ? $0.0:nil}
+    let before=recent ?? picture(window)
+    lastPicture=nil
     var last=path[0]
     postMouse(.mouseMoved,last);postMouse(.leftMouseDown,last)
-    defer {postMouse(.leftMouseUp,last)}
+    do {
+        defer {postMouse(.leftMouseUp,last)}
+        try follow()
+    }
+    guard let before else {return}
+    usleep(90000)
+    guard let after=picture(window) else {return}
+    lastPicture=(after,CACurrentMediaTime())
+    let xs=path.map(\.x),ys=path.map(\.y)
+    let area=CGRect(x:xs.min()!-window.bounds.minX,y:ys.min()!-window.bounds.minY,width:xs.max()!-xs.min()!,height:ys.max()!-ys.min()!)
+    if let ink=marked(before,after,area) {
+        actNotes.append(ink ? "# drawn: the picture changed along this drag":"# drawn: nothing appeared along this drag. If it was meant to draw, choose the drawing tool again. Many boards go back to Selection after one shape unless the tool is locked.")
+    }
+    func follow() throws {
     usleep(65000)
     for (i,p) in path.dropFirst().enumerated() {
         guard app.isActive,CGEventSource.secondsSinceLastEventType(.hidSystemState,eventType:.mouseMoved)>0.04,
               i%6 != 0 || (windowInfo(pid)?.id==window.id && topWindowOwner(at:p)==pid) else {throw CUError("Drag interrupted. Inspect the result before continuing.")}
         postMouse(.leftMouseDragged,p);last=p;usleep(6000)
+    }
     }
 }
 
@@ -1048,6 +1128,7 @@ func runStep(_ step: [String: Any], _ app: NSRunningApplication) throws {
     let pid = app.processIdentifier
     defer { syncEvents() }
     if let path=step["drag"] as? [[Double]] {try dragPath(path,app);return}
+    lastPicture=nil
     if let id = step["click"] {
         switch try target(id, pid) {
         case .point(let p): mouseClick(p, app)
@@ -1457,7 +1538,8 @@ func state(_ args: [String: Any]) throws -> String {
     }
     let firstLook = !manualAXDone.contains(pid)
     let all = (args["all"] as? Bool) ?? false
-    var snap = snapshot(pid, all: all)
+    let every = !((args["find"] as? String) ?? "").isEmpty
+    var snap = snapshot(pid, all: all, everyRow: every)
     _ = watch(pid)
     // Window buttons and the title are there before any content is: they don't count as a reading.
     func real() -> Int {
@@ -1477,7 +1559,7 @@ func state(_ args: [String: Any]) throws -> String {
         var last = -1
         while real() < 8 && (real() < 5 || real() != last) && Date() < stop {
             last = real()
-            Thread.sleep(forTimeInterval: 0.1); snap = snapshot(pid, all: all)
+            Thread.sleep(forTimeInterval: 0.1); snap = snapshot(pid, all: all, everyRow: every)
         }
     }
     let find = (args["find"] as? String ?? "").lowercased()
@@ -1485,7 +1567,7 @@ func state(_ args: [String: Any]) throws -> String {
     let wanted = find.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }  // "save|cancel"
     var lines = wanted.isEmpty ? snap.lines : snap.lines.filter { l in l.hasPrefix("# window") || wanted.contains { l.lowercased().contains($0) } }
     // A long table would push the rest of the window out of view: show its first rows only, unless searching.
-    if wanted.isEmpty {
+    if wanted.isEmpty, !snap.windowed {
         var hiddenRows = 0, lastRow = 0
         lines = lines.filter { l in
             guard let r = l.range(of: #"\[r(\d+)"#, options: .regularExpression), let n = Int(l[r].dropFirst(2)), n > 40 else { return true }

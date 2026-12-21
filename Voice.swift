@@ -706,9 +706,9 @@ extension LiveField {
 
 extension Agent {
     static func privateReply(_ text:String)->Bool {
-        // A game score is safe to read. Keep the existing check for codes,
+        // A game score or a year is safe to read. Keep the existing check for codes,
         // contact details, account numbers and any other sensitive wording.
-        sensitive(text.replacingOccurrences(of:#"(?i)\b[0-9]{4,6} (?=chips?\b)"#,with:"",options:.regularExpression))
+        sensitive(text.replacingOccurrences(of:#"(?i)\b[0-9]{4,6} (?=chips?\b)|\b(?:19|20)[0-9]{2}\b(?![- ]?[0-9])"#,with:"",options:.regularExpression))
     }
     static func popupText(_ text:String)->String? {
         guard let prefix=text.range(of:#"(?i)^\s*(?:please )?(?:show|make|create|display|open) (?:me )?(?:a )?pop[ -]?up(?: (?:that says|saying|with|reading)\s*[:,]?|\s*:)\s+"#,options:.regularExpression) else{return nil}

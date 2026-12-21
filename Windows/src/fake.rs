@@ -4,6 +4,10 @@
 //! * "notepad": opens Notepad, types "Hello from Flick", reads it back, reports done.
 //! * "send": asks to press Send, which Flick must hold for approval.
 //! * "slowly": streams for about 20 seconds, so Stop and Pause can be tried.
+//! * "look up": runs a web search and answers from it.
+//! * "allowance": fails the way a spent allowance does.
+//! * "drawing fixture": draws in ci/canvas.ps1, then drags with its pen put away.
+//! * "yeah ben": treats the words as meant for someone else.
 //! * anything else: a plain text answer with no tools.
 //!
 //! Started with `Flick.exe --fake-codex`, or in-process by the tests.
@@ -20,6 +24,8 @@ struct Fake<W: Write> {
     next: u64,
     threads: u64,
     judges: Vec<String>,
+    /// Threads up to this one are refused, as after a server restart.
+    forgotten: u64,
 }
 
 enum Wait {
@@ -43,7 +49,7 @@ pub fn serve<R: BufRead + Send + 'static, W: Write>(input: R, out: W) {
         }
         let _ = tx.send(None);
     });
-    let mut f = Fake { out, lines: rx, next: 1000, threads: 0, judges: vec![] };
+    let mut f = Fake { out, lines: rx, next: 1000, threads: 0, judges: vec![], forgotten: 0 };
     f.run();
 }
 
@@ -80,6 +86,10 @@ impl<W: Write> Fake<W> {
             "turn/start" => {
                 let thread = v["params"]["threadId"].as_str().unwrap_or("").to_string();
                 let text = v["params"]["input"][0]["text"].as_str().unwrap_or("").to_string();
+                if thread.trim_start_matches("thread-").parse::<u64>().is_ok_and(|n| n <= self.forgotten) {
+                    self.send(json!({"id": id, "error": {"message": "thread not found"}}));
+                    return false;
+                }
                 self.next += 1;
                 let tid = format!("turn-{}", self.next);
                 self.send(json!({"id": id, "result": {"turn": {"id": tid}}}));
@@ -211,6 +221,32 @@ impl<W: Write> Fake<W> {
                 else if said.to_lowercase().contains("denied") { json!({"result": "blocked", "reply": "I stopped before sending, as you asked.", "quote": "", "goal": "send"}) }
                 else { json!({"result": "blocked", "reply": "There is no Send button here.", "quote": "", "goal": "send"}) };
             return self.say(thread, turn, reply);
+        }
+        if request.contains("look up") {
+            self.notify("item/started", json!({"threadId": thread, "turnId": turn, "item": {"type": "webSearch", "id": "w1"}}));
+            if self.pause(200, turn) {
+                return interrupted(self);
+            }
+            self.notify("item/completed", json!({"threadId": thread, "turnId": turn, "item": {"type": "webSearch", "id": "w1"}}));
+            return self.say(thread, turn, json!({"result": "done", "reply": "I found Fern Track, 40 minutes.", "quote": "", "goal": "find a walk"}));
+        }
+        if request.contains("drawing fixture") {
+            let strokes = json!({"app": "Flick Canvas", "steps": [{"drag": [[200, 200], [300, 330], [400, 200]]}, {"drag": [[200, 380], [420, 380]]}]});
+            let Some((_, drew)) = self.tool(thread, turn, "act", strokes.clone()) else { return interrupted(self) };
+            let Some(_) = self.tool(thread, turn, "act", json!({"app": "Flick Canvas", "steps": [{"key": "s"}]})) else { return interrupted(self) };
+            let Some((_, blank)) = self.tool(thread, turn, "act", json!({"app": "Flick Canvas", "steps": [{"drag": [[460, 200], [600, 300]]}, {"drag": [[460, 350], [600, 350]]}]})) else { return interrupted(self) };
+            let right = drew.matches("the picture changed there").count() == 2 && blank.contains("drew nothing") && !blank.contains("changed there");
+            return self.say(thread, turn, json!({"result": if right { "done" } else { "blocked" }, "reply": if right { "Drew two lines, then noticed the pen was away.".into() } else { format!("{drew} | {blank}") }, "quote": "", "goal": "draw"}));
+        }
+        if request.contains("allowance") {
+            return self.notify("turn/completed", json!({"threadId": thread, "turn": {"id": turn, "status": "failed", "error": {"message": "Your workspace is out of credits."}}}));
+        }
+        if request.contains("yeah ben") {
+            return self.say(thread, turn, json!({"result": "ignore", "reply": "", "quote": "", "goal": ""}));
+        }
+        if request.contains("forget threads") {
+            self.pause(300, turn);
+            self.forgotten = self.threads;
         }
         if request.contains("slowly") {
             self.notify("item/started", json!({"threadId": thread, "turnId": turn, "item": {"type": "agentMessage", "id": "m0", "phase": "commentary"}}));

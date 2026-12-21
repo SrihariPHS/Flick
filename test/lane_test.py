@@ -1,0 +1,121 @@
+"""Whole requests through the bridge with a scripted provider and a pretend app. Nothing real is touched."""
+import json,os,select,shutil,signal,subprocess,sys,tempfile,time,unittest
+from pathlib import Path
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+import agent,live
+
+CONTROLS=r'''
+import json,sys
+if sys.argv[1:]==["trusted"]:sys.exit(0)
+presses=0
+for line in sys.stdin:
+    m=json.loads(line)
+    if 'id' not in m:continue
+    result={}
+    if m['method']=='tools/list':result['tools']=[dict(name=n,description='Steps:',inputSchema=dict(type='object')) for n in ('act','open','state')]
+    if m['method']=='tools/call':
+        name=m['params']['name']
+        if name=='act':presses+=1
+        words=['zero','one','two','three','four','five','six','seven','eight','nine']
+        text='' if name in ('point','selection') else '# window "Planner"\ne1 Button "Next"\ne2 StaticText "Page '+' '.join(words[int(c)] for c in str(presses))+'"'
+        result=dict(content=[dict(type='text',text=text)])
+    print(json.dumps(dict(id=m['id'],result=result)),flush=True)
+'''
+# Each turn on a lane thread plays the next line of the script. The checker always gives the same verdict.
+PROVIDER=r'''
+import json,sys,time
+script=json.load(open('script'));checker=set();turn=0;full=set()
+def emit(**data):print(json.dumps(data),flush=True)
+for line in sys.stdin:
+    m=json.loads(line);method=m.get('method')
+    if method=='initialize':emit(id=m['id'],result={})
+    if method=='thread/start':
+        thread='T%d-%d'%(m['id'],time.monotonic_ns())
+        if 'evaluator' in m['params']['baseInstructions']:
+            checker.add(thread);assert m['params']['config']['web_search']=='disabled'
+        elif m['params']['dynamicTools']:full.add(thread)
+        else:assert m['params']['config']['web_search']=='live'
+        emit(id=m['id'],result=dict(thread=dict(id=thread)))
+    if method=='turn/start':
+        thread=m['params']['threadId'];turn+=1;name='A%d'%turn
+        with open('turns','a') as f:print(json.dumps('checker' if thread in checker else 'full' if thread in full else 'lane'),file=f)
+        emit(id=m['id'],result=dict(turn=dict(id=name)))
+        def item(kind,**more):emit(method=kind,params=dict(threadId=thread,turnId=name,**more))
+        def end(**more):emit(method='turn/completed',params=dict(threadId=thread,turn=dict(dict(id=name,status='completed'),**more)))
+        if thread in checker:
+            item('item/completed',item=dict(type='agentMessage',text=json.dumps(script['verdict'])));end();continue
+        if thread in full:
+            item('item/completed',item=dict(type='agentMessage',text=json.dumps(script['full'])));end();continue
+        plan=script['lane'].pop(0) if len(script['lane'])>1 else script['lane'][0]
+        if 'error' in plan:end(status='failed',error=dict(message=plan['error']));continue
+        if 'search' in plan:
+            item('item/started',item=dict(type='webSearch',id='w'));time.sleep(plan['search']);item('item/completed',item=dict(type='webSearch',id='w'))
+        item('item/agentMessage/delta',delta=json.dumps({'do':[dict(zip(('verb','on','text'),step)) for step in plan['do']]}));end()
+'''
+COMPLETE=dict(verdict='complete',evidence='Page two is shown',remaining='',method='')
+UNSURE=dict(verdict='uncertain',evidence='',remaining='The train times.',method='')
+
+class Requests(unittest.TestCase):
+    def ask(self,text,lane,verdict=UNSURE,voice=False):
+        full=dict.fromkeys(agent.TURN['properties'],'');full.update(route='computer',placement='none',basis='none',risk='uncertain',result='partial',reply='Moved over.')
+        with tempfile.TemporaryDirectory() as tmp:
+            work=Path(tmp);self.turns=[];self.seen=[]
+            for name in ('bridge.py','agent.py','live.py','claude_lane.py','foreground.py','outcomes.py','ink.py'):shutil.copy(ROOT/name,work/name)
+            for name,body in {'cu':CONTROLS,'Foreground':'print("1/2")','codex':PROVIDER}.items():
+                path=work/name;path.write_text('#!'+sys.executable+'\n'+body);path.chmod(0o700)
+            (work/'script').write_text(json.dumps(dict(lane=lane,verdict=verdict,full=full)))
+            with subprocess.Popen([sys.executable,'bridge.py'],cwd=tmp,env=dict(PATH=tmp,HOME=tmp),start_new_session=True,stdin=-1,stdout=-1,bufsize=0) as p:
+                def send(**data):p.stdin.write((json.dumps(data)+'\n').encode())
+                try:
+                    while True:
+                        self.assertTrue(select.select([p.stdout],[],[],12)[0],self.seen[-3:])
+                        event=json.loads(p.stdout.readline());self.seen.append(event)
+                        if event.get('ready'):send(utterance=text,text=text,focus='Planner',direct=True,voice=voice,notes='',history='')
+                        if 'accessID' in event:send(accessID=event['accessID'],allow=True)
+                        if 'done' in event or 'error' in event:break
+                    self.turns=[json.loads(x) for x in (work/'turns').read_text().splitlines()]
+                    return event
+                finally:
+                    if p.poll() is None:os.killpg(p.pid,signal.SIGTERM)
+                    p.wait(timeout=4)
+    def statuses(self):return [e['status'] for e in self.seen if e.get('status')]
+
+    def test_a_search_answers_without_touching_the_mac(self):
+        # Longer than the wait for a first word, so a search must not count as silence.
+        end=self.ask('find me a quiet walk near a station',[dict(search=4.6,do=[('say','','Try Fern Track, 40 minutes.')])])
+        self.assertEqual((end['outcome'],end['done']),('answer','Try Fern Track, 40 minutes.'))
+        self.assertIn('Searching the web',self.statuses());self.assertNotIn('Asking again',self.statuses())
+        self.assertEqual(self.turns,['lane'])
+    def test_an_answer_read_from_pages_is_an_answer(self):
+        end=self.ask('what does the plan say?',[dict(do=[('click','e1',''),('look','','')]),dict(do=[('say','','It says to leave at nine.')])])
+        self.assertEqual((end['outcome'],end['done']),('answer','It says to leave at nine.'))
+    def test_finished_work_reported_in_words_is_checked_not_doubted(self):
+        steps=[dict(do=[('click','e1',''),('look','','')]),dict(do=[('say','','The plan is on page two.')])]
+        end=self.ask('turn to page two of the plan',steps,COMPLETE)
+        self.assertEqual((end['outcome'],end['done']),('verified','The plan is on page two.'))
+        end=self.ask('turn to page two of the plan',steps)
+        self.assertEqual((end['outcome'],end['done']),('partial','The plan is on page two.\n\nNot confirmed: The train times.'))
+    def test_long_work_stays_on_the_lane_while_it_moves(self):
+        rounds=[dict(do=[('click','e1',''),('look','','')])]*(live.Live.ROUNDS+12)
+        end=self.ask('go through every page',rounds+[dict(do=[('click','e1',''),('done','Page three seven','Reached the last page.')])])
+        self.assertEqual(end['outcome'],'verified');self.assertNotIn('full',self.turns);self.assertEqual(self.turns.count('lane'),live.Live.ROUNDS+13)
+    def test_a_spent_allowance_keeps_the_request(self):
+        end=self.ask('go through every page',[dict(error='Your workspace is out of credits. Add credits to continue.')])
+        self.assertTrue(end['failed'] and end['limit']);self.assertIn('I saved this request',end['done'])
+        end=self.ask('go through every page',[dict(error='Something else broke.')])
+        self.assertTrue(end['failed']);self.assertNotIn('limit',end);self.assertEqual(end['done'],'Something else broke.')
+    def test_talk_meant_for_someone_else_ends_quietly(self):
+        end=self.ask('yeah ben',[dict(do=[('skip','','')])],voice=True)
+        self.assertEqual((end['outcome'],end['done']),('ignored',''))
+        end=self.ask('yeah ben',[dict(do=[('skip','','')]),dict(do=[('say','','Hello.')])])
+        self.assertNotEqual(end['outcome'],'ignored')
+
+class Settling(unittest.TestCase):
+    def test_the_agents_own_words_survive_the_check(self):
+        self.assertEqual(agent.settle(dict(outcome='retry',done='No dates.',reply='Wrote the plan.')),dict(outcome='partial',done='Wrote the plan.\n\nNot finished: No dates.'))
+        self.assertEqual(agent.settle(dict(outcome='partial',done='',reply='Wrote the plan.'))['done'],'Wrote the plan.\n\n'+agent.UNSURE)
+        self.assertEqual(agent.settle(dict(outcome='partial',done='',reply='It is 11 km.'),question=True),dict(outcome='answer',done='It is 11 km.'))
+        for kept in (dict(outcome='verified',done='Saved.'),dict(outcome='partial',done='Half done.'),dict(outcome='blocked',done='Locked.')):self.assertEqual(agent.settle(kept),kept)
+
+if __name__=='__main__':unittest.main()

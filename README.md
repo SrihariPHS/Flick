@@ -40,6 +40,10 @@ This is experimental software that can interact with real apps. Expect recogniti
 Use `~/Applications/Flick.app` for daily use. Older development builds can register the same app name and shortcuts. Quit any other copy of Flick before opening it so the global shortcut belongs to just one process. To build locally with the prepared speech runtime, run `FLICK_DEST="$PWD/dist/Flick.app" ./build.sh`.
 
 - Flick listens to voice requests and displays replies as text. Say “Repeat that” to show the last answer again.
+- Ask for facts, such as “Find me a quiet walk near a station and check the weather”. With Codex, Flick searches the web directly and names its source, so it doesn’t need your browser. Searches go to your Codex provider. Say “open” or “show me” when you want the site itself.
+- Ask for a drawing in Freeform or Excalidraw, such as “Draw a castle and keep adding detail until I stop you”. Flick compares the picture before and after each stroke, which needs Screen Recording access.
+- If your allowance runs out, the request is kept. Press Play or say “resume” when there is more.
+- When Flick can’t confirm a result, you still get its answer, followed by the part it couldn’t confirm.
 - Say “Help me fix my Mac” for a local help prompt or “Show startup apps” to open Login Items. Show Flick an alert and ask where it came from. Only approve removal after checking the exact app.
 - During dictation, say “comma”, “full stop”, “question mark”, “exclamation mark”, “colon” or “semicolon” on its own to insert punctuation.
 - For a practice room, try “Wait for me to join, then go back and change 3,000 chips to 6,000. Keep the players and bots and resume once.” Flick can wait for evidence of joining in the active app. If the app does not expose that status, say “I’m in”. Use practice games without real stakes.

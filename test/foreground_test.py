@@ -51,6 +51,19 @@ class FocusTests(unittest.TestCase):
     def test_background_reports_a_step_that_had_no_effect(self):
         self.assertIn("It had no effect",self.behind([{"click":"e9"}],fail="step 1 failed: unknown id e9")[1])
 
+    @patch("foreground.guard",return_value="1/20")
+    def test_a_drag_reports_what_it_drew_and_a_blank_one_stops_the_batch(self,guard):
+        def run(*drawn):
+            replies=iter(drawn)
+            def call(q):
+                text='# window "Board"' if q["params"]["name"]=="state" else "did: drag\n(no visible change)\n# drawn: "+next(replies)
+                return dict(result=dict(content=[dict(type="text",text=text)]))
+            return dispatch(request("act",steps=[dict(drag=[[1,1],[9,9]])]*len(drawn)),call,windows={})["result"]["content"][0]["text"]
+        ink="the picture changed along this drag"
+        self.assertEqual(run(ink,ink),'# drawn: the picture changed along 2 drags\nFresh state:\n# window "Board"')
+        blank=run(ink,"nothing appeared along this drag.",ink)
+        self.assertTrue(blank.startswith("2 of 3 steps ran, then a drag drew nothing."));self.assertNotIn("no visible change",blank)
+
     def desk(self,*fronts,errors={}):
         """An app whose front window follows the number of mutating steps run."""
         ran=[]

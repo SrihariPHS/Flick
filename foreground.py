@@ -310,7 +310,7 @@ def dispatch(request, call, background=False, windows=None, held=lambda:False):
         reply=call(dict(request,params=dict(params,arguments=dict(app=app,steps=[dict(click=cell)]))))
         if failed(reply):return reply
         return current(request,call,app,windows) or blocked(request,1)
-    total=len(steps)
+    total=len(steps);strokes=0
     for i,step in enumerate(steps):
         if i and guard(app,'now')!=token:
             return current(request,call,app,windows,f'{i} of {total} steps ran, then the window changed. '
@@ -324,6 +324,14 @@ def dispatch(request, call, background=False, windows=None, held=lambda:False):
             if not UNRESOLVED.search(reason.partition('\n')[0]):return reply
             return current(request,call,app,windows,f'{i} of {total} steps ran. Step {i+1} could not run: '
                            +reason.partition('\n')[0][:200]+'. It had no effect.') or reply
+        # Canvas contents are never in the read, so pass on what the engine measured.
+        drawn=re.search(r'(?m)^# drawn: (.*)$',state_text(reply))
+        if drawn and drawn[1].startswith('nothing'):
+            return current(request,call,app,windows,f'{i+1} of {total} steps ran, then a drag drew nothing.\n'+drawn[0]) or blocked(request,i+1)
+        strokes+=bool(drawn)
+    if strokes:
+        note=f'# drawn: the picture changed along {strokes} drag'+'s'*(strokes>1)
+        return current(request,call,app,windows,note) or message(request,note)
     # The action delta is not proof. Read the window that is in front now,
     # without a second model turn. Never expose action arguments as evidence.
     return current(request,call,app,windows) or message(request,

@@ -124,6 +124,8 @@ pub struct App {
     history: String,
     front: HWND,
     drag: Option<(i32, i32)>,
+    /// A spoken half sentence waiting for the rest, and when it was heard.
+    unfinished: Option<(String, f64)>,
     pill_press: Option<(i32,i32)>,
     dock: Option<(f64, RECT, i32, i32)>,
     selecting: bool,
@@ -211,6 +213,7 @@ pub fn run() -> i32 {
             history: String::new(),
             front: HWND::default(),
             drag: None,
+            unfinished: None,
             pill_press: None,
             dock: None,
             selecting: false,
@@ -460,7 +463,14 @@ impl App {
                     st.paused = true;
                     st.outcome = "paused".into();
                     st.answer = "Paused. Resume will check the current state before continuing.".into();
+                } else if outcome == "ignored" {
+                    // Said to someone else: back to listening, with no reply and nothing kept.
+                    st.outcome.clear();
+                    st.answer.clear();
+                    st.question.clear();
+                    st.failed = false;
                 } else {
+                    st.shelf.clear();
                     st.outcome = outcome.clone();
                     st.answer = reply.clone();
                     st.failed = false;
@@ -476,6 +486,26 @@ impl App {
                         self.last_reply = reply;
                     }
                 }
+            }
+            Event::Spent(m) => {
+                log("allowance spent; request kept");
+                st.busy = false;
+                st.steerable = false;
+                st.access = None;
+                st.failed = false;
+                st.status.clear();
+                if st.shelf.is_empty() {
+                    st.shelf = util::clip(&st.question, 5000);
+                }
+                st.checkpoint = st.shelf.clone();
+                st.paused = true;
+                st.outcome = "paused".into();
+                st.answer = m.clone();
+                st.unread = !self.composer_shown;
+                if st.call {
+                    st.reply = m;
+                }
+                self.pausing = false;
             }
             Event::Failed(m) => {
                 log("task failed");
@@ -800,6 +830,7 @@ impl App {
         self.st.call = true;
         self.st.preparing = true;
         self.st.muted = false;
+        self.unfinished = None;
         self.st.caption.clear();
         self.st.reply.clear();
         self.st.mic_warning.clear();
@@ -951,6 +982,14 @@ impl App {
         }
     }
 
+    /// Joins a phrase to the half sentence before it. One from longer ago is not its start.
+    fn whole(&mut self, t: String) -> String {
+        match self.unfinished.take() {
+            Some((start, at)) if now() - at < 30.0 => format!("{start} {t}"),
+            _ => t,
+        }
+    }
+
     /// One finished phrase from the call. Control words act at once, as on the Mac; what
     /// a phrase may do is decided in `call::decide`.
     fn heard(&mut self, session: u64, text: String, access_at_start: Option<String>) {
@@ -976,7 +1015,7 @@ impl App {
             }
             return;
         }
-        log(&format!("speech: {}", match &verdict { Heard::Request(_) => "request", Heard::Allow => "allow", Heard::Deny => "deny", Heard::Mute => "mute", Heard::Unmute => "unmute", Heard::EndCall => "hang up", Heard::Stop => "stop", Heard::Pause => "pause", Heard::Resume => "resume", Heard::Repeat => "repeat", Heard::Status => "status", Heard::Ignore => "" }));
+        log(&format!("speech: {}", match &verdict { Heard::Request(_) => "request", Heard::Allow => "allow", Heard::Deny => "deny", Heard::Mute => "mute", Heard::Unmute => "unmute", Heard::EndCall => "hang up", Heard::Stop => "stop", Heard::Pause => "pause", Heard::Resume => "resume", Heard::Repeat => "repeat", Heard::Status => "status", Heard::Unfinished(_) => "unfinished", Heard::Ignore => "" }));
         match verdict {
             Heard::Ignore => {}
             Heard::Mute => self.set_muted(true),
@@ -989,7 +1028,12 @@ impl App {
             Heard::Repeat => self.st.reply = self.last_reply.clone(),
             Heard::Allow => self.answer_access(true),
             Heard::Deny => self.answer_access(false),
+            Heard::Unfinished(t) => {
+                self.unfinished = Some((self.whole(t), now()));
+                self.st.caption = "Go on…".into();
+            }
             Heard::Request(t) => {
+                let t = self.whole(t);
                 self.st.reply.clear();
                 self.dispatch(crate::shortcuts::dictation(&t), true);
             }
@@ -1058,6 +1102,7 @@ impl App {
             "resume" => self.resume_work(),
             "discard" => {
                 self.st.paused = false;
+                self.st.shelf.clear();
                 self.st.checkpoint.clear();
             }
             "answer" => {
@@ -2098,6 +2143,7 @@ impl App {
             Act::Resume => self.resume_work(),
             Act::Discard => {
                 self.st.paused = false;
+                self.st.shelf.clear();
                 self.st.checkpoint.clear();
                 self.st.outcome.clear();
                 self.st.answer.clear();

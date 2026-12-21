@@ -81,6 +81,8 @@ class Agent:ObservableObject {
     @Published var yieldControl=defaults.bool(forKey:"yieldControl") {didSet{defaults.set(yieldControl,forKey:"yieldControl")}}
     @Published var paused=false
     @Published var checkpoint=""
+    /// Work stopped by a spent allowance. It outlives the attempts that fail after it.
+    var shelf=""
     @Published var watchURL:URL?
     @Published var watchNotice=false
     var liveField:LiveField?
@@ -93,7 +95,8 @@ class Agent:ObservableObject {
         if mode != "Choose chat" && mode != "Dictating" {pendingWords=""}
     }}
     @Published var held=""
-    @Published var waitingPhrase=""
+    @Published var waitingPhrase="" {didSet{waitingSince=Date()}}
+    var waitingSince=Date.distantPast
     /// One message at a time, so two long writes can never mix.
     let pipe=DispatchQueue(label:"Flick.pipe")
     var pointer=CGPoint.zero,pointerEnd=CGPoint.zero
@@ -430,6 +433,9 @@ class Agent:ObservableObject {
                             self.sendConsent=nil;self.cancelProgressCheck();self.accessID=nil;self.accessMessage="";self.answer=s; self.busy=false;self.steerable=false;self.cleanImages()
                             self.failed=d["error"] != nil || (d["failed"] as? Bool == true)
                             self.outcome=d["outcome"] as? String ?? "reply"
+                            if d["limit"] as? Bool == true {self.shelve();return}
+                            if self.outcome=="ignored" {self.overheard();return}
+                            self.shelf=""
                             let previousSite=self.activity["siteHost"]
                             if let state=d["activity"] as? [String:String] {self.activity=state}
                             if self.outcome=="planned" {self.activity["siteHost"]=previousSite}
@@ -479,7 +485,7 @@ class Agent:ObservableObject {
         if input==nil {boot(connect:true)}
         guard process?.isRunning==true || (process==nil && input != nil) else {input=nil;answer="Couldn’t start the agent.";failed=true;return}
         let payload=requestText
-        if paused {clearCheckpoint()}
+        let kept=shelf;if paused {clearCheckpoint()};shelf=kept
         operationCount=0;lastOperation="";operationFailed=false;taskApprovals=[]
         lastTool = .distantPast;updates="";trail=[];hadTool=false;started=Date();firstApp=NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
         event("Thinking")

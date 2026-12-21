@@ -339,16 +339,46 @@ pub fn click_at(x: i32, y: i32) {
 fn wheel_at(x: i32, y: i32, dy: i32) {
     send(&[mouse_to(x, y), button(MOUSEEVENTF_WHEEL, -dy * 120 / 40)]);
 }
-fn drag(target: HWND, points: &[(i32, i32)]) -> Result<(), String> {
+const BLANK: &str = "a drag drew nothing, so the steps after it did not run. If it was meant to draw, choose the drawing tool again: many boards go back to Selection after one shape unless the tool is locked. Then redraw only what is missing";
+
+/// Whether an area of the screen looks different. A few stray pixels do not count.
+fn marked(before: &[u8], after: &[u8]) -> bool {
+    let gray = |p: &[u8]| (p[0] as i32 + p[1] as i32 + p[2] as i32) / 3;
+    before.len() == after.len() && before.chunks(4).zip(after.chunks(4)).filter(|(a, b)| (gray(a) - gray(b)).abs() > 20).take(20).count() >= 20
+}
+
+/// Draws one stroke. What lands on a canvas never reaches UI Automation, so the answer is
+/// measured from the pixels the stroke covered: true when they changed.
+fn drag(target: HWND, points: &[(i32, i32)]) -> Result<bool, String> {
     let inside = |&(x, y): &(i32, i32)| unsafe {
         GetForegroundWindow() == target && GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) == target
     };
     if !(2..=256).contains(&points.len()) || !points.iter().all(inside) {
         return Err("Keep the stroke inside the visible target window, with 2 to 256 points.".into());
     }
-    send(&[mouse_to(points[0].0, points[0].1), button(MOUSEEVENTF_LEFTDOWN, 0)]);
+    // Canvas apps follow the pointer, so long gaps are filled in.
+    let mut path = vec![points[0]];
     for p in &points[1..] {
-        std::thread::sleep(Duration::from_millis(12));
+        let (sx, sy) = *path.last().unwrap();
+        let n = (((p.0 - sx) as f64).hypot((p.1 - sy) as f64) / 8.0).ceil().max(1.0) as i32;
+        path.extend((1..=n).map(|i| (sx + (p.0 - sx) * i / n, sy + (p.1 - sy) * i / n)));
+    }
+    if path.len() > 900 {
+        return Err("Split this long path into smaller strokes.".into());
+    }
+    let mut frame = RECT::default();
+    let _ = unsafe { GetWindowRect(target, &mut frame) };
+    let area = RECT {
+        left: (path.iter().map(|p| p.0).min().unwrap() - 10).max(frame.left),
+        top: (path.iter().map(|p| p.1).min().unwrap() - 10).max(frame.top),
+        right: (path.iter().map(|p| p.0).max().unwrap() + 10).min(frame.right),
+        bottom: (path.iter().map(|p| p.1).max().unwrap() + 10).min(frame.bottom),
+    };
+    let before = capture(area);
+    send(&[mouse_to(points[0].0, points[0].1), button(MOUSEEVENTF_LEFTDOWN, 0)]);
+    std::thread::sleep(Duration::from_millis(30));
+    for p in &path[1..] {
+        std::thread::sleep(Duration::from_millis(6));
         if !inside(p) {
             send(&[button(MOUSEEVENTF_LEFTUP, 0)]);
             return Err("The drawing surface changed. Stopped mid-stroke.".into());
@@ -356,7 +386,11 @@ fn drag(target: HWND, points: &[(i32, i32)]) -> Result<(), String> {
         send(&[mouse_to(p.0, p.1)]);
     }
     send(&[button(MOUSEEVENTF_LEFTUP, 0)]);
-    Ok(())
+    std::thread::sleep(Duration::from_millis(90));
+    Ok(match (before, capture(area)) {
+        (Ok((a, ..)), Ok((b, ..))) => marked(&a, &b),
+        _ => true,
+    })
 }
 
 // ------------------------------------------------------------------------------- UI Automation
@@ -910,8 +944,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
             if let Some(Value::Array(pts)) = step.get("drag") {
                 let points: Vec<(i32, i32)> = pts.iter().filter_map(|p| Some((p.get(0)?.as_f64()? as i32, p.get(1)?.as_f64()? as i32))).collect();
                 if points.len() != pts.len() { return Err("Malformed stroke".into()); }
-                drag(w.hwnd, &points)?;
-                return Ok(format!("dragged through {} points", points.len()));
+                return Ok(if drag(w.hwnd, &points)? { format!("dragged through {} points and the picture changed there", points.len()) } else { BLANK.into() });
             }
             if step.get("focus").is_some() {
                 return if bring(w.hwnd) { Ok(format!("brought {} to the front", w.app)) } else { Err("couldn't bring it to the front".into()) };
@@ -923,7 +956,13 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
             Err(format!("unknown step {step}"))
         })();
         match r {
-            Ok(s) => did.push(s),
+            Ok(s) => {
+                let blank = s == BLANK;
+                did.push(s);
+                if blank {
+                    break;
+                }
+            }
             Err(e) => {
                 did.push(format!("step {} failed: {e}. The steps after it did not run.", i + 1));
                 break;
@@ -1212,6 +1251,15 @@ mod tests {
         assert_eq!(parse_keys("enter").unwrap(), vec![VK_RETURN]);
         assert_eq!(parse_keys("alt+f4").unwrap(), vec![VK_MENU, VK_F4]);
         assert!(parse_keys("hyper+q").is_err());
+    }
+    #[test]
+    fn a_stroke_counts_and_stray_pixels_do_not() {
+        let blank = vec![255u8; 4 * 400];
+        let mut inked = blank.clone();
+        inked[..4 * 60].fill(0);
+        let mut speck = blank.clone();
+        speck[..4 * 5].fill(0);
+        assert!(marked(&blank, &inked) && !marked(&blank, &speck) && !marked(&blank, &blank));
     }
 }
 

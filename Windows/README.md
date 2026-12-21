@@ -70,6 +70,11 @@ identity. Choosing online speech still sends call audio to Microsoft for transcr
 - Try “Save shortcut called Morning to open Notepad and open YouTube”, then “Run Morning”.
   Review the launches before opening them. Select a shortcut in Memory to edit it.
   Each shortcut supports up to six exact Start menu app names or YouTube.
+- Ask for facts, such as “Find me a quiet walk near a station”. With Codex, Flick searches
+  the web directly and names its source. Say “open” when you want the site itself.
+- Ask for a drawing in Paint or Excalidraw. Flick compares the picture before and after
+  each stroke, so it knows when one drew nothing.
+- If your allowance runs out, the request is kept. Press Play or say “resume” later.
 - Try “What is this button?” while pointing at a control, or “Show my cursor”.
 - Use **Settings → General → Set up Flick** to reopen the welcome screen.
 
@@ -78,8 +83,8 @@ identity. Choosing online speech still sends call audio to Microsoft for transcr
 Flick reads windows through UI Automation, types and clicks with ordinary input, and can
 take a screenshot when asked. It asks before it opens or uses an app, and before a step
 that sends, posts, submits, deletes or buys something. It never reads password fields.
-Results say what Flick actually saw change. A step it couldn't confirm is reported as
-unconfirmed.
+Results say what Flick actually saw change. When it can't confirm something you still get
+its answer, followed by the part it couldn't confirm.
 
 Flick remembers what you allow, so long tasks keep going:
 

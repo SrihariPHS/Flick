@@ -40,6 +40,8 @@ pub enum Event {
     Delta,
     Done { outcome: String, reply: String, goal: String },
     Failed(String),
+    /// The provider's allowance ran out. The request is kept so it can carry on later.
+    Spent(String),
 }
 
 /// What the UI asks of the session.
@@ -102,6 +104,10 @@ struct Job {
     answer: String,
     commentary: bool,
     used_tools: bool,
+    searched: bool,
+    /// This job began on a thread kept ready, which may be refused once.
+    from_spare: bool,
+    judge_from_spare: bool,
     mutated: bool,
     observations: Vec<String>,
     pressed: Vec<String>,
@@ -139,6 +145,16 @@ pub struct Session<W: Write> {
     hearing_since: Option<Instant>,
     access_serial: u64,
     minimal: bool,
+    /// Threads started ahead of time. A new one spends most of a second on setup before its first word.
+    spare: Option<String>,
+    spare_judge: Option<String>,
+}
+
+/// The allowance is used up, so trying again now cannot help.
+fn spent(error: &Value) -> bool {
+    Regex::new(r"(?i)out of credits|usage limit|(?:hit|reached) your (?:\w+ )?limit|limit reached|insufficient (?:quota|credits?|balance)|quota (?:exceeded|reached)|exceeded your .{0,20}quota|credit balance|usagelimit")
+        .unwrap()
+        .is_match(&format!("{} {}", error["message"].as_str().unwrap_or(""), error["codexErrorInfo"]))
 }
 
 fn dropped(reason: &str) -> bool {
@@ -150,7 +166,29 @@ fn dropped(reason: &str) -> bool {
 impl<W: Write> Session<W> {
     pub fn new(out: W, emit: Box<dyn Fn(Event) + Send>, tools: Box<dyn Tools>, me: Sender<Input>, model: String, fast: bool, effort: usize) -> Self {
         Session { out, emit, tools, me, next_id: 10, waiting: HashMap::new(), model, fast, effort, job: None, ready: false, hearing: false,
-            hearing_since: None, access_serial: 0, minimal: false }
+            hearing_since: None, access_serial: 0, minimal: false, spare: None, spare_judge: None }
+    }
+
+    /// The Claude adapter holds one conversation at a time, so only Codex keeps threads ready.
+    fn is_claude(&self) -> bool {
+        self.model.starts_with("claude")
+    }
+    fn warm(&mut self, judge: bool) {
+        if self.ready && !self.is_claude() {
+            let o = self.options(judge);
+            self.send("thread/start", o, Some(if judge { "spare_judge" } else { "spare" }));
+        }
+    }
+
+    fn give_up(&mut self, error: &Value, otherwise: &str) {
+        let reason = error["message"].as_str().filter(|m| !m.trim().is_empty()).unwrap_or("Request interrupted.");
+        self.job = None;
+        (self.emit)(if spent(error) {
+            let switch = if self.is_claude() { "" } else { ", or choose another provider in Settings and resume now" };
+            Event::Spent(format!("{}. I saved this request, so press Play or say “resume” to carry on when there is more{switch}.", reason.trim().trim_end_matches('.')))
+        } else {
+            Event::Failed(format!("{otherwise}{reason}"))
+        });
     }
 
     fn send(&mut self, method: &str, params: Value, purpose: Option<&'static str>) {
@@ -219,11 +257,12 @@ impl<W: Write> Session<W> {
             o["dynamicTools"] = json!([]);
         } else {
             o["baseInstructions"] = json!(prompts::BASE);
-            o["developerInstructions"] = json!(format!("{} {}", prompts::RULES, prompts::CONTRACT));
+            o["developerInstructions"] = json!(if self.is_claude() { format!("{} {}", prompts::RULES, prompts::CONTRACT) } else { format!("{} {} {}", prompts::RULES, prompts::SEARCH, prompts::CONTRACT) });
             o["dynamicTools"] = prompts::tools();
         }
         if !self.minimal {
-            o["config"] = prompts::lean_config();
+            // The checking thread works only from what Flick saw.
+            o["config"] = prompts::lean_config(!judge);
             o["environments"] = json!([]);
             o["selectedCapabilityRoots"] = json!([]);
             o["multiAgentMode"] = json!({"custom": "Never delegate."});
@@ -247,8 +286,17 @@ impl<W: Write> Session<W> {
                 let approved = r.approved.clone();
                 self.job = Some(Job { request: r, approved, ..Default::default() });
                 (self.emit)(Event::Status("Thinking".into()));
-                let o = self.options(false);
-                self.send("thread/start", o, Some("thread"));
+                if let Some(thread) = self.spare.take() {
+                    if let Some(job) = &mut self.job {
+                        job.thread = Some(thread);
+                        job.from_spare = true;
+                    }
+                    self.begin();
+                    self.warm(false);
+                } else {
+                    let o = self.options(false);
+                    self.send("thread/start", o, Some("thread"));
+                }
             }
             Command::Steer { text, voice } => self.steer(text, voice),
             Command::Stop => self.stop(),
@@ -261,12 +309,35 @@ impl<W: Write> Session<W> {
                 }
             }
             Command::Configure { model, fast, effort } => {
+                let same = self.model == model && self.fast == fast;
                 self.model = model;
                 self.fast = fast;
                 self.effort = effort.min(4);
+                if !same {
+                    // Threads keep the model they started with.
+                    self.spare = None;
+                    self.spare_judge = None;
+                    self.warm(false);
+                    self.warm(true);
+                }
             }
             Command::Quit => {}
         }
+    }
+
+    fn begin(&mut self) {
+        let Some(job) = &self.job else { return };
+        let r = &job.request;
+        let text = prompts::request_prompt(&r.text, &r.focus, r.background, r.voice, &r.history);
+        self.start_turn(text, prompts::turn_schema(), "turn");
+    }
+
+    fn begin_judging(&mut self) {
+        let Some(job) = &self.job else { return };
+        let data = json!({"request": job.request.text, "before_any_action": crate::text::clip(&job.request.before, 6000),
+            "observations": job.observations.iter().rev().take(3).map(|o| crate::text::clip(o, 6000)).collect::<Vec<_>>(),
+            "any_action_ran": job.mutated, "controls_pressed": job.pressed, "assistant_claim": job.judging.as_ref().map(|j| j.0.reply.clone())});
+        self.start_turn(format!("{}\n{}", prompts::JUDGE, data), prompts::check_schema(), "judge");
     }
 
     fn start_turn(&mut self, text: String, schema: Value, purpose: &'static str) {
@@ -571,9 +642,18 @@ impl<W: Write> Session<W> {
                     self.ready = false;
                     (self.emit)(Event::NeedsLogin);
                 } else {
+                    let first = !self.ready;
                     self.ready = true;
                     (self.emit)(Event::Ready);
+                    if first {
+                        self.warm(false);
+                        self.warm(true);
+                    }
                 }
+            }
+            Some(kept @ ("spare" | "spare_judge")) => {
+                let thread = v["result"]["thread"]["id"].as_str().map(str::to_string);
+                if kept == "spare" { self.spare = thread } else { self.spare_judge = thread }
             }
             Some("thread") => {
                 if let Some(e) = error {
@@ -584,16 +664,16 @@ impl<W: Write> Session<W> {
                         self.send("thread/start", o, Some("thread"));
                         return;
                     }
-                    self.job = None;
-                    (self.emit)(Event::Failed(format!("Codex couldn't start a conversation: {e}")));
+                    self.give_up(&v["error"], "Codex couldn't start a conversation: ");
                     return;
                 }
                 let thread = v["result"]["thread"]["id"].as_str().map(str::to_string);
                 let Some(job) = &mut self.job else { return };
                 job.thread = thread;
-                let r = &job.request;
-                let text = prompts::request_prompt(&r.text, &r.focus, r.background, r.voice, &r.history);
-                self.start_turn(text, prompts::turn_schema(), "turn");
+                self.begin();
+                if self.spare.is_none() {
+                    self.warm(false);
+                }
             }
             Some("judge_thread") => {
                 let thread = v["result"]["thread"]["id"].as_str().map(str::to_string);
@@ -603,20 +683,30 @@ impl<W: Write> Session<W> {
                     return;
                 }
                 job.judge_thread = thread;
-                let data = json!({"request": job.request.text, "before_any_action": crate::text::clip(&job.request.before, 6000),
-                    "observations": job.observations.iter().rev().take(3).map(|o| crate::text::clip(o, 6000)).collect::<Vec<_>>(),
-                    "any_action_ran": job.mutated, "controls_pressed": job.pressed, "assistant_claim": job.judging.as_ref().map(|j| j.0.reply.clone())});
-                let text = format!("{}\n{}", prompts::JUDGE, data);
-                self.start_turn(text, prompts::check_schema(), "judge");
+                self.begin_judging();
             }
             Some("turn") | Some("judge") => {
-                if let Some(e) = error {
+                if error.is_some() {
                     if purpose == Some("judge") {
+                        if let Some(job) = self.job.as_mut().filter(|j| j.judge_from_spare) {
+                            job.judge_from_spare = false;
+                            job.judge_thread = None;
+                            let o = self.options(true);
+                            self.send("thread/start", o, Some("judge_thread"));
+                            return;
+                        }
                         self.finish_judged(None);
                         return;
                     }
-                    self.job = None;
-                    (self.emit)(Event::Failed(format!("Codex refused the request: {e}")));
+                    if let Some(job) = self.job.as_mut().filter(|j| j.from_spare && !spent(&v["error"])) {
+                        // The thread kept ready was refused. Start a new one, once.
+                        job.from_spare = false;
+                        job.thread = None;
+                        let o = self.options(false);
+                        self.send("thread/start", o, Some("thread"));
+                        return;
+                    }
+                    self.give_up(&v["error"], "Codex refused the request: ");
                     return;
                 }
                 let turn = v["result"]["turn"]["id"].as_str().map(str::to_string);
@@ -646,6 +736,10 @@ impl<W: Write> Session<W> {
             return;
         }
         match m {
+            "item/started" if p["item"]["type"] == "webSearch" && !judge => {
+                job.searched = true;
+                (self.emit)(Event::Status("Searching the web".into()));
+            }
             "item/started" if p["item"]["type"] == "agentMessage" => {
                 job.answer.clear();
                 job.commentary = p["item"]["phase"] == "commentary";
@@ -682,8 +776,8 @@ impl<W: Write> Session<W> {
                         self.start_turn("The connection dropped during this request. Read fresh state, then continue the same request from there. Never repeat a step that already took effect.".into(), prompts::turn_schema(), "turn");
                         return;
                     }
-                    self.job = None;
-                    (self.emit)(Event::Failed(if reason.is_empty() { "Request interrupted.".into() } else { reason }));
+                    let error = t["error"].clone();
+                    self.give_up(&error, "");
                     return;
                 }
                 self.finish_turn();
@@ -703,8 +797,16 @@ impl<W: Write> Session<W> {
                 return;
             }
         };
+        if turn.result == "ignore" {
+            // Only speech can be meant for someone else, and never once work has begun.
+            let (outcome, reply) = if job.request.voice && !job.used_tools { ("ignored", String::new()) }
+                else { ("ask", if turn.reply.trim().is_empty() { "What would you like me to do?".into() } else { turn.reply }) };
+            self.job = None;
+            (self.emit)(Event::Done { outcome: outcome.into(), reply, goal: turn.goal });
+            return;
+        }
         // A reply that claims PC work when no tool ran gets one chance to actually do it.
-        if turn.result == "done" && !job.used_tools && !job.nudged && !prompts::wants_answer(&job.request.text) && outcome::claims_action(&turn.reply) {
+        if turn.result == "done" && !job.used_tools && !job.searched && !job.nudged && !prompts::wants_answer(&job.request.text) && outcome::claims_action(&turn.reply) {
             job.nudged = true;
             self.start_turn("No PC tool ran in this request, so nothing on the PC has changed. Use the tools now to do it, or say what blocks you. Keep the final JSON format.".into(), prompts::turn_schema(), "turn");
             return;
@@ -720,8 +822,15 @@ impl<W: Write> Session<W> {
             // A separate check on a fresh thread, with no tools, from observations only.
             job.judging = Some((turn, settled));
             (self.emit)(Event::Status("Checking the result".into()));
-            let o = self.options(true);
-            self.send("thread/start", o, Some("judge_thread"));
+            if let Some(thread) = self.spare_judge.take() {
+                job.judge_thread = Some(thread);
+                job.judge_from_spare = true;
+                self.begin_judging();
+                self.warm(true);
+            } else {
+                let o = self.options(true);
+                self.send("thread/start", o, Some("judge_thread"));
+            }
             return;
         }
         let goal = turn.goal.clone();
@@ -746,6 +855,8 @@ impl<W: Write> Session<W> {
                 return;
             }
         }
+        // Opening pages and reading them is how a question gets answered, so the answer stands.
+        let answered = prompts::wants_answer(&job.request.text) && !prompts::makes_something(&job.request.text) && job.allowed_once.is_empty() && !turn.reply.trim().is_empty();
         self.job=None;
         let outcome = match verdict.as_ref().and_then(|v| v["verdict"].as_str()) {
             Some("complete") if verdict.as_ref().and_then(|v|v["evidence"].as_str()).is_some_and(|s|!s.trim().is_empty()) => "verified",
@@ -753,12 +864,9 @@ impl<W: Write> Session<W> {
             _ if fallback=="retry" => "partial",
             _ => fallback,
         };
-        let mut reply = turn.reply;
-        if outcome == "partial" {
-            if let Some(r) = verdict.as_ref().and_then(|v| v["remaining"].as_str()).filter(|r| !r.is_empty()) {
-                reply = format!("{reply}\nNot finished: {r}");
-            }
-        }
+        let judged = |k: &str| verdict.as_ref().and_then(|v| v[k].as_str()).unwrap_or("");
+        let reply = if outcome == "verified" { turn.reply } else { outcome::noted(&turn.reply, judged("verdict"), judged("remaining")) };
+        let outcome = if answered && matches!(outcome, "partial" | "reported") { "answer" } else { outcome };
         (self.emit)(Event::Done { outcome: outcome.into(), reply, goal: turn.goal });
     }
 }
@@ -971,6 +1079,56 @@ mod tests {
             }
         }
         inbox.send(Input::Ui(Command::Stop)).unwrap();
+    }
+
+    #[test]
+    fn a_search_answers_without_touching_the_pc() {
+        let (inbox, events, typed) = start();
+        submit(&inbox, &events, "Look up a quiet walk", true);
+        let (seen, done) = until(&events, &inbox, |_| None);
+        assert!(seen.contains(&Event::Status("Searching the web".into())));
+        assert_eq!(done, Event::Done { outcome: "answer".into(), reply: "I found Fern Track, 40 minutes.".into(), goal: "find a walk".into() });
+        assert!(typed.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_spent_allowance_keeps_the_request() {
+        let (inbox, events, _) = start();
+        submit(&inbox, &events, "use up the allowance", true);
+        let kept = loop {
+            match events.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Event::Spent(m) => break m,
+                Event::Failed(m) => panic!("{m}"),
+                _ => {}
+            }
+        };
+        assert!(kept.starts_with("Your workspace is out of credits. I saved this request"), "{kept}");
+        // The session is free for the next try.
+        inbox.send(Input::Ui(Command::Submit(Request { text: "What can you do?".into(), auto_access: true, ..Default::default() }))).unwrap();
+        assert!(matches!(until(&events, &inbox, |_| None).1, Event::Done { ref outcome, .. } if outcome == "answer"));
+    }
+
+    #[test]
+    fn talk_meant_for_someone_else_ends_quietly() {
+        let (inbox, events, _) = start();
+        assert_eq!(events.recv_timeout(Duration::from_secs(5)).unwrap(), Event::Ready);
+        for (voice, want) in [(true, "ignored"), (false, "ask")] {
+            inbox.send(Input::Ui(Command::Submit(Request { text: "yeah ben".into(), voice, ..Default::default() }))).unwrap();
+            let (_, done) = until(&events, &inbox, |_| None);
+            assert!(matches!(done, Event::Done { ref outcome, ref reply, .. } if outcome == want && reply.is_empty() == voice), "{done:?}");
+        }
+    }
+
+    #[test]
+    fn a_refused_spare_thread_is_replaced_once() {
+        let (inbox, events, _) = start();
+        submit(&inbox, &events, "What can you do?", true);
+        assert!(matches!(until(&events, &inbox, |_| None).1, Event::Done { .. }));
+        // The fake server forgets every thread it has handed out.
+        inbox.send(Input::Ui(Command::Submit(Request { text: "forget threads".into(), ..Default::default() }))).unwrap();
+        assert!(matches!(until(&events, &inbox, |_| None).1, Event::Done { .. }));
+        inbox.send(Input::Ui(Command::Submit(Request { text: "What can you do?".into(), ..Default::default() }))).unwrap();
+        assert!(matches!(until(&events, &inbox, |_| None).1, Event::Done { ref outcome, .. } if outcome == "answer"));
     }
 
     #[test]

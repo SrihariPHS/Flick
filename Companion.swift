@@ -138,7 +138,7 @@ extension Agent {
     func record(_ state:String){
         guard remember,!privateMode else{return}
         let title=sensitive(question) ? "Private request":String(question.prefix(140))
-        let detail=sensitive(answer) ? "Details hidden":String(answer.prefix(480))
+        let detail=Agent.privateReply(answer) ? "Details hidden":String(answer.prefix(4000))
         book.entries.insert(Entry(title:title,detail:detail,state:state,elapsed:max(0,Int(Date().timeIntervalSince(started)))),at:0)
         book.entries=Array(book.entries.prefix(60));saveBook()
     }
@@ -160,10 +160,27 @@ extension Agent {
     func resumeWork(){
         guard !busy,ready,!checkpoint.isEmpty,draft.isEmpty else{return}
         draft="Resume this interrupted task in "+focus+". Check current state and account first. Never repeat a side effect. Ask if uncertain. Goal: "+checkpoint
-        clearCheckpoint();submit()
+        let kept=shelf;clearCheckpoint();shelf=kept;submit()
+    }
+    /// The provider's allowance ran out. Keep the work as a paused task instead of failing it, and
+    /// keep the first one when more requests fail before the allowance is back.
+    func shelve(){
+        let work=shelf.isEmpty ? String((question+updates).prefix(5000)):shelf
+        failed=false;outcome="paused";paused=true;shelf=work;checkpoint=work;voiceBacklog=[]
+        history=String((history+"\nStopped when the provider allowance ran out. Check current state before resuming.").suffix(8000))
+        if remember && !privateMode && !sensitive(work) {book.checkpoint=work;book.target=focus;saveBook()}
+        event("Out of allowance");record("paused");saveRecent()
+        unread=true;controller.finished();showReply(answer)
+    }
+    /// Words the model judged were said to someone else. Go back to listening without a reply.
+    func overheard(){
+        outcome="";answer="";unread=false;caption="Listening"
+        let line="\nUser: "+question
+        if history.hasSuffix(line) {history.removeLast(line.count)}
+        saveRecent();controller.finished();drainSpeech()
     }
     func clearCheckpoint(){
-        paused=false;checkpoint=""
+        paused=false;checkpoint="";shelf=""
         if !privateMode {book.checkpoint="";book.target="";saveBook()}
     }
     func nextDraft(){
@@ -395,7 +412,7 @@ extension Agent {
             if hadTool {
                 outcome="partial"
                 let detail=answer.trimmingCharacters(in:.whitespacesAndNewlines)
-                let caution="I couldn’t confirm the final state. Check the app before repeating the action."
+                let caution="I couldn’t confirm this on screen."
                 answer=["","Done.","Reported complete. Check the result."].contains(detail) ? caution : detail+"\n\n"+caution
             }
             else {outcome="reply"}
@@ -493,9 +510,11 @@ extension Agent {
            ["okay cool","ok cool","cool thanks","okay thanks","ok thanks","thanks flick","thank you flick"].contains(cmd) {
             caption="Listening";return
         }
-        let combined=waitingPhrase.isEmpty ? text : waitingPhrase+" "+text
+        if mode=="Talk",!busy,Agent.aside(cmd) {cancelPhrase();caption="Listening";return}
+        // Half a sentence from minutes ago is not the start of this one.
+        let combined=waitingPhrase.isEmpty || Date().timeIntervalSince(waitingSince)>30 ? text : waitingPhrase+" "+text
         cancelPhrase()
-        if matches(cmd,#"\b(and|but|actually|because|um|uh|then|or|with|let me think|hang on)$"#) {
+        if Agent.brokenOff(cmd) {
             waitingPhrase=combined
         } else {
             var approved=sendNow
@@ -507,6 +526,20 @@ extension Agent {
             }
             deliver(combined,spokenSend:approved && combined==text && mode=="Talk")
         }
+    }
+    /// The sentence stops where more words must follow, so it waits instead of running half a request.
+    static func brokenOff(_ cmd:String)->Bool {
+        if matches(cmd,#"\b(and|but|actually|because|um|uh|then|or|with|let me think|hang on)$"#) {return true}
+        let words=cmd.split(separator:" ")
+        guard words.count>1,let last=words.last else{return false}
+        let before=String(words[words.count-2])
+        if ["the","an","my","your","our","their"].contains(last) {return true}
+        if last=="if" {return !["what","as"].contains(before)}
+        return last=="a" && !["letter","option","press","key","type","grade","section","part","column","row","answer","choose","select","pick","click","plan","team","group","vitamin","shift","control","command"].contains(before)
+    }
+    /// "Sorry, I was talking to someone else" needs no reply and no task.
+    static func aside(_ cmd:String)->Bool {
+        matches(cmd,#"^(?:(?:no|sorry|oh|wait|hey|yeah) )*(?:i (?:was|m|am|wasn t|was not) (?:just |actually |not )?(?:talking|speaking) (?:in)?to (?:you|someone|somebody|him|her|them|my \w+)(?: else)?|(?:that (?:was|wasn t|was not) |not )(?:meant )?(?:for|to) (?:you|someone else))(?: sorry)?$"#)
     }
     static func plainSend(_ cmd:String)->Bool {
         matches(cmd,#"^(?:(?:yes|ok|okay) )?send(?: it| this| that| the message| the email)?(?: now)?(?: please)?$"#)

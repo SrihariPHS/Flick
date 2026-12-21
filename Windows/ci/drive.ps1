@@ -477,6 +477,37 @@ Check (LogHas 'approval remembered: allow|send|notepad' 20) 'the next send in No
 Check (LogHas 'task finished' 20) 'the remembered send finishes'
 Check (LogLacks 'approval asked') 'the remembered send asks nothing'
 
+# ------------------------------------------------------------------ drawing is measured, not assumed
+$canvas = Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', (Join-Path $PSScriptRoot 'canvas.ps1') -PassThru
+Start-Sleep -Seconds 4
+Composer
+[In]::Type('drawing fixture')
+Mark
+[In]::Chord([uint16[]]@(0x0D))
+for ($i = 0; $i -lt 3; $i++) { if (Hit 'pill' 'Allow' 3 $script:pressed) { Press 'pill' 'Allow' $script:pressed | Out-Null } }
+Check (LogHas 'task finished: reported' 30) 'strokes that drew and one that drew nothing are told apart'
+Shot '07b-drawing'
+Stop-Process -Id $canvas.Id -Force -ErrorAction SilentlyContinue
+
+# ------------------------------------------------------------------ search, and a spent allowance
+Composer
+[In]::Type('look up a quiet walk')
+Mark
+[In]::Chord([uint16[]]@(0x0D))
+Check (LogHas 'task finished: answer' 20) 'a searched answer is an answer'
+Shot '07c-searched-answer'
+Composer
+[In]::Type('use up the allowance')
+Mark
+[In]::Chord([uint16[]]@(0x0D))
+Check (LogHas 'allowance spent; request kept' 20) 'a spent allowance keeps the request'
+Start-Sleep -Milliseconds 500
+Shot '07d-allowance-spent'
+Check ($null -ne (Hit 'pill' 'Resume' 5)) 'the kept request can be resumed'
+Mark
+Check (Press 'pill' 'Resume') 'Resume can be pressed'
+Check (LogHas 'allowance spent; request kept' 20) 'resuming tries the kept request again'
+
 # ------------------------------------------------------------------ Stop and pause
 Composer
 [In]::Type('count slowly')
@@ -536,6 +567,19 @@ Start-Sleep -Seconds 2
 Check ((LogLacks 'speech: request') -and (LogLacks 'approval asked')) 'the late transcript starts nothing'
 Check ($null -eq (Get-Process notepad -ErrorAction SilentlyContinue)) 'the late "open notepad" opened nothing'
 Shot '12-call-ended-dark'
+
+# Half a sentence waits for the rest. Words said to someone else end without a reply.
+$flick = Start-Flick ($base + @{ FLICK_THEME = 'dark'; FLICK_TEST_TRANSCRIPT = 'look up the|quiet walk near here|I was talking to someone else|yeah ben'; FLICK_TEST_GAP = '3000' })
+[In]::Chord([uint16[]]@(0x1B))
+Mark
+CallKey
+Check (LogHas 'speech: unfinished' 20) 'half a sentence waits'
+Check (LogHas 'task finished: answer' 20) 'the rest of the sentence completes the request'
+Check (LogHas 'speech ignored' 20) 'an aside is not a request'
+Check (LogHas 'task finished: ignored' 20) 'words for someone else end quietly'
+Start-Sleep -Milliseconds 500
+Shot '12b-ignored-dark'
+Press 'pill' 'EndCall' | Out-Null
 
 # A spoken "allow" that arrives after hang-up must not approve the waiting step.
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark'; FLICK_TEST_TRANSCRIPT = 'send it'; FLICK_TEST_LATE = 'allow' })
