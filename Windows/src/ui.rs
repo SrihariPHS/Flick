@@ -22,7 +22,7 @@ pub enum Act {
     Discard,
     Stop,
     Dismiss,
-    FullComposer,
+    FullComposer, Background, CloseInline,
     Composer,
     Pin,
     Collapse,

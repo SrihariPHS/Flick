@@ -47,7 +47,9 @@ pub struct Field {
 }
 
 fn placeholder(st: &State) -> &'static str {
-    if st.busy {
+    if st.background_next { "Name the app and task…" }
+    else if st.compact && !st.busy { "Ask Flick…" }
+    else if st.busy {
         "Add context or redirect…"
     } else if st.listening {
         "Listening… pause to send"
@@ -60,10 +62,10 @@ pub fn composer(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, fi
     let s = p.s;
     let st = l.st;
     let th = l.th;
-    let w = WIDTH * s;
-    let pad_x = 18.0 * s;
+    let w = if st.compact {360.*s} else {WIDTH*s};
+    let pad_x = if st.compact {10.*s} else {18.*s};
     let inner = w - pad_x * 2.0;
-    let mut y = oy + 15.0 * s;
+    let mut y = oy + if st.compact {6.*s} else {15.*s};
 
     let button = |hits: &mut Vec<Hit>, r: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F, act: Act, tip: &str, enabled: bool, g: char, size: f32| {
         if l.hover == Some(act) && enabled {
@@ -78,11 +80,13 @@ pub fn composer(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, fi
     };
 
     // The grip along the top edge moves the box. Double-click puts it back.
+    if !st.compact {
     let grip = rect(ox + w / 2.0 - 18.0 * s, oy + 5.0 * s, 36.0 * s, 4.0 * s);
     p.fill_round(grip, 2.0 * s, th.text.alpha(if l.hover == Some(Act::Grip) { 0.32 } else { 0.16 }));
     hits.push(Hit { act: Act::Grip, r: rect(ox + 40.0 * s, oy, w - 80.0 * s, 13.0 * s), tip: "Drag to move · Double-click to reset".into(), enabled: true });
 
     // The last request and its answer.
+    }
     if (st.setup || st.panel != 0) && !st.compact {
         return crate::panel::draw(p,l,ox,oy,hits);
     }
@@ -115,7 +119,7 @@ pub fn composer(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, fi
     }
 
     // Paused, queued or a hint.
-    if st.paused || !st.queue.is_empty() {
+    if !st.compact && (st.paused || !st.queue.is_empty()) {
         let mut x = ox + pad_x;
         let small = |hits: &mut Vec<Hit>, x: &mut f32, label: &str, act: Act, enabled: bool| {
             let tw = p.measure(label, text_font(), 12.0, DWRITE_FONT_WEIGHT_MEDIUM) + 16.0 * s;
@@ -143,19 +147,20 @@ pub fn composer(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, fi
     }
 
     // The main row: context, the field, task and call controls, send.
-    let line = 19.0 * 1.33 * s;
-    let mut right = ox + w - pad_x;
+    let font=if st.compact {15.}else{19.};
+    let line = font * 1.33 * s;
+    let mut right = ox + w - pad_x - if st.compact {30.*s} else {0.};
     let send_r = rect(right - 34.0 * s, 0.0, 34.0 * s, 34.0 * s);
     right -= 34.0 * s + 12.0 * s;
-    let mic_w = if st.call { 29.0 + 6.0 + 26.0 + 6.0 + 36.0 } else { 26.0 };
+    let mic_w = if st.compact {-12.} else if st.call { 29.0 + 6.0 + 26.0 + 6.0 + 36.0 } else { 26.0 };
     right -= mic_w * s + 12.0 * s;
     let mic_x = right + 12.0 * s;
-    let busy_w = if st.busy { (20.0 + 12.0 + 24.0 + 12.0) * s } else { 0.0 };
+    let busy_w = if st.busy && !st.compact { (20.0 + 12.0 + 24.0 + 12.0) * s } else { 0.0 };
     right -= busy_w;
-    let fx = ox + pad_x + 25.0 * s + 12.0 * s;
+    let fx = ox + pad_x + if st.compact && !st.busy {67.*s}else{37.*s};
     let fw = right - fx;
     let text = l.ed.string();
-    let lay = p.layout(if text.is_empty() { " " } else { &text }, text_font(), 19.0, DWRITE_FONT_WEIGHT_NORMAL, fw, 0, false);
+    let lay = p.layout(if text.is_empty() { " " } else { &text }, text_font(), font, DWRITE_FONT_WEIGHT_NORMAL, fw, 0, false);
     let content_h = lay.as_ref().map(|t| Painter::text_size(t).1).unwrap_or(line).max(line);
     let fh = content_h.min(line * 4.0 + 1.0);
     let row_h = fh.max(34.0 * s);
@@ -169,6 +174,15 @@ pub fn composer(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, fi
     field.content_h = content_h;
 
     let clip_r = rect(ox + pad_x, cy - 16.0 * s, 25.0 * s, 32.0 * s);
+    if st.compact {
+        button(hits,clip_r,Act::FullComposer,"Open full composer",true,G_EXPAND,14.);
+        if !st.busy {
+            let bg=rect(ox+pad_x+30.*s,cy-14.*s,28.*s,28.*s);
+            if st.background_next {p.fill_round(bg,14.*s,th.signal.alpha(0.22));}
+            button(hits,bg,Act::Background,"Run this request in the background",true,'\u{E8A7}',15.);
+        }
+        button(hits,rect(ox+w-pad_x-26.*s,cy-15.*s,26.*s,30.*s),Act::CloseInline,"Keep draft and collapse",true,G_CLOSE,13.);
+    } else {
     if l.hover == Some(Act::Clip) {
         p.fill_round(clip_r, 8.0 * s, th.hover);
     }
@@ -176,6 +190,7 @@ pub fn composer(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, fi
     p.glyph(if st.busy { G_ADD } else { G_ATTACH }, 20.0, clip_r, th.text.alpha(if th.dark { 0.75 } else { 0.6 }));
     hits.push(Hit { act: Act::Clip, r: clip_r, tip: "Add context".into(), enabled: !st.pending });
 
+    }
     hits.push(Hit { act: Act::Field, r: rect(fx - 4.0 * s, y, fw + 8.0 * s, row_h), tip: String::new(), enabled: true });
     if let Some(dc) = p.dc {
         unsafe {
@@ -183,7 +198,7 @@ pub fn composer(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, fi
         }
         let top = fy - l.scroll;
         if text.is_empty() {
-            p.text(placeholder(st), text_font(), 19.0, DWRITE_FONT_WEIGHT_NORMAL, rect(fx, fy, fw, line), th.secondary.alpha(0.85), Align::Left);
+            p.text(placeholder(st), text_font(), font, DWRITE_FONT_WEIGHT_NORMAL, rect(fx, fy, fw, line), th.secondary.alpha(0.85), Align::Left);
         }
         if let Some(t) = &lay {
             let (a, b) = l.ed.selection();
@@ -216,7 +231,7 @@ pub fn composer(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, fi
     field.layout = lay;
 
     let mut x = right + 12.0 * s;
-    if st.busy {
+    if st.busy && !st.compact {
         let r = rect(x, cy - 15.0 * s, 20.0 * s, 30.0 * s);
         button(hits, r, Act::Pause, "Pause task", true, ' ', 13.0);
         crate::icons::pause(p, x + 10.0 * s, cy, if l.pressed == Some(Act::Pause) { th.text.alpha(0.68) } else { th.text });
@@ -225,16 +240,16 @@ pub fn composer(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, fi
         crate::icons::stop(p, x + 12.0 * s, cy, 10.0, if l.pressed == Some(Act::Stop) { th.text.alpha(0.68) } else { th.text });
     }
     let mut mx = mic_x;
-    if st.call {
+    if !st.compact && st.call {
         let look = crate::pill::Look { st, th, hover: l.hover, pressed: l.pressed, focus: l.focus, reply_pinned: false, now: 0.0 };
         crate::pill::call_buttons_at(p, &look, &mut mx, cy, hits);
-    } else {
+    } else if !st.compact {
         button(hits, rect(mx, cy - 17.0 * s, 26.0 * s, 34.0 * s), Act::Talk, "Talk hands-free · Ctrl+Alt+. · Pause to send", st.ready && !st.busy, G_MIC, 18.0);
     }
     let send_r = rect(send_r.left, cy - 17.0 * s, 34.0 * s, 34.0 * s);
     let can = st.can_submit();
-    let fill = if l.hover == Some(Act::Send) && can { th.accent.mix(Rgba(1.0, 1.0, 1.0, 1.0), 0.12) } else { th.accent };
-    p.fill_circle((send_r.left + send_r.right) / 2.0, cy, 17.0 * s, fill.alpha(if can { if l.pressed == Some(Act::Send) { 0.75 } else { 1.0 } } else { 0.42 }));
+    let fill = if st.compact {th.blue} else if l.hover == Some(Act::Send) && can { th.accent.mix(Rgba(1.0, 1.0, 1.0, 1.0), 0.12) } else { th.accent };
+    p.fill_circle((send_r.left + send_r.right) / 2.0, cy, if st.compact {13.*s} else {17.0*s}, fill.alpha(if can { if l.pressed == Some(Act::Send) { 0.75 } else { 1.0 } } else { 0.42 }));
     // `arrow.up` at 17 points, semibold, white.
     let (ax, ay) = ((send_r.left + send_r.right) / 2.0, cy);
     p.path(None, Some((Rgba(1.0, 1.0, 1.0, if can { 1.0 } else { 0.8 }), 2.1 * s)), |g| unsafe {
@@ -253,7 +268,7 @@ pub fn composer(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, fi
     hits.push(Hit { act: Act::Send, r: send_r, tip: if st.busy { "Add to current task".into() } else { "Send · Enter".into() }, enabled: can });
     y += row_h + 12.0 * s;
 
-    if st.compact { return (w, y - oy + 3.0*s); }
+    if st.compact { return (w, y - oy - 6.0*s); }
     // The footer: what's in front, the status, and the engine.
     let fy2 = y;
     let mut x = ox + pad_x + 4.0 * s;

@@ -37,6 +37,8 @@ pub struct State {
     #[cfg(windows)]
     pub changed: Option<crate::ui::Act>,
     pub compact: bool,
+    pub background_next: bool,
+    pub old_page: u8,
     pub hint: String,
     pub outcome: String,
     pub mic_warning: String,

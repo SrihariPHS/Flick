@@ -5,8 +5,16 @@ Acrylic-style backdrop blur. One self-installing exe of a few MB, with no runtim
 
 ## Install
 
-1. Download `Flick-Windows-x64.exe` (most PCs) or `Flick-Windows-arm64.exe` (Snapdragon and
-   other Arm PCs) from the release.
+For Windows x64, paste this into PowerShell. The script checks the downloaded exe against
+the release SHA-256 before launching setup and checks the installed copy again.
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-2/Windows/Install.ps1)))
+```
+
+You can also install from the release.
+
+1. Download the [x64 app](https://github.com/SrihariPHS/Flick/releases/download/windows-native-2/Flick-Windows-x64.exe).
 2. Run it. Flick installs for you only, in `%LOCALAPPDATA%\Programs\Flick`, with no
    administrator rights. It adds a Start menu entry, an entry in Settings → Apps →
    Installed apps, and a start at sign-in (you can turn that off in Flick's menu).
@@ -28,12 +36,36 @@ A matching checksum proves the file is the one on GitHub. It doesn't prove who b
 - **Ctrl+Alt+.** starts or ends a call.
 - Flick lives in the notification area. Its menu has the settings, Nook access and Quit.
 
-For tasks, install the [Codex CLI](https://github.com/openai/codex) and sign in. Flick finds
+On first launch, choose **Get Codex** to install the [Codex CLI](https://github.com/openai/codex)
+through WinGet, then **Sign in** and finish in your browser. You can also install it separately.
+If you have already installed and signed in to the native Claude CLI, you can choose it in
+**Settings → Agent → Model**. Flick finds
 `codex.exe` on your PATH, in npm's global folder or in WinGet's links.
 
 Calls use Windows' online speech recognition. Turn on **Settings → Privacy & security →
 Speech → Online speech recognition** and allow microphone access for desktop apps. Flick
 opens the right page if either is off.
+
+## Voice filter
+
+Optional on x64. Run this in PowerShell, then open **Settings → Voice → Learn voice**
+and speak for seven seconds. Use **Forget** there to delete your profile.
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-2/Windows/VoicePack.ps1)))
+```
+
+This downloads a pinned sherpa-onnx runtime and CAMPPlus model. The speaker profile
+stays in `%LOCALAPPDATA%\Flick\Voice`. Matching can make mistakes. It cannot verify
+identity. Windows still sends call audio to Microsoft for transcription.
+
+## While you work
+
+- Click the pill to type. The overlapping windows button limits the next request to
+  background actions. Name an open app, or type “In the background, …” in the full composer.
+- Say “Remember that …” to save a preference. Open the library to review or forget notes.
+- Try “What is this button?” while pointing at a control, or “Show my cursor”.
+- Use **Settings → General → Set up Flick** to reopen the welcome screen.
 
 ## What Flick can do on your PC
 

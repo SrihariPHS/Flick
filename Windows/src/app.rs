@@ -495,6 +495,8 @@ impl App {
         self.ed.set("");
         self.st.draft.clear();
         if self.st.setup { self.finish_setup(); }
+        let text=if self.st.background_next && !self.st.busy {format!("In the background, {text}")} else {text};
+        self.st.background_next=false;
         if self.st.compact { self.hide_composer(); }
         self.dispatch(text, false);
     }
@@ -685,7 +687,7 @@ impl App {
         st.last_operation.clear();
         st.hint.clear();
         st.started = now();
-        let before = crate::desktop::glance(self.front);
+        let before = if crate::shortcuts::background(&text) { String::new() } else {crate::desktop::glance(self.front)};
         let req = Request {
             background: crate::shortcuts::background(&text),
             text,
@@ -1430,6 +1432,7 @@ impl App {
         }
         self.composer_shown = false;
         self.st.compact = false;
+        self.st.background_next=false;
         self.st.panel = 0;
         self.comp.shown = false;
         if let Some(l) = &self.comp.layer {
@@ -1462,7 +1465,7 @@ impl App {
         let cy = (wa.top + wa.bottom) / 2;
         if self.st.setup || self.st.panel != 0 { return (cx-w/2, cy-h/2); }
         if self.st.compact {
-            return (cx - w / 2, wa.top - (12.0 * s) as i32);
+            return (cx - w / 2, wa.top - (16.0 * s) as i32);
         }
         let (dx, dy) = self.settings.composer_at.iter().find(|(k, _, _)| *k == key).map(|(_, x, y)| (*x, *y)).unwrap_or((0, (155.0 * s) as i32));
         let bottom = cy + dy;
@@ -1512,7 +1515,7 @@ impl App {
         let mut field = Field::default();
         let (sw, sh) = composer::composer(&measure, &look, 0.0, 0.0, &mut hits, &mut field);
         let margin = (32.0 * s) as i32;
-        let radius = composer::RADIUS * s;
+        let radius = if self.st.compact { (sh/2.).min(23.*s) } else {composer::RADIUS * s};
         let Some(layer) = self.comp.layer.as_mut() else { return };
         let old = (layer.w, layer.h);
         let _ = layer.shape(&self.gfx, &self.theme, sw.ceil() as i32, sh.ceil() as i32, radius, margin, false);
@@ -1540,7 +1543,7 @@ impl App {
             // The box grows upward from its bottom edge.
             let r = self.comp.rect();
             let wa = self.work_area();
-            let y = if self.st.panel != 0 || self.st.setup { (wa.top+wa.bottom-h)/2 } else { r.bottom-h };
+            let y = if self.st.compact {r.top} else if self.st.panel != 0 || self.st.setup { (wa.top+wa.bottom-h)/2 } else { r.bottom-h };
             self.comp.place(r.left, y.max(wa.top-16).min((wa.bottom-h+16).max(wa.top-16)), w, h, false);
             self.dump_hits();
         }
@@ -1968,7 +1971,12 @@ impl App {
                 self.st.unread = false;
                 self.dismiss_pill();
             }
-            Act::FullComposer => self.show_composer(),
+            Act::CloseInline => self.hide_composer(),
+            Act::Background => {self.st.background_next=!self.st.background_next;self.blink();}
+            Act::FullComposer => {
+                self.st.compact=false;
+                self.show_composer();
+            }
             Act::Composer => {
                 self.st.compact = !from_composer && self.st.access.is_none() && !self.st.setup;
                 self.show_composer();
@@ -2031,18 +2039,19 @@ impl App {
             }
             Act::Send => self.submit(),
             Act::Engine | Act::Page(_) => {
+                self.st.old_page=self.st.panel;
                 self.st.panel = if let Act::Page(i)=a {i} else {1};
                 self.animate_panel(None);
             }
             Act::Back => { self.st.panel=0; self.animate_panel(None); self.blink(); }
             Act::Option(id) => {
+                self.animate_panel(Some(a));
                 if id <= 6 { self.call_choice(id); }
                 else if id==201 && self.st.fast {self.engine_choice(200);}
                 else {
                     if matches!(id,904|907|908) {self.st.panel=0;}
                     self.engine_choice(id);
                 }
-                self.animate_panel(Some(a));
             }
             Act::Room => {
                 let id=self.popup(self.comp.hwnd,&[(1,"Quiet".into(),self.st.room=="quiet",true),(2,"Normal".into(),self.st.room=="normal",true),(3,"Noisy".into(),self.st.room=="noisy",true)]);

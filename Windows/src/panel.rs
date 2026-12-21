@@ -35,7 +35,11 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         hits.push(Hit {
             act: a,
             r: area,
-            tip: title.into(),
+            tip: if matches!(a, Act::Back | Act::ForgetNote(_)) {
+                title.into()
+            } else {
+                String::new()
+            },
             enabled,
         });
     };
@@ -301,20 +305,24 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
     hot(Act::Back, "Back to Flick", 438., 20., 36., 36., 18., true);
     p.glyph(G_CLOSE, 14., r(438., 20., 36., 36.), ink);
     p.fill_round(r(24., 70., 452., 40.), 20. * s, ink.alpha(0.06));
+    let index = (page - 1) as f32;
+    let old = if (1..=3).contains(&st.old_page) && st.changed.is_none() {
+        (st.old_page - 1) as f32
+    } else {
+        index
+    };
+    p.fill_round(
+        r(27. + 149. * (old + (index - old) * t), 73., 148., 34.),
+        17. * s,
+        if th.dark {
+            ink.alpha(0.13)
+        } else {
+            white.alpha(0.92)
+        },
+    );
     for (i, title) in ["General", "Voice", "Agent"].iter().enumerate() {
         let x = 27. + i as f32 * 149.;
         let selected = page == i as u8 + 1;
-        if selected {
-            p.fill_round(
-                r(x, 73., 148., 34.),
-                17. * s,
-                if th.dark {
-                    ink.alpha(0.13)
-                } else {
-                    white.alpha(0.92)
-                },
-            );
-        }
         hot(Act::Page(i as u8 + 1), title, x, 73., 148., 34., 17., true);
         label(
             title,
@@ -328,6 +336,11 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             center,
         );
     }
+    let model = if st.model.is_empty() {
+        "Codex".into()
+    } else {
+        crate::settings::short_name(&st.model)
+    };
     let prefs = l.settings;
     let values = match page {
         2 => vec![
@@ -336,7 +349,11 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 "Room",
                 "Adjust how closely Flick listens",
                 None,
-                st.room.as_str(),
+                match st.room.as_str() {
+                    "quiet" => "Quiet",
+                    "noisy" => "Noisy",
+                    _ => "Normal",
+                },
                 true,
             ),
             (
@@ -378,7 +395,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 "Model",
                 "Choose a provider and model",
                 None,
-                "Choose",
+                model.as_str(),
                 !st.busy && !st.call,
             ),
             (

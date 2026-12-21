@@ -6,14 +6,18 @@ pub fn navigation(s: &str) -> Option<&'static str> {
             .to_ascii_lowercase()
             .as_str()
         {
+            "go back" | "previous page" => "alt+left",
+            "go forward" | "next page" => "alt+right",
+            "refresh this page" | "reload this page" => "ctrl+r",
+            "reopen last tab" | "reopen the last tab" => "ctrl+shift+t",
             "scroll down" | "page down" => "pagedown",
             "scroll up" | "page up" => "pageup",
-            "scroll to the top" => "ctrl+home",
-            "scroll to the bottom" => "ctrl+end",
+            "go to the top" | "scroll to the top" => "ctrl+home",
+            "go to the bottom" | "scroll to the bottom" => "ctrl+end",
             "zoom in" => "ctrl+plus",
             "zoom out" => "ctrl+minus",
-            "reset zoom" => "ctrl+0",
-            "next tab" => "ctrl+tab",
+            "actual size" | "reset zoom" => "ctrl+0",
+            "go to the next tab" | "next tab" => "ctrl+tab",
             "previous tab" => "ctrl+shift+tab",
             "find on this page" | "find on page" => "ctrl+f",
             _ => return None,

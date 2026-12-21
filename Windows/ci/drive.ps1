@@ -333,7 +333,18 @@ Shot '01c-settings-dark'
 $toggle = Hit 'composer' 'Option(402)' 3
 if ($toggle) {
     [In]::Click($toggle.x,$toggle.y)
-    foreach ($frame in 0..6) { Shot "motion-$frame" 0 }
+    $frames = foreach ($frame in 0..8) {
+        $bmp = New-Object System.Drawing.Bitmap 100,64
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $g.CopyFromScreen(($toggle.x+143), ($toggle.y-32), 0, 0, $bmp.Size)
+        $g.Dispose()
+        $bmp
+        Start-Sleep -Milliseconds 25
+    }
+    for ($i=0; $i -lt $frames.Count; $i++) {
+        $frames[$i].Save((Join-Path $Out "motion-$i.png"),[System.Drawing.Imaging.ImageFormat]::Png)
+        $frames[$i].Dispose()
+    }
     Start-Sleep -Milliseconds 300
     Check (Press 'composer' 'Option(402)') 'restore move-aside preference'
 } else { Check $false 'move-aside switch is available' }
@@ -421,6 +432,10 @@ Check (Press 'pill' 'Pause') 'Pause can be pressed'
 Check (LogHas 'task finished: stopped' 15) 'Pause stops the turn'
 Start-Sleep -Milliseconds 500
 Shot '09-paused-dark'
+Check (Press 'pill' 'Composer') 'type directly in the paused pill'
+Check (Press 'composer' 'Background') 'select background mode for the next request'
+Shot '09b-inline'
+Check (Press 'composer' 'CloseInline') 'collapse the inline field without submitting'
 
 # ------------------------------------------------------------------ idle
 Start-Sleep -Seconds 6
