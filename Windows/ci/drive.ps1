@@ -339,13 +339,12 @@ Check (Press 'composer' 'Engine') 'open settings'
 Shot '01c-settings-dark'
 $toggle = Hit 'composer' 'Option(402)' 3
 if ($toggle) {
+    $frames = foreach ($frame in 0..8) { New-Object System.Drawing.Bitmap 100,64 }
     [In]::Click($toggle.x,$toggle.y)
-    $frames = foreach ($frame in 0..8) {
-        $bmp = New-Object System.Drawing.Bitmap 100,64
+    foreach ($bmp in $frames) {
         $g = [System.Drawing.Graphics]::FromImage($bmp)
         $g.CopyFromScreen(($toggle.x+143), ($toggle.y-32), 0, 0, $bmp.Size)
         $g.Dispose()
-        $bmp
         Start-Sleep -Milliseconds 25
     }
     for ($i=0; $i -lt $frames.Count; $i++) {

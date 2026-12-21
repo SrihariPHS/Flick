@@ -97,7 +97,16 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         );
         let connected = st.ready;
         let missing = l.missing;
-        let detail = if connected {
+        let claude = st.model.starts_with("claude-");
+        let detail = if l.connecting {
+            if missing {
+                "Installing with Windows Package Manager…"
+            } else {
+                "Finish signing in through your browser"
+            }
+        } else if claude && !connected {
+            "Claude unavailable. Switch to Codex."
+        } else if connected {
             "Ready to try a question"
         } else if missing {
             "Install with Windows Package Manager"
@@ -108,9 +117,13 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             (
                 Act::SetupAgent,
                 '\u{E77B}',
-                "Codex",
+                if claude { "Claude" } else { "Codex" },
                 detail,
-                if connected {
+                if l.connecting {
+                    "Working…"
+                } else if claude && !connected {
+                    "Switch"
+                } else if connected {
                     "Try it"
                 } else if missing {
                     "Get Codex"
@@ -145,7 +158,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         .enumerate()
         {
             let y = 172. + i as f32 * 60. + dy;
-            hot(a, title, 19., y, 462., 58., 14., true);
+            hot(a, title, 19., y, 462., 58., 14., i != 0 || !l.connecting);
             if i == 2 {
                 for j in 0..5 {
                     let h = [6., 14., 22., 12., 6.][j];
@@ -177,7 +190,11 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 );
             }
         }
-        let note = if !st.hint.is_empty() && !st.hint.starts_with("Install") && !connected {
+        let note = if !l.connecting
+            && !st.hint.is_empty()
+            && !st.hint.starts_with("Install")
+            && !connected
+        {
             st.hint.as_str()
         } else {
             l.shortcut

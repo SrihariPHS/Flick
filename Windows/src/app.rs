@@ -779,7 +779,8 @@ impl App {
         }
         if !self.st.ready {
             self.connect();
-            self.st.hint = "Codex is still connecting. Try the call again in a moment.".into();
+            if self.agent.is_none(){self.st.setup=true;}
+            else {self.st.hint = "Waiting for your agent. Try the call again in a moment.".into();}
             self.show_composer();
             return;
         }
@@ -1527,7 +1528,7 @@ impl App {
             else if crate::speaker::profile().exists() { (908,"Forget") }
             else if crate::speaker::installed() { (907,"Learn voice") } else { (909,"Get pack") };
         let shortcut=format!("{}    ·    {}",if !self.hotkeys.0 {"Type from the tray"} else if self.fallback {"Ctrl+Alt+F to type"} else {"Ctrl+Alt+→ to type"},if self.hotkeys.1 {"Ctrl+Alt+. to talk"} else {"Start calls from the tray"});
-        let look = composer::Look { st: &self.st, settings:&self.settings, missing:self.agent.is_none(), training:self.training, voice_action,voice_title,shortcut:&shortcut, th: &self.theme, ed: &self.ed, hover: self.comp.hover, pressed: self.comp.pressed, focus: self.comp.focused(),
+        let look = composer::Look { st: &self.st, settings:&self.settings, missing:self.agent.is_none(), connecting:self.connecting, training:self.training, voice_action,voice_title,shortcut:&shortcut, th: &self.theme, ed: &self.ed, hover: self.comp.hover, pressed: self.comp.pressed, focus: self.comp.focused(),
             caret_on: self.caret_on, active, scroll: self.scroll, answer_scroll: self.answer_scroll };
         let measure = Painter { dc: None, dw: &dw, s };
         let mut hits = vec![];
@@ -2057,6 +2058,9 @@ impl App {
                 if self.st.ready {
                     if self.ed.text.is_empty(){self.ed.set("What can you help me do on Windows?");}
                     self.finish_setup();
+                } else if self.st.model.starts_with("claude-") {
+                    self.st.model.clear();
+                    self.save_engine();
                 } else if let Some(exe) = crate::codex::find() {
                     self.connecting=true;
                     self.st.hint = "Codex will open your browser. Finish signing in there.".into();

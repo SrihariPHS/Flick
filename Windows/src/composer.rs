@@ -16,6 +16,7 @@ pub struct Look<'a> {
     pub st: &'a State,
     pub settings: &'a crate::settings::Settings,
     pub missing: bool,
+    pub connecting: bool,
     pub training: bool,
     pub voice_title: &'a str,
     pub voice_action: u32,
@@ -179,7 +180,7 @@ pub fn composer(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, fi
         if !st.busy {
             let bg=rect(ox+pad_x+30.*s,cy-14.*s,28.*s,28.*s);
             if st.background_next {p.fill_round(bg,14.*s,th.signal.alpha(0.22));}
-            button(hits,bg,Act::Background,"Run this request in the background",true,'\u{E8A7}',15.);
+            button(hits,bg,Act::Background,"Run this request in the background",true,'\u{E8C8}',15.);
         }
         button(hits,rect(ox+w-pad_x-26.*s,cy-15.*s,26.*s,30.*s),Act::CloseInline,"Keep draft and collapse",true,G_CLOSE,13.);
     } else {
