@@ -339,16 +339,24 @@ pub fn click_at(x: i32, y: i32) {
 fn wheel_at(x: i32, y: i32, dy: i32) {
     send(&[mouse_to(x, y), button(MOUSEEVENTF_WHEEL, -dy * 120 / 40)]);
 }
-fn drag(points: &[(i32, i32)]) {
-    if points.len() < 2 {
-        return;
+fn drag(target: HWND, points: &[(i32, i32)]) -> Result<(), String> {
+    let inside = |&(x, y): &(i32, i32)| unsafe {
+        GetForegroundWindow() == target && GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) == target
+    };
+    if !(2..=256).contains(&points.len()) || !points.iter().all(inside) {
+        return Err("Keep the stroke inside the visible target window, with 2 to 256 points.".into());
     }
     send(&[mouse_to(points[0].0, points[0].1), button(MOUSEEVENTF_LEFTDOWN, 0)]);
     for p in &points[1..] {
         std::thread::sleep(Duration::from_millis(12));
+        if !inside(p) {
+            send(&[button(MOUSEEVENTF_LEFTUP, 0)]);
+            return Err("The drawing surface changed. Stopped mid-stroke.".into());
+        }
         send(&[mouse_to(p.0, p.1)]);
     }
     send(&[button(MOUSEEVENTF_LEFTUP, 0)]);
+    Ok(())
 }
 
 // ------------------------------------------------------------------------------- UI Automation
@@ -901,7 +909,8 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
             }
             if let Some(Value::Array(pts)) = step.get("drag") {
                 let points: Vec<(i32, i32)> = pts.iter().filter_map(|p| Some((p.get(0)?.as_f64()? as i32, p.get(1)?.as_f64()? as i32))).collect();
-                drag(&points);
+                if points.len() != pts.len() { return Err("Malformed stroke".into()); }
+                drag(w.hwnd, &points)?;
                 return Ok(format!("dragged through {} points", points.len()));
             }
             if step.get("focus").is_some() {

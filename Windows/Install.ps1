@@ -1,7 +1,17 @@
 # Install the published native build for the current Windows account.
 [CmdletBinding()]
-param()
+param([switch]$NoLaunch, [switch]$Uninstall)
 $ErrorActionPreference = 'Stop'
+if (-not [Environment]::Is64BitOperatingSystem) { throw 'Flick requires 64-bit Windows.' }
+$installed = Join-Path $env:LOCALAPPDATA 'Programs\Flick\Flick.exe'
+if ($Uninstall) {
+    if (Test-Path -LiteralPath $installed) {
+        $p = Start-Process -FilePath $installed -ArgumentList '--uninstall' -PassThru
+        $p.WaitForExit()
+        if ($p.ExitCode -gt 1) { throw "Could not uninstall Flick ($($p.ExitCode))." }
+    } else { Write-Host 'Flick is not installed for this account.' }
+    return
+}
 $base = 'https://github.com/SrihariPHS/Flick/releases/download/windows-native-2'
 $file = 'Flick-Windows-x64.exe'
 $dir = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()))
@@ -15,10 +25,16 @@ try {
         $Matches[1] -ne (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash) {
         throw 'Flick could not be verified. Nothing was installed.'
     }
-    $process = Start-Process -FilePath $exe -ArgumentList '--quiet' -PassThru
-    $process.WaitForExit()
+    $expected = $Matches[1]
+    $previous = $env:FLICK_NO_LAUNCH
+    if ($NoLaunch) { $env:FLICK_NO_LAUNCH = '1' }
+    try {
+        $process = Start-Process -FilePath $exe -ArgumentList '--quiet' -PassThru
+        $process.WaitForExit()
+    } finally { $env:FLICK_NO_LAUNCH = $previous }
     if ($process.ExitCode -ne 0) { throw "Flick setup failed ($($process.ExitCode))." }
+    if ((Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash -ne $expected) { throw 'The installed copy could not be verified.' }
     Write-Host 'Installed. Open Flick from Start or press Ctrl+Alt+Right.'
 } finally {
-    Remove-Item -LiteralPath $dir.FullName -Recurse -Force
+    Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue
 }

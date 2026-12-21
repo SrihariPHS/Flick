@@ -163,7 +163,7 @@ fn explain(e: &windows::core::Error) -> (String, Option<&'static str>) {
     }
 }
 
-fn prepare(session: u64, recognizer: &SpeechRecognizer, ended: Sender<Msg>) -> windows::core::Result<SpeechContinuousRecognitionSession> {
+fn prepare(check: Option<crate::speaker::Check>, session: u64, recognizer: &SpeechRecognizer, ended: Sender<Msg>) -> windows::core::Result<SpeechContinuousRecognitionSession> {
     let topic = SpeechRecognitionTopicConstraint::Create(SpeechRecognitionScenario::Dictation, &HSTRING::from("dictation"))?;
     recognizer.Constraints()?.Append(&topic)?;
     let compiled = recognizer.CompileConstraintsAsync()?.get()?;
@@ -189,7 +189,7 @@ fn prepare(session: u64, recognizer: &SpeechRecognizer, ended: Sender<Msg>) -> w
             if let Ok(r) = a.Result() {
                 let rejected = r.Confidence().map(|c| c == SpeechRecognitionConfidence::Rejected).unwrap_or(false);
                 let text = r.Text().map(|t| t.to_string()).unwrap_or_default();
-                emit(session, Event::Heard(if rejected { String::new() } else { text }));
+                emit(session, Event::Heard(if rejected || check.as_ref().is_some_and(|c| !c.accept()) { String::new() } else { text }));
             }
         }
         Ok(())
@@ -217,7 +217,12 @@ fn listen(session: u64, rx: Receiver<Msg>, ended: Sender<Msg>) {
         Ok(r) => r,
         Err(e) => return fail(e),
     };
-    let rs = match prepare(session, &recognizer, ended).and_then(|rs| rs.StartAsync()?.get().map(|_| rs)) {
+    let capture = crate::speaker::start(session);
+    if capture.is_none() && crate::speaker::profile().exists() {
+        emit(session, Event::Problem("Voice filtering is unavailable. Check your microphone or forget your voice profile.".into(), true));
+        return;
+    }
+    let rs = match prepare(capture.as_ref().map(|(_, c)| c.clone()), session, &recognizer, ended).and_then(|rs| rs.StartAsync()?.get().map(|_| rs)) {
         Ok(rs) => rs,
         Err(e) => {
             let _ = recognizer.Close();

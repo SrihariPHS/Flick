@@ -5,6 +5,8 @@ use windows::Win32::Foundation::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 thread_local! { static NOTE: Cell<HWND> = Cell::new(HWND::default()); }
 
+pub fn visible() -> bool { !NOTE.get().is_invalid() }
+
 pub fn dismiss() {
     let h = NOTE.replace(HWND::default());
     if !h.is_invalid() {

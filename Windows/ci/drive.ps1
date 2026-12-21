@@ -266,6 +266,33 @@ Check ($version -match '^Flick \d+\.\d+\.\d+$') "the installed copy runs ($versi
 $sizeMB = [math]::Round((Get-Item $installed).Length / 1MB, 2)
 $results.Add("INFO exe size $sizeMB MB")
 
+# Test the release script unchanged, substituting only the HTTP transport.
+if ($Exe.EndsWith('x64.exe')) {
+    & {
+        $candidate = $Exe
+        $script:badHash = $true
+        function Invoke-WebRequest([string]$Uri, [switch]$UseBasicParsing, [string]$OutFile) {
+            if ($Uri.EndsWith('.sha256')) {
+                if ($script:badHash) { ('0' * 64 + '  Flick-Windows-x64.exe') | Set-Content $OutFile }
+                else { Copy-Item "$candidate.sha256" $OutFile }
+            } elseif ($Uri.EndsWith('Flick-Windows-x64.exe')) { Copy-Item $candidate $OutFile }
+            else { throw "Unexpected installer URL $Uri" }
+        }
+        $rejected = $false
+        try { & "$PSScriptRoot/../Install.ps1" -NoLaunch } catch { $rejected = $_.Exception.Message -like '*could not be verified*' }
+        Check $rejected 'script rejects a mismatched SHA-256 before launch'
+        $script:badHash = $false
+        & "$PSScriptRoot/../Install.ps1" -NoLaunch
+        Check ((Get-FileHash $installed).Hash -eq (Get-FileHash $Exe).Hash) 'script updates and verifies the installed app'
+    }
+}
+
+if ($Exe.EndsWith('x64.exe')) {
+    & "$PSScriptRoot/../VoicePack.ps1"
+    $probe = Run-Exe $installed @('--voice-pack-check')
+    Check ($probe -eq 0) 'x64 voice pack loads and computes a normalized speaker embedding'
+}
+
 # Updates: mark the installed program so it can be told apart from the new one, then make
 # the update fail before and after the swap. The marked program must come back each time.
 Add-Content -Path $installed -Value 'FLICK-CI-OLD-COPY' -Encoding Ascii

@@ -45,6 +45,8 @@ const T_DRAIN: usize = 8;
 pub enum AppEvent {
     Agent(Event),
     LoginFinished(bool),
+    Snap(u64),
+    Enrolled(bool),
     AgentGone(String),
     /// A speech event and the recognition session it came from.
     Voice(u64, crate::voice::Event),
@@ -107,6 +109,7 @@ pub struct App {
     caret_blinks: u32,
     scroll: f32,
     answer_scroll: f32,
+    training: bool,
     history: String,
     front: HWND,
     drag: Option<(i32, i32)>,
@@ -185,6 +188,7 @@ pub fn run() -> i32 {
             caret_blinks: 0,
             scroll: 0.0,
             answer_scroll: 0.0,
+            training: false,
             history: String::new(),
             front: HWND::default(),
             drag: None,
@@ -682,6 +686,7 @@ impl App {
     // ---------------------------------------------------------------- voice
 
     pub fn talk(&mut self) {
+        if self.training { return; }
         if self.st.call {
             self.end_call();
             return;
@@ -1033,6 +1038,8 @@ impl App {
         while let Ok(e) = self.inbox.try_recv() {
             match e {
                 AppEvent::Agent(e) => self.agent_event(e),
+                AppEvent::Snap(id) => { if id == self.voice_session && self.st.call && !self.st.muted { crate::extras::highlight(); } }
+                AppEvent::Enrolled(ok) => { self.training = false; self.st.hint = if ok { "Voice filter enabled." } else { "Could not learn your voice. Check the voice pack and microphone, then try again." }.into(); self.refresh(); }
                 AppEvent::LoginFinished(ok) => {
                     if ok {
                         self.connect();
@@ -1989,6 +1996,18 @@ impl App {
                 crate::install::set_autostart(self.settings.start_with_windows);
                 self.settings.save();
             }
+            907 if !self.training && !self.st.call => {
+                self.training = true;
+                self.st.hint = "Speak naturally for seven seconds. Flick saves a voice profile on this PC, not a recording.".into();
+                self.show_composer();
+                util::spawn("speaker-enroll", || post(AppEvent::Enrolled(crate::speaker::enroll())));
+            }
+            908 => {
+                self.st.hint = if std::fs::remove_file(crate::speaker::profile()).is_ok() { "Voice profile removed." } else { "Could not remove the voice profile." }.into();
+                self.show_composer();
+            }
+            909 => util::shell_open("https://github.com/SrihariPHS/Flick/blob/main/Windows/README.md#voice-filter"),
+            910 => crate::extras::dismiss(),
             904 => { self.st.setup = true; self.show_composer(); }
             905 => self.library(),
             906 => { self.connect(); self.send(Command::CheckAccount); self.show_composer(); }
@@ -2020,6 +2039,15 @@ impl App {
         ];
         items.extend(self.engine_items());
         items.push((0, "-".into(), false, true));
+        items.push((910, "Dismiss popup".into(), false, crate::extras::visible()));
+        if cfg!(target_arch = "x86_64") {
+            if crate::speaker::installed() {
+                items.push((907, "Learn my voice (7 seconds)…".into(), false, !self.st.call && !self.training && !self.st.private));
+            } else { items.push((909, "Get voice filter…".into(), false, true)); }
+            if crate::speaker::profile().exists() {
+                items.push((908, "Forget my voice".into(), false, !self.st.call && !self.training));
+            }
+        }
         items.push((904, "Set up Flick…".into(), false, !self.st.busy));
         items.push((905, "Memory library…".into(), false, !self.st.private));
         if !self.st.ready { items.push((906, "Reconnect".into(), false, true)); }

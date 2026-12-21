@@ -13,6 +13,9 @@ mod safety;
 mod settings;
 mod state;
 mod shortcuts;
+mod snap;
+#[cfg(windows)]
+mod speaker;
 mod swap;
 mod text;
 
@@ -73,6 +76,9 @@ fn main() {
     if has("--fake-codex") {
         fake::serve(std::io::BufReader::new(std::io::stdin()), std::io::stdout());
         return;
+    }
+    if has("--voice-pack-check") {
+        std::process::exit(if speaker::probe() { 0 } else { 1 });
     }
     if has("--version") {
         println!("Flick {}", env!("CARGO_PKG_VERSION"));
