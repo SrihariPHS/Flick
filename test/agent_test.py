@@ -65,6 +65,34 @@ class EvidenceTests(unittest.TestCase):
             self.assertTrue(r.allow(self.plan,issue,self.trace,False,False))
         self.assertFalse(r.allow(self.plan,issue,self.trace,False,False))
 
+    @patch('agent.decide')
+    def test_long_job_extends_only_on_progress_then_inspects_once(self,judge):
+        r=agent.Recovery()
+        flag=str(self.trace)+'.flag'
+        for i in range(9):
+            self.trace.write_text(json.dumps(dict(tool='act',observation=True,text=f'# change section {i} visible')))
+            judge.return_value=dict(verdict='incomplete',remaining=f'Check section {i+1}')
+            result=r.evaluate({},False,{},self.plan,dict(outcome='done',done='Checked'),'Check sections',self.trace)
+            self.assertTrue(r.allow(self.plan,result,self.trace,False,False))
+            r.configure(flag,self.trace)
+            self.assertEqual(Path(flag+'.review').exists(),i==8)
+        self.assertFalse(r.allow(self.plan,result,self.trace,False,False))
+        judge.return_value=dict(verdict='complete',evidence='All visible',method='')
+        def check():
+            return r.evaluate({},False,{},self.plan,dict(outcome='done',done='Checked'),'Check sections',self.trace)
+        self.assertEqual(check()['outcome'],'partial')
+        with self.trace.open('a') as f:
+            f.write('\n'+json.dumps(dict(tool='state',observation=True,text='All visible')))
+        self.assertEqual(check()['outcome'],'verified')
+
+    def test_long_history_keeps_earlier_actions_and_latest_view(self):
+        events=[dict(tool='act',observation=True,text=str(i)+'x'*11000) for i in range(101)]
+        kept=agent.evidence(events)
+        self.assertTrue(kept[0]['historical'])
+        self.assertTrue(kept[0]['text'].startswith('0x'))
+        self.assertEqual(kept[-1],events[-1])
+        self.assertLessEqual(sum(len(e['text']) for e in kept),16010)
+
     def test_failed_read_and_uncertain_write_are_distinct(self):
         for tool,expected in [('state',True),('act',False),('open',False)]:
             self.plan['risk']='reversible'
