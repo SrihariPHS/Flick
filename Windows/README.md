@@ -64,6 +64,9 @@ identity. Windows still sends call audio to Microsoft for transcription.
 - Click the pill to type. The overlapping windows button limits the next request to
   background actions. Name an open app, or type “In the background, …” in the full composer.
 - Say “Remember that …” to save a preference. Open the library to review or forget notes.
+- Try “Save shortcut called Morning to open Notepad and open YouTube”, then “Run Morning”.
+  Review the launches before opening them. Select a shortcut in Memory to edit it.
+  Each shortcut supports up to six exact Start menu app names or YouTube.
 - Try “What is this button?” while pointing at a control, or “Show my cursor”.
 - Use **Settings → General → Set up Flick** to reopen the welcome screen.
 

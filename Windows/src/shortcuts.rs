@@ -90,3 +90,59 @@ mod tests {
         assert!(!background("change the background colour"));
     }
 }
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Routine {
+    pub name: String,
+    pub apps: Vec<String>,
+}
+impl Routine {
+    pub fn parse(s: &str) -> Option<Self> {
+        let lower = s.to_ascii_lowercase();
+        let body = lower
+            .trim_end_matches(['.', '!'])
+            .strip_prefix("save shortcut called ")?;
+        let (name, steps) = body.split_once(" to ")?;
+        let valid = |v: &str| {
+            !v.is_empty()
+                && v.len() <= 64
+                && v.chars().all(|c| c.is_alphanumeric() || " -+".contains(c))
+        };
+        if !valid(name.trim()) {
+            return None;
+        }
+        let apps = steps
+            .split(" and ")
+            .map(|part| {
+                let app = part.trim().strip_prefix("open ")?.trim();
+                valid(app).then(|| app.to_string())
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (apps.len() <= 6).then(|| Self {
+            name: name.trim().into(),
+            apps,
+        })
+    }
+    pub fn command(&self) -> String {
+        format!(
+            "Save shortcut called {} to open {}",
+            self.name,
+            self.apps.join(" and open ")
+        )
+    }
+}
+#[test]
+fn launch_only() {
+    let r =
+        Routine::parse("Save shortcut called Morning to open Notepad and open YouTube.").unwrap();
+    assert_eq!(r.apps, ["notepad", "youtube"]);
+    assert_eq!(Routine::parse(&r.command()).unwrap(), r);
+    for bad in [
+        "open C:\\app",
+        "open x; echo",
+        "open Notes and send",
+        "open a and open b and open c and open d and open e and open f and open g",
+    ] {
+        assert!(Routine::parse(&format!("Save shortcut called test to {bad}")).is_none());
+    }
+}

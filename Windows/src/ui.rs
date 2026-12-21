@@ -31,7 +31,7 @@ pub enum Act {
     NewChat,
     Clip,
     Field,
-    NewNote, ViewNote(usize), ForgetNote(usize),
+    NewRoutine, NewNote, ViewNote(usize), ForgetNote(usize),
     Back, Page(u8), Option(u32), Model, Effort, Room,
     SetupAgent, SetupSpeech, SetupMic, SetupDone, Library,
     Grip,

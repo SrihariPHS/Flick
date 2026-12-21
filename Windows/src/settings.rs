@@ -24,6 +24,7 @@ pub struct Settings {
     pub nook_peer: String,
     pub start_with_windows: bool,
     pub memories: Vec<String>,
+    pub routines: Vec<crate::shortcuts::Routine>,
     pub welcomed: bool,
     pub room: String,
     pub only_named: bool,
@@ -46,6 +47,7 @@ impl Default for Settings {
             nook_peer: String::new(),
             start_with_windows: true,
             memories: vec![],
+            routines: vec![],
             welcomed: false,
             room: "normal".into(),
             only_named: false,
@@ -58,6 +60,9 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn library(&self)->Vec<String>{
+        self.memories.iter().cloned().chain(self.routines.iter().map(|r|format!("Run {}   ·   {}",r.name,r.apps.join(" → ")))).collect()
+    }
     fn path() -> std::path::PathBuf {
         paths::data_dir().join("settings.json")
     }
@@ -65,6 +70,8 @@ impl Settings {
         std::fs::read(Self::path()).ok().and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&b)).ok()).map(Self::sane).unwrap_or_default()
     }
     fn sane(mut s: Settings) -> Settings {
+        s.routines.retain(|r|crate::shortcuts::Routine::parse(&r.command()).as_ref()==Some(r));
+        s.routines.truncate(20);
         s.effort = s.effort.min(4);
         if !["quiet", "normal", "noisy"].contains(&s.room.as_str()) {
             s.room = "normal".into();

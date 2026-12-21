@@ -32,7 +32,8 @@ public static class In {
     // and swallow clicks. Close them; they have nothing to do with Flick.
     public static int CloseStray() {
         int n = 0;
-        foreach (var t in new[] { "System Properties", "Windows Error Reporting", "Problem Reporting" }) {
+        if (Front() == "Start" || Front() == "Search") { Chord(new ushort[] { 0x1B }); System.Threading.Thread.Sleep(300); n++; }
+        foreach (var t in new[] { "System Properties", "Performance Options", "Windows Error Reporting", "Problem Reporting" }) {
             for (var h = FindWindow("#32770", t); h != IntPtr.Zero && n < 10; h = FindWindow("#32770", t)) { PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero); System.Threading.Thread.Sleep(150); n++; }
         }
         return n;
@@ -161,6 +162,7 @@ function Start-Flick([hashtable]$envs, [string[]]$extra = @()) {
     if (Test-Path $hits) { Remove-Item $hits -Force }
     Mark
     foreach ($k in $envs.Keys) { Set-Item -Path "Env:$k" -Value $envs[$k] }
+    [In]::CloseStray() | Out-Null
     $p = Start-Process -FilePath $installed -ArgumentList $extra -PassThru
     foreach ($k in $envs.Keys) { Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue }
     Start-Sleep -Seconds 3
@@ -360,6 +362,15 @@ Check (Press 'composer' 'NewNote') 'start a local note'
 [In]::Chord([uint16[]]@(0x0D))
 Start-Sleep -Milliseconds 450
 Check ((Get-Content $settingsFile -Raw | ConvertFrom-Json).memories -contains 'I prefer short replies') 'a user note is saved locally'
+Check (Press 'composer' 'Library') 'reopen the library'
+Check (Press 'composer' 'NewRoutine') 'start a named shortcut'
+[In]::Type('Morning to open Notepad and open YouTube')
+[In]::Chord([uint16[]]@(0x0D))
+Start-Sleep -Milliseconds 500
+Check ((Get-Content $settingsFile -Raw | ConvertFrom-Json).routines[0].apps.Count -eq 2) 'shortcut saves two launch steps without running them'
+Check (Press 'composer' 'Library') 'inspect saved entries'
+Shot '01f-saved'
+Check (Press 'composer' 'Back') 'return from saved entries'
 [In]::Type('Show a popup saying Review the draft')
 [In]::Chord([uint16[]]@(0x0D))
 Shot '01g-popup'

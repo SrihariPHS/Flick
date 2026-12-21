@@ -1214,3 +1214,25 @@ mod tests {
         assert!(parse_keys("hyper+q").is_err());
     }
 }
+
+/// Only an exact, unique Start menu entry or the built-in YouTube destination.
+/// Never pass user text as a path, shell command or argument.
+pub fn launch_routine(apps: &[String]) -> String {
+    let menu = start_menu();
+    let mut targets = Vec::new();
+    for app in apps {
+        if app == "youtube" {
+            targets.push("https://www.youtube.com/".to_owned());
+            continue;
+        }
+        let name = alias(app);
+        let mut found = menu.iter().filter(|entry| entry.name.eq_ignore_ascii_case(&name));
+        let Some(entry) = found.next() else {return format!("Couldn’t find {app} in Start. Nothing launched.")};
+        if found.next().is_some() {return format!("Multiple apps match {app}. Nothing launched.")}
+        targets.push(format!("shell:AppsFolder\\{}",entry.id));
+    }
+    for (i,target) in targets.iter().enumerate() {
+        if !shell(target,"") {return format!("Windows accepted {i} launches, then stopped at {}.",apps[i])}
+    }
+    format!("Sent launch requests for {}.",apps.join(", "))
+}

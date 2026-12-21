@@ -578,6 +578,25 @@ impl App {
     fn local_command(&mut self, text: &str) -> Option<String> {
         let lower = text.to_ascii_lowercase();
         let cmd = lower.trim_end_matches(['.', '?', '!']);
+        if cmd.starts_with("save shortcut ") {
+            if self.st.private {return Some("Private sessions don’t save shortcuts.".into())}
+            let Some(r)=crate::shortcuts::Routine::parse(text) else {return Some("Use up to six launches. Try “Save shortcut called Morning to open Notepad and open YouTube”.".into())};
+            let old=self.settings.routines.clone();
+            let name=r.name.clone();
+            if let Some(existing)=self.settings.routines.iter_mut().find(|x|x.name==name){*existing=r;}
+            else if old.len()<20 { self.settings.routines.push(r); }
+            else { return Some("Forget a shortcut before adding another.".into()); }
+            self.settings.save();
+            if settings::Settings::load().routines!=self.settings.routines{self.settings.routines=old;return Some("Couldn’t save the shortcut.".into())}
+            return Some(format!("Saved. Say “Run {name}” to use it."));
+        }
+        if let Some(name)=cmd.strip_prefix("run ") {
+            if let Some(r)=self.settings.routines.iter().find(|x|x.name==name){
+                if self.st.private {return Some("Saved shortcuts are off in private sessions.".into())}
+                if !crate::install::ask("Run this shortcut?", &format!("Open {}.",r.apps.join(", ")), "Open","Cancel"){return Some("Cancelled.".into())}
+                return Some(crate::desktop::launch_routine(&r.apps));
+            }
+        }
         if lower.starts_with("remember that ") {
             if self.st.private { return Some("Private sessions don’t save notes.".into()); }
             let note = text[14..].trim().to_string();
@@ -1469,8 +1488,8 @@ impl App {
         }
         let (dx, dy) = self.settings.composer_at.iter().find(|(k, _, _)| *k == key).map(|(_, x, y)| (*x, *y)).unwrap_or((0, (155.0 * s) as i32));
         let bottom = cy + dy;
-        let x = (cx + dx - w / 2).clamp(wa.left - 16, wa.right - w + 16);
-        let y = (bottom - h).clamp(wa.top - 16, wa.bottom - h + 16);
+        let x = (cx + dx - w / 2).clamp(wa.left - 16, (wa.right - w + 16).max(wa.left-16));
+        let y = (bottom - h).clamp(wa.top - 16, (wa.bottom - h + 16).max(wa.top-16));
         (x, y)
     }
 
@@ -1543,8 +1562,11 @@ impl App {
             // The box grows upward from its bottom edge.
             let r = self.comp.rect();
             let wa = self.work_area();
-            let y = if self.st.compact {r.top} else if self.st.panel != 0 || self.st.setup { (wa.top+wa.bottom-h)/2 } else { r.bottom-h };
-            self.comp.place(r.left, y.max(wa.top-16).min((wa.bottom-h+16).max(wa.top-16)), w, h, false);
+            let panel_height=(474.*s).ceil() as i32 + 2*margin;
+            let (x,y)=if self.st.compact || self.st.panel!=0 || self.st.setup || old.1==panel_height {
+                self.composer_origin(w,h)
+            }else{(r.left,r.bottom-h)};
+            self.comp.place(x, y.max(wa.top-margin).min((wa.bottom-h+margin).max(wa.top-margin)), w, h, false);
             self.dump_hits();
         }
         unsafe {
@@ -1982,6 +2004,13 @@ impl App {
                 self.show_composer();
             }
             Act::Library => self.library(),
+            Act::NewRoutine => {
+                self.st.panel=0;
+                self.animate_panel(None);
+                self.ed.set("Save shortcut called ");
+                self.st.hint="For example, Morning to open Notepad and open YouTube".into();
+                self.blink();
+            }
             Act::NewNote => {
                 self.st.panel=0;
                 self.animate_panel(None);
@@ -1989,16 +2018,24 @@ impl App {
                 self.blink();
             }
             Act::ViewNote(i) => {
-                if let Some(note)=self.settings.memories.get(i) {
+                if i>=self.settings.memories.len() && self.ed.string().is_empty() {
+                    if let Some(r)=self.settings.routines.get(i-self.settings.memories.len()){
+                        self.ed.set(&r.command());
+                        self.st.panel=0;
+                        self.animate_panel(None);
+                        self.blink();
+                    }
+                } else if let Some(note)=self.settings.memories.get(i) {
                     self.st.hint=note.clone();
                     self.st.panel=0;
                     self.animate_panel(None);
                 }
             }
             Act::ForgetNote(i) => {
-                if i<self.settings.memories.len() && crate::install::ask("Forget this note?", &self.settings.memories[i], "Forget", "Cancel") {
-                    self.settings.memories.remove(i);
-                    self.st.library_page=self.st.library_page.min(self.settings.memories.len().saturating_sub(1)/5);
+                let entries=self.settings.library();
+                if i<entries.len() && crate::install::ask("Forget this item?", &entries[i], "Forget", "Cancel") {
+                    if i<self.settings.memories.len(){self.settings.memories.remove(i);}else{self.settings.routines.remove(i-self.settings.memories.len());}
+                    self.st.library_page=self.st.library_page.min(entries.len().saturating_sub(2)/5);
                     self.settings.save();
                     self.st.hint.clear();
                 }

@@ -209,7 +209,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             muted,
             left,
         );
-        let notes = &l.settings.memories;
+        let notes = l.settings.library();
         if notes.is_empty() {
             p.glyph('\u{E8F1}', 32., r(214., 160., 72., 52.), th.signal);
             label(
@@ -284,7 +284,20 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 );
             }
         }
-        let can = st.draft.is_empty() && notes.len() < 20;
+        let add = st.draft.is_empty() && l.settings.routines.len() < 20;
+        hot(Act::NewRoutine, "Shortcut", 200., 404., 88., 41., 20., add);
+        label(
+            "Shortcut",
+            200.,
+            404.,
+            88.,
+            41.,
+            14.,
+            med,
+            if add { th.signal } else { muted },
+            center,
+        );
+        let can = st.draft.is_empty() && l.settings.memories.len() < 20;
         let title = if !st.draft.is_empty() {
             "Finish your draft first"
         } else if !can {
