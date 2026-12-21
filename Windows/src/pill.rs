@@ -104,7 +104,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         let r = rect(x, cy - 14.5 * s, aw * s, 29.0 * s);
         let fill = if l.hover == Some(Act::Allow) { th.blue.mix(Rgba(1.0, 1.0, 1.0, 1.0), 0.12) } else { th.blue };
         p.fill_round(r, 14.5 * s, if l.pressed == Some(Act::Allow) { fill.alpha(0.75) } else { fill });
-        p.text(label, text_font(), 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, r, th.on_accent, Align::Center);
+        p.text(label, text_font(), 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, r, Rgba(1.0, 1.0, 1.0, 1.0), Align::Center);
         if l.focus == Some(Act::Allow) {
             p.stroke_round(r, 14.5 * s, th.text, 2.0 * s);
         }

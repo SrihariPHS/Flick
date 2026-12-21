@@ -112,22 +112,29 @@ impl Theme {
         };
         let transparency = dword(PERSONALIZE, "EnableTransparency").unwrap_or(1) != 0;
         let hc = high_contrast();
-        // A cool mineral tint for the backdrop and opaque ink for every label.
-        let color=|v|Rgba::hex(v,1.);
-        let accent=color(if dark {0x6FE6CA}else{0x006C59});
-        let mut t=Theme {
-            dark, reduced_motion:reduced_motion(),solid:!transparency||hc||!blur_available(),high_contrast:hc,
-            accent, signal:accent, blue:accent,
-            on_accent:color(if dark {0x082E2A}else{0xFFFFFF}),
-            text:color(if dark {0xF3FBFA}else{0x102D31}),
-            secondary:color(if dark {0xC1D6D5}else{0x29474B}),
-            tint:if dark {Rgba::hex(0x081D23,0.65)}else{Rgba::hex(0xECFFFC,0.89)},
-            solid_fill:color(if dark {0x102629}else{0xD9ECE9}),
-            stroke:if dark {Rgba::hex(0xCEFFF6,0.25)}else{Rgba::hex(0x1D5953,0.32)},
-            hover:accent.alpha(0.13),
-            field:if dark {Rgba::hex(0x244143,0.77)}else{Rgba::hex(0xFFFFFF,0.97)},
-            warning:color(if dark {0xFFCE60}else{0xA2480A}),
-            danger:color(if dark {0xFF8984}else{0xBC263B}),on_danger:color(0xFFFFFF),
+        // The Mac's colours as they render on its glass, not Windows' accent: the user asked
+        // for the same look. Mint is the signal, system blue sends, red ends a call, orange mutes.
+        let accent = Rgba::hex(0x007AFF, 1.0);
+        let signal = if dark { Rgba::hex(0x61FFFF, 1.0) } else { Rgba::hex(0x006B63, 1.0) };
+        let mut t = if dark {
+            Theme {
+                dark, reduced_motion: reduced_motion(), solid: !transparency || hc || !blur_available(), high_contrast: hc, accent, signal,
+                on_accent: Rgba::hex(0xFFFFFF, 1.0), blue: Rgba::hex(0x29B8FF, 1.0), text: Rgba::hex(0xFFFFFF, 1.0), secondary: Rgba::hex(0xFFFFFF, 0.6),
+                // The Mac's dark tint, rgb(0.18, 0.24, 0.29), over its glass. Windows' blur has no
+                // frosting of its own, so this carries what Liquid Glass adds, measured from the Mac.
+                tint: Rgba(0.13, 0.17, 0.21, 0.77), solid_fill: Rgba::hex(0x252A30, 1.0), stroke: Rgba::hex(0xFFFFFF, 0.14),
+                hover: Rgba::hex(0xFFFFFF, 0.10), field: Rgba::hex(0xFFFFFF, 0.06), warning: Rgba::hex(0xFFCE60, 1.0),
+                danger: Rgba::hex(0xFF7875, 1.0), on_danger: Rgba::hex(0xFFFFFF, 1.0),
+            }
+        } else {
+            Theme {
+                dark, reduced_motion: reduced_motion(), solid: !transparency || hc || !blur_available(), high_contrast: hc, accent, signal,
+                on_accent: Rgba::hex(0xFFFFFF, 1.0), blue: Rgba::hex(0x0072E8, 1.0), text: Rgba::hex(0x10151D, 1.0), secondary: Rgba::hex(0x434B56, 1.0),
+                // The Mac's light tint, rgb(0.94, 0.98, 1), with Liquid Glass's frosting.
+                tint: Rgba(0.97, 0.985, 1.0, 0.93), solid_fill: Rgba::hex(0xECF1F6, 1.0), stroke: Rgba::hex(0x000000, 0.10),
+                hover: Rgba::hex(0x000000, 0.07), field: Rgba::hex(0x000000, 0.045), warning: Rgba::hex(0xDE7212, 1.0),
+                danger: Rgba::hex(0xE31F20, 1.0), on_danger: Rgba::hex(0xFFFFFF, 1.0),
+            }
         };
         if hc {
             let sys = |i: SYS_COLOR_INDEX| {

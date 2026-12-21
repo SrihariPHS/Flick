@@ -1180,7 +1180,11 @@ impl App {
                 }
                 T_PANEL => {
                     let t = ((now()-self.panel_start)/0.24).clamp(0.,1.) as f32;
-                    self.st.transition = 1. - (1.-t).powi(4);
+                    // Unit-mass spring, using beUI's switch stiffness 500 and damping 35.
+                    let time = t * 0.24;
+                    let w = (500_f32 - 17.5 * 17.5).sqrt();
+                    self.st.transition = (1. - (-17.5 * time).exp() *
+                        ((w * time).cos() + 17.5 / w * (w * time).sin())).clamp(0., 1.);
                     if t >= 1. || !self.composer_shown { let _ = KillTimer(Some(self.host),T_PANEL); self.st.transition=1.; }
                     self.draw_composer();
                 }
