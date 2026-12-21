@@ -236,8 +236,18 @@ $code = Run-Exe $Exe @('--quiet') ($quietNoLaunch + @{ FLICK_TEST_INSTALL_FAIL =
 Check ($code -eq 3) 'a broken copy reports a failed install'
 Check (-not (Test-Path $installDir) -and -not (Test-Path $menuLink) -and -not (Test-Path $uninstallKey)) 'a failed first install leaves nothing behind'
 
+# Flick Beta 3, the earlier Python build, used the same folder under another Installed apps
+# entry. Lay out what it left, so the install has to take its place.
+$beta3Key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\FlickDesktop'
+New-Item -ItemType Directory -Force -Path (Join-Path $installDir 'runtime') | Out-Null
+'old' | Set-Content (Join-Path $installDir 'runtime\python.exe')
+foreach ($f in 'Flick.exe', 'Uninstall.exe', 'Start here.txt', 'Flick-LICENSE.txt') { 'old' | Set-Content (Join-Path $installDir $f) }
+New-Item -Path $beta3Key -Force | Out-Null
+Set-ItemProperty -Path $beta3Key -Name DisplayName -Value 'Flick'
 $code = Run-Exe $Exe @('--quiet') $quietNoLaunch
 Check ($code -eq 0) 'installer exits cleanly'
+Check (-not (Test-Path $beta3Key)) 'Beta 3''s Installed apps entry is gone'
+Check (-not (Test-Path (Join-Path $installDir 'runtime')) -and -not (Test-Path (Join-Path $installDir 'Uninstall.exe')) -and -not (Test-Path (Join-Path $installDir 'Start here.txt'))) 'Beta 3''s files are gone'
 Check (Test-Path $installed) 'installs to %LOCALAPPDATA%\Programs\Flick'
 Check (Test-Path $menuLink) 'adds a Start menu entry'
 $un = Get-ItemProperty $uninstallKey -ErrorAction SilentlyContinue
@@ -352,7 +362,7 @@ Check ($null -eq (Get-Process notepad -ErrorAction SilentlyContinue)) 'the late 
 Shot '12-call-ended-dark'
 
 # A spoken "allow" that arrives after hang-up must not approve the waiting step.
-$flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = 'send it'; FLICK_TEST_LATE = 'allow' })
+$flick = Start-Flick ($base + @{ FLICK_THEME = 'dark'; FLICK_TEST_TRANSCRIPT = 'send it'; FLICK_TEST_LATE = 'allow' })
 [In]::Chord([uint16[]]@(0x1B))
 Mark
 CallKey
@@ -371,7 +381,7 @@ Press 'pill' 'Deny' | Out-Null
 Check (LogHas 'task finished: blocked' 20) 'the waiting step still needs a person and Deny ends it'
 
 # Muted, with "Unmute by voice" on: only "unmute" gets through.
-$flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = 'mute|open notepad|allow|unmute|what can you do'; FLICK_TEST_GAP = '2500' })
+$flick = Start-Flick ($base + @{ FLICK_THEME = 'dark'; FLICK_TEST_TRANSCRIPT = 'mute|open notepad|allow|unmute|what can you do'; FLICK_TEST_GAP = '2500' })
 [In]::Chord([uint16[]]@(0x1B))
 Mark
 CallKey

@@ -21,6 +21,11 @@ use crate::util::{self, log, pcw, wide};
 pub const AUMID: &str = "SrihariPHS.Flick";
 const UNINSTALL_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Flick";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+/// The Installed apps entry of Flick Beta 3, the earlier Python build. It lived in the same
+/// folder, so its uninstaller would delete this Flick: installing takes its place instead.
+const BETA3_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\FlickDesktop";
+/// What Beta 3's uninstaller removed, apart from Flick.exe, which this install replaces.
+const BETA3_FILES: [&str; 5] = ["Start here.txt", "Freefall-LICENSE.txt", "Freefall-NOTICE.txt", "Flick-LICENSE.txt", "Uninstall.exe"];
 
 static DIALOG: AtomicBool = AtomicBool::new(false);
 
@@ -256,6 +261,50 @@ pub fn close_running() {
     }
 }
 
+/// Stops every process whose program is inside `dir`, apart from this one: Beta 3 ran a
+/// launcher and a Python runtime from there, and neither has Flick's window to ask.
+fn stop_programs_in(dir: &Path) {
+    use windows::Win32::System::ProcessStatus::EnumProcesses;
+    let root = dir.display().to_string().to_lowercase();
+    let mut pids = vec![0u32; 4096];
+    let mut got = 0u32;
+    unsafe {
+        if EnumProcesses(pids.as_mut_ptr(), (pids.len() * 4) as u32, &mut got).is_err() {
+            return;
+        }
+        for &pid in &pids[..got as usize / 4] {
+            if pid == 0 || pid == std::process::id() {
+                continue;
+            }
+            let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) else { continue };
+            let mut buf = [0u16; 1024];
+            let mut n = buf.len() as u32;
+            if QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut n).is_ok() {
+                let path = String::from_utf16_lossy(&buf[..n as usize]).to_lowercase();
+                if path.starts_with(&format!("{root}\\")) {
+                    log(&format!("stopping an earlier Flick process: {pid}"));
+                    let _ = TerminateProcess(p, 0);
+                    let _ = WaitForSingleObject(p, 3000);
+                }
+            }
+            let _ = CloseHandle(p);
+        }
+    }
+}
+
+/// Removes what Flick Beta 3 left once this Flick has taken its place.
+fn retire_beta3(dir: &Path) {
+    for f in BETA3_FILES {
+        let _ = std::fs::remove_file(dir.join(f));
+    }
+    let _ = std::fs::remove_dir_all(dir.join("runtime"));
+    let k = wide(BETA3_KEY);
+    unsafe {
+        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, pcw(&k));
+    }
+    log("replaced Flick Beta 3");
+}
+
 fn launch(exe: &Path) {
     let p = wide(&exe.display().to_string());
     unsafe {
@@ -269,8 +318,11 @@ pub fn install(quiet: bool) -> i32 {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
     let updating = installed_exe().is_file();
+    let beta3 = key_exists(BETA3_KEY);
     if !quiet {
-        let body = if updating {
+        let body = if beta3 {
+            "This replaces the earlier Flick for Windows (Beta 3) with the native Flick. Its program files are removed; your Codex sign-in is kept."
+        } else if updating {
             "Flick is already installed. This replaces it with this version and keeps your settings."
         } else {
             "Flick installs for you only, in your user folder. No administrator rights are needed. It adds Flick to the Start menu and to Installed apps, and starts it when you sign in. You can turn that off in Flick's menu."
@@ -281,6 +333,9 @@ pub fn install(quiet: bool) -> i32 {
     }
     close_running();
     let dir = install_dir();
+    if beta3 {
+        stop_programs_in(&dir);
+    }
     if std::fs::create_dir_all(&dir).is_err() {
         if !quiet {
             message("Flick couldn't create its folder in your user profile.");
@@ -338,6 +393,9 @@ pub fn install(quiet: bool) -> i32 {
             message("Flick couldn't add itself to the Start menu and Installed apps. Run the installer again.");
         }
         return 4;
+    }
+    if beta3 {
+        retire_beta3(&dir);
     }
     let settings = crate::settings::Settings::load();
     if settings.start_with_windows {

@@ -308,7 +308,7 @@ pub fn glyph(mark: &str) -> char {
         "exclamationmark.circle" => '\u{E783}',
         "text.bubble" => '\u{E8BD}',
         "clock.badge.exclamationmark" => '\u{E823}',
-        "checkmark.circle.fill" => '\u{E73E}',
+        "checkmark.circle.fill" => '\u{EC61}',
         "checkmark.seal.fill" => '\u{E930}',
         "exclamationmark.triangle.fill" => '\u{E7BA}',
         "pause.circle" | "pause.circle.fill" => '\u{E769}',

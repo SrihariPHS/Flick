@@ -90,3 +90,55 @@ pub fn phone_down(p: &Painter, cx: f32, cy: f32, c: Rgba) {
     p.fill_round_turned(rect(cx - 8.6 * s, cy + 0.4 * s, 5.0 * s, 3.0 * s), 1.3 * s, -24.0, c);
     p.fill_round_turned(rect(cx + 3.6 * s, cy + 0.4 * s, 5.0 * s, 3.0 * s), 1.3 * s, 24.0, c);
 }
+
+/// The Mac's circled marks: `ellipsis.circle`, `pause.circle` and `pause.circle.fill`. Returns false for any other
+/// mark, which the Fluent font draws.
+pub fn mark(p: &Painter, name: &str, cx: f32, cy: f32, c: Rgba) -> bool {
+    let s = p.s;
+    let ring = |p: &Painter| {
+        p.path(None, Some((c, 1.3 * s)), |g| unsafe {
+            g.BeginFigure(v(cx - 7.4 * s, cy), D2D1_FIGURE_BEGIN_HOLLOW);
+            for to in [7.4, -7.4] {
+                g.AddArc(&D2D1_ARC_SEGMENT { point: v(cx + to * s, cy), size: D2D_SIZE_F { width: 7.4 * s, height: 7.4 * s }, rotationAngle: 0.0, sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE, arcSize: D2D1_ARC_SIZE_SMALL });
+            }
+            g.EndFigure(D2D1_FIGURE_END_CLOSED);
+        });
+    };
+    match name {
+        "ellipsis.circle" => {
+            ring(p);
+            for dx in [-3.4, 0.0, 3.4] {
+                p.fill_circle(cx + dx * s, cy, 1.05 * s, c);
+            }
+            true
+        }
+        "pause.circle" => {
+            ring(p);
+            for dx in [-1.7, 1.7] {
+                p.fill_round(rect(cx + (dx - 0.75) * s, cy - 3.4 * s, 1.5 * s, 6.8 * s), 0.6 * s, c);
+            }
+            true
+        }
+        "pause.circle.fill" => {
+            // A disc with the bars cut out: the bars wind the other way, so they stay empty.
+            let r = 7.8 * s;
+            p.path(Some(c), None, |g| unsafe {
+                g.BeginFigure(v(cx - r, cy), D2D1_FIGURE_BEGIN_FILLED);
+                for to in [r, -r] {
+                    g.AddArc(&D2D1_ARC_SEGMENT { point: v(cx + to, cy), size: D2D_SIZE_F { width: r, height: r }, rotationAngle: 0.0, sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE, arcSize: D2D1_ARC_SIZE_SMALL });
+                }
+                g.EndFigure(D2D1_FIGURE_END_CLOSED);
+                for dx in [-1.8f32, 1.8] {
+                    let (l, t, rr, b) = (cx + (dx - 0.8) * s, cy - 3.5 * s, cx + (dx + 0.8) * s, cy + 3.5 * s);
+                    g.BeginFigure(v(l, t), D2D1_FIGURE_BEGIN_FILLED);
+                    g.AddLine(v(l, b));
+                    g.AddLine(v(rr, b));
+                    g.AddLine(v(rr, t));
+                    g.EndFigure(D2D1_FIGURE_END_CLOSED);
+                }
+            });
+            true
+        }
+        _ => false,
+    }
+}

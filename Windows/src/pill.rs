@@ -137,7 +137,9 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         }
     } else {
         let ink = if attention || st.phase() == "Blocked" { th.warning } else { signal };
-        p.glyph(glyph(st.mark()), 15.0, mark_r, ink);
+        if !icons::mark(p, st.mark(), x + 11.0 * s, cy, ink) {
+            p.glyph(glyph(st.mark()), 15.0, mark_r, ink);
+        }
     }
     hits.push(Hit { act: Act::Composer, r: rect(x, oy, 22.0 * s, row), tip: "Type here".into(), enabled: true });
     x += 22.0 * s + 9.0 * s;
