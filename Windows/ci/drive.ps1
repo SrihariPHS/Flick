@@ -598,6 +598,12 @@ Check (Press 'composer' 'SetupDone') 'finish light setup'
 Check (Focus-Composer) 'focus after light setup'
 [In]::Type('What is on my screen?')
 Shot '13-composer-light'
+$card = Hit 'composer' 'Grip' 2
+if ($card) { [In]::Drag($card.x,$card.y,78,(85-$card.y)) }
+$high = Hit 'composer' 'Grip' 2
+Check ($card -and $high -and [Math]::Abs($high.y-85) -lt 8) 'composer can reach the top of the screen'
+Shot '13a-composer-high'
+if ($high) { [In]::Drag($high.x,$high.y,($card.x-$high.x),($card.y-$high.y)) }
 Check (Press 'composer' 'Engine') 'open light settings'
 Shot '13b-settings-light'
 Check (Press 'composer' 'Page(2)') 'open light voice preferences'

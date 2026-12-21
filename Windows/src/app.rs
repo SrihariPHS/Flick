@@ -1309,7 +1309,7 @@ impl App {
     }
 
     fn pill_origin(&self,w:i32,h:i32,wa:RECT)->(i32,i32){
-        let key=format!("pill.{}",self.monitor_key().0);
+        let key=format!("pill.{},{},{},{}",wa.left,wa.top,wa.right,wa.bottom);
         let (dx,dy)=self.settings.composer_at.iter().find(|e|e.0==key).map(|e|(e.1,e.2)).unwrap_or_default();
         let m=(16.*self.pill.scale()) as i32;
         (((wa.left+wa.right-w)/2+dx).clamp(wa.left-m,(wa.right-w+m).max(wa.left-m)),
@@ -1392,7 +1392,12 @@ impl App {
         }
         self.pill.hits = hits;
         if self.pill.shown && (w, h) != old {
-            let wa = self.work_area();
+            // A cursor crossing into another display should never pull the pill along.
+            let wa = unsafe {
+                let mon = MonitorFromWindow(self.pill.hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+                if GetMonitorInfoW(mon, &mut mi).as_bool() {mi.rcWork} else {self.work_area()}
+            };
             let rr = self.pill.rect();
             let cx = if rr.right > rr.left { (rr.left + rr.right) / 2 } else { (wa.left + wa.right) / 2 };
             // Grow at once; shrink after the clip has animated in.
@@ -1731,6 +1736,11 @@ impl App {
                     self.draw_pill();
                 }
                 Some(LRESULT(0))
+            }
+            WM_CAPTURECHANGED => {
+                self.drag=None;
+                self.selecting=false;
+                None
             }
             WM_MOUSELEAVE => {
                 if is_comp {

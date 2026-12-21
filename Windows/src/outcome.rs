@@ -117,9 +117,13 @@ fn recovery_follows_progress_then_reads_once() {
     assert!(r.advance("e99 Row 100","check next",true));
     assert!(r.inspecting);
     assert!(!r.advance("another","more",true));
-    let mut cycle=Recovery::default();
-    for v in ["A","B","A"] { assert!(cycle.advance(v, &format!("try {}",cycle.recent.len()),false)); }
-    assert!(!cycle.advance("B","different words",false));
+    let cases: Vec<Vec<(String,String,bool)>> = serde_json::from_str(include_str!("../ci/recovery.json")).unwrap();
+    for case in cases {
+        let mut cycle=Recovery::default();
+        for (view,method,expected) in case {
+            assert_eq!(cycle.advance(&view,&method,false),expected);
+        }
+    }
 }
 
 /// The outcome Flick reports, from what the model said and what Flick saw.

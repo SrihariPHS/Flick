@@ -1,0 +1,5 @@
+[
+  [["e1 Row A", "next", true], ["e2 Row B", "next", true], ["e3 Row B", "next", false]],
+  [["A", "first", true], ["B", "second", true], ["A", "third", true], ["B", "fourth", false]],
+  [["A", "first", true], ["A", "second", true], ["C", "third", true], ["C", "fourth", true], ["C", "fifth", false]]
+]

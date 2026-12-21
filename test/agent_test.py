@@ -90,12 +90,14 @@ class EvidenceTests(unittest.TestCase):
             f.write('\n'+json.dumps(dict(tool='state',observation=True,text='All visible')))
         self.assertEqual(check()['outcome'],'verified')
 
-    def test_alternating_views_with_new_excuses_still_stop(self):
-        r=agent.Recovery()
-        for i,view in enumerate(('A','B','A','B')):
-            self.trace.write_text(json.dumps(dict(tool='state',observation=True,text=f'e{i} Button {view}')))
-            issue=dict(outcome='retry',done=f'Attempt {i}')
-            self.assertEqual(r.allow(self.plan,issue,self.trace,False,False),i<3)
+    def test_shared_windows_mac_progress_and_stalls(self):
+        cases=Path(__file__).resolve().parents[1]/'Windows/ci/recovery.json'
+        for case in json.loads(cases.read_text()):
+            r=agent.Recovery()
+            for view,method,expected in case:
+                self.trace.write_text(json.dumps(dict(tool='state',observation=True,text=view)))
+                issue=dict(outcome='retry',done=method)
+                self.assertEqual(r.allow(self.plan,issue,self.trace,False,False),expected)
 
     def test_long_history_keeps_earlier_actions_and_latest_view(self):
         events=[dict(tool='act',observation=True,text=str(i)+'x'*11000) for i in range(101)]

@@ -118,6 +118,9 @@ pub fn serve() {
     let (mut generation, mut serial) = (0u64, 0u64);
     let (mut thread, mut turn) = (String::new(), String::new());
     let mut child = None;
+    // The independent check has no tools. Keep the original CLI session for
+    // the next turn, including its history, instead of sending work to the judge.
+    let mut worker: Option<(String, Value, u64, Option<Child>)> = None;
     let mut pending = None;
     let mut correction = String::new();
     while let Ok(event) = rx.recv() {
@@ -131,8 +134,16 @@ pub fn serve() {
                         send(json!({"id":id,"result":{"requiresOpenaiAuth":false}}))
                     }
                     Some("thread/start") => {
-                        stop(&mut child);
-                        generation += 1;
+                        if let Some((_, _, _, mut previous)) = worker.take() {
+                            stop(&mut previous);
+                        }
+                        if params["baseInstructions"] == crate::prompts::JUDGE_BASE {
+                            worker = Some((thread, config, generation, child.take()));
+                        } else {
+                            stop(&mut child);
+                        }
+                        serial += 1;
+                        generation = serial;
                         thread = format!("claude-{generation}");
                         config = params.clone();
                         pending = None;
@@ -140,6 +151,15 @@ pub fn serve() {
                         send(json!({"id":id,"result":{"thread":{"id":thread}}}));
                     }
                     Some("turn/start") => {
+                        if params["threadId"] != thread {
+                            if worker.as_ref().is_some_and(|w| params["threadId"] == w.0) {
+                                stop(&mut child);
+                                (thread, config, generation, child) = worker.take().unwrap();
+                            } else {
+                                send(json!({"id":id,"error":{"message":"The original Claude session closed."}}));
+                                continue;
+                            }
+                        }
                         serial += 1;
                         turn = format!("t{serial}");
                         if child.is_none() {
@@ -291,6 +311,9 @@ pub fn serve() {
                     turn.clear();
                 }
             }
+            Input::Closed(n) if worker.as_ref().is_some_and(|w| w.2 == n) => {
+                if let Some((_, _, _, mut closed)) = worker.take() { stop(&mut closed); }
+            }
             Input::Closed(n) if n == generation => {
                 stop(&mut child);
                 if !turn.is_empty() {
@@ -307,4 +330,5 @@ pub fn serve() {
         }
     }
     stop(&mut child);
+    if let Some((_, _, _, mut previous)) = worker { stop(&mut previous); }
 }
