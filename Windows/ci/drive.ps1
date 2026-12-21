@@ -71,6 +71,20 @@ public static class In {
         var u = new INPUT(); u.type = 0; u.u.m.dwFlags = 4;
         SendInput(2, new[] { d, u }, Marshal.SizeOf(typeof(INPUT)));
     }
+    public static void Drag(int x, int y, int dx, int dy) {
+        Move(x,y);
+        System.Threading.Thread.Sleep(100);
+        var input = new INPUT(); input.u.m.dwFlags = 2;
+        SendInput(1,new[] { input }, Marshal.SizeOf(typeof(INPUT)));
+        for(int i=1;i<=12;i++) {
+            System.Threading.Thread.Sleep(24);
+            Move(x+dx*i/12,y+dy*i/12);
+        }
+        System.Threading.Thread.Sleep(100);
+        input.u.m.dwFlags = 4;
+        SendInput(1,new[] { input }, Marshal.SizeOf(typeof(INPUT)));
+        System.Threading.Thread.Sleep(450);
+    }
     public static void Move(int x, int y) { SetCursorPos(x, y); }
     public static string Front() { var s = new System.Text.StringBuilder(256); GetWindowText(GetForegroundWindow(), s, 256); return s.ToString(); }
 }
@@ -464,6 +478,11 @@ Mark
 [In]::Chord([uint16[]]@(0x0D))
 Start-Sleep -Seconds 3
 Shot '08-working-dark'
+$grip = Hit 'pill' 'Grip' 2
+if ($grip) { [In]::Drag($grip.x,$grip.y,-145,174) }
+$moved = Hit 'pill' 'Grip' 2
+Check ($grip -and $moved -and ($moved.y - $grip.y) -gt 160 -and ($grip.x - $moved.x) -gt 130) 'the working pill follows a diagonal drag'
+Shot '08b-moved'
 Mark
 Check (Press 'pill' 'Pause') 'Pause can be pressed'
 Check (LogHas 'task finished: stopped' 15) 'Pause stops the turn'

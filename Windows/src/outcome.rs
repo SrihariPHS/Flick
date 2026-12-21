@@ -81,6 +81,47 @@ pub fn quote_proves(quote: &str, before: &str, observations: &[String]) -> bool 
     false
 }
 
+/// Same stall rule as the Mac Recovery loop. Keep bounded fingerprints, never screen text.
+#[derive(Default)]
+pub struct Recovery {
+    recent: std::collections::VecDeque<(u64, String)>,
+    stalls: usize,
+    pub inspecting: bool,
+    pub blocked: bool,
+}
+impl Recovery {
+    pub fn advance(&mut self, view: &str, remaining: &str, acted: bool) -> bool {
+        use std::hash::{Hash, Hasher};
+        if self.blocked || self.inspecting || view.trim().is_empty() || remaining.trim().is_empty() { return false; }
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        for line in view.lines() { strip_id(line).hash(&mut hash); }
+        let key = (hash.finish(), remaining.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase());
+        self.stalls = if self.recent.iter().any(|x| x.0 == key.0) { self.stalls+1 } else { 0 };
+        if self.recent.contains(&key) || self.stalls >= 2 {
+            self.inspecting = acted;
+            return acted;
+        }
+        if self.recent.len()==32 { self.recent.pop_front(); }
+        self.recent.push_back(key);
+        true
+    }
+}
+
+#[test]
+fn recovery_follows_progress_then_reads_once() {
+    let mut r=Recovery::default();
+    for i in 0..101 {
+        assert!(r.advance(&format!("e1 Row {i}"), "check next", true));
+        assert!(!r.inspecting);
+    }
+    assert!(r.advance("e99 Row 100","check next",true));
+    assert!(r.inspecting);
+    assert!(!r.advance("another","more",true));
+    let mut cycle=Recovery::default();
+    for v in ["A","B","A"] { assert!(cycle.advance(v, &format!("try {}",cycle.recent.len()),false)); }
+    assert!(!cycle.advance("B","different words",false));
+}
+
 /// The outcome Flick reports, from what the model said and what Flick saw.
 /// `mutated` means an act or open step really ran.
 pub fn settle(turn: &Turn, mutated: bool, used_tools: bool, before: &str, observations: &[String]) -> &'static str {

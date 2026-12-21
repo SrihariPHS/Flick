@@ -18,6 +18,7 @@ pub enum Heard {
     Pause,
     Resume,
     Repeat,
+    Status,
     Allow,
     Deny,
     Request(String),
@@ -82,6 +83,9 @@ pub fn decide(g: &Gate, p: &Phrase) -> Heard {
         "stop" | "stop that" | "cancel" | "never mind" if g.busy => return Heard::Stop,
         "pause" | "pause that" if g.busy => return Heard::Pause,
         "resume" | "continue" | "carry on" if g.paused && !g.busy => return Heard::Resume,
+        "are you still working" | "are you still working on it" | "did you stop or are you continuing"
+        | "what happened" | "what are you doing" | "status update" | "keep going" | "continue"
+        | "continue do not stop" | "how is it going" | "are you done" if g.busy => return Heard::Status,
         "repeat that" | "say that again" => return Heard::Repeat,
         _ => {}
     }
@@ -173,6 +177,8 @@ mod tests {
         assert_eq!(decide(&idle, &said(7, "stop")), Heard::Request("stop".into()));
         let busy = Gate { busy: true, ..live() };
         assert_eq!(decide(&busy, &said(7, "Stop.")), Heard::Stop);
+        assert_eq!(decide(&busy,&said(7,"Are you still working?")),Heard::Status);
+        assert_eq!(decide(&busy,&said(7,"Continue with the new file")),Heard::Request("Continue with the new file".into()));
         assert_eq!(decide(&busy, &said(7, "pause")), Heard::Pause);
         let paused = Gate { paused: true, ..live() };
         assert_eq!(decide(&paused, &said(7, "resume")), Heard::Resume);

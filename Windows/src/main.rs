@@ -22,6 +22,8 @@ mod text;
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod edges;
+#[cfg(windows)]
 mod extras;
 #[cfg(windows)]
 mod codex;

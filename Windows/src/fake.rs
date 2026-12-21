@@ -174,6 +174,9 @@ impl<W: Write> Fake<W> {
 
     fn script(&mut self, thread: &str, turn: &str, text: &str) {
         if self.judges.iter().any(|j| j == thread) {
+            if text.contains("resume fixture") && !text.contains("Hello from Flick") {
+                return self.say(thread,turn,json!({"verdict":"incomplete","evidence":"empty document","remaining":"finish in Notepad"}));
+            }
             let verdict = if text.contains("Hello from Flick") { "complete" } else { "uncertain" };
             self.say(thread, turn, json!({"verdict": verdict, "evidence": "fake check", "remaining": ""}));
             return;
@@ -184,6 +187,10 @@ impl<W: Write> Fake<W> {
         };
         if self.pause(300, turn) {
             return interrupted(self);
+        }
+        if request.contains("resume fixture") {
+            let _=self.tool(thread,turn,"state",json!({"app":"Notepad"}));
+            return self.say(thread,turn,json!({"result":"partial","reply":"Opened the document.","quote":"","goal":"type a greeting"}));
         }
         if request.contains("notepad") {
             let Some((ok, _)) = self.tool(thread, turn, "open", json!({"app": "Notepad"})) else { return interrupted(self) };

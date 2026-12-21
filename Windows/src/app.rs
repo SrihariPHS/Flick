@@ -108,6 +108,7 @@ pub struct App {
     composer_shown: bool,
     pill_visible: bool,
     reply_held: bool,
+    edges: crate::edges::Edges,
     was_busy: bool,
     was_active: bool,
     caret_on: bool,
@@ -151,7 +152,7 @@ pub fn run() -> i32 {
         }
     };
     let host_class = ui::class("Flick.Host", Some(host_proc), false);
-    let pill_class = ui::class("Flick.Pill", Some(window_proc), false);
+    let pill_class = ui::class("Flick.Pill", Some(window_proc), true);
     let comp_class = ui::class("Flick.Composer", Some(window_proc), true);
     unsafe {
         let host = CreateWindowExW(WS_EX_TOOLWINDOW, pcw(&host_class), w!("Flick"), WS_POPUP, 0, 0, 0, 0, None, None, Some(hinstance()), None).unwrap_or_default();
@@ -192,6 +193,7 @@ pub fn run() -> i32 {
             composer_shown: false,
             pill_visible: false,
             reply_held: false,
+            edges: Default::default(),
             was_busy: false,
             was_active: false,
             caret_on: true,
@@ -969,7 +971,7 @@ impl App {
             }
             return;
         }
-        log(&format!("speech: {}", match &verdict { Heard::Request(_) => "request", Heard::Allow => "allow", Heard::Deny => "deny", Heard::Mute => "mute", Heard::Unmute => "unmute", Heard::EndCall => "hang up", Heard::Stop => "stop", Heard::Pause => "pause", Heard::Resume => "resume", Heard::Repeat => "repeat", Heard::Ignore => "" }));
+        log(&format!("speech: {}", match &verdict { Heard::Request(_) => "request", Heard::Allow => "allow", Heard::Deny => "deny", Heard::Mute => "mute", Heard::Unmute => "unmute", Heard::EndCall => "hang up", Heard::Stop => "stop", Heard::Pause => "pause", Heard::Resume => "resume", Heard::Repeat => "repeat", Heard::Status => "status", Heard::Ignore => "" }));
         match verdict {
             Heard::Ignore => {}
             Heard::Mute => self.set_muted(true),
@@ -978,6 +980,7 @@ impl App {
             Heard::Stop => self.stop(),
             Heard::Pause => self.pause_work(),
             Heard::Resume => self.resume_work(),
+            Heard::Status => self.st.reply = self.st.task_phase().to_string(),
             Heard::Repeat => self.st.reply = self.last_reply.clone(),
             Heard::Allow => self.answer_access(true),
             Heard::Deny => self.answer_access(false),
@@ -1267,6 +1270,7 @@ impl App {
     }
 
     pub fn refresh(&mut self) {
+        self.edges.show((self.st.busy || self.st.quick) && !self.st.paused && self.st.access.is_none() && !self.theme.high_contrast, self.work_area(), self.pill.scale());
         self.st.draft = self.ed.string();
         if self.pill_visible {
             self.draw_pill();
@@ -1304,6 +1308,14 @@ impl App {
         }
     }
 
+    fn pill_origin(&self,w:i32,h:i32,wa:RECT)->(i32,i32){
+        let key=format!("pill.{}",self.monitor_key().0);
+        let (dx,dy)=self.settings.composer_at.iter().find(|e|e.0==key).map(|e|(e.1,e.2)).unwrap_or_default();
+        let m=(16.*self.pill.scale()) as i32;
+        (((wa.left+wa.right-w)/2+dx).clamp(wa.left-m,(wa.right-w+m).max(wa.left-m)),
+         (wa.top+dy).clamp(wa.top-m,(wa.bottom-h+m).max(wa.top-m)))
+    }
+
     pub fn present_pill(&mut self) {
         if self.composer_shown || self.nook_attached {
             return;
@@ -1319,7 +1331,8 @@ impl App {
             }
             let wa = self.work_area();
             let (w, h) = self.pill.layer.as_ref().map(|l| (l.w, l.h)).unwrap_or((486, 76));
-            self.pill.place((wa.left + wa.right) / 2 - w / 2, wa.top, w, h, true);
+            let (x,y)=self.pill_origin(w,h,wa);
+            self.pill.place(x,y,w,h,true);
             if let Some(l) = &self.pill.layer {
                 let _ = l.appear(&self.gfx, &self.theme, true, self.pill.scale());
             }
@@ -1370,6 +1383,9 @@ impl App {
             let p = Painter { dc: Some(dc), dw: &dw, s };
             surface(&p, &theme, margin as f32, sw, sh, radius);
             pill::pill(&p, &look, margin as f32, margin as f32, &mut hits);
+            let m=margin as f32;
+            p.fill_round(crate::gfx::rect(m+sw/2.-13.*s,m+3.*s,26.*s,2.*s),s,theme.text.alpha(0.28));
+            hits.push(ui::Hit{act:Act::Grip,r:crate::gfx::rect(m+24.*s,m,sw-48.*s,8.*s),enabled:true,tip:"Drag to move · Double-click to reset".into()});
         });
         if let Err(e) = r {
             log(&format!("draw pill: {e}"));
@@ -1381,7 +1397,8 @@ impl App {
             let cx = if rr.right > rr.left { (rr.left + rr.right) / 2 } else { (wa.left + wa.right) / 2 };
             // Grow at once; shrink after the clip has animated in.
             let (gw, gh) = (w.max(old.0), h.max(old.1));
-            self.pill.place(cx - gw / 2, rr.top.max(wa.top), gw, gh, false);
+            let (x,y)=if self.drag.is_some(){(cx-gw/2,rr.top)}else{self.pill_origin(gw,gh,wa)};
+            self.pill.place(x,y,gw,gh,false);
             if gw != w || gh != h {
                 unsafe {
                     SetTimer(Some(self.host), T_SHRINK, 400, None);
@@ -1489,13 +1506,28 @@ impl App {
         let cy = (wa.top + wa.bottom) / 2;
         if self.st.setup || self.st.panel != 0 { return (cx-w/2, cy-h/2); }
         if self.st.compact {
-            return (cx - w / 2, wa.top - (16.0 * s) as i32);
+            return self.pill_origin(w,h,wa);
         }
         let (dx, dy) = self.settings.composer_at.iter().find(|(k, _, _)| *k == key).map(|(_, x, y)| (*x, *y)).unwrap_or((0, (155.0 * s) as i32));
         let bottom = cy + dy;
         let x = (cx + dx - w / 2).clamp(wa.left - 16, (wa.right - w + 16).max(wa.left-16));
         let y = (bottom - h).clamp(wa.top - 16, (wa.bottom - h + 16).max(wa.top-16));
         (x, y)
+    }
+
+    fn drop_pill(&mut self,reset:bool){
+        let (id,wa)=self.monitor_key();
+        let key=format!("pill.{id}");
+        let r=self.pill.rect();
+        let (w,h)=(r.right-r.left,r.bottom-r.top);
+        self.settings.composer_at.retain(|e|e.0!=key);
+        if !reset {
+            self.settings.composer_at.push((key,r.left-(wa.left+wa.right-w)/2,r.top-wa.top));
+        }
+        let (x,y)=self.pill_origin(w,h,wa);
+        self.pill.place(x,y,w,h,false);
+        self.settings.save();
+        self.dump_hits();
     }
 
     fn save_composer_place(&mut self, reset: bool) {
@@ -1674,16 +1706,17 @@ impl App {
                     let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                     let _ = TrackMouseEvent(&mut tme);
                 }
-                if is_comp {
-                    if let Some((ox, oy)) = self.drag {
+                if let Some((ox, oy)) = self.drag {
                         let mut p = POINT::default();
                         unsafe {
                             let _ = GetCursorPos(&mut p);
                         }
-                        let r = self.comp.rect();
-                        self.comp.place(p.x - ox, p.y - oy, r.right - r.left, r.bottom - r.top, false);
+                        let win=if is_comp {&self.comp}else{&self.pill};
+                        let r=win.rect();
+                        win.place(p.x-ox,p.y-oy,r.right-r.left,r.bottom-r.top,false);
                         return Some(LRESULT(0));
                     }
+                if is_comp {
                     if self.selecting {
                         if let Some(i) = self.field_index(x, y) {
                             self.ed.move_to(i, true);
@@ -1717,6 +1750,14 @@ impl App {
                 win.keyboard = false;
                 unsafe {
                     SetCapture(hwnd);
+                }
+                if !is_comp && hit==Some(Act::Grip){
+                    self.drag=Some((x as i32,y as i32));
+                    if msg==WM_LBUTTONDBLCLK {
+                        self.drag=None;
+                        self.drop_pill(true);
+                    }
+                    return Some(LRESULT(0));
                 }
                 if is_comp {
                     match hit {
@@ -1760,9 +1801,19 @@ impl App {
                 unsafe {
                     let _ = ReleaseCapture();
                 }
+                if !is_comp && self.drag.take().is_some(){
+                    self.pill.pressed=None;
+                    self.drop_pill(false);
+                    return Some(LRESULT(0));
+                }
                 if is_comp && self.drag.take().is_some() {
                     self.comp.pressed = None;
                     self.save_composer_place(false);
+                    let r=self.comp.rect();
+                    let (w,h)=(r.right-r.left,r.bottom-r.top);
+                    let (x,y)=self.composer_origin(w,h);
+                    if self.st.panel==0 && !self.st.setup {self.comp.place(x,y,w,h,false);}
+                    self.dump_hits();
                     return Some(LRESULT(0));
                 }
                 self.selecting = false;

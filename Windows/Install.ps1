@@ -12,7 +12,7 @@ if ($Uninstall) {
     } else { Write-Host 'Flick is not installed for this account.' }
     return
 }
-$base = 'https://github.com/SrihariPHS/Flick/releases/download/windows-native-3'
+$base = 'https://github.com/SrihariPHS/Flick/releases/download/windows-native-4'
 $file = 'Flick-Windows-x64.exe'
 $dir = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()))
 try {
