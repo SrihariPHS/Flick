@@ -347,7 +347,13 @@ Check (-not (Test-Path "$installed.old")) 'a good update removes the backup'
 # The ARM image raises an interactive WSL upgrade prompt during desktop startup.
 # Allow its 60-second timeout to elapse before sending any test keystrokes.
 if ($Exe.EndsWith('arm64.exe')) {
-    Start-Sleep -Seconds 95
+    # Hosted ARM images can open a second WSL update console after login.
+    # Give it time to appear and time out before testing foreground input.
+    Start-Sleep -Seconds 155
+    $deadline = (Get-Date).AddSeconds(90)
+    while ((Get-Date) -lt $deadline -and (Get-Process -Name wsl -ErrorAction SilentlyContinue)) {
+        Start-Sleep -Seconds 3
+    }
     (New-Object -ComObject Shell.Application).MinimizeAll()
     Start-Sleep -Seconds 1
 }
