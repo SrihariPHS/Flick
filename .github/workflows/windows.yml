@@ -58,7 +58,7 @@ jobs:
           cargo build --release --target ${{ matrix.target }}
           $exe = "target/${{ matrix.target }}/release/Flick.exe"
           Copy-Item $exe "Flick-Windows-${{ matrix.arch }}.exe"
-          (Get-FileHash "Flick-Windows-${{ matrix.arch }}.exe" -Algorithm SHA256).Hash.ToLower() + "  Flick-Windows-${{ matrix.arch }}.exe" | Set-Content "Flick-Windows-${{ matrix.arch }}.exe.sha256"
+          [System.IO.File]::WriteAllText("$PWD/Flick-Windows-${{ matrix.arch }}.exe.sha256", (Get-FileHash "Flick-Windows-${{ matrix.arch }}.exe" -Algorithm SHA256).Hash.ToLower() + "  Flick-Windows-${{ matrix.arch }}.exe`n")
           Get-Item "Flick-Windows-${{ matrix.arch }}.exe" | Format-List Name, Length
 
       - name: Run and drive the real app

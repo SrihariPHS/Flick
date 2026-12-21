@@ -6,15 +6,13 @@
 
 Extract the ZIP, quit the previous copy and move Flick.app to Applications. This build is locally signed and not notarized. macOS may block it. For AI tasks, install and sign in to the Codex CLI. See the Mac setup instructions below for speech models and permissions.
 
-## Windows x64 · Beta 3
+## Windows x64 · Native Beta 1
 
-[**Download the Windows installer**](https://github.com/SrihariPHS/Flick/releases/download/beta-3/Flick-Setup-x64.exe) · [Portable ZIP](https://github.com/SrihariPHS/Flick/releases/download/beta-3/Flick-Windows.zip) · [Optional PowerShell updater](https://github.com/SrihariPHS/Flick/releases/download/beta-3/Update-Flick.ps1)
+[**Download Flick for Windows (x64)**](https://github.com/SrihariPHS/Flick/releases/download/windows-native-1/Flick-Windows-x64.exe) · [SHA-256](https://github.com/SrihariPHS/Flick/releases/download/windows-native-1/Flick-Windows-x64.exe.sha256)
 
-Quit Flick from the tray, then run the installer. It updates the existing per-user installation. For portable use, extract the entire ZIP into a fresh folder. Sign in with ChatGPT to use Codex. See the [Windows guide](Windows/README.md) for permissions, local dictation and screen controls.
+A native port of the Mac app, in one self-installing exe of under 2 MB. Run it: it installs for your account only, adds a Start menu and an Installed apps entry, and replaces Flick Beta 3 if that is installed. For tasks, install and sign in to the Codex CLI. For calls, turn on Settings → Privacy & security → Speech → Online speech recognition. See the [Windows guide](Windows/README.md).
 
-The installer and script are unsigned. Windows may warn or block them. Keep security protections enabled. Compare the installer SHA-256 with the [release](https://github.com/SrihariPHS/Flick/releases/tag/beta-3). A checksum verifies the download against GitHub, not the publisher's identity.
-
-To check for future Windows betas, run `./Update-Flick.ps1` in PowerShell from the download folder if your policy permits it. The updater checks GitHub, asks before downloading, verifies the installer and opens normal setup. Use `-CheckOnly` to check without installing. If scripts are restricted, use the installer directly.
+The exe is unsigned, so SmartScreen shows "Windows protected your PC". Compare its SHA-256 (`Get-FileHash .\Flick-Windows-x64.exe`) with the `.sha256` file on the [release](https://github.com/SrihariPHS/Flick/releases/tag/windows-native-1) before choosing More info → Run anyway. A checksum verifies the download against GitHub, not the publisher's identity.
 
 ## Mac
 
