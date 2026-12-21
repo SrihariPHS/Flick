@@ -25,6 +25,7 @@ use crate::state::Access;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Ready,
+    NeedsLogin,
     Unavailable(String),
     Status(String),
     Steerable(bool),
@@ -44,6 +45,7 @@ pub enum Event {
 /// What the UI asks of the session.
 #[derive(Debug, Clone)]
 pub enum Command {
+    CheckAccount,
     Submit(Request),
     Steer { text: String, voice: bool },
     Stop,
@@ -230,6 +232,7 @@ impl<W: Write> Session<W> {
 
     fn command(&mut self, c: Command) {
         match c {
+            Command::CheckAccount => self.send("account/read", json!({"refreshToken":false}), Some("account")),
             Command::Submit(r) => {
                 if !self.ready {
                     (self.emit)(Event::Failed("Codex isn't connected yet.".into()));
@@ -551,8 +554,16 @@ impl<W: Write> Session<W> {
                     return;
                 }
                 self.send("initialized", json!({}), None);
-                self.ready = true;
-                (self.emit)(Event::Ready);
+                self.command(Command::CheckAccount);
+            }
+            Some("account") => {
+                if error.is_none() && v["result"]["account"].is_null() && v["result"]["requiresOpenaiAuth"] == true {
+                    self.ready = false;
+                    (self.emit)(Event::NeedsLogin);
+                } else {
+                    self.ready = true;
+                    (self.emit)(Event::Ready);
+                }
             }
             Some("thread") => {
                 if let Some(e) = error {

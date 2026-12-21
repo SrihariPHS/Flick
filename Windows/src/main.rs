@@ -12,11 +12,14 @@ mod prompts;
 mod safety;
 mod settings;
 mod state;
+mod shortcuts;
 mod swap;
 mod text;
 
 #[cfg(windows)]
 mod app;
+#[cfg(windows)]
+mod extras;
 #[cfg(windows)]
 mod codex;
 #[cfg(windows)]

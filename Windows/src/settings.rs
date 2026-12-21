@@ -23,6 +23,7 @@ pub struct Settings {
     /// Full image path of the Nook.exe the person approved.
     pub nook_peer: String,
     pub start_with_windows: bool,
+    pub memories: Vec<String>,
     pub welcomed: bool,
     pub room: String,
     pub only_named: bool,
@@ -44,6 +45,7 @@ impl Default for Settings {
             nook_allowed: true,
             nook_peer: String::new(),
             start_with_windows: true,
+            memories: vec![],
             welcomed: false,
             room: "normal".into(),
             only_named: false,

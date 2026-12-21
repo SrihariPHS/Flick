@@ -206,7 +206,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         });
     }
     // `arrow.up.left.and.arrow.down.right`: Fluent's full-screen arrows, turned to face the same way.
-    button(hits, &mut x, 24.0, 28.0, Act::Composer, "Open full composer", true, &|r, ink| p.glyph_mirrored(G_EXPAND, 12.0, r, ink));
+    button(hits, &mut x, 24.0, 28.0, Act::FullComposer, "Open full composer", true, &|r, ink| p.glyph_mirrored(G_EXPAND, 12.0, r, ink));
     p.line(x, cy - 7.0 * s, x, cy + 7.0 * s, th.text.alpha(if th.dark { 0.2 } else { 0.16 }), 1.0 * s);
     x += 9.0 * s;
     if st.paused {

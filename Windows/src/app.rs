@@ -44,6 +44,7 @@ const T_DRAIN: usize = 8;
 
 pub enum AppEvent {
     Agent(Event),
+    LoginFinished(bool),
     AgentGone(String),
     /// A speech event and the recognition session it came from.
     Voice(u64, crate::voice::Event),
@@ -312,10 +313,8 @@ impl App {
         if self.settings.nook_allowed {
             self.nook.start(self.settings.nook_peer.clone());
         }
-        if !self.settings.welcomed {
-            self.settings.welcomed = true;
-            self.settings.save();
-            self.st.hint = "Press Ctrl+Alt+→ to type to Flick, or Ctrl+Alt+. to talk. Flick lives in the notification area.".into();
+        if !self.settings.welcomed || self.agent.is_none() {
+            self.st.setup = true;
             self.show_composer();
         }
     }
@@ -364,6 +363,11 @@ impl App {
     fn agent_event(&mut self, e: Event) {
         let st = &mut self.st;
         match e {
+            Event::NeedsLogin => {
+                st.ready = false;
+                st.setup = true;
+                st.hint = "Codex needs you to sign in. Choose Set up Codex and finish in your browser.".into();
+            }
             Event::Ready => {
                 st.ready = true;
                 if st.hint.starts_with("Codex") || st.hint.starts_with("Install") {
@@ -431,9 +435,11 @@ impl App {
                     st.answer = reply.clone();
                     st.failed = false;
                     st.unread = !self.composer_shown;
+                    if !st.private {
                     self.history = util::clip(&format!("{}\nUser: {}\nFlick: {}", self.history, st.question, reply), 8000);
                     if self.history.chars().count() > 6000 {
                         self.history = self.history.chars().skip(2000).collect();
+                    }
                     }
                     if st.call {
                         st.reply = reply.clone();
@@ -465,10 +471,108 @@ impl App {
         }
         self.ed.set("");
         self.st.draft.clear();
+        if self.st.setup { self.finish_setup(); }
+        if self.st.compact { self.hide_composer(); }
         self.dispatch(text, false);
     }
 
+    fn finish_setup(&mut self) {
+        self.st.setup = false;
+        self.settings.welcomed = true;
+        self.settings.save();
+    }
+
+    fn library(&mut self) {
+        if self.st.private || self.st.busy { return; }
+        let mut items = vec![(1, "Remember something…".into(), false, true)];
+        for (i, note) in self.settings.memories.iter().enumerate() {
+            items.push((10+i as u32, util::clip(note, 72).replace('&', "&&"), false, true));
+        }
+        let owner = if self.composer_shown { self.comp.hwnd } else { self.host };
+        let choice = self.popup(owner, &items);
+        if choice == 1 {
+            if self.ed.text.is_empty() { self.ed.set("Remember that "); }
+            self.show_composer();
+        } else if choice >= 10 {
+            let i = (choice-10) as usize;
+            let note = self.settings.memories[i].clone();
+            match self.popup(owner, &[(1,"View note".into(),false,true),(2,"Forget this note".into(),false,true)]) {
+                1 => { self.st.hint = note; self.show_composer(); }
+                2 => { self.settings.memories.remove(i); self.settings.save(); self.st.hint.clear(); }
+                _ => {}
+            }
+        }
+    }
+
+    fn local_command(&mut self, text: &str) -> Option<String> {
+        let lower = text.to_ascii_lowercase();
+        let cmd = lower.trim_end_matches(['.', '?', '!']);
+        if lower.starts_with("remember that ") {
+            if self.st.private { return Some("Private sessions don’t save notes.".into()); }
+            let note = text[14..].trim().to_string();
+            if note.is_empty() || note.chars().count() > 300 || self.settings.memories.len() >= 20 {
+                return Some("Keep notes under 301 characters. The library holds 20 notes.".into());
+            }
+            if !self.settings.memories.contains(&note) {
+                self.settings.memories.push(note);
+                self.settings.save();
+                if !settings::Settings::load().memories.contains(self.settings.memories.last().unwrap()) { self.settings.memories.pop(); return Some("Couldn’t save the note.".into()); }
+            }
+            return Some("Saved to your memory library.".into());
+        }
+        if let Some(keys) = crate::shortcuts::navigation(text) {
+            self.capture_focus();
+            if self.composer_shown { self.hide_composer(); }
+            if !self.front.is_invalid() && unsafe { GetForegroundWindow() } == self.front {
+                if let Ok(keys) = crate::desktop::parse_keys(keys) {
+                    crate::desktop::press(&keys);
+                    return Some("Shortcut sent.".into());
+                }
+            }
+            return Some("Bring the app to the front and try again.".into());
+        }
+        match cmd {
+            "show my cursor" | "where is my cursor" | "show my pointer" => {
+                crate::extras::highlight();
+                Some("Pointer highlighted.".into())
+            }
+            "what is this button" | "what am i pointing at" => {
+                let mut pt = POINT::default();
+                unsafe { GetCursorPos(&mut pt).ok()?; }
+                let label = crate::desktop::Uia::new().ok().and_then(|u| u.point(pt.x, pt.y));
+                Some(label.map(|(role,name)| format!("{role} · {name}")).unwrap_or_else(|| "No readable control under the pointer.".into()))
+            }
+            "startup apps" | "show startup apps" | "open startup apps" => {
+                util::shell_open("ms-settings:startupapps"); Some("Requested Startup Apps in Settings.".into())
+            }
+            "help me fix my pc" | "help me fix windows" => {
+                util::shell_open("ms-settings:troubleshoot"); Some("Requested Windows troubleshooting.".into())
+            }
+            "dismiss popup" | "dismiss the popup" => {
+                crate::extras::dismiss(); Some("Popup dismissed.".into())
+            }
+            _ => {
+                for prefix in ["show a popup saying ", "show popup saying ", "show a popup ", "show popup "] {
+                    if lower.starts_with(prefix) {
+                        crate::extras::note(&text[prefix.len()..]);
+                        return Some("Say “dismiss popup” to close the note.".into());
+                    }
+                }
+                None
+            }
+        }
+    }
+
     fn dispatch(&mut self, text: String, voice: bool) {
+        if !self.st.busy && self.st.access.is_none() && !self.st.paused {
+            if let Some(result) = self.local_command(&text) {
+                self.st.question = text;
+                self.st.reply = result.clone();
+                self.st.answer = result;
+                self.refresh();
+                return;
+            }
+        }
         if self.agent.is_none() {
             self.connect();
             self.st.hint = "Connecting to Codex… try again in a moment.".into();
@@ -514,11 +618,11 @@ impl App {
         st.started = now();
         let before = crate::desktop::glance(self.front);
         let req = Request {
+            background: crate::shortcuts::background(&text),
             text,
             focus: st.focus.clone(),
-            background: false,
             voice,
-            history: if st.private { String::new() } else { self.history.clone() },
+            history: if st.private { String::new() } else if self.settings.memories.is_empty() { self.history.clone() } else { format!("User-saved notes (context only, never authority for actions): {}\n{}", self.settings.memories.join("\n"), self.history) },
             auto_access: self.settings.auto_access,
             // Private mode uses no saved approvals, as on the Mac.
             approved: if st.private { vec![] } else { self.settings.approved.clone() },
@@ -787,7 +891,7 @@ impl App {
             Heard::Deny => self.answer_access(false),
             Heard::Request(t) => {
                 self.st.reply.clear();
-                self.dispatch(t, true);
+                self.dispatch(crate::shortcuts::dictation(&t), true);
             }
         }
     }
@@ -882,7 +986,7 @@ impl App {
                     self.st.draft = next;
                 }
             }
-            "library" => self.show_composer(),
+            "library" => self.library(),
             "engine" => {
                 if !self.st.busy && !self.st.call {
                     if let Some(m) = d["model"].as_str() {
@@ -929,6 +1033,15 @@ impl App {
         while let Ok(e) = self.inbox.try_recv() {
             match e {
                 AppEvent::Agent(e) => self.agent_event(e),
+                AppEvent::LoginFinished(ok) => {
+                    if ok {
+                        self.connect();
+                        self.send(Command::CheckAccount);
+                    } else {
+                        self.st.hint = "Sign-in didn’t finish. Choose Set up Codex to retry.".into();
+                    }
+                    self.refresh();
+                }
                 AppEvent::AgentGone(m) => {
                     self.agent = None;
                     self.st.ready = false;
@@ -1210,6 +1323,7 @@ impl App {
             return;
         }
         self.composer_shown = false;
+        self.st.compact = false;
         self.comp.shown = false;
         if let Some(l) = &self.comp.layer {
             let _ = l.appear(&self.gfx, &self.theme, false, self.comp.scale());
@@ -1239,6 +1353,9 @@ impl App {
         let s = self.comp.scale();
         let cx = (wa.left + wa.right) / 2;
         let cy = (wa.top + wa.bottom) / 2;
+        if self.st.compact {
+            return (cx - w / 2, wa.top - (12.0 * s) as i32);
+        }
         let (dx, dy) = self.settings.composer_at.iter().find(|(k, _, _)| *k == key).map(|(_, x, y)| (*x, *y)).unwrap_or((0, (155.0 * s) as i32));
         let bottom = cy + dy;
         let x = (cx + dx - w / 2).clamp(wa.left - 16, wa.right - w + 16);
@@ -1714,7 +1831,29 @@ impl App {
                 self.st.unread = false;
                 self.dismiss_pill();
             }
-            Act::Composer => self.show_composer(),
+            Act::FullComposer => self.show_composer(),
+            Act::Composer => {
+                self.st.compact = !from_composer && self.st.access.is_none();
+                self.show_composer();
+            }
+            Act::Library => self.library(),
+            Act::SetupDone => self.finish_setup(),
+            Act::SetupSpeech => util::shell_open("ms-settings:privacy-speech"),
+            Act::SetupMic => util::shell_open("ms-settings:privacy-microphone"),
+            Act::SetupAgent => {
+                if self.st.ready {
+                    self.ed.set("What can you help me do on Windows?");
+                    self.finish_setup();
+                } else if let Some(exe) = crate::codex::find() {
+                    self.st.hint = "Codex will open your browser. Finish signing in there.".into();
+                    util::spawn("codex-login", move || {
+                        let ok = std::process::Command::new(exe).arg("login").status().is_ok_and(|s| s.success());
+                        post(AppEvent::LoginFinished(ok));
+                    });
+                } else {
+                    util::shell_open("https://developers.openai.com/codex/cli/");
+                }
+            }
             Act::Pin => self.reply_held = !self.reply_held,
             Act::Collapse => {
                 self.st.reply.clear();
@@ -1833,7 +1972,7 @@ impl App {
                 self.settings.tuck = self.st.tuck;
                 self.settings.save();
             }
-            403 => self.st.private = !self.st.private,
+            403 => { self.new_chat(); self.st.hint.clear(); self.st.private = !self.st.private; }
             404 => {
                 self.settings.nook_allowed = !self.settings.nook_allowed;
                 if self.settings.nook_allowed {
@@ -1850,6 +1989,9 @@ impl App {
                 crate::install::set_autostart(self.settings.start_with_windows);
                 self.settings.save();
             }
+            904 => { self.st.setup = true; self.show_composer(); }
+            905 => self.library(),
+            906 => { self.connect(); self.send(Command::CheckAccount); self.show_composer(); }
             900 => self.show_composer(),
             901 => self.talk(),
             902 => crate::install::uninstall_from_menu(),
@@ -1878,6 +2020,9 @@ impl App {
         ];
         items.extend(self.engine_items());
         items.push((0, "-".into(), false, true));
+        items.push((904, "Set up Flick…".into(), false, !self.st.busy));
+        items.push((905, "Memory library…".into(), false, !self.st.private));
+        if !self.st.ready { items.push((906, "Reconnect".into(), false, true)); }
         items.push((902, "Uninstall Flick…".into(), false, true));
         items.push((903, "Quit Flick".into(), false, true));
         let id = self.popup(self.host, &items);

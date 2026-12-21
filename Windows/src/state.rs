@@ -30,6 +30,8 @@ pub struct State {
     pub status: String,
     pub focus: String,
     pub caption: String,
+    pub setup: bool,
+    pub compact: bool,
     pub hint: String,
     pub outcome: String,
     pub mic_warning: String,

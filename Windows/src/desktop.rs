@@ -315,7 +315,7 @@ pub fn parse_keys(combo: &str) -> Result<Vec<VIRTUAL_KEY>, String> {
     Ok(out)
 }
 
-fn press(keys: &[VIRTUAL_KEY]) {
+pub fn press(keys: &[VIRTUAL_KEY]) {
     let mut v: Vec<INPUT> = keys.iter().map(|k| key(*k, false)).collect();
     v.extend(keys.iter().rev().map(|k| key(*k, true)));
     send(&v);
@@ -617,6 +617,9 @@ fn fail(text: &str) -> Value {
 fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, labels: &mut Vec<(String, String)>) -> Result<Value, String> {
     let app = j.args["app"].as_str().unwrap_or("");
     let find_ = j.args["find"].as_str().unwrap_or("");
+    if j.background && matches!(j.native.as_str(), "open" | "screenshot") {
+        return Err("Background work requires an already open window and UI Automation. Opening apps and screen capture need foreground permission.".into());
+    }
     match j.native.as_str() {
         "apps" => Ok(ok(apps_text())),
         "state" => {
@@ -777,9 +780,13 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     if steps.is_empty() {
         return Err("No steps given.".into());
     }
-    let needs_front = !background || steps.iter().any(|s| s.get("drag").is_some() || s.get("focus").is_some() || matches!(s.get("click"), Some(Value::Array(_))));
-    if background && steps.iter().any(|s| matches!(s.get("click"), Some(Value::Array(_))) || s.get("drag").is_some()) {
-        return Err("In the background Flick can't click a screen point. Use control ids, names, menus or keys.".into());
+    let needs_front = !background;
+    if background && steps.iter().any(|step| {
+        step.as_object().is_none_or(|o| o.keys().any(|k| !matches!(k.as_str(),
+            "click" | "set" | "value" | "select" | "toggle" | "expand" | "scroll" | "wait")))
+            || step["click"].is_array()
+    }) {
+        return Err("Use named controls or control IDs in the background. No foreground input was sent.".into());
     }
     if needs_front && !bring(w.hwnd) {
         return Err(format!("Couldn't bring {} to the front. Ask the person to click it, then try again.", w.app));
@@ -830,11 +837,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
             }
             if let Some(t) = step.get("type").and_then(|v| v.as_str()) {
                 if background {
-                    let f = uia.a.GetFocusedElement().map_err(|_| "nothing has focus".to_string())?;
-                    let p = pattern::<IUIAutomationValuePattern>(&f, UIA_ValuePatternId).ok_or("nothing was typed: the focused control takes no text in the background")?;
-                    let old = p.CurrentValue().map(|b| b.to_string()).unwrap_or_default();
-                    p.SetValue(&BSTR::from(format!("{old}{t}"))).map_err(|e| format!("nothing was typed: {e}"))?;
-                    return Ok(format!("typed {} characters", t.chars().count()));
+                    return Err("Use set with a control ID in the background".into());
                 }
                 type_text(t);
                 return Ok(format!("typed {} characters", t.chars().count()));

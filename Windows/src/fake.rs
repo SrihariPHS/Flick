@@ -67,6 +67,7 @@ impl<W: Write> Fake<W> {
     fn handle(&mut self, v: Value, turn: Option<&str>) -> bool {
         let id = v.get("id").cloned();
         match v["method"].as_str().unwrap_or("") {
+            "account/read" => self.send(json!({"id": id, "result": {"requiresOpenaiAuth": false}})),
             "initialize" => self.send(json!({"id": id, "result": {"userAgent": "flick-fake/1"}})),
             "thread/start" => {
                 self.threads += 1;
