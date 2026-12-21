@@ -806,7 +806,7 @@ impl App {
         self.quiet();
         self.sessions += 1;
         self.voice_session = self.sessions;
-        self.voice = Some(crate::voice::Voice::start(self.voice_session, resumed));
+        self.voice = Some(crate::voice::Voice::start(self.voice_session, resumed,self.settings.offline));
         if resumed {
             log("recognition resumed");
         }
@@ -2043,7 +2043,14 @@ impl App {
             Act::Page(10) => { self.st.library_page=self.st.library_page.saturating_sub(1);self.animate_panel(None); }
             Act::Page(11) => { self.st.library_page+=1;self.animate_panel(None); }
             Act::SetupDone => { self.finish_setup(); self.blink(); }
-            Act::SetupSpeech => util::shell_open("ms-settings:privacy-speech"),
+            Act::SetupSpeech => {
+                let choice=self.popup(self.comp.hwnd,&[
+                    (1,"On this PC · Windows dictation".into(),self.settings.offline,!self.st.call),
+                    (2,"Online · send audio to Microsoft".into(),!self.settings.offline,!self.st.call),
+                    (3,"Windows speech settings…".into(),false,true)]);
+                if choice==1 || choice==2 {self.settings.offline=choice==1; self.settings.save();}
+                if choice==3{util::shell_open("ms-settings:privacy-speech");}
+            }
             Act::SetupMic => util::shell_open("ms-settings:privacy-microphone"),
             Act::SetupAgent => {
                 if self.connecting {return}
@@ -2204,6 +2211,10 @@ impl App {
             200 => self.st.fast = false,
             201 => self.st.fast = true,
             300..=304 => self.st.effort = (id - 300) as usize,
+            406 if !self.st.call => {
+                self.settings.offline=!self.settings.offline;
+                self.settings.save();
+            }
             400 => {
                 self.settings.auto_access = !self.settings.auto_access;
                 self.settings.save();

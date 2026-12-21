@@ -298,6 +298,11 @@ if ($Exe.EndsWith('x64.exe')) {
     Check ($probe -eq 0) 'x64 voice pack loads and computes a normalized speaker embedding'
 }
 
+$localSpeech = Run-Exe $installed @('--local-speech-check')
+if ($localSpeech -eq 0) { $results.Add('INFO loaded Windows local dictation grammar') }
+elseif ($localSpeech -eq 2) { $results.Add('INFO no usable Windows dictation grammar on this runner') }
+else { Check $false "local dictation probe failed ($localSpeech)" }
+
 # Updates: mark the installed program so it can be told apart from the new one, then make
 # the update fail before and after the swap. The marked program must come back each time.
 Add-Content -Path $installed -Value 'FLICK-CI-OLD-COPY' -Encoding Ascii
@@ -351,7 +356,10 @@ if ($toggle) {
     Check (Press 'composer' 'Option(402)') 'restore move-aside preference'
 } else { Check $false 'move-aside switch is available' }
 Check (Press 'composer' 'Page(2)') 'open voice preferences'
+Check (Press 'composer' 'Option(406)') 'switch to local dictation'
+Check ((Get-Content $settingsFile -Raw | ConvertFrom-Json).offline -eq $true) 'local dictation preference persists'
 Shot '01d-voice-dark'
+Check (Press 'composer' 'Option(406)') 'restore online speech'
 Check (Press 'composer' 'Page(3)') 'open agent preferences'
 Shot '01e-agent-dark'
 Check (Press 'composer' 'Back') 'return to composer'

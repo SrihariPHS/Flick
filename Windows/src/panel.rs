@@ -128,9 +128,17 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             (
                 Act::SetupSpeech,
                 '\u{E720}',
-                "Online speech",
-                "Calls send audio to Microsoft for transcription",
-                "Settings",
+                if l.settings.offline {
+                    "Local speech"
+                } else {
+                    "Online speech"
+                },
+                if l.settings.offline {
+                    "Use a speech language installed on this PC"
+                } else {
+                    "Calls send audio to Microsoft for transcription"
+                },
+                "Change",
             ),
         ]
         .into_iter()
@@ -358,6 +366,18 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
     let values = match page {
         2 => vec![
             (
+                Act::Option(406),
+                "Local dictation",
+                if prefs.offline {
+                    "Use Windows speech on this PC"
+                } else {
+                    "Call audio goes to Microsoft"
+                },
+                Some(prefs.offline),
+                "",
+                !st.call,
+            ),
+            (
                 Act::Room,
                 "Room",
                 "Adjust how closely Flick listens",
@@ -491,14 +511,15 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             ),
         ],
     };
+    let pitch = if page == 2 { 52. } else { 62. };
     for (i, (a, title, sub, on, value, enabled)) in values.into_iter().enumerate() {
-        let y = 124. + i as f32 * 62. + dy;
-        hot(a, title, 17., y, 466., 61., 14., enabled);
+        let y = 124. + i as f32 * pitch + dy;
+        hot(a, title, 17., y, 466., pitch - 1., 14., enabled);
         let alpha = if enabled { 1. } else { 0.46 };
         label(
             title,
             31.,
-            y + 7.,
+            y + (pitch - 62.) / 2. + 7.,
             308.,
             24.,
             15.,
@@ -509,7 +530,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         label(
             sub,
             31.,
-            y + 31.,
+            y + (pitch - 62.) / 2. + 31.,
             345.,
             21.,
             12.5,
@@ -530,13 +551,13 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 0.
             };
             p.fill_round(
-                r(425., y + 19., 42., 24.),
+                r(425., y + pitch / 2. - 12., 42., 24.),
                 12. * s,
                 ink.alpha(0.21).mix(th.accent, f).alpha(alpha),
             );
             p.fill_circle(
                 ox + (437. + f * 18.) * s,
-                oy + (y + 31.) * s,
+                oy + (y + pitch / 2.) * s,
                 if l.pressed == Some(a) {
                     8. * s
                 } else {
@@ -550,19 +571,19 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 368.,
                 y,
                 99.,
-                62.,
+                pitch,
                 13.,
                 bold,
                 th.signal.alpha(alpha),
                 Align::Right,
             );
         }
-        if i < 4 {
+        if i < if page == 2 { 5 } else { 4 } {
             p.line(
                 ox + 31. * s,
-                oy + (y + 62.) * s,
+                oy + (y + pitch) * s,
                 ox + 467. * s,
-                oy + (y + 62.) * s,
+                oy + (y + pitch) * s,
                 ink.alpha(0.085),
                 s,
             );

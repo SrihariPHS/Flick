@@ -42,7 +42,7 @@ pub enum Event {
     Ended,
 }
 
-fn emit(session: u64, e: Event) {
+pub(crate) fn emit(session: u64, e: Event) {
     post(AppEvent::Voice(session, e));
 }
 
@@ -52,6 +52,7 @@ enum Msg {
 }
 
 pub struct Voice {
+    offline:Option<Arc<crate::offline::Stop>>,
     stop: Sender<Msg>,
     meter: Option<IAudioMeterInformation>,
     test: bool,
@@ -126,21 +127,29 @@ fn rehearse(session: u64, script: String, rx: Receiver<Msg>, lv: Arc<std::sync::
 
 impl Voice {
     /// `resumed` is true when listening comes back after a mute in the same call.
-    pub fn start(session: u64, resumed: bool) -> Voice {
+    pub fn start(session: u64, resumed: bool, offline:bool) -> Voice {
         let (tx, rx) = channel::<Msg>();
         let level = Arc::new(std::sync::atomic::AtomicU32::new(0));
         if let Ok(first) = std::env::var("FLICK_TEST_TRANSCRIPT") {
             let script = if resumed { std::env::var("FLICK_TEST_TRANSCRIPT_RESUME").unwrap_or_default() } else { first };
             let lv = level.clone();
             util::spawn("voice-test", move || rehearse(session, script, rx, lv));
-            return Voice { stop: tx, meter: None, test: true, level };
+            return Voice { offline:None, stop: tx, meter: None, test: true, level };
+        }
+        if offline {
+            let stop=crate::offline::Stop::new().ok();
+            if let Some(flag)=stop.clone(){
+                util::spawn("local-dictation",move||crate::offline::listen(session,flag));
+            }else{emit(session,Event::Problem("Couldn’t start local dictation.".into(),true));}
+            return Voice{offline:stop,stop:tx,meter:meter(),test:false,level};
         }
         let ended = tx.clone();
         util::spawn("voice", move || listen(session, rx, ended));
-        Voice { stop: tx, meter: meter(), test: false, level }
+        Voice { offline:None, stop: tx, meter: meter(), test: false, level }
     }
 
     pub fn stop(self) {
+        if let Some(flag)=&self.offline{flag.signal();}
         let _ = self.stop.send(Msg::Stop);
     }
 

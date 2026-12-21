@@ -42,9 +42,12 @@ If you have already installed and signed in to the native Claude CLI, you can ch
 **Settings → Agent → Model**. Flick finds
 `codex.exe` on your PATH, in npm's global folder or in WinGet's links.
 
-Calls use Windows' online speech recognition. Turn on **Settings → Privacy & security →
-Speech → Online speech recognition** and allow microphone access for desktop apps. Flick
-opens the right page if either is off.
+In setup, choose **Change** next to speech. **On this PC** uses the Windows desktop speech
+engine and requires an installed speech language. It never switches to online recognition
+on failure. **Online** (the default) sends audio to Microsoft and needs **Settings →
+Privacy & security → Speech → Online speech recognition**. Both need microphone access
+for desktop apps. Transcribed requests still go to your selected agent for AI tasks.
+Switch later in **Settings → Voice → Local dictation** between calls.
 
 ## Voice filter
 
@@ -57,7 +60,7 @@ and speak for seven seconds. Use **Forget** there to delete your profile.
 
 This downloads a pinned sherpa-onnx runtime and CAMPPlus model. The speaker profile
 stays in `%LOCALAPPDATA%\Flick\Voice`. Matching can make mistakes. It cannot verify
-identity. Windows still sends call audio to Microsoft for transcription.
+identity. Choosing online speech still sends call audio to Microsoft for transcription.
 
 ## While you work
 

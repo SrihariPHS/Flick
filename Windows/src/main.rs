@@ -51,6 +51,8 @@ mod ui;
 mod util;
 #[cfg(windows)]
 mod voice;
+#[cfg(windows)]
+mod offline;
 
 #[cfg(not(windows))]
 mod paths {
@@ -82,6 +84,7 @@ fn main() {
         fake::serve(std::io::BufReader::new(std::io::stdin()), std::io::stdout());
         return;
     }
+    if has("--local-speech-check") { std::process::exit(if offline::probe(){0}else{2}); }
     if has("--voice-pack-check") {
         std::process::exit(if speaker::probe() { 0 } else { 1 });
     }
