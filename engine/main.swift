@@ -1036,8 +1036,15 @@ func selectRow(_ element: AXUIElement) -> Bool {
 struct Picture { let window: CGWindowID, gray: [UInt8], width: Int, height: Int }
 var lastPicture: (Picture, at: CFTimeInterval)?
 
-func picture(_ window: (id: CGWindowID, bounds: CGRect)) -> Picture? {
-    guard CGPreflightScreenCaptureAccess() else { return nil }
+func picture(_ window: (id: CGWindowID, bounds: CGRect), _ app: NSRunningApplication) -> Picture? {
+    guard CGPreflightScreenCaptureAccess() else {
+        // Without Screen Recording, the separately installed cu that has it takes the picture.
+        guard FileManager.default.isExecutableFile(atPath: otherEngine), let name = app.localizedName,
+              let path = (try? screenshot(["app": name]))?.split(separator: " ").first.map(String.init) else { return nil }
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        return CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+            .flatMap { grayed($0, window, Int(window.bounds.width), Int(window.bounds.height)) }
+    }
     let done = DispatchSemaphore(value: 0)
     final class Box { var image: CGImage? }
     let box = Box()
@@ -1051,13 +1058,18 @@ func picture(_ window: (id: CGWindowID, bounds: CGRect)) -> Picture? {
         }
     }
     guard done.wait(timeout: .now() + 1.2) == .success, let image = box.image else { return nil }
-    var gray = [UInt8](repeating: 0, count: image.width * image.height)
+    return grayed(image, window, image.width, image.height)
+}
+
+func grayed(_ image: CGImage, _ window: (id: CGWindowID, bounds: CGRect), _ width: Int, _ height: Int) -> Picture? {
+    guard width > 0, height > 0 else { return nil }
+    var gray = [UInt8](repeating: 0, count: width * height)
     let drawn = gray.withUnsafeMutableBytes { bytes -> Bool in
-        guard let context = CGContext(data: bytes.baseAddress, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width,
+        guard let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
                                       space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
-        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height)); return true
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height)); return true
     }
-    return drawn ? Picture(window: window.id, gray: gray, width: image.width, height: image.height) : nil
+    return drawn ? Picture(window: window.id, gray: gray, width: width, height: height) : nil
 }
 
 /// Whether the area a drag covered looks different afterwards. A few stray pixels do not count.
@@ -1097,7 +1109,7 @@ func dragPath(_ points:[[Double]], _ app:NSRunningApplication) throws {
     }
     // Strokes follow each other, so the picture after one is the picture before the next.
     let recent=lastPicture.flatMap{$0.0.window==window.id && CACurrentMediaTime()-$0.at<3 ? $0.0:nil}
-    let before=recent ?? picture(window)
+    let before=recent ?? picture(window,app)
     lastPicture=nil
     var last=path[0]
     postMouse(.mouseMoved,last);postMouse(.leftMouseDown,last)
@@ -1107,7 +1119,7 @@ func dragPath(_ points:[[Double]], _ app:NSRunningApplication) throws {
     }
     guard let before else {return}
     usleep(90000)
-    guard let after=picture(window) else {return}
+    guard let after=picture(window,app) else {return}
     lastPicture=(after,CACurrentMediaTime())
     let xs=path.map(\.x),ys=path.map(\.y)
     let area=CGRect(x:xs.min()!-window.bounds.minX,y:ys.min()!-window.bounds.minY,width:xs.max()!-xs.min()!,height:ys.max()!-ys.min()!)
@@ -1777,9 +1789,10 @@ func apps() -> String {
         .joined(separator: "\n")
 }
 
+let otherEngine = NSHomeDirectory() + "/.local/bin/cu"
 func screenshot(_ args: [String: Any]) throws -> String {
     // Without Screen Recording, a separately installed cu-core that already has it can take the picture.
-    let other = NSHomeDirectory() + "/.local/bin/cu"
+    let other = otherEngine
     if !CGPreflightScreenCaptureAccess(), FileManager.default.isExecutableFile(atPath: other) {
         let child = Process(), pipe = Pipe()
         child.executableURL = URL(fileURLWithPath: other)
@@ -1955,7 +1968,11 @@ func mcp(_ msg: [String: Any]) -> String? {
         let params = msg["params"] as? [String: Any] ?? [:]
         let (ok, out) = perform(params["name"] as? String ?? "", params["arguments"] as? [String: Any] ?? [:])
         var content: [[String: Any]] = [["type": "text", "text": out]]
-        if ok, (params["name"] as? String) == "screenshot", let image = imageBlock(out) { content.append(image) }
+        if ok, (params["name"] as? String) == "screenshot", let image = imageBlock(out) {
+            content.append(image)
+            // The picture is in the reply now. Don't leave the screen lying around as a file.
+            if let path = out.split(separator: " ").first, path.hasSuffix(".png") { try? FileManager.default.removeItem(atPath: String(path)) }
+        }
         result = ["content": content, "isError": !ok]
     case "ping":
         break
