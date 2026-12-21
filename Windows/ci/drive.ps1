@@ -64,9 +64,9 @@ public static class In {
 }
 '@
 
-function Shot([string]$name) {
+function Shot([string]$name, [int]$delay = 450) {
     if ([In]::CloseStray() -gt 0) { $results.Add("INFO closed a stray Windows dialog before $name") }
-    Start-Sleep -Milliseconds 450
+    if ($delay) { Start-Sleep -Milliseconds $delay }
     $w = [In]::GetSystemMetrics(78); $h = [In]::GetSystemMetrics(79)
     $x = [In]::GetSystemMetrics(76); $y = [In]::GetSystemMetrics(77)
     $bmp = New-Object System.Drawing.Bitmap $w, $h
@@ -313,12 +313,26 @@ $base = @{ FLICK_FAKE_AGENT = '1'; FLICK_TEST_HITS = '1' }
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark' })
 Check (-not $flick.HasExited) 'Flick starts and stays running'
 Check (LogHas 'starting') 'Flick logs its start'
-Check ($null -ne (Hit 'composer' 'Field' 5)) 'first run opens the composer'
+Check ($null -ne (Hit 'composer' 'SetupDone' 5)) 'first run opens setup'
 Check (Focus-Composer) 'the composer takes the keyboard'
 Shot '01-first-run-composer-dark'
 Check (Press 'composer' 'SetupDone') 'finish setup from the first-run composer'
 Check (Focus-Composer) 'the composer remains usable after onboarding'
 Shot '01b-after-setup'
+Check (Press 'composer' 'Engine') 'open settings'
+Shot '01c-settings-dark'
+$toggle = Hit 'composer' 'Option(402)' 3
+if ($toggle) {
+    [In]::Click($toggle.x,$toggle.y)
+    foreach ($frame in 0..6) { Shot "motion-$frame" 0 }
+    Start-Sleep -Milliseconds 300
+    Check (Press 'composer' 'Option(402)') 'restore move-aside preference'
+} else { Check $false 'move-aside switch is available' }
+Check (Press 'composer' 'Page(2)') 'open voice preferences'
+Shot '01d-voice-dark'
+Check (Press 'composer' 'Page(3)') 'open agent preferences'
+Shot '01e-agent-dark'
+Check (Press 'composer' 'Back') 'return to composer'
 Check ($null -eq (Hit 'composer' 'Send' 2)) 'Send is off while the box is empty'
 [In]::Type('Open Notepad and type hello from Flick')
 Check ($null -ne (Hit 'composer' 'Send' 3)) 'Send turns on once there is text'
@@ -483,11 +497,20 @@ Check (-not (LogLacks 'speech: request')) 'the phrase after the drop is heard'
 Press 'pill' 'EndCall' | Out-Null
 
 # ------------------------------------------------------------------ light theme
+Set-Setting 'welcomed' $false
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'light' })
-[In]::Chord([uint16[]]@(0x1B))
-Composer
+Shot '12b-welcome-light'
+Check (Press 'composer' 'SetupDone') 'finish light setup'
+Check (Focus-Composer) 'focus after light setup'
 [In]::Type('What is on my screen?')
 Shot '13-composer-light'
+Check (Press 'composer' 'Engine') 'open light settings'
+Shot '13b-settings-light'
+Check (Press 'composer' 'Page(2)') 'open light voice preferences'
+Shot '13c-voice-light'
+Check (Press 'composer' 'Page(3)') 'open light agent preferences'
+Shot '13d-agent-light'
+Check (Press 'composer' 'Back') 'return with draft intact'
 Mark
 [In]::Chord([uint16[]]@(0x0D))
 Check (LogHas 'task finished: answer' 20) 'typed question answered in light theme'

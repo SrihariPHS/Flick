@@ -286,6 +286,17 @@ impl Layer {
 
     /// The Mac's appear and disappear: from the hidden scale at the top edge, a few points up
     /// and transparent, to rest, with the window's own spring.
+    /// Settle the new surface without replaying the full window entrance.
+    pub fn transition(&self, gfx:&Gfx) -> windows::core::Result<()> {
+        let scale=gfx.vec3(245.,0.09,Vector3{X:1.,Y:1.,Z:1.})?;
+        scale.InsertKeyFrame(0.,Vector3{X:0.982,Y:0.982,Z:1.})?;
+        self.root.StartAnimation(&HSTRING::from("Scale"),&scale)?;
+        let fade=gfx.scalar(150.,0.,1.)?;
+        fade.InsertKeyFrame(0.,0.76)?;
+        self.root.StartAnimation(&HSTRING::from("Opacity"),&fade)?;
+        Ok(())
+    }
+
     pub fn appear(&self, gfx: &Gfx, theme: &Theme, shown: bool, scale: f32) -> windows::core::Result<()> {
         let r = &self.root;
         let m = self.motion;

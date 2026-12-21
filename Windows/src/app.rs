@@ -40,6 +40,7 @@ const T_DISMISS: usize = 4;
 const T_HIDE_COMPOSER: usize = 5;
 const T_LEVEL: usize = 6;
 const T_SHRINK: usize = 7;
+const T_PANEL: usize = 9;
 const T_DRAIN: usize = 8;
 
 pub enum AppEvent {
@@ -109,6 +110,8 @@ pub struct App {
     caret_blinks: u32,
     scroll: f32,
     answer_scroll: f32,
+    panel_start: f64,
+    fallback: bool,
     training: bool,
     history: String,
     front: HWND,
@@ -188,6 +191,8 @@ pub fn run() -> i32 {
             caret_blinks: 0,
             scroll: 0.0,
             answer_scroll: 0.0,
+            panel_start: 0.,
+            fallback: false,
             training: false,
             history: String::new(),
             front: HWND::default(),
@@ -306,7 +311,9 @@ impl App {
     fn start(&mut self) {
         unsafe {
             self.hotkeys.0 = RegisterHotKey(Some(self.host), HK_COMPOSER, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_RIGHT.0 as u32).is_ok()
-                || RegisterHotKey(Some(self.host), HK_COMPOSER, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'F' as u32).is_ok();
+;
+            self.fallback = !self.hotkeys.0;
+            self.hotkeys.0 = self.hotkeys.0 || RegisterHotKey(Some(self.host), HK_COMPOSER, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'F' as u32).is_ok();
             self.hotkeys.1 = RegisterHotKey(Some(self.host), HK_CALL, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_OEM_PERIOD.0 as u32).is_ok();
         }
         if !self.hotkeys.0 || !self.hotkeys.1 {
@@ -319,6 +326,7 @@ impl App {
         }
         if !self.settings.welcomed || self.agent.is_none() {
             self.st.setup = true;
+            self.animate_panel(None);
             self.show_composer();
         }
     }
@@ -370,6 +378,7 @@ impl App {
             Event::NeedsLogin => {
                 st.ready = false;
                 st.setup = true;
+                st.transition = 1.;
                 st.hint = "Codex needs you to sign in. Choose Set up Codex and finish in your browser.".into();
             }
             Event::Ready => {
@@ -480,8 +489,27 @@ impl App {
         self.dispatch(text, false);
     }
 
+    fn animate_panel(&mut self, changed: Option<Act>) {
+        self.panel_start = now();
+        self.st.changed = changed;
+        if changed.is_none() && self.comp.shown && !self.theme.reduced_motion {
+            if let Some(layer)=&self.comp.layer { let _=layer.transition(&self.gfx); }
+        }
+        self.st.transition = if self.theme.reduced_motion { 1. } else { 0. };
+        if changed.is_none() {
+            self.comp.focus = None;
+            self.comp.keyboard = false;
+            self.comp.hover = None;
+        }
+        if !self.theme.reduced_motion { unsafe { SetTimer(Some(self.host), T_PANEL, 16, None); } }
+    }
+
     fn finish_setup(&mut self) {
+        self.comp.focus = None;
+        self.comp.keyboard = false;
+        self.st.panel = 0;
         self.st.setup = false;
+        self.animate_panel(None);
         self.settings.welcomed = true;
         self.settings.save();
     }
@@ -1065,6 +1093,12 @@ impl App {
     fn timer(&mut self, id: usize) {
         unsafe {
             match id {
+                T_PANEL => {
+                    let t = ((now()-self.panel_start)/0.24).clamp(0.,1.) as f32;
+                    self.st.transition = 1. - (1.-t).powi(4);
+                    if t >= 1. || !self.composer_shown { let _ = KillTimer(Some(self.host),T_PANEL); self.st.transition=1.; }
+                    self.draw_composer();
+                }
                 T_CLOCK => self.refresh(),
                 T_LEVEL => {
                     if let Some(v) = &self.voice {
@@ -1290,7 +1324,7 @@ impl App {
     }
 
     pub fn show_composer(&mut self) {
-        if self.nook_attached {
+        if self.nook_attached && !self.st.setup && self.st.panel==0 {
             self.nook.show();
             return;
         }
@@ -1331,6 +1365,7 @@ impl App {
         }
         self.composer_shown = false;
         self.st.compact = false;
+        self.st.panel = 0;
         self.comp.shown = false;
         if let Some(l) = &self.comp.layer {
             let _ = l.appear(&self.gfx, &self.theme, false, self.comp.scale());
@@ -1360,6 +1395,7 @@ impl App {
         let s = self.comp.scale();
         let cx = (wa.left + wa.right) / 2;
         let cy = (wa.top + wa.bottom) / 2;
+        if self.st.setup || self.st.panel != 0 { return (cx-w/2, cy-h/2); }
         if self.st.compact {
             return (cx - w / 2, wa.top - (12.0 * s) as i32);
         }
@@ -1400,7 +1436,11 @@ impl App {
         let s = self.comp.scale();
         let active = unsafe { GetForegroundWindow() } == self.comp.hwnd;
         let dw = self.gfx.dwrite.clone();
-        let look = composer::Look { st: &self.st, th: &self.theme, ed: &self.ed, hover: self.comp.hover, pressed: self.comp.pressed, focus: self.comp.focused(),
+        let (voice_action,voice_title) = if self.st.panel != 2 { (909,"") }
+            else if crate::speaker::profile().exists() { (908,"Forget") }
+            else if crate::speaker::installed() { (907,"Learn voice") } else { (909,"Get pack") };
+        let shortcut=format!("{}    ·    {}",if !self.hotkeys.0 {"Type from the tray"} else if self.fallback {"Ctrl+Alt+F to type"} else {"Ctrl+Alt+→ to type"},if self.hotkeys.1 {"Ctrl+Alt+. to talk"} else {"Start calls from the tray"});
+        let look = composer::Look { st: &self.st, settings:&self.settings, missing:self.agent.is_none(), training:self.training, voice_action,voice_title,shortcut:&shortcut, th: &self.theme, ed: &self.ed, hover: self.comp.hover, pressed: self.comp.pressed, focus: self.comp.focused(),
             caret_on: self.caret_on, active, scroll: self.scroll, answer_scroll: self.answer_scroll };
         let measure = Painter { dc: None, dw: &dw, s };
         let mut hits = vec![];
@@ -1434,7 +1474,10 @@ impl App {
         if old != (w, h) && self.comp.shown {
             // The box grows upward from its bottom edge.
             let r = self.comp.rect();
-            self.comp.place(r.left, r.bottom - h, w, h, false);
+            let wa = self.work_area();
+            let y = if self.st.panel != 0 || self.st.setup { (wa.top+wa.bottom-h)/2 } else { r.bottom-h };
+            self.comp.place(r.left, y.max(wa.top-16).min((wa.bottom-h+16).max(wa.top-16)), w, h, false);
+            self.dump_hits();
         }
         unsafe {
             let ime = ImmGetContext(self.comp.hwnd);
@@ -1676,6 +1719,7 @@ impl App {
                 None
             }
             WM_CHAR if is_comp => {
+                if self.st.setup || self.st.panel != 0 { return Some(LRESULT(0)); }
                 let c = wp.0 as u32;
                 if c >= 0x20 && c != 0x7F && !self.st.pending {
                     // Surrogate pairs arrive as two WM_CHARs.
@@ -1696,6 +1740,16 @@ impl App {
             }
             WM_KEYDOWN | WM_SYSKEYDOWN if is_comp => {
                 let vk = VIRTUAL_KEY(wp.0 as u16);
+                if self.st.setup || self.st.panel != 0 {
+                    match vk {
+                        VK_ESCAPE => if self.st.setup { self.hide_composer(); } else { self.act(Act::Back,true); },
+                        VK_TAB => self.comp.tab(key_down(VK_SHIFT)),
+                        VK_RETURN | VK_SPACE => if let Some(a)=self.comp.focused(){self.act(a,true)} else if self.st.setup && vk==VK_RETURN {self.act(Act::SetupDone,true)},
+                        _ => return None,
+                    }
+                    self.draw_composer();
+                    return Some(LRESULT(0));
+                }
                 let ctrl = key_down(VK_CONTROL);
                 let shift = key_down(VK_SHIFT);
                 let mut edited = true;
@@ -1844,7 +1898,7 @@ impl App {
                 self.show_composer();
             }
             Act::Library => self.library(),
-            Act::SetupDone => self.finish_setup(),
+            Act::SetupDone => { self.finish_setup(); self.blink(); }
             Act::SetupSpeech => util::shell_open("ms-settings:privacy-speech"),
             Act::SetupMic => util::shell_open("ms-settings:privacy-microphone"),
             Act::SetupAgent => {
@@ -1867,7 +1921,30 @@ impl App {
                 self.reply_held = false;
             }
             Act::Send => self.submit(),
-            Act::Engine => self.engine_menu(from_composer),
+            Act::Engine | Act::Page(_) => {
+                self.st.panel = if let Act::Page(i)=a {i} else {1};
+                self.animate_panel(None);
+            }
+            Act::Back => { self.st.panel=0; self.animate_panel(None); self.blink(); }
+            Act::Option(id) => {
+                if id <= 6 { self.call_choice(id); }
+                else if id==201 && self.st.fast {self.engine_choice(200);}
+                else {
+                    if matches!(id,904|907|908) {self.st.panel=0;}
+                    self.engine_choice(id);
+                }
+                self.animate_panel(Some(a));
+            }
+            Act::Room => {
+                let id=self.popup(self.comp.hwnd,&[(1,"Quiet".into(),self.st.room=="quiet",true),(2,"Normal".into(),self.st.room=="normal",true),(3,"Noisy".into(),self.st.room=="noisy",true)]);
+                self.call_choice(id);
+            }
+            Act::Model | Act::Effort => {
+                let section=if a==Act::Model {"Model/"} else {"Thinking/"};
+                let items:Vec<_>=self.engine_items().into_iter().filter_map(|(id,t,c,e)|Some((id,t.strip_prefix(section)?.to_string(),c,e))).collect();
+                let id=self.popup(self.comp.hwnd,&items);
+                self.engine_choice(id);
+            }
             Act::NewChat => self.new_chat(),
             Act::Clip => self.clip_menu(),
             Act::Next => {
@@ -2008,7 +2085,8 @@ impl App {
             }
             909 => util::shell_open("https://github.com/SrihariPHS/Flick/blob/main/Windows/README.md#voice-filter"),
             910 => crate::extras::dismiss(),
-            904 => { self.st.setup = true; self.show_composer(); }
+            911 => { self.st.setup=false; self.st.panel=1; self.animate_panel(None); self.show_composer(); }
+            904 => { self.st.setup = true; self.animate_panel(None); if !self.composer_shown {self.show_composer();} }
             905 => self.library(),
             906 => { self.connect(); self.send(Command::CheckAccount); self.show_composer(); }
             900 => self.show_composer(),
@@ -2023,13 +2101,6 @@ impl App {
         self.refresh();
     }
 
-    fn engine_menu(&mut self, from_composer: bool) {
-        let owner = if from_composer { self.comp.hwnd } else { self.host };
-        let items = self.engine_items();
-        let id = self.popup(owner, &items);
-        self.engine_choice(id);
-    }
-
     fn tray_menu(&mut self) {
         let hot = |ok: bool, k: &str| if ok { format!("\t{k}") } else { String::new() };
         let mut items = vec![
@@ -2037,7 +2108,7 @@ impl App {
             (901, format!("{}{}", if self.st.call { "End call" } else { "Start a call" }, hot(self.hotkeys.1, "Ctrl+Alt+.")), false, true),
             (0, "-".into(), false, true),
         ];
-        items.extend(self.engine_items());
+        items.push((911,"Settings…".into(),false,!self.st.busy));
         items.push((0, "-".into(), false, true));
         items.push((910, "Dismiss popup".into(), false, crate::extras::visible()));
         if cfg!(target_arch = "x86_64") {
@@ -2068,6 +2139,10 @@ impl App {
             (6, "Unmute by voice".to_string(), st.voice_unmute, true),
         ];
         let id = self.popup(self.host, &items);
+        self.call_choice(id);
+    }
+
+    fn call_choice(&mut self,id:u32) {
         match id {
             1..=3 => {
                 self.st.room = ["quiet", "normal", "noisy"][(id - 1) as usize].into();

@@ -14,6 +14,12 @@ pub const RADIUS: f32 = 27.0;
 
 pub struct Look<'a> {
     pub st: &'a State,
+    pub settings: &'a crate::settings::Settings,
+    pub missing: bool,
+    pub training: bool,
+    pub voice_title: &'a str,
+    pub voice_action: u32,
+    pub shortcut: &'a str,
     pub th: &'a Theme,
     pub ed: &'a Editor,
     pub hover: Option<Act>,
@@ -77,26 +83,8 @@ pub fn composer(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, fi
     hits.push(Hit { act: Act::Grip, r: rect(ox + 40.0 * s, oy, w - 80.0 * s, 13.0 * s), tip: "Drag to move · Double-click to reset".into(), enabled: true });
 
     // The last request and its answer.
-    if st.setup && !st.compact {
-        let x = ox + pad_x;
-        p.text("Welcome to Flick", text_font(), 23.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(x,y,inner,34.0*s), th.text, Align::Left);
-        y += 40.0*s;
-        for line in ["Ctrl+Alt+→ to type    ·    Ctrl+Alt+. to talk", "Calls use Microsoft online speech. You can start with text.", "Reopen setup any time from Flick in the notification area."] {
-            p.text(line, text_font(), 13.0, DWRITE_FONT_WEIGHT_MEDIUM, rect(x,y,inner,21.0*s), th.text.alpha(0.84), Align::Left);
-            y += 21.0*s;
-        }
-        y += 12.0*s;
-        let mut left = x;
-        for (act,title,width) in [(Act::SetupAgent, if st.ready { "Try a question" } else { "Set up Codex" }, 140.0), (Act::SetupMic,"Microphone",112.0), (Act::SetupSpeech,"Speech",92.0), (Act::SetupDone,"Done",80.0)] {
-            let r = rect(left,y,width*s,34.0*s);
-            let fill = if act == Act::SetupAgent { th.accent } else { th.text.alpha(0.09) };
-            p.fill_round(r,17.0*s,if l.hover == Some(act) { fill.mix(th.text,0.12) } else { fill });
-            if l.focus == Some(act) { p.stroke_round(r,17.0*s,th.signal,2.0*s); }
-            p.text(title,text_font(),13.0,DWRITE_FONT_WEIGHT_MEDIUM,r,if act == Act::SetupAgent { Rgba(1.0,1.0,1.0,1.0) } else { th.text },Align::Center);
-            hits.push(Hit { act, r, tip: title.into(), enabled:true });
-            left += (width+10.0)*s;
-        }
-        y += 52.0*s;
+    if (st.setup || st.panel != 0) && !st.compact {
+        return crate::panel::draw(p,l,ox,oy,hits);
     }
     if !st.compact && (!st.answer.is_empty() || st.busy) {
         let qx = ox + pad_x + 6.0 * s;

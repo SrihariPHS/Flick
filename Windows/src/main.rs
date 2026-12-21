@@ -40,6 +40,8 @@ mod nook;
 #[cfg(windows)]
 mod pill;
 #[cfg(windows)]
+mod panel;
+#[cfg(windows)]
 mod theme;
 #[cfg(windows)]
 mod ui;

@@ -31,6 +31,10 @@ pub struct State {
     pub focus: String,
     pub caption: String,
     pub setup: bool,
+    pub panel: u8,
+    pub transition: f32,
+    #[cfg(windows)]
+    pub changed: Option<crate::ui::Act>,
     pub compact: bool,
     pub hint: String,
     pub outcome: String,
