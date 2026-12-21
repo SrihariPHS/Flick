@@ -33,6 +33,12 @@ struct Model:Identifiable,Hashable {
     }
 }
 class Panel:NSPanel { override var canBecomeKey:Bool { true } }
+
+// Only the bottom of this transparent host contains the card. clampComposer
+// constrains the visible card, including when its answer grows.
+final class ComposerPanel:Panel {
+    override func constrainFrameRect(_ frameRect:NSRect,to screen:NSScreen?)->NSRect {frameRect}
+}
 class Agent:ObservableObject {
     @Published var draft=""; @Published var answer=""; @Published var question=""; @Published var status=""; @Published var focus=""
     @Published var busy=false; @Published var listening=false; @Published var ready=false; @Published var settings=false
@@ -522,24 +528,29 @@ struct Tap:ButtonStyle {
         }
     }
 }
-private struct ComposerGrip:NSViewRepresentable {
+struct ComposerGrip:NSViewRepresentable {
     final class Grip:NSView {
         var offset=NSPoint.zero
+        var dragging=false
+        func place(reset:Bool){
+            if window is ActivityPanel {controller.placeActivity(save:!reset,reset:reset)}
+            else {controller.placeComposer(save:!reset,reset:reset)}
+        }
         override var mouseDownCanMoveWindow:Bool { false }
         override func acceptsFirstMouse(for event:NSEvent?)->Bool { true }
         override func resetCursorRects(){addCursorRect(bounds,cursor:.openHand)}
         override func mouseDown(with event:NSEvent){
             offset=event.locationInWindow
-            if event.clickCount==2 {controller.placeComposer(reset:true)}
-            else {NSCursor.closedHand.push()}
+            dragging=event.clickCount != 2
+            if dragging {NSCursor.closedHand.push()} else {place(reset:true)}
         }
         override func mouseDragged(with event:NSEvent){
-            guard event.clickCount<2 else{return}
+            guard dragging else{return}
             let p=NSEvent.mouseLocation
             window?.setFrameOrigin(NSPoint(x:p.x-offset.x,y:p.y-offset.y))
         }
         override func mouseUp(with event:NSEvent){
-            if event.clickCount<2 {NSCursor.pop();controller.placeComposer(save:true)}
+            if dragging {dragging=false;NSCursor.pop();place(reset:false)}
         }
     }
     func makeNSView(context:Context)->Grip {
@@ -716,7 +727,8 @@ struct Bar:View {
 let app=NSApplication.shared
 class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
     var welcome:NSWindow?
-    let a=Agent(),panel=Panel(contentRect:.zero,styleMask:[.nonactivatingPanel,.borderless],backing:.buffered,defer:false)
+    let edges=WorkEdges()
+    let a=Agent(),panel=ComposerPanel(contentRect:.zero,styleMask:[.nonactivatingPanel,.borderless],backing:.buffered,defer:false)
     let item=NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
     let library=Panel(contentRect:.zero,styleMask:[.titled,.closable,.nonactivatingPanel],backing:.buffered,defer:false)
     let pill=ActivityPanel(contentRect:.zero,styleMask:[.nonactivatingPanel,.borderless],backing:.buffered,defer:false)
@@ -830,7 +842,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         }
         pill.isOpaque=false;pill.backgroundColor = .clear;pill.hasShadow=false;pill.level = .statusBar
         pill.hidesOnDeactivate=false;pill.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.transient]
-        pill.isMovableByWindowBackground=true
+        pill.isMovableByWindowBackground=false
         NotificationCenter.default.addObserver(forName:NSApplication.didChangeScreenParametersNotification,object:nil,queue:.main){[weak self] _ in
             MainActor.assumeIsolated {if let p=self?.pill,p.isVisible {p.fit(p.frame.height)}}
         }
@@ -908,6 +920,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
     var idleRelease:DispatchWorkItem?
     var shown=false {didSet {DispatchQueue.main.async {self.refreshActivity()}}}
     func refreshActivity(){
+        edges.show((a.busy || a.quickRunning) && !a.paused && a.accessMessage.isEmpty)
         if a.busy && a.yieldControl && inputMonitor==nil {
         inputMonitor=NSEvent.addGlobalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown,.keyDown]){e in
             guard self.a.yieldControl,self.a.busy,!self.a.backgroundTurn,!self.shown,Date().timeIntervalSince(self.a.lastTool)<15 else{return}

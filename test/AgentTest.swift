@@ -321,6 +321,27 @@ import SwiftUI
   }
   let a=controller.a
   do {
+    _=NSApplication.shared
+    let screen=NSScreen.screens.first{$0.frame.contains(NSEvent.mouseLocation)} ?? NSScreen.main!
+    let b=screen.visibleFrame
+    let panel=controller.panel,pill=controller.pill
+    panel.setContentSize(NSSize(width:564,height:532))
+    a.panelHeight=125
+    controller.clampComposer(NSPoint(x:b.midX-262,y:b.maxY),on:screen)
+    let high=panel.frame
+    precondition(abs(high.minY+32+a.panelHeight-b.maxY+8)<=1)
+    controller.placeComposer(save:true);controller.placeComposer()
+    precondition(panel.frame==high)
+    controller.placeComposer(reset:true)
+    pill.setFrame(NSRect(x:b.midX-230,y:b.midY-40,width:486,height:76),display:false)
+    let moved=pill.frame
+    controller.placeActivity(save:true);controller.placeActivity(reset:false)
+    precondition(pill.frame==moved)
+    controller.placeActivity(reset:true)
+    precondition(pill.frame.maxY==b.maxY)
+    a.panelHeight=97
+  }
+  do {
     let call=Agent();call.conversation=true;call.ready=true
     defaults.set(true,forKey:"allowComputerUseApps")
     let safari="com.apple.Safari"

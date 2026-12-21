@@ -174,6 +174,10 @@ struct Activity:View {
         }.buttonStyle(Tap()).frame(width:showingReply ? 452:nil).clipped()
         .foregroundStyle(.primary)
         .flickSurface(showingReply ? 25 : 22)
+        .overlay(alignment:.top){
+            Capsule().fill(.primary.opacity(0.28)).frame(width:26,height:2)
+                .frame(maxWidth:.infinity).frame(height:8).overlay(ComposerGrip()).padding(.horizontal,24)
+        }
         .animation(reduce ? nil:.spring(duration:0.24,bounce:0.03),value:showingReply)
         .shadow(color:.black.opacity(0.10),radius:7,y:3)
         .animation(reduce ? nil:.spring(duration:0.22,bounce:0.04),value:a.inline)
@@ -205,12 +209,25 @@ extension Controller {
         a.submit()
         if a.pending || a.draft.isEmpty {closeInline()}
     }
+    func placeActivity(save:Bool=false,reset:Bool=false){
+        guard let screen=NSScreen.screens.first(where:{$0.frame.contains(NSEvent.mouseLocation)}) ?? NSScreen.main else{return}
+        let area=screen.visibleFrame
+        let key="pillPosition."+String((screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0)
+        if reset {defaults.removeObject(forKey:key)}
+        var frame=pill.frame
+        if !save {
+            let d=defaults.array(forKey:key) as? [Double] ?? []
+            frame.origin=NSPoint(x:round(area.midX-frame.width/2)+(d.count==2 ? d[0]:0),
+                                 y:area.maxY-frame.height+(d.count==2 ? d[1]:0))
+        }
+        let next=ActivityPanel.fitted(frame,height:frame.height,in:area)
+        pill.setFrame(next,display:true)
+        if save {defaults.set([next.midX-area.midX,next.maxY-area.maxY],forKey:key)}
+    }
     func presentActivity(){
         guard !shown,!a.pillVisible,!NotchLink.shared.attached else{return}
         if !pill.isVisible {
-            let s=(NSScreen.screens.first{$0.frame.contains(NSEvent.mouseLocation)} ?? NSScreen.main!).visibleFrame
-            pill.setFrameOrigin(NSPoint(x:round(s.midX)-243,y:s.maxY-pill.frame.height))
-            pill.fit(pill.frame.height)
+            placeActivity()
             pill.orderFrontRegardless()
         }
         a.pillVisible=true
@@ -315,6 +332,36 @@ final class Aim {
             NSAnimationContext.runAnimationGroup({$0.duration=NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0:0.18;panel.animator().alphaValue=0}){[self] in
                 if serial==id {panel.orderOut(nil)}
             }
+        }
+    }
+}
+
+// Thin non-interactive windows leave the centre of the display entirely untouched.
+final class WorkEdges {
+    private var strips=[NSPanel]()
+    func show(_ active:Bool){
+        guard active != !strips.isEmpty else{return}
+        for strip in strips {strip.orderOut(nil)}
+        strips.removeAll()
+        guard active,let screen=NSScreen.screens.first(where:{$0.frame.contains(NSEvent.mouseLocation)}) ?? NSScreen.main else{return}
+        let r=screen.visibleFrame,n:CGFloat=14
+        for edge in [CGRectEdge.minXEdge,.maxXEdge,.minYEdge,.maxYEdge] {
+            let rect=r.divided(atDistance:n,from:edge).slice
+            let strip=NSPanel(contentRect:rect,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+            strip.isOpaque=false;strip.backgroundColor = .clear;strip.hasShadow=false
+            strip.ignoresMouseEvents=true;strip.hidesOnDeactivate=false;strip.level = .statusBar
+            strip.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.transient,.ignoresCycle]
+            let layer=CAGradientLayer()
+            let blue=NSColor(srgbRed:37/255,green:139/255,blue:1,alpha:1)
+            layer.colors=[0.72,0.30,0.08,0].map{blue.withAlphaComponent($0).cgColor}
+            layer.locations=[0,0.25,0.55,1]
+            layer.startPoint=CGPoint(x:edge == .minXEdge ? 0:edge == .maxXEdge ? 1:0.5,
+                                     y:edge == .minYEdge ? 0:edge == .maxYEdge ? 1:0.5)
+            layer.endPoint=CGPoint(x:1-layer.startPoint.x,y:1-layer.startPoint.y)
+            let view=NSView(frame:NSRect(origin:.zero,size:rect.size))
+            view.layer=layer;view.wantsLayer=true
+            strip.contentView=view;strip.orderFrontRegardless()
+            strips.append(strip)
         }
     }
 }
