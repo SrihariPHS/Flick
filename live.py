@@ -245,6 +245,16 @@ def proven(proof,before,view,changes=()):
 QUESTION=re.compile(r"(?i)\?|\b(?:what|whats|who|whos|when|where|wheres|why|how|which|whose|explain|tell me|read (?:it|this|that|me)|summari[sz]e|describe|translate|calculate|"
                     r"(?:is|are|was|were|does|did|should|will|has) (?:it|this|that|there|they|he|she|we|i|the|my)|do (?:i|we|you|they)|(?:can|could) i|hi|hey|hello|thanks|thank you|never ?mind)\b")
 
+def wants_answer(words):
+    # Spoken requests often arrive as "Can you …?" or "You know what? Just …".
+    # Keep information requests and explicit questions about capability as questions.
+    if re.search(r"(?i)\b(?:can|could|would|will) you (?:please |just )*(?:do|finish|continue|resume|open|create|make|edit|update|check|verify|save|find|collect|download|add|change|simplify|complete|keep working)\b",words):
+        return False
+    return bool(QUESTION.search(words))
+
+UNFINISHED=re.compile(r"(?i)\b(?:unfinished|incomplete|not (?:yet )?(?:finished|complete|done|verified)|still (?:need|have to|working|pending|unfinished)|remains? (?:to be|unverified|incomplete)|haven.t (?:yet )?(?:completed|finished|verified)|remaining (?:work|steps|tasks?)|left to do)\b")
+BOUNDARY=re.compile(r"(?i)\b(?:permission|approve|approval|credentials?|password|sign[ -]?in|log[ -]?in|denied|cancelled|canceled|authentication|confirmation|may have|might have|unsure whether|not sure (?:if|whether)|need you to)\b")
+
 class Live:
     """The state of one request on the live lane. The bridge owns all I/O."""
     ROUNDS=24
@@ -272,6 +282,7 @@ class Live:
         self.writing=False
         self.ran=[]             # what ran since the last report to the model
         self.acted=False
+        self.uncertain_action=False
         self.halt=''            # why the rest of this batch was dropped
         self.end=None
         self.rounds=0
@@ -368,7 +379,7 @@ class Live:
             self.changes=[]
             self.seen=[]
             self.nudged.clear()
-            self.question=bool(QUESTION.search(words))
+            self.question=wants_answer(words)
             self.before=self.view
 
     def context(self,view):
@@ -475,6 +486,7 @@ class Live:
 
     def record(self,tool,args,ok,text):
         """Note what a call did and decide whether the rest of the batch still fits."""
+        if not ok and tool in ("open","act"):self.uncertain_action=True
         rest=re.match(r'(\d+) of (\d+) steps ran, then the (window changed|user started speaking)',text)
         steps=args.get('steps') or []
         done=int(rest[1]) if rest else len(steps)
@@ -542,12 +554,24 @@ class Live:
 
     def idle(self):return not self.writing and not self.lines
 
+    def unfinished_report(self,value):
+        # A status report is not a final result. Ask for a fresh read, then use the
+        # full agent once if the short loop only repeats its progress report.
+        if (self.question or self.risky or self.uncertain_action or self.waiting or not self.acted or self.guide
+                or not UNFINISHED.search(value) or BOUNDARY.search(value)):
+            return None
+        if 'unfinished' in self.nudged:return 'hard',None
+        self.nudged.add('unfinished')
+        return 'continue',self.report('Check the current state. Finish the remaining safe parts of the latest request. Leave blocked parts alone. Never repeat an uncertain action. Ask for required permission or missing information.')
+
     def judge(self):
         """After the last line has run: (verdict, data). Verdicts: finish, hard or continue."""
         kind,value=self.end or ('look','')
         if self.halt:return 'continue',self.report(self.halt)
         if kind=='hard' and not self.acted:return 'hard',None
         if kind=='say':
+            pending=self.unfinished_report(value)
+            if pending:return pending
             if self.guide and not self.acted and value:
                 return 'finish',dict(outcome='answer',done=value)
             # Words after acting are a reply, never proof that the work is done.
@@ -575,6 +599,8 @@ class Live:
                 return 'continue',self.report('That opened a second copy of something already open. Close this new one, then bring the first forward with menu Window > Title.')
             # Opening an existing item can produce real screen evidence even
             # when the requested creation failed. Respect an explicit failure.
+            pending=self.unfinished_report(said)
+            if pending:return pending
             if outcomes.parse(said+' [[FLICK:done]]')['outcome']=='partial' or re.search(r"(?i)\b(did not|was not|wasn.t|no duplicate was)\b",said):
                 return 'finish',dict(outcome='partial',done=said)
             if proof and TARGET.match(proof[1]):proof=''

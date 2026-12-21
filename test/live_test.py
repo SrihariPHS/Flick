@@ -70,6 +70,39 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(l.judge()[0],'continue')
 
 class PushbackTests(unittest.TestCase):
+    def test_progress_is_not_completion(self):
+        for verb in ('say','done'):
+            l=lane();l.acted=True
+            for verdict in ('continue','hard'):
+                l.begin();l.accept(dict(verb=verb,on='',text='Draft saved. Verification is not finished.'))
+                l.writing=False
+                self.assertEqual(l.judge()[0],verdict)
+    def test_status_does_not_bypass_limits(self):
+        for flags in (dict(question=True),dict(risky=True),dict()):
+            l=lane(**flags);l.acted=True
+            text='Still working.' if flags else 'Still working. I need approval.'
+            self.assertIsNone(l.unfinished_report(text))
+    def test_uncertain_action_never_gets_progress_retry(self):
+        l=lane();l.acted=True
+        l.record("act",dict(steps=[dict(click="e1")]),False,"Window disappeared")
+        l.begin()
+        self.assertIsNone(l.unfinished_report("Verification is not finished."))
+    def test_progress_then_verification_does_not_replay_the_click(self):
+        l=lane("Draft");l.accept(dict(verb="click",on="e1",text=""))
+        l.accept(dict(verb="say",on="",text="The review is unfinished."))
+        step(l,"Draft opened");l.writing=False
+        self.assertEqual(l.judge()[0],"continue")
+        l.begin();l.view="Draft opened and reviewed"
+        l.accept(dict(verb="done",on="reviewed",text="Review complete."))
+        l.writing=False
+        self.assertIsNone(l.next())
+        self.assertEqual(l.judge()[1]["outcome"],"verified")
+    def test_polite_actions_and_followups(self):
+        self.assertFalse(live.wants_answer('You know what? Can you just do the main parts?'))
+        self.assertTrue(live.wants_answer('Did you stop or are you continuing?'))
+        l=lane(question=True);l.hear('What is this?');l.hear('Can you finish it?')
+        self.assertFalse(l.question)
+
     def test_words_instead_of_work_are_pushed_back_once(self):
         for words,want in (('umm just do this','continue'),('can you sort that out','continue'),('have it go through these','continue'),('do i need this','finish'),('whats 12 percent of 250','finish'),('is this right?','finish')):
             l=lane(question=bool(live.QUESTION.search(words)));l.accept(dict(verb='say',on='',text='Please specify.'));l.writing=False

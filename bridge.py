@@ -763,6 +763,7 @@ def run():
                     if lane:
                         native,args=pending_tool
                         access=None;pending_tool=None
+                        if request.get("confirming"):lane.risky=True
                         before=len(lane.ran)
                         lane.record(native,args,result['success'],'\n'.join(i.get('text','') for i in result['contentItems']))
                         request.setdefault('log',[]).extend(lane.ran[before:])
@@ -939,7 +940,7 @@ def run():
             request['initial']=view['text'] if view else ''
             lane=live.Live((names[0] if background and len(names)==1 else '') or q.get('focus') or (names[0] if len(names)==1 else ''),request['initial'],
                            bool(re.search(r'(?i)\b(?:delete|erase|remove|discard|empty|buy|pay|purchase|order|transfer|send)\b',q.get('utterance') or q['text'])),
-                           bool(live.QUESTION.search(q.get('utterance') or q['text'])))
+                           live.wants_answer(q.get('utterance') or q['text']))
             lane.return_requested=bool(re.search(r'(?i)\b(?:return to|go back to|switch back to|come back to)\b',q.get('utterance') or q['text']))
             lane.thread,spare=spare,None
             intent=dict({k:'' for k in agent.PLAN['properties']},route='computer',placement='none',basis='none',risk='reversible',goal=correction[:500])

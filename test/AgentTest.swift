@@ -191,6 +191,13 @@ import SwiftUI
   }
   do {
     let a=Agent();a.conversation=true;a.busy=true;a.status="Checking the result"
+    for words in ["Did you stop or are you continuing?", "Okay, what happened?", "But continue, do not stop.", "Are you still working?"] {
+        a.handleVoice(words)
+        precondition(a.busy && a.replyText==a.status && a.draft.isEmpty && a.voiceBacklog.isEmpty && !a.pending)
+    }
+    for words in ["stop","continue without photos","what happened to my draft","are you done then close it","keep going but skip step two"] {
+        precondition(!Agent.checkingProgress(words))
+    }
     a.operationCount=3;a.lastOperation="Using a menu";a.focus="Safari";a.hadTool=true
     precondition(a.phase=="Checking the result" && a.taskDetail=="Step 3 · Using a menu")
     a.replyText="Earlier result"

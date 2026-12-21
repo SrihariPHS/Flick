@@ -403,6 +403,9 @@ extension Agent {
         if outcome=="retry" {outcome="partial"}
         if outcome=="ask" || outcome=="blocked" || outcome=="partial" {event(outcome.capitalized)}
     }
+    static func checkingProgress(_ cmd:String)->Bool {
+        matches(cmd,#"^(?:(?:ok|okay|hey|so|but) )*(?:what happened|what are you up to(?: and tell me what you re at)?|where are you (?:at|up to)|how(?: s| is) it going|are you (?:still )?(?:working(?: on it)?|going|continuing|done)|did you stop(?: or are you continuing)?|have you stopped|what s (?:the |your )?status|any (?:update|updates|progress)|keep (?:working|going)|continue(?: do not stop| don t stop)?)$"#)
+    }
     func handleVoice(_ spoken:String){
         guard conversation else{return}
         if muted {
@@ -451,6 +454,12 @@ extension Agent {
         if Agent.typingRequest(cmd) {startTyping(cmd);return}
         if intent == .pause {clearCallContext();if !waitingPhrase.isEmpty {held += " "+waitingPhrase};cancelPhrase();hush();if busy {pauseWork()} else {mode="Listen only"};return}
         hush()
+        // A check-in must not interrupt the provider or replace the active goal.
+        // Match the whole utterance so a correction after the question still gets through.
+        if mode=="Talk",busy,waitingPhrase.isEmpty,Agent.checkingProgress(cmd) {
+            showReply(!accessMessage.isEmpty ? "Waiting for approval" : waitingForProgress ? "Waiting for an update" : status)
+            return
+        }
         if mode=="Talk",popupCommand(text) {return}
         if callSetting(cmd) {return}
         if ["talk me through it","read out results","tell me when you re done"].contains(cmd) {
