@@ -306,6 +306,7 @@ struct Activity:View {
     /// The label is told how much room the controls take, so it never moves them.
     private var controlsWidth:CGFloat {
         var parts=[CGFloat]()
+        if a.underway && a.accessMessage.isEmpty {parts.append(32)}
         if !a.reply.isEmpty && !a.brief && a.accessMessage.isEmpty {parts.append(32)}
         if a.paused {parts+=[32,32]}
         if a.busy {parts+=[32,32,32]} else if a.quickRunning {parts.append(32)}
@@ -314,6 +315,10 @@ struct Activity:View {
     }
     private var controls:some View {
         HStack(spacing:4){
+            if a.underway && a.accessMessage.isEmpty {
+                Button {controller.beginInline()} label:{Image(systemName:a.inline ? "keyboard.fill":"keyboard")}
+                    .buttonStyle(PillKey()).help("Type to Flick").accessibilityLabel("Type to Flick")
+            }
             if !a.reply.isEmpty && !a.brief && a.accessMessage.isEmpty {
                 Button {a.folded.toggle()} label:{Image(systemName:"chevron.up").rotationEffect(.degrees(a.folded ? 180:0)).animation(reduce ? nil:.spring(duration:0.28,bounce:0.15),value:a.folded)}
                     .buttonStyle(PillKey()).help(a.folded ? "Show reply":"Hide reply").accessibilityLabel(a.folded ? "Show reply":"Hide reply")
@@ -605,6 +610,9 @@ extension Controller {
     }
     func sendInline(){
         let text=a.draft.trimmingCharacters(in:.whitespacesAndNewlines)
+        if a.busy && !a.pending && !a.hasContext && Quick.moveBehind(text) {
+            a.draft="";a.moveBehind();closeInline();return
+        }
         if a.working && (a.quickRunning || !a.steerable) && !a.pending {
             let intent=Intent.read(a.normalized(text))
             if intent == .stop {a.draft="";stop();closeInline();return}

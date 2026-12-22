@@ -82,6 +82,12 @@ import AppKit
         print("Adding")
         first.conversation=true;first.listening=true;first.question="Rename my invoices";first.level=0.6;first.callStarted=Date()-134;first.busy=true;pump(0.5)
         save([picture()],"1-call")
+        controller.beginInline();pump(0.4)
+        check(first.typing && first.busy && first.conversation,"typing leaves the running call intact")
+        first.draft="Also check January";pump(0.3);save([picture()],"1-typing")
+        controller.close();pump(0.3)
+        check(!first.typing && first.busy && first.conversation && first.draft=="Also check January","Escape keeps the draft and the running call")
+        first.draft=""
         first.moveBehind()
         let message=first.input!.fileHandleForReading.availableData
         check((try? JSONSerialization.jsonObject(with:message) as? [String:Bool]) == ["backgroundNow":true] && first.busy,"background command preserves the running task")

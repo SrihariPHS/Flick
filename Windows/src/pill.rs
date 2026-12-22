@@ -150,6 +150,9 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
 
         // The controls keep to the right edge, so the words never move them.
         let mut keys: Vec<(Act, f32)> = vec![];
+        if st.underway() && st.access.is_none() {
+            keys.push((Act::TypeMessage, 32.0));
+        }
         if reads {
             keys.push((Act::Fold, 32.0));
         }
@@ -175,6 +178,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
                 Act::Fold => key(hits, r, act, if st.folded { "Show reply" } else { "Hide reply" }, true, None, th.text, &icon(if st.folded { G_DOWN_CHEVRON } else { G_UP_CHEVRON }, 12.0)),
                 Act::Resume => key(hits, r, act, "Resume", st.ready, None, th.text, &|cx, cy, c| icons::play(p, cx, cy, c)),
                 Act::Discard => key(hits, r, act, "Discard this task", true, None, th.text, &|cx, cy, c| icons::stop(p, cx, cy, 10.0, c)),
+                Act::TypeMessage => key(hits, r, act, "Type to Flick", true, None, if st.inline { th.signal } else { th.text }, &icon('\u{E765}', 16.0)),
                 Act::MoveBehind => key(hits, r, act, if st.background { "Working in the background" } else { "Move task to background" }, !st.background, None, if st.background { th.warning } else { th.text }, &icon('\u{E8C8}', 15.0)),
                 Act::Pause => key(hits, r, act, "Pause", true, None, th.text, &|cx, cy, c| icons::pause(p, cx, cy, c)),
                 Act::Stop => key(hits, r, act, if st.call { "Stop the task and stay on the call" } else { "Stop" }, true, None, th.text, &|cx, cy, c| icons::stop(p, cx, cy, 10.0, c)),
