@@ -250,6 +250,20 @@ function Wait-Gone([string]$path, [int]$seconds = 20) {
     while ((Get-Date) -lt $end) { if (-not (Test-Path $path)) { return $true }; Start-Sleep -Milliseconds 250 }
     return $false
 }
+function Notepad-Text() {
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    $A = [System.Windows.Automation.AutomationElement]
+    foreach ($p in Get-Process notepad -ErrorAction SilentlyContinue) {
+        $mine = New-Object System.Windows.Automation.PropertyCondition($A::ProcessIdProperty, $p.Id)
+        foreach ($el in $A::RootElement.FindAll('Descendants', $mine)) {
+            if ($el.Current.ControlType.ProgrammaticName -notmatch 'Document|Edit') { continue }
+            $t = $null
+            if ($el.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$t)) { return $t.DocumentRange.GetText(-1) }
+            if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$t)) { return $t.Current.Value }
+        }
+    }
+    return ''
+}
 function Kill-Notepad() { Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue }
 
 # Transparency on, so the glass can be seen. The theme comes from FLICK_THEME per run.
@@ -499,6 +513,11 @@ Check ([In]::Front() -ne 'Flick pill') 'the pill leaves the keyboard with your a
 Start-Sleep -Seconds 6
 Check ((Pill).visible -and (Pill).words -ne '') 'the result stays until you dismiss it'
 Check ($null -ne (Get-Process notepad -ErrorAction SilentlyContinue)) 'Notepad really opened'
+# What really landed in the document, not what anyone says did.
+$want = 'Hello from Flick: "100% (caf' + [char]0xE9 + ')" ' + [char]0x2713 + ' ' + [char]::ConvertFromUtf32(0x1F600)
+$typed = Notepad-Text
+$results.Add("INFO Notepad holds: $typed")
+Check ($typed.Trim() -ceq $want) 'every character typed into Notepad is the right one'
 Kill-Notepad
 
 # ------------------------------------------------------------------ Send waits, Deny stops it

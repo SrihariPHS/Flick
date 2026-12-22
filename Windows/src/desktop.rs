@@ -244,24 +244,54 @@ fn tap(vk: VIRTUAL_KEY) {
     send(&[key(vk, false), key(vk, true)]);
 }
 
-/// Types text as Unicode key events, in one batch per line.
+/// The key, and whether it needs Shift, that types this character on the front window's layout.
+/// None when only a Unicode packet will do: no plain key for it, a dead key, an input method that
+/// would compose the letters, Caps Lock, or a modifier the person is holding.
+fn plain_key(u: u16, layout: HKL) -> Option<(VIRTUAL_KEY, bool)> {
+    const CHINESE: usize = 0x04;
+    const JAPANESE: usize = 0x11;
+    const KOREAN: usize = 0x12;
+    if u < 0x20 || matches!(layout.0 as usize & 0x3ff, CHINESE | JAPANESE | KOREAN) {
+        return None;
+    }
+    unsafe {
+        if GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0 || [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN].iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0) {
+            return None;
+        }
+        let found = VkKeyScanExW(u, layout);
+        let (vk, shift) = ((found & 0xff) as u32, found >> 8);
+        if found == -1 || !(0..=1).contains(&shift) || MapVirtualKeyExW(vk, MAPVK_VK_TO_CHAR, Some(layout)) & 0x8000_0000 != 0 {
+            return None;
+        }
+        Some((VIRTUAL_KEY(vk as u16), shift == 1))
+    }
+}
+
+/// Types text into the front window, one character at a time. Windows 11's Notepad looks up a Unicode
+/// packet's character only when it gets to it, so a burst of packets all came out as the last letter.
+/// Real keys don't have that fault; the characters without one go as packets with time between them.
 pub fn type_text(text: &str) {
+    let layout = unsafe { GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None)) };
     for (i, line) in text.split('\n').enumerate() {
         if i > 0 {
             tap(VK_RETURN);
         }
-        let mut batch = vec![];
         for u in line.encode_utf16() {
-            for up in [false, true] {
-                batch.push(INPUT {
+            if let Some((vk, shift)) = plain_key(u, layout) {
+                let mut keys = vec![key(vk, false), key(vk, true)];
+                if shift {
+                    keys.insert(0, key(VK_SHIFT, false));
+                    keys.push(key(VK_SHIFT, true));
+                }
+                send(&keys);
+                std::thread::sleep(Duration::from_millis(2));
+            } else {
+                send(&[false, true].map(|up| INPUT {
                     r#type: INPUT_KEYBOARD,
                     Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: u, dwFlags: KEYEVENTF_UNICODE | if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, time: 0, dwExtraInfo: 0 } },
-                });
+                }));
+                std::thread::sleep(Duration::from_millis(15));
             }
-        }
-        for chunk in batch.chunks(200) {
-            send(chunk);
-            std::thread::sleep(Duration::from_millis(4));
         }
     }
 }

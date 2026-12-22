@@ -1,7 +1,7 @@
 //! A stand-in for `codex app-server`, for automated checks where no real provider can
 //! sign in. It speaks the same JSON-RPC and follows short scripts chosen by the request:
 //!
-//! * "notepad": opens Notepad, types "Hello from Flick", reads it back, reports done.
+//! * "notepad": opens Notepad, types "Hello from Flick" and some characters without a key, reads it back, reports done.
 //! * "send": asks to press Send, which Flick must hold for approval.
 //! * "slowly": streams for about 20 seconds, so Stop and Pause can be tried.
 //! * "look up": runs a web search and answers from it.
@@ -207,7 +207,7 @@ impl<W: Write> Fake<W> {
             if !ok {
                 return self.say(thread, turn, json!({"result": "blocked", "reply": "I couldn't open Notepad.", "quote": "", "goal": "type hello in Notepad"}));
             }
-            let Some((ok, _)) = self.tool(thread, turn, "act", json!({"app": "Notepad", "steps": [{"wait": 300}, {"type": "Hello from Flick"}]})) else { return interrupted(self) };
+            let Some((ok, _)) = self.tool(thread, turn, "act", json!({"app": "Notepad", "steps": [{"wait": 300}, {"type": "Hello from Flick"}, {"type": ": \"100% (caf\u{e9})\" \u{2713} \u{1f600}"}]})) else { return interrupted(self) };
             if !ok {
                 return self.say(thread, turn, json!({"result": "blocked", "reply": "Typing into Notepad failed.", "quote": "", "goal": "type hello in Notepad"}));
             }
