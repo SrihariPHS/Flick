@@ -60,8 +60,8 @@ def run(root,rounds,chosen):
                 if event.get('ready') or 'done' in event:
                     step+=1
                     if step==len(plan):break
-                    fresh();began=time.time();text=plan[step][1]
-                    send(text=text,utterance=text,voice=False,focus=APP,direct=True,background=behind,effort='low',notes='',points=[],history='',activity={})
+                    fresh();began=time.time();text=('In '+APP+', ' if behind else '')+plan[step][1]  # background work has to name its app
+                    send(text=text,utterance=text,voice=False,focus=APP,direct=True,background=behind,effort='low',notes='',points=[],history='',activity={},applications={APP:'local.srihari.'+APP})
         finally:
             if p.poll() is None:os.killpg(p.pid,signal.SIGTERM)
             p.wait(timeout=5);subprocess.run(['pkill','-x',APP])

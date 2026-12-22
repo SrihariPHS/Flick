@@ -59,6 +59,8 @@ func appFor(_ args: [String: Any]) throws -> NSRunningApplication {
     let name = args["app"] as? String ?? ""
     guard !name.isEmpty else { throw CUError("which app? (see apps)") }
     if let app = runningApp(name) { return app }
+    // Nowhere to open it from: it may be starting right now, and has no name yet for its first moments.
+    if findApp(name) == nil, settled(within: 1, { runningApp(name) != nil }), let app = runningApp(name) { return app }
     // Not running: open it in the background rather than making the agent call open first.
     _ = try openApp(["app": name])
     guard let app = runningApp(name) else { throw CUError("\"\(name)\" did not start") }
@@ -86,6 +88,7 @@ final class Snapshot {
     var partial = false             // app too slow to read in time
     var windowed = false            // a long table was read around the rows on screen
     var lists: [[AXUIElement]] = [] // all rows of such tables, to look a name up in
+    var menu = false                // a menu hangs open somewhere in it
     var busy = false                // a spinner / indeterminate progress bar is showing
 }
 
@@ -334,6 +337,7 @@ func snapshot(_ pid: pid_t, all: Bool = false, everyRow: Bool = false) -> Snapsh
         guard let v = reader.values(element) else { return }
         let role = text(v[0]).replacingOccurrences(of: "AX", with: "")
         if skipRoles.contains(role) { return }
+        if role == "Menu" { snap.menu = true }
         if role == "BusyIndicator" || (role == "ProgressIndicator" && text(v[4]).isEmpty) { snap.busy = true }
         let subrole = text(v[1]).replacingOccurrences(of: "AX", with: "")
         var label = [text(v[2]), text(v[3]), text(v[5])].first { !$0.isEmpty } ?? ""
@@ -359,7 +363,8 @@ func snapshot(_ pid: pid_t, all: Bool = false, everyRow: Bool = false) -> Snapsh
             if !label.isEmpty { key += " \"\(clip(label))\"" }
             // A document body shows enough to read and verify edits; other values stay short.
             if !value.isEmpty { key += " = \"\(clip(value, role == "TextArea" ? 1500 : 300))\"" }
-            if role == "Slider" || role == "Incrementor" || role == "Stepper" {
+            // A stepper without limits claims the two numbers either side of where it is, so its range is not shown.
+            if role == "Slider" {
                 let lo = text(v[9]), hi = text(v[10])
                 if !lo.isEmpty || !hi.isEmpty { key += " [\(lo)..\(hi)]" }
             }
@@ -1029,9 +1034,14 @@ func target(_ id: Any?, _ pid: pid_t) throws -> Target {
         }
         let exact = candidates.first(where: control) ?? candidates.first ?? renamed()
         // Before settling for a line that only contains it: a row further down may say exactly this.
-        if exact == nil { for rows in snap.lists { if let row = findRow(key, in: rows) { return .element(row) } } }
         // Something you can use, whose name contains it, before a text that does.
         let partly = snap.lines.filter { $0.lowercased().contains(key.lowercased()) && !$0.hasPrefix("#") }
+        if exact == nil {
+            for rows in snap.lists { if let row = likelyRow(key, in: rows) { return .element(row) } }
+            // Words that are only drawn: reading the picture is much quicker than looking through a long list.
+            if partly.isEmpty, let spot = drawn(key, pid) { return spot }
+            for rows in snap.lists { if let row = findRow(key, in: rows) { return .element(row) } }
+        }
         let hit = exact ?? partly.first { control($0) && $0.components(separatedBy: " = \"")[0].lowercased().contains(key.lowercased()) } ?? partly.first
         if let hit, let sp = hit.firstIndex(of: " "), let t = snap.targets[String(hit[..<sp])] { return t }
         throw CUError("nothing labelled \"\(key)\": call state")
@@ -1039,26 +1049,44 @@ func target(_ id: Any?, _ pid: pid_t) throws -> Target {
     throw CUError("unknown id \(key): call state again")
 }
 
+/// Where the picture of the window says this, if it does so in one place. A letter may have been missed at the end.
+func drawn(_ words: String, _ pid: pid_t) -> Target? {
+    let seen = Snapshot(), q = words.lowercased().trimmingCharacters(in: .whitespaces)
+    guard (try? ocr(pid, into: seen)) != nil else { return nil }
+    let texts = seen.lines.compactMap { line -> (id: String, words: String)? in
+        let parts = line.components(separatedBy: " Text \"")
+        return parts.count == 2 ? (parts[0], String(parts[1].dropLast()).lowercased().trimmingCharacters(in: .whitespaces)) : nil
+    }
+    var hits = texts.filter { $0.words == q }
+    if hits.isEmpty, q.count >= 6 { hits = texts.filter { q.hasPrefix($0.words) && q.count - $0.words.count == 1 } }
+    guard hits.count == 1, let spot = seen.targets[hits[0].id] else { return nil }
+    actNotes.append("note: \"\(clip(words, 40))\" was found by reading the picture")
+    return spot
+}
+
+/// How well a row says this. 2: a cell says exactly this. 1: one contains it.
+func rowScore(_ e: AXUIElement, _ q: String, _ depth: Int = 0) -> Int {
+    var raw: CFArray?
+    guard AXUIElementCopyMultipleAttributeValues(e, [kAXValueAttribute, kAXTitleAttribute, kAXChildrenAttribute] as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &raw) == .success, let v = raw as? [AnyObject], v.count == 3 else { return 0 }
+    if let s = [v[0], v[1]].lazy.compactMap({ $0 as? String }).first(where: { !$0.isEmpty })?.lowercased() { return s == q ? 2 : (s.contains(q) ? 1 : 0) }
+    return depth > 4 ? 0 : (((v[2] as? [AXUIElement]) ?? []).map { rowScore($0, q, depth + 1) }.max() ?? 0)
+}
+
+/// "Item 640" is most often row 640: look there first.
+func likelyRow(_ wanted: String, in rows: [AXUIElement]) -> AXUIElement? {
+    let q = wanted.lowercased()
+    guard let n = q.components(separatedBy: CharacterSet.decimalDigits.inverted).last(where: { !$0.isEmpty }).flatMap({ Int($0) }), n < rows.count + 3 else { return nil }
+    return [n - 1, n, n + 1, n - 2].first { rows.indices.contains($0) && rowScore(rows[$0], q) == 2 }.map { rows[$0] }
+}
+
 /// The row of a long list that says exactly this, wherever the list is scrolled to; else the only one that contains it.
 func findRow(_ wanted: String, in rows: [AXUIElement]) -> AXUIElement? {
     let q = wanted.lowercased(), stop = CACurrentMediaTime() + 5
-    let ask = [kAXValueAttribute, kAXTitleAttribute, kAXChildrenAttribute] as CFArray
-    /// 2: a cell says exactly this. 1: one contains it.
-    func score(_ e: AXUIElement, _ depth: Int) -> Int {
-        var raw: CFArray?
-        guard AXUIElementCopyMultipleAttributeValues(e, ask, AXCopyMultipleAttributeOptions(rawValue: 0), &raw) == .success, let v = raw as? [AnyObject], v.count == 3 else { return 0 }
-        if let s = [v[0], v[1]].lazy.compactMap({ $0 as? String }).first(where: { !$0.isEmpty })?.lowercased() { return s == q ? 2 : (s.contains(q) ? 1 : 0) }
-        return depth > 4 ? 0 : (((v[2] as? [AXUIElement]) ?? []).map { score($0, depth + 1) }.max() ?? 0)
-    }
-    // "Item 640" is most often row 640: look there first.
-    if let n = q.components(separatedBy: CharacterSet.decimalDigits.inverted).last(where: { !$0.isEmpty }).flatMap({ Int($0) }) {
-        for i in [n - 1, n, n + 1, n - 2] where rows.indices.contains(i) && score(rows[i], 0) == 2 { return rows[i] }
-    }
     var near: [AXUIElement] = []
     for start in stride(from: 0, to: rows.count, by: 60) where CACurrentMediaTime() < stop {
         let batch = Array(rows[start..<min(rows.count, start + 60)])
         var got = [Int](repeating: 0, count: batch.count)
-        got.withUnsafeMutableBufferPointer { let out = Shared($0); DispatchQueue.concurrentPerform(iterations: batch.count) { out.base[$0] = score(batch[$0], 0) } }
+        got.withUnsafeMutableBufferPointer { let out = Shared($0); DispatchQueue.concurrentPerform(iterations: batch.count) { out.base[$0] = rowScore(batch[$0], q) } }
         if let i = got.firstIndex(of: 2) { return batch[i] }
         near += zip(batch, got).filter { $0.1 == 1 }.map(\.0)
     }
@@ -1281,7 +1309,12 @@ func beforeMenu() throws {
 func pressOnce(_ target: Target, _ app: NSRunningApplication, right: Bool) throws {
     if right { try beforeMenu() }
     switch target {
-    case .point(let p): mouseClick(p, app, count: right ? 1 : 2, right: right)
+    case .point(let p):
+        // What lies there can show its menu itself. A right click sent to a window behind others often shows none.
+        var hit: AXUIElement?
+        if right, AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(app.processIdentifier), Float(p.x), Float(p.y), &hit) == .success,
+           let e = hit.flatMap({ ancestor($0, withAction: kAXShowMenuAction) }), perform(e, kAXShowMenuAction) { return }
+        mouseClick(p, app, count: right ? 1 : 2, right: right)
     case .element(let e):
         if actionNames(e).contains(right ? kAXShowMenuAction : "AXOpen"), perform(e, right ? kAXShowMenuAction : "AXOpen") { return }
         if actionNames(e).contains("AXScrollToVisible") { _ = perform(e, "AXScrollToVisible") }
@@ -1827,10 +1860,12 @@ func act(_ args: [String: Any]) throws -> String {
     let returnState = (args["return_state"] as? Bool) ?? true
     let user = NSWorkspace.shared.frontmostApplication, start = CACurrentMediaTime()
     defer { stayBehind(args, user, since: start) }
-    defer { if latest[pid]?.lines.contains(where: { $0.hasPrefix("# open menu") }) != true { takeKeyBack() } }
     actNotes = []
     skipReturn = false
     let before = latest[pid] ?? snapshot(pid)
+    // A menu closes when its app loses the keyboard. Some apps list closed menus as well: those were there before.
+    let holding = keyHolder == pid || !before.menu
+    defer { if !holding || latest[pid]?.menu != true { takeKeyBack() } }
     var failure = ""
     var ran = steps.count
     // Keys, Return, window commands (Save, Select All...) and clicks only reach a window that is key, and
@@ -1856,6 +1891,9 @@ func act(_ args: [String: Any]) throws -> String {
     }
     if !returnState { if failure.isEmpty { return "ok" } else { throw CUError(failure) } }
     var after = settle(pid)
+    // A menu that was open fades out for a moment after a choice or Escape, and nothing else can be opened until then.
+    let faded = CACurrentMediaTime() + 0.6
+    while before.menu, holding, after.menu, CACurrentMediaTime() < faded { Thread.sleep(forTimeInterval: 0.06); after = snapshot(pid) }
     // A page that emptied and hasn't filled in yet (search results loading): wait for its content, max 2 s.
     func counts(_ a: Snapshot) -> (gone: Int, new: Int) {
         var old: [String: Int] = [:]

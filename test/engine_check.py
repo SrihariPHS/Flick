@@ -41,6 +41,8 @@ o = act({'set': tick, 'value': 'false'}); check(log()['agree'] is False, 'and of
 o = act({'double_click': one('Item 5')}); now = log(); check(now['row'] == 5 and now['rowDouble'] == 5, 'a double click opens a row', (o, now['row'], now['rowDouble']))
 o = act({'right_click': one('Context Area')}); check('Archive' in o[0], 'a right click shows its menu', o)
 o = act({'click': 'Archive'}); check(log()['status'] == 'Archived', 'and an item can be chosen', o)
+act({'right_click': one('Context Area')}); time.sleep(1.2); o = tool('state', app='FlickFixture'); check('MenuItem "Archive"' in o[0], 'a menu stays open until something is chosen', o[0][-400:]); o = act({'key': 'escape'}); check('- MenuItem "Archive"' in o[0], 'and Escape closes it', o)
+o = act({'right_click': 'Hold here'}); check('MenuItem "Archive"' in o[0] and o[2] < 2500, f'words that are only drawn are found in the picture ({o[2]:.0f} ms)', o); act({'click': 'Duplicate'})
 o = act({'right_click': one('Context Area')}, {'click': 'Archive'}); check(not o[1], 'both in one go', o)
 o = act({'set': one('Full name', 'TextField') or 'Full name', 'value': 'Ada'}); check(log()['name'] == 'Ada', 'a text field still takes text', o)
 o = act({'click': 'Item 640'}); check(log()['row'] == 640 and o[2] < 2500, f'a row far down a long list is found by its name ({o[2]:.0f} ms)', o)

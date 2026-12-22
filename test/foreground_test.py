@@ -166,6 +166,10 @@ class FocusTests(unittest.TestCase):
         for step in [dict(click='e2'),dict(click='e3'),dict(menu='File > Close'),dict(key='return'),dict(key='cmd+w'),
                      dict(type='Send it'),dict(set='e1',value='x'),dict(click=[4,5]),dict(click='Sent')]:
             self.assertIsNone(consequence(dict(steps=[step]),seen,plain),step)
+        # The engine takes part of a name, so part of a name is judged as the control it would press.
+        parts={'e1':('Button','Delete Everything'),'e2':('Button','Everything else'),'e3':('StaticText','Delete nothing'),'e4':('Button','Archive')}
+        self.assertEqual(consequence(dict(steps=[dict(click='Everything')]),parts,plain),'Delete Everything')
+        for label in ('Everything else','Archive','nothing','e4'):self.assertIsNone(consequence(dict(steps=[dict(click=label)]),parts,plain),label)
         self.assertTrue(consequence(dict(steps=[dict(key='return')]),seen,'# window "A" (modal: answer it first)\ne9 Button "Erase"'))
         self.assertTrue(consequence(dict(steps=[dict(key='return')]),seen,'# focus: e7 TextArea "Message Ana"'))
         self.assertIsNone(consequence(dict(steps=[dict(key='cmd+delete')]),seen,'# focus: e7 TextField "Name"'))

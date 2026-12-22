@@ -60,6 +60,10 @@ def consequence(args,seen,view,utterance="",said=None):
         if isinstance(target,str):
             role,label=seen.get(target,('Button',target))
             if role in PRESSABLE and risky(label):return label
+            # Part of a name finds the control too: "Everything" would press "Delete Everything".
+            if target not in seen and target.strip() and not any(c[1].casefold()==target.casefold() for c in seen.values()):
+                for role,label in seen.values():
+                    if role in PRESSABLE and target.casefold() in label.casefold() and risky(label):return label
         # Choosing from a pop-up presses that option, as "Actions" > "Delete" would.
         if isinstance(step.get('set'),str) and isinstance(step.get('value'),str) and risky(step['value'].strip()):
             name=step['set'];known=[seen[name]] if name in seen else [c for c in seen.values() if c[1].casefold()==name.casefold()]
