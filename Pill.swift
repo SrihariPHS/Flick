@@ -1,0 +1,686 @@
+import SwiftUI
+import AppKit
+
+// The pill is all of Flick: ask, watch, talk, read, approve and follow up. Settings has its own box.
+//
+// What Flick is doing (busy, on a call, paused), what is on show (the typing row, a reply, an
+// approval) and whether the pill is on screen are separate. Work never changes the pill's shape,
+// and only you dismiss it.
+
+extension Agent {
+    static let pausedNote="Paused. Resume will check the current state before continuing."
+    static let hiddenReply="Open Flick to read the reply"
+    var working:Bool {busy || quickRunning}
+    /// Something is going on, so typing opens a row beneath it instead of being the pill itself.
+    var underway:Bool {working || conversation || paused || !accessMessage.isEmpty}
+    var typing:Bool {accessMessage.isEmpty && (!underway || inline)}
+    /// The words worth showing. While a task runs, its drafts and steps stay out of the way.
+    var reply:String {
+        if conversation {return replyText}
+        return working || answer==Agent.pausedNote ? "":answer
+    }
+    var needsHelp:Bool {failed || ["blocked","retry","error","partial"].contains(outcome)}
+    /// “Opened Safari.” fits where you type, so it needs no box of its own.
+    var brief:Bool {
+        guard !underway,!needsHelp,outcome != "ask",!reply.isEmpty,!reply.contains("\n") else{return false}
+        return (reply as NSString).size(withAttributes:[.font:NSFont.systemFont(ofSize:15,weight:.medium)]).width<=Pill.width-152
+    }
+    var pillTitle:String {
+        if !accessMessage.isEmpty {return "Needs approval"}
+        if paused {return spent ? "Paused · usage limit":"Paused"}
+        if conversation {
+            if preparing {return micWarning.isEmpty ? "Connecting…":micWarning}
+            if !micWarning.isEmpty {return micWarning}
+            if mode=="Choose chat" {return "Click a message box"}
+            if let field=liveField {return "Typing in "+field.name}
+            if mode=="Dictating" {return "Dictating"}
+            if mode=="Listen only" {return "Say “go” when ready"}
+            if working {return muted ? "Working · muted":"Working…"}
+            if muted {return "Muted"}
+            if !replyText.isEmpty && outcome=="ask" {return "Your turn"}
+            if !replyText.isEmpty && needsHelp {return "Needs attention"}
+            return "Listening"
+        }
+        if working {return "Working…"}
+        if failed || ["blocked","retry","error"].contains(outcome) {return "Needs attention"}
+        switch outcome {
+        case "ask":return "Your turn"
+        case "partial","reported":return "Check the result"
+        case "stopped":return "Stopped"
+        case "":return watchNotice ? "File changed":answer.isEmpty ? "Ready":"Last reply"
+        default:return "Done"
+        }
+    }
+    /// A second, quieter line. The row keeps its height with or without it.
+    var pillNote:String {
+        if !added.isEmpty {return added}
+        if !accessMessage.isEmpty || paused || mode != "Talk" {return ""}
+        if conversation {return working || muted ? "":caption=="Listening" ? "":caption}
+        return working ? "":asked
+    }
+    /// Your words. A resumed task is sent with instructions around them that aren't yours.
+    var asked:String {
+        guard question.hasPrefix("Resume this interrupted task"),let goal=question.range(of:"Goal: ") else{return question}
+        return String(question[goal.upperBound...].prefix{$0 != "\n"})
+    }
+    var pillMark:String {
+        if !accessMessage.isEmpty {return "hand.raised.fill"}
+        if paused {return "pause.fill"}
+        if needsHelp {return "exclamationmark.circle.fill"}
+        if outcome=="ask" {return "questionmark.circle.fill"}
+        if outcome=="stopped" {return "stop.circle.fill"}
+        if watchNotice && outcome.isEmpty {return "doc.badge.clock"}
+        return "checkmark.circle.fill"
+    }
+    /// Words typed while Flick can't take them yet. They go in at the next safe point.
+    func holdTyped(_ text:String){
+        typedBacklog.append(text);draft="";note("Added · up next")
+    }
+    func drainTyped(){
+        guard !typedBacklog.isEmpty,draft.isEmpty,!hasContext,!quickRunning,!pending,ready,accessMessage.isEmpty,!busy || steerable else{return}
+        let next=typedBacklog.joined(separator:"\n");typedBacklog=[]
+        draft=next
+        // Nothing is sent on its own after a stop, a pause or a failure.
+        if !busy && (paused || failed || outcome=="stopped") {hint="Not sent yet · press Return";return}
+        submit()
+    }
+    func note(_ text:String){
+        added=text
+        DispatchQueue.main.asyncAfter(deadline:.now()+2.4){[weak self] in if self?.added==text {self?.added=""}}
+    }
+    /// Shows a finished request again. It changes what is on screen, never what Flick remembers.
+    func review(_ entry:Entry){
+        guard !underway else{return}
+        question=entry.title;answer=entry.detail;outcome=entry.state=="error" ? "blocked":entry.state;failed=false;folded=false
+    }
+}
+
+enum Pill {
+    static let width:CGFloat=408
+    static let row:CGFloat=48
+    static let margin:CGFloat=16
+    static let radius:CGFloat=24
+    static let window:CGFloat=width+margin*2
+    /// Secondary words. The system's own secondary is too faint to read on dark glass.
+    static let quiet=Color.primary.opacity(0.66)
+}
+
+/// Every control is the same 32-point target, lit where it can be pressed, and answers on press.
+struct PillKey:ButtonStyle {
+    var fill:Color?=nil
+    var width:CGFloat=32
+    func makeBody(configuration c:Configuration)->some View {Face(c:c,fill:fill,width:width)}
+    struct Face:View {
+        let c:Configuration,fill:Color?,width:CGFloat
+        @Environment(\.accessibilityReduceMotion) private var reduce
+        @Environment(\.isEnabled) private var enabled
+        @State private var over=false
+        var body:some View {
+            c.label.font(.system(size:13,weight:.semibold)).frame(width:width,height:32)
+                .background{
+                    if let fill {Capsule().fill(fill).brightness(over && enabled ? 0.07:0)}
+                    else {Capsule().fill(.primary.opacity(c.isPressed ? 0.2:over && enabled ? 0.12:0))}
+                }
+                .contentShape(Capsule())
+                .scaleEffect(c.isPressed && !reduce ? 0.88:1).opacity(enabled ? 1:0.38)
+                .animation(.easeOut(duration:0.12),value:over)
+                .animation(reduce ? nil:.spring(duration:0.25,bounce:0.3),value:c.isPressed)
+                .onHover{over=$0}
+        }
+    }
+}
+
+/// The parts of the pill that aren't controls. A click types, a drag moves the pill. Controls
+/// sit above this and get their own events, so a hand that moves during a click still clicks.
+struct PillHandle:NSViewRepresentable {
+    var label=""
+    var grip=false
+    var tap:()->Void={}
+    final class Handle:NSView {
+        var tap:()->Void={},label="",grip=false
+        private var start=NSPoint.zero,from=NSPoint.zero,moving=false
+        override var mouseDownCanMoveWindow:Bool {false}
+        override func acceptsFirstMouse(for event:NSEvent?)->Bool {true}
+        override func resetCursorRects(){if grip {addCursorRect(bounds,cursor:.openHand)}}
+        override func mouseDown(with event:NSEvent){
+            start=NSEvent.mouseLocation;from=window?.frame.origin ?? .zero;moving=false
+            (window as? ActivityPanel)?.hold()
+        }
+        override func mouseDragged(with event:NSEvent){
+            let p=NSEvent.mouseLocation
+            if !moving {
+                guard hypot(p.x-start.x,p.y-start.y)>=(grip ? 2:6) else{return}
+                moving=true;NSCursor.closedHand.push()
+            }
+            window?.setFrameOrigin(NSPoint(x:from.x+p.x-start.x,y:from.y+p.y-start.y))
+        }
+        override func mouseUp(with event:NSEvent){
+            if moving {moving=false;NSCursor.pop();controller.placeActivity(save:true)}
+            else if grip && event.clickCount==2 {controller.placeActivity(reset:true)}
+            else {tap()}
+        }
+        override func isAccessibilityElement()->Bool {!label.isEmpty}
+        override func accessibilityRole()->NSAccessibility.Role? {.button}
+        override func accessibilityLabel()->String? {label}
+        override func accessibilityPerformPress()->Bool {tap();return true}
+    }
+    func makeNSView(context:Context)->Handle {
+        let view=Handle();view.grip=grip
+        if grip {view.toolTip="Drag to move · Double-click to reset"}
+        return view
+    }
+    func updateNSView(_ view:Handle,context:Context){view.tap=tap;view.label=label}
+}
+
+/// Three soft beats while Flick works. Core Animation runs it, so it costs nothing and never
+/// restarts when the task moves on.
+struct Working:NSViewRepresentable {
+    var tint:Color
+    var still=false
+    final class Beats:NSView {
+        let dots=(0..<3).map{_ in CALayer()}
+        var tint=NSColor.systemMint {didSet{paint()}}
+        var still=false {didSet{if still != oldValue {beat()}}}
+        override init(frame:NSRect){
+            super.init(frame:frame);wantsLayer=true
+            for dot in dots {dot.cornerRadius=2.5;layer?.addSublayer(dot)}
+        }
+        required init?(coder:NSCoder){nil}
+        override func layout(){
+            super.layout();CATransaction.begin();CATransaction.setDisableActions(true)
+            for (i,dot) in dots.enumerated() {dot.frame=CGRect(x:bounds.midX-2.5+CGFloat(i-1)*7,y:bounds.midY-2.5,width:5,height:5)}
+            CATransaction.commit()
+        }
+        override func viewDidMoveToWindow(){super.viewDidMoveToWindow();beat()}
+        override func hitTest(_ point:NSPoint)->NSView? {nil}
+        func paint(){for dot in dots {dot.backgroundColor=tint.cgColor}}
+        func beat(){
+            paint()
+            for (i,dot) in dots.enumerated() {
+                dot.removeAllAnimations();dot.opacity=still ? 0.85:1
+                guard !still else{continue}
+                let fade=CAKeyframeAnimation(keyPath:"opacity");fade.values=[0.3,1,0.3,0.3];fade.keyTimes=[0,0.28,0.62,1]
+                let lift=CAKeyframeAnimation(keyPath:"transform.translation.y");lift.values=[0,2.5,0,0];lift.keyTimes=fade.keyTimes
+                let group=CAAnimationGroup();group.animations=[fade,lift];group.duration=1.35;group.repeatCount = .infinity
+                for a in [fade,lift] {a.timingFunctions=(0..<3).map{_ in CAMediaTimingFunction(name:.easeInEaseOut)}}
+                group.beginTime=CACurrentMediaTime()-1.35+Double(i)*0.17;group.isRemovedOnCompletion=false
+                dot.add(group,forKey:"beat")
+            }
+        }
+    }
+    func makeNSView(context:Context)->Beats {Beats()}
+    func updateNSView(_ view:Beats,context:Context){
+        let next=NSColor(tint);if view.tint != next {view.tint=next}
+        view.still=still
+    }
+}
+
+struct Activity:View {
+    @ObservedObject var a:Agent
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @FocusState private var writing:Bool
+    @State private var over=false
+    @State private var dropping=false
+    @State private var replyHeight:CGFloat=0
+    private var signal:Color {scheme == .dark ? .mint:Color(red:0,green:0.42,blue:0.39)}
+    var showsHeader:Bool {a.underway || (!a.reply.isEmpty && !a.brief)}
+    var showsReply:Bool {a.accessMessage.isEmpty && !a.reply.isEmpty && !a.brief && !a.folded}
+    /// The confirmation gives way to the field as soon as you go to use it.
+    private var confirming:Bool {a.brief && a.draft.isEmpty && !(writing && a.pillKey)}
+    private var replyLimit:CGFloat {min(420,max(160,((controller.pill.screen ?? NSScreen.main)?.visibleFrame.height ?? 900)*0.4))}
+    private var chips:Bool {a.hasContext || !a.pinned.isEmpty || a.backgroundNext || !a.hint.isEmpty || a.lastLearned != nil}
+    /// Only these change the pill's shape. Progress isn't one of them.
+    private var shape:[Bool] {[showsHeader,showsReply,!a.accessMessage.isEmpty,a.typing,chips,a.showSteps && a.working,a.mode=="Listen only"]}
+
+    var body:some View {
+        VStack(alignment:.leading,spacing:0){
+            if showsHeader {header.transition(.opacity)}
+            if !a.accessMessage.isEmpty {approval.transition(.opacity)}
+            else if a.mode=="Listen only" && a.conversation {collecting.transition(.opacity)}
+            else if showsReply {answer.transition(.opacity)}
+            if a.showSteps && a.working {steps.transition(.opacity)}
+            if a.typing {
+                if showsHeader {Divider().opacity(0.6).padding(.horizontal,14)}
+                if chips {extras.transition(.opacity)}
+                field.transition(.opacity)
+            }
+        }
+        .frame(width:Pill.width,alignment:.topLeading)
+        .fixedSize(horizontal:false,vertical:true)
+        .foregroundStyle(.primary)
+        .flickSurface(Pill.radius)
+        .overlay{
+            RoundedRectangle(cornerRadius:Pill.radius,style:.continuous).strokeBorder(signal,lineWidth:1.5).opacity(dropping ? 1:0).allowsHitTesting(false)
+        }
+        .overlay(alignment:.top){
+            Capsule().fill(.primary.opacity(over ? 0.34:0.14)).frame(width:28,height:3).padding(.top,3).allowsHitTesting(false)
+                .frame(width:120,height:8,alignment:.top).background(PillHandle(grip:true))
+        }
+        .onGeometryChange(for:CGFloat.self){$0.size.height} action:{controller.sizeActivity($0)}
+        .onHover{inside in
+            withAnimation(.easeOut(duration:0.16)){over=inside}
+            controller.hovering=inside;controller.syncEscape()
+        }
+        .dropDestination(for:URL.self){urls,_ in
+            guard let url=urls.first(where:{$0.isFileURL}),!a.pending else{return false}
+            a.attach(url);if a.underway {a.inline=true};return true
+        } isTargeted:{on in withAnimation(.easeOut(duration:0.12)){dropping=on}}
+        .shadow(color:.black.opacity(0.12),radius:7,y:3)
+        .animation(reduce ? nil:.spring(duration:0.28,bounce:0.06),value:shape)
+        .scaleEffect(a.pillVisible || reduce ? 1:0.9,anchor:.top)
+        .offset(y:a.pillVisible || reduce ? 0:-10).opacity(a.pillVisible ? 1:0)
+        .animation(reduce ? .easeOut(duration:0.12):.spring(duration:0.3,bounce:0.1),value:a.pillVisible)
+        .padding(.top,Pill.margin)
+        .frame(width:Pill.window)
+        .frame(maxHeight:.infinity,alignment:.top)
+        .onChange(of:a.ticket){_,_ in writing=false;DispatchQueue.main.async{writing=true}}
+        .onChange(of:a.draft.isEmpty){_,empty in
+            // Warm the model and tools while the request is still being written.
+            if !empty && !a.working && !a.paused && a.ready && a.input==nil {a.boot(connect:true)}
+        }
+    }
+
+    // MARK: What Flick is doing
+
+    private var header:some View {
+        HStack(spacing:10){
+            indicator.frame(width:24,height:24)
+            VStack(alignment:.leading,spacing:1){
+                Text(a.pillTitle).font(.system(size:14,weight:.semibold)).lineLimit(1)
+                    .contentTransition(.opacity).animation(.easeOut(duration:0.15),value:a.pillTitle)
+                if !a.pillNote.isEmpty {
+                    Text(a.pillNote).font(.system(size:12)).foregroundStyle(Pill.quiet).lineLimit(1)
+                        .truncationMode(a.conversation ? .head:.tail)
+                }
+            }.frame(maxWidth:.infinity,alignment:.leading)
+            if a.conversation {
+                Text(a.callStarted,style:.timer).monospacedDigit().font(.system(size:12,weight:.medium)).foregroundStyle(Pill.quiet).fixedSize()
+            }
+        }
+        .allowsHitTesting(false)
+        .padding(.leading,14).padding(.trailing,controlsWidth+(a.conversation ? 18:12))
+        .frame(height:Pill.row)
+        .background(PillHandle(label:a.accessMessage.isEmpty ? "Type to Flick":""){if a.accessMessage.isEmpty {controller.beginInline()}})
+        .overlay(alignment:.trailing){controls.padding(.trailing,8)}
+    }
+    /// The label is told how much room the controls take, so it never moves them.
+    private var controlsWidth:CGFloat {
+        var parts=[CGFloat]()
+        if !a.reply.isEmpty && !a.brief && a.accessMessage.isEmpty {parts.append(32)}
+        if a.paused {parts+=[32,32]}
+        if a.busy {parts+=[32,32]} else if a.quickRunning {parts.append(32)}
+        if a.conversation {parts+=[32,40]}
+        return parts.reduce(0,+)+CGFloat(max(0,parts.count-1))*4
+    }
+    private var controls:some View {
+        HStack(spacing:4){
+            if !a.reply.isEmpty && !a.brief && a.accessMessage.isEmpty {
+                Button {a.folded.toggle()} label:{Image(systemName:"chevron.up").rotationEffect(.degrees(a.folded ? 180:0)).animation(reduce ? nil:.spring(duration:0.28,bounce:0.15),value:a.folded)}
+                    .buttonStyle(PillKey()).help(a.folded ? "Show reply":"Hide reply").accessibilityLabel(a.folded ? "Show reply":"Hide reply")
+            }
+            if a.paused {
+                Button {controller.resume()} label:{Image(systemName:"play.fill")}.buttonStyle(PillKey()).help("Resume").accessibilityLabel("Resume task")
+                Button {a.clearCheckpoint();if a.answer==Agent.pausedNote {a.answer="";a.outcome=""}} label:{Image(systemName:"stop.fill")}.buttonStyle(PillKey()).help("Discard this task").accessibilityLabel("Discard task")
+            }
+            if a.busy {
+                Button {a.pauseWork()} label:{Image(systemName:"pause.fill")}.buttonStyle(PillKey()).help("Pause").accessibilityLabel("Pause task")
+            }
+            if a.working {
+                Button {controller.stop()} label:{Image(systemName:"stop.fill")}.buttonStyle(PillKey()).help(a.conversation ? "Stop the task and stay on the call":"Stop").accessibilityLabel("Stop task")
+            }
+            if a.conversation {
+                Button {a.toggleMute()} label:{
+                    Image(systemName:a.muted ? "mic.slash.fill":"mic.fill").foregroundStyle(a.muted ? Color.black:Color.primary)
+                }.buttonStyle(PillKey(fill:a.muted ? .orange:.primary.opacity(0.1)))
+                    .help(a.muted ? (a.voiceUnmute ? "Unmute, or say “unmute”":"Unmute"):"Mute, or say “mute”").accessibilityLabel(a.muted ? "Unmute":"Mute")
+                Button {a.stopVoice()} label:{Image(systemName:"phone.down.fill").foregroundStyle(.white)}
+                    .buttonStyle(PillKey(fill:.red,width:40)).help(a.working ? "End call · the task continues":"End call").accessibilityLabel("End call")
+            }
+        }
+    }
+    @ViewBuilder private var indicator:some View {
+        if a.working && a.accessMessage.isEmpty {
+            Working(tint:signal,still:reduce).accessibilityHidden(true)
+        } else if a.conversation && a.accessMessage.isEmpty && !a.paused {
+            HStack(spacing:2.5){
+                ForEach(0..<5){i in
+                    Capsule().fill(a.muted ? AnyShapeStyle(.secondary):AnyShapeStyle(signal))
+                        .frame(width:2.5,height:a.muted ? 3:reduce ? 12:4+min(1,a.level)*[8,14,18,13,8][i])
+                }
+            }.animation(reduce ? nil:.linear(duration:0.075),value:a.level).accessibilityHidden(true)
+        } else {
+            Image(systemName:a.pillMark).font(.system(size:16,weight:.semibold))
+                .foregroundStyle(a.accessMessage.isEmpty && (a.needsHelp || a.spent) ? Color.orange:a.outcome=="stopped" ? Color.secondary:signal)
+                .contentTransition(.symbolEffect(.replace)).accessibilityHidden(true)
+        }
+    }
+
+    // MARK: What needs reading
+
+    private var approval:some View {
+        VStack(alignment:.leading,spacing:12){
+            Text(a.accessMessage).font(.system(size:15,weight:.medium)).lineSpacing(2).lineLimit(6).textSelection(.enabled)
+                .fixedSize(horizontal:false,vertical:true).frame(maxWidth:.infinity,alignment:.leading)
+            HStack(spacing:8){
+                Spacer()
+                Button {a.answerAccess(false)} label:{Text("Deny").padding(.horizontal,16)}.buttonStyle(Choice())
+                Button {a.answerAccess(true)} label:{Text(lasting ? "Always allow":"Allow").padding(.horizontal,16)}.buttonStyle(Choice(main:true))
+            }
+        }.padding(.horizontal,16).padding(.top,2).padding(.bottom,14)
+    }
+    private var lasting:Bool {!a.privateMode && (a.permissionKey != nil && !a.pendingSend || a.consequenceKey?.lasting == true)}
+    private var answer:some View {
+        Group {
+            if a.conversation && a.replyText==Agent.hiddenReply {
+                HStack {
+                    Text("This reply has private details.").foregroundStyle(Pill.quiet)
+                    Spacer()
+                    Button("Show"){a.replyText=a.hiddenText}.buttonStyle(Choice())
+                }.font(.system(size:14)).padding(.horizontal,16).padding(.bottom,12)
+            } else {
+                ScrollView {
+                    Text(a.conversation ? AttributedString(a.replyText):a.formatted)
+                        .font(.system(size:a.conversation ? 17:15)).lineSpacing(3.5).textSelection(.enabled)
+                        .frame(maxWidth:.infinity,alignment:.leading).fixedSize(horizontal:false,vertical:true)
+                        .padding(.horizontal,16).padding(.top,2).padding(.bottom,13)
+                        .onGeometryChange(for:CGFloat.self){$0.size.height} action:{replyHeight=$0}
+                }.scrollBounceBehavior(.basedOnSize).frame(height:min(replyLimit,max(replyHeight,20)))
+                 .mask{
+                    // Text runs on under a soft edge only when there is more to scroll to.
+                    VStack(spacing:0){
+                        Rectangle()
+                        LinearGradient(colors:[.black,.black.opacity(replyHeight>replyLimit ? 0.15:1)],startPoint:.top,endPoint:.bottom).frame(height:16)
+                    }
+                 }
+            }
+        }
+    }
+    private var collecting:some View {
+        HStack(alignment:.top,spacing:10){
+            Text(a.held.isEmpty ? "I’m listening. Nothing is sent until you say “go”.":String(a.held.suffix(160)))
+                .font(.system(size:14)).foregroundStyle(a.held.isEmpty ? Pill.quiet:Color.primary).lineLimit(3).fixedSize(horizontal:false,vertical:true)
+                .frame(maxWidth:.infinity,alignment:.leading)
+            Button("Go"){a.handleVoice("go")}.buttonStyle(Choice(main:true)).disabled(a.held.isEmpty)
+        }.padding(.horizontal,16).padding(.bottom,12)
+    }
+    /// Off until you ask for it in the pill's menu. It keeps its height as steps come and go.
+    private var steps:some View {
+        VStack(alignment:.leading,spacing:4){
+            ForEach(Array(a.trail.suffix(4).enumerated()),id:\.offset){Text($0.element).lineLimit(1)}
+            Spacer(minLength:0)
+        }.font(.system(size:12)).foregroundStyle(Pill.quiet).frame(maxWidth:.infinity,alignment:.leading).frame(height:76)
+        .padding(.horizontal,16).padding(.bottom,8)
+    }
+
+    // MARK: Where you type
+
+    private var extras:some View {
+        VStack(alignment:.leading,spacing:6){
+            if a.hasContext || !a.pinned.isEmpty || a.backgroundNext {
+                HStack(spacing:6){
+                    if a.hasContext {
+                        Chip(symbol:a.imageURL==nil ? "doc.text":"photo",image:a.imageURL,text:a.attachmentName,remove:"Remove attachment"){a.detach()}.disabled(a.pending)
+                    }
+                    if !a.pinned.isEmpty {Chip(symbol:"pin.fill",text:String(a.pinned.prefix(40)),remove:"Unpin selection"){a.pinned="";a.hint=""}}
+                    if a.backgroundNext {Chip(symbol:"rectangle.on.rectangle",text:"In the background",remove:"Run normally"){a.backgroundNext=false}}
+                    Spacer(minLength:0)
+                }
+            }
+            if let id=a.lastLearned,a.hint.isEmpty {
+                line(a.memoryNotice.isEmpty ? "Saved to memory":a.memoryNotice,action:"Undo"){a.book.facts.removeAll{$0.id==id};a.lastLearned=nil;a.saveBook()} close:{a.lastLearned=nil}
+            } else if !a.hint.isEmpty {line(a.hint){a.hint=""}}
+        }.padding(.horizontal,12).padding(.top,10).frame(maxWidth:.infinity,alignment:.leading)
+    }
+    private func line(_ text:String,action:String="",_ act:@escaping()->Void={},close:@escaping()->Void)->some View {
+        HStack(spacing:8){
+            Text(text).font(.system(size:12,weight:.medium)).foregroundStyle(Pill.quiet).lineLimit(2).fixedSize(horizontal:false,vertical:true)
+            Spacer(minLength:0)
+            if !action.isEmpty {Button(action,action:act).buttonStyle(.plain).font(.system(size:12,weight:.semibold)).foregroundStyle(signal)}
+            Button(action:close){Image(systemName:"xmark").font(.system(size:9,weight:.bold)).frame(width:22,height:22).contentShape(Rectangle())}
+                .buttonStyle(.plain).foregroundStyle(Pill.quiet).accessibilityLabel("Clear message")
+        }.padding(.leading,6)
+    }
+    private var prompt:String {
+        if a.backgroundNext {return "Name the app and task…"}
+        if a.working {return "Add to this task…"}
+        if a.conversation {return "Type a message…"}
+        return a.reply.isEmpty ? "Ask Flick…":"Ask a follow-up…"
+    }
+    private var sendable:Bool {a.hasContext || !a.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}
+    private var field:some View {
+        HStack(alignment:.bottom,spacing:4){
+            Button {PillMenu.attach(a)} label:{
+                ZStack {
+                    Image(systemName:"plus").font(.system(size:15,weight:.semibold)).opacity(confirming ? 0:1)
+                    Image(systemName:a.pillMark).font(.system(size:16,weight:.semibold)).foregroundStyle(a.outcome=="stopped" ? Color.secondary:signal).opacity(confirming ? 1:0)
+                }
+            }.buttonStyle(PillKey()).disabled(a.pending).help("Add a file, screenshot or selection").accessibilityLabel("Add to request")
+            ZStack(alignment:.leading){
+                TextField("",text:$a.draft,prompt:Text(confirming ? "":prompt),axis:.vertical)
+                    .textFieldStyle(.plain).font(.system(size:15)).lineLimit(1...8).focused($writing).disabled(a.pending)
+                    .accessibilityLabel(prompt)
+                if confirming {
+                    Text(a.reply).font(.system(size:15,weight:.medium)).lineLimit(1).allowsHitTesting(false)
+                }
+            }.padding(.vertical,7).padding(.horizontal,4).frame(maxWidth:.infinity,minHeight:32)
+            if sendable || a.underway {
+                Button {controller.sendInline()} label:{Image(systemName:"arrow.up").foregroundStyle(.white)}
+                    .buttonStyle(PillKey(fill:.accentColor)).disabled(!sendable || a.pending).help("Send").accessibilityLabel("Send")
+            } else {
+                Button {controller.talk()} label:{Image(systemName:"mic.fill")}.buttonStyle(PillKey()).disabled(!a.ready)
+                    .help("Talk hands-free · ⌘.").accessibilityLabel("Talk hands-free")
+            }
+            Button {controller.close()} label:{Image(systemName:"xmark")}.buttonStyle(PillKey())
+                .help(a.underway ? "Close typing · your draft is kept":"Close · your draft is kept").accessibilityLabel(a.underway ? "Close typing":"Close Flick")
+        }.padding(8).frame(minHeight:Pill.row)
+        .background(PillHandle(){controller.beginInline()})
+    }
+}
+
+/// Allow, Deny, Go. Text that answers a question.
+struct Choice:ButtonStyle {
+    var main=false
+    func makeBody(configuration c:Configuration)->some View {Face(c:c,main:main)}
+    struct Face:View {
+        let c:Configuration,main:Bool
+        @Environment(\.accessibilityReduceMotion) private var reduce
+        @Environment(\.isEnabled) private var enabled
+        @State private var over=false
+        var body:some View {
+            c.label.font(.system(size:14,weight:.semibold)).padding(.horizontal,main ? 0:0).frame(minWidth:64,minHeight:32)
+                .foregroundStyle(main ? Color.white:Color.primary)
+                .background(main ? Color.accentColor:Color.primary.opacity(over ? 0.17:0.11),in:Capsule())
+                .brightness(main && over ? 0.06:0).contentShape(Capsule())
+                .scaleEffect(c.isPressed && !reduce ? 0.95:1).opacity(enabled ? 1:0.4)
+                .animation(.easeOut(duration:0.12),value:over).animation(reduce ? nil:.spring(duration:0.25,bounce:0.3),value:c.isPressed)
+                .onHover{over=$0}
+        }
+    }
+}
+
+struct Chip:View {
+    var symbol:String,image:URL?=nil,text:String,remove:String
+    var act:()->Void
+    @State private var thumb:NSImage?
+    var body:some View {
+        HStack(spacing:6){
+            if let thumb {Image(nsImage:thumb).resizable().scaledToFill().frame(width:22,height:22).clipShape(RoundedRectangle(cornerRadius:5,style:.continuous))}
+            else {Image(systemName:symbol).font(.system(size:11,weight:.semibold)).foregroundStyle(Pill.quiet)}
+            Text(text).font(.system(size:12,weight:.medium)).lineLimit(1).truncationMode(.middle)
+            Button(action:act){Image(systemName:"xmark").font(.system(size:9,weight:.bold)).frame(width:22,height:24).contentShape(Rectangle())}
+                .buttonStyle(.plain).foregroundStyle(Pill.quiet).help(remove).accessibilityLabel(remove)
+        }.padding(.leading,thumb==nil ? 10:4).padding(.trailing,3).frame(height:30).background(.primary.opacity(0.08),in:RoundedRectangle(cornerRadius:9,style:.continuous))
+        .task(id:image){thumb=image.flatMap{NSImage(contentsOf:$0)}}
+    }
+}
+
+// MARK: Menus
+
+final class MenuAct:NSObject {
+    let run:()->Void
+    init(_ run:@escaping()->Void){self.run=run}
+    @objc func go(){run()}
+}
+extension NSMenu {
+    @discardableResult func add(_ title:String,_ symbol:String="",key:String="",on:Bool=false,enabled:Bool=true,_ run:@escaping()->Void)->NSMenuItem {
+        let act=MenuAct(run),item=NSMenuItem(title:title,action:#selector(MenuAct.go),keyEquivalent:key)
+        item.target=act;item.representedObject=act;item.state=on ? .on:.off;item.isEnabled=enabled
+        if !symbol.isEmpty {item.image=NSImage(systemSymbolName:symbol,accessibilityDescription:nil)}
+        addItem(item);return item
+    }
+    func sub(_ title:String,_ symbol:String,_ fill:(NSMenu)->Void){
+        let item=NSMenuItem(title:title,action:nil,keyEquivalent:""),menu=NSMenu()
+        menu.autoenablesItems=false;fill(menu)
+        item.image=NSImage(systemSymbolName:symbol,accessibilityDescription:nil);item.submenu=menu;addItem(item)
+    }
+}
+enum PillMenu {
+    static func attaching(_ a:Agent)->NSMenu {
+        let menu=NSMenu();menu.autoenablesItems=false
+        menu.add("Attach file…","paperclip"){a.chooseFile()}
+        menu.add("Capture screen…","camera.viewfinder",enabled:!a.claude){a.captureScreen()}
+        menu.add("Use selected text","text.cursor"){a.useSelection()}
+        menu.add("Paste from clipboard","doc.on.clipboard"){a.clipboard()}
+        let front=a.visibleFront?.localizedName ?? ""
+        menu.add(front.isEmpty ? "Include current app":"Include "+front,"macwindow",enabled:!front.isEmpty){
+            a.draft+=(a.draft.isEmpty ? "":" ")+"[App: "+front+"]"
+        }
+        if !a.working {
+            menu.addItem(.separator())
+            menu.add("Run in the background","rectangle.on.rectangle",on:a.backgroundNext){a.backgroundNext.toggle()}
+        }
+        return menu
+    }
+    /// Everything used less often, one right-click away.
+    static func more(_ a:Agent)->NSMenu {
+        let menu=NSMenu();menu.autoenablesItems=false
+        if !a.reply.isEmpty {menu.add("Copy reply","doc.on.doc"){
+            NSPasteboard.general.clearContents();NSPasteboard.general.setString(a.conversation && a.replyText != Agent.hiddenReply ? a.replyText:a.answer,forType:.string)
+        }}
+        if a.working {menu.add("Show steps","list.bullet",on:a.showSteps){a.showSteps.toggle()}}
+        menu.add("New chat","square.and.pencil",key:"n",enabled:!a.busy){controller.newChat()}
+        let past=a.privateMode ? []:Array(a.book.entries.prefix(10))
+        if !past.isEmpty {
+            menu.sub("Recent","clock"){list in
+                for entry in past {list.add(String(entry.title.prefix(48)),enabled:!a.underway){a.review(entry);controller.presentActivity()}}
+                list.addItem(.separator());list.add("All activity…"){controller.openSettings(.activity)}
+            }
+        }
+        menu.addItem(.separator())
+        if !a.draft.isEmpty {menu.add("Queue draft","tray.and.arrow.down",enabled:!a.hasContext && !a.pending){a.queue.append(a.draft);a.draft=""}}
+        if !a.queue.isEmpty {menu.add("Next draft (\(a.queue.count))","tray.and.arrow.up",enabled:!a.busy && a.draft.isEmpty){a.nextDraft()}}
+        menu.add(a.pinned.isEmpty ? "Pin selected text":"Unpin selection","pin"){if a.pinned.isEmpty {a.pinSelection()} else {a.pinned="";a.hint=""};if a.underway {a.inline=true}}
+        if let url=a.watchURL {menu.add("Stop watching "+url.lastPathComponent,"eye.slash"){a.watchURL=nil}}
+        else {menu.add("Tell me when a file changes…","eye"){a.watch()}}
+        menu.sub("Call options","phone"){list in
+            for room in Room.allCases {list.add(room.title,on:a.room==room){a.room=room}}
+            list.addItem(.separator())
+            list.add("Only answer to “Flick”",on:a.onlyNamed){a.onlyNamed.toggle()}
+            list.add("Ignore videos on this Mac (beta)",on:a.videoMode){a.videoMode.toggle()}
+            list.add("Say “unmute” to unmute",on:a.voiceUnmute){a.voiceUnmute.toggle()}
+        }
+        menu.addItem(.separator())
+        menu.add("Reset position","arrow.up.to.line"){controller.placeActivity(reset:true)}
+        menu.add("Settings…","gearshape",key:","){controller.openSettings()}
+        menu.add(a.conversation ? "Hide · call continues":a.working ? "Hide · task continues":"Hide Flick","xmark"){controller.hide()}
+        return menu
+    }
+    static func attach(_ a:Agent){attaching(a).popUp(positioning:nil,at:NSEvent.mouseLocation,in:nil)}
+}
+
+// MARK: Showing, typing and closing
+
+extension Controller {
+    func sizeActivity(_ height:CGFloat){pill.fit(height)}
+    /// Opens the typing row, ready for the keyboard, wherever the pill already is.
+    func beginInline(){
+        if NotchLink.shared.attached {show();return}
+        guard a.accessMessage.isEmpty else{presentActivity();return}
+        if a.underway {a.inline=true}
+        presentActivity();pill.takesKeys=true;pill.makeKeyAndOrderFront(nil);a.ticket+=1
+        // SwiftUI can miss a focus change while the panel is still becoming key.
+        for delay in [0.05,0.2] {
+            DispatchQueue.main.asyncAfter(deadline:.now()+delay){
+                if self.pill.isKeyWindow,self.a.typing,!(self.pill.firstResponder is NSText) {self.a.ticket+=1}
+            }
+        }
+    }
+    func closeInline(){
+        a.backgroundNext=false;a.inline=false;pill.giveBackKeys()
+    }
+    /// The ×, and Escape. Over a call or a task it closes the typing row and nothing else.
+    func close(){
+        if a.underway && a.inline && a.accessMessage.isEmpty {closeInline()} else {hide()}
+    }
+    func sendInline(){
+        let text=a.draft.trimmingCharacters(in:.whitespacesAndNewlines)
+        if a.working && (a.quickRunning || !a.steerable) && !a.pending {
+            let intent=Intent.read(a.normalized(text))
+            if intent == .stop {a.draft="";stop();closeInline();return}
+            if intent == .pause && a.busy {a.draft="";a.pauseWork();closeInline();return}
+            guard !a.hasContext else{a.hint="Flick will be ready for this in a moment. Send it again then.";return}
+            if !text.isEmpty {a.holdTyped(text);closeInline()}
+            return
+        }
+        guard a.canSubmit else{return}
+        a.folded=false
+        a.submit()
+        // An addition to a running task keeps its row until the task has taken it.
+        if !a.pending && a.draft.isEmpty {closeInline()}
+    }
+    func resume(){
+        guard a.paused else{return}
+        a.resumeWork();a.inline = !a.draft.isEmpty;pill.giveBackKeys()
+    }
+    func placeActivity(save:Bool=false,reset:Bool=false){
+        guard let screen=NSScreen.screens.first(where:{$0.frame.contains(NSEvent.mouseLocation)}) ?? NSScreen.main else{return}
+        let area=screen.visibleFrame
+        let key="pillPosition."+String((screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0)
+        if reset {defaults.removeObject(forKey:key)}
+        var frame=pill.logical
+        if !save {
+            let d=defaults.array(forKey:key) as? [Double] ?? []
+            frame.origin=NSPoint(x:round(area.midX-frame.width/2)+(d.count==2 ? d[0]:0),
+                                 y:area.maxY-frame.height+(d.count==2 ? d[1]:0))
+        }
+        let next=pill.resting(frame,in:area,snap:save)
+        pill.anchor=NSPoint(x:next.minX,y:next.maxY)
+        pill.settle(pill.actual(next),animate:(save || reset) && pill.isVisible)
+        if save {defaults.set([next.midX-area.midX,next.maxY-area.maxY],forKey:key)}
+    }
+    /// Puts the pill on screen without taking the keyboard from the app you're in.
+    func presentActivity(){
+        guard !a.pillVisible,!NotchLink.shared.attached else{return}
+        if !pill.isVisible {
+            placeActivity()
+            pill.orderFrontRegardless()
+        }
+        defaults.set(true,forKey:"pillOpen")
+        // Let the first frame draw hidden, so it arrives instead of appearing.
+        DispatchQueue.main.async {self.syncEscape()}
+        a.pillVisible=true
+    }
+    func show(){
+        if NotchLink.shared.attached {prepareComposer();NotchLink.shared.show();return}
+        a.watchNotice=false
+        beginInline()
+        if !a.working && !a.paused && a.ready && a.input==nil {a.boot(connect:true)}
+    }
+    /// Only you get here: the ×, Escape, the shortcut, the menu, or “hide Flick”.
+    func hide(){
+        a.unread=false;a.watchNotice=false;a.inline=false;a.backgroundNext=false;hovering=false;lastPhase=""
+        defaults.set(false,forKey:"pillOpen")
+        a.pillVisible=false;pill.giveBackKeys();syncEscape()
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.3){
+            if !self.a.pillVisible {self.pill.orderOut(nil)}
+        }
+    }
+    /// Notices a call or task beginning. Progress inside one never brings a hidden pill back.
+    func track(){
+        let active=a.working || a.conversation
+        if a.busy && !wasBusy {a.started=Date()}
+        if active && !wasActive {presentActivity()}
+        wasBusy=a.busy;wasActive=active
+    }
+}

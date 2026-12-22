@@ -350,14 +350,13 @@ extension Agent {
             }
             prepareLaunches(Array(actions.dropFirst()))
             question=text;started=Date();answer="";outcome="";failed=false;unread=false;trail=[]
-            if controller.shown {controller.hide()}
             controller.presentActivity()
             advanceQuick(quickID)
         } else {setupCandidate=[];prepareLaunches(actions);question+=" • "+text}
         return true
     }
     func stopQuick(){
-        clearCallContext();nativeDecision=nil;activity["outcome"]="stopped";preparedURLs.removeAll();quickID+=1;quickQueue=[];quickRunning=false;quickTarget=nil;outcome="stopped";answer="Stopped.";controller.finished()
+        returnTyped();clearCallContext();nativeDecision=nil;activity["outcome"]="stopped";preparedURLs.removeAll();quickID+=1;quickQueue=[];quickRunning=false;quickTarget=nil;outcome="stopped";answer="Stopped.";controller.finished()
     }
     func advanceQuick(_ id:Int){
         guard id==quickID else{return}
@@ -401,7 +400,7 @@ extension Agent {
         func block(_ reason:String){
             guard self.quickID==id else{return}
             self.callLaunch=nil;self.nativeDecision=nil;self.activity["remaining"]=reason;self.preparedURLs.removeAll()
-            self.quickRunning=false;self.quickQueue=[];self.quickTarget=nil;self.answer=(self.trail+[reason]).joined(separator:". ")
+            self.quickRunning=false;self.quickQueue=[];self.quickTarget=nil;self.returnTyped();self.answer=(self.trail+[reason]).joined(separator:". ")
             let mayRecover:Bool
             switch action {
             case .window,.tile,.fullscreen,.open,.openBundle:mayRecover=true
@@ -728,7 +727,7 @@ extension Agent {
         }
     }
     func drainSpeech(){
-        guard conversation,!muted,!quickRunning,!pending,ready,draft.isEmpty,!voiceBacklog.isEmpty,(!busy || steerable) else{return}
+        guard conversation,!muted,!quickRunning,!pending,ready,draft.isEmpty,!voiceBacklog.isEmpty,(!busy || steerable) else{drainTyped();return}
         let next=voiceBacklog.joined(separator:"\n")
         voiceBacklog=[]
         deliver(next)

@@ -146,25 +146,35 @@ extension Agent {
         guard trail.last != s else{return}
         trail=Array((trail+[s]).suffix(12))
     }
+    /// What you typed for the task goes back to the typing row when the task stops short.
+    func returnTyped(){
+        guard !typedBacklog.isEmpty else{return}
+        draft=(typedBacklog+(draft.isEmpty ? []:[draft])).joined(separator:"\n");typedBacklog=[];inline=true
+    }
     func pauseWork(){
         guard busy else{return}
+        returnTyped()
         voiceBacklog=[];shelf="";checkpoint=String((question+updates).prefix(5000));paused=true;hush()
         if remember && !privateMode && !sensitive(checkpoint) {
             book.checkpoint=checkpoint;book.target=focus;saveBook()
         }
         let progress=answer
         history=String((history+"\nPaused. Completed actions unknown. Last progress: "+String(progress.suffix(800))).suffix(8000))
-        boot();outcome="paused";answer="Paused. Resume will check the current state before continuing.";event("Paused");saveRecent()
+        boot();outcome="paused";answer=Agent.pausedNote;event("Paused");saveRecent()
         controller.presentActivity()
     }
     func resumeWork(){
-        guard !busy,ready,!checkpoint.isEmpty,draft.isEmpty else{return}
+        guard !busy,ready,!checkpoint.isEmpty else{return}
+        // Resuming goes first. A half-written follow-up waits where it is.
+        let waiting=draft
+        defer {if draft.isEmpty {draft=waiting}}
         draft="Resume this interrupted task in "+focus+". Check current state and account first. Never repeat a side effect. Ask if uncertain. Goal: "+checkpoint
         let kept=shelf;clearCheckpoint();shelf=kept;submit()
     }
     /// The provider's allowance ran out. Keep the work as a paused task instead of failing it, and
     /// keep the first one when more requests fail before the allowance is back.
     func shelve(){
+        returnTyped()
         let work=shelf.isEmpty ? String((question+updates).prefix(5000)):shelf
         failed=false;outcome="paused";paused=true;shelf=work;checkpoint=work;voiceBacklog=[]
         history=String((history+"\nStopped when the provider allowance ran out. Check current state before resuming.").suffix(8000))
@@ -188,15 +198,19 @@ extension Agent {
         draft=queue.removeFirst();controller.show()
     }
     func pinSelection(){
-        guard AXIsProcessTrusted() else {hint="Selection needs Accessibility access. You can also use Add clipboard.";return}
-        guard let app=NSWorkspace.shared.frontmostApplication else{return}
+        guard let text=selectedText() else{return}
+        pinned=String(text.prefix(4000));hint=""
+    }
+    func selectedText()->String? {
+        guard AXIsProcessTrusted() else {hint="Selections need Accessibility access. Copy the text and paste it instead.";return nil}
+        guard let app=NSWorkspace.shared.frontmostApplication else{return nil}
         let element=AXUIElementCreateApplication(app.processIdentifier)
         var focused:CFTypeRef?,selected:CFTypeRef?,sub:CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element,kAXFocusedUIElementAttribute as CFString,&focused) == .success,let focused else {hint="No focused selection.";return}
+        guard AXUIElementCopyAttributeValue(element,kAXFocusedUIElementAttribute as CFString,&focused) == .success,let focused else {hint="Nothing is selected. Highlight some text first.";return nil}
         let field=focused as! AXUIElement
         AXUIElementCopyAttributeValue(field,kAXSubroleAttribute as CFString,&sub)
-        guard sub as? String != "AXSecureTextField",AXUIElementCopyAttributeValue(field,kAXSelectedTextAttribute as CFString,&selected) == .success,let text=selected as? String,!text.isEmpty,!sensitive(text) else {hint="No shareable selection. Try Add clipboard.";return}
-        pinned=String(text.prefix(4000));hint="Pinned selection · "+String(pinned.prefix(28))
+        guard sub as? String != "AXSecureTextField",AXUIElementCopyAttributeValue(field,kAXSelectedTextAttribute as CFString,&selected) == .success,let text=selected as? String,!text.isEmpty,!sensitive(text) else {hint="Nothing Flick can read is selected. Copy it and paste it instead.";return nil}
+        return String(text.prefix(20000))
     }
     func watch(){
         let picker=NSOpenPanel();picker.canChooseFiles=true;picker.canChooseDirectories=false
@@ -218,162 +232,8 @@ extension Agent {
         guard stamp != watchStamp else{return}
         watchURL=nil;hint=url.lastPathComponent+(stamp=="missing" ? " moved or removed":" changed")
         watchNotice=true;NSSound(named:"Glass")?.play()
-        if !controller.shown {controller.presentActivity()}
-    }
-}
-
-struct Library:View {
-    @ObservedObject var a:Agent
-    var tab:Int {a.libraryTab}
-    @State private var query=""
-    @State private var editing:UUID?
-    @State private var note=""
-    @State private var anywhere=false
-    @State private var routineName=""
-    @State private var kind="Note"
-    @State private var forgotten:Fact?
-    var filtered:[Fact] {a.book.facts.filter{query.isEmpty || ($0.text+" "+$0.scope+" "+$0.kind).localizedCaseInsensitiveContains(query)}}
-    var body:some View {
-        VStack(alignment:.leading,spacing:14){
-            HStack{
-                Image(systemName:"cursorarrow.rays").foregroundStyle(.tint)
-                Text("Flick").font(.title2.bold());Spacer()
-                Button("Close"){controller.library.orderOut(nil)}
-            }
-            Picker("View",selection:$a.libraryTab){
-                Text("Memory").tag(0);Text("Activity").tag(1);Text("Tasks").tag(2);Text("Calls").tag(4);Text("Controls").tag(3)
-            }.labelsHidden().pickerStyle(.segmented)
-            if a.privateMode && tab<2 {
-                ContentUnavailableView("Private session",systemImage:"eye.slash",description:Text("Saved memories and activity are hidden."))
-            } else if tab==0 {
-                HStack(alignment:.center,spacing:12){
-                    Image(systemName:"brain").font(.system(size:24)).foregroundStyle(.tint)
-                    VStack(alignment:.leading,spacing:3){
-                        Text("\(a.book.facts.count) saved · \(a.book.facts.filter{a.sentFacts.contains($0.id)}.count) included in last request").font(.headline)
-                        Text(a.memoryError.isEmpty ? (a.learn ? "Learning preferences from corrections":"Automatic learning is off") : a.memoryError).font(.callout).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Toggle("Learn",isOn:$a.learn).toggleStyle(.switch)
-                }
-                if !a.memoryNotice.isEmpty && a.memoryError.isEmpty {Label(a.memoryNotice,systemImage:"checkmark.circle").foregroundStyle(.secondary)}
-                if !a.notes.isEmpty {DisclosureGroup("Standing instructions"){Text(a.notes).textSelection(.enabled).lineLimit(4)}}
-                HStack{
-                    TextField("Search memory",text:$query)
-                    TextField("Project or app",text:$a.project).frame(width:170)
-                }
-                HStack{
-                    Picker("Type",selection:$kind){Text("Note").tag("Note");Text("Procedure").tag("Procedure");Text("Shortcut").tag("Shortcut")}.labelsHidden().frame(width:120)
-                    Toggle("Everywhere",isOn:$anywhere)
-                    Spacer()
-                    Text(anywhere ? "All apps":a.scope).lineLimit(1).foregroundStyle(.secondary)
-                }
-                HStack{
-                    if kind=="Shortcut" {TextField("Name",text:$routineName).frame(width:110)}
-                    TextField(kind=="Shortcut" ? "Open Safari and open YouTube":"What should Flick remember?",text:$note)
-                    if editing != nil {Button("Cancel"){editing=nil;note=""}}
-                    Button(editing == nil ? "Save":"Update"){
-                        if let id=editing {
-                            guard a.updateFact(id,note) else{return}
-                            editing=nil;note="";return
-                        }
-                        let scope=anywhere ? "Everywhere":a.scope
-                        if kind=="Shortcut" {
-                            guard a.saveRoutine(routineName,note,scope) else{return}
-                            routineName=""
-                        } else {a.addFact(note,scope:scope,kind:kind)}
-                        note=""
-                    }.disabled(note.isEmpty || !durable(note))
-                }
-                if !note.isEmpty && !durable(note){Text("Keep notes short, general and free of sensitive details.").font(.caption)}
-                if let f=forgotten {Button("Undo removal"){a.book.facts.insert(f,at:0);a.saveBook();forgotten=nil}}
-                if a.book.facts.isEmpty {ContentUnavailableView("No saved memories",systemImage:"brain",description:Text("Save a preference or a short procedure. Flick also learns lasting preferences from corrections."))} else {
-                if filtered.isEmpty {ContentUnavailableView.search(text:query)} else {
-                List(filtered) { f in
-                    HStack{
-                        VStack(alignment:.leading,spacing:4){
-                            Text(f.text).font(.system(size:15,weight:.medium)).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
-                            if let trigger=f.trigger {Text("Say “Run "+trigger+"” · Local only").foregroundStyle(.secondary)}
-                            else if a.sentFacts.contains(f.id){Label("Included in last request",systemImage:"checkmark.circle.fill").foregroundStyle(.tint)}
-                            else if f.controlApp != nil {Text("Verified window method").foregroundStyle(.secondary)}
-                            else if f.setup != nil {Text("Local app setup").foregroundStyle(.secondary)}
-                            else if f.destination != nil {Text("Local shortcut").foregroundStyle(.secondary)}
-                            else if a.selectedFacts.contains(where:{$0.id==f.id}) {Text("Available in this context").foregroundStyle(.secondary)}
-                            Text(f.scope+" · "+f.kind+" · "+f.date.formatted(date:.abbreviated,time:.omitted)).font(.caption).foregroundStyle(.secondary)
-                        };Spacer()
-                        if f.trigger==nil && f.setup==nil && f.destination==nil && f.controlApp==nil {
-                            Button("Edit"){editing=f.id;note=f.text;kind="Note"}
-                        }
-                        if let commands=f.commands {Button("Edit"){editing=nil;kind="Shortcut";note=commands;routineName=f.trigger ?? "";anywhere=f.scope=="Everywhere"}}
-                        Button {if editing==f.id {editing=nil;note=""};a.forgetFact(f);forgotten=f} label:{Image(systemName:"trash")}.help("Forget this memory")
-                    }.padding(.vertical,5)
-                }
-                }
-            }
-            } else if tab==1 {
-                let entries=a.book.entries
-                HStack {
-                    Text("\(entries.count) recent tasks")
-                    Spacer()
-                    Text("\(entries.filter{$0.state=="verified"}.count) verified locally")
-                    Text("· \(entries.filter{$0.state=="blocked" || $0.state=="retry"}.count) blocked")
-                }.foregroundStyle(.secondary)
-                if !a.trail.isEmpty {Text(a.trail.suffix(4).joined(separator:"  →  ")).font(.caption).lineLimit(3)}
-                List(entries) {entry in
-                    VStack(alignment:.leading,spacing:5){
-                        Text(entry.title).fontWeight(.medium)
-                        Text(entry.detail).textSelection(.enabled)
-                        Text(entry.state.capitalized+" · \(entry.elapsed)s · "+entry.date.formatted()).font(.caption).foregroundStyle(.secondary)
-                    }.padding(.vertical,5)
-                }
-                Button("Clear activity"){a.book.entries=[];a.saveBook()}
-            } else if tab==2 {
-                if a.paused {
-                    Text(a.checkpoint).lineLimit(3)
-                    HStack{Button("Resume"){a.resumeWork()}.disabled(!a.ready || !a.draft.isEmpty);Button("Discard checkpoint"){a.clearCheckpoint()}}
-                }
-                if a.busy {Text(a.phase);Button("Pause task"){a.pauseWork()}}
-                if !a.trail.isEmpty {Text(a.trail.suffix(4).joined(separator:" → ")).font(.caption).lineLimit(2)}
-                Text("Queued drafts").font(.headline)
-                Text("Choose a draft to review before sending.").foregroundStyle(.secondary)
-                List(Array(a.queue.indices),id:\.self){i in HStack{Text(a.queue[i]).lineLimit(2);Spacer();Button("Open"){a.draft=a.queue.remove(at:i);controller.show()}.disabled(a.busy || !a.draft.isEmpty);Button("Remove"){a.queue.remove(at:i)}}}
-                if let url=a.watchURL {Text(url.lastPathComponent);Button("Stop watching"){a.watchURL=nil}} else {Button("Notify me when a file changes…"){a.watch()}}
-            } else if tab==4 {
-                CallSettings(a:a)
-            } else {
-                Button(AXIsProcessTrusted() ? "Window access enabled":"Allow window control in Accessibility…"){
-                    NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
-                }
-                Toggle("Prepare apps while I finish speaking",isOn:$a.earlyOpen)
-                Toggle("Adapt thinking effort on retries",isOn:$a.adaptive)
-                Toggle("Pause when I take over the mouse or keyboard",isOn:$a.yieldControl)
-                Toggle("Ask the model to observe only",isOn:$a.reviewOnly).disabled(a.busy)
-                Text("Observe only is a model instruction. It does not restrict OS permissions.").font(.caption).foregroundStyle(.secondary)
-                Toggle("Use pointer location for “this” and “here”",isOn:$a.pointing)
-                Toggle("Let Nook show Flick in the notch",isOn:Binding(get:{NotchLink.allowed},set:{a.objectWillChange.send();NotchLink.allowed=$0}))
-                Button(a.privateMode ? "Leave private session":"Start private session"){a.switchPrivacy()}.disabled(a.busy || a.conversation || a.paused)
-                Text("Private sessions skip local history, memory and activity. Requests still go to the model provider. Changing sessions clears the current draft.").foregroundStyle(.secondary)
-                Spacer()
-            }
-        }.padding(20).frame(width:650,height:600).background(.regularMaterial)
-    }
-}
-extension Controller {
-    func openLibrary(_ tab:Int=0){
-        a.libraryTab=tab
-        hide()
-        if !(library.contentView is NSHostingView<Library>) {
-            library.title="Flick";library.isReleasedWhenClosed=false
-            library.contentView=NSHostingView(rootView:Library(a:a))
-            library.setContentSize(NSSize(width:650,height:600));library.center()
-        }
-        library.level = .floating
-        library.hidesOnDeactivate=false
-        library.collectionBehavior=[.moveToActiveSpace,.fullScreenAuxiliary]
-        if let screen=NSScreen.screens.first(where:{$0.frame.contains(NSEvent.mouseLocation)}) {
-            let bounds=screen.visibleFrame
-            library.setFrameOrigin(NSPoint(x:bounds.midX-library.frame.width/2,y:bounds.midY-library.frame.height/2))
-        }
-        library.makeKeyAndOrderFront(nil);library.orderFrontRegardless()
+        if outcome=="stopped" {outcome="";answer=""}
+        controller.presentActivity()
     }
 }
 
@@ -561,8 +421,8 @@ extension Agent {
     func holdForReview(_ text:String,_ reason:String){
         if draft.isEmpty {draft=text} else if queue.count<30 {queue.append(text)}
         hint=reason
-        if conversation {controller.presentActivity()}
-        else {controller.show()}
+        inline=true
+        if conversation {controller.presentActivity()} else {controller.show()}
     }
     func deliver(_ text:String,spokenSend:Bool=false){
         guard !text.isEmpty else{return}

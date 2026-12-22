@@ -36,7 +36,7 @@ struct Welcome:View {
                     Button(step==1 && !(access && mic == .authorized) ? "Do this later":"Continue"){go(step+1)}
                         .keyboardShortcut(.defaultAction).controlSize(.large).buttonStyle(.borderedProminent)
                 } else {
-                    Button("Finish"){controller.closeWelcome()}.controlSize(.large)
+                    Button("Finish"){controller.closeWelcome();controller.show()}.controlSize(.large)
                     Button {controller.closeWelcome();controller.talk()} label:{Label("Start a call",systemImage:"mic.fill")}
                         .keyboardShortcut(.defaultAction).controlSize(.large).buttonStyle(.borderedProminent).disabled(!a.ready)
                 }
@@ -321,7 +321,7 @@ struct Practice:View {
 
 extension Controller {
     @objc func welcomeGuide(){
-        hide();a.offered=Model.offered()
+        a.offered=Model.offered()
         if welcome==nil {
             let w=NSWindow(contentRect:NSRect(x:0,y:0,width:720,height:540),styleMask:[.titled,.closable,.fullSizeContentView],backing:.buffered,defer:false)
             w.title="Welcome to Flick";w.titleVisibility = .hidden;w.titlebarAppearsTransparent=true;w.isMovableByWindowBackground=true

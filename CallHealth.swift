@@ -43,7 +43,7 @@ extension Agent {
     func transportFailure(_ message:String){
         failed=true;answer=message;busy=false
         if conversation {showReply("The connection dropped. I’m still listening. Check the last action before retrying.")}
-        else {controller.show()}
+        else {controller.presentActivity()}
     }
     func recoverAudio(_ id:Int,_ reason:String){
         guard recording==id else{return}

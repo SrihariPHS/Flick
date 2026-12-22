@@ -63,7 +63,7 @@ final class NotchLink {
         DispatchQueue.main.async {
             let alert=NSAlert()
             alert.messageText="Show Flick in Nook’s notch?"
-            alert.informativeText="You can then type, talk and answer Flick from the notch. Nook will see your requests and Flick’s replies, and can send requests to Flick. You can turn this off in Flick under Memory, calls & controls → Controls."
+            alert.informativeText="You can then type, talk and answer Flick from the notch. Nook will see your requests and Flick’s replies, and can send requests to Flick. You can turn this off in Flick under Settings → General."
             alert.addButton(withTitle:"Allow");alert.addButton(withTitle:"Don’t Allow")
             NSApp.activate(ignoringOtherApps:true)
             let yes=alert.runModal() == .alertFirstButtonReturn
@@ -120,9 +120,8 @@ final class NotchLink {
         s.setEventHandler{[weak self] in self?.read()}
         s.setCancelHandler{close(fd)}
         s.resume();source=s
-        if controller.shown {controller.hide()}
         controller.a.inline=false
-        controller.a.pillVisible=false;controller.pill.orderOut(nil)
+        controller.a.pillVisible=false;controller.pill.orderOut(nil);controller.syncEscape()
         controller.item.isVisible=false
         write(["hello":"flick","version":1]);push()
     }
@@ -131,8 +130,8 @@ final class NotchLink {
         shutdown(client,SHUT_RDWR)
         attached=false;watching=false;front=false;client = -1;source?.cancel();source=nil
         controller.item.isVisible=true
-        // Back to Flick's own look, with anything still going on in view.
-        if controller.a.busy || controller.a.conversation || controller.a.paused || !controller.a.accessMessage.isEmpty {controller.presentActivity()}
+        // Back to Flick's own look.
+        controller.presentActivity()
     }
     private func read(){
         var bytes=[UInt8](repeating:0,count:65536)
@@ -187,7 +186,7 @@ final class NotchLink {
             "focus":a.privateMode ? "Private":a.focus,"private":a.privateMode,"draft":a.draft,"draftNumber":draftNumber,"outcome":a.outcome,"unread":a.unread,"queue":a.queue.count,
             "started":a.started.timeIntervalSince1970,"callStarted":a.callStarted.timeIntervalSince1970,"access":a.accessMessage,"accessKey":a.accessID.map{String(describing:$0)} ?? "",
             "engine":a.engineName,"claude":a.claude,"model":a.claude ? a.claudeModel:a.runningModel,"fast":a.runningFast,"effort":Int(a.effort),
-            "room":a.room.rawValue,"onlyNamed":a.onlyNamed,"videoMode":a.videoMode,"voiceUnmute":a.voiceUnmute,"tuck":a.autoTuck,"control":AXIsProcessTrusted()]
+            "room":a.room.rawValue,"onlyNamed":a.onlyNamed,"videoMode":a.videoMode,"voiceUnmute":a.voiceUnmute,"tuck":true,"control":AXIsProcessTrusted()]
         state["models"]=(a.claude ? Model.claude:a.offered).map{["id":$0.id,"name":$0.name]}
         guard let body=try? JSONSerialization.data(withJSONObject:["state":state],options:.sortedKeys),body != last else{return}
         last=body;send(body+Data([10]))
@@ -221,7 +220,7 @@ final class NotchLink {
         case "pin":if a.pinned.isEmpty {a.pinSelection()} else {a.pinned="";a.hint=""}
         case "detach":a.detach()
         case "next":if !a.busy,a.draft.isEmpty,!a.queue.isEmpty {a.draft=a.queue.removeFirst()}
-        case "library":controller.openLibrary(d["tab"] as? Int ?? 0)
+        case "library":controller.openSettings(SettingsTab.nook(d["tab"] as? Int ?? 0))
         case "engine":
             guard !a.busy,!a.conversation else{break}
             if let claude=d["claude"] as? Bool,claude != a.claude {a.claude=claude;a.recall()}

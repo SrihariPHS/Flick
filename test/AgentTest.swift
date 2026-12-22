@@ -159,8 +159,6 @@ import SwiftUI
     precondition(mic.listening && !mic.preparing)
     mic.replyText="Earlier reply";mic.finishPhrase("Select blue")
     precondition(mic.replyText.isEmpty && mic.testDecoded)
-    mic.replyText="Held";mic.replyHeld=true;mic.finishPhrase("Select blue")
-    precondition(mic.replyText=="Held")
     mic.disconnectMic()
     precondition(!mic.speechReady && !mic.captureStarted && !mic.listening)
     mic.speechReady=true;mic.updateMicReadiness()
@@ -202,7 +200,10 @@ import SwiftUI
     a.operationCount=3;a.lastOperation="Using a menu";a.focus="Safari";a.hadTool=true
     precondition(a.phase=="Checking the result" && a.taskDetail=="Step 3 · Using a menu")
     a.replyText="Earlier result"
-    precondition(Activity(a:a).showingProgress && !Activity(a:a).showingReply)
+    // The pill says it is working. The steps stay out of it.
+    precondition(a.pillTitle=="Working…" && a.pillNote.isEmpty)
+    a.muted=true;precondition(a.pillTitle=="Working · muted");a.muted=false
+    a.waitingForProgress=true;precondition(a.pillTitle=="Working…");a.waitingForProgress=false
     a.busy=false;a.answer="The requested change is still unverified.";a.outcome="partial"
     a.finishCheck()
     precondition(a.answer.contains("Safari") && a.answer.contains("using a menu") && a.outcome=="partial")
@@ -325,34 +326,30 @@ import SwiftUI
     _=NSApplication.shared
     let screen=NSScreen.screens.first{$0.frame.contains(NSEvent.mouseLocation)} ?? NSScreen.main!
     let b=screen.visibleFrame
-    let panel=controller.panel,pill=controller.pill
-    panel.setContentSize(NSSize(width:564,height:532))
-    a.panelHeight=125
-    controller.clampComposer(NSPoint(x:b.midX-262,y:b.maxY),on:screen)
-    let high=panel.frame
-    precondition(abs(high.minY+32+a.panelHeight-b.maxY+8)<=1)
-    controller.placeComposer(save:true);controller.placeComposer()
-    precondition(panel.frame==high)
-    controller.placeComposer(reset:true)
-    pill.setFrame(NSRect(x:b.midX-230,y:b.midY-40,width:486,height:76),display:false)
+    let pill=controller.pill
+    pill.setFrame(NSRect(x:b.midX-230,y:b.midY-40,width:Pill.window,height:80),display:false)
     // The visible capsule, not its transparent window, docks eight points in.
     pill.surfaceWidth=300
     for dx in [-1.0,1.0] {
         for dy in [-1.0,1.0] {
-            let edge=NSRect(x:b.midX+dx*(b.width/2-170)-243,y:b.midY+dy*(b.height/2-42)-38,width:486,height:76)
+            let edge=NSRect(x:b.midX+dx*(b.width/2-170)-243,y:b.midY+dy*(b.height/2-42)-40,width:486,height:80)
             let dock=pill.resting(edge,in:b,snap:true)
             precondition(abs(dock.midX-b.midX)==b.width/2-158)
-            precondition(abs(dock.midY-b.midY)==b.height/2-30)
+            precondition(abs(dock.midY-b.midY)==b.height/2-32)
         }
     }
     precondition(pill.resting(pill.frame,in:b,snap:true)==pill.frame)
-    pill.surfaceWidth=486
+    pill.surfaceWidth=Pill.width
     let moved=pill.frame
     controller.placeActivity(save:true);controller.placeActivity(reset:false)
     precondition(pill.frame==moved)
     controller.placeActivity(reset:true)
     precondition(pill.frame.maxY==b.maxY)
-    a.panelHeight=97
+    // Growing near the bottom borrows room above and gives it back.
+    pill.anchor=NSPoint(x:b.midX-Pill.window/2,y:b.minY+100);pill.fit(Pill.row);let rest=pill.frame.maxY
+    pill.fit(300);precondition(pill.frame.maxY>=b.minY+300 && pill.frame.maxY>rest)
+    pill.fit(Pill.row);precondition(abs(pill.frame.maxY-rest)<=1)
+    controller.placeActivity(reset:true)
   }
   do {
     let call=Agent();call.conversation=true;call.ready=true
@@ -400,7 +397,7 @@ import SwiftUI
   do {
     let x=Agent();x.conversation=true;x.paused=true;x.checkpoint="Existing task"
     x.deliver("Add more detail")
-    precondition(!controller.shown && x.draft=="Add more detail" && x.checkpoint=="Existing task")
+    precondition(!controller.pill.isKeyWindow && x.inline && x.draft=="Add more detail" && x.checkpoint=="Existing task")
     x.deliver("Another detail");precondition(x.queue==["Another detail"])
     x.paused=false;x.draft="";x.question="Reorder the table";x.hadTool=true;x.outcome="done";x.finishCheck();precondition(x.outcome=="partial")
     precondition(x.saveRoutine("Studio","Open Safari and open YouTube","Everywhere"))
@@ -595,7 +592,7 @@ import SwiftUI
     precondition(a.answer.contains("46"))
     controller.refreshActivity()
     RunLoop.current.run(until:Date().addingTimeInterval(22))
-    precondition(a.process==nil && a.input==nil && a.ready && controller.pointerTimer==nil)
+    precondition(a.process==nil && a.input==nil && a.ready)
     print("Released bridge and timers")
     return
   }
@@ -681,6 +678,31 @@ import SwiftUI
     x.history="User: Earlier\nUser: Yeah, Ben";x.question="Yeah, Ben";x.hush();x.overheard()
     precondition(x.history=="User: Earlier" && x.replyText.isEmpty && x.answer.isEmpty && x.outcome.isEmpty && x.conversation)
   }
+  do {
+    // Words typed while a task can't take them yet are kept, and never sent by themselves after a stop.
+    let x=Agent();x.ready=true;x.busy=true;x.steerable=false;x.input=Pipe();x.privateMode=true
+    x.draft="Also check my email";x.holdTyped(x.draft)
+    precondition(x.draft.isEmpty && x.typedBacklog==["Also check my email"] && x.pillNote=="Added · up next")
+    x.drainTyped();precondition(x.typedBacklog.count==1)
+    x.steerable=true;x.drainTyped();precondition(x.pending && x.draft=="Also check my email" && x.typedBacklog.isEmpty)
+    x.pending=false;x.draft="";x.question="Sort files";x.holdTyped("Then empty the list")
+    x.pauseWork();precondition(x.paused && x.draft=="Then empty the list" && x.typedBacklog.isEmpty && x.inline && x.reply.isEmpty)
+    // Resuming doesn't trip over the unsent words, or lose them.
+    x.input=Pipe();x.resumeWork();precondition(x.busy && !x.paused && x.draft=="Then empty the list" && x.question.contains("Sort files"))
+    x.busy=false;x.cancelProgressCheck();x.draft=""
+    // A short confirmation fits where you type. Anything that needs you gets room.
+    x.answer="Opened Safari.";x.outcome="verified";precondition(x.brief && x.pillTitle=="Done")
+    x.outcome="blocked";precondition(!x.brief && x.pillTitle=="Needs attention")
+    x.outcome="answer";x.answer=String(repeating:"word ",count:30);precondition(!x.brief && x.reply==x.answer)
+    x.outcome="ask";x.answer="Which one?";precondition(!x.brief && x.pillTitle=="Your turn")
+    // Drafts of an answer stay hidden until it is finished.
+    x.busy=true;precondition(x.reply.isEmpty);x.busy=false
+    // Nothing on a timer takes a reply away.
+    x.conversation=true;x.listening=true;x.showReply("Still here");RunLoop.current.run(until:Date().addingTimeInterval(0.2))
+    precondition(x.replyText=="Still here");x.showReply("Your PIN is 2019.");precondition(x.replyText==Agent.hiddenReply && x.hiddenText.contains("2019"))
+    x.hush();x.conversation=false
+    precondition(SettingsTab.nook(0) == .memory && SettingsTab.nook(3) == .control && SettingsTab.nook(4) == .voice)
+  }
   func plan(_ paths:[[[Double]]])->InkPlan { InkPlan(pid:0,title:"test",rect:[100,40,800,600],strokes:paths) }
   precondition(plan([[[110,140],[200,260]]]).paths()?.first?.first==CGPoint(x:210,y:180))
   precondition(plan([[[10,10],[300,300]]]).paths()==nil)
@@ -701,15 +723,15 @@ import SwiftUI
   print("Passed scoped persistence, privacy, intent, collection, dictation, outcome tests")
   if CommandLine.arguments.contains("--preview") {
    app.setActivationPolicy(.accessory);a.privateMode=false;a.conversation=false;a.focus="Finder"
-   controller.openLibrary()
+   controller.openSettings(.memory)
    if let directory=ProcessInfo.processInfo.environment["FLICK_UI_CHECK"] {
     for (i,theme) in [NSAppearance.Name.aqua,.darkAqua].enumerated(){
      DispatchQueue.main.asyncAfter(deadline:.now()+Double(i)*2){
-        controller.library.appearance=NSAppearance(named:theme)
+        controller.settings.appearance=NSAppearance(named:theme)
         DispatchQueue.main.asyncAfter(deadline:.now()+0.8) {
             let capture=Process()
             capture.executableURL=URL(fileURLWithPath:"/usr/sbin/screencapture")
-            capture.arguments=["-x","-l",String(controller.library.windowNumber),directory+"/memory-"+String(i)+".png"]
+            capture.arguments=["-x","-l",String(controller.settings.windowNumber),directory+"/memory-"+String(i)+".png"]
             try? capture.run();capture.waitUntilExit()
         }
      }

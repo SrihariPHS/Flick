@@ -15,17 +15,16 @@ extension Agent {
         picker.level = .modalPanel
         controller.choosingFile=true;controller.syncEscape()
         picker.begin { result in
-            controller.choosingFile=false;controller.syncEscape();controller.opened=Date()
-            guard result == .OK,let url=picker.url else{return}
-            self.attach(url)
-            controller.panel.makeKeyAndOrderFront(nil)
+            controller.choosingFile=false;controller.syncEscape()
+            if result == .OK,let url=picker.url {self.attach(url)}
+            controller.beginInline()
         }
     }
     func attach(_ url:URL){
         do {
             let size=try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
             if ["jpg","jpeg","png"].contains(url.pathExtension.lowercased()) {
-                guard !claude,size<=10_000_000,NSImage(contentsOf:url) != nil else {hint="Use a PNG or JPEG up to 10 MB with Luna.";return}
+                guard !claude,size<=10_000_000,NSImage(contentsOf:url) != nil else {hint="Use a PNG or JPEG up to 10 MB, with a Codex model.";return}
                 detach();imageURL=url
             } else {
                 guard size<=60_000 else {hint="Choose a text file under 60 KB.";return}
@@ -45,7 +44,29 @@ extension Agent {
             catch {hint="Couldn’t prepare that image."}
         } else if let value=board.string(forType:.string),!value.isEmpty,value.utf8.count<=60000 {
             detach();excerpt=value;attachmentName="Clipboard · "+String(value.prefix(44)).replacingOccurrences(of:"\n",with:" ")
-        } else {hint="Copy text under 60 KB or a small image for Luna."}
+        } else {hint="Copy some text under 60 KB, or an image with a Codex model."}
+    }
+    /// Drag out a region, or press Space for a window. The pill steps out of the picture.
+    func captureScreen(){
+        guard CGPreflightScreenCaptureAccess() else {
+            CGRequestScreenCaptureAccess();hint="Allow Flick under Screen Recording, then try again.";return
+        }
+        let path=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".png")
+        let shot=Process();shot.executableURL=URL(fileURLWithPath:"/usr/sbin/screencapture");shot.arguments=["-i","-x","-o",path.path]
+        shot.terminationHandler={ _ in DispatchQueue.main.async {
+            controller.pill.alphaValue=1;controller.choosingFile=false
+            let size=(try? path.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0
+            if size>10_000_000 {self.hint="That’s over 10 MB. Capture a smaller area.";try? FileManager.default.removeItem(at:path)}
+            else if size>0 {self.tempImages.append(path);self.detach();self.imageURL=path;self.attachmentName="Screenshot"}
+            controller.beginInline()
+        }}
+        controller.choosingFile=true;controller.syncEscape();controller.pill.alphaValue=0
+        do {try shot.run()} catch {controller.pill.alphaValue=1;controller.choosingFile=false;hint="Couldn’t start a screenshot."}
+    }
+    /// What you have highlighted, for this request only.
+    func useSelection(){
+        guard let text=selectedText() else{return}
+        detach();excerpt=text;attachmentName="Selection · "+String(text.prefix(40)).replacingOccurrences(of:"\n",with:" ")
     }
     func cleanImages(){
         for url in tempImages where url != imageURL {try? FileManager.default.removeItem(at:url)}

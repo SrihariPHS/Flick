@@ -140,29 +140,20 @@ extension Agent {
     }
 }
 
-/// The call choices, shared by the pill's menu, the Calls tab and the welcome guide.
-struct CallChoices:View {
-    @ObservedObject var a:Agent
-    var body:some View {
-        Picker("Background noise",selection:Binding(get:{a.room},set:{a.room=$0})){ForEach(Room.allCases){Text($0.title).tag($0)}}
-        Toggle("Only answer to “Flick”",isOn:Binding(get:{a.onlyNamed},set:{a.onlyNamed=$0}))
-        Toggle("Ignore videos on this Mac (beta)",isOn:Binding(get:{a.videoMode},set:{a.videoMode=$0}))
-        Toggle("Say “unmute” to unmute",isOn:Binding(get:{a.voiceUnmute},set:{a.voiceUnmute=$0}))
-    }
-}
+/// Everything about calls. The quick choices are also in the pill’s right-click menu.
 struct CallSettings:View {
     @ObservedObject var a:Agent
     private func row(_ title:String,_ about:String,_ value:Binding<Bool>,beta:Bool=false)->some View {
         HStack(alignment:.top,spacing:16){
             VStack(alignment:.leading,spacing:3){
                 HStack(spacing:7){
-                    Text(title).fontWeight(.medium)
+                    Text(title).font(.system(size:14,weight:.medium))
                     if beta {Text("Beta").font(.caption2.weight(.semibold)).padding(.horizontal,6).padding(.vertical,2).background(.tint.opacity(0.18),in:Capsule())}
                 }
-                Text(about).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                Text(about).font(.system(size:12)).foregroundStyle(Pill.quiet).fixedSize(horizontal:false,vertical:true)
             }
             Spacer(minLength:0)
-            Toggle(title,isOn:value).labelsHidden().toggleStyle(.switch)
+            Toggle(title,isOn:value).labelsHidden().toggleStyle(.switch).controlSize(.small)
         }
     }
     var body:some View {
@@ -171,9 +162,9 @@ struct CallSettings:View {
                 VoiceSetup(a:a)
                 Divider()
                 VStack(alignment:.leading,spacing:8){
-                    Text("Background noise").fontWeight(.medium)
+                    Text("Background noise").font(.system(size:14,weight:.medium))
                     Picker("Background noise",selection:Binding(get:{a.room},set:{a.room=$0})){ForEach(Room.allCases){Text($0.title).tag($0)}}.labelsHidden().pickerStyle(.segmented)
-                    Text(a.room.about).font(.callout).foregroundStyle(.secondary)
+                    Text(a.room.about).font(.system(size:12)).foregroundStyle(Pill.quiet)
                 }
                 Divider()
                 row("Only answer to “Flick”","Start with its name, like “Flick, scroll down”. Anything else stays on this Mac and uses no allowance. It then keeps listening for 12 seconds.",Binding(get:{a.onlyNamed},set:{a.onlyNamed=$0}))
@@ -181,12 +172,12 @@ struct CallSettings:View {
                 row("Say “unmute” to unmute","While muted, the microphone stays on and Flick listens on this Mac for that word only. Turn off to switch the microphone off completely.",Binding(get:{a.voiceUnmute},set:{a.voiceUnmute=$0}))
                 Divider()
                 VStack(alignment:.leading,spacing:8){
-                    Text("Speech recognition").fontWeight(.medium)
+                    Text("Speech recognition").font(.system(size:14,weight:.medium))
                     Picker("Speech recognition",selection:$a.largeSpeech){Text("0.6B · Most accurate").tag(true);Text("110M · Fastest").tag(false)}.labelsHidden().pickerStyle(.segmented).disabled(a.conversation)
-                    Text(a.conversation ? "End the call to change this.":(Parakeet.find(a.largeSpeech) == nil ? "Not on this Mac yet, so Flick uses the other one. Run the installer again to add it.":"Parakeet, running on this Mac.")).font(.callout).foregroundStyle(.secondary)
+                    Text(a.conversation ? "End the call to change this.":(Parakeet.find(a.largeSpeech) == nil ? "Not on this Mac yet, so Flick uses the other one. Run the installer again to add it.":"Parakeet, running on this Mac.")).font(.system(size:12)).foregroundStyle(Pill.quiet)
                 }
-                Text("By voice: “mute”, “unmute”, “video mode on”, “noisy mode”, “only listen when I say Flick”.").font(.callout).foregroundStyle(.secondary)
-            }.padding(.vertical,6).padding(.horizontal,2)
+                Text("By voice: “mute”, “unmute”, “video mode on”, “noisy mode”, “only listen when I say Flick”.").font(.system(size:12)).foregroundStyle(Pill.quiet)
+            }.padding(.trailing,8).padding(.bottom,8)
         }.scrollBounceBehavior(.basedOnSize)
     }
 }

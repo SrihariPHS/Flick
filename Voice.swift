@@ -113,25 +113,22 @@ extension Agent {
             unread=false
         }
     }
-    func hush(){replyID+=1;replyText="";replyHeld=false}
+    func hush(){replyID+=1;replyText=""}
     func showReply(_ text:String){
         guard conversation,!text.isEmpty else{return}
         replyID+=1
-        let id=replyID
         let clean=text.replacingOccurrences(of:"*",with:"").replacingOccurrences(of:"\n",with:" ")
-        replyText=Agent.privateReply(clean) ? "Open Flick to read the reply" : clean
-        DispatchQueue.main.asyncAfter(deadline:.now()+min(45,max(8,Double(replyText.count)/12))){[weak self] in
-            if self?.replyID==id && self?.replyHeld==false {self?.hush()}
-        }
+        hiddenText=clean;folded=false
+        // It stays until you speak to Flick again, fold it or end the call.
+        replyText=Agent.privateReply(clean) ? Agent.hiddenReply:clean
     }
     /// Loudness depends on the microphone, so each one keeps its own.
     static var levelKey:String {"voiceLevel."+(AVCaptureDevice.default(for:.audio)?.uniqueID ?? "")}
     func stopVoice(){
         sendConsent=nil
         clearCallContext();voiceBacklog=[];mode="Talk";held="";cancelPhrase()
-        conversation=false;muted=false;hush()
+        conversation=false;muted=false;inline=inline && (busy || paused);hush()
         disconnectMic()
-        if !controller.shown && !busy {controller.dismissActivity()}
     }
     func toggleMute(){
         sendConsent=nil
@@ -144,7 +141,7 @@ extension Agent {
             if liveField != nil || mode=="Choose chat" {leaveTyping()}
             clearCallContext()
             queue+=voiceBacklog;voiceBacklog=[]
-            if !waitingPhrase.isEmpty {draft += (draft.isEmpty ? "":" ")+waitingPhrase}
+            if !waitingPhrase.isEmpty {draft += (draft.isEmpty ? "":" ")+waitingPhrase;inline=true}
             cancelPhrase();muted=true;caption="";level=0;addressedUntil = .distantPast
             if hearing {hearing=false;tellHearing(false)}
             // With voice unmute on, the local ear stays open. Nothing it hears leaves this Mac.
@@ -167,7 +164,7 @@ extension Agent {
                 DispatchQueue.main.async {
                     guard self.recording==session,self.conversation,self.muted else{return}
                     self.draft += (self.draft.isEmpty ? "":" ")+text
-                    self.hint="Paused speech · review before sending"
+                    self.hint="Paused speech · review before sending";self.inline=true
                 }
             }
             self.recognizer.profile=nil;self.recognizer.training=nil
@@ -185,14 +182,14 @@ extension Agent {
     func voiceFailure(_ message:String){
         if training != nil {endTraining();trainingNote=message;return}
         stopVoice();failed=true;answer=message
-        if !controller.shown {controller.show()}
+        controller.presentActivity()
     }
     func voice(){
         guard training==nil else{return}
         if conversation {stopVoice();return}
         guard ready,draft.isEmpty else{return}
         if input==nil && !busy {boot(connect:true)}
-        connectionAttempts=0;fallbackInput=false;conversation=true;settings=false;failed=false;muted=false;callStarted=Date();addressedUntil = .distantPast
+        connectionAttempts=0;fallbackInput=false;conversation=true;failed=false;muted=false;callStarted=Date();addressedUntil = .distantPast
         DispatchQueue.global(qos:.userInitiated).async {_ = Quick.installed}
         startListening()
     }
@@ -251,7 +248,6 @@ extension Agent {
                             let intent=Intent.read(self.normalized(Agent.named(text) ?? text))
                             if [.stop,.pause,.hangup,.mute].contains(intent) {self.tellHearing(true,control:true)}
                         }
-                        if !self.replyText.isEmpty && !self.replyHeld {self.hush()}
                         if self.testingCall {if self.testingRoom {self.roomResult(text,final:false)};self.caption="Speech detected";return}
                         if self.mode=="Dictating" {self.previewSpeech(text)}
                         else if self.mode=="Talk" {self.previewOpening(Agent.named(text) ?? text)}
@@ -388,8 +384,8 @@ extension Agent {
         }
     }
     func finishPhrase(_ text:String){
-        if !replyText.isEmpty && !replyHeld && !normalized(text).isEmpty && attentive {hush()}
         if testingCall {
+            if !normalized(text).isEmpty {hush()}
             if testingRoom {roomResult(text,final:true);return}
             if normalized(text).contains("blue") {testDecoded=true}
             return
@@ -666,7 +662,7 @@ extension Agent {
         }
     }
     func leaveTyping(){
-        if !pendingWords.isEmpty {draft += (draft.isEmpty ? "":" ")+pendingWords;pendingWords=""}
+        if !pendingWords.isEmpty {draft += (draft.isEmpty ? "":" ")+pendingWords;pendingWords="";inline=true}
         mode="Talk";caption=""
     }
     static func dictated(_ text:String)->String {
@@ -678,7 +674,7 @@ extension Agent {
         guard canTypeLive,field.update(words,final:final) else {
             liveField=nil
             micWarning="Typing paused · review draft"
-            if final {draft += (draft.isEmpty ? "":" ")+words}
+            if final {draft += (draft.isEmpty ? "":" ")+words;inline=true}
             return
         }
     }
