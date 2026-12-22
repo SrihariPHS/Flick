@@ -251,18 +251,11 @@ function Wait-Gone([string]$path, [int]$seconds = 20) {
     return $false
 }
 function Notepad-Text() {
-    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-    $A = [System.Windows.Automation.AutomationElement]
-    foreach ($p in Get-Process notepad -ErrorAction SilentlyContinue) {
-        $mine = New-Object System.Windows.Automation.PropertyCondition($A::ProcessIdProperty, $p.Id)
-        foreach ($el in $A::RootElement.FindAll('Descendants', $mine)) {
-            if ($el.Current.ControlType.ProgrammaticName -notmatch 'Document|Edit') { continue }
-            $t = $null
-            if ($el.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$t)) { return $t.DocumentRange.GetText(-1) }
-            if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$t)) { return $t.Current.Value }
-        }
-    }
-    return ''
+    # Notepad has the keyboard here: select everything and copy it, which works in every Notepad.
+    Set-Clipboard -Value 'nothing was copied'
+    [In]::Chord([uint16[]]@(0x11, 0x41)); Start-Sleep -Milliseconds 200
+    [In]::Chord([uint16[]]@(0x11, 0x43)); Start-Sleep -Milliseconds 400
+    return [string](Get-Clipboard -Raw)
 }
 function Kill-Notepad() { Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue }
 
