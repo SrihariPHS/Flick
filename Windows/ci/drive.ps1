@@ -46,7 +46,7 @@ public static class In {
         var h = GetForegroundWindow();
         GetWindowThreadProcessId(h, out pid);
         if (pid != AppPid || Front() != "Flick composer" || h != GetForegroundWindow())
-            throw new InvalidOperationException("Stopped test input because Flick lost focus.");
+            throw new InvalidOperationException("Stopped test input because Flick lost focus to '" + Front() + "' (process " + pid + ").");
     }
     public static void Chord(ushort[] keys) {
         if (keys.Length == 1 && keys[0] == 0x0D) RequireComposer();
@@ -86,6 +86,7 @@ public static class In {
         System.Threading.Thread.Sleep(450);
     }
     public static void Move(int x, int y) { SetCursorPos(x, y); }
+    public static bool Shown(string title) { return FindWindow(null, title) != IntPtr.Zero; }
     public static string Front() { var s = new System.Text.StringBuilder(256); GetWindowText(GetForegroundWindow(), s, 256); return s.ToString(); }
 }
 '@
@@ -359,6 +360,8 @@ if ($Exe.EndsWith('arm64.exe')) {
     (New-Object -ComObject Shell.Application).MinimizeAll()
     Start-Sleep -Seconds 1
 }
+# When a run stops early, keep a picture of what was in the way.
+trap { Shot '99-stopped' 0; break }
 # ------------------------------------------------------------------ text loop, dark
 $base = @{ FLICK_FAKE_AGENT = '1'; FLICK_TEST_HITS = '1' }
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark' })
@@ -481,7 +484,11 @@ Check (LogLacks 'approval asked') 'the remembered send asks nothing'
 
 # ------------------------------------------------------------------ drawing is measured, not assumed
 $canvas = Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', (Join-Path $PSScriptRoot 'canvas.ps1') -PassThru
-Start-Sleep -Seconds 4
+# It takes the keyboard when it opens, which is slow on ARM, so the composer has to come after it.
+$end = (Get-Date).AddSeconds(60)
+while ((Get-Date) -lt $end -and -not [In]::Shown('Flick Canvas')) { Start-Sleep -Milliseconds 250 }
+Check ([In]::Shown('Flick Canvas')) 'the drawing window opens'
+Start-Sleep -Seconds 1
 Composer
 [In]::Type('drawing fixture')
 Mark
