@@ -24,6 +24,7 @@ use crate::state::Access;
 /// What the session tells the UI.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    Point(i32, i32),
     Ready,
     NeedsLogin,
     Unavailable(String),
@@ -98,8 +99,25 @@ struct Pending {
     step: String,
 }
 
+fn image_point((left, top, w, h, scale): (i32, i32, i32, i32, f64), args: &Value) -> Option<(i32, i32)> {
+    let x = args["x"].as_i64()?;
+    let y = args["y"].as_i64()?;
+    if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 || !scale.is_finite() || scale < 1.0 { return None; }
+    Some((left.checked_add((x as f64 * scale).round() as i32)?, top.checked_add((y as f64 * scale).round() as i32)?))
+}
+
+#[test]
+fn pointing_uses_image_pixels_on_the_correct_display() {
+    let frame = (-1920, -30, 1280, 720, 1.5);
+    assert_eq!(image_point(frame, &json!({"x":200,"y":100})), Some((-1620,120)));
+    for args in [json!({"x":1280,"y":1}),json!({"x":1,"y":720}),json!({"x":-1,"y":0}),json!({"y":0})] {
+        assert_eq!(image_point(frame, &args), None);
+    }
+}
+
 #[derive(Default)]
 struct Job {
+    picture: Option<(i32, i32, i32, i32, f64)>,
     request: Request,
     thread: Option<String>,
     turn: Option<String>,
@@ -475,7 +493,7 @@ impl<W: Write> Session<W> {
             self.reply_error(&rpc, "Tool unavailable in this context");
             return;
         };
-        if !["apps", "state", "act", "screenshot", "open"].contains(&native.as_str()) {
+        if !["apps", "state", "act", "screenshot", "open", "point"].contains(&native.as_str()) {
             self.reply_error(&rpc, "Tool unavailable in this context");
             return;
         }
@@ -486,6 +504,16 @@ impl<W: Write> Session<W> {
         if self.hearing {
             if let Some(j) = &mut self.job {
                 j.held.push((rpc, tool, args));
+            }
+            return;
+        }
+        if native == "point" {
+            let point = job.picture.and_then(|frame| image_point(frame, &args));
+            if let Some((x, y)) = point.filter(|_| !job.request.background && !job.running_tool) {
+                (self.emit)(Event::Point(x, y));
+                self.tool_text(&rpc, true, "Requested a temporary ring. No click or cursor movement.");
+            } else {
+                self.tool_text(&rpc, false, "Use a point inside a fresh foreground screenshot.");
             }
             return;
         }
@@ -581,6 +609,10 @@ impl<W: Write> Session<W> {
             self.tool_text(&rpc, false, "Stopped. Do nothing more.");
             return;
         };
+        // Only trust geometry supplied by the capture itself. Any later read or action invalidates it.
+        job.picture = result.as_object_mut().and_then(|r| r.remove("_picture"))
+            .filter(|_| native == "screenshot" && result["success"] == true)
+            .and_then(|v| serde_json::from_value(v).ok());
         job.running_tool = false;
         job.used_tools = true;
         let ok = result["success"].as_bool().unwrap_or(false);

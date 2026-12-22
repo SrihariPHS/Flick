@@ -429,6 +429,7 @@ impl App {
                 st.transition = 1.;
                 st.hint = "Choose Sign in and finish in your browser.".into();
             }
+            Event::Point(x, y) => { crate::extras::ring(x, y, 4200); return; }
             Event::Ready => {
                 st.ready = true;
                 if self.settings.welcomed && !self.prefs_shown {
