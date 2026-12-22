@@ -497,7 +497,7 @@ impl Uia {
             let cache = a.CreateCacheRequest()?;
             for p in [UIA_NamePropertyId, UIA_ControlTypePropertyId, UIA_BoundingRectanglePropertyId, UIA_IsOffscreenPropertyId, UIA_IsEnabledPropertyId,
                 UIA_IsPasswordPropertyId, UIA_HasKeyboardFocusPropertyId, UIA_ValueValuePropertyId, UIA_ToggleToggleStatePropertyId,
-                UIA_SelectionItemIsSelectedPropertyId, UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_IsValuePatternAvailablePropertyId] {
+                UIA_SelectionItemIsSelectedPropertyId, UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_IsValuePatternAvailablePropertyId, UIA_IsTogglePatternAvailablePropertyId] {
                 cache.AddProperty(p)?;
             }
             cache.SetTreeScope(TreeScope_Element)?;
@@ -530,7 +530,9 @@ impl Uia {
                 flags.push("disabled");
             }
             let focused = el.CachedHasKeyboardFocus().map(|b| b.as_bool()).unwrap_or(false);
-            if let Ok(v) = el.GetCachedPropertyValue(UIA_ToggleToggleStatePropertyId) {
+            // A control that is not a switch answers "mixed" here, so ask whether it is one first.
+            let switch = el.GetCachedPropertyValue(UIA_IsTogglePatternAvailablePropertyId).ok().and_then(|v| bool::try_from(&v).ok()).unwrap_or(false);
+            if let Some(v) = el.GetCachedPropertyValue(UIA_ToggleToggleStatePropertyId).ok().filter(|_| switch) {
                 if let Ok(n) = i32::try_from(&v) {
                     if matches!(role, "CheckBox" | "Button" | "MenuItem" | "ListItem" | "TreeItem") {
                         flags.push(if n == 1 { "on" } else if n == 0 { "off" } else { "mixed" });
@@ -554,7 +556,11 @@ impl Uia {
             if name.is_empty() && value.is_none() && matches!(role, "Pane" | "Group" | "Custom" | "Separator" | "ScrollBar" | "Thumb" | "TitleBar" | "Image" | "Window" | "Text") && !focused {
                 return None;
             }
-            Some(Node { role, name, value, flags, rect, el, focused })
+            let mut node = Node { role, name, value, flags, rect, el, focused };
+            if role == "Slider" {
+                if let Some(at) = classic(&node, "trackbar").and_then(|h| tell(h, WM_USER, 0, 0)) { node.value = Some(at.to_string()); }
+            }
+            Some(node)
         }
     }
 
@@ -565,7 +571,7 @@ impl Uia {
             let cache = self.a.CreateCacheRequest()?;
             for p in [UIA_NamePropertyId, UIA_ControlTypePropertyId, UIA_BoundingRectanglePropertyId, UIA_IsOffscreenPropertyId, UIA_IsEnabledPropertyId,
                 UIA_IsPasswordPropertyId, UIA_HasKeyboardFocusPropertyId, UIA_ValueValuePropertyId, UIA_ToggleToggleStatePropertyId,
-                UIA_SelectionItemIsSelectedPropertyId, UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_IsValuePatternAvailablePropertyId] {
+                UIA_SelectionItemIsSelectedPropertyId, UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_IsValuePatternAvailablePropertyId, UIA_IsTogglePatternAvailablePropertyId] {
                 cache.AddProperty(p)?;
             }
             let all = root.FindAllBuildCache(TreeScope_Descendants, &self.a.ControlViewCondition()?, &cache)?;
@@ -858,6 +864,19 @@ fn as_switch(v: &Value) -> Option<bool> {
     }
 }
 
+/// The older Windows control behind an element, when it is of this kind. Those are asked and told directly: through
+/// UI Automation a drop-down only shows the new option without its app hearing of it, and a slider counts in percent.
+unsafe fn classic(n: &Node, kind: &str) -> Option<HWND> {
+    let h = n.el.CurrentNativeWindowHandle().ok().filter(|h| !h.is_invalid())?;
+    let mut name = [0u16; 128];
+    let len = GetClassNameW(h, &mut name).max(0) as usize;
+    String::from_utf16_lossy(&name[..len]).to_lowercase().contains(kind).then_some(h)
+}
+unsafe fn tell(h: HWND, message: u32, w: usize, l: isize) -> Option<isize> {
+    let mut out = 0usize;
+    (SendMessageTimeoutW(h, message, WPARAM(w), LPARAM(l), SMTO_ABORTIFHUNG, 800, Some(&mut out)).0 != 0).then_some(out as isize)
+}
+
 /// Gives a control its value the way that kind of control takes one. None: it is a plain text field.
 unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value) -> Option<Result<String, String>> {
     let said = |v: &str| Ok(format!("set {} \"{}\" to {}", n.role, n.name, clean(v, 60)));
@@ -878,6 +897,18 @@ unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value) -> Option<Re
             });
         }
     }
+    if let Some(h) = classic(n, "trackbar") {
+        const POSITION: u32 = WM_USER;
+        let Ok(want) = as_text(value).trim().trim_end_matches('%').trim().parse::<f64>() else { return Some(Err(format!("{} \"{}\" takes a number", n.role, n.name))) };
+        let (lo, hi) = (tell(h, POSITION + 1, 0, 0)? as f64, tell(h, POSITION + 2, 0, 0)? as f64);
+        if want < lo || want > hi { return Some(Err(format!("\"{}\" goes from {lo} to {hi}", n.name))); }
+        let at = want.round() as i32 as usize;
+        tell(h, POSITION + 5, 1, at as isize)?;
+        // Its window hears of it as if the knob had been let go there.
+        let across = if GetWindowLongW(h, GWL_STYLE) & 2 != 0 { WM_VSCROLL } else { WM_HSCROLL };
+        if let Ok(parent) = GetParent(h) { tell(parent, across, 4 | (at & 0xffff) << 16, h.0 as isize); tell(parent, across, 8, h.0 as isize); }
+        return Some(said(&tell(h, POSITION, 0, 0)?.to_string()));
+    }
     if matches!(n.role, "Slider" | "Spinner") {
         if let Some(p) = pattern::<IUIAutomationRangeValuePattern>(&n.el, UIA_RangeValuePatternId) {
             let Ok(want) = as_text(value).trim().trim_end_matches('%').trim().parse::<f64>() else { return Some(Err(format!("{} \"{}\" takes a number", n.role, n.name))) };
@@ -895,6 +926,28 @@ unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value) -> Option<Re
 /// Choose from a drop-down list by the option's name. A missing one is an error that lists what there is.
 unsafe fn choose(uia: &Uia, w: &Window, n: &Node, title: &str) -> Option<Result<String, String>> {
     let want = title.trim().to_lowercase();
+    if let Some(h) = classic(n, "combobox") {
+        let count = tell(h, CB_GETCOUNT, 0, 0).unwrap_or(0).clamp(0, 5000) as usize;
+        let options: Vec<String> = (0..count).map(|i| {
+            let mut b = vec![0u16; tell(h, CB_GETLBTEXTLEN, i, 0).unwrap_or(0).max(0) as usize + 2];
+            tell(h, CB_GETLBTEXT, i, b.as_mut_ptr() as isize);
+            String::from_utf16_lossy(&b).trim_end_matches('\0').to_string()
+        }).collect();
+        let at = options.iter().position(|o| o.to_lowercase() == want).or_else(|| options.iter().position(|o| !want.is_empty() && o.to_lowercase().starts_with(&want)));
+        if let Some(i) = at {
+            tell(h, CB_SETCURSEL, i, 0);
+            if let Ok(parent) = GetParent(h) {
+                let id = GetDlgCtrlID(h) as usize & 0xffff;
+                for heard in [CBN_SELENDOK, CBN_SELCHANGE] { tell(parent, WM_COMMAND, id | (heard as usize) << 16, h.0 as isize); }
+            }
+            return Some(Ok(format!("set ComboBox \"{}\" to {}", n.name, clean(&options[i], 60))));
+        }
+        // CBS_DROPDOWNLIST: one that cannot be typed into.
+        if GetWindowLongW(h, GWL_STYLE) & 3 == 3 && !options.is_empty() {
+            return Some(Err(format!("\"{}\" has no option \"{}\"; options: {}", n.name, clean(title, 60), options.iter().take(40).map(|o| clean(o, 40)).collect::<Vec<_>>().join(", "))));
+        }
+        return None;
+    }
     let list = pattern::<IUIAutomationExpandCollapsePattern>(&n.el, UIA_ExpandCollapsePatternId)?;
     let _ = list.Expand();
     let items = uia.a.CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::Win32::System::Variant::VARIANT::from(UIA_ListItemControlTypeId.0)).ok()?;

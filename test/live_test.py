@@ -27,6 +27,18 @@ class StreamTests(unittest.TestCase):
         l=lane();l.feed('{"do":[{"zap":1},{"click":"e1"}]}');l.writing=False
         self.assertIsNone(l.next());self.assertEqual(l.judge()[0],'continue')
 
+    def test_every_kind_of_press_becomes_its_step(self):
+        for verb,on,step in (('double','e4',dict(double_click='e4')),('right','430,620',dict(right_click=[430,620])),('click','×',dict(click='×'))):
+            self.assertEqual(live.command(dict(verb=verb,on=on,text='')),('step',step))
+    def test_a_switch_proves_itself_by_its_value(self):
+        before='App pid=1 front\n# window "Setup"\ne1 CheckBox "Shuffle" = "0"'
+        self.assertEqual(self.proof(before,'true',before.replace('= "0"','= "1"'))[0],'verified')
+        self.assertIsNone(self.proof(before,'true',before))
+        on=before.replace('= "0"','= "1"');self.assertIsNone(self.proof(on,'true',on))
+    def proof(self,before,value,after):
+        l=lane(before);l.last=dict(set='e1',value=value);l.prior=before;l.view=after
+        return l.effect()
+
 class SafetyTests(unittest.TestCase):
     def test_one_agreement_covers_one_step(self):
         l=lane();risky=lambda s:s.get('click') in ('e2','e3')

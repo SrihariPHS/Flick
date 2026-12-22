@@ -10,6 +10,9 @@ import Darwin
 
 // MARK: - Small helpers
 
+/// First, because this file's globals are set in the order they are written and others look things up in it.
+let skyLight = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
+
 struct CUError: Error, CustomStringConvertible {
     let description: String
     init(_ message: String) { description = message }
@@ -89,7 +92,21 @@ var latest: [pid_t: Snapshot] = [:]
 var manualAXDone = Set<pid_t>()
 // Stable ids: an element that looks the same as in the last read keeps its id,
 // so an agent can keep acting on ids it already has after the screen changes.
-var lastIds: [pid_t: [String: [String]]] = [:]   // key -> ids (by occurrence) in the last read
+var lastIds: [pid_t: [String: [(id: String, target: Target)]]] = [:]   // what a control is -> its ids (by occurrence) in the last read
+
+/// What a control is, without the state it is in. A Save button that has just become available, or a field that has
+/// been filled in, is still the same control and keeps its ID. Plain text is what it says, so that stays part of it.
+func identity(_ key: String) -> String {
+    var k = key
+    for state in [" (off-screen)", " (disabled)", " *selected", " *focused"] { k = k.replacingOccurrences(of: state, with: "") }
+    if let r = k.range(of: #" \(selected \d+ chars\)"#, options: .regularExpression) { k.removeSubrange(r) }
+    let role = k.prefix { $0 != " " && $0 != "[" }
+    guard stateful.contains(String(role)), let value = k.range(of: " = \"") else { return k }
+    k.removeSubrange(value.lowerBound...)
+    return k
+}
+let stateful: Set<String> = ["TextField", "TextArea", "SearchField", "ComboBox", "PopUpButton", "MenuButton", "CheckBox", "RadioButton", "Switch",
+                             "Slider", "Incrementor", "Stepper", "DisclosureTriangle", "Button", "DateField", "TimeField"]
 var nextId: [pid_t: Int] = [:]
 
 let skipRoles: Set<String> = ["ScrollBar", "ValueIndicator", "MenuBar", "Splitter", "GrowArea", "Ruler", "RulerMarker"]
@@ -168,19 +185,27 @@ func snapshot(_ pid: pid_t, all: Bool = false, everyRow: Bool = false) -> Snapsh
     let previous = lastIds[pid] ?? [:]
     let focusedElement = attr(app, kAXFocusedUIElementAttribute)
     var seen: [String: Int] = [:]
-    var current: [String: [String]] = [:]
+    var current: [String: [(id: String, target: Target)]] = [:]
     var counter = nextId[pid] ?? 0
 
     var view = CGRect.null  // the window being walked: elements outside it are scrolled out of view
     func emit(_ key: String, _ target: Target) {
         if snap.targets.count >= 4000 { snap.hidden += 1; return }
-        // Scrolling an element in or out of view keeps its id (the diff still shows the change).
-        let idKey = key.replacingOccurrences(of: " (off-screen)", with: "")
+        let idKey = identity(key)
         let n = seen[idKey, default: 0]
         seen[idKey] = n + 1
-        let id: String
-        if let old = previous[idKey], n < old.count { id = old[n] } else { counter += 1; id = "e\(counter)" }
-        current[idKey, default: []].append(id)
+        var id = ""
+        if let old = previous[idKey] {
+            // Several alike: the very same element first. By position only where the app has rebuilt that one,
+            // or a removed row would hand its ID to the next.
+            func same(_ i: Int) -> Bool { if case .element(let a) = old[i].target, case .element(let b) = target { return CFEqual(a, b) }; return false }
+            func taken(_ i: Int) -> Bool { current[idKey]?.contains { $0.id == old[i].id } ?? false }
+            func gone(_ i: Int) -> Bool { if case .element(let a) = old[i].target { return attr(a, kAXRoleAttribute) == nil }; return true }
+            if n < old.count, same(n) { id = old[n].id } else if let i = old.indices.first(where: { same($0) && !taken($0) }) { id = old[i].id }
+            else if n < old.count, !taken(n), gone(n) { id = old[n].id }
+        }
+        if id.isEmpty { counter += 1; id = "e\(counter)" }
+        current[idKey, default: []].append((id, target))
         snap.targets[id] = target
         snap.lines.append("\(id) \(key)")
         snap.keys.append(key)
@@ -501,7 +526,18 @@ let keyCodes: [String: CGKeyCode] = [
     "f2": 120, "pagedown": 121, "f1": 122, "left": 123, "right": 124, "down": 125, "up": 126,
 ]
 
-func isFront(_ pid: pid_t) -> Bool { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }
+typealias FrontProcessFn = @convention(c) (UnsafeMutableRawPointer) -> Int32
+typealias PIDForPSNFn = @convention(c) (UnsafeRawPointer, UnsafeMutablePointer<pid_t>) -> Int32
+let frontProcess = dlsym(skyLight, "_SLPSGetFrontProcess").map { unsafeBitCast($0, to: FrontProcessFn.self) }
+let pidForPSN = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "GetProcessPID").map { unsafeBitCast($0, to: PIDForPSNFn.self) }
+
+/// The app in front, from the window server: NSWorkspace can keep an old answer after key focus has been lent out.
+func frontPid() -> pid_t? {
+    var psn = [UInt32](repeating: 0, count: 2), pid: pid_t = 0
+    if let frontProcess, let pidForPSN, frontProcess(&psn) == 0, pidForPSN(psn, &pid) == 0, pid > 0 { return pid }
+    return NSWorkspace.shared.frontmostApplication?.processIdentifier
+}
+func isFront(_ pid: pid_t) -> Bool { frontPid() == pid }
 
 /// All synthetic input is addressed to the target app's process only, never the global HID
 /// stream: it works with the app in the background and never touches the user's mouse or keyboard.
@@ -606,7 +642,7 @@ var preferKeyEvents = false  // set while an act runs with the app's window key:
 func yieldKeyboard(_ pid: pid_t) throws {
     guard isFront(pid) else { return }
     func focus() -> AXUIElement? { attr(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute).map { $0 as! AXUIElement } }
-    func busy() -> Bool { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) < 0.5 }
+    func busy() -> Bool { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) < typingPause }
     guard busy() else { return }
     let before = focus(), stop = CACurrentMediaTime() + 3
     while busy() {
@@ -699,6 +735,8 @@ typealias EventPostToPidFn = @convention(c) (pid_t, CGEvent) -> Void
 let setWindowLocation: SetWindowLocationFn? = dlsym(skyLight, "SLEventSetWindowLocation").map { unsafeBitCast($0, to: SetWindowLocationFn.self) }
 let slPostToPid: EventPostToPidFn? = dlsym(skyLight, "SLEventPostToPid").map { unsafeBitCast($0, to: EventPostToPidFn.self) }
 
+var pressNumber: Int64 = 1000
+
 /// A background click: hover, press, release, addressed to the app's window with its window-local point
 /// (through the window server, as a real click is), so views that hit-test by window location get it.
 func clickAt(_ point: CGPoint, _ pid: pid_t, count: Int = 1, right: Bool = false) {
@@ -709,11 +747,14 @@ func clickAt(_ point: CGPoint, _ pid: pid_t, count: Int = 1, right: Bool = false
     var n = 0
     for type in types {
         guard let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: point, mouseButton: right ? .right : .left) else { continue }
-        if type == .leftMouseDown || type == .rightMouseDown { n += 1 }
+        // A press says how hard, and shares a number with its release: AppKit's double clicks and menus look for both.
+        if type == .leftMouseDown || type == .rightMouseDown { n += 1; pressNumber += 1; e.setDoubleValueField(.mouseEventPressure, value: 1) }
+        e.setIntegerValueField(.mouseEventNumber, value: pressNumber)
         e.setIntegerValueField(.mouseEventClickState, value: Int64(max(1, n)))
         if let window {
             e.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window))
             e.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window))
+            e.setIntegerValueField(CGEventField(rawValue: 51)!, value: Int64(window))
         }
         if let origin, let setWindowLocation, let slPostToPid {
             setWindowLocation(e, CGPoint(x: point.x - origin.x, y: point.y - origin.y))
@@ -1067,8 +1108,22 @@ func settled(within seconds: Double, _ ok: () -> Bool) -> Bool {
     return false
 }
 
+/// macOS updates its record of the last key press only about twice a second, so a shorter pause than this proves nothing.
+let typingPause = 0.9
+
+/// Work behind leaves a person's typing alone, with one exception: an open menu takes the whole keyboard, whoever
+/// opened it, and what they type meanwhile goes to its app. So open one only in a pause.
+func beforeMenu() throws {
+    let stop = CACurrentMediaTime() + 10
+    while CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) < typingPause {
+        if CACurrentMediaTime() > stop { throw CUError("you are typing, and opening a menu now would take your keys, so it was not opened") }
+        Thread.sleep(forTimeInterval: 0.05)
+    }
+}
+
 /// A double click or a right click. Where the app offers "open" or "show menu" itself, that is used: it needs no pointer.
 func pressOnce(_ target: Target, _ app: NSRunningApplication, right: Bool) throws {
+    if right { try beforeMenu() }
     switch target {
     case .point(let p): mouseClick(p, app, count: right ? 1 : 2, right: right)
     case .element(let e):
@@ -1083,6 +1138,9 @@ func pressOnce(_ target: Target, _ app: NSRunningApplication, right: Bool) throw
 func choose(_ e: AXUIElement, _ title: String, _ pid: pid_t) throws {
     let q = title.lowercased()
     if text(attr(e, kAXValueAttribute)).lowercased() == q { return }
+    try beforeMenu()
+    AXUIElementSetMessagingTimeout(e, 0.06)  // the app answers only once its menu has closed again: don't wait for that
+    defer { AXUIElementSetMessagingTimeout(e, 0) }
     guard perform(e, kAXPressAction) || perform(e, kAXShowMenuAction) else { throw CUError("the pop-up did not open") }
     let app = AXUIElementCreateApplication(pid)
     func menu() -> AXUIElement? { (children(e) + children(app)).first { role($0) == "AXMenu" } }
@@ -1297,6 +1355,7 @@ func runStep(_ step: [String: Any], _ app: NSRunningApplication) throws {
         case .element(let e):
             // A link or button inside a list row means "open/press it", not "select the row".
             let opens = ["AXLink", "AXButton"].contains(role(e))
+            if ["AXPopUpButton", "AXMenuButton"].contains(role(e)) { try beforeMenu() }
             // SwiftUI elements with no actions still answer AXPress with success and do nothing.
             var acts: CFArray?
             AXUIElementCopyActionNames(e, &acts)
@@ -1527,7 +1586,6 @@ func settle(_ pid: pid_t) -> Snapshot {
 typealias PostRecordFn = @convention(c) (UnsafeRawPointer, UnsafeRawPointer) -> Int32
 typealias PSNForPIDFn = @convention(c) (pid_t, UnsafeMutableRawPointer) -> Int32
 typealias AXGetWindowFn = @convention(c) (AXUIElement, UnsafeMutablePointer<UInt32>) -> Int32
-let skyLight = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
 let postRecord: PostRecordFn? = dlsym(skyLight, "SLPSPostEventRecordTo").map { unsafeBitCast($0, to: PostRecordFn.self) }
 let psnForPID: PSNForPIDFn? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "GetProcessForPID").map { unsafeBitCast($0, to: PSNForPIDFn.self) }
 let axGetWindow: AXGetWindowFn? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow").map { unsafeBitCast($0, to: AXGetWindowFn.self) }
@@ -1563,29 +1621,33 @@ func record(_ pid: pid_t, _ window: UInt32, type: UInt8, focus: UInt8) {
     _ = postRecord(psn, b)
 }
 
-func moveKeyFocus(from: pid_t, to: pid_t) {
-    record(from, focusedWindowID(from), type: 0x0d, focus: 0x02)
-    let w = focusedWindowID(to)
-    record(to, w, type: 0x0d, focus: 0x01)
-    record(to, w, type: 0x01, focus: 0)
-    record(to, w, type: 0x02, focus: 0)
+/// The app behind that has been told its window is key. The person's app is told nothing, so it keeps their keyboard.
+var keyHolder: pid_t?
+
+func giveKey(_ pid: pid_t) {
+    if keyHolder == pid { return }
+    takeKeyBack()
+    let window = focusedWindowID(pid)
+    record(pid, window, type: 0x0d, focus: 0x01)
+    record(pid, window, type: 0x01, focus: 0)
+    record(pid, window, type: 0x02, focus: 0)
+    keyHolder = pid
+    Thread.sleep(forTimeInterval: 0.02)
 }
 
-/// Run a step with the app's window key but the user's app still in front; then hand key focus back.
+func takeKeyBack() {
+    guard let pid = keyHolder else { return }
+    keyHolder = nil
+    if !isFront(pid) { record(pid, focusedWindowID(pid), type: 0x0d, focus: 0x02) }
+}
+
+/// Run steps with the app's window key and the person's app still in front. An open menu closes when its app loses
+/// the key, so with one open the app keeps it until the next steps have used the menu.
 func withKeyWindow(_ app: NSRunningApplication, _ body: () throws -> Void) throws {
-    guard postRecord != nil, let user = NSWorkspace.shared.frontmostApplication, user.processIdentifier != app.processIdentifier else {
-        return try body()
-    }
-    // Anything typed while the other window holds the keyboard would land there: wait for a gap.
-    let stop = CACurrentMediaTime() + 10
-    while CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) < 0.6 {
-        if CACurrentMediaTime() > stop { throw CUError("you are typing, so nothing was typed or clicked behind") }
-        Thread.sleep(forTimeInterval: 0.05)
-    }
-    moveKeyFocus(from: user.processIdentifier, to: app.processIdentifier)
-    Thread.sleep(forTimeInterval: 0.02)
+    guard postRecord != nil, !isFront(app.processIdentifier) else { return try body() }
+    giveKey(app.processIdentifier)
     preferKeyEvents = true
-    defer { preferKeyEvents = false; moveKeyFocus(from: app.processIdentifier, to: user.processIdentifier) }
+    defer { preferKeyEvents = false }
     try body()
 }
 
@@ -1608,6 +1670,7 @@ func act(_ args: [String: Any]) throws -> String {
     let returnState = (args["return_state"] as? Bool) ?? true
     let user = NSWorkspace.shared.frontmostApplication, start = CACurrentMediaTime()
     defer { stayBehind(args, user, since: start) }
+    defer { if latest[pid]?.lines.contains(where: { $0.hasPrefix("# open menu") }) != true { takeKeyBack() } }
     actNotes = []
     skipReturn = false
     let before = latest[pid] ?? snapshot(pid)

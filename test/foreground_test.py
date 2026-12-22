@@ -170,6 +170,23 @@ class FocusTests(unittest.TestCase):
         self.assertTrue(consequence(dict(steps=[dict(key='return')]),seen,'# focus: e7 TextArea "Message Ana"'))
         self.assertIsNone(consequence(dict(steps=[dict(key='cmd+delete')]),seen,'# focus: e7 TextField "Name"'))
 
+    def test_every_way_of_pressing_is_judged_alike(self):
+        from foreground import consequence,needs_agreement
+        seen=dict(e1=('Button','Delete Draft one'),e2=('PopUpButton','Action'),e3=('TextField','Subject'),e4=('MenuButton','More'))
+        for step in [dict(double_click='e1'),dict(double_click='Send'),dict(set='e2',value='Delete'),dict(set='Action',value='delete'),
+                     dict(set='e4',value='Move to Trash'),dict(set='Unread control',value='Send')]:
+            self.assertTrue(consequence(dict(steps=[step]),seen,''),step)
+        for step in [dict(right_click='e1'),dict(set='e2',value='Archive'),dict(set='e3',value='Send me the report'),dict(set='e2',value=3)]:
+            self.assertIsNone(consequence(dict(steps=[step]),seen,''),step)
+        for step in ({'double_click':[10,20]},{'right_click':[10,20]}):
+            acts,text=self.behind([{'click':'e1'},step]);self.assertEqual(acts,[{'click':'e1'}]);self.assertIn('could not run',text)
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            flag=folder+'/flag'
+            with open(flag+'.confirm','w') as f:f.write('tidy up')
+            self.assertEqual(needs_agreement(dict(steps=[dict(double_click='e77')]),seen,'',flag),'unread')
+            self.assertEqual(needs_agreement(dict(steps=[dict(right_click=[4,5])]),seen,'',flag),'A click on a bare screen point')
+
     def test_sending_requires_final_approval_even_when_requested(self):
         from foreground import consequence
         for said,label,stops in [('tell sam im late','Send',True),('start a thread about trains','Send',True),

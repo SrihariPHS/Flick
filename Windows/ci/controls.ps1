@@ -13,7 +13,7 @@ $size = New-Object System.Windows.Forms.ComboBox; $size.DropDownStyle = 'DropDow
 $size.Add_SelectedIndexChanged({ Note 'size' $size.Text }); Place $size 'Size' 20 26
 $agree = New-Object System.Windows.Forms.CheckBox; $agree.Text = 'I agree'
 $agree.Add_CheckedChanged({ Note 'agree' $agree.Checked }); Place $agree 'I agree' 56 26
-$volume = New-Object System.Windows.Forms.TrackBar; $volume.Maximum = 100
+$volume = New-Object System.Windows.Forms.TrackBar; $volume.Maximum = 50
 $volume.Add_ValueChanged({ Note 'volume' $volume.Value }); Place $volume 'Volume' 92 40
 $list = New-Object System.Windows.Forms.ListBox; [void]$list.Items.AddRange(@('alpha.txt', 'beta.txt', 'gamma.txt'))
 $list.Add_DoubleClick({ Note 'opened' $list.Text }); Place $list 'Files' 146 70
