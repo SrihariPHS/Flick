@@ -1141,7 +1141,7 @@ impl App {
             }
             return;
         }
-        log(&format!("speech: {}", match &verdict { Heard::Request(_) => "request", Heard::Allow => "allow", Heard::Deny => "deny", Heard::Mute => "mute", Heard::Unmute => "unmute", Heard::EndCall => "hang up", Heard::Stop => "stop", Heard::Pause => "pause", Heard::Resume => "resume", Heard::Repeat => "repeat", Heard::Status => "status", Heard::Unfinished(_) => "unfinished", Heard::Ignore => "" }));
+        log(&format!("speech: {}", match &verdict { Heard::MoveBehind => "background", Heard::Request(_) => "request", Heard::Allow => "allow", Heard::Deny => "deny", Heard::Mute => "mute", Heard::Unmute => "unmute", Heard::EndCall => "hang up", Heard::Stop => "stop", Heard::Pause => "pause", Heard::Resume => "resume", Heard::Repeat => "repeat", Heard::Status => "status", Heard::Unfinished(_) => "unfinished", Heard::Ignore => "" }));
         match verdict {
             Heard::Ignore => {}
             Heard::Mute => self.set_muted(true),
@@ -1149,6 +1149,7 @@ impl App {
             Heard::EndCall => self.end_call(),
             Heard::Stop => self.stop(),
             Heard::Pause => self.pause_work(),
+            Heard::MoveBehind => self.act(Act::MoveBehind),
             Heard::Resume => self.resume_work(),
             Heard::Status => {
                 self.st.reply = self.st.task_phase();
