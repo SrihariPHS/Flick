@@ -1010,6 +1010,16 @@ unsafe fn in_combo(e: &IUIAutomationElement) -> bool {
     GetParent(h).is_ok_and(|p| { let n = GetClassNameW(p, &mut name).max(0) as usize; String::from_utf16_lossy(&name[..n]).to_lowercase().contains("combobox") })
 }
 
+/// Puts text in a standard box in place of what is there, as typing or pasting would: its window hears of the change.
+unsafe fn enter_text(e: &IUIAutomationElement, text: &str) -> bool {
+    const SELECT: u32 = 0xB1;
+    const REPLACE: u32 = 0xC2;
+    let Ok(h) = e.CurrentNativeWindowHandle() else { return false };
+    if h.is_invalid() || GetWindowLongW(h, GWL_STYLE) & 0x800 != 0 { return false; }
+    let t = wide(text);
+    tell(h, SELECT, 0, -1).is_some() && tell(h, REPLACE, 1, t.as_ptr() as isize).is_some()
+}
+
 /// Gives a control its value the way that kind of control takes one. None: it is a plain text field.
 unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value) -> Option<Result<String, String>> {
     let said = |v: &str| Ok(format!("set {} \"{}\" to {}", n.role, n.name, clean(v, 60)));
@@ -1255,14 +1265,18 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     .and_then(|edits| n.el.FindFirst(TreeScope_Descendants, &edits).ok())).flatten()
                     .or_else(|| (n.role == "Edit" && in_combo(&n.el)).then(|| n.el.clone()));
                 if let Some(e) = inner.filter(|e| !background || in_combo(e)) {
+                    let holds = || pattern::<IUIAutomationValuePattern>(&e, UIA_ValuePatternId).and_then(|p| p.CurrentValue().ok()).map(|b| b.to_string());
+                    if !background { e.SetFocus().map_err(|x| format!("couldn't reach {} \"{}\": {x}", n.role, n.name))?; std::thread::sleep(Duration::from_millis(40)); }
+                    // All of it at once. Key by key, the list of suggestions took the first letters and then the press on Save.
+                    if in_combo(&e) && enter_text(&e, value) {
+                        let end = Instant::now() + Duration::from_millis(400);
+                        while Instant::now() < end { if holds().as_deref() == Some(value) { return Ok(format!("typed into {} \"{}\"", n.role, n.name)); } std::thread::sleep(Duration::from_millis(20)); }
+                    }
                     if background {
                         return Err(format!("{} \"{}\" has to be typed into, which needs the window in front", n.role, n.name));
                     }
-                    e.SetFocus().map_err(|x| format!("couldn't reach {} \"{}\": {x}", n.role, n.name))?;
-                    std::thread::sleep(Duration::from_millis(40));
                     press(&[VK_CONTROL, VIRTUAL_KEY('A' as u16)]);
                     if value.is_empty() { press(&[VK_DELETE]); } else { type_text(value)?; }
-                    let holds = || pattern::<IUIAutomationValuePattern>(&e, UIA_ValuePatternId).and_then(|p| p.CurrentValue().ok()).map(|b| b.to_string());
                     let end = Instant::now() + Duration::from_millis(800);
                     while holds().is_some_and(|now| now != value) {
                         if Instant::now() > end { return Err(format!("{} \"{}\" now says \"{}\"", n.role, n.name, clean(&holds().unwrap_or_default(), 80))); }
