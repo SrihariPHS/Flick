@@ -14,7 +14,7 @@ extension Agent {
         history=record["history"] ?? "";question=record["question"] ?? "";answer=record["answer"] ?? ""
     }
     func saveRecent(){
-        guard !privateMode,remember else{return}
+        guard !privateMode,remember,!extra else{return}
         guard !sensitive(history),!sensitive(question),!sensitive(answer) else {return}
         do {
             let summary=String(decoding:try JSONEncoder().encode(activity),as:UTF8.self)
@@ -25,7 +25,7 @@ extension Agent {
         } catch {hint="Couldn’t save recent chat on this Mac."}
     }
     func clearRecent(){
-        guard !privateMode else{return}
+        guard !privateMode,!extra else{return}
         if FileManager.default.fileExists(atPath:cache.path) {
             do {try FileManager.default.removeItem(at:cache)} catch {hint="Couldn’t remove the saved chat."}
         }

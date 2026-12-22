@@ -33,6 +33,12 @@ struct Model:Identifiable,Hashable {
     }
 }
 class Agent:ObservableObject {
+    let ident=UUID()
+    /// Which colour it has in the row, whether it is waiting there, and whether it was muted only because of that. See `Flock`.
+    @Published var hue=0
+    @Published var parked=false
+    var hushed=false,extra=false,wasBusy=false,wasActive=false
+    var idleRelease:DispatchWorkItem?
     @Published var draft=""; @Published var answer=""; @Published var question=""; @Published var status=""; @Published var focus=""
     @Published var busy=false; @Published var listening=false; @Published var ready=false
     @Published var effort=defaults.double(forKey:"effort") { didSet { defaults.set(effort,forKey:"effort") } }
@@ -112,8 +118,11 @@ class Agent:ObservableObject {
         didSet {defaults.set(learn,forKey:"learn")}
     }
     @Published var hearing=false
-    var recognizer=Parakeet()
-    let speechQueue=DispatchQueue(label:"Flick.Parakeet",qos:.userInitiated)
+    // One microphone and one speech model, however many Flicks there are. Only the open one listens.
+    private static var ears=Parakeet()
+    var recognizer:Parakeet {get{Agent.ears} set{Agent.ears=newValue}}
+    static let speechQueue=DispatchQueue(label:"Flick.Parakeet",qos:.userInitiated)
+    var speechQueue:DispatchQueue {Agent.speechQueue}
     var tapInstalled=false
     var lastBuffer=Date(),lastSignal=Date()
     @Published var quickRunning=false
@@ -309,12 +318,16 @@ class Agent:ObservableObject {
     var testingRoom=false
     var roomStart=Date.distantPast
     var testDecoded=false
-    var decoderSession:Int? // speechQueue only
+    private static var session:Int?
+    var decoderSession:Int? {get{Agent.session} set{Agent.session=newValue}} // speechQueue only
     var releaseSpeech:DispatchWorkItem?
     var captureStarted=false
     var speechReady=false
     var signalSeen=false
     var recording=0
+    private static var recordings=0
+    /// Never the same for two Flicks, so sound can only ever reach the one it was recorded for.
+    func newRecording(){Agent.recordings+=1;recording=Agent.recordings}
     func boot(connect:Bool=false){
         sendConsent=nil
         pendingSpeech=nil;inkAllowed=false;cancelProgressCheck();accessID=nil;accessMessage="";generation+=1;steerable=false;pending=false
@@ -406,7 +419,7 @@ class Agent:ObservableObject {
                             self.history=String((self.history+"\nUser update: "+self.draft).suffix(8000))
                             self.draft="";self.detach()
                             self.note("Added to this task")
-                            if self.inline {controller.closeInline()}
+                            if self.inline {if controller.a===self {controller.closeInline()} else {self.inline=false}}
                             self.drainSpeech()
                         }
                         if d["rejected"] != nil {self.rejectUpdate()}
@@ -452,7 +465,7 @@ class Agent:ObservableObject {
                             self.finishCheck()
                             self.record(self.failed ? "error":self.outcome)
                             self.unread=true
-                            controller.finished()
+                            controller.finished(self)
                             self.presentCallResult()
                             self.history=String((self.history+"\nAssistant ("+self.outcome+"): "+self.answer).suffix(8000))
                             self.saveRecent();self.drainSpeech()
@@ -531,12 +544,13 @@ let app=NSApplication.shared
 class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
     var welcome:NSWindow?
     let edges=WorkEdges()
-    let a=Agent()
+    let flock=Flock()
+    /// The Flick that is open. The others wait beside it.
+    var a:Agent {flock.active}
     let item=NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
     lazy var settings=SettingsPanel()
     let pill=ActivityPanel(contentRect:.zero,styleMask:[.nonactivatingPanel,.borderless],backing:.buffered,defer:false)
-    var wasBusy=false,wasActive=false
-    var voiceHot:EventHotKeyRef?, stopHot:EventHotKeyRef?
+    var voiceHot:EventHotKeyRef?, stopHot:EventHotKeyRef?, addHot:EventHotKeyRef?
     var escapeHot:EventHotKeyRef?
     var choosingFile=false
     var hovering=false,inSettings=false
@@ -551,7 +565,14 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
     var trackingMenu=false
     var resultID=0
     /// A result stays until you dismiss it or ask for something else.
-    func finished(){
+    func finished(_ f:Agent){
+        guard f===a else {
+            // One that is waiting says so in its place in the row. It opens by itself only if you aren't using the one that is.
+            f.folded=false;presentActivity()
+            if !a.underway && a.draft.isEmpty && a.reply.isEmpty && !pill.isKeyWindow {turn(to:f)}
+            NSSound(named:f.failed ? "Tink":"Pop")?.play()
+            return
+        }
         resultID+=1
         let id=resultID
         lastPhase="";a.folded=false
@@ -570,14 +591,14 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
     }()
     func updateIndicator(){
         let phase=a.pillTitle
-        let key=phase+String(a.unread)+String(a.muted)
+        let key=phase+String(a.unread)+String(a.muted)+String(flock.all.count)
         guard key != lastPhase else{return}
         lastPhase=key
         item.button?.imagePosition = .imageLeading
         let idle = !a.underway && !a.unread && !a.listening && !a.preparing
         item.button?.title=idle ? "" : " "+phase
         item.button?.image=(idle ? menuIcon:nil) ?? NSImage(systemSymbolName:a.mark,accessibilityDescription:"Flick")
-        item.button?.toolTip="Flick · "+phase+(a.muted ? " · Microphone muted":"")
+        item.button?.toolTip="Flick · "+phase+(a.muted ? " · Microphone muted":"")+(flock.several ? " · \(flock.all.count) Flicks":"")
         item.menu?.item(at:1)?.title=a.conversation ? "End call   ⌘." : "Talk hands-free   ⌘."
         item.menu?.item(at:2)?.isHidden = !a.working
     }
@@ -591,9 +612,11 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         presentActivity();if !a.inline {pill.giveBackKeys()}
     }
     @objc func stopAll(){
-        if a.quickRunning {a.stopQuick()}
-        if a.paused {a.clearCheckpoint()}
-        a.stopVoice();if a.busy {stop()}
+        for f in flock.all {
+            if f.quickRunning {f.stopQuick()}
+            if f.paused {f.clearCheckpoint()}
+            f.stopVoice();f.clearCallContext();if f.busy {f.send()}
+        }
     }
     @objc func stop(){a.clearCallContext();a.voiceBacklog=[];if a.quickRunning {a.stopQuick();return};if a.busy {a.send()}}
 
@@ -638,7 +661,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         dressPill()
         item.button?.image=menuIcon ?? NSImage(systemSymbolName:"cursorarrow.rays",accessibilityDescription:"Flick")
         let menu=NSMenu()
-        for (name,action) in [("Ask Flick   ⌘→",#selector(ask)),("Talk hands-free   ⌘.",#selector(talk)),("Stop everything   ⌃⌥→",#selector(stopAll)),("Settings…",#selector(settingsAction)),("Welcome guide",#selector(welcomeGuide)),("New chat",#selector(newChat)),("Quit Flick",#selector(quit))] {
+        for (name,action) in [("Ask Flick   ⌘→",#selector(ask)),("Talk hands-free   ⌘.",#selector(talk)),("Stop everything   ⌃⌥→",#selector(stopAll)),("Settings…",#selector(settingsAction)),("Welcome guide",#selector(welcomeGuide)),("New chat",#selector(newChat)),("New Flick   ⌥⌘.",#selector(newFlick)),("Quit Flick",#selector(quit))] {
             let entry=menu.addItem(withTitle:name,action:action,keyEquivalent:"");entry.target=self
         }
         item.menu=menu
@@ -646,20 +669,17 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         InstallEventHandler(GetApplicationEventTarget(),{_,event,_ in
             var key=EventHotKeyID()
             GetEventParameter(event,EventParamName(kEventParamDirectObject),EventParamType(typeEventHotKeyID),nil,MemoryLayout<EventHotKeyID>.size,nil,&key)
-            if key.id==4 {controller.close()} else if key.id==3 {controller.stopAll()} else if key.id==2 {controller.talk()} else {controller.toggle()}
+            if key.id==5 {controller.newFlick()} else if key.id==4 {controller.close()} else if key.id==3 {controller.stopAll()} else if key.id==2 {controller.talk()} else {controller.toggle()}
             return noErr},1,&spec,nil,nil)
         let code=RegisterEventHotKey(UInt32(kVK_RightArrow),UInt32(cmdKey),EventHotKeyID(signature:0x464c4943,id:1),GetApplicationEventTarget(),0,&hot)
         let voiceCode=RegisterEventHotKey(UInt32(kVK_ANSI_Period),UInt32(cmdKey),EventHotKeyID(signature:0x464c4943,id:2),GetApplicationEventTarget(),0,&voiceHot)
         let stopCode=RegisterEventHotKey(UInt32(kVK_RightArrow),UInt32(optionKey | controlKey),EventHotKeyID(signature:0x464c4943,id:3),GetApplicationEventTarget(),0,&stopHot)
+        RegisterEventHotKey(UInt32(kVK_ANSI_Period),UInt32(cmdKey | optionKey),EventHotKeyID(signature:0x464c4943,id:5),GetApplicationEventTarget(),0,&addHot)
         if stopCode != noErr {a.answer="Stop shortcut unavailable. Use the stop button."}
         if voiceCode != noErr {a.answer="Voice shortcut unavailable. Use the microphone."}
         NotificationCenter.default.addObserver(forName:NSMenu.didBeginTrackingNotification,object:nil,queue:.main){_ in self.trackingMenu=true;self.syncEscape()}
         NotificationCenter.default.addObserver(forName:NSMenu.didEndTrackingNotification,object:nil,queue:.main){_ in self.trackingMenu=false;self.syncEscape()}
-        activityObserver=a.objectWillChange.sink { [weak self] _ in
-            guard let self,!self.a.updatingMeter,!self.updateQueued else{return}
-            self.updateQueued=true
-            DispatchQueue.main.async {self.updateQueued=false;self.refreshActivity()}
-        }
+        follow(a)
         if code != noErr {a.answer="Command–Right Arrow is in use. Open Flick from the menu bar."}
         NSEvent.addLocalMonitorForEvents(matching:.keyDown){self.pillKeyDown($0)}
         let conflict = !a.answer.isEmpty
@@ -681,6 +701,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
     @objc func settingsAction(){openSettings()}
     @objc func quit(){app.terminate(nil)}
     @objc func newChat(){a.reset();show()}
+    @objc func newFlick(){if NotchLink.shared.attached {return};presentActivity();addFlick()}
     @objc func ask(){show()}
     /// ⌘→ opens the pill, moves the keyboard to it, and puts it away once you're in it.
     @objc func toggle(){
@@ -691,8 +712,8 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         pill.isOpaque=false;pill.backgroundColor = .clear;pill.hasShadow=false;pill.level = .statusBar
         pill.hidesOnDeactivate=false;pill.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.transient]
         pill.isMovableByWindowBackground=false;pill.becomesKeyOnlyIfNeeded=true
-        let host=FirstClickHost(rootView:Activity(a:a))
-        host.sizingOptions=[];pill.contentView=host;pill.setContentSize(NSSize(width:Pill.window,height:Pill.row+Pill.margin*2))
+        let host=FirstClickHost(rootView:FlickRow(flock:flock))
+        host.sizingOptions=[];pill.contentView=host;pill.setContentSize(NSSize(width:Pill.window+ActivityPanel.plus,height:Pill.row+Pill.margin*2))
     }
     func pillKeyDown(_ e:NSEvent)->NSEvent? {
         let command=e.modifierFlags.contains(.command),letter=e.charactersIgnoringModifiers?.lowercased() ?? ""
@@ -716,6 +737,10 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
             if NSPasteboard.general.availableType(from:[.png,.tiff]) != nil,NSPasteboard.general.string(forType:.string)==nil {a.clipboard();return nil}
             if let editor {editor.pasteAsPlainText(nil);return nil}
         case "n":if !a.busy {newChat()};return nil
+        case "t":addFlick();return nil
+        case "1","2","3","4","5":
+            guard flock.several,let n=Int(letter),flock.all.indices.contains(n-1) else{break}
+            turn(to:flock.all[n-1]);return nil
         case ",":openSettings();return nil
         case "w":close();return nil
         default:break
@@ -737,38 +762,50 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         return app.sendAction(action,to:nil,from:nil)
     }
     var inputMonitor:Any?
-    var activityObserver:AnyCancellable?
+    private var followed=[UUID:AnyCancellable]()
+    func follow(_ f:Agent){
+        followed[f.ident]=f.objectWillChange.sink { [weak self,weak f] _ in
+            guard let self,let f,!f.updatingMeter,!self.updateQueued else{return}
+            self.updateQueued=true
+            DispatchQueue.main.async {self.updateQueued=false;self.refreshActivity()}
+        }
+    }
+    func forget(_ f:Agent){followed[f.ident]=nil;f.idleRelease?.cancel();f.idleRelease=nil}
     var updateQueued=false
     var fileTimer:Timer?
-    var idleRelease:DispatchWorkItem?
     func refreshActivity(){
-        edges.show((a.busy || a.quickRunning) && !a.paused && a.accessMessage.isEmpty)
-        if a.busy && a.yieldControl && inputMonitor==nil {
+        let all=flock.all
+        edges.show(all.contains{$0.working && !$0.paused && $0.accessMessage.isEmpty})
+        let yields=a.yieldControl && all.contains{$0.busy}
+        if yields && inputMonitor==nil {
         inputMonitor=NSEvent.addGlobalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown,.keyDown]){e in
-            guard self.a.yieldControl,self.a.busy,!self.a.backgroundTurn,!self.pill.isKeyWindow,Date().timeIntervalSince(self.a.lastTool)<15 else{return}
-            if e.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID)==0,!NotchLink.shared.owns(e) {self.a.pauseWork()}
+            guard self.a.yieldControl,!self.pill.isKeyWindow,e.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID)==0,!NotchLink.shared.owns(e) else{return}
+            for f in self.flock.all where f.busy && !f.backgroundTurn && Date().timeIntervalSince(f.lastTool)<15 {f.pauseWork()}
         }
-        } else if !a.busy || !a.yieldControl {
+        } else if !yields {
             if let monitor=inputMonitor {NSEvent.removeMonitor(monitor);inputMonitor=nil}
         }
-        if a.watchURL != nil && fileTimer==nil {
-            fileTimer=Timer.scheduledTimer(withTimeInterval:2,repeats:true){[weak self] _ in self?.a.pollWatch()}
-        } else if a.watchURL==nil {fileTimer?.invalidate();fileTimer=nil}
-        // An open pill can sit idle for hours. Let the model go, and pick it up at the next keystroke.
-        if a.draft.isEmpty && !a.busy && !a.conversation && !a.quickRunning && a.process != nil {
-            if idleRelease==nil {
-                let task=DispatchWorkItem { [weak self] in
-                    guard let self else{return}
-                    self.idleRelease=nil
-                    guard self.a.draft.isEmpty,!self.a.busy,!self.a.conversation,!self.a.quickRunning else{return}
-                    let failed=self.a.failed
-                    self.a.boot();self.a.failed=failed
-                }
-                idleRelease=task
-                DispatchQueue.main.asyncAfter(deadline:.now()+(a.claude ? 180 : 900),execute:task)
-            }
-        } else {idleRelease?.cancel();idleRelease=nil}
+        let watching=all.contains{$0.watchURL != nil}
+        if watching && fileTimer==nil {
+            fileTimer=Timer.scheduledTimer(withTimeInterval:2,repeats:true){[weak self] _ in self?.flock.all.forEach{$0.pollWatch()}}
+        } else if !watching {fileTimer?.invalidate();fileTimer=nil}
+        for f in all {release(f)}
+        pill.lineUp(flock.width)
         track();updateIndicator();NotchLink.shared.push()
+    }
+    /// An open pill can sit idle for hours. Let the model go, and pick it up at the next keystroke.
+    private func release(_ f:Agent){
+        guard f.draft.isEmpty && !f.busy && !f.conversation && !f.quickRunning && f.process != nil else{f.idleRelease?.cancel();f.idleRelease=nil;return}
+        guard f.idleRelease==nil else{return}
+        let task=DispatchWorkItem { [weak f] in
+            guard let f else{return}
+            f.idleRelease=nil
+            guard f.draft.isEmpty,!f.busy,!f.conversation,!f.quickRunning else{return}
+            let failed=f.failed
+            f.boot();f.failed=failed
+        }
+        f.idleRelease=task
+        DispatchQueue.main.asyncAfter(deadline:.now()+(f.claude ? 180 : 900),execute:task)
     }
     func captureFocus(){
         a.pointer=CGEvent(source:nil)?.location ?? .zero;a.pointerEnd = .zero
@@ -784,7 +821,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         let url=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Flick/access-status")
         try? (AXIsProcessTrusted() ? "enabled":"disabled").write(to:url,atomically:true,encoding:.utf8)
     }
-    func applicationWillTerminate(_ n:Notification){NotchLink.shared.stop();a.stopVoice();a.detach();a.cleanImages();if let p=a.process,p.isRunning {kill(-p.processIdentifier,SIGTERM);p.terminate()}}
+    func applicationWillTerminate(_ n:Notification){NotchLink.shared.stop();for f in flock.all {f.stopVoice();f.detach();f.cleanImages();if let p=f.process,p.isRunning {kill(-p.processIdentifier,SIGTERM);p.terminate()}}}
 }
 let controller=Controller()
 @main struct FlickApp { static func main(){app.delegate=controller

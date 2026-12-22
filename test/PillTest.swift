@@ -68,8 +68,8 @@ import AppKit
         return (Int(s[..<at]) ?? 0,String(s[at...].dropFirst()))
     }
     @MainActor static var pill:ActivityPanel {controller.pill}
-    @MainActor static var right:CGFloat {pill.frame.midX+Pill.width/2}
-    @MainActor static var left:CGFloat {pill.frame.midX-Pill.width/2}
+    @MainActor static var right:CGFloat {pill.logical.maxX-Pill.margin}
+    @MainActor static var left:CGFloat {right-Pill.width}
     @MainActor static var roof:CGFloat {pill.frame.maxY-Pill.margin}
     /// The nth control from the right of the first row. `wide` is the hang-up button.
     @MainActor static func control(_ n:Int,call:Bool=false)->NSPoint {
@@ -212,7 +212,7 @@ import AppKit
 
         print("Results")
         idle();a.busy=true;pump(0.4);controller.closeInline();key(8) // c
-        a.question="Where is my invoice?";a.answer="I found the invoice in Downloads and renamed it to December.pdf. It was issued on the third and is due in two weeks.";a.outcome="answer";a.busy=false;controller.finished();pump(0.7)
+        a.question="Where is my invoice?";a.answer="I found the invoice in Downloads and renamed it to December.pdf. It was issued on the third and is due in two weeks.";a.outcome="answer";a.busy=false;controller.finished(a);pump(0.7)
         check(!pill.isKeyWindow,"a result doesn't take the keyboard")
         key(2);check(sink.text.hasSuffix("cd"),"so your typing carries on",String(sink.text.suffix(4)))
         let result=pill.frame,resultCard=pill.card
@@ -240,13 +240,13 @@ import AppKit
         drag(centre,NSPoint(x:-90,y:-60))
         check(abs(pill.logical.minX-before.minX+90)<2 && abs(pill.logical.maxY-before.maxY+60)<2 && !a.inline && a.busy,"drag from the label moves it and presses nothing","\(pill.logical.minX-before.minX) \(pill.logical.maxY-before.maxY)")
         before=pill.logical
-        drag(NSPoint(x:pill.frame.midX,y:roof-3),NSPoint(x:70,y:40))
+        drag(NSPoint(x:(left+right)/2,y:roof-3),NSPoint(x:70,y:40))
         check(abs(pill.logical.minX-before.minX-70)<2,"drag from the grip moves it")
         before=pill.logical
         drag(control(0),NSPoint(x:0,y:-120))
         check(pill.logical==before && a.busy,"dragging off a button moves nothing and presses nothing")
         a.answer=String(repeating:"A longer answer that needs plenty of room to read comfortably. ",count:30);a.busy=false;a.outcome="answer"
-        pill.anchor=NSPoint(x:before.minX,y:screen.minY+150);pill.keepOnScreen();pump(0.3);controller.finished();pump(1)
+        pill.anchor=NSPoint(x:before.minX,y:screen.minY+150);pill.keepOnScreen();pump(0.3);controller.finished(a);pump(1)
         check(roof-pill.card>=screen.minY && pill.card>250,"a long reply near the bottom edge stays on screen","\(Int(pill.card))")
         a.folded=true;pump(1)
         check(abs(pill.frame.maxY-(screen.minY+150))<1,"and it goes back to where you put it","\(pill.frame.maxY-screen.minY)")
@@ -256,7 +256,7 @@ import AppKit
         let clicks=sink.clicks
         a.answer="One.\nTwo.\nThree.\nFour.";a.outcome="answer";pump(0.05)
         // The window is at its tallest here, and clear below the card.
-        click(NSPoint(x:pill.frame.midX,y:roof-420));pump(0.3)
+        click(NSPoint(x:(left+right)/2,y:roof-420));pump(0.3)
         check(sink.clicks==clicks+1,"clicks beside the pill reach the app underneath")
         idle();a.accessMessage="Allow Flick to send this email to Sarah?";a.busy=true;a.accessID=7;pump(0.8)
         click(NSPoint(x:right-16-45,y:roof-pill.card+30));pump(0.3)

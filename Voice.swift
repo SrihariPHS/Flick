@@ -134,7 +134,7 @@ extension Agent {
         sendConsent=nil
         guard conversation else{return}
         if muted {
-            muted=false;caption="";level=0
+            hushed=false;muted=false;caption="";level=0
             if !listening && !preparing {startListening()}
         }
         else {
@@ -145,11 +145,11 @@ extension Agent {
             cancelPhrase();muted=true;caption="";level=0;addressedUntil = .distantPast
             if hearing {hearing=false;tellHearing(false)}
             // With voice unmute on, the local ear stays open. Nothing it hears leaves this Mac.
-            if voiceUnmute && listening {speechQueue.async {self.recognizer.reset()}} else {disconnectMic(keepDraft:true)}
+            if voiceUnmute && listening && !parked {speechQueue.async {self.recognizer.reset()}} else {disconnectMic(keepDraft:true)}
         }
     }
     func disconnectMic(keepDraft:Bool=false){
-        recording+=1;audioWatch.stop()
+        newRecording();audioWatch.stop()
         releaseSpeech?.cancel();releaseSpeech=nil
         captureStarted=false;speechReady=false
         if tapInstalled {engine.stop();engine.inputNode.removeTap(onBus:0);tapInstalled=false}
@@ -197,7 +197,7 @@ extension Agent {
         guard !tapInstalled else{return}
         releaseSpeech?.cancel();releaseSpeech=nil
         captureStarted=false;speechReady=false;signalSeen=false
-        preparing=true;recording+=1
+        preparing=true;newRecording()
         let id=recording
         AVCaptureDevice.requestAccess(for:.audio){ok in DispatchQueue.main.async {
             guard self.recording==id else{return}

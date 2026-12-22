@@ -10,7 +10,7 @@ zsh speaker-runtime.sh
 sign=$(security find-identity -p codesigning ${FLICK_KEYCHAIN:-} 2>/dev/null | awk '/"Flick Local Signing"/{print $2; exit}')
 chain=(); if [[ -n ${FLICK_KEYCHAIN:-} ]]; then chain=(--keychain "$FLICK_KEYCHAIN"); fi
 sign=${sign:--}
-swiftc -j 3 -swift-version 5 -target arm64-apple-macos27.2 Flick.swift Companion.swift Quick.swift Ink.swift OutputVolume.swift Voice.swift Notch.swift Activity.swift Pill.swift Settings.swift Context.swift Calls.swift Welcome.swift Recall.swift Parakeet.swift Speaker.swift CallHealth.swift ThirdParty/Freefall/*.swift "${flags[@]}" -o "$dest/MacOS/Flick"
+swiftc -j 3 -swift-version 5 -target arm64-apple-macos27.2 Flick.swift Companion.swift Quick.swift Ink.swift OutputVolume.swift Voice.swift Notch.swift Activity.swift Pill.swift Flicks.swift Settings.swift Context.swift Calls.swift Welcome.swift Recall.swift Parakeet.swift Speaker.swift CallHealth.swift ThirdParty/Freefall/*.swift "${flags[@]}" -o "$dest/MacOS/Flick"
 swiftc Foreground.swift -o "$dest/Resources/Foreground"
 swiftc -O -whole-module-optimization -swift-version 5 engine/main.swift -o "$dest/Resources/cu"
 for tool in Foreground cu; do codesign --force --sign "$sign" $chain "$dest/Resources/$tool"; done

@@ -18,7 +18,11 @@ final class ActivityPanel:NSPanel {
     }
     // The window includes transparent padding for the shadow and for growth. Clear pixels
     // pass clicks through to whatever is underneath.
-    var surfaceWidth:CGFloat=Pill.width
+    /// Room for the + past the end of the row. It is clear until you point at Flick.
+    static let plus:CGFloat=AddFlick.size+Pill.gap
+    /// What the row takes beyond the open pill, on its left.
+    private(set) var extra:CGFloat=0
+    private var narrow:DispatchWorkItem?,lined:CGFloat=0
     /// Where you put it, as the top left of the padded card. Growing near an edge borrows room and gives it back.
     var anchor:NSPoint?
     private(set) var card:CGFloat=Pill.row
@@ -28,13 +32,16 @@ final class ActivityPanel:NSPanel {
 
     var logical:NSRect {
         let height=card+Pill.margin*2
-        return NSRect(x:frame.minX,y:frame.maxY-height,width:frame.width,height:height)
+        return NSRect(x:frame.minX,y:frame.maxY-height,width:frame.width-Self.plus,height:height)
     }
+    /// The place of a single pill, at the right end of the row.
+    var slot:NSRect {let l=logical;return NSRect(x:l.maxX-Pill.window,y:l.minY,width:Pill.window,height:l.height)}
+    func row(_ slot:NSRect)->NSRect {NSRect(x:slot.minX-extra,y:slot.minY,width:slot.width+extra,height:slot.height)}
     func actual(_ logical:NSRect)->NSRect {
         NSRect(x:logical.minX,y:logical.maxY-frame.height,width:frame.width,height:frame.height)
     }
     func resting(_ rect:NSRect,in area:NSRect,snap:Bool)->NSRect {
-        let side=max(0,(rect.width-surfaceWidth)/2)
+        let side=Pill.margin
         let limits=area.insetBy(dx:8-side,dy:-8)
         var result=Self.fitted(rect,height:rect.height,in:limits)
         if snap {
@@ -60,15 +67,46 @@ final class ActivityPanel:NSPanel {
         tidy=task
         DispatchQueue.main.asyncAfter(deadline:.now()+0.45,execute:task)
     }
+    /// The row grows to the left and its right end stays put. Like the height, the room is made before it is needed.
+    func lineUp(_ width:CGFloat){
+        let want=max(0,ceil(width)-Pill.width)
+        guard want != lined else{return}
+        lined=want;narrow?.cancel()
+        if want>extra {widen(want)}
+        // The room a movement was given is not the row's true size until it is over.
+        if want != extra {
+            let task=DispatchWorkItem{[weak self] in self?.widen(want);self?.keepOnScreen()}
+            narrow=task;DispatchQueue.main.asyncAfter(deadline:.now()+0.8,execute:task)
+        }
+        keepOnScreen(animate:isVisible)
+    }
+    /// Before a movement begins. If the window changed size during it, the row would slide along with the window's edge.
+    func makeRoom(for waiting:Int){
+        lined = -1
+        let most=CGFloat(waiting)*(Pill.gap+14+24+12+CallKeys.width+8)
+        if most>extra {widen(most);contentView?.layoutSubtreeIfNeeded()}
+    }
+    private func widen(_ next:CGFloat){
+        guard abs(next-extra)>0.5 else{return}
+        hold()
+        let more=next-extra;extra=next
+        setFrame(NSRect(x:frame.minX-more,y:frame.minY,width:frame.width+more,height:frame.height),display:true)
+    }
+    func placePlus(){
+        guard let area=(screen ?? NSScreen.main)?.visibleFrame else{return}
+        let leads=logical.maxX-Pill.margin+Self.plus>area.maxX
+        if controller.flock.plusLeads != leads {controller.flock.plusLeads=leads}
+    }
     private func resize(_ height:CGFloat){
         guard abs(height-frame.height)>0.5 else{return}
         setFrame(NSRect(x:frame.minX,y:frame.maxY-height,width:frame.width,height:height),display:true)
     }
-    func keepOnScreen(){
+    func keepOnScreen(animate:Bool=false){
         guard spring==nil,NSEvent.pressedMouseButtons==0,let area=(screen ?? NSScreen.main)?.visibleFrame else{return}
         var target=logical
-        if let anchor {target.origin=NSPoint(x:anchor.x,y:anchor.y-target.height)}
-        settle(actual(resting(target,in:area,snap:false)),animate:false)
+        if let anchor {target.origin=NSPoint(x:anchor.x-extra,y:anchor.y-target.height)}
+        settle(actual(resting(target,in:area,snap:false)),animate:animate)
+        placePlus()
     }
     /// A press stops the pill where it is, so it can be caught mid-settle.
     func hold(){spring?.invalidate();spring=nil}

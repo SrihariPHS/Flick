@@ -304,6 +304,32 @@ class FocusTests(unittest.TestCase):
         desktop.child.terminate.assert_called_once()
         self.assertEqual(desktop.sequence,1)
 
+class ScreenTests(unittest.TestCase):
+    """Two Flicks, one screen."""
+    def test_one_at_a_time_and_the_next_starts_by_itself(self):
+        import subprocess,sys,tempfile,threading,time
+        from foreground import Screen
+        with tempfile.TemporaryDirectory() as folder:
+            path=folder+'/screen';mine=Screen(path)
+            self.assertFalse(mine.take());self.assertFalse(mine.take())
+            other='import sys;sys.path.insert(0,%r);from foreground import Screen;s=Screen(%r);print("waiting",flush=True);moved=s.take(lambda:print("said",flush=True),.02);print("mine",moved,flush=True);sys.stdin.read()'%('.',path)
+            p=subprocess.Popen([sys.executable,'-c',other],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+            self.assertEqual([p.stdout.readline().strip() for _ in range(2)],['waiting','said'])
+            mine.give();self.assertEqual(p.stdout.readline().strip(),'mine True')
+            waited=[]
+            t=threading.Thread(target=lambda:waited.append(mine.take(pause=.02)));t.start();time.sleep(.1);self.assertEqual(waited,[])
+            # One that dies gives the screen up.
+            p.kill();p.wait();t.join(3);self.assertEqual(waited,[True]);p.stdin.close();p.stdout.close()
+            self.assertFalse(mine.take())
+            with open(path,'w') as f:f.write('flick') # Flick itself opened an app
+            self.assertTrue(mine.take());self.assertFalse(mine.take());mine.give()
+    def test_a_question_gives_the_screen_up_only_if_it_stays_open(self):
+        import tempfile,time
+        from foreground import Screen
+        with tempfile.TemporaryDirectory() as folder:
+            a=Screen(folder+'/screen');a.take();a.pause(.05);a.take();time.sleep(.1);self.assertTrue(a.file)
+            a.pause(.05);time.sleep(.15);self.assertIsNone(a.file);a.take();a.give()
+
 class PointingTests(unittest.TestCase):
     def test_words_read_as_the_sentence_a_person_sees(self):
         from foreground import passages

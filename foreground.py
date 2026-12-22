@@ -1,5 +1,5 @@
 """Serialize cu MCP actions, checking the actual front window before each step."""
-import json, os, re, subprocess, sys, queue, threading, time
+import fcntl, json, os, re, subprocess, sys, queue, tempfile, threading, time
 from collections import Counter
 
 def guard(app, expected="-"):
@@ -467,13 +467,53 @@ def merged(view,text):
     told={named(l) for l in new}-{None}
     return '\n'.join([l for l in view.splitlines() if bare(l) not in gone and named(l) not in told]+new) if new or gone else view or text
 
+TURN='Waiting for the screen'
+class Screen:
+    """The screen belongs to one Flick at a time. Several can think, look things up and work behind other windows
+    together, but two of them clicking in front would each find the other's window where its own should be.
+
+    A request keeps the screen until it is finished, or while it waits for the user's answer to a question. The lock is
+    the system's own, so a Flick that stops or crashes gives it up. The file says who used the screen last.
+    """
+    def __init__(self,path=None):
+        self.path=path or os.path.join(tempfile.gettempdir(),'flick-screen')
+        self.file=None;self.pausing=None;self.guard=threading.RLock()
+    def take(self,waiting=lambda:None,pause=.15):
+        """Wait for the screen. True when someone else has used it since this Flick last did."""
+        with self.guard:
+            if self.pausing:self.pausing.cancel();self.pausing=None
+            if not self.file:
+                file=open(self.path,'a+');said=0
+                while True:
+                    try:fcntl.flock(file,fcntl.LOCK_EX|fcntl.LOCK_NB);break
+                    except OSError:
+                        # Saying so again and again is what tells Flick this one is alive.
+                        if time.monotonic()-said>8:waiting();said=time.monotonic()
+                        time.sleep(pause)
+                self.file=file
+            self.file.seek(0);last=self.file.read().strip();me=str(os.getpid())
+            if last!=me:
+                self.file.seek(0);self.file.truncate();self.file.write(me);self.file.flush()
+            return last not in ('',me)
+    def give(self):
+        with self.guard:
+            if self.pausing:self.pausing.cancel();self.pausing=None
+            if self.file:self.file.close();self.file=None
+    def pause(self,after=3):
+        """Someone has been asked a question. Most answers are given at once by an earlier Allow."""
+        with self.guard:
+            if self.file and not self.pausing:
+                self.pausing=threading.Timer(after,self.give);self.pausing.daemon=True;self.pausing.start()
+
 class Desktop:
     """One guarded MCP connection per bridge, with tools bound at thread start."""
+    screen=None;behind=False;waiting=staticmethod(lambda:None)
     def __init__(self,proxy):
         self.child=subprocess.Popen([sys.executable,*proxy],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
         self.sequence=0
         self.seen={}
         self.view=''
+        self.screen=Screen()
         self.replies=queue.Queue()
         def collect():
             try:
@@ -525,6 +565,8 @@ class Desktop:
                 if found:self.seen[tuple(spot)]=(found[2],found[3])
 
     def invoke(self,name,args):
+        # In front, even reading a window brings it forward.
+        if self.screen and not self.behind and name!='apps' and args.get('app') and self.screen.take(self.waiting) and name!='open':guard(args['app'])
         reply=self.rpc('tools/call',dict(name=name,arguments=args))
         self.notice('\n'.join(i['text'] for i in reply.get('content',[]) if i['type']=='text'))
         items=[]

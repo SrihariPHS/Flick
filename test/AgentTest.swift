@@ -328,19 +328,17 @@ import SwiftUI
     let screen=NSScreen.screens.first{$0.frame.contains(NSEvent.mouseLocation)} ?? NSScreen.main!
     let b=screen.visibleFrame
     let pill=controller.pill
-    pill.setFrame(NSRect(x:b.midX-230,y:b.midY-40,width:Pill.window,height:80),display:false)
+    pill.setFrame(NSRect(x:b.midX-230,y:b.midY-40,width:Pill.window+ActivityPanel.plus,height:80),display:false)
     // The visible capsule, not its transparent window, docks eight points in.
-    pill.surfaceWidth=300
     for dx in [-1.0,1.0] {
         for dy in [-1.0,1.0] {
-            let edge=NSRect(x:b.midX+dx*(b.width/2-170)-243,y:b.midY+dy*(b.height/2-42)-40,width:486,height:80)
+            let edge=NSRect(x:b.midX+dx*(b.width/2-224)-220,y:b.midY+dy*(b.height/2-42)-40,width:Pill.window,height:80)
             let dock=pill.resting(edge,in:b,snap:true)
-            precondition(abs(dock.midX-b.midX)==b.width/2-158)
+            precondition(abs(dock.midX-b.midX)==b.width/2-212)
             precondition(abs(dock.midY-b.midY)==b.height/2-32)
         }
     }
-    precondition(pill.resting(pill.frame,in:b,snap:true)==pill.frame)
-    pill.surfaceWidth=Pill.width
+    precondition(pill.resting(pill.logical,in:b,snap:true)==pill.logical)
     let moved=pill.frame
     controller.placeActivity(save:true);controller.placeActivity(reset:false)
     precondition(pill.frame==moved)

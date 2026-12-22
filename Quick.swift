@@ -282,7 +282,7 @@ extension Agent {
             let result=OutputVolume.run(action)
             answer=result.0;failed = !result.1;outcome=result.1 ? "verified":"blocked"
             activity=["goal":text,"target":"Mac output volume","outcome":outcome,"lastResult":answer]
-            unread=true;record(outcome);controller.finished();presentCallResult();drainSpeech();return true
+            unread=true;record(outcome);controller.finished(self);presentCallResult();drainSpeech();return true
         }
         if defaults.bool(forKey:"allowComputerUseApps"),let (url,_,_)=Quick.mapDetails(text) {
             activity=["goal":text,"target":"Maps","outcome":"pending"]
@@ -344,6 +344,8 @@ extension Agent {
         quickQueue.append(contentsOf:actions)
         if !quickRunning {
             quickRunning=true;quickID+=1;setupCandidate=actions
+            // Whichever Flick is working in front has to bring its window back after this.
+            if controller.flock.several {try? Data("flick".utf8).write(to:URL(fileURLWithPath:NSTemporaryDirectory()+"flick-screen"))}
             callLaunch=nil
             if conversation,actions.count==1,case .open(let name)=actions[0],let bundle=Quick.bundle(name) {
                 callLaunch=CallLaunch(bundle:bundle,id:quickID)
@@ -356,7 +358,7 @@ extension Agent {
         return true
     }
     func stopQuick(){
-        returnTyped();clearCallContext();nativeDecision=nil;activity["outcome"]="stopped";preparedURLs.removeAll();quickID+=1;quickQueue=[];quickRunning=false;quickTarget=nil;outcome="stopped";answer="Stopped.";controller.finished()
+        returnTyped();clearCallContext();nativeDecision=nil;activity["outcome"]="stopped";preparedURLs.removeAll();quickID+=1;quickQueue=[];quickRunning=false;quickTarget=nil;outcome="stopped";answer="Stopped.";controller.finished(self)
     }
     func advanceQuick(_ id:Int){
         guard id==quickID else{return}
@@ -382,7 +384,7 @@ extension Agent {
             if let plan=nativeDecision {learnDecision(plan);nativeDecision=nil}
             unread=true;record(outcome)
             noteAppActivity(answer)
-            controller.finished();drainSpeech();return
+            controller.finished(self);drainSpeech();return
         }
         let action=quickQueue.removeFirst()
         switch action {
@@ -408,12 +410,12 @@ extension Agent {
             }
             if mayRecover && self.ready && !self.busy && !self.reviewOnly && !self.paused && !self.hasContext && !self.question.contains(" • ") {
                 let request=self.question,progress=self.answer
-                guard self.draft.isEmpty else{self.outcome="partial";controller.finished();return}
+                guard self.draft.isEmpty else{self.outcome="partial";controller.finished(self);return}
                 self.activity["lastResult"]=progress;self.draft=request
                 self.send(modelOnly:true)
                 return
             }
-            self.outcome="blocked";self.unread=true;self.record("blocked");self.noteAppActivity(self.answer);controller.finished();self.showReply(self.answer)
+            self.outcome="blocked";self.unread=true;self.record("blocked");self.noteAppActivity(self.answer);controller.finished(self);self.showReply(self.answer)
             if !self.voiceBacklog.isEmpty {self.queue+=self.voiceBacklog;self.voiceBacklog=[]}
         }
         switch action {
@@ -1408,7 +1410,7 @@ extension Agent {
             }
         }
     }
-    private func controllerResult(){controller.finished();presentCallResult();drainSpeech()}
+    private func controllerResult(){controller.finished(self);presentCallResult();drainSpeech()}
 }
 
 struct MapRead {

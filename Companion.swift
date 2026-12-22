@@ -89,6 +89,7 @@ extension Agent {
             try data.write(to:bookPath,options:.atomic)
             try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:bookPath.path)
             memoryError=""
+            controller.flock.share(book,from:self)
         } catch {memoryError="Couldn’t save changes to disk.";hint=memoryError}
     }
     func addFact(_ content:String,scope:String,kind:String){
@@ -180,18 +181,20 @@ extension Agent {
         history=String((history+"\nStopped when the provider allowance ran out. Check current state before resuming.").suffix(8000))
         if remember && !privateMode && !sensitive(work) {book.checkpoint=work;book.target=focus;saveBook()}
         event("Out of allowance");record("paused");saveRecent()
-        unread=true;controller.finished();showReply(answer)
+        unread=true;controller.finished(self);showReply(answer)
     }
     /// Words the model judged were said to someone else. Go back to listening without a reply.
     func overheard(){
         outcome="";answer="";unread=false;caption="Listening"
         let line="\nUser: "+question
         if history.hasSuffix(line) {history.removeLast(line.count)}
-        saveRecent();controller.finished();drainSpeech()
+        saveRecent();controller.finished(self);drainSpeech()
     }
     func clearCheckpoint(){
+        // Another Flick's paused task is not this one's to forget.
+        let own=book.checkpoint==checkpoint || !controller.flock.several
         paused=false;checkpoint="";shelf=""
-        if !privateMode {book.checkpoint="";book.target="";saveBook()}
+        if !privateMode && own {book.checkpoint="";book.target="";saveBook()}
     }
     func nextDraft(){
         guard !busy,draft.isEmpty,!queue.isEmpty else{return}
@@ -241,6 +244,7 @@ extension Agent {
     func intercept(_ text:String)->Bool {
         lastLearned=nil
         if popupCommand(text) {draft="";return true}
+        if Agent.rowCommand(normalized(text)) != nil {draft="";return rowCommand(text)}
         if rememberLocally(text) {draft="";return true}
         let cmd=normalized(text)
         if ["resume task","resume","continue"].contains(cmd) && paused {
@@ -249,7 +253,7 @@ extension Agent {
         if let r=text.range(of:#"(?i)^(?:please )?save (?:a )?shortcut (?:called )?(.+?) (?:to|for) "#,options:.regularExpression) {
             let name=String(text[r]).replacingOccurrences(of:#"(?i)^(?:please )?save (?:a )?shortcut (?:called )?| (?:to|for) $"#,with:"",options:.regularExpression)
             let ok=saveRoutine(name,String(text[r.upperBound...]).trimmingCharacters(in:.punctuationCharacters),"Everywhere")
-            answer=memoryError.isEmpty ? memoryNotice:memoryError;outcome=ok ? "verified":"blocked";draft="";question=text;controller.finished();if !ok {showReply(answer)};return true
+            answer=memoryError.isEmpty ? memoryNotice:memoryError;outcome=ok ? "verified":"blocked";draft="";question=text;controller.finished(self);if !ok {showReply(answer)};return true
         }
         return false
     }
@@ -307,6 +311,7 @@ extension Agent {
         let intent=Intent.read(cmd)
         if mode=="Dictating" && (Agent.endTyping(cmd) || [.stop,.pause,.mute,.hangup,.discard].contains(intent)) {cancelPreview()}
         if cmd=="stop everything" {controller.stopAll();return}
+        if mode=="Talk",rowCommand(text) {return}
         if intent == .stop {clearCallContext();voiceBacklog=[];cancelPhrase();held="";mode="Talk";hush();if busy || quickRunning {controller.stop()} else if paused {clearCheckpoint()};return}
         if intent == .hangup {stopVoice();return}
         if intent == .mute {toggleMute();return}

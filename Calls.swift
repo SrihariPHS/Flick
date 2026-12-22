@@ -31,7 +31,7 @@ extension Agent {
         get {defaults.object(forKey:"voiceUnmute") as? Bool ?? true}
         set {
             objectWillChange.send();defaults.set(newValue,forKey:"voiceUnmute")
-            if conversation && muted {if newValue {startListening()} else {disconnectMic()}}
+            if conversation && muted && !parked {if newValue {startListening()} else {disconnectMic()}}
         }
     }
     /// Beta. macOS removes this Mac's own sound from the microphone and lowers it while you talk.
@@ -40,7 +40,7 @@ extension Agent {
         set {
             guard newValue != videoMode else{return}
             objectWillChange.send();defaults.set(newValue,forKey:"videoMode")
-            if conversation && (listening || preparing) {disconnectMic(keepDraft:true);startListening()}
+            if conversation && !parked && (listening || preparing) {disconnectMic(keepDraft:true);startListening()}
         }
     }
     /// True while speech should count as meant for Flick.
@@ -134,7 +134,7 @@ extension Agent {
     private func settleMemory(_ asked:String,_ said:String)->Bool {
         let reply=memoryError.isEmpty ? said:memoryError
         // A task in progress keeps its own goal and result.
-        if !busy && !quickRunning {question=asked;answer=reply;outcome=memoryError.isEmpty ? "verified":"blocked";unread=true;controller.finished()}
+        if !busy && !quickRunning {question=asked;answer=reply;outcome=memoryError.isEmpty ? "verified":"blocked";unread=true;controller.finished(self)}
         if conversation {showReply(reply)} else {hint=reply}
         return true
     }

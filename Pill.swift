@@ -11,6 +11,8 @@ extension Agent {
     static let pausedNote="Paused. Resume will check the current state before continuing."
     static let hiddenReply="Open Flick to read the reply"
     var working:Bool {busy || quickRunning}
+    /// Another Flick has the screen. This one starts by itself when it is free. The bridge says so in these words.
+    var queued:Bool {busy && status=="Waiting for the screen"}
     /// Something is going on, so typing opens a row beneath it instead of being the pill itself.
     var underway:Bool {working || conversation || paused || !accessMessage.isEmpty}
     var typing:Bool {accessMessage.isEmpty && (!underway || inline)}
@@ -35,13 +37,13 @@ extension Agent {
             if let field=liveField {return "Typing in "+field.name}
             if mode=="Dictating" {return "Dictating"}
             if mode=="Listen only" {return "Say “go” when ready"}
-            if working {return muted ? "Working · muted":"Working…"}
+            if working {return queued ? "Waiting its turn":muted ? "Working · muted":"Working…"}
             if muted {return "Muted"}
             if !replyText.isEmpty && outcome=="ask" {return "Your turn"}
             if !replyText.isEmpty && needsHelp {return "Needs attention"}
             return "Listening"
         }
-        if working {return "Working…"}
+        if working {return queued ? "Waiting its turn":"Working…"}
         if failed || ["blocked","retry","error"].contains(outcome) {return "Needs attention"}
         switch outcome {
         case "ask":return "Your turn"
@@ -55,6 +57,7 @@ extension Agent {
     var pillNote:String {
         if !added.isEmpty {return added}
         if !accessMessage.isEmpty || paused || mode != "Talk" {return ""}
+        if queued {return "Another Flick is using the screen"}
         if conversation {return working || muted ? "":caption=="Listening" ? "":caption}
         return working ? "":asked
     }
@@ -100,6 +103,7 @@ enum Pill {
     static let row:CGFloat=48
     static let margin:CGFloat=16
     static let radius:CGFloat=24
+    static let gap:CGFloat=8
     static let window:CGFloat=width+margin*2
     /// Secondary words. The system's own secondary is too faint to read on dark glass.
     static let quiet=Color.primary.opacity(0.66)
@@ -223,15 +227,18 @@ struct Activity:View {
     @State private var over=false
     @State private var dropping=false
     @State private var replyHeight:CGFloat=0
-    private var signal:Color {scheme == .dark ? .mint:Color(red:0,green:0.42,blue:0.39)}
-    var showsHeader:Bool {a.underway || (!a.reply.isEmpty && !a.brief)}
-    var showsReply:Bool {a.accessMessage.isEmpty && !a.reply.isEmpty && !a.brief && !a.folded}
+    private var signal:Color {a.signal(scheme)}
+    var showsHeader:Bool {Self.header(a)}
+    var showsReply:Bool {Self.reply(a)}
+    static func header(_ a:Agent)->Bool {a.underway || (!a.reply.isEmpty && !a.brief)}
+    static func reply(_ a:Agent)->Bool {a.accessMessage.isEmpty && !a.reply.isEmpty && !a.brief && !a.folded}
+    static func chips(_ a:Agent)->Bool {a.hasContext || !a.pinned.isEmpty || a.backgroundNext || !a.hint.isEmpty || a.lastLearned != nil}
     /// The confirmation gives way to the field as soon as you go to use it.
     private var confirming:Bool {a.brief && a.draft.isEmpty && !(writing && a.pillKey)}
     private var replyLimit:CGFloat {min(420,max(160,((controller.pill.screen ?? NSScreen.main)?.visibleFrame.height ?? 900)*0.4))}
-    private var chips:Bool {a.hasContext || !a.pinned.isEmpty || a.backgroundNext || !a.hint.isEmpty || a.lastLearned != nil}
+    private var chips:Bool {Self.chips(a)}
     /// Only these change the pill's shape. Progress isn't one of them.
-    private var shape:[Bool] {[showsHeader,showsReply,!a.accessMessage.isEmpty,a.typing,chips,a.showSteps && a.working,a.mode=="Listen only"]}
+    static func shape(_ a:Agent)->[Bool] {[header(a),reply(a),!a.accessMessage.isEmpty,a.typing,chips(a),a.showSteps && a.working,a.mode=="Listen only"]}
 
     var body:some View {
         VStack(alignment:.leading,spacing:0){
@@ -249,7 +256,6 @@ struct Activity:View {
         .frame(width:Pill.width,alignment:.topLeading)
         .fixedSize(horizontal:false,vertical:true)
         .foregroundStyle(.primary)
-        .flickSurface(Pill.radius)
         .overlay{
             RoundedRectangle(cornerRadius:Pill.radius,style:.continuous).strokeBorder(signal,lineWidth:1.5).opacity(dropping ? 1:0).allowsHitTesting(false)
         }
@@ -260,20 +266,12 @@ struct Activity:View {
         .onGeometryChange(for:CGFloat.self){$0.size.height} action:{controller.sizeActivity($0)}
         .onHover{inside in
             withAnimation(.easeOut(duration:0.16)){over=inside}
-            controller.hovering=inside;controller.syncEscape()
         }
         .dropDestination(for:URL.self){urls,_ in
             guard let url=urls.first(where:{$0.isFileURL}),!a.pending else{return false}
             a.attach(url);if a.underway {a.inline=true};return true
         } isTargeted:{on in withAnimation(.easeOut(duration:0.12)){dropping=on}}
-        .shadow(color:.black.opacity(0.12),radius:7,y:3)
-        .animation(reduce ? nil:.spring(duration:0.28,bounce:0.06),value:shape)
-        .scaleEffect(a.pillVisible || reduce ? 1:0.9,anchor:.top)
-        .offset(y:a.pillVisible || reduce ? 0:-10).opacity(a.pillVisible ? 1:0)
-        .animation(reduce ? .easeOut(duration:0.12):.spring(duration:0.3,bounce:0.1),value:a.pillVisible)
-        .padding(.top,Pill.margin)
-        .frame(width:Pill.window)
-        .frame(maxHeight:.infinity,alignment:.top)
+        .animation(reduce ? nil:.spring(duration:0.28,bounce:0.06),value:Self.shape(a))
         .onChange(of:a.ticket){_,_ in writing=false;DispatchQueue.main.async{writing=true}}
         .onChange(of:a.draft.isEmpty){_,empty in
             // Warm the model and tools while the request is still being written.
@@ -285,7 +283,7 @@ struct Activity:View {
 
     private var header:some View {
         HStack(spacing:10){
-            indicator.frame(width:24,height:24)
+            Color.clear.frame(width:24,height:24) // the mark, which the capsule draws
             VStack(alignment:.leading,spacing:1){
                 Text(a.pillTitle).font(.system(size:14,weight:.semibold)).lineLimit(1)
                     .contentTransition(.opacity).animation(.easeOut(duration:0.15),value:a.pillTitle)
@@ -302,7 +300,7 @@ struct Activity:View {
         .padding(.leading,14).padding(.trailing,controlsWidth+(a.conversation ? 18:12))
         .frame(height:Pill.row)
         .background(PillHandle(label:a.accessMessage.isEmpty ? "Type to Flick":""){if a.accessMessage.isEmpty {controller.beginInline()}})
-        .overlay(alignment:.trailing){controls.padding(.trailing,8)}
+        .overlay(alignment:.trailing){controls.padding(.trailing,a.conversation ? 8+CallKeys.width+4:8)}
     }
     /// The label is told how much room the controls take, so it never moves them.
     private var controlsWidth:CGFloat {
@@ -329,33 +327,8 @@ struct Activity:View {
             if a.working {
                 Button {controller.stop()} label:{Image(systemName:"stop.fill")}.buttonStyle(PillKey()).help(a.conversation ? "Stop the task and stay on the call":"Stop").accessibilityLabel("Stop task")
             }
-            if a.conversation {
-                Button {a.toggleMute()} label:{
-                    Image(systemName:a.muted ? "mic.slash.fill":"mic.fill").foregroundStyle(a.muted ? Color.black:Color.primary)
-                }.buttonStyle(PillKey(fill:a.muted ? .orange:.primary.opacity(0.1)))
-                    .help(a.muted ? (a.voiceUnmute ? "Unmute, or say “unmute”":"Unmute"):"Mute, or say “mute”").accessibilityLabel(a.muted ? "Unmute":"Mute")
-                Button {a.stopVoice()} label:{Image(systemName:"phone.down.fill").foregroundStyle(.white)}
-                    .buttonStyle(PillKey(fill:.red,width:40)).help(a.working ? "End call · the task continues":"End call").accessibilityLabel("End call")
-            }
         }
     }
-    @ViewBuilder private var indicator:some View {
-        if a.working && a.accessMessage.isEmpty {
-            Working(tint:signal,still:reduce).accessibilityHidden(true)
-        } else if a.conversation && a.accessMessage.isEmpty && !a.paused {
-            HStack(spacing:2.5){
-                ForEach(0..<5){i in
-                    Capsule().fill(a.muted ? AnyShapeStyle(.secondary):AnyShapeStyle(signal))
-                        .frame(width:2.5,height:a.muted ? 3:reduce ? 12:4+min(1,a.level)*[8,14,18,13,8][i])
-                }
-            }.animation(reduce ? nil:.linear(duration:0.075),value:a.level).accessibilityHidden(true)
-        } else {
-            Image(systemName:a.pillMark).font(.system(size:16,weight:.semibold))
-                .foregroundStyle(a.accessMessage.isEmpty && (a.needsHelp || a.spent) ? Color.orange:a.outcome=="stopped" ? Color.secondary:signal)
-                .contentTransition(.symbolEffect(.replace)).accessibilityHidden(true)
-        }
-    }
-
     // MARK: What needs reading
 
     private var approval:some View {
@@ -471,8 +444,8 @@ struct Activity:View {
                 Button {controller.talk()} label:{Image(systemName:"mic.fill")}.buttonStyle(PillKey()).disabled(!a.ready)
                     .help("Talk hands-free · ⌘.").accessibilityLabel("Talk hands-free")
             }
-            Button {controller.close()} label:{Image(systemName:"xmark")}.buttonStyle(PillKey())
-                .help(a.underway ? "Close typing · your draft is kept":"Close · your draft is kept").accessibilityLabel(a.underway ? "Close typing":"Close Flick")
+            Button {controller.dismiss()} label:{Image(systemName:"xmark")}.buttonStyle(PillKey())
+                .help(a.underway ? "Close typing · your draft is kept":controller.flock.several ? "Close this Flick":"Close · your draft is kept").accessibilityLabel(a.underway ? "Close typing":"Close Flick")
         }.padding(8).frame(minHeight:Pill.row)
         .background(PillHandle(){controller.beginInline()})
     }
@@ -560,6 +533,14 @@ enum PillMenu {
         }}
         if a.working {menu.add("Show steps","list.bullet",on:a.showSteps){a.showSteps.toggle()}}
         menu.add("New chat","square.and.pencil",key:"n",enabled:!a.busy){controller.newChat()}
+        let flock=controller.flock
+        menu.add("New Flick","plus.circle",key:"t",enabled:!flock.full){controller.addFlick()}
+        if flock.several {
+            menu.sub("Flicks","rectangle.3.group"){list in
+                for (i,f) in flock.all.enumerated() {list.add(f===a ? "Flick \(i+1) · open":f.parkedTitle,key:String(i+1),on:f===a){controller.turn(to:f)}}
+                list.addItem(.separator());list.add("Close this Flick"){controller.closeFlick(a)}
+            }
+        }
         let past=a.privateMode ? []:Array(a.book.entries.prefix(10))
         if !past.isEmpty {
             menu.sub("Recent","clock"){list in
@@ -609,7 +590,11 @@ extension Controller {
     func closeInline(){
         a.backgroundNext=false;a.inline=false;pill.giveBackKeys()
     }
-    /// The ×, and Escape. Over a call or a task it closes the typing row and nothing else.
+    /// The ×. With several Flicks it takes this one out of the row, and one you used before comes back.
+    func dismiss(){
+        if flock.several && !a.underway && a.accessMessage.isEmpty {closeFlick(a)} else {close()}
+    }
+    /// Escape. Over a call or a task it closes the typing row and nothing else.
     func close(){
         if a.underway && a.inline && a.accessMessage.isEmpty {closeInline()} else {hide()}
     }
@@ -639,16 +624,18 @@ extension Controller {
         let area=screen.visibleFrame
         let key="pillPosition."+String((screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0)
         if reset {defaults.removeObject(forKey:key)}
-        var frame=pill.logical
+        // Your place is where the open pill goes. Others line up from there.
+        var frame=pill.slot
         if !save {
             let d=defaults.array(forKey:key) as? [Double] ?? []
             frame.origin=NSPoint(x:round(area.midX-frame.width/2)+(d.count==2 ? d[0]:0),
                                  y:area.maxY-frame.height+(d.count==2 ? d[1]:0))
         }
-        let next=pill.resting(frame,in:area,snap:save)
-        pill.anchor=NSPoint(x:next.minX,y:next.maxY)
+        let next=pill.resting(pill.row(frame),in:area,snap:save),place=NSRect(x:next.maxX-Pill.window,y:next.minY,width:Pill.window,height:next.height)
+        pill.anchor=NSPoint(x:place.minX,y:place.maxY)
         pill.settle(pill.actual(next),animate:(save || reset) && pill.isVisible)
-        if save {defaults.set([next.midX-area.midX,next.maxY-area.maxY],forKey:key)}
+        pill.placePlus()
+        if save {defaults.set([place.midX-area.midX,place.maxY-area.maxY],forKey:key)}
     }
     /// Puts the pill on screen without taking the keyboard from the app you're in.
     func presentActivity(){
@@ -679,9 +666,11 @@ extension Controller {
     }
     /// Notices a call or task beginning. Progress inside one never brings a hidden pill back.
     func track(){
-        let active=a.working || a.conversation
-        if a.busy && !wasBusy {a.started=Date()}
-        if active && !wasActive {presentActivity()}
-        wasBusy=a.busy;wasActive=active
+        for f in flock.all {
+            let active=f.working || f.conversation
+            if f.busy && !f.wasBusy {f.started=Date()}
+            if active && !f.wasActive {presentActivity()}
+            f.wasBusy=f.busy;f.wasActive=active
+        }
     }
 }
