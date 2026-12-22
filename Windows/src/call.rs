@@ -16,6 +16,7 @@ pub enum Heard {
     EndCall,
     Stop,
     Pause,
+    MoveBehind,
     Resume,
     Repeat,
     Status,
@@ -110,6 +111,7 @@ pub fn decide(g: &Gate, p: &Phrase) -> Heard {
         "mute" | "mute yourself" => return Heard::Mute,
         "hang up" | "end call" | "end the call" | "goodbye" => return Heard::EndCall,
         "stop" | "stop that" | "cancel" | "never mind" if g.busy => return Heard::Stop,
+        _ if g.busy && crate::shortcuts::move_behind(&cmd) => return Heard::MoveBehind,
         "pause" | "pause that" if g.busy => return Heard::Pause,
         "resume" | "continue" | "carry on" if g.paused && !g.busy => return Heard::Resume,
         "are you still working" | "are you still working on it" | "did you stop or are you continuing"
@@ -231,6 +233,8 @@ mod tests {
         assert_eq!(decide(&busy,&said(7,"Are you still working?")),Heard::Status);
         assert_eq!(decide(&busy,&said(7,"Continue with the new file")),Heard::Request("Continue with the new file".into()));
         assert_eq!(decide(&busy, &said(7, "pause")), Heard::Pause);
+        assert_eq!(decide(&busy, &said(7, "Hey Flick, continue in the background please.")), Heard::MoveBehind);
+        assert_eq!(decide(&busy, &said(7, "Type continue in the background")), Heard::Request("Type continue in the background".into()));
         let paused = Gate { paused: true, ..live() };
         assert_eq!(decide(&paused, &said(7, "resume")), Heard::Resume);
         assert_eq!(decide(&idle, &said(7, "Flick, mute.")), Heard::Mute);
