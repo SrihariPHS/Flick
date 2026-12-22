@@ -357,6 +357,11 @@ func snapshot(_ pid: pid_t, all: Bool = false, everyRow: Bool = false) -> Snapsh
     if transient == nil, windows.isEmpty, let focused = attr(app, kAXFocusedUIElementAttribute) {
         walk(focused as! AXUIElement, depth: 0, cell: "")
     }
+    if transient == nil, let open = children(app).first(where: { role($0) == "AXMenu" }) {
+        note("# open menu (choose from it or press escape before using the window)")
+        view = .null
+        walk(open, depth: 0, cell: "")
+    }
     if windows.isEmpty && snap.lines.isEmpty { note("(no windows)") }
     lastIds[pid] = current
     nextId[pid] = counter
@@ -630,6 +635,7 @@ func typeText(_ string: String, _ pid: pid_t) throws {
         return
     }
     guard let focused = focusedEl else { return typeKeys(string, pid) }
+    takeWholeName(focused, string)
     let r = role(focused)
     var settable = DarwinBoolean(false)
     let axOK = textRoles.contains(r)
@@ -695,15 +701,15 @@ let slPostToPid: EventPostToPidFn? = dlsym(skyLight, "SLEventPostToPid").map { u
 
 /// A background click: hover, press, release, addressed to the app's window with its window-local point
 /// (through the window server, as a real click is), so views that hit-test by window location get it.
-func clickAt(_ point: CGPoint, _ pid: pid_t, count: Int = 1) {
+func clickAt(_ point: CGPoint, _ pid: pid_t, count: Int = 1, right: Bool = false) {
     let src = CGEventSource(stateID: .privateState)
     let window = windowAt(point, pid)
     let origin = window.flatMap { windowFrame($0)?.origin }
-    let types: [CGEventType] = [.mouseMoved] + Array(repeating: [CGEventType.leftMouseDown, .leftMouseUp], count: max(1, count)).flatMap { $0 }
+    let types: [CGEventType] = [.mouseMoved] + Array(repeating: right ? [CGEventType.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp], count: max(1, count)).flatMap { $0 }
     var n = 0
     for type in types {
-        guard let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: point, mouseButton: .left) else { continue }
-        if type == .leftMouseDown { n += 1 }
+        guard let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: point, mouseButton: right ? .right : .left) else { continue }
+        if type == .leftMouseDown || type == .rightMouseDown { n += 1 }
         e.setIntegerValueField(.mouseEventClickState, value: Int64(max(1, n)))
         if let window {
             e.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window))
@@ -773,7 +779,7 @@ var skipReturn = false
 /// A click where no accessibility action exists, without taking the front: a mouse click sent to the app's
 /// window. Only when the app is already in front (the agent asked with {focus:true}) is it clicked like a
 /// real mouse, pointer put back. (No keyboard fallback: Space opens Quick Look in Finder.)
-func mouseClick(_ point: CGPoint, _ app: NSRunningApplication, element: AXUIElement? = nil) {
+func mouseClick(_ point: CGPoint, _ app: NSRunningApplication, element: AXUIElement? = nil, count: Int = 1, right: Bool = false) {
     let pid = app.processIdentifier
     // Focus moving to the clicked element is not a reaction: compare without focus marks.
     func look() -> [String] { snapshot(pid).keys.map { $0.components(separatedBy: " *focused")[0] } }
@@ -786,7 +792,7 @@ func mouseClick(_ point: CGPoint, _ app: NSRunningApplication, element: AXUIElem
         }
         return false
     }
-    clickAt(point, pid)
+    clickAt(point, pid, count: count, right: right)
     if reacted() { return }
     // In front (the agent asked with {focus:true}): a real click, once the app's window is on top there.
     if isFront(pid) {
@@ -801,8 +807,11 @@ func mouseClick(_ point: CGPoint, _ app: NSRunningApplication, element: AXUIElem
     }
     let saved = CGEvent(source: nil)?.location
     // Like a hand: move there, press, release (SwiftUI wants the hover and a real press duration).
-    for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
-        CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?.post(tap: .cghidEventTap)
+    let presses: [CGEventType] = right ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp]
+    for (i, type) in ([.mouseMoved] + Array(repeating: presses, count: max(1, count)).flatMap { $0 }).enumerated() {
+        let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: right ? .right : .left)
+        e?.setIntegerValueField(.mouseEventClickState, value: Int64(max(1, (i + 1) / 2)))
+        e?.post(tap: .cghidEventTap)
         Thread.sleep(forTimeInterval: 0.04)
     }
     Thread.sleep(forTimeInterval: 0.15)  // the app checks the pointer is still there when it handles the release
@@ -852,7 +861,14 @@ func target(_ id: Any?, _ pid: pid_t) throws -> Target {
         // Prefer controls over text that merely mentions the label (a note titled "New Note" vs the New Note button).
         func control(_ l: String) -> Bool { let r = l.split(separator: " ").dropFirst().first.map(String.init) ?? ""; return actionable.contains(r.components(separatedBy: "[").first ?? r) && !r.hasPrefix("Row") && !r.hasPrefix("Cell") }
         let candidates = snap.lines.filter { $0.contains(quoted) && !$0.hasPrefix("#") }
-        let hit = candidates.first(where: control) ?? candidates.first
+        func renamed() -> String? {
+            for names in sameName where names.contains(key.lowercased()) {
+                let found = snap.lines.filter { l in !l.hasPrefix("#") && control(l) && names.contains((l.components(separatedBy: "\"").dropFirst().first ?? "").lowercased()) }
+                if found.count == 1 { return found[0] }
+            }
+            return nil
+        }
+        let hit = candidates.first(where: control) ?? candidates.first ?? renamed()
             ?? snap.lines.first { $0.lowercased().contains(key.lowercased()) && !$0.hasPrefix("#") }
         if let hit, let sp = hit.firstIndex(of: " "), let t = snap.targets[String(hit[..<sp])] { return t }
         throw CUError("nothing labelled \"\(key)\": call state")
@@ -1032,6 +1048,138 @@ func selectRow(_ element: AXUIElement) -> Bool {
     return false
 }
 
+/// Perform an action. "Cannot complete" means the app took it and is now busy inside it (an open menu or a
+/// modal dialog does exactly this), so it counts as done: repeating it would press twice and close the menu.
+func perform(_ e: AXUIElement, _ action: String) -> Bool {
+    let r = AXUIElementPerformAction(e, action as CFString)
+    return r == .success || r == .cannotComplete
+}
+
+func actionNames(_ e: AXUIElement) -> [String] {
+    var names: CFArray?
+    AXUIElementCopyActionNames(e, &names)
+    return (names as? [String]) ?? []
+}
+
+func settled(within seconds: Double, _ ok: () -> Bool) -> Bool {
+    let stop = CACurrentMediaTime() + seconds
+    repeat { if ok() { return true }; Thread.sleep(forTimeInterval: 0.02) } while CACurrentMediaTime() < stop
+    return false
+}
+
+/// A double click or a right click. Where the app offers "open" or "show menu" itself, that is used: it needs no pointer.
+func pressOnce(_ target: Target, _ app: NSRunningApplication, right: Bool) throws {
+    switch target {
+    case .point(let p): mouseClick(p, app, count: right ? 1 : 2, right: right)
+    case .element(let e):
+        if actionNames(e).contains(right ? kAXShowMenuAction : "AXOpen"), perform(e, right ? kAXShowMenuAction : "AXOpen") { return }
+        if actionNames(e).contains("AXScrollToVisible") { _ = perform(e, "AXScrollToVisible") }
+        guard let f = frame(e), f.width > 0, f.height > 0 else { throw CUError("cannot locate that control") }
+        mouseClick(CGPoint(x: f.midX, y: f.midY), app, element: e, count: right ? 1 : 2, right: right)
+    }
+}
+
+/// Open a pop-up and press the option with this title. A missing option is an error that lists the real ones.
+func choose(_ e: AXUIElement, _ title: String, _ pid: pid_t) throws {
+    let q = title.lowercased()
+    if text(attr(e, kAXValueAttribute)).lowercased() == q { return }
+    guard perform(e, kAXPressAction) || perform(e, kAXShowMenuAction) else { throw CUError("the pop-up did not open") }
+    let app = AXUIElementCreateApplication(pid)
+    func menu() -> AXUIElement? { (children(e) + children(app)).first { role($0) == "AXMenu" } }
+    func called(_ item: AXUIElement) -> String {
+        [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].lazy.compactMap { attr(item, $0) as? String }.first { !$0.isEmpty } ?? ""
+    }
+    // Web pages list the options directly under the pop-up, native menus inside a menu; names can arrive late.
+    var items: [AXUIElement] = [], titles: [String] = [], since = CACurrentMediaTime()
+    func wanted() -> Int? { let low = titles.map { $0.lowercased() }; return low.firstIndex(of: q) ?? low.firstIndex { $0.hasPrefix(q) } }
+    _ = settled(within: 1.2) {
+        for list in [menu().map(children) ?? [], children(e).filter { role($0) == "AXMenuItem" }] {
+            let names = list.map(called)
+            guard names.contains(where: { !$0.isEmpty }) else { continue }
+            if names != titles { since = CACurrentMediaTime() }
+            items = list; titles = names
+            return wanted() != nil || CACurrentMediaTime() - since > 0.3
+        }
+        return false
+    }
+    guard let i = wanted() else {
+        if let m = menu() { _ = perform(m, kAXCancelAction) }
+        throw CUError(items.isEmpty ? "its menu has no readable options: click it, then read again"
+            : "no option \"\(clip(title, 60))\"; options: " + titles.filter { !$0.isEmpty }.prefix(40).joined(separator: ", "))
+    }
+    guard perform(items[i], kAXPressAction) else { throw CUError("the option did not press") }
+    _ = settled(within: 0.5) { menu() == nil && text(attr(e, kAXValueAttribute)).lowercased() == titles[i].lowercased() }
+}
+
+func setSwitch(_ e: AXUIElement, _ value: Any) throws {
+    let on = ["1", "true", "on", "yes", "checked", "selected"].contains("\(value)".lowercased())
+    let now = { text(attr(e, kAXValueAttribute)) == "1" }
+    if now() == on { return }
+    guard perform(e, kAXPressAction) else { throw CUError("could not press it") }
+    if !settled(within: 0.4, { now() == on }) { throw CUError("pressed, but it is still \(on ? "off" : "on")") }
+}
+
+/// A slider or stepper: set it, else step there, else press the track where the value sits.
+func setNumber(_ e: AXUIElement, _ value: Any, _ pid: pid_t) throws {
+    guard let want = (value as? NSNumber)?.doubleValue ?? (value as? String).flatMap({ Double($0.trimmingCharacters(in: CharacterSet(charactersIn: " %"))) }) else { throw CUError("this control needs a number") }
+    func bound(_ name: String, _ other: Double) -> Double { (attr(e, name) as? NSNumber)?.doubleValue ?? other }
+    let read = { (attr(e, kAXValueAttribute) as? NSNumber)?.doubleValue ?? (attr(e, kAXValueAttribute) as? String).flatMap(Double.init) ?? 0 }
+    let lo = bound(kAXMinValueAttribute, 0), hi = bound(kAXMaxValueAttribute, 1), slider = role(e) == "AXSlider"
+    let near = max((hi - lo) * 0.004, 1e-6)
+    if slider, want < lo || want > hi { throw CUError("range is \(lo)..\(hi)") }
+    if AXUIElementSetAttributeValue(e, kAXValueAttribute as CFString, want as CFNumber) == .success, settled(within: 0.3, { abs(read() - want) <= near }) { return }
+    func nudge() -> Double {
+        let was = read()
+        guard perform(e, was < want ? kAXIncrementAction : kAXDecrementAction) else { return 0 }
+        _ = settled(within: 0.3) { read() != was }
+        return abs(read() - was)
+    }
+    if abs(read() - want) > near {
+        let step = nudge(), left = step > 0 ? abs(read() - want) / step : .infinity
+        if left <= 100, abs(left - left.rounded()) < 0.02 { for _ in 0..<Int(left.rounded()) where nudge() == 0 { break } }
+    }
+    if abs(read() - want) <= near { return }
+    if slider, let f = frame(e), hi > lo {
+        let vertical = f.height > f.width, inset = min(f.width, f.height) / 2
+        var aim = want
+        for _ in 0..<4 {
+            let t = CGFloat((min(hi, max(lo, aim)) - lo) / (hi - lo)), start = read()
+            clickAt(vertical ? CGPoint(x: f.midX, y: f.maxY - inset - t * (f.height - 2 * inset)) : CGPoint(x: f.minX + inset + t * (f.width - 2 * inset), y: f.midY), pid)
+            syncEvents()
+            guard settled(within: 0.3, { read() != start }) else { break }
+            if abs(read() - want) <= near * 2 { return }
+            aim += want - read()
+        }
+    }
+    if abs(read() - want) > near * 2 { actNotes.append("note: the closest it went to \(want) is \(read())") }
+}
+
+/// Symbols on keys and buttons, and the names accessibility gives them.
+let sameName: [Set<String>] = [
+    ["×", "✕", "*", "x", "multiply", "multiply by", "times"], ["÷", "/", "divide", "divide by"],
+    ["−", "–", "-", "subtract", "minus"], ["+", "add", "plus"], ["=", "equals", "equal"],
+    ["%", "per cent", "percent", "percentage"], ["±", "+/-", "+/−", "⁺⁄₋", "change sign", "plus minus", "positive negative", "negate"],
+    ["(", "open bracket", "open parenthesis", "left parenthesis"], [")", "close bracket", "close parenthesis", "right parenthesis"],
+    [".", "decimal", "point", "decimal point", "decimal separator"], ["√", "square root"], ["c", "ac", "clear", "all clear"],
+    ["×", "✕", "x", "close"], ["…", "⋯", "•••", "more", "more options"], ["←", "‹", "back"], ["→", "›", "forward"],
+]
+
+/// A file's name opens with only the part before ".txt" selected. Typing "new.txt" there would give "new.txt.txt".
+func takeWholeName(_ f: AXUIElement, _ typed: String) {
+    guard textRoles.contains(role(f)), let now = attr(f, kAXValueAttribute) as? NSString, now.length < 256,
+          let picked = attr(f, kAXSelectedTextRangeAttribute), CFGetTypeID(picked) == AXValueGetTypeID() else { return }
+    var range = CFRange()
+    guard AXValueGetValue(picked as! AXValue, .cfRange, &range), range.location == 0, range.length > 0, range.length < now.length else { return }
+    let rest = now.substring(from: range.length), name = typed.trimmingCharacters(in: .newlines)
+    guard rest.hasPrefix("."), rest.count > 1, !rest.dropFirst().contains(where: { !$0.isLetter && !$0.isNumber }), !name.contains("\n") else { return }
+    if name.lowercased().hasSuffix(rest.lowercased()) {
+        var all = CFRange(location: 0, length: now.length)
+        AXUIElementSetAttributeValue(f, kAXSelectedTextRangeAttribute as CFString, AXValueCreate(.cfRange, &all)!)
+    } else if !(name as NSString).pathExtension.isEmpty {
+        actNotes.append("note: only the part before \"\(rest)\" was selected, so the name now ends in \"\(rest)\"")
+    }
+}
+
 /// What is drawn on a canvas never reaches the accessibility tree, so a drag is judged by its pixels.
 struct Picture { let window: CGWindowID, gray: [UInt8], width: Int, height: Int }
 var lastPicture: (Picture, at: CFTimeInterval)?
@@ -1141,7 +1289,9 @@ func runStep(_ step: [String: Any], _ app: NSRunningApplication) throws {
     defer { syncEvents() }
     if let path=step["drag"] as? [[Double]] {try dragPath(path,app);return}
     lastPicture=nil
-    if let id = step["click"] {
+    if let id = step["double_click"] ?? step["right_click"] {
+        try pressOnce(try target(id, pid), app, right: step["double_click"] == nil)
+    } else if let id = step["click"] {
         switch try target(id, pid) {
         case .point(let p): mouseClick(p, app)
         case .element(let e):
@@ -1152,7 +1302,7 @@ func runStep(_ step: [String: Any], _ app: NSRunningApplication) throws {
             AXUIElementCopyActionNames(e, &acts)
             let pressable = ((acts as? [String]) ?? [kAXPressAction]).contains(kAXPressAction)
             // A button that closes its own sheet or window is gone by the time the press returns: it worked.
-            let pressed = pressable && (AXUIElementPerformAction(e, kAXPressAction as CFString) == .success || attr(e, kAXRoleAttribute) == nil)
+            let pressed = pressable && (perform(e, kAXPressAction) || attr(e, kAXRoleAttribute) == nil)
             // Clicking a text field means putting the caret in it.
             if !pressed && textRoles.contains(role(e)),
                AXUIElementSetAttributeValue(e, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success { return }
@@ -1167,6 +1317,13 @@ func runStep(_ step: [String: Any], _ app: NSRunningApplication) throws {
     } else if let id = step["set"] {
         let e = try element(id, pid)
         if isSaveNameField(e), let path = step["value"] as? String, path.contains("/") { return try savePanelGo(e, path) }
+        let given = step["value"] ?? ""
+        switch role(e) {
+        case "AXPopUpButton", "AXMenuButton": return try choose(e, "\(given)", pid)
+        case "AXCheckBox", "AXRadioButton": return try setSwitch(e, given)
+        case "AXSlider", "AXIncrementor", "AXStepper": return try setNumber(e, given, pid)
+        default: break
+        }
         let v: CFTypeRef = (step["value"] as? NSNumber) ?? ((step["value"] as? String ?? "") as CFString)
         AXUIElementSetAttributeValue(e, kAXFocusedAttribute as CFString, kCFBooleanTrue)  // so a following Return goes here
         let r = AXUIElementSetAttributeValue(e, kAXValueAttribute as CFString, v)
@@ -1310,6 +1467,8 @@ func describe(_ steps: [[String: Any]], _ snap: Snapshot) -> String {
     let parts: [String] = steps.map { st in
         if st["drag"] != nil {return "drag"}
         if let id = st["click"] { return "click " + name(id) }
+        if let id = st["double_click"] { return "double-click " + name(id) }
+        if let id = st["right_click"] { return "right-click " + name(id) }
         if let id = st["set"] { return "set " + name(id) }
         if let id = st["replace"] { return "replace in " + name(id) }
         if let id = st["select"] { return "select in " + name(id) }
@@ -1943,7 +2102,7 @@ let tools: [[String: Any]] = [
      "inputSchema": ["type": "object", "required": ["app"], "properties": [
         "app": ["type": "string", "description": "name, bundle id or pid"], "find": ["type": "string", "description": "only lines containing this (case-insensitive; a|b for either)"],
         "menu": ["type": "string"], "ocr": ["type": "boolean"], "all": ["type": "boolean"]]]],
-    ["name": "act", "description": "Run steps on an app in order, in the background (the user keeps their mouse, keyboard and screen), then return `did:` plus only what changed on screen (+ new line, - gone line); that is your verification, so batch every step you can predict into one act. Steps: {drag:[[x,y],[x,y],...]} for continuous foreground selection, moving and drawing with screen points in one visible window, {click:id, label or [x,y]}, {set:id,value} (a search field also searches; a Save panel's name field takes a full path like /tmp/a/b.txt and goes there), {type:text} (inserted into the focused field), {key:\"cmd+s\"} (menu shortcuts run the menu item; return/escape press a dialog's default/cancel button), {replace:id,find,with} (edit text in place), {select:id,find} (select text, e.g. before a Format menu item), {menu:\"Format > Bold\"}, {scroll:id} (bring an (off-screen) element into view), {scroll:id,dy} (dy in points, + down), {wait:ms}, {move:[x,y]}, {size:[w,h]}, {quit:true}, {focus:true} (bring to front, only if a step truly needs it).",
+    ["name": "act", "description": "Run steps on an app in order, in the background (the user keeps their mouse, keyboard and screen), then return `did:` plus only what changed on screen (+ new line, - gone line); that is your verification, so batch every step you can predict into one act. Steps: {drag:[[x,y],[x,y],...]} for continuous foreground selection, moving and drawing with screen points in one visible window, {click:id, label or [x,y]}, {double_click:id or [x,y]} (opens a file or row), {right_click:id or [x,y]} (opens its context menu; click the item next), {set:id,value} (text; a pop-up menu takes the option's name, a checkbox true/false, a slider or stepper a number; a search field also searches; a Save panel's name field takes a full path like /tmp/a/b.txt and goes there), {type:text} (inserted into the focused field), {key:\"cmd+s\"} (menu shortcuts run the menu item; return/escape press a dialog's default/cancel button), {replace:id,find,with} (edit text in place), {select:id,find} (select text, e.g. before a Format menu item), {menu:\"Format > Bold\"}, {scroll:id} (bring an (off-screen) element into view), {scroll:id,dy} (dy in points, + down), {wait:ms}, {move:[x,y]}, {size:[w,h]}, {quit:true}, {focus:true} (bring to front, only if a step truly needs it).",
      "inputSchema": ["type": "object", "required": ["app", "steps"], "properties": [
         "app": ["type": "string"], "steps": ["type": "array", "items": ["type": "object"]], "return_state": ["type": "boolean"]]]],
     ["name": "screenshot", "description": "Picture of an app's front window (or the whole screen), returned as an image you can see. Image pixel (x,y) is screen point (origin.x+x, origin.y+y): click a spot with {click:[x,y]} in screen points. Prefer state: use this only for what state can't show (images, maps, canvases).",

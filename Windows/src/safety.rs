@@ -125,7 +125,8 @@ pub fn consequence(app: &str, steps: &[Value], seen: &Seen, points: &HashMap<Str
         {
             return Some("Drag to a consequential destination".into());
         }
-        match step.get("click") {
+        // A right click only opens a menu. The item chosen from it is judged on its own.
+        match step.get("click").or_else(|| step.get("double_click")) {
             Some(Value::Array(p)) if p.len() == 2 => {
                 let key = format!("{},{}", p[0].as_f64().unwrap_or(0.0) as i64, p[1].as_f64().unwrap_or(0.0) as i64);
                 if let Some((role, label)) = points.get(&key) {
@@ -141,6 +142,17 @@ pub fn consequence(app: &str, steps: &[Value], seen: &Seen, points: &HashMap<Str
                 }
             }
             _ => {}
+        }
+        // Choosing from a drop-down presses that option, as "Actions" > "Delete" would.
+        if let (Some(Value::String(id)), Some(Value::String(value))) = (step.get("set"), step.get("value")) {
+            let lower = id.to_lowercase();
+            let known: Vec<&String> = match seen.labels.get(id) {
+                Some((role, _)) => vec![role],
+                None => seen.labels.values().filter(|(_, l)| l.to_lowercase() == lower).map(|(r, _)| r).collect(),
+            };
+            if risky(value) && (known.is_empty() || known.iter().any(|r| *r == "ComboBox" || *r == "MenuButton" || *r == "SplitButton")) {
+                return Some(value.trim().to_string());
+            }
         }
         if let Some(Value::String(menu)) = step.get("menu") {
             let label = menu.rsplit('>').next().unwrap_or("").trim().to_string();
@@ -290,6 +302,19 @@ mod tests {
         let mut points = HashMap::new();
         points.insert("10,20".to_string(), ("Button".to_string(), "Delete".to_string()));
         assert_eq!(consequence("Files", &[json!({"click":[10,20]})], &s, &points, ""), Some("Delete".into()));
+    }
+
+    #[test]
+    fn a_double_click_and_a_drop_down_are_judged_like_a_click() {
+        let s = seen("# window \"Mail\" (app)\ne1 Button \"Send\"\ne2 ComboBox \"Action\"\ne3 Edit \"Subject\"");
+        let none = HashMap::new();
+        let ask = |step: Value| consequence("Mail", &[step], &s, &none, "");
+        assert_eq!(ask(json!({"double_click":"e1"})), Some("Send".into()));
+        assert_eq!(ask(json!({"right_click":"e1"})), None);
+        assert_eq!(ask(json!({"set":"e2","value":"Delete"})), Some("Delete".into()));
+        assert_eq!(ask(json!({"set":"Action","value":"Delete"})), Some("Delete".into()));
+        assert_eq!(ask(json!({"set":"e2","value":"Archive"})), None);
+        assert_eq!(ask(json!({"set":"e3","value":"Send me the report"})), None);
     }
 
     #[test]

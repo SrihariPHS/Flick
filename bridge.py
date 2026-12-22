@@ -16,7 +16,7 @@ def action_update(native,args):
     step=(args.get('steps') or [{}])[0]
     if native=='act':
         return next((label for key,label in (
-            ('click','Clicking a control'),('set','Editing a field'),('type','Typing'),
+            ('click','Clicking a control'),('double_click','Opening an item'),('right_click','Opening a menu'),('set','Editing a field'),('type','Typing'),
             ('scroll','Scrolling'),('key','Using a shortcut'),('menu','Using a menu'),
             ('selectRow','Selecting a row'),('wait','Waiting for the app'),
             ('move','Moving a window'),('size','Resizing a window')) if key in step),'Using controls')
@@ -392,7 +392,7 @@ def run():
                 native,args=call
                 if route and native=='act':args['quickRead']=True
                 step=(args.get('steps') or [{}])[0]
-                spot=step.get('click',step.get('set'))
+                spot=foreground.pressed(step) or step.get('set')
                 if isinstance(spot,list):emit(target=[spot[0]-14,spot[1]-14,28,28])
                 elif isinstance(spot,str) and live.TARGET.match(spot):
                     found=desktop.rpc('flick/where',dict(app=args['app'],id=spot)).get('text','').split()
@@ -783,7 +783,7 @@ def run():
                         # The user began speaking after this was requested.
                         lane.put_back(*pending_tool);access=None;pending_tool=None
                         continue
-                    labels=[('spot','the user pointed at') if s.get('click') in (request.get('points') or []) else desktop.seen.get(str(s.get('click'))) for s in pending_tool[1].get('steps') or [] if isinstance(s,dict)] if pending_tool[0]=='act' else []
+                    labels=[('spot','the user pointed at') if foreground.pressed(s) in (request.get('points') or []) else desktop.seen.get(str(foreground.pressed(s))) for s in pending_tool[1].get('steps') or [] if isinstance(s,dict)] if pending_tool[0]=='act' else []
                     if request.get('confirming'):
                         request.setdefault('approvedSteps',[]).append((*pending_tool,desktop.view))
                     result=desktop.invoke(*pending_tool)

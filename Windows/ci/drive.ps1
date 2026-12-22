@@ -562,6 +562,29 @@ Check (LogHas 'task finished: reported' 30) 'strokes that drew and one that drew
 Shot '07b-drawing'
 Stop-Process -Id $canvas.Id -Force -ErrorAction SilentlyContinue
 
+# ------------------------------------------------------------------ every kind of control, judged by what reached it
+$heard = Join-Path $env:TEMP 'flick-controls.json'; Remove-Item $heard -ErrorAction SilentlyContinue
+$panel = Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', (Join-Path $PSScriptRoot 'controls.ps1'), '-Log', $heard -PassThru
+$end = (Get-Date).AddSeconds(60)
+while ((Get-Date) -lt $end -and -not [In]::Shown('Flick Controls')) { Start-Sleep -Milliseconds 250 }
+Start-Sleep -Seconds 1
+Composer
+[In]::Type('controls fixture')
+Mark
+[In]::Chord([uint16[]]@(0x0D))
+for ($i = 0; $i -lt 3; $i++) { if (Hit 'pill' 'Allow' 3 $script:pressed) { Press 'pill' 'Allow' $script:pressed | Out-Null } }
+Check (LogHas 'task finished: reported' 40) 'the controls task finishes, and a missing option lists the real ones'
+Shot '07b2-controls'
+$got = if (Test-Path $heard) { Get-Content $heard -Raw | ConvertFrom-Json } else { $null }
+$results.Add("INFO the controls heard: $(if ($got) { $got | ConvertTo-Json -Compress })")
+Check ($got.size -eq 'Extra Large') 'a drop-down takes the option asked for'
+Check ($got.agree -eq $true) 'a checkbox is switched on'
+Check ($got.volume -eq 40) 'a slider goes to the number asked for'
+Check ($got.opened -eq 'beta.txt') 'a double click opens the item'
+Check ($got.key -eq 'multiply') 'the multiply key answers to its symbol'
+Check ($got.menu -eq 'Archive') 'a right click opens the menu and its item is chosen'
+Stop-Process -Id $panel.Id -Force -ErrorAction SilentlyContinue
+
 # ------------------------------------------------------------------ search, and a spent allowance
 Composer
 [In]::Type('look up a quiet walk')

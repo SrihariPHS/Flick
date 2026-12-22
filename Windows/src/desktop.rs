@@ -381,6 +381,17 @@ fn button(flags: MOUSE_EVENT_FLAGS, data: i32) -> INPUT {
 pub fn click_at(x: i32, y: i32) {
     send(&[mouse_to(x, y), button(MOUSEEVENTF_LEFTDOWN, 0), button(MOUSEEVENTF_LEFTUP, 0)]);
 }
+/// A double click opens what a single one only selects. A right click opens its menu.
+fn click_more(x: i32, y: i32, right: bool) {
+    if right {
+        send(&[mouse_to(x, y), button(MOUSEEVENTF_RIGHTDOWN, 0), button(MOUSEEVENTF_RIGHTUP, 0)]);
+        std::thread::sleep(Duration::from_millis(150)); // its menu opens
+    } else {
+        click_at(x, y);
+        std::thread::sleep(Duration::from_millis(40));
+        click_at(x, y);
+    }
+}
 fn wheel_at(x: i32, y: i32, dy: i32) {
     send(&[mouse_to(x, y), button(MOUSEEVENTF_WHEEL, -dy * 120 / 40)]);
 }
@@ -753,6 +764,25 @@ fn center(r: RECT) -> (i32, i32) {
     ((r.left + r.right) / 2, (r.top + r.bottom) / 2)
 }
 
+/// Symbols on keys and buttons, and the names Windows gives them. Calculator also spells out the digits.
+const SAME_NAME: &[&[&str]] = &[
+    &["×", "✕", "*", "x", "multiply", "multiply by", "times"], &["÷", "/", "divide", "divide by"],
+    &["−", "–", "-", "subtract", "minus"], &["+", "add", "plus"], &["=", "equals", "equal"],
+    &["%", "per cent", "percent", "percentage"], &["±", "+/-", "change sign", "positive negative", "negate"],
+    &["(", "open bracket", "open parenthesis", "left parenthesis"], &[")", "close bracket", "close parenthesis", "right parenthesis"],
+    &[".", "decimal", "point", "decimal point", "decimal separator"], &["√", "square root"], &["c", "ac", "clear", "all clear"],
+    &["×", "✕", "x", "close"], &["…", "⋯", "•••", "more", "more options"], &["←", "‹", "back"], &["→", "›", "forward"],
+    &["0", "zero"], &["1", "one"], &["2", "two"], &["3", "three"], &["4", "four"], &["5", "five"], &["6", "six"], &["7", "seven"], &["8", "eight"], &["9", "nine"],
+];
+
+/// The one control here whose name means the same as `want`, such as "Multiply by" for "×".
+fn same_name<'a>(names: impl Iterator<Item = &'a str> + Clone, want: &str) -> Option<usize> {
+    SAME_NAME.iter().filter(|group| group.contains(&want)).find_map(|group| {
+        let mut hits = names.clone().enumerate().filter(|(_, n)| group.contains(&n.to_lowercase().as_str()));
+        match (hits.next(), hits.next()) { (Some((i, _)), None) => Some(i), _ => None }
+    })
+}
+
 fn element<'a>(view: &'a View, target: &Value) -> Option<&'a Node> {
     match target {
         Value::String(s) => {
@@ -762,6 +792,10 @@ fn element<'a>(view: &'a View, target: &Value) -> Option<&'a Node> {
             let want = s.trim().to_lowercase();
             view.nodes.iter().find(|n| n.name.to_lowercase() == want && !n.flags.contains(&"disabled"))
                 .or_else(|| view.nodes.iter().find(|n| n.name.to_lowercase() == want))
+                .or_else(|| {
+                    let pressable: Vec<&Node> = view.nodes.iter().filter(|n| matches!(n.role, "Button" | "SplitButton" | "MenuItem" | "Hyperlink")).collect();
+                    same_name(pressable.iter().map(|n| n.name.as_str()), &want).map(|i| pressable[i])
+                })
                 .or_else(|| view.nodes.iter().find(|n| n.name.to_lowercase().starts_with(&want) && matches!(n.role, "Button" | "MenuItem" | "Hyperlink" | "TabItem" | "ListItem" | "SplitButton")))
         }
         _ => None,
@@ -809,6 +843,88 @@ fn press_node(n: &Node, background: bool) -> Result<String, String> {
         click_at(x, y);
         Ok(format!("clicked {} \"{}\"", n.role, n.name))
     }
+}
+
+fn as_text(v: &Value) -> String {
+    v.as_str().map(str::to_string).unwrap_or_else(|| if v.is_null() { String::new() } else { v.to_string() })
+}
+
+/// On, off, or neither.
+fn as_switch(v: &Value) -> Option<bool> {
+    match as_text(v).trim().to_lowercase().as_str() {
+        "true" | "on" | "yes" | "1" | "checked" => Some(true),
+        "false" | "off" | "no" | "0" | "unchecked" => Some(false),
+        _ => None,
+    }
+}
+
+/// Gives a control its value the way that kind of control takes one. None: it is a plain text field.
+unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value) -> Option<Result<String, String>> {
+    let said = |v: &str| Ok(format!("set {} \"{}\" to {}", n.role, n.name, clean(v, 60)));
+    if matches!(n.role, "CheckBox" | "RadioButton" | "Button") {
+        if let Some(p) = pattern::<IUIAutomationTogglePattern>(&n.el, UIA_TogglePatternId) {
+            let Some(on) = as_switch(value) else { return Some(Err(format!("{} \"{}\" takes true or false", n.role, n.name))) };
+            for _ in 0..3 {
+                if p.CurrentToggleState().is_ok_and(|s| (s == ToggleState_On) == on && s != ToggleState_Indeterminate) { return Some(said(if on { "on" } else { "off" })); }
+                if let Err(e) = p.Toggle() { return Some(Err(format!("couldn't switch \"{}\": {e}", n.name))); }
+                std::thread::sleep(Duration::from_millis(60));
+            }
+            return Some(Err(format!("pressed \"{}\", but it did not change", n.name)));
+        }
+        if let Some(p) = pattern::<IUIAutomationSelectionItemPattern>(&n.el, UIA_SelectionItemPatternId) {
+            return Some(match as_switch(value) {
+                Some(true) => p.Select().map_err(|e| format!("couldn't choose \"{}\": {e}", n.name)).and_then(|_| said("on")),
+                _ => Err("An option like this is turned off by choosing another one".into()),
+            });
+        }
+    }
+    if matches!(n.role, "Slider" | "Spinner") {
+        if let Some(p) = pattern::<IUIAutomationRangeValuePattern>(&n.el, UIA_RangeValuePatternId) {
+            let Ok(want) = as_text(value).trim().trim_end_matches('%').trim().parse::<f64>() else { return Some(Err(format!("{} \"{}\" takes a number", n.role, n.name))) };
+            let (lo, hi) = (p.CurrentMinimum().unwrap_or(f64::MIN), p.CurrentMaximum().unwrap_or(f64::MAX));
+            if want < lo || want > hi { return Some(Err(format!("\"{}\" goes from {lo} to {hi}", n.name))); }
+            return Some(p.SetValue(want).map_err(|e| format!("couldn't set \"{}\": {e}", n.name)).and_then(|_| said(&p.CurrentValue().unwrap_or(want).to_string())));
+        }
+    }
+    if n.role == "ComboBox" {
+        return choose(uia, w, n, &as_text(value));
+    }
+    None
+}
+
+/// Choose from a drop-down list by the option's name. A missing one is an error that lists what there is.
+unsafe fn choose(uia: &Uia, w: &Window, n: &Node, title: &str) -> Option<Result<String, String>> {
+    let want = title.trim().to_lowercase();
+    let list = pattern::<IUIAutomationExpandCollapsePattern>(&n.el, UIA_ExpandCollapsePatternId)?;
+    let _ = list.Expand();
+    let items = uia.a.CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::Win32::System::Variant::VARIANT::from(UIA_ListItemControlTypeId.0)).ok()?;
+    let mut names: Vec<String> = vec![];
+    let end = Instant::now() + Duration::from_millis(1200);
+    loop {
+        // The options hang under the box itself, or in a popup of its window.
+        let places = [Some(n.el.clone()), uia.a.ElementFromHandle(w.hwnd).ok()];
+        for place in places.into_iter().flatten() {
+            let Ok(found) = place.FindAll(TreeScope_Descendants, &items) else { continue };
+            let all: Vec<(String, IUIAutomationElement)> = (0..found.Length().unwrap_or(0)).filter_map(|i| found.GetElement(i).ok())
+                .map(|e| (e.CurrentName().map(|b| b.to_string()).unwrap_or_default(), e)).filter(|(s, _)| !s.is_empty()).collect();
+            let hit = all.iter().find(|(s, _)| s.to_lowercase() == want).or_else(|| all.iter().find(|(s, _)| !want.is_empty() && s.to_lowercase().starts_with(&want)));
+            if let Some((name, e)) = hit {
+                let ok = pattern::<IUIAutomationSelectionItemPattern>(e, UIA_SelectionItemPatternId).is_some_and(|p| p.Select().is_ok())
+                    || pattern::<IUIAutomationInvokePattern>(e, UIA_InvokePatternId).is_some_and(|p| p.Invoke().is_ok());
+                let _ = list.Collapse();
+                return Some(if ok { Ok(format!("set ComboBox \"{}\" to {}", n.name, clean(name, 60))) } else { Err(format!("couldn't choose \"{}\"", clean(name, 60))) });
+            }
+            if names.is_empty() { names = all.into_iter().map(|(s, _)| clean(&s, 40)).collect(); }
+            if !names.is_empty() { break; }
+        }
+        if !names.is_empty() || Instant::now() > end { break; }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    let _ = list.Collapse();
+    // A box you can also type into takes other text.
+    if pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId).is_some_and(|p| p.CurrentIsReadOnly().is_ok_and(|r| !r.as_bool())) { return None; }
+    names.truncate(40);
+    Some(Err(if names.is_empty() { format!("\"{}\" shows no options to read", n.name) } else { format!("\"{}\" has no option \"{}\"; options: {}", n.name, clean(title, 60), names.join(", ")) }))
 }
 
 fn menu_path(uia: &Uia, w: &Window, path: &str, labels: &mut Vec<(String, String)>) -> Result<String, String> {
@@ -912,9 +1028,32 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 labels.push((n.role.to_string(), n.name.clone()));
                 return press_node(n, background);
             }
+            if let Some((t, right)) = step.get("double_click").map(|t| (t, false)).or_else(|| step.get("right_click").map(|t| (t, true))) {
+                let how = if right { "right-clicked" } else { "double-clicked" };
+                let (x, y, what) = if let Value::Array(p) = t {
+                    let (x, y) = (p.first().and_then(|v| v.as_f64()).unwrap_or(0.0) as i32, p.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0) as i32);
+                    if let (false, Some(found)) = (right, uia.point(x, y)) { labels.push(found); }
+                    (x, y, format!("at {x},{y}"))
+                } else {
+                    let n = element(&ids, t).ok_or_else(|| format!("nothing labelled {t} in {}", w.app))?;
+                    if let Some(p) = pattern::<IUIAutomationScrollItemPattern>(&n.el, UIA_ScrollItemPatternId) { let _ = p.ScrollIntoView(); }
+                    let r = n.el.CurrentBoundingRectangle().unwrap_or(n.rect);
+                    if r.right <= r.left { return Err(format!("{} \"{}\" is not on screen. Scroll it into view first.", n.role, n.name)); }
+                    if !right { labels.push((n.role.to_string(), n.name.clone())); }
+                    let (x, y) = center(r);
+                    (x, y, format!("{} \"{}\"", n.role, n.name))
+                };
+                click_more(x, y, right);
+                return Ok(format!("{how} {what}"));
+            }
             if let Some(t) = step.get("set") {
                 let n = element(&ids, t).ok_or_else(|| format!("unknown id {t}"))?;
-                let value = step["value"].as_str().unwrap_or("");
+                if let Some(done) = set_value(uia, &w, n, &step["value"]) {
+                    labels.push((n.role.to_string(), n.name.clone()));
+                    return done;
+                }
+                let value = as_text(&step["value"]);
+                let value = value.as_str();
                 if let Some(p) = pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId) {
                     p.SetValue(&BSTR::from(value)).map_err(|e| format!("couldn't set {} \"{}\": {e}", n.role, n.name))?;
                     return Ok(format!("set {} \"{}\"", n.role, n.name));

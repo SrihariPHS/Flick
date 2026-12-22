@@ -238,6 +238,14 @@ impl<W: Write> Fake<W> {
             let right = drew.matches("the picture changed there").count() == 2 && blank.contains("drew nothing") && !blank.contains("changed there");
             return self.say(thread, turn, json!({"result": if right { "done" } else { "blocked" }, "reply": if right { "Drew two lines, then noticed the pen was away.".into() } else { format!("{drew} | {blank}") }, "quote": "", "goal": "draw"}));
         }
+        if request.contains("controls fixture") {
+            let steps = json!([{"set": "Size", "value": "Extra Large"}, {"set": "I agree", "value": true}, {"set": "Volume", "value": 40},
+                {"double_click": "beta.txt"}, {"click": "\u{d7}"}, {"right_click": "Report"}, {"menu": "Archive"}]);
+            let Some((ok, said)) = self.tool(thread, turn, "act", json!({"app": "Flick Controls", "steps": steps})) else { return interrupted(self) };
+            let Some((_, missing)) = self.tool(thread, turn, "act", json!({"app": "Flick Controls", "steps": [{"set": "Size", "value": "Huge"}]})) else { return interrupted(self) };
+            let right = ok && missing.contains("Medium");
+            return self.say(thread, turn, json!({"result": if right { "done" } else { "blocked" }, "reply": if right { "Used every control.".into() } else { format!("{said} | {missing}") }, "quote": "", "goal": "use the controls"}));
+        }
         if request.contains("allowance") {
             return self.notify("turn/completed", json!({"threadId": thread, "turn": {"id": turn, "status": "failed", "error": {"message": "Your workspace is out of credits."}}}));
         }

@@ -10,7 +10,7 @@ from collections import Counter, deque
 from foreground import portion
 import outcomes
 
-VERBS='app click drag when set type key menu row scroll wait look see say done gone ask hard skip'.split()
+VERBS='app click double right drag when set type key menu row scroll wait look see say done gone ask hard skip'.split()
 SHAPE=dict(type='object',additionalProperties=False,required=['do'],properties=dict(do=dict(type='array',items=dict(
     type='object',additionalProperties=False,required=['verb','on','text'],
     properties=dict(verb=dict(type='string',enum=VERBS),on=dict(type='string'),text=dict(type='string'))))))
@@ -25,9 +25,11 @@ RULES='''You are Flick, an autonomous Mac agent on a live call. You already cont
 verb    on / text
 app     text: open or switch to this app. Needed only to change app
 click   on: a control ID such as e12, or its label, or screen points "430,620"
+double  on: same as click. Opens a file, row or item that a single click only selects
+right   on: same as click. Opens its context menu. look, then click the item
 drag    on: "x,y;x,y;..." screen points along ONE continuous foreground path. Use see first to locate the canvas and tool. For Freeform use Selection tool before marquee selection or moving, Drawing tool for strokes. Close any open pen palette via Choose a drawing tool first. Flick measures whether each drag changed the picture and says so if one drew nothing. For a drawing, plan the whole picture first, then send many drags in one list and use see after a group of them, not after each. In Excalidraw click the checkbox "Keep selected tool active after drawing" if it reads 0, then key p is the pen, r rectangle, o ellipse, l line, a arrow, t text. Only the pen follows a path of many points. Every other tool joins the first point to the last, so a roof is two line drags or one pen path. Told to keep drawing until stopped, keep adding detail and never finish yourself.
 when    on: visible button ID to click ONLY if text matches a complete status label after preceding steps. Otherwise Flick replans.
-set     on: field ID, text: its new value. A search field also searches
+set     on: field ID, text: its new value. A search field also searches. A PopUpButton takes the option's exact name, a CheckBox true or false, a Slider or stepper a number. Never open a pop-up just to choose from it
 type    text: typed into the focused field
 key     text: such as cmd+s or return
 menu    text: such as File > Save. Window > Title brings that open window forward
@@ -114,7 +116,9 @@ def command(item):
     if verb in ('key','menu'):
         value=(text or on).strip()
         return ('step',{verb:value.replace(' ','') if verb=='key' else value}) if value else None
-    if verb=='click':return ('step',dict(click=target_of(on or text.strip()))) if on or text.strip() else None
+    if verb in ('click','double','right'):
+        key='click' if verb=='click' else verb+'_click'
+        return ('step',{key:target_of(on or text.strip())}) if on or text.strip() else None
     if verb=='drag':
         path=[target_of(x) for x in on.split(';')]
         if 2<=len(path)<=128 and all(isinstance(p,list) for p in path):return 'step',dict(drag=path)
@@ -718,7 +722,13 @@ class Live:
         if 'set' in step or 'type' in step:
             value=str(step.get('value',step.get('type','')))
             words=' '.join(flat(value).split()[:8])
-            return ('verified','entered '+json.dumps(value[:60],ensure_ascii=False)) if words and count(now,words)>count(was,words) else None
+            if words and count(now,words)>count(was,words):return 'verified','entered '+json.dumps(value[:60],ensure_ascii=False)
+            # A switch reads 1 or 0, not the word it was set with.
+            on=re.fullmatch(r'(?i)(1|true|on|yes)|0|false|off|no',value.strip())
+            if on and TARGET.match(str(step.get('set',''))):
+                shown=re.search(r'(?m)^('+step['set']+r' (?:CheckBox|RadioButton|Switch)\b.*? = "'+('1' if on[1] else '0')+'")',now)
+                if shown and shown[1] not in was:return 'verified',shown[1][:120]
+            return None
         title=str(step.get('menu','')).partition('>')[2].strip() if re.match(r'(?i)\s*window\s*>',str(step.get('menu',''))) else ''
         if title:
             front=re.search(r'(?m)^# window "([^"]*)"',now)

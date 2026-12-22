@@ -38,6 +38,11 @@ def sending(words):
 
 CONTROL=re.compile(r'^(e\d+) (\w+)(?:\[[^\]]*\])?[^"]*"([^"]*)"')
 PRESSABLE=('Button','MenuItem','MenuButton','Link')
+CHOOSERS=('PopUpButton','MenuButton')
+PRESSES=('click','double_click','right_click')
+def pressed(step):
+    """What a step presses, however it presses it."""
+    return next((step[k] for k in PRESSES if k in step),None)
 
 def consequence(args,seen,view,utterance="",said=None):
     """Name the first step needing the user's confirmation, or return None."""
@@ -46,7 +51,8 @@ def consequence(args,seen,view,utterance="",said=None):
     for step in args.get('steps') or []:
         if not isinstance(step,dict):continue
         if 'drag' in step and re.search(r'(?i)\b(?:trash|delete|remove|send|upload|share|publish|discard|pay|buy)\b',utterance or ''):return 'Drag to a consequential destination'
-        target=step.get('click')
+        # A right click only opens a menu. The item chosen from it is judged on its own.
+        target=pressed(step) if 'right_click' not in step else None
         # Screen points are named by the host before they get here (see Desktop.aim).
         if isinstance(target,list) and tuple(target) in seen:
             role,label=seen[tuple(target)]
@@ -54,6 +60,10 @@ def consequence(args,seen,view,utterance="",said=None):
         if isinstance(target,str):
             role,label=seen.get(target,('Button',target))
             if role in PRESSABLE and risky(label):return label
+        # Choosing from a pop-up presses that option, as "Actions" > "Delete" would.
+        if isinstance(step.get('set'),str) and isinstance(step.get('value'),str) and risky(step['value'].strip()):
+            name=step['set'];known=[seen[name]] if name in seen else [c for c in seen.values() if c[1].casefold()==name.casefold()]
+            if not known or any(role in CHOOSERS for role,_ in known):return step['value'].strip()
         if isinstance(step.get('menu'),str):
             label=step['menu'].split('>')[-1].strip()
             if risky(label):return label
@@ -233,7 +243,7 @@ def behind(request,call,windows,held=lambda:False):
     total,notes=len(steps),[]
     for i,step in enumerate(steps):
         if i and held():return adopt(read(),f'{i} of {total} steps ran, then the user started speaking. The rest did not run yet.')
-        if isinstance(step,dict) and ('focus' in step or any(isinstance(step.get(k),list) for k in ('click','scroll','drag'))):
+        if isinstance(step,dict) and ('focus' in step or any(isinstance(step.get(k),list) for k in (*PRESSES,'scroll','drag'))):
             return adopt(read(),f'{i} of {total} steps ran. Step {i+1} could not run: the app stays in the background, where only control IDs, labels, menus and keys work. It had no effect.')
         if isinstance(step,dict) and 'selectRow' in step:
             cell=row_cells(state_text(read())).get(step['selectRow'])
@@ -470,7 +480,7 @@ class Desktop:
     def aim(self,args):
         """Name what each screen point would press, so it is judged like any other click."""
         for step in args.get('steps') or []:
-            spot=step.get('click') if isinstance(step,dict) else None
+            spot=pressed(step) if isinstance(step,dict) else None
             if not (isinstance(spot,list) and len(spot)==2 and all(isinstance(n,(int,float)) for n in spot)):continue
             self.seen.pop(tuple(spot),None)
             for line in self.rpc('flick/point',dict(x=spot[0],y=spot[1])).get('text','').splitlines():
@@ -503,10 +513,10 @@ def needs_agreement(args,seen,view,flag):
     """The step to hold back on a route that cannot show Flick's own prompt."""
     with open(flag+'.confirm') as f:words=f.read()
     if any(isinstance(s,dict) and 'drag' in s for s in args.get('steps') or []):return 'A foreground drag'
-    if any(isinstance(s,dict) and isinstance(s.get('click'),list) for s in args.get('steps') or []):return 'A click on a bare screen point'
+    if any(isinstance(s,dict) and isinstance(pressed(s),list) for s in args.get('steps') or []):return 'A click on a bare screen point'
     for step in args.get('steps') or []:
         # An ID this guard has not read itself could be any control.
-        if isinstance(step,dict) and any(isinstance(step.get(k),str) and re.match(r'e\d+$',step[k]) and step[k] not in seen for k in ('click','set','selectRow')):return UNREAD
+        if isinstance(step,dict) and any(isinstance(step.get(k),str) and re.match(r'e\d+$',step[k]) and step[k] not in seen for k in (*PRESSES,'set','selectRow')):return UNREAD
     return consequence(args,seen,view,words)
 
 def main():

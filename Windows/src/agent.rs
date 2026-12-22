@@ -492,7 +492,7 @@ impl<W: Write> Session<W> {
         // Name what each screen point would press, so it is judged like any other click.
         let mut under = Vec::new();
         for step in &steps {
-            if let Some(Value::Array(p)) = step.get("click") {
+            if let Some(Value::Array(p)) = step.get("click").or_else(|| step.get("double_click")) {
                 if p.len() == 2 {
                     let (x, y) = (p[0].as_f64().unwrap_or(0.0) as i64, p[1].as_f64().unwrap_or(0.0) as i64);
                     if let Some(found) = self.tools.point(x, y) {
