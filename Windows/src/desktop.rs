@@ -244,56 +244,46 @@ fn tap(vk: VIRTUAL_KEY) {
     send(&[key(vk, false), key(vk, true)]);
 }
 
-/// The key, and whether it needs Shift, that types this character on the front window's layout.
-/// None when only a Unicode packet will do: no plain key for it, a dead key, an input method that
-/// would compose the letters, Caps Lock, or a modifier the person is holding.
-fn plain_key(u: u16, layout: HKL) -> Option<(VIRTUAL_KEY, bool)> {
-    const CHINESE: usize = 0x04;
-    const JAPANESE: usize = 0x11;
-    const KOREAN: usize = 0x12;
-    if u < 0x20 || matches!(layout.0 as usize & 0x3ff, CHINESE | JAPANESE | KOREAN) {
-        return None;
-    }
+/// Returns once the app in front has taken the keys sent so far. A message is answered only when the app comes
+/// back for its next one, so a few in a row mean the key before them has been dealt with.
+fn taken() {
     unsafe {
-        if GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0 || [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN].iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0) {
-            return None;
-        }
-        let found = VkKeyScanExW(u, layout);
-        let (vk, shift) = ((found & 0xff) as u32, found >> 8);
-        if found == -1 || !(0..=1).contains(&shift) || MapVirtualKeyExW(vk, MAPVK_VK_TO_CHAR, Some(layout)) & 0x8000_0000 != 0 {
-            return None;
-        }
-        Some((VIRTUAL_KEY(vk as u16), shift == 1))
-    }
-}
-
-/// Types text into the front window, one character at a time. Windows 11's Notepad looks up a Unicode
-/// packet's character only when it gets to it, so a burst of packets all came out as the last letter.
-/// Real keys don't have that fault; the characters without one go as packets with time between them.
-pub fn type_text(text: &str) {
-    let layout = unsafe { GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None)) };
-    for (i, line) in text.split('\n').enumerate() {
-        if i > 0 {
-            tap(VK_RETURN);
-        }
-        for u in line.encode_utf16() {
-            if let Some((vk, shift)) = plain_key(u, layout) {
-                let mut keys = vec![key(vk, false), key(vk, true)];
-                if shift {
-                    keys.insert(0, key(VK_SHIFT, false));
-                    keys.push(key(VK_SHIFT, true));
-                }
-                send(&keys);
-                std::thread::sleep(Duration::from_millis(2));
-            } else {
-                send(&[false, true].map(|up| INPUT {
-                    r#type: INPUT_KEYBOARD,
-                    Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: u, dwFlags: KEYEVENTF_UNICODE | if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, time: 0, dwExtraInfo: 0 } },
-                }));
-                std::thread::sleep(Duration::from_millis(15));
+        let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        let _ = GetGUIThreadInfo(0, &mut info);
+        let to = if info.hwndFocus.is_invalid() { GetForegroundWindow() } else { info.hwndFocus };
+        for _ in 0..4 {
+            if to.is_invalid() || SendMessageTimeoutW(to, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 300, None).0 == 0 {
+                break;
             }
         }
     }
+    std::thread::sleep(Duration::from_millis(2));
+}
+
+/// Types text into the front window, one character at a time. Windows 11's Notepad looks up which character
+/// a key event carries only when it gets to it, so a burst of them all came out as the last letter.
+/// Stops if the person moves to another app: the rest must not land there.
+pub fn type_text(text: &str) -> Result<(), String> {
+    let app = pid_of(unsafe { GetForegroundWindow() });
+    let mut done = 0;
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            tap(VK_RETURN);
+            taken();
+        }
+        for u in line.encode_utf16() {
+            if pid_of(unsafe { GetForegroundWindow() }) != app {
+                return Err(format!("the person switched to another app after {done} characters, so typing stopped there"));
+            }
+            done += 1;
+            send(&[false, true].map(|up| INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: u, dwFlags: KEYEVENTF_UNICODE | if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, time: 0, dwExtraInfo: 0 } },
+            }));
+            taken();
+        }
+    }
+    Ok(())
 }
 
 /// "ctrl+shift+s", "enter", "alt+f4", "win+d". On Windows cmd means ctrl.
@@ -909,14 +899,14 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 }
                 let _ = n.el.SetFocus();
                 press(&[VK_CONTROL, VIRTUAL_KEY('A' as u16)]);
-                type_text(value);
+                type_text(value)?;
                 return Ok(format!("replaced the text of {} \"{}\"", n.role, n.name));
             }
             if let Some(t) = step.get("type").and_then(|v| v.as_str()) {
                 if background {
                     return Err("Use set with a control ID in the background".into());
                 }
-                type_text(t);
+                type_text(t)?;
                 return Ok(format!("typed {} characters", t.chars().count()));
             }
             if let Some(k) = step.get("key").and_then(|v| v.as_str()) {
