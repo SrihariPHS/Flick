@@ -676,6 +676,8 @@ impl App {
         let width=340.*s;
         let radius=21.*s;
         let wa=self.work_area();
+        let mut pill=RECT::default();
+        unsafe {let _=GetWindowRect(self.pill.hwnd,&mut pill);}
         let result=(|| ->windows::core::Result<()> {
             let l=note.layer.as_mut().ok_or_else(windows::core::Error::from_win32)?;
             l.shape(&self.gfx,&th,width.ceil() as i32,height.ceil() as i32,radius,margin,false)?;
@@ -687,7 +689,7 @@ impl App {
                 p.draw_layout(&layout,m+20.*s,m+44.*s,th.text);
             })?;
             l.hidden_pose(&th,s)?;
-            unsafe {SetWindowPos(hwnd,Some(HWND_TOPMOST),wa.right-l.w,wa.top,l.w,l.h,SWP_SHOWWINDOW|SWP_NOACTIVATE)?;}
+            unsafe {SetWindowPos(hwnd,Some(HWND_TOPMOST),wa.right-l.w,note_top(wa,l.w,l.h,pill),l.w,l.h,SWP_SHOWWINDOW|SWP_NOACTIVATE)?;}
             l.appear(&self.gfx,&th,true,s)
         })();
         if result.is_err(){unsafe{let _=DestroyWindow(hwnd);}return false}
@@ -2918,5 +2920,26 @@ pub fn set_clipboard(text: &str) {
             }
         }
         let _ = CloseClipboard();
+    }
+}
+
+/// Where a note's window goes: the top corner, or the bottom one when the pill is over the top. The pill grows
+/// up and down with what it says, so only its half of the screen counts.
+fn note_top(wa: RECT, w: i32, h: i32, pill: RECT) -> i32 {
+    let above = pill.top + pill.bottom < wa.top + wa.bottom;
+    if above && pill.right > wa.right - w && pill.left < wa.right { wa.bottom - h } else { wa.top }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_note_keeps_clear_of_the_pill() {
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let small = r(0, 0, 1024, 720);
+        assert_eq!(note_top(small, 380, 130, r(292, 0, 732, 80)), 590, "the pill at the top of a small screen");
+        assert_eq!(note_top(small, 380, 130, r(292, 620, 732, 700)), 0, "the pill at the bottom");
+        assert_eq!(note_top(small, 380, 130, r(0, 0, 440, 80)), 0, "the pill in the other corner");
+        assert_eq!(note_top(r(0, 0, 1920, 1040), 380, 130, r(740, 0, 1180, 80)), 0, "a wide screen has room");
     }
 }

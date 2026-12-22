@@ -98,6 +98,9 @@ public static class In {
     }
     public static void Move(int x, int y) { SetCursorPos(x, y); }
     public static bool Shown(string title) { return FindWindow(null, title) != IntPtr.Zero; }
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+    public static bool Apart(string a, string b, int edge) { RECT p, q; if (!GetWindowRect(FindWindow(null, a), out p) || !GetWindowRect(FindWindow(null, b), out q)) return false; return p.R - edge <= q.L + edge || q.R - edge <= p.L + edge || p.B - edge <= q.T + edge || q.B - edge <= p.T + edge; }
     public static string Front() { var s = new System.Text.StringBuilder(256); GetWindowText(GetForegroundWindow(), s, 256); return s.ToString(); }
 }
 '@
@@ -480,6 +483,7 @@ Composer
 [In]::Type('Show a popup saying Review the draft')
 [In]::Chord([uint16[]]@(0x0D))
 Shot '01g-popup'
+Check ([In]::Apart('Flick note', 'Flick pill', 16)) 'the pill leaves the pop-up note clear'
 Composer
 [In]::Type('Dismiss popup')
 [In]::Chord([uint16[]]@(0x0D))
