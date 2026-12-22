@@ -50,7 +50,8 @@ import SwiftUI
     precondition(Agent.consequenceMemory(label:"Post",app:"Safari")! == ("allow|post|safari",true))
     precondition(Agent.consequenceMemory(label:"Move to Trash",app:"Finder")! == ("allow|delete|finder",false))
     precondition(Agent.consequenceMemory(label:"Place order",app:"Safari")! == ("allow|spend|safari",false))
-    for label in ["Place bet","Uninstall","Turn off protection","Drag to a consequential destination"] {precondition(Agent.consequenceMemory(label:label,app:"Safari")==nil)}
+    precondition(Agent.consequenceMemory(label:"Confirm and Pay",app:"Safari")! == ("allow|spend|safari",false))
+    for label in ["Shut Down","Reset All Settings","Close Without Saving","Place bet","Uninstall","Turn off protection","Drag to a consequential destination"] {precondition(Agent.consequenceMemory(label:label,app:"Safari")==nil)}
     precondition(Agent.consequenceMemory(label:"Send",app:"your Mac")==nil)
     for words in ["send it","reply to Sam","post this on the forum"] {precondition(Agent.sendingAsked(words))}
     for words in ["draft a reply but don't send","open my messages","write an email to Sam"] {precondition(!Agent.sendingAsked(words))}

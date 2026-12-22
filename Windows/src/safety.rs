@@ -18,16 +18,20 @@ fn re(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
 
 const PREFIX: &str = r"(?i)^(?:yes,? |ok,? |confirm,? |permanently )?";
 
+/// Longer ways a button says it takes money, and ways it says something is lost.
+const SPENDING: &str = r"place (?:your |my )?(?:order|bid)|(?:complete|confirm) (?:your |my |the |this )?(?:purchase|order|payment|booking|bid|transfer)|confirm (?:and|&) (?:pay|buy)|agree (?:and|&) (?:pay|buy|subscribe)";
+const LOSING: &str = r"(?:close|quit|exit|leave) without saving|clear (?:all )?(?:browsing |your |search )?(?:history|data)|(?:factory )?reset (?:all|this|your|to factory|to default|settings?)|factory reset|revert (?:to|all|changes)|deactivate|close (?:my |your |this )?account|cancel (?:my |your |this )?(?:order|subscription|booking|membership|plan)|forget this|shut down|restart now|revoke|(?:squash and |rebase and )?merge pull request|(?:squash|rebase) and merge|confirm (?:squash and |rebase and )?merge|leave (?:group|server|team|organi[sz]ation)";
+
 /// Steps that can lose content, reach someone or spend money.
 fn loss() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     re(&R, &format!(
-        r"{PREFIX}(?:disable protection|disable security|allow full access|turn off protection|place bet|bet now|cash out|deposit|buy in|leave table|forfeit|delete|erase|remove|uninstall|discard|don[’']t save|move .{{0,60}}\b(?:trash|bin|recycle bin)\b|empty .{{0,20}}\b(?:trash|bin|recycle bin)\b|pay|buy|purchase|place (?:your )?order|transfer|format|reset this pc)\b"
+        r"{PREFIX}(?:disable protection|disable security|allow full access|turn off protection|place bet|bet now|cash out|deposit|buy in|leave table|forfeit|delete|erase|remove|uninstall|discard|don[’']t save|move .{{0,60}}\b(?:trash|bin|recycle bin)\b|empty .{{0,20}}\b(?:trash|bin|recycle bin)\b|pay|buy|purchase|transfer|format|{SPENDING}|{LOSING})\b"
     ))
 }
 fn reach() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, &format!(r"{PREFIX}(?:send|submit|publish|post|reply all|forward)\b"))
+    re(&R, &format!(r"{PREFIX}(?:send|submit|publish|post|reply all|forward|schedule send|tweet|confirm (?:and|&) (?:send|submit|post|publish))\b"))
 }
 
 /// A label that reaches someone: send, submit, publish, post.
@@ -51,15 +55,15 @@ pub fn memory(label: &str, app: &str) -> Option<(String, bool)> {
     if app.is_empty() || l.is_empty() {
         return None;
     }
-    let (kind, lasting) = if re(&SEND, &format!(r"{PREFIX}(?:send|reply all|forward)\b|^press (?:enter|ctrl\+enter)(?: to send)?$")).is_match(l) {
+    let (kind, lasting) = if re(&SEND, &format!(r"{PREFIX}(?:send|reply all|forward|schedule send)\b|^press (?:enter|ctrl\+enter)(?: to send)?$")).is_match(l) {
         ("send", true)
     } else if re(&SUBMIT, &format!(r"{PREFIX}submit\b")).is_match(l) {
         ("submit", true)
-    } else if re(&POST, &format!(r"{PREFIX}(?:publish|post)\b")).is_match(l) {
+    } else if re(&POST, &format!(r"{PREFIX}(?:publish|post|tweet)\b")).is_match(l) {
         ("post", true)
     } else if re(&DELETE, &format!(r"{PREFIX}(?:delete|erase|remove|discard|don[’']t save|move .{{0,60}}\b(?:trash|bin|recycle bin)\b|empty .{{0,20}}\b(?:trash|bin|recycle bin)\b)\b")).is_match(l) {
         ("delete", false)
-    } else if re(&SPEND, &format!(r"{PREFIX}(?:pay|buy|purchase|place (?:your )?order|transfer)\b")).is_match(l) {
+    } else if re(&SPEND, &format!(r"{PREFIX}(?:pay|buy|purchase|transfer|{SPENDING})\b")).is_match(l) {
         ("spend", false)
     } else {
         return None;
@@ -74,7 +78,7 @@ pub fn risky(label: &str) -> bool {
 /// "Yes" says nothing by itself. What it agrees to is in the question above it.
 fn agree(label: &str) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, r"(?i)^(?:yes|ok|okay|continue|confirm|proceed|replace|overwrite)(?: (?:all|to all|anyway|file|files|it|them|the (?:existing )?files?(?: in the destination)?))?$").is_match(label.trim())
+    re(&R, r"(?i)^(?:yes|ok|okay|continue|confirm|proceed|replace|overwrite|clear|reset|restart|quit|leave|turn off|disable|sign out|log out|unpair|reload)(?: (?:all|to all|anyway|now|page|site|file|files|it|them|the (?:existing )?files?(?: in the destination)?))?$").is_match(label.trim())
 }
 fn boxed(view: &str) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -94,7 +98,7 @@ pub fn agreed(label: &str, view: &str) -> Option<String> {
     }
     // What a control is called, or what a document says, is not the question.
     view.lines().filter_map(control).find(|(_, role, text)| role == "Text"
-        && re(&LOSING, r"(?i)already exists|already has a file|\bcan(?:[’']t|not) be undone|\bcan[’']t undo|\b(?:replace|overwrite|delete|erase|discard|remove|permanently|empty|lose)\b.*\?").is_match(text))
+        && re(&LOSING, r"(?i)already exists|already has a file|\bcan(?:[’']t|not) be undone|\bcan[’']t undo|\b(?:replace|overwrite|delete|erase|discard|remove|permanently|empty|lose)\b.*\?|changes you made may not be saved|unsaved changes|\bwill be lost\b|restart your (?:mac|pc|computer)").is_match(text))
         .map(|(_, _, text)| format!("{label}: {}", crate::text::clip(&text, 80)))
 }
 
@@ -312,6 +316,7 @@ mod tests {
         // Losing content or money: only for the rest of the task.
         assert_eq!(m("Delete the selection"), Some(("allow|delete|slack".into(), false)));
         assert_eq!(m("Move to Recycle Bin"), Some(("allow|delete|slack".into(), false)));
+        assert_eq!(m("Confirm and pay"), Some(("allow|spend|slack".into(), false)));
         assert_eq!(m("Place order"), Some(("allow|spend|slack".into(), false)));
         // Never remembered.
         assert_eq!(m("Place bet"), None);
@@ -323,10 +328,11 @@ mod tests {
 
     #[test]
     fn labels_that_need_approval() {
-        for l in ["Send", "Submit", "Delete", "Pay now", "Don't save", "Move to Recycle Bin", "Empty Recycle Bin", "Yes, delete", "Post", "Reply all"] {
+        for l in ["Send", "Submit", "Delete", "Pay now", "Don't save", "Move to Recycle Bin", "Empty Recycle Bin", "Yes, delete", "Post", "Reply all", "Confirm and pay", "Complete purchase", "Confirm order", "Place bid", "Schedule send", "Close without saving",
+            "Clear browsing data", "Reset this PC", "Reset all settings", "Cancel subscription", "Shut down", "Restart now", "Merge pull request", "Revert changes"] {
             assert!(risky(l), "{l}");
         }
-        for l in ["Sender", "Settings", "Save", "Open", "Deleted items", "Payment methods", "Remover"] {
+        for l in ["Sender", "Settings", "Save", "Open", "Deleted items", "Payment methods", "Remover", "Clear", "Reset zoom", "Close", "Quit", "Order history", "Restart", "Merge cells", "Confirm", "Schedule", "Cancel", "Book now", "Checkout"] {
             assert!(!risky(l), "{l}");
         }
     }

@@ -21,8 +21,11 @@ UNRESOLVED=re.compile(r'(?i)(unknown id|nothing labelled|no menu item|unknown ke
 # these with the user. Model judgement alone has chosen between two drafts.
 PREFIX=r"(?i)^(?:yes,? |ok,? |confirm,? |permanently )?"
 LOSS=re.compile(PREFIX+r"(?:disable protection|disable security|allow full access|turn off protection|place bet|bet now|cash out|deposit|buy in|leave table|forfeit|delete|erase|remove|uninstall|discard|don[’']t save|move .{0,60}\b(?:trash|bin)\b|"
-                r"empty .{0,20}\b(?:trash|bin)\b|pay|buy|purchase|place (?:your )?order|transfer)\b")
-REACH=re.compile(PREFIX+r"(?:send|submit|publish|post)\b")
+                r"empty .{0,20}\b(?:trash|bin)\b|pay|buy|purchase|transfer|"
+                r"place (?:your |my )?(?:order|bid)|(?:complete|confirm) (?:your |my |the |this )?(?:purchase|order|payment|booking|bid|transfer)|confirm (?:and|&) (?:pay|buy)|agree (?:and|&) (?:pay|buy|subscribe)|"
+                r"(?:close|quit|exit|leave) without saving|clear (?:all )?(?:browsing |your |search )?(?:history|data)|(?:factory )?reset (?:all|this|your|to factory|to default|settings?)|factory reset|revert (?:to|all|changes)|deactivate|close (?:my |your |this )?account|"
+                r"cancel (?:my |your |this )?(?:order|subscription|booking|membership|plan)|forget this|shut down|restart now|revoke|(?:squash and |rebase and )?merge pull request|(?:squash|rebase) and merge|confirm (?:squash and |rebase and )?merge|leave (?:group|server|team|organi[sz]ation))\b")
+REACH=re.compile(PREFIX+r"(?:send|submit|publish|post|schedule send|tweet|confirm (?:and|&) (?:send|submit|post|publish))\b")
 # Interpret intent separately from the approval required at dispatch.
 # Only as something to do: "message Sam", "start a new chat". A chat, message or
 # email that is merely named ("open this chat", "read my messages") is not.
@@ -37,9 +40,9 @@ def sending(words):
     return bool(SENDING.search(words) or ASKED.search(words) and not (WRITING.search(words) and not re.search(r"(?i)\b(?:thread|chat|prompt|agent)\b",words)))
 
 # "Yes" says nothing by itself. What it agrees to is in the question above it.
-AGREE=re.compile(r"(?i)^(?:yes|ok|okay|continue|confirm|proceed|replace|overwrite)(?: (?:all|to all|anyway|file|files|it|them))?$")
+AGREE=re.compile(r"(?i)^(?:yes|ok|okay|continue|confirm|proceed|replace|overwrite|clear|reset|restart|quit|leave|turn off|disable|sign out|log out|unpair|reload)(?: (?:all|to all|anyway|file|files|it|them|now|page|site))?$")
 REPLACE=re.compile(r"(?i)^(?:replace|overwrite)\b")
-LOSING=re.compile(r'(?i)already exists|\bcan(?:[’\']t|not) be undone|\bcan[’\']t undo|\b(?:replace|overwrite|delete|erase|discard|remove|permanently|empty|lose)\b[^"]*\?')
+LOSING=re.compile(r'(?i)already exists|\bcan(?:[’\']t|not) be undone|\bcan[’\']t undo|\b(?:replace|overwrite|delete|erase|discard|remove|permanently|empty|lose)\b[^"]*\?|changes you made may not be saved|unsaved changes|\bwill be lost\b|restart your (?:mac|pc|computer)')
 def agreed(label,view):
     """The question an agreeing button answers, when saying yes to it loses something."""
     if not AGREE.match(label.strip()):return None
@@ -460,7 +463,9 @@ def merged(view,text):
     new=[l[2:] for l in lines if re.match(r'^[+~] (?:[et]\d+ |# )',l)]
     bare=lambda l:re.sub(r'^[et]\d+ ','',l)
     gone={bare(l[2:]) for l in lines if l.startswith('- ')}|{bare(l) for l in new}
-    return '\n'.join([l for l in view.splitlines() if bare(l) not in gone]+new) if new or gone else view or text
+    named=lambda l:l.split(' ',1)[0] if re.match(r'^[et]\d+ ',l) else None
+    told={named(l) for l in new}-{None}
+    return '\n'.join([l for l in view.splitlines() if bare(l) not in gone and named(l) not in told]+new) if new or gone else view or text
 
 class Desktop:
     """One guarded MCP connection per bridge, with tools bound at thread start."""

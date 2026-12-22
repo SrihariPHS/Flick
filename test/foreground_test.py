@@ -166,6 +166,11 @@ class FocusTests(unittest.TestCase):
         for step in [dict(click='e2'),dict(click='e3'),dict(menu='File > Close'),dict(key='return'),dict(key='cmd+w'),
                      dict(type='Send it'),dict(set='e1',value='x'),dict(click=[4,5]),dict(click='Sent')]:
             self.assertIsNone(consequence(dict(steps=[step]),seen,plain),step)
+        for label in ('Confirm and Pay','Complete Purchase','Confirm order','Place Bid','Schedule Send','Close Without Saving','Clear History…','Clear browsing data',
+                      'Reset All Settings','Cancel subscription','Shut Down…','Restart Now','Merge pull request','Squash and merge','Revert Changes','Forget This Network…'):
+            self.assertEqual(consequence(dict(steps=[dict(click=label)]),{},plain),label)
+        for label in ('Clear','Reset Zoom','Quit','Order history','Restart','Merge Cells','Confirm','Schedule','Cancel','Book now','Checkout','Revoked','Leave a comment'):
+            self.assertIsNone(consequence(dict(steps=[dict(click=label)]),{},plain),label)
         # The engine takes part of a name, so part of a name is judged as the control it would press.
         parts={'e1':('Button','Delete Everything'),'e2':('Button','Everything else'),'e3':('StaticText','Delete nothing'),'e4':('Button','Archive')}
         self.assertEqual(consequence(dict(steps=[dict(click='Everything')]),parts,plain),'Delete Everything')
@@ -184,6 +189,10 @@ class FocusTests(unittest.TestCase):
         self.assertIsNone(ask(save,dict(click='e2')))
         gone='# window "" (modal: answer it first)\ne1 StaticText = "Are you sure you want to permanently delete “a”?"\ne2 Button "OK"\ne3 Button "Cancel"'
         self.assertIn('permanently delete',ask(gone,dict(click='OK')))
+        for text,button in (('Are you sure you want to restart your computer now?','Restart'),('Leave site? Changes you made may not be saved.','Leave'),('Your unsaved changes will be lost.','Quit'),('Clear the list? This can’t be undone.','Clear')):
+            view=f'# window "" (modal: answer it first)\ne1 StaticText = "{text}"\ne2 Button "{button}"\ne3 Button "Cancel"\ne4 Button "Save"'
+            self.assertTrue(ask(view,dict(click='e2')),text)
+            for safe in ('e3','e4'):self.assertIsNone(ask(view,dict(click=safe)),text)
         # Harmless questions, a search box's own Replace, and a document that merely mentions it.
         for view,step in (('# window "" (modal: answer it first)\ne1 StaticText = "Update finished."\ne2 Button "OK"',dict(click='e2')),
                           ('# window "Find"\ne1 TextField "Replace with"\ne2 Button "Replace"',dict(click='e2')),
@@ -200,6 +209,7 @@ class FocusTests(unittest.TestCase):
         d.notice('step 2 failed: nothing labelled "Next"\n- StaticText = "3 items"\n+ # window "" (modal: answer it first)\n+ e8 StaticText = "Permanently delete 3 items?"\n+ e9 Button "OK"')
         self.assertEqual(d.view,'# window "Files"\ne1 Button "New"\n# window "" (modal: answer it first)\ne8 StaticText = "Permanently delete 3 items?"\ne9 Button "OK"')
         for step in (dict(click='e9'),dict(click='OK'),dict(key='return')):self.assertTrue(consequence(dict(steps=[step]),d.seen,d.view),step)
+        d.notice('~ e9 Button "Close"');self.assertNotIn('"OK"',d.view);self.assertEqual(d.view.count('e9 '),1)
         d.notice('Google Chrome\nFinder');self.assertIn('Permanently',d.view)
         d.notice('# window "Files"\ne1 Button "New"');self.assertNotIn('Permanently',d.view)
 

@@ -110,8 +110,9 @@ Flick remembers what you allow, so long tasks keep going:
   again.
 - A “Yes”, “OK” or “Replace” that answers a question about deleting or replacing something
   asks every time.
-- Betting, uninstalling, formatting and turning off protection ask every time. So does a
-  send you didn't ask for, such as one in a task that said "draft, don't send".
+- Betting, uninstalling, formatting, resetting, shutting down, closing without saving, cancelling
+  a plan and turning off protection ask every time. So does a send you didn't ask for, such
+  as one in a task that said "draft, don't send".
 - Private mode neither uses nor saves approvals. **Settings → Agent → Forget approvals**
   clears them all.
 

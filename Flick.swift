@@ -196,11 +196,11 @@ class Agent:ObservableObject {
         guard !app.isEmpty,!l.isEmpty,app != "your mac" else{return nil}
         let lead=#"^(?:yes,? |ok,? |confirm,? |permanently )?"#
         let kinds:[(String,String,Bool)]=[
-            ("send",lead+#"(?:send|reply all|forward)\b|^press (?:return|enter|command-return)(?: to send)?$"#,true),
+            ("send",lead+#"(?:send|reply all|forward|schedule send)\b|^press (?:return|enter|command-return)(?: to send)?$"#,true),
             ("submit",lead+#"submit\b"#,true),
-            ("post",lead+#"(?:publish|post)\b"#,true),
+            ("post",lead+#"(?:publish|post|tweet)\b"#,true),
             ("delete",lead+#"(?:delete|erase|remove|discard|don[’']t save|move .{0,60}\b(?:trash|bin)\b|empty .{0,20}\b(?:trash|bin)\b)\b"#,false),
-            ("spend",lead+#"(?:pay|buy|purchase|place (?:your )?order|transfer)\b"#,false)]
+            ("spend",lead+#"(?:pay|buy|purchase|transfer|place (?:your |my )?(?:order|bid)|(?:complete|confirm) (?:your |my |the |this )?(?:purchase|order|payment|booking|bid|transfer)|confirm (?:and|&) (?:pay|buy)|agree (?:and|&) (?:pay|buy|subscribe))\b"#,false)]
         guard let kind=kinds.first(where:{matches(l,$0.1)}) else{return nil}
         return ("allow|"+kind.0+"|"+app,kind.2)
     }
