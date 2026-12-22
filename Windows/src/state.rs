@@ -133,6 +133,9 @@ impl State {
         if self.paused {
             return if self.spent() { "Paused · usage limit" } else { "Paused" }.into();
         }
+        if self.busy && self.background && self.mic_warning.is_empty() {
+            return if self.call && self.muted { "Background · muted" } else { "Background" }.into();
+        }
         if self.call {
             if !self.mic_warning.is_empty() {
                 return self.mic_warning.clone();
