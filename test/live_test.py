@@ -121,6 +121,38 @@ class PushbackTests(unittest.TestCase):
             self.assertEqual(l.judge()[0],want,words)
             l.begin();l.accept(dict(verb='say',on='',text='Hello.'));l.writing=False;self.assertEqual(l.judge()[0],'finish')
 
+class MarkTests(unittest.TestCase):
+    """Notes drawn over the screen."""
+    def lane(self,words='what does this do'):
+        l=live.Live('Photos','# window "Photos"\ne4 Slider "Exposure"',False,live.wants_answer(words));l.begin();return l
+    def test_notes_are_drawn_and_never_run(self):
+        l=self.lane()
+        l.feed('{"do":[{"verb":"mark","on":"e4","text":"Overall  brightness"},')
+        self.assertEqual(list(l.marks),[('e4','Overall brightness')]);self.assertIsNone(l.next())
+        l.feed('{"verb":"mark","on":"Exposure","text":"no such spot"},{"verb":"say","on":"","text":"It brightens (1)."}]}');l.finish()
+        self.assertIn('not usable',l.halt or (l.next() or l.halt))
+    def test_the_answer_ends_the_request(self):
+        for words in ('what does this do','label the parts of this'):
+            for end in ('say','done'):
+                l=self.lane(words)
+                l.feed('{"do":[{"verb":"mark","on":"e4","text":"Brightness"},{"verb":"%s","on":"","text":"It brightens (1)."}]}'%end);l.finish()
+                self.assertEqual(l.judge(),('finish',dict(outcome='answer',done='It brightens (1).')),(words,end))
+    def test_boxes_come_from_the_picture(self):
+        l=self.lane();l.picture('/tmp/x.png origin=100,50 size=3200x1000')
+        self.assertEqual(l.box('p 10,20,30,40'),'120,90,60,80')
+        self.assertEqual(l.box('p 1590,490,100,100'),'3280,1030,20,20') # kept inside
+        self.assertEqual(l.box('p 1700,20,30,40'),'p 1700,20,30,40')
+        l.feed('{"do":[{"verb":"mark","on":"p 10,20,30,40","text":"Peak"}]}');self.assertEqual(l.marks[0],([120,90,60,80],'Peak'))
+    def test_malformed_box_does_not_interrupt_the_stream(self):
+        l=self.lane();l.picture('/tmp/x.png origin=0,0 size=200x200')
+        for box in ('p .,2,3,4','p 1,2,3.4.5,6','p 1,2,3,..'):
+            self.assertEqual(l.box(box),box)
+        self.assertIsNone(live.command(dict(verb='mark',on='9'*400+',1,2,3',text='test')))
+    def test_no_more_than_fit(self):
+        l=self.lane();l.feed('{"do":['+','.join('{"verb":"mark","on":"e%d","text":"n"}'%n for n in range(20))+']}');self.assertEqual(len(l.marks),12)
+    def test_showing_how_is_a_question(self):
+        for words in ('show me how to crop this','walk me through this page','point out the mistakes','what is wrong with this chart'):self.assertTrue(live.wants_answer(words),words)
+
 class SavingTests(unittest.TestCase):
     PANEL='# window "Untitled"\ne7 TextField "Save As:" = "Untitled" *focused\ne8 PopUpButton "Where:" = "Documents"\ne9 Button "Save"'
     def saving(self,words,on,value):

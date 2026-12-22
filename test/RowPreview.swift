@@ -43,6 +43,30 @@ import AppKit
         pump(0.7);frames.append(picture())
         save(frames,name)
     }
+    /// Notes over a make-believe window: every label readable, on screen and clear of the others.
+    @MainActor static func notes(){
+        print("Notes on the screen")
+        let area=CGRect(x:0,y:0,width:900,height:560)
+        let made:[(CGRect,String)]=[(CGRect(x:40,y:60,width:180,height:34),"Search every folder"),(CGRect(x:240,y:60,width:90,height:34),"New message"),(CGRect(x:760,y:60,width:120,height:34),"Who you are signed in as"),
+            (CGRect(x:40,y:130,width:200,height:300),"Your folders. The number is what you haven’t read yet"),(CGRect(x:300,y:180,width:540,height:60),"This one needs an answer today"),(CGRect(x:300,y:250,width:540,height:60),""),(CGRect(x:700,y:500,width:180,height:44),"Send")]
+        let sizes=made.map{Markup.size($0.1)},places=Markup.place(made.map{$0.0},sizes,in:area)
+        check(places.allSatisfy{area.contains($0)},"every label is on the screen")
+        var clash=0
+        for i in places.indices {for j in places.indices where j>i && places[i].intersects(places[j]) {clash+=1}}
+        check(clash==0,"no label covers another","\(clash)")
+        check(zip(places,made).allSatisfy{p,m in abs(p.midY-m.0.midY)<=m.0.height/2+p.height+8 && abs(p.midX-m.0.midX)<=(m.0.width+p.width)/2+8},"each one touches what it is about")
+        let whole=Markup.place([CGRect(x:0,y:0,width:900,height:560)],[Markup.size("All of it")],in:area)
+        check(area.contains(whole[0]),"even a note about the whole screen fits")
+        let m=Markup.shared;m.preview(zip(made,places).enumerated().map{Markup.Note(id:$0.offset+1,text:$0.element.0.1,box:$0.element.0.0,label:$0.element.1)},controller.a.signal(dark ? .dark:.light))
+        let host=NSHostingView(rootView:ZStack(alignment:.topLeading){
+            Rectangle().fill(dark ? Color(white:0.16):Color(white:0.97))
+            ForEach(made.indices,id:\.self){i in RoundedRectangle(cornerRadius:7).fill(dark ? Color(white:0.27):Color(white:0.86)).frame(width:made[i].0.width-8,height:made[i].0.height-8).offset(x:made[i].0.minX+4,y:made[i].0.minY+4)}
+            MarkupView(m:m)
+        }.frame(width:900,height:560))
+        let window=NSWindow(contentRect:NSRect(x:-4000,y:-4000,width:900,height:560),styleMask:.borderless,backing:.buffered,defer:false);window.contentView=host;window.orderFrontRegardless();pump(0.4)
+        if let out,let rep=host.bitmapImageRepForCachingDisplay(in:host.bounds) {host.cacheDisplay(in:host.bounds,to:rep);try? rep.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:out+"/"+(dark ? "dark-":"light-")+"8-notes.png"))}
+        window.orderOut(nil);m.preview([],.mint)
+    }
     @MainActor static func main(){
         let args=CommandLine.arguments
         out=args.dropFirst().first{!$0.hasPrefix("-") && $0 != "dark"};dark=args.contains("dark")
@@ -64,7 +88,7 @@ import AppKit
         check(second.history.isEmpty && second.question.isEmpty,"and starts with an empty chat")
         check(first.signal(.dark) != second.signal(.dark),"they have their own colours")
         check(abs(pill.slot.maxX-slot.maxX)<1 && abs(pill.slot.maxY-slot.maxY)<1,"the open pill is where it always was","\(pill.slot.maxX-slot.maxX)")
-        check(abs(pill.extra-(WaitingFlick.width(first)+Pill.gap))<1,"the window made exactly enough room","\(pill.extra)")
+        check(abs(pill.extra-(WaitingFlick.width+Pill.gap))<1,"the window made exactly enough room","\(pill.extra)")
         second.level=0.5;second.listening=true;second.preparing=false;pump(0.3);save([picture()],"3-two")
         print("Results and questions")
         first.busy=false;first.answer="Renamed three invoices.";first.outcome="verified";first.showReply(first.answer);first.unread=true;controller.finished(first);pump(0.6)
@@ -78,7 +102,9 @@ import AppKit
         check(abs(pill.slot.maxX-slot.maxX)<1,"without moving the row")
         first.toggleMute();controller.turn(to:second);pump(0.3);controller.turn(to:first);pump(0.3)
         check(first.muted,"one you had muted yourself comes back muted")
-        controller.turn(to:second);pump(0.2);controller.turn(to:first,talk:true);pump(0.3)
+        controller.turn(to:second);pump(0.2);controller.turn(to:first);pump(0.3)
+        check(first.muted && WaitingFlick.width == 90,"compact calls preserve manual mute across repeated switches")
+        first.toggleMute()
         check(!first.muted,"its microphone button always unmutes it")
         print("By voice")
         for (words,want) in [("New Flick",Agent.Row.add),("can you open another flick please",.add),("switch to the first flick",.turn(1)),("go back to flick two",.turn(2)),("next flick",.next),("switch to the other flick",.next),("close this flick",.close)] {
@@ -108,6 +134,7 @@ import AppKit
         check(flock.all.count==1 && !controller.a.parked && !controller.a.extra,"the last one is a full Flick again")
         check(abs(pill.extra)<1 && abs(pill.frame.width-Pill.window-ActivityPanel.plus)<1,"and the window is its old size","\(pill.extra) \(pill.frame.width)")
         controller.closeFlick(controller.a);check(flock.all.count==1,"it can be hidden but not removed")
+        notes()
         print(failures.isEmpty ? "Row passed":"Row FAILED: "+failures.joined(separator:", "))
         for f in flock.all {f.boot()}
         exit(failures.isEmpty ? 0:1)

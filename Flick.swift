@@ -425,6 +425,10 @@ class Agent:ObservableObject {
                         if d["rejected"] != nil {self.rejectUpdate()}
                         if d["ready"] != nil { self.ready=true }
                         if let box=d["target"] as? [Double],box.count==4 {Aim.shared.show(CGRect(x:box[0],y:box[1],width:box[2],height:box[3]),guidance:d["guidance"] as? Bool == true)}
+                        if let box=d["mark"] as? [Double],box.count==4,self.busy,!self.parked {
+                            self.expectProgress()
+                            Markup.shared.add(CGRect(x:box[0],y:box[1],width:box[2],height:box[3]),d["note"] as? String ?? "",for:self)
+                        }
                         if let operation=d["activity"] as? String,self.busy {
                             if d["mutating"] as? Bool == true {self.sendConsent=nil}
                             self.operationCount+=1;self.lastOperation=operation
@@ -490,6 +494,7 @@ class Agent:ObservableObject {
         if !runBehind && !modelOnly && !text.isEmpty && runQuick(text) {draft="";return}
         if input==nil {boot(connect:true)}
         guard process?.isRunning==true || (process==nil && input != nil) else {input=nil;answer="Couldn’t start the agent.";failed=true;return}
+        Markup.shared.clear(for:self)
         let payload=requestText
         let kept=shelf;if paused {clearCheckpoint()};shelf=kept
         operationCount=0;lastOperation="";operationFailed=false;taskApprovals=[]

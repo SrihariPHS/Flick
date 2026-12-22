@@ -10,7 +10,7 @@ from collections import Counter, deque
 from foreground import portion
 import outcomes
 
-VERBS='app open click double right drag when set type key menu row scroll wait look see say done gone ask hard skip'.split()
+VERBS='app open click double right drag when set type key menu row scroll wait look see mark say done gone ask hard skip'.split()
 SHAPE=dict(type='object',additionalProperties=False,required=['do'],properties=dict(do=dict(type='array',items=dict(
     type='object',additionalProperties=False,required=['verb','on','text'],
     properties=dict(verb=dict(type='string',enum=VERBS),on=dict(type='string'),text=dict(type='string'))))))
@@ -39,6 +39,7 @@ scroll  on: control ID, text: points, down is positive
 wait    text: milliseconds, only when something must load
 look    stop for a fresh read. text: another app to read, or ""
 see     stop for a picture, only when a read lacks what you need
+mark    on: a control ID, or a box in the last picture as "p x,y,width,height" from its top left. text: a note of 1 to 8 words. Draws a numbered note over that spot and touches nothing. Notes are numbered in the order you write them
 say     on: for visual guidance, the exact control ID to highlight without clicking it. text: the answer to a question they asked. Never to describe the screen unasked, or to ask what they want
 done    the request is finished. text: the short result. on: exact words the screen will NEWLY show because it worked, such as a new title, value or status. Name that evidence even after a fresh read. Use "" only if no textual proof exists
 gone    same as done, when the proof is that something disappears. on: its exact title or label
@@ -58,6 +59,8 @@ Examples
 
 "whats 15 percent of 80", with anything in front:
 {"do":[{"verb":"say","on":"","text":"15% of 80 is 12."}]}
+"what does all this do", with e4 PopUpButton "Shutter", e5 Slider "Exposure" in front:
+{"do":[{"verb":"mark","on":"e4","text":"How long light gets in"},{"verb":"mark","on":"e5","text":"Overall brightness"},{"verb":"say","on":"","text":"Shutter (1) freezes or blurs movement. Exposure (2) makes the whole picture brighter or darker."}]}
 "bring up plum", with "Plum" listed under other windows and e6 Button "Open Plum" in front:
 {"do":[{"verb":"menu","on":"","text":"Window > Plum"},{"verb":"look","on":"","text":""}]}
 
@@ -74,6 +77,7 @@ How to work
 - For "open this chat", identify the contact from the original selection or pointed row before switching. Match one conversation, verify its header, and stop without typing a message. If the identity is missing or ambiguous, open the requested app and ask which chat. Never guess a contact or reuse an old control ID after switching apps.
 - '''+SEARCH+'''
 - Files: a path they give is ready to use. Open it with open, one file after another when there are several. Save a new document with cmd+s and the full path as "Save As:", which picks the folder too. In most Mac apps cmd+shift+s makes a duplicate instead. To add to the end of a document press cmd+down first, and check in the read that each line landed where it belongs.
+- Asked to explain, label, compare, point out, find mistakes in, or show how to do something with what is in front: mark each thing it is about, up to 8 of them, most useful or first step first, then say the answer and refer to the notes by number. When it is a picture, chart, game or anything the read does not name, use see first and mark with boxes from that picture. For "how do I", mark only controls that are visible now and leave the doing to them. Never mark when they asked you to do it, and never for a question that has nothing to do with the screen.
 - In Finder, set on a file's or folder's name renames it. A new folder is cmd+shift+n, then type its name and press return.
 - A calculator or number pad takes typing: click its clear button once, then send the whole sum in one type command such as 12.5*48= instead of clicking digits.
 - Act on the supplied read straight away. Look only after something changed that you need to see.
@@ -120,6 +124,10 @@ def command(item):
     on=on.strip()
     if verb not in VERBS:return None
     if verb in ('look','see','hard','say','ask','skip'):return verb,text.strip()
+    if verb=='mark':
+        box=re.fullmatch(r'(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)',on)
+        if box and any(len(n)>16 for n in box.groups()):return None
+        return ('mark',([round(float(n)) for n in box.groups()] if box else on,' '.join(text.split())[:90])) if box or TARGET.match(on) else None
     if verb in ('done','gone'):return 'done',(text.strip(),('gone' if verb=='gone' else 'if',on) if on else '')
     if verb=='app':return ('app',(text or on).strip()) if (text or on).strip() else None
     if verb=='open':
@@ -273,7 +281,7 @@ def proven(proof,before,view,changes=()):
     return plain(view)>plain(before)
 
 QUESTION=re.compile(r"(?i)\?|\b(?:what|whats|who|whos|when|where|wheres|why|how|which|whose|explain|tell me|read (?:it|this|that|me)|summari[sz]e|describe|translate|calculate|"
-                    r"(?:is|are|was|were|does|did|should|will|has) (?:it|this|that|there|they|he|she|we|i|the|my)|do (?:i|we|you|they)|(?:can|could) i|hi|hey|hello|thanks|thank you|never ?mind|let me know)\b")
+                    r"(?:is|are|was|were|does|did|should|will|has) (?:it|this|that|there|they|he|she|we|i|the|my)|do (?:i|we|you|they)|(?:can|could) i|hi|hey|hello|thanks|thank you|never ?mind|let me know|walk me through|point out|annotate|show me (?:how|where|which|what))\b")
 # Asking to find something out is a question too, unless something is to be made with it.
 FIND=re.compile(r"(?i)\b(?:find out|find (?:me|us) (?:a|an|some|something|somewhere)|look (?:it |this |that |them )?up)\b|"
                 r"^\W*(?:(?:please|hey|ok|okay|um+|uh+|so|now|can you|could you)\W+)*(?:research|recommend|suggest|compare|look into)\b")
@@ -304,6 +312,8 @@ class Live:
         self.risky=risky        # the request itself asks to delete, buy or send
         self.app=app or ''
         self.guide=None
+        self.marks=deque()      # notes to draw over the screen, not yet drawn
+        self.marked=0
         self.scenes=[]
         self.waiting=False
         self.next_check=0
@@ -486,6 +496,15 @@ class Live:
             return f'{round(left+x)},{round(top+y)}' if 0<=x<=width and 0<=y<=height else m[0]
         return re.sub(r'(?i)\bp\s*\(?(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\)?',place,on)
 
+    def box(self,on):
+        """A box in the last picture as one on the screen, kept inside the picture."""
+        found=re.fullmatch(r'(?i)p\s*\(?(-?\d{1,7}(?:\.\d+)?)\s*,\s*(-?\d{1,7}(?:\.\d+)?)\s*,\s*(\d{1,7}(?:\.\d+)?)\s*,\s*(\d{1,7}(?:\.\d+)?)\)?',on.strip())
+        if not found or not self.pixels:return on
+        left,top,scale,width,height=self.pixels
+        x,y,w,h=(float(n)*scale for n in found.groups())
+        x2,y2=min(x+w,width),min(y+h,height);x,y=max(0,x),max(0,y)
+        return f'{left+x:.0f},{top+y:.0f},{x2-x:.0f},{y2-y:.0f}' if x2-x>=2 and y2-y>=2 else on
+
     def finish(self,whole=None):
         """The model stopped writing. A complete message repairs a cut stream."""
         if whole and whole.startswith(self.stream.text):self.feed(whole[len(self.stream.text):])
@@ -498,7 +517,14 @@ class Live:
             return
         if isinstance(item,dict) and isinstance(item.get('on'),str) and item.get('verb') in ('click','double','right','drag','scroll'):
             item=dict(item,on=self.spots(item['on']))
+        if isinstance(item,dict) and isinstance(item.get('on'),str) and item.get('verb')=='mark':
+            item=dict(item,on=self.box(item['on']))
         found=command(item)
+        if found and found[0]=='mark':
+            # Notes are drawn as they are written. They are never steps, so they can't hold one up.
+            if self.marked<12:self.marks.append(found[1]);self.marked+=1
+            return
+        if found and found[0]=='done' and self.marked and not self.acted and not self.lines and not self.ran:found=('say',found[1][0] or 'Marked on your screen.')
         if found and found[0]=='say' and isinstance(item.get('on'),str) and TARGET.fullmatch(item['on']):
             self.guide=item['on']
         if not found:
@@ -649,7 +675,7 @@ class Live:
     def unfinished_report(self,value):
         # A status report is not a final result. Ask for a fresh read, then use the
         # full agent once if the short loop only repeats its progress report.
-        if (self.question or self.risky or self.uncertain_action or self.waiting or not self.acted or self.guide
+        if (self.question or self.risky or self.uncertain_action or self.waiting or not self.acted or self.guide or self.marked
                 or not UNFINISHED.search(value) or BOUNDARY.search(value)):
             return None
         if 'unfinished' in self.nudged:return 'hard',None
@@ -668,7 +694,7 @@ class Live:
         if kind=='say':
             pending=self.unfinished_report(value)
             if pending:return pending
-            if (self.guide or self.searched and not self.makes) and not self.acted and value:
+            if (self.guide or self.marked or self.searched and not self.makes) and not self.acted and value:
                 return 'finish',dict(outcome='answer',done=value)
             # Words after acting are a reply, never proof that the work is done.
             if self.return_requested and self.navigation_origin and self.acted and 'navigation' not in self.nudged:

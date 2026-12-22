@@ -83,7 +83,7 @@ final class ActivityPanel:NSPanel {
     /// Before a movement begins. If the window changed size during it, the row would slide along with the window's edge.
     func makeRoom(for waiting:Int){
         lined = -1
-        let most=CGFloat(waiting)*(Pill.gap+14+24+12+CallKeys.width+8)
+        let most=CGFloat(waiting)*(Pill.gap+WaitingFlick.width)
         if most>extra {widen(most);contentView?.layoutSubtreeIfNeeded()}
     }
     private func widen(_ next:CGFloat){

@@ -122,7 +122,7 @@ struct PillKey:ButtonStyle {
         var body:some View {
             c.label.font(.system(size:13,weight:.semibold)).frame(width:width,height:32)
                 .background{
-                    if let fill {Capsule().fill(fill).brightness(over && enabled ? 0.07:0)}
+                    if let fill {Capsule().fill(fill).overlay(Capsule().fill(.white.opacity(over && enabled ? 0.1:0)))}
                     else {Capsule().fill(.primary.opacity(c.isPressed ? 0.2:over && enabled ? 0.12:0))}
                 }
                 .contentShape(Capsule())
@@ -285,7 +285,7 @@ struct Activity:View {
         HStack(spacing:10){
             Color.clear.frame(width:24,height:24) // the mark, which the capsule draws
             VStack(alignment:.leading,spacing:1){
-                Text(a.pillTitle).font(.system(size:14,weight:.semibold)).lineLimit(1)
+                Text(a.pillTitle).foregroundStyle(scheme == .dark ? Color.white : Color.black).font(.system(size:14,weight:.semibold)).lineLimit(1)
                     .contentTransition(.opacity).animation(.easeOut(duration:0.15),value:a.pillTitle)
                 if !a.pillNote.isEmpty {
                     Text(a.pillNote).font(.system(size:12)).foregroundStyle(Pill.quiet).lineLimit(1)

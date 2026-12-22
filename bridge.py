@@ -44,7 +44,7 @@ def own_engine():
     engine=os.path.join(home,'cu')
     try:ready=subprocess.run([engine,'trusted'],timeout=4).returncode==0
     except (OSError,subprocess.SubprocessError):return
-    if ready or not shutil.which('cu'):os.environ['PATH']=home+os.pathsep+os.environ.get('PATH','')
+    if ready or shutil.which('cu') in (None,'/usr/bin/cu'):os.environ['PATH']=home+os.pathsep+os.environ.get('PATH','')
 # Codex normally adds its agent catalogue, skills, permissions text and the user's
 # own coding preferences to every request. Flick uses none of them, and they made
 # each request about five times larger.
@@ -396,6 +396,11 @@ def run():
                         lane=None;active=None
                         return finish(dict(outcome='partial',done='I tried '+value+' but couldn’t see the new page. I stopped before clicking again.'))
                     return live_report(dict(app=lane.app,kind='look',ran=lane.ran,note='User request: '+request['text']+' Continue from the current screen. Inspect the last action before continuing. Never repeat an attempted click.'))
+            while lane.marks:
+                on,text=lane.marks.popleft()
+                if background:continue
+                if isinstance(on,str):on=[int(n) for n in desktop.rpc('flick/where',dict(app=lane.app,id=on)).get('text','').split() if re.fullmatch(r'-?\d+',n)]
+                if len(on)==4 and on[2]>1 and on[3]>1:emit(mark=on,note=text)
             call=lane.next(lambda step:desktop.aim(dict(steps=[step])) or foreground.consequence(dict(steps=[step]),desktop.seen,desktop.view,words,request.get('authority')))
             if call:
                 native,args=call

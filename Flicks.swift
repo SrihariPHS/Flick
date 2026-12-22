@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 // Several Flicks in a row. Each has its own chat, task and call. One is open at full size. The others wait beside it,
-// muted, with just their microphone and hang-up button. Their work carries on.
+// muted, with just a status mark and hang-up button. Their work carries on.
 
 final class Flock:ObservableObject {
     /// Each one is a model connection of its own, and five still fit beside the pill on a laptop.
@@ -14,7 +14,7 @@ final class Flock:ObservableObject {
     /// Someone is pointing at the row, or was a moment ago: long enough to cross the gap to the +.
     @Published var near=false
     private var leaving:DispatchWorkItem?
-    var width:CGFloat {all.map{$0===active ? Pill.width:WaitingFlick.width($0)}.reduce(0,+)+Pill.gap*CGFloat(all.count-1)}
+    var width:CGFloat {all.map{$0===active ? Pill.width:WaitingFlick.width}.reduce(0,+)+Pill.gap*CGFloat(all.count-1)}
     private var order=[UUID]()
     init(){let first=Agent();all=[first];active=first;order=[first.ident]}
     var several:Bool {all.count>1}
@@ -90,16 +90,17 @@ extension Agent {
     func park(){
         guard !parked else{return}
         parked=true;inline=false;pillKey=false;showSteps=false
+        Markup.shared.clear(for:self)
         guard conversation else{return}
         hushed = !muted
         if muted {disconnectMic()} else {toggleMute()}
     }
     /// Comes back as you left it: talking if it was, muted if you had muted it.
-    func unpark(talk:Bool=false){
+    func unpark(){
         guard parked else{return}
         parked=false;unread=false
         guard conversation else{hushed=false;return}
-        if talk || hushed {hushed=false;if muted {toggleMute()}}
+        if hushed {hushed=false;if muted {toggleMute()}}
         else if voiceUnmute {startListening()}
     }
     enum Row:Equatable {case add,close,turn(Int),next}
@@ -151,14 +152,14 @@ extension Controller {
         // Already on a call? Then so is this one, and your hands stay free.
         if calling {new.voice();pill.giveBackKeys()} else {beginInline()}
     }
-    func turn(to f:Agent,talk:Bool=false){
+    func turn(to f:Agent){
         guard f !== a else{return}
         let old=a,typing=pill.isKeyWindow
         f.match(old)
         old.park()
         f.pillVisible=old.pillVisible
         withAnimation(motion){flock.turn(to:f)}
-        f.unpark(talk:talk);f.pillKey=typing
+        f.unpark();f.pillKey=typing
         settled()
         if typing {if f.typing {beginInline()} else {pill.giveBackKeys()}}
     }
@@ -251,7 +252,7 @@ struct FlickCell:View {
         self.a=a;self.flock=flock;self.open=open
         _grown=State(initialValue:!a.extra)
     }
-    private var room:CGFloat {open ? Pill.width:WaitingFlick.width(a)}
+    private var room:CGFloat {open ? Pill.width:WaitingFlick.width}
     var body:some View {
         ZStack(alignment:.topTrailing){
             if open {
@@ -275,7 +276,6 @@ struct FlickCell:View {
         // Its place in the row is full size from the start, so it pours out to the left from beside the +.
         .frame(width:room,alignment:.topTrailing)
         .animation(reduce ? nil:.spring(duration:0.28,bounce:0.06),value:Activity.shape(a))
-        .animation(Flock.motion(reduce),value:WaitingFlick.width(a))
         .onHover{inside in withAnimation(reduce ? .easeOut(duration:0.12):.spring(duration:0.3,bounce:0.4)){over=inside};flock.hover(inside)}
         .onAppear{if !grown {withAnimation(Flock.motion(reduce)){grown=true}}}
     }
@@ -289,7 +289,7 @@ private struct Pour:ViewModifier,Animatable {
     func body(content:Content)->some View {content.frame(width:max(Pill.row,Pill.row+(room-Pill.row)*amount),alignment:.topTrailing)}
 }
 
-/// The microphone and hang-up button. The same two objects whether the Flick is open or waiting.
+/// Keep hang-up anchored at the right edge. Only the active call has a microphone.
 struct CallKeys:View {
     static let width:CGFloat=32+4+40
     @ObservedObject var a:Agent
@@ -297,13 +297,16 @@ struct CallKeys:View {
     var body:some View {
         let name=open ? "":" Flick \(controller.flock.number(a))"
         HStack(spacing:4){
-            Button {if open {a.toggleMute()} else {controller.turn(to:a,talk:true)}} label:{
-                Image(systemName:a.muted ? "mic.slash.fill":"mic.fill").foregroundStyle(a.muted ? Color.black:Color.primary)
-            }.buttonStyle(PillKey(fill:a.muted ? .orange:.primary.opacity(0.1)))
-                .help(!open ? "Unmute and talk to this Flick":a.muted ? (a.voiceUnmute ? "Unmute, or say “unmute”":"Unmute"):"Mute, or say “mute”")
-                .accessibilityLabel((a.muted ? "Unmute":"Mute")+name)
-            Button {if open {a.stopVoice()} else {controller.hangUp(a)}} label:{Image(systemName:"phone.down.fill").foregroundStyle(.white)}
-                .buttonStyle(PillKey(fill:.red,width:40)).help(a.working ? "End call · the task continues":"End call").accessibilityLabel(open ? "End call":"End call with"+name)
+            if open {
+                Button {a.toggleMute()} label:{
+                    Image(systemName:a.muted ? "mic.slash.fill":"mic.fill").foregroundStyle(a.muted ? Color.black:Color.primary)
+                }.buttonStyle(PillKey(fill:a.muted ? Color(.sRGB,red:1,green:0.64,blue:0.15):.primary.opacity(0.1)))
+                    .help(a.muted ? (a.voiceUnmute ? "Unmute, or say “unmute”":"Unmute"):"Mute, or say “mute”")
+                    .accessibilityLabel((a.muted ? "Unmute":"Mute")+name)
+                    .transition(.opacity)
+            }
+            Button {if open {a.stopVoice()} else {controller.hangUp(a)}} label:{Image(systemName:"phone.down.fill").symbolRenderingMode(.monochrome).foregroundStyle(Color.white)}
+                .buttonStyle(PillKey(fill:Color(.sRGB,red:0.89,green:0.13,blue:0.19),width:open ? 40:32)).help(a.working ? "End call · the task continues":"End call").accessibilityLabel(open ? "End call":"End call with"+name)
         }
     }
 }
@@ -338,11 +341,11 @@ struct FlickMark:View {
     }
 }
 
-/// A Flick that is waiting. Click it to go back to it. Unmute it to talk to it.
+/// A Flick that is waiting. Click its mark to return with the previous microphone state.
 struct WaitingFlick:View {
     @ObservedObject var a:Agent
     let over:Bool
-    static func width(_ a:Agent)->CGFloat {14+24+12+(a.conversation ? CallKeys.width:32)+8}
+    static let width:CGFloat=14+24+12+32+8
     var body:some View {
         HStack(spacing:0){
             Spacer(minLength:0)
@@ -356,7 +359,7 @@ struct WaitingFlick:View {
                 }
             }
         }
-        .padding(.trailing,8).frame(width:Self.width(a),height:Pill.row)
+        .padding(.trailing,8).frame(width:Self.width,height:Pill.row)
         .background{
             ZStack {
                 Color.primary.opacity(over ? 0.07:0)

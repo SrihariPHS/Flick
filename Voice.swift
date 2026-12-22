@@ -741,7 +741,7 @@ extension Agent {
         if ["show cursor","show my cursor","show pointer","show my pointer","where is my cursor","where s my cursor","highlight my cursor"].contains(cmd),let point=CGEvent(source:nil)?.location {
             Aim.shared.spotlight(point);return true
         }
-        if ["hide highlight","hide overlay","dismiss highlight"].contains(cmd) {Aim.shared.dismiss();return true}
+        if matches(cmd,#"^(?:please )?(?:hide|dismiss|clear|remove|get rid of) (?:the |these |those |all (?:the )?)?(?:highlights?|overlays?|notes on (?:my |the )?screen|markers?|markings?|annotations?|numbers)$"#) {Aim.shared.dismiss();Markup.shared.clear();return true}
         if ["help me fix my mac","help with my mac","fix my mac","mac help"].contains(cmd) {
             let intro="What’s going wrong? Tell me what opens by itself, show me a warning, or say “show startup apps”."
             _=popupCommand("show a popup saying "+intro)

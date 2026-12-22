@@ -24,6 +24,10 @@ class Reconnect(unittest.TestCase):
     def ask(self,drops,error):
         sys.path.insert(0,str(ROOT));import agent
         with tempfile.TemporaryDirectory() as folder:
+            # /usr/bin/cu is the serial terminal, not Flick's control engine.
+            controls=Path(folder)/'cu'
+            controls.write_text('#!'+sys.executable+'\nimport json,sys\nfor line in sys.stdin:\n msg=json.loads(line)\n if "id" in msg: print(json.dumps(dict(id=msg["id"],result=dict(tools=[]))),flush=True)\n')
+            controls.chmod(0o755)
             fake=Path(folder)/'codex'
             fake.write_text(CODEX%(sys.executable,drops,error,list(agent.TURN['properties'])));fake.chmod(0o755)
             child=subprocess.Popen([sys.executable,str(ROOT/'bridge.py')],stdin=-1,stdout=-1,text=True,cwd=folder,start_new_session=True,
