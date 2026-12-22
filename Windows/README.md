@@ -85,6 +85,10 @@ identity. Choosing online speech still sends call audio to Microsoft for transcr
   the web directly and names its source. Say “open” when you want the site itself.
 - Ask for a drawing in Paint or Excalidraw. Flick compares the picture before and after
   each stroke, so it knows when one drew nothing.
+- Give files by their path: “Open C:\Users\Sam\plan.md in Notepad” or “save this as Plum in my
+  Work folder”. Ask for “rename a.txt to notes.txt” with the folder open in File Explorer.
+  The ending stays right even when Windows hides it, and Ctrl+Z takes the rename back.
+  Flick won't open a file that would run, such as a program, a script or an installer.
 - If your allowance runs out, the request is kept. Press Play or say “resume” later.
 - Try “What is this button?” while pointing at a control, or “Show my cursor”.
 - Use **Settings → General → Set up Flick** to reopen the welcome screen.
@@ -104,6 +108,8 @@ Flick remembers what you allow, so long tasks keep going:
   app without asking again.
 - **Deleting or buying**: an Allow covers the rest of that task only. The next task asks
   again.
+- A “Yes”, “OK” or “Replace” that answers a question about deleting or replacing something
+  asks every time.
 - Betting, uninstalling, formatting and turning off protection ask every time. So does a
   send you didn't ask for, such as one in a task that said "draft, don't send".
 - Private mode neither uses nor saves approvals. **Settings → Agent → Forget approvals**

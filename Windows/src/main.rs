@@ -7,6 +7,7 @@ mod agent;
 mod call;
 mod editor;
 mod fake;
+mod files;
 mod outcome;
 mod prompts;
 mod safety;

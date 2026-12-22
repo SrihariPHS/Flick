@@ -595,7 +595,8 @@ Composer
 [In]::Type('saving fixture')
 Mark
 [In]::Chord([uint16[]]@(0x0D))
-$asked = LogHas 'approval asked: confirm=true' 60
+if (LogHas 'approval asked: confirm=false' 40) { Press 'pill' 'Allow' $script:pressed | Out-Null }   # to read the window
+$asked = LogHas 'approval asked: confirm=true' 30
 Shot '07b3-replace'
 $results.Add("INFO saving: $(Get-Content (Join-Path $env:TEMP 'flick-saving.log') -Raw -ErrorAction SilentlyContinue)")
 Check ((Test-Path $plum) -and (Get-Content $plum -Raw).Trim() -eq 'save 1') 'a new file is saved into the folder named, in one go with the dialog'
@@ -604,6 +605,31 @@ Check (Press 'pill' 'Deny' $script:pressed) 'the question can be denied'
 Check (LogHas 'task finished: blocked' 20) 'a denied replacement stops there'
 Check ((Get-Content $plum -Raw).Trim() -eq 'save 1') 'the file that was there is unchanged'
 Stop-Process -Id $panel.Id -Force -ErrorAction SilentlyContinue
+
+# ------------------------------------------------------------------ files by name
+$names = Join-Path $env:TEMP 'flick names'; Remove-Item $names -Recurse -ErrorAction SilentlyContinue
+New-Item -ItemType Directory (Join-Path $names 'Old') -Force | Out-Null
+foreach ($n in 'a.txt', 'b.txt', 'words.md') { Set-Content (Join-Path $names $n) $n }
+Set-Content (Join-Path $names 'tool.cmd') ('echo ran > "' + (Join-Path $names 'ran.txt') + '"')
+# As Windows comes: the endings it knows are hidden.
+Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' HideFileExt 1
+$fileLog = Join-Path $env:TEMP 'flick-files.log'; Remove-Item $fileLog -ErrorAction SilentlyContinue
+Composer
+[In]::Type('files fixture')
+Mark
+[In]::Chord([uint16[]]@(0x0D))
+$end = (Get-Date).AddSeconds(75)
+while ((Get-Date) -lt $end -and -not (Test-Path $fileLog)) { if (Hit 'pill' 'Allow' 1 $script:pressed) { Press 'pill' 'Allow' $script:pressed | Out-Null } }
+Shot '07b4-files'
+$results.Add("INFO files: $(Get-Content $fileLog -Raw -ErrorAction SilentlyContinue)")
+$there = @(Get-ChildItem $names | ForEach-Object Name | Sort-Object)
+$results.Add("INFO folder holds: $($there -join ', ')")
+Check (($there -contains 'renamed.txt') -and ($there -notcontains 'a.txt') -and ($there -notcontains 'renamed.txt.txt')) 'a file is renamed, with its hidden ending kept right'
+Check ((Get-Content (Join-Path $names 'b.txt') -Raw).Trim() -eq 'b.txt' -and (Get-Content (Join-Path $names 'renamed.txt') -Raw).Trim() -eq 'a.txt') 'a rename never goes over another file'
+Check (($there -contains 'New') -and ($there -notcontains 'Old')) 'a folder is renamed'
+Check ($null -ne (Get-Process notepad -ErrorAction SilentlyContinue)) 'a file opens in the app that was named'
+Check ($there -notcontains 'ran.txt') 'a file that would run is left alone'
+Kill-Notepad
 
 # ------------------------------------------------------------------ search, and a spent allowance
 Composer

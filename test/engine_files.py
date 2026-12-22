@@ -31,6 +31,10 @@ act({'key':'cmd+o'});time.sleep(.5);o=act({'type':W+'/two.txt'});p=act({'key':'r
 act({'key':'return'});s=tool('state',app='FlickTextEdit')[0];check('"⏎Second file.' in s,'a later Return is a Return again',s);act({'key':'cmd+z'})
 act({'key':'cmd+o'});time.sleep(.5);o=act({'type':W});check(o[1] and 'folder' in o[0],'a folder is refused with the reason',o);act({'key':'escape'})
 o=act({'click':'Not there at all'});check(o[1] and o[2]<4000,f'a wrong name still fails soon ({o[2]} ms)',o)
+sys.path.insert(0,os.path.dirname(os.path.dirname(os.path.abspath(__file__))));import foreground
+act({'key':'cmd+n'},{'type':'Second'},{'key':'cmd+s'},{'set':'Save As:','value':W+'/deep/er/small'},{'click':'Save'});time.sleep(.6);s=tool('state',app='FlickTextEdit')[0]
+q=foreground.consequence(dict(steps=[dict(click='Replace')]),{},s);check('already exists' in (q or ''),'saving over a file is a question the safety check knows',(q,s))
+act({'click':'Cancel'});act({'key':'escape'})
 F=W+'/names';os.makedirs(F+'/Old');[open(F+'/'+x,'w').close() for x in ('a.txt','b.txt','Final Report.pdf')]
 finder=lambda *s:tool('act',app='Finder',steps=list(s));tool('open',app='Finder',path=F)
 for view,key in (('list','cmd+2'),('icon','cmd+1'),('column','cmd+3')):

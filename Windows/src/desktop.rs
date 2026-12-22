@@ -870,12 +870,17 @@ fn same_name<'a>(names: impl Iterator<Item = &'a str> + Clone, want: &str) -> Op
 /// first when something is to be set, and anything but plain text otherwise.
 fn named<'a>(nodes: &'a [Node], want: &str, setting: bool) -> Option<&'a Node> {
     let rank = |n: &Node| {
-        let fits = if setting { matches!(n.role, "Edit" | "ComboBox" | "Document" | "CheckBox" | "RadioButton" | "Slider" | "Spinner") } else { n.role != "Text" };
+        let fits = if setting { matches!(n.role, "Edit" | "ComboBox" | "Document" | "CheckBox" | "RadioButton" | "Slider" | "Spinner" | "ListItem") } else { n.role != "Text" };
         (!fits, n.flags.contains(&"disabled"))
     };
     nodes.iter().filter(|n| n.name.to_lowercase() == want).min_by_key(|n| rank(n)).or_else(|| {
         let pressable: Vec<&Node> = nodes.iter().filter(|n| matches!(n.role, "Button" | "SplitButton" | "MenuItem" | "Hyperlink")).collect();
         same_name(pressable.iter().map(|n| n.name.as_str()), want).map(|i| pressable[i])
+    }).or_else(|| {
+        // "plan.txt" is listed as "plan" where Explorer hides the endings it knows.
+        let bare = want.rsplit_once('.').filter(|(a, b)| !a.is_empty() && (1..=5).contains(&b.len()))?.0;
+        let mut hits = nodes.iter().filter(|n| n.role == "ListItem" && n.name.to_lowercase() == bare);
+        hits.next().filter(|_| hits.next().is_none())
     })
 }
 
@@ -1225,6 +1230,11 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
             }
             if let Some(t) = step.get("set") {
                 let n = &at.find(t, true)?;
+                if n.role == "ListItem" && stem(&w.exe).eq_ignore_ascii_case("explorer") {
+                    // Its box would take the name but put the hidden ending after it.
+                    let new = crate::files::rename(w.hwnd, &w.title, &n.name, &as_text(&step["value"]))?;
+                    return Ok(format!("renamed \"{}\" to \"{new}\"", n.name));
+                }
                 if let Some(done) = set_value(uia, &w, n, &step["value"]) {
                     labels.push((n.role.to_string(), n.name.clone()));
                     return done;
@@ -1473,10 +1483,19 @@ fn open(app: &str, path: &str) -> Result<Window, String> {
     let launched = if !path.is_empty() && (path.starts_with("https://") || path.starts_with("http://")) {
         shell(path, "")
     } else if !path.is_empty() {
-        if !std::path::Path::new(path).exists() {
+        if crate::files::runs(path) {
+            return Err(format!("{path} would run, not open, so it was left alone. The person can start it themselves."));
+        }
+        let file = std::path::Path::new(path);
+        if !file.exists() {
             return Err(format!("{path} doesn't exist"));
         }
-        shell(path, "")
+        if file.is_file() && want == "File Explorer" {
+            shell("explorer.exe", &format!("/select,\"{path}\""))
+        } else {
+            // In the app they named, where Windows offers it for this kind of file, else in the usual one.
+            file.is_file() && (crate::files::open_with(path, app) || crate::files::open_with(path, &want)) || shell(path, "")
+        }
     } else {
         let apps = start_menu();
         let lower = want.to_lowercase();
@@ -1491,10 +1510,19 @@ fn open(app: &str, path: &str) -> Result<Window, String> {
     if !launched {
         return Err(format!("No installed app is called “{app}”."));
     }
-    let end = Instant::now() + Duration::from_secs(10);
+    // A document gives its window its name. One that opens as a tab brings no new window.
+    let named = std::path::Path::new(path).file_stem().filter(|_| !path.is_empty() && !path.starts_with("http")).map(|s| s.to_string_lossy().to_lowercase());
+    let begun = Instant::now();
+    let end = begun + Duration::from_secs(10);
     while Instant::now() < end {
         std::thread::sleep(Duration::from_millis(150));
         let all = windows();
+        if let (Some(name), true) = (&named, begun.elapsed() < Duration::from_secs(4)) {
+            match all.iter().find(|w| w.title.to_lowercase().contains(name.as_str())) {
+                Some(w) => { let w = w.clone(); bring(w.hwnd); return Ok(w); }
+                None => continue,
+            }
+        }
         let fresh = all.iter().find(|w| !before.contains(&(w.hwnd.0 as isize)) && (path.is_empty() && score(w, &want) > 0 || !path.is_empty()));
         if let Some(w) = fresh.or_else(|| all.iter().find(|w| score(w, &want) >= 2)) {
             let w = w.clone();

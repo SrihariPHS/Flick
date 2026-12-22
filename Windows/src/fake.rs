@@ -5,6 +5,7 @@
 //! * "send": asks to press Send, which Flick must hold for approval.
 //! * "slowly": streams for about 20 seconds, so Stop and Pause can be tried.
 //! * "look up": runs a web search and answers from it.
+//! * "files fixture": opens a folder, renames in it, opens a file in the app named, and tries to open a program.
 //! * "saving fixture": saves through a real Save dialog in one go, then over the same file, which Flick must hold.
 //! * "allowance": fails the way a spent allowance does.
 //! * "drawing fixture": draws in ci/canvas.ps1, then drags with its pen put away.
@@ -246,6 +247,25 @@ impl<W: Write> Fake<W> {
             let Some((_, missing)) = self.tool(thread, turn, "act", json!({"app": "Flick Controls", "steps": [{"set": "Size", "value": "Huge"}]})) else { return interrupted(self) };
             let right = ok && missing.contains("Medium");
             return self.say(thread, turn, json!({"result": if right { "done" } else { "blocked" }, "reply": if right { "Used every control.".into() } else { format!("{said} | {missing}") }, "quote": "", "goal": "use the controls"}));
+        }
+        if request.contains("files fixture") {
+            let folder = std::env::temp_dir().join("flick names");
+            let at = |n: &str| folder.join(n).to_string_lossy().into_owned();
+            let calls = [
+                ("open", json!({"app": "File Explorer", "path": folder.to_string_lossy()})),
+                ("act", json!({"app": "File Explorer", "steps": [{"set": "a.txt", "value": "renamed.txt"}]})),
+                ("act", json!({"app": "File Explorer", "steps": [{"set": "b.txt", "value": "renamed.txt"}]})),
+                ("act", json!({"app": "File Explorer", "steps": [{"set": "Old", "value": "New"}]})),
+                ("open", json!({"app": "Notepad", "path": at("words.md")})),
+                ("open", json!({"app": "File Explorer", "path": at("tool.cmd")})),
+            ];
+            let mut heard = String::new();
+            for (name, args) in calls {
+                let Some((ok, said)) = self.tool(thread, turn, name, args.clone()) else { return interrupted(self) };
+                heard.push_str(&format!("== {name} {args} ok={ok}\n{}\n", said.lines().take(40).collect::<Vec<_>>().join("\n")));
+            }
+            let _ = std::fs::write(std::env::temp_dir().join("flick-files.log"), heard);
+            return self.say(thread, turn, json!({"result": "done", "reply": "Went through the files.", "quote": "", "goal": "files"}));
         }
         if request.contains("saving fixture") {
             let path = std::env::temp_dir().join("flick saved here").join("plum.txt");
