@@ -31,6 +31,7 @@ import AppKit
     }
     @MainActor static func click(_ p:NSPoint,drift:CGFloat=0){
         mouse(.mouseMoved,p);pump(0.04)
+        if NSRect(x:left,y:roof-pill.card,width:Pill.width,height:pill.card).contains(p) {noteCover(p)}
         mouse(.leftMouseDown,p);pump(0.03)
         if drift != 0 {for i in 1...3 {mouse(.leftMouseDragged,NSPoint(x:p.x+drift*CGFloat(i)/3,y:p.y));pump(0.012)}}
         mouse(.leftMouseUp,NSPoint(x:p.x+drift,y:p.y));pump(0.07)
@@ -45,6 +46,22 @@ import AppKit
             let e=CGEvent(keyboardEventSource:nil,virtualKey:code,keyDown:down)!;e.flags=flags;e.post(tap:.cghidEventTap)
         }
         pump(0.08)
+    }
+    /// Whose window a click at this spot would reach. A miss that lands on someone else's window isn't the pill's fault.
+    @MainActor static func cover(_ p:NSPoint)->String? {
+        let at=CGPoint(x:p.x,y:top-p.y),list=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
+        for w in list {
+            // The pointer is a window too, and it is always on top.
+            if w[kCGWindowOwnerName as String] as? String=="Window Server" {continue}
+            guard let b=w[kCGWindowBounds as String] as? NSDictionary,let r=CGRect(dictionaryRepresentation:b),r.contains(at),(w[kCGWindowAlpha as String] as? Double ?? 1)>0 else{continue}
+            if w[kCGWindowNumber as String] as? Int==pill.windowNumber {return nil}
+            return "\(w[kCGWindowOwnerName as String] ?? "?") layer \(w[kCGWindowLayer as String] ?? "?") \(Int(r.minX)),\(Int(r.minY)) \(Int(r.width))x\(Int(r.height))"
+        }
+        return "nothing"
+    }
+    nonisolated(unsafe) static var covers=Set<String>()
+    @MainActor static func noteCover(_ p:NSPoint){
+        if pill.isVisible,let c=cover(p),covers.insert(c).inserted {print("  (over the pill: \(c); front app \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "none"))")}
     }
     static var sink:(clicks:Int,text:String) {
         let s=(try? String(contentsOfFile:sinkFile,encoding:.utf8)) ?? "0\n",at=s.firstIndex(of:"\n") ?? s.endIndex
