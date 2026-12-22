@@ -163,6 +163,80 @@ func lists(_ e: AXUIElement, _ depth: Int = 0) -> [AXUIElement] {
     return children(e).flatMap { lists($0, depth + 1) }
 }
 
+struct ElementKey: Hashable {
+    let element: AXUIElement
+    init(_ e: AXUIElement) { element = e }
+    static func == (a: ElementKey, b: ElementKey) -> Bool { CFEqual(a.element, b.element) }
+    func hash(into h: inout Hasher) { h.combine(CFHash(element)) }
+}
+struct Shared<T>: @unchecked Sendable { let base: UnsafeMutableBufferPointer<T>; init(_ b: UnsafeMutableBufferPointer<T>) { base = b } }
+
+/// A window's elements with everything needed to print them. An app answers several questions asked at once much
+/// sooner than the same ones in turn, so a whole level of the tree is asked for together before it is walked.
+final class Reader {
+    struct Rows { let all: [AXUIElement], picked: IndexSet, start: Int, end: Int, columns: [AXUIElement] }
+    private var known: [ElementKey: [AnyObject]] = [:]
+    private var tables: [ElementKey: Rows?] = [:]
+    let everyRow: Bool, deadline: CFTimeInterval
+    init(everyRow: Bool, deadline: CFTimeInterval) { self.everyRow = everyRow; self.deadline = deadline }
+
+    static func ask(_ e: AXUIElement) -> [AnyObject]? {
+        var raw: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(e, names as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &raw) == .success,
+              let v = raw as? [AnyObject], v.count == names.count else { return nil }
+        return v
+    }
+    func values(_ e: AXUIElement) -> [AnyObject]? { known[ElementKey(e)] ?? Reader.ask(e) }
+    func children(_ e: AXUIElement) -> [AXUIElement] { (values(e)?[8] as? [AXUIElement]) ?? [] }
+
+    /// The rows of a long list worth reading: where it is scrolled to, and the ones selected. Nil: read them all.
+    func rows(_ table: AXUIElement, _ children: [AXUIElement]) -> Rows? {
+        if let found = tables[ElementKey(table)] { return found }
+        var out: Rows?
+        if !everyRow, children.count > 45, let rows = attr(table, kAXRowsAttribute) as? [AXUIElement], rows.count > 40,
+           let shown = attr(table, kAXVisibleRowsAttribute) as? [AXUIElement], let top = shown.first,
+           let first = rows.firstIndex(where: { CFEqual($0, top) }) {
+            let start = first < 10 ? 0 : first
+            // What is in view and a little further. The app has to build every row beyond that just to be asked about it.
+            let end = min(rows.count, max(start + 20, first + min(shown.count, 60) + 4))
+            var picked = IndexSet(start..<end)
+            for chosen in ((attr(table, kAXSelectedRowsAttribute) as? [AXUIElement]) ?? []).prefix(10) {
+                if let i = rows.firstIndex(where: { CFEqual($0, chosen) }) { picked.insert(i) }
+            }
+            out = Rows(all: rows, picked: picked, start: start, end: end, columns: (attr(table, kAXColumnsAttribute) as? [AXUIElement]) ?? [])
+        }
+        tables[ElementKey(table)] = .some(out)
+        return out
+    }
+
+    func load(_ root: AXUIElement) {
+        var level = [root], depth = 0
+        while !level.isEmpty, depth < 48, known.count < 6000, CACurrentMediaTime() < deadline {
+            let asked = level, workers = min(6, asked.count), end = deadline
+            var got = [[AnyObject]?](repeating: nil, count: asked.count)
+            if asked.count == 1 { got[0] = Reader.ask(asked[0]) } else {
+                got.withUnsafeMutableBufferPointer { buffer in
+                    let out = Shared(buffer)
+                    DispatchQueue.concurrentPerform(iterations: workers) { w in
+                        for i in stride(from: w, to: asked.count, by: workers) where CACurrentMediaTime() < end { out.base[i] = Reader.ask(asked[i]) }
+                    }
+                }
+            }
+            level = []
+            for (e, values) in zip(asked, got) {
+                guard let v = values else { continue }
+                known[ElementKey(e)] = v
+                let role = text(v[0]).replacingOccurrences(of: "AX", with: ""), kids = (v[8] as? [AXUIElement]) ?? []
+                if skipRoles.contains(role) || role == "Browser" { continue }
+                if role == "Table" || role == "Outline" {
+                    if let plan = rows(e, kids) { level += plan.picked.map { plan.all[$0] } } else { level += kids.prefix(400) }
+                } else { level += kids.prefix(300) }
+            }
+            depth += 1
+        }
+    }
+}
+
 func snapshot(_ pid: pid_t, all: Bool = false, everyRow: Bool = false) -> Snapshot {
     let snap = Snapshot()
     let app = AXUIElementCreateApplication(pid)
@@ -179,6 +253,7 @@ func snapshot(_ pid: pid_t, all: Bool = false, everyRow: Bool = false) -> Snapsh
         }
     }
     let deadline = CACurrentMediaTime() + 2.0
+    let reader = Reader(everyRow: everyRow || all, deadline: deadline)
     var visited = 0
     var lastLabel = ""
     var inPanel = false   // walking an open/save panel
@@ -217,9 +292,8 @@ func snapshot(_ pid: pid_t, all: Bool = false, everyRow: Bool = false) -> Snapsh
         if depth > 48 || visited > 6000 { return }
         // A busy app (open save panel, beachball) answers each call slowly: stop on time, every visit.
         if CACurrentMediaTime() > deadline { snap.partial = true; return }
-        var raw: CFArray?
-        guard AXUIElementCopyMultipleAttributeValues(element, names as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &raw) == .success,
-              let v = raw as? [AnyObject], v.count == names.count else { return }
+        if depth == 0 { reader.load(element) }
+        guard let v = reader.values(element) else { return }
         let role = text(v[0]).replacingOccurrences(of: "AX", with: "")
         if skipRoles.contains(role) { return }
         if role == "BusyIndicator" || (role == "ProgressIndicator" && text(v[4]).isEmpty) { snap.busy = true }
@@ -279,31 +353,23 @@ func snapshot(_ pid: pid_t, all: Bool = false, everyRow: Bool = false) -> Snapsh
             }
             func read(_ row: Int, _ child: AXUIElement) {
                 // Selecting a row is how tables are driven: give the row an id too.
-                if (attr(child, kAXSelectedAttribute) as? Bool) == true { emit("Row[r\(row)] *selected", .element(child)) }
-                for (col, c) in ((attr(child, kAXChildrenAttribute) as? [AXUIElement]) ?? []).prefix(60).enumerated() {
+                if (reader.values(child)?[11] as? Bool) == true { emit("Row[r\(row)] *selected", .element(child)) }
+                for (col, c) in reader.children(child).prefix(60).enumerated() {
                     walk(c, depth: depth + 2, cell: "[r\(row),c\(col + 1)]")
                 }
             }
             // Every row costs several slow calls, so a long list is read where it is scrolled to.
-            if !everyRow, !all, children.count > 45, let rows = attr(element, kAXRowsAttribute) as? [AXUIElement], rows.count > 40,
-               let shown = attr(element, kAXVisibleRowsAttribute) as? [AXUIElement], let top = shown.first,
-               let first = rows.firstIndex(where: { CFEqual($0, top) }) {
-                let start = first < 10 ? 0 : first
-                let end = min(rows.count, max(start + 40, first + min(shown.count, 60)))
-                var picked = IndexSet(start..<end)
-                for chosen in ((attr(element, kAXSelectedRowsAttribute) as? [AXUIElement]) ?? []).prefix(10) {
-                    if let i = rows.firstIndex(where: { CFEqual($0, chosen) }) { picked.insert(i) }
-                }
-                note("# table rows \(start + 1)-\(end) of \(rows.count) shown: scroll for more, or pass find to search them all")
-                let known = NSSet(array: rows + ((attr(element, kAXColumnsAttribute) as? [AXUIElement]) ?? []))
+            if let plan = reader.rows(element, children) {
+                note("# table rows \(plan.start + 1)-\(plan.end) of \(plan.all.count) shown: scroll for more, or pass find to search them all")
+                let known = NSSet(array: plan.all + plan.columns)
                 for child in children.prefix(400) where !known.contains(child) { walk(child, depth: depth + 1, cell: "") }
-                for i in picked { read(i + 1, rows[i]) }
+                for i in plan.picked { read(i + 1, plan.all[i]) }
                 snap.windowed = true
                 return
             }
             var row = 0
             for child in children.prefix(400) {
-                guard let cr = attr(child, kAXRoleAttribute) as? String else { continue }
+                guard let cr = reader.values(child)?[0] as? String else { continue }
                 if cr == "AXRow" {
                     row += 1
                     read(row, child)
