@@ -1,12 +1,29 @@
-//! The welcome and preferences views share the composer's glass, input and focus handling.
+//! The Settings box: welcome, preferences and memory. Everything else happens in the pill.
 use crate::{
-    composer::Look,
     gfx::{rect, Align, Painter},
-    pill::*,
-    theme::{text_font, Rgba},
+    pill::{G_CLOSE, G_MIC},
+    state::State,
+    theme::{text_font, Rgba, Theme},
     ui::{Act, Hit},
 };
 use windows::Win32::Graphics::DirectWrite::*;
+
+pub const RADIUS: f32 = 27.0;
+
+pub struct Look<'a> {
+    pub st: &'a State,
+    pub settings: &'a crate::settings::Settings,
+    pub missing: bool,
+    pub connecting: bool,
+    pub training: bool,
+    pub voice_title: &'a str,
+    pub voice_action: u32,
+    pub shortcut: &'a str,
+    pub th: &'a Theme,
+    pub hover: Option<Act>,
+    pub pressed: Option<Act>,
+    pub focus: Option<Act>,
+}
 
 pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f32, f32) {
     let s = p.s;
@@ -219,28 +236,62 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         label(title, 30., 404., 440., 44., 15., bold, white, center);
         return (500. * s, 474. * s);
     }
-    if page == 4 {
-        label("Memory", 27., 19., 360., 36., 23., bold, ink, left);
-        hot(Act::Back, "Back to Flick", 438., 20., 36., 36., 18., true);
-        p.glyph(G_CLOSE, 14., r(438., 20., 36., 36.), ink);
+    label("Settings", 27., 19., 365., 36., 23., bold, ink, left);
+    hot(Act::Back, "Close settings", 438., 20., 36., 36., 18., true);
+    p.glyph(G_CLOSE, 14., r(438., 20., 36., 36.), ink);
+    p.fill_round(r(24., 70., 452., 40.), 20. * s, ink.alpha(0.06));
+    let index = (page - 1) as f32;
+    let old = if (1..=4).contains(&st.old_page) && st.changed.is_none() {
+        (st.old_page - 1) as f32
+    } else {
+        index
+    };
+    // A single sliding indicator, as in EasyUI Animated Tabs. Stretch in transit.
+    let stretch = 7. * (index - old).abs() * (4. * t * (1. - t));
+    p.fill_round(
+        r(27. + 111.5 * (old + (index - old) * t) - stretch, 73., 111.5 + 2. * stretch, 34.),
+        17. * s,
+        if th.dark {
+            ink.alpha(0.13)
+        } else {
+            white.alpha(0.92)
+        },
+    );
+    for (i, title) in ["General", "Voice", "Agent", "Memory"].iter().enumerate() {
+        let x = 27. + i as f32 * 111.5;
+        let selected = page == i as u8 + 1;
+        hot(Act::Page(i as u8 + 1), title, x, 73., 111.5, 34., 17., true);
         label(
-            "Notes are included with requests outside private sessions.",
-            27.,
-            59.,
-            448.,
-            23.,
-            13.,
+            title,
+            x,
+            73.,
+            111.5,
+            34.,
+            14.,
+            bold,
+            if selected { ink } else { muted },
+            center,
+        );
+    }
+    if page == 4 {
+        label(
+            "Notes go with your requests, except in private sessions.",
+            31.,
+            117. + dy,
+            440.,
+            20.,
+            12.5,
             med,
             muted,
             left,
         );
         let notes = l.settings.library();
         if notes.is_empty() {
-            p.glyph('\u{E8F1}', 32., r(214., 160., 72., 52.), th.signal);
+            p.glyph('\u{E8F1}', 32., r(214., 180., 72., 52.), th.signal);
             label(
                 "What should Flick remember?",
                 20.,
-                219.,
+                239.,
                 460.,
                 31.,
                 18.,
@@ -251,7 +302,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             label(
                 "Try “Remember that I prefer short replies.”",
                 20.,
-                253.,
+                273.,
                 460.,
                 25.,
                 14.,
@@ -267,23 +318,23 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             .take(5)
             .enumerate()
         {
-            let y = 94. + row as f32 * 58. + dy;
-            hot(Act::ViewNote(i), "Read note", 19., y, 408., 54., 13., true);
+            let y = 141. + row as f32 * 51. + dy;
+            hot(Act::ViewNote(i), "Read note", 19., y, 408., 49., 13., true);
             if let Some(layout) = p.layout(note, text_font(), 14., med, 382. * s, 2, false) {
                 let h = Painter::text_size(&layout).1;
-                p.draw_layout(&layout, ox + 31. * s, oy + (y + 27.) * s - h / 2., ink);
+                p.draw_layout(&layout, ox + 31. * s, oy + (y + 24.5) * s - h / 2., ink);
             }
             hot(
                 Act::ForgetNote(i),
                 "Forget note",
                 431.,
-                y + 8.,
+                y + 5.5,
                 38.,
                 38.,
                 19.,
                 true,
             );
-            p.glyph('\u{E74D}', 14., r(431., y + 8., 38., 38.), muted);
+            p.glyph('\u{E74D}', 14., r(431., y + 5.5, 38., 38.), muted);
         }
         if notes.len() > 5 {
             for (a, x, title, enabled) in [
@@ -338,43 +389,6 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         hot(Act::NewNote, title, 288., 404., 181., 41., 20., can);
         label(title, 288., 404., 181., 41., 14., bold, white, center);
         return (500. * s, 474. * s);
-    }
-    label("Settings", 27., 19., 365., 36., 23., bold, ink, left);
-    hot(Act::Back, "Back to Flick", 438., 20., 36., 36., 18., true);
-    p.glyph(G_CLOSE, 14., r(438., 20., 36., 36.), ink);
-    p.fill_round(r(24., 70., 452., 40.), 20. * s, ink.alpha(0.06));
-    let index = (page - 1) as f32;
-    let old = if (1..=3).contains(&st.old_page) && st.changed.is_none() {
-        (st.old_page - 1) as f32
-    } else {
-        index
-    };
-    // A single sliding indicator, as in EasyUI Animated Tabs. Stretch in transit.
-    let stretch = 7. * (index - old).abs() * (4. * t * (1. - t));
-    p.fill_round(
-        r(27. + 149. * (old + (index - old) * t) - stretch, 73., 148. + 2. * stretch, 34.),
-        17. * s,
-        if th.dark {
-            ink.alpha(0.13)
-        } else {
-            white.alpha(0.92)
-        },
-    );
-    for (i, title) in ["General", "Voice", "Agent"].iter().enumerate() {
-        let x = 27. + i as f32 * 149.;
-        let selected = page == i as u8 + 1;
-        hot(Act::Page(i as u8 + 1), title, x, 73., 148., 34., 17., true);
-        label(
-            title,
-            x,
-            73.,
-            148.,
-            34.,
-            14.,
-            bold,
-            if selected { ink } else { muted },
-            center,
-        );
     }
     let model = if st.model.is_empty() {
         "Codex".into()
@@ -497,11 +511,11 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 true,
             ),
             (
-                Act::Option(402),
-                "Move aside while working",
-                "Collapse the composer into the pill",
-                Some(st.tuck),
-                "",
+                Act::Option(912),
+                "Pill position",
+                "Drag the pill anywhere, or put it back",
+                None,
+                "Reset",
                 true,
             ),
             (
@@ -604,6 +618,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             );
         }
     }
-    label(l.shortcut, 15., 437., 470., 25., 12., med, muted, center);
+    let foot = if st.hint.is_empty() { l.shortcut } else { &st.hint };
+    label(foot, 15., 437., 470., 25., 12., med, if st.hint.is_empty() { muted } else { th.signal }, center);
     (500. * s, 474. * s)
 }

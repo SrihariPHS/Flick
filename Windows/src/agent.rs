@@ -49,7 +49,7 @@ pub enum Event {
 pub enum Command {
     CheckAccount,
     Submit(Request),
-    Steer { text: String, voice: bool },
+    Steer { text: String, voice: bool, context: String },
     Stop,
     Answer { key: String, allow: bool },
     Hearing(bool),
@@ -69,6 +69,8 @@ pub struct Request {
     pub private: bool,
     /// What the window in front showed before anything ran, for verification.
     pub before: String,
+    /// What the person attached. Kept apart from their words, which alone decide what is allowed.
+    pub context: String,
 }
 
 /// Everything that reaches the session's loop.
@@ -298,7 +300,7 @@ impl<W: Write> Session<W> {
                     self.send("thread/start", o, Some("thread"));
                 }
             }
-            Command::Steer { text, voice } => self.steer(text, voice),
+            Command::Steer { text, voice, context } => self.steer(text, voice, context),
             Command::Stop => self.stop(),
             Command::Answer { key, allow } => self.answer(key, allow),
             Command::Hearing(on) => {
@@ -328,7 +330,7 @@ impl<W: Write> Session<W> {
     fn begin(&mut self) {
         let Some(job) = &self.job else { return };
         let r = &job.request;
-        let text = prompts::request_prompt(&r.text, &r.focus, r.background, r.voice, &r.history);
+        let text = prompts::request_prompt(&r.text, &r.focus, r.background, r.voice, &r.history, &r.context);
         self.start_turn(text, prompts::turn_schema(), "turn");
     }
 
@@ -353,7 +355,7 @@ impl<W: Write> Session<W> {
         self.send("turn/start", params, Some(purpose));
     }
 
-    fn steer(&mut self, text: String, voice: bool) {
+    fn steer(&mut self, text: String, voice: bool, context: String) {
         let Some(job) = &mut self.job else {
             (self.emit)(Event::Rejected("That request has ended. Send it as a new one.".into()));
             return;
@@ -380,6 +382,7 @@ impl<W: Write> Session<W> {
         } else {
             format!("User update: {text}")
         };
+        let body = prompts::attached(&context) + &body;
         self.send("turn/steer", json!({"threadId": thread, "expectedTurnId": turn, "input": [{"type": "text", "text": body, "text_elements": []}]}), Some("steer"));
     }
 
@@ -1070,7 +1073,7 @@ mod tests {
                 break;
             }
         }
-        inbox.send(Input::Ui(Command::Steer { text: "and faster".into(), voice: false })).unwrap();
+        inbox.send(Input::Ui(Command::Steer { text: "and faster".into(), voice: false, context: String::new() })).unwrap();
         loop {
             match events.recv_timeout(Duration::from_secs(5)).unwrap() {
                 Event::Steered => break,

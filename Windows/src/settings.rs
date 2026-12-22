@@ -31,8 +31,9 @@ pub struct Settings {
     pub only_named: bool,
     pub video_mode: bool,
     pub voice_unmute: bool,
-    pub tuck: bool,
-    /// Pixel position of the composer per monitor, keyed by monitor rect.
+    /// The pill was on screen when Flick last ran. Only the person hides it.
+    pub pill_open: bool,
+    /// Pixel position of the pill per monitor, keyed by monitor rect.
     pub composer_at: Vec<(String, i32, i32)>,
 }
 
@@ -55,7 +56,7 @@ impl Default for Settings {
             only_named: false,
             video_mode: false,
             voice_unmute: true,
-            tuck: true,
+            pill_open: true,
             composer_at: vec![],
         }
     }

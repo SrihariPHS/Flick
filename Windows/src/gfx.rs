@@ -76,7 +76,7 @@ impl Gfx {
     fn ease(&self, bounce: f32) -> windows::core::Result<CubicBezierEasingFunction> {
         self.compositor.CreateCubicBezierEasingFunction(Vector2 { X: 0.2, Y: 1.0 + bounce }, Vector2 { X: 0.32, Y: 1.0 })
     }
-    /// SwiftUI's `.easeIn`, for the composer leaving.
+    /// SwiftUI's `.easeIn`, for a box leaving.
     fn ease_in(&self) -> windows::core::Result<CubicBezierEasingFunction> {
         self.compositor.CreateCubicBezierEasingFunction(Vector2 { X: 0.42, Y: 0.0 }, Vector2 { X: 1.0, Y: 1.0 })
     }
@@ -122,7 +122,7 @@ impl Motion {
     /// `.shadow(color: .black.opacity(0.10), radius: 7, y: 3)`.
     pub const PILL: Motion = Motion { scale: 0.94, offset: 7.0, show_ms: 240.0, bounce: 0.08, hide_ease_in: Some(95.0), shadow: (0.10, 7.0, 3.0), room: 16.0 };
     /// A short lift, keeping text legible throughout.
-    pub const COMPOSER: Motion = Motion { scale: 0.972, offset: 9.0, show_ms: 245.0, bounce: 0.045, hide_ease_in: Some(105.0), shadow: (0.11, 10.0, 4.0), room: 32.0 };
+    pub const BOX: Motion = Motion { scale: 0.972, offset: 9.0, show_ms: 245.0, bounce: 0.045, hide_ease_in: Some(105.0), shadow: (0.11, 10.0, 4.0), room: 32.0 };
 }
 
 /// One glass window: a blurred backdrop clipped to a rounded shape, a soft shadow, and
@@ -145,6 +145,8 @@ pub struct Layer {
     pub radius: f32,
     pub shape_h: f32,
     solid: Option<bool>,
+    beats: Vec<SpriteVisual>,
+    beating: Option<(i32, i32, [u8; 3], bool)>,
 }
 
 impl Layer {
@@ -181,7 +183,7 @@ impl Layer {
             children.InsertAtTop(&shadow)?;
             children.InsertAtTop(&backdrop)?;
             children.InsertAtTop(&content)?;
-            Ok(Layer { _target: target, root, shadow, drop, motion: Motion::PILL, mask, backdrop, geometry, content, surface, w: 0, h: 0, margin: 0, radius: 0.0, shape_h: 0.0, solid: None })
+            Ok(Layer { _target: target, root, shadow, drop, motion: Motion::PILL, mask, backdrop, geometry, content, surface, w: 0, h: 0, margin: 0, radius: 0.0, shape_h: 0.0, solid: None, beats: vec![], beating: None })
         }
     }
 
@@ -267,6 +269,48 @@ impl Layer {
             f(&dc);
             dc.SetTransform(&windows_numerics::Matrix3x2::identity());
             interop.EndDraw()?;
+        }
+        Ok(())
+    }
+
+    /// Three soft beats while Flick works, centred on `at`. The compositor runs them, so they
+    /// cost the app nothing, and they carry on undisturbed while the task moves along.
+    pub fn beat(&mut self, gfx: &Gfx, at: Option<(f32, f32)>, s: f32, c: Rgba, still: bool) -> windows::core::Result<()> {
+        let color = Gfx::color(c);
+        let want = at.map(|(x, y)| (x.round() as i32, y.round() as i32, [color.R, color.G, color.B], still));
+        if want == self.beating {
+            return Ok(());
+        }
+        for dot in self.beats.drain(..) {
+            self.root.Children()?.Remove(&dot)?;
+        }
+        self.beating = want;
+        let Some((x, y)) = at else { return Ok(()) };
+        let comp = &gfx.compositor;
+        for i in 0..3 {
+            let d = 5.0 * s;
+            let dot = comp.CreateSpriteVisual()?;
+            dot.SetSize(Vector2 { X: d, Y: d })?;
+            dot.SetBrush(&comp.CreateColorBrushWithColor(color)?)?;
+            let round = comp.CreateRoundedRectangleGeometry()?;
+            round.SetSize(Vector2 { X: d, Y: d })?;
+            round.SetCornerRadius(Vector2 { X: d / 2.0, Y: d / 2.0 })?;
+            dot.SetClip(&comp.CreateGeometricClipWithGeometry(&round)?)?;
+            dot.SetOffset(Vector3 { X: x - d / 2.0 + (i as f32 - 1.0) * 7.0 * s, Y: y - d / 2.0, Z: 0.0 })?;
+            dot.SetOpacity(if still { 0.85 } else { 0.3 })?;
+            self.root.Children()?.InsertAtTop(&dot)?;
+            if !still {
+                let ease = comp.CreateCubicBezierEasingFunction(Vector2 { X: 0.42, Y: 0.0 }, Vector2 { X: 0.58, Y: 1.0 })?;
+                let a = comp.CreateScalarKeyFrameAnimation()?;
+                for (t, v) in [(0.0, 0.3), (0.28, 1.0), (0.62, 0.3), (1.0, 0.3)] {
+                    a.InsertKeyFrameWithEasingFunction(t, v, &ease)?;
+                }
+                a.SetDuration(TimeSpan { Duration: 13_500_000 })?;
+                a.SetDelayTime(TimeSpan { Duration: i as i64 * 1_700_000 })?;
+                a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+                dot.StartAnimation(&HSTRING::from("Opacity"), &a)?;
+            }
+            self.beats.push(dot);
         }
         Ok(())
     }
@@ -478,19 +522,6 @@ impl Painter<'_> {
     }
     pub fn glyph(&self, g: char, size: f32, r: D2D_RECT_F, c: Rgba) {
         self.text(&g.to_string(), crate::theme::icon_font(), size, DWRITE_FONT_WEIGHT_NORMAL, r, c, Align::Center);
-    }
-    /// A glyph flipped left to right, for icons whose Fluent form faces the other way.
-    pub fn glyph_mirrored(&self, g: char, size: f32, r: D2D_RECT_F, c: Rgba) {
-        let Some(dc) = self.dc else { return };
-        unsafe {
-            let mut old = windows_numerics::Matrix3x2::identity();
-            dc.GetTransform(&mut old);
-            let cx = (r.left + r.right) / 2.0;
-            let flip = windows_numerics::Matrix3x2 { M11: -1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: 2.0 * cx, M32: 0.0 };
-            dc.SetTransform(&(flip * old));
-            self.glyph(g, size, r, c);
-            dc.SetTransform(&old);
-        }
     }
     /// A rounded rectangle turned by `angle` degrees about its centre.
     pub fn fill_round_turned(&self, r: D2D_RECT_F, radius: f32, angle: f32, c: Rgba) {

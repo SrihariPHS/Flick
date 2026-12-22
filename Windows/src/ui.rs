@@ -1,4 +1,4 @@
-//! What the pill and composer share: a glass window, its clickable areas, hover and press.
+//! What the pill and Settings share: a glass window, its clickable areas, hover and press.
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
@@ -11,34 +11,29 @@ use crate::util::{pcw, wide};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Act {
-    Allow,
-    Deny,
-    Talk,
-    Mute,
-    EndCall,
-    CallMenu,
-    Pause,
-    Resume,
-    Discard,
-    Stop,
-    Dismiss,
-    FullComposer, Background, CloseInline,
+    // The pill.
+    Allow, Deny,
+    Talk, Mute, EndCall,
+    Pause, Resume, Discard, Stop,
+    /// The words beside the mark: a click types, a drag moves the pill.
     Composer,
-    Pin,
-    Collapse,
-    Send,
-    Engine,
-    NewChat,
-    Clip,
-    Field,
-    NewRoutine, NewNote, ViewNote(usize), ForgetNote(usize),
-    Back, Page(u8), Option(u32), Model, Effort, Room,
-    SetupAgent, SetupSpeech, SetupMic, SetupDone, Library,
+    Field, Send, Add, Detach, Background, Next, ClearHint, Setup,
+    Fold,
+    Close,
     Grip,
     Body,
-    Speech,
-    SpeechLater,
-    Next,
+    // The Settings box.
+    Back, Page(u8), Option(u32), Model, Effort, Room,
+    NewRoutine, NewNote, ViewNote(usize), ForgetNote(usize),
+    SetupAgent, SetupSpeech, SetupMic, SetupDone,
+}
+
+impl Act {
+    /// The parts that move the pill when dragged. Controls never do, so a hand that moves
+    /// while pressing one still presses it.
+    pub fn moves(self, empty_field: bool) -> bool {
+        matches!(self, Act::Grip | Act::Composer | Act::Body) || (self == Act::Field && empty_field)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -61,7 +56,8 @@ pub struct Win {
     pub tip: HWND,
     tip_text: Vec<u16>,
     tip_now: String,
-    pub hide_at: u64,
+    /// Above other windows. Settings is an ordinary window with a taskbar button.
+    pub top: bool,
 }
 
 impl Win {
@@ -71,7 +67,7 @@ impl Win {
             CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, None, WINDOW_STYLE(TTS_NOPREFIX | TTS_ALWAYSTIP), CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, Some(hwnd), None, None, None)
                 .unwrap_or_default()
         };
-        let mut w = Win { hwnd, layer, hits: vec![], hover: None, pressed: None, focus: None, keyboard: false, shown: false, tip, tip_text: wide(""), tip_now: String::new(), hide_at: 0 };
+        let mut w = Win { hwnd, layer, hits: vec![], hover: None, pressed: None, focus: None, keyboard: false, shown: false, tip, tip_text: wide(""), tip_now: String::new(), top: true };
         w.add_tool();
         w
     }
@@ -158,7 +154,7 @@ impl Win {
         self.focus.and_then(|i| self.focusable().get(i).copied())
     }
     fn focusable(&self) -> Vec<Act> {
-        self.hits.iter().filter(|h| h.enabled && !matches!(h.act, Act::Grip | Act::Body)).map(|h| h.act).collect()
+        self.hits.iter().filter(|h| h.enabled && !matches!(h.act, Act::Grip | Act::Body | Act::Composer | Act::Field)).map(|h| h.act).collect()
     }
     /// Tab and Shift+Tab move a visible focus ring across the buttons.
     pub fn tab(&mut self, back: bool) {
@@ -179,7 +175,7 @@ impl Win {
     pub fn place(&self, x: i32, y: i32, w: i32, h: i32, show: bool) {
         unsafe {
             let flags = SWP_NOACTIVATE | if show { SWP_SHOWWINDOW } else { SET_WINDOW_POS_FLAGS(0) };
-            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, flags);
+            let _ = SetWindowPos(self.hwnd, self.top.then_some(HWND_TOPMOST), x, y, w, h, if self.top { flags } else { flags | SWP_NOZORDER });
         }
     }
 

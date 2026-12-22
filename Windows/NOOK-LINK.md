@@ -110,7 +110,7 @@ Keys are sorted. Every field is always present.
 | `onlyNamed` | bool | Only respond to "Flick, …". |
 | `videoMode` | bool | Video mode (ignore speech from playback). |
 | `voiceUnmute` | bool | "Unmute" by voice is allowed. |
-| `tuck` | bool | Flick tucks its composer away when a task starts. |
+| `tuck` | bool | Always `true`: Flick has no composer window to put away. |
 | `control` | bool | Flick can control apps. Always `true` on Windows, because UI Automation needs no permission. |
 
 ### `mark` → Segoe Fluent Icons
@@ -150,7 +150,7 @@ anything changed. Flick ignores unknown verbs.
 | `pin` | | Toggle pinned context. |
 | `detach` | | Remove attached context. |
 | `next` | | Move the next queued draft into the composer. |
-| `library` | `tab: int` | Open Flick's settings window (0 Memory, 4 Calls). |
+| `library` | `tab: int` | Open Flick's settings (0 Memory, 4 Voice). |
 | `engine` | `model?`, `fast?`, `effort?` | Change the model when idle and not on a call. |
 | `room` | `text: "quiet"\|"normal"\|"noisy"` | Set the room type. |
 | `onlyNamed` / `videoMode` / `voiceUnmute` | `on: bool` | Call settings. |

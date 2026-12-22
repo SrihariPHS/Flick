@@ -2,7 +2,6 @@
 //! an entry in Settings → Apps → Installed apps, and a start at sign-in.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::core::{w, Interface, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -27,12 +26,6 @@ const BETA3_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall
 /// What Beta 3's uninstaller removed, apart from Flick.exe, which this install replaces.
 const BETA3_FILES: [&str; 5] = ["Start here.txt", "Freefall-LICENSE.txt", "Freefall-NOTICE.txt", "Flick-LICENSE.txt", "Uninstall.exe"];
 
-static DIALOG: AtomicBool = AtomicBool::new(false);
-
-pub fn dialog_open() -> bool {
-    DIALOG.load(Ordering::Relaxed)
-}
-
 pub fn install_dir() -> PathBuf {
     util::local_app_data().join("Programs").join("Flick")
 }
@@ -50,11 +43,9 @@ pub fn is_installed_copy() -> bool {
 
 pub fn message(text: &str) {
     let t = wide(text);
-    DIALOG.store(true, Ordering::Relaxed);
     unsafe {
         MessageBoxW(None, pcw(&t), w!("Flick"), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
     }
-    DIALOG.store(false, Ordering::Relaxed);
 }
 
 /// A task dialog with two named buttons. True for the first.
@@ -80,9 +71,7 @@ pub fn ask_with(title: &str, body: &str, yes: &str, no: &str, check: Option<&str
     };
     let mut pressed = 0;
     let mut checked = BOOL(0);
-    DIALOG.store(true, Ordering::Relaxed);
     let r = unsafe { TaskDialogIndirect(&cfg, Some(&mut pressed), None, Some(&mut checked)) };
-    DIALOG.store(false, Ordering::Relaxed);
     if r.is_err() {
         // Without the v6 common controls, fall back to a plain box.
         let text = wide(&format!("{title}\n\n{body}"));

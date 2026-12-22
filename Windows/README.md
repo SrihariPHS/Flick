@@ -17,7 +17,7 @@ You can also install from the release.
 1. Download the [x64 app](https://github.com/SrihariPHS/Flick/releases/download/windows-native-6/Flick-Windows-x64.exe).
 2. Run it. Flick installs for you only, in `%LOCALAPPDATA%\Programs\Flick`, with no
    administrator rights. It adds a Start menu entry, an entry in Settings → Apps →
-   Installed apps, and a start at sign-in (you can turn that off in Flick's menu).
+   Installed apps, and a start at sign-in (you can turn that off in Settings).
 3. Run a newer exe to update. It checks the new copy starts before replacing the old one,
    and keeps your installed Flick if anything fails.
 
@@ -32,9 +32,20 @@ A matching checksum proves the file is the one on GitHub. It doesn't prove who b
 
 ## Use
 
-- **Ctrl+Alt+→** opens the composer (Ctrl+Alt+F if another app owns that shortcut).
+Flick is one pill. You ask, watch, talk, read, approve and follow up in it. A separate box
+holds the settings.
+
+- **Ctrl+Alt+→** opens the pill ready to type (Ctrl+Alt+F if another app owns that shortcut).
+  Press Enter to send. The keyboard then goes back to the app you were in.
 - **Ctrl+Alt+.** starts or ends a call.
-- Flick lives in the notification area. Its menu has the settings, Nook access and Quit.
+- While a task runs the pill says **Working…** and keeps its size. Click the words to add to
+  the task. Pause and Stop sit beside them.
+- The pill stays until you dismiss it. **Esc** or **×** closes the typing row over a task or a
+  call, and hides the pill at rest. Your draft is kept.
+- **＋** adds the clipboard, a text file or the app in front, or runs the request in the background.
+- Right-click the pill for a new chat, call options, its position, **Settings** (Ctrl+,) and Hide.
+- Drag the pill by its words or its top edge. Double-click the top edge to put it back.
+- Flick also lives in the notification area, where you can quit it.
 
 On first launch, choose **Get Codex** to install the [Codex CLI](https://github.com/openai/codex)
 through WinGet, then **Sign in** and finish in your browser. You can also install it separately.
@@ -64,9 +75,9 @@ identity. Choosing online speech still sends call audio to Microsoft for transcr
 
 ## While you work
 
-- Click the pill to type. The overlapping windows button limits the next request to
-  background actions. Name an open app, or type “In the background, …” in the full composer.
-- Say “Remember that …” to save a preference. Open the library to review or forget notes.
+- Choose **＋ → Run in the background** to limit the next request to background actions, then
+  name an open app.
+- Say “Remember that …” to save a preference. **Settings → Memory** shows and forgets notes.
 - Try “Save shortcut called Morning to open Notepad and open YouTube”, then “Run Morning”.
   Review the launches before opening them. Select a shortcut in Memory to edit it.
   Each shortcut supports up to six exact Start menu app names or YouTube.
@@ -95,7 +106,7 @@ Flick remembers what you allow, so long tasks keep going:
   again.
 - Betting, uninstalling, formatting and turning off protection ask every time. So does a
   send you didn't ask for, such as one in a task that said "draft, don't send".
-- Private mode neither uses nor saves approvals. **Forget app approvals** in Flick's menu
+- Private mode neither uses nor saves approvals. **Settings → Agent → Forget approvals**
   clears them all.
 
 During a call, say "mute", "unmute", "stop", "pause", "resume", "repeat that", "allow"

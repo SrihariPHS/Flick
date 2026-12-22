@@ -1,4 +1,4 @@
-//! What Flick is doing, in one place. The pill, the composer and Nook all draw from this.
+//! What Flick is doing, in one place. The pill, Settings and Nook all draw from this.
 //! The wording follows the Mac app's `Voice.swift`, so both platforms say the same thing.
 
 use serde_json::{json, Value};
@@ -36,7 +36,14 @@ pub struct State {
     pub transition: f32,
     #[cfg(windows)]
     pub changed: Option<crate::ui::Act>,
-    pub compact: bool,
+    /// The typing row is open under a task, a call or a paused task. At rest the pill is the row.
+    pub inline: bool,
+    /// The reply is folded away under its header.
+    pub folded: bool,
+    /// A short confirmation beside the title, such as "Added · up next".
+    pub added: String,
+    /// Words typed or said while a task couldn't take them. They go in at the next safe point.
+    pub backlog: Vec<(String, bool)>,
     pub background_next: bool,
     pub old_page: u8,
     pub hint: String,
@@ -82,23 +89,142 @@ pub struct State {
     pub only_named: bool,
     pub video_mode: bool,
     pub voice_unmute: bool,
-    pub tuck: bool,
     /// Downloading the speech model: 0..=1, or None.
     pub download: Option<f64>,
 }
 
+pub const PAUSED_NOTE: &str = "Paused. Resume will check the current state before continuing.";
+
+/// What the pill shows. What Flick is doing (busy, on a call, paused), what is on show (the
+/// typing row, a reply, an approval) and whether the pill is on screen are separate: progress
+/// never changes the pill's shape, and only the person dismisses it.
 impl State {
+    pub fn working(&self) -> bool {
+        self.busy || self.quick
+    }
+    /// Something is going on, so typing opens a row beneath it instead of being the pill itself.
+    pub fn underway(&self) -> bool {
+        self.working() || self.call || self.paused || self.access.is_some()
+    }
+    pub fn typing(&self) -> bool {
+        self.access.is_none() && (!self.underway() || self.inline)
+    }
+    /// The words worth showing. While a task runs, its steps stay out of the way.
+    pub fn words(&self) -> &str {
+        if self.call {
+            &self.reply
+        } else if self.working() || self.answer == PAUSED_NOTE {
+            ""
+        } else {
+            &self.answer
+        }
+    }
+    pub fn needs_help(&self) -> bool {
+        self.failed || ["blocked", "retry", "error", "partial"].contains(&self.outcome.as_str())
+    }
+    /// A one-line result such as "Opened Notepad." can sit where you type, if it fits there.
+    pub fn may_be_brief(&self) -> bool {
+        !self.underway() && !self.needs_help() && self.outcome != "ask" && !self.words().is_empty() && !self.words().trim().contains('\n')
+    }
+    pub fn pill_title(&self) -> String {
+        if self.access.is_some() {
+            return "Needs approval".into();
+        }
+        if self.paused {
+            return if self.spent() { "Paused · usage limit" } else { "Paused" }.into();
+        }
+        if self.call {
+            if !self.mic_warning.is_empty() {
+                return self.mic_warning.clone();
+            }
+            if self.preparing {
+                return "Connecting…".into();
+            }
+            if self.working() {
+                return if self.muted { "Working · muted" } else { "Working…" }.into();
+            }
+            if self.muted {
+                return "Muted".into();
+            }
+            if !self.reply.is_empty() && self.outcome == "ask" {
+                return "Your turn".into();
+            }
+            if !self.reply.is_empty() && self.needs_help() {
+                return "Needs attention".into();
+            }
+            return "Listening".into();
+        }
+        if self.working() {
+            return "Working…".into();
+        }
+        if self.failed || ["blocked", "retry", "error"].contains(&self.outcome.as_str()) {
+            return "Needs attention".into();
+        }
+        match self.outcome.as_str() {
+            "ask" => "Your turn",
+            "partial" | "reported" => "Check the result",
+            "stopped" => "Stopped",
+            "" if self.answer.is_empty() => "Ready",
+            "" => "Last reply",
+            _ => "Done",
+        }
+        .into()
+    }
+    /// A second, quieter line. The row keeps its height with or without it.
+    pub fn pill_note(&self) -> String {
+        if !self.added.is_empty() {
+            return self.added.clone();
+        }
+        if let Some(a) = &self.access {
+            return if a.unasked { "You didn’t ask for this step".into() } else { String::new() };
+        }
+        if self.paused || self.working() {
+            return String::new();
+        }
+        if self.call {
+            return if self.muted { String::new() } else { self.caption.clone() };
+        }
+        self.asked().to_string()
+    }
+    /// Your words. A resumed task is sent with instructions around them that aren't yours.
+    pub fn asked(&self) -> &str {
+        match self.question.strip_prefix("Resume this interrupted task").and_then(|q| q.split_once("Goal: ")) {
+            Some((_, goal)) => goal.lines().next().unwrap_or(""),
+            None => &self.question,
+        }
+    }
+    pub fn pill_mark(&self) -> &'static str {
+        if self.paused {
+            return "pause.circle.fill";
+        }
+        if self.needs_help() {
+            return "exclamationmark.triangle.fill";
+        }
+        match self.outcome.as_str() {
+            "ask" => "text.bubble",
+            "stopped" => "stop",
+            _ => "checkmark.circle.fill",
+        }
+    }
+    /// Takes the held words once Flick can use them, with whether they were all spoken and
+    /// whether to send them: nothing is sent on its own after a stop, a pause or a failure.
+    pub fn take_backlog(&mut self) -> Option<(String, bool, bool)> {
+        if self.backlog.is_empty() || !self.draft.trim().is_empty() || self.quick || self.pending || !self.ready || self.access.is_some() || (self.busy && !self.steerable) {
+            return None;
+        }
+        let voice = self.backlog.iter().all(|(_, v)| *v);
+        let text = std::mem::take(&mut self.backlog).into_iter().map(|(t, _)| t).collect::<Vec<_>>().join("\n");
+        let send = self.busy || !(self.paused || self.failed || self.outcome == "stopped");
+        Some((text, voice, send))
+    }
+
     pub fn engine_name(&self) -> String {
         let model = if self.model.is_empty() { "Codex".to_string() } else { crate::settings::short_name(&self.model) };
         format!("{}{}{}", model, if self.fast { " · Fast · " } else { " · " }, LEVEL_NAMES[self.effort.min(4)])
     }
 
-    pub fn can_submit(&self) -> bool {
-        !self.quick && self.ready && !self.pending && (!self.busy || self.steerable) && !self.draft.trim().is_empty()
-    }
-
     /// Paused by the provider, not by the person.
-    fn spent(&self) -> bool {
+    pub fn spent(&self) -> bool {
         self.paused && !self.shelf.is_empty()
     }
 
@@ -290,10 +416,6 @@ impl State {
         }
     }
 
-    pub fn attention(&self) -> bool {
-        self.failed || self.waiting_for_progress || matches!(self.outcome.as_str(), "blocked" | "retry") || self.phase() == "Blocked"
-    }
-
     /// The `state` object for Nook. Keys sort themselves (serde_json's map is a BTreeMap).
     pub fn nook(&self) -> Value {
         let caption = if self.muted || ((self.busy || self.quick) && !self.hearing) { self.task_detail() } else { self.caption.clone() };
@@ -313,7 +435,7 @@ impl State {
             "engine": self.engine_name(), "claude": false, "model": self.model, "fast": self.fast, "effort": self.effort,
             "models": self.offered.iter().map(|m| json!({"id": m.id, "name": m.name})).collect::<Vec<_>>(),
             "room": self.room, "onlyNamed": self.only_named, "videoMode": self.video_mode, "voiceUnmute": self.voice_unmute,
-            "tuck": self.tuck, "control": true,
+            "tuck": true, "control": true,
         })
     }
 }
@@ -396,6 +518,98 @@ mod tests {
         }
         assert_eq!(v.as_object().unwrap().len(), 44);
         assert_eq!(v["engine"], "Codex · Medium");
+    }
+
+    /// Steps, retries and status changes must not move the pill or put planning on screen.
+    #[test]
+    fn progress_never_changes_the_pill() {
+        let mut s = ready();
+        s.question = "Open Notepad".into();
+        s.busy = true;
+        let look = |s: &State| (s.pill_title(), s.pill_note(), s.typing(), s.words().to_string());
+        let first = look(&s);
+        assert_eq!(first, ("Working…".into(), String::new(), false, String::new()));
+        for (status, steps, last) in [("Opening app", 1, "Opening app"), ("Using your PC", 4, "Typing"), ("Checking the result", 9, "Reading the window (failed)")] {
+            s.status = status.into();
+            s.operation_count = steps;
+            s.last_operation = last.into();
+            s.waiting_for_progress = steps == 9;
+            s.trail.push(status.into());
+            assert_eq!(look(&s), first);
+        }
+        // Opening the typing row is the person's doing, and progress leaves it open.
+        s.inline = true;
+        s.status = "Thinking".into();
+        assert!(s.typing());
+        assert_eq!(s.pill_title(), "Working…");
+    }
+
+    #[test]
+    fn finished_work_stays_readable() {
+        let mut s = ready();
+        assert!(s.typing(), "at rest the pill is the typing row");
+        s.question = "Open Notepad".into();
+        s.answer = "Opened Notepad.".into();
+        s.outcome = "verified".into();
+        assert_eq!((s.pill_title().as_str(), s.pill_note().as_str(), s.words()), ("Done", "Open Notepad", "Opened Notepad."));
+        assert!(s.typing() && s.may_be_brief());
+        s.answer = "One.\nTwo.".into();
+        assert!(!s.may_be_brief());
+        s.outcome = "blocked".into();
+        assert_eq!(s.pill_title(), "Needs attention");
+        s.outcome = "paused".into();
+        s.paused = true;
+        s.answer = PAUSED_NOTE.into();
+        assert_eq!((s.pill_title().as_str(), s.words()), ("Paused", ""));
+        assert!(!s.typing());
+        s.shelf = "Plan".into();
+        s.answer = "Your allowance is spent.".into();
+        assert_eq!((s.pill_title().as_str(), s.words()), ("Paused · usage limit", "Your allowance is spent."));
+        s.question = "Resume this interrupted task in Notepad. Check first. Goal: Plan the trip".into();
+        assert_eq!(s.asked(), "Plan the trip");
+    }
+
+    #[test]
+    fn a_call_keeps_one_row_until_there_is_a_reply() {
+        let mut s = ready();
+        s.call = true;
+        s.preparing = true;
+        assert_eq!(s.pill_title(), "Connecting…");
+        s.preparing = false;
+        s.listening = true;
+        s.caption = "what is on".into();
+        assert_eq!((s.pill_title().as_str(), s.pill_note().as_str()), ("Listening", "what is on"));
+        s.answer = "From before the call.".into();
+        assert_eq!(s.words(), "");
+        s.busy = true;
+        assert_eq!((s.pill_title().as_str(), s.pill_note().as_str()), ("Working…", ""));
+        s.muted = true;
+        assert_eq!(s.pill_title(), "Working · muted");
+        s.busy = false;
+        assert_eq!(s.pill_title(), "Muted");
+        s.access = Some(Access { key: "1".into(), message: "Send in Mail?".into(), confirm: true, scope: None, unasked: false, lasting: false });
+        s.inline = true;
+        assert_eq!(s.pill_title(), "Needs approval");
+        assert!(!s.typing(), "an approval takes the place of typing");
+    }
+
+    #[test]
+    fn held_words_wait_for_a_safe_point() {
+        let mut s = ready();
+        s.busy = true;
+        s.backlog = vec![("and save it".into(), false), ("as notes".into(), false)];
+        assert_eq!(s.take_backlog(), None, "the task can't take them yet");
+        s.steerable = true;
+        assert_eq!(s.take_backlog(), Some(("and save it\nas notes".into(), false, true)));
+        assert_eq!(s.take_backlog(), None, "they go in once");
+        s.busy = false;
+        s.outcome = "stopped".into();
+        s.backlog = vec![("next".into(), true)];
+        assert_eq!(s.take_backlog(), Some(("next".into(), true, false)), "after a stop the person sends them");
+        s.outcome = "verified".into();
+        s.backlog = vec![("next".into(), false)];
+        s.draft = "half a thought".into();
+        assert_eq!(s.take_backlog(), None, "a draft is never overwritten");
     }
 
     #[test]

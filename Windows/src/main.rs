@@ -30,8 +30,6 @@ mod codex;
 #[cfg(windows)]
 mod claude;
 #[cfg(windows)]
-mod composer;
-#[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
 mod gfx;
@@ -104,7 +102,7 @@ fn main() {
     if !portable && !install::is_installed_copy() {
         std::process::exit(install::install(has("--quiet")));
     }
-    // One Flick per user session. A second launch opens the composer of the first.
+    // One Flick per user session. A second launch opens the pill of the first.
     unsafe {
         use windows::core::w;
         use windows::Win32::Foundation::*;
@@ -113,7 +111,7 @@ fn main() {
         let m = CreateMutexW(None, true, w!("Local\\Flick.SingleInstance.v1"));
         if m.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS {
             if let Ok(h) = FindWindowW(w!("Flick.Host"), None) {
-                let _ = PostMessageW(Some(h), app::WM_SHOW_COMPOSER, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(Some(h), app::WM_SHOW_FLICK, WPARAM(0), LPARAM(0));
             }
             return;
         }

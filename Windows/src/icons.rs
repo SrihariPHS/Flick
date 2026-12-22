@@ -91,6 +91,20 @@ pub fn phone_down(p: &Painter, cx: f32, cy: f32, c: Rgba) {
     p.fill_round_turned(rect(cx + 3.6 * s, cy + 0.4 * s, 5.0 * s, 3.0 * s), 1.3 * s, 24.0, c);
 }
 
+/// `arrow.up`, semibold.
+pub fn arrow_up(p: &Painter, cx: f32, cy: f32, c: Rgba) {
+    let s = p.s;
+    p.path(None, Some((c, 2.0 * s)), |g| unsafe {
+        g.BeginFigure(v(cx, cy + 5.8 * s), D2D1_FIGURE_BEGIN_HOLLOW);
+        g.AddLine(v(cx, cy - 5.8 * s));
+        g.EndFigure(D2D1_FIGURE_END_OPEN);
+        g.BeginFigure(v(cx - 5.0 * s, cy - 0.8 * s), D2D1_FIGURE_BEGIN_HOLLOW);
+        g.AddLine(v(cx, cy - 5.8 * s));
+        g.AddLine(v(cx + 5.0 * s, cy - 0.8 * s));
+        g.EndFigure(D2D1_FIGURE_END_OPEN);
+    });
+}
+
 /// The Mac's circled marks: `ellipsis.circle`, `pause.circle` and `pause.circle.fill`. Returns false for any other
 /// mark, which the Fluent font draws.
 pub fn mark(p: &Painter, name: &str, cx: f32, cy: f32, c: Rgba) -> bool {

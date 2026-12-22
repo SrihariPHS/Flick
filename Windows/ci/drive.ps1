@@ -41,15 +41,15 @@ public static class In {
     static INPUT Key(ushort vk, bool up, bool ext) { var i = new INPUT(); i.type = 1; i.u.k.wVk = vk; i.u.k.dwFlags = (up ? 2u : 0u) | (ext ? 1u : 0u); return i; }
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     public static int AppPid;
-    static void RequireComposer() {
+    static void RequirePill() {
         uint pid;
         var h = GetForegroundWindow();
         GetWindowThreadProcessId(h, out pid);
-        if (pid != AppPid || Front() != "Flick composer" || h != GetForegroundWindow())
+        if (pid != AppPid || Front() != "Flick pill" || h != GetForegroundWindow())
             throw new InvalidOperationException("Stopped test input because Flick lost focus to '" + Front() + "' (process " + pid + ").");
     }
     public static void Chord(ushort[] keys) {
-        if (keys.Length == 1 && keys[0] == 0x0D) RequireComposer();
+        if (keys.Length == 1 && keys[0] == 0x0D) RequirePill();
         var l = new System.Collections.Generic.List<INPUT>();
         foreach (var k in keys) l.Add(Key(k, false, k == 0x27 || k == 0x25));
         for (int j = keys.Length - 1; j >= 0; j--) l.Add(Key(keys[j], true, keys[j] == 0x27 || keys[j] == 0x25));
@@ -57,7 +57,7 @@ public static class In {
     }
     public static void Type(string s) {
         foreach (char c in s) {
-            RequireComposer();
+            RequirePill();
             var a = new INPUT(); a.type = 1; a.u.k.wScan = c; a.u.k.dwFlags = 4;
             var b = a; b.u.k.dwFlags = 6;
             SendInput(2, new[] { a, b }, Marshal.SizeOf(typeof(INPUT)));
@@ -70,6 +70,17 @@ public static class In {
         var d = new INPUT(); d.type = 0; d.u.m.dwFlags = 2;
         var u = new INPUT(); u.type = 0; u.u.m.dwFlags = 4;
         SendInput(2, new[] { d, u }, Marshal.SizeOf(typeof(INPUT)));
+    }
+    // A click from a hand that slides a little before letting go.
+    public static void Drift(int x, int y, int dx, int dy) {
+        Move(x, y);
+        System.Threading.Thread.Sleep(80);
+        var input = new INPUT(); input.u.m.dwFlags = 2;
+        SendInput(1, new[] { input }, Marshal.SizeOf(typeof(INPUT)));
+        for (int i = 1; i <= 4; i++) { System.Threading.Thread.Sleep(18); Move(x + dx * i / 4, y + dy * i / 4); }
+        input.u.m.dwFlags = 4;
+        SendInput(1, new[] { input }, Marshal.SizeOf(typeof(INPUT)));
+        System.Threading.Thread.Sleep(350);
     }
     public static void Drag(int x, int y, int dx, int dy) {
         Move(x,y);
@@ -200,19 +211,30 @@ function Set-Setting([string]$name, $value) {
     $j | Add-Member -NotePropertyName $name -NotePropertyValue $value -Force
     [System.IO.File]::WriteAllText($settingsFile, ($j | ConvertTo-Json -Depth 6))
 }
-# Makes sure the composer has the keyboard before typing into it.
+# What the pill says and how big it is, from the last frame it drew.
+function Pill() { for ($i = 0; $i -lt 10; $i++) { try { return Get-Content $hits -Raw | ConvertFrom-Json } catch { Start-Sleep -Milliseconds 60 } } }
+# Makes sure the pill has the keyboard before typing into it.
 function Focus-Composer() {
     for ($i = 0; $i -lt 3; $i++) {
-        if ([In]::Front() -eq 'Flick composer') { return $true }
-        $h = Hit 'composer' 'Field' 2
+        if ([In]::Front() -eq 'Flick pill') { return $true }
+        $h = Hit 'pill' 'Field' 2
         if ($h) { [In]::Click($h.x, $h.y); Start-Sleep -Milliseconds 300 }
     }
-    return ([In]::Front() -eq 'Flick composer')
+    return ([In]::Front() -eq 'Flick pill')
 }
 function Composer() {
-    [In]::Chord([uint16[]]@(0x11, 0x12, 0x27)); Start-Sleep -Milliseconds 700
-    if (-not (Hit 'composer' 'Field' 2)) { [In]::Chord([uint16[]]@(0x11, 0x12, 0x27)); Start-Sleep -Milliseconds 700 }
+    for ($i = 0; $i -lt 2; $i++) {
+        if ([In]::Front() -eq 'Flick pill' -and (Hit 'pill' 'Field' 1)) { return }
+        [In]::Chord([uint16[]]@(0x11, 0x12, 0x27)); Start-Sleep -Milliseconds 700
+        if (Hit 'pill' 'Field' 2) { break }
+    }
     Focus-Composer | Out-Null
+}
+function Settings-Box([int]$page = 1) {
+    Composer
+    [In]::Chord([uint16[]]@(0x11, 0xBC)); Start-Sleep -Milliseconds 500
+    if ($page -ne 1) { Press 'settings' "Page($page)" | Out-Null }
+    return ($null -ne (Hit 'settings' 'Back' 4))
 }
 function CallKey() { [In]::Chord([uint16[]]@(0x11, 0x12, 0xBE)); Start-Sleep -Milliseconds 700 }
 function Run-Exe([string]$path, [string[]]$args2, [hashtable]$envs = @{}) {
@@ -367,21 +389,44 @@ $base = @{ FLICK_FAKE_AGENT = '1'; FLICK_TEST_HITS = '1' }
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark' })
 Check (-not $flick.HasExited) 'Flick starts and stays running'
 Check (LogHas 'starting') 'Flick logs its start'
-Check ($null -ne (Hit 'composer' 'SetupDone' 5)) 'first run opens setup'
-Check (Focus-Composer) 'the composer takes the keyboard'
-Shot '01-first-run-composer-dark'
-Check (Press 'composer' 'SetupDone') 'finish setup from the first-run composer'
-Check (Focus-Composer) 'the composer remains usable after onboarding'
+Check ($null -ne (Hit 'settings' 'SetupDone' 5)) 'first run opens setup'
+Shot '01-first-run-setup-dark'
+Check (Press 'settings' 'SetupDone') 'finish setup'
+Check (Focus-Composer) 'the pill is ready to type in after setup'
+Check ($null -eq (Hit 'settings' 'SetupDone' 1)) 'the setup box has gone'
 Shot '01b-after-setup'
+
+# ------------------------------------------------------------------ only you dismiss it
+[In]::Type('half a thought')
+[In]::Click(60, 400)
+Start-Sleep -Seconds 6
+$s = Pill
+Check ($s.visible -and $s.draft -eq 'half a thought') 'looking elsewhere leaves the pill and the draft'
+Check ([In]::Front() -ne 'Flick pill') 'the other app has the keyboard'
+Check ((Focus-Composer) -and (Pill).draft -eq 'half a thought') 'one click goes back to typing'
+[In]::Chord([uint16[]]@(0x1B)); Start-Sleep -Milliseconds 400
+Check (-not (Pill).visible) 'Escape hides the pill'
+[In]::Chord([uint16[]]@(0x11, 0x12, 0x27)); Start-Sleep -Milliseconds 700
+Check ((Pill).visible -and (Pill).draft -eq 'half a thought' -and [In]::Front() -eq 'Flick pill') 'the shortcut brings it back with the draft'
+Check (Press 'pill' 'Close') 'the close button can be pressed'
+Check (-not (Pill).visible) 'one press closes the pill'
+[In]::Chord([uint16[]]@(0x11, 0x12, 0x27))
+Start-Sleep -Milliseconds 65
 [In]::Chord([uint16[]]@(0x1B))
 Start-Sleep -Milliseconds 65
 [In]::Chord([uint16[]]@(0x11, 0x12, 0x27))
 Start-Sleep -Milliseconds 500
 Check (Focus-Composer) 'reopen during exit restores focus'
+[In]::Chord([uint16[]]@(0x11, 0x41)); [In]::Chord([uint16[]]@(0x2E))
 Shot '01b-reopened'
-Check (Press 'composer' 'Engine') 'open settings'
+
+# ------------------------------------------------------------------ settings
+Check (Settings-Box) 'open settings from the pill'
+[In]::Click(60, 400)
+Start-Sleep -Milliseconds 500
+Check ($null -ne (Hit 'settings' 'Back' 2)) 'settings stay open while you look elsewhere'
 Shot '01c-settings-dark'
-$toggle = Hit 'composer' 'Option(402)' 3
+$toggle = Hit 'settings' 'Option(403)' 3
 if ($toggle) {
     $frames = foreach ($frame in 0..8) { New-Object System.Drawing.Bitmap 100,64 }
     [In]::Click($toggle.x,$toggle.y)
@@ -396,42 +441,45 @@ if ($toggle) {
         $frames[$i].Dispose()
     }
     Start-Sleep -Milliseconds 300
-    Check (Press 'composer' 'Option(402)') 'restore move-aside preference'
-} else { Check $false 'move-aside switch is available' }
-Check (Press 'composer' 'Page(2)') 'open voice preferences'
-Check (Press 'composer' 'Option(406)') 'switch to local dictation'
+    Check (Press 'settings' 'Option(403)') 'turn the private session off again'
+} else { Check $false 'the private session switch is available' }
+Check (Press 'settings' 'Page(2)') 'open voice preferences'
+Check (Press 'settings' 'Option(406)') 'switch to local dictation'
 Check ((Get-Content $settingsFile -Raw | ConvertFrom-Json).offline -eq $true) 'local dictation preference persists'
 Shot '01d-voice-dark'
-Check (Press 'composer' 'Option(406)') 'restore online speech'
-Check (Press 'composer' 'Page(3)') 'open agent preferences'
+Check (Press 'settings' 'Option(406)') 'restore online speech'
+Check (Press 'settings' 'Page(3)') 'open agent preferences'
 Shot '01e-agent-dark'
-Check (Press 'composer' 'Back') 'return to composer'
-Check (Press 'composer' 'Library') 'open the memory library'
+Check (Press 'settings' 'Page(4)') 'open memory'
 Shot '01f-library'
-Check (Press 'composer' 'NewNote') 'start a local note'
+Check (Press 'settings' 'NewNote') 'start a local note in the pill'
+Check ($null -eq (Hit 'settings' 'Back' 1)) 'settings make way for the pill'
 [In]::Type('I prefer short replies')
 [In]::Chord([uint16[]]@(0x0D))
 Start-Sleep -Milliseconds 450
 Check ((Get-Content $settingsFile -Raw | ConvertFrom-Json).memories -contains 'I prefer short replies') 'a user note is saved locally'
-Check (Press 'composer' 'Library') 'reopen the library'
-Check (Press 'composer' 'NewRoutine') 'start a named shortcut'
+Shot '01f-brief-reply'
+Check (Settings-Box 4) 'reopen memory'
+Check (Press 'settings' 'NewRoutine') 'start a named shortcut'
 [In]::Type('Morning to open Notepad and open YouTube')
 [In]::Chord([uint16[]]@(0x0D))
 Start-Sleep -Milliseconds 500
 Check ((Get-Content $settingsFile -Raw | ConvertFrom-Json).routines[0].apps.Count -eq 2) 'shortcut saves two launch steps without running them'
-Check (Press 'composer' 'Library') 'inspect saved entries'
+Check (Settings-Box 4) 'inspect saved entries'
 Shot '01f-saved'
-Check (Press 'composer' 'Back') 'return from saved entries'
+Check (Press 'settings' 'Back') 'close settings'
+Composer
 [In]::Type('Show a popup saying Review the draft')
 [In]::Chord([uint16[]]@(0x0D))
 Shot '01g-popup'
+Composer
 [In]::Type('Dismiss popup')
 [In]::Chord([uint16[]]@(0x0D))
 Start-Sleep -Milliseconds 400
-Check (Focus-Composer) 'popup leaves the composer focused'
-Check ($null -eq (Hit 'composer' 'Send' 2)) 'Send is off while the box is empty'
+Composer
+Check ($null -eq (Hit 'pill' 'Send' 2)) 'Send is off while the box is empty'
 [In]::Type('Open Notepad and type hello from Flick')
-Check ($null -ne (Hit 'composer' 'Send' 3)) 'Send turns on once there is text'
+Check ($null -ne (Hit 'pill' 'Send' 3)) 'Send turns on once there is text'
 Shot '02-typed-dark'
 Mark
 [In]::Chord([uint16[]]@(0x0D))
@@ -446,6 +494,9 @@ for ($i = 0; $i -lt 4; $i++) {
 }
 Check (LogHas 'task finished: verified' 30) 'Notepad task is verified from what Flick saw'
 Shot '05-done-dark'
+Check ([In]::Front() -ne 'Flick pill') 'the pill leaves the keyboard with your app'
+Start-Sleep -Seconds 6
+Check ((Pill).visible -and (Pill).words -ne '') 'the result stays until you dismiss it'
 Check ($null -ne (Get-Process notepad -ErrorAction SilentlyContinue)) 'Notepad really opened'
 Kill-Notepad
 
@@ -484,7 +535,7 @@ Check (LogLacks 'approval asked') 'the remembered send asks nothing'
 
 # ------------------------------------------------------------------ drawing is measured, not assumed
 $canvas = Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', (Join-Path $PSScriptRoot 'canvas.ps1') -PassThru
-# It takes the keyboard when it opens, which is slow on ARM, so the composer has to come after it.
+# It takes the keyboard when it opens, which is slow on ARM, so the pill has to come after it.
 $end = (Get-Date).AddSeconds(60)
 while ((Get-Date) -lt $end -and -not [In]::Shown('Flick Canvas')) { Start-Sleep -Milliseconds 250 }
 Check ([In]::Shown('Flick Canvas')) 'the drawing window opens'
@@ -522,27 +573,52 @@ Composer
 [In]::Type('count slowly')
 Mark
 [In]::Chord([uint16[]]@(0x0D))
-Start-Sleep -Seconds 3
+Start-Sleep -Seconds 1
 Shot '08-working-dark'
+$sizes = foreach ($i in 0..11) { $s = Pill; "$($s.width)x$($s.height) $($s.title)"; Start-Sleep -Milliseconds 250 }
+$results.Add("INFO working pill: $(($sizes | Select-Object -Unique) -join ', ')")
+Check (@($sizes | Select-Object -Unique).Count -eq 1 -and $sizes[0] -match 'x48 Working') 'the working pill keeps one shape and says only that it is working'
 $grip = Hit 'pill' 'Composer' 2
 if ($grip) { [In]::Drag($grip.x,$grip.y,-145,174) }
 $moved = Hit 'pill' 'Composer' 2
 Check ($grip -and $moved -and ($moved.y - $grip.y) -gt 160 -and ($grip.x - $moved.x) -gt 130) 'the working pill follows a diagonal drag'
 Shot '08b-moved'
-$pause = Hit 'pill' 'Pause' 2
-if ($pause) { [In]::Drag($pause.x,$pause.y,90,(38-$pause.y)) }
-$docked = Hit 'pill' 'Pause' 2
-Check ($pause -and $docked -and $docked.y -lt 36 -and $docked.y -gt 18) 'dragging Pause docks the pill without pausing'
+if ($moved) { [In]::Drag($moved.x,$moved.y,90,(38-$moved.y)) }
+$docked = Hit 'pill' 'Composer' 2
+Check ($docked -and $docked.y -lt 36 -and $docked.y -gt 18) 'letting go near the top docks the pill'
 Shot '08c-docked'
+Check (Press 'pill' 'Composer') 'one click on the working pill opens typing'
+$s = Pill
+Check ($s.typing -and $s.title -match 'Working' -and [In]::Front() -eq 'Flick pill') 'the typing row opens under the task'
+Shot '08d-typing-while-working'
+Check (Press 'pill' 'Close') 'close the typing row'
+$s = Pill
+Check ($s.visible -and -not $s.typing -and $s.title -match 'Working') 'closing the row leaves the task and its pill'
 Mark
-Check (Press 'pill' 'Pause') 'Pause can be pressed'
-Check (LogHas 'task finished: stopped' 15) 'Pause stops the turn'
+$pause = Hit 'pill' 'Pause' 3
+if ($pause) { [In]::Drift($pause.x,$pause.y,6,3) }
+Check (LogHas 'task finished: stopped' 15) 'Pause works first time, even when the hand moves'
 Start-Sleep -Milliseconds 500
+$s = Pill
+Check ($s.title -eq 'Paused' -and $null -ne (Hit 'pill' 'Resume' 2)) 'the pill says it is paused'
+$after = Hit 'pill' 'Composer' 2
+Check ($after -and $docked -and [Math]::Abs($after.y - $docked.y) -lt 3) 'pressing a button never moves the pill'
 Shot '09-paused-dark'
 Check (Press 'pill' 'Composer') 'type directly in the paused pill'
-Check (Press 'composer' 'Background') 'select background mode for the next request'
 Shot '09b-inline'
-Check (Press 'composer' 'CloseInline') 'collapse the inline field without submitting'
+Check (Press 'pill' 'Close') 'collapse the typing row without submitting'
+
+# Words typed before the task can take them are kept and used.
+Composer
+[In]::Type('count slowly')
+[In]::Chord([uint16[]]@(0x0D))
+Start-Sleep -Seconds 1
+Mark
+Check (Press 'pill' 'Stop') 'Stop can be pressed'
+Check (LogHas 'task finished: stopped' 15) 'Stop works first time'
+Start-Sleep -Milliseconds 400
+$s = Pill
+Check ($s.visible -and $s.title -eq 'Stopped') 'the pill stays after Stop'
 
 # ------------------------------------------------------------------ idle
 Start-Sleep -Seconds 6
@@ -658,23 +734,29 @@ Press 'pill' 'EndCall' | Out-Null
 Set-Setting 'welcomed' $false
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'light' })
 Shot '12b-welcome-light'
-Check (Press 'composer' 'SetupDone') 'finish light setup'
+Check (Press 'settings' 'SetupDone') 'finish light setup'
 Check (Focus-Composer) 'focus after light setup'
 [In]::Type('What is on my screen?')
-Shot '13-composer-light'
-$card = Hit 'composer' 'Grip' 2
-if ($card) { [In]::Drag($card.x,$card.y,78,(85-$card.y)) }
-$high = Hit 'composer' 'Grip' 2
-Check ($card -and $high -and [Math]::Abs($high.y-85) -lt 8) 'composer can reach the top of the screen'
-Shot '13a-composer-high'
-if ($high) { [In]::Drag($high.x,$high.y,($card.x-$high.x),($card.y-$high.y)) }
-Check (Press 'composer' 'Engine') 'open light settings'
+Shot '13-typing-light'
+$grip = Hit 'pill' 'Grip' 2
+if ($grip) { [In]::Drag($grip.x,$grip.y,-120,300) }
+$low = Hit 'pill' 'Grip' 2
+Check ($grip -and $low -and [Math]::Abs($low.y-$grip.y-300) -lt 8) 'the grip moves the pill at rest'
+Shot '13a-pill-moved'
+if ($low) { [In]::Click($low.x,$low.y); [In]::Click($low.x,$low.y); Start-Sleep -Milliseconds 700 }
+$home2 = Hit 'pill' 'Grip' 2
+Check ($grip -and $home2 -and [Math]::Abs($home2.x-$grip.x) -lt 6 -and [Math]::Abs($home2.y-$grip.y) -lt 12) 'a double-click puts it back'
+Check (Settings-Box) 'open light settings'
 Shot '13b-settings-light'
-Check (Press 'composer' 'Page(2)') 'open light voice preferences'
+Check (Press 'settings' 'Page(2)') 'open light voice preferences'
 Shot '13c-voice-light'
-Check (Press 'composer' 'Page(3)') 'open light agent preferences'
+Check (Press 'settings' 'Page(3)') 'open light agent preferences'
 Shot '13d-agent-light'
-Check (Press 'composer' 'Back') 'return with draft intact'
+Check (Press 'settings' 'Page(4)') 'open light memory'
+Shot '13e-memory-light'
+Check (Press 'settings' 'Back') 'close light settings'
+Check ((Pill).draft -eq 'What is on my screen?') 'the draft is intact'
+Composer
 Mark
 [In]::Chord([uint16[]]@(0x0D))
 Check (LogHas 'task finished: answer' 20) 'typed question answered in light theme'
@@ -682,9 +764,7 @@ Start-Sleep -Milliseconds 600
 Shot '14-answered-light'
 Composer
 Start-Sleep -Milliseconds 400
-Shot '15-composer-answer-light'
-[In]::Chord([uint16[]]@(0x1B))
-Composer
+Shot '15-follow-up-light'
 [In]::Type('send it')
 Mark
 [In]::Chord([uint16[]]@(0x0D))
@@ -709,7 +789,7 @@ foreach ($appearance in 'light','dark') {
     [In]::Chord([uint16[]]@(0x1B))
     Composer
     Shot "21-input-$appearance"
-    Check (Press 'composer' 'Engine') "open $appearance settings over host backdrop"
+    Check (Settings-Box) "open $appearance settings over host backdrop"
     [In]::Move(10,10)
     Shot "22-settings-$appearance"
 }

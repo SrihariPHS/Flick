@@ -18,13 +18,19 @@ Run the app to install it for your account, or paste this command into PowerShel
 
 Open **Flick** from Start. Setup walks you through Codex, microphone access and speech. Choose **Change → On this PC** to use an installed Windows speech language. The default online option sends call audio to Microsoft. AI requests still go to your chosen provider.
 
-Press **Ctrl+Alt+→** to type and **Ctrl+Alt+.** to start or end a call. Find Settings in the notification area and uninstall through **Settings → Apps → Installed apps**.
+Press **Ctrl+Alt+→** to type and **Ctrl+Alt+.** to start or end a call. Open Settings from the notification area and uninstall through **Settings → Apps → Installed apps**.
 
 The exe is unsigned. If SmartScreen says “Windows protected your PC”, compare `Get-FileHash .\Flick-Windows-x64.exe` with the [published SHA-256](https://github.com/SrihariPHS/Flick/releases/tag/windows-native-6) before choosing **More info → Run anyway**. A matching checksum checks the download against GitHub. It doesn’t verify the publisher’s identity.
 
 ## Mac
 
-Flick is a small voice and text companion for controlling your Mac. Start a call, ask it to do something, and keep talking while it works. A floating pill shows progress and lets you add context, pause or stop. Answers appear as text in the pill.
+Flick is a small voice and text companion for controlling your Mac. Start a call, ask it to do something, and keep talking while it works. Everything happens in one floating pill. You ask, watch, talk, read, approve and follow up there. Settings has its own box.
+
+- While a task runs the pill says **Working…** and keeps its size. Pause and Stop sit beside it. Click the words to add to the task.
+- The pill stays until you dismiss it. **Esc** or **×** closes the typing row over a task or a call, and hides the pill at rest. Your draft is kept.
+- **＋** adds a file, a screenshot, selected text, the clipboard or the current app, or runs the request in the background.
+- Right-click the pill for new chat, recent requests, steps, call options, its position, Settings and Hide.
+- Drag the pill by its words or its top edge. Double-click the top edge to put it back.
 
 This is experimental software that can interact with real apps. Expect recognition errors, slow turns and occasional incorrect success reports. Start with reversible tasks and check the result yourself.
 
@@ -61,13 +67,13 @@ To test a local build outside an active call, create a synthetic sample with `sa
 
 ### Personal voice focus
 
-Open Calls → Personal voice focus → Set up my voice with no call running. Turn down nearby speech and read the passage until the progress bar fills. Setup checks three samples for consistency and stores a single 512-value speaker profile in `~/Library/Application Support/Flick/speaker-camp-v1.dat` with owner-only permissions. Setup audio stays in memory. Use Delete profile to erase it, or switch matching off between calls.
+Right-click the pill, choose **Settings → Voice → Set up my voice** with no call running. Turn down nearby speech and read the passage until the progress bar fills. Setup checks three samples for consistency and stores a single 512-value speaker profile in `~/Library/Application Support/Flick/speaker-camp-v1.dat` with owner-only permissions. Setup audio stays in memory. Use Delete profile to erase it, or switch matching off between calls.
 
 The speaker model checks phrases locally alongside transcription. It filters strong mismatches. Very short, late and uncertain samples pass through normal speech checks. It cannot separate two simultaneous voices or authenticate the user. Accepted words still follow Flick’s usual provider settings. The first source build downloads a checksum-pinned Apple Silicon sherpa-onnx runtime and CAMPPlus model. Later builds reuse the local cache.
 
 ### Using Flick in Nook
 
-Turn on Flick in Nook and approve the connection in Flick. Nook can then display requests, drafts, transcripts, answers and approval prompts, including during private sessions. Flick still runs the call and controls the Mac. The same shortcuts work in the notch. Disconnect Nook or turn off **Let Nook show Flick in the notch** in Flick’s Controls to return to the standalone interface.
+Turn on Flick in Nook and approve the connection in Flick. Nook can then display requests, drafts, transcripts, answers and approval prompts, including during private sessions. Flick still runs the call and controls the Mac. The same shortcuts work in the notch. Disconnect Nook or turn off **Show Flick in Nook’s notch** in Flick’s Settings to return to the standalone interface.
 
 The local connection uses a private Unix socket. Flick checks the peer’s code signature and saves the approved signing requirement. Each action approval must match the currently displayed request.
 
@@ -92,13 +98,14 @@ open ~/Applications/Flick.app
 
 Setup downloads the pinned transcribe-cpp-sys 0.4.2 source archive from crates.io, checks its SHA-256, builds it locally, then compiles and ad-hoc signs Flick. See the runtime's LICENSE and THIRD-PARTY-LICENSES.md in the extracted folder. Rebuild with `./build.sh` after Swift or bridge changes. Quit Flick before replacing it. Set `FLICK_DEST` to choose another app path.
 
-Drag the grip along the top of the typing box to move it. Flick remembers its position per display. Double-click the grip to reset it.
+Drag the grip along the top of the pill to move it. Flick remembers its position per display. Double-click the grip to reset it.
 
 ## First run
 
-- **⌘ →** opens the text composer. Try “Open Calculator.”
+- **⌘ →** opens the pill ready to type. Try “Open Calculator.” Press Return to send. The keyboard then goes back to your app.
 - **⌘ .** starts or ends a voice call. Wait for Listening. Mute pauses microphone input. Use the pill to add a typed follow-up during a task.
-- **Escape** dismisses the composer. Use Stop to cancel work.
+- **⌘ ,** opens Settings while the pill has the keyboard.
+- **Escape** closes the typing row, or hides the pill at rest. Use Stop to cancel work.
 
 On first microphone use, Flick reuses compatible local Parakeet and Silero files from Flick or Handy. If neither Parakeet model is available, Flick downloads the 110M model (about 130 MB) and checks its SHA-256 before use. A missing Silero detector is restored independently. Keep an internet connection during setup. Later calls transcribe locally. The full installer also includes the larger 0.6B model.
 
@@ -132,7 +139,7 @@ Final speech and typed requests share the same dispatcher. Partial transcripts m
 
 Try “Open X”, then “Save that in Safari as a favourite”. Once Flick confirms the save, “Open X” can dispatch directly to Safari without a model call. The browser may still need time to launch and load the page. Favourites store an HTTPS host, browser and spoken name. They do not store page paths, credentials or arbitrary commands. To change a favourite, teach the new browser for the same site. Forget it in Memory.
 
-Opening the composer can warm the provider and the guarded control connection. For an instruction that names no other app, a request with a pointing word (such as this, that or it), or a short follow-up, with automatic computer access enabled, Flick may send a bounded accessibility read of the foreground window with the request. It also names the control under your pointer and any text you have selected, so “close this one” or “fix this” needs no description. If that spot has no readable label, it may attach a picture of the window. Password fields are never read. Plain questions do not send the screen. Turn off pointer location in Controls to stop sending it. It skips this prefetch for attachments, review, background work and drawing. A changed window invalidates the read. Prefetch never counts as evidence that an action succeeded. The verifier uses a separate ephemeral thread on the running provider.
+Starting to type can warm the provider and the guarded control connection. For an instruction that names no other app, a request with a pointing word (such as this, that or it), or a short follow-up, with automatic computer access enabled, Flick may send a bounded accessibility read of the foreground window with the request. It also names the control under your pointer and any text you have selected, so “close this one” or “fix this” needs no description. If that spot has no readable label, it may attach a picture of the window. Password fields are never read. Plain questions do not send the screen. Turn off **Use the pointer for “this” and “here”** in **Settings → Computer use** to stop sending it. It skips this prefetch for attachments, review, background work and drawing. A changed window invalidates the read. Prefetch never counts as evidence that an action succeeded. The verifier uses a separate ephemeral thread on the running provider.
 
 Requests start in a fast lane (`live.py`, with `claude_lane.py` for Claude). The model streams short commands, and Flick runs each one as soon as it arrives, so the first click can land while the rest of the plan is still being written. Risky steps and Return always run alone. A task counts as done when the result appears on screen or a window measurably changes. If the fast lane gets stuck, it hands what it has learned to the slower, more thorough lane described below. A brief outline marks the control Flick is about to use. The newest request comes first, and earlier work that is still wanted follows. During a call, Flick holds its next step while you are speaking and replaces the remaining plan when you correct it. It also waits for a gap in your typing before it types.
 
@@ -164,7 +171,7 @@ Keep talking during model work. Flick steers the active Codex turn when possible
 
 ### Replies and memory
 
-Answers, verified results and blockers appear below the call controls. Pin a reply to keep it visible. Sensitive replies open in the full composer.
+Answers, verified results and blockers appear below the call controls. They stay until you close them. The chevron folds a reply away. A sensitive reply waits behind **Show**.
 
 ### Saved shortcuts
 
@@ -172,7 +179,7 @@ In Memory, choose Note or Procedure for reference text. Choose Shortcut for an e
 
 Try “Save shortcut called Morning to open Safari and open YouTube”, then “Run Morning”. “Remember that I prefer short answers” can save a preference. Shortcuts support installed app launches, YouTube and opening a new thread in T3. They cannot execute arbitrary shell commands. T3 needs Accessibility and a visible New thread button.
 
-A background request applies to a single model task. It works by control, label or menu without bringing the app forward, and it cannot click a bare point on the screen. The pill displays Background and Stop cancels remaining work. Opening an app or a window can still bring it forward. During a call, a paused task retains subsequent speech for review without opening the large composer.
+A background request applies to a single model task. It works by control, label or menu without bringing the app forward, and it cannot click a bare point on the screen. The pill shows it as working and Stop cancels what remains. Opening an app or a window can still bring it forward. During a call, a paused task retains subsequent speech in the draft for review.
 
 ### Freeform drawing
 

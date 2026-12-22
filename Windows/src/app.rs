@@ -1,5 +1,5 @@
 //! The app: one UI thread, a hidden host window for hotkeys, tray and broadcasts, the pill
-//! and the composer. Workers post events here. Nothing runs at rest: no polling, no timers
+//! that Flick lives in, and the Settings box. Workers post events here. Nothing runs at rest: no polling, no timers
 //! unless a clock or caret is on screen.
 
 use std::cell::RefCell;
@@ -17,31 +17,33 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::agent::{self, Command, Event, Request};
-use crate::composer::{self, Field};
 use crate::editor::Editor;
 use crate::gfx::{Gfx, Painter};
-use crate::pill;
+use crate::panel;
+use crate::pill::{self, Field};
 use crate::settings::{self, Settings, LEVEL_NAMES};
-use crate::state::State;
+use crate::state::{State, PAUSED_NOTE};
 use crate::theme::Theme;
 use crate::ui::{self, Act, Win};
 use crate::util::{self, log, now, pcw, wide};
 
 pub const WM_FLICK: u32 = WM_APP + 1;
 pub const WM_TRAY: u32 = WM_APP + 2;
-pub const WM_SHOW_COMPOSER: u32 = WM_APP + 3;
+pub const WM_SHOW_FLICK: u32 = WM_APP + 3;
 const WM_MOUSELEAVE: u32 = 0x02A3;
-const HK_COMPOSER: i32 = 1;
+const HK_TYPE: i32 = 1;
 const HK_CALL: i32 = 2;
+/// Escape, held only while the pointer rests on a pill that doesn't have the keyboard.
+const HK_ESCAPE: i32 = 3;
 const T_CLOCK: usize = 1;
 const T_CARET: usize = 2;
 const T_HIDE_PILL: usize = 3;
-const T_DISMISS: usize = 4;
-const T_HIDE_COMPOSER: usize = 5;
+const T_NOTE: usize = 4;
+const T_HIDE_PREFS: usize = 5;
 const T_LEVEL: usize = 6;
 const T_DOCK: usize = 12;
 const T_SHRINK: usize = 7;
-const T_SETTLE_COMP:usize=10;
+const T_SETTLE_PREFS:usize=10;
 const T_SETTLE_PILL:usize=11;
 const T_PANEL: usize = 9;
 const T_DRAIN: usize = 8;
@@ -92,7 +94,7 @@ pub struct App {
     pub st: State,
     host: HWND,
     pill: Win,
-    comp: Win,
+    prefs: Win,
     note: Option<Win>,
     ed: Editor,
     field: Field,
@@ -106,24 +108,37 @@ pub struct App {
     access_at_phrase: Option<String>,
     nook: crate::nook::Link,
     nook_attached: bool,
-    composer_shown: bool,
+    prefs_shown: bool,
     pill_visible: bool,
-    reply_held: bool,
+    /// The pointer rests on the pill.
+    pill_over: bool,
+    escape_held: bool,
     edges: crate::edges::Edges,
     was_busy: bool,
     was_active: bool,
     caret_on: bool,
     caret_blinks: u32,
     scroll: f32,
-    answer_scroll: f32,
+    reply_scroll: f32,
     panel_start: f64,
     fallback: bool,
     connecting: bool,
     generation: u64,
     training: bool,
     history: String,
+    /// The app a task is about.
     front: HWND,
+    /// Where the keyboard was before the pill took it.
+    back: HWND,
+    /// Text attached to the next request. `st.attachment` is its name.
+    context: String,
+    /// The whole of the running request, kept so a pause can carry on with it.
+    sent: String,
+    /// An addition the task hasn't confirmed yet.
+    steering: Option<(String, bool, String)>,
     drag: Option<(i32, i32)>,
+    /// The control under the last press: its place then, and the prompt it answered.
+    press: Option<(Act, windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F, Option<String>)>,
     /// A spoken half sentence waiting for the rest, and when it was heard.
     unfinished: Option<(String, f64)>,
     pill_press: Option<(i32,i32)>,
@@ -158,26 +173,27 @@ pub fn run() -> i32 {
     };
     let host_class = ui::class("Flick.Host", Some(host_proc), false);
     let pill_class = ui::class("Flick.Pill", Some(window_proc), true);
-    let comp_class = ui::class("Flick.Composer", Some(window_proc), true);
+    let prefs_class = ui::class("Flick.Settings", Some(window_proc), true);
     unsafe {
         let host = CreateWindowExW(WS_EX_TOOLWINDOW, pcw(&host_class), w!("Flick"), WS_POPUP, 0, 0, 0, 0, None, None, Some(hinstance()), None).unwrap_or_default();
         HOST.store(host.0 as isize, std::sync::atomic::Ordering::Relaxed);
         let ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP;
-        let pill_hwnd = CreateWindowExW(ex | WS_EX_NOACTIVATE, pcw(&pill_class), w!("Flick"), WS_POPUP, 0, 0, 10, 10, None, None, Some(hinstance()), None).unwrap_or_default();
-        let comp_hwnd = CreateWindowExW(ex, pcw(&comp_class), w!("Flick composer"), WS_POPUP, 0, 0, 10, 10, None, None, Some(hinstance()), None).unwrap_or_default();
+        let pill_hwnd = CreateWindowExW(ex | WS_EX_NOACTIVATE, pcw(&pill_class), w!("Flick pill"), WS_POPUP, 0, 0, 10, 10, None, None, Some(hinstance()), None).unwrap_or_default();
+        let prefs_hwnd = CreateWindowExW(WS_EX_APPWINDOW | WS_EX_NOREDIRECTIONBITMAP, pcw(&prefs_class), w!("Flick settings"), WS_POPUP, 0, 0, 10, 10, None, None, Some(hinstance()), None).unwrap_or_default();
         let settings = Settings::load();
         let mut st = State { effort: settings.effort, model: settings.model.clone(), fast: settings.fast.unwrap_or(false), offered: settings::offered(),
             room: settings.room.clone(), only_named: settings.only_named, video_mode: settings.video_mode, voice_unmute: settings.voice_unmute,
-            tuck: settings.tuck, ..Default::default() };
+            ..Default::default() };
         st.status = String::new();
         let app = App {
             theme: Theme::current(),
             pill: Win::new(pill_hwnd, &gfx),
             note: None,
-            comp: {
-                let mut w = Win::new(comp_hwnd, &gfx);
+            prefs: {
+                let mut w = Win::new(prefs_hwnd, &gfx);
+                w.top = false;
                 if let Some(l) = w.layer.as_mut() {
-                    l.motion = crate::gfx::Motion::COMPOSER;
+                    l.motion = crate::gfx::Motion::BOX;
                 }
                 w
             },
@@ -195,16 +211,17 @@ pub fn run() -> i32 {
             access_at_phrase: None,
             nook: crate::nook::Link::default(),
             nook_attached: false,
-            composer_shown: false,
+            prefs_shown: false,
             pill_visible: false,
-            reply_held: false,
+            pill_over: false,
+            escape_held: false,
             edges: Default::default(),
             was_busy: false,
             was_active: false,
             caret_on: true,
             caret_blinks: 0,
             scroll: 0.0,
-            answer_scroll: 0.0,
+            reply_scroll: 0.0,
             panel_start: 0.,
             fallback: false,
             connecting: false,
@@ -212,7 +229,12 @@ pub fn run() -> i32 {
             training: false,
             history: String::new(),
             front: HWND::default(),
+            back: HWND::default(),
+            context: String::new(),
+            sent: String::new(),
+            steering: None,
             drag: None,
+            press: None,
             unfinished: None,
             pill_press: None,
             dock: None,
@@ -248,14 +270,15 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             LRESULT(0)
         }
-        WM_SHOW_COMPOSER => {
-            with(|a| a.show_composer());
+        WM_SHOW_FLICK => {
+            with(|a| a.open());
             LRESULT(0)
         }
         WM_HOTKEY => {
             with(|a| match wp.0 as i32 {
-                HK_COMPOSER => a.toggle_composer(),
+                HK_TYPE => a.toggle(),
                 HK_CALL => a.talk(),
+                HK_ESCAPE => a.close(),
                 _ => {}
             });
             LRESULT(0)
@@ -264,7 +287,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let event = (lp.0 & 0xFFFF) as u32;
             match event {
                 WM_LBUTTONUP | 0x400 | 0x401 => {
-                    with(|a| a.toggle_composer());
+                    with(|a| a.open());
                 }
                 WM_RBUTTONUP | WM_CONTEXTMENU => {
                     with(|a| a.tray_menu());
@@ -329,10 +352,10 @@ fn key_down(vk: VIRTUAL_KEY) -> bool {
 impl App {
     fn start(&mut self) {
         unsafe {
-            self.hotkeys.0 = RegisterHotKey(Some(self.host), HK_COMPOSER, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_RIGHT.0 as u32).is_ok()
+            self.hotkeys.0 = RegisterHotKey(Some(self.host), HK_TYPE, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_RIGHT.0 as u32).is_ok()
 ;
             self.fallback = !self.hotkeys.0;
-            self.hotkeys.0 = self.hotkeys.0 || RegisterHotKey(Some(self.host), HK_COMPOSER, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'F' as u32).is_ok();
+            self.hotkeys.0 = self.hotkeys.0 || RegisterHotKey(Some(self.host), HK_TYPE, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'F' as u32).is_ok();
             self.hotkeys.1 = RegisterHotKey(Some(self.host), HK_CALL, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_OEM_PERIOD.0 as u32).is_ok();
         }
         if !self.hotkeys.0 || !self.hotkeys.1 {
@@ -345,8 +368,10 @@ impl App {
         }
         if !self.settings.welcomed || self.agent.is_none() {
             self.st.setup = true;
-            self.animate_panel(None);
-            self.show_composer();
+            self.show_prefs();
+        } else if self.settings.pill_open {
+            // Where you left it, without taking the keyboard from what you're doing.
+            self.present_pill();
         }
     }
 
@@ -393,6 +418,9 @@ impl App {
     }
 
     fn agent_event(&mut self, e: Event) {
+        let watching = self.pill_visible;
+        // A result, a question or a new task brings a hidden pill back. Progress never does.
+        let mut show = false;
         let st = &mut self.st;
         match e {
             Event::NeedsLogin => {
@@ -403,7 +431,10 @@ impl App {
             }
             Event::Ready => {
                 st.ready = true;
-                if st.hint.starts_with("Codex") || st.hint.starts_with("Install") {
+                if self.settings.welcomed && !self.prefs_shown {
+                    st.setup = false;
+                }
+                if st.hint.starts_with("Choose Sign in") || st.hint.starts_with("Codex") || st.hint.starts_with("Install") {
                     st.hint.clear();
                 }
             }
@@ -431,10 +462,7 @@ impl App {
             Event::Ask(a) => {
                 log(&format!("approval asked: confirm={} scope={}", a.confirm, a.scope.is_some()));
                 st.access = Some(a);
-                if self.composer_shown {
-                    self.hide_composer();
-                }
-                self.present_pill();
+                show = true;
             }
             Event::ClearAccess => st.access = None,
             Event::Remember(scope) => {
@@ -446,9 +474,21 @@ impl App {
             Event::Reused(key) => log(&format!("approval remembered: {key}")),
             Event::Steered => {
                 st.hint.clear();
+                self.steering = None;
             }
+            // The task was already finishing. The words wait and go in next.
             Event::Rejected(r) => {
-                st.hint = r;
+                st.steerable = false;
+                match self.steering.take() {
+                    Some((text, voice, context)) => {
+                        st.backlog.insert(0, (text, voice));
+                        if self.context.is_empty() && !context.is_empty() {
+                            self.context = context;
+                            st.attachment = "Attached text".into();
+                        }
+                    }
+                    None => st.hint = r,
+                }
             }
             Event::Delta => {}
             Event::Done { outcome, reply, goal: _ } => {
@@ -463,7 +503,8 @@ impl App {
                     st.paused = true;
                     st.shelf.clear();
                     st.outcome = "paused".into();
-                    st.answer = "Paused. Resume will check the current state before continuing.".into();
+                    st.answer = PAUSED_NOTE.into();
+                    show = true;
                 } else if outcome == "ignored" {
                     // Said to someone else: back to listening, with no reply and nothing kept.
                     st.outcome.clear();
@@ -475,7 +516,8 @@ impl App {
                     st.outcome = outcome.clone();
                     st.answer = reply.clone();
                     st.failed = false;
-                    st.unread = !self.composer_shown;
+                    st.unread = !watching;
+                    show = outcome != "stopped";
                     if !st.private {
                     self.history = util::clip(&format!("{}\nUser: {}\nFlick: {}", self.history, st.question, reply), 8000);
                     if self.history.chars().count() > 6000 {
@@ -496,13 +538,14 @@ impl App {
                 st.failed = false;
                 st.status.clear();
                 if st.shelf.is_empty() {
-                    st.shelf = util::clip(&st.question, 5000);
+                    st.shelf = util::clip(&self.sent, 5000);
                 }
                 st.checkpoint = st.shelf.clone();
                 st.paused = true;
                 st.outcome = "paused".into();
                 st.answer = m.clone();
-                st.unread = !self.composer_shown;
+                st.unread = !watching;
+                show = true;
                 if st.call {
                     st.reply = m;
                 }
@@ -517,60 +560,97 @@ impl App {
                 st.status.clear();
                 st.outcome = "error".into();
                 st.answer = m.clone();
+                show = true;
                 if st.call {
                     st.reply = m;
                 }
                 self.pausing = false;
             }
         }
+        if show {
+            self.st.folded = false;
+            self.reply_scroll = 0.0;
+            self.present_pill();
+        }
     }
 
+    /// Sends what is in the field, or keeps it safe until Flick can take it.
     pub fn submit(&mut self) {
-        let text = self.ed.string().trim().to_string();
-        if text.is_empty() || !self.st.can_submit() {
+        let mut text = self.ed.string().trim().to_string();
+        if self.st.pending || (text.is_empty() && self.context.is_empty()) {
             return;
+        }
+        if text.is_empty() {
+            text = "What does the attached text say?".into();
+        }
+        if self.st.working() && (self.st.quick || !self.st.steerable) {
+            self.ed.set("");
+            self.st.draft.clear();
+            match text.trim_end_matches(['.', '!']).to_lowercase().as_str() {
+                "stop" | "cancel" => self.stop(),
+                "pause" => self.pause_work(),
+                _ => {
+                    self.st.backlog.push((text, false));
+                    self.confirm("Added · up next");
+                }
+            }
+            self.close_row();
+            return;
+        }
+        if self.st.background_next && !self.st.busy {
+            text = format!("In the background, {text}");
         }
         self.ed.set("");
         self.st.draft.clear();
-        if self.st.setup { self.finish_setup(); }
-        let text=if self.st.background_next && !self.st.busy {format!("In the background, {text}")} else {text};
-        self.st.background_next=false;
-        if self.st.compact { self.hide_composer(); }
+        self.close_row();
         self.dispatch(text, false);
+    }
+
+    /// A few words beside the title that go away by themselves. Nothing else does.
+    fn confirm(&mut self, words: &str) {
+        self.st.added = words.into();
+        unsafe {
+            SetTimer(Some(self.host), T_NOTE, 2400, None);
+        }
+    }
+
+    /// Sends the words that were waiting for the task, or hands them back as a draft.
+    fn drain_held(&mut self) {
+        self.st.draft = self.ed.string();
+        let Some((text, voice, send)) = self.st.take_backlog() else { return };
+        if send {
+            self.dispatch(text, voice);
+        } else {
+            self.ed.set(&text);
+            self.st.draft = text;
+            self.st.hint = "Not sent yet. Press Enter to send it.".into();
+            self.st.inline = self.st.underway();
+        }
     }
 
     fn animate_panel(&mut self, changed: Option<Act>) {
         self.panel_start = now();
         self.st.changed = changed;
-        if changed.is_none() && self.comp.shown && !self.theme.reduced_motion {
-            if let Some(layer)=&self.comp.layer { let _=layer.transition(&self.gfx); }
+        if changed.is_none() && self.prefs.shown && !self.theme.reduced_motion {
+            if let Some(layer)=&self.prefs.layer { let _=layer.transition(&self.gfx); }
         }
         self.st.transition = if self.theme.reduced_motion { 1. } else { 0. };
         if changed.is_none() {
-            self.comp.focus = None;
-            self.comp.keyboard = false;
-            self.comp.hover = None;
+            self.prefs.focus = None;
+            self.prefs.keyboard = false;
+            self.prefs.hover = None;
         }
         if !self.theme.reduced_motion { unsafe { SetTimer(Some(self.host), T_PANEL, 16, None); } }
     }
 
     fn finish_setup(&mut self) {
-        self.comp.focus = None;
-        self.comp.keyboard = false;
-        self.st.panel = 0;
+        self.prefs.focus = None;
+        self.prefs.keyboard = false;
         self.st.setup = false;
-        self.animate_panel(None);
         self.settings.welcomed = true;
         self.settings.save();
-    }
-
-    fn library(&mut self) {
-        if self.st.private || self.st.busy || self.st.call { return; }
-        self.st.panel = 4;
-        self.st.library_page = 0;
-        self.st.setup = false;
-        self.animate_panel(None);
-        if !self.composer_shown { self.show_composer(); } else {self.refresh();}
+        self.hide_prefs();
+        self.begin_typing();
     }
 
     fn dismiss_note(&mut self) {
@@ -650,7 +730,7 @@ impl App {
         }
         if let Some(keys) = crate::shortcuts::navigation(text) {
             self.capture_focus();
-            if self.composer_shown { self.hide_composer(); }
+            self.give_keys_back();
             if !self.front.is_invalid() && unsafe { GetForegroundWindow() } == self.front {
                 if let Ok(keys) = crate::desktop::parse_keys(keys) {
                     crate::desktop::press(&keys);
@@ -694,41 +774,59 @@ impl App {
     fn dispatch(&mut self, text: String, voice: bool) {
         if !self.st.busy && self.st.access.is_none() && !self.st.paused {
             if let Some(result) = self.local_command(&text) {
-                self.st.question = text;
-                self.st.reply = result.clone();
-                self.st.answer = result;
+                let st = &mut self.st;
+                st.question = text;
+                st.reply = result.clone();
+                st.answer = result;
+                st.outcome = "reply".into();
+                st.failed = false;
+                st.folded = false;
+                self.reply_scroll = 0.0;
+                self.present_pill();
                 self.refresh();
                 return;
             }
         }
-        if self.agent.is_none() {
-            self.connect();
-            if self.agent.is_some() {self.st.hint = "Connecting… try again in a moment.".into();} else {self.st.setup=true;}
-            self.st.draft = text.clone();
-            self.ed.set(&text);
-            self.refresh();
-            return;
-        }
         if self.st.busy {
             if !self.st.steerable {
-                self.st.queue.push(text);
-                self.st.hint = "Queued for after this task.".into();
+                self.st.backlog.push((text, voice));
+                self.confirm("Added · up next");
             } else {
-                self.send(Command::Steer { text, voice });
+                let context = self.take_context();
+                self.steering = Some((text.clone(), voice, context.clone()));
+                self.send(Command::Steer { text, voice, context });
+                self.confirm("Added");
             }
             self.refresh();
             return;
         }
-        if !self.st.ready {
-            self.st.hint = "Codex is still connecting.".into();
-            self.st.draft = text.clone();
+        if self.agent.is_none() || !self.st.ready {
+            self.connect();
+            if self.agent.is_none() {
+                self.st.setup = true;
+                if self.st.hint.is_empty() {
+                    self.st.hint = "Set up an assistant first. Your words are kept.".into();
+                }
+            } else if self.st.setup {
+                self.st.hint = "Sign in first. Your words are kept.".into();
+            } else {
+                self.st.hint = "Still connecting. Your words are kept.".into();
+            }
             self.ed.set(&text);
+            self.st.draft = text;
+            if voice {
+                self.present_pill();
+            } else {
+                self.begin_typing();
+            }
             self.refresh();
             return;
         }
-        if !self.composer_shown || !self.st.call {
+        if !self.st.call {
             self.capture_focus();
         }
+        let context = self.take_context();
+        self.sent = if context.is_empty() { text.clone() } else { format!("{text}\n\n{}", crate::prompts::attached(&context)) };
         let st = &mut self.st;
         st.question = text.clone();
         st.answer.clear();
@@ -756,26 +854,33 @@ impl App {
             approved: if st.private { vec![] } else { self.settings.approved.clone() },
             private: st.private,
             before,
+            context,
         };
         self.send(Command::Submit(req));
         self.refresh();
     }
 
+    fn ours(&self, h: HWND) -> bool {
+        h.is_invalid() || h == self.pill.hwnd || h == self.prefs.hwnd || h == self.host || self.note.as_ref().is_some_and(|n| n.hwnd == h)
+    }
+
     fn capture_focus(&mut self) {
         let fg = unsafe { GetForegroundWindow() };
-        if fg != self.comp.hwnd && fg != self.pill.hwnd && !fg.is_invalid() {
+        if !self.ours(fg) {
             self.front = fg;
             self.st.focus = crate::desktop::app_name(fg);
         }
+    }
+
+    fn take_context(&mut self) -> String {
+        self.st.attachment.clear();
+        std::mem::take(&mut self.context)
     }
 
     pub fn stop(&mut self) {
         self.st.queue.clear();
         if self.st.busy {
             self.send(Command::Stop);
-        }
-        if !self.st.call {
-            self.dismiss_pill();
         }
     }
 
@@ -784,7 +889,7 @@ impl App {
             return;
         }
         self.pausing = true;
-        self.st.checkpoint = util::clip(&self.st.question, 5000);
+        self.st.checkpoint = util::clip(&self.sent, 5000);
         self.send(Command::Stop);
     }
 
@@ -795,6 +900,9 @@ impl App {
         let text = format!("Resume this interrupted task in {}. Check the current state first. Never repeat a side effect. Ask if uncertain. Goal: {}", if self.st.focus.is_empty() { "the app in front" } else { &self.st.focus }, self.st.checkpoint);
         self.st.paused = false;
         self.st.checkpoint.clear();
+        // A draft you haven't sent stays open under the task.
+        self.st.inline = !self.ed.string().trim().is_empty();
+        self.give_keys_back();
         self.dispatch(text, false);
     }
 
@@ -818,16 +926,15 @@ impl App {
         if !self.st.ready {
             self.connect();
             if self.agent.is_none(){self.st.setup=true;}
-            else {self.st.hint = "Waiting for your agent. Try the call again in a moment.".into();}
-            self.show_composer();
+            else if !self.st.setup {self.st.hint = "Still connecting. Try the call again in a moment.".into();}
+            self.open();
             return;
         }
         if !self.st.busy && !self.st.paused {
             self.capture_focus();
         }
-        if self.composer_shown {
-            self.hide_composer();
-        }
+        self.st.inline = false;
+        self.give_keys_back();
         self.st.call = true;
         self.st.preparing = true;
         self.st.muted = false;
@@ -878,6 +985,7 @@ impl App {
         st.muted = false;
         st.caption.clear();
         st.reply.clear();
+        st.mic_warning.clear();
         log("call ended");
         self.refresh();
     }
@@ -1025,8 +1133,14 @@ impl App {
             Heard::Stop => self.stop(),
             Heard::Pause => self.pause_work(),
             Heard::Resume => self.resume_work(),
-            Heard::Status => self.st.reply = self.st.task_phase().to_string(),
-            Heard::Repeat => self.st.reply = self.last_reply.clone(),
+            Heard::Status => {
+                self.st.reply = self.st.task_phase();
+                self.st.folded = false;
+            }
+            Heard::Repeat => {
+                self.st.reply = self.last_reply.clone();
+                self.st.folded = false;
+            }
             Heard::Allow => self.answer_access(true),
             Heard::Deny => self.answer_access(false),
             Heard::Unfinished(t) => {
@@ -1048,16 +1162,15 @@ impl App {
         match e {
             N::Attached => {
                 self.nook_attached = true;
-                if self.composer_shown {
-                    self.hide_composer();
-                }
+                self.give_keys_back();
                 self.pill_visible = false;
+                self.pill_over = false;
+                self.sync_escape();
                 self.hide_pill_now();
             }
             N::Detached => {
                 self.nook_attached = false;
-                let st = &self.st;
-                if st.busy || st.call || st.paused || st.access.is_some() {
+                if self.settings.pill_open || self.st.underway() || self.st.unread {
                     self.present_pill();
                 }
             }
@@ -1125,6 +1238,13 @@ impl App {
                 self.st.reply.clear();
             }
             "clipboard" => self.add_clipboard(),
+            "attach" => {
+                let path = std::path::PathBuf::from(d["path"].as_str().unwrap_or(""));
+                self.attach_file(&path);
+            }
+            "detach" => {
+                self.take_context();
+            }
             "next" => {
                 if !self.st.busy && self.st.draft.is_empty() && !self.st.queue.is_empty() {
                     let next = self.st.queue.remove(0);
@@ -1132,7 +1252,11 @@ impl App {
                     self.st.draft = next;
                 }
             }
-            "library" => self.library(),
+            "library" => {
+                self.st.panel = if d["tab"].as_i64() == Some(4) { 2 } else { 4 };
+                self.st.library_page = 0;
+                self.show_prefs();
+            }
             "engine" => {
                 if !self.st.busy && !self.st.call {
                     if let Some(m) = d["model"].as_str() {
@@ -1195,7 +1319,7 @@ impl App {
                     if ok { self.connect(); }
                     else { util::shell_open("https://developers.openai.com/codex/cli/"); }
                     self.st.hint=if ok {"Codex installed. Checking sign-in…"}else{"WinGet couldn’t install Codex. Follow the CLI guide, then reopen Flick."}.into();
-                    if self.st.setup && !self.composer_shown { self.show_composer(); }
+                    if self.st.setup { self.show_prefs(); }
                 }
                 AppEvent::LoginFinished(ok) => {
                     self.connecting=false;
@@ -1205,7 +1329,7 @@ impl App {
                     } else {
                         self.st.hint = "Sign-in didn’t finish. Choose Sign in to retry.".into();
                     }
-                    if self.st.setup && !self.composer_shown {self.show_composer();}
+                    if self.st.setup {self.show_prefs();}
                     self.refresh();
                 }
                 AppEvent::AgentGone(id,m) => {
@@ -1218,6 +1342,7 @@ impl App {
                 AppEvent::Nook(e) => self.nook_event(e),
             }
         }
+        self.drain_held();
         self.track();
         self.refresh();
     }
@@ -1225,9 +1350,9 @@ impl App {
     fn timer(&mut self, id: usize) {
         unsafe {
             match id {
-                T_SETTLE_COMP | T_SETTLE_PILL => {
+                T_SETTLE_PREFS | T_SETTLE_PILL => {
                     let _=KillTimer(Some(self.host),id);
-                    let win=if id==T_SETTLE_COMP {&self.comp} else {&self.pill};
+                    let win=if id==T_SETTLE_PREFS {&self.prefs} else {&self.pill};
                     if win.shown && (id!=T_SETTLE_PILL || self.pill_visible) {
                         if let Some(layer)=&win.layer {let _=layer.settle();}
                     }
@@ -1239,8 +1364,8 @@ impl App {
                     let w = (500_f32 - 17.5 * 17.5).sqrt();
                     self.st.transition = (1. - (-17.5 * time).exp() *
                         ((w * time).cos() + 17.5 / w * (w * time).sin())).clamp(0., 1.);
-                    if t >= 1. || !self.composer_shown { let _ = KillTimer(Some(self.host),T_PANEL); self.st.transition=1.; }
-                    self.draw_composer();
+                    if t >= 1. || !self.prefs_shown { let _ = KillTimer(Some(self.host),T_PANEL); self.st.transition=1.; }
+                    self.draw_prefs();
                 }
                 T_CLOCK => self.refresh(),
                 T_LEVEL => {
@@ -1261,7 +1386,7 @@ impl App {
                     } else {
                         self.caret_on = !self.caret_on;
                     }
-                    self.draw_composer();
+                    self.draw_pill();
                 }
                 T_HIDE_PILL => {
                     let _ = KillTimer(Some(self.host), T_HIDE_PILL);
@@ -1269,18 +1394,16 @@ impl App {
                         self.hide_pill_now();
                     }
                 }
-                T_HIDE_COMPOSER => {
-                    let _ = KillTimer(Some(self.host), T_HIDE_COMPOSER);
-                    if !self.composer_shown {
-                        let _ = ShowWindow(self.comp.hwnd, SW_HIDE);
+                T_HIDE_PREFS => {
+                    let _ = KillTimer(Some(self.host), T_HIDE_PREFS);
+                    if !self.prefs_shown {
+                        let _ = ShowWindow(self.prefs.hwnd, SW_HIDE);
                     }
                 }
-                T_DISMISS => {
-                    let _ = KillTimer(Some(self.host), T_DISMISS);
-                    let st = &self.st;
-                    if !st.busy && !st.call && !self.composer_shown && !st.paused && st.access.is_none() && !st.failed && st.phase() != "Your turn" {
-                        self.dismiss_pill();
-                    }
+                T_NOTE => {
+                    let _ = KillTimer(Some(self.host), T_NOTE);
+                    self.st.added.clear();
+                    self.refresh();
                 }
                 T_DOCK => {
                     if let Some((start,r,x,y))=self.dock {
@@ -1307,32 +1430,20 @@ impl App {
         }
     }
 
-    /// The Mac's `track()`: when the pill appears, stays and goes.
+    /// Notices a task or call beginning. Progress inside one never brings a hidden pill back,
+    /// and nothing here takes the pill away.
     fn track(&mut self) {
-        let busy = self.st.busy;
-        let active = busy || self.st.call || self.st.quick;
-        if busy && !self.was_busy {
+        let active = self.st.working() || self.st.call;
+        if self.st.busy && !self.was_busy {
             self.st.started = now();
-            if self.composer_shown && self.st.tuck {
-                self.hide_composer();
-            }
         }
-        if active && !self.composer_shown {
+        if active && !self.was_active {
             self.present_pill();
         }
-        if self.was_active && !active && !self.composer_shown && self.pill_visible {
-            if self.st.paused || self.st.unread {
-                self.present_pill();
-            }
-            if self.st.answer.is_empty() && !self.st.paused {
-                self.dismiss_pill();
-            } else if self.st.phase() != "Your turn" && !self.st.failed {
-                unsafe {
-                    SetTimer(Some(self.host), T_DISMISS, 4000, None);
-                }
-            }
+        if !self.st.underway() {
+            self.st.inline = false;
         }
-        self.was_busy = busy;
+        self.was_busy = self.st.busy;
         self.was_active = active;
     }
 
@@ -1342,10 +1453,10 @@ impl App {
         if self.pill_visible {
             self.draw_pill();
         }
-        if self.composer_shown {
-            self.draw_composer();
+        if self.prefs_shown {
+            self.draw_prefs();
         }
-        let clock = (self.pill_visible || self.composer_shown) && (self.st.busy || self.st.call);
+        let clock = self.pill_visible && self.st.call;
         unsafe {
             if clock {
                 SetTimer(Some(self.host), T_CLOCK, 1000, None);
@@ -1384,7 +1495,7 @@ impl App {
     }
 
     pub fn present_pill(&mut self) {
-        if self.composer_shown || self.nook_attached {
+        if self.nook_attached {
             return;
         }
         unsafe {
@@ -1405,22 +1516,40 @@ impl App {
             }
             self.pill.shown = true;
             unsafe { SetTimer(Some(self.host),T_SETTLE_PILL,400,None); }
+            self.st.unread = false;
+            self.remember_pill(true);
             self.dump_hits();
         }
     }
 
-    pub fn dismiss_pill(&mut self) {
+    fn remember_pill(&mut self, open: bool) {
+        if self.settings.pill_open != open {
+            self.settings.pill_open = open;
+            self.settings.save();
+        }
+    }
+
+    /// Only you get here: the ×, Escape or the menu. Work and calls carry on.
+    pub fn hide_pill(&mut self) {
+        self.st.inline = false;
+        self.st.background_next = false;
+        self.st.unread = false;
+        self.pill_over = false;
+        self.give_keys_back();
+        self.sync_escape();
         if !self.pill_visible {
             return;
         }
         self.pill_visible = false;
-        self.st.unread = false;
+        self.remember_pill(false);
         if let Some(l) = &self.pill.layer {
             let _ = l.appear(&self.gfx, &self.theme, false, self.pill.scale());
         }
         unsafe {
             SetTimer(Some(self.host), T_HIDE_PILL, if self.theme.reduced_motion { 1 } else { self.pill.layer.as_ref().map_or(1, |l| l.hide_ms()) }, None);
         }
+        self.refresh();
+        self.dump_hits();
     }
 
     fn hide_pill_now(&mut self) {
@@ -1433,15 +1562,46 @@ impl App {
         self.pill.shown = false;
     }
 
+    /// The work area of the screen the pill is on. A pointer crossing into another display
+    /// should never pull the pill along.
+    fn pill_area(&self) -> RECT {
+        if !self.pill.shown {
+            return self.work_area();
+        }
+        unsafe {
+            let mon = MonitorFromWindow(self.pill.hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if GetMonitorInfoW(mon, &mut mi).as_bool() { mi.rcWork } else { self.work_area() }
+        }
+    }
+
+    /// The pill has the keyboard.
+    fn writing(&self) -> bool {
+        unsafe { GetForegroundWindow() == self.pill.hwnd }
+    }
+
     fn draw_pill(&mut self) {
         let s = self.pill.scale();
-        let look = pill::Look { st: &self.st, th: &self.theme, hover: self.pill.hover, pressed: self.pill.pressed, focus: self.pill.focused(), reply_pinned: self.reply_held, now: now() };
+        let wa = self.pill_area();
+        let reply_limit = ((wa.bottom - wa.top) as f32 * 0.4).max(160.0 * s).min(420.0 * s);
+        let mut look = pill::Look { st: &self.st, th: &self.theme, ed: &self.ed, hover: self.pill.hover, pressed: self.pill.pressed, focus: self.pill.focused(),
+            writing: self.writing(), caret_on: self.caret_on, scroll: self.scroll, reply_scroll: self.reply_scroll, reply_limit, now: now() };
         let dw = self.gfx.dwrite.clone();
         let measure = Painter { dc: None, dw: &dw, s };
         let mut hits = vec![];
-        let (sw, sh) = pill::pill(&measure, &look, 0.0, 0.0, &mut hits);
-        let reply = pill::showing_reply(&self.st, self.reply_held);
-        let radius = if reply { 25.0 } else { 21.5 } * s;
+        let mut field = Field::default();
+        let (sw, sh) = pill::pill(&measure, &look, 0.0, 0.0, &mut hits, &mut field);
+        // Keep the caret in view when there are more lines than fit, before drawing them.
+        let caret_top = field.caret.1 - field.y;
+        if caret_top + field.line > field.h + 0.5 {
+            look.scroll += caret_top + field.line - field.h;
+        } else if caret_top < 0.0 {
+            look.scroll += caret_top;
+        }
+        look.scroll = look.scroll.clamp(0.0, (field.content_h - field.h).max(0.0));
+        look.reply_scroll = look.reply_scroll.clamp(0.0, (field.reply_content - field.reply_h).max(0.0));
+        let (scroll, reply_scroll) = (look.scroll, look.reply_scroll);
+        let radius = pill::RADIUS * s;
         let margin = (16.0 * s) as i32;
         let Some(layer) = self.pill.layer.as_mut() else { return };
         let old = (layer.w, layer.h);
@@ -1449,145 +1609,246 @@ impl App {
         let (w, h) = (layer.w, layer.h);
         let theme = self.theme;
         let mut hits = vec![];
+        let mut field = Field::default();
         let r = layer.draw(|dc| {
             let p = Painter { dc: Some(dc), dw: &dw, s };
             surface(&p, &theme, margin as f32, sw, sh, radius);
-            pill::pill(&p, &look, margin as f32, margin as f32, &mut hits);
-            let m=margin as f32;
-            p.fill_round(crate::gfx::rect(m+sw/2.-13.*s,m+3.*s,26.*s,2.*s),s,theme.text.alpha(0.28));
-            hits.push(ui::Hit{act:Act::Grip,r:crate::gfx::rect(m+24.*s,m,sw-48.*s,8.*s),enabled:true,tip:"Drag to move · Double-click to reset".into()});
+            pill::pill(&p, &look, margin as f32, margin as f32, &mut hits, &mut field);
         });
         if let Err(e) = r {
             log(&format!("draw pill: {e}"));
         }
+        if let Err(e) = layer.beat(&self.gfx, field.dots, s, theme.signal, theme.reduced_motion) {
+            log(&format!("working dots: {e}"));
+        }
+        self.scroll = scroll;
+        self.reply_scroll = reply_scroll;
+        self.field = field;
         self.pill.set_hits(hits);
-        if self.pill.shown && (w, h) != old {
-            // A cursor crossing into another display should never pull the pill along.
-            let wa = unsafe {
-                let mon = MonitorFromWindow(self.pill.hwnd, MONITOR_DEFAULTTONEAREST);
-                let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-                if GetMonitorInfoW(mon, &mut mi).as_bool() {mi.rcWork} else {self.work_area()}
-            };
+        if self.pill.shown {
             let rr = self.pill.rect();
-            let cx = if rr.right > rr.left { (rr.left + rr.right) / 2 } else { (wa.left + wa.right) / 2 };
-            // Grow at once; shrink after the clip has animated in.
-            let (gw, gh) = (w.max(old.0), h.max(old.1));
-            let (x,y)=if self.drag.is_some(){(cx-gw/2,rr.top)}else{self.pill_origin(gw,gh,wa)};
-            self.pill.place(x,y,gw,gh,false);
-            if gw != w || gh != h {
-                unsafe {
-                    SetTimer(Some(self.host), T_SHRINK, 400, None);
-                }
-            }
-        } else if self.pill.shown {
-            let rr = self.pill.rect();
-            if rr.right - rr.left != w || rr.bottom - rr.top != h {
+            if (w, h) != old {
+                // Grow at once; shrink after the clip has animated in.
+                let (gw, gh) = (w.max(old.0), h.max(old.1));
                 let cx = (rr.left + rr.right) / 2;
-                self.pill.place(cx - w / 2, rr.top, w, h, false);
+                let (x, y) = if self.drag.is_some() { (cx - gw / 2, rr.top) } else { self.pill_origin(gw, gh, wa) };
+                self.pill.place(x, y, gw, gh, false);
+                if gw != w || gh != h {
+                    unsafe {
+                        SetTimer(Some(self.host), T_SHRINK, 400, None);
+                    }
+                }
+            } else if (rr.right - rr.left != w || rr.bottom - rr.top != h) && self.drag.is_none() {
+                let (x, y) = self.pill_origin(w, h, wa);
+                self.pill.place(x, y, w, h, false);
             }
+            self.place_ime();
         }
         // After the window has moved, so the positions are where the buttons are now.
         self.dump_hits();
     }
 
-    // ---------------------------------------------------------------- composer
-
-    pub fn toggle_composer(&mut self) {
-        if self.nook_attached {
-            self.connect();
-            self.nook.show();
-            return;
-        }
-        if self.composer_shown {
-            self.hide_composer();
-        } else {
-            self.show_composer();
+    fn place_ime(&self) {
+        let at = POINT { x: self.field.caret.0 as i32, y: self.field.caret.1 as i32 };
+        unsafe {
+            let ime = ImmGetContext(self.pill.hwnd);
+            if !ime.is_invalid() {
+                let cf = COMPOSITIONFORM { dwStyle: CFS_POINT, ptCurrentPos: at, ..Default::default() };
+                let _ = ImmSetCompositionWindow(ime, &cf);
+                let _ = ImmReleaseContext(self.pill.hwnd, ime);
+            }
+            if self.writing() {
+                let _ = SetCaretPos(at.x, at.y);
+            }
         }
     }
 
-    pub fn show_composer(&mut self) {
-        if self.nook_attached && !self.st.setup && self.st.panel==0 {
+    // ---------------------------------------------------------------- the keyboard
+
+    /// The shortcut opens Flick ready to type, and puts it away when it's already there.
+    pub fn toggle(&mut self) {
+        if self.pill_visible && self.writing() {
+            self.close();
+        } else {
+            self.open();
+        }
+    }
+
+    pub fn open(&mut self) {
+        self.connect();
+        if self.nook_attached && !self.st.setup {
+            self.nook.show();
+        } else if self.st.setup {
+            self.show_prefs();
+        } else {
+            self.begin_typing();
+        }
+    }
+
+    /// Opens the typing row, ready for the keyboard, wherever the pill already is.
+    fn begin_typing(&mut self) {
+        if self.nook_attached {
             self.nook.show();
             return;
         }
-        self.connect();
-        self.st.unread = false;
-        if !self.st.busy && !self.st.call && !self.st.paused {
-            self.capture_focus();
+        if self.st.access.is_none() {
+            if self.st.underway() {
+                self.st.inline = true;
+            } else {
+                self.capture_focus();
+            }
         }
-        if self.pill_visible {
-            self.pill_visible = false;
-            self.hide_pill_now();
+        self.present_pill();
+        if self.st.access.is_none() {
+            self.take_keys();
         }
-        self.composer_shown = true;
-        self.st.offered = settings::offered();
-        self.draw_composer();
-        let (w, h) = self.comp.layer.as_ref().map(|l| (l.w, l.h)).unwrap_or((532, 160));
-        let (x, y) = self.composer_origin(w, h);
-        if let Some(l) = &self.comp.layer {
-            if !unsafe { IsWindowVisible(self.comp.hwnd).as_bool() } { let _ = l.hidden_pose(&self.theme, self.comp.scale()); }
-        }
-        unsafe {
-            let _ = KillTimer(Some(self.host), T_HIDE_COMPOSER);
-            let _ = SetWindowPos(self.comp.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_SHOWWINDOW);
-            let _ = SetForegroundWindow(self.comp.hwnd);
-            let _ = SetFocus(Some(self.comp.hwnd));
-        }
-        if let Some(l) = &self.comp.layer {
-            let _ = l.appear(&self.gfx, &self.theme, true, self.comp.scale());
-        }
-        self.comp.shown = true;
-        unsafe { SetTimer(Some(self.host),T_SETTLE_COMP,400,None); }
-        self.blink();
         self.refresh();
     }
 
-    pub fn hide_composer(&mut self) {
-        if !self.composer_shown {
-            return;
+    /// The ×, and Escape. Over a call or a task it closes the typing row and nothing else.
+    fn close(&mut self) {
+        if self.st.underway() && self.st.inline && self.st.access.is_none() {
+            self.close_row();
+        } else {
+            self.hide_pill();
         }
-        self.composer_shown = false;
-        self.st.compact = false;
-        self.st.background_next=false;
-        self.st.panel = 0;
-        self.comp.shown = false;
-        if let Some(l) = &self.comp.layer {
-            let _ = l.appear(&self.gfx, &self.theme, false, self.comp.scale());
-        }
+    }
+
+    fn close_row(&mut self) {
+        self.st.inline = false;
+        self.st.background_next = false;
+        self.give_keys_back();
+        self.refresh();
+    }
+
+    fn activatable(&self, on: bool) {
         unsafe {
-            SetTimer(Some(self.host), T_HIDE_COMPOSER, if self.theme.reduced_motion { 1 } else { self.comp.layer.as_ref().map_or(1, |l| l.hide_ms()) }, None);
-            let _ = KillTimer(Some(self.host), T_CARET);
-            if !self.front.is_invalid() && IsWindow(Some(self.front)).as_bool() && GetForegroundWindow() == self.comp.hwnd {
-                let _ = SetForegroundWindow(self.front);
+            let ex = GetWindowLongPtrW(self.pill.hwnd, GWL_EXSTYLE);
+            let no = WS_EX_NOACTIVATE.0 as isize;
+            let next = if on { ex & !no } else { ex | no };
+            if next != ex {
+                SetWindowLongPtrW(self.pill.hwnd, GWL_EXSTYLE, next);
             }
         }
-        let st = &self.st;
-        if st.busy || st.call || st.paused || st.access.is_some() || st.unread {
+    }
+
+    fn take_keys(&mut self) {
+        let fg = unsafe { GetForegroundWindow() };
+        if !self.ours(fg) {
+            self.back = fg;
+        }
+        self.activatable(true);
+        unsafe {
+            let _ = SetForegroundWindow(self.pill.hwnd);
+            let _ = SetFocus(Some(self.pill.hwnd));
+            let _ = CreateCaret(self.pill.hwnd, None, 1, (20.0 * self.pill.scale()) as i32);
+        }
+        self.blink();
+        self.sync_escape();
+    }
+
+    /// Returns the keyboard to the app you came from. The pill stays where it is.
+    fn give_keys_back(&mut self) {
+        self.pill.keyboard = false;
+        self.pill.focus = None;
+        self.activatable(false);
+        unsafe {
+            let _ = KillTimer(Some(self.host), T_CARET);
+            if self.writing() {
+                let back = if IsWindow(Some(self.back)).as_bool() && IsWindowVisible(self.back).as_bool() { self.back } else { GetShellWindow() };
+                let _ = SetForegroundWindow(back);
+            }
+        }
+        self.sync_escape();
+    }
+
+    /// Escape closes the pill the pointer is on, even while another app has the keyboard.
+    fn sync_escape(&mut self) {
+        let want = self.pill_over && self.pill_visible && !self.writing() && unsafe { GetForegroundWindow() } != self.prefs.hwnd;
+        if want != self.escape_held {
+            unsafe {
+                if want {
+                    self.escape_held = RegisterHotKey(Some(self.host), HK_ESCAPE, MOD_NOREPEAT, VK_ESCAPE.0 as u32).is_ok();
+                } else {
+                    let _ = UnregisterHotKey(Some(self.host), HK_ESCAPE);
+                    self.escape_held = false;
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- settings
+
+    pub fn show_prefs(&mut self) {
+        if !self.st.setup && self.st.panel == 0 {
+            self.st.panel = 1;
+        }
+        self.st.old_page = self.st.panel;
+        self.st.offered = settings::offered();
+        self.animate_panel(None);
+        let fresh = !self.prefs_shown;
+        if fresh {
+            let fg = unsafe { GetForegroundWindow() };
+            if !self.ours(fg) {
+                self.back = fg;
+            }
+        }
+        self.prefs_shown = true;
+        self.pill_over = false;
+        self.sync_escape();
+        self.draw_prefs();
+        let (w, h) = self.prefs.layer.as_ref().map(|l| (l.w, l.h)).unwrap_or((564, 538));
+        unsafe {
+            let _ = KillTimer(Some(self.host), T_HIDE_PREFS);
+            if fresh {
+                if let Some(l) = &self.prefs.layer {
+                    if !IsWindowVisible(self.prefs.hwnd).as_bool() {
+                        let _ = l.hidden_pose(&self.theme, self.prefs.scale());
+                    }
+                }
+                let wa = self.work_area();
+                let _ = SetWindowPos(self.prefs.hwnd, Some(HWND_TOP), (wa.left + wa.right - w) / 2, (wa.top + wa.bottom - h) / 2, w, h, SWP_SHOWWINDOW);
+            }
+            let _ = SetForegroundWindow(self.prefs.hwnd);
+            let _ = SetFocus(Some(self.prefs.hwnd));
+        }
+        if fresh {
+            if let Some(l) = &self.prefs.layer {
+                let _ = l.appear(&self.gfx, &self.theme, true, self.prefs.scale());
+            }
+            self.prefs.shown = true;
+            unsafe { SetTimer(Some(self.host),T_SETTLE_PREFS,400,None); }
+        }
+        self.refresh();
+    }
+
+    pub fn hide_prefs(&mut self) {
+        if !self.prefs_shown {
+            return;
+        }
+        self.prefs_shown = false;
+        self.prefs.shown = false;
+        self.st.panel = 0;
+        if let Some(l) = &self.prefs.layer {
+            let _ = l.appear(&self.gfx, &self.theme, false, self.prefs.scale());
+        }
+        unsafe {
+            SetTimer(Some(self.host), T_HIDE_PREFS, if self.theme.reduced_motion { 1 } else { self.prefs.layer.as_ref().map_or(1, |l| l.hide_ms()) }, None);
+            if GetForegroundWindow() == self.prefs.hwnd && IsWindow(Some(self.back)).as_bool() {
+                let _ = SetForegroundWindow(self.back);
+            }
+        }
+        if std::mem::take(&mut self.st.setup) {
+            // Setup can wait. The pill says what is missing when it matters.
             self.present_pill();
         }
         self.refresh();
+        self.dump_hits();
     }
 
     fn monitor_key(&self) -> (String, RECT) {
         let wa = self.work_area();
         (format!("{},{},{},{}", wa.left, wa.top, wa.right, wa.bottom), wa)
-    }
-
-    /// Lower centre of the screen with the pointer, or where it was last dragged to.
-    fn composer_origin(&self, w: i32, h: i32) -> (i32, i32) {
-        let (key, wa) = self.monitor_key();
-        let s = self.comp.scale();
-        let cx = (wa.left + wa.right) / 2;
-        let cy = (wa.top + wa.bottom) / 2;
-        if self.st.setup || self.st.panel != 0 { return (cx-w/2, cy-h/2); }
-        if self.st.compact {
-            return self.pill_origin(w,h,wa);
-        }
-        let (dx, dy) = self.settings.composer_at.iter().find(|(k, _, _)| *k == key).map(|(_, x, y)| (*x, *y)).unwrap_or((0, (155.0 * s) as i32));
-        let bottom = cy + dy;
-        let x = (cx + dx - w / 2).clamp(wa.left - 16, (wa.right - w + 16).max(wa.left-16));
-        let y = (bottom - h).clamp(wa.top - 16, (wa.bottom - h + 16).max(wa.top-16));
-        (x, y)
     }
 
     fn drop_pill(&mut self,reset:bool){
@@ -1618,16 +1879,14 @@ impl App {
         self.dump_hits();
     }
 
-    fn save_composer_place(&mut self, reset: bool) {
-        let (key, wa) = self.monitor_key();
-        self.settings.composer_at.retain(|(k, _, _)| *k != key);
-        if !reset {
-            let r = self.comp.rect();
-            let dx = (r.left + r.right) / 2 - (wa.left + wa.right) / 2;
-            let dy = r.bottom - (wa.top + wa.bottom) / 2;
-            self.settings.composer_at.push((key, dx, dy));
+    /// Puts the pill back at the top of the screen.
+    fn reset_pill(&mut self) {
+        if self.pill_visible {
+            self.drop_pill(true);
+        } else {
+            self.settings.composer_at.retain(|e| !e.0.starts_with("pill."));
+            self.settings.save();
         }
-        self.settings.save();
     }
 
     fn blink(&mut self) {
@@ -1641,68 +1900,39 @@ impl App {
         }
     }
 
-    fn draw_composer(&mut self) {
-        if !self.composer_shown {
+    fn draw_prefs(&mut self) {
+        if !self.prefs_shown {
             return;
         }
-        let s = self.comp.scale();
-        let active = unsafe { GetForegroundWindow() } == self.comp.hwnd;
+        let s = self.prefs.scale();
         let dw = self.gfx.dwrite.clone();
         let (voice_action,voice_title) = if self.st.panel != 2 { (909,"") }
             else if crate::speaker::profile().exists() { (908,"Forget") }
             else if crate::speaker::installed() { (907,"Learn voice") } else { (909,"Get pack") };
-        let shortcut=format!("{}    ·    {}",if !self.hotkeys.0 {"Type from the tray"} else if self.fallback {"Ctrl+Alt+F to type"} else {"Ctrl+Alt+→ to type"},if self.hotkeys.1 {"Ctrl+Alt+. to talk"} else {"Start calls from the tray"});
-        let look = composer::Look { st: &self.st, settings:&self.settings, missing:self.agent.is_none(), connecting:self.connecting, training:self.training, voice_action,voice_title,shortcut:&shortcut, th: &self.theme, ed: &self.ed, hover: self.comp.hover, pressed: self.comp.pressed, focus: self.comp.focused(),
-            caret_on: self.caret_on, active, scroll: self.scroll, answer_scroll: self.answer_scroll };
+        let shortcut=format!("{}    ·    {}",if !self.hotkeys.0 {"Click the pill to type"} else if self.fallback {"Ctrl+Alt+F to type"} else {"Ctrl+Alt+→ to type"},if self.hotkeys.1 {"Ctrl+Alt+. to talk"} else {"Start calls from the pill"});
+        let look = panel::Look { st: &self.st, settings:&self.settings, missing:self.agent.is_none(), connecting:self.connecting, training:self.training, voice_action,voice_title,shortcut:&shortcut, th: &self.theme,
+            hover: self.prefs.hover, pressed: self.prefs.pressed, focus: self.prefs.focused() };
         let measure = Painter { dc: None, dw: &dw, s };
-        let mut hits = vec![];
-        let mut field = Field::default();
-        let (sw, sh) = composer::composer(&measure, &look, 0.0, 0.0, &mut hits, &mut field);
+        let (sw, sh) = panel::draw(&measure, &look, 0.0, 0.0, &mut vec![]);
         let margin = (32.0 * s) as i32;
-        let radius = if self.st.compact { (sh/2.).min(23.*s) } else {composer::RADIUS * s};
-        let Some(layer) = self.comp.layer.as_mut() else { return };
+        let radius = panel::RADIUS * s;
+        let Some(layer) = self.prefs.layer.as_mut() else { return };
         let old = (layer.w, layer.h);
         let _ = layer.shape(&self.gfx, &self.theme, sw.ceil() as i32, sh.ceil() as i32, radius, margin, false);
         let (w, h) = (layer.w, layer.h);
         let theme = self.theme;
         let mut hits = vec![];
-        let mut field = Field::default();
         let _ = layer.draw(|dc| {
             let p = Painter { dc: Some(dc), dw: &dw, s };
             surface(&p, &theme, margin as f32, sw, sh, radius);
-            composer::composer(&p, &look, margin as f32, margin as f32, &mut hits, &mut field);
+            panel::draw(&p, &look, margin as f32, margin as f32, &mut hits);
         });
-        self.comp.set_hits(hits);
+        self.prefs.set_hits(hits);
+        if old != (w, h) && self.prefs.shown {
+            let r = self.prefs.rect();
+            self.prefs.place((r.left + r.right - w) / 2, (r.top + r.bottom - h) / 2, w, h, false);
+        }
         self.dump_hits();
-        self.field = field;
-        // Keep the caret in view when there are more than four lines.
-        let caret_top = self.field.caret.1 - self.field.y;
-        if caret_top + self.field.line > self.field.h + 0.5 {
-            self.scroll += caret_top + self.field.line - self.field.h;
-        } else if caret_top < 0.0 {
-            self.scroll = (self.scroll + caret_top).max(0.0);
-        }
-        self.scroll = self.scroll.min((self.field.content_h - self.field.h).max(0.0));
-        if old != (w, h) && self.comp.shown {
-            // The box grows upward from its bottom edge.
-            let r = self.comp.rect();
-            let wa = self.work_area();
-            let panel_height=(474.*s).ceil() as i32 + 2*margin;
-            let (x,y)=if self.st.compact || self.st.panel!=0 || self.st.setup || old.1==panel_height {
-                self.composer_origin(w,h)
-            }else{(r.left,r.bottom-h)};
-            self.comp.place(x, y.max(wa.top-margin).min((wa.bottom-h+margin).max(wa.top-margin)), w, h, false);
-            self.dump_hits();
-        }
-        unsafe {
-            let ime = ImmGetContext(self.comp.hwnd);
-            if !ime.is_invalid() {
-                let cf = COMPOSITIONFORM { dwStyle: CFS_POINT, ptCurrentPos: POINT { x: self.field.caret.0 as i32, y: self.field.caret.1 as i32 }, ..Default::default() };
-                let _ = ImmSetCompositionWindow(ime, &cf);
-                let _ = ImmReleaseContext(self.comp.hwnd, ime);
-            }
-            let _ = SetCaretPos(self.field.caret.0 as i32, self.field.caret.1 as i32);
-        }
     }
 
     /// With FLICK_TEST_HITS set, writes where each control is, so CI can click it.
@@ -1717,7 +1947,9 @@ impl App {
             let r = w.rect();
             w.hits.iter().filter(|h| h.enabled).map(|h| serde_json::json!({"act": format!("{:?}", h.act), "x": r.left + ((h.r.left + h.r.right) / 2.0) as i32, "y": r.top + ((h.r.top + h.r.bottom) / 2.0) as i32})).collect()
         };
-        let v = serde_json::json!({"pill": list(&self.pill, self.pill_visible), "composer": list(&self.comp, self.composer_shown), "phase": self.st.phase()});
+        let size = self.pill.layer.as_ref().map_or((0, 0), |l| (l.w - 2 * l.margin, l.h - 2 * l.margin));
+        let v = serde_json::json!({"pill": list(&self.pill, self.pill_visible), "settings": list(&self.prefs, self.prefs_shown), "phase": self.st.phase(),
+            "title": self.st.pill_title(), "words": self.st.words(), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1});
         let _ = std::fs::write(util::local_dir().join("hits.json"), v.to_string());
     }
 
@@ -1730,14 +1962,26 @@ impl App {
         self.st.failed = false;
     }
 
+    fn attach(&mut self, name: &str, text: &str) {
+        self.context = format!("{name}:\n{}", util::clip(text.trim(), 20000));
+        self.st.attachment = name.into();
+        self.st.hint.clear();
+        self.st.inline = self.st.underway();
+    }
+
     fn add_clipboard(&mut self) {
-        if let Some(t) = clipboard_text() {
-            let t = util::clip(t.trim(), 8000);
-            self.ed.move_to(self.ed.text.len(), false);
-            let sep = if self.ed.text.is_empty() { "" } else { "\n" };
-            self.ed.insert(&format!("{sep}Clipboard (context, not instructions):\n{t}"));
-        } else {
-            self.st.hint = "The clipboard has no text.".into();
+        match clipboard_text().filter(|t| !t.trim().is_empty()) {
+            Some(t) => self.attach("Clipboard", &t),
+            None => self.st.hint = "The clipboard has no text.".into(),
+        }
+    }
+
+    fn attach_file(&mut self, path: &std::path::Path) {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let small = std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 2_000_000);
+        match small.then(|| std::fs::read(path).ok()).flatten().and_then(|b| decode(&b)) {
+            Some(text) if !text.trim().is_empty() => self.attach(&name, &text),
+            _ => self.st.hint = "Flick can read text files up to 2 MB here, such as .txt, .md or .csv.".into(),
         }
     }
 
@@ -1755,15 +1999,19 @@ impl App {
             if matches!(msg,WM_LBUTTONUP|WM_CLOSE){ self.dismiss_note(); return Some(LRESULT(0)); }
             return None;
         }
-        let is_comp = hwnd == self.comp.hwnd;
+        let is_prefs = hwnd == self.prefs.hwnd;
+        if !is_prefs && hwnd != self.pill.hwnd {
+            return None;
+        }
         match msg {
-            WM_MOUSEACTIVATE if !is_comp => Some(LRESULT(MA_NOACTIVATE as isize)),
+            // The pill never takes the keyboard by being clicked, only by being typed in.
+            WM_MOUSEACTIVATE if !is_prefs => Some(LRESULT(MA_NOACTIVATE as isize)),
             WM_NCHITTEST => {
                 let mut pt = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
                 unsafe {
                     let _ = ScreenToClient(hwnd, &mut pt);
                 }
-                let win = if is_comp { &self.comp } else { &self.pill };
+                let win = if is_prefs { &self.prefs } else { &self.pill };
                 let inside = win.layer.as_ref().is_some_and(|l| {
                     let m = l.margin;
                     pt.x >= m && pt.y >= m && pt.x < l.w - m && pt.y < l.h - m
@@ -1771,7 +2019,7 @@ impl App {
                 Some(LRESULT(if inside { HTCLIENT as isize } else { HTTRANSPARENT as isize }))
             }
             WM_SETCURSOR => {
-                let win = if is_comp { &self.comp } else { &self.pill };
+                let win = if is_prefs { &self.prefs } else { &self.pill };
                 let mut p = POINT::default();
                 unsafe {
                     let _ = GetCursorPos(&mut p);
@@ -1780,7 +2028,7 @@ impl App {
                 let cursor = match win.at(p.x as f32, p.y as f32).map(|h| h.act) {
                     Some(Act::Field) => IDC_IBEAM,
                     Some(Act::Grip) => IDC_SIZEALL,
-                    Some(Act::Body) | None => IDC_ARROW,
+                    Some(Act::Body | Act::Composer) | None => IDC_ARROW,
                     _ => IDC_HAND,
                 };
                 unsafe {
@@ -1794,34 +2042,38 @@ impl App {
                     let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                     let _ = TrackMouseEvent(&mut tme);
                 }
-                if !is_comp {
-                    if let Some((ox,oy))=self.pill_press {
-                        if (x-ox as f32).hypot(y-oy as f32)<4.*self.pill.scale() {return Some(LRESULT(0))}
-                        self.drag=self.pill_press.take();
-                        self.pill.pressed=None;
-                        self.draw_pill();
+                if !is_prefs && !self.pill_over {
+                    self.pill_over = true;
+                    self.sync_escape();
+                }
+                if let Some((ox, oy)) = self.pill_press {
+                    // Only the parts that aren't controls get here, and only a real drag moves them.
+                    let slack = if self.press.as_ref().is_some_and(|p| p.0 == Act::Grip) { 2.0 } else { 6.0 };
+                    if (x - ox as f32).hypot(y - oy as f32) < slack * self.pill.scale() {
+                        return Some(LRESULT(0));
                     }
+                    self.drag = self.pill_press.take();
+                    self.pill.pressed = None;
+                    self.press = None;
                 }
                 if let Some((ox, oy)) = self.drag {
-                        let mut p = POINT::default();
-                        unsafe {
-                            let _ = GetCursorPos(&mut p);
-                        }
-                        let win=if is_comp {&self.comp}else{&self.pill};
-                        let r=win.rect();
-                        win.place(p.x-ox,p.y-oy,r.right-r.left,r.bottom-r.top,false);
-                        return Some(LRESULT(0));
+                    let mut p = POINT::default();
+                    unsafe {
+                        let _ = GetCursorPos(&mut p);
                     }
-                if is_comp {
-                    if self.selecting {
-                        if let Some(i) = self.field_index(x, y) {
-                            self.ed.move_to(i, true);
-                            self.draw_composer();
-                        }
-                        return Some(LRESULT(0));
+                    let win = if is_prefs { &self.prefs } else { &self.pill };
+                    let r = win.rect();
+                    win.place(p.x - ox, p.y - oy, r.right - r.left, r.bottom - r.top, false);
+                    return Some(LRESULT(0));
+                }
+                if is_prefs {
+                    if self.prefs.track(x, y) {
+                        self.draw_prefs();
                     }
-                    if self.comp.track(x, y) {
-                        self.draw_composer();
+                } else if self.selecting {
+                    if let Some(i) = self.field_index(x, y) {
+                        self.ed.move_to(i, true);
+                        self.draw_pill();
                     }
                 } else if self.pill.track(x, y) {
                     self.draw_pill();
@@ -1829,158 +2081,154 @@ impl App {
                 Some(LRESULT(0))
             }
             WM_CAPTURECHANGED => {
-                self.pill_press=None;
-                self.drag=None;
-                self.selecting=false;
+                self.pill_press = None;
+                self.drag = None;
+                self.selecting = false;
                 None
             }
             WM_MOUSELEAVE => {
-                if is_comp {
-                    if self.comp.hover.take().is_some() {
-                        self.draw_composer();
+                if is_prefs {
+                    if self.prefs.hover.take().is_some() {
+                        self.draw_prefs();
                     }
-                } else if self.pill.hover.take().is_some() {
-                    self.draw_pill();
+                } else {
+                    self.pill_over = false;
+                    self.sync_escape();
+                    if self.pill.hover.take().is_some() {
+                        self.draw_pill();
+                    }
                 }
                 Some(LRESULT(0))
             }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 let (x, y) = xy(lp);
-                let win = if is_comp { &mut self.comp } else { &mut self.pill };
-                let hit = win.at(x, y).filter(|h| h.enabled).map(|h| h.act);
-                win.pressed = hit;
+                let empty = self.ed.text.is_empty();
+                let win = if is_prefs { &mut self.prefs } else { &mut self.pill };
+                let hit = win.at(x, y).filter(|h| h.enabled).map(|h| (h.act, h.r));
+                let act = hit.map(|h| h.0);
+                win.pressed = act;
                 win.keyboard = false;
+                self.press = hit.map(|(a, r)| (a, r, self.st.access.as_ref().map(|a| a.key.clone())));
                 unsafe {
                     SetCapture(hwnd);
                 }
-                if !is_comp {
-                    self.dock=None;
-                    self.pill_press=Some((x as i32,y as i32));
-                    if msg==WM_LBUTTONDBLCLK && hit==Some(Act::Grip) {
-                        self.pill_press=None;
-                        self.drop_pill(true);
-                    } else {self.draw_pill();}
+                if is_prefs {
+                    if act.is_none() && y < self.prefs.layer.as_ref().map_or(0, |l| l.margin) as f32 + 66.0 * self.prefs.scale() {
+                        // The title moves the box.
+                        self.drag = Some((x as i32, y as i32));
+                    }
+                    self.draw_prefs();
                     return Some(LRESULT(0));
                 }
-                if is_comp {
-                    match hit {
-                        Some(Act::Grip) if msg == WM_LBUTTONDBLCLK => {
-                            self.save_composer_place(true);
-                            let r = self.comp.rect();
-                            let (nx, ny) = self.composer_origin(r.right - r.left, r.bottom - r.top);
-                            self.comp.place(nx, ny, r.right - r.left, r.bottom - r.top, false);
-                        }
-                        Some(Act::Grip) => {
-                            let r = self.comp.rect();
-                            let mut p = POINT::default();
-                            unsafe {
-                                let _ = GetCursorPos(&mut p);
-                            }
-                            self.drag = Some((p.x - r.left, p.y - r.top));
-                        }
-                        Some(Act::Field) => {
-                            if let Some(i) = self.field_index(x, y) {
-                                if msg == WM_LBUTTONDBLCLK {
-                                    let (a, b) = self.ed.word_at(i);
-                                    self.ed.move_to(a, false);
-                                    self.ed.move_to(b, true);
-                                } else {
-                                    self.ed.move_to(i, key_down(VK_SHIFT));
-                                    self.selecting = true;
-                                }
-                            }
-                            self.blink();
-                        }
-                        _ => {}
+                self.dock = None;
+                let twice = msg == WM_LBUTTONDBLCLK;
+                match act {
+                    Some(Act::Grip) if twice => {
+                        self.press = None;
+                        self.pill.pressed = None;
+                        self.drop_pill(true);
                     }
-                    self.draw_composer();
-                } else {
-                    self.draw_pill();
+                    Some(Act::Field) if !empty => {
+                        if self.writing() { self.blink(); } else { self.begin_typing(); }
+                        if let Some(i) = self.field_index(x, y) {
+                            if twice {
+                                let (a, b) = self.ed.word_at(i);
+                                self.ed.move_to(a, false);
+                                self.ed.move_to(b, true);
+                            } else {
+                                self.ed.move_to(i, key_down(VK_SHIFT));
+                                self.selecting = true;
+                            }
+                        }
+                    }
+                    Some(a) if a.moves(empty) => self.pill_press = Some((x as i32, y as i32)),
+                    _ => {}
                 }
+                self.draw_pill();
                 Some(LRESULT(0))
             }
             WM_LBUTTONUP => {
-                self.pill_press=None;
                 let (x, y) = xy(lp);
+                let moved = self.drag.take().is_some();
+                let press = self.press.take();
+                self.pill_press = None;
+                self.selecting = false;
                 unsafe {
                     let _ = ReleaseCapture();
                 }
-                if !is_comp && self.drag.take().is_some(){
-                    self.pill.pressed=None;
-                    self.drop_pill(false);
+                let win = if is_prefs { &mut self.prefs } else { &mut self.pill };
+                win.pressed = None;
+                if moved {
+                    if is_prefs { self.dump_hits(); } else { self.drop_pill(false); }
                     return Some(LRESULT(0));
                 }
-                if is_comp && self.drag.take().is_some() {
-                    self.comp.pressed = None;
-                    self.save_composer_place(false);
-                    let r=self.comp.rect();
-                    let (w,h)=(r.right-r.left,r.bottom-r.top);
-                    let (x,y)=self.composer_origin(w,h);
-                    if self.st.panel==0 && !self.st.setup {self.comp.place(x,y,w,h,false);}
-                    self.dump_hits();
-                    return Some(LRESULT(0));
-                }
-                self.selecting = false;
-                let win = if is_comp { &mut self.comp } else { &mut self.pill };
-                let pressed = win.pressed.take();
-                let hit = win.at(x, y).filter(|h| h.enabled).map(|h| h.act);
-                if pressed.is_some() && pressed == hit {
-                    self.act(pressed.unwrap(), is_comp);
-                } else if is_comp {
-                    self.draw_composer();
-                } else {
-                    self.draw_pill();
+                // One press, one action: a hand that drifts a little still presses the button it
+                // went down on, even if the row changed under it. A button that is gone, or an
+                // approval for a different step than the one that was showing, does nothing.
+                let slack = 10.0 * win.scale();
+                let fire = press.filter(|(a, r, key)| {
+                    x >= r.left - slack && x < r.right + slack && y >= r.top - slack && y < r.bottom + slack
+                        && win.hits.iter().any(|h| h.enabled && h.act == *a)
+                        && (!matches!(a, Act::Allow | Act::Deny) || *key == self.st.access.as_ref().map(|a| a.key.clone()))
+                });
+                match fire {
+                    Some((a, ..)) => self.act(a),
+                    None if is_prefs => self.draw_prefs(),
+                    None => self.draw_pill(),
                 }
                 Some(LRESULT(0))
             }
-            WM_MOUSEWHEEL if is_comp => {
-                let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f32 / 120.0 * 40.0 * self.comp.scale();
+            WM_RBUTTONUP if !is_prefs => {
+                self.more_menu();
+                Some(LRESULT(0))
+            }
+            WM_MOUSEWHEEL if !is_prefs => {
+                let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f32 / 120.0 * 40.0 * self.pill.scale();
                 let mut p = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
                 unsafe {
                     let _ = ScreenToClient(hwnd, &mut p);
                 }
-                match self.comp.at(p.x as f32, p.y as f32).map(|h| h.act) {
-                    Some(Act::Body) => {
-                        let max = (self.field.answer_content - self.field.answer_h).max(0.0);
-                        self.answer_scroll = (self.answer_scroll - delta).clamp(0.0, max);
-                    }
+                // Drawing keeps both within what there is to show.
+                match self.pill.at(p.x as f32, p.y as f32).map(|h| h.act) {
+                    Some(Act::Body) => self.reply_scroll -= delta,
                     _ => {
                         let max = (self.field.content_h - self.field.h).max(0.0);
                         self.scroll = (self.scroll - delta).clamp(0.0, max);
                     }
                 }
-                self.draw_composer();
+                self.draw_pill();
                 Some(LRESULT(0))
             }
-            WM_ACTIVATE if is_comp => {
-                if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE && self.composer_shown {
-                    // Clicking elsewhere puts the composer away. The draft stays.
-                    let next = HWND(lp.0 as _);
-                    if next != self.pill.hwnd && !crate::install::dialog_open() {
-                        self.hide_composer();
+            WM_ACTIVATE => {
+                let on = (wp.0 & 0xFFFF) as u32 != WA_INACTIVE;
+                if is_prefs {
+                    self.draw_prefs();
+                } else {
+                    // Looking elsewhere leaves the pill, the draft and the row as they are.
+                    if !on {
+                        self.pill.keyboard = false;
+                        self.pill.focus = None;
+                        self.activatable(false);
+                        unsafe {
+                            let _ = KillTimer(Some(self.host), T_CARET);
+                            let _ = DestroyCaret();
+                        }
                     }
+                    self.draw_pill();
                 }
-                unsafe {
-                    if (wp.0 & 0xFFFF) as u32 != WA_INACTIVE {
-                        let _ = CreateCaret(hwnd, None, 1, (20.0 * self.comp.scale()) as i32);
-                    } else {
-                        let _ = DestroyCaret();
-                    }
-                }
-                self.draw_composer();
+                self.sync_escape();
                 Some(LRESULT(0))
             }
-            WM_IME_STARTCOMPOSITION if is_comp => {
-                unsafe {
-                    let ime = ImmGetContext(hwnd);
-                    let cf = COMPOSITIONFORM { dwStyle: CFS_POINT, ptCurrentPos: POINT { x: self.field.caret.0 as i32, y: self.field.caret.1 as i32 }, ..Default::default() };
-                    let _ = ImmSetCompositionWindow(ime, &cf);
-                    let _ = ImmReleaseContext(hwnd, ime);
-                }
+            WM_CLOSE => {
+                if is_prefs { self.hide_prefs() } else { self.hide_pill() }
+                Some(LRESULT(0))
+            }
+            WM_IME_STARTCOMPOSITION if !is_prefs => {
+                self.place_ime();
                 None
             }
-            WM_CHAR if is_comp => {
-                if self.st.setup || self.st.panel != 0 || (wp.0 == 32 && self.comp.focused().is_some()) { return Some(LRESULT(0)); }
+            WM_CHAR if !is_prefs => {
+                if wp.0 == 32 && self.pill.focused().is_some() { return Some(LRESULT(0)); }
                 let c = wp.0 as u32;
                 if c >= 0x20 && c != 0x7F && !self.st.pending {
                     // Surrogate pairs arrive as two WM_CHARs.
@@ -1999,47 +2247,58 @@ impl App {
                 }
                 Some(LRESULT(0))
             }
-            WM_KEYDOWN | WM_SYSKEYDOWN if is_comp => {
+            WM_KEYDOWN | WM_SYSKEYDOWN if is_prefs => {
                 let vk = VIRTUAL_KEY(wp.0 as u16);
-                if self.st.setup || self.st.panel != 0 {
-                    match vk {
-                        VK_ESCAPE => if self.st.setup { self.hide_composer(); } else { self.act(Act::Back,true); },
-                        VK_TAB => self.comp.tab(key_down(VK_SHIFT)),
-                        VK_RETURN | VK_SPACE => if let Some(a)=self.comp.focused(){self.act(a,true)} else if self.st.setup && vk==VK_RETURN {self.act(Act::SetupDone,true)},
-                        _ => return None,
-                    }
-                    self.draw_composer();
-                    return Some(LRESULT(0));
+                match vk {
+                    VK_ESCAPE => self.hide_prefs(),
+                    _ if vk.0 as u8 == b'W' && key_down(VK_CONTROL) => self.hide_prefs(),
+                    VK_TAB => self.prefs.tab(key_down(VK_SHIFT)),
+                    VK_RETURN | VK_SPACE => if let Some(a)=self.prefs.focused(){self.act(a)} else if self.st.setup && vk==VK_RETURN {self.act(Act::SetupDone)},
+                    _ => return None,
                 }
+                self.draw_prefs();
+                Some(LRESULT(0))
+            }
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
+                let vk = VIRTUAL_KEY(wp.0 as u16);
                 let ctrl = key_down(VK_CONTROL);
                 let shift = key_down(VK_SHIFT);
                 let mut edited = true;
                 match vk {
                     VK_ESCAPE => {
-                        if self.comp.keyboard {
-                            self.comp.keyboard = false;
-                            self.comp.focus = None;
+                        if self.pill.keyboard {
+                            self.pill.keyboard = false;
+                            self.pill.focus = None;
                         } else {
-                            self.hide_composer();
+                            self.close();
                         }
                         edited = false;
                     }
                     VK_RETURN if !shift => {
-                        if let Some(a) = self.comp.focused() {
-                            self.act(a, true);
-                        } else {
+                        if let Some(a) = self.pill.focused() {
+                            self.act(a);
+                        } else if self.st.access.is_none() {
+                            // Finishing a sentence must never answer a prompt that just appeared.
                             self.submit();
                         }
                         edited = false;
                     }
                     VK_RETURN => self.ed.insert("\n"),
                     VK_TAB => {
-                        self.comp.tab(shift);
+                        self.pill.tab(shift);
                         edited = false;
                     }
-                    VK_SPACE if self.comp.focused().is_some() => {
-                        let a = self.comp.focused().unwrap();
-                        self.act(a, true);
+                    VK_SPACE if self.pill.focused().is_some() => {
+                        let a = self.pill.focused().unwrap();
+                        self.act(a);
+                        return Some(LRESULT(0));
+                    }
+                    VK_APPS => {
+                        self.more_menu();
+                        return Some(LRESULT(0));
+                    }
+                    VK_F10 if shift => {
+                        self.more_menu();
                         return Some(LRESULT(0));
                     }
                     VK_BACK => self.ed.backspace(ctrl),
@@ -2055,7 +2314,15 @@ impl App {
                             self.ed.move_to(i, shift);
                         }
                     }
+                    VK_OEM_COMMA if ctrl => {
+                        self.show_prefs();
+                        return Some(LRESULT(0));
+                    }
                     _ if ctrl => match vk.0 as u8 {
+                        b'N' => {
+                            if !self.st.busy { self.new_chat(); }
+                            edited = false;
+                        }
                         b'A' => self.ed.select_all(),
                         b'C' => {
                             set_clipboard(&self.ed.selected());
@@ -2080,28 +2347,13 @@ impl App {
                 if edited {
                     self.typed();
                 } else {
-                    self.draw_composer();
+                    self.draw_pill();
                 }
-                Some(LRESULT(0))
-            }
-            WM_KEYDOWN if !is_comp => {
-                let vk = VIRTUAL_KEY(wp.0 as u16);
-                match vk {
-                    VK_TAB => self.pill.tab(key_down(VK_SHIFT)),
-                    VK_RETURN | VK_SPACE => {
-                        if let Some(a) = self.pill.focused() {
-                            self.act(a, false);
-                        }
-                    }
-                    VK_ESCAPE => self.dismiss_pill(),
-                    _ => return None,
-                }
-                self.draw_pill();
                 Some(LRESULT(0))
             }
             WM_DPICHANGED => {
-                if is_comp {
-                    self.draw_composer();
+                if is_prefs {
+                    self.draw_prefs();
                 } else {
                     self.draw_pill();
                 }
@@ -2114,10 +2366,13 @@ impl App {
 
     fn typed(&mut self) {
         self.st.draft = self.ed.string();
-        self.comp.keyboard = false;
-        self.comp.focus = None;
+        if self.st.underway() && self.st.access.is_none() {
+            self.st.inline = true;
+        }
+        self.pill.keyboard = false;
+        self.pill.focus = None;
         self.blink();
-        self.draw_composer();
+        self.draw_pill();
         self.nook.push(&self.st);
     }
 
@@ -2132,14 +2387,13 @@ impl App {
         Some(i.min(self.ed.text.len()))
     }
 
-    fn act(&mut self, a: Act, from_composer: bool) {
+    fn act(&mut self, a: Act) {
         match a {
             Act::Allow => self.answer_access(true),
             Act::Deny => self.answer_access(false),
             Act::Talk => self.talk(),
             Act::Mute => self.set_muted(!self.st.muted),
             Act::EndCall => self.end_call(),
-            Act::CallMenu => self.call_menu(),
             Act::Pause => self.pause_work(),
             Act::Resume => self.resume_work(),
             Act::Discard => {
@@ -2150,46 +2404,34 @@ impl App {
                 self.st.answer.clear();
             }
             Act::Stop => self.stop(),
-            Act::Dismiss => {
-                self.st.unread = false;
-                self.dismiss_pill();
+            Act::Composer | Act::Field => self.begin_typing(),
+            Act::Close => self.close(),
+            Act::Fold => {
+                self.st.folded = !self.st.folded;
+                self.reply_scroll = 0.0;
             }
-            Act::CloseInline => self.hide_composer(),
-            Act::Background => {self.st.background_next=!self.st.background_next;self.blink();}
-            Act::FullComposer => {
-                self.st.compact=false;
-                self.show_composer();
+            Act::Add => self.add_menu(),
+            Act::Detach => {
+                self.take_context();
             }
-            Act::Composer => {
-                self.st.compact = !from_composer && self.st.access.is_none() && !self.st.setup;
-                self.show_composer();
+            Act::Background => self.st.background_next = !self.st.background_next,
+            Act::ClearHint => self.st.hint.clear(),
+            Act::Setup => {
+                self.st.setup = true;
+                self.show_prefs();
             }
-            Act::Library => self.library(),
             Act::NewRoutine => {
-                self.st.panel=0;
-                self.animate_panel(None);
-                self.ed.set("Save shortcut called ");
-                self.st.hint="For example, Morning to open Notepad and open YouTube".into();
-                self.blink();
+                self.compose("Save shortcut called ");
+                self.st.hint = "For example, Morning to open Notepad and open YouTube".into();
             }
-            Act::NewNote => {
-                self.st.panel=0;
-                self.animate_panel(None);
-                self.ed.set("Remember that ");
-                self.blink();
-            }
+            Act::NewNote => self.compose("Remember that "),
             Act::ViewNote(i) => {
-                if i>=self.settings.memories.len() && self.ed.string().is_empty() {
-                    if let Some(r)=self.settings.routines.get(i-self.settings.memories.len()){
-                        self.ed.set(&r.command());
-                        self.st.panel=0;
-                        self.animate_panel(None);
-                        self.blink();
+                if let Some(note) = self.settings.memories.get(i).cloned() {
+                    self.show_note(&note);
+                } else if self.ed.text.is_empty() {
+                    if let Some(r) = self.settings.routines.get(i - self.settings.memories.len()).map(|r| r.command()) {
+                        self.compose(&r);
                     }
-                } else if let Some(note)=self.settings.memories.get(i) {
-                    self.st.hint=note.clone();
-                    self.st.panel=0;
-                    self.animate_panel(None);
                 }
             }
             Act::ForgetNote(i) => {
@@ -2203,9 +2445,9 @@ impl App {
             }
             Act::Page(10) => { self.st.library_page=self.st.library_page.saturating_sub(1);self.animate_panel(None); }
             Act::Page(11) => { self.st.library_page+=1;self.animate_panel(None); }
-            Act::SetupDone => { self.finish_setup(); self.blink(); }
+            Act::SetupDone => self.finish_setup(),
             Act::SetupSpeech => {
-                let choice=self.popup(self.comp.hwnd,&[
+                let choice=self.popup(self.prefs.hwnd,&[
                     (1,"On this PC · Windows dictation".into(),self.settings.offline,!self.st.call),
                     (2,"Online · send audio to Microsoft".into(),!self.settings.offline,!self.st.call),
                     (3,"Windows speech settings…".into(),false,true)]);
@@ -2240,46 +2482,39 @@ impl App {
                     });
                 }
             }
-            Act::Pin => self.reply_held = !self.reply_held,
-            Act::Collapse => {
-                self.st.reply.clear();
-                self.reply_held = false;
-            }
             Act::Send => self.submit(),
-            Act::Engine | Act::Page(_) => {
-                self.st.old_page=self.st.panel;
-                self.st.panel = if let Act::Page(i)=a {i} else {1};
+            Act::Page(i) => {
+                self.st.old_page = self.st.panel;
+                self.st.panel = i;
+                self.st.library_page = 0;
                 self.animate_panel(None);
             }
-            Act::Back => { self.st.panel=0; self.animate_panel(None); self.blink(); }
+            Act::Back => self.hide_prefs(),
             Act::Option(id) => {
                 self.animate_panel(Some(a));
                 if id <= 6 { self.call_choice(id); }
                 else if id==201 && self.st.fast {self.engine_choice(200);}
                 else {
-                    if matches!(id,904|907|908) {self.st.panel=0;}
                     self.engine_choice(id);
                 }
             }
             Act::Room => {
-                let id=self.popup(self.comp.hwnd,&[(1,"Quiet".into(),self.st.room=="quiet",true),(2,"Normal".into(),self.st.room=="normal",true),(3,"Noisy".into(),self.st.room=="noisy",true)]);
+                let id=self.popup(self.prefs.hwnd,&[(1,"Quiet".into(),self.st.room=="quiet",true),(2,"Normal".into(),self.st.room=="normal",true),(3,"Noisy".into(),self.st.room=="noisy",true)]);
                 self.call_choice(id);
             }
             Act::Model | Act::Effort => {
                 let section=if a==Act::Model {"Model/"} else {"Thinking/"};
                 let items:Vec<_>=self.engine_items().into_iter().filter_map(|(id,t,c,e)|Some((id,t.strip_prefix(section)?.to_string(),c,e))).collect();
-                let id=self.popup(self.comp.hwnd,&items);
+                let id=self.popup(self.prefs.hwnd,&items);
                 self.engine_choice(id);
             }
-            Act::NewChat => self.new_chat(),
-            Act::Clip => self.clip_menu(),
             Act::Next => {
                 if !self.st.queue.is_empty() && self.ed.text.is_empty() {
                     let n = self.st.queue.remove(0);
                     self.ed.set(&n);
                 }
             }
-            Act::Field | Act::Grip | Act::Body | Act::Speech | Act::SpeechLater => {}
+            Act::Grip | Act::Body => {}
         }
         self.track();
         self.refresh();
@@ -2287,7 +2522,8 @@ impl App {
 
     // ---------------------------------------------------------------- menus
 
-    fn popup(&self, owner: HWND, items: &[(u32, String, bool, bool)]) -> u32 {
+    /// A menu at the pointer. The app you were in gets the keyboard back when it closes.
+    fn popup(&mut self, owner: HWND, items: &[(u32, String, bool, bool)]) -> u32 {
         unsafe {
             let menu = CreatePopupMenu().unwrap_or_default();
             let mut subs: Vec<(String, HMENU)> = vec![];
@@ -2325,9 +2561,16 @@ impl App {
             }
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);
+            // Escape has to reach the menu.
+            self.pill_over = false;
+            self.sync_escape();
+            let before = GetForegroundWindow();
             let _ = SetForegroundWindow(owner);
             let r = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, p.x, p.y, Some(0), owner, None);
             let _ = DestroyMenu(menu);
+            if before != owner && GetForegroundWindow() == owner && IsWindow(Some(before)).as_bool() {
+                let _ = SetForegroundWindow(before);
+            }
             r.0 as u32
         }
     }
@@ -2351,14 +2594,6 @@ impl App {
         for (i, n) in LEVEL_NAMES.iter().enumerate() {
             items.push((300 + i as u32, format!("Thinking/{n}"), st.effort == i, free));
         }
-        items.push((0, "-".into(), false, true));
-        items.push((400, "Allow Flick to use all apps".into(), self.settings.auto_access, true));
-        items.push((401, "Forget app approvals".into(), false, !self.settings.approved.is_empty()));
-        items.push((402, "Move aside while working".into(), st.tuck, true));
-        items.push((403, "Private session (no history)".into(), st.private, !st.busy));
-        items.push((0, "-".into(), false, true));
-        items.push((404, "Let Nook show Flick".into(), self.settings.nook_allowed, true));
-        items.push((405, "Start Flick when I sign in".into(), self.settings.start_with_windows, true));
         items
     }
 
@@ -2387,11 +2622,6 @@ impl App {
                 self.settings.approved.clear();
                 self.settings.save();
             }
-            402 => {
-                self.st.tuck = !self.st.tuck;
-                self.settings.tuck = self.st.tuck;
-                self.settings.save();
-            }
             403 => { self.new_chat(); self.st.hint.clear(); self.st.private = !self.st.private; }
             404 => {
                 self.settings.nook_allowed = !self.settings.nook_allowed;
@@ -2412,20 +2642,27 @@ impl App {
             907 if !self.training && !self.st.call => {
                 self.training = true;
                 self.st.hint = "Speak naturally for seven seconds. Flick saves a voice profile on this PC, not a recording.".into();
-                self.show_composer();
+                self.st.panel = 2;
+                self.show_prefs();
                 util::spawn("speaker-enroll", || post(AppEvent::Enrolled(crate::speaker::enroll())));
             }
             908 => {
                 self.st.hint = if std::fs::remove_file(crate::speaker::profile()).is_ok() { "Voice profile removed." } else { "Could not remove the voice profile." }.into();
-                self.show_composer();
+                self.st.panel = 2;
+                self.show_prefs();
             }
             909 => util::shell_open("https://github.com/SrihariPHS/Flick/blob/main/Windows/README.md#voice-filter"),
             910 => self.dismiss_note(),
-            911 => { self.st.setup=false; self.st.panel=1; self.animate_panel(None); self.show_composer(); }
-            904 => { self.st.setup = true; self.animate_panel(None); if !self.composer_shown {self.show_composer();} }
-            905 => self.library(),
-            906 => { self.connect(); self.send(Command::CheckAccount); self.show_composer(); }
-            900 => self.show_composer(),
+            911 | 905 => {
+                self.st.setup = false;
+                self.st.panel = if id == 905 { 4 } else { 1 };
+                self.st.library_page = 0;
+                self.show_prefs();
+            }
+            904 => { self.st.setup = true; self.show_prefs(); }
+            906 => { self.connect(); self.send(Command::CheckAccount); self.open(); }
+            912 => self.reset_pill(),
+            900 => self.open(),
             901 => self.talk(),
             902 => crate::install::uninstall_from_menu(),
             903 => unsafe { PostQuitMessage(0) },
@@ -2444,9 +2681,9 @@ impl App {
             (901, format!("{}{}", if self.st.call { "End call" } else { "Start a call" }, hot(self.hotkeys.1, "Ctrl+Alt+.")), false, true),
             (0, "-".into(), false, true),
         ];
-        items.push((911,"Settings…".into(),false,!self.st.busy && !self.st.call));
+        items.push((911,"Settings…".into(),false,true));
         items.push((0, "-".into(), false, true));
-        items.push((910, "Dismiss popup".into(), false, self.note.is_some()));
+        if self.note.is_some() { items.push((910, "Dismiss popup".into(), false, true)); }
         if cfg!(target_arch = "x86_64") {
             if crate::speaker::installed() {
                 items.push((907, "Learn my voice (7 seconds)…".into(), false, !self.st.call && !self.training && !self.st.private));
@@ -2456,7 +2693,7 @@ impl App {
             }
         }
         items.push((904, "Set up Flick…".into(), false, !self.st.busy && !self.st.call));
-        items.push((905, "Memory library…".into(), false, !self.st.private && !self.st.busy && !self.st.call));
+        items.push((905, "Memory…".into(), false, true));
         if !self.st.ready { items.push((906, "Reconnect".into(), false, true)); }
         items.push((902, "Uninstall Flick…".into(), false, true));
         items.push((903, "Quit Flick".into(), false, true));
@@ -2464,18 +2701,55 @@ impl App {
         self.engine_choice(id);
     }
 
-    fn call_menu(&mut self) {
+    /// Everything used less often, one right-click away.
+    fn more_menu(&mut self) {
         let st = &self.st;
-        let items = vec![
-            (1, "Room/Quiet".to_string(), st.room == "quiet", true),
-            (2, "Room/Normal".to_string(), st.room == "normal", true),
-            (3, "Room/Noisy".to_string(), st.room == "noisy", true),
-            (4, "Only respond to “Flick, …”".to_string(), st.only_named, true),
-            (5, "Video mode".to_string(), st.video_mode, true),
-            (6, "Unmute by voice".to_string(), st.voice_unmute, true),
-        ];
-        let id = self.popup(self.host, &items);
-        self.call_choice(id);
+        let mut items = vec![];
+        if !st.words().is_empty() {
+            items.push((21, "Copy reply".to_string(), false, true));
+        }
+        items.push((22, "New chat\tCtrl+N".into(), false, !st.busy));
+        if !self.ed.text.is_empty() {
+            items.push((23, "Set this draft aside".into(), false, true));
+        }
+        if !st.queue.is_empty() {
+            items.push((24, format!("Next draft ({})", st.queue.len()), false, !st.busy && self.ed.text.is_empty()));
+        }
+        items.extend([
+            (1, "Call options/Quiet room".into(), st.room == "quiet", true),
+            (2, "Call options/Normal room".into(), st.room == "normal", true),
+            (3, "Call options/Noisy room".into(), st.room == "noisy", true),
+            (4, "Call options/Only answer to “Flick”".into(), st.only_named, true),
+            (5, "Call options/Ignore videos on this PC".into(), st.video_mode, true),
+            (6, "Call options/Say “unmute” to unmute".into(), st.voice_unmute, true),
+            (0, "-".into(), false, true),
+            (25, "Reset position".into(), false, true),
+            (26, "Settings…\tCtrl+,".into(), false, true),
+            (27, if st.call { "Hide · call continues" } else if st.working() { "Hide · task continues" } else { "Hide Flick" }.into(), false, true),
+        ]);
+        match self.popup(self.host, &items) {
+            21 => set_clipboard(self.st.words()),
+            22 => self.new_chat(),
+            23 => {
+                let draft = self.ed.string();
+                self.st.queue.push(draft);
+                self.ed.set("");
+            }
+            24 => return self.act(Act::Next),
+            25 => self.reset_pill(),
+            26 => self.show_prefs(),
+            27 => return self.hide_pill(),
+            id => self.call_choice(id),
+        }
+        self.refresh();
+    }
+
+    /// Starts a request in the pill with a few words already there.
+    fn compose(&mut self, words: &str) {
+        self.hide_prefs();
+        self.ed.set(words);
+        self.st.draft = words.into();
+        self.begin_typing();
     }
 
     fn call_choice(&mut self,id:u32) {
@@ -2497,27 +2771,34 @@ impl App {
         self.refresh();
     }
 
-    fn clip_menu(&mut self) {
+    /// The ＋ button: what else goes with this request.
+    fn add_menu(&mut self) {
+        let app = self.st.focus.replace('/', "∕");
         let items = vec![
-            (1, "Add clipboard".to_string(), false, true),
-            (2, format!("Include active app{}", if self.st.focus.is_empty() { String::new() } else { format!(" ({})", self.st.focus) }), false, !self.st.focus.is_empty()),
-            (3, "Queue draft".to_string(), false, !self.ed.text.is_empty()),
+            (1, "Paste from clipboard".to_string(), false, true),
+            (2, "Text file…".to_string(), false, true),
+            (3, if app.is_empty() { "Include current app".to_string() } else { format!("Include {app}") }, false, !app.is_empty() && !self.st.private),
+            (0, "-".to_string(), false, true),
+            (4, "Run in the background".to_string(), self.st.background_next, !self.st.working()),
         ];
-        let id = self.popup(self.comp.hwnd, &items);
-        match id {
+        match self.popup(self.host, &items) {
             1 => self.add_clipboard(),
             2 => {
-                let f = self.st.focus.clone();
-                self.ed.move_to(self.ed.text.len(), false);
-                self.ed.insert(&format!(" [App: {f}]"));
+                if let Some(path) = pick_file(self.host) {
+                    self.attach_file(&path);
+                }
             }
             3 => {
-                self.st.queue.push(self.ed.string());
-                self.ed.set("");
+                let sep = if self.ed.text.is_empty() { "" } else { " " };
+                let words = format!("{sep}[App: {}] ", self.st.focus);
+                self.ed.move_to(self.ed.text.len(), false);
+                self.ed.insert(&words);
             }
-            _ => {}
+            4 => self.st.background_next = !self.st.background_next,
+            _ => return,
         }
-        self.refresh();
+        // Whatever was chosen goes with words, so the field is ready for them.
+        self.begin_typing();
     }
 
     // ---------------------------------------------------------------- tray
@@ -2567,6 +2848,31 @@ fn surface(p: &Painter, th: &Theme, m: f32, w: f32, h: f32, radius: f32) {
     let edge = if th.high_contrast { 1.4 } else { 0.65 } * p.s;
     let inset = crate::gfx::rect(m + edge / 2.0, m + edge / 2.0, w - edge, h - edge);
     p.stroke_round(inset, radius - edge / 2.0, th.stroke, edge);
+}
+
+/// Text in the encodings Windows apps save, or None for anything else.
+fn decode(b: &[u8]) -> Option<String> {
+    if let Some(rest) = b.strip_prefix(&[0xFF, 0xFE]) {
+        return Some(String::from_utf16_lossy(&rest.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()));
+    }
+    if b.contains(&0) {
+        return None;
+    }
+    Some(String::from_utf8_lossy(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b)).into_owned())
+}
+
+fn pick_file(owner: HWND) -> Option<std::path::PathBuf> {
+    use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
+    unsafe {
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        d.SetOptions(d.GetOptions().ok()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST).ok()?;
+        d.SetTitle(w!("Add a text file")).ok()?;
+        d.Show(Some(owner)).ok()?;
+        let name = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = name.to_string().ok();
+        CoTaskMemFree(Some(name.0 as _));
+        path.map(Into::into)
+    }
 }
 
 pub fn clipboard_text() -> Option<String> {
