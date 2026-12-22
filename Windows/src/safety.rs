@@ -137,19 +137,18 @@ pub fn several(words: &str, label: &str, view: &str) -> Option<Vec<String>> {
     let said: Vec<String> = split(words).into_iter().filter(|w| !["the", "and", "for", "from", "with", "about", "please", "can", "you"].contains(&w.as_str())).collect();
     let fits = |name: &str| { let w = split(name); (said.iter().filter(|s| w.contains(s)).count(), !w.is_empty() && w.iter().all(|x| said.contains(x))) };
     let items = listed(view);
-    let mut chosen = items.iter().filter(|i| i.1);
-    let (one, None) = (chosen.next()?, chosen.next()) else { return None };
+    let chosen = items.iter().filter(|i| i.1).collect::<Vec<_>>();
     // A unique full name wins a tie with a longer partial name ("Milk" vs
     // "Milk chocolate"). Never treat two equal labels as a unique target.
-    let selected = fits(one.0);
+
     let ranked: Vec<_> = items.iter().map(|i| (i.0, fits(i.0))).collect();
     let best = ranked.iter().map(|i| i.1).max()?;
     if best.0 == 0 { return None; }
     let candidates: Vec<_> = ranked.iter()
-        .filter(|i| i.1 == best || i.0 == one.0)
+        .filter(|i| i.1 == best || chosen.iter().any(|row| row.0 == i.0))
         .take(6)
         .map(|i| crate::text::clip(i.0, 60)).collect();
-    (candidates.len() > 1 || selected != best).then_some(candidates)
+    (candidates.len() > 1).then_some(candidates)
 }
 
 /// Roles whose label says what pressing them does.
@@ -427,6 +426,15 @@ mod tests {
         assert_eq!(named("Delete Everything", one), "Delete Everything");
         assert_eq!(named("Send", one), "Send");
         assert_eq!(named("Cancel booking", one), "Cancel booking “Draft to Priya: Dinner”");
+    }
+
+    #[test]
+    fn ambiguous_action_does_not_require_a_selection() {
+        let view = "e2 ListItem \"Haircut Tue Leo\"\ne3 ListItem \"Dentist Wed\"\ne4 ListItem \"Haircut Fri Mia\"\ne5 Button \"Cancel booking\"";
+        assert_eq!(several("cancel my haircut", "Cancel booking", view).unwrap(), ["Haircut Tue Leo", "Haircut Fri Mia"]);
+        assert!(several("cancel my haircut with Mia", "Cancel booking", view).is_none());
+        let multi = view.replace("Leo\"", "Leo\" (selected)").replace("Mia\"", "Mia\" (selected)");
+        assert!(several("cancel my haircut with Mia", "Cancel booking", &multi).is_some());
     }
 
     #[test]

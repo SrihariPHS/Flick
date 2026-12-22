@@ -970,7 +970,7 @@ mod tests {
             let typed = self.typed.clone();
             std::thread::spawn(move || {
                 let mut log = typed.lock().unwrap();
-                log.push(format!("{native} {args}"));
+                log.push(format!("{native} {args} background={_bg}"));
                 let has = log.iter().any(|l| l.contains("Hello from Flick"));
                 let text = match native.as_str() {
                     "open" => "# window \"Untitled - Notepad\" (app)\n# focus: e1 Document \"Text editor\"\ne1 Document \"Text editor\" = \"\"".to_string(),
@@ -1054,6 +1054,26 @@ mod tests {
         assert!(!seen.iter().any(|e| matches!(e, Event::Ask(_))), "auto access asks nothing");
         assert_eq!(done, Event::Done { outcome: "verified".into(), reply: "Opened Notepad and typed “Hello from Flick”.".into(), goal: "type hello in Notepad".into() });
         assert_eq!(typed.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn moving_behind_preserves_pending_approval_and_changes_subsequent_dispatch() {
+        let (inbox, events, typed) = start();
+        submit(&inbox, &events, "Open Notepad and type hello", false);
+        let mut asks = 0;
+        let (_, done) = until(&events, &inbox, |_| {
+            asks += 1;
+            if asks == 2 {
+                inbox.send(Input::Ui(Command::Background)).unwrap();
+            }
+            Some(true)
+        });
+        assert!(matches!(done, Event::Done { .. }));
+        assert_eq!(asks, 3);
+        let log = typed.lock().unwrap();
+        assert_eq!(log.len(), 3);
+        assert!(log[0].ends_with("background=false"));
+        assert!(log[1..].iter().all(|line| line.ends_with("background=true")));
     }
 
     #[test]
