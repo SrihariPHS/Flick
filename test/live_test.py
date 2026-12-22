@@ -121,6 +121,19 @@ class PushbackTests(unittest.TestCase):
             self.assertEqual(l.judge()[0],want,words)
             l.begin();l.accept(dict(verb='say',on='',text='Hello.'));l.writing=False;self.assertEqual(l.judge()[0],'finish')
 
+class SavingTests(unittest.TestCase):
+    PANEL='# window "Untitled"\ne7 TextField "Save As:" = "Untitled" *focused\ne8 PopUpButton "Where:" = "Documents"\ne9 Button "Save"'
+    def saving(self,words,on,value):
+        l=lane(self.PANEL);l.hear(words);l.accept(dict(verb='set',on=on,text=value));l.accept(dict(verb='click',on='e9',text=''));return l,l.next()
+    def test_a_name_alone_does_not_choose_the_folder_they_named(self):
+        for words in ('save it as Plum in that same folder','put it in /Users/sam/work/ as Plum','save this to my desktop as Plum'):
+            for on in ('e7','Save As:'):
+                l,first=self.saving(words,on,'Plum');self.assertIsNone(first,words);self.assertIn('full path',l.halt)
+                l.begin();l.accept(dict(verb='set',on=on,text='Plum'));self.assertEqual(l.next()[0],'act','told once, then their choice stands')
+    def test_paths_other_fields_and_plain_saves_go_through(self):
+        for words,on,value in (('save it in that folder as Plum','e7','/Users/sam/Plum'),('save it as Plum','e7','Plum'),('in that folder set the name to Plum','e3','Plum')):
+            self.assertEqual(self.saving(words,on,value)[1][0],'act',words)
+
 class DrawingTests(unittest.TestCase):
     """A canvas reads the same however much is drawn on it, so measured strokes stand in for the read."""
     BOARD='# window "Board"\ne1 CheckBox "Pen" = 1'

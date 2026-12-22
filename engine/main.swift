@@ -509,6 +509,12 @@ func snapshot(_ pid: pid_t, all: Bool = false, everyRow: Bool = false) -> Snapsh
     if transient == nil, windows.isEmpty, let focused = attr(app, kAXFocusedUIElementAttribute) {
         walk(focused as! AXUIElement, depth: 0, cell: "")
     }
+    // The name of a file being changed in Finder is a small field of its own, laid over the window.
+    if transient == nil, !windows.isEmpty, !snap.lines.contains(where: { $0.contains(" *focused") }),
+       let editing = attr(app, kAXFocusedUIElementAttribute).map({ $0 as! AXUIElement }), textRoles.contains(role(editing)) {
+        view = .null
+        walk(editing, depth: 0, cell: "")
+    }
     if transient == nil, let open = children(app).first(where: { role($0) == "AXMenu" }) {
         note("# open menu (choose from it or press escape before using the window)")
         view = .null
@@ -1060,6 +1066,10 @@ func target(_ id: Any?, _ pid: pid_t) throws -> Target {
     return again
 }
 
+/// What a label is being looked up for: to be given a value.
+var setting = false
+let holdsValue: Set<String> = ["TextField", "TextArea", "ComboBox", "SearchField", "PopUpButton", "Slider", "Incrementor", "Stepper", "CheckBox", "DateField", "Image"]
+
 func lookUp(_ id: Any?, _ pid: pid_t) throws -> Target {
     if let xy = id as? [Any], xy.count == 2, let x = (xy[0] as? NSNumber)?.doubleValue, let y = (xy[1] as? NSNumber)?.doubleValue {
         return .point(CGPoint(x: x, y: y))
@@ -1075,6 +1085,8 @@ func lookUp(_ id: Any?, _ pid: pid_t) throws -> Target {
     func at(_ line: String?) -> Target? { line.flatMap { l in l.firstIndex(of: " ").flatMap { latest[pid]?.targets[String(l[..<$0])] } } }
     func exact() -> Target? {
         let all = lines(), same = all.filter { $0.contains(quoted) }
+        // Something to be set is something that holds a value: a file called "Old", not the tab called "Old".
+        if setting, let hit = at(same.first { l in holdsValue.contains((l.split(separator: " ").dropFirst().first.map(String.init) ?? "").components(separatedBy: "[")[0]) }) { return hit }
         if let hit = at(same.first(where: control) ?? same.first) { return hit }
         for names in sameName where names.contains(low) {
             let found = all.filter { control($0) && names.contains(($0.components(separatedBy: "\"").dropFirst().first ?? "").lowercased()) }
@@ -1187,8 +1199,6 @@ func inPanel(_ e: AXUIElement) -> Bool {
 
 func isSaveNameField(_ e: AXUIElement) -> Bool { (attr(e, kAXIdentifierAttribute) as? String) == "saveAsNameTextField" }
 
-/// Save to a full path from a save panel's name field: open the folder through the panel's sidebar
-/// and column view (AXOpen on each folder), then set the file name.
 /// Point an Open or Save panel at a folder through its own "Go to folder" sheet.
 func goToFolder(_ dir: String, _ pid: pid_t) throws {
     func focus() -> AXUIElement? { attr(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute).map { $0 as! AXUIElement } }
@@ -1204,6 +1214,20 @@ func goToFolder(_ dir: String, _ pid: pid_t) throws {
     guard settled(within: 2, { attr(field, kAXRoleAttribute) == nil || (focus().map { !CFEqual($0, field) } ?? true) }) else { throw CUError("the panel did not accept the folder \(dir)") }
     Thread.sleep(forTimeInterval: 0.4)
 }
+
+/// The name field of the save panel this control is in. Beside the files, never among them: a full folder has thousands.
+func saveNameField(near e: AXUIElement) -> AXUIElement? {
+    var top = e
+    while !["AXSheet", "AXWindow"].contains(role(top)) { guard let up = attr(top, kAXParentAttribute) else { return nil }; top = up as! AXUIElement }
+    func find(_ e: AXUIElement, _ d: Int) -> AXUIElement? {
+        if isSaveNameField(e) { return e }
+        if d > 8 || ["AXBrowser", "AXOutline", "AXTable", "AXList"].contains(role(e)) { return nil }
+        return children(e).lazy.compactMap { find($0, d + 1) }.first
+    }
+    return find(top, 0)
+}
+
+/// Save to a full path from a save panel's name field: go to the folder, then set the file name.
 func savePanelGo(_ field: AXUIElement, _ path: String, _ pid: pid_t) throws {
     let full = (path as NSString).expandingTildeInPath
     let name = (full as NSString).lastPathComponent
@@ -1221,21 +1245,15 @@ func savePanelGo(_ field: AXUIElement, _ path: String, _ pid: pid_t) throws {
         for c in children(e) { if let f = first(c, d + 1, pred) { return f } }
         return nil
     }
-    // Beside the files, never among them: a full folder has thousands.
-    func nameField(_ e: AXUIElement, _ d: Int = 0) -> AXUIElement? {
-        if isSaveNameField(e) { return e }
-        if d > 8 || ["AXBrowser", "AXOutline", "AXTable", "AXList"].contains(role(e)) { return nil }
-        return children(e).lazy.compactMap { nameField($0, d + 1) }.first
-    }
     func named() -> Bool {
         var found: AXUIElement?
         // The panel rebuilds itself when the folder changes, and may put the old name back while it does.
         for _ in 0..<3 {
-            guard settled(within: 1.5, { found = nameField(sheet); return found != nil }), let again = found else { return false }
+            guard settled(within: 1.5, { found = saveNameField(near: sheet); return found != nil }), let again = found else { return false }
             AXUIElementSetAttributeValue(again, kAXValueAttribute as CFString, name as CFString)
             AXUIElementSetAttributeValue(again, kAXFocusedAttribute as CFString, kCFBooleanTrue)
             Thread.sleep(forTimeInterval: 0.15)
-            if let now = nameField(sheet), CFEqual(now, again), (attr(now, kAXValueAttribute) as? String) == name { return true }
+            if let now = saveNameField(near: sheet), CFEqual(now, again), (attr(now, kAXValueAttribute) as? String) == name { return true }
         }
         return true
     }
@@ -1320,15 +1338,60 @@ func bringToFront(_ app: NSRunningApplication) {
 /// the background, so focus the icon's list and type the file's name.
 func selectFileItem(_ e: AXUIElement, _ pid: pid_t) -> Bool {
     guard attr(e, kAXURLAttribute) != nil, let name = attr(e, kAXTitleAttribute) as? String ?? attr(e, kAXFilenameAttribute) as? String, !name.isEmpty else { return false }
+    // The icons sit in a section, and only the list around that takes the keyboard.
+    func takesKeys(_ e: AXUIElement) -> Bool {
+        var settable = DarwinBoolean(false)
+        return ["AXList", "AXOutline"].contains(role(e)) && AXUIElementIsAttributeSettable(e, kAXFocusedAttribute as CFString, &settable) == .success && settable.boolValue
+    }
     var list: AXUIElement? = attr(e, kAXParentAttribute).map { $0 as! AXUIElement }
-    for _ in 0..<3 where list.map(role) != "AXList" && list.map(role) != "AXOutline" { list = list.flatMap { attr($0, kAXParentAttribute) }.map { $0 as! AXUIElement } }
-    guard let list else { return false }
+    for _ in 0..<4 where list.map(takesKeys) != true { list = list.flatMap { attr($0, kAXParentAttribute) }.map { $0 as! AXUIElement } }
+    guard let list, takesKeys(list) else { return false }
     AXUIElementSetAttributeValue(list, kAXFocusedAttribute as CFString, kCFBooleanTrue)
     // Type-select restarts after a ~1 s pause: wait out any recent typing so this is a fresh search.
     let quiet = 1.1 - (CACurrentMediaTime() - lastKeyAt)
     if quiet > 0 { Thread.sleep(forTimeInterval: quiet) }
     typeKeys(name, pid)
     return true
+}
+
+/// The file a name in a Finder window stands for.
+func fileItem(_ e: AXUIElement) -> (item: AXUIElement, url: URL)? {
+    guard let window = attr(e, kAXWindowAttribute), !inPanel(e), !CFEqual(window, e) else { return nil }
+    var pid: pid_t = 0
+    guard AXUIElementGetPid(e, &pid) == .success, NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.finder" else { return nil }
+    // A row, a cell and the name in it all stand for the file.
+    func named(_ e: AXUIElement, _ depth: Int) -> (AXUIElement, URL)? {
+        if ["AXTextField", "AXImage"].contains(role(e)), let url = (attr(e, kAXURLAttribute) as? URL)?.standardizedFileURL, url.isFileURL, attr(e, kAXFilenameAttribute) != nil { return (e, url) }
+        return depth == 0 || !["AXRow", "AXCell", "AXGroup"].contains(role(e)) ? nil : children(e).prefix(4).lazy.compactMap { named($0, depth - 1) }.first
+    }
+    return named(e, 2).map { (item: $0.0, url: $0.1) }
+}
+
+/// Rename a file the way a person does: select it, Return, the new name, Return. Finder shows a name written straight
+/// into its list without changing the file, so the file itself is asked afterwards.
+func renameFile(_ e: AXUIElement, _ url: URL, _ name: String, _ app: NSRunningApplication) throws {
+    let pid = app.processIdentifier, old = url.lastPathComponent, new = url.deletingLastPathComponent().appendingPathComponent(name)
+    if name == old { return }
+    guard !name.isEmpty, !name.contains("/"), !name.contains(":") else { throw CUError("a file name cannot be empty or contain / or :") }
+    guard name.lowercased() == old.lowercased() || !FileManager.default.fileExists(atPath: new.path) else { throw CUError("there is already a \"\(name)\" in that folder: nothing was renamed") }
+    guard selectRow(e) || selectFileItem(e, pid) || selectChild(e) else { throw CUError("could not select \"\(old)\"") }
+    func field() -> AXUIElement? {
+        attr(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute).map { $0 as! AXUIElement }.flatMap { textRoles.contains(role($0)) ? $0 : nil }
+    }
+    Thread.sleep(forTimeInterval: 0.05)
+    postKey(36, [], pid, chars: "\r")
+    guard settled(within: 1, { field() != nil }), let editing = field() else { throw CUError("Finder did not let \"\(old)\" be renamed") }
+    // Finder leaves the ending out when it is hidden.
+    let shown = attr(editing, kAXValueAttribute) as? String ?? old
+    let same = shown == old || (shown == url.deletingPathExtension().lastPathComponent && !FileManager.default.fileExists(atPath: url.deletingPathExtension().path))
+    let typed = shown != old && old.hasPrefix(shown) && name.hasSuffix(old.dropFirst(shown.count)) ? String(name.dropLast(old.count - shown.count)) : name
+    guard same, AXUIElementSetAttributeValue(editing, kAXValueAttribute as CFString, typed as CFString) == .success else {
+        postKey(53, [], pid)
+        throw CUError("Finder did not let \"\(old)\" be renamed")
+    }
+    postKey(36, [], pid, chars: "\r")
+    guard settled(within: 1.5, { FileManager.default.fileExists(atPath: new.path) }) else { throw CUError("\"\(old)\" is not renamed yet: Finder may be asking something, look at its window") }
+    actNotes.append("note: the file is now called \"\(name)\"")
 }
 
 /// An item in a collection (a Finder icon) is selected through its container's selection, in the background.
@@ -1458,7 +1521,8 @@ func choose(_ e: AXUIElement, _ title: String, _ pid: pid_t) throws {
 }
 
 func setSwitch(_ e: AXUIElement, _ value: Any) throws {
-    let on = ["1", "true", "on", "yes", "checked", "selected"].contains("\(value)".lowercased())
+    let word = "\(value)".lowercased(), on = ["1", "true", "on", "yes", "checked", "selected"].contains(word)
+    guard on || ["0", "false", "off", "no", "unchecked", "unselected", ""].contains(word) else { throw CUError("this control only takes true or false") }
     let now = { text(attr(e, kAXValueAttribute)) == "1" }
     if now() == on { return }
     guard perform(e, kAXPressAction) else { throw CUError("could not press it") }
@@ -1582,7 +1646,7 @@ func marked(_ a: Picture, _ b: Picture, _ area: CGRect) -> Bool? {
 /// the mouse down on cancellation or continue onto another app.
 func dragPath(_ points:[[Double]], _ app:NSRunningApplication) throws {
     let pid=app.processIdentifier
-    guard app.isActive,let window=windowInfo(pid),(2...128).contains(points.count),
+    guard isFront(pid),let window=windowInfo(pid),(2...128).contains(points.count),
           !CGEventSource.buttonState(.hidSystemState,button:.left) else {throw CUError("Bring the target window forward and release the mouse first")}
     var path=[CGPoint]()
     for pair in points {
@@ -1623,7 +1687,7 @@ func dragPath(_ points:[[Double]], _ app:NSRunningApplication) throws {
     func follow() throws {
     usleep(65000)
     for (i,p) in path.dropFirst().enumerated() {
-        guard app.isActive,CGEventSource.secondsSinceLastEventType(.hidSystemState,eventType:.mouseMoved)>0.04,
+        guard isFront(pid),CGEventSource.secondsSinceLastEventType(.hidSystemState,eventType:.mouseMoved)>0.04,
               i%6 != 0 || (windowInfo(pid)?.id==window.id && topWindowOwner(at:p)==pid) else {throw CUError("Drag interrupted. Inspect the result before continuing.")}
         postMouse(.leftMouseDragged,p);last=p;usleep(6000)
     }
@@ -1669,9 +1733,13 @@ func runStep(_ step: [String: Any], _ app: NSRunningApplication) throws {
                 func through() -> Bool { attr(e, kAXRoleAttribute) == nil || dialogButton(pid, cancel: false).map { !CFEqual($0, e) } ?? true }
                 for _ in 0..<2 where !settled(within: 1, through) && enabled() { _ = perform(e, kAXPressAction) }
             }
-            // Clicking a text field means putting the caret in it.
+            // Clicking a text field means putting the caret in it. The name of a file in a list says yes to that and
+            // stays as it was: there a click selects the row.
             if !pressed && textRoles.contains(role(e)),
-               AXUIElementSetAttributeValue(e, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success { return }
+               AXUIElementSetAttributeValue(e, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success {
+                if !settled(within: 0.15, { (attr(e, kAXFocusedAttribute) as? Bool) == true }) { _ = selectRow(e) }
+                return
+            }
             if !pressed && (opens || !selectRow(e)) && (opens || !selectFileItem(e, pid)) && (opens || !selectChild(e)) {
                 guard let f = frame(e) else { throw CUError("cannot press or locate \(id)") }
                 // A tall tile (an App Store result with its preview image): click its title area, top left,
@@ -1681,9 +1749,16 @@ func runStep(_ step: [String: Any], _ app: NSRunningApplication) throws {
             }
         }
     } else if let id = step["set"] {
+        setting = true
+        defer { setting = false }
         let e = try element(id, pid)
         if isSaveNameField(e), let path = step["value"] as? String, path.contains("/") { return try savePanelGo(e, path, pid) }
         if let path = step["value"] as? String, path.hasPrefix("/") || path.hasPrefix("~/"), textRoles.contains(role(e)), inPanel(e), try openPanelGo(path, pid) { return }
+        // The pop-up with the folder to save in only lists a few: any other goes in as a path.
+        if role(e) == "AXPopUpButton", inPanel(e), let path = step["value"] as? String, path.hasPrefix("/") || path.hasPrefix("~/"), let field = saveNameField(near: e) {
+            return try savePanelGo(field, (path as NSString).appendingPathComponent(attr(field, kAXValueAttribute) as? String ?? "Untitled"), pid)
+        }
+        if let name = step["value"] as? String, let file = fileItem(e) { return try renameFile(file.item, file.url, name, app) }
         let given = step["value"] ?? ""
         switch role(e) {
         case "AXPopUpButton", "AXMenuButton": return try choose(e, "\(given)", pid)
@@ -2328,7 +2403,7 @@ func quitItem(_ pid: pid_t) throws -> AXUIElement {
 func apps() -> String {
     let now = DateFormatter.localizedString(from: Date(), dateStyle: .full, timeStyle: .short)
     return "now: \(now)\n" + liveApps().filter { $0.activationPolicy == .regular }
-        .map { "\($0.localizedName ?? "?") [\($0.bundleIdentifier ?? "?")]\($0.isActive ? " front" : "")" }
+        .map { "\($0.localizedName ?? "?") [\($0.bundleIdentifier ?? "?")]\(isFront($0.processIdentifier) ? " front" : "")" }
         .joined(separator: "\n")
 }
 
@@ -2387,7 +2462,7 @@ func call(_ tool: String, _ args: [String: Any]) throws -> String {
     case "readrow":
         // Read only the requested visible control. Never fall back to the whole display.
         guard let id = args["id"] as? String, let app = runningApp(args["app"] as? String ?? ""),
-              app.isActive, !screenLocked(), let win = windowInfo(app.processIdentifier),
+              isFront(app.processIdentifier), !screenLocked(), let win = windowInfo(app.processIdentifier),
               case .element(let e)? = latest[app.processIdentifier]?.targets[id],
               var f = frame(e), f.width > 30, f.height > 10, f.height < 220 else { return "" }
         if args["reveal"] as? Bool == true, app.bundleIdentifier == "com.apple.Maps",
@@ -2402,7 +2477,7 @@ func call(_ tool: String, _ args: [String: Any]) throws -> String {
                       clip.width < 600, clip.contains(CGPoint(x:f.midX,y:clip.midY)) else { continue }
                 let p = CGPoint(x:f.midX,y:clip.midY)
                 for _ in 0..<2 where !clip.contains(f) {
-                    guard app.isActive, windowAt(p,app.processIdentifier)==win.id else {return ""}
+                    guard isFront(app.processIdentifier), windowAt(p,app.processIdentifier)==win.id else {return ""}
                     var distance = Int(max(-2500,min(2500,f.midY-p.y)))
                     while distance != 0 {
                         guard isFront(app.processIdentifier),topWindowOwner(at:p)==app.processIdentifier else {return ""}
@@ -2424,7 +2499,7 @@ func call(_ tool: String, _ args: [String: Any]) throws -> String {
         guard win.bounds.contains(f) else {return ""}
         let file = try capture(win.id)
         defer { try? FileManager.default.removeItem(atPath: file) }
-        guard app.isActive, frame(e) == f, windowInfo(app.processIdentifier)?.id == win.id,
+        guard isFront(app.processIdentifier), frame(e) == f, windowInfo(app.processIdentifier)?.id == win.id,
               let source = CGImageSourceCreateWithURL(URL(fileURLWithPath:file) as CFURL,nil),
               let image = CGImageSourceCreateImageAtIndex(source,0,nil) else { return "" }
         let rect = f.offsetBy(dx:-win.bounds.minX,dy:-win.bounds.minY)

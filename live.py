@@ -74,6 +74,8 @@ How to work
 - For "open this chat", identify the contact from the original selection or pointed row before switching. Match one conversation, verify its header, and stop without typing a message. If the identity is missing or ambiguous, open the requested app and ask which chat. Never guess a contact or reuse an old control ID after switching apps.
 - '''+SEARCH+'''
 - Files: a path they give is ready to use. Open it with open, one file after another when there are several. Save a new document with cmd+s and the full path as "Save As:", which picks the folder too. In most Mac apps cmd+shift+s makes a duplicate instead. To add to the end of a document press cmd+down first, and check in the read that each line landed where it belongs.
+- In Finder, set on a file's or folder's name renames it. A new folder is cmd+shift+n, then type its name and press return.
+- A calculator or number pad takes typing: click its clear button once, then send the whole sum in one type command such as 12.5*48= instead of clicking digits.
 - Act on the supplied read straight away. Look only after something changed that you need to see.
 - Act, do not converse. "do this", "go on" and the like, with nothing singled out, mean complete what the window in front asks the user to do: the form, exercise, question, dialog or draft it shows. A short, messy or misspelled instruction means finish the whole activity in front, through to its end state. Speech rambles: drop fillers, keep every real requirement. Frustration or agreement ("yes") means carry on with the unfinished work now.
 - Write every step you are sure of in one go, then done or gone. When a step opens something you have not seen, look after it and continue from the read.
@@ -143,6 +145,8 @@ def command(item):
         if verb=='wait':return 'step',dict(wait=max(0,min(5000,int(float(text or on)))))
         if verb=='scroll':return 'step',dict(scroll=target_of(on),**(dict(dy=int(float(text))) if text.strip() else {}))
     except ValueError:return None
+
+PLACE=re.compile(r"(?i)\b(?:folder|director(?:y|ies))\b|(?:^|\s)~?/\w[^\s]*/|\b(?:in|on|to|into)\s+(?:my\s+|the\s+)?(?:desktop|documents|downloads|icloud drive)\b")
 
 def guard_matches(before,after,target,status):
     """Bind a continuation to an unchanged button and a status, never an option."""
@@ -342,6 +346,7 @@ class Live:
         # the steps that ran with it, and window changes measured across it.
         self.last=None;self.prior=before;self.earlier=[];self.moved=[]
         self.strokes=0          # drags measured to have changed the picture
+        self.placed=False       # the model has been told once that a name alone does not choose the folder
 
     def needs_visual_check(self,data):
         """When controls stall, check pixels once before spending another turn."""
@@ -501,6 +506,13 @@ class Live:
         elif found[0] in ('step','app','when'):self.lines.append(found)
         else:self.end=found
 
+    def misplaced(self,step):
+        """A new document about to be saved by name only, although they named a folder."""
+        if self.placed or not isinstance(step,dict) or 'set' not in step or '/' in str(step.get('value','')):return False
+        field=str(step['set'])
+        if not (field.lower().rstrip(':')=='save as' or re.search(r'(?m)^[ \t]*'+re.escape(field)+r' (?:AX)?TextField "Save As:?"',self.view)):return False
+        return any(PLACE.search(words) for words in self.spoken)
+
     def next(self,consequential=lambda step:None):
         """The next thing to run: (tool, arguments), or None when there is nothing yet.
 
@@ -535,6 +547,10 @@ class Live:
                 for _ in steps:self.lines.popleft()
                 if not self.app:
                     self.halt='No app chosen. Use app "Name" first.';continue
+                if any(self.misplaced(s) for s in steps):
+                    self.placed=True
+                    self.halt=('Not saved yet. A name alone saves into whatever folder the panel happens to show, and they said where it belongs. '
+                               'Set "Save As:" to the full path, folder and name, then click Save.');continue
                 return 'act',dict(app=self.app,steps=steps)
             if kind=='bad':
                 self.lines.popleft();self.halt='This command was not usable: '+value;continue
@@ -600,8 +616,11 @@ class Live:
         closed=re.search(r'# change since the last read: \d+ window closed',text)
         if failed:self.halt=text.partition('\n')[0][:300]
         elif blank:
-            self.halt=('The last drag drew nothing, so the rest did not run. Earlier drags in this list did draw. Choose the drawing tool again before each shape, or lock it. '
-                       'Then redraw only what is missing.')
+            # Dragging is not always drawing: moving, selecting or scrubbing may leave the picture as it was.
+            self.halt=('The last drag was carried out in full and the picture stayed the same, so the rest did not run. '
+                       +('Earlier drags did draw: choose the drawing tool again before each shape, or lock it, then redraw only what is missing. ' if self.strokes else
+                         'If it was meant to draw, choose the drawing tool first. ')
+                       +'If they only asked for the drag itself, it is done: do not repeat it, go on with the rest or finish with done and on "".')
         elif rest and not closed and (rest[3]!='window changed' or re.search(r'# change since the last read: \d+ window opened',text)):
             # The user spoke, or the app opened the window these steps were written for.
             self.lines.extendleft(('step',s) for s in reversed(steps[done:]))
