@@ -429,6 +429,7 @@ impl App {
                 st.transition = 1.;
                 st.hint = "Choose Sign in and finish in your browser.".into();
             }
+            Event::Point(x, y) => { crate::extras::ring(x, y, 4200); return; }
             Event::Ready => {
                 st.ready = true;
                 if self.settings.welcomed && !self.prefs_shown {
@@ -2582,7 +2583,7 @@ impl App {
     fn engine_items(&self) -> Vec<(u32, String, bool, bool)> {
         let st = &self.st;
         let free = !st.busy && !st.call;
-        let mut items = vec![(100, "Model/Codex default".to_string(), st.model.is_empty(), free)];
+        let mut items = vec![(100, "Model/Automatic".to_string(), st.model.is_empty(), free)];
         for (i, m) in st.offered.iter().take(96).enumerate() {
             items.push((101 + i as u32, format!("Model/{}", m.name), st.model == m.id, free));
         }

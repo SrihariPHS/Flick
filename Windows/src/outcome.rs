@@ -81,6 +81,25 @@ pub fn quote_proves(quote: &str, before: &str, observations: &[String]) -> bool 
     false
 }
 
+/// A failed step that did nothing at all, so what is on screen is still known. The Mac's `foreground.UNRESOLVED`.
+pub fn never_began(text: &str) -> bool {
+    static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let why = text.split_once(" failed: ").map_or(text, |(_, why)| why);
+    R.get_or_init(|| regex::Regex::new(r"(?i)is disabled|nothing labelled|is not on screen|no menu item|has no option|takes (?:true or false|a number)|goes from .+ to|unknown (?:key|step|id)|no installed app|doesn't exist|would run, not open|be scrolled into view|a question came up first|needs? the window in front|no steps given|malformed stroke|drew nothing").unwrap())
+        .is_match(why.lines().next().unwrap_or(""))
+}
+
+#[test]
+fn a_step_that_never_began_is_told_from_one_that_may_have() {
+    for t in ["did: step 1 failed: Button \"Export\" is disabled. The steps after it did not run.\nNo visible change", "did: pressed Button \"A\"; step 2 failed: no menu item “Export”. The steps after it did not run.", "No installed app is called “Foo”."] {
+        assert!(never_began(t), "{t}");
+    }
+    for t in ["did: step 1 failed: pressed \"Wi-Fi\", but it did not change. The steps after it did not run.", "The person switched to another app after 4 characters, so typing stopped there",
+        "did: pressed Button \"Pay is disabled\"; step 2 failed: Edit \"Name\" now says \"Sa\". The steps after it did not run."] {
+        assert!(!never_began(t), "{t}");
+    }
+}
+
 /// Same stall rule as the Mac Recovery loop. Keep bounded fingerprints, never screen text.
 #[derive(Default)]
 pub struct Recovery {

@@ -8,6 +8,8 @@ mod call;
 mod editor;
 mod fake;
 mod files;
+#[cfg(test)]
+mod live;
 mod outcome;
 mod prompts;
 mod safety;

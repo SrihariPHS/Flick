@@ -1678,7 +1678,7 @@ fn screenshot(app: &str) -> Result<Value, String> {
     let (px, nw, nh, f) = shrink(&px, w, h, 1600);
     let data = png(&px, nw, nh)?;
     let text = format!("Screen area at origin ({},{}), {}×{} pixels. The image is {}×{}; screen pixel = origin + image pixel × {:.3}.", r.left, r.top, w, h, nw, nh, f);
-    Ok(json!({"success": true, "contentItems": [{"type": "inputText", "text": text}, {"type": "inputImage", "imageUrl": format!("data:image/png;base64,{}", util::base64(&data))}]}))
+    Ok(json!({"success": true, "_picture": [r.left, r.top, nw, nh, f], "contentItems": [{"type": "inputText", "text": text}, {"type": "inputImage", "imageUrl": format!("data:image/png;base64,{}", util::base64(&data))}]}))
 }
 
 #[cfg(test)]

@@ -24,6 +24,7 @@ use crate::state::Access;
 /// What the session tells the UI.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    Point(i32, i32),
     Ready,
     NeedsLogin,
     Unavailable(String),
@@ -98,8 +99,25 @@ struct Pending {
     step: String,
 }
 
+fn image_point((left, top, w, h, scale): (i32, i32, i32, i32, f64), args: &Value) -> Option<(i32, i32)> {
+    let x = args["x"].as_i64()?;
+    let y = args["y"].as_i64()?;
+    if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 || !scale.is_finite() || scale < 1.0 { return None; }
+    Some((left.checked_add((x as f64 * scale).round() as i32)?, top.checked_add((y as f64 * scale).round() as i32)?))
+}
+
+#[test]
+fn pointing_uses_image_pixels_on_the_correct_display() {
+    let frame = (-1920, -30, 1280, 720, 1.5);
+    assert_eq!(image_point(frame, &json!({"x":200,"y":100})), Some((-1620,120)));
+    for args in [json!({"x":1280,"y":1}),json!({"x":1,"y":720}),json!({"x":-1,"y":0}),json!({"y":0})] {
+        assert_eq!(image_point(frame, &args), None);
+    }
+}
+
 #[derive(Default)]
 struct Job {
+    picture: Option<(i32, i32, i32, i32, f64)>,
     request: Request,
     thread: Option<String>,
     turn: Option<String>,
@@ -147,6 +165,8 @@ pub struct Session<W: Write> {
     hearing_since: Option<Instant>,
     access_serial: u64,
     minimal: bool,
+    /// The model to use when the person chose none, once the account is known to have it.
+    usual: Option<String>,
     /// Threads started ahead of time. A new one spends most of a second on setup before its first word.
     spare: Option<String>,
     spare_judge: Option<String>,
@@ -168,7 +188,7 @@ fn dropped(reason: &str) -> bool {
 impl<W: Write> Session<W> {
     pub fn new(out: W, emit: Box<dyn Fn(Event) + Send>, tools: Box<dyn Tools>, me: Sender<Input>, model: String, fast: bool, effort: usize) -> Self {
         Session { out, emit, tools, me, next_id: 10, waiting: HashMap::new(), model, fast, effort, job: None, ready: false, hearing: false,
-            hearing_since: None, access_serial: 0, minimal: false, spare: None, spare_judge: None }
+            hearing_since: None, access_serial: 0, minimal: false, usual: None, spare: None, spare_judge: None }
     }
 
     /// The Claude adapter holds one conversation at a time, so only Codex keeps threads ready.
@@ -247,8 +267,8 @@ impl<W: Write> Session<W> {
 
     fn options(&self, judge: bool) -> Value {
         let mut o = json!({"ephemeral": true, "sandbox": "read-only", "approvalPolicy": "on-request"});
-        if !self.model.is_empty() {
-            o["model"] = json!(self.model);
+        if let Some(model) = Some(&self.model).filter(|m| !m.is_empty()).or(self.usual.as_ref()) {
+            o["model"] = json!(model);
         }
         if self.fast {
             o["serviceTier"] = json!("priority");
@@ -338,7 +358,7 @@ impl<W: Write> Session<W> {
         let Some(job) = &self.job else { return };
         let data = json!({"request": job.request.text, "before_any_action": crate::text::clip(&job.request.before, 6000),
             "observations": job.observations.iter().rev().take(3).map(|o| crate::text::clip(o, 6000)).collect::<Vec<_>>(),
-            "any_action_ran": job.mutated, "controls_pressed": job.pressed, "assistant_claim": job.judging.as_ref().map(|j| j.0.reply.clone())});
+            "any_action_ran": job.mutated, "assistant_stopped": job.judging.as_ref().is_some_and(|j| j.1 != "reported"), "controls_pressed": job.pressed, "assistant_claim": job.judging.as_ref().map(|j| j.0.reply.clone())});
         self.start_turn(format!("{}\n{}", prompts::JUDGE, data), prompts::check_schema(), "judge");
     }
 
@@ -473,7 +493,7 @@ impl<W: Write> Session<W> {
             self.reply_error(&rpc, "Tool unavailable in this context");
             return;
         };
-        if !["apps", "state", "act", "screenshot", "open"].contains(&native.as_str()) {
+        if !["apps", "state", "act", "screenshot", "open", "point"].contains(&native.as_str()) {
             self.reply_error(&rpc, "Tool unavailable in this context");
             return;
         }
@@ -484,6 +504,16 @@ impl<W: Write> Session<W> {
         if self.hearing {
             if let Some(j) = &mut self.job {
                 j.held.push((rpc, tool, args));
+            }
+            return;
+        }
+        if native == "point" {
+            let point = job.picture.and_then(|frame| image_point(frame, &args));
+            if let Some((x, y)) = point.filter(|_| !job.request.background && !job.running_tool) {
+                (self.emit)(Event::Point(x, y));
+                self.tool_text(&rpc, true, "Requested a temporary ring. No click or cursor movement.");
+            } else {
+                self.tool_text(&rpc, false, "Use a point inside a fresh foreground screenshot.");
             }
             return;
         }
@@ -520,9 +550,13 @@ impl<W: Write> Session<W> {
         }
         let target = if app.is_empty() { "your PC".to_string() } else { app.clone() };
         if let Some(label) = confirm {
+            if let Some(same) = safety::several(&words, &label, &job.seen.view) {
+                self.tool_text(&rpc, false, &format!("Not pressed. The selection is ambiguous or does not match the request. Check these items: {}. Return result=ask for clarification before proceeding.", same.join("; ")));
+                return;
+            }
             // Nothing runs from here on without an Allow, given now or remembered.
             args["_agreed"] = json!(true);
-            let message = format!("{} in {}?", crate::text::clip(&label, 90), target);
+            let message = format!("{} in {}?", crate::text::clip(&safety::named(&label, &job.seen.view), 90), target);
             let unasked = safety::reach_label(&label) && !safety::sending(&words);
             let step = format!("{native}\n{args}\n{}", job.seen.view);
             if job.allowed_once.contains(&step) {
@@ -575,11 +609,16 @@ impl<W: Write> Session<W> {
             self.tool_text(&rpc, false, "Stopped. Do nothing more.");
             return;
         };
+        // Only trust geometry supplied by the capture itself. Any later read or action invalidates it.
+        job.picture = result.as_object_mut().and_then(|r| r.remove("_picture"))
+            .filter(|_| native == "screenshot" && result["success"] == true)
+            .and_then(|v| serde_json::from_value(v).ok());
         job.running_tool = false;
         job.used_tools = true;
         let ok = result["success"].as_bool().unwrap_or(false);
         let text: String = result["contentItems"].as_array().map(|a| a.iter().filter_map(|i| i["text"].as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
-        if !ok && matches!(native.as_str(),"act"|"open") { job.recovery.blocked=true; }
+        // After an action that may have half happened, nothing more is tried. One that never began leaves things as they were.
+        if !ok && matches!(native.as_str(), "act" | "open") && !outcome::never_began(&text) { job.recovery.blocked = true; }
         // A step can fail after others changed the screen, and the next one is judged by what is there now.
         if let Some(view) = &whole { job.seen.notice(view); }
         if ok && !text.is_empty() {
@@ -655,11 +694,19 @@ impl<W: Write> Session<W> {
                     let first = !self.ready;
                     self.ready = true;
                     (self.emit)(Event::Ready);
-                    if first {
+                    if first && self.model.is_empty() {
+                        self.send("model/list", json!({}), Some("models"));
+                    } else if first {
                         self.warm(false);
                         self.warm(true);
                     }
                 }
+            }
+            Some("models") => {
+                // Codex's own default is a larger model that takes about half as long again over each step.
+                self.usual = v["result"]["data"].as_array().and_then(|m| m.iter().find(|m| m["id"] == prompts::MODEL)).map(|_| prompts::MODEL.into());
+                self.warm(false);
+                self.warm(true);
             }
             Some(kept @ ("spare" | "spare_judge")) => {
                 let thread = v["result"]["thread"]["id"].as_str().map(str::to_string);
@@ -827,7 +874,7 @@ impl<W: Write> Session<W> {
             (self.emit)(Event::Done { outcome:"partial".into(), reply:"I couldn’t get a fresh view to verify the result.".into(), goal:turn.goal });
             return;
         }
-        if settled == "reported" || (matches!(settled,"retry"|"partial") && job.fresh_read
+        if settled == "reported" || (matches!(settled, "retry" | "partial" | "blocked" | "ask") && job.fresh_read
             && !job.recovery.blocked && job.allowed_once.is_empty() && !job.request.background) {
             // A separate check on a fresh thread, with no tools, from observations only.
             job.judging = Some((turn, settled));
@@ -868,6 +915,11 @@ impl<W: Write> Session<W> {
         // Opening pages and reading them is how a question gets answered, so the answer stands.
         let answered = prompts::wants_answer(&job.request.text) && !prompts::makes_something(&job.request.text) && job.allowed_once.is_empty() && !turn.reply.trim().is_empty();
         self.job=None;
+        if matches!(fallback, "ask" | "blocked") {
+            // A real question or a real wall. The person needs those words as they are.
+            (self.emit)(Event::Done { outcome: fallback.into(), reply: turn.reply, goal: turn.goal });
+            return;
+        }
         let outcome = match verdict.as_ref().and_then(|v| v["verdict"].as_str()) {
             Some("complete") if verdict.as_ref().and_then(|v|v["evidence"].as_str()).is_some_and(|s|!s.trim().is_empty()) => "verified",
             Some("incomplete") => "partial",
