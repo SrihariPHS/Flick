@@ -506,7 +506,7 @@ def run():
             lane.pictured=any(item['type']=='inputImage' for item in result['contentItems'])
             for item in result['contentItems']:
                 if item['type']=='inputImage':inputs.append(dict(type='image',url=item['imageUrl']))
-                else:lines.append(item['text'])
+                else:lines.append(lane.picture(item['text']))
         view=snapshot or live_read(app)
         if view:lane.view=view;lane.app=lane.app or app
         if lane.last==dict(app=app) and not lane.risky and not lane.halt:

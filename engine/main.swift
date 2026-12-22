@@ -730,9 +730,15 @@ func menuItemFor(_ combo: String, _ pid: pid_t) -> AXUIElement? {
 
 func pressKey(_ combo: String, _ pid: pid_t) throws {
     let (flags, keyName) = parseCombo(combo)
-    if skipReturn, flags.isEmpty, ["return", "enter"].contains(keyName) { skipReturn = false; return }
-    // 1. A menu shortcut: press the menu item itself (works in the background, any app).
-    if let item = menuItemFor(combo, pid) {
+    if skipReturn, flags.isEmpty, ["return", "enter"].contains(keyName) { skipReturn = false; actNotes.append("note: that return was not needed, so it was not pressed"); return }
+    // On a Mac, Home and End only scroll. Asked for in a text, they mean what they do elsewhere: move the caret.
+    if ["home", "end"].contains(keyName), let e = attr(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute), textRoles.contains(role(e as! AXUIElement)) {
+        let all = flags.contains(.maskCommand) || flags.contains(.maskControl), start = keyName == "home"
+        return try pressKey((flags.contains(.maskShift) ? "shift+" : "") + "cmd+" + (all ? (start ? "up" : "down") : (start ? "left" : "right")), pid)
+    }
+    // 1. A menu shortcut: press the menu item itself (works in the background, any app). Not while a panel has
+    //    the keys: cmd+shift+g there means "Go to folder", not the app's Find Previous.
+    if panelTarget(pid) == nil, let item = menuItemFor(combo, pid) {
         // Enabled state is stale while the app is in the background: press it unless it is really off.
         if !isFront(pid) || (attr(item, kAXEnabledAttribute) as? Bool) != false,
            AXUIElementPerformAction(item, kAXPressAction as CFString) == .success { return }
@@ -776,23 +782,28 @@ func yieldKeyboard(_ pid: pid_t) throws {
     if !isFront(pid) { throw CUError("another app came to the front, so nothing was typed") }
 }
 
+/// A path given to an Open dialog. False when it is not a path.
+func openPanelGo(_ string: String, _ pid: pid_t) throws -> Bool {
+    let path = string.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard path.hasPrefix("/") || path.hasPrefix("~/"), let name = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else { return false }
+    var folder: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: (path as NSString).expandingTildeInPath, isDirectory: &folder) else { throw CUError("no file at \(path)") }
+    if folder.boolValue, !NSWorkspace.shared.isFilePackage(atPath: (path as NSString).expandingTildeInPath) { throw CUError("\(path) is a folder: give the full path of the file in it") }
+    if let cancel = dialogButton(pid, cancel: true) { AXUIElementPerformAction(cancel, kAXPressAction as CFString) }
+    try openFile(path, in: name)
+    actNotes.append("note: opened \(path) directly (the Open dialog is closed); a following return is not needed")
+    skipReturn = true
+    return true
+}
+
 func typeText(_ string: String, _ pid: pid_t) throws {
     try yieldKeyboard(pid)
     let focusedEl = attr(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute).map { $0 as! AXUIElement }
     // A path typed into a save panel's name field: save there (typing "/" can't open Go To here).
-    if let f = focusedEl, isSaveNameField(f), string.contains("/") { return try savePanelGo(f, string) }
+    if let f = focusedEl, isSaveNameField(f), string.contains("/") { return try savePanelGo(f, string, pid) }
     // A path typed into an Open dialog: close the dialog and have the app open that file directly
     // (the dialog runs in another process that posted keys never reach).
-    if let f = focusedEl, inPanel(f), string.hasPrefix("/") || string.hasPrefix("~"),
-       let name = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier {
-        let path = string.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard FileManager.default.fileExists(atPath: (path as NSString).expandingTildeInPath) else { throw CUError("no file at \(path)") }
-        if let cancel = dialogButton(pid, cancel: true) { AXUIElementPerformAction(cancel, kAXPressAction as CFString) }
-        try openFile(path, in: name)
-        actNotes.append("note: opened \(path) directly (the Open dialog is closed); a following return is not needed")
-        skipReturn = true
-        return
-    }
+    if let f = focusedEl, inPanel(f), try openPanelGo(string, pid) { return }
     guard let focused = focusedEl else { return typeKeys(string, pid) }
     takeWholeName(focused, string)
     let r = role(focused)
@@ -821,8 +832,38 @@ func typeText(_ string: String, _ pid: pid_t) throws {
 }
 
 /// Keystrokes addressed to the app's process (apps see real typing: SwiftUI bindings, autocomplete...).
-func typeKeys(_ string: String, _ pid: pid_t) {
-    let window = Int(focusedWindowID(pid))
+typealias ConnectionFn = @convention(c) () -> Int32
+typealias WindowOwnerFn = @convention(c) (Int32, UInt32, UnsafeMutablePointer<Int32>) -> Int32
+typealias ConnectionPIDFn = @convention(c) (Int32, UnsafeMutablePointer<pid_t>) -> Int32
+let serverConnection = dlsym(skyLight, "SLSMainConnectionID").map { unsafeBitCast($0, to: ConnectionFn.self) }
+let windowOwner = dlsym(skyLight, "SLSGetWindowOwner").map { unsafeBitCast($0, to: WindowOwnerFn.self) }
+let connectionPID = dlsym(skyLight, "SLSConnectionGetPID").map { unsafeBitCast($0, to: ConnectionPIDFn.self) }
+
+/// The process and window that take the keys while an Open or Save panel is up. A system process draws those,
+/// accessibility hides that, and keys sent to the app itself never reach them, so ask the window server who
+/// really owns the window. Nil when the app's own window has the keyboard.
+func panelTarget(_ pid: pid_t) -> (pid: pid_t, window: Int)? {
+    guard let serverConnection, let windowOwner, let connectionPID, let focus = attr(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute) else { return nil }
+    func foreign(_ e: AXUIElement) -> (pid: pid_t, window: Int)? {
+        var window: UInt32 = 0, connection: Int32 = 0, owner: pid_t = 0
+        guard axGetWindow?(e, &window) == 0, window != 0, windowOwner(serverConnection(), window, &connection) == 0,
+              connectionPID(connection, &owner) == 0, owner > 0, owner != pid else { return nil }
+        return (owner, Int(window))
+    }
+    let focused = focus as! AXUIElement
+    if let hit = foreign(focused) { return hit }
+    // A sheet on top of the panel ("Go to folder") does not say which window it is in: ask its neighbours, then the panel.
+    var node = attr(focused, kAXParentAttribute).map { $0 as! AXUIElement }
+    while let n = node, !["AXWindow", "AXApplication"].contains(role(n)) {
+        if role(n) == "AXSheet" { for child in children(n).prefix(12) { if let hit = foreign(child) { return hit } } }
+        node = attr(n, kAXParentAttribute).map { $0 as! AXUIElement }
+    }
+    return nil
+}
+
+func typeKeys(_ string: String, _ app: pid_t) {
+    let panel = panelTarget(app), pid = panel?.pid ?? app
+    let window = panel?.window ?? Int(focusedWindowID(app))
     for ch in string {
         let s = String(ch)
         if s == "\n" { postKey(36, [], pid, chars: "\r", window: window); continue }
@@ -836,7 +877,8 @@ var lastKeyAt: CFTimeInterval = 0
 
 func postKey(_ code: CGKeyCode, _ flags: CGEventFlags, _ pid: pid_t, chars: String? = nil, window known: Int? = nil) {
     lastKeyAt = CACurrentMediaTime()
-    let window = known ?? Int(focusedWindowID(pid))
+    let panel = known == nil ? panelTarget(pid) : nil, pid = panel?.pid ?? pid
+    let window = known ?? panel?.window ?? Int(focusedWindowID(pid))
     for type in [NSEvent.EventType.keyDown, .keyUp] {
         var mods: NSEvent.ModifierFlags = []
         if flags.contains(.maskCommand) { mods.insert(.command) }
@@ -1009,44 +1051,61 @@ func windowAt(_ point: CGPoint, _ pid: pid_t) -> CGWindowID? {
 // MARK: - act
 
 func target(_ id: Any?, _ pid: pid_t) throws -> Target {
+    let found = try lookUp(id, pid)
+    // The app may have rebuilt that part since the last read. A control that is gone would take a press without a word.
+    guard case .element(let e) = found, attr(e, kAXRoleAttribute) == nil else { return found }
+    _ = snapshot(pid)
+    let again = try lookUp(id, pid)
+    if case .element(let e) = again, attr(e, kAXRoleAttribute) == nil { throw CUError("\(id ?? "") is gone: call state") }
+    return again
+}
+
+func lookUp(_ id: Any?, _ pid: pid_t) throws -> Target {
     if let xy = id as? [Any], xy.count == 2, let x = (xy[0] as? NSNumber)?.doubleValue, let y = (xy[1] as? NSNumber)?.doubleValue {
         return .point(CGPoint(x: x, y: y))
     }
     let key = id as? String ?? ""
     if let t = latest[pid]?.targets[key] { return t }
-    // A label (not an id) the last read doesn't show yet: read again once before giving up.
-    if !key.isEmpty, key.range(of: #"^[et]\d+$"#, options: .regularExpression) == nil,
-       latest[pid].map({ !$0.lines.contains { $0.contains("\"\(key)\"") || $0.lowercased().contains(key.lowercased()) } }) ?? true {
-        _ = snapshot(pid)
-    }
-    // Not an id: treat it as a label ("All Clear", "Save"), exact match first, then contains.
-    if let snap = latest[pid], !key.isEmpty, key.range(of: #"^[et]\d+$"#, options: .regularExpression) == nil {
-        let quoted = "\"\(key)\""
-        // Prefer controls over text that merely mentions the label (a note titled "New Note" vs the New Note button).
-        func control(_ l: String) -> Bool { let r = l.split(separator: " ").dropFirst().first.map(String.init) ?? ""; return actionable.contains(r.components(separatedBy: "[").first ?? r) && !r.hasPrefix("Row") && !r.hasPrefix("Cell") }
-        let candidates = snap.lines.filter { $0.contains(quoted) && !$0.hasPrefix("#") }
-        func renamed() -> String? {
-            for names in sameName where names.contains(key.lowercased()) {
-                let found = snap.lines.filter { l in !l.hasPrefix("#") && control(l) && names.contains((l.components(separatedBy: "\"").dropFirst().first ?? "").lowercased()) }
-                if found.count == 1 { return found[0] }
-            }
-            return nil
+    guard !key.isEmpty, key.range(of: #"^[et]\d+$"#, options: .regularExpression) == nil else { throw CUError("unknown id \(key): call state again") }
+    // Not an id: a label ("All Clear", "Save"). First what says exactly this, then likelier and likelier guesses.
+    let quoted = "\"\(key)\"", low = key.lowercased()
+    func lines() -> [String] { (latest[pid]?.lines ?? []).filter { !$0.hasPrefix("#") } }
+    // Prefer controls over text that merely mentions the label (a note titled "New Note" vs the New Note button).
+    func control(_ l: String) -> Bool { let r = l.split(separator: " ").dropFirst().first.map(String.init) ?? ""; return actionable.contains(r.components(separatedBy: "[").first ?? r) && !r.hasPrefix("Row") && !r.hasPrefix("Cell") }
+    func at(_ line: String?) -> Target? { line.flatMap { l in l.firstIndex(of: " ").flatMap { latest[pid]?.targets[String(l[..<$0])] } } }
+    func exact() -> Target? {
+        let all = lines(), same = all.filter { $0.contains(quoted) }
+        if let hit = at(same.first(where: control) ?? same.first) { return hit }
+        for names in sameName where names.contains(low) {
+            let found = all.filter { control($0) && names.contains(($0.components(separatedBy: "\"").dropFirst().first ?? "").lowercased()) }
+            if found.count == 1 { return at(found[0]) }
         }
-        let exact = candidates.first(where: control) ?? candidates.first ?? renamed()
-        // Before settling for a line that only contains it: a row further down may say exactly this.
-        // Something you can use, whose name contains it, before a text that does.
-        let partly = snap.lines.filter { $0.lowercased().contains(key.lowercased()) && !$0.hasPrefix("#") }
-        if exact == nil {
-            for rows in snap.lists { if let row = likelyRow(key, in: rows) { return .element(row) } }
-            // Words that are only drawn: reading the picture is much quicker than looking through a long list.
-            if partly.isEmpty, let spot = drawn(key, pid) { return spot }
-            for rows in snap.lists { if let row = findRow(key, in: rows) { return .element(row) } }
-        }
-        let hit = exact ?? partly.first { control($0) && $0.components(separatedBy: " = \"")[0].lowercased().contains(key.lowercased()) } ?? partly.first
-        if let hit, let sp = hit.firstIndex(of: " "), let t = snap.targets[String(hit[..<sp])] { return t }
-        throw CUError("nothing labelled \"\(key)\": call state")
+        // A row out of view may say exactly this.
+        for rows in latest[pid]?.lists ?? [] { if let row = likelyRow(key, in: rows) { return .element(row) } }
+        return nil
     }
-    throw CUError("unknown id \(key): call state again")
+    func like() -> [String] { lines().filter { $0.lowercased().contains(low) } }
+    /// Read again until it is there, for as long as something may still be on its way.
+    func appears(within limit: Double) -> Target? {
+        let stop = CACurrentMediaTime() + limit
+        repeat { _ = snapshot(pid); if let hit = exact() { return hit }; Thread.sleep(forTimeInterval: 0.05) } while CACurrentMediaTime() < stop
+        return nil
+    }
+    if let hit = exact() { return hit }
+    // The last read may be from before the step that brought it up, or cut short by a busy app, and only have something
+    // like it: "Save" is not the "Save As:" field of a panel that is still opening.
+    let coming = stepping || latest[pid]?.partial == true
+    if coming || like().isEmpty, let hit = appears(within: coming ? 0.4 : 0) { return hit }
+    if like().isEmpty {
+        // Words that are only drawn: reading the picture is much quicker than looking through a long list.
+        if let spot = drawn(key, pid) { return spot }
+        if coming, let hit = appears(within: 1) { return hit }
+    }
+    for rows in latest[pid]?.lists ?? [] { if let row = findRow(key, in: rows) { return .element(row) } }
+    // Something you can use, whose name contains it, before a text that does.
+    let near = like()
+    if let hit = at(near.first { control($0) && $0.components(separatedBy: " = \"")[0].lowercased().contains(low) } ?? near.first) { return hit }
+    throw CUError("nothing labelled \"\(key)\": call state")
 }
 
 /// Where the picture of the window says this, if it does so in one place. A letter may have been missed at the end.
@@ -1130,7 +1189,22 @@ func isSaveNameField(_ e: AXUIElement) -> Bool { (attr(e, kAXIdentifierAttribute
 
 /// Save to a full path from a save panel's name field: open the folder through the panel's sidebar
 /// and column view (AXOpen on each folder), then set the file name.
-func savePanelGo(_ field: AXUIElement, _ path: String) throws {
+/// Point an Open or Save panel at a folder through its own "Go to folder" sheet.
+func goToFolder(_ dir: String, _ pid: pid_t) throws {
+    func focus() -> AXUIElement? { attr(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute).map { $0 as! AXUIElement } }
+    postKey(keyCodes["g"]!, [.maskCommand, .maskShift], pid, chars: "G")
+    syncEvents()
+    guard settled(within: 2, { focus().map { (attr($0, kAXIdentifierAttribute) as? String) == "PathTextField" } ?? false }), let field = focus() else {
+        throw CUError("the panel did not open its Go to folder sheet: switch the panel to columns")
+    }
+    AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, dir as CFString)
+    Thread.sleep(forTimeInterval: 0.15)  // it looks the path up as it is entered
+    postKey(36, [], pid, chars: "\r")
+    syncEvents()
+    guard settled(within: 2, { attr(field, kAXRoleAttribute) == nil || (focus().map { !CFEqual($0, field) } ?? true) }) else { throw CUError("the panel did not accept the folder \(dir)") }
+    Thread.sleep(forTimeInterval: 0.4)
+}
+func savePanelGo(_ field: AXUIElement, _ path: String, _ pid: pid_t) throws {
     let full = (path as NSString).expandingTildeInPath
     let name = (full as NSString).lastPathComponent
     // realpath, not URL.resolvingSymlinksInPath: that strips "/private", and the panel shows /tmp as private > tmp.
@@ -1147,6 +1221,31 @@ func savePanelGo(_ field: AXUIElement, _ path: String) throws {
         for c in children(e) { if let f = first(c, d + 1, pred) { return f } }
         return nil
     }
+    // Beside the files, never among them: a full folder has thousands.
+    func nameField(_ e: AXUIElement, _ d: Int = 0) -> AXUIElement? {
+        if isSaveNameField(e) { return e }
+        if d > 8 || ["AXBrowser", "AXOutline", "AXTable", "AXList"].contains(role(e)) { return nil }
+        return children(e).lazy.compactMap { nameField($0, d + 1) }.first
+    }
+    func named() -> Bool {
+        var found: AXUIElement?
+        // The panel rebuilds itself when the folder changes, and may put the old name back while it does.
+        for _ in 0..<3 {
+            guard settled(within: 1.5, { found = nameField(sheet); return found != nil }), let again = found else { return false }
+            AXUIElementSetAttributeValue(again, kAXValueAttribute as CFString, name as CFString)
+            AXUIElementSetAttributeValue(again, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+            Thread.sleep(forTimeInterval: 0.15)
+            if let now = nameField(sheet), CFEqual(now, again), (attr(now, kAXValueAttribute) as? String) == name { return true }
+        }
+        return true
+    }
+    // The panel's own way takes the same time in every view and however full the folders are.
+    do {
+        try goToFolder(dir, pid)
+        if named() { return }
+        throw CUError("the save panel closed")
+    } catch { if first(sheet, 0, { role($0) == "AXBrowser" }) == nil { throw error } }
+    // Otherwise walk there, which only the column view allows.
     // 1. Root: the boot volume in the sidebar.
     let volume = FileManager.default.displayName(atPath: "/")
     guard let sidebar = first(sheet, 0, { role($0) == "AXOutline" }),
@@ -1545,12 +1644,31 @@ func runStep(_ step: [String: Any], _ app: NSRunningApplication) throws {
             // A link or button inside a list row means "open/press it", not "select the row".
             let opens = ["AXLink", "AXButton"].contains(role(e))
             if ["AXPopUpButton", "AXMenuButton"].contains(role(e)) { try beforeMenu() }
+            // Save, Next, OK: often enabled a moment after the field before them is filled in.
+            let enabled = { (attr(e, kAXEnabledAttribute) as? Bool) != false }
+            if role(e) == "AXButton", !settled(within: 0.5, enabled) {
+                // An Open or Save panel can keep its buttons greyed out for as long as its app is behind another one.
+                guard !isFront(pid), inPanel(e), let user = frontPid().flatMap({ NSRunningApplication(processIdentifier: $0) }) else { throw CUError("\(id) is greyed out: something before it is still missing") }
+                takeKeyBack()
+                bringToFront(app)
+                defer { if isFront(pid) { bringToFront(user) } }
+                guard settled(within: 1.2, enabled) else { throw CUError("\(id) is greyed out: something before it is still missing") }
+                AXUIElementPerformAction(e, kAXPressAction as CFString)
+                _ = settled(within: 0.6) { attr(e, kAXRoleAttribute) == nil }
+                actNotes.append("note: this panel only takes that button in front, so the app came forward for a moment")
+                return
+            }
             // SwiftUI elements with no actions still answer AXPress with success and do nothing.
             var acts: CFArray?
             AXUIElementCopyActionNames(e, &acts)
             let pressable = ((acts as? [String]) ?? [kAXPressAction]).contains(kAXPressAction)
             // A button that closes its own sheet or window is gone by the time the press returns: it worked.
             let pressed = pressable && (perform(e, kAXPressAction) || attr(e, kAXRoleAttribute) == nil)
+            // Save and Open close their panel. One still loading a full folder drops the press: once more when it is ready.
+            if pressed, role(e) == "AXButton", inPanel(e), let main = dialogButton(pid, cancel: false), CFEqual(main, e) {
+                func through() -> Bool { attr(e, kAXRoleAttribute) == nil || dialogButton(pid, cancel: false).map { !CFEqual($0, e) } ?? true }
+                for _ in 0..<2 where !settled(within: 1, through) && enabled() { _ = perform(e, kAXPressAction) }
+            }
             // Clicking a text field means putting the caret in it.
             if !pressed && textRoles.contains(role(e)),
                AXUIElementSetAttributeValue(e, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success { return }
@@ -1564,7 +1682,8 @@ func runStep(_ step: [String: Any], _ app: NSRunningApplication) throws {
         }
     } else if let id = step["set"] {
         let e = try element(id, pid)
-        if isSaveNameField(e), let path = step["value"] as? String, path.contains("/") { return try savePanelGo(e, path) }
+        if isSaveNameField(e), let path = step["value"] as? String, path.contains("/") { return try savePanelGo(e, path, pid) }
+        if let path = step["value"] as? String, path.hasPrefix("/") || path.hasPrefix("~/"), textRoles.contains(role(e)), inPanel(e), try openPanelGo(path, pid) { return }
         let given = step["value"] ?? ""
         switch role(e) {
         case "AXPopUpButton", "AXMenuButton": return try choose(e, "\(given)", pid)
@@ -1841,6 +1960,9 @@ func withKeyWindow(_ app: NSRunningApplication, _ body: () throws -> Void) throw
     try body()
 }
 
+var lastActAt: CFTimeInterval = -100
+var stepping = false   // another step ran just before this one, so what it names may still be on its way
+
 func act(_ args: [String: Any]) throws -> String {
     // Quitting an app that isn't running is already done: don't launch it just to quit.
     if let steps = args["steps"] as? [[String: Any]], steps.first?["quit"] != nil, runningApp(args["app"] as? String ?? "") == nil {
@@ -1861,7 +1983,7 @@ func act(_ args: [String: Any]) throws -> String {
     let user = NSWorkspace.shared.frontmostApplication, start = CACurrentMediaTime()
     defer { stayBehind(args, user, since: start) }
     actNotes = []
-    skipReturn = false
+    if CACurrentMediaTime() - lastActAt > 10 { skipReturn = false }
     let before = latest[pid] ?? snapshot(pid)
     // A menu closes when its app loses the keyboard. Some apps list closed menus as well: those were there before.
     let holding = keyHolder == pid || !before.menu
@@ -1877,6 +1999,9 @@ func act(_ args: [String: Any]) throws -> String {
     }
     try run {
         for (i, step) in steps.enumerated() {
+            if step["key"] == nil, step["wait"] == nil { skipReturn = false }
+            stepping = i > 0 || CACurrentMediaTime() - lastActAt < 1.5
+            defer { lastActAt = CACurrentMediaTime(); stepping = false }
             do { try runStep(step, app) } catch {
                 failure = "step \(i + 1) failed: \(error)\n"
                 ran = i  // only the steps that ran are reported as done
@@ -2166,9 +2291,10 @@ func openApp(_ args: [String: Any]) throws -> String {
     if let path = args["path"] as? String, !path.isEmpty {
         let windows = runningApp(name).map { ((attr(AXUIElementCreateApplication($0.processIdentifier), kAXWindowsAttribute) as? [AnyObject]) ?? []).count } ?? 0
         try openFile(path, in: name)
-        // Wait for the document's window (one more than before).
-        let stop = Date().addingTimeInterval(5)
-        while Date() < stop, (runningApp(name).map { ((attr(AXUIElementCreateApplication($0.processIdentifier), kAXWindowsAttribute) as? [AnyObject]) ?? []).count } ?? 0) <= windows {
+        // Wait for the document's window: one more than before, or one with its name where it opened as a tab.
+        let stop = Date().addingTimeInterval(5), file = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+        func shown() -> Bool { runningApp(name).flatMap { userWindow(AXUIElementCreateApplication($0.processIdentifier)) }.flatMap { attr($0, kAXTitleAttribute) as? String }?.contains(file) ?? false }
+        while Date() < stop, !shown(), (runningApp(name).map { ((attr(AXUIElementCreateApplication($0.processIdentifier), kAXWindowsAttribute) as? [AnyObject]) ?? []).count } ?? 0) <= windows {
             Thread.sleep(forTimeInterval: 0.05)
         }
     } else if runningApp(name) == nil { try launch(name) }

@@ -10,7 +10,7 @@ from collections import Counter, deque
 from foreground import portion
 import outcomes
 
-VERBS='app click double right drag when set type key menu row scroll wait look see say done gone ask hard skip'.split()
+VERBS='app open click double right drag when set type key menu row scroll wait look see say done gone ask hard skip'.split()
 SHAPE=dict(type='object',additionalProperties=False,required=['do'],properties=dict(do=dict(type='array',items=dict(
     type='object',additionalProperties=False,required=['verb','on','text'],
     properties=dict(verb=dict(type='string',enum=VERBS),on=dict(type='string'),text=dict(type='string'))))))
@@ -24,12 +24,13 @@ RULES='''You are Flick, an autonomous Mac agent on a live call. You already cont
 
 verb    on / text
 app     text: open or switch to this app. Needed only to change app
-click   on: a control ID such as e12, or its label, or screen points "430,620"
+open    on: the app. text: the full path of a file to open in it. Never use an Open dialog for a path you know
+click   on: a control ID such as e12, or its label, or words you can only see in a picture, or a spot in the last picture as "p 120,80", counted in its own pixels from the top left, or screen points "430,620"
 double  on: same as click. Opens a file, row or item that a single click only selects
 right   on: same as click. Opens its context menu. look, then click the item
-drag    on: "x,y;x,y;..." screen points along ONE continuous foreground path. Use see first to locate the canvas and tool. For Freeform use Selection tool before marquee selection or moving, Drawing tool for strokes. Close any open pen palette via Choose a drawing tool first. Flick measures whether each drag changed the picture and says so if one drew nothing. For a drawing, plan the whole picture first, then send many drags in one list and use see after a group of them, not after each. In Excalidraw click the checkbox "Keep selected tool active after drawing" if it reads 0, then key p is the pen, r rectangle, o ellipse, l line, a arrow, t text. Only the pen follows a path of many points. Every other tool joins the first point to the last, so a roof is two line drags or one pen path. Told to keep drawing until stopped, keep adding detail and never finish yourself.
+drag    on: "p x,y;p x,y;..." spots in the last picture, or "x,y;x,y;..." screen points, along ONE continuous foreground path. Use see first to locate the canvas and tool. For Freeform use Selection tool before marquee selection or moving, Drawing tool for strokes. Close any open pen palette via Choose a drawing tool first. Flick measures whether each drag changed the picture and says so if one drew nothing. For a drawing, plan the whole picture first, then send many drags in one list and use see after a group of them, not after each. In Excalidraw click the checkbox "Keep selected tool active after drawing" if it reads 0, then key p is the pen, r rectangle, o ellipse, l line, a arrow, t text. Only the pen follows a path of many points. Every other tool joins the first point to the last, so a roof is two line drags or one pen path. Told to keep drawing until stopped, keep adding detail and never finish yourself.
 when    on: visible button ID to click ONLY if text matches a complete status label after preceding steps. Otherwise Flick replans.
-set     on: field ID, text: its new value. A search field also searches. A PopUpButton takes the option's exact name, a CheckBox true or false, a Slider or stepper a number. Never open a pop-up just to choose from it
+set     on: field ID, or the exact name of a field that the command before it brings up. text: its new value. A search field also searches. A PopUpButton takes the option's exact name, a CheckBox true or false, a Slider or stepper a number. Never open a pop-up just to choose from it
 type    text: typed into the focused field
 key     text: such as cmd+s or return
 menu    text: such as File > Save. Window > Title brings that open window forward
@@ -50,6 +51,8 @@ Examples
 {"do":[{"verb":"set","on":"e4","text":"Plum"},{"verb":"click","on":"e5","text":""},{"verb":"done","on":"Plum","text":"Saved it as Plum."}]}
 "shut that", with a window "Tips" in front and e2 Button "Close window":
 {"do":[{"verb":"click","on":"e2","text":""},{"verb":"gone","on":"Tips","text":"Closed Tips."}]}
+"save this in my work folder as Plum", with a new unsaved document in front and /Users/sam/work known:
+{"do":[{"verb":"key","on":"","text":"cmd+s"},{"verb":"set","on":"Save As:","text":"/Users/sam/work/Plum"},{"verb":"click","on":"Save","text":""},{"verb":"look","on":"","text":""}]}
 "go through these for me", with e7 "Question 1 of 4: is ice cold?", e8 Button "Yes", e9 Button "No":
 {"do":[{"verb":"click","on":"e8","text":""},{"verb":"look","on":"","text":""}]}
 
@@ -70,6 +73,7 @@ How to work
 - Preserve every distinct goal and negative constraint. Collapse repeated launch words. Zoom out of a page or browser window means cmd+-, never full screen. Finish actions on the source window before switching apps.
 - For "open this chat", identify the contact from the original selection or pointed row before switching. Match one conversation, verify its header, and stop without typing a message. If the identity is missing or ambiguous, open the requested app and ask which chat. Never guess a contact or reuse an old control ID after switching apps.
 - '''+SEARCH+'''
+- Files: a path they give is ready to use. Open it with open, one file after another when there are several. Save a new document with cmd+s and the full path as "Save As:", which picks the folder too. In most Mac apps cmd+shift+s makes a duplicate instead. To add to the end of a document press cmd+down first, and check in the read that each line landed where it belongs.
 - Act on the supplied read straight away. Look only after something changed that you need to see.
 - Act, do not converse. "do this", "go on" and the like, with nothing singled out, mean complete what the window in front asks the user to do: the form, exercise, question, dialog or draft it shows. A short, messy or misspelled instruction means finish the whole activity in front, through to its end state. Speech rambles: drop fillers, keep every real requirement. Frustration or agreement ("yes") means carry on with the unfinished work now.
 - Write every step you are sure of in one go, then done or gone. When a step opens something you have not seen, look after it and continue from the read.
@@ -97,6 +101,9 @@ def target_of(word):
     spot=re.match(r'^\[?\s*(-?\d+)\s*,\s*(-?\d+)\s*\]?$',word)
     return [int(spot[1]),int(spot[2])] if spot else word
 
+# Opening one of these runs it, installs it or changes settings, which is more than looking at a file.
+RUNS=re.compile(r'(?i)\.(?:app|command|sh|zsh|bash|tool|term|terminal|pkg|mpkg|dmg|jar|py|rb|pl|js|scpt|scptd|applescript|workflow|action|shortcut|mobileconfig|prefpane|saver|kext|webloc|inetloc|fileloc)/?$')
+
 def command(item):
     '''One finished command as (kind, value), or None when it cannot run.'''
     if not isinstance(item,dict):return None
@@ -113,6 +120,9 @@ def command(item):
     if verb in ('look','see','hard','say','ask','skip'):return verb,text.strip()
     if verb in ('done','gone'):return 'done',(text.strip(),('gone' if verb=='gone' else 'if',on) if on else '')
     if verb=='app':return ('app',(text or on).strip()) if (text or on).strip() else None
+    if verb=='open':
+        path=text.strip()
+        return ('app',(on,path)) if on and re.match(r'~?/.',path) and not RUNS.search(path) else None
     if verb=='type':return ('step',dict(type=text)) if text else None
     if verb in ('key','menu'):
         value=(text or on).strip()
@@ -128,7 +138,7 @@ def command(item):
         return ('when',(on,text.strip())) if TARGET.fullmatch(on) and 0<len(text.strip())<=240 else None
     # A row named by its text is looked up in the whole list and judged like any other click.
     if verb=='row':return ('step',dict(selectRow=on) if TARGET.match(on) else dict(click=on or text.strip())) if on or text.strip() else None
-    if verb=='set':return ('step',dict(set=on,value=text)) if TARGET.match(on) else None
+    if verb=='set':return ('step',dict(set=on,value=text)) if on else None
     try:
         if verb=='wait':return 'step',dict(wait=max(0,min(5000,int(float(text or on)))))
         if verb=='scroll':return 'step',dict(scroll=target_of(on),**(dict(dy=int(float(text))) if text.strip() else {}))
@@ -303,6 +313,7 @@ class Live:
         self.before=before      # what the request started from
         self.view=before        # the latest read
         self.stream=Stream()
+        self.pixels=None   # where the last picture lies on the screen
         self.lines=deque()
         self.writing=False
         self.ran=[]             # what ran since the last report to the model
@@ -452,6 +463,24 @@ class Live:
     def feed(self,delta):
         for item in self.stream.feed(delta):self.accept(item)
 
+    def picture(self,text):
+        """Remember where the picture just shown lies on the screen, and say how to point at things in it."""
+        found=re.search(r'origin=(-?\d+),(-?\d+) size=(\d+)x(\d+)',text)
+        if not found:return text
+        left,top,width,height=map(int,found.groups())
+        # The engine makes a very large picture smaller.
+        self.pixels=(left,top,max(1,max(width,height)/1600),width,height)
+        return 'This is the window of '+(self.app or 'the app')+f'. A spot in it is "p x,y", counted in the pixels of this picture from its top left. Prefer IDs, labels or words you can read in it.'
+
+    def spots(self,on):
+        """Spots in the last picture as screen points."""
+        if not self.pixels:return on
+        left,top,scale,width,height=self.pixels
+        def place(m):
+            x,y=float(m[1])*scale,float(m[2])*scale
+            return f'{round(left+x)},{round(top+y)}' if 0<=x<=width and 0<=y<=height else m[0]
+        return re.sub(r'(?i)\bp\s*\(?(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\)?',place,on)
+
     def finish(self,whole=None):
         """The model stopped writing. A complete message repairs a cut stream."""
         if whole and whole.startswith(self.stream.text):self.feed(whole[len(self.stream.text):])
@@ -462,6 +491,8 @@ class Live:
         if isinstance(item,dict) and isinstance(item.get('do'),list):
             for part in item['do']:self.accept(part)
             return
+        if isinstance(item,dict) and isinstance(item.get('on'),str) and item.get('verb') in ('click','double','right','drag','scroll'):
+            item=dict(item,on=self.spots(item['on']))
         found=command(item)
         if found and found[0]=='say' and isinstance(item.get('on'),str) and TARGET.fullmatch(item['on']):
             self.guide=item['on']
@@ -509,14 +540,15 @@ class Live:
                 self.lines.popleft();self.halt='This command was not usable: '+value;continue
             if kind=='app':
                 self.lines.popleft();self.shut=False;self.labels_changed=False
-                self.previous,self.app=self.app,value
-                return 'open',dict(app=value)
+                name,path=value if isinstance(value,tuple) else (value,'')
+                self.previous,self.app=self.app,name
+                return 'open',dict(app=name,**(dict(path=path) if path else {}))
             return None
         return None
 
     def put_back(self,tool,args):
         """A step that was about to run waits while the user speaks."""
-        self.lines.extendleft([('app',args['app'])] if tool=='open' else [('step',s) for s in reversed(args['steps'])])
+        self.lines.extendleft([('app',(args['app'],args['path']) if args.get('path') else args['app'])] if tool=='open' else [('step',s) for s in reversed(args['steps'])])
 
     def record(self,tool,args,ok,text):
         """Note what a call did and decide whether the rest of the batch still fits."""
@@ -536,7 +568,7 @@ class Live:
         if tool=='open':
             self.navigation_origin=None
             if text.startswith('Nothing opened'):ok=False;self.app=self.previous
-            self.ran.append('app '+args['app']+('' if ok else ' FAILED'))
+            self.ran.append(('open '+args['path']+' in ' if args.get('path') else 'app ')+args['app']+('' if ok else ' FAILED'))
             if not ok:self.halt=text[:300]
             else:self.acted=True;self.last,self.prior,self.earlier,self.moved=dict(app=args['app']),old,[],moved
             return
