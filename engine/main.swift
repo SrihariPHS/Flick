@@ -85,6 +85,7 @@ final class Snapshot {
     var hidden = 0                  // elements past maxLines
     var partial = false             // app too slow to read in time
     var windowed = false            // a long table was read around the rows on screen
+    var lists: [[AXUIElement]] = [] // all rows of such tables, to look a name up in
     var busy = false                // a spinner / indeterminate progress bar is showing
 }
 
@@ -188,6 +189,19 @@ final class Reader {
     }
     func values(_ e: AXUIElement) -> [AnyObject]? { known[ElementKey(e)] ?? Reader.ask(e) }
     func children(_ e: AXUIElement) -> [AXUIElement] { (values(e)?[8] as? [AXUIElement]) ?? [] }
+
+    /// The words of a cell that has nothing else in it.
+    func onlyText(_ cell: AXUIElement) -> String? {
+        var e = cell
+        for _ in 0..<4 {
+            let kids = children(e)
+            guard kids.count == 1, let v = values(kids[0]) else { return nil }
+            e = kids[0]
+            if text(v[0]) == "AXStaticText" { let s = text(v[4]).isEmpty ? text(v[2]) : text(v[4]); return s.isEmpty || !children(e).isEmpty ? nil : s }
+            guard ["AXGroup", "AXCell", "AXUnknown"].contains(text(v[0])), text(v[2]).isEmpty, text(v[3]).isEmpty else { return nil }
+        }
+        return nil
+    }
 
     /// The rows of a long list worth reading: where it is scrolled to, and the ones selected. Nil: read them all.
     func rows(_ table: AXUIElement, _ children: [AXUIElement]) -> Rows? {
@@ -355,7 +369,21 @@ func snapshot(_ pid: pid_t, all: Bool = false, everyRow: Bool = false) -> Snapsh
                 // Selecting a row is how tables are driven: give the row an id too.
                 if (reader.values(child)?[11] as? Bool) == true { emit("Row[r\(row)] *selected", .element(child)) }
                 for (col, c) in reader.children(child).prefix(60).enumerated() {
-                    walk(c, depth: depth + 2, cell: "[r\(row),c\(col + 1)]")
+                    let at = "[r\(row),c\(col + 1)]"
+                    // A cell that only holds a text is that text: one line, so nobody has to match two.
+                    if let v = reader.values(c), text(v[0]) == "AXCell", text(v[2]).isEmpty, text(v[3]).isEmpty, text(v[4]).isEmpty, let words = reader.onlyText(c) {
+                        var key = "Cell" + at + " = \"\(clip(words, 300))\""
+                        if focusedElement.map({ CFEqual($0, c) }) == true { key += " *focused" }
+                        if (v[11] as? Bool) == true { key += " *selected" }
+                        if (v[7] as? Bool) == false { key += " (disabled)" }
+                        if !view.isNull, CFGetTypeID(v[12]) == AXValueGetTypeID() {
+                            var r = CGRect.zero
+                            if AXValueGetValue(v[12] as! AXValue, .cgRect, &r), r.width > 0, r.height > 0, !r.intersects(view) { key += " (off-screen)" }
+                        }
+                        emit(key, .element(c)); lastLabel = words
+                        continue
+                    }
+                    walk(c, depth: depth + 2, cell: at)
                 }
             }
             // Every row costs several slow calls, so a long list is read where it is scrolled to.
@@ -365,6 +393,7 @@ func snapshot(_ pid: pid_t, all: Bool = false, everyRow: Bool = false) -> Snapsh
                 for child in children.prefix(400) where !known.contains(child) { walk(child, depth: depth + 1, cell: "") }
                 for i in plan.picked { read(i + 1, plan.all[i]) }
                 snap.windowed = true
+                snap.lists.append(plan.all)
                 return
             }
             var row = 0
@@ -454,7 +483,8 @@ func snapshot(_ pid: pid_t, all: Bool = false, everyRow: Bool = false) -> Snapsh
         walk(open, depth: 0, cell: "")
     }
     if windows.isEmpty && snap.lines.isEmpty { note("(no windows)") }
-    lastIds[pid] = current
+    // What is out of sight for now, such as the window behind a dialog, keeps its IDs for when it is back.
+    lastIds[pid] = counter > 20000 ? current : previous.merging(current) { old, new in new + old.filter { o in !new.contains { $0.id == o.id } }.prefix(40) }
     nextId[pid] = counter
     latest[pid] = snap
     return snap
@@ -955,7 +985,7 @@ func target(_ id: Any?, _ pid: pid_t) throws -> Target {
     // A label (not an id) the last read doesn't show yet: read again once before giving up.
     if !key.isEmpty, key.range(of: #"^[et]\d+$"#, options: .regularExpression) == nil,
        latest[pid].map({ !$0.lines.contains { $0.contains("\"\(key)\"") || $0.lowercased().contains(key.lowercased()) } }) ?? true {
-        _ = snapshot(pid, everyRow: true)
+        _ = snapshot(pid)
     }
     // Not an id: treat it as a label ("All Clear", "Save"), exact match first, then contains.
     if let snap = latest[pid], !key.isEmpty, key.range(of: #"^[et]\d+$"#, options: .regularExpression) == nil {
@@ -970,12 +1000,40 @@ func target(_ id: Any?, _ pid: pid_t) throws -> Target {
             }
             return nil
         }
-        let hit = candidates.first(where: control) ?? candidates.first ?? renamed()
-            ?? snap.lines.first { $0.lowercased().contains(key.lowercased()) && !$0.hasPrefix("#") }
+        let exact = candidates.first(where: control) ?? candidates.first ?? renamed()
+        // Before settling for a line that only contains it: a row further down may say exactly this.
+        if exact == nil { for rows in snap.lists { if let row = findRow(key, in: rows) { return .element(row) } } }
+        let hit = exact ?? snap.lines.first { $0.lowercased().contains(key.lowercased()) && !$0.hasPrefix("#") }
         if let hit, let sp = hit.firstIndex(of: " "), let t = snap.targets[String(hit[..<sp])] { return t }
         throw CUError("nothing labelled \"\(key)\": call state")
     }
     throw CUError("unknown id \(key): call state again")
+}
+
+/// The row of a long list that says exactly this, wherever the list is scrolled to; else the only one that contains it.
+func findRow(_ wanted: String, in rows: [AXUIElement]) -> AXUIElement? {
+    let q = wanted.lowercased(), stop = CACurrentMediaTime() + 5
+    let ask = [kAXValueAttribute, kAXTitleAttribute, kAXChildrenAttribute] as CFArray
+    /// 2: a cell says exactly this. 1: one contains it.
+    func score(_ e: AXUIElement, _ depth: Int) -> Int {
+        var raw: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(e, ask, AXCopyMultipleAttributeOptions(rawValue: 0), &raw) == .success, let v = raw as? [AnyObject], v.count == 3 else { return 0 }
+        if let s = [v[0], v[1]].lazy.compactMap({ $0 as? String }).first(where: { !$0.isEmpty })?.lowercased() { return s == q ? 2 : (s.contains(q) ? 1 : 0) }
+        return depth > 4 ? 0 : (((v[2] as? [AXUIElement]) ?? []).map { score($0, depth + 1) }.max() ?? 0)
+    }
+    // "Item 640" is most often row 640: look there first.
+    if let n = q.components(separatedBy: CharacterSet.decimalDigits.inverted).last(where: { !$0.isEmpty }).flatMap({ Int($0) }) {
+        for i in [n - 1, n, n + 1, n - 2] where rows.indices.contains(i) && score(rows[i], 0) == 2 { return rows[i] }
+    }
+    var near: [AXUIElement] = []
+    for start in stride(from: 0, to: rows.count, by: 60) where CACurrentMediaTime() < stop {
+        let batch = Array(rows[start..<min(rows.count, start + 60)])
+        var got = [Int](repeating: 0, count: batch.count)
+        got.withUnsafeMutableBufferPointer { let out = Shared($0); DispatchQueue.concurrentPerform(iterations: batch.count) { out.base[$0] = score(batch[$0], 0) } }
+        if let i = got.firstIndex(of: 2) { return batch[i] }
+        near += zip(batch, got).filter { $0.1 == 1 }.map(\.0)
+    }
+    return near.count == 1 ? near[0] : nil
 }
 
 func element(_ id: Any?, _ pid: pid_t) throws -> AXUIElement {
@@ -1866,7 +1924,7 @@ func state(_ args: [String: Any]) throws -> String {
         }
     }
     let find = (args["find"] as? String ?? "").lowercased()
-    if (args["ocr"] as? Bool) == true || (!quickRead && find.isEmpty && real() < 3) { try? ocr(pid, into: snap) }
+    if (args["ocr"] as? Bool) == true || (!quickRead && find.isEmpty && real() < 3 && !(real() > 0 && snap.lines.contains { $0.hasPrefix("# window") && $0.contains("has a sheet open") })) { try? ocr(pid, into: snap) }
     let wanted = find.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }  // "save|cancel"
     var lines = wanted.isEmpty ? snap.lines : snap.lines.filter { l in l.hasPrefix("# window") || wanted.contains { l.lowercased().contains($0) } }
     // A long table would push the rest of the window out of view: show its first rows only, unless searching.

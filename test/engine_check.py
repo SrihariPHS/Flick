@@ -39,6 +39,10 @@ o = act({'right_click': one('Context Area')}); check('Archive' in o[0], 'a right
 o = act({'click': 'Archive'}); check(log()['status'] == 'Archived', 'and an item can be chosen', o)
 o = act({'right_click': one('Context Area')}, {'click': 'Archive'}); check(not o[1], 'both in one go', o)
 o = act({'set': one('Full name', 'TextField') or 'Full name', 'value': 'Ada'}); check(log()['name'] == 'Ada', 'a text field still takes text', o)
+o = act({'click': 'Item 640'}); check(log()['row'] == 640 and o[2] < 2500, f'a row far down a long list is found by its name ({o[2]:.0f} ms)', o)
+save = one('Load Data', 'Button'); act({'click': 'Open Sheet'}); time.sleep(.6); o = tool('state', app='FlickFixture')
+check('Sheet field' in o[0] and 'text recognized' not in o[0], 'a small dialog is read as it is', o)
+o = act({'set': one('Sheet field'), 'value': 'hi'}, {'click': 'Confirm Sheet'}); time.sleep(.5); check(log()['status'] == 'Confirmed hi' and one('Load Data', 'Button') == save, 'and what was behind it keeps its IDs', o)
 o = act({'click': 'Load Data'}); time.sleep(1.6); check(log()['status'].startswith('Loaded'), 'a plain click still presses once', (o, log()['status']))
 
 # A person typing in their own app, as real key presses, while Flick works behind it.

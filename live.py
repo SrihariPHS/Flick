@@ -33,7 +33,7 @@ set     on: field ID, text: its new value. A search field also searches. A PopUp
 type    text: typed into the focused field
 key     text: such as cmd+s or return
 menu    text: such as File > Save. Window > Title brings that open window forward
-row     on: select a list row by its text ID
+row     on: select a list row by its text ID, or by its exact text when it is out of view. The whole list is searched, so never scroll or search for it
 scroll  on: control ID, text: points, down is positive
 wait    text: milliseconds, only when something must load
 look    stop for a fresh read. text: another app to read, or ""
@@ -59,6 +59,7 @@ Examples
 {"do":[{"verb":"menu","on":"","text":"Window > Plum"},{"verb":"look","on":"","text":""}]}
 
 How to work
+- Read the whole request before the first command. "X, no wait, Y" or "X, actually Y" asks for Y only: X was taken back, so never do X.
 - Minimize round trips. Emit actions immediately. Each action already returns a fresh screen. For visible settings with a status summary, put changes AND the guarded next button in this SAME list. Use the summary’s own format for numbers, not the option’s formatting. Preserve unchanged choices. If already selected, use click directly. Example with e7 Blue, e8 Preview, status "Selected: Red, Large": {"do":[{"verb":"click","on":"e7","text":""},{"verb":"when","on":"e8","text":"Selected: Blue, Large"},{"verb":"look","on":"","text":""}]}. Never use an option as a status. Use look if uncertain.
 - Finish with done and the shortest distinctive predicted new proof instead of look when predictable. Flick checks it and returns mismatches. Keep spoken results short.
 - Keep the existing participants, settings and work unless the user explicitly changes them. Changing one field never means resetting the others. Preserve human players and the selected number of bots. If a user has joined, do not join for them. Do not leave a table, spend money, make a bet or restart a live round to change a setting. Use the reversible edit/setup route. Resume once only after confirming the requested configuration.
@@ -125,7 +126,8 @@ def command(item):
         return None
     if verb=='when':
         return ('when',(on,text.strip())) if TARGET.fullmatch(on) and 0<len(text.strip())<=240 else None
-    if verb=='row':return ('step',dict(selectRow=on)) if TARGET.match(on) else None
+    # A row named by its text is looked up in the whole list and judged like any other click.
+    if verb=='row':return ('step',dict(selectRow=on) if TARGET.match(on) else dict(click=on or text.strip())) if on or text.strip() else None
     if verb=='set':return ('step',dict(set=on,value=text)) if TARGET.match(on) else None
     try:
         if verb=='wait':return 'step',dict(wait=max(0,min(5000,int(float(text or on)))))

@@ -179,7 +179,7 @@ def current(request,call,app,windows,note=''):
     return None
 
 def row_cells(text):
-    """Map a visible label ID to its containing table cell, never by label alone."""
+    """Map the ID of a visible label, or of a cell that is one, to its table cell. Never by label alone."""
     cells={}
     parent=None
     for line in text.splitlines():
@@ -190,6 +190,8 @@ def row_cells(text):
         element,role,position,extra=match.groups()
         if role=='Cell':
             parent=None if '(disabled)' in extra else (element,position)
+            # A cell that is only a text is one line and answers for itself.
+            if parent and extra.startswith(' = "'):cells[element]=element;parent=None
         elif parent and parent[1]==position and role=='StaticText' and '(disabled)' not in extra:
             cells[element]=parent[0]
         else:
