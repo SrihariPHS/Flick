@@ -41,5 +41,11 @@ for view,key in (('list','cmd+2'),('icon','cmd+1'),('column','cmd+3')):
 finder({'key':'cmd+2'});tool('open',app='Finder',path=F);time.sleep(.6)
 o=finder({'click':'a.txt'},{'key':'return'});check('*focused' in o[0] and 'TextField = "a.txt"' in o[0],'the name being edited can be read',o)
 finder({'type':'typed.txt'},{'key':'return'});time.sleep(.3);check('typed.txt' in os.listdir(F) and 'a.txt' not in os.listdir(F),'a click on a name selects that file',os.listdir(F))
-finder({'key':'cmd+w'})
+tool('open',app='Finder',path=F+'/Old')
+for view,key in (('column','cmd+3'),('icon','cmd+1'),('list','cmd+2')):
+    finder({'key':key});tool('open',app='Finder',path=F);time.sleep(.8);finder({'click':'typed.txt'});o=finder({'click':'Old'});check('*selected' in o[0] and '"Old"' in o[0] and '# window' not in o[0],f'a folder is chosen in {view} view, not the tab of the same name',o)
+for i in range(150):open(f'{F}/Old/item {i:03d}.txt','w').close()
+finder({'key':'cmd+3'});tool('open',app='Finder',path=F+'/Old');time.sleep(.8);s=tool('state',app='Finder');o=finder({'click':'item 140.txt'});p=finder({'set':'item 141.txt','value':'done 141.txt'})
+check(s[0].count('item ')<80 and 'of 150 shown' in s[0] and '"item 140.txt" *selected' in o[0] and os.path.exists(F+'/Old/done 141.txt'),f'a long column shows what is in view and still finds the rest ({s[2]} ms, {o[2]} ms)',(s[0][-900:],o,p))
+finder({'key':'cmd+2'},{'key':'cmd+w'})
 subprocess.run(['pkill','-f','FlickTextEdit.app']);e.terminate();print(f'{bad} failed' if bad else 'all passed');sys.exit(bool(bad))

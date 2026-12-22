@@ -388,8 +388,10 @@ func snapshot(_ pid: pid_t, all: Bool = false, everyRow: Bool = false) -> Snapsh
         if inPanel && role == "Outline" && label == "sidebar" { return }
         if role == "Browser" {
             if let list = lists(element).last(where: { !((attr($0, kAXChildrenAttribute) as? [AXUIElement]) ?? []).isEmpty }) {
-                note("# folder contents (open a folder: set the name field to a full path instead)")
-                for child in ((attr(list, kAXChildrenAttribute) as? [AXUIElement]) ?? []).prefix(60) { walk(child, depth: depth + 1, cell: cell) }
+                let items = (attr(list, kAXChildrenAttribute) as? [AXUIElement]) ?? [], shown = items.count > 60 ? inView(items, of: list) : items
+                note("# folder contents" + (inPanel ? " (open a folder: set the name field to a full path instead)" : "") + (shown.count < items.count ? " \(shown.count) of \(items.count) shown: scroll for more, or name the one you want" : ""))
+                for child in shown.prefix(120) { walk(child, depth: depth + 1, cell: cell) }
+                snap.lists.append(items)
             }
             return
         }
@@ -1085,6 +1087,9 @@ func lookUp(_ id: Any?, _ pid: pid_t) throws -> Target {
     func at(_ line: String?) -> Target? { line.flatMap { l in l.firstIndex(of: " ").flatMap { latest[pid]?.targets[String(l[..<$0])] } } }
     func exact() -> Target? {
         let all = lines(), same = all.filter { $0.contains(quoted) }
+        // In Finder a name means the file, not a tab or the path along the bottom that says the same.
+        if NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.finder",
+           let file = same.last(where: { l in if ["TextField", "Image"].contains(where: { l.contains(" \($0)") }), case .element(let e)? = at(l) { return attr(e, kAXFilenameAttribute) != nil }; return false }) { return at(file) }
         // Something to be set is something that holds a value: a file called "Old", not the tab called "Old".
         if setting, let hit = at(same.first { l in holdsValue.contains((l.split(separator: " ").dropFirst().first.map(String.init) ?? "").components(separatedBy: "[")[0]) }) { return hit }
         if let hit = at(same.first(where: control) ?? same.first) { return hit }
@@ -1093,7 +1098,7 @@ func lookUp(_ id: Any?, _ pid: pid_t) throws -> Target {
             if found.count == 1 { return at(found[0]) }
         }
         // A row out of view may say exactly this.
-        for rows in latest[pid]?.lists ?? [] { if let row = likelyRow(key, in: rows) { return .element(row) } }
+        for rows in latest[pid]?.lists ?? [] { if let row = likelyRow(key, in: rows) { return .element(asFile(row)) } }
         return nil
     }
     func like() -> [String] { lines().filter { $0.lowercased().contains(low) } }
@@ -1113,7 +1118,7 @@ func lookUp(_ id: Any?, _ pid: pid_t) throws -> Target {
         if let spot = drawn(key, pid) { return spot }
         if coming, let hit = appears(within: 1) { return hit }
     }
-    for rows in latest[pid]?.lists ?? [] { if let row = findRow(key, in: rows) { return .element(row) } }
+    for rows in latest[pid]?.lists ?? [] { if let row = findRow(key, in: rows) { return .element(asFile(row)) } }
     // Something you can use, whose name contains it, before a text that does.
     let near = like()
     if let hit = at(near.first { control($0) && $0.components(separatedBy: " = \"")[0].lowercased().contains(low) } ?? near.first) { return hit }
@@ -1133,6 +1138,21 @@ func drawn(_ words: String, _ pid: pid_t) -> Target? {
     guard hits.count == 1, let spot = seen.targets[hits[0].id] else { return nil }
     actNotes.append("note: \"\(clip(words, 40))\" was found by reading the picture")
     return spot
+}
+
+/// The part of a long column that is scrolled into view, worked out from the height of one item, and what is chosen in it.
+func inView(_ items: [AXUIElement], of list: AXUIElement) -> [AXUIElement] {
+    let all = Array(items.prefix(60))
+    guard let port = attr(list, kAXParentAttribute).flatMap({ frame($0 as! AXUIElement) }), let a = frame(items[0]), let b = frame(items[1]), a.minX == b.minX, b.minY - a.minY > 4 else { return all }
+    let pitch = b.minY - a.minY, from = max(0, Int((port.minY - a.minY) / pitch)), to = min(items.count, Int(((port.maxY - a.minY) / pitch).rounded(.up)))
+    guard from < to else { return all }
+    let chosen = (attr(list, kAXSelectedChildrenAttribute) as? [AXUIElement]) ?? []
+    return Array(items[from..<to]) + chosen.filter { c in !items[from..<to].contains { CFEqual($0, c) } }
+}
+
+/// An item of a column stands for the file named in it.
+func asFile(_ item: AXUIElement) -> AXUIElement {
+    role(item) == "AXRow" ? item : children(item).first { attr($0, kAXFilenameAttribute) != nil } ?? item
 }
 
 /// How well a row says this. 2: a cell says exactly this. 1: one contains it.
@@ -1334,9 +1354,26 @@ func bringToFront(_ app: NSRunningApplication) {
     while !isFront(app.processIdentifier) && Date() < stop { Thread.sleep(forTimeInterval: 0.01) }
 }
 
-/// A Finder file icon: Finder ignores AX selection and background clicks, but its type-to-select works in
-/// the background, so focus the icon's list and type the file's name.
+/// A file in Finder's icon or column view is chosen through the list around it, with nothing pressed.
+func selectInList(_ e: AXUIElement) -> Bool {
+    guard attr(e, kAXFilenameAttribute) != nil, let item = attr(e, kAXParentAttribute).map({ $0 as! AXUIElement }) else { return false }
+    var list: AXUIElement? = item
+    for _ in 0..<4 {
+        list = list.flatMap { attr($0, kAXParentAttribute) }.map { $0 as! AXUIElement }
+        var settable = DarwinBoolean(false)
+        guard let l = list else { return false }
+        guard AXUIElementIsAttributeSettable(l, kAXSelectedChildrenAttribute as CFString, &settable) == .success, settable.boolValue else { continue }
+        AXUIElementSetAttributeValue(l, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        // It can answer with an error and do it all the same, so ask the file.
+        AXUIElementSetAttributeValue(l, kAXSelectedChildrenAttribute as CFString, [item] as CFArray)
+        return settled(within: 0.4) { (attr(e, kAXSelectedAttribute) as? Bool) == true && ((attr(l, kAXSelectedChildrenAttribute) as? [AXUIElement])?.count ?? 1) == 1 }
+    }
+    return false
+}
+
+/// Otherwise type its name: Finder's type-to-select works in the background, where it ignores clicks.
 func selectFileItem(_ e: AXUIElement, _ pid: pid_t) -> Bool {
+    if selectInList(e) { return true }
     guard attr(e, kAXURLAttribute) != nil, let name = attr(e, kAXTitleAttribute) as? String ?? attr(e, kAXFilenameAttribute) as? String, !name.isEmpty else { return false }
     // The icons sit in a section, and only the list around that takes the keyboard.
     func takesKeys(_ e: AXUIElement) -> Bool {
@@ -1737,7 +1774,7 @@ func runStep(_ step: [String: Any], _ app: NSRunningApplication) throws {
             // stays as it was: there a click selects the row.
             if !pressed && textRoles.contains(role(e)),
                AXUIElementSetAttributeValue(e, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success {
-                if !settled(within: 0.15, { (attr(e, kAXFocusedAttribute) as? Bool) == true }) { _ = selectRow(e) }
+                if !settled(within: 0.15, { (attr(e, kAXFocusedAttribute) as? Bool) == true }) { _ = selectRow(e) || selectInList(e) }
                 return
             }
             if !pressed && (opens || !selectRow(e)) && (opens || !selectFileItem(e, pid)) && (opens || !selectChild(e)) {
