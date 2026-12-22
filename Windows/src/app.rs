@@ -1460,7 +1460,7 @@ impl App {
         if let Err(e) = r {
             log(&format!("draw pill: {e}"));
         }
-        self.pill.hits = hits;
+        self.pill.set_hits(hits);
         if self.pill.shown && (w, h) != old {
             // A cursor crossing into another display should never pull the pill along.
             let wa = unsafe {
@@ -1672,7 +1672,7 @@ impl App {
             surface(&p, &theme, margin as f32, sw, sh, radius);
             composer::composer(&p, &look, margin as f32, margin as f32, &mut hits, &mut field);
         });
-        self.comp.hits = hits;
+        self.comp.set_hits(hits);
         self.dump_hits();
         self.field = field;
         // Keep the caret in view when there are more than four lines.

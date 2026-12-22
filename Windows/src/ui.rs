@@ -60,6 +60,7 @@ pub struct Win {
     pub shown: bool,
     pub tip: HWND,
     tip_text: Vec<u16>,
+    tip_now: String,
     pub hide_at: u64,
 }
 
@@ -70,7 +71,7 @@ impl Win {
             CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, None, WINDOW_STYLE(TTS_NOPREFIX | TTS_ALWAYSTIP), CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, Some(hwnd), None, None, None)
                 .unwrap_or_default()
         };
-        let mut w = Win { hwnd, layer, hits: vec![], hover: None, pressed: None, focus: None, keyboard: false, shown: false, tip, tip_text: wide(""), hide_at: 0 };
+        let mut w = Win { hwnd, layer, hits: vec![], hover: None, pressed: None, focus: None, keyboard: false, shown: false, tip, tip_text: wide(""), tip_now: String::new(), hide_at: 0 };
         w.add_tool();
         w
     }
@@ -110,12 +111,32 @@ impl Win {
     pub fn track(&mut self, x: f32, y: f32) -> bool {
         let now = self.at(x, y).filter(|h| h.enabled).map(|h| (h.act, h.tip.clone()));
         let act = now.as_ref().map(|n| n.0);
-        if act == self.hover {
+        let text = now.map(|n| n.1).unwrap_or_default();
+        if act == self.hover && text == self.tip_now {
             return false;
         }
         self.hover = act;
         self.keyboard = false;
-        let text = now.map(|n| n.1).unwrap_or_default();
+        self.set_tip(text);
+        true
+    }
+
+    /// Takes a new layout. Buttons can change under a pointer that isn't moving, so the hint
+    /// follows the button it belongs to and goes away with it.
+    pub fn set_hits(&mut self, hits: Vec<Hit>) {
+        self.hits = hits;
+        let Some(act) = self.hover else { return };
+        let tip = self.hits.iter().find(|h| h.enabled && h.act == act).map(|h| h.tip.clone());
+        if tip.is_none() {
+            self.hover = None;
+        }
+        let tip = tip.unwrap_or_default();
+        if tip != self.tip_now {
+            self.set_tip(tip);
+        }
+    }
+
+    fn set_tip(&mut self, text: String) {
         self.tip_text = wide(&text);
         let mut t = self.tool();
         unsafe {
@@ -127,7 +148,7 @@ impl Win {
                 SendMessageW(self.tip, TTM_ACTIVATE, Some(WPARAM(1)), None);
             }
         }
-        true
+        self.tip_now = text;
     }
 
     pub fn focused(&self) -> Option<Act> {
