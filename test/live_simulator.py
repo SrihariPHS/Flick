@@ -50,7 +50,7 @@ def run():
     root=Path(__file__).resolve().parents[1]
     with tempfile.TemporaryDirectory() as name:
         work=Path(name)
-        for f in ['agent.py','foreground.py','bridge.py','ink.py','outcomes.py']:
+        for f in ['agent.py','live.py','claude_lane.py','foreground.py','bridge.py','ink.py','outcomes.py']:
             shutil.copy(root/f,work/f)
         for file,source in [('cu','#!'+sys.executable+'\n'+Path(__file__).read_text()),
                             ('Foreground','#!/bin/sh\necho 1/2\n')]:
