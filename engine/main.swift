@@ -102,12 +102,16 @@ func identity(_ key: String) -> String {
     for state in [" (off-screen)", " (disabled)", " *selected", " *focused"] { k = k.replacingOccurrences(of: state, with: "") }
     if let r = k.range(of: #" \(selected \d+ chars\)"#, options: .regularExpression) { k.removeSubrange(r) }
     let role = k.prefix { $0 != " " && $0 != "[" }
-    guard stateful.contains(String(role)), let value = k.range(of: " = \"") else { return k }
-    k.removeSubrange(value.lowerBound...)
+    guard stateful.contains(String(role)) else { return k }
+    if let value = k.range(of: " = \"") { k.removeSubrange(value.lowerBound...) }
+    // "Count 3" is the same stepper as "Count 0".
+    if counting.contains(String(role)), let n = k.range(of: #"[\s:(]*-?\d[\d.,]*\s?[^\s"]{0,3}"$"#, options: .regularExpression) { k.replaceSubrange(n, with: "\"") }
     return k
 }
 let stateful: Set<String> = ["TextField", "TextArea", "SearchField", "ComboBox", "PopUpButton", "MenuButton", "CheckBox", "RadioButton", "Switch",
                              "Slider", "Incrementor", "Stepper", "DisclosureTriangle", "Button", "DateField", "TimeField"]
+let counting: Set<String> = ["Slider", "Incrementor", "Stepper"]
+let arrowNames = ["IncrementArrow": "increment", "DecrementArrow": "decrement"]
 var nextId: [pid_t: Int] = [:]
 
 let skipRoles: Set<String> = ["ScrollBar", "ValueIndicator", "MenuBar", "Splitter", "GrowArea", "Ruler", "RulerMarker"]
@@ -251,6 +255,25 @@ final class Reader {
     }
 }
 
+func area(_ value: AnyObject) -> CGRect? {
+    var r = CGRect.zero
+    guard CFGetTypeID(value) == AXValueGetTypeID(), AXValueGetValue(value as! AXValue, .cgRect, &r), r.width > 0, r.height > 0 else { return nil }
+    return r
+}
+
+/// Controls that often come without a name of their own, next to a text that says what they are.
+let captioned: Set<String> = ["PopUpButton", "MenuButton", "ComboBox", "Slider", "Incrementor", "Stepper", "DateField", "TimeField", "ColorWell", "TextField", "TextArea"]
+
+/// The text beside a control, or right above it, as its name. A number at the end is what the control is set to.
+func caption(_ words: String, _ at: CGRect, for role: String, _ box: CGRect) -> String {
+    let beside = at.midY > box.minY - 4 && at.midY < box.maxY + 4 && at.maxX <= box.minX + 4 && box.minX - at.maxX < 160
+    let above = at.maxY <= box.minY + 4 && box.minY - at.maxY < 14 && abs(at.minX - box.minX) < 24
+    guard beside || above, words.count <= 40 else { return "" }
+    var name = words.trimmingCharacters(in: CharacterSet(charactersIn: ":： "))
+    if counting.contains(role), let r = name.range(of: #"[\s:(]*-?\d[\d.,]*\s?\S{0,3}$"#, options: .regularExpression) { name.removeSubrange(r) }
+    return name
+}
+
 func snapshot(_ pid: pid_t, all: Bool = false, everyRow: Bool = false) -> Snapshot {
     let snap = Snapshot()
     let app = AXUIElementCreateApplication(pid)
@@ -270,6 +293,7 @@ func snapshot(_ pid: pid_t, all: Bool = false, everyRow: Bool = false) -> Snapsh
     let reader = Reader(everyRow: everyRow || all, deadline: deadline)
     var visited = 0
     var lastLabel = ""
+    var lastText: (words: String, at: CGRect)?   // the text just before, if nothing has come in between
     var inPanel = false   // walking an open/save panel
     let previous = lastIds[pid] ?? [:]
     let focusedElement = attr(app, kAXFocusedUIElementAttribute)
@@ -315,6 +339,14 @@ func snapshot(_ pid: pid_t, all: Bool = false, everyRow: Bool = false) -> Snapsh
         var label = [text(v[2]), text(v[3]), text(v[5])].first { !$0.isEmpty } ?? ""
         // An unlabelled field right after "Save As:"-style text is that text's field.
         if label.isEmpty, fieldRoles.contains(role), lastLabel.hasSuffix(":") { label = lastLabel }
+        if label.isEmpty { label = arrowNames[subrole] ?? "" }
+        if label.isEmpty, cell.isEmpty, captioned.contains(role) {
+            if let title = attr(element, kAXTitleUIElementAttribute), CFGetTypeID(title) == AXUIElementGetTypeID() {
+                let t = title as! AXUIElement
+                label = [attr(t, kAXValueAttribute) as? String, attr(t, kAXTitleAttribute) as? String].compactMap { $0 }.first { !$0.isEmpty && $0.count <= 80 } ?? ""
+            }
+            if label.isEmpty, let near = lastText, let box = area(v[12]) { label = caption(near.words, near.at, for: role, box) }
+        }
         var value = text(v[4])
         if value == label { value = "" }
         let children = (v[8] as? [AXUIElement]) ?? []
@@ -342,12 +374,10 @@ func snapshot(_ pid: pid_t, all: Bool = false, everyRow: Bool = false) -> Snapsh
             }
             if (v[11] as? Bool) == true { key += " *selected" }
             if (v[7] as? Bool) == false { key += " (disabled)" }
-            if !view.isNull, let fv = v[12] as AnyObject?, CFGetTypeID(fv) == AXValueGetTypeID() {
-                var r = CGRect.zero
-                if AXValueGetValue(fv as! AXValue, .cgRect, &r), r.width > 0, r.height > 0, !r.intersects(view) { key += " (off-screen)" }
-            }
+            if !view.isNull, let r = area(v[12]), !r.intersects(view) { key += " (off-screen)" }
             emit(key, .element(element))
             lastLabel = label.isEmpty ? value : label
+            lastText = role == "StaticText" && cell.isEmpty ? area(v[12]).map { (lastLabel, $0) } : nil
         }
         // File panels: the sidebar and parent columns are noise; show only the open folder's items.
         if inPanel && role == "Outline" && label == "sidebar" { return }
@@ -376,10 +406,7 @@ func snapshot(_ pid: pid_t, all: Bool = false, everyRow: Bool = false) -> Snapsh
                         if focusedElement.map({ CFEqual($0, c) }) == true { key += " *focused" }
                         if (v[11] as? Bool) == true { key += " *selected" }
                         if (v[7] as? Bool) == false { key += " (disabled)" }
-                        if !view.isNull, CFGetTypeID(v[12]) == AXValueGetTypeID() {
-                            var r = CGRect.zero
-                            if AXValueGetValue(v[12] as! AXValue, .cgRect, &r), r.width > 0, r.height > 0, !r.intersects(view) { key += " (off-screen)" }
-                        }
+                        if !view.isNull, let r = area(v[12]), !r.intersects(view) { key += " (off-screen)" }
                         emit(key, .element(c)); lastLabel = words
                         continue
                     }
@@ -1003,7 +1030,9 @@ func target(_ id: Any?, _ pid: pid_t) throws -> Target {
         let exact = candidates.first(where: control) ?? candidates.first ?? renamed()
         // Before settling for a line that only contains it: a row further down may say exactly this.
         if exact == nil { for rows in snap.lists { if let row = findRow(key, in: rows) { return .element(row) } } }
-        let hit = exact ?? snap.lines.first { $0.lowercased().contains(key.lowercased()) && !$0.hasPrefix("#") }
+        // Something you can use, whose name contains it, before a text that does.
+        let partly = snap.lines.filter { $0.lowercased().contains(key.lowercased()) && !$0.hasPrefix("#") }
+        let hit = exact ?? partly.first { control($0) && $0.components(separatedBy: " = \"")[0].lowercased().contains(key.lowercased()) } ?? partly.first
         if let hit, let sp = hit.firstIndex(of: " "), let t = snap.targets[String(hit[..<sp])] { return t }
         throw CUError("nothing labelled \"\(key)\": call state")
     }
@@ -1508,6 +1537,7 @@ func runStep(_ step: [String: Any], _ app: NSRunningApplication) throws {
         case "AXPopUpButton", "AXMenuButton": return try choose(e, "\(given)", pid)
         case "AXCheckBox", "AXRadioButton": return try setSwitch(e, given)
         case "AXSlider", "AXIncrementor", "AXStepper": return try setNumber(e, given, pid)
+        case "AXStaticText": throw CUError("that is only a text: set the control next to it")
         default: break
         }
         let v: CFTypeRef = (step["value"] as? NSNumber) ?? ((step["value"] as? String ?? "") as CFString)
