@@ -76,6 +76,8 @@ import AppKit
         let flock=controller.flock,pill=controller.pill,first=controller.a
         first.ready=true;first.input=Pipe();controller.follow(first)
         controller.placeActivity(reset:true);pill.orderFrontRegardless();first.pillVisible=true;pump(0.6)
+        first.inline=true;flock.near=true;pump(0.5);save([picture()],"0-type")
+        first.inline=false;flock.near=false;pump(0.3)
         let slot=pill.slot
         print("Adding")
         first.conversation=true;first.listening=true;first.question="Rename my invoices";first.level=0.6;first.callStarted=Date()-134;first.busy=true;pump(0.5)
@@ -96,7 +98,19 @@ import AppKit
         first.accessMessage="Allow Flick to press Send?";pump(0.4);save([picture()],"4-needs-you");first.accessMessage=""
         first.busy=true;first.outcome="";first.answer="";first.hush();first.unread=false
         print("Switching")
-        film("5-back"){controller.turn(to:first)}
+        // Route a down/up pair through the real compact call's hit area without moving the system pointer.
+        film("5-back"){
+            let point=NSPoint(x:Pill.margin+26,y:pill.frame.height-Pill.margin-Pill.row/2)
+            guard let view=pill.contentView,let handle=view.hitTest(view.convert(point,from:nil)) as? PillHandle.Handle else {
+                check(false,"the side call mark is clickable");controller.turn(to:first);return
+            }
+            for kind in [NSEvent.EventType.leftMouseDown,.leftMouseUp] {
+                guard let event=NSEvent.mouseEvent(with:kind,location:point,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:pill.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1) else {continue}
+                if kind == .leftMouseDown {handle.mouseDown(with:event)} else {handle.mouseUp(with:event)}
+            }
+            check(controller.a===first,"one click on the compact mark switches calls")
+            if controller.a !== first {controller.turn(to:first)}
+        }
         check(controller.a===first && !first.muted && !first.parked,"going back to a Flick unmutes it")
         check(second.parked && second.muted && second.conversation,"and mutes the one you left")
         check(abs(pill.slot.maxX-slot.maxX)<1,"without moving the row")

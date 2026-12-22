@@ -425,7 +425,7 @@ struct Activity:View {
         HStack(alignment:.bottom,spacing:4){
             Button {PillMenu.attach(a)} label:{
                 ZStack {
-                    Image(systemName:"plus").font(.system(size:15,weight:.semibold)).opacity(confirming ? 0:1)
+                    Image(systemName:"paperclip").font(.system(size:15,weight:.semibold)).opacity(confirming ? 0:1)
                     Image(systemName:a.pillMark).font(.system(size:16,weight:.semibold)).foregroundStyle(a.outcome=="stopped" ? Color.secondary:signal).opacity(confirming ? 1:0)
                 }
             }.buttonStyle(PillKey()).disabled(a.pending).help("Add a file, screenshot or selection").accessibilityLabel("Add to request")

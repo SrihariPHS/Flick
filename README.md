@@ -28,7 +28,9 @@ Flick is a small voice and text companion for controlling your Mac. Start a call
 
 - While a task runs the pill says **Working…** and keeps its size. Pause and Stop sit beside it. Click the words to add to the task.
 - The pill stays until you dismiss it. **Esc** or **×** closes the typing row over a task or a call, and hides the pill at rest. Your draft is kept.
-- **＋** adds a file, a screenshot, selected text, the clipboard or the current app, or runs the request in the background.
+- The **paperclip** adds files, screenshots, selected text, clipboard contents or the current app. Its menu also offers background work.
+- Click **＋** beside the pill or press **⌥⌘.** to open another Flick. Up to five can share the row. Click a compact pill’s coloured mark to switch back. Calls mute when you leave them and resume when you return, unless you muted them yourself. The red button ends that call without stopping its task.
+- Ask “Show me where” or “Explain this screen” for numbered notes. Click a highlighted target to clear its note, or say “Clear annotations” to dismiss them all.
 - Right-click the pill for new chat, recent requests, steps, call options, its position, Settings and Hide.
 - Drag the pill by its words or its top edge. Double-click the top edge to put it back.
 
