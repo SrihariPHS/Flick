@@ -9,12 +9,12 @@ For Windows x64, paste this into PowerShell. The script checks the downloaded ex
 the release SHA-256 before launching setup and checks the installed copy again.
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-5/Windows/Install.ps1)))
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-6/Windows/Install.ps1)))
 ```
 
 You can also install from the release.
 
-1. Download the [x64 app](https://github.com/SrihariPHS/Flick/releases/download/windows-native-5/Flick-Windows-x64.exe).
+1. Download the [x64 app](https://github.com/SrihariPHS/Flick/releases/download/windows-native-6/Flick-Windows-x64.exe).
 2. Run it. Flick installs for you only, in `%LOCALAPPDATA%\Programs\Flick`, with no
    administrator rights. It adds a Start menu entry, an entry in Settings → Apps →
    Installed apps, and a start at sign-in (you can turn that off in Flick's menu).
@@ -55,7 +55,7 @@ Optional on x64. Run this in PowerShell, then open **Settings → Voice → Lear
 and speak for seven seconds. Use **Forget** there to delete your profile.
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-5/Windows/VoicePack.ps1)))
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-6/Windows/VoicePack.ps1)))
 ```
 
 This downloads a pinned sherpa-onnx runtime and CAMPPlus model. The speaker profile

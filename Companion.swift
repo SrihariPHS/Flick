@@ -148,7 +148,7 @@ extension Agent {
     }
     func pauseWork(){
         guard busy else{return}
-        voiceBacklog=[];checkpoint=String((question+updates).prefix(5000));paused=true;hush()
+        voiceBacklog=[];shelf="";checkpoint=String((question+updates).prefix(5000));paused=true;hush()
         if remember && !privateMode && !sensitive(checkpoint) {
             book.checkpoint=checkpoint;book.target=focus;saveBook()
         }
@@ -487,7 +487,7 @@ extension Agent {
         case .quiet:return
         case .silence,.audible:showReply("Replies are text only.");return
         case .repeatReply:showReply(answer);return
-        case .status:showReply(paused ? "Paused" : busy ? status : answer.isEmpty ? "Ready":answer);return
+        case .status:showReply(paused ? phase : busy ? status : answer.isEmpty ? "Ready":answer);return
         case .collect:clearCallContext();if !waitingPhrase.isEmpty {held += " "+waitingPhrase};mode="Listen only";cancelPhrase();return
         case .dictate:startTyping(cmd);return
         case .discard:held="";mode="Talk";cancelPhrase();return

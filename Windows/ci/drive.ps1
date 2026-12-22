@@ -344,16 +344,18 @@ $code = Run-Exe $Exe @('--quiet') $quietNoLaunch
 Check ($code -eq 0 -and (Get-FileHash $installed).Hash -eq (Get-FileHash $Exe).Hash) 'a good update replaces the program'
 Check (-not (Test-Path "$installed.old")) 'a good update removes the backup'
 
-# The ARM image raises an interactive WSL upgrade prompt during desktop startup.
-# Allow its 60-second timeout to elapse before sending any test keystrokes.
+# The hosted ARM image keeps opening a "WSL must be updated" console over the desktop, at login
+# and again minutes later. Start a program that exits at once in its place, then close any open one.
 if ($Exe.EndsWith('arm64.exe')) {
-    # Hosted ARM images can open a second WSL update console after login.
-    # Give it time to appear and time out before testing foreground input.
-    Start-Sleep -Seconds 155
-    $deadline = (Get-Date).AddSeconds(90)
-    while ((Get-Date) -lt $deadline -and (Get-Process -Name wsl -ErrorAction SilentlyContinue)) {
-        Start-Sleep -Seconds 3
+    $wsl = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\wsl.exe'
+    New-Item -Path $wsl -Force | Out-Null
+    Set-ItemProperty -Path $wsl -Name Debugger -Value "$env:SystemRoot\System32\systray.exe"
+    foreach ($p in Get-CimInstance Win32_Process -Filter "Name = 'wsl.exe'") {
+        $from = Get-Process -Id $p.ParentProcessId -ErrorAction SilentlyContinue
+        $results.Add("INFO closed a WSL prompt started by $($from.ProcessName)")
+        Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
     }
+    Start-Sleep -Seconds 2
     (New-Object -ComObject Shell.Application).MinimizeAll()
     Start-Sleep -Seconds 1
 }

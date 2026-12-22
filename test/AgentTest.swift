@@ -674,7 +674,7 @@ import SwiftUI
   do {
     // A spent allowance pauses the work. Attempts that fail after it never replace it.
     let x=Agent();x.conversation=true;x.question="Plan the trip in Notes";x.updates="\nCorrection: leave earlier";x.failed=true;x.answer="Out of credits. I saved this request."
-    x.shelve();precondition(x.paused && !x.failed && x.outcome=="paused" && x.checkpoint=="Plan the trip in Notes\nCorrection: leave earlier" && x.replyText==x.answer)
+    x.shelve();precondition(x.paused && !x.failed && x.outcome=="paused" && x.checkpoint=="Plan the trip in Notes\nCorrection: leave earlier" && x.replyText==x.answer && x.phase=="Paused · usage limit")
     x.paused=false;x.checkpoint="";x.question="Open the map";x.updates="";x.shelve();precondition(x.checkpoint.hasPrefix("Plan the trip"))
     x.clearCheckpoint();x.question="Open the map";x.shelve();precondition(x.checkpoint=="Open the map");x.clearCheckpoint()
     // Words said to someone else leave no reply, no result and no trace in the conversation.

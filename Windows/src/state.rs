@@ -97,6 +97,11 @@ impl State {
         !self.quick && self.ready && !self.pending && (!self.busy || self.steerable) && !self.draft.trim().is_empty()
     }
 
+    /// Paused by the provider, not by the person.
+    fn spent(&self) -> bool {
+        self.paused && !self.shelf.is_empty()
+    }
+
     pub fn task_phase(&self) -> String {
         if self.access.is_some() {
             return "Needs approval".into();
@@ -143,7 +148,7 @@ impl State {
             return if a.unasked { "You didn't ask for this step".into() } else { "Review the request".into() };
         }
         if self.paused {
-            return "Resume when ready".into();
+            return if self.spent() { "Usage limit reached" } else { "Resume when ready" }.into();
         }
         if self.busy || self.quick {
             if self.waiting_for_progress {
@@ -201,7 +206,7 @@ impl State {
             return "Hearing you…".into();
         }
         if self.paused {
-            return if self.draft.is_empty() { "Paused".into() } else { "Paused · draft ready".into() };
+            return if !self.draft.is_empty() { "Paused · draft ready" } else if self.spent() { "Paused · usage limit" } else { "Paused" }.into();
         }
         if self.call && !self.draft.is_empty() && !self.busy {
             return "Review draft".into();
@@ -356,6 +361,11 @@ mod tests {
         s.outcome = "reported".into();
         assert_eq!(s.phase(), "Check result");
         assert_eq!(s.task_detail(), "Open Flick for details");
+        s.paused = true;
+        assert_eq!(s.phase(), "Paused");
+        s.shelf = "Plan the trip".into();
+        assert_eq!(s.phase(), "Paused · usage limit");
+        assert_eq!(s.task_detail(), "Usage limit reached");
     }
 
     #[test]

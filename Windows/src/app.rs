@@ -461,6 +461,7 @@ impl App {
                 if self.pausing {
                     self.pausing = false;
                     st.paused = true;
+                    st.shelf.clear();
                     st.outcome = "paused".into();
                     st.answer = "Paused. Resume will check the current state before continuing.".into();
                 } else if outcome == "ignored" {

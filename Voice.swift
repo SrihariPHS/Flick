@@ -3,6 +3,8 @@ import AVFoundation
 
 extension Agent {
     static let noSignal="No audio yet · check input"
+    /// Paused by the provider, not by the person.
+    var spent:Bool {paused && !shelf.isEmpty}
     var taskPhase:String {
         if !accessMessage.isEmpty {return "Needs approval"}
         if paused {return "Task paused"}
@@ -25,7 +27,7 @@ extension Agent {
     }
     var taskDetail:String {
         if !accessMessage.isEmpty {return "Review the request"}
-        if paused {return "Resume when ready"}
+        if paused {return spent ? "Usage limit reached":"Resume when ready"}
         if busy || quickRunning {
             if waitingForProgress {return status.isEmpty ? "No update for 10s+":status}
             if !micWarning.isEmpty {return micWarning}
@@ -52,7 +54,7 @@ extension Agent {
         if let field=liveField {return "Typing in "+field.name}
         if hearing {return "Hearing you…"}
         if watchNotice && !busy {return "File changed"}
-        if paused {return draft.isEmpty ? "Paused":"Paused · draft ready"}
+        if paused {return !draft.isEmpty ? "Paused · draft ready":spent ? "Paused · usage limit":"Paused"}
         if conversation && !draft.isEmpty && !busy {return "Review draft"}
         if mode != "Talk" && !muted {return mode}
         if !waitingPhrase.isEmpty {return "Go on…"}
