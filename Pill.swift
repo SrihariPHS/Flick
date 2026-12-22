@@ -625,6 +625,7 @@ extension Controller {
         }
         guard a.canSubmit else{return}
         a.folded=false
+        a.hint="" // it was about the words being written
         a.submit()
         // An addition to a running task keeps its row until the task has taken it.
         if !a.pending && a.draft.isEmpty {closeInline()}

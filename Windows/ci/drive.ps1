@@ -465,6 +465,7 @@ Check (Press 'settings' 'NewRoutine') 'start a named shortcut'
 [In]::Chord([uint16[]]@(0x0D))
 Start-Sleep -Milliseconds 500
 Check ((Get-Content $settingsFile -Raw | ConvertFrom-Json).routines[0].apps.Count -eq 2) 'shortcut saves two launch steps without running them'
+Check ($null -eq (Hit 'pill' 'ClearHint' 1)) 'the example goes once the shortcut is saved'
 Check (Settings-Box 4) 'inspect saved entries'
 Shot '01f-saved'
 Check (Press 'settings' 'Back') 'close settings'

@@ -580,6 +580,8 @@ impl App {
         if self.st.pending || (text.is_empty() && self.context.is_empty()) {
             return;
         }
+        // A hint was about the words being written, and they are on their way.
+        self.st.hint.clear();
         if text.is_empty() {
             text = "What does the attached text say?".into();
         }
