@@ -9,15 +9,15 @@ extension Agent {
         startListening()
         Timer.scheduledTimer(withTimeInterval:0.25,repeats:true){_ in
             if Date().timeIntervalSince(self.callStarted)>45 {exit(3)}
-            guard self.listening else{return}
+            guard self.listening,let device=self.engine else{return}
             if self.roomStart == .distantPast {
                 self.roomStart=Date()
-                print("READY processed",self.engine.inputNode.isVoiceProcessingEnabled)
+                print("READY processed",device.inputNode.isVoiceProcessingEnabled)
                 fflush(stdout)
             }
             if Date().timeIntervalSince(self.roomStart)>32 {
                 print("END buffers",self.bufferCount,"restarts",self.reconnects)
-                self.engine.stop();exit(0)
+                device.stop();exit(0)
             }
         }
     }
@@ -96,11 +96,12 @@ extension Agent {
                 return
             }
             if fixture != nil && (!self.testDecoded || !self.replyText.isEmpty) {return}
-            print("phase",phase,"seconds",Date().timeIntervalSince(phaseStart),"decoded",self.testDecoded,"buffers",self.bufferCount,"signal",self.maximumLevel>0,"AEC",self.engine.inputNode.isVoiceProcessingEnabled,"minimalDucking",self.engine.inputNode.voiceProcessingOtherAudioDuckingConfiguration.duckingLevel == .min,"restarts",self.reconnects)
+            guard let device=self.engine else{return}
+            print("phase",phase,"seconds",Date().timeIntervalSince(phaseStart),"decoded",self.testDecoded,"buffers",self.bufferCount,"signal",self.maximumLevel>0,"AEC",device.inputNode.isVoiceProcessingEnabled,"minimalDucking",device.inputNode.voiceProcessingOtherAudioDuckingConfiguration.duckingLevel == .min,"restarts",self.reconnects)
             baseline=self.bufferCount;injected=false;phaseStart=Date();self.maximumLevel=0
             if phase==0 {
                 self.testDecoded=false
-                self.engine.stop();phase=1;return
+                device.stop();phase=1;return
             }
             if phase==1 {
                 guard self.reconnects==1 else{exit(4)}

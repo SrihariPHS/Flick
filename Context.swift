@@ -75,8 +75,11 @@ extension Agent {
     func moveBehind(){
         guard busy,!backgroundTurn,let input else{return}
         let data=Data("{\"backgroundNow\":true}\n".utf8)
-        do {try pipe.sync {try input.fileHandleForWriting.write(contentsOf:data)}}
-        catch {hint="Couldn’t move this task to the background."}
+        let ticket=generation
+        pipe.async {
+            do {try input.fileHandleForWriting.write(contentsOf:data)}
+            catch {DispatchQueue.main.async {if self.generation==ticket {self.hint="Couldn’t move this task to the background."}}}
+        }
     }
     func submit(spokenSend:Bool=false){
         if busy && !hasContext && Quick.moveBehind(draft) {draft="";moveBehind();return}
@@ -90,16 +93,18 @@ extension Agent {
         if !busy {send(spokenSend:spokenSend && ownWords==draft);return}
         // The bridge stops the old plan and does the newest words first, so a
         // request about another app needs no restart.
-        let obj:[String:Any]=["steer":true,"authority":ownWords,"points":points,"applications":Quick.aliases(in:draft),"background":backgroundTurn || Quick.backgroundRequested(draft),"focus":visibleFront?.localizedName ?? focus,"voice":conversation,"text":requestText,"image":imageURL?.path ?? ""]
-        do {
-            pending=true;hint="Adding context…"
-            let bytes=try JSONSerialization.data(withJSONObject:obj)+Data([10])
-            let writer=input?.fileHandleForWriting
-            pipe.async {
-                do {try writer?.write(contentsOf:bytes)}
-                catch {DispatchQueue.main.async {self.pending=false;self.hint="Couldn’t send. Your draft is still here."}}
-            }
-        } catch {pending=false;hint="Couldn’t send. Your draft is still here."}
+        let obj:[String:Any]=["steer":true,"authority":ownWords,"points":points,"applications":[String:String](),"background":backgroundTurn || Quick.backgroundRequested(draft),"focus":visibleFront?.localizedName ?? focus,"voice":conversation,"text":requestText,"image":imageURL?.path ?? ""]
+        pending=true;hint="Adding context…"
+        let channel=input,text=draft,ticket=generation
+        pipe.async {
+            do {
+                var payload=obj
+                payload["applications"]=Quick.aliases(in:text)
+                try channel?.fileHandleForWriting.write(contentsOf:JSONSerialization.data(withJSONObject:payload)+Data([10]))
+            } catch {DispatchQueue.main.async {
+                if self.generation==ticket {self.pending=false;self.hint="Couldn’t send. Your draft is still here."}
+            }}
+        }
     }
     /// The app the user is looking at. After its last window closes an app can
     /// keep the menu bar while another app's window fills the screen.

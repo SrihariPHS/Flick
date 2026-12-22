@@ -152,8 +152,14 @@ extension Agent {
         newRecording();audioWatch.stop()
         releaseSpeech?.cancel();releaseSpeech=nil
         captureStarted=false;speechReady=false
-        if tapInstalled {engine.stop();engine.inputNode.removeTap(onBus:0);tapInstalled=false}
-        engine=AVAudioEngine()
+        openingMic?.cancel();openingMic=nil
+        tapInstalled=false
+        Agent.audioHardware.async {
+            if let previous=self.hardwareEngine {
+                previous.stop();previous.inputNode.removeTap(onBus:0)
+                self.hardwareEngine=nil
+            }
+        }
         micWarning="";caption=""
         listening=false;preparing=false;level=0
         if hearing {hearing=false;tellHearing(false)}
@@ -194,7 +200,7 @@ extension Agent {
         startListening()
     }
     func startListening(){
-        guard !tapInstalled else{return}
+        guard !tapInstalled,openingMic==nil else{return}
         releaseSpeech?.cancel();releaseSpeech=nil
         captureStarted=false;speechReady=false;signalSeen=false
         preparing=true;newRecording()
@@ -281,76 +287,93 @@ extension Agent {
         }}
     }
     func updateMicReadiness(){
-        if captureStarted && (speechReady || micTest) {
+        if tapInstalled && captureStarted && (speechReady || micTest) {
             preparing=false;listening=true
         }
     }
     func openMic(_ id:Int){
-        let node=engine.inputNode
         let echoCancellation = !fallbackInput && (videoMode || conversation || training != nil)
-        // Beta. The system's own voice processing takes this Mac's sound out of the microphone.
-        if node.isVoiceProcessingEnabled != echoCancellation {
-            do {try node.setVoiceProcessingEnabled(echoCancellation)}
-            catch {if videoMode {hint="Couldn’t ignore videos with this microphone. The call still works."}}
-        }
-        let cleaned=node.isVoiceProcessingEnabled
-        if cleaned {
-            node.isVoiceProcessingAGCEnabled=false
-            node.voiceProcessingOtherAudioDuckingConfiguration=AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking:false,duckingLevel:.min)
-        }
-        lastBuffer=Date();lastSignal=Date();micWarning=""
-        let output=node.outputFormat(forBus:0)
-        let format=cleaned ? output:MicStreamer.tapFormat(hardware:node.inputFormat(forBus:0),node:output)
-        guard format.sampleRate>0,format.channelCount>0 else {recoverAudio(id,"No microphone available");return}
-        node.installTap(onBus:0,bufferSize:768,format:format){[weak self] audio,_ in
-            guard let self,let source=audio.floatChannelData, audio.frameLength>0,
-                  // Cleaned audio can arrive with extra channels. The first one holds the voice.
-                  let shape=cleaned ? AVAudioFormat(standardFormatWithSampleRate:format.sampleRate,channels:1):format,
-                  let copy=AVAudioPCMBuffer(pcmFormat:shape,frameCapacity:audio.frameLength),
-                  let target=copy.floatChannelData else{return}
-            copy.frameLength=audio.frameLength
-            for ch in 0..<Int(shape.channelCount){memcpy(target[ch],source[ch],Int(audio.frameLength)*4)}
-            // Timestamp capture before decoding. A busy recognizer must never
-            // make a healthy input device appear disconnected.
-            let arrived=ProcessInfo.processInfo.systemUptime
+        let video=videoMode
+        let work=DispatchWorkItem { [weak self] in
+            guard let self else{return}
+            let device=AVAudioEngine()
+            let node=device.inputNode
+            // Beta. The system's own voice processing takes this Mac's sound out of the microphone.
+            if node.isVoiceProcessingEnabled != echoCancellation {
+                do {try node.setVoiceProcessingEnabled(echoCancellation)}
+                catch {if video {DispatchQueue.main.async {if self.recording==id {self.hint="Couldn’t ignore videos with this microphone. The call still works."}}}}
+            }
+            let cleaned=node.isVoiceProcessingEnabled
+            if cleaned {
+                node.isVoiceProcessingAGCEnabled=false
+                node.voiceProcessingOtherAudioDuckingConfiguration=AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking:false,duckingLevel:.min)
+            }
+            let output=node.outputFormat(forBus:0)
+            let format=cleaned ? output:MicStreamer.tapFormat(hardware:node.inputFormat(forBus:0),node:output)
+            guard format.sampleRate>0,format.channelCount>0 else {DispatchQueue.main.async {self.recoverAudio(id,"No microphone available")};return}
+            node.installTap(onBus:0,bufferSize:768,format:format){[weak self] audio,_ in
+                guard let self,let source=audio.floatChannelData, audio.frameLength>0,
+                      // Cleaned audio can arrive with extra channels. The first one holds the voice.
+                      let shape=cleaned ? AVAudioFormat(standardFormatWithSampleRate:format.sampleRate,channels:1):format,
+                      let copy=AVAudioPCMBuffer(pcmFormat:shape,frameCapacity:audio.frameLength),
+                      let target=copy.floatChannelData else{return}
+                copy.frameLength=audio.frameLength
+                for ch in 0..<Int(shape.channelCount){memcpy(target[ch],source[ch],Int(audio.frameLength)*4)}
+                // Timestamp capture before decoding. A busy recognizer must never
+                // make a healthy input device appear disconnected.
+                let arrived=ProcessInfo.processInfo.systemUptime
+                DispatchQueue.main.async {
+                    guard self.recording==id else{return}
+                    self.audioWatch.pcm(now:arrived)
+                    self.lastBuffer=Date();self.bufferCount+=1
+                    if !self.captureStarted {
+                        if self.testingCall {print("First buffer",id,"after",Date().timeIntervalSince(self.callStarted));fflush(stdout)}
+                        self.captureStarted=true;self.updateMicReadiness()
+                    }
+                    self.connectionAttempts=0
+                }
+                self.speechQueue.async {
+                    guard self.recording==id else{return}
+                    if self.decoderSession==id {
+                        self.recognizer.behind=ProcessInfo.processInfo.systemUptime-arrived>0.32
+                        self.recognizer.accept(copy)
+                    }
+                    var peak:Float=0
+                    for n in stride(from:0,to:Int(copy.frameLength),by:8){peak=max(peak,abs(copy.floatChannelData![0][n]))}
+                    let intensity=min(1,Double(peak)*8)
+                    DispatchQueue.main.async {if self.recording==id {
+                        self.maximumLevel=max(self.maximumLevel,intensity)
+                        if intensity>0.00008 {
+                            self.lastSignal=Date();self.signalSeen=true
+                            if self.micWarning==Agent.noSignal {self.micWarning=""}
+                        }
+                        let next=self.muted ? 0:max(intensity,self.level*0.7)
+                        if next != self.level {
+                            self.updatingMeter=true
+                            self.level=next
+                            self.updatingMeter=false
+                            if self.conversation {NotchLink.shared.pushLevel(next)}
+                        }
+                    }}
+                }
+            }
+            do {try device.start()} catch {
+                node.removeTap(onBus:0)
+                DispatchQueue.main.async {self.recoverAudio(id,error.localizedDescription)}
+                return
+            }
+            self.hardwareEngine=device
             DispatchQueue.main.async {
                 guard self.recording==id else{return}
-                self.audioWatch.pcm(now:arrived)
-                self.lastBuffer=Date();self.bufferCount+=1
-                if !self.captureStarted {
-                    if self.testingCall {print("First buffer",id,"after",Date().timeIntervalSince(self.callStarted));fflush(stdout)}
-                    self.captureStarted=true;self.updateMicReadiness()
-                }
-                self.connectionAttempts=0
-            }
-            self.speechQueue.async {
-                guard self.recording==id else{return}
-                if self.decoderSession==id {
-                    self.recognizer.behind=ProcessInfo.processInfo.systemUptime-arrived>0.32
-                    self.recognizer.accept(copy)
-                }
-                var peak:Float=0
-                for n in stride(from:0,to:Int(copy.frameLength),by:8){peak=max(peak,abs(copy.floatChannelData![0][n]))}
-                let intensity=min(1,Double(peak)*8)
-                DispatchQueue.main.async {if self.recording==id {
-                    self.maximumLevel=max(self.maximumLevel,intensity)
-                    if intensity>0.00008 {
-                        self.lastSignal=Date();self.signalSeen=true
-                        if self.micWarning==Agent.noSignal {self.micWarning=""}
-                    }
-                    let next=self.muted ? 0:max(intensity,self.level*0.7)
-                    if next != self.level {
-                        self.updatingMeter=true
-                        self.level=next
-                        self.updatingMeter=false
-                        if self.conversation {NotchLink.shared.pushLevel(next)}
-                    }
-                }}
+                self.openingMic=nil;self.engine=device;self.tapInstalled=true
+                self.lastBuffer=Date();self.micWarning=""
+                self.updateMicReadiness();self.watchMic(id)
             }
         }
-        tapInstalled=true
-        do {try engine.start()} catch {recoverAudio(id,error.localizedDescription);return}
-        // Device initialization itself can block for several seconds.
+        openingMic=work
+        Agent.audioHardware.async(execute:work)
+    }
+    private func watchMic(_ id:Int){
         audioWatch.start(now:ProcessInfo.processInfo.systemUptime)
         lastSignal=Date()
         let watch=Timer(timeInterval:0.5,repeats:true){[weak self] timer in
@@ -715,6 +738,7 @@ extension Agent {
     }
     func popupCommand(_ text:String)->Bool {
         let cmd=normalized(text)
+        if Markup.shared.reveal(cmd,for:self) {return true}
         if ["what is this button","what s this button","identify this button","highlight this button"].contains(cmd),
            defaults.bool(forKey:"allowComputerUseApps"),AXIsProcessTrusted(),
            let point=CGEvent(source:nil)?.location,let app=NSWorkspace.shared.frontmostApplication,

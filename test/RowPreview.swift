@@ -57,7 +57,14 @@ import AppKit
         check(zip(places,made).allSatisfy{p,m in abs(p.midY-m.0.midY)<=m.0.height/2+p.height+8 && abs(p.midX-m.0.midX)<=(m.0.width+p.width)/2+8},"each one touches what it is about")
         let whole=Markup.place([CGRect(x:0,y:0,width:900,height:560)],[Markup.size("All of it")],in:area)
         check(area.contains(whole[0]),"even a note about the whole screen fits")
-        let m=Markup.shared;m.preview(zip(made,places).enumerated().map{Markup.Note(id:$0.offset+1,text:$0.element.0.1,box:$0.element.0.0,label:$0.element.1)},controller.a.signal(dark ? .dark:.light))
+        let badges=Markup.place(made.map{$0.0},made.map{_ in Markup.size("")},in:area)
+        let m=Markup.shared;m.preview(zip(made,badges).enumerated().map{Markup.Note(id:$0.offset+1,text:$0.element.0.1,box:$0.element.0.0,label:$0.element.1)},controller.a.signal(dark ? .dark:.light))
+        m.hovered=2;check(m.expanded==2,"hover previews the note")
+        m.toggle(2);m.hovered=nil;check(m.expanded==2,"click pins the explanation")
+        m.hovered=4;check(m.expanded==4,"another note previews over a pin")
+        m.hovered=nil;check(m.expanded==2,"leaving restores the pin")
+        m.toggle(2);check(m.expanded==nil,"second click collapses")
+        m.toggle(4)
         let host=NSHostingView(rootView:ZStack(alignment:.topLeading){
             Rectangle().fill(dark ? Color(white:0.16):Color(white:0.97))
             ForEach(made.indices,id:\.self){i in RoundedRectangle(cornerRadius:7).fill(dark ? Color(white:0.27):Color(white:0.86)).frame(width:made[i].0.width-8,height:made[i].0.height-8).offset(x:made[i].0.minX+4,y:made[i].0.minY+4)}
@@ -65,7 +72,15 @@ import AppKit
         }.frame(width:900,height:560))
         let window=NSWindow(contentRect:NSRect(x:-4000,y:-4000,width:900,height:560),styleMask:.borderless,backing:.buffered,defer:false);window.contentView=host;window.orderFrontRegardless();pump(0.4)
         if let out,let rep=host.bitmapImageRepForCachingDisplay(in:host.bounds) {host.cacheDisplay(in:host.bounds,to:rep);try? rep.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:out+"/"+(dark ? "dark-":"light-")+"8-notes.png"))}
-        window.orderOut(nil);m.preview([],.mint)
+        window.orderOut(nil);m.pinned=nil;m.preview([],.mint)
+        let owner=controller.a
+        m.add(CGRect(x:130,y:160,width:100,height:32),"Search folders",for:owner)
+        m.beginTurn(for:owner)
+        check(m.reveal("show note 1",for:owner) && m.expanded==1,"a follow-up keeps the note available")
+        check(m.reference(for:owner,text:"Explain #1").contains("Search folders") && m.reference(for:Agent(),text:"Explain #1").isEmpty,"numbered references stay in their own call")
+        m.add(CGRect(x:240,y:230,width:100,height:32),"New label",for:owner)
+        check(m.notes.count==1 && m.notes.first?.text=="New label" && m.expanded==nil,"new guidance replaces the previous set")
+        m.clear()
     }
     @MainActor static func main(){
         let args=CommandLine.arguments

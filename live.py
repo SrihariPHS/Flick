@@ -39,7 +39,7 @@ scroll  on: control ID, text: points, down is positive
 wait    text: milliseconds, only when something must load
 look    stop for a fresh read. text: another app to read, or ""
 see     stop for a picture, only when a read lacks what you need
-mark    on: a control ID, or a box in the last picture as "p x,y,width,height" from its top left. text: a note of 1 to 8 words. Draws a numbered note over that spot and touches nothing. Notes are numbered in the order you write them
+mark    on: a control ID, or a box in the last picture as "p x,y,width,height" from its top left. text: one short explanation of what this is and why it matters or what to do here (up to 160 characters). Hover or click the number to read it. Draws a numbered note over that spot and touches nothing. Notes are numbered in the order you write them
 say     on: for visual guidance, the exact control ID to highlight without clicking it. text: the answer to a question they asked. Never to describe the screen unasked, or to ask what they want
 done    the request is finished. text: the short result. on: exact words the screen will NEWLY show because it worked, such as a new title, value or status. Name that evidence even after a fresh read. Use "" only if no textual proof exists
 gone    same as done, when the proof is that something disappears. on: its exact title or label
@@ -60,7 +60,7 @@ Examples
 "whats 15 percent of 80", with anything in front:
 {"do":[{"verb":"say","on":"","text":"15% of 80 is 12."}]}
 "what does all this do", with e4 PopUpButton "Shutter", e5 Slider "Exposure" in front:
-{"do":[{"verb":"mark","on":"e4","text":"How long light gets in"},{"verb":"mark","on":"e5","text":"Overall brightness"},{"verb":"say","on":"","text":"Shutter (1) freezes or blurs movement. Exposure (2) makes the whole picture brighter or darker."}]}
+{"do":[{"verb":"mark","on":"e4","text":"How long light gets in"},{"verb":"mark","on":"e5","text":"Exposure changes overall brightness. Lower it if bright areas lose detail."},{"verb":"say","on":"","text":"Shutter (1) freezes or blurs movement. Exposure (2) makes the whole picture brighter or darker."}]}
 "bring up plum", with "Plum" listed under other windows and e6 Button "Open Plum" in front:
 {"do":[{"verb":"menu","on":"","text":"Window > Plum"},{"verb":"look","on":"","text":""}]}
 
@@ -127,7 +127,7 @@ def command(item):
     if verb=='mark':
         box=re.fullmatch(r'(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)',on)
         if box and any(len(n)>16 for n in box.groups()):return None
-        return ('mark',([round(float(n)) for n in box.groups()] if box else on,' '.join(text.split())[:90])) if box or TARGET.match(on) else None
+        return ('mark',([round(float(n)) for n in box.groups()] if box else on,' '.join(text.split())[:160])) if box or TARGET.match(on) else None
     if verb in ('done','gone'):return 'done',(text.strip(),('gone' if verb=='gone' else 'if',on) if on else '')
     if verb=='app':return ('app',(text or on).strip()) if (text or on).strip() else None
     if verb=='open':

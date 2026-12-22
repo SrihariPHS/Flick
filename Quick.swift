@@ -244,7 +244,7 @@ extension Agent {
     }
     /// "Minimize Safari", "hide Notes", "send Safari to the dock", "minimize this".
     /// A running app's windows need no model, so this answers at once.
-    static func windowCommand(_ text:String,running:[NSRunningApplication],front:NSRunningApplication?)->(app:NSRunningApplication,op:String)? {
+    static func windowCommand(_ text:String,running:@autoclosure ()->[NSRunningApplication],front:@autoclosure ()->NSRunningApplication?)->(app:NSRunningApplication,op:String)? {
         let s=Quick.clean(text.lowercased().trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"!.?"))))
         let shapes:[(String,String)]=[
             (#"^(?:minimi[sz]e|minimi[sz]ed) (.+?)$"#,"minimize"),
@@ -257,11 +257,11 @@ extension Agent {
             name=name.replacingOccurrences(of:#" (?:window|windows|app|application)$"#,with:"",options:.regularExpression)
             if ["this","it","that","window","this window","that window","the window","everything","all","all windows","windows"].contains(name) {
                 // "Minimize this" means the app in front. "Minimize everything" is not one app.
-                guard name.count<12,!name.contains("all"),!name.contains("every"),let front,front.activationPolicy == .regular,front.bundleIdentifier != Bundle.main.bundleIdentifier else{return nil}
+                guard name.count<12,!name.contains("all"),!name.contains("every"),let front=front(),front.activationPolicy == .regular,front.bundleIdentifier != Bundle.main.bundleIdentifier else{return nil}
                 return (front,op)
             }
             let id=Quick.bundle(name)
-            let match=running.first{$0.activationPolicy == .regular && ($0.localizedName?.lowercased()==name || (id != nil && $0.bundleIdentifier==id))}
+            let match=running().first{$0.activationPolicy == .regular && ($0.localizedName?.lowercased()==name || (id != nil && $0.bundleIdentifier==id))}
             if let match {return (match,op)}
         }
         return nil

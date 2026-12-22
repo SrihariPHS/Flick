@@ -1,6 +1,23 @@
 import SwiftUI
 @main struct AgentTest {
  static func main(){
+  do {
+    let probe=Agent(),channel=Pipe()
+    probe.input=channel
+    try! channel.fileHandleForReading.close()
+    do {
+      try channel.fileHandleForWriting.write(contentsOf:Data([10]))
+      preconditionFailure("Closed bridge accepted a write")
+    } catch {print("Closed bridge reported a write error without ending Flick")}
+    let gate=DispatchSemaphore(value:0)
+    Agent.audioHardware.async {_ = gate.wait(timeout:.now()+2)}
+    probe.conversation=true;probe.listening=true;probe.tapInstalled=true
+    let start=Date()
+    probe.park()
+    gate.signal()
+    precondition(probe.parked && !probe.listening && Date().timeIntervalSince(start)<1)
+    print("Park while audio queue is blocked (ms)",Date().timeIntervalSince(start)*1000)
+  }
   precondition(Quick.mapRequest("Find Manly Beach in Apple Maps")?.scheme=="maps")
   precondition(Quick.mapRequest("Show directions from Hyde Park Sydney to Town Hall Sydney in Apple Maps")?.absoluteString.contains("saddr=hyde%20park%20sydney")==true)
   precondition(Quick.mapRequest("Search Google Maps for art galleries")?.host=="www.google.com")
@@ -154,7 +171,7 @@ import SwiftUI
   do {
     let mic=Agent()
     mic.conversation=true;mic.preparing=true;mic.testingCall=true
-    mic.captureStarted=true;mic.updateMicReadiness()
+    mic.tapInstalled=true;mic.captureStarted=true;mic.updateMicReadiness()
     precondition(!mic.listening && mic.preparing)
     mic.speechReady=true;mic.updateMicReadiness()
     precondition(mic.listening && !mic.preparing)

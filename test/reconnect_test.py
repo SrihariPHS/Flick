@@ -10,10 +10,16 @@ for line in sys.stdin:
     m=json.loads(line);i=m.get('id');k=m.get('method')
     if k=='initialize':out(id=i,result={})
     elif k=='thread/start':out(id=i,result=dict(thread=dict(id='t%%d'%%i)));thread='t%%d'%%i
-    elif k=='turn/start':
-        # Events belong to the thread the turn was started on, as in the real provider.
-        thread=m['params']['threadId'];turns+=1;turn='u%%d'%%turns
-        out(id=i,result=dict(turn=dict(id=turn)))
+    elif k in ('turn/start','turn/steer'):
+        if k=='turn/steer':
+            assert drops==-1 and m['params']['expectedTurnId']==turn and turns==1
+            out(id=i,result={})
+        else:
+            # Events belong to the thread the turn was started on, as in the real provider.
+            thread=m['params']['threadId'];turns+=1;turn='u%%d'%%turns
+            out(id=i,result=dict(turn=dict(id=turn)))
+            if drops==-1:
+                import signal;signal.alarm(20);continue
         if turns<=drops:
             out(method='turn/completed',params=dict(threadId=thread,turn=dict(id=turn,status='failed',error=dict(message=%r))));continue
         answer=dict.fromkeys(%r,'');answer.update(route='answer',placement='none',basis='none',risk='reversible',result='done',reply='Back')
@@ -37,10 +43,12 @@ class Reconnect(unittest.TestCase):
                 for line in child.stdout:
                     d=json.loads(line);seen.append(d)
                     if d.get('ready'):
-                        child.stdin.write(json.dumps(dict(utterance='what is up',text='what is up',focus='',effort='low',notes='',history='',activity={}))+'\n');child.stdin.flush()
+                        child.stdin.write(json.dumps(dict(utterance='what is up',text='what is up',focus='',direct=drops==-1,_full=True,effort='low',notes='',history='',activity={}))+'\n');child.stdin.flush()
                     if d.get('done') is not None or d.get('error'):return seen
             finally:
                 child.terminate();child.wait();child.stdin.close();child.stdout.close()
+    def test_silent_turn_is_steered_in_place(self):
+        self.assertEqual(self.ask(-1,'')[-1].get('done'),'Back')
     def test_dropped_stream_continues(self):
         seen=self.ask(1,'stream disconnected before completion')
         self.assertIn('Reconnecting',[d.get('status') for d in seen])

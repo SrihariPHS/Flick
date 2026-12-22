@@ -303,8 +303,20 @@ class Agent:ObservableObject {
     var activity=[String:String]()
     var nativeDecision:[String:String]?
     var recentAppActions=[String]()
-    var history="", process:Process?, input:Pipe?, generation=0
-    var engine=AVAudioEngine()
+    var history="", process:Process?, generation=0
+    var input:Pipe? {
+        didSet {
+            // Switching or stopping can close the reader while a request is queued.
+            // Return EPIPE to the writer instead of terminating every call.
+            if let input {_ = fcntl(input.fileHandleForWriting.fileDescriptor,F_SETNOSIGPIPE,1)}
+        }
+    }
+    // Serial across calls so a parked microphone releases its device before the next starts.
+    static let audioHardware=DispatchQueue(label:"Flick.audioHardware",qos:.userInitiated)
+    var openingMic:DispatchWorkItem?
+    // Only audioHardware reads or writes the device during setup and teardown.
+    var hardwareEngine:AVAudioEngine?
+    weak var engine:AVAudioEngine?
     var audioWatch=MicrophoneAudioWatch(timeout:3)
     var reconnects=0
     var connectionAttempts=0
@@ -485,6 +497,7 @@ class Agent:ObservableObject {
         }
     }
     func reset(){
+        Markup.shared.clear(for:self)
         activity=[:];sentFacts=[];recentAppActions=[];clearCheckpoint();pinned="";queue=[];trail=[];held="";unread=false;outcome="";typedBacklog=[];stopVoice();detach();cleanImages();clearRecent();history="";answer="";question="";draft="";failed=false;folded=false;boot()
     }
     func send(modelOnly:Bool=false,spokenSend:Bool=false){
@@ -498,7 +511,7 @@ class Agent:ObservableObject {
         if !runBehind && !modelOnly && !text.isEmpty && runQuick(text) {draft="";return}
         if input==nil {boot(connect:true)}
         guard process?.isRunning==true || (process==nil && input != nil) else {input=nil;answer="Couldn’t start the agent.";failed=true;return}
-        Markup.shared.clear(for:self)
+        Markup.shared.beginTurn(for:self)
         let payload=requestText
         let kept=shelf;if paused {clearCheckpoint()};shelf=kept
         operationCount=0;lastOperation="";operationFailed=false;taskApprovals=[]
@@ -512,18 +525,22 @@ class Agent:ObservableObject {
             sendConsent=(foreground,Date()+45)
         }
         inkAllowed = foreground=="Freeform" && !backgroundTurn && !reviewOnly && !hasContext && pinned.isEmpty && AXIsProcessTrusted() && defaults.bool(forKey:"allowComputerUseApps")
-        let chosen=Set(selectedFacts.map(\.id))
+        let facts=selectedFacts,chosen=Set(facts.map(\.id))
         defer {ownWords=""}
-        let obj:[String:Any]=["utterance":text,"authority":ownWords.isEmpty || modelOnly ? text:ownWords,"points":runBehind ? []:points,"applications":Quick.aliases(in:text),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":runBehind,"activity":activity,"candidates":candidates,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"canDraw":inkAllowed,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText,"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history]
+        let obj:[String:Any]=["utterance":text,"authority":ownWords.isEmpty || modelOnly ? text:ownWords,"points":runBehind ? []:points,"applications":[String:String](),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":runBehind,"activity":activity,"candidates":candidates,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"canDraw":inkAllowed,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText(using:facts),"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history+(runBehind ? "":Markup.shared.reference(for:self,text:text))]
         do {
-            let bytes=try JSONSerialization.data(withJSONObject:obj)+Data([10])
+            func encode() throws -> Data {
+                var payload=obj
+                payload["applications"]=Quick.aliases(in:text)
+                return try JSONSerialization.data(withJSONObject:payload)+Data([10])
+            }
             if let channel=input,process != nil {
                 let ticket=generation
                 pipe.async {
-                    do {try channel.fileHandleForWriting.write(contentsOf:bytes);DispatchQueue.main.async {if self.generation==ticket {self.sentFacts=chosen}}}
+                    do {try channel.fileHandleForWriting.write(contentsOf:encode());DispatchQueue.main.async {if self.generation==ticket {self.sentFacts=chosen}}}
                     catch {DispatchQueue.main.async {if self.generation==ticket {self.boot();self.transportFailure(error.localizedDescription)}}}
                 }
-            } else {try input?.fileHandleForWriting.write(contentsOf:bytes);sentFacts=chosen}
+            } else {try input?.fileHandleForWriting.write(contentsOf:encode());sentFacts=chosen}
             recentAppActions=[];history=String((history+"\nUser: "+question).suffix(8000));saveRecent();detach()}
         catch {busy=false;transportFailure(error.localizedDescription)}
     }
@@ -631,6 +648,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
 
     var hot:EventHotKeyRef?
     func applicationDidFinishLaunching(_ n:Notification){
+        DispatchQueue.global(qos:.userInitiated).async { _=Quick.appNames }
         if CommandLine.arguments.contains("--test-room") {a.testRoom();return}
         if CommandLine.arguments.contains("--exercise-call") {a.exerciseCall();return}
         if CommandLine.arguments.contains("--check-access") {
@@ -643,8 +661,9 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
                 guard ok else {print("Mic permission unavailable");exit(2)}
                 self.a.openMic(self.a.recording)
                 DispatchQueue.main.asyncAfter(deadline:.now()+4){
+                    guard let device=self.a.engine else {exit(1)}
+                    print("Buffers",self.a.bufferCount,"signal",self.a.maximumLevel>0,"video mode",device.inputNode.isVoiceProcessingEnabled,device.inputNode.outputFormat(forBus:0))
                     self.a.disconnectMic()
-                    print("Buffers",self.a.bufferCount,"signal",self.a.maximumLevel>0,"video mode",self.a.engine.inputNode.isVoiceProcessingEnabled,self.a.engine.inputNode.outputFormat(forBus:0))
                     exit(self.a.maximumLevel>0 ? 0:1)
                 }
             }}
@@ -678,7 +697,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         InstallEventHandler(GetApplicationEventTarget(),{_,event,_ in
             var key=EventHotKeyID()
             GetEventParameter(event,EventParamName(kEventParamDirectObject),EventParamType(typeEventHotKeyID),nil,MemoryLayout<EventHotKeyID>.size,nil,&key)
-            if key.id==5 {controller.newFlick()} else if key.id==4 {controller.close()} else if key.id==3 {controller.stopAll()} else if key.id==2 {controller.talk()} else {controller.toggle()}
+            if key.id==5 {controller.newFlick()} else if key.id==4 {Markup.shared.clear();controller.close()} else if key.id==3 {controller.stopAll()} else if key.id==2 {controller.talk()} else {controller.toggle()}
             return noErr},1,&spec,nil,nil)
         let code=RegisterEventHotKey(UInt32(kVK_RightArrow),UInt32(cmdKey),EventHotKeyID(signature:0x464c4943,id:1),GetApplicationEventTarget(),0,&hot)
         let voiceCode=RegisterEventHotKey(UInt32(kVK_ANSI_Period),UInt32(cmdKey),EventHotKeyID(signature:0x464c4943,id:2),GetApplicationEventTarget(),0,&voiceHot)
@@ -734,7 +753,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         let editor=pill.firstResponder as? NSTextView
         // Return and Escape belong to the input method while it is composing.
         if editor?.hasMarkedText()==true {return e}
-        if e.keyCode==53 {close();return nil}
+        if e.keyCode==53 {Markup.shared.clear();close();return nil}
         if e.keyCode==36 || e.keyCode==76 {
             guard editor != nil,a.typing else{return e}
             if e.modifierFlags.contains(.shift) || e.modifierFlags.contains(.option) {editor?.insertNewlineIgnoringFieldEditor(nil)} else {sendInline()}
