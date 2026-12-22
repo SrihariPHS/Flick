@@ -912,7 +912,7 @@ impl Finder<'_> {
             if let Some(n) = element(self.ids, target, setting) { return Ok(n.clone()); }
             if let Some(n) = named(&self.start.nodes, &want, setting) { return self.late(n, &self.start.text); }
         }
-        let end = Instant::now() + Duration::from_millis(if self.ran == 0 { 500 } else { 2500 });
+        let end = Instant::now() + Duration::from_millis(if self.ran == 0 { 500 } else { 6000 });
         loop {
             if let Ok(v) = self.uia.view(self.window, "", 450) {
                 if let Some(n) = named(&v.nodes, &want, setting) {
