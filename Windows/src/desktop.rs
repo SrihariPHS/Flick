@@ -1002,6 +1002,14 @@ unsafe fn tell(h: HWND, message: u32, w: usize, l: isize) -> Option<isize> {
     (SendMessageTimeoutW(h, message, WPARAM(w), LPARAM(l), SMTO_ABORTIFHUNG, 800, Some(&mut out)).0 != 0).then_some(out as isize)
 }
 
+/// This text box belongs to a box with a list.
+unsafe fn in_combo(e: &IUIAutomationElement) -> bool {
+    let Ok(h) = e.CurrentNativeWindowHandle() else { return false };
+    if h.is_invalid() { return false; }
+    let mut name = [0u16; 64];
+    GetParent(h).is_ok_and(|p| { let n = GetClassNameW(p, &mut name).max(0) as usize; String::from_utf16_lossy(&name[..n]).to_lowercase().contains("combobox") })
+}
+
 /// Gives a control its value the way that kind of control takes one. None: it is a plain text field.
 unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value) -> Option<Result<String, String>> {
     let said = |v: &str| Ok(format!("set {} \"{}\" to {}", n.role, n.name, clean(v, 60)));
@@ -1241,11 +1249,26 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 }
                 let value = as_text(&step["value"]);
                 let value = value.as_str();
-                // A box with a list that also takes other text is typed into, not chosen from.
+                // A box with a list that also takes other text is typed into, as a person would. The File name box of a
+                // Save dialog shows a text put there any other way, and saves under the old name in the old folder.
                 let inner = (n.role == "ComboBox").then(|| uia.a.CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::Win32::System::Variant::VARIANT::from(UIA_EditControlTypeId.0)).ok()
-                    .and_then(|edits| n.el.FindFirst(TreeScope_Descendants, &edits).ok())).flatten();
-                if let Some(p) = inner.and_then(|e| pattern::<IUIAutomationValuePattern>(&e, UIA_ValuePatternId)) {
-                    if p.SetValue(&BSTR::from(value)).is_ok() { return Ok(format!("set {} \"{}\"", n.role, n.name)); }
+                    .and_then(|edits| n.el.FindFirst(TreeScope_Descendants, &edits).ok())).flatten()
+                    .or_else(|| (n.role == "Edit" && in_combo(&n.el)).then(|| n.el.clone()));
+                if let Some(e) = inner.filter(|e| !background || in_combo(e)) {
+                    if background {
+                        return Err(format!("{} \"{}\" has to be typed into, which needs the window in front", n.role, n.name));
+                    }
+                    e.SetFocus().map_err(|x| format!("couldn't reach {} \"{}\": {x}", n.role, n.name))?;
+                    std::thread::sleep(Duration::from_millis(40));
+                    press(&[VK_CONTROL, VIRTUAL_KEY('A' as u16)]);
+                    if value.is_empty() { press(&[VK_DELETE]); } else { type_text(value)?; }
+                    let holds = || pattern::<IUIAutomationValuePattern>(&e, UIA_ValuePatternId).and_then(|p| p.CurrentValue().ok()).map(|b| b.to_string());
+                    let end = Instant::now() + Duration::from_millis(800);
+                    while holds().is_some_and(|now| now != value) {
+                        if Instant::now() > end { return Err(format!("{} \"{}\" now says \"{}\"", n.role, n.name, clean(&holds().unwrap_or_default(), 80))); }
+                        std::thread::sleep(Duration::from_millis(30));
+                    }
+                    return Ok(format!("typed into {} \"{}\"", n.role, n.name));
                 }
                 if let Some(p) = pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId) {
                     p.SetValue(&BSTR::from(value)).map_err(|e| format!("couldn't set {} \"{}\": {e}", n.role, n.name))?;

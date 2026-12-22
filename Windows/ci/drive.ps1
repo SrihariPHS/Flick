@@ -587,6 +587,7 @@ Check ($got.volume -eq 40) 'a slider goes to the number asked for'
 Check ($got.opened -eq 'beta.txt') 'a double click opens the item'
 Check ($got.key -eq 'multiply') 'the multiply key answers to its symbol'
 Check ($got.menu -eq 'Archive') 'a right click opens the menu and its item is chosen'
+function Body([string]$path) { if (Test-Path $path) { (Get-Content $path -Raw).Trim() } else { '(no such file)' } }
 # A dialog that is only about to open, in the same batch as the keys that open it. Saving over a file asks first.
 $folder = Join-Path $env:TEMP 'flick saved here'; Remove-Item $folder -Recurse -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $folder | Out-Null
@@ -599,11 +600,11 @@ if (LogHas 'approval asked: confirm=false' 40) { Press 'pill' 'Allow' $script:pr
 $asked = LogHas 'approval asked: confirm=true' 30
 Shot '07b3-replace'
 $results.Add("INFO saving: $(Get-Content (Join-Path $env:TEMP 'flick-saving.log') -Raw -ErrorAction SilentlyContinue)")
-Check ((Test-Path $plum) -and (Get-Content $plum -Raw).Trim() -eq 'save 1') 'a new file is saved into the folder named, in one go with the dialog'
+Check ((Body $plum) -eq 'save 1') 'a new file is saved into the folder named, in one go with the dialog'
 Check $asked 'saving over a file asks first'
 Check (Press 'pill' 'Deny' $script:pressed) 'the question can be denied'
 Check (LogHas 'task finished: blocked' 20) 'a denied replacement stops there'
-Check ((Get-Content $plum -Raw).Trim() -eq 'save 1') 'the file that was there is unchanged'
+Check ((Body $plum) -eq 'save 1') 'the file that was there is unchanged'
 Stop-Process -Id $panel.Id -Force -ErrorAction SilentlyContinue
 
 # ------------------------------------------------------------------ files by name
@@ -625,7 +626,7 @@ $results.Add("INFO files: $(Get-Content $fileLog -Raw -ErrorAction SilentlyConti
 $there = @(Get-ChildItem $names | ForEach-Object Name | Sort-Object)
 $results.Add("INFO folder holds: $($there -join ', ')")
 Check (($there -contains 'renamed.txt') -and ($there -notcontains 'a.txt') -and ($there -notcontains 'renamed.txt.txt')) 'a file is renamed, with its hidden ending kept right'
-Check ((Get-Content (Join-Path $names 'b.txt') -Raw).Trim() -eq 'b.txt' -and (Get-Content (Join-Path $names 'renamed.txt') -Raw).Trim() -eq 'a.txt') 'a rename never goes over another file'
+Check ((Body (Join-Path $names 'b.txt')) -eq 'b.txt' -and (Body (Join-Path $names 'renamed.txt')) -eq 'a.txt') 'a rename never goes over another file'
 Check (($there -contains 'New') -and ($there -notcontains 'Old')) 'a folder is renamed'
 Check ($null -ne (Get-Process notepad -ErrorAction SilentlyContinue)) 'a file opens in the app that was named'
 Check ($there -notcontains 'ran.txt') 'a file that would run is left alone'
