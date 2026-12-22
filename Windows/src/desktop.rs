@@ -19,7 +19,7 @@ use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Com::StructuredStorage::*;
 use windows::Win32::System::Com::*;
-use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTimeAsFileTime};
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -258,6 +258,32 @@ fn taken() {
         }
     }
     std::thread::sleep(Duration::from_millis(2));
+}
+
+/// Waits until an app that has only just started has gone quiet, for 3 seconds at most. The new Notepad shows its
+/// text box before it loads the document, and that load throws away what was typed or puts the caret elsewhere.
+fn started(pid: u32) {
+    const TICKS: u64 = 10_000; // in a millisecond
+    let read = |f: FILETIME| (f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64;
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return };
+        // When it started and how much it has worked since, both in FILETIME ticks.
+        let times = || {
+            let (mut born, mut gone, mut kernel, mut user) = Default::default();
+            GetProcessTimes(process, &mut born, &mut gone, &mut kernel, &mut user).ok().map(|_| (read(born), read(kernel) + read(user)))
+        };
+        let end = Instant::now() + Duration::from_secs(3);
+        let (mut calm, mut last) = (0, times());
+        while let (Some((born, worked)), true) = (last, calm < 2 && Instant::now() < end) {
+            if read(GetSystemTimeAsFileTime()).saturating_sub(born) > 10_000 * TICKS {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            last = times();
+            calm = if last.is_some_and(|(_, now)| now - worked < 10 * TICKS) { calm + 1 } else { 0 };
+        }
+        let _ = CloseHandle(process);
+    }
 }
 
 /// The standard text box with the keyboard, if that is where the caret is.
@@ -1052,6 +1078,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     if needs_front && !bring(w.hwnd) {
         return Err(format!("Couldn't bring {} to the front. Ask the person to click it, then try again.", w.app));
     }
+    started(w.pid);
     let before_view = uia.view(&w, "", 450).map_err(|e| format!("Couldn't read {}: {e}", w.app))?;
     let before = before_view.text.clone();
     // Ids refer to the last read the model saw, when there was one.
