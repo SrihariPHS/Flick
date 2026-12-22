@@ -738,6 +738,9 @@ Check (Press 'settings' 'SetupDone') 'finish light setup'
 Check (Focus-Composer) 'focus after light setup'
 [In]::Type('What is on my screen?')
 Shot '13-typing-light'
+# An earlier step docked the pill, so home is wherever the first double-click puts it.
+$docked = Hit 'pill' 'Grip' 2
+if ($docked) { [In]::Click($docked.x,$docked.y); [In]::Click($docked.x,$docked.y); Start-Sleep -Milliseconds 700 }
 $grip = Hit 'pill' 'Grip' 2
 if ($grip) { [In]::Drag($grip.x,$grip.y,-120,300) }
 $low = Hit 'pill' 'Grip' 2

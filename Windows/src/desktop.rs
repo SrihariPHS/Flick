@@ -386,11 +386,16 @@ fn drag(target: HWND, points: &[(i32, i32)]) -> Result<bool, String> {
         send(&[mouse_to(p.0, p.1)]);
     }
     send(&[button(MOUSEEVENTF_LEFTUP, 0)]);
-    std::thread::sleep(Duration::from_millis(90));
-    Ok(match (before, capture(area)) {
-        (Ok((a, ..)), Ok((b, ..))) => marked(&a, &b),
-        _ => true,
-    })
+    let Ok((before, ..)) = before else { return Ok(true) };
+    // A busy app can take a moment to paint, so a stroke counts as blank only after a fair wait.
+    for wait in [90, 120, 200, 300, 500] {
+        std::thread::sleep(Duration::from_millis(wait));
+        match capture(area) {
+            Ok((after, ..)) if !marked(&before, &after) => {}
+            _ => return Ok(true),
+        }
+    }
+    Ok(false)
 }
 
 // ------------------------------------------------------------------------------- UI Automation
