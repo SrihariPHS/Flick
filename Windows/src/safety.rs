@@ -140,6 +140,13 @@ pub fn consequence(app: &str, steps: &[Value], seen: &Seen, points: &HashMap<Str
                 if PRESSABLE.contains(&role.as_str()) && risky(&label) {
                     return Some(label);
                 }
+                // The start of a name finds the control too: "Empty" would press "Empty Recycle Bin".
+                let want = target.trim().to_lowercase();
+                if !want.is_empty() && !seen.labels.contains_key(target) && !seen.labels.values().any(|(_, l)| l.to_lowercase() == want) {
+                    if let Some((_, label)) = seen.labels.values().find(|(r, l)| PRESSABLE.contains(&r.as_str()) && l.to_lowercase().starts_with(&want) && risky(l)) {
+                        return Some(label.clone());
+                    }
+                }
             }
             _ => {}
         }
@@ -302,6 +309,16 @@ mod tests {
         let mut points = HashMap::new();
         points.insert("10,20".to_string(), ("Button".to_string(), "Delete".to_string()));
         assert_eq!(consequence("Files", &[json!({"click":[10,20]})], &s, &points, ""), Some("Delete".into()));
+    }
+
+    #[test]
+    fn the_start_of_a_name_is_judged_as_the_control_it_presses() {
+        let s = seen("# window \"Bin\" (app)\ne1 Button \"Empty Recycle Bin\"\ne2 Button \"Emptying tips\"\ne3 Button \"Restore all items\"");
+        let none = HashMap::new();
+        let ask = |label: &str| consequence("Explorer", &[json!({"click":label})], &s, &none, "");
+        assert_eq!(ask("Empty"), Some("Empty Recycle Bin".into()));
+        assert_eq!(ask("Emptying tips"), None);
+        assert_eq!(ask("Restore"), None);
     }
 
     #[test]
