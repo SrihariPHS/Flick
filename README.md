@@ -2,9 +2,9 @@
 
 # Flick
 
-[**Download Flick Beta 2 for Mac**](https://github.com/SrihariPHS/Flick/releases/download/beta-2/Flick-Mac-arm64.zip) · Apple silicon, macOS 27.2 or later
+[**Download Flick Beta 3 for Mac**](https://github.com/SrihariPHS/Flick/releases/download/mac-beta-3/Flick-Mac-arm64.zip) · Apple silicon, macOS 27.2 or later
 
-Extract the ZIP, quit the previous copy and move Flick.app to Applications. This build is locally signed and not notarized. macOS may block it. For AI tasks, install and sign in to the Codex CLI. See the Mac setup instructions below for speech models and permissions.
+Extract the ZIP, quit the previous copy and move Flick.app to Applications. This build is locally signed and not notarized, so macOS may block it the first time. If it does, choose **Open Anyway** in **System Settings → Privacy & Security**. For AI tasks, install and sign in to the Codex CLI. See the Mac setup instructions below for speech models and permissions.
 
 ## Windows x64 · Native Beta 6
 
