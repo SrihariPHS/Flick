@@ -6,6 +6,21 @@ def request(name,**args):
     return dict(id=3,method="tools/call",params=dict(name=name,arguments=dict(app="Clock",**args)))
 
 class FocusTests(unittest.TestCase):
+    @patch("foreground.guard",return_value="1/20")
+    def test_move_between_steps_leaves_the_second_unsent(self,guard):
+        dispatch(self.action,self.call,held=lambda:True)
+        actions=[c.args[0]["params"]["arguments"]["steps"] for c in self.call.call_args_list if c.args[0]["params"]["name"]=="act"]
+        self.assertEqual(actions,[[{"wait":50}]])
+    def test_background_handoff(self):
+        from foreground import background_target
+        scope=background_target(dict(focus="Safari"),"")
+        self.assertEqual(scope["allowedApps"],["safari"])
+        self.assertFalse(scope["focus"] or scope["canDraw"] or scope["points"])
+        self.assertEqual(background_target(dict(targetNames=["Safari"],allowedApps=["safari"]),"Mail")["targetNames"],["Safari"])
+        self.assertIsNone(background_target({},"front"))
+        self.assertIsNone(background_target(dict(targetNames=["Inbox","Safari"]),"Inbox"))
+        dispatch(request("screenshot"),self.call,background=True)
+        self.call.assert_not_called()
     def setUp(self):
         self.call=Mock(return_value=dict(result=dict(content=[])))
         self.action=request("act",steps=[{"wait":50},{"click":"Start"}])
@@ -323,6 +338,17 @@ class ScreenTests(unittest.TestCase):
             self.assertFalse(mine.take())
             with open(path,'w') as f:f.write('flick') # Flick itself opened an app
             self.assertTrue(mine.take());self.assertFalse(mine.take());mine.give()
+    def test_background_handoff_can_leave_the_screen_queue(self):
+        import tempfile
+        from foreground import Screen
+        with tempfile.TemporaryDirectory() as folder:
+            owner=Screen(folder+'/screen');other=Screen(folder+'/screen')
+            owner.take()
+            try:
+                self.assertIsNone(other.take(cancel=lambda:True))
+                self.assertIsNone(other.file)
+                self.assertTrue(owner.file)
+            finally:owner.give()
     def test_a_question_gives_the_screen_up_only_if_it_stays_open(self):
         import tempfile,time
         from foreground import Screen

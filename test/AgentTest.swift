@@ -255,6 +255,8 @@ import SwiftUI
   precondition(Quick.aliases(in:"Safari")["chrome"]==nil)
   precondition(!Quick.namedApps("safariland").contains("com.apple.Safari"))
   precondition(Quick.installed["clock"]=="com.apple.clock")
+  for text in ["Continue in the background","Can you keep working in the background?","Move this to the background"] {precondition(Quick.moveBehind(text),text)}
+  for text in ["Don't work in the background","Type continue in the background","What is in the background?"] {precondition(!Quick.moveBehind(text),text)}
   precondition(Quick.backgroundRequested("Open Notes in the background."))
   for (said,want) in [("allow",true),("click allow",true),("you hit allow",true),("yes",true),("deny",false),("no",false)] {precondition(Agent.spokenAnswer(said)==want,said)}
   for said in ["unmute","Unmute.","unmute yourself","Unmewed.","on mute","please unmute","unmute the microphone","hey flick unmute"] {precondition(Agent.unmuted(said),said)}

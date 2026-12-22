@@ -297,7 +297,9 @@ def dispatch(request, call, background=False, windows=None, held=lambda:False):
         return reply
     if method!="tools/call":return call(request)
     if windows is None:windows={}
-    if background:return behind(request,call,windows,held)
+    if background:
+        if request['params']['name']=='screenshot':return blocked(request)
+        return behind(request,call,windows,held)
     params=request["params"]
     name=params["name"]
     args=params.get("arguments",{})
@@ -444,6 +446,16 @@ def stale_window(flag,name,args):
     if not bound or str(args.get('app','')).casefold()!=bound[0].casefold():return False
     return guard(bound[0],'now') is None
 
+def background_target(request,current):
+    """Keep the existing task scope even after the person switches apps."""
+    names=request.get('targetNames') or []
+    if len(names)>1:return None
+    app=(names[0] if names else current or request.get('focus') or '').strip()
+    if not app or app.casefold() in ('front','frontmost','active'):return None
+    allowed=request.get('allowedApps') or [app.casefold()]
+    if app.casefold() not in allowed:return None
+    return dict(background=True,targetNames=[app],allowedApps=allowed,points=[],canDraw=False,focus='')
+
 def bind_targets(flag,targets):
     path=flag+'.targets'
     with open(path+'.tmp','w') as f:json.dump(targets,f)
@@ -478,13 +490,14 @@ class Screen:
     def __init__(self,path=None):
         self.path=path or os.path.join(tempfile.gettempdir(),'flick-screen')
         self.file=None;self.pausing=None;self.guard=threading.RLock()
-    def take(self,waiting=lambda:None,pause=.15):
+    def take(self,waiting=lambda:None,pause=.15,cancel=lambda:False):
         """Wait for the screen. True when someone else has used it since this Flick last did."""
         with self.guard:
             if self.pausing:self.pausing.cancel();self.pausing=None
             if not self.file:
                 file=open(self.path,'a+');said=0
                 while True:
+                    if cancel():file.close();return None
                     try:fcntl.flock(file,fcntl.LOCK_EX|fcntl.LOCK_NB);break
                     except OSError:
                         # Saying so again and again is what tells Flick this one is alive.
@@ -514,6 +527,7 @@ class Desktop:
         self.seen={}
         self.view=''
         self.screen=Screen()
+        self.moving=lambda:os.path.exists(proxy[2]+'.moving')
         self.replies=queue.Queue()
         def collect():
             try:
@@ -556,6 +570,7 @@ class Desktop:
 
     def aim(self,args):
         """Name what each screen point would press, so it is judged like any other click."""
+        if self.behind:return
         for step in args.get('steps') or []:
             spot=pressed(step) if isinstance(step,dict) else None
             if not (isinstance(spot,list) and len(spot)==2 and all(isinstance(n,(int,float)) for n in spot)):continue
@@ -566,7 +581,11 @@ class Desktop:
 
     def invoke(self,name,args):
         # In front, even reading a window brings it forward.
-        if self.screen and not self.behind and name!='apps' and args.get('app') and self.screen.take(self.waiting) and name!='open':guard(args['app'])
+        if self.screen and not self.behind and name!='apps' and args.get('app'):
+            changed=self.screen.take(self.waiting,cancel=self.moving)
+            if changed is None or self.moving():
+                return dict(success=False,contentItems=[dict(type='inputText',text='Switching to background. No step ran. Continue using named controls in the original app.')])
+            if changed and name!='open':guard(args['app'])
         reply=self.rpc('tools/call',dict(name=name,arguments=args))
         self.notice('\n'.join(i['text'] for i in reply.get('content',[]) if i['type']=='text'))
         items=[]
@@ -638,6 +657,8 @@ def main():
                 continue
             name=req.get("params",{}).get("name") if req.get("method")=="tools/call" else None
             refused=bool(name and not allowed_target(flag,name,req['params'].get('arguments',{})))
+            if name and os.path.exists(flag+'.moving'):
+                output(message(req,'Switching to background. No step ran. Use controls in the original app.'));continue
             if name and os.path.exists(flag+'.checking'):
                 output(blocked(req));continue
             if refused:
@@ -663,7 +684,7 @@ def main():
                     with open(flag+'.window') as f:bound=json.load(f)
                     target=req['params']['arguments'].get('app','')
                     if bound and target.casefold()==bound[0].casefold():windows[target]=bound[1]
-                result=dispatch(req,call,os.path.isfile(flag),windows,lambda:os.path.exists(flag+'.hold'))
+                result=dispatch(req,call,os.path.isfile(flag),windows,lambda:os.path.exists(flag+'.hold') or os.path.exists(flag+'.moving'))
                 if name and name!='apps' and not failed(result):
                     bind_window(flag,None)
             if name:

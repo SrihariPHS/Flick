@@ -82,6 +82,12 @@ import AppKit
         print("Adding")
         first.conversation=true;first.listening=true;first.question="Rename my invoices";first.level=0.6;first.callStarted=Date()-134;first.busy=true;pump(0.5)
         save([picture()],"1-call")
+        first.moveBehind()
+        let message=first.input!.fileHandleForReading.availableData
+        check((try? JSONSerialization.jsonObject(with:message) as? [String:Bool]) == ["backgroundNow":true] && first.busy,"background command preserves the running task")
+        first.backgroundTurn=true;pump(0.3);save([picture()],"1-background")
+        check(first.pillTitle=="Background","background state is visible")
+        first.backgroundTurn=false
         film("2-add"){controller.addFlick()}
         let second=controller.a
         check(flock.all.count==2 && second !== first,"a new Flick opens beside the first")

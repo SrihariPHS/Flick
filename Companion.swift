@@ -311,6 +311,7 @@ extension Agent {
         let intent=Intent.read(cmd)
         if mode=="Dictating" && (Agent.endTyping(cmd) || [.stop,.pause,.mute,.hangup,.discard].contains(intent)) {cancelPreview()}
         if cmd=="stop everything" {controller.stopAll();return}
+        if mode=="Talk",busy,Quick.moveBehind(text) {moveBehind();return}
         if mode=="Talk",rowCommand(text) {return}
         if intent == .stop {clearCallContext();voiceBacklog=[];cancelPhrase();held="";mode="Talk";hush();if busy || quickRunning {controller.stop()} else if paused {clearCheckpoint()};return}
         if intent == .hangup {stopVoice();return}

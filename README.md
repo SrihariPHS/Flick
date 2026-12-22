@@ -183,7 +183,7 @@ In Memory, choose Note or Procedure for reference text. Choose Shortcut for an e
 
 Try “Save shortcut called Morning to open Safari and open YouTube”, then “Run Morning”. “Remember that I prefer short answers” can save a preference. Shortcuts support installed app launches, YouTube and opening a new thread in T3. They cannot execute arbitrary shell commands. T3 needs Accessibility and a visible New thread button.
 
-A background request applies to a single model task. It works by control, label or menu without bringing the app forward, and it cannot click a bare point on the screen. The pill shows it as working and Stop cancels what remains. Opening an app or a window can still bring it forward. During a call, a paused task retains subsequent speech in the draft for review.
+A background request applies to a single model task. It works by control, label or menu without bringing the app forward, and it cannot click a bare point on the screen. While a task is running, click the overlapping windows beside Pause or say “Continue in the background”. The pill shows **Background** and Stop cancels what remains. This keeps the current task and its approvals. Use a single named app so Flick can keep targeting it when you switch windows. Opening an app or a window can still bring it forward. During a call, a paused task retains subsequent speech in the draft for review.
 
 ### Freeform drawing
 

@@ -72,7 +72,14 @@ extension Agent {
         for url in tempImages where url != imageURL {try? FileManager.default.removeItem(at:url)}
         tempImages.removeAll{$0 != imageURL}
     }
+    func moveBehind(){
+        guard busy,!backgroundTurn,let input else{return}
+        let data=Data("{\"backgroundNow\":true}\n".utf8)
+        do {try pipe.sync {try input.fileHandleForWriting.write(contentsOf:data)}}
+        catch {hint="Couldn’t move this task to the background."}
+    }
     func submit(spokenSend:Bool=false){
+        if busy && !hasContext && Quick.moveBehind(draft) {draft="";moveBehind();return}
         sendConsent=nil
         if busy && !pending && !hasContext {
             if Intent.read(normalized(draft)) == .pause {draft="";pauseWork();return}

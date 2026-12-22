@@ -291,6 +291,7 @@ private struct Pour:ViewModifier,Animatable {
 
 /// Keep hang-up anchored at the right edge. Only the active call has a microphone.
 struct CallKeys:View {
+    @Environment(\.colorScheme) private var scheme
     static let width:CGFloat=32+4+40
     @ObservedObject var a:Agent
     let open:Bool
@@ -299,7 +300,7 @@ struct CallKeys:View {
         HStack(spacing:4){
             if open {
                 Button {a.toggleMute()} label:{
-                    Image(systemName:a.muted ? "mic.slash.fill":"mic.fill").foregroundStyle(a.muted ? Color.black:Color.primary)
+                    Image(systemName:a.muted ? "mic.slash.fill":"mic.fill").foregroundStyle(a.muted || scheme == .light ? Color.black:Color.white)
                 }.buttonStyle(PillKey(fill:a.muted ? Color(.sRGB,red:1,green:0.64,blue:0.15):.primary.opacity(0.1)))
                     .help(a.muted ? (a.voiceUnmute ? "Unmute, or say “unmute”":"Unmute"):"Mute, or say “mute”")
                     .accessibilityLabel((a.muted ? "Unmute":"Mute")+name)

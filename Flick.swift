@@ -380,6 +380,10 @@ class Agent:ObservableObject {
                             }
                             return
                         }
+                        if d["backgroundChanged"] as? Bool == true {
+                            self.backgroundTurn=true;self.inkAllowed=false;Markup.shared.clear(for:self)
+                        }
+                        if let note=d["backgroundError"] as? String {self.hint=note}
                         if d["clearAccess"] as? Bool == true {self.accessID=nil;self.accessMessage="";self.expectProgress(after:30)}
                         if let message=d["accessMessage"] as? String,let request=d["accessID"] {
                             self.cancelProgressCheck();self.accessID=request

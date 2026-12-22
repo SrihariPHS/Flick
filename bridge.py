@@ -152,6 +152,10 @@ def run():
             item=json.loads(line)
             # Speech reaches a batch that is already running, between two of its steps.
             if kind=='user' and 'hearing' in item:hold(item['hearing'])
+            if kind=='user' and item.get('backgroundNow'):
+                # Interrupt a foreground batch at the next step, even if the
+                # session loop is still waiting for the control host.
+                open(flag+'.moving','a').close()
             inbox.put((kind,item))
         inbox.put((kind,None))
     for stream,kind in [(sys.stdin,'user'),(p.stdout,'server')]:
@@ -223,7 +227,7 @@ def run():
                 return json.loads(answer)
     settings['_check']=check
     emit(ready=True)
-    quiet=False
+    quiet=False; background=False
     access=None;review=False;recovery=agent.Recovery()
     global ink
     ink=None
@@ -407,8 +411,8 @@ def run():
                 if route and native=='act':args['quickRead']=True
                 step=(args.get('steps') or [{}])[0]
                 spot=foreground.pressed(step) or step.get('set')
-                if isinstance(spot,list):emit(target=[spot[0]-14,spot[1]-14,28,28])
-                elif isinstance(spot,str) and live.TARGET.match(spot):
+                if not background and isinstance(spot,list):emit(target=[spot[0]-14,spot[1]-14,28,28])
+                elif not background and isinstance(spot,str) and live.TARGET.match(spot):
                     found=desktop.rpc('flick/where',dict(app=args['app'],id=spot)).get('text','').split()
                     if len(found)==4 and not background:emit(target=[int(n) for n in found])
                 emit(status=action_update(native,args),tool=True)
@@ -509,6 +513,7 @@ def run():
     def live_report(data,snapshot=""):
         nonlocal lane,active
         app=data['app'];lines=[]
+        if background:lines.append('Flick is working in the background. Use named app controls, without taking focus or using screen points.')
         if data['ran']:lines.append('Ran: '+'; '.join(data['ran'][-14:]))
         if data['note']:lines.append(data['note'])
         inputs=[]
@@ -766,6 +771,31 @@ def run():
                     continue
                 finish(result)
             continue
+        if q.get('backgroundNow') or (q.get('steer') and q.get('background') and not background and (active or lane)):
+            if q.get('backgroundNow'):
+                try:os.unlink(flag+'.moving')
+                except FileNotFoundError:pass
+            if not (active or lane):continue
+            if not background:
+                target=foreground.background_target(request,lane.app if lane else '')
+                if not target or ink:
+                    emit(backgroundError='Keep this task in one named app to move it to the background.')
+                    if q.get('steer'):emit(rejected='Name the app for this background task.')
+                    continue
+                foreground.bind_targets(flag,target['allowedApps'])
+                open(flag,'a').close()
+                background=True
+                for info in (request,original):
+                    info.update(target)
+                    info.pop('localRoute',None)
+                if desktop:desktop.behind=True
+                if screen:screen.give()
+                if lane:lane.app=target['targetNames'][0]
+            emit(backgroundChanged=True)
+            if q.get('backgroundNow'):continue
+        if q.get('steer') and background:
+            q.update(focus='',points=[],background=True)
+            q['text']+='\nBACKGROUND mode is active. Continue with named app controls. Never take focus or use screen points.'
         if 'hearing' in q:
             hearing=time.monotonic()+12 if q['hearing'] else 0
             if lane:live_next()
@@ -871,10 +901,6 @@ def run():
             if os.path.exists(flag+'.targets'):
                 with open(flag+'.targets') as f:bound=json.load(f)
                 if bound:foreground.bind_targets(flag,sorted(set(bound)|set(scoped.get('allowedApps') or [])|({q['focus'].casefold()} if q.get('focus') else set())))
-            if q.get('background') and not background:
-                background=True;open(flag,'w').close()
-                desktop.behind=True;screen.give()
-                follow+='\nBACKGROUND from now on: the user keeps working in front. Use control IDs, labels, menus and keys, never screen points.'
             if q.get('focus') and not background:lane.app=q['focus']
             if lane.writing:live_close()
             emit(steered=True,status='Got it');live_next()
@@ -1086,7 +1112,7 @@ def run():
         if q.get('review'):prompt="Observe only. Do not click, type, change anything or perform actions. Explain the requested steps instead. "+prompt
         if q.get('voice'):prompt='Continuous voice call. Successive lines are chronological speech fragments. Interpret them together. A short fragment can complete the previous request, supply an argument for the active app, or correct an unfinished step. Preserve the chosen app and already completed work unless the user changes direction. The user may refer to the active app or an earlier task. Distinguish questions, dictation and actions. Resolve ambiguous references with the smallest necessary lookup. If the input sounds like unrelated conversation or incomplete dictation, do not act. Never paste words into another app without a clear destination and intent. No narration. Never repeat completed steps. '+prompt
         if quiet:prompt='Quiet voice action. Keep reply brief. '+prompt
-        prompt=('BACKGROUND explicitly requested for this turn only. ' if background else 'FOREGROUND only. ')+prompt
+        prompt=('BACKGROUND explicitly requested for this turn only. ' if background else 'Use the foreground until switched to background. Flick can keep working in the original app using named controls without taking focus. ')+prompt
         if q.get('canDraw') and not q.get('ink'):
             prompt+="\nResolve references using recent intent, corrections and outcomes. If this is a follow-up requesting a drawing on this board, carry out the resolved instruction with the available controls. Never return a stroke plan as chat."
         if not desktop and not using_claude:

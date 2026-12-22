@@ -748,6 +748,9 @@ struct LaunchSetup:Codable {
     }
 }
 extension Quick {
+    static func moveBehind(_ text:String)->Bool {
+        matches(text.lowercased().trimmingCharacters(in:.whitespacesAndNewlines),#"^(?:(?:can|could|would) you )?(?:please )?(?:(?:continue|keep working|work|run|do it|do this|continue working) in|(?:move(?: this| it)?|go|switch) to) the background(?: please)?[.?!]?$"#)
+    }
     static func backgroundRequested(_ text:String)->Bool {
         let phrase=text.lowercased().trimmingCharacters(in:.whitespacesAndNewlines)
         if matches(phrase,#"^(?:(?:please|can you|could you) )?(?:in the background|while i (?:keep )?work|without (?:taking focus|interrupting me))[, :]+\S"#) {return true}

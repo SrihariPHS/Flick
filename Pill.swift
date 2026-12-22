@@ -30,6 +30,7 @@ extension Agent {
     var pillTitle:String {
         if !accessMessage.isEmpty {return "Needs approval"}
         if paused {return spent ? "Paused · usage limit":"Paused"}
+        if busy && backgroundTurn && mode=="Talk" && micWarning.isEmpty {return conversation && muted ? "Background · muted":"Background"}
         if conversation {
             if preparing {return micWarning.isEmpty ? "Connecting…":micWarning}
             if !micWarning.isEmpty {return micWarning}
@@ -307,7 +308,7 @@ struct Activity:View {
         var parts=[CGFloat]()
         if !a.reply.isEmpty && !a.brief && a.accessMessage.isEmpty {parts.append(32)}
         if a.paused {parts+=[32,32]}
-        if a.busy {parts+=[32,32]} else if a.quickRunning {parts.append(32)}
+        if a.busy {parts+=[32,32,32]} else if a.quickRunning {parts.append(32)}
         if a.conversation {parts+=[32,40]}
         return parts.reduce(0,+)+CGFloat(max(0,parts.count-1))*4
     }
@@ -322,6 +323,10 @@ struct Activity:View {
                 Button {a.clearCheckpoint();if a.answer==Agent.pausedNote {a.answer="";a.outcome=""}} label:{Image(systemName:"stop.fill")}.buttonStyle(PillKey()).help("Discard this task").accessibilityLabel("Discard task")
             }
             if a.busy {
+                Button {a.moveBehind()} label:{Image(systemName:a.backgroundTurn ? "rectangle.on.rectangle.fill":"rectangle.on.rectangle")}
+                    .buttonStyle(PillKey()).disabled(a.backgroundTurn)
+                    .help(a.backgroundTurn ? "Working in the background":"Move task to background")
+                    .accessibilityLabel(a.backgroundTurn ? "Working in the background":"Move task to background")
                 Button {a.pauseWork()} label:{Image(systemName:"pause.fill")}.buttonStyle(PillKey()).help("Pause").accessibilityLabel("Pause task")
             }
             if a.working {

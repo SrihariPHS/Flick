@@ -76,7 +76,10 @@ identity. Choosing online speech still sends call audio to Microsoft for transcr
 ## While you work
 
 - Choose **＋ → Run in the background** to limit the next request to background actions, then
-  name an open app.
+  name an open app. During a task, click the overlapping windows beside Pause or say
+  “Continue in the background”. Flick keeps the current turn and approvals. Background
+  work uses named controls in open apps. Screen clicks, raw typing and opening windows
+  require foreground access.
 - Say “Remember that …” to save a preference. **Settings → Memory** shows and forgets notes.
 - Try “Save shortcut called Morning to open Notepad and open YouTube”, then “Run Morning”.
   Review the launches before opening them. Select a shortcut in Memory to edit it.
