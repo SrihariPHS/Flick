@@ -260,10 +260,35 @@ fn taken() {
     std::thread::sleep(Duration::from_millis(2));
 }
 
-/// Types text into the front window, one character at a time. Windows 11's Notepad looks up which character
-/// a key event carries only when it gets to it, so a burst of them all came out as the last letter.
+/// The standard text box with the keyboard, if that is where the caret is.
+fn text_box() -> Option<HWND> {
+    unsafe {
+        let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        GetGUIThreadInfo(0, &mut info).ok()?;
+        let mut class = [0u16; 64];
+        let n = GetClassNameW(info.hwndFocus, &mut class);
+        let class = String::from_utf16_lossy(&class[..n.max(0) as usize]).to_lowercase();
+        util::log(&format!("typing into {class}"));
+        (class == "edit" || class.starts_with("richedit") || class == "scintilla").then_some(info.hwndFocus)
+    }
+}
+
+/// Types text into the front window. Windows 11's Notepad looks up which character a key event carries only
+/// when it gets to it, and can be seconds behind while it starts, so key events all came out as the last letter.
+/// A text box therefore gets each character as a message of its own. Anything else gets paced key events.
 /// Stops if the person moves to another app: the rest must not land there.
 pub fn type_text(text: &str) -> Result<(), String> {
+    if let Some(to) = text_box() {
+        for (i, u) in text.replace("\r\n", "\n").encode_utf16().enumerate() {
+            let c = if u == b'\n' as u16 { b'\r' as u16 } else { u };
+            unsafe { PostMessageW(Some(to), WM_CHAR, WPARAM(c as usize), LPARAM(1)) }.map_err(|e| format!("the text box stopped taking text after {i} characters: {e}"))?;
+            // A window's queue holds 10,000 messages.
+            if i % 500 == 499 {
+                std::thread::sleep(Duration::from_millis(60));
+            }
+        }
+        return Ok(());
+    }
     let app = pid_of(unsafe { GetForegroundWindow() });
     let mut done = 0;
     for (i, line) in text.split('\n').enumerate() {
