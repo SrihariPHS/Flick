@@ -17,7 +17,7 @@ pub enum Act {
     Pause, Resume, Discard, Stop,
     /// The words beside the mark: a click types, a drag moves the pill.
     Composer,
-    Field, Send, Add, Detach, Background, MoveBehind, Next, ClearHint, Setup,
+    Field, Send, Add, Detach, Background, MoveBehind, TypeMessage, Next, ClearHint, Setup,
     Fold,
     Close,
     Grip,

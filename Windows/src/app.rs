@@ -2422,7 +2422,7 @@ impl App {
                 self.st.answer.clear();
             }
             Act::Stop => self.stop(),
-            Act::Composer | Act::Field => self.begin_typing(),
+            Act::TypeMessage | Act::Composer | Act::Field => self.begin_typing(),
             Act::Close => self.close(),
             Act::Fold => {
                 self.st.folded = !self.st.folded;
