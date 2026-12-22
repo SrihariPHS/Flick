@@ -586,6 +586,13 @@ impl App {
         if text.is_empty() {
             text = "What does the attached text say?".into();
         }
+        if self.st.busy && self.context.is_empty() && crate::shortcuts::move_behind(&text) {
+            self.ed.set("");
+            self.st.draft.clear();
+            self.close_row();
+            self.act(Act::MoveBehind);
+            return;
+        }
         if self.st.working() && (self.st.quick || !self.st.steerable) {
             self.ed.set("");
             self.st.draft.clear();
@@ -793,6 +800,10 @@ impl App {
             }
         }
         if self.st.busy {
+            if crate::shortcuts::move_behind(&text) {
+                self.act(Act::MoveBehind);
+                return;
+            }
             if !self.st.steerable {
                 self.st.backlog.push((text, voice));
                 self.confirm("Added · up next");
@@ -847,9 +858,9 @@ impl App {
         st.last_operation.clear();
         st.hint.clear();
         st.started = now();
-        let before = if crate::shortcuts::background(&text) { String::new() } else {crate::desktop::glance(self.front)};
+        st.background = crate::shortcuts::background(&text);
         let req = Request {
-            background: crate::shortcuts::background(&text),
+            background: st.background,
             text,
             focus: st.focus.clone(),
             voice,
@@ -858,7 +869,8 @@ impl App {
             // Private mode uses no saved approvals, as on the Mac.
             approved: if st.private { vec![] } else { self.settings.approved.clone() },
             private: st.private,
-            before,
+            before: String::new(),
+            initial_window: self.front.0 as isize,
             context,
         };
         self.send(Command::Submit(req));
@@ -2418,6 +2430,14 @@ impl App {
             Act::Add => self.add_menu(),
             Act::Detach => {
                 self.take_context();
+            }
+            Act::MoveBehind => {
+                if self.st.busy && !self.st.background {
+                    self.st.background = true;
+                    self.send(Command::Background);
+                    self.give_keys_back();
+                    self.refresh();
+                }
             }
             Act::Background => self.st.background_next = !self.st.background_next,
             Act::ClearHint => self.st.hint.clear(),

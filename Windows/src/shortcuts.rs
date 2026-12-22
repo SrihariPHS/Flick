@@ -66,6 +66,14 @@ pub fn dictation(s: &str) -> String {
     out
 }
 
+pub fn move_behind(s: &str) -> bool {
+    let words = s.trim().trim_end_matches(['.', '!', '?']).to_ascii_lowercase();
+    let words = words.strip_prefix("can you ").or_else(|| words.strip_prefix("could you ")).unwrap_or(&words);
+    matches!(words.trim_start_matches("please "), "continue in the background" | "keep working in the background"
+        | "work in the background" | "do it in the background" | "move this to the background"
+        | "move to the background" | "go to the background" | "run in the background")
+}
+
 pub fn background(s: &str) -> bool {
     let s = s.to_ascii_lowercase();
     s.starts_with("in the background, ")
@@ -86,6 +94,9 @@ mod tests {
             "type Hey, Jo.\nThanks"
         );
         assert_eq!(dictation("explain a comma"), "explain a comma");
+        assert!(move_behind("Can you continue in the background?"));
+        assert!(!move_behind("Do not work in the background"));
+        assert!(!move_behind("type work in the background"));
         assert!(background("In the background, read Notes"));
         assert!(!background("change the background colour"));
     }

@@ -85,7 +85,7 @@ pub fn quote_proves(quote: &str, before: &str, observations: &[String]) -> bool 
 pub fn never_began(text: &str) -> bool {
     static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let why = text.split_once(" failed: ").map_or(text, |(_, why)| why);
-    R.get_or_init(|| regex::Regex::new(r"(?i)is disabled|nothing labelled|is not on screen|no menu item|has no option|takes (?:true or false|a number)|goes from .+ to|unknown (?:key|step|id)|no installed app|doesn't exist|would run, not open|be scrolled into view|a question came up first|needs? the window in front|no steps given|malformed stroke|drew nothing").unwrap())
+    R.get_or_init(|| regex::Regex::new(r"(?i)switched to background|is disabled|nothing labelled|is not on screen|no menu item|has no option|takes (?:true or false|a number)|goes from .+ to|unknown (?:key|step|id)|no installed app|doesn't exist|would run, not open|be scrolled into view|a question came up first|needs? the window in front|no steps given|malformed stroke|drew nothing").unwrap())
         .is_match(why.lines().next().unwrap_or(""))
 }
 

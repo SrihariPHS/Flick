@@ -6,7 +6,8 @@
 //! If the person has switched to something else, the batch stops and says so.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::Arc;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -710,11 +711,11 @@ impl Uia {
 }
 
 /// A quick look at a window, before anything runs, so later reads can be compared with it.
-pub fn glance(h: HWND) -> String {
+fn glance(u: &Uia, h: HWND) -> String {
     if h.is_invalid() || pid_of(h) == std::process::id() {
         return String::new();
     }
-    let Ok(u) = Uia::new() else { return String::new() };
+
     let w = describe(unsafe { GetAncestor(h, GA_ROOTOWNER) });
     u.view(&w, "", 150).map(|v| v.text).unwrap_or_default()
 }
@@ -722,6 +723,7 @@ pub fn glance(h: HWND) -> String {
 // ------------------------------------------------------------------------------- tools
 
 struct Job {
+    moved: Arc<AtomicBool>,
     rpc: Value,
     native: String,
     args: Value,
@@ -730,11 +732,13 @@ struct Job {
 }
 
 enum Work {
+    Glance(isize, Sender<String>),
     Run(Job),
     Point(i32, i32, Sender<Option<(String, String)>>),
 }
 
 pub struct Desk {
+    moved: Arc<AtomicBool>,
     tx: Sender<Work>,
 }
 
@@ -742,13 +746,21 @@ impl Desk {
     pub fn new() -> Desk {
         let (tx, rx) = channel::<Work>();
         util::spawn("desktop", move || worker(rx));
-        Desk { tx }
+        Desk { tx, moved: Arc::default() }
     }
 }
 
 impl Tools for Desk {
+    fn prepare(&mut self, window: isize) -> Option<Receiver<String>> {
+        self.moved = Arc::default();
+        if window == 0 { return None; }
+        let (tx, rx) = channel();
+        self.tx.send(Work::Glance(window, tx)).ok()?;
+        Some(rx)
+    }
+    fn background(&self) { self.moved.store(true, Ordering::Release); }
     fn run(&self, rpc: Value, native: String, args: Value, background: bool, done: Sender<Input>) {
-        let _ = self.tx.send(Work::Run(Job { rpc, native, args, background, done }));
+        let _ = self.tx.send(Work::Run(Job { moved: self.moved.clone(), rpc, native, args, background, done }));
     }
     fn point(&self, x: i64, y: i64) -> Option<(String, String)> {
         let (tx, rx) = channel();
@@ -776,6 +788,9 @@ fn worker(rx: Receiver<Work>) {
     let mut views: HashMap<isize, View> = HashMap::new();
     for w in rx {
         match w {
+            Work::Glance(hwnd, tx) => {
+                let _ = tx.send(glance(&uia, HWND(hwnd as _)));
+            }
             Work::Point(x, y, tx) => {
                 let _ = tx.send(uia.point(x, y));
             }
@@ -803,7 +818,11 @@ fn fail(text: &str) -> Value {
 fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, labels: &mut Vec<(String, String)>) -> Result<Value, String> {
     let app = j.args["app"].as_str().unwrap_or("");
     let find_ = j.args["find"].as_str().unwrap_or("");
-    if j.background && matches!(j.native.as_str(), "open" | "screenshot") {
+    let background = j.background || j.moved.load(Ordering::Acquire);
+    if background && (app.trim().is_empty() || app.trim().eq_ignore_ascii_case("front")) && j.native != "apps" {
+        return Err("Name the original app for background work.".into());
+    }
+    if background && matches!(j.native.as_str(), "open" | "screenshot") {
         return Err("Background work requires an already open window and UI Automation. Opening apps and screen capture need foreground permission.".into());
     }
     match j.native.as_str() {
@@ -825,7 +844,7 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, labels: &mut Vec<(S
             views.insert(w.hwnd.0 as isize, v);
             Ok(ok(text))
         }
-        "act" => act(uia, views, app, &j.args, j.background, labels),
+        "act" => act(uia, views, app, &j.args, background, &j.moved, labels),
         other => Err(format!("unknown tool {other}")),
     }
 }
@@ -1179,11 +1198,15 @@ fn window_list(pid: u32) -> Vec<(isize, String)> {
     windows().into_iter().filter(|w| w.pid == pid).map(|w| (w.hwnd.0 as isize, w.title)).collect()
 }
 
-fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, background: bool, labels: &mut Vec<(String, String)>) -> Result<Value, String> {
+fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, background: bool, moved: &AtomicBool, labels: &mut Vec<(String, String)>) -> Result<Value, String> {
     let w = find(app).ok_or_else(|| format!("No open window matches “{app}”. Use open first."))?;
     let steps = args["steps"].as_array().cloned().unwrap_or_default();
     if steps.is_empty() {
         return Err("No steps given.".into());
+    }
+    let background = background || moved.load(Ordering::Acquire);
+    if background && (app.trim().is_empty() || app.trim().eq_ignore_ascii_case("front")) {
+        return Err("Name the original app for background work.".into());
     }
     let needs_front = !background;
     if background && steps.iter().any(|step| {
@@ -1205,6 +1228,10 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     let before_windows = window_list(w.pid);
     let mut did = vec![];
     for (i, step) in steps.iter().enumerate() {
+        if !background && moved.load(Ordering::Acquire) {
+            did.push(format!("step {} failed: switched to background. Keep completed steps and continue with named controls in the original app.", i+1));
+            break;
+        }
         if needs_front && !background {
             let fg = unsafe { GetForegroundWindow() };
             if !same_app(fg, &w) && pid_of(fg) != std::process::id() {

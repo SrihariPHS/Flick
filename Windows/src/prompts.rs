@@ -146,7 +146,7 @@ pub fn attached(context: &str) -> String {
 
 pub fn request_prompt(text: &str, focus: &str, background: bool, voice: bool, history: &str, context: &str) -> String {
     let mut p = String::new();
-    p.push_str(if background { "BACKGROUND explicitly requested for this turn only. Use only apps, state and act with control IDs (click, set, select, toggle, expand, scroll). Never open windows, capture the screen or use keyboard input. " } else { "FOREGROUND only. " });
+    p.push_str(if background { "BACKGROUND explicitly requested for this turn only. Use only apps, state and act with control IDs (click, set, select, toggle, expand, scroll). Never open windows, capture the screen or use keyboard input. " } else { "Use the foreground unless Flick switches this task to background. Then continue in the original named app with state and control IDs only, without repeating completed work. " });
     if voice {
         p.push_str("Continuous voice call. Successive lines are chronological speech fragments. Interpret them together. Distinguish questions, dictation and actions. If the input sounds like unrelated conversation or incomplete dictation, do not act. Never paste words into another app without a clear destination and intent. ");
     }

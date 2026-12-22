@@ -50,6 +50,7 @@ pub enum Event {
 pub enum Command {
     CheckAccount,
     Submit(Request),
+    Background,
     Steer { text: String, voice: bool, context: String },
     Stop,
     Answer { key: String, allow: bool },
@@ -70,6 +71,7 @@ pub struct Request {
     pub private: bool,
     /// What the window in front showed before anything ran, for verification.
     pub before: String,
+    pub initial_window: isize,
     /// What the person attached. Kept apart from their words, which alone decide what is allowed.
     pub context: String,
 }
@@ -83,6 +85,8 @@ pub enum Input {
 
 /// Runs PC tools off the session thread and posts `Input::ToolDone` when finished.
 pub trait Tools: Send {
+    fn prepare(&mut self, _window: isize) -> Option<Receiver<String>> { None }
+    fn background(&self) {}
     fn run(&self, rpc: Value, native: String, args: Value, background: bool, done: Sender<Input>);
     /// What is under a screen point, for judging a click by where it lands.
     fn point(&self, x: i64, y: i64) -> Option<(String, String)>;
@@ -117,6 +121,7 @@ fn pointing_uses_image_pixels_on_the_correct_display() {
 
 #[derive(Default)]
 struct Job {
+    snapshot: Option<Receiver<String>>,
     picture: Option<(i32, i32, i32, i32, f64)>,
     request: Request,
     thread: Option<String>,
@@ -306,7 +311,10 @@ impl<W: Write> Session<W> {
                     return;
                 }
                 let approved = r.approved.clone();
-                self.job = Some(Job { request: r, approved, ..Default::default() });
+                // Queue the baseline on the same worker as subsequent actions. It always
+                // precedes them, but neither model startup nor the UI has to wait for it.
+                let snapshot = self.tools.prepare(if r.background { 0 } else { r.initial_window });
+                self.job = Some(Job { request: r, approved, snapshot, ..Default::default() });
                 (self.emit)(Event::Status("Thinking".into()));
                 if let Some(thread) = self.spare.take() {
                     if let Some(job) = &mut self.job {
@@ -321,6 +329,13 @@ impl<W: Write> Session<W> {
                 }
             }
             Command::Steer { text, voice, context } => self.steer(text, voice, context),
+            Command::Background => {
+                if let Some(job) = &mut self.job {
+                    job.request.background = true;
+                    job.picture = None;
+                    self.tools.background();
+                }
+            }
             Command::Stop => self.stop(),
             Command::Answer { key, allow } => self.answer(key, allow),
             Command::Hearing(on) => {
@@ -518,12 +533,16 @@ impl<W: Write> Session<W> {
             return;
         }
         let app = args.get("app").and_then(|a| a.as_str()).unwrap_or("").trim().to_string();
+        if job.request.background && matches!(native.as_str(), "act" | "state") && (app.trim().is_empty() || app.trim().eq_ignore_ascii_case("front")) {
+            self.tool_text(&rpc, false, "The user is working elsewhere. Name the original app explicitly. Use state and named controls in the background.");
+            return;
+        }
         let steps = args.get("steps").and_then(|s| s.as_array()).cloned().unwrap_or_default();
         // Name what each screen point would press, so it is judged like any other click.
         let mut under = Vec::new();
         for step in &steps {
             if let Some(Value::Array(p)) = step.get("click").or_else(|| step.get("double_click")) {
-                if p.len() == 2 {
+                if !job.request.background && p.len() == 2 {
                     let (x, y) = (p[0].as_f64().unwrap_or(0.0) as i64, p[1].as_f64().unwrap_or(0.0) as i64);
                     if let Some(found) = self.tools.point(x, y) {
                         under.push((format!("{x},{y}"), found));
@@ -845,6 +864,9 @@ impl<W: Write> Session<W> {
 
     fn finish_turn(&mut self) {
         let Some(job) = &mut self.job else { return };
+        if let Some(rx) = job.snapshot.take() {
+            if let Ok(before) = rx.try_recv() { job.request.before = before; }
+        }
         let turn = match outcome::parse(&job.answer) {
             Ok(t) => t,
             Err(e) => {
