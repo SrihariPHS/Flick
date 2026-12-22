@@ -642,13 +642,8 @@ var preferKeyEvents = false  // set while an act runs with the app's window key:
 func yieldKeyboard(_ pid: pid_t) throws {
     guard isFront(pid) else { return }
     func focus() -> AXUIElement? { attr(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute).map { $0 as! AXUIElement } }
-    func busy() -> Bool { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) < typingPause }
-    guard busy() else { return }
-    let before = focus(), stop = CACurrentMediaTime() + 3
-    while busy() {
-        if CACurrentMediaTime() > stop { throw CUError("you are typing, so nothing was typed") }
-        Thread.sleep(forTimeInterval: 0.05)
-    }
+    let before = focus()
+    if !typingPause(within: 4, sure: 1.2) { throw CUError("you are typing, so nothing was typed") }
     if let before, let now = focus(), !CFEqual(before, now) { throw CUError("the focus moved while you were typing, so nothing was typed") }
     if !isFront(pid) { throw CUError("another app came to the front, so nothing was typed") }
 }
@@ -1108,17 +1103,25 @@ func settled(within seconds: Double, _ ok: () -> Bool) -> Bool {
     return false
 }
 
-/// macOS updates its record of the last key press only about twice a second, so a shorter pause than this proves nothing.
-let typingPause = 0.9
+/// Wait for a pause in the person's typing. macOS brings its record of the last key press up to date only now and then,
+/// so one look can call someone who is mid-word quiet for a second: the pause has to hold while we watch.
+/// False if there was none in time. `sure`: quiet for this long needs no watching.
+func typingPause(within limit: Double, sure: Double) -> Bool {
+    let stop = CACurrentMediaTime() + limit
+    var calm: CFTimeInterval?
+    while true {
+        let quiet = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown), now = CACurrentMediaTime()
+        if quiet > sure { return true }
+        if quiet < 0.6 { calm = nil } else if let since = calm { if now - since > 0.7 { return true } } else { calm = now }
+        if now > stop { return false }
+        Thread.sleep(forTimeInterval: 0.03)
+    }
+}
 
 /// Work behind leaves a person's typing alone, with one exception: an open menu takes the whole keyboard, whoever
 /// opened it, and what they type meanwhile goes to its app. So open one only in a pause.
 func beforeMenu() throws {
-    let stop = CACurrentMediaTime() + 10
-    while CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) < typingPause {
-        if CACurrentMediaTime() > stop { throw CUError("you are typing, and opening a menu now would take your keys, so it was not opened") }
-        Thread.sleep(forTimeInterval: 0.05)
-    }
+    if !typingPause(within: 10, sure: 3) { throw CUError("you are typing, and opening a menu now would take your keys, so it was not opened") }
 }
 
 /// A double click or a right click. Where the app offers "open" or "show menu" itself, that is used: it needs no pointer.
