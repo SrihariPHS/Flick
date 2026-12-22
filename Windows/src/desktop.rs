@@ -490,7 +490,10 @@ fn role(id: UIA_CONTROLTYPE_ID) -> &'static str {
     ROLES.get((id.0 - 50000).max(0) as usize).copied().unwrap_or("Custom")
 }
 
+#[derive(Clone)]
 pub struct Node {
+    /// Stays with the control for as long as it exists, whatever comes and goes around it.
+    pub id: u32,
     pub role: &'static str,
     pub name: String,
     pub value: Option<String>,
@@ -514,6 +517,42 @@ fn clean(s: &str, n: usize) -> String {
 pub struct Uia {
     pub a: IUIAutomation,
     cache: IUIAutomationCacheRequest,
+    ids: std::cell::RefCell<Ids>,
+}
+
+/// Which number each control goes by. No two ever share one, in any app: what a number was read as is how a press on it
+/// is judged, and a number that moved to another control would press the wrong thing.
+#[derive(Default)]
+struct Ids {
+    known: HashMap<(u32, Vec<i32>, &'static str, usize), u32>,
+    last: u32,
+}
+
+impl Ids {
+    fn of(&mut self, key: (u32, Vec<i32>, &'static str, usize)) -> u32 {
+        if self.known.len() > 40_000 { self.known.clear(); }
+        if let Some(id) = self.known.get(&key) { return *id; }
+        self.last += 1;
+        self.known.insert(key, self.last);
+        self.last
+    }
+}
+
+/// Windows' own name for a control. Empty where the app gives none.
+unsafe fn runtime_id(el: &IUIAutomationElement) -> Vec<i32> {
+    use windows::Win32::System::Ole::{SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound, SafeArrayUnaccessData};
+    let Ok(list) = el.GetRuntimeId() else { return vec![] };
+    if list.is_null() { return vec![]; }
+    let mut out = vec![];
+    if let (Ok(from), Ok(to)) = (SafeArrayGetLBound(list, 1), SafeArrayGetUBound(list, 1)) {
+        let mut data = std::ptr::null_mut();
+        if to >= from && SafeArrayAccessData(list, &mut data).is_ok() {
+            out = std::slice::from_raw_parts(data as *const i32, (to - from + 1) as usize).to_vec();
+            let _ = SafeArrayUnaccessData(list);
+        }
+    }
+    let _ = SafeArrayDestroy(list);
+    out
 }
 
 impl Uia {
@@ -527,7 +566,7 @@ impl Uia {
                 cache.AddProperty(p)?;
             }
             cache.SetTreeScope(TreeScope_Element)?;
-            Ok(Uia { a, cache })
+            Ok(Uia { a, cache, ids: Default::default() })
         }
     }
 
@@ -554,6 +593,10 @@ impl Uia {
             }
             if !el.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(true) {
                 flags.push("disabled");
+            }
+            // A box that belongs to this window is read as part of it, so say where it is one to answer.
+            if role == "Window" && el.GetCurrentPatternAs::<IUIAutomationWindowPattern>(UIA_WindowPatternId).is_ok_and(|p| p.CurrentIsModal().is_ok_and(|m| m.as_bool())) {
+                flags.push("dialog");
             }
             let focused = el.CachedHasKeyboardFocus().map(|b| b.as_bool()).unwrap_or(false);
             // A control that is not a switch answers "mixed" here, so ask whether it is one first.
@@ -582,7 +625,7 @@ impl Uia {
             if name.is_empty() && value.is_none() && matches!(role, "Pane" | "Group" | "Custom" | "Separator" | "ScrollBar" | "Thumb" | "TitleBar" | "Image" | "Window" | "Text") && !focused {
                 return None;
             }
-            let mut node = Node { role, name, value, flags, rect, el, focused };
+            let mut node = Node { id: 0, role, name, value, flags, rect, el, focused };
             if role == "Slider" {
                 if let Some(at) = classic(&node, "trackbar").and_then(|h| tell(h, WM_USER, 0, 0)) { node.value = Some(at.to_string()); }
             }
@@ -602,25 +645,33 @@ impl Uia {
             }
             let all = root.FindAllBuildCache(TreeScope_Descendants, &self.a.ControlViewCondition()?, &cache)?;
             let n = all.Length()?.max(0) as usize;
-            let mut nodes = vec![];
+            let mut nodes: Vec<Node> = vec![];
+            let mut ids = self.ids.borrow_mut();
+            let mut same: HashMap<(Vec<i32>, &'static str), usize> = HashMap::new();
             for i in 0..n {
                 if nodes.len() >= limit {
                     break;
                 }
                 if let Ok(el) = all.GetElement(i as i32) {
-                    if let Some(node) = self.node(el) {
+                    if let Some(mut node) = self.node(el) {
+                        // Apps that give no name, or the same one twice, are told apart by their order.
+                        let key = (runtime_id(&node.el), node.role);
+                        let nth = same.entry(key.clone()).or_insert(0);
+                        node.id = ids.of((w.pid, key.0, key.1, *nth));
+                        *nth += 1;
                         nodes.push(node);
                     }
                 }
             }
+            drop(ids);
             let dialog = (GetWindowLongW(w.hwnd, GWL_STYLE) as u32 & WS_POPUP.0) != 0 && (GetWindowLongW(w.hwnd, GWL_EXSTYLE) as u32 & WS_EX_DLGMODALFRAME.0) != 0;
             let mut r = RECT::default();
             let _ = GetWindowRect(w.hwnd, &mut r);
             let mut text = format!("# window \"{}\" ({}{}) at [{},{},{},{}]\n", clean(&w.title, 120), clean(&w.app, 60), if dialog { ", dialog" } else { "" }, r.left, r.top, r.right - r.left, r.bottom - r.top);
             let wanted: Vec<String> = find.to_lowercase().split('|').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
             let mut focus_line = None;
-            for (i, nd) in nodes.iter().enumerate() {
-                let mut line = format!("e{} {} \"{}\"", i + 1, nd.role, nd.name);
+            for nd in &nodes {
+                let mut line = format!("e{} {} \"{}\"", nd.id, nd.role, nd.name);
                 if let Some(v) = &nd.value {
                     line.push_str(&format!(" = \"{v}\""));
                 }
@@ -815,22 +866,65 @@ fn same_name<'a>(names: impl Iterator<Item = &'a str> + Clone, want: &str) -> Op
     })
 }
 
-fn element<'a>(view: &'a View, target: &Value) -> Option<&'a Node> {
-    match target {
-        Value::String(s) => {
-            if let Some(n) = s.strip_prefix('e').and_then(|n| n.parse::<usize>().ok()) {
-                return view.nodes.get(n.wrapping_sub(1));
-            }
-            let want = s.trim().to_lowercase();
-            view.nodes.iter().find(|n| n.name.to_lowercase() == want && !n.flags.contains(&"disabled"))
-                .or_else(|| view.nodes.iter().find(|n| n.name.to_lowercase() == want))
-                .or_else(|| {
-                    let pressable: Vec<&Node> = view.nodes.iter().filter(|n| matches!(n.role, "Button" | "SplitButton" | "MenuItem" | "Hyperlink")).collect();
-                    same_name(pressable.iter().map(|n| n.name.as_str()), &want).map(|i| pressable[i])
-                })
-                .or_else(|| view.nodes.iter().find(|n| n.name.to_lowercase().starts_with(&want) && matches!(n.role, "Button" | "MenuItem" | "Hyperlink" | "TabItem" | "ListItem" | "SplitButton")))
+/// The control with this very name. A label beside a box often has the box's own name, so what can hold a value comes
+/// first when something is to be set, and anything but plain text otherwise.
+fn named<'a>(nodes: &'a [Node], want: &str, setting: bool) -> Option<&'a Node> {
+    let rank = |n: &Node| {
+        let fits = if setting { matches!(n.role, "Edit" | "ComboBox" | "Document" | "CheckBox" | "RadioButton" | "Slider" | "Spinner") } else { n.role != "Text" };
+        (!fits, n.flags.contains(&"disabled"))
+    };
+    nodes.iter().filter(|n| n.name.to_lowercase() == want).min_by_key(|n| rank(n)).or_else(|| {
+        let pressable: Vec<&Node> = nodes.iter().filter(|n| matches!(n.role, "Button" | "SplitButton" | "MenuItem" | "Hyperlink")).collect();
+        same_name(pressable.iter().map(|n| n.name.as_str()), want).map(|i| pressable[i])
+    })
+}
+
+fn element<'a>(view: &'a View, target: &Value, setting: bool) -> Option<&'a Node> {
+    let s = target.as_str()?;
+    if let Some(n) = s.strip_prefix('e').and_then(|n| n.parse::<u32>().ok()) {
+        return view.nodes.iter().find(|x| x.id == n);
+    }
+    let want = s.trim().to_lowercase();
+    named(&view.nodes, &want, setting)
+        .or_else(|| view.nodes.iter().find(|n| n.name.to_lowercase().starts_with(&want) && matches!(n.role, "Button" | "MenuItem" | "Hyperlink" | "TabItem" | "ListItem" | "SplitButton")))
+}
+
+/// Where a step's target comes from: the read it was written for, and the screen as it is now.
+struct Finder<'a> { uia: &'a Uia, window: &'a Window, ids: &'a View, start: &'a View, ran: usize, agreed: bool }
+
+impl Finder<'_> {
+    /// Finds what a step names. Once a step has run the screen is read again, for as long as something may be on its
+    /// way: "Save" after Ctrl+S is the button in the box that is just opening. What turns up late has to have exactly
+    /// that name, because only that name was judged.
+    fn find(&self, target: &Value, setting: bool) -> Result<Node, String> {
+        let missing = || format!("nothing labelled {target} in {}", self.window.app);
+        let name = target.as_str().ok_or_else(missing)?;
+        if name.strip_prefix('e').is_some_and(|n| n.parse::<usize>().is_ok()) {
+            return element(self.ids, target, setting).or_else(|| element(self.start, target, setting)).cloned().ok_or_else(|| format!("{target} is not on screen any more. Read the window again"));
         }
-        _ => None,
+        let want = name.trim().to_lowercase();
+        if self.ran == 0 {
+            if let Some(n) = element(self.ids, target, setting) { return Ok(n.clone()); }
+            if let Some(n) = named(&self.start.nodes, &want, setting) { return self.late(n, &self.start.text); }
+        }
+        let end = Instant::now() + Duration::from_millis(if self.ran == 0 { 500 } else { 2500 });
+        loop {
+            if let Ok(v) = self.uia.view(self.window, "", 450) {
+                if let Some(n) = named(&v.nodes, &want, setting) {
+                    if !n.flags.contains(&"disabled") || Instant::now() > end { return self.late(n, &v.text); }
+                }
+            }
+            if Instant::now() > end { break; }
+            std::thread::sleep(Duration::from_millis(80));
+        }
+        element(self.ids, target, setting).cloned().ok_or_else(missing)
+    }
+
+    fn late(&self, n: &Node, view: &str) -> Result<Node, String> {
+        match crate::safety::agreed(&n.name, view) {
+            Some(question) if !self.agreed => Err(format!("a question came up first ({question}). Read the window, then answer it in a step of its own")),
+            _ => Ok(n.clone()),
+        }
     }
 }
 
@@ -959,7 +1053,9 @@ unsafe fn choose(uia: &Uia, w: &Window, n: &Node, title: &str) -> Option<Result<
             tell(h, CB_GETLBTEXT, i, b.as_mut_ptr() as isize);
             String::from_utf16_lossy(&b).trim_end_matches('\0').to_string()
         }).collect();
-        let at = options.iter().position(|o| o.to_lowercase() == want).or_else(|| options.iter().position(|o| !want.is_empty() && o.to_lowercase().starts_with(&want)));
+        // CBS_DROPDOWNLIST: one that cannot be typed into. In the others only the very same words mean an option.
+        let fixed = GetWindowLongW(h, GWL_STYLE) & 3 == 3;
+        let at = options.iter().position(|o| o.to_lowercase() == want).or_else(|| options.iter().position(|o| fixed && !want.is_empty() && o.to_lowercase().starts_with(&want)));
         if let Some(i) = at {
             tell(h, CB_SETCURSEL, i, 0);
             if let Ok(parent) = GetParent(h) {
@@ -968,8 +1064,7 @@ unsafe fn choose(uia: &Uia, w: &Window, n: &Node, title: &str) -> Option<Result<
             }
             return Some(Ok(format!("set ComboBox \"{}\" to {}", n.name, clean(&options[i], 60))));
         }
-        // CBS_DROPDOWNLIST: one that cannot be typed into.
-        if GetWindowLongW(h, GWL_STYLE) & 3 == 3 && !options.is_empty() {
+        if fixed && !options.is_empty() {
             return Some(Err(format!("\"{}\" has no option \"{}\"; options: {}", n.name, clean(title, 60), options.iter().take(40).map(|o| clean(o, 40)).collect::<Vec<_>>().join(", "))));
         }
         return None;
@@ -1082,7 +1177,8 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     let before_view = uia.view(&w, "", 450).map_err(|e| format!("Couldn't read {}: {e}", w.app))?;
     let before = before_view.text.clone();
     // Ids refer to the last read the model saw, when there was one.
-    let ids = views.remove(&(w.hwnd.0 as isize)).unwrap_or(before_view);
+    let last = views.remove(&(w.hwnd.0 as isize));
+    let ids = last.as_ref().unwrap_or(&before_view);
     let before_windows = window_list(w.pid);
     let mut did = vec![];
     for (i, step) in steps.iter().enumerate() {
@@ -1094,6 +1190,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 break;
             }
         }
+        let at = Finder { uia, window: &w, ids, start: &before_view, ran: i, agreed: args["_agreed"].as_bool() == Some(true) };
         let r: Result<String, String> = (|| unsafe {
             if let Some(t) = step.get("click") {
                 if let Value::Array(p) = t {
@@ -1104,7 +1201,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     click_at(x, y);
                     return Ok(format!("clicked at {x},{y}"));
                 }
-                let n = element(&ids, t).ok_or_else(|| format!("nothing labelled {t} in {}", w.app))?;
+                let n = &at.find(t, false)?;
                 labels.push((n.role.to_string(), n.name.clone()));
                 return press_node(n, background);
             }
@@ -1115,7 +1212,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     if let (false, Some(found)) = (right, uia.point(x, y)) { labels.push(found); }
                     (x, y, format!("at {x},{y}"))
                 } else {
-                    let n = element(&ids, t).ok_or_else(|| format!("nothing labelled {t} in {}", w.app))?;
+                    let n = &at.find(t, false)?;
                     if let Some(p) = pattern::<IUIAutomationScrollItemPattern>(&n.el, UIA_ScrollItemPatternId) { let _ = p.ScrollIntoView(); }
                     let r = n.el.CurrentBoundingRectangle().unwrap_or(n.rect);
                     if r.right <= r.left { return Err(format!("{} \"{}\" is not on screen. Scroll it into view first.", n.role, n.name)); }
@@ -1127,13 +1224,19 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 return Ok(format!("{how} {what}"));
             }
             if let Some(t) = step.get("set") {
-                let n = element(&ids, t).ok_or_else(|| format!("unknown id {t}"))?;
+                let n = &at.find(t, true)?;
                 if let Some(done) = set_value(uia, &w, n, &step["value"]) {
                     labels.push((n.role.to_string(), n.name.clone()));
                     return done;
                 }
                 let value = as_text(&step["value"]);
                 let value = value.as_str();
+                // A box with a list that also takes other text is typed into, not chosen from.
+                let inner = (n.role == "ComboBox").then(|| uia.a.CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::Win32::System::Variant::VARIANT::from(UIA_EditControlTypeId.0)).ok()
+                    .and_then(|edits| n.el.FindFirst(TreeScope_Descendants, &edits).ok())).flatten();
+                if let Some(p) = inner.and_then(|e| pattern::<IUIAutomationValuePattern>(&e, UIA_ValuePatternId)) {
+                    if p.SetValue(&BSTR::from(value)).is_ok() { return Ok(format!("set {} \"{}\"", n.role, n.name)); }
+                }
                 if let Some(p) = pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId) {
                     p.SetValue(&BSTR::from(value)).map_err(|e| format!("couldn't set {} \"{}\": {e}", n.role, n.name))?;
                     return Ok(format!("set {} \"{}\"", n.role, n.name));
@@ -1163,7 +1266,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
             }
             for (name, pid, verb) in [("select", UIA_SelectionItemPatternId, "selected"), ("toggle", UIA_TogglePatternId, "toggled"), ("expand", UIA_ExpandCollapsePatternId, "opened")] {
                 if let Some(t) = step.get(name) {
-                    let n = element(&ids, t).ok_or_else(|| format!("unknown id {t}"))?;
+                    let n = &at.find(t, false)?;
                     let ok = match name {
                         "select" => pattern::<IUIAutomationSelectionItemPattern>(&n.el, pid).map(|p| p.Select().is_ok()),
                         "toggle" => pattern::<IUIAutomationTogglePattern>(&n.el, pid).map(|p| p.Toggle().is_ok()),
@@ -1177,7 +1280,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 }
             }
             if let Some(t) = step.get("scroll") {
-                let n = element(&ids, t).ok_or_else(|| format!("unknown id {t}"))?;
+                let n = &at.find(t, false)?;
                 if let Some(dy) = step.get("dy").and_then(|v| v.as_f64()) {
                     if background {
                         return Err("scrolling by distance needs the window in front".into());
@@ -1259,8 +1362,10 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         }
     }
     let target = find(&format!("{}", w.pid)).unwrap_or(w.clone());
+    let mut whole = String::new();
     match uia.view(&target, "", 450) {
         Ok(v) => {
+            whole = v.text.clone();
             let diff = crate::outcome::new_lines(&before, &v.text);
             let gone = crate::outcome::new_lines(&v.text, &before);
             let mut shown = 0;
@@ -1287,7 +1392,8 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         }
         Err(_) => out.push_str("# change: the window can no longer be read\n"),
     }
-    Ok(json!({"success": !failed, "contentItems": [{"type": "inputText", "text": out}]}))
+    // The whole window goes to the safety check and no further: the reply only has what changed.
+    Ok(json!({"success": !failed, "contentItems": [{"type": "inputText", "text": out}], "_view": whole}))
 }
 
 // ------------------------------------------------------------------------------- open

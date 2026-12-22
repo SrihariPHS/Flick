@@ -36,6 +36,20 @@ def sending(words):
     if WITHHELD.search(words):return False
     return bool(SENDING.search(words) or ASKED.search(words) and not (WRITING.search(words) and not re.search(r"(?i)\b(?:thread|chat|prompt|agent)\b",words)))
 
+# "Yes" says nothing by itself. What it agrees to is in the question above it.
+AGREE=re.compile(r"(?i)^(?:yes|ok|okay|continue|confirm|proceed|replace|overwrite)(?: (?:all|to all|anyway|file|files|it|them))?$")
+REPLACE=re.compile(r"(?i)^(?:replace|overwrite)\b")
+LOSING=re.compile(r'(?i)already exists|\bcan(?:[’\']t|not) be undone|\bcan[’\']t undo|\b(?:replace|overwrite|delete|erase|discard|remove|permanently|empty|lose)\b[^"]*\?')
+def agreed(label,view):
+    """The question an agreeing button answers, when saying yes to it loses something."""
+    if not AGREE.match(label.strip()):return None
+    boxed=re.search(r'(?m)^# window .*(?:modal|sheet open)',view)
+    for line in view.splitlines():
+        # What a control is called, or what a document says, is not the question.
+        found=re.match(r'^\s*[et]\d+ (?:AX)?(?:StaticText|Text|Heading)\b[^"]*"(.*)"',line)
+        if found and LOSING.search(found[1]) and (boxed or REPLACE.match(label.strip())):return f'{label.strip()}: {found[1][:80]}'
+    return None
+
 CONTROL=re.compile(r'^(e\d+) (\w+)(?:\[[^\]]*\])?[^"]*"([^"]*)"')
 PRESSABLE=('Button','MenuItem','MenuButton','Link')
 CHOOSERS=('PopUpButton','MenuButton')
@@ -56,10 +70,10 @@ def consequence(args,seen,view,utterance="",said=None):
         # Screen points are named by the host before they get here (see Desktop.aim).
         if isinstance(target,list) and tuple(target) in seen:
             role,label=seen[tuple(target)]
-            if role in PRESSABLE and risky(label):return label
+            if role in PRESSABLE and (risky(label) or agreed(label,view)):return agreed(label,view) or label
         if isinstance(target,str):
             role,label=seen.get(target,('Button',target))
-            if role in PRESSABLE and risky(label):return label
+            if role in PRESSABLE and (risky(label) or agreed(label,view)):return agreed(label,view) or label
             # Part of a name finds the control too: "Everything" would press "Delete Everything".
             if target not in seen and target.strip() and not any(c[1].casefold()==target.casefold() for c in seen.values()):
                 for role,label in seen.values():
@@ -81,16 +95,18 @@ def consequence(args,seen,view,utterance="",said=None):
             if re.search(r'(?m)^# window .*(?:modal|sheet open)',view):
                 for line in view.splitlines():
                     found=CONTROL.match(line)
-                    if found and found[2]=='Button' and risky(found[3]):return found[3]
+                    if found and found[2]=='Button' and (risky(found[3]) or agreed(found[3],view)):return agreed(found[3],view) or found[3]
     return None
 
 def portion(steps,consequential):
     """How many steps may run together. One that needs the user's agreement runs
     alone, so one Allow never covers another. So does Return, which is judged by
-    what has focus when it is pressed, and a row selection."""
+    what has focus when it is pressed, a row selection, and a "Yes" to a question
+    that may only be about to come up."""
     for i,step in enumerate(steps):
         if not isinstance(step,dict):continue
         if 'selectRow' in step or str(step.get('key','')).lower() in ('return','enter') or consequential(step):return i or 1
+        if isinstance(pressed(step),str) and AGREE.match(pressed(step).strip()):return i or 1
     return len(steps)
 
 def message(request,text):
@@ -436,6 +452,16 @@ def allowed_target(flag,name,args):
     if not allowed or name=='apps':return True
     return str(args.get('app','')).strip().casefold() in allowed
 
+def merged(view,text):
+    """The screen after a reply. One that only says what changed, as a failed step's does, changes the last read
+    rather than replacing it: the question a "Yes" answers may be in either."""
+    lines=text.splitlines()
+    if any(l.startswith('# window ') for l in lines):return text
+    new=[l[2:] for l in lines if re.match(r'^[+~] (?:[et]\d+ |# )',l)]
+    bare=lambda l:re.sub(r'^[et]\d+ ','',l)
+    gone={bare(l[2:]) for l in lines if l.startswith('- ')}|{bare(l) for l in new}
+    return '\n'.join([l for l in view.splitlines() if bare(l) not in gone]+new) if new or gone else view or text
+
 class Desktop:
     """One guarded MCP connection per bridge, with tools bound at thread start."""
     def __init__(self,proxy):
@@ -478,9 +504,9 @@ class Desktop:
 
     def notice(self,text):
         """Remember labels by ID so a click can be judged by what it presses."""
-        self.view=text
+        self.view=merged(self.view,text)
         for line in text.splitlines():
-            found=CONTROL.match(line)
+            found=CONTROL.match(re.sub(r'^[+~] ','',line))
             if found:self.seen[found[1]]=(found[2],found[3])
 
     def aim(self,args):

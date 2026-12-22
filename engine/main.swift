@@ -115,7 +115,8 @@ let stateful: Set<String> = ["TextField", "TextArea", "SearchField", "ComboBox",
                              "Slider", "Incrementor", "Stepper", "DisclosureTriangle", "Button", "DateField", "TimeField"]
 let counting: Set<String> = ["Slider", "Incrementor", "Stepper"]
 let arrowNames = ["IncrementArrow": "increment", "DecrementArrow": "decrement"]
-var nextId: [pid_t: Int] = [:]
+/// One count for all apps. What a number was read as is how a press on it is judged, so e5 must never mean two things.
+var nextId = 0
 
 let skipRoles: Set<String> = ["ScrollBar", "ValueIndicator", "MenuBar", "Splitter", "GrowArea", "Ruler", "RulerMarker"]
 let layoutRoles: Set<String> = ["Group", "SplitGroup", "ScrollArea", "LayoutArea", "LayoutItem", "Unknown", "Image", "Matte", "Toolbar", "Window", "Column", "Grid"]
@@ -302,7 +303,7 @@ func snapshot(_ pid: pid_t, all: Bool = false, everyRow: Bool = false) -> Snapsh
     let focusedElement = attr(app, kAXFocusedUIElementAttribute)
     var seen: [String: Int] = [:]
     var current: [String: [(id: String, target: Target)]] = [:]
-    var counter = nextId[pid] ?? 0
+    var counter = nextId
 
     var view = CGRect.null  // the window being walked: elements outside it are scrolled out of view
     func emit(_ key: String, _ target: Target) {
@@ -524,8 +525,8 @@ func snapshot(_ pid: pid_t, all: Bool = false, everyRow: Bool = false) -> Snapsh
     }
     if windows.isEmpty && snap.lines.isEmpty { note("(no windows)") }
     // What is out of sight for now, such as the window behind a dialog, keeps its IDs for when it is back.
-    lastIds[pid] = counter > 20000 ? current : previous.merging(current) { old, new in new + old.filter { o in !new.contains { $0.id == o.id } }.prefix(40) }
-    nextId[pid] = counter
+    lastIds[pid] = previous.count > 5000 ? current : previous.merging(current) { old, new in new + old.filter { o in !new.contains { $0.id == o.id } }.prefix(40) }
+    nextId = counter
     latest[pid] = snap
     return snap
 }

@@ -587,6 +587,22 @@ Check ($got.volume -eq 40) 'a slider goes to the number asked for'
 Check ($got.opened -eq 'beta.txt') 'a double click opens the item'
 Check ($got.key -eq 'multiply') 'the multiply key answers to its symbol'
 Check ($got.menu -eq 'Archive') 'a right click opens the menu and its item is chosen'
+# A dialog that is only about to open, in the same batch as the keys that open it. Saving over a file asks first.
+$folder = Join-Path $env:TEMP 'flick saved here'; Remove-Item $folder -Recurse -ErrorAction SilentlyContinue
+New-Item -ItemType Directory $folder | Out-Null
+$plum = Join-Path $folder 'plum.txt'; Remove-Item (Join-Path $env:TEMP 'flick-saving.log') -ErrorAction SilentlyContinue
+Composer
+[In]::Type('saving fixture')
+Mark
+[In]::Chord([uint16[]]@(0x0D))
+$asked = LogHas 'approval asked: confirm=true' 60
+Shot '07b3-replace'
+$results.Add("INFO saving: $(Get-Content (Join-Path $env:TEMP 'flick-saving.log') -Raw -ErrorAction SilentlyContinue)")
+Check ((Test-Path $plum) -and (Get-Content $plum -Raw).Trim() -eq 'save 1') 'a new file is saved into the folder named, in one go with the dialog'
+Check $asked 'saving over a file asks first'
+Check (Press 'pill' 'Deny' $script:pressed) 'the question can be denied'
+Check (LogHas 'task finished: blocked' 20) 'a denied replacement stops there'
+Check ((Get-Content $plum -Raw).Trim() -eq 'save 1') 'the file that was there is unchanged'
 Stop-Process -Id $panel.Id -Force -ErrorAction SilentlyContinue
 
 # ------------------------------------------------------------------ search, and a spent allowance

@@ -71,6 +71,33 @@ pub fn risky(label: &str) -> bool {
     loss().is_match(label.trim()) || reach().is_match(label.trim())
 }
 
+/// "Yes" says nothing by itself. What it agrees to is in the question above it.
+fn agree(label: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, r"(?i)^(?:yes|ok|okay|continue|confirm|proceed|replace|overwrite)(?: (?:all|to all|anyway|file|files|it|them|the (?:existing )?files?(?: in the destination)?))?$").is_match(label.trim())
+}
+fn boxed(view: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, r"(?m)^(?:# window .*[(,] ?(?:dialog|modal)\)|e\d+ Window .*\(.*\bdialog\b)").is_match(view)
+}
+
+/// The question an agreeing button answers, when saying yes to it loses something.
+pub fn agreed(label: &str, view: &str) -> Option<String> {
+    static LOSING: OnceLock<Regex> = OnceLock::new();
+    let label = label.trim();
+    if !agree(label) {
+        return None;
+    }
+    let replaces = ["replace", "overwrite"].iter().any(|w| label.to_lowercase().starts_with(w));
+    if !replaces && !boxed(view) {
+        return None;
+    }
+    // What a control is called, or what a document says, is not the question.
+    view.lines().filter_map(control).find(|(_, role, text)| role == "Text"
+        && re(&LOSING, r"(?i)already exists|already has a file|\bcan(?:[’']t|not) be undone|\bcan[’']t undo|\b(?:replace|overwrite|delete|erase|discard|remove|permanently|empty|lose)\b.*\?").is_match(text))
+        .map(|(_, _, text)| format!("{label}: {}", crate::text::clip(&text, 80)))
+}
+
 /// Roles whose label says what pressing them does.
 const PRESSABLE: [&str; 6] = ["Button", "MenuItem", "SplitButton", "Hyperlink", "Link", "MenuButton"];
 
@@ -113,7 +140,6 @@ pub fn consequence(app: &str, steps: &[Value], seen: &Seen, points: &HashMap<Str
     static DRAG: OnceLock<Regex> = OnceLock::new();
     static TEXTY: OnceLock<Regex> = OnceLock::new();
     static MESSAGE: OnceLock<Regex> = OnceLock::new();
-    static MODAL: OnceLock<Regex> = OnceLock::new();
     let focus = seen.focus();
     let texty = re(&TEXTY, r"Edit|Document|ComboBox|Text(?:Field|Area)").is_match(focus);
     for step in steps {
@@ -130,15 +156,17 @@ pub fn consequence(app: &str, steps: &[Value], seen: &Seen, points: &HashMap<Str
             Some(Value::Array(p)) if p.len() == 2 => {
                 let key = format!("{},{}", p[0].as_f64().unwrap_or(0.0) as i64, p[1].as_f64().unwrap_or(0.0) as i64);
                 if let Some((role, label)) = points.get(&key) {
-                    if PRESSABLE.contains(&role.as_str()) && risky(label) {
-                        return Some(label.clone());
+                    if PRESSABLE.contains(&role.as_str()) {
+                        if let Some(question) = agreed(label, &seen.view) { return Some(question); }
+                        if risky(label) { return Some(label.clone()); }
                     }
                 }
             }
             Some(Value::String(target)) => {
                 let (role, label) = seen.labels.get(target).cloned().unwrap_or(("Button".into(), target.clone()));
-                if PRESSABLE.contains(&role.as_str()) && risky(&label) {
-                    return Some(label);
+                if PRESSABLE.contains(&role.as_str()) {
+                    if let Some(question) = agreed(&label, &seen.view) { return Some(question); }
+                    if risky(&label) { return Some(label); }
                 }
                 // The start of a name finds the control too: "Empty" would press "Empty Recycle Bin".
                 let want = target.trim().to_lowercase();
@@ -184,11 +212,12 @@ pub fn consequence(app: &str, steps: &[Value], seen: &Seen, points: &HashMap<Str
                 if re(&SENDS, r"(?i)message|reply|comment|chat|compose|send").is_match(focus) {
                     return Some("Press Enter to send".into());
                 }
-                if re(&MODAL, r"(?m)^# window .*\((?:dialog|modal)").is_match(&seen.view) {
+                if boxed(&seen.view) {
                     for line in seen.view.lines() {
                         if let Some((_, role, label)) = control(line) {
-                            if role == "Button" && risky(&label) {
-                                return Some(label);
+                            if role == "Button" {
+                                if let Some(question) = agreed(&label, &seen.view) { return Some(question); }
+                                if risky(&label) { return Some(label); }
                             }
                         }
                     }
@@ -202,7 +231,7 @@ pub fn consequence(app: &str, steps: &[Value], seen: &Seen, points: &HashMap<Str
 
 /// How many steps may run together. A step that needs the person's agreement runs alone,
 /// so one Allow never covers another. So do Enter, judged by what has focus when it is
-/// pressed, and a row selection.
+/// pressed, a row selection, and a "Yes" to a question that may only be about to come up.
 pub fn portion(steps: &[Value], consequential: impl Fn(&Value) -> bool) -> usize {
     for (i, step) in steps.iter().enumerate() {
         if !step.is_object() {
@@ -210,6 +239,9 @@ pub fn portion(steps: &[Value], consequential: impl Fn(&Value) -> bool) -> usize
         }
         let key = key_of(step);
         if step.get("selectRow").is_some() || key == "return" || key == "enter" || consequential(step) {
+            return i.max(1);
+        }
+        if step.get("click").or_else(|| step.get("double_click")).and_then(|t| t.as_str()).is_some_and(agree) {
             return i.max(1);
         }
     }
@@ -322,6 +354,15 @@ mod tests {
     }
 
     #[test]
+    fn a_step_reply_is_judged_by_the_whole_window() {
+        // What the engine hands over after a step: the window as it is, not the "+ e9 ..." lines the model gets.
+        let mut s = seen("# window \"Files\" (Explorer) at [0,0,9,9]\ne9 Button \"New\"");
+        s.notice("# window \"Files\" (Explorer) at [0,0,9,9]\ne9 Button \"New\"\ne31 Button \"Delete\"");
+        assert_eq!(consequence("Explorer", &[json!({"click":"e31"})], &s, &HashMap::new(), ""), Some("Delete".into()));
+        assert_eq!(consequence("Explorer", &[json!({"click":"e9"})], &s, &HashMap::new(), ""), None);
+    }
+
+    #[test]
     fn a_double_click_and_a_drop_down_are_judged_like_a_click() {
         let s = seen("# window \"Mail\" (app)\ne1 Button \"Send\"\ne2 ComboBox \"Action\"\ne3 Edit \"Subject\"");
         let none = HashMap::new();
@@ -347,6 +388,29 @@ mod tests {
         assert_eq!(consequence("Word", &[json!({"key":"alt+s"})], &chat, &none, ""), None);
         let dialog = seen("# window \"Confirm\" (dialog)\ne1 Button \"Delete\"\ne2 Button \"Cancel\"\n# focus: e1 Button \"Delete\"");
         assert_eq!(consequence("Files", &[json!({"key":"return"})], &dialog, &none, ""), Some("Delete".into()));
+    }
+
+    #[test]
+    fn yes_is_judged_by_the_question_it_answers() {
+        let none = HashMap::new();
+        let ask = |view: &str, step: Value| consequence("Notepad", &[step], &seen(view), &none, "");
+        // As the engine writes it: the box is nested in its owner's window.
+        let save = "# window \"plan.txt\" (Notepad) at [0,0,9,9]\ne1 Window \"Confirm Save As\" (dialog)\ne2 Text \"plan.txt already exists. Do you want to replace it?\"\ne3 Button \"Yes\"\ne4 Button \"No\"";
+        for step in [json!({"click":"e3"}), json!({"click":"Yes"}), json!({"key":"enter"})] {
+            assert!(ask(save, step.clone()).is_some_and(|q| q.contains("already exists")), "{step}");
+        }
+        assert_eq!(ask(save, json!({"click":"e4"})), None);
+        let own = "# window \"Files\" (Explorer, dialog) at [0,0,9,9]\ne1 Text \"Are you sure you want to permanently delete this file?\"\ne2 Button \"Yes\"";
+        assert!(ask(own, json!({"key":"enter"})).is_some());
+        let copy = "# window \"Replace or Skip Files\" (Explorer) at [0,0,9,9]\ne1 Text \"The destination already has a file named 'a.txt'\"\ne2 Button \"Replace the file in the destination\"";
+        assert!(ask(copy, json!({"click":"e2"})).is_some());
+        for (view, step) in [("# window \"Done\" (App, dialog) at [0,0,9,9]\ne1 Text \"Update finished.\"\ne2 Button \"OK\"", json!({"click":"e2"})),
+                             ("# window \"Find\" (App) at [0,0,9,9]\ne1 Edit \"Replace with\"\ne2 Button \"Replace\"", json!({"click":"e2"})),
+                             ("# window \"Form\" (App) at [0,0,9,9]\ne1 Text \"Remove the old address?\"\ne2 Button \"Continue\"", json!({"click":"e2"})),
+                             ("# window \"Done\" (App, dialog) at [0,0,9,9]\ne1 Edit \"delete this?\"\ne2 Button \"OK\"", json!({"click":"e2"}))] {
+            assert_eq!(ask(view, step), None, "{view}");
+        }
+        assert_eq!(portion(&[json!({"key":"ctrl+s"}), json!({"click":"Save"}), json!({"click":"Yes"})], |_| false), 2);
     }
 
     #[test]

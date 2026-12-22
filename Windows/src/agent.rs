@@ -505,6 +505,8 @@ impl<W: Write> Session<W> {
         job.points.extend(under);
         let words = job.request.text.clone();
         let mut confirm = None;
+        // Only the person's own Allow sets this, further down.
+        if let Some(a) = args.as_object_mut() { a.remove("_agreed"); }
         if native == "act" {
             let n = {
                 let consequential = |s: &Value| safety::consequence(&app, std::slice::from_ref(s), &job.seen, &job.points, &words).is_some();
@@ -518,6 +520,8 @@ impl<W: Write> Session<W> {
         }
         let target = if app.is_empty() { "your PC".to_string() } else { app.clone() };
         if let Some(label) = confirm {
+            // Nothing runs from here on without an Allow, given now or remembered.
+            args["_agreed"] = json!(true);
             let message = format!("{} in {}?", crate::text::clip(&label, 90), target);
             let unasked = safety::reach_label(&label) && !safety::sending(&words);
             let step = format!("{native}\n{args}\n{}", job.seen.view);
@@ -566,6 +570,7 @@ impl<W: Write> Session<W> {
     }
 
     fn tool_done(&mut self, rpc: Value, native: String, mut result: Value, labels: Vec<(String, String)>) {
+        let whole = result.as_object_mut().and_then(|r| r.remove("_view")).and_then(|v| v.as_str().map(str::to_string)).filter(|v| !v.is_empty());
         let Some(job) = &mut self.job else {
             self.tool_text(&rpc, false, "Stopped. Do nothing more.");
             return;
@@ -575,9 +580,11 @@ impl<W: Write> Session<W> {
         let ok = result["success"].as_bool().unwrap_or(false);
         let text: String = result["contentItems"].as_array().map(|a| a.iter().filter_map(|i| i["text"].as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
         if !ok && matches!(native.as_str(),"act"|"open") { job.recovery.blocked=true; }
+        // A step can fail after others changed the screen, and the next one is judged by what is there now.
+        if let Some(view) = &whole { job.seen.notice(view); }
         if ok && !text.is_empty() {
             job.fresh_read = matches!(native.as_str(),"act"|"state"|"open");
-            job.seen.notice(&text);
+            if whole.is_none() { job.seen.notice(&text); }
             job.observations.push(crate::text::clip(&text, 30000));
             if job.observations.len() > 8 {
                 job.observations.remove(0);

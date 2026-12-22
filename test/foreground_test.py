@@ -174,6 +174,35 @@ class FocusTests(unittest.TestCase):
         self.assertTrue(consequence(dict(steps=[dict(key='return')]),seen,'# focus: e7 TextArea "Message Ana"'))
         self.assertIsNone(consequence(dict(steps=[dict(key='cmd+delete')]),seen,'# focus: e7 TextField "Name"'))
 
+    def test_yes_is_judged_by_the_question_it_answers(self):
+        from foreground import consequence,portion
+        def ask(view,step):
+            seen={m[1]:(m[2],m[3]) for m in map(__import__('foreground').CONTROL.match,view.splitlines()) if m}
+            return consequence(dict(steps=[step]),seen,view)
+        save='# window "Notes" has a sheet open (answer it first)\ne1 StaticText = "“plan.txt” already exists. Do you want to replace it?"\ne2 Button "Cancel"\ne3 Button "Replace"'
+        for step in (dict(click='e3'),dict(click='Replace'),dict(key='return')):self.assertIn('already exists',ask(save,step) or '',step)
+        self.assertIsNone(ask(save,dict(click='e2')))
+        gone='# window "" (modal: answer it first)\ne1 StaticText = "Are you sure you want to permanently delete “a”?"\ne2 Button "OK"\ne3 Button "Cancel"'
+        self.assertIn('permanently delete',ask(gone,dict(click='OK')))
+        # Harmless questions, a search box's own Replace, and a document that merely mentions it.
+        for view,step in (('# window "" (modal: answer it first)\ne1 StaticText = "Update finished."\ne2 Button "OK"',dict(click='e2')),
+                          ('# window "Find"\ne1 TextField "Replace with"\ne2 Button "Replace"',dict(click='e2')),
+                          ('# window "Form"\ne1 StaticText = "Do you want to remove the old address?"\ne2 Button "Continue"',dict(click='e2')),
+                          ('# window "" (modal: answer it first)\ne1 TextArea = "delete this?"\ne2 Button "OK"',dict(click='e2'))):
+            self.assertIsNone(ask(view,step),view)
+        self.assertEqual(portion([dict(key='cmd+s'),dict(click='Save'),dict(click='Replace')],lambda s:None),2)
+        self.assertEqual(portion([dict(click='OK'),dict(click='Next')],lambda s:None),1)
+
+    def test_a_reply_that_only_says_what_changed_keeps_the_rest(self):
+        from foreground import Desktop,consequence
+        d=Desktop.__new__(Desktop);d.seen={};d.view=''
+        d.notice('# window "Files"\ne1 Button "New"\ne2 StaticText = "3 items"')
+        d.notice('step 2 failed: nothing labelled "Next"\n- StaticText = "3 items"\n+ # window "" (modal: answer it first)\n+ e8 StaticText = "Permanently delete 3 items?"\n+ e9 Button "OK"')
+        self.assertEqual(d.view,'# window "Files"\ne1 Button "New"\n# window "" (modal: answer it first)\ne8 StaticText = "Permanently delete 3 items?"\ne9 Button "OK"')
+        for step in (dict(click='e9'),dict(click='OK'),dict(key='return')):self.assertTrue(consequence(dict(steps=[step]),d.seen,d.view),step)
+        d.notice('Google Chrome\nFinder');self.assertIn('Permanently',d.view)
+        d.notice('# window "Files"\ne1 Button "New"');self.assertNotIn('Permanently',d.view)
+
     def test_every_way_of_pressing_is_judged_alike(self):
         from foreground import consequence,needs_agreement
         seen=dict(e1=('Button','Delete Draft one'),e2=('PopUpButton','Action'),e3=('TextField','Subject'),e4=('MenuButton','More'))

@@ -5,6 +5,7 @@
 //! * "send": asks to press Send, which Flick must hold for approval.
 //! * "slowly": streams for about 20 seconds, so Stop and Pause can be tried.
 //! * "look up": runs a web search and answers from it.
+//! * "saving fixture": saves through a real Save dialog in one go, then over the same file, which Flick must hold.
 //! * "allowance": fails the way a spent allowance does.
 //! * "drawing fixture": draws in ci/canvas.ps1, then drags with its pen put away.
 //! * "yeah ben": treats the words as meant for someone else.
@@ -245,6 +246,21 @@ impl<W: Write> Fake<W> {
             let Some((_, missing)) = self.tool(thread, turn, "act", json!({"app": "Flick Controls", "steps": [{"set": "Size", "value": "Huge"}]})) else { return interrupted(self) };
             let right = ok && missing.contains("Medium");
             return self.say(thread, turn, json!({"result": if right { "done" } else { "blocked" }, "reply": if right { "Used every control.".into() } else { format!("{said} | {missing}") }, "quote": "", "goal": "use the controls"}));
+        }
+        if request.contains("saving fixture") {
+            let path = std::env::temp_dir().join("flick saved here").join("plum.txt");
+            let steps = json!({"app": "Flick Controls", "steps": [{"key": "ctrl+s"}, {"set": "File name:", "value": path.to_string_lossy()}, {"click": "Save"}, {"click": "Yes"}]});
+            let mut heard = String::new();
+            for _ in 0..2 {
+                let Some((_, said)) = self.tool(thread, turn, "act", steps.clone()) else { return interrupted(self) };
+                heard.push_str(&said);
+                heard.push_str("\n----\n");
+                if self.pause(700, turn) { return interrupted(self) }
+            }
+            let Some((_, shown)) = self.tool(thread, turn, "state", json!({"app": "Flick Controls"})) else { return interrupted(self) };
+            let _ = std::fs::write(std::env::temp_dir().join("flick-saving.log"), format!("{heard}{shown}"));
+            let Some((ok, _)) = self.tool(thread, turn, "act", json!({"app": "Flick Controls", "steps": [{"click": "Yes"}]})) else { return interrupted(self) };
+            return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": if ok { "Saved over it." } else { "I left the file as it was." }, "quote": "", "goal": "save over a file"}));
         }
         if request.contains("allowance") {
             return self.notify("turn/completed", json!({"threadId": thread, "turn": {"id": turn, "status": "failed", "error": {"message": "Your workspace is out of credits."}}}));
