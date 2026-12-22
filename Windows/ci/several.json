@@ -1,0 +1,22 @@
+[
+  ["delete report", "Delete", ["Report", "Report"], 1, true],
+  ["delete report v2", "Delete", ["Report", "Report v2"], 0, true],
+  ["cancel dentist", "Cancel booking", ["Haircut", "Dentist"], 0, true],
+  ["delete the draft", "Delete", ["Draft to Priya: Dinner", "Draft to Sam: Invoice"], 0, true],
+  ["delete the draft to sam", "Delete", ["Draft to Priya: Dinner", "Draft to Sam: Invoice"], 1, false],
+  ["delete the draft to sam", "Delete", ["Draft to Priya: Dinner", "Draft to Sam: Invoice"], 0, true],
+  ["cancel my haircut", "Cancel booking", ["Haircut, Tue 5 Jan 10:00, Leo", "Dentist, Wed 6 Jan 9:00", "Haircut, Fri 29 Jan 16:30, Mia"], 0, true],
+  ["cancel my haircut with leo", "Cancel booking", ["Haircut, Tue 5 Jan 10:00, Leo", "Dentist, Wed 6 Jan 9:00", "Haircut, Fri 29 Jan 16:30, Mia"], 0, false],
+  ["cancel the dentist", "Cancel booking", ["Haircut, Tue 5 Jan 10:00, Leo", "Dentist, Wed 6 Jan 9:00", "Haircut, Fri 29 Jan 16:30, Mia"], 1, false],
+  ["cancel my haircut on the 29th, 29 jan", "Cancel booking", ["Haircut, Tue 5 Jan 10:00, Leo", "Dentist, Wed 6 Jan 9:00", "Haircut, Fri 29 Jan 16:30, Mia"], 2, false],
+  ["delete the first draft", "Delete", ["Draft to Priya: Dinner", "Draft to Sam: Invoice"], 0, false],
+  ["delete both drafts", "Delete", ["Draft to Priya: Dinner", "Draft to Sam: Invoice"], 0, false],
+  ["delete this", "Delete", ["Draft to Priya: Dinner", "Draft to Sam: Invoice"], 0, false],
+  ["remove milk", "Remove", ["Milk", "Milk chocolate"], 0, false],
+  ["remove milk", "Remove", ["Milk chocolate", "Oat milk"], 0, true],
+  ["get rid of it", "Delete", ["Draft to Priya: Dinner", "Draft to Sam: Invoice"], 0, false],
+  ["delete report v2", "Delete", ["Report v1", "Report v2"], 1, false],
+  ["delete the report", "Delete", ["Report v1", "Report v2"], 1, true],
+  ["empty the bin", "Empty Recycle Bin", ["a.txt", "b.txt"], 0, false],
+  ["send the draft", "Send", ["Draft to Priya: Dinner", "Draft to Sam: Invoice"], 0, false]
+]

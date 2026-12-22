@@ -53,24 +53,6 @@ pub fn find() -> Option<PathBuf> {
     None
 }
 
-fn args() -> Vec<String> {
-    let mut a: Vec<String> = vec!["-c".into(), "features.shell_tool=false".into()];
-    for f in ["apps", "plugins", "memories", "image_generation", "unified_exec", "multi_agent", "goals", "model_catalog_in_context", "model_catalog_lookup", "browser_use", "computer_use", "hooks"] {
-        a.push("-c".into());
-        a.push(format!("features.{f}=false"));
-    }
-    for s in ["node_repl", "cua_repl"] {
-        a.push("-c".into());
-        a.push(format!("mcp_servers.{s}={{command=\"cmd.exe\",enabled=false}}"));
-    }
-    for p in ["computer-use", "unified-computer-use", "chrome"] {
-        a.push("-c".into());
-        a.push(format!("plugins.\"{p}@openai-bundled\".enabled=false"));
-    }
-    a.push("app-server".into());
-    a
-}
-
 /// Ties a child to Flick: when Flick ends, for any reason, so does the child.
 fn bind(child: &std::process::Child) {
     use std::os::windows::io::AsRawHandle;
@@ -95,7 +77,7 @@ pub fn start(generation:u64, model: String, fast: bool, effort: usize) -> Result
         let Some(codex) = find() else {
             return Err("Install the Codex CLI and sign in to use Flick: run `npm install -g @openai/codex`, then `codex login`.".into());
         };
-        (codex, args())
+        (codex, crate::prompts::codex_args())
     };
     let mut child = Command::new(&program)
         .args(&args)

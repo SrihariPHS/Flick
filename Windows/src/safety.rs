@@ -102,6 +102,56 @@ pub fn agreed(label: &str, view: &str) -> Option<String> {
         .map(|(_, _, text)| format!("{label}: {}", crate::text::clip(&text, 80)))
 }
 
+/// The names of the listed items, and whether each is selected.
+fn listed(view: &str) -> Vec<(&str, bool)> {
+    static ITEM: OnceLock<Regex> = OnceLock::new();
+    let r = re(&ITEM, r#"^e\d+ (?:ListItem|TreeItem|DataItem) "([^"]+)"(?:.*\(([^()]*)\))?"#);
+    view.lines().filter_map(|l| r.captures(l)).map(|c| (c.get(1).unwrap().as_str(), c.get(2).is_some_and(|f| f.as_str().split(", ").any(|x| x == "selected")))).collect()
+}
+
+/// A press that loses the selected item, rather than everything or something the label itself names.
+fn takes_selected(label: &str) -> bool {
+    static WHOLE: OnceLock<Regex> = OnceLock::new();
+    loss().is_match(label.trim()) && !re(&WHOLE, r"(?i)\b(?:all|everything|every|empty|account|history|data|settings?|pay|buy|purchase|order|transfer|merge)\b").is_match(label)
+}
+
+/// "Delete" names no victim, so the question adds what is selected: Delete “Draft to Priya”.
+pub fn named(label: &str, view: &str) -> String {
+    let label = label.trim();
+    let chosen: Vec<&str> = listed(view).into_iter().filter(|i| i.1).map(|i| i.0).collect();
+    match chosen[..] {
+        [one] if takes_selected(label) && !label.contains(one) => format!("{label} “{}”", crate::text::clip(one, 60)),
+        [_, _, ..] if takes_selected(label) => format!("{label} {} selected items", chosen.len()),
+        _ => label.to_string(),
+    }
+}
+
+/// The items a delete or cancel could mean when the person's words fit another one as well as the one selected.
+/// Models pick the first of two far too often, so this is not left to them.
+pub fn several(words: &str, label: &str, view: &str) -> Option<Vec<String>> {
+    static SAID: OnceLock<Regex> = OnceLock::new();
+    if !takes_selected(label) || re(&SAID, r"(?i)\b(?:all|both|every|each|any|either|these|those|this|that|selected|first|second|third|last|top|bottom|next|previous|newest|latest|oldest|earliest|recent|duplicates?)\b").is_match(words) {
+        return None;
+    }
+    let split = |t: &str| -> Vec<String> { t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 2 || w.chars().any(|c| c.is_ascii_digit())).map(str::to_string).collect() };
+    let said: Vec<String> = split(words).into_iter().filter(|w| !["the", "and", "for", "from", "with", "about", "please", "can", "you"].contains(&w.as_str())).collect();
+    let fits = |name: &str| { let w = split(name); (said.iter().filter(|s| w.contains(s)).count(), !w.is_empty() && w.iter().all(|x| said.contains(x))) };
+    let items = listed(view);
+    let mut chosen = items.iter().filter(|i| i.1);
+    let (one, None) = (chosen.next()?, chosen.next()) else { return None };
+    // A unique full name wins a tie with a longer partial name ("Milk" vs
+    // "Milk chocolate"). Never treat two equal labels as a unique target.
+    let selected = fits(one.0);
+    let ranked: Vec<_> = items.iter().map(|i| (i.0, fits(i.0))).collect();
+    let best = ranked.iter().map(|i| i.1).max()?;
+    if best.0 == 0 { return None; }
+    let candidates: Vec<_> = ranked.iter()
+        .filter(|i| i.1 == best || i.0 == one.0)
+        .take(6)
+        .map(|i| crate::text::clip(i.0, 60)).collect();
+    (candidates.len() > 1 || selected != best).then_some(candidates)
+}
+
 /// Roles whose label says what pressing them does.
 const PRESSABLE: [&str; 6] = ["Button", "MenuItem", "SplitButton", "Hyperlink", "Link", "MenuButton"];
 
@@ -366,6 +416,26 @@ mod tests {
         s.notice("# window \"Files\" (Explorer) at [0,0,9,9]\ne9 Button \"New\"\ne31 Button \"Delete\"");
         assert_eq!(consequence("Explorer", &[json!({"click":"e31"})], &s, &HashMap::new(), ""), Some("Delete".into()));
         assert_eq!(consequence("Explorer", &[json!({"click":"e9"})], &s, &HashMap::new(), ""), None);
+    }
+
+    #[test]
+    fn a_delete_says_what_would_go() {
+        let one = "e1 ListItem \"Draft to Priya: Dinner\" (selected)\ne2 ListItem \"Draft to Sam: Invoice\"\ne3 Button \"Delete\"";
+        assert_eq!(named("Delete", one), "Delete “Draft to Priya: Dinner”");
+        assert_eq!(named("Delete", &one.replace("Invoice\"", "Invoice\" (selected)")), "Delete 2 selected items");
+        assert_eq!(named("Delete", "e3 Button \"Delete\""), "Delete");
+        assert_eq!(named("Delete Everything", one), "Delete Everything");
+        assert_eq!(named("Send", one), "Send");
+        assert_eq!(named("Cancel booking", one), "Cancel booking “Draft to Priya: Dinner”");
+    }
+
+    #[test]
+    fn a_delete_that_could_mean_two_things_is_never_guessed() {
+        let cases: Vec<(String, String, Vec<String>, usize, bool)> = serde_json::from_str(include_str!("../ci/several.json")).unwrap();
+        for (words, label, items, chosen, asks) in cases {
+            let view: String = items.iter().enumerate().map(|(i, n)| format!("e{i} ListItem \"{n}\"{}\n", if i == chosen { " (selected)" } else { "" })).collect();
+            assert_eq!(several(&words, &label, &view).is_some(), asks, "{words}: {:?}", several(&words, &label, &view));
+        }
     }
 
     #[test]
