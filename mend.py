@@ -287,7 +287,7 @@ def check_bluetooth(mac,r,words):
     if (data.get('controller_properties') or {}).get('controller_state')=='attrib_off':
         return r.add('bluetooth-off','cause','Bluetooth is turned off','Nothing wireless can connect while it is off.',settings='bluetooth')
     r.ok('Bluetooth is on')
-    def names(key):return [(n,v if isinstance(v,dict) else {}) for row in data.get(key) or [] for n,v in row.items()]
+    def names(key):return [(n if len(n)<=40 else n[:39]+'…',v if isinstance(v,dict) else {}) for row in data.get(key) or [] for n,v in row.items()]
     on,off=names('device_connected'),names('device_not_connected')
     if on:r.ok('connected: '+', '.join(n for n,_ in on))
     asked=[n for n,_ in off if any(w in words.casefold() for w in re.findall(r'\w{4,}',n.casefold()))]
@@ -524,9 +524,10 @@ PARTS={'iCloud Drive':'bird','the Dock':'Dock','the menu bar':'ControlCenter','n
 KEEP={'finder','flick','loginwindow','windowserver','nook','system settings'}
 
 class Repair:
-    """ask: what the person agrees to. before: what to note first. do: the change. good: whether what was wrong is now right."""
-    def __init__(self,ask,do,good,before=lambda m,t:None,back=None,allowed=lambda m,t:True,settle=6,gentle=False):
-        self.ask,self.do,self.good,self.before,self.back,self.allowed,self.settle=ask,do,good,before,back,allowed,settle;self.gentle=gentle
+    """ask: what the person agrees to. before: what to note first. do: the change. good: whether the setting is now right.
+    cured: whether what they complained about is over, where a computer can tell."""
+    def __init__(self,ask,do,good,before=lambda m,t:None,back=None,allowed=lambda m,t:True,settle=6,gentle=False,cured=None):
+        self.ask,self.do,self.good,self.before,self.back,self.allowed,self.settle=ask,do,good,before,back,allowed,settle;self.gentle=gentle;self.cured=cured
 
 def _device(mac,name,side):
     return next((d for d in mac.sound().get('devices',[]) if d['name']==name and d[side]),None)
@@ -557,23 +558,29 @@ REPAIRS={
                     before=lambda m,t:_current(m,'output'),back=lambda m,t,b:m.tool('output',b).get('ok'),allowed=lambda m,t:_device(m,t,'output')),
     'input':Repair(lambda t:f'Use {t} as the microphone?',lambda m,t:m.tool('input',t).get('ok'),lambda m,t,b:_current(m,'input')==t,
                    before=lambda m,t:_current(m,'input'),back=lambda m,t,b:m.tool('input',b).get('ok'),allowed=lambda m,t:_device(m,t,'input')),
-    'unmute':Repair(lambda t:'Turn the sound back on?',lambda m,t:m.tool('mute','off').get('ok'),lambda m,t,b:_muted(m) is False,before=lambda m,t:True,back=lambda m,t,b:m.tool('mute','on').get('ok')),
+    'unmute':Repair(lambda t:'Turn the sound back on?',lambda m,t:m.tool('mute','off').get('ok'),lambda m,t,b:_muted(m) is False,before=lambda m,t:True,back=lambda m,t,b:m.tool('mute','on').get('ok'),allowed=lambda m,t:_muted(m)),
     'volume':Repair(lambda t:f'Set the volume to {_percent(t)}%?',lambda m,t:m.tool('volume',str(_percent(t))).get('ok'),lambda m,t,b:abs((_volume(m) or 0)*100-_percent(t))<=4,
                     before=lambda m,t:round((_volume(m) or 0)*100),back=lambda m,t,b:m.tool('volume',str(b)).get('ok'),allowed=lambda m,t:_percent(t) is not None),
     'mic-level':Repair(lambda t:f'Set the microphone level to {_percent(t)}%?',lambda m,t:m.tool('level',str(_percent(t))).get('ok'),lambda m,t,b:abs((_level(m) or 0)*100-_percent(t))<=4,
                        before=lambda m,t:round((_level(m) or 0)*100),back=lambda m,t,b:m.tool('level',str(b)).get('ok'),allowed=lambda m,t:_percent(t) is not None),
     'wifi-on':Repair(lambda t:'Turn Wi-Fi on?',lambda m,t:m.run('networksetup','-setairportpower',t,'on')[0]==0,lambda m,t,b:': On' in m.text('networksetup','-getairportpower',t),
-                     before=lambda m,t:'off',back=lambda m,t,b:m.run('networksetup','-setairportpower',t,'off')[0]==0,allowed=lambda m,t:t==wifi_port(m)),
+                     before=lambda m,t:'off',back=lambda m,t,b:m.run('networksetup','-setairportpower',t,'off')[0]==0,allowed=lambda m,t:t==wifi_port(m) and ': Off' in m.text('networksetup','-getairportpower',t)),
     'wifi-restart':Repair(lambda t:'Turn Wi-Fi off and on again? You will be offline for a few seconds',_restart_wifi,lambda m,t,b:_connected(m),allowed=lambda m,t:t==wifi_port(m),settle=25),
     'printer-resume':Repair(lambda t:f'Start {t.replace("_"," ")} again? Waiting documents will print',lambda m,t:m.run('cupsenable',t)[0]==0,lambda m,t,b:t in printers(m) and not printers(m)[t]['paused'],
-                            before=lambda m,t:'paused',back=lambda m,t,b:m.run('cupsdisable',t)[0]==0,allowed=lambda m,t:t in printers(m)),
+                            before=lambda m,t:'paused',back=lambda m,t,b:m.run('cupsdisable',t)[0]==0,allowed=lambda m,t:t in printers(m) and printers(m)[t]['paused']),
     'printer-clear':Repair(lambda t:f'Cancel the first document waiting for {t.rpartition("-")[0].replace("_"," ")}? You would have to print it again',lambda m,t:m.run('cancel',t)[0]==0,lambda m,t,b:all(t not in p['jobs'] for p in printers(m).values()),
                            allowed=lambda m,t:any(t in p['jobs'] for p in printers(m).values())),
     'restart-part':Repair(lambda t:f'Restart {t}? It comes back by itself in a moment',lambda m,t:m.run('killall',PARTS[t])[0]==0,lambda m,t,b:(_pid(m,PARTS[t]) or b)!=b,
                           before=lambda m,t:_pid(m,PARTS[t]),allowed=lambda m,t:t in PARTS,settle=10),
 }
 
+REPAIRS['wifi-on'].cured=(_connected,14)
 for _name in ('open','output','input','unmute','volume','mic-level','wifi-on'):REPAIRS[_name].gentle=True
+
+# What the person reads when it worked, with the one thing only they can check.
+AFTER={'quit':'{t} is closed.','reopen':'{t} has been closed and opened again. See if it behaves now.','open':'{t} is open.','output':'Sound now plays through {t}. Play something to check.','input':'{t} is now the microphone. Say something in your call to check.',
+       'unmute':'The sound was muted, and now it’s back on. Play something to check.','volume':'The volume is now at {t}%. Play something to check.','mic-level':'The microphone level is now {t}%. Ask someone if they can hear you.','wifi-on':'Wi-Fi was off. It’s on now and you’re back online.',
+       'wifi-restart':'Wi-Fi was turned off and on, and the internet answers again.','printer-resume':'{t} was paused and is running again. Your waiting documents should print now.','printer-clear':'The document that was stuck has been cancelled. The next one should print now.','restart-part':'{t} was restarted.'}
 
 class Mend:
     """Repairs for one Mac, and what each one changed."""
@@ -597,7 +604,14 @@ class Mend:
             except (KeyError,TypeError,ValueError):good=False
             if good or time.monotonic()>=end:break
             time.sleep(.4)
-        return dict(repair=repair,target=target,what=what,before=before,ran=started,worked=good,undo=bool(good and r.back and before is not None))
+        over=None
+        if good and r.cured:
+            say('Checking that the problem is gone');end=time.monotonic()+r.cured[1]
+            while True:
+                mac.forget();over=bool(r.cured[0](mac))
+                if over or time.monotonic()>=end:break
+                time.sleep(.6)
+        return dict(repair=repair,target=target,what=what,before=before,ran=started,worked=good,cured=over,undo=bool(good and r.back and before is not None))
     def restore(self,repair,target,before):
         """Put a setting back, and read it again to be sure."""
         r=REPAIRS[repair];self.mac.forget()
@@ -607,7 +621,8 @@ class Mend:
 
 def told(entry):
     """What happened, for the model."""
-    if entry['worked']:return f'{entry["what"]}: done and confirmed by reading it back. That shows the setting is right, not that the person’s problem is gone. Check the original problem again if you can, otherwise ask them to try it once.'
+    if entry['worked'] and entry['cured'] is False:return f'{entry["what"]}: done, and the problem is still there. That was not the whole cause. Use mend.check again and go on from what it finds. Do not say it is fixed.'
+    if entry['worked']:return f'{entry["what"]}: done and confirmed by reading it back.'+(' The problem itself was checked too, and is gone.' if entry['cured'] else ' Only the person can tell whether it helped, so finish here and ask them to try.')
     if entry['repair'] in ('quit','reopen'):return f'{entry["what"]}: the app was asked to close and is still open. It is probably asking about unsaved work. Look at it. Never force it.'
     return f'{entry["what"]}: '+('the command ran, but reading it back shows nothing changed. ' if entry['ran'] else 'macOS refused. ')+'Do not say it is fixed. Find out why, or try the next likely cause.'
 
@@ -615,34 +630,50 @@ def told(entry):
 
 import escalate
 from kit import tool, Ask, Done, Refused, CHANGE
+# These checks read macOS. Anywhere else they are not offered, rather than coming back empty and looking like good news.
+if sys.platform!='darwin':tool=lambda *a,**k:lambda run:run
 
+def exact(repair,target):
+    """The full name of what was meant, when only one thing it could be has those words in it."""
+    if repair not in ('output','input'):return target
+    names=[d['name'] for d in Mac().sound().get('devices',[]) if d[repair]]
+    fits=[n for n in names if target.casefold() in n.casefold()] if target.strip() else []
+    return target if target in names else fits[0] if len(fits)==1 else target
 def fitting(repair,target):
     question=Mend().question(repair,target)
+    if not question and repair in ('output','input'):
+        raise Refused('That is not connected. '+('For sound out' if repair=='output' else 'Microphones')+' there is: '+(', '.join(d['name'] for d in Mac().sound().get('devices',[]) if d[repair]) or 'nothing')+'.')
     if repair not in REPAIRS:raise Refused(f'There is no repair called {repair}. The repairs are: '+', '.join(REPAIRS)+'. For anything else use the ordinary controls.')
-    if not question:raise Refused(f'{repair} does not fit “{target}” on this Mac right now. Use the exact name mend.check gave.')
+    if not question:raise Refused(f'{repair} does not apply to “{target}”: that is not what is wrong, or not its exact name. Use mend.check and go by what it finds.')
     return question
 
 @tool('mend.check','find why something on this computer is not working, from facts. problem: their words. areas: '+'|'.join(CHECKS),says=lambda a:CHECKS[(looking(a) or ['speed'])[0]][1])
-def check(job,problem='',areas=()):
-    which=looking(dict(problem=problem,areas=areas))
-    result=examine(which,problem or job.words,say=job.tell)
+def check(job,problem='',areas=(),soon=False):
+    which=looking(dict(problem=problem,areas=areas),job.words)
+    result=examine(which,problem or job.words,say=job.tell,budget=3 if soon else 14)
     first=next((f for f in result['found'] if f['sure']!='note'),None)
     if first and not job.stopped():job.tell(first['title'])
     if not job.private:escalate.checked(problem or job.words,result)
     return brief(result)
-def looking(a):
+def looking(a,words=''):
+    """Asked for by name, or by what the problem is about. Once a check is wanted, no complaint has to be heard in it."""
     named=[x for x in (a.get('areas') or []) if x in CHECKS]
-    return named or areas(a.get('problem') or '') or ['speed','storage','network','health','apps']
+    if named:return named
+    for said in (a.get('problem') or '',words):
+        found=areas(said) or [k for k,p in SIGNS if p.search(said)][:4]
+        if found:return found
+    return ['speed','storage','network','health','apps']
 
 @tool('mend.fix','do a repair mend.check suggested, then confirm it. repair and target: exactly as given there',effect=CHANGE,says='Getting ready to fix it')
 def fix(job,repair,target):
-    question=fitting(repair,target)
+    target=exact(repair,target);question=fitting(repair,target)
     def go(job):
         job.tell(REPAIRS[repair].ask(target).split('?')[0])
         entry=Mend().fix(repair,target,say=job.tell,noted=lambda title,before:job.undo(title,'mend.restore',dict(repair=repair,target=target,before=before)))
-        if not job.private:escalate.tried(entry['what'],entry['worked'])
-        if entry['worked']:job.tell('That worked')
-        return told(entry)
+        if not job.private:escalate.tried(entry['what'],entry['worked'] and entry['cured'] is not False)
+        if not entry['worked'] or entry['cured'] is False:return told(entry)
+        job.tell('That worked')
+        return Done(AFTER[repair].format(t=target.replace('_',' ')),told(entry))
     # A setting they can hear or see, and take back with one word, doesn't need a question first.
     return go(job) if REPAIRS[repair].gentle else Ask(question,go)
 
@@ -658,7 +689,7 @@ def settings(job,page):
     if page not in PAGES:raise Refused('The pages are: '+', '.join(PAGES))
     code,out=Mac().run('open','x-apple.systempreferences:'+PAGES[page])
     if code:raise Refused('Settings did not open.')
-    return 'System Settings was asked to open there. Look at it before saying what it shows.'
+    return Done('Settings is open at the right page.','You have not seen that page. Look at it before saying what it shows.',aside=True)
 
 if __name__=='__main__':
     # Looks, and never repairs:  python3 mend.py "my wifi keeps dropping"   or   python3 mend.py --all

@@ -104,7 +104,11 @@ m.fails.clear();m.open['Notes']=4
 e=s.fix('quit','Notes');check('quit',e['worked'] and 'Notes' not in m.open);s.restore('quit','Notes',dict(app='Notes'));check('opened again','Notes' in m.open)
 m.open['Pages']=5;m.fails.add('Pages');t=time.monotonic();e=s.fix('quit','Pages');check('an app that stays open',not e['worked'] and 'Never force' in mend.told(e) and time.monotonic()-t<1.5,e)
 m.said['lpstat-p']=paper;e=s.fix('printer-resume','HP_Envy');check('printer resumed',e['worked'],e)
-m=Fake(said={'-getairportpower':'Wi-Fi Power (en0): Off'});s=mend.Mend(m);e=s.fix('wifi-on','en0');check('Wi-Fi on',e['worked'] and s.restore('wifi-on','en0','off') and 'Off' in m.said['-getairportpower'])
+m=Fake(said={'-getairportpower':'Wi-Fi Power (en0): Off'});s=mend.Mend(m);e=s.fix('wifi-on','en0');check('Wi-Fi on',e['worked'] and e['cured'] and s.restore('wifi-on','en0','off') and 'Off' in m.said['-getairportpower'])
+
+mend.REPAIRS['wifi-on'].cured=(mend._connected,.2)
+m=Fake(said={'-getairportpower':'Wi-Fi Power (en0): Off','route':''},web=(False,0,False),dns=False,joins=False);e=mend.Mend(m).fix('wifi-on','en0')
+check('on, but still not online',e['worked'] and e['cured'] is False and 'Do not say it is fixed' in mend.told(e),e)
 
 # The same, the way the model reaches it.
 import kit, journal, escalate
@@ -120,6 +124,12 @@ with tempfile.TemporaryDirectory() as d:
     r=kit.call('mend.fix',dict(repair='quit',target='Safari'),job());check('a disruptive one asks',r.ask and r.ask.question.startswith('Close Safari?') and 'Safari' in m.open,r)
     r=kit.settle(r.ask.go(job()),job(),True);check('and runs after yes','Safari' not in m.open and 'confirmed' in r.text,r)
     r=kit.call('mend.fix',dict(repair='rm -rf',target='/'),job());check('only repairs on the list',not r.ok and r.ask is None,r)
+    r=kit.call('mend.fix',dict(repair='output',target='airpods'),job());check('part of a name is enough when only one fits',r.ok and m.out==3 and r.done=='Sound now plays through Mum’s AirPods. Play something to check.',r)
+    r=kit.call('mend.fix',dict(repair='output',target='Bose'),job());check('says what there is instead',not r.ok and 'MacBook Pro Speakers, Mum’s AirPods' in r.text,r)
+    m.out=1
+    for repair,target in (('unmute','sound'),('wifi-on','en0')):check('never repairs what is not broken: '+repair,not kit.call('mend.fix',dict(repair=repair,target=target),job()).ok)
+    check('a rephrased problem still finds its check',mend.looking(dict(problem='output set to laptop speakers instead of AirPods'))[0]=='sound' and mend.looking({},'no sound at all')==['sound'])
+    check('every repair says how it ended',set(mend.AFTER)==set(mend.REPAIRS))
     r=kit.call('mend.settings','../../evil',job());check('only pages on the list',not r.ok)
     r=kit.call('help.summary',dict(person='Sam'),job());text='\n'.join(r.ask.lines)
     check('a page to review',r.ask.question=='Copy this to send to Sam?' and 'no sound in my headphones' in text and 'Changed and confirmed' in text and 'Put back' in text,text)
