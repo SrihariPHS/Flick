@@ -65,7 +65,7 @@ class Requests(unittest.TestCase):
             for name,body in {'cu':CONTROLS,'Foreground':'print("1/2")','codex':PROVIDER}.items():
                 path=work/name;path.write_text('#!'+sys.executable+'\n'+body);path.chmod(0o700)
             (work/'script').write_text(json.dumps(dict(lane=lane,verdict=verdict,full=full)))
-            with subprocess.Popen([sys.executable,'bridge.py'],cwd=tmp,env=dict(PATH=tmp,HOME=tmp),start_new_session=True,stdin=-1,stdout=-1,bufsize=0) as p:
+            with subprocess.Popen([sys.executable,'bridge.py'],cwd=tmp,env=dict(PATH=tmp,TMPDIR=tmp,HOME=tmp),start_new_session=True,stdin=-1,stdout=-1,bufsize=0) as p:
                 def send(**data):p.stdin.write((json.dumps(data)+'\n').encode())
                 try:
                     while True:
@@ -112,6 +112,13 @@ class Requests(unittest.TestCase):
         self.assertNotEqual(end['outcome'],'ignored')
 
 class Settling(unittest.TestCase):
+    def test_a_fault_never_sends_it_into_the_app_in_front(self):
+        def said(fault,verb='say'):
+            l=live.Live('Folio');l.checked=fault=='tell';l.mends=fault=='mend';l.begin();l.accept(dict(verb=verb,on='',text='Restart the router.'));l.finish();return l.judge()
+        self.assertEqual(said('tell'),('finish',dict(outcome='answer',done='Restart the router.')))
+        for verb in ('say','ask'):
+            kind,told=said('mend',verb);told=told['note'];self.assertEqual(kind,'continue');self.assertIn('Leave the app in front alone',told);self.assertNotIn('activity shown in front',told)
+        self.assertIn('activity shown in front',said('')[1]['note'])
     def test_the_agents_own_words_survive_the_check(self):
         self.assertEqual(agent.settle(dict(outcome='retry',done='No dates.',reply='Wrote the plan.')),dict(outcome='partial',done='Wrote the plan.\n\nNot finished: No dates.'))
         self.assertEqual(agent.settle(dict(outcome='partial',done='',reply='Wrote the plan.'))['done'],'Wrote the plan.\n\n'+agent.UNSURE)

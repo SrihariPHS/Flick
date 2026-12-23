@@ -66,7 +66,7 @@ def try_one(table,name):
         for file,source in (('cu','#!'+sys.executable+'\n'+Path(live_desktop.__file__).read_text()),('Foreground','#!'+sys.executable+live_desktop.HELPER)):
             (work/file).write_text(source);(work/file).chmod(0o700)
         world=dict(next=0,files=['Harbour'],windows=[],calls=[]);world['windows']=[live_desktop.window(world,'Index','index')];(work/'world').write_text(json.dumps(world))
-        env=dict(os.environ,PATH=str(work)+os.pathsep+os.environ['PATH'],FLICK_HOME_FOLDER=str(home),FLICK_DATA=str(home/'.data'),FLICK_TRASH=str(home/'.Trash'),FLICK_NO_INDEX='1',FLICK_DEBUG='1',FLICK_PLAIN='1')
+        env=dict(os.environ,TMPDIR=str(work),PATH=str(work)+os.pathsep+os.environ['PATH'],FLICK_HOME_FOLDER=str(home),FLICK_DATA=str(home/'.data'),FLICK_TRASH=str(home/'.Trash'),FLICK_NO_INDEX='1',FLICK_DEBUG='1',FLICK_PLAIN='1')
         p=subprocess.Popen([sys.executable,str(work/'bridge.py')],cwd=work,env=env,start_new_session=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
         def send(**d):print(json.dumps(d),file=p.stdin,flush=True)
         turns=[(table[case['after']]['text'],True)] if case.get('after') else [];turns+=[(t,case.get('agree',False)) for t in ([case['text']] if isinstance(case['text'],str) else case['text'])]

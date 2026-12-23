@@ -53,7 +53,7 @@ class Navigation(unittest.TestCase):
             if not real:files['codex']=PROVIDER
             for name,body in files.items():
                 path=work/name;path.write_text('#!'+sys.executable+'\n'+body);path.chmod(0o700)
-            env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH']) if real else dict(PATH=tmp,HOME=tmp)
+            env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH']) if real else dict(PATH=tmp,TMPDIR=tmp,HOME=tmp)
             with subprocess.Popen([sys.executable,'bridge.py'],cwd=tmp,env=env,start_new_session=True,
                     stdin=subprocess.PIPE,stdout=subprocess.PIPE,bufsize=0) as p:
                 def send(**data):p.stdin.write((json.dumps(data)+'\n').encode())

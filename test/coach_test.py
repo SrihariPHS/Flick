@@ -83,6 +83,13 @@ class Logic(unittest.TestCase):
     def test_other_languages(self):
         for words,want in {'no se oye nada en mi ordenador, ayúdame':1,'mon imprimante ne marche plus du tout':1,'打印机 不 工作 了 请 帮忙':1,'theres no sound coming out of my computer':0,'my wifi stopped working, please fix it':0,'open calculator':0,'printer broken again today ugh':0}.items():
             if words!='printer broken again today ugh':self.assertEqual(live.foreign(words),bool(want),words)
+    def test_a_step_is_never_left_as_words(self):
+        def end(verb,text):
+            l=live.Live('A',HOME);l.begin();l.teaching=l.guided=True;l.accept(dict(verb=verb,on='',text=text));l.finish();return l
+        for verb in ('say','done'):
+            l=end(verb,'A new card is ready; enter a name and click Save.');self.assertEqual(l.judge()[0],'continue')
+            self.assertIn('rest',l.nudged)
+        self.assertEqual(end('done','Your new card is in the Index.').judge()[0],'finish')
     def test_show_me_is_not_answered_in_words(self):
         l=live.Live('A',HOME);l.teaching=l.shown=True
         for want in ('continue','finish'):
@@ -112,7 +119,7 @@ class Whole(unittest.TestCase):
             (work/'view').write_text(HOME);(work/'acts').write_text('')
             for name,body in {'cu':CONTROLS,'Foreground':'print("1/2")','codex':PROVIDER}.items():p=work/name;p.write_text('#!'+sys.executable+'\n'+body);p.chmod(0o700)
             (work/'script').write_text(json.dumps(dict(lane=lane,verdict=dict(verdict='uncertain',evidence='',remaining='x',method=''),full={})))
-            with subprocess.Popen([sys.executable,'bridge.py'],cwd=tmp,env=dict(PATH=tmp,HOME=tmp),start_new_session=True,stdin=-1,stdout=-1,bufsize=0) as p:
+            with subprocess.Popen([sys.executable,'bridge.py'],cwd=tmp,env=dict(PATH=tmp,TMPDIR=tmp,HOME=tmp),start_new_session=True,stdin=-1,stdout=-1,bufsize=0) as p:
                 send=lambda **d:p.stdin.write((json.dumps(d)+'\n').encode());steps=iter(play)
                 try:
                     while True:

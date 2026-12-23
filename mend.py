@@ -455,9 +455,9 @@ CHECKS=dict(speed=(check_speed,'Checking what is slowing the Mac down'),heat=(ch
 # What people say, not what engineers call it. Only complaints: “open the camera” is not one.
 TROUBLE=re.compile(r"(?i)\b(?:not (?:\w+ )?(?:work|connect|print|charg|turn|show|open|load|sync|respond|detect|recogni[sz]|play|hear)\w*|(?:won|don|doesn|isn|can|couldn|didn|wasn|aren)['’]?t\b|cannot|stopp?(?:ed|s|ing) (?:work|respond|connect|print|sync)\w*|broken|problem|trouble|issues?|wrong|fix|repair|slow(?:ly|er)?|sluggish|lag(?:gy|ging|s)?|frozen?|freez(?:es|ing)|stuck|crash\w*|keeps?\b|quits? (?:by itself|unexpectedly)|(?:over)?heat\w*|hot|loud fan|drain\w*|dies|die fast|full|no (?:storage|space|sound|audio|internet|signal|picture|wi-?fi)|(?:out of|low on|running out of) (?:storage|space|memory|battery)|disconnect\w*|dropp?(?:s|ing|ed)?|cut(?:s|ting) out|error|accidentally|by accident|undetected|missing|nothing happens|what['’]?s up with)\b")
 SIGNS=[('sound',r"\b(?:sound|audio|speakers?|headphones?|headset|earphones?|earbuds|airpods?|mic|microphone|mute[d]?|volume|(?:can['’]?t|cannot|couldn['’]?t|don['’]?t) hear|hear me)\b"),
-       ('bluetooth',r"\b(?:bluetooth|airpods?|headphones?|headset|earbuds|wireless (?:mouse|keyboard)|magic (?:mouse|keyboard|trackpad)|controller|pair(?:ed|ing)?)\b"),
+       ('bluetooth',r"\b(?:bluetooth|airdrop|airpods?|headphones?|headset|earbuds|wireless (?:mouse|keyboard)|magic (?:mouse|keyboard|trackpad)|controller|pair(?:ed|ing)?)\b"),
        ('camera',r"\b(?:camera|webcam|see me)\b"),('printer',r"\b(?:print(?:er|ing|s)?|scanner)\b"),('display',r"\b(?:monitor|(?:second|external|other) (?:screen|display)|displays?|projector|hdmi|resolution)\b"),
-       ('network',r"\b(?:wi-?fi|internet|network|online|offline|router|web ?sites?|pages? (?:won|don|not)\w*|vpn|connection)\b"),('battery',r"\b(?:battery|charg(?:e|es|er|ing))\b"),
+       ('network',r"\b(?:wi-?fi|airdrop|hotspot|internet|network|online|offline|router|web ?sites?|pages? (?:won|don|not)\w*|vpn|connection)\b"),('battery',r"\b(?:battery|charg(?:e|es|er|ing))\b"),
        ('heat',r"\b(?:(?:over)?heat\w*|hot|fans?)\b"),('storage',r"\b(?:storage|disk(?: space)?|(?:no|out of|free|free up|more) space|full)\b"),
        ('apps',r"\b(?:crash\w*|quits?|closes? (?:by itself|on its own)|freez\w*|frozen?|not responding|beach ?ball|spinning)\b"),('startup',r"\b(?:start ?up|log ?in items?|opens? (?:by itself|on its own|automatically))\b"),
        ('updates',r"\b(?:update[sd]?|upgrade|updating)\b"),('sync',r"\b(?:sync\w*|icloud|dropbox|onedrive|google drive)\b"),('usb',r"\b(?:usb|cable|(?:i?phone|ipad|android|tablet)\b.{0,40}\b(?:connect|transfer|show|detect|computer|mac)\w*|external (?:drive|disk))\b"),
@@ -466,8 +466,15 @@ SIGNS=[('sound',r"\b(?:sound|audio|speakers?|headphones?|headset|earphones?|earb
        ('speed',r"\b(?:slow\w*|sluggish|lag\w*|takes? (?:forever|ages|so long)|memory)\b")]
 SIGNS=[(a,re.compile('(?i)'+p)) for a,p in SIGNS]
 SERVICE=re.compile(r"(?i)\b(?:check ?up|health check|diagnos\w*|what['’]?s wrong with (?:my|this|the) (?:mac|computer|laptop)|fix my (?:mac|computer|laptop)|is (?:my|this|the) (?:mac|computer|laptop) (?:ok|okay|healthy|alright))\b")
+PHONE=re.compile(r"(?i)\b(?:(?:i|smart)?phones?|ipads?|android|tablets?|galaxy|pixel)(?:['’]s)?\b")
+HERE=re.compile(r"(?i)\b(?:mac(?:book)?s?|imac|computer|laptop|pc|desktop|finder|airdrop|hotspot|tether\w*|cable|usb|transfer\w*|import\w*|mirror\w*|headset)\b")
+ELSEWHERE='This is about a phone or tablet, which Flick can’t see or change from this computer. Nothing here was checked, and this computer’s own battery, storage and settings say nothing about it. Say so in a few words, then give the one or two steps most likely to help on that device, naming the exact Settings page. Ask which phone it is only if the steps differ.'
+def another(words):
+    """The trouble is on their phone itself. Looking at this Mac's battery would blame the wrong thing."""
+    return bool(PHONE.search(words) and not HERE.search(words) and (TROUBLE.search(words) or any(p.search(words) for _,p in SIGNS)))
 def areas(words):
     """Which checks a complaint calls for, or none when it is not about something going wrong."""
+    if another(words):return []
     if SERVICE.search(words) and not any(p.search(words) for a,p in SIGNS if a!='health'):return ['speed','storage','network','health','apps']
     if not (TROUBLE.search(words) or SERVICE.search(words)):return []
     found=[a for a,p in SIGNS if p.search(words)]
@@ -649,6 +656,7 @@ def fitting(repair,target):
 
 @tool('mend.check','find why something on this computer is not working, from facts. problem: their words. areas: '+'|'.join(CHECKS),says=lambda a:CHECKS[(looking(a) or ['speed'])[0]][1])
 def check(job,problem='',areas=(),soon=False):
+    if another(job.words or problem):return ELSEWHERE
     which=looking(dict(problem=problem,areas=areas),job.words)
     result=examine(which,problem or job.words,say=job.tell,budget=3 if soon else 14)
     first=next((f for f in result['found'] if f['sure']!='note'),None)

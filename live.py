@@ -351,6 +351,8 @@ ENGLISH=re.compile(r"(?i)\b(?:the|is|my|it|to|and|of|this|that|i|you|not|won['�
 def foreign(words):
     """Written in another language, as far as a glance can tell. A few words with no small English one among them say nothing."""
     return len(words.split())>3 and len(ENGLISH.findall(words))<=len(words.split())//8
+# What is left for them to do, in words.
+STEPS=re.compile(r"(?i)\b(?:click|press|tap|choose|select|pick|type|enter|fill in|drag|scroll)\b")
 def wants_showing(words):return bool(SHOW.search(words)) and not HAND.search(words)
 
 def wants_answer(words):
@@ -371,6 +373,8 @@ class Live:
     """The state of one request on the live lane. The bridge owns all I/O."""
     ROUNDS=24
     INSIST='Nothing has been done yet. Do not hand this back. The words mean the activity shown in front, so take the likeliest useful reading of it and do it now, through to its end.'
+    # Something is broken, so the work is the repair and never whatever app is in front.
+    MENDS='One of the causes found can be put right from here. Do that now with its fix or settings page. If that is not what is wrong, or it needs their own hands, give the same answer again. Leave the app in front alone.'
     LAST='\nReply now with the command list only.'
     def __init__(self,app,before='',risky=False,question=False):
         self.question=question  # the words may only want an answer
@@ -433,7 +437,8 @@ class Live:
         self.steps=[]           # every step of the latest round that could change something
         self.fresh_steps=True   # the next step starts a new round
         self.used=[]            # what Flick's own tools answered since the last report
-        self.checked=False      # Flick looked into their problem before the model's first word
+        self.checked=False      # Flick looked into their problem before the model's first word, and only words are left to give
+        self.mends=False        # it looked, and a cause it found can be put right from here
         self.learned=False      # one of them told the model something it can answer from
         self.settled_by=''      # a tool finished the work and checked it itself
         self.strokes=0          # drags measured to have changed the picture
@@ -522,7 +527,7 @@ class Live:
             self.changes=[]
             self.seen=[]
             self.nudged.clear()
-            self.question=wants_answer(words)
+            self.question=wants_answer(words);self.checked=self.mends=False
             self.makes=bool(MAKES.search(words))
             self.before=self.view
 
@@ -806,6 +811,7 @@ class Live:
         self.nudged.add('unfinished')
         return 'continue',self.report('Check the current state. Finish the remaining safe parts of the latest request. Leave blocked parts alone. Never repeat an uncertain action. Ask for required permission or missing information.')
 
+    def insist(self):return self.MENDS if self.mends else self.INSIST
     def judge(self):
         """After the last line has run: (verdict, data). Verdicts: finish, hard or continue."""
         kind,value=self.end or ('look','')
@@ -824,11 +830,16 @@ class Live:
         if kind=='skip':
             # Talk in the room never ends work that is under way, and typed words always count.
             if self.voice and not self.acted and len(self.spoken)<2:return 'finish',dict(outcome='ignored',done='')
-            return 'continue',self.report('Carry on with the original request.' if self.acted or len(self.spoken)>1 else self.INSIST)
+            return 'continue',self.report('Carry on with the original request.' if self.acted or len(self.spoken)>1 else self.insist())
         if kind=='say' and self.teaching and self.shown and not self.guided and not self.marked and not self.guide and not self.searched and self.app and 'show' not in self.nudged:
             # “Show me” is not answered by describing it. Once, in case nothing on this screen has to do with it.
             self.nudged.add('show')
             return 'continue',self.report('They asked to be shown on the screen, not told. Give those steps with guide, one for each click or field. Say it in words only if this app has nothing to do with it.')
+        last=(value[0] if kind=='done' else value) if kind in ('say','done') else ''
+        if self.teaching and self.guided and not self.ran and last and STEPS.search(last) and 'rest' not in self.nudged:
+            # Half shown and half told leaves them on their own for the second half. Once, since it may be a tip for later.
+            self.nudged.add('rest')
+            return 'continue',self.report('That tells them a step instead of showing it. If any step is left, show each one with guide. If nothing is left, use done without telling them to do more.')
         if kind=='say':
             pending=self.unfinished_report(value)
             if pending:return pending
@@ -841,7 +852,7 @@ class Live:
             if self.acted and self.ran and not self.question:return 'continue',self.report('Check this read. If the request is finished, use done with the exact new result or gone with the missing label. If not, finish it.')
             if not self.acted and not self.question and 'ask' not in self.nudged:
                 self.nudged.add('ask')
-                return 'continue',self.report(self.INSIST+' Start with the command that does it. Only speech that was plainly not meant for you gets a short say.')
+                return 'continue',self.report(self.insist()+' Start with the command that does it. Only speech that was plainly not meant for you gets a short say.' if not self.mends else self.insist())
             if self.acted and not self.question and 'say' not in self.nudged:
                 self.nudged.add('say')
                 return 'continue',self.report('Never stop part way or wait to be told to go on. If anything asked for is unfinished, finish it now. If it is all finished, use done with the exact new result or gone with the missing label.')
@@ -851,7 +862,7 @@ class Live:
         if kind=='ask':
             if 'ask' not in self.nudged and not self.risky:
                 self.nudged.add('ask')
-                return 'continue',self.report(self.INSIST+' Ask again only if every reading could delete, send, pay or change access on the wrong target, or needs something only the user has. Then name the options.')
+                return 'continue',self.report(self.insist()+' Ask again only if every reading could delete, send, pay or change access on the wrong target, or needs something only the user has. Then name the options.')
             return 'finish',dict(outcome='ask',done=value)
         if kind=='done':
             said,proof=value

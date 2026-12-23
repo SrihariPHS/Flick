@@ -28,7 +28,7 @@ class Uses(unittest.TestCase):
             (work/'view').write_text('# window "Sheet"\ne1 Button "Insert"\ne3 TextField "Phone" = ""\ne4 TextField "Mobile" = ""');(work/'acts').write_text('')
             for name,body in {'cu':CONTROLS,'Foreground':'print("1/2")','codex':LISTENS}.items():p=work/name;p.write_text('#!'+sys.executable+'\n'+body);p.chmod(0o700)
             (work/'script').write_text(json.dumps(dict(lane=lane,verdict=dict(verdict='uncertain',evidence='',remaining='x',method=''),full={})))
-            env=dict(PATH=tmp,HOME=str(home),FLICK_HOME_FOLDER=str(home),FLICK_DATA=str(home/'.data'),FLICK_NO_INDEX='1',FLICK_PLAIN='1')
+            env=dict(PATH=tmp,TMPDIR=tmp,HOME=str(home),FLICK_HOME_FOLDER=str(home),FLICK_DATA=str(home/'.data'),FLICK_NO_INDEX='1',FLICK_PLAIN='1')
             with subprocess.Popen([sys.executable,'bridge.py'],cwd=work,env=env,start_new_session=True,stdin=-1,stdout=-1,bufsize=0) as p:
                 send=lambda **d:p.stdin.write((json.dumps(d)+'\n').encode())
                 try:
