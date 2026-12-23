@@ -1,7 +1,8 @@
-"""Work behind the user's windows with cu-core 3, whose replies are turned into the text Flick's safety checks read.
+"""Work with cu-core 3, whose replies are turned into the text Flick's safety checks read.
 
-Flick's own engine stays in charge of the front. This one runs a whole batch in one go, waits for what a step
-brings up, and stops by itself before a button that needs the user's yes, however that button is reached.
+It runs a whole batch in one go, waits for what a step brings up, and stops by itself before a button that needs the
+user's yes, however that button is reached. Flick's first engine still draws, along a path with the real pointer, takes
+the pictures, and does everything when this one is switched off.
 """
 import json, os, re, socket, subprocess, tempfile, threading, time
 
@@ -76,10 +77,16 @@ def many(step):
     try:return min(100,max(1,int(float(step.get('times',1)))))
     except (TypeError,ValueError):return 1
 
-def unusable(step):
-    """Why a step can't run behind other windows, or None."""
+def closes(step):
+    """A step that may leave a window the user had open in its place. What was meant for the closed one stops there."""
+    if not isinstance(step,dict):return False
+    said=str(step.get('menu') or foreground().pressed(step) or '')
+    return bool(set(foreground().keys(step))&{'cmd+w','cmd+q','cmd+shift+w'} or 'quit' in step or re.search(r'(?i)(?:^|> *)(?:close|quit)\b',said))
+
+def unusable(step,front=False):
+    """Why a step can't run, or None."""
     if not isinstance(step,dict):return None
-    if 'focus' in step or any(isinstance(step.get(k),list) for k in TARGETS):
+    if not front and ('focus' in step or any(isinstance(step.get(k),list) for k in TARGETS)):
         return 'the app stays in the background, where only control IDs, labels, menus and keys work'
     if 'app' in step:return 'each action works in one app. Name the other app in its own action'
     # One press at a time, so that each is judged by what is there when it happens.
@@ -92,25 +99,38 @@ def unusable(step):
     return None
 
 def guard_for(stop,yes,steps):
-    """What to stop before. A yes covers the one thing it was asked about, and only by itself."""
-    if not yes or len(steps)!=1:return stop
+    """What to stop before. A yes covers the one press it was asked about, and only by itself."""
+    if not yes or len(steps)!=1:return dict(stop_before=stop)
     # A key is the whole step, whichever button it turns out to press.
-    if 'key' in steps[0] or 'drag' in steps[0]:return None
-    return r'(?!\s*'+re.escape(yes.partition(': ')[0].strip())+r'\s*$)(?:'+stop+')'
+    if 'key' in steps[0] or 'drag' in steps[0]:return {}
+    return dict(stop_before=stop,allow=[yes.partition(': ')[0].strip()])
 
+# What the model reads about acting. Spots are points of the screen, and only while Flick works in front.
+ACT="""Run steps on an app in order and return its state afterwards; that is your check. Batch every step you can predict. A target is an id, a label (found when its step runs, so it may appear during the batch), or [x,y] on the screen. Steps:
+{click:T} (+times:n, mods:"cmd" or "shift" to choose several rows) {double_click:T} {right_click:T} {hover:T} {drag:T,to:T}
+{set:T,value:V} text field (replaces all), checkbox (true/false), popup (option name), slider (number), date or time (2027-03-14, 14:30), file or table row (renames it)
+Save or Export panel: {key:"cmd+s"},{set:"Save As:",value:"/full/folder/name"},{click:"Save"} picks the folder too
+{type:"text"} at the caret (+into:T) {key:"cmd+s"} {replace:T,find,with} edit part of a text (+all:true every place) {select:T,find:"words"} select them, to format or copy
+{menu:"Format > Bold"} {scroll:T,dy:-10} {scroll:T,to:"bottom"} {scroll_to:T} {drag:[[x,y],[x,y],...]} draw along a path
+{wait_for:"text"} {wait_gone:"text"} (+timeout seconds, default 5) {window:"title"} switch window
+Pick a list row by clicking its id or its first column, also when it is not listed. Press return, space or a deleting key once, in a step of its own."""
 ALONE='Send that one step by itself to ask them.'
 def wanted():
-    """FLICK_CU3=0, or a file called cu3-off in ~/.flick, goes back to Flick's own engine."""
+    """FLICK_CU3=0, or a file called cu3-off in ~/.flick, goes back to Flick's first engine."""
     said=os.environ.get('FLICK_CU3')
     return said!='0' if said else not os.path.exists(os.path.expanduser('~/.flick/cu3-off'))
+def everywhere():
+    """FLICK_CU3=behind keeps it to work behind the user's windows."""
+    return os.environ.get('FLICK_CU3')!='behind'
 
 class Engine:
     """One private copy of the engine for this Flick, started by the first piece of background work."""
     def __init__(self,program,trusted=lambda:True):
         self.program=program;self.trusted=trusted;self.child=self.link=self.lines=None;self.number=0;self.broken=False
-        self.folder=None;self.sending=threading.Lock();self.opener=None;self.shown={}
+        self.folder=None;self.sending=threading.Lock();self.opener=None;self.shown={};self.starting=threading.RLock()
     def ready(self):
-        if self.link:return True
+        with self.starting:return bool(self.link) or self.start()
+    def start(self):
         if self.broken or not os.path.isfile(self.program) or not self.trusted():return False
         self.broken=True
         self.folder=tempfile.TemporaryDirectory(prefix='flick-cu-')
@@ -133,7 +153,13 @@ class Engine:
     def send(self,message):
         with self.sending:self.link.sendall((json.dumps(message)+'\n').encode())
     def call(self,name,args,host=None,held=lambda:False,limit=16):
-        """The reply to one call. It ends early, between two steps, when the user speaks or time runs out."""
+        """The reply to one call. FLICK_CU3_LOG names a file to note what was asked and answered."""
+        began=time.time();out=self.ask(name,args,host,held,limit);path=os.environ.get('FLICK_CU3_LOG')
+        if path:
+            with open(path,'a') as f:print(json.dumps(dict(ms=round((time.time()-began)*1000),asked=dict(name=name,arguments=args),answer=words(out[0])[:1500],failed=bool(out[0].get('isError')))),file=f)
+        return out
+    def ask(self,name,args,host,held,limit):
+        """It ends early, between two steps, when the user speaks or time runs out."""
         self.number+=1;number=self.number;over=threading.Event();ended=[]
         def watch():
             end=time.monotonic()+limit
@@ -176,36 +202,92 @@ def words(result):return '\n'.join(i.get('text','') for i in result.get('content
 UNDONE=re.compile(r"(?i)unknown id|nothing labelled|no menu item|unknown key|bad step|disabled|greyed out|is not on screen any more|no window \"|no installed app|which app|"
                   r"is not a text field|element has no text|user is typing|another agent|value not settable|needs a number|needs true or false|range is |not pressed: |screen is locked")
 
-def behind(request,*rest,**more):
-    """One request for an app behind the user's. FLICK_CU3_LOG names a file to note what was asked and answered."""
-    began=time.time();reply=work(request,*rest,**more);path=os.environ.get('FLICK_CU3_LOG')
-    if path:
-        with open(path,'a') as f:print(json.dumps(dict(ms=round((time.time()-began)*1000),asked=request['params'],answer=words(reply['result'])[:1500],failed=reply['result']['isError'])),file=f)
-    return reply
+def perform(engine,app,steps,stop,held=lambda:False,yes=None,front=False):
+    """Run steps in one go. Says how many ran and how it ended: done, held, needs, undone, unsure or lost."""
+    # selectRow is how the first engine picks a list row. Here its text is part of the row, and a click picks it.
+    steps=[dict(click=s['selectRow']) if 'selectRow' in s else s for s in steps]
+    bad=next(((i,why) for i,s in enumerate(steps) if (why:=unusable(s,front))),None)
+    run=[];whose=[]
+    def row(said):
+        """A row out of view is named by its first column. What stands in the others can only have been guessed."""
+        return said.partition(' | ')[0] if isinstance(said,str) and ' | ' in said and said not in engine.shown.get(app,'') else said
+    for i,s in enumerate(steps[:bad[0]] if bad else steps):
+        s={k:row(v) if k in PRESSED else v for k,v in s.items()}
+        s={k:inward(v) if k in TARGETS else v for k,v in s.items()}
+        if 'key' in s and foreground().keys(s)==['return']:s['key']='return'
+        if front and 'focus' in s:s=dict(wait=1)
+        # Pressing three times is three presses: the button may have become another one in between.
+        copies=many(s) if foreground().pressed(s) else 1
+        if copies>1:s.pop('times')
+        run+=[s]*copies;whose+=[i]*copies
+    did=dict(kind='done',ran=len(steps[:bad[0]] if bad else steps),why='',notes='',menu=[],pictures=[],held=None)
+    opener,engine.opener=engine.opener,None
+    if run:
+        # A menu closes when the engine stops to ask. The yes is for its item, so it is opened again first.
+        again=opener and yes and len(steps)==1 and not bad and opener[0]==steps[0]
+        if again:run=[opener[1],*run]
+        host=guard_for(stop,yes,steps)
+        # A yes counts for the first step only, which is now the one that opens the menu.
+        if again and 'allow' in host:host=dict(stop_before=r'(?!\s*'+re.escape(host['allow'][0])+r'\s*$)(?:'+stop+')')
+        result,ended=engine.call('act',dict(app=app,steps=run),dict(host,front=front),held)
+        data=result.get('structuredContent') or {}
+        done=max(0,(data.get('act') or {}).get('ran',0 if result.get('isError') else len(run))-bool(again))
+        did['ran']=ran=whose[done] if done<len(whose) else did['ran']
+        at=steps[min(ran,len(steps)-1)]
+        said=translate(words(result))
+        did.update(pictures=[i for i in result.get('content',[]) if i.get('type')=='image'],
+                   # What the engine noticed that a read can't show, such as a row that was found by name.
+                   notes='\n'.join(l for l in said.split('\n') if l.startswith('note: ')),
+                   # A menu that was just opened is only in the reply to the step that opened it.
+                   menu=[l[2:] for l in said.split('\n') if re.match(r'^\+ e\d+ MenuItem ',l)])
+        needs=data.get('needs_yes')
+        if needs:
+            before=run[done-1] if done else {}
+            if done and ('right_click' in before or data.get('menu_open') or any(x.get('role')=='MenuItem' for x in data.get('elements') or [])):engine.opener=(at,before)
+            return dict(did,kind='needs',menu=[],held=dict(step=at,label=needs['label']))
+        if result.get('isError'):
+            why=re.split(r'\) failed: ',said.partition('\n')[0])[-1].strip();part=at
+            # Stopped in the middle of a long step is not the same as stopped before one.
+            if ended=='held' and why=='stopped':return dict(did,kind='held')
+            if why=='the app is not in front any more':return dict(did,kind='lost')
+            return dict(did,kind='unsure' if ended or 'times' in part or not UNDONE.search(why) else 'undone',why=why[:240])
+    return dict(did,kind='undone',why=bad[1]) if bad else did
 
-def work(request,engine,windows,titles_of,change_of,stop,held=lambda:False,yes=None):
-    """Do one request in an app that stays behind the user's own."""
+def tell(did,total,before=0):
+    """What to say about how it ended, in the words the rest of Flick looks for."""
+    ran=before+did['ran']
+    return dict(done=did['notes'],
+        held=f'{ran} of {total} steps ran, then the user started speaking. The rest did not run yet.',
+        needs=f'{ran} of {total} steps ran. Step {ran+1} could not run: "{(did["held"] or {}).get("label")}" needs the user to agree first. It had no effect. '+ALONE,
+        undone=f'{ran} of {total} steps ran. Step {ran+1} could not run: {did["why"]}. It had no effect.',
+        unsure=f'Step {ran+1} of {total} may not have finished: {did["why"]}. Check this state before continuing. Do not repeat completed steps.',
+        lost=f'{ran} of {total} steps ran, then the window changed. The rest did not run. Continue from this state.')[did['kind']]
+
+def with_menu(text,menu):
+    if not menu or any(l in text for l in menu):return text
+    at=text.find('# window ');at=len(text) if at<0 else at
+    return text[:at]+OPEN+'\n'+'\n'.join(menu)+'\n'+text[at:]
+
+def behind(request,engine,windows,titles_of,change_of,stop,held=lambda:False,yes=None,front=False):
+    """Everything but front acts, which foreground.dispatch puts together: reading and opening anywhere, acting behind."""
     params=request['params'];name=params['name'];args=dict(params.get('arguments') or {});app=args.get('app')
     def answer(text,failed=False,pictures=(),meta=None):
         result=dict(content=[dict(type='text',text=text),*pictures],isError=failed)
         if meta:result['_meta']=dict(flick=meta)
         return dict(jsonrpc='2.0',id=request['id'],result=result)
     def read(extra=None):
-        result,_=engine.call('state',dict(app=app,**(extra or {})))
+        result,_=engine.call('state',dict(app=app,**(extra or {})),dict(front=front))
         text=translate(words(result),result.get('structuredContent'))
         if not result.get('isError'):engine.shown[app]=text
         return result,text
-    def fresh(note,menu=(),**more):
+    def fresh(note,menu=(),failed=False,**more):
         result,text=read()
-        if menu and not any(l in text for l in menu):
-            # A menu that was just opened is only in the reply to the step that opened it.
-            at=text.find('# window ');at=len(text) if at<0 else at
-            text=text[:at]+OPEN+'\n'+'\n'.join(menu)+'\n'+text[at:];engine.shown[app]=text
         if result.get('isError'):return answer(note+'\n'+text,True,**more)
+        text=engine.shown[app]=with_menu(text,menu)
         before,after=windows.get((app,'titles')),titles_of(text);windows[app,'titles']=after
         change=change_of(before,after,before[:1]!=after[:1]) if before is not None else ''
         note='\n'.join(filter(None,(note,change)))
-        return answer(note+'\nFresh state:\n'+text if note else text,**more)
+        return answer(note+'\nFresh state:\n'+text if note else text,failed,**more)
     if name=='apps':
         result,_=engine.call('apps',{});return answer(words(result),bool(result.get('isError')))
     if not app:return answer('No step ran. Name the app.',True)
@@ -229,54 +311,27 @@ def work(request,engine,windows,titles_of,change_of,stop,held=lambda:False,yes=N
     if name!='act':return answer('This is not available while Flick works in the background.',True)
     steps=args.get('steps')
     if not isinstance(steps,list) or not steps or not all(isinstance(s,dict) for s in steps):return answer('No step ran. steps must be a list of actions.',True)
-    total=len(steps)
     if (app,'titles') not in windows:
         result,text=read()
         if 'the screen is locked' in text and result.get('isError'):return answer('No step ran. '+text,True)
         if not result.get('isError'):windows[app,'titles']=titles_of(text)
-    # selectRow is how the other engine picks a list row. Here its text is part of the row, and a click picks it.
-    steps=[dict(click=s['selectRow']) if 'selectRow' in s else s for s in steps]
-    bad=next(((i,why) for i,s in enumerate(steps) if (why:=unusable(s))),None)
-    run=[];whose=[]
-    def row(said):
-        """A row out of view is named by its first column. What stands in the others can only have been guessed."""
-        return said.partition(' | ')[0] if isinstance(said,str) and ' | ' in said and said not in engine.shown.get(app,'') else said
-    for i,s in enumerate(steps[:bad[0]] if bad else steps):
-        s={k:row(v) if k in PRESSED else v for k,v in s.items()}
-        s={k:inward(v) if k in TARGETS else v for k,v in s.items()}
-        if 'key' in s and foreground().keys(s)==['return']:s['key']='return'
-        # Pressing three times is three presses: the button may have become another one in between.
-        copies=many(s) if foreground().pressed(s) else 1
-        if copies>1:s.pop('times')
-        run+=[s]*copies;whose+=[i]*copies
-    ran=0;said='';pictures=[]
-    opener,engine.opener=engine.opener,None
-    if run:
-        # A menu closes when the engine stops to ask. The yes is for its item, so it is opened again first.
-        again=opener and yes and len(steps)==1 and not bad and opener[0]==steps[0]
-        if again:run=[opener[1],*run]
-        guard=guard_for(stop,yes,steps)
-        result,ended=engine.call('act',dict(app=app,steps=run),dict(stop_before=guard) if guard else None,held)
-        data=result.get('structuredContent') or {};ran=max(0,(data.get('act') or {}).get('ran',0 if result.get('isError') else len(run))-bool(again))
-        done,ran=ran,whose[ran] if ran<len(whose) else len(steps[:bad[0]] if bad else steps)
-        said=translate(words(result));pictures=[i for i in result.get('content',[]) if i.get('type')=='image']
-        needs=data.get('needs_yes')
-        if needs:
-            before=run[done-1] if done else {}
-            if done and ('right_click' in before or data.get('menu_open') or any(x.get('role')=='MenuItem' for x in data.get('elements') or [])):engine.opener=(steps[ran],before)
-            return fresh(f'{ran} of {total} steps ran. Step {ran+1} could not run: "{needs["label"]}" needs the user to agree first. It had no effect. '+ALONE,
-                         meta=dict(held=dict(step=steps[ran],label=needs['label'])))
-        if result.get('isError'):
-            first=said.partition('\n')[0];why=re.split(r'\) failed: ',first)[-1]
-            # Stopped in the middle of a long step is not the same as stopped before one.
-            if ended=='held' and why.strip()=='stopped':return fresh(f'{ran} of {total} steps ran, then the user started speaking. The rest did not run yet.')
-            reason=why.strip()[:240];part=steps[ran] if ran<len(steps) else {}
-            if ended or 'times' in part or not UNDONE.search(why):
-                # It may have done part of it. Only a fresh look can tell.
-                result,text=read()
-                return answer(f'Step {ran+1} of {total} may not have finished: {reason}. Check this state before continuing. Do not repeat completed steps.\nFresh state:\n{text}',True)
-            return fresh(f'{ran} of {total} steps ran. Step {ran+1} could not run: {reason}. It had no effect.')
-    if bad:return fresh(f'{bad[0]} of {total} steps ran. Step {bad[0]+1} could not run: {bad[1]}. It had no effect.')
-    # What the engine noticed that a read can't show, such as a row that was found by name.
-    notes='\n'.join(l for l in said.split('\n') if l.startswith('note: '))
-    return fresh(notes,[l[2:] for l in said.split('\n') if re.match(r'^\+ e\d+ MenuItem ',l)],pictures=pictures)
+    total=len(steps);i=0;notes=[]
+    while True:
+        j=next((k+1 for k in range(i,total) if closes(steps[k])),total)
+        did=perform(engine,app,steps[i:j],stop,held,yes)
+        if did['kind']!='done' or j>=total:break
+        notes.append(did['notes']);i=j
+        result,text=read()
+        if not result.get('isError') and titles_of(text)!=windows.get((app,'titles')):return fresh(f'{i} of {total} steps ran, then the window changed. The rest did not run. Continue from this state.')
+        if held():return fresh(f'{i} of {total} steps ran, then the user started speaking. The rest did not run yet.')
+    return fresh('\n'.join(filter(None,(*notes,tell(did,total,i)))),did['menu'],did['kind']=='unsure',pictures=did['pictures'],meta=dict(held=did['held']) if did['held'] else None)
+
+def ask_flick(engine,name,args):
+    """The host's own questions about the screen, with IDs as Flick knows them."""
+    args=dict(args)
+    if 'id' in args:
+        args['id']=inward(args['id'])
+        if args['id'] is None:return ''
+    result,_=engine.call(name,args,limit=4)
+    if result.get('isError'):return ''
+    return re.sub(r'(?m)^control: (e\d.*)$',lambda m:'control: '+outward(m[1]),words(result))

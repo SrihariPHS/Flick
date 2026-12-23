@@ -10,10 +10,13 @@ zsh speaker-runtime.sh
 sign=$(security find-identity -p codesigning ${FLICK_KEYCHAIN:-} 2>/dev/null | awk '/"Flick Local Signing"/{print $2; exit}')
 chain=(); if [[ -n ${FLICK_KEYCHAIN:-} ]]; then chain=(--keychain "$FLICK_KEYCHAIN"); fi
 sign=${sign:--}
+# The controls compile beside the app.
+building=()
+swiftc -O Foreground.swift -o "$dest/Resources/Foreground" & building+=($!)
+swiftc -O -whole-module-optimization -swift-version 5 engine/main.swift -o "$dest/Resources/cu" & building+=($!)
+swiftc -O -whole-module-optimization -swift-version 5 engine/cu3/*.swift -o "$dest/Resources/cu3" & building+=($!)
 swiftc -O -whole-module-optimization -j 3 -swift-version 5 -target arm64-apple-macos27.2 Flick.swift Companion.swift Quick.swift Ink.swift OutputVolume.swift Voice.swift Notch.swift Activity.swift Pill.swift Flicks.swift Markup.swift Follow.swift Settings.swift Context.swift Calls.swift Welcome.swift Recall.swift Parakeet.swift Speaker.swift CallHealth.swift ThirdParty/Freefall/*.swift "${flags[@]}" -o "$dest/MacOS/Flick"
-swiftc -O Foreground.swift -o "$dest/Resources/Foreground"
-swiftc -O -whole-module-optimization -swift-version 5 engine/main.swift -o "$dest/Resources/cu"
-swiftc -O -whole-module-optimization -swift-version 5 engine/cu3/*.swift -o "$dest/Resources/cu3"
+for one in $building; do wait $one; done
 for tool in Foreground cu cu3; do codesign --force --sign "$sign" $chain "$dest/Resources/$tool"; done
 mkdir -p "$dest/Frameworks" "$dest/Resources/Speaker"
 cp runtime/build/speaker/*.dylib "$dest/Frameworks/"

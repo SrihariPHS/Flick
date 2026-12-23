@@ -1,10 +1,9 @@
-cu-core 3.1 (`mac/`), from github.com/SrihariPHS/cu-core, branch `cu-next`, commit c2a4530c74e69a7900d603cc7d66d3a6dabb0584.
+cu-core 3.1 (`mac/`), from github.com/SrihariPHS/cu-core, branch `cu-next`, commit 0d7f1607f7b4c2156d50b90f88c55b62b6f1e56a.
 
-Changes, all marked `Flick:` in the source:
+Added for Flick:
 
-- With `CU_ASK=0` it leaves asking for permissions to Flick (`main.swift`).
-- Behind the lock screen it says so at once instead of reading apps that can't answer (`Server.swift`).
-- Windows on another desktop are found, as they all are while the user has a full-screen app in front (`Support.swift`, `Vision.swift`).
-- Setting a stepper no longer reads every row of a table beside it, or takes two steppers for a date (`Act.swift`).
+- `Flick.swift`: what is under the pointer, where a control is on the screen, and the words drawn in one row.
+- `_meta.cu.front` (lines marked `Flick`): work the user is watching. It follows the window in front, takes `[x,y]` as points
+  of the screen, and stops when another app comes to the front.
 
 `stop_before` is an extra here, never the only guard: `foreground.py` judges every step first.

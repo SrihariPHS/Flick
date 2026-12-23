@@ -11,12 +11,12 @@ typealias AppWindow = (id: CGWindowID, bounds: CGRect, parked: Bool)
 func appWindows(_ pid: pid_t) -> [AppWindow] {
     var list = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
     var frames: [CGWindowID: CGRect] = [:]
-    func ours(_ w: [String: Any]) -> Bool { (w[kCGWindowOwnerPID as String] as? pid_t) == pid }
     for w in windowList(appElement(pid)) {
         var id: UInt32 = 0
         if axGetWindow?(w, &id) == 0, let f = frame(w) { frames[id] = f }
     }
-    // Flick: on another desktop none of them is on screen, and they can be read, pictured and worked all the same.
+    // On another desktop none of them is on screen, and they can be read, pictured and worked all the same.
+    func ours(_ w: [String: Any]) -> Bool { (w[kCGWindowOwnerPID as String] as? pid_t) == pid }
     if !frames.isEmpty, !list.contains(where: { ours($0) && ($0[kCGWindowLayer as String] as? Int) == 0 }) {
         let all = (CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
         list = all.filter { ours($0) && ($0[kCGWindowNumber as String] as? CGWindowID).map { frames[$0] != nil } == true }

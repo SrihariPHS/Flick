@@ -54,11 +54,9 @@ class Confirmations(unittest.TestCase):
         def stops(label,guard=STOP):return bool(re.search(guard,label,re.I))
         for label in ('Delete','Don’t Save','Send','Yes, delete','Move to Trash','Confirm and Pay','Empty Bin…','Squash and merge'):self.assertTrue(stops(label),label)
         for label in ('Close','Order history','Sent','Undelete','Reset Zoom','Archive'):self.assertFalse(stops(label),label)
-        yes=cu3.guard_for(STOP,'Delete Draft one',[dict(click='x')])
-        self.assertFalse(stops('Delete Draft one',yes))
-        for label in ('Delete Draft one and two','Delete Draft two','Send'):self.assertTrue(stops(label,yes),label)
-        self.assertEqual(cu3.guard_for(STOP,'Delete',[dict(click='x'),dict(click='y')]),STOP)
-        self.assertIsNone(cu3.guard_for(STOP,'Press Return to send',[dict(key='return')]))
+        self.assertEqual(cu3.guard_for(STOP,'Replace: “a” exists',[dict(click='x')]),dict(stop_before=STOP,allow=['Replace']))
+        self.assertEqual(cu3.guard_for(STOP,'Delete',[dict(click='x'),dict(click='y')]),dict(stop_before=STOP))
+        self.assertEqual(cu3.guard_for(STOP,'Press Return to send',[dict(key='return')]),{})
 
 class Standin:
     """An engine that answers over a socket as cu-core 3 does. `screen` is what it shows; `act` decides how an act ends."""
@@ -106,8 +104,8 @@ class Batches(unittest.TestCase):
         desk=foreground.Desktop.__new__(foreground.Desktop);desk.seen={};desk.hold(result['_meta']['flick']['held'])
         self.assertEqual(consequence(dict(steps=[steps[1]]),desk.seen,''),'Delete Everything')
         self.assertIsNone(consequence(dict(steps=[steps[0]]),desk.seen,''))
-        there,_,_=self.run_steps([steps[1]],yes='Delete Everything');guard=next(m for n,_,m in there.calls if n=='act')['stop_before']
-        self.assertFalse(re.search(guard,'Delete Everything',re.I));self.assertTrue(re.search(guard,'Delete Account',re.I))
+        there,_,_=self.run_steps([steps[1]],yes='Delete Everything');meta=next(m for n,_,m in there.calls if n=='act')
+        self.assertEqual((meta['stop_before'],meta['allow']),(STOP,['Delete Everything']))
     def test_the_user_speaking_stops_it_between_steps(self):
         def act(there,args,meta):
             self.assertTrue(there.cancelled.wait(3));return 'step 3 (click "C") failed: stopped\n',dict(act=dict(ran=2,of=3)),True
@@ -122,12 +120,13 @@ class Batches(unittest.TestCase):
     def test_a_yes_to_a_menu_item_opens_the_menu_again(self):
         """The menu closed when the engine stopped to ask."""
         def act(there,args,meta):
-            if meta['stop_before']==STOP:return 'step 2 (click "Delete") failed: not pressed\n',dict(act=dict(ran=1,of=2),menu_open=True,needs_yes=dict(step=2,label='Delete')),True
+            if meta['stop_before']==STOP and 'allow' not in meta:return 'step 2 (click "Delete") failed: not pressed\n',dict(act=dict(ran=1,of=2),menu_open=True,needs_yes=dict(step=2,label='Delete')),True
             return 'did: it',{},False
         with tempfile.TemporaryDirectory(dir='/tmp') as folder:
             there=Standin(folder,self.SCREEN,act);engine=cu3.Engine('/none');engine.connect(there.path)
             def go(steps,yes=None):return cu3.behind(dict(id=5,params=dict(name='act',arguments=dict(app='A',steps=steps))),engine,{},window_titles,window_change,STOP,yes=yes)['result']
             go([dict(right_click='e70003'),dict(click='Delete')]);done=go([dict(click='Delete')],'Delete');go([dict(click='Delete')],'Delete');engine.close()
+        guard=[m for n,_,m in there.calls if n=='act'][1]['stop_before'];self.assertFalse(re.search(guard,'Delete',re.I));self.assertTrue(re.search(guard,'Delete All',re.I))
         self.assertFalse(done['isError']);self.assertEqual(there.acts()[1:],[[dict(right_click='e3'),dict(click='Delete')],[dict(click='Delete')]])
     def test_an_app_that_never_answers_does_not_hold_up_flick(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as folder:
@@ -157,5 +156,47 @@ class Batches(unittest.TestCase):
         engine=cu3.Engine('/none');self.assertFalse(engine.ready())
         a,b=socket.socketpair();engine.link=a;engine.lines=a.makefile('r');b.close()
         result,_=engine.call('act',dict(app='A',steps=[dict(click='A')]));self.assertTrue(result['isError']);self.assertFalse(engine.ready())
+
+class InFront(unittest.TestCase):
+    """The same engine, in the window the user is looking at."""
+    SCREEN=Batches.SCREEN
+    def go(self,steps,act=None,tokens=None,yes=None,held=lambda:False):
+        from unittest.mock import patch
+        drawn=[]
+        def draw(q):drawn.append(q['params']['arguments']['steps']);return dict(result=dict(content=[dict(type='text',text='# drawn: the picture changed along this drag')]))
+        with tempfile.TemporaryDirectory(dir='/tmp') as folder, patch('foreground.guard',side_effect=tokens or (lambda *_:'1/20')):
+            there=Standin(folder,self.SCREEN,act);engine=cu3.Engine('/none');engine.connect(there.path)
+            class New:
+                def look(self,q):return cu3.behind(q,engine,{},window_titles,window_change,STOP,front=True)
+                def act(self,app,steps,yes):return cu3.perform(engine,app,steps,STOP,held,yes,front=True)
+            request=dict(id=7,method='tools/call',params=dict(name='act',arguments=dict(app='A',steps=steps),**(dict(_meta=dict(flick=dict(yes=yes))) if yes else {})))
+            reply=foreground.dispatch(request,draw,windows={},held=held,new=New());engine.close()
+        return there,drawn,reply['result'],'\n'.join(i.get('text','') for i in reply['result']['content'])
+    def test_a_batch_goes_in_one_call_and_spots_are_allowed(self):
+        there,drawn,result,text=self.go([dict(click='e70001'),dict(click=[40,50]),dict(type='x')])
+        self.assertEqual(there.acts(),[[dict(click='e1'),dict(click=[40,50]),dict(type='x')]]);self.assertEqual(drawn,[])
+        self.assertTrue(all(m.get('front') for n,_,m in there.calls if n in ('act','state')));self.assertIn('e70001 Button "Next"',text);self.assertFalse(result.get('isError'))
+    def test_strokes_are_drawn_between_the_other_steps(self):
+        path=dict(drag=[[1,2],[3,4]]);there,drawn,_,text=self.go([dict(click='e70001'),path,dict(click='e70001'),path])
+        self.assertEqual(there.acts(),[[dict(click='e1')]]*2);self.assertEqual(drawn,[[path]]*2);self.assertIn('# drawn: the picture changed along 2 drags',text)
+    def test_what_follows_a_closed_window_does_not_run_in_the_next(self):
+        for step in (dict(key='cmd+w'),dict(menu='File > Close Window'),dict(click='Close')):
+            tokens=iter(['1/20','1/20'][:1]+['1/21']*9);there,_,_,text=self.go([step,dict(type='x')],tokens=lambda *_:next(tokens))
+            self.assertEqual(there.acts(),[[step]],step);self.assertIn('1 of 2 steps ran, then the window changed',text)
+        self.assertFalse(cu3.closes(dict(click='Disclose')));self.assertFalse(cu3.closes(dict(menu='File > Save')))
+    def test_another_app_coming_forward_ends_it(self):
+        there,_,result,text=self.go([dict(click='A'),dict(click='B')],lambda *_:('step 2 (click "B") failed: the app is not in front any more\n',dict(act=dict(ran=1,of=2)),True),tokens=(lambda q=iter(['1/20']+[None]*9):lambda *_:next(q))())
+        self.assertTrue(result['isError']);self.assertIn('before step 2',text)
+    def test_a_stop_comes_back_as_a_question(self):
+        there,_,result,text=self.go([dict(click='A'),dict(click='Everything')],lambda *_:('step 2 failed: not pressed\n',dict(act=dict(ran=1,of=2),needs_yes=dict(step=2,label='Delete Everything')),True))
+        self.assertEqual(result['_meta']['flick']['held'],dict(step=dict(click='Everything'),label='Delete Everything'));self.assertIn('1 of 2 steps ran. Step 2 could not run',text)
+        there,_,_,_=self.go([dict(click='Everything')],yes='Delete Everything');self.assertEqual(next(m for n,_,m in there.calls if n=='act')['allow'],['Delete Everything'])
+    def test_an_opened_menu_is_shown(self):
+        _,_,_,text=self.go([dict(right_click='e70003')],lambda *_:('did: right-click\n+ e9 MenuItem "Delete"',{},False));self.assertIn('press escape before using the window)\ne70009 MenuItem "Delete"',text)
+    def test_flicks_own_questions_use_its_ids(self):
+        with tempfile.TemporaryDirectory(dir='/tmp') as folder:
+            there=Standin(folder,'app: A\ncontrol: e2 Text "hi" (disabled)\nbeside it: e5');engine=cu3.Engine('/none');engine.connect(there.path)
+            self.assertEqual(cu3.ask_flick(engine,'point',dict(x=1,y=2)),'app: A\ncontrol: e70002 StaticText = "hi" (disabled)\nbeside it: e5')
+            cu3.ask_flick(engine,'where',dict(app='A',id='e70002'));self.assertEqual(there.calls[-1][1]['id'],'e2');self.assertEqual(cu3.ask_flick(engine,'where',dict(app='A',id='e2')),'');engine.close()
 
 if __name__=='__main__':unittest.main()

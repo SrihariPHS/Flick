@@ -1,12 +1,16 @@
 // For programs that run an agent (an assistant app, a test runner): replies they can read without parsing the text that
 // is written for the model, and a stop before buttons that need a person's yes. Asked for per call, next to the
 // arguments, so the model never sees it: params._meta.cu = {"data": true, "frames": true, "stop_before": "^(delete|send)"}
+// After a yes the rest is sent with the stop still on and "allow": the label, which lets that one press of the first step by.
 import ApplicationServices
 import Foundation
 
 final class Host {
     let data: Bool, frames: Bool
+    let front: Bool   // Flick: the user watches this work. It is about the window in front, spots are points of the screen, and it ends when they go elsewhere
     let stopBefore: NSRegularExpression?
+    let allow: Set<String>
+    private var press = 0, allowed: Int?    // a yes is for one press, though one press can be asked about under several names
     var held: (step: Int, label: String)?   // where an act stopped for a yes
     var ran = 0, of = 0
     var pid: pid_t?
@@ -15,16 +19,24 @@ final class Host {
         guard let m = (meta as? [String: Any])?["cu"] as? [String: Any] else { return nil }
         data = m["data"] as? Bool ?? false
         frames = m["frames"] as? Bool ?? false
+        front = m["front"] as? Bool ?? false
+        allow = Set(m["allow"] as? [String] ?? (m["allow"] as? String).map { [$0] } ?? [])
         guard let said = m["stop_before"], !(said is NSNull) else { stopBefore = nil; return }
         // A guard that cannot be understood must not become no guard.
         guard let s = said as? String, !s.isEmpty, let r = try? NSRegularExpression(pattern: s, options: [.caseInsensitive]) else { throw CUError("_meta.cu.stop_before is not a regular expression; nothing was done") }
         stopBefore = r
     }
 
-    func minds(_ label: String) -> Bool {
-        let s = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !s.isEmpty && stopBefore?.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
+    /// The name that needs a yes among all the names of one control; a yes for one of them is a yes for the control.
+    func minds(_ names: [String]) -> String? {
+        let held = names.filter { l in
+            let s = l.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !s.isEmpty && stopBefore?.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
+        }
+        if ran == 0, held.contains(where: allow.contains), allowed == nil || allowed == press { allowed = press; return nil }
+        return held.first
     }
+    func nextPress() { press += 1 }
 
     /// The reply as data: the state of the app the call ended in.
     func reply() -> [String: Any] {
@@ -47,14 +59,10 @@ final class Host {
             guard let id = e.id else { return nil }
             var d: [String: Any] = ["id": id, "role": e.role, "label": e.label, "text": e.text]
             if !e.enabled { d["enabled"] = false }
-            // The marks stand after the last quote; inside one they are the app's own words.
-            let marks = e.text.components(separatedBy: "\"").last ?? ""
-            if marks.contains("*focused") || e.text.contains(" *focused (selected \"") { d["focused"] = true; out["focused"] = id }
-            if marks.contains("*selected") { d["selected"] = true }
-            if case .element(let x)? = e.target {
-                if ["TextField", "TextArea", "SearchField", "ComboBox", "PopUpButton", "Slider", "CheckBox", "RadioButton", "Switch", "Toggle"].contains(e.role) { d["value"] = text(attr(x, kAXValueAttribute)) }
-                if frames, let f = frame(x) { d["frame"] = rounded(f) }
-            }
+            if e.focused { d["focused"] = true; out["focused"] = id }
+            if e.selected { d["selected"] = true }
+            if ["TextField", "TextArea", "SearchField", "ComboBox", "PopUpButton", "Slider", "CheckBox", "RadioButton", "Switch", "Toggle"].contains(e.role) { d["value"] = e.value }
+            if frames, case .element(let x)? = e.target, let f = frame(x) { d["frame"] = rounded(f) }
             return d
         }
         return out
