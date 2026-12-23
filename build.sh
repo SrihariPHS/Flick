@@ -34,7 +34,7 @@ rsync -a --delete runtime/build/python/python/ "$dest/Resources/python/"
 cp "$dest/Resources/python/lib/python3.13/LICENSE.txt" "$dest/Resources/Python-LICENSE.txt"
 find "$dest/Resources/python" \( -name '*.so' -o -name python3 \) -type f -print0 | xargs -0 codesign --force --sign "$sign" $chain
 cp Flick.icns "$dest/Resources/"
-cp agent.py live.py claude_lane.py bridge.py outcomes.py ink.py foreground.py "$dest/Resources/"
+cp *.py "$dest/Resources/"
 cat > "$dest/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
