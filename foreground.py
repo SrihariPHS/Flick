@@ -63,6 +63,15 @@ def pressed(step):
 
 def consequence(args,seen,view,utterance="",said=None):
     """Name the first step needing the user's confirmation, or return None."""
+    return private_fill(args) or consequential(args,seen,view,utterance,said)
+def private_fill(args):
+    """Saved details about to go into an app they were not yet agreed for in this request. What is on screen never decides that."""
+    steps=args.get('steps') if isinstance(args,dict) else None
+    if not isinstance(steps,list) or '{me.' not in json.dumps(steps).lower():return None
+    import person
+    app=str(args.get('app') or '').casefold()
+    return None if (app in person.OPEN if app else person.OPEN) else person.FILL
+def consequential(args,seen,view,utterance="",said=None):
     def risky(label):return bool(LOSS.search(label) or REACH.search(label))
     focus=next((line for line in view.splitlines() if line.startswith('# focus:')),'')
     for step in args.get('steps') or []:

@@ -87,7 +87,7 @@ import AppKit
     }
     @MainActor static func idle(){
         let a=controller.a
-        a.busy=false;a.quickRunning=false;a.conversation=false;a.paused=false;a.muted=false;a.listening=false;a.failed=false;a.accessMessage="";a.accessID=nil
+        a.busy=false;a.quickRunning=false;a.conversation=false;a.paused=false;a.muted=false;a.listening=false;a.failed=false;a.accessMessage="";a.accessLines=[];a.undoable="";a.clearLine();a.accessID=nil
         a.answer="";a.question="";a.outcome="";a.replyText="";a.draft="";a.inline=false;a.hint="";a.checkpoint="";a.pinned="";a.typedBacklog=[];a.folded=false;a.detach();a.showSteps=false
         a.backgroundNext=false;a.lastLearned=nil;a.mode="Talk";a.held="";a.caption="";a.added="";a.queue=[];a.input=Pipe()
         pump(0.6)
@@ -294,6 +294,9 @@ import AppKit
         idle();a.question="Open Safari";a.outcome="verified";a.answer="Opened Safari.";save("19-brief")
         idle();a.question="Rename the file";a.outcome="blocked";a.answer="I couldn’t rename it. The file is open in Preview.";save("20-attention")
         idle();a.busy=true;a.accessID=1;a.accessMessage="Allow Flick to press Send in Mail? To Sarah, subject “December invoice”.";save("21-approval")
+        idle();a.busy=true;a.question="wheres that rental agreement i downloaded";a.say("Reading inside 14 files");save("24-live")
+        idle();a.question="my downloads folder is a mess";a.outcome="verified";a.answer="Sorted 21 files in Downloads into 6 folders.";a.undoable="Sorted 21 files";save("25-undo")
+        idle();a.busy=true;a.accessID=2;a.accessMessage="Move 2 extra copies (4 MB) to the Trash?";a.accessLines=["IMG_2041 copy.jpg, IMG_2041 (1).jpg","One of each stays where it is","They stay in the Trash until you empty it"];save("26-approval-lines")
         idle();a.excerpt="x";a.attachmentName="Invoice 2026-12 final (3).pdf";a.backgroundNext=true;a.draft="Summarise this";save("22-attached")
         idle();a.hint="Nothing is selected. Highlight some text first.";save("23-hint")
         idle();a.conversation=true;a.listening=true;a.mode="Listen only";a.held="So the first thing is the invoice, and then I need it renamed";save("24-collect")

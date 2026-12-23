@@ -207,6 +207,13 @@ class Lane(unittest.TestCase):
         self.assertTrue(live.echoed(('if','Fern'),steps,before,after));self.assertFalse(live.echoed(('if','Fern'),steps[:1],before,after))
         self.assertFalse(live.echoed(('if','Fern'),steps,before,'# window "Fern"\ne9 Heading "Fern"'))
     def test_a_first_step_starts_a_round(self):lane=live.Live('A');lane.keep([dict(click='e1')]);self.assertEqual(lane.steps,[dict(click='e1')])
+    def test_a_no_is_not_argued_with(self):
+        for verb in ('say','ask'):
+            lane=live.Live('A','# window "A"\ne1 Button "Open Harbour"');lane.end=(verb,'I can’t store or remember bank passwords.');self.assertEqual(lane.judge()[0],'finish',verb)
+        lane=live.Live('A','# window "A"');lane.end=('say','I can’t find that button.');self.assertEqual(lane.judge()[0],'continue')
+    def test_a_name_that_is_no_app_keeps_the_place(self):
+        lane=live.Live('Folio','# window "Folio"');lane.previous,lane.app='Folio','Harbour'
+        lane.record('open',dict(app='Harbour'),False,'no installed app matching "Harbour" (see apps)');self.assertEqual((lane.app,lane.view),('Folio','# window "Folio"'));self.assertIn('item, tab or window in Folio',lane.halt)
     def test_their_own_papers(self):
         for words,view,want in (('when does my lease end','e1 Button "New card"',True),('when does my lease end','Lease for 12 Elm St',False),('how much is 3 plus 4','',False),('what is on my screen','',False),('close this window','',False),('what happened to my wifi','',False),('where is my sound output setting','',False)):self.assertEqual(live.elsewhere(words,view),want,words)
 

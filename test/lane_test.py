@@ -114,7 +114,7 @@ class Requests(unittest.TestCase):
 class Settling(unittest.TestCase):
     def test_a_fault_never_sends_it_into_the_app_in_front(self):
         def said(fault,verb='say'):
-            l=live.Live('Folio');l.fault=fault;l.begin();l.accept(dict(verb=verb,on='',text='Restart the router.'));l.finish();return l.judge()
+            l=live.Live('Folio');l.checked=fault=='tell';l.mends=fault=='mend';l.begin();l.accept(dict(verb=verb,on='',text='Restart the router.'));l.finish();return l.judge()
         self.assertEqual(said('tell'),('finish',dict(outcome='answer',done='Restart the router.')))
         for verb in ('say','ask'):
             kind,told=said('mend',verb);told=told['note'];self.assertEqual(kind,'continue');self.assertIn('Leave the app in front alone',told);self.assertNotIn('activity shown in front',told)

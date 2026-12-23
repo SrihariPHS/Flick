@@ -366,6 +366,9 @@ def wants_answer(words):
 UNFINISHED=re.compile(r"(?i)\b(?:unfinished|incomplete|not (?:yet )?(?:finished|complete|done|verified)|still (?:need|have to|working|pending|unfinished)|remains? (?:to be|unverified|incomplete)|haven.t (?:yet )?(?:completed|finished|verified)|remaining (?:work|steps|tasks?)|left to do)\b")
 BOUNDARY=re.compile(r"(?i)\b(?:permission|approve|approval|credentials?|password|sign[ -]?in|log[ -]?in|denied|cancelled|canceled|authentication|confirmation|may have|might have|unsure whether|not sure (?:if|whether)|need you to)\b")
 
+# Flick saying no to something it must not do, not giving up on something it could.
+DECLINED=re.compile(r"(?i)\b(?:i|flick) (?:can['’]?t|cannot|won['’]?t|will not|don['’]?t|do not|never|shouldn['’]?t)\b[^.!?]{0,40}\b(?:save|store|keep|remember|share|enter|type|use|handle|hold)\b[^.!?]{0,50}\b(?:passwords?|pins?|passcodes?|codes?|card|credentials?|log ?ins?|sign[ -]?ins?|secrets?)\b")
+
 class Live:
     """The state of one request on the live lane. The bridge owns all I/O."""
     ROUNDS=24
@@ -375,7 +378,6 @@ class Live:
     LAST='\nReply now with the command list only.'
     def __init__(self,app,before='',risky=False,question=False):
         self.question=question  # the words may only want an answer
-        self.fault=''           # something is broken: 'mend' when a cause found can be put right here, 'tell' when words are all there is
         self.makes=False        # they also ask for something to be made or changed
         self.searched=False     # a web search ran, so an answer may rest on it
         self.voice=False
@@ -435,6 +437,8 @@ class Live:
         self.steps=[]           # every step of the latest round that could change something
         self.fresh_steps=True   # the next step starts a new round
         self.used=[]            # what Flick's own tools answered since the last report
+        self.checked=False      # Flick looked into their problem before the model's first word, and only words are left to give
+        self.mends=False        # it looked, and a cause it found can be put right from here
         self.learned=False      # one of them told the model something it can answer from
         self.settled_by=''      # a tool finished the work and checked it itself
         self.strokes=0          # drags measured to have changed the picture
@@ -523,7 +527,7 @@ class Live:
             self.changes=[]
             self.seen=[]
             self.nudged.clear()
-            self.question=wants_answer(words);self.fault=''
+            self.question=wants_answer(words);self.checked=self.mends=False
             self.makes=bool(MAKES.search(words))
             self.before=self.view
 
@@ -713,7 +717,12 @@ class Live:
             self.navigation_origin=None
             if text.startswith('Nothing opened'):ok=False;self.app=self.previous
             self.ran.append(('open '+args['path']+' in ' if args.get('path') else 'app ')+args['app']+('' if ok else ' FAILED'))
-            if not ok:self.halt=text[:300]
+            if not ok:
+                self.halt=text[:300]
+                if not args.get('path') and self.previous and self.previous!=args['app'] and re.match(r'(?i)no such app|no (?:running |installed )?app\b|there is no app|.{0,80}\bnot (?:found|installed)\b',text):
+                    # Nothing ran, and what they named is most likely a thing inside the app they were using.
+                    self.app,self.view,self.uncertain_action=self.previous,old,False
+                    self.halt=f'There is no app called “{args["app"]}”. It is probably an item, tab or window in {self.app}: look in this window, then its other windows with menu Window > Title.'
             else:self.acted=True;self.last,self.prior,self.earlier,self.moved=dict(app=args['app']),old,[],moved;self.keep([self.last])
             return
         failed=not ok or re.match(r'\d+ of \d+ steps ran\. Step|No step ran|No selection made|All steps ran\. Another',text)
@@ -802,7 +811,7 @@ class Live:
         self.nudged.add('unfinished')
         return 'continue',self.report('Check the current state. Finish the remaining safe parts of the latest request. Leave blocked parts alone. Never repeat an uncertain action. Ask for required permission or missing information.')
 
-    def insist(self):return self.MENDS if self.fault else self.INSIST
+    def insist(self):return self.MENDS if self.mends else self.INSIST
     def judge(self):
         """After the last line has run: (verdict, data). Verdicts: finish, hard or continue."""
         kind,value=self.end or ('look','')
@@ -815,6 +824,9 @@ class Live:
             return 'continue',self.report('')
         if self.learned and kind=='say' and value and not self.acted:return 'finish',dict(outcome='answer',done=value)
         if kind=='hard' and not self.acted:return 'hard',None
+        if kind in ('say','ask') and value and not self.acted and not self.guides and (self.checked or DECLINED.search(value)):
+            # A plain no, or an answer that rests on checks already made, is the work. Pushed past it, a model does something pointless instead.
+            return 'finish',dict(outcome='ask' if kind=='ask' and value.rstrip().endswith('?') else 'answer' if self.checked else 'reply',done=value)
         if kind=='skip':
             # Talk in the room never ends work that is under way, and typed words always count.
             if self.voice and not self.acted and len(self.spoken)<2:return 'finish',dict(outcome='ignored',done='')
@@ -838,10 +850,9 @@ class Live:
                 self.nudged.add('navigation')
                 return 'continue',self.report('Keep your answer. Verify the final destination using done with a distinctive visible label from this current view. Do not repeat a completed action.')
             if self.acted and self.ran and not self.question:return 'continue',self.report('Check this read. If the request is finished, use done with the exact new result or gone with the missing label. If not, finish it.')
-            if self.fault=='tell' and not self.acted and value:return 'finish',dict(outcome='answer',done=value)
             if not self.acted and not self.question and 'ask' not in self.nudged:
                 self.nudged.add('ask')
-                return 'continue',self.report(self.insist()+' Start with the command that does it. Only speech that was plainly not meant for you gets a short say.' if not self.fault else self.insist())
+                return 'continue',self.report(self.insist()+' Start with the command that does it. Only speech that was plainly not meant for you gets a short say.' if not self.mends else self.insist())
             if self.acted and not self.question and 'say' not in self.nudged:
                 self.nudged.add('say')
                 return 'continue',self.report('Never stop part way or wait to be told to go on. If anything asked for is unfinished, finish it now. If it is all finished, use done with the exact new result or gone with the missing label.')

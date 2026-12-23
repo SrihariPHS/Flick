@@ -17,7 +17,18 @@ def one(path):
     path=files.exact(path)
     if not files.here(os.lstat(path)):raise Refused(f'{nice(path)} is only in the cloud. Open it once so it downloads.')
     return path
-def read(paths,pages=40,scan=True):return hands.ask('read',paths=[person.real(p) for p in paths],pages=pages,scan=scan)['files']
+PLAINLY='txt md csv'.split()
+def read(paths,pages=40,scan=True):
+    """What each file says. Plain text needs no helper."""
+    paths=[person.real(p) for p in paths];rest=[p for p in paths if files.ext(p) not in PLAINLY]
+    found=dict(zip(rest,hands.ask('read',paths=rest,pages=pages,scan=scan)['files'])) if rest and (hands.path() or len(rest)==len(paths)) else {}
+    return [found.get(p) or plain_text(p) for p in paths]
+def plain_text(path):
+    if files.ext(path) not in PLAINLY:return dict(error='Flick can’t read this kind of file here.')
+    with open(path,'rb') as f:raw=f.read(2_000_000)
+    for code in ('utf-8-sig','utf-16' if raw[:2] in (b'\xff\xfe',b'\xfe\xff') else 'utf-8','cp1252','latin-1'):
+        try:return dict(text=raw.decode(code),pages=1)
+        except UnicodeDecodeError:pass
 def flat(text):return ' '.join(re.sub(r'[^\w]+',' ',unicodedata.normalize('NFKC',text)).casefold().split())
 
 def field_line(f):
