@@ -13,7 +13,18 @@ target=(-target arm64-apple-macos$macos)
 # macOS ties Accessibility to the signature. An ad hoc signature changes with every
 # build, so use a "Flick Local Signing" certificate when this Mac has one.
 sign=$(security find-identity -p codesigning ${FLICK_KEYCHAIN:-} 2>/dev/null | awk '/"Flick Local Signing"/{print $2; exit}')
-chain=(); if [[ -n ${FLICK_KEYCHAIN:-} ]]; then chain=(--keychain "$FLICK_KEYCHAIN"); fi
+chain=()
+if [[ -n ${FLICK_KEYCHAIN:-} ]]; then
+  chain=(--keychain "$FLICK_KEYCHAIN")
+  # codesign only finds a key whose keychain is on your search list, whatever --keychain says. It is there while this
+  # runs, and the list goes back to what it was.
+  listed=(${(f)"$(security list-keychains -d user | sed -E 's/^ *"//;s/"$//')"})
+  if [[ -z ${listed[(r)$FLICK_KEYCHAIN]:-} ]]; then
+    security list-keychains -d user -s $listed "$FLICK_KEYCHAIN"
+    trap 'security list-keychains -d user -s $listed' EXIT
+    trap 'exit 130' INT TERM
+  fi
+fi
 sign=${FLICK_SIGN:-${sign:--}}
 swiftc -O -whole-module-optimization -j 3 -swift-version 5 $target Flick.swift Companion.swift Quick.swift Ink.swift OutputVolume.swift Voice.swift Notch.swift Activity.swift Pill.swift Flicks.swift Markup.swift Follow.swift Settings.swift Context.swift Calls.swift Setup.swift Guide.swift Welcome.swift Recall.swift Parakeet.swift Speaker.swift CallHealth.swift ThirdParty/Freefall/*.swift "${flags[@]}" -o "$dest/MacOS/Flick"
 swiftc -O $target Foreground.swift -o "$dest/Resources/Foreground"

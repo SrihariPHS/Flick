@@ -32,9 +32,6 @@ jobs:
         run: |
           sed '$d' install.sh > "$RUNNER_TEMP/lib.sh"
           bash -c 'source "$RUNNER_TEMP/lib.sh"; identity "$HOME/.flick/signing"'
-          chain="$HOME/.flick/signing/flick.keychain-db"; key=$(security find-identity -p codesigning "$chain" | awk '/"Flick Local Signing"/{print $2; exit}')
-          cp /bin/echo probe
-          for one in "$key" "$(tr A-F a-f <<<"$key")" "Flick Local Signing"; do codesign -f -s "$one" --keychain "$chain" probe && echo "signs with $one" || echo "does not sign with $one"; done
           mkdir -p site/1/v0.9.0 site/2/v0.9.1
           ./release.sh 0.9.0 --build-only --new-signer
           mv dist/Flick-Mac-arm64.zip site/1/v0.9.0/; mv dist/latest.txt site/1/
