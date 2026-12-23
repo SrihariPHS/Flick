@@ -9,7 +9,7 @@ let names = ["Low","Medium","High","Extra high","Max"]
 let defaults = UserDefaults.standard
 /// What runs when nothing is chosen here: Terra where this sign-in offers it, otherwise the CLI's own default.
 let standardClaude=false
-let standardModel:(id:String,fast:Bool)=Model.offered().contains{$0.id=="gpt-6.1-terra"} ? ("gpt-6.1-terra",true):("",false)
+var standardModel=Model.standard()
 struct Model:Identifiable,Hashable {
     static let claude=[Model(id:"sonnet",name:"Sonnet",about:"Quick to start and strong at using the screen."),
                        Model(id:"opus",name:"Opus",about:"Best for hard, long tasks. Slower."),
@@ -28,6 +28,9 @@ struct Model:Identifiable,Hashable {
             return Model(id:id,name:short(id),about:row["description"] as? String ?? "",costly:costly)
         }
     }
+    static func standard()->(id:String,fast:Bool) {offered().contains{$0.id=="gpt-6.1-terra"} ? ("gpt-6.1-terra",true):("",false)}
+    /// Signing in brings the list of models with it.
+    static func refreshStandard(){standardModel=standard()}
     static func short(_ id:String)->String {
         id.replacingOccurrences(of:"gpt-",with:"").split(separator:"-").map{$0.first?.isNumber==true ? String($0):$0.capitalized}.joined(separator:" ")
     }
@@ -368,9 +371,15 @@ class Agent:ObservableObject {
         let work=URL(fileURLWithPath:home+"/Library/Application Support/Flick")
         try? FileManager.default.createDirectory(at:work,withIntermediateDirectories:true)
         p.currentDirectoryURL=work
-        p.executableURL=URL(fileURLWithPath:"/usr/bin/python3")
+        // The Python on a new Mac only offers to install Apple's developer tools, so Flick carries its own.
+        let python=Bundle.main.resourceURL?.appendingPathComponent("python/bin/python3").path ?? ""
+        p.executableURL=URL(fileURLWithPath:FileManager.default.isExecutableFile(atPath:python) ? python:"/usr/bin/python3")
         p.arguments=[Bundle.main.path(forResource:"bridge",ofType:"py")!]
         p.environment=["PATH":home+"/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin","HOME":home,"USER":NSUserName(),"LANG":"en_US.UTF-8","TMPDIR":NSTemporaryDirectory()]
+        // Nothing is written beside the signed programs.
+        p.environment?["PYTHONDONTWRITEBYTECODE"]="1"
+        p.environment?["CODEX_HOME"]=ProcessInfo.processInfo.environment["CODEX_HOME"]
+        if let codex=Codex.find(),codex.arguments.isEmpty {p.environment?["FLICK_CODEX"]=codex.path}
         if claude {p.environment?["FLICK_CLAUDE"]=claudeModel;p.environment?["FLICK_EFFORT"]=levels[Int(effort)]}
         if !runningModel.isEmpty {p.environment?["FLICK_MODEL"]=runningModel}
         if fast != nil || runningFast {p.environment?["FLICK_TIER"]=runningFast ? "priority":"default"}
@@ -475,6 +484,7 @@ class Agent:ObservableObject {
                         if let s=(d["done"] ?? d["error"]) as? String {
                             self.sendConsent=nil;self.cancelProgressCheck();self.accessID=nil;self.accessMessage="";self.answer=s; self.busy=false;self.steerable=false;self.cleanImages()
                             self.failed=d["error"] != nil || (d["failed"] as? Bool == true)
+                            if self.failed,!self.claude,Codex.signedOut(s) {self.answer="Flick needs you to sign in again. Nothing was done.";controller.openGuide(at:.account)}
                             self.outcome=d["outcome"] as? String ?? "reply"
                             if d["limit"] as? Bool == true {self.shelve();return}
                             if self.outcome=="ignored" {self.overheard();return}
@@ -664,8 +674,12 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
     @objc func stop(){a.clearCallContext();a.voiceBacklog=[];if a.quickRunning {a.stopQuick();return};if a.busy {a.send()}}
 
     var hot:EventHotKeyRef?
+    private var quitSignal:DispatchSourceSignal?
     func applicationDidFinishLaunching(_ n:Notification){
         DispatchQueue.global(qos:.userInitiated).async { _=Quick.appNames }
+        // An update asks this copy to quit, the same as Quit does.
+        signal(SIGTERM,SIG_IGN)
+        quitSignal=DispatchSource.makeSignalSource(signal:SIGTERM,queue:.main);quitSignal?.setEventHandler{app.terminate(nil)};quitSignal?.resume()
         if CommandLine.arguments.contains("--test-room") {a.testRoom();return}
         if CommandLine.arguments.contains("--exercise-call") {a.exerciseCall();return}
         if CommandLine.arguments.contains("--check-access") {
@@ -740,9 +754,20 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         else if conflict || a.paused || (defaults.bool(forKey:"welcomed") && defaults.object(forKey:"pillOpen") as? Bool ?? true) {presentActivity()}
         NotchLink.shared.start()
         if !defaults.bool(forKey:"welcomed") {welcomeGuide()}
+        else {checkSetup()}
+    }
+    /// Set up before, and something it needs has gone since: a permission taken away, or an update macOS sees as another app.
+    private func checkSetup(){
+        if AXIsProcessTrusted() {defaults.set(true,forKey:"hadControl")}
+        else if defaults.bool(forKey:"hadControl") {openGuide(at:.control);return}
+        if Codex.find()==nil {openGuide(at:.account)}
+        DispatchQueue.global(qos:.utility).async {Codex.tidy()}
     }
     /// Opening Flick again from Finder or Spotlight brings the pill to you.
-    func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows:Bool)->Bool {show();return false}
+    func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows:Bool)->Bool {
+        if !defaults.bool(forKey:"welcomed") {if PermissionBar.shared.active {PermissionBar.shared.reopen()} else {welcomeGuide()}} else {show()}
+        return false
+    }
     @objc func settingsAction(){openSettings()}
     @objc func quit(){app.terminate(nil)}
     @objc func newChat(){a.reset();show()}
@@ -869,5 +894,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
     func applicationWillTerminate(_ n:Notification){NotchLink.shared.stop();for f in flock.all {f.stopVoice();f.detach();f.cleanImages();if let p=f.process,p.isRunning {kill(-p.processIdentifier,SIGTERM);p.terminate()}}}
 }
 let controller=Controller()
-@main struct FlickApp { static func main(){app.delegate=controller
+@main struct FlickApp { static func main(){
+    if CommandLine.arguments.contains("--version") {print("Flick "+Release.current);return}
+    app.delegate=controller
 app.run()}}

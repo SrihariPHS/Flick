@@ -49,7 +49,7 @@ extension Agent {
     /// Drag out a region, or press Space for a window. The pill steps out of the picture.
     func captureScreen(){
         guard CGPreflightScreenCaptureAccess() else {
-            CGRequestScreenCaptureAccess();hint="Allow Flick under Screen Recording, then try again.";return
+            hint="Allow Flick to see your screen, then try again.";PermissionBar.shared.ask(.screen);return
         }
         let path=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".png")
         let shot=Process();shot.executableURL=URL(fileURLWithPath:"/usr/sbin/screencapture");shot.arguments=["-i","-x","-o",path.path]

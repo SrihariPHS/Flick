@@ -2706,6 +2706,7 @@ loopReady.wait()
 AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.5)
 let words = Array(CommandLine.arguments.dropFirst())
 if words == ["trusted"] { exit(AXIsProcessTrusted() ? 0 : 1) }
+if words == ["sees"] { exit(CGPreflightScreenCaptureAccess() ? 0 : 1) }
 guard let first = words.first else { FileHandle.standardError.write(Data("usage: cu mcp | cu trusted | cu <op> args...\n".utf8)); exit(2) }
 
 // Runs inside Flick as `cu mcp` over stdio (or one call per process) so it shares Flick's permission

@@ -15,7 +15,7 @@ extension Agent {
         }
         if failed || ["blocked","retry"].contains(outcome) {return "Needs attention"}
         if !micWarning.isEmpty {return micWarning}
-        if preparing {return "Connecting mic"}
+        if preparing {return Agent.gettingSpeech ?? "Connecting mic"}
         if !draft.isEmpty {return "Draft ready"}
         if !ready {return "Connecting"}
         switch outcome {
@@ -58,7 +58,7 @@ extension Agent {
         if conversation && !draft.isEmpty && !busy {return "Review draft"}
         if mode != "Talk" && !muted {return mode}
         if !waitingPhrase.isEmpty {return "Go on…"}
-        if preparing {return "Starting mic"}
+        if preparing {return Agent.gettingSpeech ?? "Starting mic"}
 
         if busy || quickRunning {return status}
         if failed {return "Needs attention"}

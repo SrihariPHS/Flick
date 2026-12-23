@@ -4,15 +4,20 @@ cd "${0:A:h}"
 dest="${FLICK_DEST:-$HOME/Applications/Flick.app}/Contents"
 mkdir -p "$dest"/{MacOS,Resources}
 source runtime/flags.sh
+zsh speech-runtime.sh
 zsh speaker-runtime.sh
+zsh python-runtime.sh
+# The oldest macOS it runs on, its version, and its identifier (another one keeps a test build apart from the real Flick).
+macos=${FLICK_MACOS:-26.0} version=${FLICK_VERSION:-1.0.0} id=${FLICK_ID:-local.srihari.Flick}
+target=(-target arm64-apple-macos$macos)
 # macOS ties Accessibility to the signature. An ad hoc signature changes with every
 # build, so use a "Flick Local Signing" certificate when this Mac has one.
 sign=$(security find-identity -p codesigning ${FLICK_KEYCHAIN:-} 2>/dev/null | awk '/"Flick Local Signing"/{print $2; exit}')
 chain=(); if [[ -n ${FLICK_KEYCHAIN:-} ]]; then chain=(--keychain "$FLICK_KEYCHAIN"); fi
-sign=${sign:--}
-swiftc -O -whole-module-optimization -j 3 -swift-version 5 -target arm64-apple-macos27.2 Flick.swift Companion.swift Quick.swift Ink.swift OutputVolume.swift Voice.swift Notch.swift Activity.swift Pill.swift Flicks.swift Markup.swift Follow.swift Settings.swift Context.swift Calls.swift Welcome.swift Recall.swift Parakeet.swift Speaker.swift CallHealth.swift ThirdParty/Freefall/*.swift "${flags[@]}" -o "$dest/MacOS/Flick"
-swiftc -O Foreground.swift -o "$dest/Resources/Foreground"
-swiftc -O -whole-module-optimization -swift-version 5 engine/main.swift -o "$dest/Resources/cu"
+sign=${FLICK_SIGN:-${sign:--}}
+swiftc -O -whole-module-optimization -j 3 -swift-version 5 $target Flick.swift Companion.swift Quick.swift Ink.swift OutputVolume.swift Voice.swift Notch.swift Activity.swift Pill.swift Flicks.swift Markup.swift Follow.swift Settings.swift Context.swift Calls.swift Setup.swift Guide.swift Welcome.swift Recall.swift Parakeet.swift Speaker.swift CallHealth.swift ThirdParty/Freefall/*.swift "${flags[@]}" -o "$dest/MacOS/Flick"
+swiftc -O $target Foreground.swift -o "$dest/Resources/Foreground"
+swiftc -O -whole-module-optimization -swift-version 5 $target engine/main.swift -o "$dest/Resources/cu"
 for tool in Foreground cu; do codesign --force --sign "$sign" $chain "$dest/Resources/$tool"; done
 mkdir -p "$dest/Frameworks" "$dest/Resources/Speaker"
 cp runtime/build/speaker/*.dylib "$dest/Frameworks/"
@@ -24,18 +29,25 @@ mkdir -p "$dest/Resources/ThirdParty/Freefall/freefall/act"
 cp ThirdParty/Freefall/freefall/*.py "$dest/Resources/ThirdParty/Freefall/freefall/"
 cp ThirdParty/Freefall/freefall/act/*.py "$dest/Resources/ThirdParty/Freefall/freefall/act/"
 cp install.sh "$dest/Resources/"
+# Synced in place, so a rebuild over an older copy ends up the same as a fresh one.
+rsync -a --delete runtime/build/python/python/ "$dest/Resources/python/"
+cp "$dest/Resources/python/lib/python3.13/LICENSE.txt" "$dest/Resources/Python-LICENSE.txt"
+find "$dest/Resources/python" \( -name '*.so' -o -name python3 \) -type f -print0 | xargs -0 codesign --force --sign "$sign" $chain
 cp Flick.icns "$dest/Resources/"
 cp agent.py live.py claude_lane.py bridge.py outcomes.py ink.py foreground.py "$dest/Resources/"
-cat > "$dest/Info.plist" <<'EOF'
+cat > "$dest/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>local.srihari.Flick</string>
+<key>CFBundleIdentifier</key><string>$id</string>
 <key>CFBundleExecutable</key><string>Flick</string>
 <key>CFBundleIconFile</key><string>Flick.icns</string>
 <key>CFBundleName</key><string>Flick</string>
 <key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>CFBundleVersion</key><string>$version</string>
+<key>LSMinimumSystemVersion</key><string>$macos</string>
 <key>LSUIElement</key><true/>
-<key>NSMicrophoneUsageDescription</key><string>Listen continuously in voice mode and transcribe on this Mac using the selected Parakeet model.</string>
+<key>NSMicrophoneUsageDescription</key><string>Flick listens while you talk to it. Your voice is turned into words on this Mac.</string>
 </dict></plist>
 EOF
 codesign --force --sign "$sign" $chain "$dest/.."
