@@ -200,8 +200,10 @@ impl App {
             Stage::Ready => self.finish_setup(),
             Stage::Microphone(_) | Stage::Switch(_) => {
                 log("opening the microphone settings");
-                self.first_run.guide.ours = mic::settings().is_none();
+                if self.first_run.guide.pane.is_none() { self.first_run.guide.ours = mic::settings().is_none(); }
                 self.first_run.guide.asked = now();
+                // While it was just pressed and is in front, so that it stays there when Settings opens.
+                self.pin();
                 util::shell_open(mic::PAGE);
             }
             Stage::Trouble(_) => {
@@ -266,12 +268,15 @@ impl App {
             }
             let g = &self.first_run.guide;
             let pane = if g.asked > 0.0 { mic::settings() } else { None };
+            if g.asked > 0.0 && pane.is_none() && g.pane.is_none() && now() - g.asked > 15.0 {
+                log("settings didn't open");
+                return self.unpin();
+            }
             if pane.is_some() != g.pane.is_some() {
                 let r = self.prefs.rect();
                 self.first_run.guide.pane = pane;
                 if pane.is_some() {
                     log("showing which switch to turn on");
-                    self.prefs.top = true;
                     self.staged();
                     let bar = self.prefs.rect();
                     let from = ((r.left + r.right - bar.right + bar.left) / 2, (r.top + r.bottom - bar.bottom + bar.top) / 2);
@@ -284,6 +289,9 @@ impl App {
                     self.staged();
                     self.to_middle();
                 }
+            } else if pane != g.pane {
+                // Closed and opened again in between.
+                (self.first_run.guide.pane, self.first_run.guide.seen) = (pane, false);
             }
         }
         let Some(window) = self.first_run.guide.pane else { return };
@@ -291,10 +299,7 @@ impl App {
             // It sets off once it can be seen setting off.
             self.first_run.guide.seen = mic::in_front(self.prefs.hwnd, window);
             self.first_run.guide.since = now();
-            unsafe {
-                let _ = SetWindowPos(self.prefs.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            }
-            if !self.first_run.guide.seen { return; }
+            if !self.first_run.guide.seen { return self.pin(); }
             log("the bar is in front");
         }
         let Some(pane) = mic::seen(window) else { return };
@@ -345,6 +350,16 @@ impl App {
         self.staged();
         self.to_middle();
         crate::desktop::bring(self.prefs.hwnd);
+    }
+
+    /// Keeps the window in front of the others. Asked for without letting go first, Windows can leave it where it was.
+    fn pin(&mut self) {
+        self.prefs.top = true;
+        for place in [HWND_NOTOPMOST, HWND_TOPMOST] {
+            unsafe {
+                let _ = SetWindowPos(self.prefs.hwnd, Some(place), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
     }
 
     /// The bar is an ordinary window again.
