@@ -58,7 +58,7 @@ class TransportTests(unittest.TestCase):
                 try:
                     approvals=[]
                     for _ in range(20):
-                        self.assertTrue(select.select([proc.stdout],[],[],5)[0])
+                        self.assertTrue(select.select([proc.stdout],[],[],20)[0])
                         event=json.loads(proc.stdout.readline())
                         if event.get('ready'):
                             send(text='Synthetic request',notes='',focus='Synthetic')

@@ -30,6 +30,7 @@ def like(word,text):
     """This word, or another name for the same thing, is in the text."""
     return word in text or any(w in text for same in SAME if word in same or word.rstrip('s') in same for w in same)
 LITTLE=set('a an the my our your of for from to in on and or with that this some any file files document documents doc paper papers thing stuff'.split()) # say nothing about which file
+HOMES=set('Desktop Documents Downloads Movies Music Pictures Public Library Applications Videos AppData OneDrive Dropbox'.split())
 READING=4 # seconds to spend looking inside files, newest first, when no name matches
 UNFINISHED=re.compile(r'(?i)\.(?:crdownload|download|part|partial|opdownload|tmp)$')
 # Folders that are really one thing. Going inside would take them apart.
@@ -393,12 +394,15 @@ def duplicate(src,dst):
 def mark(path):
     info=os.lstat(path);return [info.st_ino,info.st_size]
 
+def main_folder(path):
+    real=os.path.realpath(path);return os.path.dirname(real)==os.path.realpath(kit.home()) and os.path.basename(real) in HOMES
 def movable(path):
     """Why this one stays where it is, or ''."""
     name=os.path.basename(path)
     if name[:1]=='.' or name in ('Icon\r','desktop.ini'):return 'hidden'
     if UNFINISHED.search(name):return 'still downloading'
     if os.path.islink(path):return 'a link'
+    if main_folder(path):return 'a main folder of this computer'
     if getattr(os.lstat(path),'st_flags',0)&(stat.UF_IMMUTABLE|stat.SF_IMMUTABLE):return 'locked'
     return ''
 def transfer(job,title,pairs,question='',lines=(),always=False,folder=''):
@@ -587,7 +591,7 @@ def bin_name():return 'Recycle Bin' if WINDOWS else 'Trash'
 def throw(job,title,paths,question,lines):
     for p in paths:
         allowed(p)
-        if os.path.realpath(p)==os.path.realpath(kit.home()) or os.path.dirname(os.path.realpath(p))==os.path.realpath(kit.home()) and os.path.isdir(p) and os.path.basename(p) in ('Desktop','Documents','Downloads','Pictures','Movies','Music','Videos','Public'):raise Refused(f'{nice(p)} is one of your main folders, so Flick never throws it away.')
+        if os.path.realpath(p)==os.path.realpath(kit.home()) or main_folder(p):raise Refused(f'{nice(p)} is one of your main folders, so Flick never throws it away.')
     service=cloud(paths[0]);total=0
     for p in paths:
         try:total+=used(os.lstat(p)) if not os.path.isdir(p) else 0

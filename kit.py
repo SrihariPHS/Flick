@@ -36,6 +36,17 @@ def write(path,text):
         f.write(text);f.flush();os.fsync(f.fileno())
     os.replace(part,path)
 
+class Locked:
+    """One writer at a time for a private file, across Flick's processes."""
+    def __init__(self,name):self.name=name
+    def __enter__(self):
+        self.f=open(data(self.name+'.lock'),'w')
+        if WINDOWS:
+            import msvcrt;msvcrt.locking(self.f.fileno(),msvcrt.LK_LOCK,1)
+        else:
+            import fcntl;fcntl.flock(self.f,fcntl.LOCK_EX)
+    def __exit__(self,*_):self.f.close()
+
 class Refused(Exception):
     """Something the person or the model can put right. The message says what, in plain words."""
 

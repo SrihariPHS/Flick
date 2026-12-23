@@ -61,7 +61,8 @@ def save(name,value):
     if not name or not value:raise Refused('Give the name of the detail and its value.')
     if SECRET.search(name) or luhn(value) or re.search(r'(?i)-----BEGIN|\bpassword\b',value):raise Refused('Flick never saves passwords, PINs, codes or card numbers. Your password manager is the right place for those.')
     if len(value)>300:raise Refused('That is too long for a saved detail.')
-    found=details();found[name]=value;keep(found);return name
+    with kit.Locked('details'):found=details();found[name]=value;keep(found)
+    return name
 
 def real(text):
     """Put saved values where a model wrote their names."""

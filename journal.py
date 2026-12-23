@@ -15,11 +15,11 @@ def entries():
     except (OSError,ValueError,TypeError):return []
 def add(title,tool,args):
     entry=dict(id=uuid.uuid4().hex,title=title,tool=tool,args=args,at=time.time())
-    kit.write(path(),json.dumps((entries()+[entry])[-KEEP:],ensure_ascii=False))
+    with kit.Locked('undo'):kit.write(path(),json.dumps((entries()+[entry])[-KEEP:],ensure_ascii=False))
     return entry['id']
 def last(which=''):
     words=which.casefold().split()
     return next((e for e in reversed(entries()) if all(w in e['title'].casefold() for w in words)),None)
 def settle(ident):
     """It has been taken back, or never happened."""
-    kit.write(path(),json.dumps([e for e in entries() if e['id']!=ident],ensure_ascii=False))
+    with kit.Locked('undo'):kit.write(path(),json.dumps([e for e in entries() if e['id']!=ident],ensure_ascii=False))
