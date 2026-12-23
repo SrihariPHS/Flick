@@ -118,6 +118,9 @@ class Files(Home):
         sizes=[os.lstat(p).st_blocks*512 for p in (self.home/'Documents').rglob('*') if p.is_file() and not p.is_symlink()]
         self.assertEqual(int(out[-2].split(b'\t')[2]),sum(sizes));self.assertEqual(len(out)-2,sum(s>=20000 for s in sizes))
         self.assertTrue(all(os.path.exists(r.split(b'\t',3)[3]) for r in out[:-2]))
+    def test_the_wrong_kind_still_finds_it(self):
+        self.make('Downloads/Water bill.txt');got=self.use('files.find',words='bill',kind='pdf').text
+        self.assertIn('None of that kind',got);self.assertIn('Water bill.txt',got)
 
 class fake_hands:
     """The Trash, without macOS."""

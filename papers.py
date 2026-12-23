@@ -135,11 +135,12 @@ def join(job,paths=(),to='',pages=()):
     job.undo(f'Made “{os.path.basename(target)}”','files.uncopy',dict(copies=[target],made=[]))
     got=hands.ask('join',paths=wanted,to=target,**(dict(keep=keep) if keep else {}))
     return Done(f'Made “{os.path.basename(target)}”, {plural(got["pages"],"page")}, in {nice(os.path.dirname(target))}. The originals are unchanged.',target)
-@tool('papers.pdf','make a PDF from each photo, Word file or text file',effect=kit.CHANGE,says='Making a PDF')
+TOGETHER=re.compile(r'(?i)\b(?:(?:one|a single|1) (?:big )?(?:pdf|file|document)|together|combine|merge|join)\b')
+@tool('papers.pdf','turn each photo, Word file or text file into its own PDF. For one PDF out of several, use papers.join',effect=kit.CHANGE,says='Making a PDF')
 def pdf(job,paths=(),to=''):
     wanted=[one(p) for p in paths]
     if not wanted:raise Refused('Which files?')
-    if len(wanted)==1:return join(job,wanted,to)
+    if len(wanted)==1 or TOGETHER.search(job.words or ''):return join(job,wanted,to)
     targets=[beside(p,to,'.pdf') for p in wanted]
     job.undo(f'Made {plural(len(targets),"PDF")}','files.uncopy',dict(copies=targets,made=[]))
     for p,t in zip(wanted,targets):job.check();job.tell('Making a PDF of '+os.path.basename(p));hands.ask('join',paths=[p],to=t)

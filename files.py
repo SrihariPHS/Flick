@@ -214,6 +214,10 @@ def find(job,words='',folder='',kind='',after='',before='',bigger_mb=0,limit=30)
         if since or until:
             wider=find(job,words,folder,kind,'','',bigger_mb,limit)
             return said if wider.startswith('Nothing') else 'Nothing from that time. From any time: '+wider
+        if wanted and kind:
+            # Few people know what kind of file a thing is, so the wrong kind is no reason to say it isn't there.
+            wider=find(job,words,folder,'',after,before,bigger_mb,limit)
+            if not wider.startswith('Nothing'):return 'None of that kind. Other kinds: '+wider
         best=sorted(((n,i.st_mtime,p) for p,(n,i) in near.items() if fits(os.path.basename(p))),reverse=True)[:8]
         return said+(f' Closest, with only some of the words:\n'+'\n'.join(f'{p} | {n} of {len(wanted)} words | changed {day(t)}' for n,t,p in best) if best else ' Try fewer words, or ones the file itself would use.')
     rows=sorted(hits.items(),key=lambda h:(-h[1][0],-h[1][1].st_mtime))

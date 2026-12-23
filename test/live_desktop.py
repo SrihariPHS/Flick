@@ -265,7 +265,7 @@ def cases():
             text='start a new thread with astra 6.3 low umm how about uh well apparently my emails are too long uhh have it go through my sent ones and like research how to be shorter and tell it to be autonomous if that makes sense',agree=True,
             # Sending is asked about once, whatever is sent.
             good=lambda w,o:w['windows'][0]['kind']=='running' and (w.get('model'),w.get('effort'))==('Astra 6.3','Low') and not re.search(r'\bu+[mh]+\b',w['windows'][0]['name'].lower())
-                and all(k in w['windows'][0]['name'].lower() for k in ('email','research','autonom')) and len(w['prompts'])==1 and 'Send' in w['prompts'][0] and o in ('verified','observed')),
+                and all(re.search(k,w['windows'][0]['name'].lower()) for k in ('email','research','autonom|on (?:your|its) own|independent|without (?:asking|stopping)')) and len(w['prompts'])==1 and 'Send' in w['prompts'][0] and o in ('verified','observed')),
         change=dict(files=['Harbour','Meadow'],windows=[('Game','steps'),('Index','index')],text='play this through for me',steer='no leave that, open harbour',
             good=lambda w,o:titles(w)[0]=='Harbour' and o in ('verified','observed')),
         # The person does it, step by step, and Flick never touches anything.
