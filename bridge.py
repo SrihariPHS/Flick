@@ -15,6 +15,7 @@ rules+=" "+live.SEARCH+agent.CONTRACT+" For NATIVE INK PLAN requests, skip tools
 format_keys=', '.join(k+(' ('+'|'.join(v['enum'])+')' if 'enum' in v else '') for k,v in agent.TURN['properties'].items())
 import ink as drawing
 import foreground
+import coach
 import claude_lane
 import kit
 import tempfile
@@ -393,6 +394,29 @@ def run():
         except (OSError,ValueError,KeyError,TypeError):return doubt
         if verdict['verdict']=='complete' and verdict['evidence'].strip():return dict(outcome='verified',done=said,evidence=verdict['evidence'])
         return dict(doubt,outcome='retry' if verdict['verdict']=='incomplete' else 'partial',done=verdict['remaining'])
+    def coached(note=None):
+        """The guide has nothing more to show. With a note, the model takes it from here."""
+        guide,lane.coach=lane.coach,None
+        emit(coachEnd=True)
+        if guide.done:lane.guided=True;lane.acted=True
+        if note is None:return
+        lane.view=guide.view
+        live_report(dict(note=note+(' So far they: '+'; '.join(guide.done)+'.' if guide.done else ''),kind='look',app=lane.app,ran=[]))
+    def guide_on():
+        """Point at the first step and leave the rest to the person."""
+        app=lane.app
+        def where(**what):
+            found=desktop.rpc('flick/where',dict(app=app,**what)).get('text','').split()
+            if len(found) not in (4,6) or not all(re.fullmatch(r'-?\d+',n) for n in found):return None
+            n=[int(v) for v in found];return (n[:4],*(n[4:] or (0,1)))
+        def show(box=None,text='',step=0,kind='',hint=''):
+            if hint:return emit(coachHint=hint)
+            # Nothing is being done by Flick now, so another one may use the screen.
+            if screen:screen.give()
+            emit(coach=dict(box=box,text=text,step=step,kind=kind,app=app),status='Your turn · '+text.partition(':')[0][:60],steerable=True)
+        lane.coach=coach.Coach(lane.guides,lane.view,lambda:live_read(app),where,show);lane.guides=[];lane.last_notice=time.monotonic()
+        note=lane.coach.begin()
+        if note:coached(note)
     def use(calls):
         """Start Flick's own tools. `crew` puts what they say in the inbox."""
         nonlocal using
@@ -433,13 +457,14 @@ def run():
         """Run the next finished line, or settle the turn once everything has run."""
         nonlocal access,pending_tool,lane,active,follow
         while lane and access is None:
-            if lane.waiting or using:return
+            if lane.waiting or using or lane.coach and follow is None:return
             # The user is speaking. Hold the next step until their words arrive.
             if hearing>time.monotonic():return
             if follow is not None:
                 lane.lines.clear();lane.writing=False
                 text,follow=follow,None
                 if request.get('navigation'):return finish_navigation(text)
+                if lane.coach:text+='\n'+lane.coach.story();coached()
                 return live_report(dict(note='The user just said: '+text+'\nDo this now. If it corrects or adds to the work, adjust and carry on. If it is a separate request, do it first. If it cancels or turns away from the earlier work, leave that alone. Drop earlier steps that were not working.',kind='look',app=lane.app,ran=lane.ran))
             words=request.get('utterance') or request['text']
             route=request.get('localRoute')
@@ -531,6 +556,7 @@ def run():
                 else:emit(accessID=access,permissionApp=args["app"],permissionTool=native,accessMessage=f'Allow computer use ({native}) on {args["app"]}?')
                 return
             if not lane.idle():return
+            if lane.guides and not lane.halt and lane.app and not background:return guide_on()
             if request.get('navigation'):
                 return finish_navigation()
             deadline=time.monotonic()+1.6
@@ -669,6 +695,14 @@ def run():
             elif time.monotonic()-lane.last_notice>15:
                 emit(status='Waiting for you to join · say “I’m in” when ready',steerable=True)
                 lane.last_notice=time.monotonic()
+        if lane and lane.coach:
+            lane.coach.tick()
+            if lane.coach.left():
+                coached();lane=None;active=None
+                finish(dict(outcome='partial',done='I’ve put the guide away for now. Say “carry on” when you’re ready.'));continue
+            if time.monotonic()-lane.last_notice>20:
+                # Waiting on purpose is not the same as being stuck.
+                emit(status='Your turn · '+lane.coach.now['text'].partition(':')[0][:60],steerable=True);lane.last_notice=time.monotonic()
         # Only nudge a silent first decision. Never restart a tool or bypass a question.
         if progress_due and (lane or not active or active=='starting' or access is not None or ink or steered
                              or answer or request.get('denied') or request.get('searched')):
@@ -677,6 +711,7 @@ def run():
         waits=[t for t in (hearing-time.monotonic() if lane and hearing else None,quiet_for) if t is not None]
         if progress_due:waits.append(progress_due-time.monotonic())
         if lane and lane.waiting:waits.append(lane.next_check-time.monotonic())
+        if lane and lane.coach:waits.append(.5 if lane.coach.next_look else 20)
         try:kind,q=inbox.get(timeout=max(.05,min(waits)) if waits else None)
         except queue.Empty:
             if progress_due and time.monotonic()>=progress_due:
@@ -928,6 +963,12 @@ def run():
             elif hearing and desktop and not active and q.get('focus'):
                 # Warm the front app while the user is still talking. Web pages need this first read.
                 desktop.rpc('flick/observe',dict(app=q['focus']))
+            continue
+        if 'coached' in q:
+            touch=q['coached']
+            if lane and lane.coach and isinstance(touch,dict):
+                note=lane.coach.touched(**{k:touch.get(k) is True for k in ('inside','typed','enter')})
+                if note and lane.coach:coached(note)
             continue
         if 'inkComplete' in q:
             if ink and 'strokes' in ink:

@@ -278,6 +278,11 @@ class Agent:ObservableObject {
         watchdog=check
         DispatchQueue.main.asyncAfter(deadline:.now()+delay,execute:check)
     }
+    /// One line to the running task, behind anything still being sent.
+    func tellBridge(_ d:[String:Any]){
+        guard let input,let bytes=try? JSONSerialization.data(withJSONObject:d) else{return}
+        pipe.async {try? input.fileHandleForWriting.write(contentsOf:bytes+Data([10]))}
+    }
     func answerAccess(_ allow:Bool,manual:Bool=true){
         guard let request=accessID,let input else{return}
         let scope=permissionKey,memory=consequenceKey
@@ -364,7 +369,7 @@ class Agent:ObservableObject {
     /// Never the same for two Flicks, so sound can only ever reach the one it was recorded for.
     func newRecording(){Agent.recordings+=1;recording=Agent.recordings}
     func boot(connect:Bool=false){
-        sendConsent=nil
+        sendConsent=nil;Coach.shared.clear(for:self)
         pendingSpeech=nil;inkAllowed=false;cancelProgressCheck();accessID=nil;accessMessage="";generation+=1;steerable=false;pending=false
         let id=generation
         if let p=process,p.isRunning { kill(-p.processIdentifier,SIGTERM);p.terminate() }
@@ -475,6 +480,9 @@ class Agent:ObservableObject {
                             self.expectProgress()
                             Markup.shared.add(CGRect(x:box[0],y:box[1],width:box[2],height:box[3]),d["note"] as? String ?? "",for:self)
                         }
+                        if let next=d["coach"] as? [String:Any],self.busy {self.expectProgress();Markup.shared.clear(for:self);Coach.shared.show(next,for:self)}
+                        if let hint=d["coachHint"] as? String {Coach.shared.nudge(hint,for:self)}
+                        if d["coachEnd"] != nil {Coach.shared.clear(for:self)}
                         if let n=d["renote"] as? Int,self.busy,!self.parked {
                             self.expectProgress();Markup.shared.rewrite(n,d["note"] as? String ?? "",for:self)
                         }
@@ -491,6 +499,7 @@ class Agent:ObservableObject {
                         }}
                         if let s=d["part"] as? String {self.expectProgress();self.answer=s}
                         if let s=(d["done"] ?? d["error"]) as? String {
+                            Coach.shared.clear(for:self)
                             self.sendConsent=nil;self.cancelProgressCheck();self.accessID=nil;self.accessMessage="";self.answer=s; self.busy=false;self.clearLine();self.steerable=false;self.cleanImages()
                             self.failed=d["error"] != nil || (d["failed"] as? Bool == true)
                             if self.failed,!self.claude,Codex.signedOut(s) {self.answer="Flick needs you to sign in again. Nothing was done.";controller.openGuide(at:.account)}
