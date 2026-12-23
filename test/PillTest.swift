@@ -29,17 +29,26 @@ import AppKit
         let e=CGEvent(mouseEventSource:nil,mouseType:type,mouseCursorPosition:CGPoint(x:p.x,y:top-p.y),mouseButton:.left)!
         e.setIntegerValueField(.mouseEventClickState,value:clicks);e.post(tap:.cghidEventTap)
     }
+    /// A hand doesn't wait for the app. A text field holds everything up until the button is let go, so these come from the side.
+    @MainActor static func hand(_ way:[(CGEventType,NSPoint,Double)]){
+        let roof=top;nonisolated(unsafe) let way=way
+        DispatchQueue.global(qos:.userInteractive).async{for (type,p,rest) in way {
+            let e=CGEvent(mouseEventSource:nil,mouseType:type,mouseCursorPosition:CGPoint(x:p.x,y:roof-p.y),mouseButton:.left)!
+            e.setIntegerValueField(.mouseEventClickState,value:1);e.post(tap:.cghidEventTap);usleep(UInt32(rest*1e6))}}
+        pump(way.reduce(0){$0+$1.2}+0.02)
+    }
     @MainActor static func click(_ p:NSPoint,drift:CGFloat=0){
+        // macOS's own questions are the person's to answer. Never risk pressing one.
+        if let c=cover(p),c.hasPrefix("UserNotificationCenter") || c.hasPrefix("universalAccessAuthWarn") || c.hasPrefix("SecurityAgent") {print("STOPPED  a macOS question lies at that spot");exit(3)}
         mouse(.mouseMoved,p);pump(0.04)
         if NSRect(x:left,y:roof-pill.card,width:Pill.width,height:pill.card).contains(p) {noteCover(p)}
-        mouse(.leftMouseDown,p);pump(0.03)
-        if drift != 0 {for i in 1...3 {mouse(.leftMouseDragged,NSPoint(x:p.x+drift*CGFloat(i)/3,y:p.y));pump(0.012)}}
-        mouse(.leftMouseUp,NSPoint(x:p.x+drift,y:p.y));pump(0.07)
+        var way:[(CGEventType,NSPoint,Double)]=[(.leftMouseDown,p,0.03)]
+        if drift != 0 {for i in 1...3 {way.append((.leftMouseDragged,NSPoint(x:p.x+drift*CGFloat(i)/3,y:p.y),0.012))}}
+        way.append((.leftMouseUp,NSPoint(x:p.x+drift,y:p.y),0.07));hand(way)
     }
     @MainActor static func drag(_ from:NSPoint,_ by:NSPoint){
-        mouse(.mouseMoved,from);pump(0.04);mouse(.leftMouseDown,from);pump(0.03)
-        for i in 1...12 {mouse(.leftMouseDragged,NSPoint(x:from.x+by.x*CGFloat(i)/12,y:from.y+by.y*CGFloat(i)/12));pump(0.012)}
-        mouse(.leftMouseUp,NSPoint(x:from.x+by.x,y:from.y+by.y));pump(0.5)
+        mouse(.mouseMoved,from);pump(0.04)
+        hand([(.leftMouseDown,from,0.03)]+(1...12).map{(.leftMouseDragged,NSPoint(x:from.x+by.x*CGFloat($0)/12,y:from.y+by.y*CGFloat($0)/12),0.012)}+[(.leftMouseUp,NSPoint(x:from.x+by.x,y:from.y+by.y),0.5)])
     }
     @MainActor static func key(_ code:CGKeyCode,_ flags:CGEventFlags=[]){
         for down in [true,false] {
@@ -113,9 +122,9 @@ import AppKit
 
         defaults.removeObject(forKey:"pillPosition.1")
         controller.show();pump(0.7)
-        let screen=NSScreen.main!.visibleFrame
+        let screen=NSScreen.main!.visibleFrame,mid=screen.midX-(Double(ProcessInfo.processInfo.environment["PILL_ASIDE"] ?? "") ?? 0)
         // Away from the edges, so growth and dragging have room.
-        pill.setFrameOrigin(NSPoint(x:screen.midX-Pill.window/2,y:screen.midY+120));controller.placeActivity(save:true);pump(0.6)
+        pill.setFrameOrigin(NSPoint(x:mid-Pill.window/2,y:screen.midY+120));controller.placeActivity(save:true);pump(0.6)
 
         if shots {gallery(dark ? "dark":"light");return}
 
@@ -137,7 +146,7 @@ import AppKit
         var focused=0
         for _ in 0..<30 {
             // Work somewhere else, then come back by clicking where you type.
-            click(NSPoint(x:screen.midX,y:roof-300));if pill.isKeyWindow {continue}
+            click(NSPoint(x:mid,y:roof-300));if pill.isKeyWindow {continue}
             click(centre);if pill.isKeyWindow && pill.firstResponder is NSTextView {focused+=1}
         }
         check(focused==30,"one click to type","\(focused)/30")
@@ -252,7 +261,7 @@ import AppKit
         check(abs(pill.frame.maxY-(screen.minY+150))<1,"and it goes back to where you put it","\(pill.frame.maxY-screen.minY)")
 
         print("Around it")
-        idle();pill.anchor=NSPoint(x:screen.midX-Pill.window/2,y:screen.midY+200);pill.keepOnScreen();pump(0.6)
+        idle();pill.anchor=NSPoint(x:mid-Pill.window/2,y:screen.midY+200);pill.keepOnScreen();pump(0.6)
         let clicks=sink.clicks
         a.answer="One.\nTwo.\nThree.\nFour.";a.outcome="answer";pump(0.05)
         // The window is at its tallest here, and clear below the card.
