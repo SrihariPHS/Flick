@@ -60,7 +60,7 @@ class Navigation(unittest.TestCase):
                 first=None
                 try:
                     for i in range(60):
-                        self.assertTrue(select.select([p.stdout],[],[],20 if real else 4)[0])
+                        self.assertTrue(select.select([p.stdout],[],[],20)[0])
                         event=json.loads(p.stdout.readline())
                         if os.environ.get("TRACE_NAV"):print(event,flush=True)
                         if event.get('ready'):

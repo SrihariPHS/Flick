@@ -13,20 +13,15 @@ from kit import tool, Ask, Done, Refused, WINDOWS
 DAYS='monday tuesday wednesday thursday friday saturday sunday'.split()
 LATE=12*3600 # a run missed while the computer slept still happens within this time
 
-class Locked:
-    """One writer at a time, across Flick's processes."""
-    def __enter__(self):
-        self.f=open(kit.data('routines.lock'),'w')
-        if WINDOWS:
-            import msvcrt;msvcrt.locking(self.f.fileno(),msvcrt.LK_LOCK,1)
-        else:
-            import fcntl;fcntl.flock(self.f,fcntl.LOCK_EX)
-    def __exit__(self,*_):self.f.close()
+def Locked():return kit.Locked('routines')
 def path():return kit.data('routines.json')
 def everything():
     try:
         with open(path(),encoding='utf-8') as f:return [r for r in json.load(f) if isinstance(r,dict) and r.get('id')]
-    except (OSError,ValueError,TypeError):return []
+    except OSError:return []
+    except (ValueError,TypeError):
+        # Damaged. Keep it to one side, so the next save doesn't wipe out what could still be read.
+        os.replace(path(),path()+'.damaged');return []
 def store(rows):kit.write(path(),json.dumps(rows,ensure_ascii=False,indent=1))
 def change(ident,**new):
     with Locked():

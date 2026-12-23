@@ -4,6 +4,7 @@ Each case looks at the folder afterwards, never at what the assistant says.
 Usage: [FLICK_CLAUDE=haiku] [FLICK_MODEL=gpt-6-luna] python3 test/live_tools.py [rounds] [case ...]
 """
 import json, os, re, shutil, signal, subprocess, sys, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).parent))
 import live_desktop
@@ -49,55 +50,62 @@ def cases():
         storage=dict(text='whats taking up all my space',good=lambda b,a,o,p:a==b and said(o,r'\bGB|\bMB')),
         chat=dict(text='whats 12 percent of 250',good=lambda b,a,o,p:said(o,r'\b30\b')))
 
+def try_one(table,name):
+    case=table[name]
+    with tempfile.TemporaryDirectory() as folder:
+        folder=Path(os.path.realpath(folder));home=folder/'home';work=folder/'app';work.mkdir();fill(home);(home/'.Trash').mkdir()
+        for i in range(case.get('pad',0)):(home/'Downloads'/f'page {i}.pdf').write_text(f'page {i}')
+        for prepare in [case.get('prepare')]:prepare and prepare(home)
+        for f in ROOT.glob('*.py'):shutil.copy(f,work/f.name)
+        if os.environ.get('VERBOSE'): # watch the lines the model writes and what it is told
+            l=work/'live.py';l.write_text(l.read_text().replace('        if self.end is not None:return\n','        import sys;print("     line:",str(item)[:300],file=sys.stderr,flush=True)\n        if self.end is not None:return\n',1))
+            b=work/'bridge.py';b.write_text(b.read_text().replace('        send(\'turn/start\',dict(threadId=thread,input=inputs','        print("     >>",inputs[0]["text"][-700:],file=sys.stderr,flush=True);send(\'turn/start\',dict(threadId=thread,input=inputs').replace("def hand_over():","def hand_over():\n        print('     HAND OVER',file=sys.stderr,flush=True)",1))
+        for tool in ('Hands','Mend'):
+            built=ROOT/'dist/Flick.app/Contents/Resources'/tool
+            if built.exists():shutil.copy(built,work/tool)
+        for file,source in (('cu','#!'+sys.executable+'\n'+Path(live_desktop.__file__).read_text()),('Foreground','#!'+sys.executable+live_desktop.HELPER)):
+            (work/file).write_text(source);(work/file).chmod(0o700)
+        world=dict(next=0,files=['Harbour'],windows=[],calls=[]);world['windows']=[live_desktop.window(world,'Index','index')];(work/'world').write_text(json.dumps(world))
+        env=dict(os.environ,PATH=str(work)+os.pathsep+os.environ['PATH'],FLICK_HOME_FOLDER=str(home),FLICK_DATA=str(home/'.data'),FLICK_TRASH=str(home/'.Trash'),FLICK_NO_INDEX='1',FLICK_DEBUG='1')
+        p=subprocess.Popen([sys.executable,str(work/'bridge.py')],cwd=work,env=env,start_new_session=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+        def send(**d):print(json.dumps(d),file=p.stdin,flush=True)
+        turns=[(table[case['after']]['text'],True)] if case.get('after') else [];turns+=[(t,case.get('agree',False)) for t in ([case['text']] if isinstance(case['text'],str) else case['text'])]
+        before=tree(home);began=0;first=None;prompts=[];lines=[];said='';history='';usage={}
+        try:
+            for line in p.stdout:
+                d=json.loads(line)
+                if 'error' in d:said='ERROR '+d['error'];break
+                if d.get('status') and d['status'] not in ('Thinking','Got it'):
+                    if first is None and d.get('tool'):first=time.time()-began
+                    lines.append(d['status'])
+                if 'accessID' in d:
+                    if d.get('confirm'):prompts.append([d['accessMessage'],*d.get('accessLines',[])])
+                    send(accessID=d['accessID'],allow=turn[1] if d.get('confirm') else True)
+                if 'done' in d:
+                    said=d['done'];usage=d.get('usage') or {};outcome=d.get('outcome');history+=f'\nUser: {turn[0]}\nAssistant ({outcome}): {said}'
+                    if not turns:break
+                if 'done' in d or d.get('ready'):
+                    turn=turns.pop(0);began=time.time();first=None;prompts=[];lines=[]
+                    send(text=turn[0],utterance=turn[0],voice=False,focus='Folio',direct=True,_full=bool(os.environ.get('FULL')),claude=bool(os.environ.get('FLICK_CLAUDE')),background=False,review=False,context=False,recovery=False,
+                         canDraw=False,notes=case.get('notes',''),effort='low',adaptive=True,quiet=False,candidates=[],targetNames=[],points=[],history=history[-1800:],activity={})
+            took=time.time()-began
+            try:good=bool(case['good'](before,tree(home),said,prompts)) and not said.startswith('ERROR')
+            except Exception as problem:good=False;said+=f' [{problem}]'
+        finally:
+            if p.poll() is None:os.killpg(p.pid,signal.SIGTERM)
+            p.wait(timeout=5)
+        print(('PASS' if good else 'FAIL'),name,f'{took:.1f}s',outcome if not said.startswith('ERROR') else 'error',f'first {first or 0:.1f}s','replies',usage.get('replies'),'|',said.replace('\n',' / ')[:260],flush=True)
+        if not good or os.environ.get('VERBOSE'):print('     saw:',' > '.join(dict.fromkeys(lines)),'\n     asked:',prompts,'\n     changed:',sorted(set(tree(home))^set(before))[:12] if home.exists() else '',flush=True)
+        return good,took
+
 def run(rounds,chosen):
-    table=cases();passed=total=0;times=[]
+    """Each case has its own home, app and provider session, so several can run at once."""
+    table=cases()
     try:table.update(__import__('live_tools_more').cases())
     except ModuleNotFoundError:pass
-    for _ in range(rounds):
-        for name in chosen or table:
-            case=table[name]
-            with tempfile.TemporaryDirectory() as folder:
-                folder=Path(os.path.realpath(folder));home=folder/'home';work=folder/'app';work.mkdir();fill(home);(home/'.Trash').mkdir()
-                for i in range(case.get('pad',0)):(home/'Downloads'/f'page {i}.pdf').write_text(f'page {i}')
-                for prepare in [case.get('prepare')]:prepare and prepare(home)
-                for f in ROOT.glob('*.py'):shutil.copy(f,work/f.name)
-                for tool in ('Hands','Mend'):
-                    built=ROOT/'dist/Flick.app/Contents/Resources'/tool
-                    if built.exists():shutil.copy(built,work/tool)
-                for file,source in (('cu','#!'+sys.executable+'\n'+Path(live_desktop.__file__).read_text()),('Foreground','#!'+sys.executable+live_desktop.HELPER)):
-                    (work/file).write_text(source);(work/file).chmod(0o700)
-                world=dict(next=0,files=['Harbour'],windows=[],calls=[]);world['windows']=[live_desktop.window(world,'Index','index')];(work/'world').write_text(json.dumps(world))
-                env=dict(os.environ,PATH=str(work)+os.pathsep+os.environ['PATH'],FLICK_HOME_FOLDER=str(home),FLICK_DATA=str(home/'.data'),FLICK_TRASH=str(home/'.Trash'),FLICK_NO_INDEX='1',FLICK_DEBUG='1')
-                p=subprocess.Popen([sys.executable,str(work/'bridge.py')],cwd=work,env=env,start_new_session=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
-                def send(**d):print(json.dumps(d),file=p.stdin,flush=True)
-                turns=[(table[case['after']]['text'],True)] if case.get('after') else [];turns+=[(t,case.get('agree',False)) for t in ([case['text']] if isinstance(case['text'],str) else case['text'])]
-                before=tree(home);began=0;first=None;prompts=[];lines=[];said='';history='';usage={}
-                try:
-                    for line in p.stdout:
-                        d=json.loads(line)
-                        if 'error' in d:said='ERROR '+d['error'];break
-                        if d.get('status') and d['status'] not in ('Thinking','Got it'):
-                            if first is None and d.get('tool'):first=time.time()-began
-                            lines.append(d['status'])
-                        if 'accessID' in d:
-                            if d.get('confirm'):prompts.append([d['accessMessage'],*d.get('accessLines',[])])
-                            send(accessID=d['accessID'],allow=turn[1] if d.get('confirm') else True)
-                        if 'done' in d:
-                            said=d['done'];usage=d.get('usage') or {};outcome=d.get('outcome');history+=f'\nUser: {turn[0]}\nAssistant ({outcome}): {said}'
-                            if not turns:break
-                        if 'done' in d or d.get('ready'):
-                            turn=turns.pop(0);began=time.time();first=None;prompts=[];lines=[]
-                            send(text=turn[0],utterance=turn[0],voice=False,focus='Folio',direct=True,_full=bool(os.environ.get('FULL')),claude=bool(os.environ.get('FLICK_CLAUDE')),background=False,review=False,context=False,recovery=False,
-                                 canDraw=False,notes=case.get('notes',''),effort='low',adaptive=True,quiet=False,candidates=[],targetNames=[],points=[],history=history[-1800:],activity={})
-                    took=time.time()-began
-                    try:good=bool(case['good'](before,tree(home),said,prompts)) and not said.startswith('ERROR')
-                    except Exception as problem:good=False;said+=f' [{problem}]'
-                finally:
-                    if p.poll() is None:os.killpg(p.pid,signal.SIGTERM)
-                    p.wait(timeout=5)
-                passed+=good;total+=1;times.append(took)
-                print(('PASS' if good else 'FAIL'),name,f'{took:.1f}s',outcome if not said.startswith('ERROR') else 'error',f'first {first or 0:.1f}s','replies',usage.get('replies'),'|',said.replace('\n',' / ')[:260],flush=True)
-                if not good or os.environ.get('VERBOSE'):print('     saw:',' > '.join(dict.fromkeys(lines)),'\n     asked:',prompts,'\n     changed:',sorted(set(tree(home))^set(before))[:12] if home.exists() else '',flush=True)
-    print(f'{passed}/{total} passed, median {sorted(times)[len(times)//2]:.1f}s');return passed!=total
+    names=[n for _ in range(rounds) for n in (chosen or table)]
+    with ThreadPoolExecutor(int(os.environ.get('JOBS','4'))) as pool:results=list(pool.map(lambda n:try_one(table,n),names))
+    times=sorted(t for _,t in results);passed=sum(g for g,_ in results)
+    print(f'{passed}/{len(names)} passed, median {times[len(times)//2]:.1f}s');return passed!=len(names)
 if __name__=='__main__':
     args=sys.argv[1:];sys.exit(run(int(args.pop(0)) if args and args[0].isdigit() else 1,args))

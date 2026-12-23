@@ -23,6 +23,15 @@ KIND={ext:name for name,exts in KINDS.items() for ext in exts.split()}
 ALIAS={'photo':'Pictures','image':'Pictures','picture':'Pictures','screenshot':'Pictures','movie':'Videos','film':'Videos','video':'Videos','song':'Music','audio':'Music','music':'Music',
        'document':'Documents','doc':'Documents','letter':'Documents','spreadsheet':'Spreadsheets','sheet':'Spreadsheets','slide':'Presentations','presentation':'Presentations',
        'archive':'Zip files','zip':'Zip files','installer':'Installers','email':'Emails and calendars'}
+# What people call a paper, and what is printed on it.
+SAME=[set(line.split()) for line in ('lease tenancy rental','bill invoice statement','receipt invoice','resume cv curriculum','payslip salary payroll wages','licence license','insurance policy',
+      'ticket booking itinerary reservation','flight itinerary boarding','homework assignment worksheet','doctor medical clinic','warranty guarantee','contract agreement','photo picture image img','will testament')]
+def like(word,text):
+    """This word, or another name for the same thing, is in the text."""
+    return word in text or any(w in text for same in SAME if word in same or word.rstrip('s') in same for w in same)
+LITTLE=set('a an the my our your of for from to in on and or with that this some any file files document documents doc paper papers thing stuff'.split()) # say nothing about which file
+HOMES=set('Desktop Documents Downloads Movies Music Pictures Public Library Applications Videos AppData OneDrive Dropbox'.split())
+READING=4 # seconds to spend looking inside files, newest first, when no name matches
 UNFINISHED=re.compile(r'(?i)\.(?:crdownload|download|part|partial|opdownload|tmp)$')
 # Folders that are really one thing. Going inside would take them apart.
 PACKAGE=re.compile(r'(?i)\.(?:app|photoslibrary|musiclibrary|tvlibrary|bundle|framework|plugin|rtfd|pages|numbers|key|xcodeproj|playground|logicx|band|fcpbundle|imovielibrary|sparsebundle|scriv|lproj|aplibrary)$')
@@ -102,8 +111,9 @@ def here(info):return not getattr(info,'st_flags',0)&DATALESS
 def used(info):return info.st_blocks*512 if hasattr(info,'st_blocks') else info.st_size
 
 def walk(root,job,deep=True,hidden=False):
-    """Every ordinary file below a folder, as (path, stat). Packages count as one thing. Links are never followed."""
-    todo=[root];seen=0;denied=0
+    """Every ordinary file below a folder, as (path, stat). Packages count as one thing. Links are never followed.
+    A programmer's project is skipped unless it was the folder asked for: its thousands of files are not anyone's papers."""
+    todo=[root];seen=0;denied=0;disk=os.stat(root).st_dev
     while todo:
         folder=todo.pop()
         job.check()
@@ -111,12 +121,13 @@ def walk(root,job,deep=True,hidden=False):
         except (PermissionError,OSError):
             if folder==root:raise
             denied+=1;continue
+        if folder!=root and any(e.name=='.git' for e in entries):continue
         for e in entries:
             if e.name[:1]=='.' and not hidden or e.name in SKIP or e.name in ('Icon\r','desktop.ini','Thumbs.db'):continue
             try:
                 if e.is_symlink():continue
                 if e.is_dir(follow_symlinks=False):
-                    if deep and not PACKAGE.search(e.name) and not (folder==kit.home() and e.name in ('Library','AppData','Applications')):todo.append(e.path)
+                    if deep and not PACKAGE.search(e.name) and not (folder==kit.home() and e.name in ('Library','AppData','Applications')) and (folder!=kit.home() or e.stat(follow_symlinks=False).st_dev==disk):todo.append(e.path)
                     continue
                 if e.is_file(follow_symlinks=False):
                     seen+=1
@@ -151,13 +162,14 @@ def spotlight(words,root,inside):
     try:out=subprocess.run(['/usr/bin/mdfind','-0','-onlyin',root,' && '.join(map(test,clean))],capture_output=True,timeout=8).stdout
     except (OSError,subprocess.SubprocessError):return []
     return [p.decode('utf-8','surrogateescape') for p in out.split(b'\0') if p]
-def plain(text):return ''.join(c for c in unicodedata.normalize('NFKD',text) if not unicodedata.combining(c)).casefold()
+def plain(text):return text.lower() if text.isascii() else ''.join(c for c in unicodedata.normalize('NFKD',text) if not unicodedata.combining(c)).casefold()
 
 @tool('files.find','find files by name or by words written inside them, newest first. kind: pictures, pdf... after/before: 2026-12-01 or "7 days"',
       says=lambda a:'Looking for '+(f'“{a["words"]}”' if a.get('words') else 'files')+(f' in {os.path.basename(place(a["folder"])) or "your files"}' if a.get('folder') else ''))
 def find(job,words='',folder='',kind='',after='',before='',bigger_mb=0,limit=30):
     root=place(folder,'home');fits=kind_named(kind);since,until=when(after),when(before,True)
-    wanted=[plain(w) for w in re.findall(r'[^\s,"“”]+',words)];hits={}
+    wanted=[plain(w) for w in re.findall(r'[^\s,"“”]+',words)];hits={};near={}
+    wanted=[w for w in wanted if w not in LITTLE] or wanted
     if not (wanted or kind or after or before or bigger_mb):raise Refused('Say what to look for: words, a kind, a date or a size.')
     def take(path,info,score):
         name=os.path.basename(path)
@@ -171,24 +183,39 @@ def find(job,words='',folder='',kind='',after='',before='',bigger_mb=0,limit=30)
             try:info=os.lstat(path)
             except OSError:continue
             if stat.S_ISREG(info.st_mode) or PACKAGE.search(path) and not path.endswith('.app'):take(path,info,2 if all(w in plain(os.path.basename(path)) for w in wanted) else 1)
+    seen=[]
     if folder or not hits:
         # The index can be off, or behind. Names are always checked for real in a folder they named.
         for path,info in walk(root,job):
-            name=plain(os.path.basename(path))
-            if all(w in name for w in wanted):take(path,info,2)
+            seen.append((path,info));name=plain(os.path.basename(path))
+            some=sum(like(w,name) for w in wanted)
+            if some==len(wanted):take(path,info,2)
+            elif some:near[path]=(some,info)
     if wanted and not hits:
         # Nothing by name, and the index had nothing either. Read what is likely: recent papers, a few hundred at most.
         import papers
-        likely=sorted(((i.st_mtime,p,i) for p,i in walk(root,job) if papers.readable(p) and fits(os.path.basename(p)) and here(i) and i.st_size<3e7),reverse=True)
+        unread=0;enough=time.monotonic()+READING
+        likely=sorted(((i.st_mtime,p,i) for p,i in seen if papers.readable(p) and fits(os.path.basename(p)) and here(i) and i.st_size<3e7),reverse=True)
         for scan,rows in ((False,[r for r in likely if kind_of(r[1])!='Pictures'][:400]),(True,[r for r in likely if kind_of(r[1])=='Pictures' or ext(r[1])=='pdf'][:40])):
             if hits or not rows:continue
             job.tell(f'Reading inside {plural(len(rows),"file")}')
-            for start in range(0,len(rows),40):
-                job.check();part=rows[start:start+40]
+            step=6 if scan else 24
+            for start in range(0,len(rows),step):
+                job.check();part=rows[start:start+step]
+                if hits or time.monotonic()>enough:unread+=len(rows)-start;break
                 for (_,path,info),got in zip(part,papers.read([p for _,p,_ in part],3,scan)):
                     text=plain(got.get('text',''))
-                    if all(w in text for w in wanted):take(path,info,1)
-    if not hits:return f'Nothing found in {nice(root)}'+(f' for “{words}”' if words else '')+'.'
+                    some=sum(like(w,text) for w in wanted)
+                    if some==len(wanted):take(path,info,1)
+                    elif some>near.get(path,(0,))[0]:near[path]=(some,info)
+    if not hits:
+        said=f'Nothing found in {nice(root)}'+(f' for “{words}”' if words else '')+'.'
+        if wanted and unread:said+=f' {plural(unread,"older file")} not looked inside. Name a folder or a kind to look further.'
+        if since or until:
+            wider=find(job,words,folder,kind,'','',bigger_mb,limit)
+            return said if wider.startswith('Nothing') else 'Nothing from that time. From any time: '+wider
+        best=sorted(((n,i.st_mtime,p) for p,(n,i) in near.items() if fits(os.path.basename(p))),reverse=True)[:8]
+        return said+(f' Closest, with only some of the words:\n'+'\n'.join(f'{p} | {n} of {len(wanted)} words | changed {day(t)}' for n,t,p in best) if best else ' Try fewer words, or ones the file itself would use.')
     rows=sorted(hits.items(),key=lambda h:(-h[1][0],-h[1][1].st_mtime))
     job.tell(f'Found {plural(len(rows),"file")}')
     limit=max(1,min(200,limit))
@@ -265,6 +292,26 @@ def same(job,folder='',kind=''):
 def space(job,folder=''):
     root=place(folder,'home');h=kit.home();disk=shutil.disk_usage(root);totals=Counter();big=[];old=[0,0];seen=set();recent=time.time()-90*86400
     downloads=os.path.join(h,'Downloads')+os.sep
+    def fast(tops):
+        """The same, several times quicker, from the small program in `sizes`. None when it isn't there or fails."""
+        here_=os.path.dirname(os.path.realpath(__file__));helper=next((p for p in (os.path.join(here_,'sizes'),os.path.join(here_,'runtime/build/blood/sizes')) if os.path.isfile(p)),'')
+        if not helper or not tops:return None
+        run=subprocess.Popen([helper,str(int(2e8)),str(int(recent)),*(p for _,p in tops)],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+        while True:
+            try:out,_=run.communicate(timeout=.2);break
+            except subprocess.TimeoutExpired:
+                if job.stopped():run.kill();run.communicate();job.check()
+        sums={};found=[[] for _ in tops]
+        try:
+            for record in out.split(b'\0')[:-1]:
+                kind,*rest=record.split(b'\t',3 if record[:1]==b'F' else 4)
+                if kind==b'F':found[0].append((int(rest[0]),os.fsdecode(rest[2]),int(rest[1])))
+                else:sums[int(rest[0])]=list(map(int,rest[1:]))
+        except (ValueError,IndexError):return None
+        if run.returncode or len(sums)!=len(tops):return None
+        for i,(_,p) in enumerate(tops):
+            if p+os.sep==downloads:old[:]=sums[i][1:]
+        return [(sums[i][0],found[i]) for i in range(len(tops))]
     def measure(top):
         """A folder's size on this disk, and its largest files."""
         sum_=0;found=[]
@@ -286,6 +333,7 @@ def space(job,folder=''):
     for e in os.scandir(root):
         if e.is_symlink():continue
         if e.is_dir(follow_symlinks=False):
+            if e.stat(follow_symlinks=False).st_dev!=os.stat(root).st_dev:continue # another disk that only shows up here
             if root==h and e.name in ('Library','AppData'):
                 try:tops+=[(os.path.join(e.name,s.name),s.path) for s in os.scandir(e.path) if s.is_dir(follow_symlinks=False)]
                 except OSError:pass
@@ -294,7 +342,7 @@ def space(job,folder=''):
             try:totals['loose files']+=used(e.stat(follow_symlinks=False))
             except OSError:pass
     with ThreadPoolExecutor(8) as pool:
-        for (name,_),(total,found) in zip(tops,pool.map(lambda t:measure(t[1]),tops)):
+        for (name,_),(total,found) in zip(tops,fast(tops) or pool.map(lambda t:measure(t[1]),tops)):
             totals[name]+=total;big+=found
             if total>5e9:job.tell(f'{name} uses {size(total)}')
     big=[b for b in sorted(big,reverse=True) if not (b[1].startswith(os.path.join(h,'Library')) and 'CloudDocs' not in b[1])][:15]
@@ -346,12 +394,15 @@ def duplicate(src,dst):
 def mark(path):
     info=os.lstat(path);return [info.st_ino,info.st_size]
 
+def main_folder(path):
+    real=os.path.realpath(path);return os.path.dirname(real)==os.path.realpath(kit.home()) and os.path.basename(real) in HOMES
 def movable(path):
     """Why this one stays where it is, or ''."""
     name=os.path.basename(path)
     if name[:1]=='.' or name in ('Icon\r','desktop.ini'):return 'hidden'
     if UNFINISHED.search(name):return 'still downloading'
     if os.path.islink(path):return 'a link'
+    if main_folder(path):return 'a main folder of this computer'
     if getattr(os.lstat(path),'st_flags',0)&(stat.UF_IMMUTABLE|stat.SF_IMMUTABLE):return 'locked'
     return ''
 def transfer(job,title,pairs,question='',lines=(),always=False,folder=''):
@@ -540,7 +591,7 @@ def bin_name():return 'Recycle Bin' if WINDOWS else 'Trash'
 def throw(job,title,paths,question,lines):
     for p in paths:
         allowed(p)
-        if os.path.realpath(p)==os.path.realpath(kit.home()) or os.path.dirname(os.path.realpath(p))==os.path.realpath(kit.home()) and os.path.isdir(p) and os.path.basename(p) in ('Desktop','Documents','Downloads','Pictures','Movies','Music','Videos','Public'):raise Refused(f'{nice(p)} is one of your main folders, so Flick never throws it away.')
+        if os.path.realpath(p)==os.path.realpath(kit.home()) or main_folder(p):raise Refused(f'{nice(p)} is one of your main folders, so Flick never throws it away.')
     service=cloud(paths[0]);total=0
     for p in paths:
         try:total+=used(os.lstat(p)) if not os.path.isdir(p) else 0

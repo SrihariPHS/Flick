@@ -630,6 +630,21 @@ def needs_agreement(args,seen,view,flag):
         if isinstance(step,dict) and any(isinstance(step.get(k),str) and re.match(r'e\d+$',step[k]) and step[k] not in seen for k in (*PRESSES,'set','selectRow')):return UNREAD
     return consequence(args,seen,view,words)
 
+def own_tool(req,flag):
+    """One of Flick's own tools. The bridge runs it and asks the person where that is needed; this waits for the answer."""
+    for old in ('.used','.use'):
+        if os.path.exists(flag+old):os.unlink(flag+old)
+    with open(flag+'.use.part','w') as f:json.dump(req['params'].get('arguments') or {},f)
+    os.replace(flag+'.use.part',flag+'.use')
+    end=time.monotonic()+900
+    while time.monotonic()<end:
+        try:
+            with open(flag+'.used') as f:got=json.load(f)
+        except FileNotFoundError:time.sleep(.05);continue
+        os.unlink(flag+'.used')
+        return dict(jsonrpc='2.0',id=req['id'],result=dict(isError=not got['ok'],content=[dict(type='text',text=got['text'])]))
+    return message(req,'That took too long, so Flick stopped waiting.')
+
 def main():
     child=subprocess.Popen([sys.argv[1],"mcp"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
     def output(msg):print(json.dumps(msg),flush=True)
@@ -669,6 +684,8 @@ def main():
                 output(dict(jsonrpc='2.0',id=req['id'],result=value))
                 continue
             name=req.get("params",{}).get("name") if req.get("method")=="tools/call" else None
+            if name=='flick_use':
+                output(own_tool(req,flag));continue
             refused=bool(name and not allowed_target(flag,name,req['params'].get('arguments',{})))
             if name and os.path.exists(flag+'.moving'):
                 output(message(req,'Switching to background. No step ran. Use controls in the original app.'));continue
@@ -717,7 +734,10 @@ def main():
                 entry=dict(tool=name,failed=bool(body.get('isError') or 'error' in result),observation=bool(observed and snippets),
                            text=observation("\n".join(snippets)) if observed else "")
                 with open(flag+".trace","a") as trace:print(json.dumps(entry),file=trace)
-            if result is not None:output(result)
+            if result is not None:
+                if req.get('method')=='tools/list' and os.path.exists(flag+'.kit'):
+                    with open(flag+'.kit') as f:result.get('result',{}).setdefault('tools',[]).append(json.load(f))
+                output(result)
     finally:
         child.terminate()
 

@@ -1,0 +1,208 @@
+/// How much room folders take, for Flick. It only ever reads names, sizes and dates.
+///
+/// `sizes BIG OLD FOLDER...` prints records that end in NUL, with tabs between their fields:
+/// - `T index bytes old_files old_bytes` for each folder, where old means unchanged since OLD (seconds since 1970);
+/// - `F bytes changed path` for each file of BIG bytes or more.
+/// Another disk mounted inside a folder doesn't count, and links aren't followed.
+namespace sizes
+
+@repr(C) @derive(Copy)
+priv struct AttrList {
+    count: u16
+    reserved: u16
+    common: u32
+    volume: u32
+    dir: u32
+    file: u32
+    fork_: u32
+}
+
+/// macOS packs a folder's names, kinds, dates and sizes into one call, so no file needs a call of its own.
+pub shareable extern service Bulk {
+    fn read(fd: i32, mut list: AttrList, mut buf: [u8], options: u64) -> i32 fails { std.os.Errno } = "getattrlistbulk"
+}
+
+const NAME: u32 = 0x1
+const KIND: u32 = 0x8
+const CHANGED: u32 = 0x400
+const ERROR: u32 = 0x20000000
+const RETURNED: u32 = 0x80000000
+const MOUNT: u32 = 0x4
+const ALLOCATED: u32 = 0x4
+const FILE: u32 = 1
+const FOLDER: u32 = 2
+
+pub struct Folder { path: Vec<u8>, top: u64 }
+pub struct Big { bytes: u64, changed: i64, path: Vec<u8> }
+pub struct Found { top: u64, bytes: u64, old_files: u64, old_bytes: u64, inside: Vec<Folder>, big: Vec<Big> }
+
+priv fn below(folder: [u8], name: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(folder.len() + name.len() + 1)
+    out.push_bytes(folder)
+    if folder.len() > 0 && folder[folder.len() - 1] != '/' { out.push_byte('/') }
+    out.push_bytes(name)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Add up the entries of one filled buffer.
+pub fn take(buf: [u8], entries: u64, folder: Folder, big: u64, old: i64, mut found: Found) {
+    let at: u64 = 0
+    for _ in 0..entries {
+        let size = std.bytes.load_u32_le(buf, at).to_u64()
+        let common = std.bytes.load_u32_le(buf, at + 4)
+        let dirs = std.bytes.load_u32_le(buf, at + 12)
+        let files = std.bytes.load_u32_le(buf, at + 16)
+        let p = at + 24
+        let failed = common & ERROR != 0
+        if failed { p += 4 }
+        let name_at: u64 = 0
+        let name_len: u64 = 0
+        if common & NAME != 0 {
+            name_at = p + std.bytes.load_u32_le(buf, p).to_u64()
+            name_len = std.bytes.load_u32_le(buf, p + 4).to_u64()
+            p += 8
+        }
+        let kind: u32 = 0
+        if common & KIND != 0 {
+            kind = std.bytes.load_u32_le(buf, p)
+            p += 4
+        }
+        let changed: i64 = 0
+        if common & CHANGED != 0 {
+            changed = std.bytes.load_i64_le(buf, p)
+            p += 16
+        }
+        if !failed && name_len > 1 {
+            let name = buf[name_at..name_at + name_len - 1]
+            if kind == FOLDER {
+                let mounted = dirs & MOUNT != 0 && std.bytes.load_u32_le(buf, p) & 1 != 0
+                if !mounted { found.inside.push(Folder { path: below(folder.path, name), top: folder.top }) }
+            } else if kind == FILE && files & ALLOCATED != 0 {
+                let bytes = std.bytes.load_u64_le(buf, p)
+                found.bytes += bytes
+                if changed < old {
+                    found.old_files += 1
+                    found.old_bytes += bytes
+                }
+                if bytes >= big { found.big.push(Big { bytes, changed, path: below(folder.path, name) }) }
+            }
+        }
+        at += size
+    }
+}
+
+/// One folder, without what is inside its folders. One that can't be opened counts as empty.
+pub fn scan(folder: Folder, big: u64, old: i64) -> Found needs { std.os.Libc, Bulk } {
+    let found = Found { top: folder.top, bytes: 0, old_files: 0, old_bytes: 0, inside: [], big: [] }
+    let buf = Vec.filled(65536, 0u8)
+    try {
+        let dir = std.os.DirFd.open_dir_nofollow_bytes(folder.path)?
+        defer std.os.DirFd.close_quiet(move dir)
+        let list = AttrList { count: 5, reserved: 0, common: RETURNED | ERROR | NAME | KIND | CHANGED, volume: 0, dir: MOUNT, file: ALLOCATED, fork_: 0 }
+        loop {
+            let got = Bulk.read(dir.raw_fd(), mut list, mut buf, 0)?
+            if got <= 0 { break }
+            take(buf, got.to_u64(), folder, big, old, mut found)
+            continue
+        }
+    } catch {
+        std.os.Errno { .. } => {}
+    }
+    found
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() < 3 { return 2 }
+    try {
+        let big = std.num.parse_u64(args[0])?
+        let old = std.num.parse_i64(args[1])?
+        let todo: Vec<Folder> = []
+        let totals: Vec<Found> = []
+        for i in 2..args.len() {
+            todo.push(Folder { path: std.bytes.of_str(args[i]), top: i - 2 })
+            totals.push(Found { top: i - 2, bytes: 0, old_files: 0, old_bytes: 0, inside: [], big: [] })
+        }
+        let out = std.bytes.Bytes.new()
+        provide { std.tasks.PoolTasks, std.os.Libc, Bulk } {
+            while todo.len() > 0 {
+                let level = std.tasks.par_map_dynamic(todo, 8) { f => scan(f, big, old) }
+                todo = []
+                for one in move level {
+                    let t = one.top
+                    totals[t].bytes += one.bytes
+                    totals[t].old_files += one.old_files
+                    totals[t].old_bytes += one.old_bytes
+                    for b in one.big {
+                        out.push_str("F\t")
+                        out.push_u64(b.bytes)
+                        out.push_str("\t")
+                        out.push_i64(b.changed)
+                        out.push_str("\t")
+                        out.push_bytes(b.path)
+                        out.push_byte(0)
+                    }
+                    for f in move one.inside { todo.push(move f) }
+                }
+            }
+        }
+        for t in totals {
+            out.push_str("T\t")
+            out.push_u64(t.top)
+            out.push_str("\t")
+            out.push_u64(t.bytes)
+            out.push_str("\t")
+            out.push_u64(t.old_files)
+            out.push_str("\t")
+            out.push_u64(t.old_bytes)
+            out.push_byte(0)
+        }
+        std.sys.Stdio.write_out(out)?
+        0
+    } catch {
+        std.Malformed { .. } => 2,
+        std.Overflow {} => 2,
+        std.sys.IoError { .. } => 1,
+    }
+}
+
+/// One entry the way macOS packs it: a kind, a name, a date and a size.
+priv fn packed(name: str, kind: u32, changed: i64, bytes: u64, mounted: bool) -> std.bytes.Bytes {
+    let folder = kind == FOLDER
+    let b = std.bytes.Bytes.new()
+    let fixed: u64 = 24 + 8 + 4 + 16 + (if folder { 4 } else { 8 })
+    b.push_u32_le((fixed + name.len() + 1).to_u32())
+    b.push_u32_le(RETURNED | NAME | KIND | CHANGED)
+    b.push_u32_le(0)
+    b.push_u32_le(if folder { MOUNT } else { 0 })
+    b.push_u32_le(if folder { 0 } else { ALLOCATED })
+    b.push_u32_le(0)
+    b.push_u32_le((fixed - 24).to_u32())
+    b.push_u32_le((name.len() + 1).to_u32())
+    b.push_u32_le(kind)
+    b.push_u64_le(changed.to_u64())
+    b.push_u64_le(0)
+    if folder { b.push_u32_le(if mounted { 1 } else { 0 }) } else { b.push_u64_le(bytes) }
+    b.push_str(name)
+    b.push_byte(0)
+    b
+}
+
+test "files are added up, folders are kept for later, and another disk is left out" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_bytes(packed("old.zip", FILE, 10, 4096, false))
+    buf.push_bytes(packed("film.mov", FILE, 900, 9000, false))
+    buf.push_bytes(packed("inside", FOLDER, 900, 0, false))
+    buf.push_bytes(packed("disk", FOLDER, 900, 0, true))
+    buf.push_bytes(packed("link", 5, 900, 77, false))
+    let folder = Folder { path: std.bytes.of_str("/a"), top: 3 }
+    let found = Found { top: 3, bytes: 0, old_files: 0, old_bytes: 0, inside: [], big: [] }
+    take(buf, 5, folder, 5000, 100, mut found)
+    assert found.bytes == 13096
+    assert found.old_files == 1
+    assert found.old_bytes == 4096
+    assert found.inside.len() == 1
+    assert found.inside[0].path == std.bytes.of_str("/a/inside")
+    assert found.big.len() == 1
+    assert found.big[0].path == std.bytes.of_str("/a/film.mov")
+}
