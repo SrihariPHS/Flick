@@ -98,7 +98,7 @@ fn blur_available() -> bool {
     !(r == ERROR_SUCCESS && String::from_utf16_lossy(&buf).trim_end_matches('\0').starts_with("Server"))
 }
 
-fn build() -> u32 {
+pub fn build() -> u32 {
     let (k, v) = (wide("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"), wide("CurrentBuildNumber"));
     let mut buf = [0u16; 16];
     let mut size = (buf.len() * 2) as u32;

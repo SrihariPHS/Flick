@@ -1276,7 +1276,7 @@ func savePanelGo(_ field: AXUIElement, _ path: String, _ pid: pid_t) throws {
     let name = (full as NSString).lastPathComponent
     // realpath, not URL.resolvingSymlinksInPath: that strips "/private", and the panel shows /tmp as private > tmp.
     let parent = (full as NSString).deletingLastPathComponent
-    let dir = realpath(parent, nil).map { defer { free($0) }; return String(cString: $0) } ?? parent
+    let dir = realpath(parent, nil).map { found in defer { free(found) }; return String(cString: found) } ?? parent
     var isDir: ObjCBool = false
     guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else { throw CUError("folder \(dir) does not exist") }
     var sheet: AXUIElement? = field

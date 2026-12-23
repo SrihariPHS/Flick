@@ -419,6 +419,11 @@ pub fn uninstall(quiet: bool) -> i32 {
     }
     close_running();
     unregister();
+    // Coming back puts it on the desktop again, as the first time did.
+    let mut settings = crate::settings::Settings::load();
+    if std::mem::take(&mut settings.desktop_icon) {
+        settings.save();
+    }
     // Large, and fetched again if Flick comes back. The sign-in is kept elsewhere.
     let _ = std::fs::remove_dir_all(crate::helper::dir());
     if wipe {

@@ -1176,7 +1176,8 @@ fn menu_path(uia: &Uia, w: &Window, path: &str, labels: &mut Vec<(String, String
     }
     for (i, part) in parts.iter().enumerate() {
         let mut found = None;
-        let end = Instant::now() + Duration::from_millis(1500);
+        // A menu can take a couple of seconds to be readable on a slow PC.
+        let end = Instant::now() + Duration::from_millis(4000);
         while found.is_none() && Instant::now() < end {
             // The menu bar lives in the window. Open menus are their own popups.
             let mut places = vec![w.clone()];
