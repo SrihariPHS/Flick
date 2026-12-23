@@ -182,7 +182,7 @@ fn bar(p: &Painter, l: &Look, off: Off, ox: f32, oy: f32, hits: &mut Vec<Hit>) -
     p.fill_circle(c.left, c.top, 24.0 * s, th.signal.alpha(0.16));
     p.glyph(G_MIC, 20.0, r(20.0, 22.0, 48.0, 48.0), th.signal);
     let dy = 6.0 * (1.0 - l.t);
-    p.text(if off == Off::Desktop { "Scroll down and turn on" } else { "Turn on" }, text_font(), 12.5, DWRITE_FONT_WEIGHT_MEDIUM, r(82.0, 17.0 + dy, 270.0, 18.0), muted, Align::Left);
+    p.text(if off == Off::Desktop { "Further down, turn on" } else { "Turn on" }, text_font(), 12.5, DWRITE_FONT_WEIGHT_MEDIUM, r(82.0, 17.0 + dy, 270.0, 18.0), muted, Align::Left);
     p.text(off.name(), text_font(), 15.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, r(82.0, 35.0 + dy, 300.0, 22.0), ink, Align::Left);
     p.text("Flick carries on by itself.", text_font(), 12.5, DWRITE_FONT_WEIGHT_MEDIUM, r(82.0, 58.0 + dy, 270.0, 18.0), muted, Align::Left);
     let (on, _, _) = press_it(l.at);

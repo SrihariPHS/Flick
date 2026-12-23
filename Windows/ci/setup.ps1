@@ -129,14 +129,28 @@ function Invoke-Button([string]$name) {
     $b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); return $true
 }
 # A switch in Windows' Settings, pressed the way a person's tools press it. True once it has changed.
-function Turn-On([string]$name) {
+function Turn-On([string]$name, [string]$key) {
     $all = [Windows.Automation.AutomationElement]::RootElement
     $is = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty), $name
     foreach ($e in $all.FindAll('Descendants', $is)) {
         $p = $null
-        if ($e.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { $p.Toggle(); return $true }
+        if (-not $e.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { continue }
+        # The page is still filling in when it first shows, and can miss a press.
+        for ($try = 0; $try -lt 3; $try++) {
+            try { if ($p.Current.ToggleState -ne 'On') { $p.Toggle() } } catch { Write-Host "switch: $($_.Exception.Message)" }
+            Start-Sleep -Milliseconds 700
+            if ((Get-ItemProperty $key).Value -eq 'Allow') { return $true }
+        }
     }
     return $false
+}
+# The bar is there once it is in front of Settings and has stopped moving.
+function Bar([string]$want) {
+    $began = Get-Date
+    if (-not (Stage "^Switch\($want" 25)) { return $false }
+    while (-not (Pill).bar) { if (((Get-Date) - $began).TotalSeconds -gt 25) { return $false }; Start-Sleep -Milliseconds 100 }
+    $results.Add("INFO the bar was there after $([math]::Round(((Get-Date) - $began).TotalSeconds, 1)) s")
+    return $true
 }
 $fake = @{ FLICK_FAKE_AGENT = '1'; FLICK_TEST_HITS = '1' }
 
@@ -158,20 +172,21 @@ $flick = Start-Flick ($fake + @{ FLICK_THEME = 'dark' })
 Check (Stage '^Microphone\(Apps' 10) 'closed halfway, it opens where it was'
 Mark
 Check (Press 'settings' 'SetupAgent') 'open the microphone settings'
-Check (Stage '^Switch\(Apps' 25) 'a bar comes up beside Settings'
+Check (Bar 'Apps') 'a bar comes up beside Settings'
+Shot '04-bar-moving-dark' 0
 Shot '04-bar-dark' 1500
 Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process -Force
 Check (Stage '^Microphone' 10) 'Settings closed halfway: the button is back'
 Shot '05-settings-closed-dark'
 Check (Press 'settings' 'SetupAgent') 'open them again'
-Check (Stage '^Switch' 25) 'and the bar is back'
-Start-Sleep -Seconds 3
-$real = Turn-On 'Let apps access your microphone'
+Check (Bar 'Apps') 'and the bar is back'
+Start-Sleep -Seconds 2
+$real = Turn-On 'Let apps access your microphone' "HKCU:\$consent"
 $results.Add("INFO pressed the real switch: $real")
 if (-not $real) { Set-Microphone Allow Allow Deny }
 Check (Stage '^Switch\(Desktop' 8) 'it notices, and names the next switch'
 Shot '06-bar-next-dark'
-$real = Turn-On 'Let desktop apps access your microphone'
+$real = Turn-On 'Let desktop apps access your microphone' "HKCU:\$consent\NonPackaged"
 $results.Add("INFO pressed the real switch: $real")
 if (-not $real) { Set-Microphone Allow Allow Allow }
 Check (Stage '^Ready' 8) 'it notices that too, and moves on by itself'
@@ -199,7 +214,7 @@ Check (Stage '^Microphone\(Device' 15) 'light: the microphone is off for the who
 Start-Sleep -Milliseconds 1700
 Shot '09-microphone-light' 0
 Check (Press 'settings' 'SetupAgent') 'light: open the microphone settings'
-Check (Stage '^Switch\(Device' 25) 'light: the bar is there'
+Check (Bar 'Device') 'light: the bar is there'
 Shot '10-bar-light' 1500
 Check (Press 'settings' 'SetupSkip') 'not now'
 Check (Stage '^Ready' 5) 'light: skipping goes on to the end'

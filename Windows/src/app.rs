@@ -2101,7 +2101,7 @@ impl App {
         };
         let size = self.pill.layer.as_ref().map_or((0, 0), |l| (l.w - 2 * l.margin, l.h - 2 * l.margin));
         let v = serde_json::json!({"pill": list(&self.pill, self.pill_visible), "settings": list(&self.prefs, self.prefs_shown), "phase": self.st.phase(), "stage": if self.prefs_shown && self.st.setup { format!("{:?}", self.stage()) } else { String::new() },
-            "title": self.st.pill_title(), "words": self.st.words(), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1,
+            "bar": self.first_run.guide.seen, "title": self.st.pill_title(), "words": self.st.words(), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1,
             "row": self.row_hits(), "flicks": self.kin.len() + 1, "place": self.place + 1, "notes": self.marks.hits(), "note": self.marks.open()});
         let _ = std::fs::write(util::local_dir().join("hits.json"), v.to_string());
     }

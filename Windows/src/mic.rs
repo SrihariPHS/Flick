@@ -84,6 +84,18 @@ pub fn settings() -> Option<HWND> {
     (!found.is_invalid()).then_some(found)
 }
 
+/// Whether `h` is in front of `other`. Windows keeps an app it is just opening in front of everything for a moment.
+pub fn in_front(h: HWND, other: HWND) -> bool {
+    let mut next = unsafe { GetTopWindow(None) }.ok();
+    while let Some(w) = next {
+        if w == h || w == other {
+            return w == h;
+        }
+        next = unsafe { GetWindow(w, GW_HWNDNEXT) }.ok();
+    }
+    false
+}
+
 /// What can be seen of a window. Its own rectangle includes an invisible border.
 pub fn seen(h: HWND) -> Option<RECT> {
     let mut r = RECT::default();

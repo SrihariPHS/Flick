@@ -38,7 +38,7 @@ If it is lost, add --new-signer. Everyone who updates then has to allow Flick on
 
 app=dist/Flick.app zip=dist/Flick-Mac-arm64.zip
 mkdir -p dist; rm -rf dist/Flick.app dist/Flick-Mac-arm64.zip
-FLICK_VERSION=$version FLICK_SIGN=$signer FLICK_DEST=$PWD/$app ./build.sh
+FLICK_VERSION=$version FLICK_SIGN=${signer:u} FLICK_DEST=$PWD/$app ./build.sh
 codesign --verify --deep --strict $app
 codesign --verify -R="identifier \"local.srihari.Flick\" and certificate leaf = H\"$signer\"" $app || fail "the app isn’t signed with that key"
 [[ $($app/Contents/MacOS/Flick --version) == "Flick $version" ]] || fail "the app doesn’t start"

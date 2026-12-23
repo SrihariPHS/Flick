@@ -20,12 +20,12 @@ pub struct FirstRun {
     /// Drawing one more frame of the demonstration, with nothing else changed.
     pub frame: bool,
     pub claude: bool,
-    guide: Guide,
+    pub guide: Guide,
 }
 
 /// Turning the microphone on in Windows' own Settings, with a bar beside it.
 #[derive(Default)]
-struct Guide {
+pub struct Guide {
     /// Pressing Talk brought it here, so a call starts once it is on.
     call: bool,
     /// The switch that was off when this was last looked at, and when that was.
@@ -39,6 +39,8 @@ struct Guide {
     from: (i32, i32),
     to: (i32, i32),
     since: f64,
+    /// It has got in front of Settings, so it can be seen and pressed.
+    pub seen: bool,
 }
 
 impl App {
@@ -274,7 +276,7 @@ impl App {
                     let bar = self.prefs.rect();
                     let from = ((r.left + r.right - bar.right + bar.left) / 2, (r.top + r.bottom - bar.bottom + bar.top) / 2);
                     let g = &mut self.first_run.guide;
-                    (g.from, g.to, g.since) = (from, (i32::MIN, 0), now());
+                    (g.from, g.to, g.since, g.seen) = (from, (i32::MIN, 0), now(), false);
                 } else {
                     // Settings was closed halfway. The button is here to open it again.
                     log("settings was closed");
@@ -284,7 +286,18 @@ impl App {
                 }
             }
         }
-        let Some(pane) = self.first_run.guide.pane.and_then(mic::seen) else { return };
+        let Some(window) = self.first_run.guide.pane else { return };
+        if !self.first_run.guide.seen {
+            // It sets off once it can be seen setting off.
+            self.first_run.guide.seen = mic::in_front(self.prefs.hwnd, window);
+            self.first_run.guide.since = now();
+            unsafe {
+                let _ = SetWindowPos(self.prefs.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            if !self.first_run.guide.seen { return; }
+            log("the bar is in front");
+        }
+        let Some(pane) = mic::seen(window) else { return };
         let (r, s) = (self.prefs.rect(), self.prefs.scale());
         // The window is larger than what is drawn, by the room its shadow takes.
         let edge = self.prefs.layer.as_ref().map_or(0, |l| l.margin);
@@ -337,7 +350,7 @@ impl App {
     /// The bar is an ordinary window again.
     fn unpin(&mut self) {
         let g = &mut self.first_run.guide;
-        (g.pane, g.asked) = (None, 0.0);
+        (g.pane, g.asked, g.seen) = (None, 0.0, false);
         if std::mem::take(&mut self.prefs.top) {
             unsafe {
                 let _ = SetWindowPos(self.prefs.hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
