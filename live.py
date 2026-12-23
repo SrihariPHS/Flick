@@ -450,6 +450,7 @@ class Live:
         self.fresh_steps=True   # the next step starts a new round
         self.used=[]            # what Flick's own tools answered since the last report
         self.checked=False      # Flick looked into their problem before the model's first word, and only words are left to give
+        self.fixes={}           # repairs it may do for a cause it found, and on what
         self.mends=False        # it looked, and a cause it found can be put right from here
         self.learned=False      # one of them told the model something it can answer from
         self.settled_by=''      # a tool finished the work and checked it itself
@@ -622,6 +623,10 @@ class Live:
         if isinstance(item,dict) and isinstance(item.get('on'),str) and item.get('verb')=='mark':
             item=dict(item,on=self.box(item['on']))
         found=command(item)
+        # A repair written as if it were a button on screen is still the repair.
+        if found and found[0]=='step' and len(found[1])==1 and self.fixes.get(str(next(iter(found[1].values())))):
+            name=str(next(iter(found[1].values())))
+            if '"'+name+'"' not in self.view:found=('use',('mend.fix',json.dumps(dict(repair=name,target=self.fixes[name]))))
         if found and found[0]=='mark':
             # Notes are drawn as they are written. They are never steps, so they can't hold one up.
             if self.marked<12:self.marks.append(found[1]);self.marked+=1

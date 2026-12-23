@@ -159,6 +159,13 @@ class MarkTests(unittest.TestCase):
     def test_showing_how_is_a_question(self):
         for words in ('show me how to crop this','walk me through this page','point out the mistakes','what is wrong with this chart'):self.assertTrue(live.wants_answer(words),words)
 
+class RepairTests(unittest.TestCase):
+    def test_a_repair_written_as_a_button_is_still_the_repair(self):
+        for view,kind in (('# window "Finder"\ne1 Button "Go"','use'),('# window "Player"\ne1 Button "unmute"','act')):
+            l=lane(view);l.fixes={'unmute':'sound'};l.accept(dict(verb='click',on='unmute',text=''));got=l.next()
+            self.assertEqual(got[0],kind)
+            if kind=='use':self.assertIn('mend.fix',json.dumps(got[1]))
+
 class SavingTests(unittest.TestCase):
     PANEL='# window "Untitled"\ne7 TextField "Save As:" = "Untitled" *focused\ne8 PopUpButton "Where:" = "Documents"\ne9 Button "Save"'
     def saving(self,words,on,value):

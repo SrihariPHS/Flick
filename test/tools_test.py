@@ -221,4 +221,22 @@ class Lane(unittest.TestCase):
     def test_their_own_papers(self):
         for words,view,want in (('when does my lease end','e1 Button "New card"',True),('when does my lease end','Lease for 12 Elm St',False),('how much is 3 plus 4','',False),('what is on my screen','',False),('close this window','',False),('what happened to my wifi','',False),('where is my sound output setting','',False)):self.assertEqual(live.elsewhere(words,view),want,words)
 
+class OwnWork(unittest.TestCase):
+    """The careful route rests on what Flick's own tools found, and never shows a note meant for the assistant."""
+    def run_it(self,events):
+        import agent
+        with tempfile.TemporaryDirectory() as d:
+            trace=os.path.join(d,'trace');Path(trace).write_text(''.join(json.dumps(e)+'\n' for e in events));asked=[]
+            was,agent.decide=agent.decide,lambda *a,**k:asked.append(1) or dict(verdict='uncertain',evidence='',method='',remaining='Confirm that the real ~/Downloads was sorted.')
+            try:
+                r=agent.Recovery();got=r.evaluate({},True,dict(text='sort it'),dict(route='computer',risk='reversible',basis='none',goal='sort',remaining=''),dict(outcome='done',done='Sorted 21 files.',quote='',alternative=''),'sort it',trace)
+            finally:agent.decide=was
+            return agent.settle(got),asked
+    def test_a_tool_that_checked_itself_is_not_judged_again(self):
+        got,asked=self.run_it([dict(tool='use files.sort',changed=True,failed=False,observation=True,text='Sorted 21 files')])
+        self.assertEqual((got['outcome'],got['done'],asked),('verified','Sorted 21 files.',[]))
+    def test_a_failed_tool_or_a_click_still_is(self):
+        for extra in (dict(tool='use files.sort',changed=False,failed=True,text='No'),dict(tool='act',text='did: click')):
+            got,asked=self.run_it([dict(tool='use files.find',changed=False,failed=False,text='x'),extra]);self.assertNotEqual(got['outcome'],'verified');self.assertNotIn('Confirm that',got['done'])
+
 if __name__=='__main__':unittest.main()

@@ -32,7 +32,7 @@ import SwiftUI
             if ProcessInfo.processInfo.environment["VERBOSE"] != nil,let t=d["status"] as? String {print(String(format:"  %4.1fs    %@",Date().timeIntervalSince(asked),t))}
             if let id=d["accessID"] {send(["accessID":id,"allow":d["confirm"] as? Bool != true])}
             if let c=d["coach"] as? [String:Any],let box=c["box"] as? [Double] {
-                steps+=1;Coach.shared.show(c,for:agent)
+                steps+=1;Coach.shared.show(c,for:agent);if !pictures.isEmpty {for w in NSApp.windows {w.sharingType = .readOnly}}
                 print(String(format:"  %4.1fs  step %d: %@",Date().timeIntervalSince(asked),steps,c["text"] as? String ?? ""))
                 // The outline's own ears report the click, as in the app.
                 DispatchQueue.main.asyncAfter(deadline:.now()+1){click(box)}

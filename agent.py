@@ -173,6 +173,7 @@ def assess(settings,claude,plan,request,result,trace,history=(),before='',change
         return dict(outcome='partial',done='',reply=said)
 
 UNSURE='I couldn’t confirm this on screen.'
+TASK=re.compile(r'(?i)^(?:please )?(?:confirm|verify|check|run|re-?run|re-?read|inspect|look|open|read|take|use|call|make sure|ensure)\b')
 def settle(result,question=False):
     """What the user reads when a check did not confirm the work: the agent's own words, then what is
     still open. The checker's note alone hides the answer or the work that was done."""
@@ -182,6 +183,8 @@ def settle(result,question=False):
     gap=result['done'].strip();result=dict(result,outcome='partial')
     reply=(result.pop('reply','') or result.pop('original','') or '').strip()
     if question and reply:result['outcome']='answer'
+    # A note written to the assistant is not for the person to read.
+    if gap and TASK.match(gap):gap=''
     if not reply or reply==gap:return dict(result,done=reply or gap or UNSURE)
     note=('Not finished: ' if stopped=='retry' else 'Not confirmed: ')+gap if gap else '' if question else UNSURE
     return dict(result,done='\n\n'.join(filter(None,(reply,note))))
@@ -274,6 +277,12 @@ def raw_events(trace):
 def acted(events):
     return any(e.get('tool') in ('act','open') or e.get('changed') for e in events)
 
+def own_work(events):
+    """Everything rests on Flick's own tools, which look at the real files and settings themselves and say what they found.
+    A second model that only sees their words can add nothing but doubt."""
+    ran=[e for e in events if str(e.get('tool')).startswith('use ')]
+    return bool(ran) and not ran[-1].get('failed') and not any(e.get('tool') in ('act','open') for e in events)
+
 def unfounded(request,plan,result,trace):
     """Name the gap when a reply cannot rest on anything that happened.
 
@@ -341,6 +350,8 @@ class Recovery:
         # Asking before something that cannot be undone, with nothing done yet, is the
         # right place to stop. There is no outcome to check.
         if result['outcome']=='ask' and plan['risk']=='protected' and not self.performed:return result
+        if result['outcome'] in ('done','verified') and not request.get('recovering') and self.final_read is None and own_work(events):
+            plan['remaining']='';return dict(outcome='verified' if any(e.get('changed') for e in events) else 'answer',done=result['done'])
         # A last inspection must supply a new observation. A reply alone cannot
         # turn the previous incomplete verdict into success.
         if self.final_read is not None and not any(e.get('observation') for e in events[self.final_read:]):

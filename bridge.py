@@ -1309,7 +1309,7 @@ def run():
             shown=q.get('shown') if 'watch' in sys.modules else None
             evidence=checked_first(words) if not shown and not background and not q.get('review') and not lane.teaching else ''
             if shown:lines.append(sys.modules['watch'].told(shown))
-            elif evidence:lines.append(evidence);lane.mends=bool(re.search(r'\[(?:fix|settings) "',evidence));lane.checked=not lane.mends
+            elif evidence:lines.append(evidence);lane.mends=bool(re.search(r'\[(?:fix|settings) "',evidence));lane.checked=not lane.mends;lane.fixes=dict(re.findall(r'\[fix "([^"]+)" on "([^"]*)"\]',evidence))
             # Something of theirs that isn't working is Mend's, and where a setting lives is for the guide. Neither is in their papers.
             elif 'mend' in sys.modules and sys.modules['mend'].another(words):lines.append(sys.modules['mend'].ELSEWHERE);lane.checked=True
             elif not lane.teaching and not broken(words) and live.elsewhere(words,lane.view):lines.append('Nothing in front mentions what they ask about, which sounds like their own papers or plans. Look with files.find first, not in this window.')
