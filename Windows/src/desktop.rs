@@ -778,6 +778,15 @@ impl Tools for Desk {
     }
     fn background(&self) { self.moved.store(true, Ordering::Release); }
     fn run(&self, rpc: Value, native: String, args: Value, background: bool, done: Sender<Input>) {
+        if native == "check" {
+            // Off to the side: it needs no window, and takes seconds that reading the screen shouldn't wait for.
+            let (epoch, mine) = (self.epoch.clone(), self.epoch.load(Ordering::Acquire));
+            std::thread::spawn(move || {
+                let result = std::panic::catch_unwind(|| crate::mend::check(&args, || epoch.load(Ordering::Acquire) != mine)).unwrap_or_else(|_| fail("The check failed unexpectedly."));
+                let _ = done.send(Input::ToolDone { rpc, native, result, labels: vec![] });
+            });
+            return;
+        }
         let _ = self.tx.send(Work::Run(Job { desk: self.id, epoch: self.epoch.clone(), mine: self.epoch.load(Ordering::Acquire), moved: self.moved.clone(), rpc, native, args, background, done }));
     }
     fn point(&self, x: i64, y: i64) -> Option<(String, String)> {
@@ -1614,7 +1623,7 @@ fn open(app: &str, path: &str) -> Result<Window, String> {
             return Ok(w);
         }
     }
-    let launched = if !path.is_empty() && (path.starts_with("https://") || path.starts_with("http://")) {
+    let launched = if !path.is_empty() && (path.starts_with("https://") || path.starts_with("http://") || crate::mend::is_page(path)) {
         shell(path, "")
     } else if !path.is_empty() {
         if crate::files::runs(path) {
@@ -1645,7 +1654,7 @@ fn open(app: &str, path: &str) -> Result<Window, String> {
         return Err(format!("No installed app is called “{app}”."));
     }
     // A document gives its window its name. One that opens as a tab brings no new window.
-    let named = std::path::Path::new(path).file_stem().filter(|_| !path.is_empty() && !path.starts_with("http")).map(|s| s.to_string_lossy().to_lowercase());
+    let named = std::path::Path::new(path).file_stem().filter(|_| !path.is_empty() && !path.starts_with("http") && !crate::mend::is_page(path)).map(|s| s.to_string_lossy().to_lowercase());
     let begun = Instant::now();
     let end = begun + Duration::from_secs(10);
     while Instant::now() < end {

@@ -88,6 +88,13 @@ identity. Choosing online speech still sends call audio to Microsoft for transcr
 - Their work carries on. A call mutes when you leave it and comes back as you left it.
 - They share one screen, so one waits while another is using it. Background tasks don't have to wait.
 
+## When something isn't working
+
+- Say it the way it bothers you: “there's no sound”, “it won't print”, “why is this so slow”. Flick asks Windows first
+  (network, storage, sound, printer, updates, speed), then says the cause in a sentence.
+- Looking changes nothing and needs no administrator. A mute or a wrong speaker it puts right in Settings and checks again.
+  It asks before a restart, and before cancelling documents or deleting anything. What Windows won't tell is said to be unchecked.
+
 ## Notes on the screen
 
 - Ask “show me how this works”, “explain this chart” or “provide overlays” and Flick numbers the things it's talking about.

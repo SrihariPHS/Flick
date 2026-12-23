@@ -11,6 +11,7 @@
 //! * "drawing fixture": draws in ci/canvas.ps1, then drags with its pen put away.
 //! * "yeah ben": treats the words as meant for someone else.
 //! * "notes fixture": reads the app in front, numbers what it finds, then says more in note 1 when asked to.
+//! * "no sound fixture": asks Windows what is wrong, then answers from it.
 //! * anything else: a plain text answer with no tools.
 //!
 //! Started with `Flick.exe --fake-codex`, or in-process by the tests.
@@ -239,6 +240,11 @@ impl<W: Write> Fake<W> {
             }
             self.notify("item/completed", json!({"threadId": thread, "turnId": turn, "item": {"type": "webSearch", "id": "w1"}}));
             return self.say(thread, turn, json!({"result": "done", "reply": "I found Fern Track, 40 minutes.", "quote": "", "goal": "find a walk"}));
+        }
+        if request.contains("no sound fixture") {
+            let Some((ok, found)) = self.tool(thread, turn, "check", json!({"areas": ["sound"]})) else { return interrupted(self) };
+            let line = found.lines().nth(1).unwrap_or("nothing").to_string();
+            return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": line, "quote": line, "goal": "sound"}));
         }
         if request.contains("drawing fixture") {
             let strokes = json!({"app": "Flick Canvas", "steps": [{"drag": [[200, 200], [300, 330], [400, 200]]}, {"drag": [[200, 380], [420, 380]]}]});

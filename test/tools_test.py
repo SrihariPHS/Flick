@@ -208,6 +208,6 @@ class Lane(unittest.TestCase):
         self.assertFalse(live.echoed(('if','Fern'),steps,before,'# window "Fern"\ne9 Heading "Fern"'))
     def test_a_first_step_starts_a_round(self):lane=live.Live('A');lane.keep([dict(click='e1')]);self.assertEqual(lane.steps,[dict(click='e1')])
     def test_their_own_papers(self):
-        for words,view,want in (('when does my lease end','e1 Button "New card"',True),('when does my lease end','Lease for 12 Elm St',False),('how much is 3 plus 4','',False),('what is on my screen','',False),('close this window','',False)):self.assertEqual(live.elsewhere(words,view),want,words)
+        for words,view,want in (('when does my lease end','e1 Button "New card"',True),('when does my lease end','Lease for 12 Elm St',False),('how much is 3 plus 4','',False),('what is on my screen','',False),('close this window','',False),('what happened to my wifi','',False),('where is my sound output setting','',False)):self.assertEqual(live.elsewhere(words,view),want,words)
 
 if __name__=='__main__':unittest.main()

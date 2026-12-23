@@ -10,6 +10,7 @@ mod fake;
 mod files;
 #[cfg(test)]
 mod live;
+mod mend;
 mod notes;
 mod unpack;
 mod turn;

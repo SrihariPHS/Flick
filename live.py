@@ -343,7 +343,7 @@ def elsewhere(words,view):
     named=[w for w in re.findall(r"[a-z]{4,}",words.casefold()) if w not in PLAIN]
     shown=view.casefold()
     return bool(named) and not any(w.rstrip('s') in shown for w in named)
-PLAIN=set("when what whats much many where wheres which does have with this that from about long next last first time date your mine ours mums dads tell check find know remind please want need going will should could would computer mac laptop phone screen wifi internet doing cursor mouse keyboard volume battery storage space window tab tabs folder downloads".split())
+PLAIN=set("happened wrong setting settings sound output speaker speakers microphone camera printer bluetooth when what whats much many where wheres which does have with this that from about long next last first time date your mine ours mums dads tell check find know remind please want need going will should could would computer mac laptop phone screen wifi internet doing cursor mouse keyboard volume battery storage space window tab tabs folder downloads".split())
 # Asked to be shown, so the doing is theirs until they hand it over.
 SHOW=re.compile(r"(?i)\b(?:how (?:do|can|would|should|might) (?:i|we|you)|how to|show me (?:how|the way)|teach me|walk me through|guide me|help me learn|where (?:do|can|would|should) i)\b")
 HAND=re.compile(r"(?i)\b(?:do (?:it|this|that|the rest|everything|them)(?: all)? (?:for me|yourself|instead)|you do (?:it|the rest|that|this)|(?:just|please|can you|could you) (?:do|finish) (?:it|the rest|that|this|everything)|take over|finish it|do the rest)\b")

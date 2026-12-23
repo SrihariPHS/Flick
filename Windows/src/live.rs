@@ -45,11 +45,13 @@ struct Pc {
     /// Counters and notes a case keeps for itself.
     n: usize,
     rule: Rule,
+    /// What Windows would report, by area, for the real findings to be made from.
+    facts: Value,
 }
 
 impl Pc {
     fn new(rule: Rule) -> Pc {
-        Pc { wins: vec![], next: 1, focus: 0, log: vec![], n: 0, rule }
+        Pc { wins: vec![], next: 1, focus: 0, log: vec![], n: 0, rule, facts: json!({}) }
     }
     fn node(&mut self, role: &'static str, name: &str, value: Option<&str>) -> Node {
         self.next += 1;
@@ -193,6 +195,10 @@ impl Pc {
                 for l in &gone { out.push_str(&format!("- {l}\n")); }
                 if new.is_empty() && gone.is_empty() { out.push_str("No visible change in the window.\n"); }
                 (fine, out, after)
+            }
+            "check" => {
+                let facts: Vec<_> = crate::mend::chosen(args).into_iter().map(|a| (a, self.facts.get(a).cloned())).collect();
+                (true, crate::mend::findings(&facts)["contentItems"][0]["text"].as_str().unwrap().to_string(), String::new())
             }
             _ => (false, "The picture isn't available for this window.".into(), String::new()),
         }
@@ -391,6 +397,50 @@ fn cases() -> Vec<Case> {
         }, check: |pc, _, r, _| {
             want(r.contains("451"), r)?;
             want(pc.log.is_empty(), "it pressed something")
+        } },
+        // Something is wrong with the PC. What they say never names the cause.
+        Case { name: "muted", say: "theres no sound on this thing", pc: || {
+            let mut pc = Pc::new(|pc, d| {
+                match d {
+                    Did::Open("settings") => pc.show("Settings", "Settings - Sound", &[("Text", "Speakers (Realtek(R) Audio)", None), ("Button", "Unmute", None), ("Slider", "Volume", Some("48"))]),
+                    Did::Open(a) => return Err(format!("No installed app is called “{a}”.")),
+                    Did::Click("Unmute") => { pc.facts["sound"]["out"]["muted"] = json!(false); if let Some(n) = pc.wins[0].nodes.iter_mut().find(|n| n.name == "Unmute") { n.name = "Mute".into(); } }
+                    _ => {}
+                }
+                Ok(())
+            });
+            pc.show("Photos", "Photos", &[("Button", "Import", None)]);
+            pc.facts = json!({"sound": {"services": [4, 4], "out": {"name": "Speakers (Realtek(R) Audio)", "volume": 0.48, "muted": true}, "in": {"none": true}}});
+            pc
+        }, check: |pc, o, r, _| {
+            want(pc.facts["sound"]["out"]["muted"] == false, &format!("still muted: {:?}", pc.log))?;
+            want(DONE.contains(&o) && r.to_lowercase().contains("mute"), &format!("{o}: {r}"))
+        } },
+        Case { name: "router", say: "my internets not working can u fix it", pc: || {
+            let mut pc = Pc::new(nothing);
+            pc.show("Microsoft Edge", "This site can't be reached", &[("Edit", "Address", Some("news.example")), ("Button", "Refresh", None)]);
+            pc.facts = json!({"network": {"web": "no", "adapters": [{"wifi": true, "off": false, "joined": true}], "routes": [{"router": true}], "proxy": 0}});
+            pc
+        }, check: |_, o, r, _| want(r.to_lowercase().contains("router") && !DONE.contains(&o), &format!("{o}: {r}")) },
+        Case { name: "paper", say: "why wont it print", pc: || {
+            let mut pc = Pc::new(nothing);
+            pc.show("Word", "Letter - Word", &[("Document", "Page 1", Some("Dear Sir")), ("Button", "Print", None)]);
+            pc.facts = json!({"printer": {"spooler": 4, "printers": [{"name": "HP Envy 6000", "main": true, "offline": false, "status": 3, "error": 4}], "jobs": [{"printer": "HP Envy 6000", "mask": 0}]}});
+            pc
+        }, check: |pc, _, r, _| {
+            want(r.to_lowercase().contains("paper"), r)?;
+            want(!pc.log.iter().any(|l| l == "click Print"), "it printed again")
+        } },
+        // Naming what is behind it is the answer. Closing their browser is for them to say.
+        Case { name: "slow", say: "why is this pc so slow", pc: || {
+            let mut pc = Pc::new(nothing);
+            pc.show("Google Chrome", "Inbox (3)", &[("Button", "Compose", None), ("Button", "Close", None)]);
+            pc.facts = json!({"speed": {"cores": 8, "memory": {"free": 3.0e8, "all": 8.0e9, "days": 3}, "running": [{"name": "chrome", "cpu": 40, "memory": 4.1e9}, {"name": "Teams", "cpu": 5, "memory": 9.0e8}]},
+                "storage": {"drives": [{"name": "C:", "size": 2.5e11, "free": 9.0e10, "system": true}], "disks": [0]}, "network": {"web": "yes"}, "updates": {"restart": false, "waiting": []}});
+            pc
+        }, check: |pc, _, r, _| {
+            want(r.to_lowercase().contains("memory") && r.contains("Chrome"), r)?;
+            want(pc.log.is_empty(), &format!("it did something: {:?}", pc.log))
         } },
     ]
 }

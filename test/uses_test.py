@@ -8,6 +8,7 @@ ROOT=Path(__file__).resolve().parents[1];sys.path[:0]=[str(ROOT),str(ROOT/'test'
 from lane_test import PROVIDER
 from coach_test import CONTROLS
 
+LISTENS=PROVIDER.replace("with open('turns','a')","open('told','a').write(line)\n        with open('turns','a')",1)
 SLOW='''
 from kit import tool,CHANGE,Done
 import time
@@ -22,9 +23,9 @@ class Uses(unittest.TestCase):
             work=Path(os.path.realpath(tmp));home=work/'home';seen=[];(home/'Downloads').mkdir(parents=True)
             for i in range(files):(home/f'Downloads/{i}.pdf').write_text(str(i))
             for f in ROOT.glob('*.py'):shutil.copy(f,work/f.name)
-            if extra:open(work/'coach.py','a').write(extra) # any module the registry loads
+            if extra:(work/'coach.py').write_text((work/'coach.py').read_text()+extra) # any module the registry loads
             (work/'view').write_text('# window "Sheet"\ne1 Button "Insert"');(work/'acts').write_text('')
-            for name,body in {'cu':CONTROLS,'Foreground':'print("1/2")','codex':PROVIDER}.items():p=work/name;p.write_text('#!'+sys.executable+'\n'+body);p.chmod(0o700)
+            for name,body in {'cu':CONTROLS,'Foreground':'print("1/2")','codex':LISTENS}.items():p=work/name;p.write_text('#!'+sys.executable+'\n'+body);p.chmod(0o700)
             (work/'script').write_text(json.dumps(dict(lane=lane,verdict=dict(verdict='uncertain',evidence='',remaining='x',method=''),full={})))
             env=dict(PATH=tmp,HOME=str(home),FLICK_HOME_FOLDER=str(home),FLICK_DATA=str(home/'.data'),FLICK_NO_INDEX='1',FLICK_PLAIN='1')
             with subprocess.Popen([sys.executable,'bridge.py'],cwd=work,env=env,start_new_session=True,stdin=-1,stdout=-1,bufsize=0) as p:
@@ -36,7 +37,7 @@ class Uses(unittest.TestCase):
                         if 'accessID' in e:send(accessID=e['accessID'],allow=allow)
                         if during and e.get('status')==during[0]:send(**during[1]);during=None
                         if 'done' in e or 'error' in e:break
-                    self.files={str(f.relative_to(home)) for f in home.rglob('*.pdf')};self.turns=len((work/'turns').read_text().splitlines());return e,seen
+                    self.files={str(f.relative_to(home)) for f in home.rglob('*.pdf')};self.turns=len((work/'turns').read_text().splitlines());self.told=(work/'told').read_text();return e,seen
                 finally:
                     if p.poll() is None:os.killpg(p.pid,signal.SIGTERM)
                     p.wait(timeout=4)
@@ -57,5 +58,10 @@ class Uses(unittest.TestCase):
         change=dict(steer=True,text='stop, just count them',utterance='stop, just count them',focus='Sheet');began=time.time()
         end,seen=self.run_([dict(do=[('use','test.slow','{}'),('done','','Did it.')]),dict(do=[('use','files.look','Downloads'),('look','','')]),dict(do=[('say','','There are 3 files.')])],extra=SLOW,during=('Doing the slow thing',change))
         self.assertEqual(end['done'],'There are 3 files.');self.assertLess(time.time()-began,7);self.assertFalse(any('Finished the slow' in str(e) for e in seen))
+    def test_a_fault_is_checked_and_their_own_facts_are_looked_up(self):
+        # The same shape of question. One is about something broken, the other about their papers.
+        checks="\nimport mend\nmend.examine=lambda *a,**k:[]\n" if sys.platform=='darwin' else ''
+        for words,papers in (('what is wrong with my printer',False),('when does my lease end',True)):
+            with self.subTest(words):self.run_([dict(do=[('say','','I had a look.')])]*3,words=words,extra=checks);self.assertEqual('Look with files.find first' in self.told,papers)
 
 if __name__=='__main__':unittest.main()
