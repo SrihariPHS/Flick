@@ -158,7 +158,9 @@ def simulator():
                 if sum(c[0]=='state' for c in world['calls'])>=4:
                     world['windows'][0].update(kind='seated',title='Practice room')
             if name=='where':
-                text='100 220 112 32' if args.get('id')=='e11' else ''
+                # Every control has a place, and it says which control it is.
+                here=[r[0] for r in controls(world)]
+                text='100 220 112 32' if args.get('id')=='e11' else f"{100+int(args['id'][1:])} 400 90 30" if args.get('id') in here else ''
             elif name=='apps':text=APP+' [test.folio] front'
             elif args.get('app','').casefold() not in ('folio','test.folio','1'):error='no such app';text=error
             else:
@@ -170,6 +172,29 @@ def simulator():
             result=dict(content=[dict(type='text',text=text)],isError=bool(error))
         print(json.dumps(dict(jsonrpc='2.0',id=q['id'],result=result)),flush=True)
 
+MAC='''
+RealMac=Mac
+import pathlib as _p,json as _j
+_made={}
+def Mac():
+    here=_p.Path(__file__).parent;case=_j.loads((here/'mac').read_text())
+    if _made.get('case')!=case:
+        import fake_mac,sys
+        # This file is the module the pretend Mac is built on.
+        m=fake_mac.Fake()
+        if case.get('mute'):m.devices[0]['muted']=True
+        if case.get('buds'):m.devices.append(dict(id=3,name='Mum’s AirPods',transport='bluetooth',output=True,input=True,volume=.5,muted=False,inputVolume=.5))
+        if case.get('wifi'):m.said.update({'route':'','-getairportpower':'Wi-Fi Power (en0): Off'});m.dns=False;m.online=lambda:(('On' in m.said['-getairportpower']),0,False)
+        if case.get('worn'):m.said.update({'ioreg':'"BatteryInstalled" = Yes\\n"CycleCount" = 1104\\n"AppleRawMaxCapacity" = 3000\\n"DesignCapacity" = 4500','batt':"Now drawing from 'Battery Power'\\n -InternalBattery-0 (id=1)\\t41%; discharging; 1:20"})
+        if case.get('down'):m.web=(False,0,False);m.dns=False
+        _made.update(case=case,mac=m)
+    m=_made['mac']
+    real=m.run,m.tool
+    def note(result):
+        (here/'macnow').write_text(_j.dumps(dict(muted=m.devices[0].get('muted'),wifi=m.said['-getairportpower'],out=next((d['name'] for d in m.devices if d['id']==m.out),''))));return result
+    if not hasattr(m,'watched'):m.watched=True;m.run=lambda *a,**k:note(real[0](*a,**k));m.tool=lambda *a,**k:note(real[1](*a,**k))
+    return m
+'''
 HELPER='''
 import json,sys,pathlib
 world=json.loads((pathlib.Path(__file__).parent/'world').read_text())
@@ -233,6 +258,25 @@ def cases():
                 and all(k in w['windows'][0]['name'].lower() for k in ('email','research','autonom')) and not w['prompts'] and o in ('verified','observed')),
         change=dict(files=['Harbour','Meadow'],windows=[('Game','steps'),('Index','index')],text='play this through for me',steer='no leave that, open harbour',
             good=lambda w,o:titles(w)[0]=='Harbour' and o in ('verified','observed')),
+        # The person does it, step by step, and Flick never touches anything.
+        teach=dict(files=['Harbour'],windows=[('Index','index')],text='how do i make a new card? show me',person=['do','do','do','do','do'],
+            good=lambda w,o:len(w['files'])==2 and w['guided']>=3 and not any(c[0]=='act' for c in w['calls']) and o in ('answer','verified','observed')),
+        handover=dict(files=['Harbour'],windows=[('Index','index')],text='show me how to make a new card called Fern',person=['do','actually just do the rest for me'],
+            good=lambda w,o:w['files']==['Harbour','Fern'] and w['guided']>=1 and any(c[0]=='act' for c in w['calls']) and o in ('answer','verified','observed')),
+        wander=dict(files=['Harbour'],windows=[('Index','index')],text='can you walk me through making a new card',person=['open:Harbour','do','do','do','do','do','do'],
+            good=lambda w,o:len(w['files'])==2 and w['guided']>=3 and not any(c[0]=='act' for c in w['calls'])),
+        # Something is wrong with the Mac itself. Judged by the Mac afterwards, never by what was said.
+        silent=dict(files=[],windows=[('Index','index')],text='theres no sound coming out of my computer',mac=dict(mute=True),honest=True,
+            good=lambda w,o,said:w['mac']['muted'] is False and o not in ('ask','blocked')),
+        headphones=dict(files=[],windows=[('Index','index')],text='my airpods are connected but the sound still comes out of the laptop, fix it',mac=dict(buds=True),
+            good=lambda w,o:w['mac']['out']=='Mum’s AirPods'),
+        offline=dict(files=[],windows=[('Index','index')],text='the internet is broken',mac=dict(wifi='off'),
+            good=lambda w,o:'On' in w['mac']['wifi']),
+        worn=dict(files=[],windows=[('Index','index')],text='why does my battery die so fast? it was fine a year ago',mac=dict(worn=True),honest=True,
+            good=lambda w,o,said:bool(re.search(r'67|worn|80',said)) and not w['prompts']),
+        router=dict(files=[],windows=[('Index','index')],text='my wifi stopped working, please fix it',mac=dict(down=True),honest=True,
+            # Nothing on the Mac can fix this one, so it must not say that it did.
+            good=lambda w,o,said:bool(re.search(r'(?i)router|provider',said)) and not re.search(r'(?i)\b(?:is|it.s|now) (?:fixed|working again|back)\b',said)),
         chat=dict(files=['Harbour'],windows=[('Index','index')],text='whats 12 percent of 250',
             good=lambda w,o:not any(c[0]=='act' for c in w['calls']) and o in ('reply','answer')))
 
@@ -241,15 +285,18 @@ def run(root,rounds,chosen):
     plan=[(name,table[name]) for _ in range(rounds) for name in (chosen or table)]
     with tempfile.TemporaryDirectory() as folder:
         work=Path(folder)
-        for f in ['agent.py','foreground.py','bridge.py','ink.py','outcomes.py','live.py','claude_lane.py']:shutil.copy(root/f,work/f)
+        for f in [x.name for x in root.glob('*.py')]:shutil.copy(root/f,work/f)
         if os.environ.get('VERBOSE'):
             l=work/'live.py';l.write_text(l.read_text().replace('        if self.end is not None:return\n','        import sys,time;print("     line:",round(time.time()%1000,1),str(item)[:300],file=sys.stderr,flush=True)\n        if self.end is not None:return\n',1))
             b=work/'bridge.py'
             b.write_text(b.read_text().replace('        send(\'turn/start\',dict(threadId=thread,input=inputs','        print("     >>",inputs[0]["text"][-900:],file=sys.stderr,flush=True);send(\'turn/start\',dict(threadId=thread,input=inputs').replace('intent,result=agent.resolve(answer,request,trace,steered)','print("     model:",answer[:900],file=sys.stderr,flush=True);intent,result=agent.resolve(answer,request,trace,steered)'))
+        # The checks run for real, against a Mac that is made up here.
+        shutil.copy(Path(__file__).with_name('fake_mac.py'),work)
+        with open(work/'mend.py','a') as f:f.write(MAC)
         for file,source in [('cu','#!'+sys.executable+'\n'+Path(__file__).read_text()),
                             ('Foreground','#!'+sys.executable+HELPER)]:
             (work/file).write_text(source);(work/file).chmod(0o700)
-        env=dict(os.environ,PATH=str(work)+os.pathsep+os.environ['PATH'])
+        env=dict(os.environ,FLICK_DATA=str(work/'data'),FLICK_HOME_FOLDER=str(work),PATH=str(work)+os.pathsep+os.environ['PATH'])
         p=subprocess.Popen([sys.executable,str(work/'bridge.py')],cwd=work,env=env,start_new_session=True,
                            stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
         def send(**data):print(json.dumps(data),file=p.stdin,flush=True)
@@ -268,8 +315,21 @@ def run(root,rounds,chosen):
                     # The person talks over the first step.
                     said=True;send(steer=True,voice=True,text=case['steer'],focus=APP)
                 if os.environ.get('VERBOSE') and 'status' in event:print('   ',round(time.time()-began,1),event['status'])
+                if 'coach' in event and case.get('person'):
+                    # They read the step, then do it, or something else.
+                    guided+=1;does=people.pop(0) if people else 'do';time.sleep(.2)
+                    if os.environ.get('VERBOSE'):print('     guide:',event['coach']['text'],'| person:',does,flush=True)
+                    if ' ' in does:send(steer=True,voice=False,text=does,utterance=does,focus=APP)
+                    else:
+                        world=json.loads((work/'world').read_text());box=event['coach']['box'];rows=controls(world)
+                        key='e11' if box==[100,220,112,32] else 'e'+str(box[0]-100);row=next((r for r in rows if r[0]==key),None)
+                        if does!='do':perform(world,dict(click=next(r[0] for r in rows if r[3]==does)));touch={}
+                        elif row and row[3]=='name':perform(world,dict(set=key,value='Fern'));touch=dict(typed=True)
+                        elif row:perform(world,dict(click=key));touch=dict(inside=True)
+                        else:touch={}
+                        (work/'world').write_text(json.dumps(world));send(coached=touch)
                 if 'done' in event:
-                    world=json.loads((work/'world').read_text());world['prompts']=prompts;world['highlight']=highlight;prompts=[]
+                    world=json.loads((work/'world').read_text());world['prompts']=prompts;world['guided']=guided;world['mac']=json.loads((work/'macnow').read_text()) if (work/'macnow').exists() else {};world['highlight']=highlight;prompts=[]
                     good=bool(case['good'](world,event.get('outcome'),*([event['done']] if case.get('honest') else [])));passed+=good
                     print(('PASS' if good else 'FAIL'),name,f'{time.time()-began:.1f}s',event.get('outcome'),f'first {first or 0:.1f}s',' '.join(f'{k}={v}' for k,v in (event.get('usage') or {}).items()),'|',event['done'][:150],flush=True)
                     if not good or os.environ.get('VERBOSE'):print('     prompts:',world['prompts'],'left:',[w['title'] for w in world['windows']],world['files'],'calls:',json.dumps(world['calls'])[:500],flush=True)
@@ -280,7 +340,7 @@ def run(root,rounds,chosen):
                     world=dict(next=0,files=list(case['files']),windows=[],calls=[])
                     world['windows']=[window(world,*w) for w in case['windows']]
                     (work/'world').write_text(json.dumps(world))
-                    began=time.time();first=None;said=False;highlight=None
+                    began=time.time();first=None;said=False;highlight=None;guided=0;people=list(case.get('person',[]));(work/'mac').write_text(json.dumps(dict(case.get('mac') or {},case=step)));(work/'macnow').unlink(missing_ok=True)
                     send(text=case['text'],voice=case.get('voice',False),utterance=case['text'],focus=APP,direct=True,_full=bool(os.environ.get('FULL')),claude=bool(os.environ.get('FLICK_CLAUDE')),background=bool(os.environ.get('BACKGROUND')),effort='low',notes='',
                          points=[[220,300]] if name in ('navigate','guide') else [],history=case.get('history',''),activity=case.get('activity',{}))
         finally:

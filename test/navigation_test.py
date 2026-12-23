@@ -46,7 +46,7 @@ class Navigation(unittest.TestCase):
     def run_case(self,deny=False,real=False,cells=False):
         with tempfile.TemporaryDirectory() as tmp:
             work=Path(tmp)
-            for name in ('bridge.py','agent.py','live.py','claude_lane.py','foreground.py','outcomes.py','ink.py'):
+            for name in [x.name for x in Path(__file__).resolve().parents[1].glob('*.py')]:
                 shutil.copy(Path(__file__).resolve().parents[1]/name,work/name)
             files={'cu':CONTROLS,'Foreground':'print("1/2")'}
             if cells:files['cu']=CONTROLS.replace('e7 Button',r'e5 Heading "Chats"\ne7 Cell[r1,c1]').replace('e8 Button','e8 Cell[r2,c1]')

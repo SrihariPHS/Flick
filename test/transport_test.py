@@ -44,7 +44,7 @@ class TransportTests(unittest.TestCase):
     def test_denial_and_stale_tool_calls_cannot_dispatch(self):
         with tempfile.TemporaryDirectory() as tmp:
             work=Path(tmp)
-            for name in ('bridge.py','foreground.py','ink.py','agent.py','outcomes.py','live.py','claude_lane.py'):
+            for name in [x.name for x in Path(__file__).resolve().parents[1].glob('*.py')]:
                 shutil.copy(Path(__file__).resolve().parents[1]/name,work/name)
             for name,body in [('cu',CONTROLS),('codex',PROVIDER),('Foreground','print("1/2")')]:
                 file=work/name

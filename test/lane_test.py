@@ -61,7 +61,7 @@ class Requests(unittest.TestCase):
         full=dict.fromkeys(agent.TURN['properties'],'');full.update(route='computer',placement='none',basis='none',risk='uncertain',result='partial',reply='Moved over.')
         with tempfile.TemporaryDirectory() as tmp:
             work=Path(tmp);self.turns=[];self.seen=[]
-            for name in ('bridge.py','agent.py','live.py','claude_lane.py','foreground.py','coach.py','outcomes.py','ink.py'):shutil.copy(ROOT/name,work/name)
+            for f in ROOT.glob('*.py'):shutil.copy(f,work/f.name)
             for name,body in {'cu':CONTROLS,'Foreground':'print("1/2")','codex':PROVIDER}.items():
                 path=work/name;path.write_text('#!'+sys.executable+'\n'+body);path.chmod(0o700)
             (work/'script').write_text(json.dumps(dict(lane=lane,verdict=verdict,full=full)))
