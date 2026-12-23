@@ -7,6 +7,7 @@ source runtime/flags.sh
 zsh speech-runtime.sh
 zsh speaker-runtime.sh
 zsh python-runtime.sh
+zsh blood-runtime.sh || echo 'Built without the fast folder measurer.' >&2
 # The oldest macOS it runs on, its version, and its identifier (another one keeps a test build apart from the real Flick).
 macos=${FLICK_MACOS:-26.0} version=${FLICK_VERSION:-1.0.0} id=${FLICK_ID:-local.srihari.Flick}
 target=(-target arm64-apple-macos$macos)
@@ -23,7 +24,9 @@ swiftc -O -parse-as-library -swift-version 5 $target Hands.swift -o "$dest/Resou
 swiftc -O -whole-module-optimization -swift-version 5 $target engine/main.swift -o "$dest/Resources/cu" & jobs+=($!)
 swiftc -O -whole-module-optimization -j 3 -swift-version 5 $target Flick.swift Assist.swift Companion.swift Quick.swift Ink.swift OutputVolume.swift Voice.swift Notch.swift Activity.swift Pill.swift Flicks.swift Markup.swift Coach.swift Follow.swift Settings.swift Context.swift Calls.swift Setup.swift Guide.swift Welcome.swift Recall.swift Parakeet.swift Speaker.swift CallHealth.swift ThirdParty/Freefall/*.swift "${flags[@]}" -o "$dest/MacOS/Flick"
 for job in $jobs; do wait $job; done
-for tool in Foreground Mend Hands cu; do codesign --force --sign "$sign" $chain "$dest/Resources/$tool"; done
+rm -f "$dest/Resources/sizes"; tools=(Foreground Mend Hands cu)
+if [[ -x runtime/build/blood/sizes ]]; then cp runtime/build/blood/sizes "$dest/Resources/"; tools+=(sizes); fi
+for tool in $tools; do codesign --force --sign "$sign" $chain "$dest/Resources/$tool"; done
 mkdir -p "$dest/Frameworks" "$dest/Resources/Speaker"
 cp runtime/build/speaker/*.dylib "$dest/Frameworks/"
 cp runtime/build/speaker/speaker.onnx "$dest/Resources/"

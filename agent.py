@@ -131,7 +131,7 @@ def assess(settings,claude,plan,request,result,trace,history=(),before='',change
         events=[]
         if os.path.exists(trace):
             with open(trace) as src:events=[json.loads(line) for line in src]
-        unsafe=any(e.get('failed') and e.get('tool') not in ('state','apps','screenshot') for e in events)
+        unsafe=any(e.get('failed') and e.get('tool') not in ('state','apps','screenshot') and (e.get('changed') or not str(e.get('tool')).startswith('use ')) for e in events)
         if unsafe:plan['risk']='uncertain'
         alternative=result.get('alternative','')
         # Never authorize a second action on the basis of an unobserved first one.
@@ -204,6 +204,26 @@ For computer work inspect fresh state after the last action. quote is one exact,
 For both explicit and repeated choices association is the stable task and scope WITHOUT the chosen value. value is the chosen option. Reuse equivalent candidate associations. For an explicitly taught favourite site, including a follow-up to a prior launch, supply alias (spoken destination only), host (bare domain), browser (installed name). Use only user-provided or previously opened destinations. Do not invent domains. For an ordinary user-specified browser choice supply the same fields and basis repeated. For a general browser default leave alias and host blank. Leave irrelevant fields empty.
 """
 
+def whole(raw):
+    """Claude is only asked for the final JSON, so it can wrap it in words, leave a field out or just answer. What it did
+    is on record either way, and the result still has to be backed by that record."""
+    start=raw.find('{');found=None
+    while start>=0 and found is None:
+        try:data,_=json.JSONDecoder().raw_decode(raw,start)
+        except ValueError:data=None
+        if isinstance(data,dict) and ('reply' in data or 'result' in data):found=data
+        start=raw.find('{',start+1)
+    if found is None:
+        if not raw.strip():return raw
+        found=dict(reply=raw.strip()[:8000],result='done')
+    safe=dict(route='computer',placement='none',risk='uncertain',basis='none',result='partial')
+    out={}
+    for key,spec in TURN['properties'].items():
+        v=found.get(key,'');v=v if isinstance(v,str) else '' if v is None else json.dumps(v,ensure_ascii=False)
+        out[key]=v if 'enum' not in spec or v in spec['enum'] else safe.get(key,spec['enum'][0])
+        if 'enum' not in spec:out[key]=out[key][:60000 if key=='reply' else 1200]
+    return json.dumps(out)
+
 def resolve(raw,q,trace,steered=False):
     try:
         data=json.loads(raw)
@@ -252,7 +272,7 @@ def raw_events(trace):
     with open(trace) as src:return [json.loads(line) for line in src]
 
 def acted(events):
-    return any(e.get('tool') in ('act','open') for e in events)
+    return any(e.get('tool') in ('act','open') or e.get('changed') for e in events)
 
 def unfounded(request,plan,result,trace):
     """Name the gap when a reply cannot rest on anything that happened.
