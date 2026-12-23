@@ -708,7 +708,12 @@ class Live:
             self.navigation_origin=None
             if text.startswith('Nothing opened'):ok=False;self.app=self.previous
             self.ran.append(('open '+args['path']+' in ' if args.get('path') else 'app ')+args['app']+('' if ok else ' FAILED'))
-            if not ok:self.halt=text[:300]
+            if not ok:
+                self.halt=text[:300]
+                if not args.get('path') and self.previous and self.previous!=args['app'] and re.match(r'(?i)no such app|no (?:running |installed )?app\b|there is no app|.{0,80}\bnot (?:found|installed)\b',text):
+                    # Nothing ran, and what they named is most likely a thing inside the app they were using.
+                    self.app,self.view,self.uncertain_action=self.previous,old,False
+                    self.halt=f'There is no app called “{args["app"]}”. It is probably an item, tab or window in {self.app}: look in this window, then its other windows with menu Window > Title.'
             else:self.acted=True;self.last,self.prior,self.earlier,self.moved=dict(app=args['app']),old,[],moved;self.keep([self.last])
             return
         failed=not ok or re.match(r'\d+ of \d+ steps ran\. Step|No step ran|No selection made|All steps ran\. Another',text)

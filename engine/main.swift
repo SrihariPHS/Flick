@@ -699,7 +699,10 @@ func syncEvents() {
 /// Text written through accessibility reaches some documents only when the app handles its next event. A document
 /// closed or saved before that loses it without a word, so give the app an event that means nothing.
 func keepText(_ pid: pid_t) {
-    post(NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0)?.cgEvent, pid)
+    // Made here and not through AppKit: an NSEvent made in this process changes where its later clicks go.
+    guard let nothing = CGEvent(source: nil), let kind = CGEventType(rawValue: UInt32(NSEvent.EventType.applicationDefined.rawValue)) else { return }
+    nothing.type = kind
+    post(nothing, pid)
 }
 
 func parseCombo(_ combo: String) -> (flags: CGEventFlags, key: String) {
