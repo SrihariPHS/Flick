@@ -71,6 +71,15 @@ fn bind(child: &std::process::Child) {
     }
 }
 
+/// Settings this Codex doesn't know. Each release drops a few, and one it doesn't know keeps it from starting at all,
+/// so they are left out the next time.
+static REFUSED: std::sync::Mutex<(Vec<String>, bool)> = std::sync::Mutex::new((Vec::new(), false));
+
+/// Whether it stopped over a setting that will now be left out, so starting it again is worth it.
+pub fn again() -> bool {
+    REFUSED.lock().is_ok_and(|mut r| std::mem::take(&mut r.1))
+}
+
 pub fn start(generation:u64, model: String, fast: bool, effort: usize) -> Result<(Sender<Input>, Option<std::process::Child>), String> {
     let fake = std::env::var("FLICK_FAKE_AGENT").is_ok();
     let (program, args) = if fake {
@@ -87,13 +96,16 @@ pub fn start(generation:u64, model: String, fast: bool, effort: usize) -> Result
             // This one is only the app server, so it has no command to choose.
             args.pop();
         }
+        if let Ok(r) = REFUSED.lock() {
+            for field in &r.0 { args = crate::prompts::without(args, field); }
+        }
         (codex, args)
     };
     let mut child = Command::new(&program)
         .args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .current_dir(util::local_dir())
         .creation_flags(CREATE_NO_WINDOW.0)
         .spawn()
@@ -102,6 +114,21 @@ pub fn start(generation:u64, model: String, fast: bool, effort: usize) -> Result
     log(if fake { "started the fake agent" } else { "started codex app-server" });
     let stdin = child.stdin.take().ok_or("Codex has no input")?;
     let stdout = child.stdout.take().ok_or("Codex has no output")?;
+    let stderr = child.stderr.take();
+    let errors = std::thread::spawn(move || {
+        // Read to the end, so it is never held up. Only what stopped it from starting is of interest.
+        let mut first = true;
+        for line in stderr.into_iter().flat_map(|e| std::io::BufReader::new(e).lines().map_while(Result::ok)) {
+            if let Some(field) = line.split_once("unknown configuration field `").and_then(|(_, r)| r.split_once('`')).map(|(f, _)| f.to_string()) {
+                log(&format!("this Codex has no setting {field}"));
+                if let Ok(mut r) = REFUSED.lock() {
+                    if !r.0.contains(&field) { r.0.push(field); r.1 = true; }
+                }
+            } else if std::mem::take(&mut first) && line.to_lowercase().starts_with("error") {
+                log(&format!("codex: {}", util::clip(&line, 200)));
+            }
+        }
+    });
     let (tx, rx) = channel();
     let reader = tx.clone();
     util::spawn("codex-reader", move || {
@@ -115,6 +142,7 @@ pub fn start(generation:u64, model: String, fast: bool, effort: usize) -> Result
                 Err(_) => break,
             }
         }
+        let _ = errors.join();
         let _ = reader.send(Input::Server(None));
     });
     let me = tx.clone();

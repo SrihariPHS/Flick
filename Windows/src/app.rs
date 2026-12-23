@@ -1050,6 +1050,8 @@ impl App {
 
     /// Stops listening. Late transcripts from the stopped session are ignored from here on.
     fn quiet(&mut self) {
+        // The microphone belongs to the open Flick. A waiting one has none to let go of.
+        if self.visiting { return; }
         if let Some(v) = self.voice.take() {
             v.stop();
         }

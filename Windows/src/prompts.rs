@@ -72,6 +72,17 @@ pub fn codex_args() -> Vec<String> {
     a
 }
 
+/// The arguments with one setting taken out.
+pub fn without(args: Vec<String>, field: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut from = args.into_iter();
+    while let Some(a) = from.next() {
+        if a != "-c" { out.push(a); continue; }
+        if let Some(v) = from.next().filter(|v| !v.split('=').next().unwrap_or("").starts_with(field)) { out.extend([a, v]); }
+    }
+    out
+}
+
 /// The PC controls, offered to Codex as dynamic tools that Flick itself runs.
 pub fn tools() -> Value {
     let t = |name: &str, description: &str, schema: Value| {
@@ -182,6 +193,14 @@ mod tests {
         assert_eq!(s["required"].as_array().unwrap().len(), 4);
         assert_eq!(s["additionalProperties"], false);
         assert_eq!(s["properties"]["result"]["enum"][0], "done");
+    }
+    #[test]
+    fn a_setting_codex_refuses_is_left_out() {
+        let all = codex_args();
+        let some = without(all.clone(), "features.model_catalog_lookup");
+        assert_eq!(some.len(), all.len() - 2);
+        assert!(!some.iter().any(|a| a.contains("catalog_lookup")) && some.last().unwrap() == "app-server");
+        assert_eq!(without(all.clone(), "features.nothing"), all);
     }
     #[test]
     fn tools_carry_the_prefix() {

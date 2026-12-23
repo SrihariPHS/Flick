@@ -1,7 +1,10 @@
 # Install the published native build for the current Windows account.
-[CmdletBinding()]
 param([switch]$NoLaunch, [switch]$Uninstall)
+# In a block of its own, so pasting it leaves your PowerShell window as it was.
+& {
 $ErrorActionPreference = 'Stop'
+# Its progress bar makes Windows PowerShell download many times slower.
+$ProgressPreference = 'SilentlyContinue'
 if (-not [Environment]::Is64BitOperatingSystem) { throw 'Flick requires 64-bit Windows.' }
 $installed = Join-Path $env:LOCALAPPDATA 'Programs\Flick\Flick.exe'
 if ($Uninstall) {
@@ -38,4 +41,5 @@ try {
     Write-Host 'Done. Flick is on your desktop and opening now.'
 } finally {
     Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue
+}
 }

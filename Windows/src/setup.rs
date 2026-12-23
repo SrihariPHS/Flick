@@ -101,7 +101,7 @@ fn demo(p: &Painter, l: &Look, r: &dyn Fn(f32, f32, f32, f32) -> D2D_RECT_F) {
         }
         words("Working…", 1.0);
     } else {
-        icons::mark(p, "checkmark.circle.fill", cx, cy, th.signal.alpha(show));
+        p.glyph(crate::state::glyph("checkmark.circle.fill"), 16.0, r(115.0, 40.0, 28.0, 36.0), th.signal.alpha(show));
         words("Done. Your list is ready.", show);
     }
 }

@@ -5,6 +5,9 @@ ROOT=Path(__file__).resolve().parents[1]
 CODEX='''#!%s
 import json,sys
 drops=%d;turns=0
+# Each release refuses settings that older ones took, one at a time.
+for field in ('features.model_catalog_lookup','plugins.'):
+    if any(a.startswith(field) for a in sys.argv):sys.exit('Error: unknown configuration field `'+field.rstrip('.')+'` for -c/--config.')
 def out(**m):print(json.dumps(m),flush=True)
 for line in sys.stdin:
     m=json.loads(line);i=m.get('id');k=m.get('method')

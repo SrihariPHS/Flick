@@ -56,6 +56,17 @@ LEAN={'agents.enabled':False,'features.sleep_tool':False,'tools.experimental_req
 RESEARCH=dict(LEAN,web_search='live')
 LIMIT=re.compile(r"(?i)out of credits|usage limit|(?:hit|reached) your (?:\w+ )?limit|limit reached|insufficient (?:quota|credits?|balance)|quota (?:exceeded|reached)|exceeded your .{0,20}quota|credit balance")
 DROPPED=re.compile(r'(?i)disconnect|connection|network|stream|websocket|timed? ?out|timeout|unreachable|overloaded|temporar|\b50[234]\b')
+REFUSED=re.compile(r'unknown configuration field `([^`]+)`')
+def without(cmd,error):
+    """The command with the setting this Codex refused taken out, or None if that isn't what stopped it. Each release
+    drops a few, and one it doesn't know keeps it from starting at all."""
+    found=REFUSED.search(error)
+    if not found:return None
+    out=[];i=0
+    while i<len(cmd):
+        if cmd[i]=='-c' and i+1<len(cmd) and cmd[i+1].split('=')[0].startswith(found[1]):i+=2;continue
+        out.append(cmd[i]);i+=1
+    return out if len(out)<len(cmd) else None
 def run():
     global p
     own_engine()
@@ -85,7 +96,6 @@ def run():
     pending_tool=None
     for plugin in ('computer-use','unified-computer-use','chrome'):
         cmd+=['-c',f'plugins."{plugin}@openai-bundled".enabled=false']
-    p=subprocess.Popen(cmd+['app-server'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
     trace=flag+'.trace'
     def finish(result):
         if request.get('denied'):
@@ -127,8 +137,16 @@ def run():
                 p.stdin.write(json.dumps(dict(id=d['id'],error=dict(code=-32601,message="Approval unavailable. Ask user in chat.")))+'\n');p.stdin.flush()
             yield d
         raise RuntimeError("Codex disconnected")
-    send('initialize',dict(capabilities=dict(experimentalApi=True),clientInfo=dict(name='flick',title='Flick',version='1.0')),1)
-    list(events(1));send('initialized',{})
+    while True:
+        said=tempfile.TemporaryFile('w+')
+        p=subprocess.Popen(cmd+['app-server'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=said,text=True)
+        try:
+            send('initialize',dict(capabilities=dict(experimentalApi=True),clientInfo=dict(name='flick',title='Flick',version='1.0')),1)
+            list(events(1));break
+        except (RuntimeError,OSError):
+            p.kill();p.wait();said.seek(0);cmd=without(cmd,said.read())
+            if not cmd:raise
+    send('initialized',{})
     options=dict(**provider,environments=[],selectedCapabilityRoots=[],
                  multiAgentMode=dict(custom='Never delegate.'),useSearchMcp=False,
                  ephemeral=True,sandbox='read-only',approvalPolicy='on-request',config=RESEARCH,

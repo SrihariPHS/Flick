@@ -136,6 +136,8 @@ pub struct Marks {
     follower: Option<Sender<Ask>>,
     serial: u64,
     tint: Option<Rgba>,
+    /// Where the pill is, to keep an open note off it.
+    pub pill: Area,
 }
 
 /// What a click on the notes asks for.
@@ -196,7 +198,7 @@ impl Marks {
         self.ask(Ask::Stop);
         let follower = self.follower.take();
         let serial = self.serial;
-        *self = Marks { follower, serial, ..Default::default() };
+        *self = Marks { follower, serial, pill: self.pill, ..Default::default() };
     }
     /// A Flick that steps aside takes its notes with it, and brings them back.
     pub fn fold(&mut self) -> Kept {
@@ -400,7 +402,7 @@ impl Marks {
         let between = if hh > 0.0 && bh > 0.0 { 3.0 * s } else { 0.0 };
         let w = (hw.max(bw) + 27.0 * s).clamp(172.0 * s, WIDEST * s);
         let h = hh + bh + between + (22.0 + FOOT) * s;
-        let at = notes::card(&self.notes, n.id, w, h, &area.grow(-10.0 * s), s);
+        let at = notes::card(&self.notes, n.id, w, h, &area.grow(-10.0 * s), s, &self.pill);
         let keys = self.pinned == Some(n.id);
         let place = self.notes.iter().position(|o| o.id == n.id).unwrap_or(0) + 1;
         let count = self.notes.len();

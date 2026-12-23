@@ -261,7 +261,8 @@ impl App {
                 if k >= self.kin.len() || order == self.place {
                     return;
                 }
-                self.visit(k, |a| if matches!(n, _ if a.st.call) { a.end_call() } else { a.stop() });
+                let hang = matches!(a, Act::HangUp(_));
+                self.visit(k, |a| if hang { a.end_call() } else { a.stop() });
                 let st = &self.kin[k].st;
                 // If the call was all it was for, it goes.
                 if matches!(a, Act::HangUp(_)) && !st.underway() && st.words().is_empty() && st.answer.is_empty() && self.kin[k].ed.text.is_empty() {
@@ -337,6 +338,8 @@ impl App {
 
     pub(super) fn show_marks(&mut self) {
         if !self.visiting {
+            let r = if self.pill_visible { self.pill.rect() } else { RECT::default() };
+            self.marks.pill = Area::new(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32);
             self.marks.draw(&self.gfx, &self.theme);
             self.dump_hits();
         }

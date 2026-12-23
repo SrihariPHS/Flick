@@ -6,21 +6,23 @@
 
 Extract the ZIP, quit the previous copy and move Flick.app to Applications. This build is locally signed and not notarized, so macOS may block it the first time. If it does, choose **Open Anyway** in **System Settings → Privacy & Security**. For AI tasks, install and sign in to the Codex CLI. See the Mac setup instructions below for speech models and permissions.
 
-## Windows x64 · Native Beta 6
+## Windows
 
-[**Download Flick for Windows (x64)**](https://github.com/SrihariPHS/Flick/releases/download/windows-native-6/Flick-Windows-x64.exe) · [SHA-256](https://github.com/SrihariPHS/Flick/releases/download/windows-native-6/Flick-Windows-x64.exe.sha256) · [Windows guide](Windows/README.md)
+[**Download Flick for Windows**](https://github.com/SrihariPHS/Flick/releases/download/windows-native-7/Flick-Windows-x64.exe) · [Windows guide](Windows/README.md)
 
-Run the app to install it for your account, or paste this command into PowerShell. The [installer script](Windows/Install.ps1) checks the download against the release checksum before running setup.
+1. Open the file you downloaded and choose **Install**. If Windows says it protected your PC, choose **More info**, then **Run anyway**. Windows says this about any app whose maker hasn’t bought a signing certificate.
+2. Flick opens and gets itself ready. Press **Sign in with ChatGPT** and sign in using your browser.
+3. Pick one of the examples and watch it work.
+
+After that, open **Flick** from your desktop, or press **Ctrl+Alt+→** to type and **Ctrl+Alt+.** to talk.
+
+To install from PowerShell instead, paste this. It checks the download before running it.
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-6/Windows/Install.ps1)))
+irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-7/Windows/Install.ps1 | iex
 ```
 
-Open **Flick** from Start. Setup walks you through Codex, microphone access and speech. Choose **Change → On this PC** to use an installed Windows speech language. The default online option sends call audio to Microsoft. AI requests still go to your chosen provider.
-
-Press **Ctrl+Alt+→** to type and **Ctrl+Alt+.** to start or end a call. Open Settings from the notification area and uninstall through **Settings → Apps → Installed apps**.
-
-The exe is unsigned. If SmartScreen says “Windows protected your PC”, compare `Get-FileHash .\Flick-Windows-x64.exe` with the [published SHA-256](https://github.com/SrihariPHS/Flick/releases/tag/windows-native-6) before choosing **More info → Run anyway**. A matching checksum checks the download against GitHub. It doesn’t verify the publisher’s identity.
+Needs 64-bit Windows 10 or 11, 700 MB of free space and a ChatGPT account. Remove it in **Settings → Apps → Installed apps**.
 
 ## Mac
 

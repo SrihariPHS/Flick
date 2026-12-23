@@ -5,30 +5,32 @@ Acrylic-style backdrop blur. One self-installing exe of a few MB, with no runtim
 
 ## Install
 
-For Windows x64, paste this into PowerShell. The script checks the downloaded exe against
-the release SHA-256 before launching setup and checks the installed copy again.
+1. Download [Flick for Windows](https://github.com/SrihariPHS/Flick/releases/download/windows-native-7/Flick-Windows-x64.exe).
+2. Open it and choose **Install**. It goes in your own user folder, so it needs no administrator. If Windows says it
+   protected your PC, choose **More info**, then **Run anyway**. The app isn't signed, and Windows warns about every
+   app that isn't.
+3. Flick opens and gets itself ready. Press **Sign in with ChatGPT**, then finish in your browser.
+4. Pick an example and watch Flick do it.
+
+You'll find Flick on your desktop, in the Start menu and in the notification area. It starts when you sign in to Windows,
+and you can turn that off in Settings. To update, open a newer download. Your settings are kept, and so is your
+installed copy if anything goes wrong.
+
+From PowerShell:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-6/Windows/Install.ps1)))
+irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-7/Windows/Install.ps1 | iex
 ```
 
-You can also install from the release.
+The script checks the download against the release's SHA-256 before running it, and the installed copy after. To check
+by hand, compare `Get-FileHash .\Flick-Windows-x64.exe` with the `.sha256` file on the release. That shows the file is the
+one on GitHub. It doesn't prove who built it.
 
-1. Download the [x64 app](https://github.com/SrihariPHS/Flick/releases/download/windows-native-6/Flick-Windows-x64.exe).
-2. Run it. Flick installs for you only, in `%LOCALAPPDATA%\Programs\Flick`, with no
-   administrator rights. It adds a Start menu entry, an entry in Settings → Apps →
-   Installed apps, and a start at sign-in (you can turn that off in Settings).
-3. Run a newer exe to update. It checks the new copy starts before replacing the old one,
-   and keeps your installed Flick if anything fails.
+### What setup fetches
 
-The exe is unsigned, so SmartScreen shows "Windows protected your PC". Choose **More info →
-Run anyway** only if the SHA-256 of your download matches the `.sha256` file on the release:
-
-```powershell
-Get-FileHash .\Flick-Windows-x64.exe -Algorithm SHA256
-```
-
-A matching checksum proves the file is the one on GitHub. It doesn't prove who built it.
+Flick works through OpenAI's Codex. If this PC doesn't have it, Flick downloads OpenAI's own release (77 MB, about 310 MB
+once unpacked) into `%LOCALAPPDATA%\Flick\codex`, checks it against a fixed SHA-256 and uses only that version. Uninstalling
+removes it. If you have the Claude CLI and are signed in to it, setup offers **Use Claude instead**.
 
 ## Use
 
@@ -47,18 +49,9 @@ holds the settings.
 - Drag the pill by its words or its top edge. Double-click the top edge to put it back.
 - Flick also lives in the notification area, where you can quit it.
 
-On first launch, choose **Get Codex** to install the [Codex CLI](https://github.com/openai/codex)
-through WinGet, then **Sign in** and finish in your browser. You can also install it separately.
-If you have already installed and signed in to the native Claude CLI, you can choose it in
-**Settings → Agent → Model**. Flick finds
-`codex.exe` on your PATH, in npm's global folder or in WinGet's links.
-
-In setup, choose **Change** next to speech. **On this PC** uses the Windows desktop speech
-engine and requires an installed speech language. It never switches to online recognition
-on failure. **Online** (the default) sends audio to Microsoft and needs **Settings →
-Privacy & security → Speech → Online speech recognition**. Both need microphone access
-for desktop apps. Transcribed requests still go to your selected agent for AI tasks.
-Switch later in **Settings → Voice → Local dictation** between calls.
+Calls use Windows' online speech when you have it turned on, which sends call audio to Microsoft. It is off on a new PC, and
+then Flick listens with the speech that is on the PC instead. It never switches from local to online by itself. Requests
+still go to your assistant. Switch later in **Settings → Voice → Local dictation** between calls.
 
 ## Voice filter
 
@@ -66,12 +59,27 @@ Optional on x64. Run this in PowerShell, then open **Settings → Voice → Lear
 and speak for seven seconds. Use **Forget** there to delete your profile.
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-6/Windows/VoicePack.ps1)))
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-7/Windows/VoicePack.ps1)))
 ```
 
 This downloads a pinned sherpa-onnx runtime and CAMPPlus model. The speaker profile
 stays in `%LOCALAPPDATA%\Flick\Voice`. Matching can make mistakes. It cannot verify
 identity. Choosing online speech still sends call audio to Microsoft for transcription.
+
+## Several at once
+
+- Press **Ctrl+T**, choose **＋** beside the pill or say “new Flick”. Up to five sit in a row, each with its own chat, task and call.
+- Click a waiting one to open it, press **Ctrl+1** to **Ctrl+5**, or say “switch to the first Flick”. **Ctrl+W** closes the open one.
+- Their work carries on. A call mutes when you leave it and comes back as you left it.
+- They share one screen, so one waits while another is using it. Background tasks don't have to wait.
+
+## Notes on the screen
+
+- Ask “show me how this works”, “explain this chart” or “provide overlays” and Flick numbers the things it's talking about.
+- Point at a number to read its note. Click it to keep the note open, then step through with the arrows or by saying
+  “next note” or “show note 3”. Ask “explain 3 more” and that note gets the detail.
+- The notes follow what they explain when it scrolls or moves, and hide while it's covered. Say “clear the numbers”
+  or press **Clear** when you're done.
 
 ## While you work
 

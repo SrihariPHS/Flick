@@ -354,6 +354,18 @@ if ($Exe.EndsWith('x64.exe')) {
         Copy-Item "$candidate.sha256" $fixtureHash -Force
         & "$PSScriptRoot/../Install.ps1" -NoLaunch
         Check ((Get-FileHash $installed).Hash -eq (Get-FileHash $Exe).Hash) 'script updates and verifies the installed app'
+        # As people paste it, in the PowerShell that comes with Windows.
+        Add-Content -Path $installed -Value 'FLICK-CI-PASTED' -Encoding Ascii
+        $paste = Join-Path $Out 'paste.ps1'
+        @"
+function Invoke-WebRequest([string]`$Uri, [switch]`$UseBasicParsing, [string]`$OutFile) {
+    if (`$Uri.EndsWith('.sha256')) { Copy-Item -LiteralPath '$candidate.sha256' -Destination `$OutFile } else { Copy-Item '$candidate' `$OutFile }
+}
+`$env:FLICK_NO_LAUNCH = '1'
+Get-Content -Raw '$PSScriptRoot/../Install.ps1' | iex
+"@ | Set-Content $paste
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $paste | Out-Host
+        Check ((Get-FileHash $installed).Hash -eq (Get-FileHash $Exe).Hash) 'the pasted line installs it in Windows PowerShell'
     }
 }
 

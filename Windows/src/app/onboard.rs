@@ -94,6 +94,9 @@ impl App {
         self.agent = None;
         self.st.ready = false;
         log(&format!("assistant gone: {why}"));
+        if !worked && crate::codex::again() {
+            return self.connect();
+        }
         if worked {
             self.st.hint = why;
         } else if !self.st.model.starts_with("claude-") && !helper::exe().is_file() {

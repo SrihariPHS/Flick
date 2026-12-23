@@ -104,14 +104,14 @@ pub fn place(boxes: &[Area], area: &Area, s: f32) -> Vec<Area> {
     out
 }
 
-/// Where the open note goes: beside its number, clear of the thing it explains, then of the other numbers.
-pub fn card(notes: &[Note], id: u32, w: f32, h: f32, area: &Area, s: f32) -> Area {
+/// Where the open note goes: beside its number, clear of the pill and of the thing it explains, then of the other numbers.
+pub fn card(notes: &[Note], id: u32, w: f32, h: f32, area: &Area, s: f32, pill: &Area) -> Area {
     let Some(n) = notes.iter().find(|n| n.id == id) else { return Area::default() };
     let (l, b, gap) = (n.label, n.area, 8.0 * s);
     let spots = [(l.x, l.bottom() + gap), (l.x, l.y - gap - h), (l.right() + gap, l.y), (l.x - gap - w, l.y), (l.right() - w, l.bottom() + gap), (l.right() - w, l.y - gap - h),
         (b.right() + gap, l.y), (b.x - gap - w, l.y), (b.x, b.bottom() + gap), (b.x, b.y - gap - h), (l.right() + gap, l.bottom() + gap)];
     best(&spots, w, h, area, |r| {
-        r.shared(&b) * 2.0 + if r.shared(&l) > 0.0 { 1e7 } else { 0.0 } + notes.iter().filter(|o| o.id != id && o.spot != Spot::Away).map(|o| r.shared(&o.label) * 14.0 + r.shared(&o.area)).sum::<f32>()
+        r.shared(&b) * 2.0 + r.shared(pill) * 3.0 + if r.shared(&l) > 0.0 { 1e7 } else { 0.0 } + notes.iter().filter(|o| o.id != id && o.spot != Spot::Away).map(|o| r.shared(&o.label) * 14.0 + r.shared(&o.area)).sum::<f32>()
     })
 }
 
@@ -529,7 +529,7 @@ mod tests {
         let at = place(&made(), &area, 1.0);
         let notes: Vec<Note> = made().iter().zip(&at).enumerate().map(|(i, (a, l))| Note { id: i as u32 + 1, text: "x".into(), area: *a, label: *l, spot: Spot::At(*a), window: 0 }).collect();
         for n in &notes {
-            let c = card(&notes, n.id, 280.0, 120.0, &area, 1.0);
+            let c = card(&notes, n.id, 280.0, 120.0, &area, 1.0, &Area::default());
             assert!(inside(&area, &c) && c.shared(&n.label) == 0.0, "{}", n.id);
         }
     }
