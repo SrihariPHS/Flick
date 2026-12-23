@@ -160,6 +160,15 @@ class MarkTests(unittest.TestCase):
         for words in ('show me how to crop this','walk me through this page','point out the mistakes','what is wrong with this chart'):self.assertTrue(live.wants_answer(words),words)
 
 class RepairTests(unittest.TestCase):
+    def test_a_thing_of_theirs_is_not_in_the_app_in_front(self):
+        for words,want in {'find the assignment i was working on last week':1,'wheres that rental agreement i downloaded':1,'find the letter i wrote to school':1,'find harbour':0,'where is the save button':0,'open the card i made':0}.items():
+            self.assertEqual(live.elsewhere(words,'# window "Index"\ne1 Button "Harbour"'),bool(want),words)
+        self.assertFalse(live.elsewhere('find the assignment i was working on','# window "Docs"\ne1 Link "History assignment"'))
+    def test_agreeing_to_watch_is_not_watching(self):
+        for words,watches,want in (('can you learn what im about to show you',True,'continue'),('watch how i do this',True,'continue'),('can you learn what im about to show you',False,'finish'),('how do whales learn',True,'finish')):
+            l=lane('# window "Index"\ne1 Button "Go"');l.question=True;l.watches=watches;l.hear(words);l.begin();l.accept(dict(verb='say',on='',text='I can learn by watching, so please start.'));l.finish()
+            got=l.judge();self.assertEqual(got[0],want,words)
+            if want=='continue':self.assertIn('routines.watch',json.dumps(got[1]))
     def test_a_repair_written_as_a_button_is_still_the_repair(self):
         for view,kind in (('# window "Finder"\ne1 Button "Go"','use'),('# window "Player"\ne1 Button "unmute"','act')):
             l=lane(view);l.fixes={'unmute':'sound'};l.accept(dict(verb='click',on='unmute',text=''));got=l.next()

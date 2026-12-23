@@ -337,9 +337,12 @@ MAKES=re.compile(r"(?i)(?:\b(?:and|then|also)|[,.;])\s+(?:(?:then|also|just|plea
                  r"\b(?:in|into|to|as) (?:a|an|my|the|that|this) (?:new )?(?:file|doc|document|note|notes|sheet|spreadsheet|table|presentation|email|message)\b")
 
 FACTS=re.compile(r"(?i)^\W*(?:(?:hey|ok|okay|so|um+|please|can you (?:tell me|check|find out)|do you know|remind me|tell me)\W+)*(?:when|what|whats|how much|how many|who|whos|where|wheres|which)\b.*\b(?:my|our|mums?|dads?)\b")
+# "Find the assignment I was working on": a thing of theirs, told by what they did with it.
+THEIRS=re.compile(r"(?i)\b(?:find|locate|look for|wheres|where['’]?s|where is|where are|where did|dig (?:up|out)|get me)\b.*\b(?:i|we) (?:was |were |am |had |have |just )?(?:working|writing|wrote|made|saved|save|put|downloaded|scanned|got|did|started|finished|typed)\b")
+OFFERS=re.compile(r"(?i)\b(?:learn|watch|remember)\b.{0,30}\b(?:what|how|while|as|me)\b.{0,20}\b(?:show|do|doing|showing)\b")
 def elsewhere(words,view):
     """A question about something of their own that nothing in front mentions, such as when a lease ends."""
-    if not FACTS.search(words):return False
+    if not FACTS.search(words) and not THEIRS.search(words):return False
     named=[w for w in re.findall(r"[a-z]{4,}",words.casefold()) if w not in PLAIN]
     shown=view.casefold()
     return bool(named) and not any(w.rstrip('s') in shown for w in named)
@@ -352,7 +355,7 @@ def foreign(words):
     """Written in another language, as far as a glance can tell. A few words with no small English one among them say nothing."""
     return len(words.split())>3 and len(ENGLISH.findall(words))<=len(words.split())//8
 # What is left for them to do, in words.
-STEPS=re.compile(r"(?i)\b(?:click|press|tap|choose|select|pick|type|enter|fill in|drag|scroll)\b")
+STEPS=re.compile(r"(?i)\b(?:click|press|tap|choose|select|pick|type|enter|fill in|drag|scroll|for you to|you still (?:need|have) to|left to do)\b")
 # "Research how to be shorter" and "write down how to get there" are work to do. The words ask for the thing, not for a lesson.
 WORK=(r"(?:research|search|google|look|find|start|write|draft|send|email|message|text|tell|ask|remind|make|create|add|save|put|type|summari[sz]e|print|book|schedule|have|get)")
 ERRAND=re.compile(r"(?i)^\W*(?:(?:please|hey|ok|okay|um+|uh+|so|now|and|then|also|like|just|can you|could you|i want you to|i need you to)\W+)*"+WORK+r"\b(?!\s+me\b)|"
@@ -450,6 +453,8 @@ class Live:
         self.fresh_steps=True   # the next step starts a new round
         self.used=[]            # what Flick's own tools answered since the last report
         self.checked=False      # Flick looked into their problem before the model's first word, and only words are left to give
+        self.watches=False      # it can learn by watching them
+        self.cause=''           # what the checks found, for when they turn the repair down
         self.fixes={}           # repairs it may do for a cause it found, and on what
         self.mends=False        # it looked, and a cause it found can be put right from here
         self.learned=False      # one of them told the model something it can answer from
@@ -848,6 +853,10 @@ class Live:
             # Nothing has run that could have done it. Caught here, not left to the model's word.
             self.nudged.add('claim')
             return 'continue',self.report('You wrote that you did something, but nothing has been opened, changed or done. Either do it now with a command, or say the answer again without claiming it.')
+        if kind in ('say','ask','done') and self.watches and not self.used and not self.acted and 'offer' not in self.nudged and self.spoken and OFFERS.search(self.spoken[-1]):
+            # Agreeing to watch is not watching. They would show it to nobody.
+            self.nudged.add('offer')
+            return 'continue',self.report('Nothing is watching them yet. Start it now with the command {"verb":"use","on":"routines.watch","text":"{}"}, unless they meant something else.')
         if self.learned and kind=='say' and value and not self.acted:return 'finish',dict(outcome='answer',done=value)
         if kind=='hard' and not self.acted:return 'hard',None
         if kind in ('say','ask') and value and not self.acted and not self.guides and (self.checked or DECLINED.search(value)):
