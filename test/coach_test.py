@@ -73,6 +73,11 @@ class Logic(unittest.TestCase):
         l=live.Live('A',HOME);l.begin();l.feed(json.dumps(dict(do=[dict(verb='guide',on='e1',text='a'),dict(verb='guide',on='x',text='b'),dict(verb='done',on='',text='Finished'),dict(verb='click',on='e1',text='')])));l.finish()
         self.assertEqual((len(l.guides),l.end,list(l.lines)),(2,None,[]))
 
+    def test_how_to_inside_a_job_is_not_a_lesson(self):
+        for words,want in {'start a new thread with astra 6.3 low umm how about uh well apparently my emails are too long uhh have it go through my sent ones and like research how to be shorter and tell it to be autonomous if that makes sense':0,
+                           'research how to grow tomatoes':0,'write a note about how to feed the cat':0,'email mum how to get here':0,'can you look up how to get a passport':0,'ask sam where can i park':0,
+                           'i want to send a photo to my son, how do i do that':1,'how to print this':1,'um how to make it bigger':1,'tell me how to print this':1,'open word and show me how to add a table':1,'i forgot how to add a page':1,'i want to learn how to send an email':1}.items():
+            self.assertEqual(live.wants_showing(words),bool(want),words)
     def test_shown_means_shown(self):
         for words,want in {'how do i make a graph in excel?':1,'show me how to turn this into a pdf':1,'where do I change my password':1,'walk me through it':1,'make a graph':0,'how do I do this? just do it for me':0,'can you do it for me':0,'actually, just do the rest for me':0,'how much is 3 plus 4':0,'show me my photos':0}.items():
             self.assertEqual(live.wants_showing(words),bool(want),words)

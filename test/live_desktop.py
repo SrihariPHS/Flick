@@ -21,6 +21,7 @@ def window(world,title,kind):
     world['next']+=1
     return dict(id=world['next'],title=title,kind=kind,name='')
 
+CHOICES=dict(model=['Nova 2','Astra 6.3','Luna 6'],effort=['Low','Medium','High'])
 def controls(world):
     front=world['windows'][0] if world['windows'] else None
     if not front:return []
@@ -59,7 +60,7 @@ def controls(world):
     if front['kind']=='agent':
         rows+=[(f'e{base+1}','PopUpButton','Model: '+world.get('model','Nova 2'),'models'),(f'e{base+2}','PopUpButton','Effort: '+world.get('effort','High'),'efforts'),
                (f'e{base+3}','TextArea','Message new thread','name'),(f'e{base+4}','Button','Send','send')]
-        rows+=[(f'e{base+5+i}','MenuItem',v,world['menu']+':'+v) for i,v in enumerate(dict(model=['Nova 2','Astra 6.3','Luna 6'],effort=['Low','Medium','High']).get(world.get('menu'),[]))]
+        rows+=[(f'e{base+5+i}','MenuItem',v,world['menu']+':'+v) for i,v in enumerate(CHOICES.get(world.get('menu'),[]))]
     if front['kind']=='running':rows+=[(f'e{base+1}','StaticText','Thread running: '+front['name'],'')]
     if front['kind']=='tour':
         rows+=[(f'e{base+1}','StaticText','Take a tour of the new features','')]
@@ -85,6 +86,12 @@ def perform(world,step):
         match=[a for i,_,label,a in controls(world) if wanted in (i,label)]
         if not match:return f'step 1 failed: unknown id {wanted}: call state again'
         action=match[0]
+        if 'set' in step and action in ('models','efforts'):
+            # A pop-up takes one of its own choices, as the real engine does, and says so when there is no such choice.
+            key,value=action[:-1],str(step.get('value',''));have=CHOICES[key]
+            pick=next((v for v in have if v.casefold()==value.casefold()),None)
+            if not pick:return f'step 1 failed: no choice "{value}"; have: '+', '.join(have)
+            world[key]=pick;world['menu']='';return
         if 'set' in step:front['name']=str(step.get('value',''));return
     elif 'key' in step:
         action={'cmd+w':'close','cmd+n':'new'}.get(str(step['key']).lower())
@@ -255,9 +262,10 @@ def cases():
         literal=dict(files=[],windows=[('Practice','copy')],text='yo typoe the practise thing',
             good=lambda w,o:w['windows'][0]['name'].strip()==LINE and o in ('verified','observed')),
         delegate=dict(files=[],windows=[('New thread','agent')],
-            text='start a new thread with astra 6.3 low umm how about uh well apparently my emails are too long uhh have it go through my sent ones and like research how to be shorter and tell it to be autonomous if that makes sense',
+            text='start a new thread with astra 6.3 low umm how about uh well apparently my emails are too long uhh have it go through my sent ones and like research how to be shorter and tell it to be autonomous if that makes sense',agree=True,
+            # Sending is asked about once, whatever is sent.
             good=lambda w,o:w['windows'][0]['kind']=='running' and (w.get('model'),w.get('effort'))==('Astra 6.3','Low') and not re.search(r'\bu+[mh]+\b',w['windows'][0]['name'].lower())
-                and all(k in w['windows'][0]['name'].lower() for k in ('email','research','autonom')) and not w['prompts'] and o in ('verified','observed')),
+                and all(k in w['windows'][0]['name'].lower() for k in ('email','research','autonom')) and len(w['prompts'])==1 and 'Send' in w['prompts'][0] and o in ('verified','observed')),
         change=dict(files=['Harbour','Meadow'],windows=[('Game','steps'),('Index','index')],text='play this through for me',steer='no leave that, open harbour',
             good=lambda w,o:titles(w)[0]=='Harbour' and o in ('verified','observed')),
         # The person does it, step by step, and Flick never touches anything.
@@ -357,7 +365,7 @@ def run(root,rounds,chosen):
                     world=json.loads((work/'world').read_text());world['prompts']=prompts;world['guided']=guided;world['mac']=json.loads((work/'macnow').read_text()) if (work/'macnow').exists() else {};world['highlight']=highlight;prompts=[]
                     good=bool(case['good'](world,event.get('outcome'),*([event['done']] if case.get('honest') else [])));passed+=good
                     print(('PASS' if good else 'FAIL'),name,f'{time.time()-began:.1f}s',event.get('outcome'),f'first {first or 0:.1f}s',' '.join(f'{k}={v}' for k,v in (event.get('usage') or {}).items()),'|',event['done'][:150],flush=True)
-                    if not good or os.environ.get('VERBOSE'):print('     prompts:',world['prompts'],'left:',[w['title'] for w in world['windows']],world['files'],'calls:',json.dumps(world['calls'])[:500],flush=True)
+                    if not good or os.environ.get('VERBOSE'):print('     prompts:',world['prompts'],'left:',[w['title'] for w in world['windows']],world['files'],'calls:',json.dumps(world['calls'])[:int(os.environ.get('CALLS',500))],flush=True)
                 if event.get('ready') or 'done' in event:
                     step+=1
                     if step==len(plan):break

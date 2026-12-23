@@ -353,7 +353,16 @@ def foreign(words):
     return len(words.split())>3 and len(ENGLISH.findall(words))<=len(words.split())//8
 # What is left for them to do, in words.
 STEPS=re.compile(r"(?i)\b(?:click|press|tap|choose|select|pick|type|enter|fill in|drag|scroll)\b")
-def wants_showing(words):return bool(SHOW.search(words)) and not HAND.search(words)
+# "Research how to be shorter" and "write down how to get there" are work to do. The words ask for the thing, not for a lesson.
+WORK=(r"(?:research|search|google|look|find|start|write|draft|send|email|message|text|tell|ask|remind|make|create|add|save|put|type|summari[sz]e|print|book|schedule|have|get)")
+ERRAND=re.compile(r"(?i)^\W*(?:(?:please|hey|ok|okay|um+|uh+|so|now|and|then|also|like|just|can you|could you|i want you to|i need you to)\W+)*"+WORK+r"\b(?!\s+me\b)|"
+                  r"\b(?:and|then|also|like|please|to)\s+(?:research|search|google|look up|write|draft|send|ask|tell|remind|summari[sz]e)\b(?!\s+me\b)[^.;?!]*$")
+def wants_showing(words):
+    if HAND.search(words):return False
+    for m in SHOW.finditer(words):
+        if re.match(r"(?i)show|teach|walk|guide|help",m[0]):return True
+        if not ERRAND.search(re.split(r"[.,;:?!…\n]",words[:m.start()])[-1]):return True
+    return False
 
 def wants_answer(words):
     # Spoken requests often arrive as "Can you …?" or "You know what? Just …".
