@@ -70,10 +70,14 @@ if [[ -n $run ]]; then
 windows-$arch $windows v$version $(shasum -a 256 $exe | cut -d' ' -f1) Flick-Windows-$arch.exe"
   done
 else
-  print "No finished Windows check for this commit, so the Windows line keeps the version it has."
+  print "No finished Windows check for this commit, so the Windows line keeps the version it has.
+To include Windows, stop here, run \"gh workflow run Windows\", wait for it to pass and start again."
+  read -q "?Go on with only the Mac? (y/n) " || { print; exit 1 }; print
 fi
 gh release create "v$version" $files --title "Flick $version" --notes "Install or update with the line in the README."
 # Last, so the install lines never name something that isn't there yet.
 rows "$new" >dist/latest.txt; cp dist/latest.txt latest.txt
-git commit -qm "Release Flick $version" latest.txt; git push -q origin main
+# The Windows download for people who would rather not paste a line.
+[[ $new != *windows-x64* ]] || sed -i '' -E "s#releases/download/[^/]+/Flick-Windows-x64.exe#releases/download/v$version/Flick-Windows-x64.exe#" Windows/README.md
+git commit -qm "Release Flick $version" latest.txt Windows/README.md; git push -q origin main
 print "Flick $version is out. Both install lines fetch it now."
