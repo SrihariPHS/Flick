@@ -52,7 +52,7 @@ class TransportTests(unittest.TestCase):
                 file.write_text('#!'+sys.executable+'\n'+body)
                 file.chmod(0o700)
             with subprocess.Popen([sys.executable,'bridge.py'],cwd=tmp,start_new_session=True,
-                                  env=dict(PATH=tmp,HOME=tmp),stdin=subprocess.PIPE,
+                                  env=dict(PATH=tmp,TMPDIR=tmp,HOME=tmp),stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE,bufsize=0) as proc:
                 def send(**request):
                     proc.stdin.write((json.dumps(request)+'\n').encode())

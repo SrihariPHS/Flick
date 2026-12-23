@@ -56,7 +56,7 @@ def run():
                             ('Foreground','#!/bin/sh\necho 1/2\n')]:
             (work/file).write_text(source)
             (work/file).chmod(0o700)
-        env=dict(os.environ,PATH=str(work)+os.pathsep+os.environ['PATH'])
+        env=dict(os.environ,TMPDIR=str(work),PATH=str(work)+os.pathsep+os.environ['PATH'])
         assert shutil.which('cu',path=env['PATH'])==str(work/'cu')
         p=subprocess.Popen([sys.executable,str(work/'bridge.py')],cwd=work,env=env,start_new_session=True,
                            stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)

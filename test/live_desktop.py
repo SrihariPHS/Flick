@@ -318,7 +318,7 @@ def run(root,rounds,chosen):
         for file,source in [('cu','#!'+sys.executable+'\n'+Path(__file__).read_text()),
                             ('Foreground','#!'+sys.executable+HELPER)]:
             (work/file).write_text(source);(work/file).chmod(0o700)
-        env=dict(os.environ,FLICK_DATA=str(work/'data'),FLICK_HOME_FOLDER=str(work),PATH=str(work)+os.pathsep+os.environ['PATH'])
+        env=dict(os.environ,TMPDIR=str(work),FLICK_DATA=str(work/'data'),FLICK_HOME_FOLDER=str(work),PATH=str(work)+os.pathsep+os.environ['PATH'])
         p=subprocess.Popen([sys.executable,str(work/'bridge.py')],cwd=work,env=env,start_new_session=True,
                            stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
         def send(**data):print(json.dumps(data),file=p.stdin,flush=True)

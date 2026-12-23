@@ -65,7 +65,7 @@ class Requests(unittest.TestCase):
             for name,body in {'cu':CONTROLS,'Foreground':'print("1/2")','codex':PROVIDER}.items():
                 path=work/name;path.write_text('#!'+sys.executable+'\n'+body);path.chmod(0o700)
             (work/'script').write_text(json.dumps(dict(lane=lane,verdict=verdict,full=full)))
-            with subprocess.Popen([sys.executable,'bridge.py'],cwd=tmp,env=dict(PATH=tmp,HOME=tmp),start_new_session=True,stdin=-1,stdout=-1,bufsize=0) as p:
+            with subprocess.Popen([sys.executable,'bridge.py'],cwd=tmp,env=dict(PATH=tmp,TMPDIR=tmp,HOME=tmp),start_new_session=True,stdin=-1,stdout=-1,bufsize=0) as p:
                 def send(**data):p.stdin.write((json.dumps(data)+'\n').encode())
                 try:
                     while True:

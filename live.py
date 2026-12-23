@@ -351,6 +351,8 @@ ENGLISH=re.compile(r"(?i)\b(?:the|is|my|it|to|and|of|this|that|i|you|not|won['�
 def foreign(words):
     """Written in another language, as far as a glance can tell. A few words with no small English one among them say nothing."""
     return len(words.split())>3 and len(ENGLISH.findall(words))<=len(words.split())//8
+# What is left for them to do, in words.
+STEPS=re.compile(r"(?i)\b(?:click|press|tap|choose|select|pick|type|enter|fill in|drag|scroll)\b")
 def wants_showing(words):return bool(SHOW.search(words)) and not HAND.search(words)
 
 def wants_answer(words):
@@ -817,6 +819,11 @@ class Live:
             # “Show me” is not answered by describing it. Once, in case nothing on this screen has to do with it.
             self.nudged.add('show')
             return 'continue',self.report('They asked to be shown on the screen, not told. Give those steps with guide, one for each click or field. Say it in words only if this app has nothing to do with it.')
+        last=(value[0] if kind=='done' else value) if kind in ('say','done') else ''
+        if self.teaching and self.guided and not self.ran and last and STEPS.search(last) and 'rest' not in self.nudged:
+            # Half shown and half told leaves them on their own for the second half. Once, since it may be a tip for later.
+            self.nudged.add('rest')
+            return 'continue',self.report('That tells them a step instead of showing it. If any step is left, show each one with guide. If nothing is left, use done without telling them to do more.')
         if kind=='say':
             pending=self.unfinished_report(value)
             if pending:return pending

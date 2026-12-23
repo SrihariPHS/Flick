@@ -40,7 +40,7 @@ class Reconnect(unittest.TestCase):
             fake=Path(folder)/'codex'
             fake.write_text(CODEX%(sys.executable,drops,error,list(agent.TURN['properties'])));fake.chmod(0o755)
             child=subprocess.Popen([sys.executable,str(ROOT/'bridge.py')],stdin=-1,stdout=-1,text=True,cwd=folder,start_new_session=True,
-                                   env=dict(os.environ,PATH=folder+':/usr/bin:/bin'))
+                                   env=dict(os.environ,TMPDIR=folder,PATH=folder+':/usr/bin:/bin'))
             try:
                 seen=[]
                 for line in child.stdout:
