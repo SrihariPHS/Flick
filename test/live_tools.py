@@ -74,6 +74,8 @@ def try_one(table,name):
             if built.exists():shutil.copy(built,work/tool)
         for file,source in (('cu','#!'+sys.executable+'\n'+Path(live_desktop.__file__).read_text()),('Foreground','#!'+sys.executable+live_desktop.HELPER)):
             (work/file).write_text(source);(work/file).chmod(0o700)
+        # Mend looks at the real Mac here, but nothing may come to the front of someone's screen.
+        (work/'open').write_text('#!/bin/sh\necho "$@" >> '+str(work/'opened')+'\n');(work/'open').chmod(0o700)
         world=dict(next=0,files=['Harbour'],windows=[],calls=[]);world['windows']=[live_desktop.window(world,'Index','index')];(work/'world').write_text(json.dumps(world))
         env=dict(os.environ,TMPDIR=str(work),PATH=str(work)+os.pathsep+os.environ['PATH'],FLICK_HOME_FOLDER=str(home),FLICK_DATA=str(home/'.data'),FLICK_TRASH=str(home/'.Trash'),FLICK_NO_INDEX='1',FLICK_DEBUG='1',FLICK_PLAIN='1')
         p=subprocess.Popen([sys.executable,str(work/'bridge.py')],cwd=work,env=env,start_new_session=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
