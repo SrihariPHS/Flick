@@ -90,7 +90,7 @@ extension Agent {
     func park(){
         guard !parked else{return}
         parked=true;inline=false;pillKey=false;showSteps=false
-        Markup.shared.fold(for:self)
+        Markup.shared.fold(for:self);Coach.shared.fold(for:self)
         guard conversation else{return}
         hushed = !muted
         if muted {disconnectMic()} else {toggleMute()}
@@ -99,7 +99,7 @@ extension Agent {
     func unpark(){
         guard parked else{return}
         parked=false;unread=false
-        Markup.shared.unfold(for:self)
+        Markup.shared.unfold(for:self);Coach.shared.unfold(for:self)
         guard conversation else{hushed=false;return}
         if hushed {hushed=false;if muted {toggleMute()}}
         else if voiceUnmute {startListening()}

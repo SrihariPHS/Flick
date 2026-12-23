@@ -10,7 +10,7 @@ from collections import Counter, deque
 from foreground import portion
 import outcomes
 
-VERBS='app open click double right drag when set type key menu row scroll wait look see mark say done gone ask hard skip'.split()
+VERBS='app open click double right drag when set type key menu row scroll wait look see mark guide say done gone ask hard skip'.split()
 SHAPE=dict(type='object',additionalProperties=False,required=['do'],properties=dict(do=dict(type='array',items=dict(
     type='object',additionalProperties=False,required=['verb','on','text'],
     properties=dict(verb=dict(type='string',enum=VERBS),on=dict(type='string'),text=dict(type='string'))))))
@@ -40,6 +40,7 @@ wait    text: milliseconds, only when something must load
 look    stop for a fresh read. text: another app to read, or ""
 see     stop for a picture, only when a read lacks what you need
 mark    on: a control ID, or a box in the last picture as "p x,y,width,height" from its top left. text: "Short name: one plain sentence on what it is, why it matters or what to do here", up to 200 characters. Draws a numbered note over that spot and touches nothing. The user hovers or clicks the number to read it, and it stays with that thing as the page moves. Notes are numbered in the order you write them. To say more about a note already on screen use on "#3" with a fuller text, up to 400 characters
+guide   on: a control ID, a menu path such as "File > Export as PDF…", or the exact name of something an earlier guide step brings up. text: "Click Insert: charts are in here", under 120 characters, starting with what to do. The PERSON does this step. Flick points at it and touches nothing. Write every step you are sure of in order, one for each click or field, then stop: Flick waits while they do them, then gives you a fresh read
 say     on: for visual guidance, the exact control ID to highlight without clicking it. text: the answer to a question they asked. Never to describe the screen unasked, or to ask what they want
 done    the request is finished. text: the short result. on: exact words the screen will NEWLY show because it worked, such as a new title, value or status. Name that evidence even after a fresh read. Use "" only if no textual proof exists
 gone    same as done, when the proof is that something disappears. on: its exact title or label
@@ -61,6 +62,8 @@ Examples
 {"do":[{"verb":"say","on":"","text":"15% of 80 is 12."}]}
 "what does all this do", with e4 PopUpButton "Shutter", e5 Slider "Exposure" in front:
 {"do":[{"verb":"mark","on":"e4","text":"Shutter: how long light gets in. Faster freezes movement."},{"verb":"mark","on":"e5","text":"Exposure: overall brightness. Lower it if bright areas lose detail."},{"verb":"say","on":"","text":"Shutter (1) freezes or blurs movement. Exposure (2) makes the whole picture brighter or darker."}]}
+"how do I make this a pdf", with a document in front:
+{"do":[{"verb":"guide","on":"File > Export as PDF…","text":"Click Export as PDF…: this makes a copy anyone can open."},{"verb":"guide","on":"Save","text":"Click Save: it keeps the name and folder shown above."}]}
 "bring up plum", with "Plum" listed under other windows and e6 Button "Open Plum" in front:
 {"do":[{"verb":"menu","on":"","text":"Window > Plum"},{"verb":"look","on":"","text":""}]}
 
@@ -78,7 +81,8 @@ How to work
 - '''+SEARCH+'''
 - Files: a path they give is ready to use. Open it with open, one file after another when there are several. Save a new document with cmd+s and the full path as "Save As:", which picks the folder too. In most Mac apps cmd+shift+s makes a duplicate instead. To add to the end of a document press cmd+down first, and check in the read that each line landed where it belongs.
 - "Overlay", "highlights", "numbers", "annotate" and "mark it up" mean these notes drawn by Flick with mark. They never mean a layer, view or mode inside the app, and an app's own overlay is not an answer to them. Asked for them with no subject, mark the main parts of what is in front.
-- Asked to explain, label, compare, point out, find mistakes in, or show how to do something with what is in front: mark each thing it is about, up to 8 of them, most useful or first step first, then say the answer and refer to the notes by number. When it is a picture, chart, game or anything the read does not name, use see first and mark with tight boxes from that picture, each on the exact feature it names and never two on one spot. For "how do I", mark only controls that are visible now and leave the doing to them. Never mark when they asked you to do it, and never for a question that has nothing to do with the screen.
+- Asked how to do something, where something is to be changed, or to be shown or taught ("how do I", "show me how", "where do I", "walk me through"): guide them, one plain step at a time, and never do it for them. Open the app or settings page first with app if it is not in front. Explain a word they may not know inside the step that uses it. Asked to do it instead, at any point ("just do the rest", "you do it"), carry out what is left yourself with the ordinary commands. A question you can answer without the screen gets a short say.
+- Asked to explain, label, compare, point out or find mistakes in what is in front: mark each thing it is about, up to 8 of them, most useful or first step first, then say the answer and refer to the notes by number. When it is a picture, chart, game or anything the read does not name, use see first and mark with tight boxes from that picture, each on the exact feature it names and never two on one spot. Never mark when they asked you to do it, and never for a question that has nothing to do with the screen.
 - In Finder, set on a file's or folder's name renames it. A new folder is cmd+shift+n, then type its name and press return.
 - A calculator or number pad takes typing: click its clear button once, then send the whole sum in one type command such as 12.5*48= instead of clicking digits.
 - Act on the supplied read straight away. Look only after something changed that you need to see.
@@ -126,6 +130,9 @@ def command(item):
     on=on.strip()
     if verb not in VERBS:return None
     if verb in ('look','see','hard','say','ask','skip'):return verb,text.strip()
+    if verb=='guide':
+        text=' '.join(text.split())[:220]
+        return ('guide',(on[:200],text)) if on and text else None
     if verb=='mark':
         box=re.fullmatch(r'(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)',on)
         if box and any(len(n)>16 for n in box.groups()):return None
@@ -316,6 +323,9 @@ class Live:
         self.guide=None
         self.marks=deque()      # notes to draw over the screen, not yet drawn
         self.marked=0
+        self.guides=[]          # steps for the person to do, not yet shown
+        self.coach=None         # shows them one at a time and waits
+        self.guided=False       # they have done at least one
         self.scenes=[]
         self.waiting=False
         self.next_check=0
@@ -466,7 +476,7 @@ class Live:
         return '\n'.join(notes)
 
     def begin(self):
-        self.guide=None
+        self.guide=None;self.guides=[]
         self.plan_view=self.view
         self.snapshot_at=None
         self.labels_changed=False
@@ -526,6 +536,11 @@ class Live:
             # Notes are drawn as they are written. They are never steps, so they can't hold one up.
             if self.marked<12:self.marks.append(found[1]);self.marked+=1
             return
+        if found and found[0]=='guide':
+            if len(self.guides)<8:self.guides.append(found[1])
+            return
+        # What comes after the steps was written before anyone did them.
+        if self.guides:return
         if found and found[0]=='done' and self.marked and not self.acted and not self.lines and not self.ran:found=('say',found[1][0] or 'Marked on your screen.')
         if found and found[0]=='say' and isinstance(item.get('on'),str) and TARGET.fullmatch(item['on']):
             self.guide=item['on']
@@ -696,7 +711,7 @@ class Live:
         if kind=='say':
             pending=self.unfinished_report(value)
             if pending:return pending
-            if (self.guide or self.marked or self.searched and not self.makes) and not self.acted and value:
+            if (self.guide or self.marked or self.guided or self.searched and not self.makes) and not self.acted and value:
                 return 'finish',dict(outcome='answer',done=value)
             # Words after acting are a reply, never proof that the work is done.
             if self.return_requested and self.navigation_origin and self.acted and 'navigation' not in self.nudged:
@@ -720,6 +735,8 @@ class Live:
         if kind=='done':
             said,proof=value
             said=said or 'Done.'
+            # They did it themselves and watched it happen. Flick has nothing of its own to prove.
+            if self.guided and not self.ran:return 'finish',dict(outcome='answer',done=said)
             if self.copied:
                 self.copied=False
                 return 'continue',self.report('That opened a second copy of something already open. Close this new one, then bring the first forward with menu Window > Title.')

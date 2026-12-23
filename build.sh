@@ -15,7 +15,7 @@ target=(-target arm64-apple-macos$macos)
 sign=$(security find-identity -p codesigning ${FLICK_KEYCHAIN:-} 2>/dev/null | awk '/"Flick Local Signing"/{print $2; exit}')
 chain=(); if [[ -n ${FLICK_KEYCHAIN:-} ]]; then chain=(--keychain "$FLICK_KEYCHAIN"); fi
 sign=${FLICK_SIGN:-${sign:--}}
-swiftc -O -whole-module-optimization -j 3 -swift-version 5 $target Flick.swift Companion.swift Quick.swift Ink.swift OutputVolume.swift Voice.swift Notch.swift Activity.swift Pill.swift Flicks.swift Markup.swift Follow.swift Settings.swift Context.swift Calls.swift Setup.swift Guide.swift Welcome.swift Recall.swift Parakeet.swift Speaker.swift CallHealth.swift ThirdParty/Freefall/*.swift "${flags[@]}" -o "$dest/MacOS/Flick"
+swiftc -O -whole-module-optimization -j 3 -swift-version 5 $target Flick.swift Companion.swift Quick.swift Ink.swift OutputVolume.swift Voice.swift Notch.swift Activity.swift Pill.swift Flicks.swift Markup.swift Coach.swift Follow.swift Settings.swift Context.swift Calls.swift Setup.swift Guide.swift Welcome.swift Recall.swift Parakeet.swift Speaker.swift CallHealth.swift ThirdParty/Freefall/*.swift "${flags[@]}" -o "$dest/MacOS/Flick"
 swiftc -O $target Foreground.swift -o "$dest/Resources/Foreground"
 swiftc -O $target Mend.swift -o "$dest/Resources/Mend"
 swiftc -O -whole-module-optimization -swift-version 5 $target engine/main.swift -o "$dest/Resources/cu"
@@ -35,7 +35,7 @@ rsync -a --delete runtime/build/python/python/ "$dest/Resources/python/"
 cp "$dest/Resources/python/lib/python3.13/LICENSE.txt" "$dest/Resources/Python-LICENSE.txt"
 find "$dest/Resources/python" \( -name '*.so' -o -name python3 \) -type f -print0 | xargs -0 codesign --force --sign "$sign" $chain
 cp Flick.icns "$dest/Resources/"
-cp mend.py escalate.py agent.py live.py claude_lane.py bridge.py outcomes.py ink.py foreground.py "$dest/Resources/"
+cp mend.py escalate.py coach.py agent.py live.py claude_lane.py bridge.py outcomes.py ink.py foreground.py "$dest/Resources/"
 cat > "$dest/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>

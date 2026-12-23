@@ -712,6 +712,22 @@ func parseCombo(_ combo: String) -> (flags: CGEventFlags, key: String) {
     return (flags, keyName)
 }
 
+/// Where the next part of a menu path is, with its depth and how many parts there are. An item only has a real place
+/// while the menu it is in hangs open, so until then this is the part that opens it.
+func menuSpot(_ pid: pid_t, _ path: String) -> String {
+    let parts = path.split(separator: ">").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    // Never the way to an item that isn't there.
+    guard !parts.isEmpty, (try? resolveMenu(pid, parts.joined(separator: ">"))) != nil else { return "" }
+    for n in stride(from: parts.count, through: 1, by: -1) {
+        guard let item = try? resolveMenu(pid, parts.prefix(n).joined(separator: ">")), let f = frame(item), f.width > 1, f.height > 1 else { continue }
+        if n > 1 {
+            guard let opener = try? resolveMenu(pid, parts.prefix(n - 1).joined(separator: ">")), attr(opener, kAXSelectedAttribute) as? Bool == true else { continue }
+        }
+        return "\(Int(f.minX)) \(Int(f.minY)) \(Int(f.width)) \(Int(f.height)) \(n - 1) \(parts.count)"
+    }
+    return ""
+}
+
 /// The app's own menu item for a shortcut (cmd+s -> File > Save), found by walking its menu bar.
 func menuItemFor(_ combo: String, _ pid: pid_t) -> AXUIElement? {
     let (flags, key) = parseCombo(combo)
@@ -2551,6 +2567,10 @@ func call(_ tool: String, _ args: [String: Any]) throws -> String {
             return t.string
         }.joined(separator:" | ")
     case "where":
+        if let path = args["menu"] as? String {
+            guard let app = runningApp(args["app"] as? String ?? "") else { return "" }
+            return menuSpot(app.processIdentifier, path)
+        }
         // The frame of a control from the last read, for showing where a step lands.
         guard let id = args["id"] as? String, let app = runningApp(args["app"] as? String ?? ""),
               case .element(let e)? = latest[app.processIdentifier]?.targets[id], let f = frame(e) else { return "" }
