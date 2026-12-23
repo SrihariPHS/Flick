@@ -771,7 +771,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
     @objc func settingsAction(){openSettings()}
     @objc func quit(){app.terminate(nil)}
     @objc func newChat(){a.reset();show()}
-    @objc func newFlick(){if NotchLink.shared.attached {return};presentActivity();addFlick()}
+    @objc func newFlick(){if NotchLink.shared.attached && NotchLink.shared.version<2 {return};presentActivity();addFlick()}
     @objc func ask(){show()}
     /// ⌘→ opens the pill, moves the keyboard to it, and puts it away once you're in it.
     @objc func toggle(){
