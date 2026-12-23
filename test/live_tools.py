@@ -27,6 +27,10 @@ def fill(home):
 
 def tree(home):return {str(p.relative_to(home)):p.read_bytes() for p in home.rglob('*') if p.is_file() and '.data' not in p.parts and p.name!='.DS_Store'}
 
+INVOICE=[dict(act='click',app='Mail',on='Invoices',role='AXRow'),dict(act='click',app='Mail',on='Plumber, invoice for December',role='AXRow'),dict(act='menu',app='Mail',on='File > Export as PDF…'),
+    dict(act='type',app='Mail',on='Save As',role='AXTextField',value='Plumber December 2026'),dict(act='click',app='Mail',on='Save',role='AXButton')]
+def routines(home):
+    f=home/'.data'/'routines.json';return json.loads(f.read_text()) if f.exists() else []
 def cases():
     def kept(before,after):return sorted(before.values())==sorted(after.values())
     def said(o,*words):return all(re.search(w,o,re.I) for w in words)
@@ -48,6 +52,11 @@ def cases():
         wifi=dict(text='my wifi keeps dropping out, whats going on',good=lambda b,a,o,p:a==b and len(o)>25),
         slow=dict(text='my computer is really slow',good=lambda b,a,o,p:a==b and len(o)>25),
         storage=dict(text='whats taking up all my space',good=lambda b,a,o,p:a==b and said(o,r'\bGB|\bMB')),
+        # Learning by watching. The steps come from the app, as they do after a real demonstration.
+        offer=dict(text='can you learn what im about to show you',good=lambda b,a,o,p:said(o,'watching') and not p,wants=lambda home:(home/'.data'/'watched').exists()),
+        learn=dict(text='do that every friday at 5',agree=True,shown=INVOICE,good=lambda b,a,o,p:a==b and len(p)==1,
+            wants=lambda home:any(r['when']==dict(on='days',days=[4],hour=17,minute=0) and 'Export' in r['request'] and 'Invoices' in r['request'] and 'December' not in r['request'] for r in routines(home))),
+        learnlater=dict(text='That’s how I do it. Learn it.',agree=True,shown=INVOICE,good=lambda b,a,o,p:a==b and len(p)==1,wants=lambda home:[r['when']['on'] for r in routines(home)]==['asked']),
         chat=dict(text='whats 12 percent of 250',good=lambda b,a,o,p:said(o,r'\b30\b')))
 
 def try_one(table,name):
@@ -75,6 +84,9 @@ def try_one(table,name):
             for line in p.stdout:
                 d=json.loads(line)
                 if 'error' in d:said='ERROR '+d['error'];break
+                if 'host' in d:
+                    if d['host'].get('do')=='watch':(home/'.data').mkdir(exist_ok=True);(home/'.data'/'watched').write_text('')
+                    send(hosted=d['host']['id'],result=dict(ok=True,said=''))
                 if d.get('status') and d['status'] not in ('Thinking','Got it'):
                     if first is None and d.get('tool'):first=time.time()-began
                     lines.append(d['status'])
@@ -86,7 +98,7 @@ def try_one(table,name):
                     if not turns:break
                 if 'done' in d or d.get('ready'):
                     turn=turns.pop(0);began=time.time();first=None;prompts=[];lines=[]
-                    send(text=turn[0],utterance=turn[0],voice=False,focus='Folio',direct=True,_full=bool(os.environ.get('FULL')),claude=bool(os.environ.get('FLICK_CLAUDE')),background=False,review=False,context=False,recovery=False,
+                    send(text=turn[0],utterance=turn[0],voice=False,focus='Folio',direct=True,shown=case.get('shown') or [],_full=bool(os.environ.get('FULL')),claude=bool(os.environ.get('FLICK_CLAUDE')),background=False,review=False,context=False,recovery=False,
                          canDraw=False,notes=case.get('notes',''),effort='low',adaptive=True,quiet=False,candidates=[],targetNames=[],points=[],history=history[-1800:],activity={})
             took=time.time()-began
             try:good=bool(case['good'](before,tree(home),said,prompts)) and (not case.get('wants') or bool(case['wants'](home))) and not said.startswith('ERROR')

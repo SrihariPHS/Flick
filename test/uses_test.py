@@ -36,6 +36,7 @@ class Uses(unittest.TestCase):
                         self.assertTrue(select.select([p.stdout],[],[],15)[0],seen[-4:]);e=json.loads(p.stdout.readline());seen.append(e)
                         if e.get('ready'):send(utterance=words,text=words,focus='Sheet',direct=True,voice=False,notes='',history='',**ask)
                         if 'accessID' in e:send(accessID=e['accessID'],allow=allow)
+                        if 'host' in e:send(hosted=e['host']['id'],result=dict(ok=True,said=''))
                         if during and e.get('status')==during[0]:send(**during[1]);during=None
                         if 'done' in e or 'error' in e:break
                     self.files={str(f.relative_to(home)) for f in home.rglob('*.pdf')};self.acts=(work/'acts').read_text();self.turns=len((work/'turns').read_text().splitlines());self.told=(work/'told').read_text();return e,seen

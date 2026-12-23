@@ -55,6 +55,7 @@ class Done:
     text:str            # what the person reads
     facts:str=''        # what else the model may need
     aside:bool=False    # nothing was changed worth reporting, such as a page opened, so the model's own words may stand
+    over:bool=False     # these words are the whole reply: the next move is the person's
 
 @dataclass
 class Ask:
@@ -150,6 +151,7 @@ class Reply:
     undoable:str=''     # what Undo would take back
     changed:bool=False
     aside:bool=False
+    over:bool=False
 
 def call(name,args,job):
     """Run one tool. It never raises: a problem comes back as words."""
@@ -165,7 +167,7 @@ def call(name,args,job):
 
 def settle(value,job,changed):
     if isinstance(value,Ask):return Reply('',ask=value,changed=True)
-    if isinstance(value,Done):return Reply(clip(value.text+('\n'+value.facts if value.facts else '')),done=value.text,aside=value.aside,undoable=job.undoable,changed=changed or bool(job.undoable))
+    if isinstance(value,Done):return Reply(clip(value.text+('\n'+value.facts if value.facts else '')),done=value.text,aside=value.aside,over=value.over,undoable=job.undoable,changed=changed or bool(job.undoable))
     return Reply(clip(value if isinstance(value,str) else json.dumps(value,ensure_ascii=False)),undoable=job.undoable,changed=changed or bool(job.undoable))
 
 def trouble(problem,job):
@@ -235,7 +237,7 @@ class Crew:
 def load():
     """Bring in every ability that is installed. One that is missing or broken never stops the others."""
     import importlib
-    for name in ('files','papers','person','memory','routines','mend','coach','escalate'):
+    for name in ('files','papers','person','memory','routines','mend','coach','escalate','watch'):
         try:importlib.import_module(name)
         except ModuleNotFoundError as gone:
             if gone.name!=name:print(f'{name}: {gone}',file=sys.stderr)

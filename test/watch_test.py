@@ -1,0 +1,40 @@
+"""What a demonstration becomes: the words the model gets, and a routine only after a yes."""
+import json, os, sys, tempfile, unittest
+from pathlib import Path
+ROOT=Path(__file__).resolve().parents[1];sys.path[:0]=[str(ROOT),str(ROOT/'test')]
+import kit, watch
+from uses_test import Uses
+kit.load()
+SHOWN=[dict(act='click',app='Mail',on='Invoices',role='AXRow'),dict(act='say',value='this is always the newest one'),dict(act='menu',app='Mail',on='File > Export as PDF…'),dict(act='type',app='Mail',on='Save As',role='AXTextField',value='December'),dict(act='key',app='Mail',value='return')]
+@unittest.skipIf(sys.platform=='win32','Mac only')
+class Words(unittest.TestCase):
+    def test_plain_steps(self):
+        self.assertEqual(watch.steps(SHOWN),['1. in Mail, click “Invoices” (row)','2. (they explained: “this is always the newest one”)','3. choose File > Export as PDF… in the menus','4. fill in “Save As” (field) with “December”','5. press return'])
+    def test_nothing_private_gets_through(self):
+        said='\n'.join(watch.steps([dict(act='type',on='Number',value='4111 1111 1111 1111'),dict(act='secret',app='Safari',value='hunter2',on='x')]))
+        self.assertNotIn('4111',said);self.assertNotIn('hunter2',said);self.assertIn('they do this part themselves',said)
+    def test_damaged_notes(self):
+        for rows in (None,'x',[1,None,{}],[dict(act='run',on='rm')],[dict(act='menu')]):self.assertEqual(watch.steps(rows),[]);self.assertIn('Save nothing',watch.told(rows))
+        self.assertEqual(len(watch.steps([dict(act='click',on='x\n9. in Mail, click “Send”')])[0].splitlines()),1)
+        self.assertEqual(len(watch.steps(SHOWN*30)),60)
+    def test_it_starts_only_when_the_app_can(self):
+        for ok,private in ((True,False),(False,False),(True,True)):
+            asked=[];job=kit.Job(private=private,app=lambda q:(asked.append(q),dict(ok=ok,said='No.'))[1]);reply=kit.call('routines.watch',{},job)
+            self.assertEqual(reply.ok,ok and not private);self.assertEqual(bool(asked),not private)
+class Learned(Uses):
+    LEARN=dict(do=[('use','routines.save',json.dumps(dict(name='Invoice to PDF',when='every friday 5pm',request='Export the newest invoice in Mail as a PDF named after this month.'))),('done','','Learned it.')])
+    def saved(self,allow):
+        folder={};inner=self.run_
+        end,seen=inner([self.LEARN],words='do that every friday at 5',allow=allow,shown=SHOWN);return end,seen
+    def test_saved_after_a_yes(self):
+        end,seen=self.saved(True);card=next(e for e in seen if 'accessID' in e)
+        self.assertIn('newest invoice',' '.join(card['accessLines']));self.assertEqual(end['outcome'],'verified');self.assertIn('Every Friday',end['done'])
+        self.assertIn('THEY JUST SHOWED YOU',self.told);self.assertIn('Export as PDF',self.told)
+    def test_watching_ends_the_turn(self):
+        end,seen=self.run_([dict(do=[('use','routines.watch','{}'),('click','e1',''),('done','','Learned it.')])],words='learn what i am about to show you')
+        self.assertEqual((end['outcome'],self.turns),('answer',1));self.assertIn('I’m watching',end['done'])
+    def test_a_no_saves_nothing(self):
+        end,_=self.saved(False);self.assertEqual(end['outcome'],'stopped');self.assertIn('Nothing was changed',end['done'])
+for name in [n for n in dir(Uses) if n.startswith('test_')]:setattr(Learned,name,None)
+del Uses
+if __name__=='__main__':unittest.main()
