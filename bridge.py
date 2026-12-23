@@ -515,6 +515,20 @@ def run():
     def live_read(app):
         result=desktop.invoke('state',dict(app=app)) if app else dict(contentItems=[])
         return '\n'.join(i.get('text','') for i in result['contentItems'])
+    def watched(data,view):
+        """The read once the app has caught up. Looking again a moment later is this program's work, not a turn for the model."""
+        still=lambda v:live.state(v)==live.state(lane.plan_view)
+        if data['kind']!='look' or not data['app'] or not view:return view
+        busy=live.loading(lane.plan_view,view)
+        if not busy and (data['ran'] or data['note'] or not still(view)):return view
+        end=time.monotonic()+(3 if busy else 1.2)
+        emit(status='Waiting for the app',steerable=True)
+        while time.monotonic()<end and not user_pending() and not os.path.exists(flag+'.hold'):
+            time.sleep(.12);fresh=live_read(data['app'])
+            if not fresh:break
+            view=fresh
+            if not (live.loading(lane.plan_view,view) if busy else still(view)):break
+        return view
     def row_hint(app,view):
         if not app or not view or request.get('background') or request.get('review'):return ''
         target=live.missing_row(request.get('utterance') or request['text'],view)
@@ -547,7 +561,7 @@ def run():
             for item in result['contentItems']:
                 if item['type']=='inputImage':inputs.append(dict(type='image',url=item['imageUrl']))
                 else:lines.append(lane.picture(item['text']))
-        view=snapshot or live_read(app)
+        view=watched(data,snapshot or live_read(app))
         if view:lane.view=view;lane.app=lane.app or app
         if lane.last==dict(app=app) and not lane.risky and not lane.halt:
             tabs=live.tab_answer(request.get('utterance') or request['text'],app,view)

@@ -1024,8 +1024,11 @@ func mouseClick(_ point: CGPoint, _ app: NSRunningApplication, element: AXUIElem
         }
         return false
     }
-    clickAt(point, pid, count: count, right: right)
-    if reacted() { return }
+    // A spot in a picture, video or game shows no reaction in the text, and would be pressed again below. In front it gets one real click.
+    if element != nil || !isFront(pid) || topWindowOwner(at: point) != pid {
+        clickAt(point, pid, count: count, right: right)
+        if reacted() { return }
+    }
     // In front (the agent asked with {focus:true}): a real click, once the app's window is on top there.
     if isFront(pid) {
         let w = element.flatMap { attr($0, kAXWindowAttribute) }.map { $0 as! AXUIElement } ?? userWindow(AXUIElementCreateApplication(pid))

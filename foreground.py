@@ -372,6 +372,8 @@ def dispatch(request, call, background=False, windows=None, held=lambda:False, n
         if failed(reply):return reply
         return current(request,call,app,windows) or blocked(request,1)
     total=len(steps);strokes=0;i=0;menu=[];notes=[];pictures=[]
+    # Drawing along a path is the first engine's. From one spot to another is an ordinary drag.
+    path=lambda step:isinstance(step.get('drag'),list) and any(isinstance(p,list) for p in step['drag'])
     while i<total:
         if i and guard(app,'now')!=token:
             return current(request,look,app,windows,f'{i} of {total} steps ran, then the window changed. '
@@ -379,10 +381,10 @@ def dispatch(request, call, background=False, windows=None, held=lambda:False, n
         if i and held():
             return current(request,look,app,windows,f'{i} of {total} steps ran, then the user started speaking. '
                            'The rest did not run yet.') or blocked(request,i)
-        if new and not isinstance(steps[i].get('drag'),list):
+        if new and not path(steps[i]):
             # Everything up to the next stroke, or up to a step that may close this window, in one go.
             j=i+1
-            while j<total and not isinstance(steps[j].get('drag'),list) and not cu3.closes(steps[j-1]):j+=1
+            while j<total and not path(steps[j]) and not cu3.closes(steps[j-1]):j+=1
             did=new.act(app,steps[i:j],(request['params'].get('_meta') or {}).get('flick',{}).get('yes') if total==1 else None)
             notes.append(did['notes']);menu=did['menu'];pictures=did['pictures']
             if did['kind']!='done':

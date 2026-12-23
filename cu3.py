@@ -44,6 +44,8 @@ def translate(text,data=None):
             else:out.append('# window "" has a sheet open (answer it first; the window is hidden until it closes)')
             continue
         if line=='# open menu':line=OPEN
+        # Places in a picture that was not taken. Said here, they are taken for places on the screen.
+        if line.startswith('# part of this window has no elements'):line=re.sub(r' within \[[^\]]*\] to \[[^\]]*\]','',line)
         if line.startswith('# columns: '):line+=' (name a row by its first column only, also one that is not listed)'
         if re.match(r'^(?:[+~] )?# window "',line):window=len(out)
         out.append(outward(line))
@@ -124,7 +126,7 @@ def everywhere():
     return os.environ.get('FLICK_CU3')!='behind'
 
 class Engine:
-    """One private copy of the engine for this Flick, started by the first piece of background work."""
+    """One private copy of the engine for this Flick, started along with it."""
     def __init__(self,program,trusted=lambda:True):
         self.program=program;self.trusted=trusted;self.child=self.link=self.lines=None;self.number=0;self.broken=False
         self.folder=None;self.sending=threading.Lock();self.opener=None;self.shown={};self.starting=threading.RLock()

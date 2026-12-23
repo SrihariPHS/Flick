@@ -2,7 +2,7 @@
 
 Brings a small test app to the front and uses the model you are signed in to. Usage:
 python3 test/live_controls.py [source folder] [rounds] [case ...]     BACKGROUND=1 keeps the app behind yours
-That uses cu-core 3. FLICK_CU3=0 as well is Flick's own engine, to compare
+FLICK_CU3=0 is Flick's own engine, to compare. FLICK_CU3=behind is that one in front only
 """
 import json, os, shutil, signal, subprocess, sys, tempfile, time
 from pathlib import Path

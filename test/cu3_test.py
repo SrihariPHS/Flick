@@ -20,6 +20,7 @@ class Words(unittest.TestCase):
                             ('~ e7 TextField "Name" = "Ada"','~ e70007 TextField "Name" = "Ada"'),
                             ('- Text "old"','- StaticText = "old"'),
                             ('e12 Row[r3] "a | b" *selected','e70012 Row[r3] "a | b" *selected'),
+                            ('# part of this window has no elements (a canvas or picture?) within [334,0] to [668,276]: a screenshot shows it','# part of this window has no elements (a canvas or picture?): a screenshot shows it'),
                             ('# columns: c1 Name','# columns: c1 Name (name a row by its first column only, also one that is not listed)')):self.assertEqual(cu3.translate(theirs),ours)
     def test_a_text_that_looks_like_a_mark_is_only_text(self):
         view=cu3.translate('# window "A"\ne1 TextArea "Body" = "x *focused # sheet"\ne2 TextField "Name" *focused',dict(focused='e2',elements=[]))

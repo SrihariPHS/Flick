@@ -121,6 +121,30 @@ class PushbackTests(unittest.TestCase):
             self.assertEqual(l.judge()[0],want,words)
             l.begin();l.accept(dict(verb='say',on='',text='Hello.'));l.writing=False;self.assertEqual(l.judge()[0],'finish')
 
+class LoadingTests(unittest.TestCase):
+    def test_only_what_just_started_loading(self):
+        view=lambda *l:'\n'.join(('# window "Shop"',*l));before=view('e1 StaticText = "Idle"','e2 Button "Load"')
+        for line in ('e1 StaticText = "Loading"','e70001 StaticText = "Loading data…"','e1 StaticText "Status" = "Please wait..."','e1 Heading "Fetching results…"','e9 ProgressIndicator','e9 BusyIndicator "x"'):
+            now=view(line,'e2 Button "Load"');self.assertTrue(live.loading(before,now),line);self.assertFalse(live.loading(now,now),line);self.assertFalse(live.loading(now,before),line)
+        for line in ('e1 StaticText = "Loaded 42 records"','e1 Button "Saving…"','e1 StaticText = "Opening hours"','e1 StaticText = "The loading dock"','e1 TextField "Notes" = "Loading"','e1 StaticText = "King"'):
+            self.assertFalse(live.loading(before,view(line)),line)
+        self.assertFalse(live.loading(view('e1 StaticText = "Loading 3"'),view('e4 StaticText = "Loading 7"')))
+
+class ToldTests(unittest.TestCase):
+    """What they asked to be told has to be read, never guessed along with the click that brings it up."""
+    def run_one(self,words,after):
+        before='# window "Shop"\ne1 StaticText = "Idle"\ne2 Button "Load Data"';l=live.Live('Shop',before,False,live.wants_answer(words));l.spoken=[words];l.begin()
+        l.feed('{"do":[{"verb":"click","on":"e2","text":""},{"verb":"done","on":"","text":"There are 2,000 records."}]}');l.finish()
+        tool,args=l.next();l.record(tool,args,True,after);self.assertIsNone(l.next());return l.judge(),l
+    def test_a_result_that_is_still_loading(self):
+        for words in ('Load the data and tell me how many records there are.','load the data'):
+            (verdict,data),_=self.run_one(words,'# window "Shop"\ne1 StaticText = "Loading"\ne2 Button "Load Data"');self.assertEqual(verdict,'continue',words);self.assertIn('still loading',data['note'])
+    def test_an_answer_written_before_the_read(self):
+        after='# window "Shop"\ne1 StaticText = "Found 42 records"\ne2 Button "Load Data"'
+        (verdict,data),l=self.run_one('Load the data and tell me how many records there are.',after);self.assertEqual(verdict,'continue');self.assertIn('Answer again',data['note'])
+        l.begin();l.feed('{"do":[{"verb":"done","on":"42 records","text":"There are 42 records."}]}');l.finish();self.assertEqual(l.judge()[1]['done'],'There are 42 records.')
+        self.assertEqual(self.run_one('load the data',after)[0][0],'finish')
+
 class MarkTests(unittest.TestCase):
     """Notes drawn over the screen."""
     def lane(self,words='what does this do'):
@@ -137,6 +161,12 @@ class MarkTests(unittest.TestCase):
                 l=self.lane(words)
                 l.feed('{"do":[{"verb":"mark","on":"e4","text":"Brightness"},{"verb":"%s","on":"","text":"It brightens (1)."}]}'%end);l.finish()
                 self.assertEqual(l.judge(),('finish',dict(outcome='answer',done='It brightens (1).')),(words,end))
+    def test_a_spot_without_a_picture_takes_one(self):
+        l=self.lane('archive the thing in the canvas')
+        l.feed('{"do":[{"verb":"set","on":"e4","text":"5"},{"verb":"right","on":"p 500,140","text":""},{"verb":"click","on":"Archive","text":""}]}');l.finish()
+        self.assertEqual(l.next(),('act',dict(app='Photos',steps=[dict(set='e4',value='5')])));self.assertIsNone(l.next());self.assertEqual(l.end,('see',''))
+        for on,steps in (('p 10,20',[dict(right_click=[120,90])]),('p pages, 2 left',[dict(right_click='p pages, 2 left')])):
+            l=self.lane();l.picture('/tmp/x.png origin=100,50 size=3200x1000');l.feed('{"do":[{"verb":"right","on":"%s","text":""}]}'%on);self.assertEqual(l.next()[1]['steps'],steps)
     def test_boxes_come_from_the_picture(self):
         l=self.lane();l.picture('/tmp/x.png origin=100,50 size=3200x1000')
         self.assertEqual(l.box('p 10,20,30,40'),'120,90,60,80')
