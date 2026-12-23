@@ -116,7 +116,8 @@ final class Clockwork:ObservableObject {
     }
     private func take(_ found:[String:Any]){
         loaded=true
-        guard found["error"]==nil else{return}
+        // Try again later rather than let a routine go quiet for good.
+        guard found["error"]==nil else{DispatchQueue.main.asyncAfter(deadline:.now()+300){[weak self] in self?.wake()};return}
         stamp=(try? FileManager.default.attributesOfItem(atPath:Self.file.path))?[.modificationDate] as? Date
         routines=(found["routines"] as? [[String:Any]] ?? []).map{Routine(id:$0["id"] as? String ?? "",name:$0["name"] as? String ?? "",when:$0["when"] as? String ?? "",about:$0["about"] as? String ?? "",last:$0["last"] as? String ?? "",paused:$0["paused"] as? Bool ?? false,trouble:$0["trouble"] as? Bool ?? false)}
         for ran in found["ran"] as? [[String:Any]] ?? [] {
