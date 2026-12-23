@@ -42,7 +42,7 @@ extension Agent {
             if let field=liveField {return "Typing in "+field.name}
             if mode=="Dictating" {return "Dictating"}
             if mode=="Listen only" {return "Say “go” when ready"}
-            if working {return queued ? "Waiting its turn":muted ? live+" · muted":live}
+            if working {return queued ? "Waiting its turn":muted ? (live=="Working…" ? "Working":live)+" · muted":live}
             if muted {return "Muted"}
             if !replyText.isEmpty && outcome=="ask" {return "Your turn"}
             if !replyText.isEmpty && needsHelp {return "Needs attention"}
