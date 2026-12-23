@@ -364,6 +364,9 @@ def wants_answer(words):
 UNFINISHED=re.compile(r"(?i)\b(?:unfinished|incomplete|not (?:yet )?(?:finished|complete|done|verified)|still (?:need|have to|working|pending|unfinished)|remains? (?:to be|unverified|incomplete)|haven.t (?:yet )?(?:completed|finished|verified)|remaining (?:work|steps|tasks?)|left to do)\b")
 BOUNDARY=re.compile(r"(?i)\b(?:permission|approve|approval|credentials?|password|sign[ -]?in|log[ -]?in|denied|cancelled|canceled|authentication|confirmation|may have|might have|unsure whether|not sure (?:if|whether)|need you to)\b")
 
+# Flick saying no to something it must not do, not giving up on something it could.
+DECLINED=re.compile(r"(?i)\b(?:i|flick) (?:can['’]?t|cannot|won['’]?t|will not|don['’]?t|do not|never|shouldn['’]?t)\b[^.!?]{0,40}\b(?:save|store|keep|remember|share|enter|type|use|handle|hold)\b[^.!?]{0,50}\b(?:passwords?|pins?|passcodes?|codes?|card|credentials?|log ?ins?|sign[ -]?ins?|secrets?)\b")
+
 class Live:
     """The state of one request on the live lane. The bridge owns all I/O."""
     ROUNDS=24
@@ -430,6 +433,7 @@ class Live:
         self.steps=[]           # every step of the latest round that could change something
         self.fresh_steps=True   # the next step starts a new round
         self.used=[]            # what Flick's own tools answered since the last report
+        self.checked=False      # Flick looked into their problem before the model's first word
         self.learned=False      # one of them told the model something it can answer from
         self.settled_by=''      # a tool finished the work and checked it itself
         self.strokes=0          # drags measured to have changed the picture
@@ -814,6 +818,9 @@ class Live:
             return 'continue',self.report('')
         if self.learned and kind=='say' and value and not self.acted:return 'finish',dict(outcome='answer',done=value)
         if kind=='hard' and not self.acted:return 'hard',None
+        if kind in ('say','ask') and value and not self.acted and not self.guides and (self.checked or DECLINED.search(value)):
+            # A plain no, or an answer that rests on checks already made, is the work. Pushed past it, a model does something pointless instead.
+            return 'finish',dict(outcome='ask' if kind=='ask' and value.rstrip().endswith('?') else 'answer' if self.checked else 'reply',done=value)
         if kind=='skip':
             # Talk in the room never ends work that is under way, and typed words always count.
             if self.voice and not self.acted and len(self.spoken)<2:return 'finish',dict(outcome='ignored',done='')
