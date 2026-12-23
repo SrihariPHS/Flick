@@ -149,7 +149,8 @@ fn leftovers(include_program: bool) -> Vec<&'static str> {
     if key_exists(UNINSTALL_KEY) {
         left.push("Installed apps entry");
     }
-    if include_program && install_dir().exists() {
+    // An empty folder some other app is still working from isn't Flick any more.
+    if include_program && std::fs::read_dir(install_dir()).is_ok_and(|mut d| d.next().is_some()) {
         left.push("program folder");
     }
     left
@@ -426,33 +427,42 @@ pub fn uninstall(quiet: bool) -> i32 {
     }
     let dir = install_dir();
     let inside = util::exe_path().starts_with(&dir);
-    if dir.exists() && !inside {
-        let _ = std::fs::remove_dir_all(&dir);
+    // A folder can't go while anything is working from it, this copy included.
+    let temp = std::env::temp_dir();
+    let _ = std::env::set_current_dir(&temp);
+    // A running exe can't be deleted, but it can be moved out, so the folder goes now.
+    let aside = temp.join(format!("Flick-removed-{}.exe", std::process::id()));
+    let moved = inside && std::fs::rename(util::exe_path(), &aside).is_ok();
+    if !inside || moved {
+        for _ in 0..20 {
+            if !dir.exists() || std::fs::remove_dir_all(&dir).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
     }
-    let left = leftovers(!inside);
+    let left = leftovers(!inside || moved);
     if !left.is_empty() {
         log(&format!("uninstall left: {}", left.join(", ")));
-        if !quiet {
-            message(&format!("Flick couldn't remove everything. Still there: {}.", left.join(", ")));
-        }
-        return 4;
+    } else if !wipe {
+        log("uninstalled");
     }
-    // A running exe can't delete itself, so a hidden shell removes the folder once this
-    // copy has exited. It runs from the temp folder so it isn't holding the folder open.
-    if dir.exists() {
-        let cmd = format!("/c ping 127.0.0.1 -n 3 >nul & rmdir /s /q \"{}\"", dir.display());
-        let (c, tmp) = (wide(&cmd), wide(&std::env::temp_dir().display().to_string()));
+    if !quiet {
+        message(&if left.is_empty() { "Flick was removed.".into() } else { format!("Flick couldn't remove everything. Still there: {}.", left.join(", ")) });
+    }
+    // Last, because this copy has to be gone first: a hidden shell clears the last of it once this copy has exited. Something scanning the file can hold it for a
+    // while, so it tries more than once.
+    let last = if moved { Some(format!("del /f /q \"{0}\" 2>nul & rmdir \"{1}\" 2>nul & if not exist \"{0}\" if not exist \"{1}\" exit", aside.display(), dir.display())) }
+        else if inside { Some(format!("rmdir /s /q \"{0}\" 2>nul & if not exist \"{0}\" exit", dir.display())) }
+        else { None };
+    if let Some(last) = last {
+        let cmd = format!("/c for /l %i in (1,1,15) do @(ping 127.0.0.1 -n 2 >nul & {last})");
+        let (c, tmp) = (wide(&cmd), wide(&temp.display().to_string()));
         unsafe {
             ShellExecuteW(None, w!("open"), w!("cmd.exe"), pcw(&c), pcw(&tmp), SW_HIDE);
         }
     }
-    if !wipe {
-        log("uninstalled");
-    }
-    if !quiet {
-        message("Flick was removed.");
-    }
-    0
+    if left.is_empty() { 0 } else { 4 }
 }
 
 pub fn uninstall_from_menu() {

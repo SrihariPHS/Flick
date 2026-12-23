@@ -1069,7 +1069,9 @@ $running = Get-Process Flick -ErrorAction SilentlyContinue
 Check ($null -ne $running) 'Flick is running before uninstall'
 $code = Run-Exe $installed @('--uninstall', '--quiet')
 Check ($code -eq 0) 'uninstaller exits cleanly'
-Check (Wait-Gone $installDir 20) 'uninstall removes the program folder'
+$gone = Wait-Gone $installDir 20
+Check $gone 'uninstall removes the program folder'
+if (-not $gone) { Get-ChildItem $installDir -Force | ForEach-Object { $script:results.Add("INFO still there: $($_.Name) $($_.Length)") } }
 Check (-not (Test-Path $menuLink)) 'uninstall removes the Start menu entry'
 Check (-not (Test-Path $uninstallKey)) 'uninstall removes the Installed apps entry'
 Check (-not (Test-Path $desktopLink)) 'uninstall removes the desktop icon'
@@ -1078,6 +1080,7 @@ Check ($null -eq (RunValue)) 'uninstall removes the start at sign-in'
 Start-Sleep -Seconds 1
 Check ($null -eq (Get-Process Flick -ErrorAction SilentlyContinue)) 'no Flick is left running'
 Check (Test-Path $settingsFile) 'a quiet uninstall keeps settings'
+Check (Wait-Gone (Join-Path ([IO.Path]::GetTempPath()) 'Flick-removed-*.exe') 20) 'uninstall leaves no copy in the temp folder'
 
 $results | Set-Content (Join-Path $Out 'results.txt')
 $results | ForEach-Object { Write-Host $_ }

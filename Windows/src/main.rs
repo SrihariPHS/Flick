@@ -114,6 +114,10 @@ fn main() {
     if !portable && !install::is_installed_copy() {
         std::process::exit(install::install(has("--quiet")));
     }
+    // What Flick opens starts where Flick is. In its own folder, that would keep the folder from being removed.
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        let _ = std::env::set_current_dir(home);
+    }
     // One Flick per user session. A second launch opens the pill of the first.
     unsafe {
         use windows::core::w;
