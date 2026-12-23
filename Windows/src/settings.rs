@@ -26,6 +26,8 @@ pub struct Settings {
     pub memories: Vec<String>,
     pub routines: Vec<crate::shortcuts::Routine>,
     pub welcomed: bool,
+    /// Asked about the microphone while setting up, and chose to type.
+    pub typing_only: bool,
     /// The shortcut on the desktop has been made once.
     #[serde(default)]
     pub desktop_icon: bool,
@@ -54,6 +56,7 @@ impl Default for Settings {
             memories: vec![],
             routines: vec![],
             welcomed: false,
+            typing_only: false,
             desktop_icon: false,
             offline: false,
             room: "normal".into(),

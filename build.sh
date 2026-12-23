@@ -14,7 +14,18 @@ target=(-target arm64-apple-macos$macos)
 # macOS ties Accessibility to the signature. An ad hoc signature changes with every
 # build, so use a "Flick Local Signing" certificate when this Mac has one.
 sign=$(security find-identity -p codesigning ${FLICK_KEYCHAIN:-} 2>/dev/null | awk '/"Flick Local Signing"/{print $2; exit}')
-chain=(); if [[ -n ${FLICK_KEYCHAIN:-} ]]; then chain=(--keychain "$FLICK_KEYCHAIN"); fi
+chain=()
+if [[ -n ${FLICK_KEYCHAIN:-} ]]; then
+  chain=(--keychain "$FLICK_KEYCHAIN")
+  # codesign only finds a key whose keychain is on your search list, whatever --keychain says. It is there while this
+  # runs, and the list goes back to what it was.
+  listed=(${(f)"$(security list-keychains -d user | sed -E 's/^ *"//;s/"$//')"})
+  if [[ -z ${listed[(r)$FLICK_KEYCHAIN]:-} ]]; then
+    security list-keychains -d user -s $listed "$FLICK_KEYCHAIN"
+    trap 'security list-keychains -d user -s $listed' EXIT
+    trap 'exit 130' INT TERM
+  fi
+fi
 sign=${FLICK_SIGN:-${sign:--}}
 # The app and its helpers don’t need each other to compile, so they do it side by side.
 jobs=()

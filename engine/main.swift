@@ -696,6 +696,12 @@ func syncEvents() {
     if postedEvents { Thread.sleep(forTimeInterval: 0.03); postedEvents = false }
 }
 
+/// Text written through accessibility reaches some documents only when the app handles its next event. A document
+/// closed or saved before that loses it without a word, so give the app an event that means nothing.
+func keepText(_ pid: pid_t) {
+    post(NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0)?.cgEvent, pid)
+}
+
 func parseCombo(_ combo: String) -> (flags: CGEventFlags, key: String) {
     var flags: CGEventFlags = []
     var keyName = ""
@@ -835,7 +841,7 @@ func typeText(_ string: String, _ pid: pid_t) throws {
     var settable = DarwinBoolean(false)
     let axOK = textRoles.contains(r)
         && AXUIElementIsAttributeSettable(focused, kAXSelectedTextAttribute as CFString, &settable) == .success && settable.boolValue
-    func axInsert() -> Bool { AXUIElementSetAttributeValue(focused, kAXSelectedTextAttribute as CFString, string as CFString) == .success }
+    func axInsert() -> Bool { AXUIElementSetAttributeValue(focused, kAXSelectedTextAttribute as CFString, string as CFString) == .success && { keepText(pid); return true }() }
     // Text areas (TextEdit, Notes, Mail...) and panels: insert at the caret through accessibility. Instant,
     // any length, background-safe; posted keys don't reach some of them (Notes) in the background.
     if axOK && (!(preferKeyEvents || isFront(pid)) || inPanel(focused)), axInsert() { return }
@@ -1219,7 +1225,7 @@ func replaceText(_ e: AXUIElement, find: String, with: String, _ pid: pid_t) thr
     // Replacing the selection keeps the surrounding formatting; typing is the fallback.
     if AXUIElementSetAttributeValue(e, kAXSelectedTextAttribute as CFString, with as CFString) != .success {
         try typeText(with, pid)
-    }
+    } else { keepText(pid) }
 }
 
 /// Open/save panels run in another process: posted keystrokes never reach them, so they are driven
@@ -1270,7 +1276,7 @@ func savePanelGo(_ field: AXUIElement, _ path: String, _ pid: pid_t) throws {
     let name = (full as NSString).lastPathComponent
     // realpath, not URL.resolvingSymlinksInPath: that strips "/private", and the panel shows /tmp as private > tmp.
     let parent = (full as NSString).deletingLastPathComponent
-    let dir = realpath(parent, nil).map { defer { free($0) }; return String(cString: $0) } ?? parent
+    let dir = realpath(parent, nil).map { found in defer { free(found) }; return String(cString: found) } ?? parent
     var isDir: ObjCBool = false
     guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else { throw CUError("folder \(dir) does not exist") }
     var sheet: AXUIElement? = field
@@ -1825,6 +1831,7 @@ func runStep(_ step: [String: Any], _ app: NSRunningApplication) throws {
         AXUIElementSetAttributeValue(e, kAXFocusedAttribute as CFString, kCFBooleanTrue)  // so a following Return goes here
         let r = AXUIElementSetAttributeValue(e, kAXValueAttribute as CFString, v)
         guard r == .success else { throw CUError("value not settable (\(r.rawValue)); try click + type") }
+        keepText(pid)
         // A search field searches when confirmed, as if Return was pressed. SwiftUI fields only
         // listen for the real key, so send that when it can reach the app; else the AX confirm.
         if (attr(e, kAXSubroleAttribute) as? String) == "AXSearchField" || role(e) == "AXSearchField" {

@@ -390,10 +390,14 @@ struct Picture {
             guard let g=from(k*m.scale) else{return 0}
             let dx=Int((m.x*k).rounded()),dy=Int((m.y*k).rounded()),r=16
             let xs=p.map{Int($0.x*k*m.scale)},ys=p.map{Int($0.y*k*m.scale)}
-            let x0=max(0,-dx,xs.min()!-r),x1=min(g.w,small.w-dx,xs.max()!+r),y0=max(0,-dy,ys.min()!-r),y1=min(g.h,small.h-dy,ys.max()!+r)
+            let left:Int=xs.min()!-r,right:Int=xs.max()!+r,top:Int=ys.min()!-r,bottom:Int=ys.max()!+r
+            let x0:Int=max(0,-dx,left),x1:Int=min(g.w,small.w-dx,right),y0:Int=max(0,-dy,top),y1:Int=min(g.h,small.h-dy,bottom)
             guard x1-x0>=20,y1-y0>=20 else{return 0}
             var a=[Float](),b=[Float]()
-            for y in y0..<y1 {a+=g.v[(y*g.w+x0)..<(y*g.w+x1)];b+=small.v[((y+dy)*small.w+x0+dx)..<((y+dy)*small.w+x1+dx)]}
+            for y in y0..<y1 {
+                let one:Int=y*g.w,two:Int=(y+dy)*small.w+dx
+                a+=g.v[(one+x0)..<(one+x1)];b+=small.v[(two+x0)..<(two+x1)]
+            }
             guard let a=normal(a),let b=normal(b) else{return 0}
             var dot:Float=0;vDSP_dotpr(a,1,b,1,&dot,vDSP_Length(a.count));return dot
         }

@@ -222,8 +222,9 @@ import SwiftUI
     a.operationCount=3;a.lastOperation="Using a menu";a.focus="Safari";a.hadTool=true
     precondition(a.phase=="Checking the result" && a.taskDetail=="Step 3 · Using a menu")
     a.replyText="Earlier result"
-    // The pill says it is working. The steps stay out of it.
-    precondition(a.pillTitle=="Working…" && a.pillNote.isEmpty)
+    // The pill says what is really going on, or that it is working while there is nothing better to say.
+    precondition(a.pillTitle==a.live && a.live=="Working…")
+    a.say("Opening Safari");precondition(a.pillTitle=="Opening Safari");a.clearLine();precondition(a.pillTitle=="Working…")
     a.muted=true;precondition(a.pillTitle=="Working · muted");a.muted=false
     a.waitingForProgress=true;precondition(a.pillTitle=="Working…");a.waitingForProgress=false
     a.busy=false;a.answer="The requested change is still unverified.";a.outcome="partial"

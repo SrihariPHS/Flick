@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   build:
     runs-on: macos-26
@@ -64,6 +68,12 @@ jobs:
           ls test/*_test.py | xargs -n1 basename | xargs -P 3 -I{} sh -c 'python3 -W ignore -m unittest discover -s test -p {} > {}.txt 2>&1 || { echo "FAIL {}"; tail -30 {}.txt; exit 1; }' > python.txt & three=$!
           failed=0; for p in $one $two $three; do wait $p || failed=1; done
           cat setup.txt install.txt python.txt; exit $failed
+      - name: The app itself
+        run: |
+          zsh test/agent-test.sh > agent.txt 2>&1 & one=$!
+          zsh test/row-test.sh > row.txt 2>&1 & two=$!
+          failed=0; for p in $one $two; do wait $p || failed=1; done
+          tail -40 agent.txt row.txt; exit $failed
       - name: Pictures of every step
         run: zsh test/setup-test.sh shots "$PWD/shots"
       - uses: actions/upload-artifact@v4

@@ -114,6 +114,7 @@ def abilities():
 Flick's own tools, for use. `?` marks an optional argument. `*` marks a tool that changes something.
 '''+kit.menu()+'''
 - Choose a tool over driving Finder, Settings or a browser whenever one covers the request, and never for something a tool does not cover.
+- A thing they name is in the app in front first: its lists, tabs, menus and other windows. Files are for when it is not there, or they say file, folder, Downloads and the like.
 - Tools that look things up answer you, so follow them with look and answer from what they say. Ones that don't depend on each other go in the same list and run together.
 - After a `*` tool that finishes the whole request, write done straight away with on "". Flick reports what the tool really did. If more is wanted after it, write that instead.
 - Never ask before a `*` tool. Flick itself shows the user what would happen and asks wherever that is needed, and most changes can be undone.
@@ -335,14 +336,6 @@ FIND=re.compile(r"(?i)\b(?:find out|find (?:me|us) (?:a|an|some|something|somewh
 MAKES=re.compile(r"(?i)(?:\b(?:and|then|also)|[,.;])\s+(?:(?:then|also|just|please|can you|could you)\s+)*(?:put|save|write|type|paste|add|create|make|build|draw|format|fill|edit|update|set|open|send|email|message|book|turn|move)\b|"
                  r"\b(?:in|into|to|as) (?:a|an|my|the|that|this) (?:new )?(?:file|doc|document|note|notes|sheet|spreadsheet|table|presentation|email|message)\b")
 
-# Asked to be shown, so the doing is theirs until they hand it over.
-SHOW=re.compile(r"(?i)\b(?:how (?:do|can|would|should|might) (?:i|we|you)|how to|show me (?:how|the way)|teach me|walk me through|guide me|help me learn|where (?:do|can|would|should) i)\b")
-HAND=re.compile(r"(?i)\b(?:do (?:it|this|that|the rest|everything|them)(?: all)? (?:for me|yourself|instead)|you do (?:it|the rest|that|this)|(?:just|please|can you|could you) (?:do|finish) (?:it|the rest|that|this|everything)|take over|finish it|do the rest)\b")
-ENGLISH=re.compile(r"(?i)\b(?:the|is|my|it|to|and|of|this|that|i|you|not|won['’]?t|can['’]?t|please|open|show|make|fix|what|how|why|on|with|for)\b")
-def foreign(words):
-    """Written in another language, as far as a glance can tell. A few words with no small English one among them say nothing."""
-    return len(words.split())>3 and len(ENGLISH.findall(words))<=len(words.split())//8
-def wants_showing(words):return bool(SHOW.search(words)) and not HAND.search(words)
 FACTS=re.compile(r"(?i)^\W*(?:(?:hey|ok|okay|so|um+|please|can you (?:tell me|check|find out)|do you know|remind me|tell me)\W+)*(?:when|what|whats|how much|how many|who|whos|where|wheres|which)\b.*\b(?:my|our|mums?|dads?)\b")
 def elsewhere(words,view):
     """A question about something of their own that nothing in front mentions, such as when a lease ends."""
@@ -351,6 +344,14 @@ def elsewhere(words,view):
     shown=view.casefold()
     return bool(named) and not any(w.rstrip('s') in shown for w in named)
 PLAIN=set("happened wrong setting settings sound output speaker speakers microphone camera printer bluetooth when what whats much many where wheres which does have with this that from about long next last first time date your mine ours mums dads tell check find know remind please want need going will should could would computer mac laptop phone screen wifi internet doing cursor mouse keyboard volume battery storage space window tab tabs folder downloads".split())
+# Asked to be shown, so the doing is theirs until they hand it over.
+SHOW=re.compile(r"(?i)\b(?:how (?:do|can|would|should|might) (?:i|we|you)|how to|show me (?:how|the way)|teach me|walk me through|guide me|help me learn|where (?:do|can|would|should) i)\b")
+HAND=re.compile(r"(?i)\b(?:do (?:it|this|that|the rest|everything|them)(?: all)? (?:for me|yourself|instead)|you do (?:it|the rest|that|this)|(?:just|please|can you|could you) (?:do|finish) (?:it|the rest|that|this|everything)|take over|finish it|do the rest)\b")
+ENGLISH=re.compile(r"(?i)\b(?:the|is|my|it|to|and|of|this|that|i|you|not|won['’]?t|can['’]?t|please|open|show|make|fix|what|how|why|on|with|for)\b")
+def foreign(words):
+    """Written in another language, as far as a glance can tell. A few words with no small English one among them say nothing."""
+    return len(words.split())>3 and len(ENGLISH.findall(words))<=len(words.split())//8
+def wants_showing(words):return bool(SHOW.search(words)) and not HAND.search(words)
 
 def wants_answer(words):
     # Spoken requests often arrive as "Can you …?" or "You know what? Just …".

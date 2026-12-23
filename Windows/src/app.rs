@@ -60,6 +60,8 @@ pub enum AppEvent {
     Agent(u64,Event),
     /// How fetching what Flick needs is going.
     Helper(crate::helper::Fetch),
+    /// A button in Settings or setup, pressed by a screen reader or another tool for reading the screen.
+    Press(Act),
     Snap(u64),
     Enrolled(bool),
     AgentGone(u64,String),
@@ -389,6 +391,10 @@ fn xy(lp: LPARAM) -> (f32, f32) {
 }
 
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_GETOBJECT {
+        // Asked for at any moment, even while something is being drawn.
+        return crate::reader::answer(hwnd, wp, lp).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
+    }
     let handled = with(|a| a.window(hwnd, msg, wp, lp)).flatten();
     match handled {
         Some(r) => r,
@@ -1019,6 +1025,9 @@ impl App {
             self.open();
             return;
         }
+        if self.needs_microphone() {
+            return self.show_prefs();
+        }
         if !self.st.busy && !self.st.paused {
             self.capture_focus();
         }
@@ -1417,6 +1426,7 @@ impl App {
                 AppEvent::Snap(id) => { if id == self.voice_session && self.st.call && !self.st.muted { crate::extras::highlight(); } }
                 AppEvent::Enrolled(ok) => { self.training = false; self.st.hint = if ok { "Voice filter enabled." } else { "Could not learn your voice. Check the voice pack and microphone, then try again." }.into(); self.refresh(); }
                 AppEvent::Helper(f) => self.helper_event(f),
+                AppEvent::Press(a) => if self.prefs_shown && self.prefs.hits.iter().any(|h| h.enabled && h.act == a) { self.act(a); self.draw_prefs(); },
                 AppEvent::AgentGone(id,m) => {
                     let gone=|a:&mut App|a.lost(m);
                     if id==self.generation {gone(self)}
@@ -1960,6 +1970,7 @@ impl App {
         }
         self.prefs_shown = false;
         self.prefs.shown = false;
+        self.leave_guide();
         self.st.panel = 0;
         if let Some(l) = &self.prefs.layer {
             let _ = l.appear(&self.gfx, &self.theme, false, self.prefs.scale());
@@ -2046,6 +2057,7 @@ impl App {
             hover: self.prefs.hover, pressed: self.prefs.pressed, focus: self.prefs.focused() };
         let measure = Painter { dc: None, dw: &dw, s };
         let stage = self.stage();
+        let words = if self.st.setup { crate::setup::words(&stage) } else { ("Flick settings".into(), String::new()) };
         let first = if self.st.setup { Some(crate::setup::Look { stage: &stage, th: &self.theme, at: self.demo_at(), t: self.st.transition, shortcut: if self.fallback { "Open it any time from your desktop, or with Ctrl+Alt+F" } else { "Open it any time from your desktop, or with Ctrl+Alt+→" },
             claude: self.first_run.claude, hover: self.prefs.hover, pressed: self.prefs.pressed, focus: self.prefs.focused() }) } else { None };
         let paint = |p: &Painter, x: f32, y: f32, hits: &mut Vec<ui::Hit>| match &first {
@@ -2067,6 +2079,7 @@ impl App {
             paint(&p, margin as f32, margin as f32, &mut hits);
         });
         self.prefs.set_hits(hits);
+        crate::reader::show(self.prefs.hwnd, words, &self.prefs.hits, self.prefs.focused());
         if old != (w, h) && self.prefs.shown {
             let r = self.prefs.rect();
             self.prefs.place((r.left + r.right - w) / 2, (r.top + r.bottom - h) / 2, w, h, false);
@@ -2088,7 +2101,7 @@ impl App {
         };
         let size = self.pill.layer.as_ref().map_or((0, 0), |l| (l.w - 2 * l.margin, l.h - 2 * l.margin));
         let v = serde_json::json!({"pill": list(&self.pill, self.pill_visible), "settings": list(&self.prefs, self.prefs_shown), "phase": self.st.phase(), "stage": if self.prefs_shown && self.st.setup { format!("{:?}", self.stage()) } else { String::new() },
-            "title": self.st.pill_title(), "words": self.st.words(), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1,
+            "bar": self.first_run.guide.seen, "title": self.st.pill_title(), "words": self.st.words(), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1,
             "row": self.row_hits(), "flicks": self.kin.len() + 1, "place": self.place + 1, "notes": self.marks.hits(), "note": self.marks.open()});
         let _ = std::fs::write(util::local_dir().join("hits.json"), v.to_string());
     }
@@ -2398,7 +2411,7 @@ impl App {
                     VK_ESCAPE => self.hide_prefs(),
                     _ if vk.0 as u8 == b'W' && key_down(VK_CONTROL) => self.hide_prefs(),
                     VK_TAB => self.prefs.tab(key_down(VK_SHIFT)),
-                    VK_RETURN | VK_SPACE => if let Some(a)=self.prefs.focused(){self.act(a)} else if self.st.setup && vk==VK_RETURN {self.act(if self.st.ready {Act::SetupDone} else {Act::SetupAgent})},
+                    VK_RETURN | VK_SPACE => if let Some(a)=self.prefs.focused(){self.act(a)} else if self.st.setup && vk==VK_RETURN {self.act(Act::SetupAgent)},
                     _ => return None,
                 }
                 self.draw_prefs();
@@ -2612,6 +2625,7 @@ impl App {
             Act::Page(11) => { self.st.library_page+=1;self.animate_panel(None); }
             Act::SetupDone => self.finish_setup(),
             Act::SetupAgent => self.setup_next(),
+            Act::SetupSkip => self.skip_microphone(),
             Act::SetupClaude => {
                 self.st.model = "claude-sonnet".into();
                 self.save_engine();
