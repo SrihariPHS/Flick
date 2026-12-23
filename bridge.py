@@ -410,7 +410,7 @@ def run():
         """The guide has nothing more to show. With a note, the model takes it from here."""
         guide,lane.coach=lane.coach,None
         emit(coachEnd=True)
-        if guide.done:lane.guided=True;lane.acted=True
+        if guide.done:lane.guided=True;lane.acted=True;lane.walked+=len(guide.done)
         if note is None:return
         lane.view=guide.view
         live_report(dict(note=note+(' So far they: '+'; '.join(guide.done)+'.' if guide.done else ''),kind='look',app=lane.app,ran=[]))
@@ -426,7 +426,7 @@ def run():
             # Nothing is being done by Flick now, so another one may use the screen.
             if screen:screen.give()
             emit(coach=dict(box=box,text=text,step=step,kind=kind,app=app),status='Your turn · '+text.partition(':')[0][:60],steerable=True)
-        lane.coach=coach.Coach(lane.guides,lane.view,lambda:live_read(app),where,show);lane.guides=[];lane.last_notice=time.monotonic()
+        lane.coach=coach.Coach(lane.guides,lane.view,lambda:live_read(app),where,show,before=lane.walked);lane.guides=[];lane.last_notice=time.monotonic()
         note=lane.coach.begin()
         if note:coached(note)
     def use(calls):

@@ -19,7 +19,9 @@ for v in [add,name,pass] as [NSView] {w.contentView!.addSubview(v)}
 let more=NSPopUpButton(frame:CGRect(x:180,y:160,width:150,height:32),pullsDown:true);more.addItem(withTitle:"Text size")
 for t in ["Large","Medium","Small"] {let i=NSMenuItem(title:t,action:#selector(Row.size),keyEquivalent:"");i.target=row;more.menu!.addItem(i)}
 now.frame=CGRect(x:20,y:20,width:240,height:20);w.contentView!.addSubview(more);w.contentView!.addSubview(now)
-w.center();w.makeKeyAndOrderFront(nil);app.activate(ignoringOtherApps:true)
+// Off the middle, where macOS puts its own questions.
+if let v=NSScreen.main?.visibleFrame {w.setFrameOrigin(CGPoint(x:v.maxX-620,y:v.minY+70))}
+w.makeKeyAndOrderFront(nil);app.activate(ignoringOtherApps:true)
 DispatchQueue.main.asyncAfter(deadline:.now()+0.8){
     let top=NSScreen.screens[0].frame.maxY
     print("at",[add,name,pass].map{v in let r=w.convertToScreen(v.convert(v.bounds,to:nil));return "\(r.midX) \(top-r.midY)"}.joined(separator:" "));fflush(stdout)

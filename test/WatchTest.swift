@@ -4,10 +4,11 @@ import AppKit
     nonisolated(unsafe) static var failures=0
     static func check(_ ok:Bool,_ name:String,_ detail:String=""){print(ok ? "  ok  ":"FAIL  ",name,ok ? "":detail);if !ok {failures+=1}}
     typealias T=Watch.Thing
-    static func wait(_ s:Double){RunLoop.main.run(until:Date()+s)}
+    /// Waits as an app does. What Flick hears of other apps only arrives while events are being taken.
+    static func wait(_ s:Double){let end=Date()+s;while Date()<end {if let e=NSApp.nextEvent(matching:.any,until:end,inMode:.default,dequeue:true) {NSApp.sendEvent(e)}}}
     /// A real app of its own, real clicks and keys. Nothing is pressed unless that app is what lies under the pointer.
     static func real(_ fixture:String){
-        print("Watching a real app");_=NSApplication.shared;NSApp.setActivationPolicy(.accessory)
+        print("Watching a real app");_=NSApplication.shared;NSApp.setActivationPolicy(.accessory);NSApp.finishLaunching()
         guard AXIsProcessTrusted() else{print("SKIP  no Accessibility here");return}
         let p=Process(),o=Pipe();p.executableURL=URL(fileURLWithPath:fixture);p.standardOutput=o;try! p.run();defer{p.terminate()}
         let n=String(decoding:o.fileHandleForReading.availableData,as:UTF8.self).split(whereSeparator:\.isWhitespace).compactMap{Double($0)}

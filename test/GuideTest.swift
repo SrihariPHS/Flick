@@ -4,13 +4,14 @@ import SwiftUI
 /// and clicks inside the outline. Nothing is clicked unless the app being taught is what lies there.
 ///   test/guide-test.sh "Watch Fixture" "show me how to make the text large" "Text size is Large" [pictures folder]
 @main struct GuideTest {
-    static func wait(_ s:Double){RunLoop.main.run(until:Date()+s)}
+    /// Waits as an app does. What Flick hears of other apps only arrives while events are being taken.
+    static func wait(_ s:Double){let end=Date()+s;while Date()<end {if let e=NSApp.nextEvent(matching:.any,until:end,inMode:.default,dequeue:true) {NSApp.sendEvent(e)}}}
     static func owner(_ at:CGPoint)->pid_t {
         var e:AXUIElement?,pid:pid_t=0;let all=AXUIElementCreateSystemWide()
         if AXUIElementCopyElementAtPosition(all,Float(at.x),Float(at.y),&e) == .success,let e {AXUIElementGetPid(e,&pid)};return pid
     }
     static func main(){
-        setvbuf(stdout,nil,_IOLBF,0);_=NSApplication.shared;NSApp.setActivationPolicy(.accessory)
+        setvbuf(stdout,nil,_IOLBF,0);_=NSApplication.shared;NSApp.setActivationPolicy(.accessory);NSApp.finishLaunching()
         let a=CommandLine.arguments,home=a[1],target=a[2],words=a[3],pictures=a.count>4 ? a[4]:""
         guard AXIsProcessTrusted(),let app=NSWorkspace.shared.runningApplications.first(where:{$0.localizedName==target}) else{print("SKIP  no Accessibility, or \(target) is not open");exit(2)}
         app.activate();wait(1)
@@ -23,11 +24,12 @@ import SwiftUI
         func click(_ box:[Double]){
             let at=CGPoint(x:box[0]+box[2]/2,y:box[1]+box[3]/2)
             guard owner(at)==app.processIdentifier else{ended="STOPPED  something else lies at \(at)";over(3)}
-            if !pictures.isEmpty {let shot=Process();shot.executableURL=URL(fileURLWithPath:"/usr/sbin/screencapture");shot.arguments=["-x",pictures+"/step\(steps).png"];try? shot.run();shot.waitUntilExit()}
-            for k in [CGEventType.mouseMoved,.leftMouseDown,.leftMouseUp] {CGEvent(mouseEventSource:nil,mouseType:k,mouseCursorPosition:at,mouseButton:.left)?.post(tap:.cghidEventTap);wait(0.05)}
+            if !pictures.isEmpty {for w in NSApp.windows {w.sharingType = .readOnly};wait(0.2);let shot=Process();shot.executableURL=URL(fileURLWithPath:"/usr/sbin/screencapture");shot.arguments=["-x",pictures+"/step\(steps).png"];try? shot.run();shot.waitUntilExit()}
+            for k in [CGEventType.mouseMoved,.leftMouseDown,.leftMouseUp] {CGEvent(mouseEventSource:nil,mouseType:k,mouseCursorPosition:at,mouseButton:.left)?.post(tap:.cghidEventTap);if k == .leftMouseDown {usleep(8000)} else {wait(0.05)}}   // a longer press is a hold, and macOS closes the menu when it ends
         }
         func take(_ d:[String:Any]){
-            if d["ready"] != nil,asked<=began || steps==0 {asked=Date();send(["text":words,"utterance":words,"focus":target,"direct":true,"voice":false,"notes":"","history":""])}
+            if d["ready"] != nil,asked<=began || steps==0 {asked=Date();send(["text":words,"utterance":words,"focus":target,"direct":true,"voice":false,"effort":"low","claude":ProcessInfo.processInfo.environment["FLICK_CLAUDE"] != nil,"notes":"","history":""])}
+            if ProcessInfo.processInfo.environment["VERBOSE"] != nil,let t=d["status"] as? String {print(String(format:"  %4.1fs    %@",Date().timeIntervalSince(asked),t))}
             if let id=d["accessID"] {send(["accessID":id,"allow":d["confirm"] as? Bool != true])}
             if let c=d["coach"] as? [String:Any],let box=c["box"] as? [Double] {
                 steps+=1;Coach.shared.show(c,for:agent)

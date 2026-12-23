@@ -26,8 +26,11 @@ STEPS=('e1','Click Insert: charts live here'),('Bar chart','Click Bar chart')
 class Logic(unittest.TestCase):
     def test_the_next_step_needs_no_model(self):
         w=World();c=w.coach(*STEPS);self.assertIsNone(w.note);w.view=MENU
-        self.assertIsNone(c.touched(inside=True));self.assertEqual([s[:3] for s in w.shown],[(1,STEPS[0][1],'click'),(2,'Click Bar chart','click')]);self.assertEqual(w.shown[1][3][0],70)
+        self.assertIsNone(c.touched(inside=True));self.assertEqual([s[:3] for s in w.shown],[(1,STEPS[0][1],'click'),(2,'Click Bar chart','menu')]);self.assertEqual(w.shown[1][3][0],70)
         self.assertIn('every step',c.touched(inside=True));self.assertEqual(c.done,['clicked Insert','clicked Bar chart'])
+    def test_the_count_goes_on_when_the_model_is_asked_again(self):
+        w=World(MENU);c=coach.Coach([('Pie chart','Click Pie chart')],w.view,w.read,w.where,w.show,w.sleep,lambda:w.t,before=2);c.begin()
+        self.assertEqual(w.shown[0][0],3)
     def test_what_comes_up_late_is_waited_for(self):
         w=World();c=w.coach(*STEPS);real=w.read
         def slow():

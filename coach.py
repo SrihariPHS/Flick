@@ -32,7 +32,8 @@ class Coach:
     `show(…)` puts it on screen."""
     SOON=1.6      # how long a menu, sheet or page may take to bring up the next thing
     PATIENCE=900  # nobody has touched anything for this long
-    def __init__(self,steps,view,read,where,show,sleep=time.sleep,clock=time.monotonic):
+    def __init__(self,steps,view,read,where,show,sleep=time.sleep,clock=time.monotonic,before=0):
+        self.before=before      # steps they already did, when the model was asked for more along the way
         self.steps=list(steps);self.read,self.where,self.show,self.sleep,self.clock=read,where,show,sleep,clock
         self.view=view;self.done=[];self.at=0;self.slips=0;self.now=None;self.next_look=0;self.since=clock()
     # Each of these returns None while the person has something to do, or a note for the model.
@@ -63,7 +64,9 @@ class Coach:
         role,label,value=rows(self.view)[key]
         self.now=dict(on=key,text=text,kind='type' if FIELD.search(role) else 'click',role=role,label=label,value=value,view=self.view)
         self.next_look=0;self.display(spot[0],text);return True
-    def display(self,box,text):self.show(box=box,text=text,step=len(self.done)+1,kind=self.now['kind'])
+    def display(self,box,text):
+        # A choice in a menu that a button opened is a click, but the outline still has to lie over that open menu.
+        self.show(box=box,text=text,step=self.before+len(self.done)+1,kind='menu' if self.now.get('role','').startswith('Menu') and self.now['role']!='MenuButton' else self.now['kind'])
     def finish(self,did):
         self.done.append(did);self.at+=1;self.next_look=0
         return self.point()

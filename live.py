@@ -403,6 +403,7 @@ class Live:
         self.aside=False        # the last tool only opened something
         self.foreign=False      # they write in another language
         self.shown=False        # and in so many words: “show me”, not only “how do I”
+        self.walked=0           # steps they have done themselves so far
         self.teaching=False     # they asked to be shown, so nothing is done for them
         self.scenes=[]
         self.waiting=False
