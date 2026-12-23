@@ -153,7 +153,7 @@ class Engine:
                 if not line:raise EOFError
                 reply=json.loads(line)
                 if reply.get('id')==number:break
-        except TimeoutError:
+        except socket.timeout:
             self.close()
             return dict(isError=True,content=[dict(type='text',text='The app took too long to answer, so this may not have finished. Check the current state before continuing.')]),'late'
         except (OSError,EOFError,ValueError):
