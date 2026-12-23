@@ -17,7 +17,7 @@ import ink as drawing
 import foreground
 import coach
 import claude_lane
-import kit
+import kit, person
 import tempfile
 def named(label):
     """A control's name, when it is short, ordinary and nobody's private business."""
@@ -287,7 +287,6 @@ def run():
     request={};using=None;recent=dict(calls=[],how=[])
     def standing():
         """What every request may need to know, in a few words."""
-        import person
         lines=['Now: '+time.strftime('%A %d %B %Y, %H:%M')+'.']
         if person.line():lines.append(person.line())
         if recent['calls']:lines.append('Flick’s tools that worked just before this, exact enough to put in a routine: '+json.dumps(recent['calls'],ensure_ascii=False)[:1500])
@@ -1033,6 +1032,12 @@ def run():
                         lane.put_back(*pending_tool);access=None;pending_tool=None
                         continue
                     labels=[('spot','the user pointed at') if foreground.pressed(s) in (request.get('points') or []) else desktop.seen.get(str(foreground.pressed(s))) for s in pending_tool[1].get('steps') or [] if isinstance(s,dict)] if pending_tool[0]=='act' else []
+                    if request.get('confirming')==person.FILL:
+                        # They agreed to the details, not to anything else in this step.
+                        person.OPEN.add(str(pending_tool[1].get('app') or '').casefold());request['confirming']=None
+                        also=foreground.consequence(pending_tool[1],desktop.seen,desktop.view,request.get('utterance') or request['text'],request.get('authority'))
+                        if also:
+                            request['confirming']=also;emit(accessID=access,confirm=True,actionLabel=also,actionApp=pending_tool[1]['app'],accessMessage=f'{also[:90]} in {pending_tool[1]["app"]}?');continue
                     if request.get('confirming'):
                         request.setdefault('approvedSteps',[]).append((*pending_tool,desktop.view))
                     result=desktop.invoke(*pending_tool)
@@ -1210,6 +1215,7 @@ def run():
         emit(status='Thinking',steerable=False)
         using_claude=q.get('claude',False)
         request=q.copy();steered=False;recovery=agent.Recovery()
+        person.OPEN.clear()
         intent=dict(route='computer',goal=correction[:500],risk='uncertain',basis='none')
         if background and (len(q.get('targetNames') or [])!=1 or not q.get('allowedApps')):
             finish(dict(outcome='ask',done='Name one app for the background task so I can leave your current window alone.'))

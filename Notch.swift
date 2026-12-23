@@ -197,7 +197,7 @@ final class NotchLink {
             "hearing":a.hearing,"listening":a.listening,"preparing":a.preparing,"ready":a.ready,"pending":a.pending,"canSubmit":a.ready && !a.pending && !a.quickRunning && (!a.busy || a.steerable),
             "question":String(a.question.prefix(1000)),"answer":String(a.answer.prefix(20000)),"reply":a.replyText,"caption":a.muted || ((a.busy || a.quickRunning) && !a.hearing) ? a.taskDetail:a.caption,"hint":a.hint,"attachment":a.hasContext ? a.attachmentName:"","pinned":!a.pinned.isEmpty,
             "focus":a.privateMode ? "Private":a.focus,"private":a.privateMode,"draft":a.draft,"draftNumber":draftNumber,"outcome":a.outcome,"unread":a.unread,"queue":a.queue.count,
-            "started":a.started.timeIntervalSince1970,"callStarted":a.callStarted.timeIntervalSince1970,"access":a.accessMessage,"accessKey":a.accessID.map{String(describing:$0)} ?? "",
+            "started":a.started.timeIntervalSince1970,"callStarted":a.callStarted.timeIntervalSince1970,"access":a.accessMessage,"accessLines":a.accessMessage.isEmpty ? []:a.accessLines,"accessKey":a.accessID.map{String(describing:$0)} ?? "",
             "engine":a.engineName,"claude":a.claude,"model":a.claude ? a.claudeModel:a.runningModel,"fast":a.runningFast,"effort":Int(a.effort),
             "room":a.room.rawValue,"onlyNamed":a.onlyNamed,"videoMode":a.videoMode,"voiceUnmute":a.voiceUnmute,"tuck":true,"control":AXIsProcessTrusted()]
         if version>1 {for (k,v) in pill(a) {state[k]=v}}

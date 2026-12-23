@@ -11,6 +11,8 @@ SECRET=re.compile(r'(?i)pass ?(?:word|code|phrase)|\bpin\b|\bcvv?\b|\bcvc\b|secu
 COMMON=dict(name='full name',fullname='full name',first='first name',surname='last name',family='last name',mobile='phone',cell='phone',telephone='phone',phone_number='phone',mobile_number='phone',mail='email',email_address='email',
             home_address='address',street_address='address',dob='date of birth',birthday='date of birth',birth_date='date of birth',zip='postcode',post_code='postcode',zip_code='postcode')
 PLACE=re.compile(r'\{me\.([\w -]{1,40})\}',re.I)
+FILL='Fill in your saved details' # the question before they go into an app
+OPEN=set() # apps they agreed to in this request
 _lock=threading.Lock();_kept=(None,None)
 
 def path():return kit.data('details')

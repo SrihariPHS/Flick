@@ -33,7 +33,7 @@ import AppKit
         while p.isRunning {
             pump(0.05)
             if a.draft=="begin" {a.draft="";a.busy=true;a.status="Working"}
-            if a.draft=="ask" {a.draft="";a.accessMessage="Let Flick use Mail?";a.accessID=7}
+            if a.draft=="ask" {a.draft="";a.accessMessage="Let Flick use Mail?";a.accessLines=["To Sarah"];a.accessID=7}
             if a.draft=="finish" {a.draft="";a.busy=false;a.answer="All tidy.";a.outcome="verified"}
             if a.showSteps && !stepped {stepped=true;a.trail=["Opened Finder","Moved 3 files"]}
         }

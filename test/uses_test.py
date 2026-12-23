@@ -18,13 +18,14 @@ def slow(job):
     return Done('Finished the slow thing.')
 '''
 class Uses(unittest.TestCase):
-    def run_(self,lane,words='tidy my downloads',allow=True,files=3,during=None,extra='',**ask):
+    def run_(self,lane,words='tidy my downloads',allow=True,files=3,during=None,extra='',details=None,**ask):
         with tempfile.TemporaryDirectory() as tmp:
             work=Path(os.path.realpath(tmp));home=work/'home';seen=[];(home/'Downloads').mkdir(parents=True)
             for i in range(files):(home/f'Downloads/{i}.pdf').write_text(str(i))
             for f in ROOT.glob('*.py'):shutil.copy(f,work/f.name)
             if extra:(work/'coach.py').write_text((work/'coach.py').read_text()+extra) # any module the registry loads
-            (work/'view').write_text('# window "Sheet"\ne1 Button "Insert"');(work/'acts').write_text('')
+            if details:(home/'.data').mkdir();(home/'.data/details').write_text(json.dumps(details))
+            (work/'view').write_text('# window "Sheet"\ne1 Button "Insert"\ne3 TextField "Phone" = ""\ne4 TextField "Mobile" = ""');(work/'acts').write_text('')
             for name,body in {'cu':CONTROLS,'Foreground':'print("1/2")','codex':LISTENS}.items():p=work/name;p.write_text('#!'+sys.executable+'\n'+body);p.chmod(0o700)
             (work/'script').write_text(json.dumps(dict(lane=lane,verdict=dict(verdict='uncertain',evidence='',remaining='x',method=''),full={})))
             env=dict(PATH=tmp,HOME=str(home),FLICK_HOME_FOLDER=str(home),FLICK_DATA=str(home/'.data'),FLICK_NO_INDEX='1',FLICK_PLAIN='1')
@@ -37,7 +38,7 @@ class Uses(unittest.TestCase):
                         if 'accessID' in e:send(accessID=e['accessID'],allow=allow)
                         if during and e.get('status')==during[0]:send(**during[1]);during=None
                         if 'done' in e or 'error' in e:break
-                    self.files={str(f.relative_to(home)) for f in home.rglob('*.pdf')};self.turns=len((work/'turns').read_text().splitlines());self.told=(work/'told').read_text();return e,seen
+                    self.files={str(f.relative_to(home)) for f in home.rglob('*.pdf')};self.acts=(work/'acts').read_text();self.turns=len((work/'turns').read_text().splitlines());self.told=(work/'told').read_text();return e,seen
                 finally:
                     if p.poll() is None:os.killpg(p.pid,signal.SIGTERM)
                     p.wait(timeout=4)
@@ -63,5 +64,12 @@ class Uses(unittest.TestCase):
         checks="\nimport mend\nmend.examine=lambda *a,**k:[]\n" if sys.platform=='darwin' else ''
         for words,papers in (('what is wrong with my printer',False),('when does my lease end',True)):
             with self.subTest(words):self.run_([dict(do=[('say','','I had a look.')])]*3,words=words,extra=checks);self.assertEqual('Look with files.find first' in self.told,papers)
+
+    FILL=dict(do=[('set','e3','{me.phone}'),('set','e4','{me.phone}'),('done','','Filled it in.')])
+    def test_saved_details_go_into_an_app_only_after_a_yes(self):
+        end,seen=self.run_([self.FILL],words='put my number in',allow=False,details={'phone':'0412345678'});cards=[e for e in seen if e.get('confirm')]
+        self.assertEqual([c['accessMessage'] for c in cards],['Fill in your saved details in Sheet?']);self.assertEqual((self.acts,end['outcome']),('','blocked'))
+        end,seen=self.run_([self.FILL]*4,words='put my number in',details={'phone':'0412345678'})
+        self.assertEqual(sum(bool(e.get('confirm')) for e in seen),1);self.assertIn('0412345678',self.acts);self.assertNotIn('{me.',self.acts);self.assertFalse(any('0412345678' in json.dumps(e) for e in seen))
 
 if __name__=='__main__':unittest.main()

@@ -201,7 +201,7 @@ Flick acts by default. If a reply asks a question, or claims an action when no t
 
 Flick’s own tools are Python functions in one registry (`kit.py`), such as `files.find` and `mend.check`. The model asks for one by name and Flick runs it beside the main loop, so you can keep talking, and new words stop it. Every tool shares one way to ask you first and one undo journal, written before the change starts so a crash half way can still be undone. `Hands.swift` reads and fills documents, `Mend.swift` reads and repairs settings, and `sizes/` measures folders.
 
-`sizes/` is written in [Blood](https://github.com/anomalyco/blood). On one full Mac it measured seven large folders in 1.6 s where the Python took 11.9 s, with matching totals. Blood is a pre-alpha language whose own README advises against production use, so its compiler is pinned by checksum, the program only reads, and Flick falls back to Python when it is missing or fails. That is also why the rest of Flick isn’t written in it.
+`sizes/` is written in [Blood](https://github.com/anomalyco/blood). On one full Mac it measured seven large folders in 1.6 s where the Python took 11.9 s, with matching totals. Blood is a pre-alpha language whose own README advises against production use, so it is opt-in: build with `FLICK_BLOOD=1`. That fetches a 122 MB compiler pinned by checksum. The program only reads, and without it Flick measures with Python. That is also why the rest of Flick isn’t written in it.
 
 Opening a site switches to a browser window already showing that page. Background tabs are not searched. “Open settings” works when one installed app's name ends that way.
 

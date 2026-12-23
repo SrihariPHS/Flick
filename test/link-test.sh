@@ -8,7 +8,7 @@ work=$(mktemp -d /tmp/flick-link.XXXXXX); trap 'defaults delete "FlickLink-$$" 2
 sed '/^@main struct FlickApp/,$d;s/guard connect else{return}/guard connect \&\& false else{return}/;s/UserDefaults.standard/UserDefaults(suiteName:"FlickLink-'$$'")!/' Flick.swift > "$work/Copy.swift"
 sources=()
 for f in *.swift; do
-  [[ $f == (Flick|Foreground|Icon).swift ]] && continue
+  [[ $f == (Flick|Foreground|Hands|Icon|Mend).swift ]] && continue
   sed "s|FileManager.default.homeDirectoryForCurrentUser|URL(fileURLWithPath:\"$work\")|" "$f" > "$work/$f"; sources+=("$work/$f")
 done
 inside="$work/Nook.app/Contents/Helpers/Flick.app/Contents" outside="$work/Else.app/Contents"
