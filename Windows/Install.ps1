@@ -17,7 +17,7 @@ $file = 'Flick-Windows-x64.exe'
 $dir = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()))
 try {
     $exe = Join-Path $dir.FullName $file
-    Write-Host 'Downloading Flick for Windows x64...'
+    Write-Host 'Getting Flick...'
     Invoke-WebRequest "$base/$file" -UseBasicParsing -OutFile $exe
     Invoke-WebRequest "$base/$file.sha256" -UseBasicParsing -OutFile "$exe.sha256"
     $sum = (Get-Content -LiteralPath "$exe.sha256" -Raw).Trim()
@@ -35,7 +35,7 @@ try {
     } finally { $env:FLICK_NO_LAUNCH = $previous }
     if ($process.ExitCode -ne 0) { throw "Flick setup failed ($($process.ExitCode))." }
     if ((Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash -ne $expected) { throw 'The installed copy could not be verified.' }
-    Write-Host 'Installed. Open Flick from Start or press Ctrl+Alt+Right.'
+    Write-Host 'Done. Flick is on your desktop and opening now.'
 } finally {
     Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue
 }

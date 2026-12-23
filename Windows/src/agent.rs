@@ -29,6 +29,9 @@ pub enum Event {
     Mark(Vec<Mark>),
     Ready,
     NeedsLogin,
+    /// The provider's own sign-in page, for the browser.
+    SignIn(String),
+    SignInFailed(String),
     Unavailable(String),
     Status(String),
     Steerable(bool),
@@ -59,6 +62,7 @@ pub enum Mark {
 #[derive(Debug, Clone)]
 pub enum Command {
     CheckAccount,
+    SignIn,
     Submit(Request),
     Background,
     Steer { text: String, voice: bool, context: String },
@@ -238,6 +242,13 @@ fn spent(error: &Value) -> bool {
         .is_match(&format!("{} {}", error["message"].as_str().unwrap_or(""), error["codexErrorInfo"]))
 }
 
+/// Signing in again is what helps, not another try.
+fn signed_out(error: &Value) -> bool {
+    static R: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    R.get_or_init(|| Regex::new(r"(?i)\b401\b|unauthori[sz]ed|(?:log|sign) ?(?:in|out) again|refresh token|token (?:has )?expired|not (?:logged|signed) in").unwrap())
+        .is_match(&format!("{} {}", error["message"].as_str().unwrap_or(""), error["codexErrorInfo"]))
+}
+
 fn dropped(reason: &str) -> bool {
     Regex::new(r"(?i)disconnect|connection|network|stream|websocket|timed? ?out|timeout|unreachable|overloaded|temporar|\b50[234]\b")
         .unwrap()
@@ -264,6 +275,12 @@ impl<W: Write> Session<W> {
     fn give_up(&mut self, error: &Value, otherwise: &str) {
         let reason = error["message"].as_str().filter(|m| !m.trim().is_empty()).unwrap_or("Request interrupted.");
         self.job = None;
+        if signed_out(error) {
+            self.ready = false;
+            (self.emit)(Event::Failed("You’ve been signed out. Sign in again, then send that once more.".into()));
+            (self.emit)(Event::NeedsLogin);
+            return;
+        }
         (self.emit)(if spent(error) {
             let switch = if self.is_claude() { "" } else { ", or choose another provider in Settings and resume now" };
             Event::Spent(format!("{}. I saved this request, so press Play or say “resume” to carry on when there is more{switch}.", reason.trim().trim_end_matches('.')))
@@ -358,6 +375,7 @@ impl<W: Write> Session<W> {
     fn command(&mut self, c: Command) {
         match c {
             Command::CheckAccount => self.send("account/read", json!({"refreshToken":false}), Some("account")),
+            Command::SignIn => self.send("account/login/start", json!({"type":"chatgpt"}), Some("login")),
             Command::Submit(r) => {
                 if !self.ready {
                     (self.emit)(Event::Failed("Codex isn't connected yet.".into()));
@@ -799,6 +817,10 @@ impl<W: Write> Session<W> {
                     }
                 }
             }
+            Some("login") => match v["result"]["authUrl"].as_str().filter(|u| u.starts_with("https://")) {
+                Some(url) => (self.emit)(Event::SignIn(url.into())),
+                None => (self.emit)(Event::SignInFailed(error.unwrap_or_default())),
+            },
             Some("models") => {
                 // Codex's own default is a larger model that takes about half as long again over each step.
                 self.usual = v["result"]["data"].as_array().and_then(|m| m.iter().find(|m| m["id"] == prompts::MODEL)).map(|_| prompts::MODEL.into());
@@ -883,6 +905,11 @@ impl<W: Write> Session<W> {
     }
 
     fn notification(&mut self, m: &str, p: &Value) {
+        if m == "account/login/completed" {
+            if p["success"] == true { self.command(Command::CheckAccount); }
+            else { (self.emit)(Event::SignInFailed(p["error"].as_str().unwrap_or("").into())); }
+            return;
+        }
         let Some(job) = &mut self.job else { return };
         let judge = job.judging.is_some();
         let thread_ok = p["threadId"].as_str().is_none_or(|t| Some(t) == if judge { job.judge_thread.as_deref() } else { job.thread.as_deref() });
@@ -1068,9 +1095,12 @@ mod tests {
 
     /// Starts a session wired to the fake server. Returns its inbox, its events and the tool log.
     fn start() -> (Sender<Input>, std::sync::mpsc::Receiver<Event>, Arc<Mutex<Vec<String>>>) {
+        start_with(false)
+    }
+    fn start_with(signed_out: bool) -> (Sender<Input>, std::sync::mpsc::Receiver<Event>, Arc<Mutex<Vec<String>>>) {
         let (to_fake_r, to_fake_w) = std::io::pipe().unwrap();
         let (from_fake_r, from_fake_w) = std::io::pipe().unwrap();
-        std::thread::spawn(move || crate::fake::serve(std::io::BufReader::new(to_fake_r), from_fake_w));
+        std::thread::spawn(move || crate::fake::serve(std::io::BufReader::new(to_fake_r), from_fake_w, signed_out));
         let (inbox_tx, inbox_rx) = channel();
         let reader = inbox_tx.clone();
         std::thread::spawn(move || {
@@ -1322,6 +1352,17 @@ mod tests {
         assert!(seen.iter().any(|e| matches!(e, Event::Mark(m) if matches!(&m[0], Mark::Put([10, 20, 30, 40], t, 5) if t.starts_with("Text box")))), "{seen:?}");
         assert_eq!(seen.iter().filter(|e| matches!(e, Event::Ask(_))).count(), 1, "only reading the app asks");
         assert!(matches!(done, Event::Done { ref outcome, .. } if outcome == "answer" || outcome == "observed"), "{done:?}");
+    }
+
+    #[test]
+    fn signing_in_goes_through_the_browser_and_back() {
+        let (inbox, events, _) = start_with(true);
+        let next = || events.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(next(), Event::NeedsLogin);
+        inbox.send(Input::Ui(Command::SignIn)).unwrap();
+        assert!(matches!(next(), Event::SignIn(u) if u.starts_with("https://")));
+        assert_eq!(next(), Event::Ready);
+        assert!(signed_out(&json!({"message": "unexpected status 401 Unauthorized"})) && !signed_out(&json!({"message": "stream disconnected"})));
     }
 
     #[test]

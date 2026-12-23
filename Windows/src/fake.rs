@@ -29,6 +29,7 @@ struct Fake<W: Write> {
     judges: Vec<String>,
     /// Threads up to this one are refused, as after a server restart.
     forgotten: u64,
+    signed_out: bool,
 }
 
 enum Wait {
@@ -37,7 +38,7 @@ enum Wait {
     Closed,
 }
 
-pub fn serve<R: BufRead + Send + 'static, W: Write>(input: R, out: W) {
+pub fn serve<R: BufRead + Send + 'static, W: Write>(input: R, out: W, signed_out: bool) {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         for line in input.lines() {
@@ -52,7 +53,7 @@ pub fn serve<R: BufRead + Send + 'static, W: Write>(input: R, out: W) {
         }
         let _ = tx.send(None);
     });
-    let mut f = Fake { out, lines: rx, next: 1000, threads: 0, judges: vec![], forgotten: 0 };
+    let mut f = Fake { out, lines: rx, next: 1000, threads: 0, judges: vec![], forgotten: 0, signed_out };
     f.run();
 }
 
@@ -76,7 +77,13 @@ impl<W: Write> Fake<W> {
     fn handle(&mut self, v: Value, turn: Option<&str>) -> bool {
         let id = v.get("id").cloned();
         match v["method"].as_str().unwrap_or("") {
-            "account/read" => self.send(json!({"id": id, "result": {"requiresOpenaiAuth": false}})),
+            "account/read" => self.send(json!({"id": id, "result": {"account": if self.signed_out { Value::Null } else { json!({"type": "chatgpt"}) }, "requiresOpenaiAuth": true}})),
+            "account/login/start" => {
+                self.send(json!({"id": id, "result": {"type": "chatgpt", "loginId": "l1", "authUrl": "https://sign-in.example/"}}));
+                self.pause(2500, "");
+                self.signed_out = false;
+                self.notify("account/login/completed", json!({"loginId": "l1", "success": true, "error": null}));
+            }
             "initialize" => self.send(json!({"id": id, "result": {"userAgent": "flick-fake/1"}})),
             "thread/start" => {
                 self.threads += 1;

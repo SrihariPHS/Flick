@@ -34,6 +34,8 @@ use crate::util::{self, log};
 #[derive(Debug, Clone)]
 pub enum Event {
     Listening,
+    /// Online speech is off, so it is listening with what is on the PC.
+    OnThisPc,
     Hearing(String),
     Heard(String),
     /// The recognition session stopped by itself and is being started again.
@@ -68,6 +70,7 @@ fn meter() -> Option<IAudioMeterInformation> {
 }
 
 const PRIVACY: i32 = 0x80045509u32 as i32;
+const NO_LANGUAGE: i32 = 0x800455A0u32 as i32;
 
 /// Waits for `d`, or returns true if the voice was stopped first.
 fn stopped(rx: &Receiver<Msg>, d: Duration) -> bool {
@@ -214,7 +217,22 @@ fn listen(session: u64, rx: Receiver<Msg>, ended: Sender<Msg>) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
-    let fail = |e: windows::core::Error| {
+    // Online speech is off until someone turns it on in Windows, so a new PC would refuse the first call. The speech
+    // that is on the PC already works without that. It never goes the other way.
+    let mut rx = Some(rx);
+    let mut fail = |e: windows::core::Error| {
+        if matches!(e.code().0, PRIVACY | NO_LANGUAGE) && crate::offline::probe() {
+            if let (Ok(flag), Some(rx)) = (crate::offline::Stop::new(), rx.take()) {
+                log("online speech is off; using speech on this PC");
+                emit(session, Event::OnThisPc);
+                let quit = flag.clone();
+                util::spawn("voice-stop", move || {
+                    while !matches!(rx.recv(), Ok(Msg::Stop) | Err(_)) {}
+                    quit.signal();
+                });
+                return crate::offline::listen(session, flag);
+            }
+        }
         let (m, page) = explain(&e);
         log(&format!("speech: {:#x}", e.code().0));
         if let Some(p) = page {
@@ -238,6 +256,7 @@ fn listen(session: u64, rx: Receiver<Msg>, ended: Sender<Msg>) {
             return fail(e);
         }
     };
+    let Some(rx) = rx.take() else { return };
     emit(session, Event::Listening);
     let mut retries = 0u32;
     let mut since = Instant::now();

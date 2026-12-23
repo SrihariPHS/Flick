@@ -19,10 +19,14 @@ pub fn on_path(name: &str) -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join(name)).find(|f| f.is_file()))
 }
 
-/// The native codex.exe, also behind npm's `codex.cmd` shim.
+/// Codex on this PC: the helper Flick fetched, or one that was there already. The native codex.exe is also behind npm's `codex.cmd` shim.
 pub fn find() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("FLICK_CODEX") {
         return Some(PathBuf::from(p));
+    }
+    let ours = crate::helper::exe();
+    if ours.is_file() {
+        return Some(ours);
     }
     if let Some(p) = on_path("codex.exe") {
         return Some(p);
@@ -45,7 +49,8 @@ pub fn find() -> Option<PathBuf> {
             }
         }
     }
-    for p in [util::local_app_data().join("Microsoft").join("WinGet").join("Links").join("codex.exe"), util::local_app_data().join("Programs").join("codex").join("codex.exe")] {
+    for p in [util::local_app_data().join("Microsoft").join("WinGet").join("Links").join("codex.exe"), util::local_app_data().join("Programs").join("codex").join("codex.exe"),
+        util::local_app_data().join("Programs").join("OpenAI").join("Codex").join("bin").join("codex.exe")] {
         if p.is_file() {
             return Some(p);
         }
@@ -75,9 +80,14 @@ pub fn start(generation:u64, model: String, fast: bool, effort: usize) -> Result
         (util::exe_path(),vec!["--claude-adapter".into()])
     } else {
         let Some(codex) = find() else {
-            return Err("Install the Codex CLI and sign in to use Flick: run `npm install -g @openai/codex`, then `codex login`.".into());
+            return Err("Flick isn’t set up yet.".into());
         };
-        (codex, crate::prompts::codex_args())
+        let mut args = crate::prompts::codex_args();
+        if codex == crate::helper::exe() {
+            // This one is only the app server, so it has no command to choose.
+            args.pop();
+        }
+        (codex, args)
     };
     let mut child = Command::new(&program)
         .args(&args)

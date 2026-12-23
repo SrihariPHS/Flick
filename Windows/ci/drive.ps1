@@ -97,6 +97,8 @@ public static class In {
         System.Threading.Thread.Sleep(450);
     }
     public static void Move(int x, int y) { SetCursorPos(x, y); }
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags);
+    public static void Shift(string title, int dx, int dy) { RECT r; var h = FindWindow(null, title); if (GetWindowRect(h, out r)) SetWindowPos(h, IntPtr.Zero, r.L + dx, r.T + dy, 0, 0, 0x15); }
     public static bool Shown(string title) { return FindWindow(null, title) != IntPtr.Zero; }
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
@@ -324,6 +326,10 @@ Check ($null -ne $un -and $un.UninstallString -match '--uninstall') 'adds an Ins
 Check ((RunValue) -match [regex]::Escape($installed)) 'starts at sign-in from the installed copy'
 $version = (& $installed --version | Out-String).Trim()
 Check ($version -match '^Flick \d+\.\d+\.\d+$') "the installed copy runs ($version)"
+$desktopLink = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Flick.lnk'
+Check (Test-Path $desktopLink) 'adds Flick to the desktop'
+$raw = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($installed))
+Check (-not ($raw -match 'VCRUNTIME140|MSVCP140|api-ms-win-crt')) 'runs on a PC without the Visual C++ runtime'
 $sizeMB = [math]::Round((Get-Item $installed).Length / 1MB, 2)
 $results.Add("INFO exe size $sizeMB MB")
 
@@ -394,6 +400,65 @@ if ($Exe.EndsWith('arm64.exe')) {
 }
 # When a run stops early, keep a picture of what was in the way.
 trap { Shot '99-stopped' 0; break }
+# ------------------------------------------------------------------ a new PC, for real
+# No stand-in here: the real download, the real assistant and the real sign-in page. Only the signing in is left out.
+function Stage([string]$want, [int]$seconds = 20) {
+    $end = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $end) { if ((Pill).stage -match $want) { return $true }; Start-Sleep -Milliseconds 200 }
+    Write-Host "stage is $((Pill).stage)"; return $false
+}
+$env:CODEX_HOME = Join-Path $env:TEMP 'flick-new-pc'
+New-Item -ItemType Directory -Force $env:CODEX_HOME | Out-Null
+$flick = Start-Flick @{ FLICK_TEST_HITS = '1'; FLICK_THEME = 'light'; FLICK_TEST_OFFLINE = '1' }
+Check (Stage '^Trouble' 20) 'with no internet, setup says so'
+Shot '00a-offline-light'
+$began = Get-Date
+Check (Press 'settings' 'SetupAgent') 'try again can be pressed'
+Start-Sleep -Milliseconds 1200
+Shot '00b-getting-light' 0
+Check (Stage '^SignIn' 300) 'Flick fetches what it needs by itself and starts it'
+$results.Add("INFO ready to sign in after $([math]::Round(((Get-Date) - $began).TotalSeconds)) s")
+Shot '00c-sign-in-light'
+Mark
+Check (Press 'settings' 'SetupAgent') 'the sign-in button can be pressed'
+Check (LogHas 'opening the sign-in page' 20) 'the real sign-in page is asked for and opened'
+Check (Stage '^Waiting' 5) 'setup waits for the browser'
+Start-Sleep -Seconds 4
+Shot '00d-browser'
+Get-Process msedge, firefox, chrome -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 1
+Shot '00e-waiting-light'
+$held = @(Get-ChildItem (Join-Path $local 'codex') | ForEach-Object Name)
+$results.Add("INFO helper folder: $($held -join ', ')")
+Check ($held.Count -eq 1 -and $held[0] -like 'codex-app-server-*.exe') 'only the helper is kept'
+Remove-Item Env:CODEX_HOME
+
+# The same steps with a stand-in that does sign in, through to a first request.
+foreach ($look in 'dark', 'light') {
+    Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Set-Setting 'welcomed' $false
+    $flick = Start-Flick @{ FLICK_FAKE_AGENT = '1'; FLICK_TEST_HITS = '1'; FLICK_THEME = $look; FLICK_FAKE_SIGNED_OUT = '1' }
+    Check (Stage '^SignIn' 10) "a new user is asked to sign in ($look)"
+    Start-Sleep -Milliseconds 1500
+    Shot "00f-sign-in-$look"
+    Start-Sleep -Milliseconds 3500
+    Shot "00g-demo-$look" 0
+    Check (Press 'settings' 'SetupAgent') "sign in ($look)"
+    Check (Stage '^Waiting' 5) "waiting for the browser ($look)"
+    Shot "00h-waiting-$look"
+    Check (Stage '^Ready' 10) "signing in finishes setup by itself ($look)"
+    Shot "00i-ready-$look"
+    Mark
+    Check (Press 'settings' 'Try(0)') "an example can be picked ($look)"
+    Check (LogHas 'approval asked' 20) "the example starts at once ($look)"
+    Shot "00j-first-request-$look"
+    Press 'pill' 'Deny' | Out-Null
+    Check (LogHas 'task finished' 20) "and it can be turned down ($look)"
+    Kill-Notepad
+}
+Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Set-Setting 'welcomed' $false
+
 # ------------------------------------------------------------------ text loop, dark
 $base = @{ FLICK_FAKE_AGENT = '1'; FLICK_TEST_HITS = '1' }
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark' })
@@ -703,6 +768,93 @@ Start-Sleep -Milliseconds 400
 $s = Pill
 Check ($s.visible -and $s.title -eq 'Stopped') 'the pill stays after Stop'
 
+# ------------------------------------------------------------------ several Flicks in a row
+Composer
+[In]::Type('count slowly')
+[In]::Chord([uint16[]]@(0x0D))
+Start-Sleep -Milliseconds 900
+$h = Hit 'pill' 'Composer' 2
+if ($h) { [In]::Move($h.x, $h.y) }
+Check ($null -ne (Hit 'row' 'NewFlick' 4)) 'the + shows beside a working pill'
+Shot '30-plus-dark'
+Check (Press 'row' 'NewFlick') 'a new Flick can be added while one works'
+Start-Sleep -Milliseconds 700
+$s = Pill
+Check ($s.flicks -eq 2 -and $s.place -eq 2 -and $s.typing -and [In]::Front() -eq 'Flick pill') 'the new one is open and ready to type in'
+Check ($null -ne (Hit 'row' 'StopFlick(0)' 3)) 'the first one waits beside it, still working'
+Shot '31-two-dark'
+Mark
+[In]::Type('what is two and two')
+[In]::Chord([uint16[]]@(0x0D))
+Check (LogHas 'task finished: answer' 20) 'the second answers while the first works'
+Shot '32-two-answered-dark'
+Check (Press 'row' 'Turn(0)') 'a click on the waiting one opens it'
+Start-Sleep -Milliseconds 700
+$s = Pill
+Check ($s.place -eq 1 -and $s.title -match 'Working') 'it is as it was left, still working'
+Check ($null -ne (Hit 'row' 'CloseFlick(1)' 3)) 'the other waits on its other side'
+Shot '33-turned-dark'
+Mark
+Check (Press 'pill' 'Stop') 'the first can be stopped'
+Check (LogHas 'task finished: stopped' 15) 'and only that one stops'
+Composer
+[In]::Chord([uint16[]]@(0x11, 0x32)); Start-Sleep -Milliseconds 700
+$s = Pill
+Check ($s.place -eq 2 -and $s.words -match 'two and two') 'Ctrl+2 goes to the second, with its reply'
+Composer
+[In]::Type('new flick')
+[In]::Chord([uint16[]]@(0x0D)); Start-Sleep -Milliseconds 900
+Check ((Pill).flicks -eq 3 -and (Pill).draft -eq '') 'the words for it add a third, and are not sent'
+Shot '34-three-dark'
+[In]::Chord([uint16[]]@(0x11, 0x57)); Start-Sleep -Milliseconds 900
+Check ((Pill).flicks -eq 2) 'Ctrl+W closes the open one'
+Check ((Press 'row' 'CloseFlick(0)') -and (Pill).flicks -eq 1) 'the × on a waiting one closes it'
+Start-Sleep -Milliseconds 500
+Shot '35-one-again-dark'
+Check (@(Get-Process Flick).Count -le 2) 'a closed Flick leaves nothing running'
+
+# ------------------------------------------------------------------ numbered notes
+$panel = Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', (Join-Path $PSScriptRoot 'controls.ps1'), '-Log', $heard -PassThru
+$end = (Get-Date).AddSeconds(60)
+while ((Get-Date) -lt $end -and -not [In]::Shown('Flick Controls')) { Start-Sleep -Milliseconds 250 }
+Start-Sleep -Seconds 1
+foreach ($look in 'dark', 'light') {
+    if ($look -eq 'light') { $flick = Start-Flick ($base + @{ FLICK_THEME = 'light' }) }
+    Composer
+    [In]::Type('notes fixture, explain the controls')
+    Mark
+    [In]::Chord([uint16[]]@(0x0D))
+    if (Hit 'pill' 'Allow' 5) { Press 'pill' 'Allow' | Out-Null }
+    Check (LogHas 'task finished' 20) "the things in a window are numbered ($look)"
+    $one = Hit 'notes' 'Note(1)' 5
+    Check ($one -and (Hit 'notes' 'Note(3)' 2)) "three numbers are on screen ($look)"
+    [In]::Move(10, 700)
+    Shot "36-notes-$look"
+    if ($one) { [In]::Move($one.x, $one.y); Start-Sleep -Milliseconds 400 }
+    Check ((Pill).note -eq 1) "pointing at a number opens it ($look)"
+    Shot "37-note-hover-$look"
+    if ($one) { [In]::Click($one.x, $one.y); Start-Sleep -Milliseconds 300; [In]::Move(10, 700); Start-Sleep -Milliseconds 500 }
+    Check ((Pill).note -eq 1) "a click keeps it open ($look)"
+    Shot "38-note-open-$look"
+    Composer
+    [In]::Type('next note')
+    [In]::Chord([uint16[]]@(0x0D)); Start-Sleep -Milliseconds 500
+    Check ((Pill).note -eq 2) "the words go to the next one ($look)"
+    $one = Hit 'notes' 'Note(1)' 2
+    [In]::Shift('Flick Controls', 140, 60); Start-Sleep -Milliseconds 1200
+    $moved = Hit 'notes' 'Note(1)' 2
+    $results.Add("INFO the note went from $($one.x),$($one.y) to $($moved.x),$($moved.y)")
+    Check ($one -and $moved -and [Math]::Abs($moved.x - $one.x - 140) -lt 6 -and [Math]::Abs($moved.y - $one.y - 60) -lt 6) "the notes stay on their things when the window moves ($look)"
+    Shot "39-notes-moved-$look"
+    [In]::Shift('Flick Controls', -140, -60)
+    Composer
+    [In]::Type('clear the numbers')
+    [In]::Chord([uint16[]]@(0x0D)); Start-Sleep -Milliseconds 500
+    Check (@((Pill).notes).Count -eq 0) "and they can be cleared ($look)"
+}
+Stop-Process -Id $panel.Id -Force -ErrorAction SilentlyContinue
+$flick = Start-Flick ($base + @{ FLICK_THEME = 'dark' })
+
 # ------------------------------------------------------------------ idle
 Start-Sleep -Seconds 6
 $f = Get-Process -Id $flick.Id
@@ -908,6 +1060,8 @@ Check ($code -eq 0) 'uninstaller exits cleanly'
 Check (Wait-Gone $installDir 20) 'uninstall removes the program folder'
 Check (-not (Test-Path $menuLink)) 'uninstall removes the Start menu entry'
 Check (-not (Test-Path $uninstallKey)) 'uninstall removes the Installed apps entry'
+Check (-not (Test-Path $desktopLink)) 'uninstall removes the desktop icon'
+Check (-not (Test-Path (Join-Path $local 'codex'))) 'uninstall removes the helper it fetched'
 Check ($null -eq (RunValue)) 'uninstall removes the start at sign-in'
 Start-Sleep -Seconds 1
 Check ($null -eq (Get-Process Flick -ErrorAction SilentlyContinue)) 'no Flick is left running'

@@ -1,7 +1,7 @@
-//! The Settings box: welcome, preferences and memory. Everything else happens in the pill.
+//! The Settings box: preferences and memory. Everything else happens in the pill.
 use crate::{
     gfx::{rect, Align, Painter},
-    pill::{G_CLOSE, G_MIC},
+    pill::G_CLOSE,
     state::State,
     theme::{text_font, Rgba, Theme},
     ui::{Act, Hit},
@@ -13,8 +13,6 @@ pub const RADIUS: f32 = 27.0;
 pub struct Look<'a> {
     pub st: &'a State,
     pub settings: &'a crate::settings::Settings,
-    pub missing: bool,
-    pub connecting: bool,
     pub training: bool,
     pub voice_title: &'a str,
     pub voice_action: u32,
@@ -67,175 +65,6 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
     } else {
         0.
     };
-    if st.setup {
-        // Flick's voice bars, held in the same small capsule that appears during a call.
-        let cy = 53. + dy;
-        p.fill_round(
-            r(197., cy - 21., 106., 42.),
-            21. * s,
-            if th.dark {
-                ink.alpha(0.08)
-            } else {
-                Rgba::hex(0x15272c, 1.)
-            },
-        );
-        for (i, height) in [5., 10., 18., 11., 26., 16., 8., 14., 5.]
-            .iter()
-            .enumerate()
-        {
-            let h = height * (0.4 + 0.6 * t);
-            p.fill_round(
-                r(220. + i as f32 * 7., cy - h / 2., 4., h),
-                2. * s,
-                Rgba::hex(0x75f7df, 1.),
-            );
-        }
-        label(
-            "Welcome to Flick",
-            15.,
-            88. + dy,
-            470.,
-            40.,
-            27.,
-            bold,
-            ink,
-            center,
-        );
-        label(
-            "Type a request or talk while you work.",
-            15.,
-            130. + dy,
-            470.,
-            24.,
-            15.,
-            med,
-            muted,
-            center,
-        );
-        let connected = st.ready;
-        let missing = l.missing;
-        let claude = st.model.starts_with("claude-");
-        let detail = if l.connecting {
-            if missing {
-                "Installing with Windows Package Manager…"
-            } else {
-                "Finish signing in through your browser"
-            }
-        } else if claude && !connected {
-            "Claude unavailable. Switch to Codex."
-        } else if connected {
-            "Ready to try a question"
-        } else if missing {
-            "Install with Windows Package Manager"
-        } else {
-            "Finish signing in with your account"
-        };
-        for (i, (a, g, title, sub, value)) in [
-            (
-                Act::SetupAgent,
-                '\u{E77B}',
-                if claude { "Claude" } else { "Codex" },
-                detail,
-                if l.connecting {
-                    "Working…"
-                } else if claude && !connected {
-                    "Switch"
-                } else if connected {
-                    "Try it"
-                } else if missing {
-                    "Get Codex"
-                } else {
-                    "Sign in"
-                },
-            ),
-            (
-                Act::SetupMic,
-                G_MIC,
-                "Microphone",
-                "Allow desktop apps to use your mic",
-                "Settings",
-            ),
-            (
-                Act::SetupSpeech,
-                '\u{E720}',
-                if l.settings.offline {
-                    "Local speech"
-                } else {
-                    "Online speech"
-                },
-                if l.settings.offline {
-                    "Use a speech language installed on this PC"
-                } else {
-                    "Calls send audio to Microsoft for transcription"
-                },
-                "Change",
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let y = 172. + i as f32 * 60. + dy;
-            hot(a, title, 19., y, 462., 58., 14., i != 0 || !l.connecting);
-            if i == 2 {
-                for j in 0..5 {
-                    let h = [6., 14., 22., 12., 6.][j];
-                    p.fill_round(r(34. + j as f32 * 4., y + 29. - h / 2., 2.4, h), s, muted);
-                }
-            } else {
-                p.glyph(
-                    g,
-                    18.,
-                    r(26., y, 36., 58.),
-                    if i == 0 && connected {
-                        th.signal
-                    } else {
-                        muted
-                    },
-                );
-            }
-            label(title, 72., y + 6., 280., 24., 15., bold, ink, left);
-            label(sub, 72., y + 29., 314., 20., 12.5, med, muted, left);
-            label(value, 382., y, 79., 58., 13., bold, th.signal, Align::Right);
-            if i < 2 {
-                p.line(
-                    ox + 72. * s,
-                    oy + (y + 59.) * s,
-                    ox + 461. * s,
-                    oy + (y + 59.) * s,
-                    ink.alpha(0.09),
-                    s,
-                );
-            }
-        }
-        let note = if !l.connecting
-            && !st.hint.is_empty()
-            && !st.hint.starts_with("Install")
-            && !connected
-        {
-            st.hint.as_str()
-        } else {
-            l.shortcut
-        };
-        label(note, 20., 364., 460., 26., 12.5, med, muted, center);
-        let title = if connected {
-            "Start using Flick"
-        } else {
-            "Continue to Flick"
-        };
-        let d = if l.pressed == Some(Act::SetupDone) {
-            2.
-        } else {
-            0.
-        };
-        p.fill_round(
-            r(30. + d, 404. + d, 440. - 2. * d, 44. - 2. * d),
-            22. * s,
-            th.accent,
-        );
-        hot(Act::SetupDone, title, 30., 404., 440., 44., 22., true);
-        label(title, 30., 404., 440., 44., 15., bold, white, center);
-        return (500. * s, 474. * s);
-    }
     label("Settings", 27., 19., 365., 36., 23., bold, ink, left);
     hot(Act::Back, "Close settings", 438., 20., 36., 36., 18., true);
     p.glyph(G_CLOSE, 14., r(438., 20., 36., 36.), ink);

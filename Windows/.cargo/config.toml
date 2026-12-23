@@ -1,0 +1,6 @@
+# Everything Flick needs is inside Flick.exe. A new PC doesn't have Microsoft's C++ runtime.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

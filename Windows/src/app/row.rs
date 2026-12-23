@@ -104,6 +104,10 @@ impl App {
         self.visiting = false;
         self.swap(k);
         if std::mem::take(&mut self.called) {
+            if self.first_run.signed_out && !self.prefs_shown && !self.nook_attached {
+                self.st.setup = true;
+                return self.show_prefs();
+            }
             // One with news comes forward only when the open one has nothing going on and nothing to read.
             let idle = !self.st.underway() && !self.writing() && self.ed.text.is_empty() && self.st.words().is_empty() && !self.marks.shown() && !self.prefs_shown;
             if idle {
@@ -169,6 +173,7 @@ impl App {
         self.unpark();
         log(&format!("turned to Flick {}", place + 1));
         self.present_pill();
+        self.connect();
         if typing {
             if self.st.typing() { self.take_keys() } else { self.give_keys_back() }
         }

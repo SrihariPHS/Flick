@@ -87,11 +87,23 @@ fn blur_available() -> bool {
             return false;
         }
     }
+    // Windows 10 has no backdrop for an ordinary app's window, and draws black.
+    if build() < 22000 {
+        return false;
+    }
     let (k, v) = (wide("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"), wide("InstallationType"));
     let mut buf = [0u16; 32];
     let mut size = (buf.len() * 2) as u32;
     let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, pcw(&k), pcw(&v), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as _), Some(&mut size)) };
     !(r == ERROR_SUCCESS && String::from_utf16_lossy(&buf).trim_end_matches('\0').starts_with("Server"))
+}
+
+fn build() -> u32 {
+    let (k, v) = (wide("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"), wide("CurrentBuildNumber"));
+    let mut buf = [0u16; 16];
+    let mut size = (buf.len() * 2) as u32;
+    let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, pcw(&k), pcw(&v), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as _), Some(&mut size)) };
+    if r == ERROR_SUCCESS { String::from_utf16_lossy(&buf).trim_end_matches('\0').parse().unwrap_or(22000) } else { 22000 }
 }
 
 fn high_contrast() -> bool {

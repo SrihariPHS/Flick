@@ -129,6 +129,7 @@ fn value_exists(key: &str, name: &str) -> bool {
 
 fn unregister() {
     let _ = std::fs::remove_file(util::programs_menu().join("Flick.lnk"));
+    let _ = std::fs::remove_file(util::desktop().join("Flick.lnk"));
     delete_value(RUN_KEY, "Flick");
     let k = wide(UNINSTALL_KEY);
     unsafe {
@@ -314,7 +315,7 @@ pub fn install(quiet: bool) -> i32 {
         } else if updating {
             "Flick is already installed. This replaces it with this version and keeps your settings."
         } else {
-            "Flick installs for you only, in your user folder. No administrator rights are needed. It adds Flick to the Start menu and to Installed apps, and starts it when you sign in. You can turn that off in Flick's menu."
+            "It takes a few seconds. You’ll find Flick on your desktop and in the Start menu."
         };
         if !ask(if updating { "Update Flick?" } else { "Install Flick?" }, body, if updating { "Update" } else { "Install" }, "Cancel") {
             return 1;
@@ -386,7 +387,14 @@ pub fn install(quiet: bool) -> i32 {
     if beta3 {
         retire_beta3(&dir);
     }
-    let settings = crate::settings::Settings::load();
+    let mut settings = crate::settings::Settings::load();
+    // Once. If you take it off your desktop, an update doesn't put it back.
+    if !settings.desktop_icon {
+        match shortcut(&dest, &util::desktop().join("Flick.lnk")) {
+            Ok(()) => { settings.desktop_icon = true; settings.save(); }
+            Err(e) => log(&format!("desktop shortcut: {e}")),
+        }
+    }
     if settings.start_with_windows {
         set_autostart(true);
     }
@@ -410,6 +418,8 @@ pub fn uninstall(quiet: bool) -> i32 {
     }
     close_running();
     unregister();
+    // Large, and fetched again if Flick comes back. The sign-in is kept elsewhere.
+    let _ = std::fs::remove_dir_all(crate::helper::dir());
     if wipe {
         let _ = std::fs::remove_dir_all(util::data_dir());
         let _ = std::fs::remove_dir_all(util::local_dir());

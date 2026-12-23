@@ -26,6 +26,9 @@ pub struct Settings {
     pub memories: Vec<String>,
     pub routines: Vec<crate::shortcuts::Routine>,
     pub welcomed: bool,
+    /// The shortcut on the desktop has been made once.
+    #[serde(default)]
+    pub desktop_icon: bool,
     pub offline: bool,
     pub room: String,
     pub only_named: bool,
@@ -51,6 +54,7 @@ impl Default for Settings {
             memories: vec![],
             routines: vec![],
             welcomed: false,
+            desktop_icon: false,
             offline: false,
             room: "normal".into(),
             only_named: false,

@@ -11,6 +11,7 @@ mod files;
 #[cfg(test)]
 mod live;
 mod notes;
+mod unpack;
 mod turn;
 mod outcome;
 mod prompts;
@@ -41,6 +42,8 @@ mod gfx;
 #[cfg(windows)]
 mod icons;
 #[cfg(windows)]
+mod helper;
+#[cfg(windows)]
 mod install;
 #[cfg(windows)]
 mod marks;
@@ -50,6 +53,8 @@ mod nook;
 mod pill;
 #[cfg(windows)]
 mod panel;
+#[cfg(windows)]
+mod setup;
 #[cfg(windows)]
 mod theme;
 #[cfg(windows)]
@@ -77,7 +82,7 @@ mod paths {
 #[cfg(not(windows))]
 fn main() {
     if std::env::args().any(|a| a == "--fake-codex") {
-        fake::serve(std::io::BufReader::new(std::io::stdin()), std::io::stdout());
+        fake::serve(std::io::BufReader::new(std::io::stdin()), std::io::stdout(), std::env::var_os("FLICK_FAKE_SIGNED_OUT").is_some());
         return;
     }
     eprintln!("Flick for Windows only runs on Windows. Run `cargo test` here for the shared logic.");
@@ -88,7 +93,7 @@ fn main() {
     let has = |flag: &str| std::env::args().any(|a| a == flag);
     if has("--claude-adapter") { claude::serve(); return; }
     if has("--fake-codex") {
-        fake::serve(std::io::BufReader::new(std::io::stdin()), std::io::stdout());
+        fake::serve(std::io::BufReader::new(std::io::stdin()), std::io::stdout(), std::env::var_os("FLICK_FAKE_SIGNED_OUT").is_some());
         return;
     }
     if has("--local-speech-check") { std::process::exit(if offline::probe(){0}else{2}); }

@@ -16,6 +16,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+mod onboard;
 mod row;
 
 use crate::agent::{self, Command, Event, Request};
@@ -53,11 +54,12 @@ const T_ROW: usize = 13;
 const T_ROW_GONE: usize = 14;
 const T_NEAR: usize = 15;
 const T_CARD: usize = 16;
+const T_DEMO: usize = 17;
 
 pub enum AppEvent {
     Agent(u64,Event),
-    InstalledCodex(bool),
-    LoginFinished(bool),
+    /// How fetching what Flick needs is going.
+    Helper(crate::helper::Fetch),
     Snap(u64),
     Enrolled(bool),
     AgentGone(u64,String),
@@ -130,7 +132,7 @@ pub struct App {
     reply_scroll: f32,
     panel_start: f64,
     fallback: bool,
-    connecting: bool,
+    first_run: onboard::FirstRun,
     generation: u64,
     training: bool,
     history: String,
@@ -256,7 +258,7 @@ pub fn run() -> i32 {
             reply_scroll: 0.0,
             panel_start: 0.,
             fallback: false,
-            connecting: false,
+            first_run: Default::default(),
             generation: 0,
             training: false,
             history: String::new(),
@@ -415,6 +417,7 @@ impl App {
         if self.settings.nook_allowed {
             self.nook.start(self.settings.nook_peer.clone());
         }
+        self.first_run.claude = crate::claude::find().is_some();
         if !self.settings.welcomed || self.agent.is_none() {
             self.st.setup = true;
             self.show_prefs();
@@ -453,10 +456,19 @@ impl App {
         self.generations += 1;
         self.generation = self.generations;
         self.engine = self.st.model.clone();
+        if self.st.model.starts_with("claude-") && std::env::var_os("FLICK_FAKE_AGENT").is_none() && crate::claude::find().is_none() {
+            // It was taken off this PC.
+            self.st.model.clear();
+            self.engine.clear();
+        }
         match crate::codex::start(self.generation,self.st.model.clone(), self.st.fast, self.st.effort) {
-            Ok((tx, process)) => self.agent = Some(AgentLink { tx, _process: process }),
+            Ok((tx, process)) => {
+                self.agent = Some(AgentLink { tx, _process: process });
+                self.first_run.opened = now();
+            }
             Err(e) => {
-                self.st.hint = e;
+                log(&format!("no assistant: {e}"));
+                self.first_get();
             }
         }
     }
@@ -477,10 +489,10 @@ impl App {
         match e {
             Event::NeedsLogin => {
                 st.ready = false;
-                st.setup = true;
-                st.transition = 1.;
-                st.hint = "Choose Sign in and finish in your browser.".into();
+                return self.signed_out();
             }
+            Event::SignIn(url) => return self.sign_in_page(url),
+            Event::SignInFailed(why) => return self.sign_in_failed(&why),
             Event::Mark(list) => { self.put_marks(list); return; }
             Event::Point(x, y) => { crate::extras::ring(x, y, 4200); return; }
             Event::Ready => {
@@ -488,14 +500,11 @@ impl App {
                 if self.settings.welcomed && !self.prefs_shown {
                     st.setup = false;
                 }
-                if st.hint.starts_with("Choose Sign in") || st.hint.starts_with("Codex") || st.hint.starts_with("Install") {
-                    st.hint.clear();
-                }
+                st.hint.clear();
+                return self.signed_in();
             }
             Event::Unavailable(m) => {
-                st.ready = false;
-                st.hint = m;
-                self.agent = None;
+                self.lost(m);
             }
             Event::Status(s) => {
                 if !s.is_empty() && st.status != s {
@@ -878,13 +887,12 @@ impl App {
         }
         if self.agent.is_none() || !self.st.ready {
             self.connect();
-            if self.agent.is_none() {
+            if self.agent.is_none() || self.first_run.signed_out {
+                // The words are waiting in the pill when that is done.
+                self.ed.set(&text);
+                self.st.draft = text;
                 self.st.setup = true;
-                if self.st.hint.is_empty() {
-                    self.st.hint = "Set up an assistant first. Your words are kept.".into();
-                }
-            } else if self.st.setup {
-                self.st.hint = "Sign in first. Your words are kept.".into();
+                return self.show_prefs();
             } else {
                 self.st.hint = "Still connecting. Your words are kept.".into();
             }
@@ -1006,7 +1014,7 @@ impl App {
         }
         if !self.st.ready {
             self.connect();
-            if self.agent.is_none(){self.st.setup=true;}
+            if self.agent.is_none() || self.first_run.signed_out {self.st.setup=true;}
             else if !self.st.setup {self.st.hint = "Still connecting. Try the call again in a moment.".into();}
             self.open();
             return;
@@ -1155,6 +1163,11 @@ impl App {
                 self.st.listening = false;
                 self.st.preparing = true;
                 log("recognition interrupted; restarting");
+            }
+            V::OnThisPc => {
+                self.settings.offline = true;
+                self.settings.save();
+                self.st.hint = "Listening with speech on this PC. You can change that in Settings, under Voice.".into();
             }
             V::Problem(m, fatal) => {
                 self.st.mic_warning = m.clone();
@@ -1401,26 +1414,9 @@ impl App {
                 AppEvent::Marks(serial,spots) => if self.marks.moved(serial,spots) {self.show_marks()},
                 AppEvent::Snap(id) => { if id == self.voice_session && self.st.call && !self.st.muted { crate::extras::highlight(); } }
                 AppEvent::Enrolled(ok) => { self.training = false; self.st.hint = if ok { "Voice filter enabled." } else { "Could not learn your voice. Check the voice pack and microphone, then try again." }.into(); self.refresh(); }
-                AppEvent::InstalledCodex(ok) => {
-                    self.connecting=false;
-                    if ok { self.connect(); }
-                    else { util::shell_open("https://developers.openai.com/codex/cli/"); }
-                    self.st.hint=if ok {"Codex installed. Checking sign-in…"}else{"WinGet couldn’t install Codex. Follow the CLI guide, then reopen Flick."}.into();
-                    if self.st.setup { self.show_prefs(); }
-                }
-                AppEvent::LoginFinished(ok) => {
-                    self.connecting=false;
-                    if ok {
-                        self.connect();
-                        self.send(Command::CheckAccount);
-                    } else {
-                        self.st.hint = "Sign-in didn’t finish. Choose Sign in to retry.".into();
-                    }
-                    if self.st.setup {self.show_prefs();}
-                    self.refresh();
-                }
+                AppEvent::Helper(f) => self.helper_event(f),
                 AppEvent::AgentGone(id,m) => {
-                    let gone=|a:&mut App|{a.agent=None;a.st.ready=false;a.st.hint=m;};
+                    let gone=|a:&mut App|a.lost(m);
                     if id==self.generation {gone(self)}
                     else if let Some(k)=self.kin.iter().position(|k|k.generation==id) {self.visit(k,gone)}
                 }
@@ -1518,6 +1514,7 @@ impl App {
                     let _=KillTimer(Some(self.host),T_DOCK);
                     self.dump_hits();
                 }
+                T_DEMO => self.step_demo(),
                 T_ROW => self.step_row(),
                 T_ROW_GONE => {
                     let _ = KillTimer(Some(self.host), T_ROW_GONE);
@@ -1926,6 +1923,7 @@ impl App {
             }
         }
         self.prefs_shown = true;
+        self.run_demo();
         self.pill_over = false;
         self.sync_escape();
         self.draw_prefs();
@@ -2042,10 +2040,17 @@ impl App {
             else if crate::speaker::profile().exists() { (908,"Forget") }
             else if crate::speaker::installed() { (907,"Learn voice") } else { (909,"Get pack") };
         let shortcut=format!("{}    ·    {}",if !self.hotkeys.0 {"Click the pill to type"} else if self.fallback {"Ctrl+Alt+F to type"} else {"Ctrl+Alt+→ to type"},if self.hotkeys.1 {"Ctrl+Alt+. to talk"} else {"Start calls from the pill"});
-        let look = panel::Look { st: &self.st, settings:&self.settings, missing:self.agent.is_none(), connecting:self.connecting, training:self.training, voice_action,voice_title,shortcut:&shortcut, th: &self.theme,
+        let look = panel::Look { st: &self.st, settings:&self.settings, training:self.training, voice_action,voice_title,shortcut:&shortcut, th: &self.theme,
             hover: self.prefs.hover, pressed: self.prefs.pressed, focus: self.prefs.focused() };
         let measure = Painter { dc: None, dw: &dw, s };
-        let (sw, sh) = panel::draw(&measure, &look, 0.0, 0.0, &mut vec![]);
+        let stage = self.stage();
+        let first = if self.st.setup { Some(crate::setup::Look { stage: &stage, th: &self.theme, at: self.demo_at(), t: self.st.transition, shortcut: if self.fallback { "Open it any time from your desktop, or with Ctrl+Alt+F" } else { "Open it any time from your desktop, or with Ctrl+Alt+→" },
+            claude: self.first_run.claude, hover: self.prefs.hover, pressed: self.prefs.pressed, focus: self.prefs.focused() }) } else { None };
+        let paint = |p: &Painter, x: f32, y: f32, hits: &mut Vec<ui::Hit>| match &first {
+            Some(l) => crate::setup::draw(p, l, x, y, hits),
+            None => panel::draw(p, &look, x, y, hits),
+        };
+        let (sw, sh) = paint(&measure, 0.0, 0.0, &mut vec![]);
         let margin = (32.0 * s) as i32;
         let radius = panel::RADIUS * s;
         let Some(layer) = self.prefs.layer.as_mut() else { return };
@@ -2057,14 +2062,14 @@ impl App {
         let _ = layer.draw(|dc| {
             let p = Painter { dc: Some(dc), dw: &dw, s };
             surface(&p, &theme, margin as f32, sw, sh, radius);
-            panel::draw(&p, &look, margin as f32, margin as f32, &mut hits);
+            paint(&p, margin as f32, margin as f32, &mut hits);
         });
         self.prefs.set_hits(hits);
         if old != (w, h) && self.prefs.shown {
             let r = self.prefs.rect();
             self.prefs.place((r.left + r.right - w) / 2, (r.top + r.bottom - h) / 2, w, h, false);
         }
-        self.dump_hits();
+        if !self.first_run.frame { self.dump_hits(); }
     }
 
     /// With FLICK_TEST_HITS set, writes where each control is, so CI can click it.
@@ -2080,7 +2085,7 @@ impl App {
             w.hits.iter().filter(|h| h.enabled).map(|h| serde_json::json!({"act": format!("{:?}", h.act), "x": r.left + ((h.r.left + h.r.right) / 2.0) as i32, "y": r.top + ((h.r.top + h.r.bottom) / 2.0) as i32})).collect()
         };
         let size = self.pill.layer.as_ref().map_or((0, 0), |l| (l.w - 2 * l.margin, l.h - 2 * l.margin));
-        let v = serde_json::json!({"pill": list(&self.pill, self.pill_visible), "settings": list(&self.prefs, self.prefs_shown), "phase": self.st.phase(),
+        let v = serde_json::json!({"pill": list(&self.pill, self.pill_visible), "settings": list(&self.prefs, self.prefs_shown), "phase": self.st.phase(), "stage": if self.prefs_shown && self.st.setup { format!("{:?}", self.stage()) } else { String::new() },
             "title": self.st.pill_title(), "words": self.st.words(), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1,
             "row": self.row_hits(), "flicks": self.kin.len() + 1, "place": self.place + 1, "notes": self.marks.hits(), "note": self.marks.open()});
         let _ = std::fs::write(util::local_dir().join("hits.json"), v.to_string());
@@ -2391,7 +2396,7 @@ impl App {
                     VK_ESCAPE => self.hide_prefs(),
                     _ if vk.0 as u8 == b'W' && key_down(VK_CONTROL) => self.hide_prefs(),
                     VK_TAB => self.prefs.tab(key_down(VK_SHIFT)),
-                    VK_RETURN | VK_SPACE => if let Some(a)=self.prefs.focused(){self.act(a)} else if self.st.setup && vk==VK_RETURN {self.act(Act::SetupDone)},
+                    VK_RETURN | VK_SPACE => if let Some(a)=self.prefs.focused(){self.act(a)} else if self.st.setup && vk==VK_RETURN {self.act(if self.st.ready {Act::SetupDone} else {Act::SetupAgent})},
                     _ => return None,
                 }
                 self.draw_prefs();
@@ -2604,41 +2609,16 @@ impl App {
             Act::Page(10) => { self.st.library_page=self.st.library_page.saturating_sub(1);self.animate_panel(None); }
             Act::Page(11) => { self.st.library_page+=1;self.animate_panel(None); }
             Act::SetupDone => self.finish_setup(),
-            Act::SetupSpeech => {
-                let choice=self.popup(self.prefs.hwnd,&[
-                    (1,"On this PC · Windows dictation".into(),self.settings.offline,!self.st.call),
-                    (2,"Online · send audio to Microsoft".into(),!self.settings.offline,!self.st.call),
-                    (3,"Windows speech settings…".into(),false,true)]);
-                if choice==1 || choice==2 {self.settings.offline=choice==1; self.settings.save();}
-                if choice==3{util::shell_open("ms-settings:privacy-speech");}
+            Act::SetupAgent => self.setup_next(),
+            Act::SetupClaude => {
+                self.st.model = "claude-sonnet".into();
+                self.save_engine();
             }
-            Act::SetupMic => util::shell_open("ms-settings:privacy-microphone"),
-            Act::SetupAgent => {
-                if self.connecting {return}
-                if self.st.ready {
-                    if self.ed.text.is_empty(){self.ed.set("What can you help me do on Windows?");}
-                    self.finish_setup();
-                } else if self.st.model.starts_with("claude-") {
-                    self.st.model.clear();
-                    self.save_engine();
-                } else if let Some(exe) = crate::codex::find() {
-                    self.connecting=true;
-                    self.st.hint = "Codex will open your browser. Finish signing in there.".into();
-                    util::spawn("codex-login", move || {
-                        let ok = std::process::Command::new(exe).arg("login").status().is_ok_and(|s| s.success());
-                        post(AppEvent::LoginFinished(ok));
-                    });
-                } else if crate::install::ask("Install Codex?", "Flick uses the OpenAI Codex CLI for tasks. Windows Package Manager will install it for this account. You’ll sign in separately.", "Install Codex", "Cancel") {
-                    self.connecting=true;
-                    self.st.hint="Installing Codex with Windows Package Manager…".into();
-                    util::spawn("get-codex",||{
-                        use std::os::windows::process::CommandExt;
-                        let winget=util::local_app_data().join("Microsoft/WindowsApps/winget.exe");
-                        let _=std::process::Command::new(winget).args(["install","--id","OpenAI.Codex","--exact","--source","winget","--scope","user","--disable-interactivity"])
-                            .creation_flags(0x08000000).status();
-                        post(AppEvent::InstalledCodex(crate::codex::find().is_some()));
-                    });
-                }
+            Act::Try(i) => {
+                self.finish_setup();
+                if i == 2 { return self.talk(); }
+                self.ed.set(crate::setup::TRY[(i as usize).min(1)]);
+                return self.submit();
             }
             Act::Send => self.submit(),
             Act::Page(i) => {

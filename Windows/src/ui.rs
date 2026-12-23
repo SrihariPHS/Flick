@@ -27,7 +27,8 @@ pub enum Act {
     // The Settings box.
     Back, Page(u8), Option(u32), Model, Effort, Room,
     NewRoutine, NewNote, ViewNote(usize), ForgetNote(usize),
-    SetupAgent, SetupSpeech, SetupMic, SetupDone,
+    // Setting up: the main button, the examples at the end, and going straight to the pill.
+    SetupAgent, SetupClaude, SetupDone, Try(u8),
 }
 
 impl Act {
