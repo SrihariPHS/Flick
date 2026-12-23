@@ -141,7 +141,7 @@ extension Agent {
     func record(_ state:String){
         guard remember,!privateMode else{return}
         let title=sensitive(question) ? "Private request":String(question.prefix(140))
-        let detail=Agent.privateReply(answer) ? "Details hidden":String(answer.prefix(4000))
+        let detail=Agent.unsaved(answer) ? "Details hidden":String(answer.prefix(4000))
         book.entries.insert(Entry(title:title,detail:detail,state:state,elapsed:max(0,Int(Date().timeIntervalSince(started)))),at:0)
         book.entries=Array(book.entries.prefix(60));saveBook()
     }
@@ -166,13 +166,15 @@ extension Agent {
         boot();outcome="paused";answer=Agent.pausedNote;event("Paused");saveRecent()
         controller.presentActivity()
     }
-    func resumeWork(){
+    func resumeWork(again:Bool=false){
         guard !busy,ready,!checkpoint.isEmpty else{return}
         // Resuming goes first. A half-written follow-up waits where it is.
         let waiting=draft
         defer {if draft.isEmpty {draft=waiting}}
         draft="Resume this interrupted task in "+focus+". Check current state and account first. Never repeat a side effect. Ask if uncertain. Goal: "+checkpoint
-        let kept=shelf;clearCheckpoint();shelf=kept;submit()
+        let kept=shelf;clearCheckpoint();shelf=kept
+        if backgroundTurn {backgroundNext=true}
+        submit();pickedUp=again
     }
     /// The provider's allowance ran out. Keep the work as a paused task instead of failing it, and
     /// keep the first one when more requests fail before the allowance is back.

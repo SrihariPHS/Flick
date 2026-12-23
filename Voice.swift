@@ -726,9 +726,16 @@ extension LiveField {
 }
 
 extension Agent {
+    /// Covered up on screen, in case someone is looking: a password, code, card or key. A link, a street or a
+    /// distance is what you asked for, so it shows.
     static func privateReply(_ text:String)->Bool {
-        // A game score or a year is safe to read. Keep the existing check for codes,
-        // contact details, account numbers and any other sensitive wording.
+        matches(text,#"\b(?:passwords?|passcode|pass ?phrase|secret|api.?key|token|pin|credentials?|otp|card(?: number)?|account(?: number)?|social security|private key|(?:recovery|security|verification|login|sign[- ]in|backup)?\s?codes?)\b[^.!?\n]{0,28}?(?:\d{3,}|\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{6,}\b)"#)
+            || matches(text,#"(?:\b\d{4}[ -]){2,}\d{2,4}\b|\b\d{12,19}\b|\b(?:password|passcode|pass ?phrase|private key|recovery code)s?(?: is|:) \S"#)
+            || matches(text,#"(?<![/\w.-])(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{32,}"#)
+    }
+    /// Kept out of the saved history. Stricter, because it stays on disk.
+    static func unsaved(_ text:String)->Bool {
+        // A game score or a year is safe to keep.
         sensitive(text.replacingOccurrences(of:#"(?i)\b[0-9]{4,6} (?=chips?\b)|\b(?:19|20)[0-9]{2}\b(?![- ]?[0-9])"#,with:"",options:.regularExpression))
     }
     static func popupText(_ text:String)->String? {
@@ -765,7 +772,7 @@ extension Agent {
         if ["show cursor","show my cursor","show pointer","show my pointer","where is my cursor","where s my cursor","highlight my cursor"].contains(cmd),let point=CGEvent(source:nil)?.location {
             Aim.shared.spotlight(point);return true
         }
-        if matches(cmd,#"^(?:please )?(?:hide|dismiss|clear|remove|get rid of) (?:the |these |those |all (?:the )?)?(?:highlights?|overlays?|notes on (?:my |the )?screen|markers?|markings?|annotations?|numbers)$"#) {Aim.shared.dismiss();Markup.shared.clear();return true}
+        if matches(cmd,#"^(?:please )?(?:hide|dismiss|clear|remove|get rid of) (?:the |these |those |all (?:the )?)?(?:highlights?|overlays?|(?:numbered )?notes on (?:my |the )?screen|numbered notes|markers?|markings?|annotations?|numbers)$"#) {Aim.shared.dismiss();Markup.shared.clear();return true}
         if ["help me fix my mac","help with my mac","fix my mac","mac help"].contains(cmd) {
             let intro="What’s going wrong? Tell me what opens by itself, show me a warning, or say “show startup apps”."
             _=popupCommand("show a popup saying "+intro)

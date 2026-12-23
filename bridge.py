@@ -404,6 +404,8 @@ def run():
             while lane.marks:
                 on,text=lane.marks.popleft()
                 if background:continue
+                if isinstance(on,str) and on[0]=='#':
+                    emit(renote=int(on[1:]),note=text);continue
                 if isinstance(on,str):on=[int(n) for n in desktop.rpc('flick/where',dict(app=lane.app,id=on)).get('text','').split() if re.fullmatch(r'-?\d+',n)]
                 if len(on)==4 and on[2]>1 and on[3]>1:emit(mark=on,note=text)
             call=lane.next(lambda step:desktop.aim(dict(steps=[step])) or foreground.consequence(dict(steps=[step]),desktop.seen,desktop.view,words,request.get('authority')))

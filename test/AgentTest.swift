@@ -168,6 +168,10 @@ import SwiftUI
   precondition(!Agent.privateReply("The forecast for 26 December 2026 is 24 degrees.") && Agent.privateReply("Card 2019 4412.") && Agent.privateReply("Your PIN is 2019."))
   precondition(Agent.privateReply("Code 1234, then 3000 chips."))
   precondition(Agent.privateReply("Password 3000 chips."))
+  for shown in ["The route is 16.3 km from Waterfall to Heathcote, estimated at 3 hours 51 minutes. See https://www.nationalparks.nsw.gov.au for alerts.","It is at 1420 Princes Highway, postcode 2233.","Email them at info@example.com or call 9542 0648.","Secret Creek is lovely, and the bank opens at 9.","I put the token system in the plan."] {
+   precondition(!Agent.privateReply(shown),shown)
+  }
+  for covered in ["Your verification code is 482913.","The password is hunter2.","Card 4111 1111 1111 1111","The API key is sk_live_4fj38fj3k","Account number 38291182"] {precondition(Agent.privateReply(covered),covered)}
   do {
     let mic=Agent()
     mic.conversation=true;mic.preparing=true;mic.testingCall=true
@@ -735,7 +739,8 @@ import SwiftUI
   stalled.accessID=0;stalled.expectProgress(after:0.01)
   RunLoop.current.run(until:Date().addingTimeInterval(0.04))
   precondition(stalled.busy && !stalled.paused)
-  stalled.accessID=nil;stalled.expectProgress(after:0.01)
+  // The second silence in one task stops it. The first would start it again, with a real model.
+  stalled.accessID=nil;stalled.pickedUp=true;stalled.expectProgress(after:0.01)
   RunLoop.current.run(until:Date().addingTimeInterval(0.08))
   precondition(!stalled.busy && stalled.paused && stalled.checkpoint.hasPrefix("Draw a cat") && stalled.checkpoint.contains("different inspection tool") && stalled.answer.contains("Checking the drawing"))
   print("Passed scoped persistence, privacy, intent, collection, dictation, outcome tests")

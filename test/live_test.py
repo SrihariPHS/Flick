@@ -150,6 +150,12 @@ class MarkTests(unittest.TestCase):
         self.assertIsNone(live.command(dict(verb='mark',on='9'*400+',1,2,3',text='test')))
     def test_no_more_than_fit(self):
         l=self.lane();l.feed('{"do":['+','.join('{"verb":"mark","on":"e%d","text":"n"}'%n for n in range(20))+']}');self.assertEqual(len(l.marks),12)
+    def test_more_about_a_note(self):
+        l=self.lane('explain 2 more');l.feed('{"do":[{"verb":"mark","on":"#2","text":"%s"},{"verb":"say","on":"","text":"Done."}]}'%('x'*500));l.finish()
+        self.assertEqual(list(l.marks),[('#2','x'*400)]);self.assertEqual(l.judge()[0],'finish')
+        self.assertIsNone(live.command(dict(verb='mark',on='#x',text='a')))
+    def test_overlays_are_notes(self):
+        for words in ('provide overlays and show me','overlay','put overlays on this','label each part'):self.assertTrue(live.wants_answer(words),words)
     def test_showing_how_is_a_question(self):
         for words in ('show me how to crop this','walk me through this page','point out the mistakes','what is wrong with this chart'):self.assertTrue(live.wants_answer(words),words)
 

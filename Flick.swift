@@ -230,6 +230,8 @@ class Agent:ObservableObject {
     private var watchdog:DispatchWorkItem?
     private var progressSequence=0
     @Published var waitingForProgress=false
+    /// This task already went quiet once and was started again without being asked.
+    var pickedUp=false
     @Published var operationCount=0
     @Published var lastOperation=""
     @Published var operationFailed=false
@@ -250,6 +252,14 @@ class Agent:ObservableObject {
             let step=String(self.status.prefix(80))
             self.updates+="\nRecovery context: No response while "+step+". Use a different inspection tool. Inspect existing work first, never replay uncertain actions."
             self.pauseWork()
+            // One silence is usually a dropped connection. Pick the task up again by itself, once.
+            if !self.pickedUp,self.paused,!self.hearing {
+                let goal=self.checkpoint
+                self.note("No response · picking it back up")
+                self.resumeWork(again:true)
+                if self.busy {return}
+                self.checkpoint=goal;self.paused=true;self.failed=false
+            }
             self.answer="Paused after no response during “"+step+"”. Resume to check the current screen and continue."
             self.hint="No response · progress saved"
             self.event("No response during "+step)
@@ -264,9 +274,13 @@ class Agent:ObservableObject {
         let scope=permissionKey,memory=consequenceKey
         accessID=nil;accessMessage="";expectProgress(after:30)
         do {
-            let response:[String:Any]=["accessID":request,"allow":allow]
+            let response:[String:Any]=["accessID":request,"allow":allow],ticket=generation
             let bytes=try JSONSerialization.data(withJSONObject:response)+Data([10])
-            try pipe.sync {try input.fileHandleForWriting.write(contentsOf:bytes)}
+            // Behind anything still being sent, without holding up the window.
+            pipe.async {
+                do {try input.fileHandleForWriting.write(contentsOf:bytes)}
+                catch {DispatchQueue.main.async {if self.generation==ticket {self.boot()}}}
+            }
             if manual && allow && !privateMode,let scope,!remembers(scope) {
                 defaults.set((defaults.stringArray(forKey:"approvedAppOperations") ?? [])+[scope],forKey:"approvedAppOperations")
             }
@@ -445,8 +459,11 @@ class Agent:ObservableObject {
                             self.expectProgress()
                             Markup.shared.add(CGRect(x:box[0],y:box[1],width:box[2],height:box[3]),d["note"] as? String ?? "",for:self)
                         }
+                        if let n=d["renote"] as? Int,self.busy,!self.parked {
+                            self.expectProgress();Markup.shared.rewrite(n,d["note"] as? String ?? "",for:self)
+                        }
                         if let operation=d["activity"] as? String,self.busy {
-                            if d["mutating"] as? Bool == true {self.sendConsent=nil}
+                            if d["mutating"] as? Bool == true {self.sendConsent=nil;Markup.shared.stir()}
                             self.operationCount+=1;self.lastOperation=operation
                             self.operationFailed=d["ok"] as? Bool != true
                             self.status=self.operationFailed ? "Checking a problem":"Checking the result"
@@ -514,7 +531,7 @@ class Agent:ObservableObject {
         Markup.shared.beginTurn(for:self)
         let payload=requestText
         let kept=shelf;if paused {clearCheckpoint()};shelf=kept
-        operationCount=0;lastOperation="";operationFailed=false;taskApprovals=[]
+        operationCount=0;lastOperation="";operationFailed=false;taskApprovals=[];pickedUp=false
         lastTool = .distantPast;updates="";trail=[];hadTool=false;started=Date();firstApp=NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
         event("Thinking")
         unread=false;outcome="";failed=false;folded=false;question=text.isEmpty ? attachmentName:text;draft="";answer="";busy=true;status="Thinking"
@@ -527,7 +544,7 @@ class Agent:ObservableObject {
         inkAllowed = foreground=="Freeform" && !backgroundTurn && !reviewOnly && !hasContext && pinned.isEmpty && AXIsProcessTrusted() && defaults.bool(forKey:"allowComputerUseApps")
         let facts=selectedFacts,chosen=Set(facts.map(\.id))
         defer {ownWords=""}
-        let obj:[String:Any]=["utterance":text,"authority":ownWords.isEmpty || modelOnly ? text:ownWords,"points":runBehind ? []:points,"applications":[String:String](),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":runBehind,"activity":activity,"candidates":candidates,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"canDraw":inkAllowed,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText(using:facts),"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history+(runBehind ? "":Markup.shared.reference(for:self,text:text))]
+        let obj:[String:Any]=["utterance":text,"authority":ownWords.isEmpty || modelOnly ? text:ownWords,"points":runBehind ? []:points,"applications":[String:String](),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":runBehind,"activity":activity,"candidates":candidates,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"canDraw":inkAllowed,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText(using:facts),"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history+(runBehind ? "":Markup.shared.reference(for:self))]
         do {
             func encode() throws -> Data {
                 var payload=obj
