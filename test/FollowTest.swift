@@ -91,6 +91,7 @@ import AppKit
         print("A button in a list, pretend")
         f.hold(1,d.button);then();check(on(1,d.button),"starts on it","\(spots)")
         then(0.2){d.scroll=90};f.stir();then(0.15);check(on(1,d.button),"scrolls with it","\(spots)")
+        then(0.2){d.scroll=0};f.stir();then(0.1)
         var worst=0.0;for i in 0..<40 {d.use{d.scroll=CGFloat(i*4)};f.stir();RunLoop.main.run(until:Date()+0.02);if case .at(let b)?=spots[1] {worst=max(worst,abs(b.minY-d.button.minY))}}
         check(worst<=13,"keeps up while it scrolls","\(worst) points behind at most")
         then(0.7){d.scroll=230};check(spots[1] == .away,"scrolled out of view, it steps aside","\(spots)")

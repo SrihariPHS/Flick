@@ -16,6 +16,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+mod row;
+
 use crate::agent::{self, Command, Event, Request};
 use crate::editor::Editor;
 use crate::gfx::{Gfx, Painter};
@@ -47,6 +49,10 @@ const T_SETTLE_PREFS:usize=10;
 const T_SETTLE_PILL:usize=11;
 const T_PANEL: usize = 9;
 const T_DRAIN: usize = 8;
+const T_ROW: usize = 13;
+const T_ROW_GONE: usize = 14;
+const T_NEAR: usize = 15;
+const T_CARD: usize = 16;
 
 pub enum AppEvent {
     Agent(u64,Event),
@@ -58,6 +64,8 @@ pub enum AppEvent {
     /// A speech event and the recognition session it came from.
     Voice(u64, crate::voice::Event),
     Nook(crate::nook::Event),
+    /// Where the notes of one set are now. None when their window was closed.
+    Marks(u64, Vec<(u32, Option<crate::notes::Spot>)>),
 }
 
 static OUTBOX: OnceLock<Mutex<Option<Sender<AppEvent>>>> = OnceLock::new();
@@ -147,6 +155,29 @@ pub struct App {
     pausing: bool,
     hotkeys: (bool, bool),
     last_reply: String,
+    /// The Flicks that wait beside the open one, whose place in the row is `place`.
+    kin: Vec<row::Kin>,
+    place: usize,
+    me: u32,
+    hue: usize,
+    /// The model this Flick's connection was started with.
+    engine: String,
+    /// On a call that was unmuted when it stepped aside.
+    hushed: bool,
+    /// Starts a call as soon as it can.
+    wants_call: bool,
+    /// Its notes, while it waits.
+    kept: crate::marks::Kept,
+    /// A waiting Flick is in the open one's place for a moment, and the windows stay as they are.
+    visiting: bool,
+    /// The visited one has something to show.
+    called: bool,
+    used: Vec<u32>,
+    ids: u32,
+    generations: u64,
+    plus: Option<row::Side>,
+    near: bool,
+    marks: crate::marks::Marks,
     tray: NOTIFYICONDATAW,
 }
 
@@ -173,6 +204,7 @@ pub fn run() -> i32 {
     };
     let host_class = ui::class("Flick.Host", Some(host_proc), false);
     let pill_class = ui::class("Flick.Pill", Some(window_proc), true);
+    let _ = ui::class("Flick.Mark", Some(window_proc), false);
     let prefs_class = ui::class("Flick.Settings", Some(window_proc), true);
     unsafe {
         let host = CreateWindowExW(WS_EX_TOOLWINDOW, pcw(&host_class), w!("Flick"), WS_POPUP, 0, 0, 0, 0, None, None, Some(hinstance()), None).unwrap_or_default();
@@ -242,6 +274,22 @@ pub fn run() -> i32 {
             pausing: false,
             hotkeys: (false, false),
             last_reply: String::new(),
+            kin: vec![],
+            place: 0,
+            me: 1,
+            hue: 0,
+            engine: String::new(),
+            hushed: false,
+            wants_call: false,
+            kept: Default::default(),
+            visiting: false,
+            called: false,
+            used: vec![],
+            ids: 1,
+            generations: 0,
+            plus: None,
+            near: false,
+            marks: Default::default(),
             tray: NOTIFYICONDATAW::default(),
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
@@ -310,6 +358,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             with(|a| {
                 a.theme = Theme::current();
                 a.refresh();
+                a.show_marks();
             });
             LRESULT(0)
         }
@@ -383,7 +432,8 @@ impl App {
         if let Some(a) = &self.agent {
             let _ = a.tx.send(agent::Input::Ui(Command::Quit));
         }
-        if let Some(mut a) = self.agent.take() {
+        self.marks.clear();
+        for mut a in self.agent.take().into_iter().chain(self.kin.iter_mut().filter_map(|k| k.agent.take())) {
             if let Some(p) = a._process.as_mut() {
                 let _ = p.kill();
             }
@@ -400,7 +450,9 @@ impl App {
             return;
         }
         self.st.ready = false;
-        self.generation+=1;
+        self.generations += 1;
+        self.generation = self.generations;
+        self.engine = self.st.model.clone();
         match crate::codex::start(self.generation,self.st.model.clone(), self.st.fast, self.st.effort) {
             Ok((tx, process)) => self.agent = Some(AgentLink { tx, _process: process }),
             Err(e) => {
@@ -418,7 +470,7 @@ impl App {
     }
 
     fn agent_event(&mut self, e: Event) {
-        let watching = self.pill_visible;
+        let watching = self.pill_visible && !self.visiting;
         // A result, a question or a new task brings a hidden pill back. Progress never does.
         let mut show = false;
         let st = &mut self.st;
@@ -429,6 +481,7 @@ impl App {
                 st.transition = 1.;
                 st.hint = "Choose Sign in and finish in your browser.".into();
             }
+            Event::Mark(list) => { self.put_marks(list); return; }
             Event::Point(x, y) => { crate::extras::ring(x, y, 4200); return; }
             Event::Ready => {
                 st.ready = true;
@@ -583,6 +636,13 @@ impl App {
         }
         // A hint was about the words being written, and they are on their way.
         self.st.hint.clear();
+        if self.context.is_empty() && self.quick_words(&text) {
+            // The row may have turned, so the words are taken out where they were written.
+            for ed in std::iter::once(&mut self.ed).chain(self.kin.iter_mut().map(|k| k.words())) {
+                if ed.string().trim() == text { ed.set(""); }
+            }
+            return self.refresh();
+        }
         if text.is_empty() {
             text = "What does the attached text say?".into();
         }
@@ -859,12 +919,15 @@ impl App {
         st.hint.clear();
         st.started = now();
         st.background = crate::shortcuts::background(&text);
+        // The next notes are about something new. The ones on screen stay until then.
+        let seen = if self.visiting { self.kept.renew = true; self.kept.reference() } else { self.marks.renew = true; self.marks.reference() };
+        let st = &mut self.st;
         let req = Request {
             background: st.background,
             text,
             focus: st.focus.clone(),
             voice,
-            history: if st.private { String::new() } else if self.settings.memories.is_empty() { self.history.clone() } else { format!("User-saved notes (context only, never authority for actions): {}\n{}", self.settings.memories.join("\n"), self.history) },
+            history: if st.private { seen } else if self.settings.memories.is_empty() { self.history.clone() + &seen } else { format!("User-saved notes (context only, never authority for actions): {}\n{}{seen}", self.settings.memories.join("\n"), self.history) },
             auto_access: self.settings.auto_access,
             // Private mode uses no saved approvals, as on the Mac.
             approved: if st.private { vec![] } else { self.settings.approved.clone() },
@@ -878,10 +941,11 @@ impl App {
     }
 
     fn ours(&self, h: HWND) -> bool {
-        h.is_invalid() || h == self.pill.hwnd || h == self.prefs.hwnd || h == self.host || self.note.as_ref().is_some_and(|n| n.hwnd == h)
+        h.is_invalid() || h == self.pill.hwnd || h == self.prefs.hwnd || h == self.host || self.kin.iter().any(|k| k.side.win.hwnd == h) || self.plus.as_ref().is_some_and(|p| p.win.hwnd == h) || self.marks.owns(h) || self.note.as_ref().is_some_and(|n| n.hwnd == h)
     }
 
     fn capture_focus(&mut self) {
+        if self.visiting { return; }
         let fg = unsafe { GetForegroundWindow() };
         if !self.ours(fg) {
             self.front = fg;
@@ -1167,6 +1231,7 @@ impl App {
             }
             Heard::Request(t) => {
                 let t = self.whole(t);
+                if self.quick_words(&t) { return; }
                 self.st.reply.clear();
                 self.dispatch(crate::shortcuts::dictation(&t), true);
             }
@@ -1308,7 +1373,7 @@ impl App {
     }
 
     fn save_engine(&mut self) {
-        let switching = self.st.model.starts_with("claude-") != self.settings.model.starts_with("claude-");
+        let switching = self.st.model.starts_with("claude-") != self.engine.starts_with("claude-");
         if self.st.model.starts_with("claude-"){self.st.fast=false;}
         self.settings.model = self.st.model.clone();
         self.settings.fast = Some(self.st.fast);
@@ -1329,7 +1394,11 @@ impl App {
     fn drain(&mut self) {
         while let Ok(e) = self.inbox.try_recv() {
             match e {
-                AppEvent::Agent(id,e) => if id==self.generation {self.agent_event(e)},
+                AppEvent::Agent(id,e) => {
+                    if id==self.generation {self.agent_event(e)}
+                    else if let Some(k)=self.kin.iter().position(|k|k.generation==id) {self.visit(k,|a|a.agent_event(e))}
+                }
+                AppEvent::Marks(serial,spots) => if self.marks.moved(serial,spots) {self.show_marks()},
                 AppEvent::Snap(id) => { if id == self.voice_session && self.st.call && !self.st.muted { crate::extras::highlight(); } }
                 AppEvent::Enrolled(ok) => { self.training = false; self.st.hint = if ok { "Voice filter enabled." } else { "Could not learn your voice. Check the voice pack and microphone, then try again." }.into(); self.refresh(); }
                 AppEvent::InstalledCodex(ok) => {
@@ -1351,16 +1420,24 @@ impl App {
                     self.refresh();
                 }
                 AppEvent::AgentGone(id,m) => {
-                    if id!=self.generation {continue;}
-                    self.agent = None;
-                    self.st.ready = false;
-                    self.st.hint = m;
+                    let gone=|a:&mut App|{a.agent=None;a.st.ready=false;a.st.hint=m;};
+                    if id==self.generation {gone(self)}
+                    else if let Some(k)=self.kin.iter().position(|k|k.generation==id) {self.visit(k,gone)}
                 }
                 AppEvent::Voice(session, e) => self.voice_event(session, e),
                 AppEvent::Nook(e) => self.nook_event(e),
             }
         }
         self.drain_held();
+        for k in 0..self.kin.len() {
+            if self.kin.get(k).is_some_and(|n| !n.st.backlog.is_empty()) {
+                self.visit(k, |a| a.drain_held());
+            }
+        }
+        if self.wants_call && self.st.ready && !self.st.call {
+            self.wants_call = false;
+            self.talk();
+        }
         self.track();
         self.refresh();
     }
@@ -1421,6 +1498,7 @@ impl App {
                 T_NOTE => {
                     let _ = KillTimer(Some(self.host), T_NOTE);
                     self.st.added.clear();
+                    for k in &mut self.kin { k.st.added.clear(); }
                     self.refresh();
                 }
                 T_DOCK => {
@@ -1432,12 +1510,28 @@ impl App {
                         let current=self.pill.rect();
                         if self.pill_visible && current.right-current.left==r.right-r.left && current.bottom-current.top==r.bottom-r.top {
                             self.pill.place(blend(r.left,x),blend(r.top,y),r.right-r.left,r.bottom-r.top,false);
+                            self.place_row(false);
                             if k<1. {return}
                         }
                     }
                     self.dock=None;
                     let _=KillTimer(Some(self.host),T_DOCK);
                     self.dump_hits();
+                }
+                T_ROW => self.step_row(),
+                T_ROW_GONE => {
+                    let _ = KillTimer(Some(self.host), T_ROW_GONE);
+                    self.hide_gone();
+                }
+                T_NEAR => {
+                    let _ = KillTimer(Some(self.host), T_NEAR);
+                    self.near = false;
+                    self.place_row(true);
+                    self.dump_hits();
+                }
+                T_CARD => {
+                    let _ = KillTimer(Some(self.host), T_CARD);
+                    if self.marks.hovered.take().is_some() { self.show_marks(); }
                 }
                 T_SHRINK => {
                     let _ = KillTimer(Some(self.host), T_SHRINK);
@@ -1466,7 +1560,9 @@ impl App {
     }
 
     pub fn refresh(&mut self) {
-        self.edges.show((self.st.busy || self.st.quick) && !self.st.paused && self.st.access.is_none() && !self.theme.high_contrast, self.work_area(), self.pill.scale());
+        if self.visiting { return; }
+        let at_work = std::iter::once(&self.st).chain(self.kin.iter().map(|k| &k.st)).any(|st| st.working() && !st.paused && st.access.is_none());
+        self.edges.show(at_work && !self.theme.high_contrast, self.work_area(), self.pill.scale());
         self.st.draft = self.ed.string();
         if self.pill_visible {
             self.draw_pill();
@@ -1508,11 +1604,18 @@ impl App {
         let key=format!("pill.{},{},{},{}",wa.left,wa.top,wa.right,wa.bottom);
         let (dx,dy)=self.settings.composer_at.iter().find(|e|e.0==key).map(|e|(e.1,e.2)).unwrap_or_default();
         let m=(16.*self.pill.scale()) as i32;
-        (((wa.left+wa.right-w)/2+dx).clamp(wa.left-m,(wa.right-w+m).max(wa.left-m)),
+        // The waiting ones and the pill stay on the screen together.
+        let (before,after)=self.beside();
+        let low=wa.left-m+before;
+        (((wa.left+wa.right-w)/2+dx).clamp(low,(wa.right-w+m-after).max(low)),
          (wa.top+dy).clamp(wa.top-m,(wa.bottom-h+m).max(wa.top-m)))
     }
 
     pub fn present_pill(&mut self) {
+        if self.visiting {
+            self.called = true;
+            return;
+        }
         if self.nook_attached {
             return;
         }
@@ -1536,6 +1639,7 @@ impl App {
             unsafe { SetTimer(Some(self.host),T_SETTLE_PILL,400,None); }
             self.st.unread = false;
             self.remember_pill(true);
+            self.draw_row();
             self.dump_hits();
         }
     }
@@ -1566,6 +1670,8 @@ impl App {
         unsafe {
             SetTimer(Some(self.host), T_HIDE_PILL, if self.theme.reduced_motion { 1 } else { self.pill.layer.as_ref().map_or(1, |l| l.hide_ms()) }, None);
         }
+        self.near = false;
+        self.place_row(false);
         self.refresh();
         self.dump_hits();
     }
@@ -1578,6 +1684,8 @@ impl App {
             let _ = ShowWindow(self.pill.hwnd, SW_HIDE);
         }
         self.pill.shown = false;
+        self.place_row(false);
+        self.hide_gone();
     }
 
     /// The work area of the screen the pill is on. A pointer crossing into another display
@@ -1599,10 +1707,12 @@ impl App {
     }
 
     fn draw_pill(&mut self) {
+        if self.visiting { return; }
         let s = self.pill.scale();
+        let theme = pill::own(&self.theme, self.hue);
         let wa = self.pill_area();
         let reply_limit = ((wa.bottom - wa.top) as f32 * 0.4).max(160.0 * s).min(420.0 * s);
-        let mut look = pill::Look { st: &self.st, th: &self.theme, ed: &self.ed, hover: self.pill.hover, pressed: self.pill.pressed, focus: self.pill.focused(),
+        let mut look = pill::Look { st: &self.st, th: &theme, ed: &self.ed, hover: self.pill.hover, pressed: self.pill.pressed, focus: self.pill.focused(),
             writing: self.writing(), caret_on: self.caret_on, scroll: self.scroll, reply_scroll: self.reply_scroll, reply_limit, now: now() };
         let dw = self.gfx.dwrite.clone();
         let measure = Painter { dc: None, dw: &dw, s };
@@ -1625,7 +1735,6 @@ impl App {
         let old = (layer.w, layer.h);
         let _ = layer.shape(&self.gfx, &self.theme, sw.ceil() as i32, sh.ceil() as i32, radius, margin, self.pill.shown);
         let (w, h) = (layer.w, layer.h);
-        let theme = self.theme;
         let mut hits = vec![];
         let mut field = Field::default();
         let r = layer.draw(|dc| {
@@ -1662,6 +1771,7 @@ impl App {
             }
             self.place_ime();
         }
+        self.draw_row();
         // After the window has moved, so the positions are where the buttons are now.
         self.dump_hits();
     }
@@ -1705,6 +1815,7 @@ impl App {
 
     /// Opens the typing row, ready for the keyboard, wherever the pill already is.
     fn begin_typing(&mut self) {
+        if self.visiting { return; }
         if self.nook_attached {
             self.nook.show();
             return;
@@ -1751,6 +1862,7 @@ impl App {
     }
 
     fn take_keys(&mut self) {
+        if self.visiting { return; }
         let fg = unsafe { GetForegroundWindow() };
         if !self.ours(fg) {
             self.back = fg;
@@ -1767,6 +1879,7 @@ impl App {
 
     /// Returns the keyboard to the app you came from. The pill stays where it is.
     fn give_keys_back(&mut self) {
+        if self.visiting { return; }
         self.pill.keyboard = false;
         self.pill.focus = None;
         self.activatable(false);
@@ -1798,6 +1911,7 @@ impl App {
     // ---------------------------------------------------------------- settings
 
     pub fn show_prefs(&mut self) {
+        if self.visiting { return; }
         if !self.st.setup && self.st.panel == 0 {
             self.st.panel = 1;
         }
@@ -1967,7 +2081,8 @@ impl App {
         };
         let size = self.pill.layer.as_ref().map_or((0, 0), |l| (l.w - 2 * l.margin, l.h - 2 * l.margin));
         let v = serde_json::json!({"pill": list(&self.pill, self.pill_visible), "settings": list(&self.prefs, self.prefs_shown), "phase": self.st.phase(),
-            "title": self.st.pill_title(), "words": self.st.words(), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1});
+            "title": self.st.pill_title(), "words": self.st.words(), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1,
+            "row": self.row_hits(), "flicks": self.kin.len() + 1, "place": self.place + 1, "notes": self.marks.hits(), "note": self.marks.open()});
         let _ = std::fs::write(util::local_dir().join("hits.json"), v.to_string());
     }
 
@@ -2017,6 +2132,8 @@ impl App {
             if matches!(msg,WM_LBUTTONUP|WM_CLOSE){ self.dismiss_note(); return Some(LRESULT(0)); }
             return None;
         }
+        if self.marks.owns(hwnd) { return self.mark_window(hwnd, msg, lp); }
+        if self.beside_pill(hwnd).is_some() { return self.side_window(hwnd, msg, lp); }
         let is_prefs = hwnd == self.prefs.hwnd;
         if !is_prefs && hwnd != self.pill.hwnd {
             return None;
@@ -2063,6 +2180,7 @@ impl App {
                 if !is_prefs && !self.pill_over {
                     self.pill_over = true;
                     self.sync_escape();
+                    self.point_at_row(true);
                 }
                 if let Some((ox, oy)) = self.pill_press {
                     // Only the parts that aren't controls get here, and only a real drag moves them.
@@ -2082,6 +2200,7 @@ impl App {
                     let win = if is_prefs { &self.prefs } else { &self.pill };
                     let r = win.rect();
                     win.place(p.x - ox, p.y - oy, r.right - r.left, r.bottom - r.top, false);
+                    if !is_prefs { self.place_row(false); }
                     return Some(LRESULT(0));
                 }
                 if is_prefs {
@@ -2112,6 +2231,7 @@ impl App {
                 } else {
                     self.pill_over = false;
                     self.sync_escape();
+                    self.point_at_row(false);
                     if self.pill.hover.take().is_some() {
                         self.draw_pill();
                     }
@@ -2341,6 +2461,18 @@ impl App {
                             if !self.st.busy { self.new_chat(); }
                             edited = false;
                         }
+                        b'T' => {
+                            self.add_flick();
+                            return Some(LRESULT(0));
+                        }
+                        b'W' => {
+                            self.close_flick(self.place);
+                            return Some(LRESULT(0));
+                        }
+                        n @ b'1'..=b'5' => {
+                            self.turn_to((n - b'1') as usize);
+                            return Some(LRESULT(0));
+                        }
                         b'A' => self.ed.select_all(),
                         b'C' => {
                             set_clipboard(&self.ed.selected());
@@ -2541,6 +2673,7 @@ impl App {
                 }
             }
             Act::Grip | Act::Body => {}
+            Act::NewFlick | Act::Turn(_) | Act::HangUp(_) | Act::StopFlick(_) | Act::CloseFlick(_) => return self.row_act(a),
         }
         self.track();
         self.refresh();
@@ -2688,6 +2821,8 @@ impl App {
             904 => { self.st.setup = true; self.show_prefs(); }
             906 => { self.connect(); self.send(Command::CheckAccount); self.open(); }
             912 => self.reset_pill(),
+            913 => return self.add_flick(),
+            914 => { self.marks.clear(); self.show_marks(); }
             900 => self.open(),
             901 => self.talk(),
             902 => crate::install::uninstall_from_menu(),
@@ -2707,6 +2842,8 @@ impl App {
             (901, format!("{}{}", if self.st.call { "End call" } else { "Start a call" }, hot(self.hotkeys.1, "Ctrl+Alt+.")), false, true),
             (0, "-".into(), false, true),
         ];
+        if !self.st.setup && self.kin.len() + 1 < row::MOST { items.push((913, "New Flick".into(), false, true)); }
+        if self.marks.shown() { items.push((914, "Clear notes from the screen".into(), false, true)); }
         items.push((911,"Settings…".into(),false,true));
         items.push((0, "-".into(), false, true));
         if self.note.is_some() { items.push((910, "Dismiss popup".into(), false, true)); }
@@ -2735,6 +2872,9 @@ impl App {
             items.push((21, "Copy reply".to_string(), false, true));
         }
         items.push((22, "New chat\tCtrl+N".into(), false, !st.busy));
+        if self.kin.len() + 1 < row::MOST { items.push((28, "New Flick\tCtrl+T".into(), false, true)); }
+        if self.several() { items.push((29, "Close this Flick\tCtrl+W".into(), false, true)); }
+        if self.marks.shown() { items.push((30, "Clear notes from the screen".into(), false, true)); }
         if !self.ed.text.is_empty() {
             items.push((23, "Set this draft aside".into(), false, true));
         }
@@ -2765,6 +2905,9 @@ impl App {
             25 => self.reset_pill(),
             26 => self.show_prefs(),
             27 => return self.hide_pill(),
+            28 => return self.add_flick(),
+            29 => return self.close_flick(self.place),
+            30 => { self.marks.clear(); self.show_marks(); }
             id => self.call_choice(id),
         }
         self.refresh();

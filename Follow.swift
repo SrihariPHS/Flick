@@ -412,8 +412,8 @@ struct Picture {
                 return abs(x-m.scale*h.p.x-m.x)<7 && abs(y-m.scale*h.p.y-m.y)<7
             }
             let mean=sum(close)/Float(max(1,close.count))
-            guard close.count>1 || points.count==1,mean>0.7 else{return nil}
-            return whole(close.map(\.p),m)>(close.count>2 ? 0.66:0.8) ? m:nil
+            guard !close.isEmpty,mean>(close.count==1 ? 0.95:0.7) else{return nil}
+            return whole(close.map(\.p),m)>(close.count>2 ? 0.66:close.count==2 ? 0.8:0.86) ? m:nil
         }
         // Most of the time it was only dragged or scrolled.
         if let m=settle(rough(before.scale).group,before.scale) {return m}

@@ -10,6 +10,7 @@
 //! * "allowance": fails the way a spent allowance does.
 //! * "drawing fixture": draws in ci/canvas.ps1, then drags with its pen put away.
 //! * "yeah ben": treats the words as meant for someone else.
+//! * "notes fixture": reads the app in front, numbers what it finds, then says more in note 1 when asked to.
 //! * anything else: a plain text answer with no tools.
 //!
 //! Started with `Flick.exe --fake-codex`, or in-process by the tests.
@@ -247,6 +248,23 @@ impl<W: Write> Fake<W> {
             let Some((_, missing)) = self.tool(thread, turn, "act", json!({"app": "Flick Controls", "steps": [{"set": "Size", "value": "Huge"}]})) else { return interrupted(self) };
             let right = ok && missing.contains("Medium");
             return self.say(thread, turn, json!({"result": if right { "done" } else { "blocked" }, "reply": if right { "Used every control.".into() } else { format!("{said} | {missing}") }, "quote": "", "goal": "use the controls"}));
+        }
+        if request.contains("notes fixture") {
+            let app = if request.contains("controls") { "Flick Controls" } else { "Notepad" };
+            let Some((_, seen)) = self.tool(thread, turn, "state", json!({"app": app})) else { return interrupted(self) };
+            let ids: Vec<(String, String)> = seen.lines().filter_map(|l| {
+                let mut w = l.split(' ');
+                let id = w.next().filter(|i| i.starts_with('e') && i[1..].parse::<u32>().is_ok())?;
+                let role = w.next()?;
+                ["Document", "Edit", "ComboBox", "CheckBox", "Slider"].contains(&role).then(|| (id.to_string(), role.to_string()))
+            }).take(4).collect();
+            let notes: Vec<Value> = ids.iter().map(|(id, role)| json!({"on": id, "text": match role.as_str() {
+                "ComboBox" => "Size: how large the picture prints. Pick from the list.",
+                "CheckBox" => "I agree: nothing goes ahead until this is on.",
+                "Slider" => "Volume: drag it right for louder.",
+                _ => "Text box: what you type goes here and stays until you save." }})).collect();
+            let Some((ok, said)) = self.tool(thread, turn, "mark", json!({"app": app, "notes": notes})) else { return interrupted(self) };
+            return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": if ok { format!("I numbered {} things to look at.", ids.len()) } else { said }, "quote": "", "goal": "explain"}));
         }
         if request.contains("files fixture") {
             let folder = std::env::temp_dir().join("flick names");

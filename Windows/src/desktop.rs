@@ -6,7 +6,7 @@
 //! If the person has switched to something else, the batch stops and says so.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -28,6 +28,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::agent::{Input, Tools};
+use crate::turn;
 use crate::util::{self, pcw, wide};
 
 /// The last window the person was using before Flick came forward.
@@ -50,7 +51,7 @@ fn title(h: HWND) -> String {
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
-fn cloaked(h: HWND) -> bool {
+pub fn cloaked(h: HWND) -> bool {
     let mut c = 0u32;
     unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut c as *mut u32 as _, 4).is_ok() && c != 0 }
 }
@@ -723,6 +724,9 @@ fn glance(u: &Uia, h: HWND) -> String {
 // ------------------------------------------------------------------------------- tools
 
 struct Job {
+    desk: u64,
+    epoch: Arc<AtomicU64>,
+    mine: u64,
     moved: Arc<AtomicBool>,
     rpc: Value,
     native: String,
@@ -731,13 +735,24 @@ struct Job {
     done: Sender<Input>,
 }
 
+impl Job {
+    /// The task it belongs to has ended.
+    fn over(&self) -> bool { self.epoch.load(Ordering::Acquire) != self.mine }
+}
+
 enum Work {
+    /// A new task, and how often the screen had changed hands by then.
+    Fresh(u64),
     Glance(isize, Sender<String>),
     Run(Job),
     Point(i32, i32, Sender<Option<(String, String)>>),
 }
 
 pub struct Desk {
+    pub id: u64,
+    /// Goes up when a task ends, so nothing of it that is still waiting can run.
+    pub epoch: Arc<AtomicU64>,
+    seen: u64,
     moved: Arc<AtomicBool>,
     tx: Sender<Work>,
 }
@@ -746,13 +761,16 @@ impl Desk {
     pub fn new() -> Desk {
         let (tx, rx) = channel::<Work>();
         util::spawn("desktop", move || worker(rx));
-        Desk { tx, moved: Arc::default() }
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        Desk { id: LAST.fetch_add(1, Ordering::Relaxed) + 1, epoch: Arc::default(), seen: 0, tx, moved: Arc::default() }
     }
 }
 
 impl Tools for Desk {
     fn prepare(&mut self, window: isize) -> Option<Receiver<String>> {
         self.moved = Arc::default();
+        self.seen = turn::now(self.id);
+        let _ = self.tx.send(Work::Fresh(self.seen));
         if window == 0 { return None; }
         let (tx, rx) = channel();
         self.tx.send(Work::Glance(window, tx)).ok()?;
@@ -760,7 +778,7 @@ impl Tools for Desk {
     }
     fn background(&self) { self.moved.store(true, Ordering::Release); }
     fn run(&self, rpc: Value, native: String, args: Value, background: bool, done: Sender<Input>) {
-        let _ = self.tx.send(Work::Run(Job { moved: self.moved.clone(), rpc, native, args, background, done }));
+        let _ = self.tx.send(Work::Run(Job { desk: self.id, epoch: self.epoch.clone(), mine: self.epoch.load(Ordering::Acquire), moved: self.moved.clone(), rpc, native, args, background, done }));
     }
     fn point(&self, x: i64, y: i64) -> Option<(String, String)> {
         let (tx, rx) = channel();
@@ -786,8 +804,10 @@ fn worker(rx: Receiver<Work>) {
         }
     };
     let mut views: HashMap<isize, View> = HashMap::new();
+    let mut seen = 0;
     for w in rx {
         match w {
+            Work::Fresh(n) => seen = n,
             Work::Glance(hwnd, tx) => {
                 let _ = tx.send(glance(&uia, HWND(hwnd as _)));
             }
@@ -796,7 +816,7 @@ fn worker(rx: Receiver<Work>) {
             }
             Work::Run(j) => {
                 let mut labels = vec![];
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&uia, &mut views, &j, &mut labels)));
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&uia, &mut views, &j, &mut seen, &mut labels)));
                 let result = match r {
                     Ok(Ok(v)) => v,
                     Ok(Err(e)) => fail(&e),
@@ -815,7 +835,8 @@ fn fail(text: &str) -> Value {
     json!({"success": false, "contentItems": [{"type": "inputText", "text": text}]})
 }
 
-fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, labels: &mut Vec<(String, String)>) -> Result<Value, String> {
+fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, labels: &mut Vec<(String, String)>) -> Result<Value, String> {
+    if j.over() { return Err("Stopped by the user. Do nothing more.".into()); }
     let app = j.args["app"].as_str().unwrap_or("");
     let find_ = j.args["find"].as_str().unwrap_or("");
     let background = j.background || j.moved.load(Ordering::Acquire);
@@ -825,7 +846,12 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, labels: &mut Vec<(S
     if background && matches!(j.native.as_str(), "open" | "screenshot") {
         return Err("Background work requires an already open window and UI Automation. Opening apps and screen capture need foreground permission.".into());
     }
+    if !background && matches!(j.native.as_str(), "open" | "screenshot" | "act" | "mark") {
+        let front = j.native != "open" && app.trim().eq_ignore_ascii_case("front") || j.native == "act" && app.trim().is_empty();
+        turn::take(j.desk, seen, front, || j.over(), || { let _ = j.done.send(Input::Waiting); })?;
+    }
     match j.native.as_str() {
+        "mark" => mark(views, app, &j.args, background),
         "apps" => Ok(ok(apps_text())),
         "state" => {
             let w = find(app).ok_or_else(|| format!("No open window matches “{app}”. Use apps to list them, or open to start the app."))?;
@@ -844,7 +870,7 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, labels: &mut Vec<(S
             views.insert(w.hwnd.0 as isize, v);
             Ok(ok(text))
         }
-        "act" => act(uia, views, app, &j.args, background, &j.moved, labels),
+        "act" => act(uia, views, app, &j.args, background, j, labels),
         other => Err(format!("unknown tool {other}")),
     }
 }
@@ -1198,12 +1224,13 @@ fn window_list(pid: u32) -> Vec<(isize, String)> {
     windows().into_iter().filter(|w| w.pid == pid).map(|w| (w.hwnd.0 as isize, w.title)).collect()
 }
 
-fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, background: bool, moved: &AtomicBool, labels: &mut Vec<(String, String)>) -> Result<Value, String> {
+fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, background: bool, j: &Job, labels: &mut Vec<(String, String)>) -> Result<Value, String> {
     let w = find(app).ok_or_else(|| format!("No open window matches “{app}”. Use open first."))?;
     let steps = args["steps"].as_array().cloned().unwrap_or_default();
     if steps.is_empty() {
         return Err("No steps given.".into());
     }
+    let moved = &j.moved;
     let background = background || moved.load(Ordering::Acquire);
     if background && (app.trim().is_empty() || app.trim().eq_ignore_ascii_case("front")) {
         return Err("Name the original app for background work.".into());
@@ -1228,6 +1255,10 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     let before_windows = window_list(w.pid);
     let mut did = vec![];
     for (i, step) in steps.iter().enumerate() {
+        if j.over() {
+            did.push(format!("Stopped by the user before step {}.", i + 1));
+            break;
+        }
         if !background && moved.load(Ordering::Acquire) {
             did.push(format!("step {} failed: switched to background. Keep completed steps and continue with named controls in the original app.", i+1));
             break;
@@ -1468,6 +1499,44 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     }
     // The whole window goes to the safety check and no further: the reply only has what changed.
     Ok(json!({"success": !failed, "contentItems": [{"type": "inputText", "text": out}], "_view": whole}))
+}
+
+/// Finds what each note is about. The drawing is the app's own work.
+fn mark(views: &HashMap<isize, View>, app: &str, args: &Value, background: bool) -> Result<Value, String> {
+    let mut out = vec![];
+    let (mut drew, mut missed) = (0, vec![]);
+    for n in args["notes"].as_array().into_iter().flatten() {
+        let text = n["text"].clone();
+        if n["note"].is_u64() {
+            out.push(json!({"note": n["note"], "text": text}));
+            continue;
+        }
+        let (at, window) = if n["on"].is_string() {
+            // No two controls share an id, so any window that was read can hold it.
+            let found = views.values().find_map(|v| element(v, &n["on"], false).map(|e| (v.window.hwnd, e)));
+            let Some((h, e)) = found else { missed.push(format!("{} was not in the last read of {app}", n["on"])); continue };
+            if !background && unsafe { GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) } != h { bring(h); }
+            let r = unsafe { e.el.CurrentBoundingRectangle() }.unwrap_or(e.rect);
+            let mut w = RECT::default();
+            let _ = unsafe { GetWindowRect(h, &mut w) };
+            // Only the part that shows.
+            let (l, t, r, b) = (r.left.max(w.left), r.top.max(w.top), r.right.min(w.right), r.bottom.min(w.bottom));
+            if r - l < 3 || b - t < 3 { missed.push(format!("{} \"{}\" is not on screen, so scroll it into view first", e.role, e.name)); continue }
+            ([l, t, r - l, b - t], h.0 as isize)
+        } else {
+            let Ok(at) = serde_json::from_value::<[i32; 4]>(n["box"].clone()) else { continue };
+            (at, 0)
+        };
+        drew += 1;
+        out.push(json!({"at": at, "text": text, "window": window}));
+    }
+    let more = out.len() - drew;
+    if out.is_empty() { return Err(format!("Nothing was drawn: {}.", missed.join("; "))); }
+    let mut said = vec![];
+    if drew > 0 { said.push(format!("Drew {drew} numbered note{} in the order given.", if drew == 1 { "" } else { "s" })); }
+    if more > 0 { said.push(format!("Added detail to {more}.")); }
+    if !missed.is_empty() { said.push(format!("Left out: {}.", missed.join("; "))); }
+    Ok(json!({"success": true, "_marks": out, "contentItems": [{"type": "inputText", "text": said.join(" ")}]}))
 }
 
 // ------------------------------------------------------------------------------- open

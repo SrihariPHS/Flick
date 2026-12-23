@@ -11,7 +11,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
-use crate::agent::{Input, Session};
+use crate::agent::{Event, Input, Session};
 use crate::app::{post, AppEvent};
 use crate::util::{self, log};
 
@@ -112,8 +112,22 @@ pub fn start(generation:u64, model: String, fast: bool, effort: usize) -> Result
         unsafe {
             let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
         }
-        let mut s = Session::new(stdin, Box::new(move |e| post(AppEvent::Agent(generation,e))), Box::new(crate::desktop::Desk::new()), me, model, fast, effort);
+        let desk = crate::desktop::Desk::new();
+        let (id, epoch) = (desk.id, desk.epoch.clone());
+        let tell = {
+            let epoch = epoch.clone();
+            move |e: Event| {
+                let ended = matches!(e, Event::Done { .. } | Event::Failed(_) | Event::Spent(_) | Event::Unavailable(_));
+                if ended { epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel); }
+                // Another Flick can have the screen while this one waits for the person.
+                if ended || matches!(e, Event::Ask(_)) { crate::turn::leave(id); }
+                post(AppEvent::Agent(generation, e));
+            }
+        };
+        let mut s = Session::new(stdin, Box::new(tell), Box::new(desk), me, model, fast, effort);
         s.run(rx);
+        epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        crate::turn::leave(id);
         post(AppEvent::AgentGone(generation,"The provider stopped. Flick will reconnect on your next request.".into()));
     });
     Ok((tx, Some(child)))

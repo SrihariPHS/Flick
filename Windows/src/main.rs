@@ -10,6 +10,8 @@ mod fake;
 mod files;
 #[cfg(test)]
 mod live;
+mod notes;
+mod turn;
 mod outcome;
 mod prompts;
 mod safety;
@@ -40,6 +42,8 @@ mod gfx;
 mod icons;
 #[cfg(windows)]
 mod install;
+#[cfg(windows)]
+mod marks;
 #[cfg(windows)]
 mod nook;
 #[cfg(windows)]

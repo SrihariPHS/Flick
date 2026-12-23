@@ -25,6 +25,8 @@ use crate::state::Access;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Point(i32, i32),
+    /// Numbered notes to put on the screen.
+    Mark(Vec<Mark>),
     Ready,
     NeedsLogin,
     Unavailable(String),
@@ -43,6 +45,14 @@ pub enum Event {
     Failed(String),
     /// The provider's allowance ran out. The request is kept so it can carry on later.
     Spent(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Mark {
+    /// Left, top, width and height on the screen, the words, and the window it is in, or 0.
+    Put([i32; 4], String, isize),
+    /// More to say in a note that is already there.
+    Say(u32, String),
 }
 
 /// What the UI asks of the session.
@@ -80,6 +90,8 @@ pub struct Request {
 pub enum Input {
     Ui(Command),
     Server(Option<String>),
+    /// A step is waiting for another Flick to finish with the screen.
+    Waiting,
     ToolDone { rpc: Value, native: String, result: Value, labels: Vec<(String, String)> },
 }
 
@@ -108,6 +120,48 @@ fn image_point((left, top, w, h, scale): (i32, i32, i32, i32, f64), args: &Value
     let y = args["y"].as_i64()?;
     if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 || !scale.is_finite() || scale < 1.0 { return None; }
     Some((left.checked_add((x as f64 * scale).round() as i32)?, top.checked_add((y as f64 * scale).round() as i32)?))
+}
+
+/// Checks the notes the model asked for, and turns boxes in its picture into boxes on the screen.
+fn place_notes(picture: Option<(i32, i32, i32, i32, f64)>, args: &mut Value) -> Result<(), &'static str> {
+    let Some(notes) = args["notes"].as_array_mut().filter(|n| !n.is_empty()) else { return Err("Give at least one note.") };
+    notes.truncate(crate::notes::MOST);
+    for n in notes {
+        let most = if n["note"].is_u64() { 400 } else { 220 };
+        let text = crate::text::clip(n["text"].as_str().unwrap_or("").trim(), most);
+        if text.is_empty() { return Err("Every note needs its text."); }
+        n["text"] = json!(text);
+        if n["note"].is_u64() || n["on"].is_string() { continue; }
+        let Some((left, top, w, h, scale)) = picture else { return Err("A box needs a fresh screenshot. Take one, then mark with boxes from it.") };
+        let b: Vec<f64> = n["box"].as_array().map(|b| b.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
+        if b.len() != 4 || b[2] < 2.0 || b[3] < 2.0 || b[0] >= w as f64 || b[1] >= h as f64 || b[0] + b[2] <= 0.0 || b[1] + b[3] <= 0.0 {
+            return Err("A box is [x,y,width,height] in image pixels, inside the screenshot. Nothing was drawn.");
+        }
+        let (x0, y0) = (b[0].max(0.0), b[1].max(0.0));
+        let (x1, y1) = ((b[0] + b[2]).min(w as f64), (b[1] + b[3]).min(h as f64));
+        n["box"] = json!([left + (x0 * scale) as i32, top + (y0 * scale) as i32, ((x1 - x0) * scale) as i32, ((y1 - y0) * scale) as i32]);
+    }
+    Ok(())
+}
+
+fn marks(v: &Value) -> Vec<Mark> {
+    v.as_array().into_iter().flatten().filter_map(|m| {
+        let text = m["text"].as_str()?.to_string();
+        if let Some(n) = m["note"].as_u64() { return Some(Mark::Say(n as u32, text)); }
+        Some(Mark::Put(serde_json::from_value(m["at"].clone()).ok()?, text, m["window"].as_i64().unwrap_or(0) as isize))
+    }).collect()
+}
+
+#[test]
+fn notes_are_placed_from_the_picture_they_were_seen_in() {
+    let mut a = json!({"app":"front","notes":[{"box":[100,50,200,80],"text":"Shutter: how long light gets in."},{"on":"e4","text":"x"},{"note":2,"text":"more"}]});
+    assert_eq!(place_notes(Some((-1920, 0, 1280, 720, 1.5)), &mut a), Ok(()));
+    assert_eq!(a["notes"][0]["box"], json!([-1770, 75, 300, 120]));
+    assert!(place_notes(None, &mut json!({"notes":[{"box":[1,1,9,9],"text":"x"}]})).unwrap_err().contains("fresh screenshot"));
+    for bad in [json!({"notes":[]}), json!({"notes":[{"on":"e1","text":" "}]}), json!({"notes":[{"box":[2000,1,9,9],"text":"x"}]}), json!({"notes":[{"text":"nowhere"}]})] {
+        assert!(place_notes(Some((0, 0, 1280, 720, 1.0)), &mut bad.clone()).is_err(), "{bad}");
+    }
+    assert_eq!(marks(&json!([{"at":[1,2,3,4],"text":"a","window":7},{"note":3,"text":"b"}])), vec![Mark::Put([1,2,3,4], "a".into(), 7), Mark::Say(3, "b".into())]);
 }
 
 #[test]
@@ -263,6 +317,9 @@ impl<W: Write> Session<W> {
                     (self.emit)(Event::Unavailable("Codex stopped. Flick will reconnect on your next request.".into()));
                     return;
                 }
+                Ok(Input::Waiting) => {
+                    if self.job.is_some() { (self.emit)(Event::Status("Waiting for the screen".into())); }
+                }
                 Ok(Input::ToolDone { rpc, native, result, labels }) => self.tool_done(rpc, native, result, labels),
                 Err(RecvTimeoutError::Timeout) => self.release_held(),
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -284,7 +341,7 @@ impl<W: Write> Session<W> {
             o["dynamicTools"] = json!([]);
         } else {
             o["baseInstructions"] = json!(prompts::BASE);
-            o["developerInstructions"] = json!(if self.is_claude() { format!("{} {}", prompts::RULES, prompts::CONTRACT) } else { format!("{} {} {}", prompts::RULES, prompts::SEARCH, prompts::CONTRACT) });
+            o["developerInstructions"] = json!(if self.is_claude() { format!("{} {} {}", prompts::RULES, prompts::NOTES, prompts::CONTRACT) } else { format!("{} {} {} {}", prompts::RULES, prompts::NOTES, prompts::SEARCH, prompts::CONTRACT) });
             o["dynamicTools"] = prompts::tools();
         }
         if !self.minimal {
@@ -508,7 +565,7 @@ impl<W: Write> Session<W> {
             self.reply_error(&rpc, "Tool unavailable in this context");
             return;
         };
-        if !["apps", "state", "act", "screenshot", "open", "point"].contains(&native.as_str()) {
+        if !["apps", "state", "act", "screenshot", "open", "point", "mark"].contains(&native.as_str()) {
             self.reply_error(&rpc, "Tool unavailable in this context");
             return;
         }
@@ -530,6 +587,15 @@ impl<W: Write> Session<W> {
             } else {
                 self.tool_text(&rpc, false, "Use a point inside a fresh foreground screenshot.");
             }
+            return;
+        }
+        if native == "mark" {
+            if let Err(why) = place_notes(job.picture, &mut args) {
+                self.tool_text(&rpc, false, why);
+                return;
+            }
+            let background = job.request.background;
+            self.dispatch(rpc, native, args, background);
             return;
         }
         let app = args.get("app").and_then(|a| a.as_str()).unwrap_or("").trim().to_string();
@@ -628,6 +694,18 @@ impl<W: Write> Session<W> {
             self.tool_text(&rpc, false, "Stopped. Do nothing more.");
             return;
         };
+        if native == "mark" {
+            // Drawing over the screen changes nothing on it, so what was read and pictured still holds.
+            let marks = result.as_object_mut().and_then(|r| r.remove("_marks")).map(|v| marks(&v)).unwrap_or_default();
+            job.running_tool = false;
+            job.used_tools = true;
+            let ok = result["success"] == true;
+            if !marks.is_empty() { (self.emit)(Event::Mark(marks)); }
+            (self.emit)(Event::Operation { label: prompts::action_label(&native, &Value::Null).into(), ok, mutating: false });
+            (self.emit)(Event::Status("Thinking".into()));
+            self.reply(&rpc, result);
+            return;
+        }
         // Only trust geometry supplied by the capture itself. Any later read or action invalidates it.
         job.picture = result.as_object_mut().and_then(|r| r.remove("_picture"))
             .filter(|_| native == "screenshot" && result["success"] == true)
@@ -973,6 +1051,7 @@ mod tests {
                 log.push(format!("{native} {args} background={_bg}"));
                 let has = log.iter().any(|l| l.contains("Hello from Flick"));
                 let text = match native.as_str() {
+                    "mark" => return { let _ = done.send(Input::ToolDone { rpc, native, result: json!({"success": true, "_marks": [{"at": [10, 20, 30, 40], "text": args["notes"][0]["text"], "window": 5}], "contentItems": [{"type": "inputText", "text": "Drew note 1."}]}), labels: vec![] }); },
                     "open" => "# window \"Untitled - Notepad\" (app)\n# focus: e1 Document \"Text editor\"\ne1 Document \"Text editor\" = \"\"".to_string(),
                     "act" if args.to_string().contains("Send") => "unknown control Send".to_string(),
                     "act" => "did: typed 16 characters\n+ e1 Document \"Text editor\" = \"Hello from Flick\"".to_string(),
@@ -1233,6 +1312,16 @@ mod tests {
         assert!(matches!(until(&events, &inbox, |_| None).1, Event::Done { .. }));
         inbox.send(Input::Ui(Command::Submit(Request { text: "What can you do?".into(), ..Default::default() }))).unwrap();
         assert!(matches!(until(&events, &inbox, |_| None).1, Event::Done { ref outcome, .. } if outcome == "answer"));
+    }
+
+    #[test]
+    fn notes_reach_the_screen_and_need_no_approval() {
+        let (inbox, events, _) = start();
+        submit(&inbox, &events, "notes fixture, explain this", false);
+        let (seen, done) = until(&events, &inbox, |_| Some(true));
+        assert!(seen.iter().any(|e| matches!(e, Event::Mark(m) if matches!(&m[0], Mark::Put([10, 20, 30, 40], t, 5) if t.starts_with("Text box")))), "{seen:?}");
+        assert_eq!(seen.iter().filter(|e| matches!(e, Event::Ask(_))).count(), 1, "only reading the app asks");
+        assert!(matches!(done, Event::Done { ref outcome, .. } if outcome == "answer" || outcome == "observed"), "{done:?}");
     }
 
     #[test]

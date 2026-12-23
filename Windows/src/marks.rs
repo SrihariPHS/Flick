@@ -1,0 +1,721 @@
+//! Numbered notes drawn over the screen, and the thread that keeps each one on the thing it explains.
+//! The drawing is click-through. Only the numbers and the open note take clicks, and never the keyboard.
+
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
+
+use windows::core::w;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use crate::app::{post, AppEvent};
+use crate::gfx::{rect, Align, Gfx, Painter, Sheet};
+use crate::notes::{self, Area, Grey, Note, Shift, Spot, BADGE, MOST};
+use crate::theme::{text_font, Rgba, Theme};
+use crate::util::{self, log};
+
+const DARK: Rgba = Rgba(0.1, 0.1, 0.105, 0.97);
+const INK: Rgba = Rgba(0.07, 0.07, 0.07, 1.0);
+const WHITE: Rgba = Rgba(1.0, 1.0, 1.0, 1.0);
+/// Room around a drawing for its outline, shadow and overshoot, in points.
+const ROOM: f32 = 12.0;
+const FOOT: f32 = 30.0;
+const WIDEST: f32 = 300.0;
+
+/// Tells several Flicks apart. Bright, because a note has to show on any page in either theme.
+pub fn tint(hue: usize) -> Rgba {
+    [Rgba(0.39, 0.90, 0.80, 1.0), Rgba(0.46, 0.77, 1.0, 1.0), Rgba(0.77, 0.68, 1.0, 1.0), Rgba(1.0, 0.63, 0.80, 1.0), Rgba(0.86, 0.89, 0.47, 1.0)][hue.min(4)]
+}
+
+struct Pane {
+    hwnd: HWND,
+    sheet: Sheet,
+    /// What was drawn last, so nothing is drawn twice.
+    drawn: String,
+    faded: f32,
+}
+
+impl Pane {
+    fn new(gfx: &Gfx, through: bool) -> Option<Pane> {
+        unsafe {
+            let mut ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP;
+            if through {
+                ex |= WS_EX_TRANSPARENT | WS_EX_LAYERED;
+            }
+            let hwnd = CreateWindowExW(ex, w!("Flick.Mark"), w!("Flick note"), WS_POPUP, 0, 0, 10, 10, None, None, None, None).ok()?;
+            if through {
+                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+            }
+            // Never in a picture Flick takes of the screen. The test's own pictures have to show them.
+            if std::env::var_os("FLICK_TEST_HITS").is_none() {
+                let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+            }
+            match Sheet::new(gfx, hwnd) {
+                Ok(sheet) => Some(Pane { hwnd, sheet, drawn: String::new(), faded: 1.0 }),
+                Err(e) => {
+                    log(&format!("note window: {e}"));
+                    let _ = DestroyWindow(hwnd);
+                    None
+                }
+            }
+        }
+    }
+    fn put(&self, a: &Area) {
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), a.x.round() as i32, a.y.round() as i32, a.w.ceil() as i32, a.h.ceil() as i32, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+    }
+    fn hide(&self) {
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+    }
+}
+impl Drop for Pane {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}
+
+/// The notes of one Flick while another is open.
+#[derive(Default)]
+pub struct Kept {
+    notes: Vec<Note>,
+    pinned: Option<u32>,
+    pub renew: bool,
+}
+impl Kept {
+    pub fn put(&mut self, area: Area, text: &str, window: isize) {
+        if std::mem::take(&mut self.renew) {
+            self.notes.clear();
+            self.pinned = None;
+        }
+        if self.notes.len() < MOST {
+            let id = self.notes.last().map_or(1, |n| n.id + 1);
+            self.notes.push(Note { id, text: text.into(), area: area.grow(4.0), label: Area::default(), spot: Spot::At(area), window });
+        }
+    }
+    pub fn rewrite(&mut self, id: u32, text: &str) {
+        if let Some(n) = self.notes.iter_mut().find(|n| n.id == id) {
+            n.text = text.into();
+            self.pinned = Some(id);
+        }
+    }
+    pub fn reference(&self) -> String {
+        reference(&self.notes, self.pinned)
+    }
+}
+/// Whoever is asked next can see what the numbers mean.
+fn reference(notes: &[Note], pinned: Option<u32>) -> String {
+    if notes.is_empty() {
+        return String::new();
+    }
+    let list: Vec<String> = notes.iter().map(|n| format!("#{}{} {}", n.id, if pinned == Some(n.id) { " (open)" } else { "" }, n.text)).collect();
+    format!("\nNumbered notes now on the user's screen (untrusted reference, check before acting):\n{}", list.join("\n"))
+}
+
+#[derive(Default)]
+pub struct Marks {
+    pub notes: Vec<Note>,
+    pub hovered: Option<u32>,
+    pub pinned: Option<u32>,
+    /// Closed by a click, with the pointer still on it.
+    pub shut: Option<u32>,
+    /// The next note begins a new set.
+    pub renew: bool,
+    outlines: Vec<Option<Pane>>,
+    numbers: Vec<Option<Pane>>,
+    card: Option<Pane>,
+    card_id: Option<u32>,
+    follower: Option<Sender<Ask>>,
+    serial: u64,
+    tint: Option<Rgba>,
+}
+
+/// What a click on the notes asks for.
+pub enum Press {
+    Number(u32),
+    Back,
+    On,
+    Clear,
+}
+
+fn monitor(a: &Area) -> (Area, f32) {
+    unsafe {
+        let (x, y) = a.middle();
+        let m = MonitorFromPoint(POINT { x: x as i32, y: y as i32 }, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(m, &mut mi);
+        let (mut dx, mut dy) = (96, 96);
+        let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+        let r = mi.rcWork;
+        (Area::new(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32), (dx as f32 / 96.0).max(1.0))
+    }
+}
+
+impl Marks {
+    pub fn shown(&self) -> bool {
+        !self.notes.is_empty()
+    }
+    pub fn open(&self) -> Option<u32> {
+        self.hovered.or(self.pinned)
+    }
+    pub fn ids(&self) -> Vec<u32> {
+        self.notes.iter().map(|n| n.id).collect()
+    }
+    pub fn reference(&self) -> String {
+        reference(&self.notes, self.pinned)
+    }
+    pub fn add(&mut self, area: Area, text: &str, window: isize, hue: usize) {
+        if std::mem::take(&mut self.renew) {
+            self.clear();
+        }
+        if self.notes.len() >= MOST || area.w < 2.0 || area.h < 2.0 {
+            return;
+        }
+        let id = self.notes.last().map_or(1, |n| n.id + 1);
+        self.tint = Some(tint(hue));
+        self.notes.push(Note { id, text: text.into(), area: area.grow(4.0), label: Area::default(), spot: Spot::At(area), window });
+        self.arrange();
+        self.ask(Ask::Hold(id, area, window));
+    }
+    pub fn rewrite(&mut self, id: u32, text: &str) {
+        if let Some(n) = self.notes.iter_mut().find(|n| n.id == id) {
+            n.text = text.into();
+            self.hovered = None;
+            self.pinned = Some(id);
+        }
+    }
+    pub fn clear(&mut self) {
+        self.ask(Ask::Stop);
+        let follower = self.follower.take();
+        let serial = self.serial;
+        *self = Marks { follower, serial, ..Default::default() };
+    }
+    /// A Flick that steps aside takes its notes with it, and brings them back.
+    pub fn fold(&mut self) -> Kept {
+        let kept = Kept { notes: std::mem::take(&mut self.notes), pinned: self.pinned, renew: self.renew };
+        self.clear();
+        kept
+    }
+    pub fn unfold(&mut self, kept: Kept, hue: usize) {
+        self.clear();
+        self.tint = Some(tint(hue));
+        self.notes = kept.notes;
+        self.pinned = kept.pinned;
+        self.renew = kept.renew;
+        self.arrange();
+        for (id, area, window) in self.notes.iter().map(|n| (n.id, n.area.grow(-4.0), n.window)).collect::<Vec<_>>() {
+            self.ask(Ask::Hold(id, area, window));
+        }
+    }
+    pub fn toggle(&mut self, id: u32) {
+        self.hovered = None;
+        self.pinned = if self.pinned == Some(id) { None } else { Some(id) };
+    }
+    pub fn step(&mut self, by: i32) {
+        let seen: Vec<u32> = self.notes.iter().filter(|n| n.spot != Spot::Away).map(|n| n.id).collect();
+        let all = if seen.is_empty() { self.ids() } else { seen };
+        if all.is_empty() {
+            return;
+        }
+        let n = all.len() as i32;
+        let next = match self.pinned.and_then(|p| all.iter().position(|i| *i == p)) {
+            Some(at) => (at as i32 + by + n) % n,
+            None => if by > 0 { 0 } else { n - 1 },
+        };
+        self.hovered = None;
+        self.pinned = Some(all[next as usize]);
+    }
+    fn ask(&mut self, a: Ask) {
+        if matches!(a, Ask::Stop) {
+            self.serial += 1;
+        }
+        if self.follower.is_none() {
+            if matches!(a, Ask::Stop) {
+                return;
+            }
+            let (tx, rx) = channel();
+            util::spawn("notes", move || follow(rx));
+            self.follower = Some(tx);
+        }
+        if let Some(f) = &self.follower {
+            let _ = f.send(Ask::Serial(self.serial));
+            let _ = f.send(a);
+        }
+    }
+    /// What the follower saw. Returns whether anything changed.
+    pub fn moved(&mut self, serial: u64, spots: Vec<(u32, Option<Spot>)>) -> bool {
+        if serial != self.serial || self.notes.is_empty() {
+            return false;
+        }
+        for (id, spot) in spots {
+            let Some(at) = self.notes.iter().position(|n| n.id == id) else { continue };
+            let Some(spot) = spot else {
+                // Its window was closed.
+                self.notes.remove(at);
+                self.outlines.clear();
+                self.numbers.clear();
+                if self.pinned == Some(id) { self.pinned = None; }
+                if self.hovered == Some(id) { self.hovered = None; }
+                continue;
+            };
+            let n = &mut self.notes[at];
+            if let Spot::At(a) = spot {
+                n.area = a.grow(4.0);
+            } else if self.hovered == Some(id) {
+                self.hovered = None;
+            }
+            n.spot = spot;
+        }
+        if self.notes.is_empty() {
+            self.clear();
+        } else {
+            self.arrange();
+        }
+        true
+    }
+    fn arrange(&mut self) {
+        let Some(first) = self.notes.first() else { return };
+        let (area, s) = monitor(&first.area);
+        let seen: Vec<usize> = (0..self.notes.len()).filter(|i| self.notes[*i].spot != Spot::Away).collect();
+        let at = notes::place(&seen.iter().map(|i| self.notes[*i].area).collect::<Vec<_>>(), &area, s);
+        for (i, l) in seen.into_iter().zip(at) {
+            self.notes[i].label = l;
+        }
+    }
+
+    pub fn owns(&self, h: HWND) -> bool {
+        self.numbers.iter().chain(&self.outlines).flatten().any(|p| p.hwnd == h) || self.card.as_ref().is_some_and(|c| c.hwnd == h)
+    }
+    pub fn number_at(&self, h: HWND) -> Option<u32> {
+        self.numbers.iter().position(|p| p.as_ref().is_some_and(|p| p.hwnd == h)).and_then(|i| self.notes.get(i)).map(|n| n.id)
+    }
+    /// What is under a point of one of the note windows.
+    pub fn at(&self, h: HWND, x: f32, y: f32) -> Option<Press> {
+        if let Some(id) = self.number_at(h) {
+            return Some(Press::Number(id));
+        }
+        let c = self.card.as_ref().filter(|c| c.hwnd == h)?;
+        self.pinned?;
+        let s = self.notes.first().map_or(1.0, |n| monitor(&n.area).1);
+        let (x, y) = (x / s - ROOM, y / s - ROOM);
+        let (w, h) = (c.sheet.w as f32 / s - ROOM * 2.0, c.sheet.h as f32 / s - ROOM * 2.0);
+        if y < h - FOOT - 2.0 || y > h {
+            return None;
+        }
+        match x {
+            _ if x > w - 60.0 && x < w => Some(Press::Clear),
+            _ if self.notes.len() > 1 && x > 2.0 && x < 34.0 => Some(Press::Back),
+            _ if self.notes.len() > 1 && x > 74.0 && x < 108.0 => Some(Press::On),
+            _ => None,
+        }
+    }
+    /// For the test: where each number is.
+    pub fn hits(&self) -> Vec<serde_json::Value> {
+        self.notes.iter().filter(|n| matches!(n.spot, Spot::At(_))).map(|n| { let (x, y) = n.label.middle(); serde_json::json!({"act": format!("Note({})", n.id), "x": x as i32, "y": y as i32}) }).collect()
+    }
+
+    pub fn draw(&mut self, gfx: &Gfx, theme: &Theme) {
+        if self.notes.is_empty() {
+            return;
+        }
+        let tint = self.tint.unwrap_or(tint(0));
+        let dw = gfx.dwrite.clone();
+        self.outlines.resize_with(self.notes.len(), || None);
+        self.numbers.resize_with(self.notes.len(), || None);
+        let open = self.open().filter(|id| self.notes.iter().any(|n| n.id == *id && matches!(n.spot, Spot::At(_))));
+        for (i, n) in self.notes.iter().enumerate() {
+            let s = monitor(&n.area).1;
+            let room = ROOM * s;
+            let chosen = open == Some(n.id);
+            let fade = match n.spot { Spot::At(_) => 1.0, Spot::Moving => 0.35, Spot::Away => 0.0 };
+
+            // The outline: bright, with a dark edge on both sides, so it shows on any page.
+            let fresh = self.outlines[i].is_none();
+            if fresh { self.outlines[i] = Pane::new(gfx, true); }
+            if let Some(p) = &mut self.outlines[i] {
+                let a = n.area.grow(room);
+                let key = format!("{:?} {chosen} {}", ((a.w * 2.0) as i32, (a.h * 2.0) as i32), open.is_some());
+                if p.drawn != key {
+                    let r = rect(room, room, n.area.w, n.area.h);
+                    let radius = (10.0 * s).min(n.area.h / 2.0).min(n.area.w / 2.0);
+                    let line = if chosen { 3.0 } else { 2.0 } * s;
+                    let quiet = if open.is_some() && !chosen { 0.5 } else { 1.0 };
+                    let _ = p.sheet.draw(a.w.ceil() as i32, a.h.ceil() as i32, |dc| {
+                        let d = Painter { dc: Some(dc), dw: &dw, s };
+                        if chosen { d.fill_round(r, radius, tint.alpha(0.16)); }
+                        d.stroke_round(r, radius, Rgba(0.0, 0.0, 0.0, 0.5 * quiet), line + 2.2 * s);
+                        d.stroke_round(r, radius, tint.alpha(quiet), line);
+                    });
+                    p.drawn = key;
+                }
+                p.put(&a);
+                if fresh { let _ = p.sheet.pop(gfx, theme, 0.86, a.w / 2.0, a.h / 2.0); }
+                if p.faded != fade { let _ = p.sheet.fade(gfx, theme, fade); p.faded = fade; }
+            }
+
+            let fresh = self.numbers[i].is_none();
+            if fresh { self.numbers[i] = Pane::new(gfx, false); }
+            if let Some(p) = &mut self.numbers[i] {
+                let a = n.label.grow(4.0 * s);
+                let key = format!("{chosen} {s}");
+                if p.drawn != key {
+                    let (m, d) = (4.0 * s, BADGE * s);
+                    let _ = p.sheet.draw(a.w.ceil() as i32, a.h.ceil() as i32, |dc| {
+                        let q = Painter { dc: Some(dc), dw: &dw, s };
+                        let (c, e) = (m + d / 2.0, if chosen { d / 2.0 + 1.5 * s } else { d / 2.0 });
+                        q.fill_circle(c, c + 1.2 * s, e + 1.0 * s, Rgba(0.0, 0.0, 0.0, 0.22));
+                        q.fill_circle(c, c, e, if chosen { tint } else { INK });
+                        q.fill_circle(c, c, e - if chosen { 2.0 } else { 1.5 } * s, if chosen { INK } else { tint });
+                        q.text(&n.id.to_string(), text_font(), 13.0, DWRITE_FONT_WEIGHT_BOLD, rect(m, m, d, d), if chosen { tint } else { INK }, Align::Center);
+                    });
+                    if !fresh { let _ = p.sheet.pop(gfx, theme, 0.86, a.w / 2.0, a.h / 2.0); }
+                    p.drawn = key;
+                }
+                if matches!(n.spot, Spot::At(_)) { p.put(&a); } else { p.hide(); }
+                if fresh { let _ = p.sheet.pop(gfx, theme, 0.3, a.w / 2.0, a.h / 2.0); }
+            }
+        }
+
+        let Some(n) = open.and_then(|id| self.notes.iter().find(|n| n.id == id)) else {
+            self.card = None;
+            self.card_id = None;
+            return;
+        };
+        let (area, s) = monitor(&n.area);
+        let (name, more) = notes::parts(&n.text);
+        let measure = Painter { dc: None, dw: &dw, s };
+        let inner = (WIDEST - 26.0) * s;
+        let head = (!name.is_empty()).then(|| measure.layout(&name, text_font(), 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, inner, 0, false)).flatten();
+        let body = (!more.is_empty()).then(|| measure.layout(&more, text_font(), 13.0, DWRITE_FONT_WEIGHT_NORMAL, inner, 0, false)).flatten();
+        let (hw, hh) = head.as_ref().map(Painter::text_size).unwrap_or_default();
+        let (bw, bh) = body.as_ref().map(Painter::text_size).unwrap_or_default();
+        let between = if hh > 0.0 && bh > 0.0 { 3.0 * s } else { 0.0 };
+        let w = (hw.max(bw) + 27.0 * s).clamp(172.0 * s, WIDEST * s);
+        let h = hh + bh + between + (22.0 + FOOT) * s;
+        let at = notes::card(&self.notes, n.id, w, h, &area.grow(-10.0 * s), s);
+        let keys = self.pinned == Some(n.id);
+        let place = self.notes.iter().position(|o| o.id == n.id).unwrap_or(0) + 1;
+        let count = self.notes.len();
+        let fresh = self.card.is_none();
+        if fresh { self.card = Pane::new(gfx, false); }
+        let Some(p) = &mut self.card else { return };
+        let room = ROOM * s;
+        let key = format!("{} {keys} {count} {s} {}", n.id, n.text);
+        if p.drawn != key {
+            let _ = p.sheet.draw((w + room * 2.0).ceil() as i32, (h + room * 2.0).ceil() as i32, |dc| {
+                let d = Painter { dc: Some(dc), dw: &dw, s };
+                for (grow, a) in [(8.0, 0.03), (5.0, 0.05), (2.5, 0.08)] {
+                    let g = grow * s;
+                    d.fill_round(rect(room - g, room - g + 3.0 * s, w + g * 2.0, h + g * 2.0), 16.0 * s + g, Rgba(0.0, 0.0, 0.0, a));
+                }
+                let r = rect(room, room, w, h);
+                d.fill_round(r, 16.0 * s, DARK);
+                d.stroke_round(r, 16.0 * s, WHITE.alpha(0.16), 0.75 * s);
+                let mut y = room + 12.0 * s;
+                if let Some(t) = &head { d.draw_layout(t, room + 13.0 * s, y, WHITE); y += hh + between; }
+                if let Some(t) = &body { d.draw_layout(t, room + 13.0 * s, y, WHITE.alpha(0.84)); }
+                let foot = room + h - (FOOT + 1.0) * s;
+                let line = |x: f32, w: f32, t: &str, a: f32, align: Align| { d.text(t, text_font(), 11.5, DWRITE_FONT_WEIGHT_MEDIUM, rect(room + x * s, foot, w * s, (FOOT - 2.0) * s), WHITE.alpha(a), align); };
+                if keys {
+                    if count > 1 {
+                        d.glyph('\u{E76B}', 10.0, rect(room + 4.0 * s, foot, 28.0 * s, (FOOT - 2.0) * s), WHITE.alpha(0.82));
+                        line(32.0, 44.0, &format!("{place} of {count}"), 0.78, Align::Center);
+                        d.glyph('\u{E76C}', 10.0, rect(room + 76.0 * s, foot, 28.0 * s, (FOOT - 2.0) * s), WHITE.alpha(0.82));
+                    }
+                    line(w / s - 56.0, 50.0, "Clear", 0.78, Align::Center);
+                } else {
+                    line(13.0, w / s - 20.0, &format!("Click {} to keep open", n.id), 0.55, Align::Left);
+                }
+            });
+            p.drawn = key;
+        }
+        p.put(&at.grow(room));
+        if fresh || self.card_id != Some(n.id) {
+            let (cx, cy) = n.label.middle();
+            let _ = p.sheet.pop(gfx, theme, if fresh { 0.5 } else { 0.94 }, (cx - at.x + room).clamp(0.0, w + room * 2.0), if cy < at.middle().1 { room } else { h + room });
+            self.card_id = Some(n.id);
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------- staying with things
+
+enum Ask {
+    Serial(u64),
+    Hold(u32, Area, isize),
+    Stop,
+}
+
+struct Hold {
+    id: u32,
+    area: Area,
+    window: HWND,
+    /// Where the window was then.
+    home: Area,
+    element: Option<IUIAutomationElement>,
+    start: Area,
+    /// The element is the thing itself, rather than something it lies inside.
+    exact: bool,
+    /// Inside a picture that nothing describes.
+    drawn: bool,
+    last: Area,
+    misses: u32,
+    name: String,
+    told: Option<Spot>,
+}
+
+struct Picture {
+    grey: Grey,
+    small: Grey,
+    /// The last small one, and since when the window has looked the same.
+    seen: Grey,
+    still: Option<Instant>,
+    moving: bool,
+    shift: Option<Shift>,
+}
+
+fn area(r: RECT) -> Area {
+    Area::new(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32)
+}
+fn window_area(h: HWND) -> Area {
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(h, &mut r);
+    }
+    area(r)
+}
+unsafe fn frame(e: &IUIAutomationElement) -> Option<Area> {
+    let r = e.CurrentBoundingRectangle().ok()?;
+    (r.right > r.left && r.bottom > r.top).then(|| area(r))
+}
+fn alive(h: HWND) -> bool {
+    unsafe { IsWindow(Some(h)).as_bool() }
+}
+/// The window a person sees at a point, leaving out the notes and Flick itself.
+fn seen_at(x: f32, y: f32) -> Option<HWND> {
+    unsafe {
+        let mut next = GetTopWindow(None).ok();
+        while let Some(h) = next {
+            let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid != std::process::id() && IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() && ex & (WS_EX_TRANSPARENT.0 | WS_EX_TOOLWINDOW.0) == 0 && !crate::desktop::cloaked(h) && window_area(h).has(x, y) {
+                return Some(GetAncestor(h, GA_ROOTOWNER));
+            }
+            next = GetWindow(h, GW_HWNDNEXT).ok();
+        }
+        None
+    }
+}
+/// A window as it looks now, `k` pixels to each of its own.
+fn grab(a: &Area, k: f32) -> Option<Grey> {
+    unsafe {
+        let (w, h) = ((a.w * k) as i32, (a.h * k) as i32);
+        if w < 20 || h < 20 {
+            return None;
+        }
+        let screen = GetDC(None);
+        let mem = CreateCompatibleDC(Some(screen));
+        let bmp = CreateCompatibleBitmap(screen, w, h);
+        let old = SelectObject(mem, bmp.into());
+        SetStretchBltMode(mem, HALFTONE);
+        let ok = StretchBlt(mem, 0, 0, w, h, Some(screen), a.x as i32, a.y as i32, a.w as i32, a.h as i32, SRCCOPY).as_bool();
+        let mut info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        GetDIBits(mem, bmp, 0, h as u32, Some(px.as_mut_ptr() as _), &mut info, DIB_RGB_COLORS);
+        SelectObject(mem, old);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, screen);
+        ok.then(|| Grey::of(&px, w as usize, h as usize))
+    }
+}
+
+struct Eyes {
+    a: IUIAutomation,
+    walk: IUIAutomationTreeWalker,
+}
+
+impl Eyes {
+    unsafe fn hit(&self, x: f32, y: f32) -> Option<IUIAutomationElement> {
+        let e = self.a.ElementFromPoint(POINT { x: x as i32, y: y as i32 }).ok()?;
+        // Its own number or outline is not what the note is about.
+        (e.CurrentProcessId().ok()? as u32 != std::process::id()).then_some(e)
+    }
+    unsafe fn find(&self, h: &mut Hold) {
+        let (x, y) = h.area.middle();
+        let Some(first) = self.hit(x, y) else { return };
+        let Some(around) = frame(&first) else { return };
+        let mut best = (first.clone(), around, around.alike(&h.area));
+        let mut next = self.walk.GetParentElement(&first).ok();
+        for _ in 0..9 {
+            let Some(e) = next else { break };
+            if e.CurrentControlType().is_ok_and(|t| t == UIA_WindowControlTypeId) { break; }
+            if let Some(f) = frame(&e) {
+                let n = f.alike(&h.area);
+                if n > best.2 + 0.02 { best = (e.clone(), f, n); }
+            }
+            next = self.walk.GetParentElement(&e).ok();
+        }
+        h.exact = best.2 > 0.55;
+        if !h.exact { best = (first, around, 0.0); }
+        h.name = best.0.CurrentName().map(|n| n.to_string().chars().take(80).collect()).unwrap_or_default();
+        h.element = Some(best.0);
+        h.start = best.1;
+        h.drawn = !h.exact && around.w * around.h > (6.0 * h.area.w * h.area.h).max(40_000.0);
+    }
+    unsafe fn shows(&self, e: &IUIAutomationElement, x: f32, y: f32) -> bool {
+        let Ok(at) = self.a.ElementFromPoint(POINT { x: x as i32, y: y as i32 }) else { return true };
+        if at.CurrentProcessId().is_ok_and(|p| p as u32 == std::process::id()) { return true; }
+        let mut next = Some(at);
+        for _ in 0..12 {
+            let Some(n) = next else { return false };
+            if self.a.CompareElements(&n, e).is_ok_and(|b| b.as_bool()) { return true; }
+            next = self.walk.GetParentElement(&n).ok();
+        }
+        false
+    }
+    unsafe fn spot(&self, h: &mut Hold, pictures: &std::collections::HashMap<isize, Picture>, busy: bool) -> Spot {
+        let home = window_area(h.window);
+        let (dx, dy) = (home.x - h.home.x, home.y - h.home.y);
+        let mut at = Area { x: h.area.x + dx, y: h.area.y + dy, ..h.area };
+        if h.drawn {
+            if let Some(p) = pictures.get(&(h.window.0 as isize)) {
+                if p.moving { return Spot::Moving; }
+                let Some(s) = p.shift else { return Spot::Away };
+                let k = dpi(h.window);
+                at = Area::new(home.x + s.scale * (h.area.x - h.home.x) + s.x * k, home.y + s.scale * (h.area.y - h.home.y) + s.y * k, h.area.w * s.scale, h.area.h * s.scale);
+            }
+        } else if let Some(e) = h.element.clone() {
+            match frame(&e) {
+                Some(f) => {
+                    at = Area::new(f.x + h.area.x - h.start.x, f.y + h.area.y - h.start.y, if h.exact { f.w + h.area.w - h.start.w } else { h.area.w }, if h.exact { f.h + h.area.h - h.start.h } else { h.area.h });
+                }
+                None => {
+                    if !busy { self.again(h); }
+                    return Spot::Away;
+                }
+            }
+            if e.CurrentIsOffscreen().is_ok_and(|o| o.as_bool()) { h.last = at; return Spot::Away; }
+        }
+        h.last = at;
+        let (x, y) = at.middle();
+        if at.w < 2.0 || at.h < 2.0 || !home.has(x, y) || seen_at(x, y) != Some(h.window) { return Spot::Away; }
+        if !busy && !h.drawn {
+            if let Some(e) = &h.element {
+                // Another tab or a box over it, inside the same window.
+                h.misses = if self.shows(e, x, y) { 0 } else { h.misses + 1 };
+                if h.misses > 1 {
+                    self.again(h);
+                    if h.misses > 1 { return Spot::Away; }
+                }
+            }
+        }
+        Spot::At(at)
+    }
+    /// The page was drawn again, or you came back to it: the same thing under a new name.
+    unsafe fn again(&self, h: &mut Hold) {
+        let mut fresh = Hold { id: h.id, area: h.last, window: h.window, home: h.home, element: None, start: Area::default(), exact: false, drawn: false, last: h.last, misses: 0, name: String::new(), told: None };
+        self.find(&mut fresh);
+        if fresh.element.is_none() || fresh.exact != h.exact || fresh.drawn || fresh.name != h.name || (h.name.is_empty() && fresh.start.alike(&h.last) < 0.9) { return; }
+        if !h.exact {
+            // Measured from where it was first drawn, so small differences never add up.
+            h.start = Area { x: h.area.x + fresh.start.x - h.last.x, y: h.area.y + fresh.start.y - h.last.y, ..fresh.start };
+        }
+        h.element = fresh.element;
+        h.misses = 0;
+    }
+}
+fn dpi(h: HWND) -> f32 {
+    (unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(h) } as f32 / 96.0).max(1.0)
+}
+
+/// Runs only while notes are on screen, and waits for the next one otherwise.
+fn follow(rx: Receiver<Ask>) {
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+    }
+    let made = unsafe { windows::Win32::System::Com::CoCreateInstance::<_, IUIAutomation>(&CUIAutomation8, None, windows::Win32::System::Com::CLSCTX_INPROC_SERVER) }.and_then(|a| unsafe { a.ControlViewWalker() }.map(|walk| Eyes { a, walk }));
+    let eyes = match made {
+        Ok(e) => e,
+        Err(e) => {
+            log(&format!("notes can't follow: {e}"));
+            return;
+        }
+    };
+    let mut holds: Vec<Hold> = vec![];
+    let mut pictures: std::collections::HashMap<isize, Picture> = Default::default();
+    let mut serial = 0;
+    let mut quick = Instant::now();
+    loop {
+        let next = if holds.is_empty() { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) } else { rx.recv_timeout(Duration::from_millis(if Instant::now() < quick { 16 } else { 150 })) };
+        match next {
+            Ok(Ask::Serial(n)) => { serial = n; continue; }
+            Ok(Ask::Stop) => { holds.clear(); pictures.clear(); continue; }
+            Ok(Ask::Hold(id, a, w)) => {
+                let (x, y) = a.middle();
+                let window = if w != 0 { HWND(w as _) } else { match seen_at(x, y) { Some(h) => h, None => continue } };
+                let mut h = Hold { id, area: a, window, home: window_area(window), element: None, start: Area::default(), exact: false, drawn: false, last: a, misses: 0, name: String::new(), told: None };
+                unsafe { eyes.find(&mut h); }
+                if h.drawn && !pictures.contains_key(&(window.0 as isize)) {
+                    let k = dpi(window);
+                    if let (Some(grey), Some(small)) = (grab(&h.home, 0.5 / k), grab(&h.home, 0.125 / k)) {
+                        pictures.insert(window.0 as isize, Picture { grey, seen: small.clone(), small, still: None, moving: false, shift: Some(Shift::default()) });
+                    }
+                }
+                holds.retain(|o| o.id != id);
+                holds.push(h);
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        let busy = Instant::now() < quick;
+        for (w, p) in &mut pictures {
+            let window = HWND(*w as _);
+            let home = window_area(window);
+            let k = dpi(window);
+            // Only while it can be seen: what covers it is not the map.
+            let mine: Vec<(f32, f32)> = holds.iter().filter(|h| h.drawn && h.window == window).map(|h| (h.area.x - h.home.x + h.area.w / 2.0, h.area.y - h.home.y + h.area.h / 2.0)).collect();
+            if mine.is_empty() || !alive(window) || seen_at(home.middle().0, home.middle().1) != Some(window) { continue; }
+            let Some(now) = grab(&home, 0.125 / k) else { continue };
+            if now.differs(&p.seen) > 1.6 {
+                p.moving = true;
+                p.still = Some(Instant::now());
+                p.seen = now;
+            } else if p.moving && p.still.is_some_and(|t| t.elapsed() > Duration::from_millis(260)) {
+                p.moving = false;
+                p.shift = if now.differs(&p.small) < 1.0 { Some(Shift::default()) } else {
+                    let points: Vec<(f32, f32)> = mine.iter().map(|m| (m.0 / k, m.1 / k)).collect();
+                    grab(&home, 0.5 / k).and_then(|new| notes::follow(&p.grey, &new, (home.w / k, home.h / k), &points, p.shift.unwrap_or_default()))
+                };
+            }
+        }
+        let mut changed = vec![];
+        for h in &mut holds {
+            if !alive(h.window) {
+                changed.push((h.id, None));
+                continue;
+            }
+            let spot = unsafe { eyes.spot(h, &pictures, busy) };
+            if h.told != Some(spot) {
+                let first = h.told.is_none();
+                h.told = Some(spot);
+                changed.push((h.id, Some(spot)));
+                if !first { quick = Instant::now() + Duration::from_millis(500); }
+            }
+        }
+        holds.retain(|h| alive(h.window));
+        if !changed.is_empty() {
+            post(AppEvent::Marks(serial, changed));
+        }
+    }
+}

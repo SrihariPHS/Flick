@@ -334,6 +334,22 @@ impl Layer {
         Ok(())
     }
 
+    /// Comes out of the side it was called from, past its place and back.
+    pub fn emerge(&self, gfx: &Gfx, theme: &Theme, from: f32) -> windows::core::Result<()> {
+        if theme.reduced_motion {
+            return self.settle();
+        }
+        let r = &self.root;
+        r.SetCenterPoint(Vector3 { X: if from > 0.0 { self.w as f32 } else { 0.0 }, Y: self.h as f32 / 2.0, Z: 0.0 })?;
+        let (one, still) = (Vector3 { X: 1.0, Y: 1.0, Z: 1.0 }, Vector3 { X: 0.0, Y: 0.0, Z: 0.0 });
+        let grow = gfx.vec3(480.0, 0.27, one)?;
+        grow.InsertKeyFrame(0.0, Vector3 { X: 0.62, Y: 0.82, Z: 1.0 })?;
+        let slide = gfx.vec3(480.0, 0.27, still)?;
+        slide.InsertKeyFrame(0.0, Vector3 { X: from, Y: 0.0, Z: 0.0 })?;
+        r.StartAnimation(&HSTRING::from("Scale"), &grow)?;
+        r.StartAnimation(&HSTRING::from("Offset"), &slide)
+    }
+
     pub fn appear(&self, gfx: &Gfx, theme: &Theme, shown: bool, scale: f32) -> windows::core::Result<()> {
         let r = &self.root;
         let m = self.motion;
@@ -378,6 +394,70 @@ impl Layer {
         self.root.SetOpacity(1.0)?;
         self.root.SetScale(Vector3 { X: m.scale, Y: m.scale, Z: 1.0 })?;
         self.root.SetOffset(Vector3 { X: 0.0, Y: -m.offset * scale, Z: 0.0 })
+    }
+}
+
+/// A see-through window with nothing but what is drawn on it. The numbered notes are made of these.
+pub struct Sheet {
+    _target: DesktopWindowTarget,
+    root: ContainerVisual,
+    surface: CompositionDrawingSurface,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Sheet {
+    pub fn new(gfx: &Gfx, hwnd: HWND) -> windows::core::Result<Sheet> {
+        let c = &gfx.compositor;
+        let interop: ICompositorDesktopInterop = c.cast()?;
+        let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, true)? };
+        let root = c.CreateContainerVisual()?;
+        target.SetRoot(&root)?;
+        let content = c.CreateSpriteVisual()?;
+        let surface = gfx.surface(1, 1)?;
+        content.SetBrush(&c.CreateSurfaceBrushWithSurface(&surface)?)?;
+        content.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
+        root.Children()?.InsertAtTop(&content)?;
+        Ok(Sheet { _target: target, root, surface, w: 0, h: 0 })
+    }
+    pub fn draw(&mut self, w: i32, h: i32, f: impl FnOnce(&ID2D1DeviceContext)) -> windows::core::Result<()> {
+        let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
+        unsafe {
+            if (w, h) != (self.w, self.h) {
+                interop.Resize(SIZE { cx: w, cy: h })?;
+                self.root.SetSize(Vector2 { X: w as f32, Y: h as f32 })?;
+                (self.w, self.h) = (w, h);
+            }
+            let mut off = POINT::default();
+            let dc: ID2D1DeviceContext = interop.BeginDraw(None, &mut off)?;
+            dc.SetTransform(&windows_numerics::Matrix3x2::translation(off.x as f32, off.y as f32));
+            dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+            dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            f(&dc);
+            dc.SetTransform(&windows_numerics::Matrix3x2::identity());
+            interop.EndDraw()?;
+        }
+        Ok(())
+    }
+    /// Grows in from `from` times its size, past its resting size and back, around a point in the window.
+    pub fn pop(&self, gfx: &Gfx, theme: &Theme, from: f32, x: f32, y: f32) -> windows::core::Result<()> {
+        self.root.SetOpacity(1.0)?;
+        if theme.reduced_motion {
+            return Ok(());
+        }
+        self.root.SetCenterPoint(Vector3 { X: x, Y: y, Z: 0.0 })?;
+        let a = gfx.vec3(420.0, 0.34, Vector3 { X: 1.0, Y: 1.0, Z: 1.0 })?;
+        a.InsertKeyFrame(0.0, Vector3 { X: from, Y: from, Z: 1.0 })?;
+        self.root.StartAnimation(&HSTRING::from("Scale"), &a)
+    }
+    pub fn fade(&self, gfx: &Gfx, theme: &Theme, to: f32) -> windows::core::Result<()> {
+        if theme.reduced_motion {
+            return self.root.SetOpacity(to);
+        }
+        let a = gfx.compositor.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrameWithEasingFunction(1.0, to, &gfx.ease(0.0)?)?;
+        a.SetDuration(TimeSpan { Duration: 1_600_000 })?;
+        self.root.StartAnimation(&HSTRING::from("Opacity"), &a)
     }
 }
 

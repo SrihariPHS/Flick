@@ -20,6 +20,8 @@ pub enum Act {
     Field, Send, Add, Detach, Background, MoveBehind, TypeMessage, Next, ClearHint, Setup,
     Fold,
     Close,
+    // The row. Each number is a place in it, from 0.
+    NewFlick, Turn(u8), HangUp(u8), StopFlick(u8), CloseFlick(u8),
     Grip,
     Body,
     // The Settings box.

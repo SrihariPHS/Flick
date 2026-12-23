@@ -24,6 +24,9 @@ pub const G_ADD: char = '\u{E710}';
 pub const WIDTH: f32 = 408.0;
 pub const ROW: f32 = 48.0;
 pub const RADIUS: f32 = 24.0;
+/// A waiting Flick, and the button for a new one.
+pub const CELL: f32 = 90.0;
+pub const PLUS: f32 = 36.0;
 /// Text the size you type in.
 const TEXT: f32 = 15.0;
 const LINE: f32 = 20.0;
@@ -91,6 +94,90 @@ fn placeholder(st: &State) -> &'static str {
     }
 }
 
+/// The theme in one Flick's own colour, to tell them apart at a glance. Orange and red stay for muted, needing you and
+/// hanging up.
+pub fn own(th: &Theme, hue: usize) -> Theme {
+    let mut t = *th;
+    if hue > 0 && !th.high_contrast {
+        let c = [(0x75C4FF, 0x085CB3), (0xC4ADFF, 0x6B47C7), (0xFFA1CC, 0xB8266E), (0xDBE378, 0x666305)][(hue - 1).min(3)];
+        t.signal = Rgba::hex(if th.dark { c.0 } else { c.1 }, 1.0);
+    }
+    t
+}
+
+/// What a Flick is doing, as one mark. Returns where the working dots go.
+fn status(p: &Painter, st: &State, th: &Theme, ix: f32, cy: f32, quiet: Rgba, open: bool) -> Option<(f32, f32)> {
+    let s = p.s;
+    if st.access.is_some() {
+        icons::hand(p, ix, cy, if open { th.signal } else { th.warning });
+    } else if st.working() {
+        return Some((ix, cy));
+    } else if st.call && !st.paused && (open || !st.unread) {
+        for (i, k) in [8.0, 14.0, 18.0, 13.0, 8.0].iter().enumerate() {
+            let h = if st.muted { 3.0 } else if th.reduced_motion { 12.0 } else { 4.0 + (st.level as f32).min(1.0) * k };
+            let ink = if !st.muted { th.signal } else if open { quiet } else { th.signal.alpha(0.75) };
+            p.fill_round(rect(ix + (i as f32 * 5.0 - 11.25) * s, cy - h * s / 2.0, 2.5 * s, h * s), 1.25 * s, ink);
+        }
+    } else if !open && st.words().is_empty() && !st.paused && !st.needs_help() {
+        p.fill_circle(ix, cy, 4.0 * s, th.signal);
+    } else {
+        let name = st.pill_mark();
+        let ink = if st.needs_help() || st.spent() { th.warning } else { th.signal };
+        if name == "stop" {
+            icons::stop(p, ix, cy, 11.0, quiet);
+        } else if !icons::mark(p, name, ix, cy, ink) {
+            p.glyph(glyph(name), 17.0, rect(ix - 14.0 * s, cy - 14.0 * s, 28.0 * s, 28.0 * s), ink);
+        }
+    }
+    None
+}
+
+/// How a waiting Flick is described when you point at it.
+pub fn parked_title(st: &State, n: usize) -> String {
+    let state = if st.call && !st.working() && st.access.is_none() && !st.paused { "Muted".into() } else { st.pill_title() };
+    let about = if st.private { String::new() } else { crate::text::clip(st.asked(), 60) };
+    format!("Flick {n} · {state}{}", if about.is_empty() { String::new() } else { format!(" · “{about}”") })
+}
+
+/// A Flick that waits. A click on it opens it again, and its one button ends what it is doing.
+#[allow(clippy::too_many_arguments)]
+pub fn waiting(p: &Painter, st: &State, th: &Theme, ox: f32, oy: f32, n: u8, tip: &str, hover: Option<Act>, pressed: Option<Act>, hits: &mut Vec<Hit>) -> Option<(f32, f32)> {
+    let s = p.s;
+    let (w, h) = (CELL * s, ROW * s);
+    let cy = oy + h / 2.0;
+    let quiet = if th.high_contrast { th.text } else { th.text.alpha(if th.dark { 0.70 } else { 0.66 }) };
+    let all = rect(ox, oy, w, h);
+    if hover == Some(Act::Turn(n)) {
+        p.fill_round(all, h / 2.0, th.text.alpha(if pressed.is_some() { 0.13 } else { 0.07 }));
+    }
+    hits.push(Hit { act: Act::Turn(n), r: all, tip: tip.into(), enabled: true });
+    let dots = status(p, st, th, ox + 26.0 * s, cy, quiet, false);
+    let r = rect(ox + w - 40.0 * s, cy - 16.0 * s, 32.0 * s, 32.0 * s);
+    let (act, tip) = if st.call { (Act::HangUp(n), if st.working() { "End call · the task continues" } else { "End call" }) }
+        else if st.working() { (Act::StopFlick(n), "Stop") } else { (Act::CloseFlick(n), "Close this Flick") };
+    let (over, down) = (hover == Some(act), pressed == Some(act));
+    let (cx, radius) = ((r.left + r.right) / 2.0, 16.0 * s);
+    if st.call {
+        p.fill_round(r, radius, if down { th.danger.alpha(0.76) } else if over { th.danger.mix(WHITE, 0.12) } else { th.danger });
+        icons::phone_down(p, cx, cy, th.on_danger);
+    } else {
+        if over { p.fill_round(r, radius, th.text.alpha(if down { 0.2 } else { 0.12 })); }
+        if st.working() { icons::stop(p, cx, cy, 10.0, th.text) } else { p.glyph(G_CLOSE, 11.0, r, th.text) }
+    }
+    hits.push(Hit { act, r, tip: tip.into(), enabled: true });
+    dots
+}
+
+/// The button a new Flick comes out of.
+pub fn plus(p: &Painter, th: &Theme, ox: f32, oy: f32, hover: Option<Act>, pressed: Option<Act>, hits: &mut Vec<Hit>) {
+    let r = rect(ox, oy, PLUS * p.s, PLUS * p.s);
+    if hover.is_some() {
+        p.fill_round(r, PLUS * p.s / 2.0, th.text.alpha(if pressed.is_some() { 0.16 } else { 0.1 }));
+    }
+    p.glyph(G_ADD, 14.0, r, th.text);
+    hits.push(Hit { act: Act::NewFlick, r, tip: "New Flick · Ctrl+T".into(), enabled: true });
+}
+
 /// Lays out (and with a context, draws) the pill. Returns the shape's size in pixels.
 pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field: &mut Field) -> (f32, f32) {
     let s = p.s;
@@ -129,24 +216,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
         hits.push(Hit { act: if st.access.is_some() { Act::Body } else { Act::Composer }, r: rect(ox, y, w, row), tip: String::new(), enabled: true });
 
         let ix = ox + 26.0 * s;
-        if st.access.is_some() {
-            icons::hand(p, ix, cy, th.signal);
-        } else if st.working() {
-            field.dots = Some((ix, cy));
-        } else if st.call && !st.paused {
-            for (i, k) in [8.0, 14.0, 18.0, 13.0, 8.0].iter().enumerate() {
-                let h = if st.muted { 3.0 } else if th.reduced_motion { 12.0 } else { 4.0 + (st.level as f32).min(1.0) * k };
-                p.fill_round(rect(ix + (i as f32 * 5.0 - 11.25) * s, cy - h * s / 2.0, 2.5 * s, h * s), 1.25 * s, if st.muted { quiet } else { th.signal });
-            }
-        } else {
-            let name = st.pill_mark();
-            let ink = if st.needs_help() || st.spent() { th.warning } else { th.signal };
-            if name == "stop" {
-                icons::stop(p, ix, cy, 11.0, quiet);
-            } else if !icons::mark(p, name, ix, cy, ink) {
-                p.glyph(glyph(name), 17.0, rect(ix - 14.0 * s, cy - 14.0 * s, 28.0 * s, 28.0 * s), ink);
-            }
-        }
+        field.dots = status(p, st, th, ix, cy, quiet, true);
 
         // The controls keep to the right edge, so the words never move them.
         let mut keys: Vec<(Act, f32)> = vec![];
