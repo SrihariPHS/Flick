@@ -358,7 +358,7 @@ impl<W: Write> Session<W> {
             o["dynamicTools"] = json!([]);
         } else {
             o["baseInstructions"] = json!(prompts::BASE);
-            o["developerInstructions"] = json!(if self.is_claude() { format!("{} {} {}", prompts::RULES, prompts::NOTES, prompts::CONTRACT) } else { format!("{} {} {} {}", prompts::RULES, prompts::NOTES, prompts::SEARCH, prompts::CONTRACT) });
+            o["developerInstructions"] = json!(if self.is_claude() { format!("{} {} {} {}", prompts::RULES, prompts::NOTES, prompts::MEND, prompts::CONTRACT) } else { format!("{} {} {} {} {}", prompts::RULES, prompts::NOTES, prompts::MEND, prompts::SEARCH, prompts::CONTRACT) });
             o["dynamicTools"] = prompts::tools();
         }
         if !self.minimal {
@@ -447,7 +447,8 @@ impl<W: Write> Session<W> {
     fn begin_judging(&mut self) {
         let Some(job) = &self.job else { return };
         let data = json!({"request": job.request.text, "before_any_action": crate::text::clip(&job.request.before, 6000),
-            "observations": job.observations.iter().rev().take(3).map(|o| crate::text::clip(o, 6000)).collect::<Vec<_>>(),
+            // In the order they happened and called so, or a screen from before the last step is taken for the result.
+            "observations_oldest_first": job.observations.iter().skip(job.observations.len().saturating_sub(3)).map(|o| crate::text::clip(o, 6000)).collect::<Vec<_>>(),
             "any_action_ran": job.mutated, "assistant_stopped": job.judging.as_ref().is_some_and(|j| j.1 != "reported"), "controls_pressed": job.pressed, "assistant_claim": job.judging.as_ref().map(|j| j.0.reply.clone())});
         self.start_turn(format!("{}\n{}", prompts::JUDGE, data), prompts::check_schema(), "judge");
     }
@@ -583,7 +584,7 @@ impl<W: Write> Session<W> {
             self.reply_error(&rpc, "Tool unavailable in this context");
             return;
         };
-        if !["apps", "state", "act", "screenshot", "open", "point", "mark"].contains(&native.as_str()) {
+        if !["apps", "state", "act", "screenshot", "open", "point", "mark", "check"].contains(&native.as_str()) {
             self.reply_error(&rpc, "Tool unavailable in this context");
             return;
         }
@@ -612,6 +613,12 @@ impl<W: Write> Session<W> {
                 self.tool_text(&rpc, false, why);
                 return;
             }
+            let background = job.request.background;
+            self.dispatch(rpc, native, args, background);
+            return;
+        }
+        // It reads what Windows reports, shows nothing and changes nothing, so it asks nothing and works behind too.
+        if native == "check" {
             let background = job.request.background;
             self.dispatch(rpc, native, args, background);
             return;
@@ -737,8 +744,9 @@ impl<W: Write> Session<W> {
         // A step can fail after others changed the screen, and the next one is judged by what is there now.
         if let Some(view) = &whole { job.seen.notice(view); }
         if ok && !text.is_empty() {
-            job.fresh_read = matches!(native.as_str(),"act"|"state"|"open");
-            if whole.is_none() { job.seen.notice(&text); }
+            job.fresh_read = matches!(native.as_str(),"act"|"state"|"open") || native == "check" && job.mutated;
+            // Findings are not a window, so no later click is judged by them.
+            if whole.is_none() && native != "check" { job.seen.notice(&text); }
             job.observations.push(crate::text::clip(&text, 30000));
             if job.observations.len() > 8 {
                 job.observations.remove(0);
@@ -1079,6 +1087,7 @@ mod tests {
                 let has = log.iter().any(|l| l.contains("Hello from Flick"));
                 let text = match native.as_str() {
                     "mark" => return { let _ = done.send(Input::ToolDone { rpc, native, result: json!({"success": true, "_marks": [{"at": [10, 20, 30, 40], "text": args["notes"][0]["text"], "window": 5}], "contentItems": [{"type": "inputText", "text": "Drew note 1."}]}), labels: vec![] }); },
+                    "check" => crate::mend::findings(&[("sound", Some(json!({"out": {"name": "Speakers", "muted": true}})))])["contentItems"][0]["text"].as_str().unwrap().to_string(),
                     "open" => "# window \"Untitled - Notepad\" (app)\n# focus: e1 Document \"Text editor\"\ne1 Document \"Text editor\" = \"\"".to_string(),
                     "act" if args.to_string().contains("Send") => "unknown control Send".to_string(),
                     "act" => "did: typed 16 characters\n+ e1 Document \"Text editor\" = \"Hello from Flick\"".to_string(),
@@ -1354,6 +1363,15 @@ mod tests {
         assert!(matches!(done, Event::Done { ref outcome, .. } if outcome == "answer" || outcome == "observed"), "{done:?}");
     }
 
+    #[test]
+    fn what_is_wrong_is_found_without_asking_first() {
+        let (inbox, events, _) = start();
+        submit(&inbox, &events, "no sound fixture", false);
+        let (seen, done) = until(&events, &inbox, |_| Some(true));
+        assert!(!seen.iter().any(|e| matches!(e, Event::Ask(_))), "it only reads: {seen:?}");
+        assert!(seen.iter().any(|e| matches!(e, Event::Status(s) if s == "Checking this PC")));
+        assert!(matches!(done, Event::Done { ref reply, .. } if reply.contains("muted on “Speakers”")), "{done:?}");
+    }
     #[test]
     fn signing_in_goes_through_the_browser_and_back() {
         let (inbox, events, _) = start_with(true);
