@@ -49,7 +49,8 @@ ditto -c -k --norsrc --keepParent $app $zip
 sum=$(shasum -a 256 $zip | cut -d' ' -f1)
 
 rows() { # everything that isn't replaced, then the new rows
-  awk -v new="$1" 'BEGIN{n=split(new,l,"\n");for(i=1;i<=n;i++){split(l[i],w," ");put[w[1]]=1}} !($1 in put)' latest.txt; print -r -- "$1"
+  # Not -v: the awk in newer macOS refuses a value with more than one line.
+  new="$1" awk 'BEGIN{n=split(ENVIRON["new"],l,"\n");for(i=1;i<=n;i++){split(l[i],w," ");put[w[1]]=1}} !($1 in put)' latest.txt; print -r -- "$1"
 }
 mac="mac-signer $signer
 mac-arm64 $version v$version $sum Flick-Mac-arm64.zip"

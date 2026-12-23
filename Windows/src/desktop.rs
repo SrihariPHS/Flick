@@ -966,9 +966,17 @@ impl Finder<'_> {
             if let Some(n) = element(self.ids, target, setting) { return Ok(n.clone()); }
             if let Some(n) = named(&self.start.nodes, &want, setting) { return self.late(n, &self.start.text); }
         }
-        let end = Instant::now() + Duration::from_millis(if self.ran == 0 { 500 } else { 6000 });
+        // The first Save box after a restart can take a slow PC longer than that. While things keep turning up it is
+        // still opening, so it gets more time, up to a limit.
+        let mut end = Instant::now() + Duration::from_millis(if self.ran == 0 { 500 } else { 6000 });
+        let limit = Instant::now() + Duration::from_secs(15);
+        let mut shown = usize::MAX;
         loop {
             if let Ok(v) = self.uia.view(self.window, "", 450) {
+                if self.ran > 0 && shown != usize::MAX && shown != v.nodes.len() {
+                    end = end.max(limit.min(Instant::now() + Duration::from_secs(4)));
+                }
+                shown = v.nodes.len();
                 if let Some(n) = named(&v.nodes, &want, setting) {
                     if !n.flags.contains(&"disabled") || Instant::now() > end { return self.late(n, &v.text); }
                 }
