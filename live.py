@@ -334,6 +334,10 @@ MAKES=re.compile(r"(?i)(?:\b(?:and|then|also)|[,.;])\s+(?:(?:then|also|just|plea
 # Asked to be shown, so the doing is theirs until they hand it over.
 SHOW=re.compile(r"(?i)\b(?:how (?:do|can|would|should|might) (?:i|we|you)|how to|show me (?:how|the way)|teach me|walk me through|guide me|help me learn|where (?:do|can|would|should) i)\b")
 HAND=re.compile(r"(?i)\b(?:do (?:it|this|that|the rest|everything|them)(?: all)? (?:for me|yourself|instead)|you do (?:it|the rest|that|this)|(?:just|please|can you|could you) (?:do|finish) (?:it|the rest|that|this|everything)|take over|finish it|do the rest)\b")
+ENGLISH=re.compile(r"(?i)\b(?:the|is|my|it|to|and|of|this|that|i|you|not|won['’]?t|can['’]?t|please|open|show|make|fix|what|how|why|on|with|for)\b")
+def foreign(words):
+    """Written in another language, as far as a glance can tell. A few words with no small English one among them say nothing."""
+    return len(words.split())>3 and len(ENGLISH.findall(words))<=len(words.split())//8
 def wants_showing(words):return bool(SHOW.search(words)) and not HAND.search(words)
 
 def wants_answer(words):
@@ -362,10 +366,12 @@ class Live:
         self.guide=None
         self.marks=deque()      # notes to draw over the screen, not yet drawn
         self.marked=0
-        self.fresh_steps=True   # a shortcut can run before the first reply
         self.guides=[]          # steps for the person to do, not yet shown
         self.coach=None         # shows them one at a time and waits
         self.guided=False       # they have done at least one
+        self.aside=False        # the last tool only opened something
+        self.foreign=False      # they write in another language
+        self.shown=False        # and in so many words: “show me”, not only “how do I”
         self.teaching=False     # they asked to be shown, so nothing is done for them
         self.scenes=[]
         self.waiting=False
@@ -488,6 +494,7 @@ class Live:
         self.spoken=self.spoken[-6:]
         if HAND.search(words):self.teaching=self.guided=False
         elif wants_showing(words):self.teaching=True
+        self.shown=self.teaching and bool(re.search(r'(?i)\b(?:show|walk|guide|teach)\b',words)) or self.shown and self.teaching
         self.staged=self.staged or bool(re.search(r"(?i)\b(actually|instead|i said|i meant|go back|play again|start over|no bots?|chips|set up|change that)\b",words))
         if len(self.spoken)>1:
             # A corrected goal needs its own evidence. A previous click, read,
@@ -748,6 +755,7 @@ class Live:
             if reply.changed:
                 self.acted=True;self.last=None;self.steps=[]
                 self.settled_by=' '.join(filter(None,(self.settled_by,reply.done))) if reply.ok and reply.done else ''
+                self.aside=bool(reply.ok and reply.aside)
 
     def post_action_read(self,app):
         """Only reuse the settled native snapshot for an immediate, plain look."""
@@ -782,7 +790,7 @@ class Live:
         if self.halt:return 'continue',self.report(self.halt)
         if self.settled_by and not self.used_reads():
             # The tool did the work and looked at the result itself.
-            if kind in ('done','say') and not self.unfinished_words(value):return 'finish',dict(outcome='verified',done=self.settled_by,evidence=self.settled_by)
+            if kind in ('done','say') and not self.unfinished_words(value):return 'finish',dict(outcome='verified',done=self.reply_in_kind(value),evidence=self.settled_by)
         if self.used and kind in ('done','say'):
             # Written before the tool had answered, so it can't be based on the answer.
             return 'continue',self.report('')
@@ -792,6 +800,10 @@ class Live:
             # Talk in the room never ends work that is under way, and typed words always count.
             if self.voice and not self.acted and len(self.spoken)<2:return 'finish',dict(outcome='ignored',done='')
             return 'continue',self.report('Carry on with the original request.' if self.acted or len(self.spoken)>1 else self.INSIST)
+        if kind=='say' and self.teaching and self.shown and not self.guided and not self.marked and not self.guide and not self.searched and self.app and 'show' not in self.nudged:
+            # “Show me” is not answered by describing it. Once, in case nothing on this screen has to do with it.
+            self.nudged.add('show')
+            return 'continue',self.report('They asked to be shown on the screen, not told. Give those steps with guide, one for each click or field. Say it in words only if this app has nothing to do with it.')
         if kind=='say':
             pending=self.unfinished_report(value)
             if pending:return pending
@@ -887,6 +899,10 @@ class Live:
         if kind in ('look','see'):return 'continue',self.report('',kind,value)
         return 'continue',self.report('Continue.')
 
+    def reply_in_kind(self,value):
+        """The tool's own words, or the model's when the person writes in a language the tool doesn't have. The tool did check it."""
+        said=value[0] if isinstance(value,tuple) else value
+        return said if (self.foreign or self.aside) and said else self.settled_by
     def used_reads(self):
         return any(kit.TOOLS[n].effect==kit.READ for n in (u.partition(' ')[0] for u in self.used) if n in kit.TOOLS)
     @staticmethod

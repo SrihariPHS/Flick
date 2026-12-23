@@ -287,7 +287,7 @@ def check_bluetooth(mac,r,words):
     if (data.get('controller_properties') or {}).get('controller_state')=='attrib_off':
         return r.add('bluetooth-off','cause','Bluetooth is turned off','Nothing wireless can connect while it is off.',settings='bluetooth')
     r.ok('Bluetooth is on')
-    def names(key):return [(n,v if isinstance(v,dict) else {}) for row in data.get(key) or [] for n,v in row.items()]
+    def names(key):return [(n if len(n)<=40 else n[:39]+'…',v if isinstance(v,dict) else {}) for row in data.get(key) or [] for n,v in row.items()]
     on,off=names('device_connected'),names('device_not_connected')
     if on:r.ok('connected: '+', '.join(n for n,_ in on))
     asked=[n for n,_ in off if any(w in words.casefold() for w in re.findall(r'\w{4,}',n.casefold()))]
@@ -630,6 +630,8 @@ def told(entry):
 
 import escalate
 from kit import tool, Ask, Done, Refused, CHANGE
+# These checks read macOS. Anywhere else they are not offered, rather than coming back empty and looking like good news.
+if sys.platform!='darwin':tool=lambda *a,**k:lambda run:run
 
 def exact(repair,target):
     """The full name of what was meant, when only one thing it could be has those words in it."""
@@ -646,9 +648,9 @@ def fitting(repair,target):
     return question
 
 @tool('mend.check','find why something on this computer is not working, from facts. problem: their words. areas: '+'|'.join(CHECKS),says=lambda a:CHECKS[(looking(a) or ['speed'])[0]][1])
-def check(job,problem='',areas=()):
+def check(job,problem='',areas=(),soon=False):
     which=looking(dict(problem=problem,areas=areas),job.words)
-    result=examine(which,problem or job.words,say=job.tell)
+    result=examine(which,problem or job.words,say=job.tell,budget=3 if soon else 14)
     first=next((f for f in result['found'] if f['sure']!='note'),None)
     if first and not job.stopped():job.tell(first['title'])
     if not job.private:escalate.checked(problem or job.words,result)
@@ -687,7 +689,7 @@ def settings(job,page):
     if page not in PAGES:raise Refused('The pages are: '+', '.join(PAGES))
     code,out=Mac().run('open','x-apple.systempreferences:'+PAGES[page])
     if code:raise Refused('Settings did not open.')
-    return 'System Settings was asked to open there. Look at it before saying what it shows.'
+    return Done('Settings is open at the right page.','You have not seen that page. Look at it before saying what it shows.',aside=True)
 
 if __name__=='__main__':
     # Looks, and never repairs:  python3 mend.py "my wifi keeps dropping"   or   python3 mend.py --all

@@ -43,6 +43,7 @@ class Refused(Exception):
 class Done:
     text:str            # what the person reads
     facts:str=''        # what else the model may need
+    aside:bool=False    # nothing was changed worth reporting, such as a page opened, so the model's own words may stand
 
 @dataclass
 class Ask:
@@ -137,6 +138,7 @@ class Reply:
     ask:object=None
     undoable:str=''     # what Undo would take back
     changed:bool=False
+    aside:bool=False
 
 def call(name,args,job):
     """Run one tool. It never raises: a problem comes back as words."""
@@ -152,7 +154,7 @@ def call(name,args,job):
 
 def settle(value,job,changed):
     if isinstance(value,Ask):return Reply('',ask=value,changed=True)
-    if isinstance(value,Done):return Reply(clip(value.text+('\n'+value.facts if value.facts else '')),done=value.text,undoable=job.undoable,changed=changed or bool(job.undoable))
+    if isinstance(value,Done):return Reply(clip(value.text+('\n'+value.facts if value.facts else '')),done=value.text,aside=value.aside,undoable=job.undoable,changed=changed or bool(job.undoable))
     return Reply(clip(value if isinstance(value,str) else json.dumps(value,ensure_ascii=False)),undoable=job.undoable,changed=changed or bool(job.undoable))
 
 def trouble(problem,job):

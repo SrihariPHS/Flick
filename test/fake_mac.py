@@ -29,7 +29,7 @@ class Fake(getattr(mend,'RealMac',mend.Mac)):
             if self.joins:
                 self.said['route']='gateway: 10.0.0.1\n interface: en0' if a[3]=='on' else '';self.web=(a[3]=='on',0,False);self.dns=a[3]=='on'
             return 0,''
-        if a[0]=='open':self.open[a[2]]=999;return 0,''
+        if a[0]=='open':self.open[a[-1]]=999;return 0,''
         for key in (a[0],*a[1:]):
             if key in self.said:return 0,self.said[key]
         return 0,''
