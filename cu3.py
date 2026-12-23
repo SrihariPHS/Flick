@@ -100,9 +100,9 @@ def guard_for(stop,yes,steps):
 
 ALONE='Send that one step by itself to ask them.'
 def wanted():
-    """Not on by itself yet. FLICK_CU3=1, or a file called cu3 in ~/.flick, turns it on; FLICK_CU3=0 keeps it off."""
+    """FLICK_CU3=0, or a file called cu3-off in ~/.flick, goes back to Flick's own engine."""
     said=os.environ.get('FLICK_CU3')
-    return said=='1' if said else os.path.exists(os.path.expanduser('~/.flick/cu3'))
+    return said!='0' if said else not os.path.exists(os.path.expanduser('~/.flick/cu3-off'))
 
 class Engine:
     """One private copy of the engine for this Flick, started by the first piece of background work."""

@@ -2,7 +2,7 @@
 
 Brings a small test app to the front and uses the model you are signed in to. Usage:
 python3 test/live_controls.py [source folder] [rounds] [case ...]     BACKGROUND=1 keeps the app behind yours
-BACKGROUND=1 FLICK_CU3=1 does that with cu-core 3. FLICK_CU3=0 is Flick's own engine, to compare
+That uses cu-core 3. FLICK_CU3=0 as well is Flick's own engine, to compare
 """
 import json, os, shutil, signal, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -25,7 +25,7 @@ CASES=dict(
 def build(root,work):
     for f in ('agent.py','foreground.py','cu3.py','bridge.py','ink.py','outcomes.py','live.py','claude_lane.py'):shutil.copy(root/f,work/f)
     subprocess.run(['swiftc','-O','-swift-version','5',str(root/'engine/main.swift'),'-o',str(work/'cu')],check=True,stderr=subprocess.DEVNULL)
-    if os.environ.get('FLICK_CU3')=='1':
+    if os.environ.get('FLICK_CU3')!='0':
         subprocess.run(['swiftc','-O','-whole-module-optimization','-swift-version','5',*map(str,sorted((root/'engine/cu3').glob('*.swift'))),'-o',str(work/'cu3')],check=True,stderr=subprocess.DEVNULL)
     subprocess.run(['swiftc',str(root/'Foreground.swift'),'-o',str(work/'Foreground')],check=True,stderr=subprocess.DEVNULL)
     here=Path(__file__).parent;app=work/(APP+'.app')/'Contents';(app/'MacOS').mkdir(parents=True)

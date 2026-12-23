@@ -37,7 +37,7 @@ for app in NSRunningApplication.runningApplications(withBundleIdentifier:"local.
 SWIFT
 backup="$base/backups/Flick-$(date +%Y%m%d-%H%M%S)-$$.app"
 if [[ -e "$app" ]]; then mv "$app" "$backup"; echo "Previous version saved in $backup"; fi
-if ! mv "$fresh" "$app" || ! open "$app" --args --compose; then
+if ! mv "$fresh" "$app" || ! if [[ ${FLICK_QUIET:-} == 1 ]]; then open -g "$app"; else open "$app" --args --compose; fi; then
   if [[ -d "$backup" && ! -e "$app" ]]; then mv "$backup" "$app"; fi
   echo "Could not install or open Flick. Check $base/backups."; exit 1
 fi
