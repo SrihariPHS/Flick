@@ -85,6 +85,16 @@ struct SettingsWindow {
         }
         return best.map{w in (w,before.contains{$0.intersects(spot) && $0.intersects(w.frame)})}
     }
+    /// Whether macOS is asking for a password over it: a small window in the middle of it, whichever part of macOS draws it.
+    var asking:Bool {
+        guard let all=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] else{return false}
+        let me=ProcessInfo.processInfo.processIdentifier
+        let over=all.prefix{$0[kCGWindowNumber as String] as? CGWindowID != id}.filter{$0[kCGWindowOwnerPID as String] as? pid_t != me}
+        return over.compactMap(Self.flipped).contains{Self.asks($0,over:frame)}
+    }
+    static func asks(_ r:CGRect,over window:CGRect)->Bool {
+        window.contains(CGPoint(x:r.midX,y:r.midY)) && abs(r.midX-window.midX)<window.width*0.25 && (180...520).contains(r.width) && (140...700).contains(r.height)
+    }
     /// Quick enough to ask on every frame.
     func now()->CGRect? {
         var number=UnsafeRawPointer(bitPattern:UInt(id))
@@ -92,6 +102,29 @@ struct SettingsWindow {
               d[kCGWindowIsOnscreen as String] as? Bool==true else{return nil}
         return Self.flipped(d)
     }
+}
+
+/// While the icon is being dragged, everything but System Settings is out of bounds. Let go a little to one side, and
+/// Finder would otherwise put a second Flick on the desktop.
+enum OutOfBounds {
+    private static var panels=[NSPanel]()
+    static func around(_ hole:CGRect,_ screen:CGRect)->[CGRect] {
+        let h=hole.intersection(screen)
+        guard !h.isEmpty else{return [screen]}
+        return [CGRect(x:screen.minX,y:screen.minY,width:screen.width,height:h.minY-screen.minY),CGRect(x:screen.minX,y:h.maxY,width:screen.width,height:screen.maxY-h.maxY),
+                CGRect(x:screen.minX,y:h.minY,width:h.minX-screen.minX,height:h.height),CGRect(x:h.maxX,y:h.minY,width:screen.maxX-h.maxX,height:h.height)].filter{$0.width>0 && $0.height>0}
+    }
+    static func set(around hole:CGRect){
+        clear()
+        panels=NSScreen.screens.flatMap{around(hole,$0.frame)}.map{r in
+            let p=NSPanel(contentRect:r,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+            // Too faint to see. A window with nothing in it at all would let the icon through.
+            p.isOpaque=false;p.backgroundColor=NSColor.black.withAlphaComponent(0.01);p.hasShadow=false;p.level = .popUpMenu;p.hidesOnDeactivate=false;p.isReleasedWhenClosed=false
+            p.ignoresMouseEvents=false;p.animationBehavior = .none;p.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.transient];p.setAccessibilityElement(false)
+            p.setFrame(r,display:true);p.orderFrontRegardless();return p
+        }
+    }
+    static func clear(){panels.forEach{$0.orderOut(nil)};panels=[]}
 }
 
 private final class BarPanel:NSPanel {override var canBecomeKey:Bool {true}}
@@ -110,7 +143,7 @@ final class PermissionBar:NSObject,ObservableObject {
     private var link:CADisplayLink?,watch:Timer?
     private var window:SettingsWindow?,covered=false,ours=false,seen=false
     private var at=CGPoint.zero,speed=CGVector.zero,goal=CGPoint.zero,settled=true,last=0.0,from:CGRect?
-    private var began=Date(),asked=0,dropped=Date.distantPast
+    private var began=Date(),asked=0,dropped=Date.distantPast,questioned=false
     var active:Bool {watch != nil}
     private var still:Bool {NSWorkspace.shared.accessibilityDisplayShouldReduceMotion}
 
@@ -139,6 +172,7 @@ final class PermissionBar:NSObject,ObservableObject {
     func reopen(){NSWorkspace.shared.open(what.link)}
     func cannotDrag(){say = .flip;what.enlist();reopen();announce()}
     func cancel(){
+        OutOfBounds.clear()
         asked+=1;watch?.invalidate();watch=nil;link?.invalidate();link=nil
         panel?.orderOut(nil);panel=nil;ended={_ in};arrived={}
     }
@@ -150,7 +184,11 @@ final class PermissionBar:NSObject,ObservableObject {
     private func look(){
         if say == .done {return}
         if what != .screen || Int(Date().timeIntervalSince(began)*4)%6==0,what.given {return allow()}
-        if say == .wait,Date().timeIntervalSince(dropped)>9 {say = .flip}
+        if say == .wait {
+            // However long the password takes, that is what it says. Cancelled, the icon is there to drag again.
+            if window?.asking==true {questioned=true;dropped=Date()}
+            else if Date().timeIntervalSince(dropped)>(questioned ? 4:9) {say=questioned ? .drag:.flip;announce()}
+        }
         let spot=CGRect(origin:goal,size:Self.size)
         if let found=SettingsWindow.find(under:spot) {
             seen=true;window=found.window;covered=found.covered
@@ -212,10 +250,11 @@ final class PermissionBar:NSObject,ObservableObject {
         if hypot(goal.x-at.x,goal.y-at.y)<0.5,hypot(speed.dx,speed.dy)<8 {at=goal;speed = .zero;settled=true}
         move()
     }
+    func pickedUp(){held=true;if let window {OutOfBounds.set(around:window.now() ?? window.frame)}}
     /// Let go of the icon. Anywhere but the list, it goes back.
     func letGo(at p:NSPoint,taken:Bool){
-        held=false
-        if taken,window?.frame.contains(p)==true {dropped=Date();say = .wait;announce()}
+        held=false;OutOfBounds.clear()
+        if taken,window?.frame.contains(p)==true {dropped=Date();questioned=false;say = .wait;announce()}
     }
     private func allow(){
         say = .done;announce();show(true)
@@ -321,7 +360,7 @@ struct IconGrip:NSViewRepresentable {
             guard bar?.held==false else{return}
             let item=NSDraggingItem(pasteboardWriter:Bundle.main.bundleURL as NSURL)
             item.setDraggingFrame(bounds,contents:art)
-            bar?.held=true
+            bar?.pickedUp()
             beginDraggingSession(with:[item],event:event,source:self).animatesToStartingPositionsOnCancelOrFail=true
         }
         func draggingSession(_:NSDraggingSession,sourceOperationMaskFor:NSDraggingContext)->NSDragOperation {.copy}

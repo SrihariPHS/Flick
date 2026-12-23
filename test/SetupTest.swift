@@ -28,6 +28,14 @@ import SwiftUI
     }
     @MainActor static func places(){
         print("Where the bar rests")
+        let desk=CGRect(x:0,y:0,width:1440,height:900),open=CGRect(x:300,y:200,width:720,height:560)
+        for (name,hole) in [("in the middle",open),("against an edge",CGRect(x:900,y:400,width:720,height:560)),("on another screen",CGRect(x:3000,y:0,width:720,height:560))] {
+            let out=OutOfBounds.around(hole,desk),inside=hole.intersection(desk)
+            let area=out.reduce(0){$0+$1.width*$1.height}+(inside.isNull ? 0:inside.width*inside.height)
+            check(area==desk.width*desk.height && !out.contains{$0.intersects(hole)},"only the list takes the icon, with System Settings \(name)")
+        }
+        check(SettingsWindow.asks(CGRect(x:530,y:300,width:260,height:370),over:open),"knows a password question")
+        check(!SettingsWindow.asks(CGRect(x:1090,y:840,width:340,height:60),over:open) && !SettingsWindow.asks(CGRect(x:320,y:220,width:700,height:520),over:open),"and not a notification or another window")
         let size=PermissionBar.size
         let cases:[(String,CGRect,CGRect,BarPlace)]=[
             ("a large display",CGRect(x:0,y:0,width:2560,height:1410),CGRect(x:900,y:500,width:715,height:620),.below),
