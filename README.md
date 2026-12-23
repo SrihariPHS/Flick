@@ -2,29 +2,51 @@
 
 # Flick
 
-[**Download Flick Beta 3 for Mac**](https://github.com/SrihariPHS/Flick/releases/download/mac-beta-3/Flick-Mac-arm64.zip) · Apple silicon, macOS 27.2 or later
+Tell your computer what to do, by typing or by voice. Flick does the clicking and typing.
 
-Extract the ZIP, quit the previous copy and move Flick.app to Applications. This build is locally signed and not notarized, so macOS may block it the first time. If it does, choose **Open Anyway** in **System Settings → Privacy & Security**. For AI tasks, install and sign in to the Codex CLI. See the Mac setup instructions below for speech models and permissions.
+## Install
 
-## Windows
+### Mac
 
-[**Download Flick for Windows**](https://github.com/SrihariPHS/Flick/releases/download/windows-native-7/Flick-Windows-x64.exe) · [Windows guide](Windows/README.md)
+Open **Terminal** (press ⌘ Space, type `Terminal`, press Return), paste this and press Return.
 
-1. Open the file you downloaded and choose **Install**. If Windows says it protected your PC, choose **More info**, then **Run anyway**. Windows says this about any app whose maker hasn’t bought a signing certificate.
-2. Flick opens and gets itself ready. Press **Sign in with ChatGPT** and sign in using your browser.
-3. Pick one of the examples and watch it work.
-
-After that, open **Flick** from your desktop, or press **Ctrl+Alt+→** to type and **Ctrl+Alt+.** to talk.
-
-To install from PowerShell instead, paste this. It checks the download before running it.
-
-```powershell
-irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-7/Windows/Install.ps1 | iex
+```sh
+curl -fsSL https://raw.githubusercontent.com/SrihariPHS/Flick/main/install.sh | bash
 ```
 
-Needs 64-bit Windows 10 or 11, 700 MB of free space and a ChatGPT account. Remove it in **Settings → Apps → Installed apps**.
+Flick opens and takes it from there, one step at a time:
 
-## Mac
+1. **Let Flick use your Mac.** Flick opens the right page of System Settings and puts a bar beside it. Drag the Flick icon from the bar into the list. Flick notices and moves on.
+2. **Let Flick hear you.** Press Allow. You can skip this and type instead.
+3. **Sign in with ChatGPT** in your browser. Flick fetches what it needs for this by itself.
+4. **Try one.** Pick an example and watch.
+
+You can skip any step or close Flick halfway. It carries on where you left off, and **Settings → General → Welcome guide** opens it again.
+
+Needs macOS 26 or later, a Mac with an Apple chip (M1 or newer), 1 GB of free space and a ChatGPT account.
+
+### Windows
+
+Press **Start**, type `PowerShell`, press Enter, then paste this and press Enter.
+
+```powershell
+irm https://raw.githubusercontent.com/SrihariPHS/Flick/main/Windows/Install.ps1 | iex
+```
+
+Flick opens, gets itself ready and asks you to **sign in with ChatGPT**. If Windows has the microphone off, Flick opens the right page and shows you which switch to turn on. Then pick an example and watch.
+
+Needs 64-bit Windows 10 or 11 (Intel, AMD or ARM), 700 MB of free space and a ChatGPT account. More in the [Windows guide](Windows/README.md), with the download for anyone who would rather not use PowerShell.
+
+### Update or remove
+
+|  | Mac | Windows |
+| --- | --- | --- |
+| **Update** | Paste the same line again, or **Settings → About → Update** | Paste the same line again |
+| **Remove** | Add ` -s -- --uninstall` to the end of the line | **Settings → Apps → Installed apps → Flick → Uninstall** |
+
+An update keeps your settings, your sign-in and what you allowed. If anything goes wrong, the copy you had stays. Both lines check the download against the SHA-256 in [latest.txt](latest.txt) before using it. That shows it is the file this project published. Flick isn’t notarized by Apple or signed for Microsoft, so they haven’t checked it.
+
+## Use it on a Mac
 
 Flick is a small voice and text companion for controlling your Mac. Start a call, ask it to do something, and keep talking while it works. Everything happens in one floating pill. You ask, watch, talk, read, approve and follow up there. Settings has its own box.
 
@@ -46,9 +68,7 @@ This is experimental software that can interact with real apps. Expect recogniti
 - Hover over a button and ask “What is this button?” Flick checks the front app’s accessibility label locally when computer use is enabled. Keep the pointer still. “Hide highlight” clears the ring.
 - Direct navigation reports dispatched input. It cannot always verify that the receiving app responded. The native test harness measures event preparation and the call preview checks delivery inside an isolated process.
 
-## Local call build
-
-Use `~/Applications/Flick.app` for daily use. Older development builds can register the same app name and shortcuts. Quit any other copy of Flick before opening it so the global shortcut belongs to just one process. To build locally with the prepared speech runtime, run `FLICK_DEST="$PWD/dist/Flick.app" ./build.sh`.
+## Things to ask
 
 - Flick listens to voice requests and displays replies as text. Say “Repeat that” to show the last answer again.
 - Ask for facts, such as “Find me a quiet walk near a station and check the weather”. With Codex, Flick searches the web directly and names its source, so it doesn’t need your browser. Searches go to your Codex provider. Say “open” or “show me” when you want the site itself.
@@ -76,7 +96,7 @@ To test a local build outside an active call, create a synthetic sample with `sa
 
 Right-click the pill, choose **Settings → Voice → Set up my voice** with no call running. Turn down nearby speech and read the passage until the progress bar fills. Setup checks three samples for consistency and stores a single 512-value speaker profile in `~/Library/Application Support/Flick/speaker-camp-v1.dat` with owner-only permissions. Setup audio stays in memory. Use Delete profile to erase it, or switch matching off between calls.
 
-The speaker model checks phrases locally alongside transcription. It filters strong mismatches. Very short, late and uncertain samples pass through normal speech checks. It cannot separate two simultaneous voices or authenticate the user. Accepted words still follow Flick’s usual provider settings. The first source build downloads a checksum-pinned Apple Silicon sherpa-onnx runtime and CAMPPlus model. Later builds reuse the local cache.
+The speaker model checks phrases locally alongside transcription. It filters strong mismatches. Very short, late and uncertain samples pass through normal speech checks. It cannot separate two simultaneous voices or authenticate the user. Accepted words still follow Flick’s usual provider settings. The model comes with Flick.
 
 ### Using Flick in Nook
 
@@ -84,28 +104,35 @@ Turn on Flick in Nook and approve the connection in Flick. Nook can then display
 
 The local connection uses a private Unix socket. Flick checks the peer’s code signature and saves the approved signing requirement. Each action approval must match the currently displayed request.
 
-## Public release installer
+## Build it yourself
+
+You need an Apple silicon Mac with macOS 26 or later and Apple’s Command Line Tools with the macOS 26 SDK or later. This builds Flick in `~/.flick/src`, signs it with a key made on your Mac so its permissions last from one build to the next, and installs it:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/SrihariPHS/Flick/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/SrihariPHS/Flick/main/install.sh | bash -s -- --source
 ```
 
-The script builds Flick on your Mac from this repository, so there is no downloaded app for macOS to block, and it needs no sudo. It installs the Xcode Command Line Tools if they are missing, downloads the speech models at pinned checksums into `~/Library/Application Support/Flick/models` (or reuses Handy's copies), and installs `~/Applications/Flick.app`. Add `bash -s -- --small-speech` for only the 110M speech model, `--no-open` to build without opening Flick, or `--uninstall` to remove it. You approve Accessibility and the microphone yourself inside Flick.
+From a checkout, `./build.sh` fetches what it needs, checks it, and leaves the app at `~/Applications/Flick.app` or wherever `FLICK_DEST` says. It never touches a running Flick unless that is where you point it.
 
-## Build from source
+| Variable | For |
+| --- | --- |
+| `FLICK_DEST` | where the finished app goes |
+| `FLICK_VERSION`, `FLICK_ID`, `FLICK_MACOS` | the version, bundle identifier and oldest macOS it is built for |
+| `FLICK_SIGN` | the certificate to sign with, instead of `Flick Local Signing` or none |
 
-You need macOS 26 or newer on Apple silicon, current Xcode Command Line Tools with the macOS 26 SDK or newer, CMake, and a signed-in Codex CLI. The bridge runs with `/usr/bin/python3`. Install the CLI in a standard Homebrew location or `~/.local/bin`. Your account and model need access to computer-use tools for desktop actions.
+The speech runtime, the speaker library and Python come from pinned releases with fixed checksums. Their licences are inside the app, in `Contents/Resources`.
+
+## Release
 
 ```sh
-git clone https://github.com/SrihariPHS/Flick.git
-cd Flick
-./setup.sh
-open ~/Applications/Flick.app
+./release.sh 1.0.0
 ```
 
-Setup downloads the pinned transcribe-cpp-sys 0.4.2 source archive from crates.io, checks its SHA-256, builds it locally, then compiles and ad-hoc signs Flick. See the runtime's LICENSE and THIRD-PARTY-LICENSES.md in the extracted folder. Rebuild with `./build.sh` after Swift or bridge changes. Quit Flick before replacing it. Set `FLICK_DEST` to choose another app path.
+This builds the Mac app, checks it, takes the Windows programs GitHub built and tested for the same commit, publishes them as `v1.0.0`, and then points [latest.txt](latest.txt) at them. Both install lines, and every Mac’s **Settings → About**, read that file. Nothing changes for anyone until the last step.
 
-Drag the grip along the top of the pill to move it. Flick remembers its position per display. Double-click the grip to reset it.
+**Always sign with the same key.** macOS ties the permissions people gave Flick to the certificate it is signed with. A release signed with another one looks like another app, and everyone has to allow Flick again. `latest.txt` names the key as `mac-signer`, and `release.sh` stops if this Mac doesn’t have it. Export `Flick Local Signing` from Keychain Access, with its private key, and keep that file and its password somewhere safe. If it is ever lost, `./release.sh 1.0.0 --new-signer` starts again with a new one, and the guide walks people through allowing Flick once more.
+
+`./release.sh 1.0.0 --build-only` builds and checks everything into `dist/` and publishes nothing.
 
 ## First run
 
@@ -114,9 +141,9 @@ Drag the grip along the top of the pill to move it. Flick remembers its position
 - **⌘ ,** opens Settings while the pill has the keyboard.
 - **Escape** closes the typing row, or hides the pill at rest. Use Stop to cancel work.
 
-On first microphone use, Flick reuses compatible local Parakeet and Silero files from Flick or Handy. If neither Parakeet model is available, Flick downloads the 110M model (about 130 MB) and checks its SHA-256 before use. A missing Silero detector is restored independently. Keep an internet connection during setup. Later calls transcribe locally. The full installer also includes the larger 0.6B model.
+The first time, Flick fetches a small speech model (about 130 MB) in the background and tells you how far it is. You can type meanwhile. **Settings → Voice** offers a more accurate one (730 MB). Both are checked against fixed checksums, kept in `~/Library/Application Support/Flick/models` and used on your Mac.
 
-Grant microphone permission for calls and Accessibility for window control in System Settings → Privacy & Security. Your computer-use provider may also request screen recording or app-specific access. Rebuilding an ad-hoc signed app can require granting access again. To keep permissions across builds, create a code-signing certificate named `Flick Local Signing` in Keychain Access (Certificate Assistant, Create a Certificate, type Code Signing). `build.sh` uses it when present.
+If you turn a permission off later, Flick says so when it matters and shows the same guide again.
 
 Flick includes its own copy of the cu-core controls (`engine/`), which run inside the app and share its Accessibility permission. If Flick is not yet approved, it falls back to a separately installed `cu`.
 
@@ -134,7 +161,7 @@ Flick uses your own CLI sign-in and usage allowance. It starts Codex app-server 
 }
 ```
 
-All keys are optional. Remove unsupported tier or model settings. You can also choose the agent, model and speed in Flick's settings. Those choices take priority over the file. The Codex menu lists the models your own account offers, with a Normal or Fast switch. Claude offers Sonnet, Opus and Haiku and needs a signed-in Claude CLI. Flick always runs Claude with fast mode off, because that is billed separately from a plan. Codex is still required to initialize the bridge. Arbitrary HTTP endpoints are not supported.
+All keys are optional. Remove unsupported tier or model settings. You can also choose the agent, model and speed in Flick's settings. Those choices take priority over the file. The Codex menu lists the models your own account offers, with a Normal or Fast switch. Claude offers Sonnet, Opus and Haiku and needs a signed-in Claude CLI. Flick always runs Claude with fast mode off, because that is billed separately from a plan. Flick fetches the part of Codex it needs, at the version it was tested with, and uses only that. Arbitrary HTTP endpoints are not supported.
 
 ## What runs where
 
