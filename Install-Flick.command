@@ -2,7 +2,7 @@
 # Download the tested multi-call preview, build locally, and keep the prior app.
 set -euo pipefail
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:$PATH"
-revision=dd8e0e91eba6bb531fbddf59908a381021476d44
+revision=c5ca6d248dfcf2ad1aeba680383f32d1c29df574
 app="$HOME/Applications/Flick.app"
 base="$HOME/.flick"
 [[ $(uname -sm) == "Darwin arm64" ]] || { echo "Flick requires an Apple silicon Mac."; exit 1; }
