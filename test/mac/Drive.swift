@@ -67,7 +67,16 @@ func drag(_ a:CGPoint,_ b:CGPoint,midway:()->Void={}){
     usleep(500000);mouse(.leftMouseDragged,CGPoint(x:b.x+1,y:b.y));usleep(300000);mouse(.leftMouseUp,b)
 }
 func type(_ s:String){for c in s.utf16 {for down in [true,false] {var u=c;let e=CGEvent(keyboardEventSource:nil,virtualKey:0,keyDown:down);e?.keyboardSetUnicodeString(stringLength:1,unicodeString:&u);e?.post(tap:.cghidEventTap);usleep(15000)}}}
-func key(_ k:CGKeyCode){for down in [true,false] {CGEvent(keyboardEventSource:nil,virtualKey:k,keyDown:down)?.post(tap:.cghidEventTap);usleep(20000)}}
+func key(_ k:CGKeyCode,_ held:CGEventFlags=[]){for down in [true,false] {let e=CGEvent(keyboardEventSource:nil,virtualKey:k,keyDown:down);if !held.isEmpty {e?.flags=held};e?.post(tap:.cghidEventTap);usleep(20000)}}
+let env=ProcessInfo.processInfo.environment
+/// macOS takes any administrator. This one was made for the test, so its password is known.
+func password(){
+    key(48,.maskShift);pause(0.3);key(0,.maskCommand);pause(0.2);type(env["FLICK_ADMIN"] ?? "");key(48);pause(0.3);type(env["FLICK_PASSWORD"] ?? "");pause(0.3);shot("password");key(36)
+}
+/// Everything small in front, for reading later when something isn't as expected.
+func inFront()->String {
+    ((CGWindowListCopyWindowInfo([.optionOnScreenOnly],0) as? [[String:Any]]) ?? []).prefix(12).map{"\($0[kCGWindowOwnerName as String] ?? "")@\($0[kCGWindowLayer as String] ?? "") \(CGRect(dictionaryRepresentation:$0[kCGWindowBounds as String] as! NSDictionary)!)"}.joined(separator:"; ")
+}
 let tcc="/Library/Application Support/com.apple.TCC/TCC.db"
 func rows(_ service:String,_ db:String=tcc)->String {shell("sudo sqlite3 '\(db)' \"select auth_value from access where client='\(flick)' and service='\(service)'\"").1}
 func relaunch(_ env:String=""){
@@ -89,7 +98,11 @@ func permission(_ look:String,granting:Bool){
     guard let b=bar(),let w=list() else {check(false,"System Settings and the bar are both there (\(look))");return}
     check(find(granting ? "Accessibility":"",in:settings) != nil,"the right list is open (\(look))")
     check(abs(b.midX-w.midX)<w.width,"the bar is beside the list (\(look))","bar \(b) window \(w)")
-    if path.count>2,let first=path.first {check(hypot(first.minX-b.minX,first.minY-b.minY)>8,"it moved into place (\(look))","\(first.origin) to \(b.origin)")}
+    if path.count>2,let first=path.first {
+        let moved=hypot(first.minX-b.minX,first.minY-b.minY)
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {check(moved<1,"with Reduced Motion it is simply there (\(look))","\(first.origin) to \(b.origin)")}
+        else {check(moved>8,"it moved into place (\(look))","\(first.origin) to \(b.origin)")}
+    }
 }
 
 func step(_ s:String){
@@ -123,13 +136,22 @@ func step(_ s:String){
         // Dropped somewhere else, it only goes back.
         drag(from,CGPoint(x:b.midX,y:max(30,w.minY-6)));pause(1)
         check(bar() != nil && see("Drag Flick into the list",2),"dropped outside the list, nothing is lost")
+        check(shell("ls ~/Desktop").1.contains("Flick")==false,"and no second Flick is left on the desktop",shell("ls ~/Desktop").1)
         let target=CGPoint(x:w.minX+216+(w.width-216)/2,y:w.minY+min(240,w.height*0.4))
         drag(from,target){shot("dragging")}
         pause(1.5);shot("dropped");onlyBar("dropped")
-        // This Mac's own password, when it asks.
-        if !wait(4,{see("Let Flick hear you",0.1)}) {type(ProcessInfo.processInfo.environment["FLICK_PASSWORD"] ?? "");key(36);pause(1);shot("password")}
+        if !wait(4,{see("Let Flick hear you",0.1)}) {
+            print("INFO in front: \(inFront())")
+            pause(9);check(see("Nearly there",1),"taking a while over the password, it still says so");shot("slow-password")
+            // Thought better of it, then dragged it again.
+            key(53);check(see("Drag Flick into the list",9),"cancelled, the icon is there to drag again","in the list: "+rows("kTCCServiceAccessibility"));shot("cancelled")
+            if let b=bar(),let w=list() {drag(CGPoint(x:b.minX+47,y:b.midY),CGPoint(x:w.minX+216+(w.width-216)/2,y:w.minY+min(240,w.height*0.4)));pause(3)}
+            password()
+        }
         let real=wait(12){rows("kTCCServiceAccessibility")=="2"}
         check(real,"dragging the icon into the list allows Flick",rows("kTCCServiceAccessibility"))
+        // The rest is worth knowing even so.
+        if !real {print("INFO in front: \(inFront())");shot("not-allowed");key(53);pause(1);print("INFO allowed by hand: \(shell("\"$FLICK_GRANT\""))")}
         onlyBar("done")
         check(see("Let Flick hear you",10),"it notices by itself and goes on to the next step")
         check(wait(4){pid(settings)==nil},"System Settings is put away again")
