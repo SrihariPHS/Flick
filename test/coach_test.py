@@ -73,6 +73,13 @@ class Logic(unittest.TestCase):
         l=live.Live('A',HOME);l.begin();l.feed(json.dumps(dict(do=[dict(verb='guide',on='e1',text='a'),dict(verb='guide',on='x',text='b'),dict(verb='done',on='',text='Finished'),dict(verb='click',on='e1',text='')])));l.finish()
         self.assertEqual((len(l.guides),l.end,list(l.lines)),(2,None,[]))
 
+    def test_shown_means_shown(self):
+        for words,want in {'how do i make a graph in excel?':1,'show me how to turn this into a pdf':1,'where do I change my password':1,'walk me through it':1,'make a graph':0,'how do I do this? just do it for me':0,'can you do it for me':0,'actually, just do the rest for me':0,'how much is 3 plus 4':0,'show me my photos':0}.items():
+            self.assertEqual(live.wants_showing(words),bool(want),words)
+        l=live.Live('A',HOME);l.begin();l.teaching=True;l.accept(dict(verb='click',on='e1',text=''));l.finish()
+        self.assertIsNone(l.next());self.assertIn('asked to be shown',l.halt)
+        l.hear('just do the rest for me');l.begin();l.accept(dict(verb='click',on='e1',text=''));self.assertEqual(l.next()[0],'act')
+
 CONTROLS=r'''
 import json,os,sys
 if sys.argv[1:]==["trusted"]:sys.exit(0)

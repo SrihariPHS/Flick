@@ -184,7 +184,7 @@ def Mac():
         m=fake_mac.Fake()
         if case.get('mute'):m.devices[0]['muted']=True
         if case.get('buds'):m.devices.append(dict(id=3,name='Mum’s AirPods',transport='bluetooth',output=True,input=True,volume=.5,muted=False,inputVolume=.5))
-        if case.get('wifi'):m.said.update({'route':'','-getairportpower':'Wi-Fi Power (en0): Off'});m.dns=False;m.online=lambda:(('On' in m.said['-getairportpower']),0,False)
+        if case.get('wifi'):m.said.update({'route':'','-getairportpower':'Wi-Fi Power (en0): Off'});m.dns=False;m.web=(False,0,False)
         if case.get('worn'):m.said.update({'ioreg':'"BatteryInstalled" = Yes\\n"CycleCount" = 1104\\n"AppleRawMaxCapacity" = 3000\\n"DesignCapacity" = 4500','batt':"Now drawing from 'Battery Power'\\n -InternalBattery-0 (id=1)\\t41%; discharging; 1:20"})
         if case.get('down'):m.web=(False,0,False);m.dns=False
         _made.update(case=case,mac=m)

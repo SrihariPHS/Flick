@@ -331,6 +331,11 @@ FIND=re.compile(r"(?i)\b(?:find out|find (?:me|us) (?:a|an|some|something|somewh
 MAKES=re.compile(r"(?i)(?:\b(?:and|then|also)|[,.;])\s+(?:(?:then|also|just|please|can you|could you)\s+)*(?:put|save|write|type|paste|add|create|make|build|draw|format|fill|edit|update|set|open|send|email|message|book|turn|move)\b|"
                  r"\b(?:in|into|to|as) (?:a|an|my|the|that|this) (?:new )?(?:file|doc|document|note|notes|sheet|spreadsheet|table|presentation|email|message)\b")
 
+# Asked to be shown, so the doing is theirs until they hand it over.
+SHOW=re.compile(r"(?i)\b(?:how (?:do|can|would|should|might) (?:i|we|you)|how to|show me (?:how|the way)|teach me|walk me through|guide me|help me learn|where (?:do|can|would|should) i)\b")
+HAND=re.compile(r"(?i)\b(?:do (?:it|this|that|the rest|everything|them)(?: all)? (?:for me|yourself|instead)|you do (?:it|the rest|that|this)|(?:just|please|can you|could you) (?:do|finish) (?:it|the rest|that|this|everything)|take over|finish it|do the rest)\b")
+def wants_showing(words):return bool(SHOW.search(words)) and not HAND.search(words)
+
 def wants_answer(words):
     # Spoken requests often arrive as "Can you …?" or "You know what? Just …".
     # Keep information requests and explicit questions about capability as questions.
@@ -357,9 +362,11 @@ class Live:
         self.guide=None
         self.marks=deque()      # notes to draw over the screen, not yet drawn
         self.marked=0
+        self.fresh_steps=True   # a shortcut can run before the first reply
         self.guides=[]          # steps for the person to do, not yet shown
         self.coach=None         # shows them one at a time and waits
         self.guided=False       # they have done at least one
+        self.teaching=False     # they asked to be shown, so nothing is done for them
         self.scenes=[]
         self.waiting=False
         self.next_check=0
@@ -478,6 +485,8 @@ class Live:
         self.remember_scene(self.view)
         self.spoken.append(words[:1200])
         self.spoken=self.spoken[-6:]
+        if HAND.search(words):self.teaching=self.guided=False
+        elif wants_showing(words):self.teaching=True
         self.staged=self.staged or bool(re.search(r"(?i)\b(actually|instead|i said|i meant|go back|play again|start over|no bots?|chips|set up|change that)\b",words))
         if len(self.spoken)>1:
             # A corrected goal needs its own evidence. A previous click, read,
@@ -626,6 +635,8 @@ class Live:
                     steps.append(step)
                 steps=steps[:portion(steps,consequential)]
                 for _ in steps:self.lines.popleft()
+                if self.teaching and any(not set(s)<={'wait','scroll','dy'} for s in steps):
+                    self.halt='They asked to be shown, so do not do it for them. Give the same steps with guide, starting from what is on screen now.';continue
                 if not self.app:
                     self.halt='No app chosen. Use app "Name" first.';continue
                 if any(self.misplaced(s) for s in steps):

@@ -354,7 +354,8 @@ def run():
     def hand_over():
         """Continue on the full agent with the latest goal and what already ran."""
         nonlocal lane,active,held
-        q2=dict(original,_full=True);lane=None;active=None;held=None
+        # The careful route has no way to point, so there it may look and explain, not do.
+        q2=dict(original,_full=True,**(dict(inspectOnly=True) if lane.teaching else {}));lane=None;active=None;held=None
         if updates:q2['text']+='\nUser updates since (they take priority): '+'; '.join(updates)
         q2['utterance']=request.get('utterance') or q2['text']
         if request.get('log'):q2['text']+='\nSteps Flick already ran for this request (never repeat them): '+'; '.join(request['log'][-20:])
@@ -1172,6 +1173,7 @@ def run():
                            bool(re.search(r'(?i)\b(?:delete|erase|remove|discard|empty|buy|pay|purchase|order|transfer|send)\b',q.get('utterance') or q['text'])),
                            live.wants_answer(q.get('utterance') or q['text']))
             lane.voice=bool(q.get('voice'));lane.makes=bool(live.MAKES.search(q.get('utterance') or q['text']))
+            lane.teaching=live.wants_showing(q.get('utterance') or q['text']) and not background
             lane.return_requested=bool(re.search(r'(?i)\b(?:return to|go back to|switch back to|come back to)\b',q.get('utterance') or q['text']))
             lane.thread,spare=spare,None
             intent=dict({k:'' for k in agent.PLAN['properties']},route='computer',placement='none',basis='none',risk='reversible',goal=correction[:500])
