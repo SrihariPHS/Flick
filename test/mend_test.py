@@ -30,6 +30,10 @@ for words,want in {
 for words in ('Open Calculator','open the camera app','turn up the volume','print this','send Sam a message saying the printer is great','what’s the weather','make the text bigger','play some music','connect to the office wifi','update the budget spreadsheet',
               'write an email about battery recycling','find my notes about networks','draw a computer','close this window','Save that to Downloads'):
     check('leaves alone: '+words,mend.areas(words)==[],mend.areas(words))
+# Their phone's battery is not this Mac's battery.
+for words,want in {'my phone battery drains too fast':1,'my phone storage is full':1,'whats wrong with my phone':1,'my ipad keeps freezing':1,'my phone isn’t connecting to my computer':0,'airdrop isnt working from my phone':0,'my headphones arent connecting':0,'open the phone app':0,'my laptop battery drains too fast':0}.items():
+    check('whose trouble: '+words,mend.another(words)==bool(want))
+    if want:check('leaves this Mac out of it: '+words,mend.areas(words)==[])
 check('a check-up looks broadly',len(mend.areas('what’s wrong with my mac?'))>=4)
 
 # A healthy Mac is not given a problem.
