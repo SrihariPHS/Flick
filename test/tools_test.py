@@ -211,6 +211,10 @@ class Lane(unittest.TestCase):
         for verb in ('say','ask'):
             lane=live.Live('A','# window "A"\ne1 Button "Open Harbour"');lane.end=(verb,'I can’t store or remember bank passwords.');self.assertEqual(lane.judge()[0],'finish',verb)
         lane=live.Live('A','# window "A"');lane.end=('say','I can’t find that button.');self.assertEqual(lane.judge()[0],'continue')
+    def test_claiming_a_thing_nobody_did_goes_back(self):
+        for text,want in (('I’ve opened Wi-Fi settings so you can check.','continue'),('No fault found. I moved nothing.','finish'),('I haven’t opened it. The router is fine.','finish')):
+            lane=live.Live('A','# window "A"',question=True);lane.checked=True;lane.end=('say',text);self.assertEqual(lane.judge()[0],want,text)
+        lane.acted=True;lane.end=('say','I opened it.');self.assertNotIn('You wrote that you did',str(lane.judge()))
     def test_a_name_that_is_no_app_keeps_the_place(self):
         lane=live.Live('Folio','# window "Folio"');lane.previous,lane.app='Folio','Harbour'
         lane.record('open',dict(app='Harbour'),False,'no installed app matching "Harbour" (see apps)');self.assertEqual((lane.app,lane.view),('Folio','# window "Folio"'));self.assertIn('item, tab or window in Folio',lane.halt)

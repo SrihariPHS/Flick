@@ -366,6 +366,8 @@ def wants_answer(words):
 UNFINISHED=re.compile(r"(?i)\b(?:unfinished|incomplete|not (?:yet )?(?:finished|complete|done|verified)|still (?:need|have to|working|pending|unfinished)|remains? (?:to be|unverified|incomplete)|haven.t (?:yet )?(?:completed|finished|verified)|remaining (?:work|steps|tasks?)|left to do)\b")
 BOUNDARY=re.compile(r"(?i)\b(?:permission|approve|approval|credentials?|password|sign[ -]?in|log[ -]?in|denied|cancelled|canceled|authentication|confirmation|may have|might have|unsure whether|not sure (?:if|whether)|need you to)\b")
 
+# "I've opened Settings", and the like. Reading, checking and finding are not changes, and "I haven't opened" doesn't match.
+CLAIMED=re.compile(r"(?i)\bi(?:['’]ve| have)?(?: just| now| also| already)* (?:opened|closed|turned (?:on|off|up|down)|switched|changed|deleted|moved|saved|sent|reset|restarted|fixed|repaired|cleared|removed|connected|disconnected|installed|updated|started|enabled|disabled|created|renamed|copied|filled)\b(?! (?:nothing|no|none|neither)\b)")
 # Flick saying no to something it must not do, not giving up on something it could.
 DECLINED=re.compile(r"(?i)\b(?:i|flick) (?:can['’]?t|cannot|won['’]?t|will not|don['’]?t|do not|never|shouldn['’]?t)\b[^.!?]{0,40}\b(?:save|store|keep|remember|share|enter|type|use|handle|hold)\b[^.!?]{0,50}\b(?:passwords?|pins?|passcodes?|codes?|card|credentials?|log ?ins?|sign[ -]?ins?|secrets?)\b")
 
@@ -822,6 +824,10 @@ class Live:
         if self.used and kind in ('done','say'):
             # Written before the tool had answered, so it can't be based on the answer.
             return 'continue',self.report('')
+        if kind in ('say','ask','done') and not self.acted and not self.guided and 'claim' not in self.nudged and CLAIMED.search(value[0] if isinstance(value,tuple) else value):
+            # Nothing has run that could have done it. Caught here, not left to the model's word.
+            self.nudged.add('claim')
+            return 'continue',self.report('You wrote that you did something, but nothing has been opened, changed or done. Either do it now with a command, or say the answer again without claiming it.')
         if self.learned and kind=='say' and value and not self.acted:return 'finish',dict(outcome='answer',done=value)
         if kind=='hard' and not self.acted:return 'hard',None
         if kind in ('say','ask') and value and not self.acted and not self.guides and (self.checked or DECLINED.search(value)):
