@@ -89,6 +89,7 @@ extension Agent {
             if Intent.read(normalized(draft)) == .stop {draft="";controller.stop();return}
         }
         guard canSubmit else{return}
+        if Watch.shared.on(for:self),Watch.dropped(draft) {draft="";Watch.shared.stop();return}
         ownWords=draft;draft=applyMeanings(draft)
         if !busy {send(spokenSend:spokenSend && ownWords==draft);return}
         // The bridge stops the old plan and does the newest words first, so a

@@ -73,11 +73,12 @@ Ask in your own words, in any language your model knows. Spelling doesn’t matt
 | “Where’s that rental agreement?”, “When does my lease end?” | It searches names and what is written inside documents, scans and photos of paper, then answers and names the file. |
 | “Fill in this form with my details” | It fills a copy, lists what is still empty and leaves signatures and declarations to you. Nothing is sent. |
 | “Put my downloads into folders”, “get rid of duplicate photos” | It never replaces a file. Large changes and anything going to the Trash are shown first. |
+| “Can you learn what I’m about to show you?” | A card shows that Flick is watching. Do it once, then press **Done** or say when to do it. Flick shows you the routine before saving it. It skips password fields and password managers, and **Stop and forget** keeps nothing. |
 | “Do that every Friday at 5”, “Remind me at 8 to take my tablets” | Set once, then it runs without a model. A routine can do only what you agreed to. See **Settings → Routines**. |
 | “Save my phone number for forms” | Kept encrypted on this computer. The model sees only that it exists. Passwords, PINs and card numbers are refused. |
 | “Write this up for my daughter” | A summary of the problem and what was tried, for you to read and send. |
 
-Limits worth knowing: Flick can’t see app permission lists or login items for you, or pair Bluetooth devices by itself. It doesn’t learn by watching you work; it learns from what you ask it to do. Routines run while Flick is open, and one missed while the Mac slept runs within 12 hours. There is no phone app.
+Limits worth knowing: Flick can’t see app permission lists or login items for you, or pair Bluetooth devices by itself. Learning by watching keeps the names of the controls you used, not a recording, so a button with no name has to be explained in words. Routines run while Flick is open, and one missed while the Mac slept runs within 12 hours. There is no phone app.
 
 ## Fast navigation and pointing
 

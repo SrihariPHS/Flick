@@ -34,7 +34,7 @@ swiftc -O $target Foreground.swift -o "$dest/Resources/Foreground" & jobs+=($!)
 swiftc -O $target Mend.swift -o "$dest/Resources/Mend" & jobs+=($!)
 swiftc -O -parse-as-library -swift-version 5 $target Hands.swift -o "$dest/Resources/Hands" & jobs+=($!)
 swiftc -O -whole-module-optimization -swift-version 5 $target engine/main.swift -o "$dest/Resources/cu" & jobs+=($!)
-swiftc -O -whole-module-optimization -j 3 -swift-version 5 $target Flick.swift Assist.swift Companion.swift Quick.swift Ink.swift OutputVolume.swift Voice.swift Notch.swift Activity.swift Pill.swift Flicks.swift Markup.swift Coach.swift Follow.swift Settings.swift Context.swift Calls.swift Setup.swift Guide.swift Welcome.swift Recall.swift Parakeet.swift Speaker.swift CallHealth.swift ThirdParty/Freefall/*.swift "${flags[@]}" -o "$dest/MacOS/Flick"
+swiftc -O -whole-module-optimization -j 3 -swift-version 5 $target Flick.swift Assist.swift Companion.swift Quick.swift Ink.swift OutputVolume.swift Voice.swift Notch.swift Activity.swift Pill.swift Flicks.swift Markup.swift Coach.swift Watch.swift Follow.swift Settings.swift Context.swift Calls.swift Setup.swift Guide.swift Welcome.swift Recall.swift Parakeet.swift Speaker.swift CallHealth.swift ThirdParty/Freefall/*.swift "${flags[@]}" -o "$dest/MacOS/Flick"
 for job in $jobs; do wait $job; done
 rm -f "$dest/Resources/sizes"; tools=(Foreground Mend Hands cu)
 if [[ ${FLICK_BLOOD:-} == 1 ]]; then cp runtime/build/blood/sizes "$dest/Resources/"; tools+=(sizes); fi

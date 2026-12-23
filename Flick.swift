@@ -552,8 +552,10 @@ class Agent:ObservableObject {
         guard ready,!text.isEmpty || hasContext else{return}
         if !modelOnly {callLaunch=nil}
         let runBehind=Quick.backgroundRequested(text) || (backgroundNext && !spokenSend) || (modelOnly && backgroundTurn)
-        if !runBehind && !modelOnly && !hasContext && pinned.isEmpty && !reviewOnly && intercept(text) {return}
-        if !runBehind && !modelOnly && !text.isEmpty && runQuick(text) {draft="";return}
+        // What they say next is about what they just showed, so no shortcut may answer it.
+        let shown=Watch.shared.take(for:self)
+        if shown.isEmpty && !runBehind && !modelOnly && !hasContext && pinned.isEmpty && !reviewOnly && intercept(text) {return}
+        if shown.isEmpty && !runBehind && !modelOnly && !text.isEmpty && runQuick(text) {draft="";return}
         if input==nil {boot(connect:true)}
         guard process?.isRunning==true || (process==nil && input != nil) else {input=nil;answer="Couldn’t start the agent.";failed=true;return}
         Markup.shared.beginTurn(for:self)
@@ -572,7 +574,7 @@ class Agent:ObservableObject {
         inkAllowed = foreground=="Freeform" && !backgroundTurn && !reviewOnly && !hasContext && pinned.isEmpty && AXIsProcessTrusted() && defaults.bool(forKey:"allowComputerUseApps")
         let facts=selectedFacts,chosen=Set(facts.map(\.id))
         defer {ownWords=""}
-        let obj:[String:Any]=["utterance":text,"authority":ownWords.isEmpty || modelOnly ? text:ownWords,"points":runBehind ? []:points,"applications":[String:String](),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":runBehind,"activity":activity,"candidates":candidates,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"canDraw":inkAllowed,"private":privateMode,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText(using:facts),"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history+(runBehind ? "":Markup.shared.reference(for:self))]
+        let obj:[String:Any]=["utterance":text,"authority":ownWords.isEmpty || modelOnly ? text:ownWords,"points":runBehind ? []:points,"applications":[String:String](),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":runBehind,"activity":activity,"candidates":candidates,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"canDraw":inkAllowed,"private":privateMode,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText(using:facts),"adaptive":adaptive,"review":reviewOnly,"claude":claude,"shown":shown,"history":history+(runBehind ? "":Markup.shared.reference(for:self))]
         do {
             func encode() throws -> Data {
                 var payload=obj

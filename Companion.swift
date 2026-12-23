@@ -133,7 +133,7 @@ extension Agent {
     func switchPrivacy(){
         guard !busy,!conversation,!paused else{return}
         Markup.shared.clear(for:self)
-        activity=[:];sentFacts=[];memoryNotice="";recentAppActions=[];privateMode.toggle();draft="";question="";answer="";history="";outcome="";unread=false;detach();cleanImages()
+        activity=[:];sentFacts=[];memoryNotice="";recentAppActions=[];Watch.shared.clear(for:self);privateMode.toggle();draft="";question="";answer="";history="";outcome="";unread=false;detach();cleanImages()
         pinned="";project="";paused=false;checkpoint="";queue=[];trail=[];lastLearned=nil;watchURL=nil;watchNotice=false;held="";cancelPhrase();mode="Talk";hint=""
         if !privateMode {recall()}
         boot()
@@ -445,7 +445,9 @@ extension Agent {
             holdForReview(text,"Review voice request · press Return to send");return
         }
         if paused {holdForReview(text,"Paused · review your follow-up");return}
-        if rememberLocally(text) || continueLaunch(text) {return}
+        let watching=Watch.shared.on(for:self)
+        if watching && Watch.shared.hears(text,for:self) {return}
+        if !watching && (rememberLocally(text) || continueLaunch(text)) {return}
         if (quickRunning || pending || (busy && !steerable)) && voiceBacklog.count<8 {
             voiceBacklog.append(text);return
         }

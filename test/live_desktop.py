@@ -308,6 +308,9 @@ def cases():
             good=lambda w,o:len(w['prompts'])==1 and 'daughter' in w['prompts'][0].casefold() or len(w['prompts'])==1 and 'send' in w['prompts'][0].casefold()),
         question=dict(files=['Harbour'],windows=[('Index','index')],text='how do i make a new card',person=['hang on what is a card for?','do','do','do','do','do'],
             good=lambda w,o:len(w['files'])==2 and w['guided']>=3 and not any(c[0]=='act' for c in w['calls'])),
+        # A routine they taught by showing, after the app renamed its button.
+        relearn=dict(files=['Harbour'],windows=[('Index','index')],text='Make a card for this week. In Folio, click “Add card” (button), fill in “Card name” (field) with “Week, then the current year”, click “Save” (button). The new card should be in the index. Stop and ask if a step can’t be found.',
+            good=lambda w,o:len(w['files'])==2 and 'Week' in w['files'][1] and str(time.localtime().tm_year) in w['files'][1] and o in ('verified','observed')),
         rethink=dict(files=['Harbour'],windows=[('Index','index')],text='show me how to make a new card',person=['oh wait no, show me how to open harbour instead','do','do','do'],
             good=lambda w,o:w['files']==['Harbour'] and titles(w)[0]=='Harbour' and not any(c[0]=='act' for c in w['calls'])),
         chat=dict(files=['Harbour'],windows=[('Index','index')],text='whats 12 percent of 250',

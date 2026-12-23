@@ -246,7 +246,7 @@ struct CoachCard:View {
         .overlay{shape.strokeBorder(.white.opacity(0.18),lineWidth:0.75)}.clipShape(shape)
     }
 }
-private struct CoachKey:ButtonStyle {
+struct CoachKey:ButtonStyle {
     let tint:Color
     @State private var over=false
     func makeBody(configuration k:Configuration)->some View {

@@ -77,6 +77,9 @@ extension Agent {
                 result=["ok":kept,"said":kept ? text:memoryError]
             }
         }
+        if request["do"] as? String=="watch" {
+            let no=Watch.shared.start(for:self);result=["ok":no==nil,"said":no ?? ""]
+        }
         guard let data=try? JSONSerialization.data(withJSONObject:["hosted":id,"result":result]) else{return}
         pipe.async {try? input.fileHandleForWriting.write(contentsOf:data+Data([10]))}
     }

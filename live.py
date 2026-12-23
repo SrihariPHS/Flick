@@ -452,6 +452,7 @@ class Live:
         self.mends=False        # it looked, and a cause it found can be put right from here
         self.learned=False      # one of them told the model something it can answer from
         self.settled_by=''      # a tool finished the work and checked it itself
+        self.over=''            # a tool said all there is to say, and now it is the person's turn
         self.strokes=0          # drags measured to have changed the picture
         self.placed=False       # the model has been told once that a name alone does not choose the folder
 
@@ -789,6 +790,7 @@ class Live:
             self.ran.append('use '+name+('' if reply.ok else ' FAILED'))
             self.used.append(name+(' said' if reply.ok else ' could not')+':\n'+reply.text)
             if not reply.ok:self.halt=self.halt or 'A tool could not do its part.'
+            elif reply.over:self.over=reply.done;self.lines.clear()
             elif not reply.changed:self.learned=True
             if reply.changed:
                 self.acted=True;self.last=None;self.steps=[]
@@ -827,6 +829,9 @@ class Live:
         """After the last line has run: (verdict, data). Verdicts: finish, hard or continue."""
         kind,value=self.end or ('look','')
         if self.halt:return 'continue',self.report(self.halt)
+        if self.over:
+            said=(value[0] if kind=='done' else value) if self.foreign and kind in ('say','done') else ''
+            return 'finish',dict(outcome='answer',done=said or self.over)
         if self.settled_by and not self.used_reads():
             # The tool did the work and looked at the result itself.
             if kind in ('done','say') and not self.unfinished_words(value):return 'finish',dict(outcome='verified',done=self.reply_in_kind(value),evidence=self.settled_by)
