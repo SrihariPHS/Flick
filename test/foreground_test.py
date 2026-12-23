@@ -309,7 +309,7 @@ class FocusTests(unittest.TestCase):
     def test_timeout_does_not_replay_mutation(self):
         from foreground import Desktop
         import queue
-        desktop=Desktop.__new__(Desktop)
+        desktop=Desktop.__new__(Desktop);desktop.seen={}
         desktop.child=Mock()
         desktop.sequence=0
         desktop.replies=Mock()

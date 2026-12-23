@@ -1,5 +1,5 @@
 """Serialize cu MCP actions, checking the actual front window before each step."""
-import fcntl, json, os, re, subprocess, sys, queue, tempfile, threading, time
+import cu3, fcntl, json, os, re, subprocess, sys, queue, tempfile, threading, time
 from collections import Counter
 
 def guard(app, expected="-"):
@@ -40,6 +40,8 @@ def sending(words):
     return bool(SENDING.search(words) or ASKED.search(words) and not (WRITING.search(words) and not re.search(r"(?i)\b(?:thread|chat|prompt|agent)\b",words)))
 
 # "Yes" says nothing by itself. What it agrees to is in the question above it.
+# What the engine behind other windows stops before by itself, whichever way a step gets there.
+STOP=(LOSS.pattern+'|'+REACH.pattern).replace('(?i)','')
 AGREE=re.compile(r"(?i)^(?:yes|ok|okay|continue|confirm|proceed|replace|overwrite|clear|reset|restart|quit|leave|turn off|disable|sign out|log out|unpair|reload)(?: (?:all|to all|anyway|file|files|it|them|now|page|site))?$")
 REPLACE=re.compile(r"(?i)^(?:replace|overwrite)\b")
 LOSING=re.compile(r'(?i)already exists|\bcan(?:[’\']t|not) be undone|\bcan[’\']t undo|\b(?:replace|overwrite|delete|erase|discard|remove|permanently|empty|lose)\b[^"]*\?|changes you made may not be saved|unsaved changes|\bwill be lost\b|restart your (?:mac|pc|computer)')
@@ -67,6 +69,9 @@ def consequence(args,seen,view,utterance="",said=None):
     focus=next((line for line in view.splitlines() if line.startswith('# focus:')),'')
     for step in args.get('steps') or []:
         if not isinstance(step,dict):continue
+        # The engine has stopped before this very step, so what it presses is known.
+        known=next((seen['held',k,v][1] for k,v in step.items() if isinstance(v,str) and ('held',k,v) in seen),None)
+        if known:return known
         if 'drag' in step and re.search(r'(?i)\b(?:trash|delete|remove|send|upload|share|publish|discard|pay|buy)\b',utterance or ''):return 'Drag to a consequential destination'
         # A right click only opens a menu. The item chosen from it is judged on its own.
         target=pressed(step) if 'right_click' not in step else None
@@ -568,6 +573,12 @@ class Desktop:
             found=CONTROL.match(re.sub(r'^[+~] ','',line))
             if found:self.seen[found[1]]=(found[2],found[3])
 
+    def hold(self,held):
+        """The engine stopped before a button these checks had not seen coming. Sent again, that step asks the user."""
+        if not held:return
+        for key,value in held['step'].items():
+            if isinstance(value,str) and key!='value':self.seen['held',key,value]=('Held',held['label'])
+
     def aim(self,args):
         """Name what each screen point would press, so it is judged like any other click."""
         if self.behind:return
@@ -579,14 +590,16 @@ class Desktop:
                 found=CONTROL.match(line[9:]) if line.startswith('control: ') else None
                 if found:self.seen[tuple(spot)]=(found[2],found[3])
 
-    def invoke(self,name,args):
+    def invoke(self,name,args,yes=None):
         # In front, even reading a window brings it forward.
         if self.screen and not self.behind and name!='apps' and args.get('app'):
             changed=self.screen.take(self.waiting,cancel=self.moving)
             if changed is None or self.moving():
                 return dict(success=False,contentItems=[dict(type='inputText',text='Switching to background. No step ran. Continue using named controls in the original app.')])
             if changed and name!='open':guard(args['app'])
-        reply=self.rpc('tools/call',dict(name=name,arguments=args))
+        for key in [k for k in self.seen if name=='act' and isinstance(k,tuple) and k[0]=='held']:del self.seen[key]
+        reply=self.rpc('tools/call',dict(name=name,arguments=args,**(dict(_meta=dict(flick=dict(yes=yes))) if yes else {})))
+        self.hold((reply.get('_meta') or {}).get('flick',{}).get('held'))
         self.notice('\n'.join(i['text'] for i in reply.get('content',[]) if i['type']=='text'))
         items=[]
         for item in reply.get('content',[]):
@@ -629,6 +642,21 @@ def main():
             output(reply)
         raise EOFError()
     windows={};seen={};view=''
+    engine=cu3.Engine(os.path.join(os.path.dirname(os.path.realpath(__file__)),'cu3'),
+                      lambda:subprocess.run([sys.argv[1],'trusted'],timeout=4).returncode==0) if cu3.wanted() else None
+    def work_behind(req):
+        """Background work on the newer engine, or None when it can't be used here."""
+        try:
+            if not engine or req['params']['name']=='screenshot' or not engine.ready():return None
+        except (OSError,subprocess.SubprocessError):return None
+        yes=((req['params'].get('_meta') or {}).get('flick') or {}).get('yes')
+        result=cu3.behind(req,engine,windows,window_titles,window_change,STOP,
+                          lambda:os.path.exists(flag+'.hold') or os.path.exists(flag+'.moving'),yes)
+        if os.path.isfile(flag+'.confirm'):
+            # This route has no prompt of Flick's own to show.
+            for item in result['result']['content']:
+                if item.get('type')=='text':item['text']=item['text'].replace(cu3.ALONE,'Stop here and ask them, naming exactly what it affects.')
+        return result
     try:
         for line in sys.stdin:
             req=json.loads(line)
@@ -684,7 +712,7 @@ def main():
                     with open(flag+'.window') as f:bound=json.load(f)
                     target=req['params']['arguments'].get('app','')
                     if bound and target.casefold()==bound[0].casefold():windows[target]=bound[1]
-                result=dispatch(req,call,os.path.isfile(flag),windows,lambda:os.path.exists(flag+'.hold') or os.path.exists(flag+'.moving'))
+                result=(work_behind(req) if name and os.path.isfile(flag) else None) or dispatch(req,call,os.path.isfile(flag),windows,lambda:os.path.exists(flag+'.hold') or os.path.exists(flag+'.moving'))
                 if name and name!='apps' and not failed(result):
                     bind_window(flag,None)
             if name:
@@ -706,6 +734,7 @@ def main():
                 with open(flag+".trace","a") as trace:print(json.dumps(entry),file=trace)
             if result is not None:output(result)
     finally:
+        if engine:engine.close()
         child.terminate()
 
 

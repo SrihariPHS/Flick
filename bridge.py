@@ -865,7 +865,7 @@ def run():
                     labels=[('spot','the user pointed at') if foreground.pressed(s) in (request.get('points') or []) else desktop.seen.get(str(foreground.pressed(s))) for s in pending_tool[1].get('steps') or [] if isinstance(s,dict)] if pending_tool[0]=='act' else []
                     if request.get('confirming'):
                         request.setdefault('approvedSteps',[]).append((*pending_tool,desktop.view))
-                    result=desktop.invoke(*pending_tool)
+                    result=desktop.invoke(*pending_tool,yes=request.get('confirming'))
                     operation,parameters=pending_tool
                     emit(activity=action_update(operation,parameters),mutating=operation in ('act','open'),ok=bool(result['success']))
                     if result['success']:request.setdefault('pressed',[]).extend(f'{role} "{label}"' for role,label in filter(None,labels))

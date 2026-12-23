@@ -120,6 +120,8 @@ Grant microphone permission for calls and Accessibility for window control in Sy
 
 Flick includes its own copy of the cu-core controls (`engine/`), which run inside the app and share its Accessibility permission. If Flick is not yet approved, it falls back to a separately installed `cu`.
 
+`engine/cu3/` is a copy of [cu-core](https://github.com/SrihariPHS/cu-core) 3.1 for work behind your windows (`cu3.py`). It runs a whole batch in one go and stops by itself before a button that needs your yes. It is off until it has been timed against the current engine: `touch ~/.flick/cu3` turns it on for the next start of Flick, and deleting that file turns it off. Compare the two with `BACKGROUND=1 FLICK_CU3=1 python3 test/live_controls.py` and `BACKGROUND=1 FLICK_CU3=0 python3 test/live_controls.py`. `zsh test/cu3-test.sh` checks the engine itself without a model.
+
 Simple navigation can run locally. During calls, “go back” uses screen context so Flick can choose an in-app control.
 
 ## Bring your own model
