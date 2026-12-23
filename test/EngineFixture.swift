@@ -102,7 +102,16 @@ struct Main: View {
 }
 
 final class Delegate: NSObject, NSApplicationDelegate {
-    func applicationDidFinishLaunching(_ n: Notification) { model.save() }
+    func applicationDidFinishLaunching(_ n: Notification) {
+        model.save()
+        // While someone is using this Mac: the window is off the edge of the screen. It is read, pictured and worked as ever.
+        guard ProcessInfo.processInfo.environment["FLICK_FIXTURE_UNSEEN"] == "1" else { return }
+        func away(_ w: NSWindow) { if w.sheetParent == nil, w.frame.minX > -9000 { w.setFrameOrigin(NSPoint(x: -10000, y: 200)) } }
+        for name in [NSWindow.didUpdateNotification, NSWindow.didMoveNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { if let w = $0.object as? NSWindow, w.styleMask.contains(.titled) { away(w) } }
+        }
+        NSApp.windows.forEach(away)
+    }
     func applicationDidBecomeActive(_ n: Notification) { model.activations += 1 }
 }
 @main struct FixtureApp: App {

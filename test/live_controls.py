@@ -42,7 +42,7 @@ def run(root,rounds,chosen):
         for first in (['cu','trusted'],['Foreground','Finder','now']):subprocess.run([str(work/first[0]),*first[1:]],stdout=subprocess.DEVNULL)
         def fresh():
             subprocess.run(['pkill','-x',APP]);time.sleep(.4);log.unlink(missing_ok=True)
-            subprocess.run(['open',*(['-g'] if behind else []),'--env','CU_FIXTURE_LOG='+str(log),'--env','FLICK_FIXTURE_LOG='+str(log),str(work/(APP+'.app'))],check=True)
+            subprocess.run(['open',*(['-g'] if behind else []),'--env','CU_FIXTURE_LOG='+str(log),'--env','FLICK_FIXTURE_UNSEEN='+str(int(behind)),'--env','FLICK_FIXTURE_LOG='+str(log),str(work/(APP+'.app'))],check=True)
             end=time.time()+20
             while not log.exists() and time.time()<end:time.sleep(.1)
             time.sleep(1)

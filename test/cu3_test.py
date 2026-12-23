@@ -20,7 +20,7 @@ class Words(unittest.TestCase):
                             ('~ e7 TextField "Name" = "Ada"','~ e70007 TextField "Name" = "Ada"'),
                             ('- Text "old"','- StaticText = "old"'),
                             ('e12 Row[r3] "a | b" *selected','e70012 Row[r3] "a | b" *selected'),
-                            ('# columns: c1 Name','# columns: c1 Name')):self.assertEqual(cu3.translate(theirs),ours)
+                            ('# columns: c1 Name','# columns: c1 Name (name a row by its first column only, also one that is not listed)')):self.assertEqual(cu3.translate(theirs),ours)
     def test_a_text_that_looks_like_a_mark_is_only_text(self):
         view=cu3.translate('# window "A"\ne1 TextArea "Body" = "x *focused # sheet"\ne2 TextField "Name" *focused',dict(focused='e2',elements=[]))
         self.assertIn('# focus: e70002 TextField "Name"\n# window "A"',view);self.assertNotIn('sheet open',view)
@@ -119,6 +119,38 @@ class Batches(unittest.TestCase):
             self.assertTrue(result['isError'],why);self.assertNotIn('no effect',text);self.assertIn('Fresh state',text)
         _,_,text=self.run_steps([dict(click='A',times=3)],lambda *_:('step 1 (click A x3) failed: nothing labelled "A"\n',dict(act=dict(ran=0,of=1)),True));self.assertNotIn('no effect',text)
         _,result,text=self.run_steps([dict(click='A')],lambda *_:('step 1 (click "A") failed: nothing labelled "A"\n',dict(act=dict(ran=0,of=1)),True));self.assertIn('It had no effect',text);self.assertFalse(result['isError'])
+    def test_a_yes_to_a_menu_item_opens_the_menu_again(self):
+        """The menu closed when the engine stopped to ask."""
+        def act(there,args,meta):
+            if meta['stop_before']==STOP:return 'step 2 (click "Delete") failed: not pressed\n',dict(act=dict(ran=1,of=2),menu_open=True,needs_yes=dict(step=2,label='Delete')),True
+            return 'did: it',{},False
+        with tempfile.TemporaryDirectory(dir='/tmp') as folder:
+            there=Standin(folder,self.SCREEN,act);engine=cu3.Engine('/none');engine.connect(there.path)
+            def go(steps,yes=None):return cu3.behind(dict(id=5,params=dict(name='act',arguments=dict(app='A',steps=steps))),engine,{},window_titles,window_change,STOP,yes=yes)['result']
+            go([dict(right_click='e70003'),dict(click='Delete')]);done=go([dict(click='Delete')],'Delete');go([dict(click='Delete')],'Delete');engine.close()
+        self.assertFalse(done['isError']);self.assertEqual(there.acts()[1:],[[dict(right_click='e3'),dict(click='Delete')],[dict(click='Delete')]])
+    def test_an_app_that_never_answers_does_not_hold_up_flick(self):
+        with tempfile.TemporaryDirectory(dir='/tmp') as folder:
+            there=Standin(folder,self.SCREEN,lambda *_:time.sleep(5) or ('',{},False));engine=cu3.Engine('/none');engine.connect(there.path);began=time.monotonic()
+            result,ended=engine.call('act',dict(app='A',steps=[]),limit=-2.7)
+        self.assertLess(time.monotonic()-began,2);self.assertTrue(result['isError']);self.assertEqual(ended,'late');self.assertFalse(engine.broken)
+    def test_presses_are_never_hidden_in_one_step(self):
+        for key in ('tab return','down space','a\nreturn','tab\n'):
+            there,_,text=self.run_steps([dict(key=key)]);self.assertEqual(there.acts(),[],key);self.assertIn('step of its own',text)
+        there,_,_=self.run_steps([dict(key='return',times=2)]);self.assertEqual(there.acts(),[])
+        there,_,_=self.run_steps([dict(drag='e70002',to='e70002')]);self.assertEqual(there.acts(),[])
+        there,_,_=self.run_steps([dict(key='\n')]);self.assertEqual(there.acts(),[[dict(key='return')]])
+        there,_,_=self.run_steps([dict(key='down',times=3),dict(key='cmd+a delete')]);self.assertEqual(there.acts(),[[dict(key='down',times=3),dict(key='cmd+a delete')]])
+        # Three clicks are three presses, each stopped by itself.
+        def act(there,args,meta):return 'step 3 (click) failed: not pressed\n',dict(act=dict(ran=2,of=4),needs_yes=dict(step=3,label='Delete')),True
+        there,result,text=self.run_steps([dict(click='e70001',times=2),dict(click='e70002'),dict(click='Next')],act)
+        self.assertEqual(there.acts(),[[dict(click='e1')]*2+[dict(click='e2'),dict(click='Next')]]);self.assertTrue(text.startswith('1 of 3 steps ran. Step 2'));self.assertEqual(result['_meta']['flick']['held']['step'],dict(click='e70002'))
+    def test_a_row_out_of_view_goes_by_its_first_column(self):
+        there,_,_=self.run_steps([dict(click='Item 640 | 4473')]);self.assertEqual(there.acts(),[[dict(click='Item 640')]])
+    def test_a_menu_that_was_opened_is_shown_and_judged(self):
+        _,_,text=self.run_steps([dict(right_click='e70003')],lambda *_:('did: right-click\n+ e8 MenuItem "Archive"\n+ e9 MenuItem "Delete"',{},False))
+        self.assertIn('# open menu (choose from it or press escape before using the window)\ne70008 MenuItem "Archive"\ne70009 MenuItem "Delete"\n# window "A"',text)
+        self.assertEqual(consequence(dict(steps=[dict(click='e70009')]),seen_in(text),text),'Delete')
     def test_windows_that_close_are_told(self):
         _,_,text=self.run_steps([dict(key='cmd+w')],windows={('A','titles'):['B','A']});self.assertIn('# change since the last read: 1 window closed: "B"',text)
     def test_an_engine_that_goes_away_is_an_error_and_is_not_used_again(self):

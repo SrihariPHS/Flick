@@ -157,6 +157,19 @@ let fieldRoles: Set<String> = ["TextField", "ComboBox", "PopUpButton", "TextArea
 func children(_ e: AXUIElement) -> [AXUIElement] { (attr(e, kAXChildrenAttribute) as? [AXUIElement]) ?? [] }
 func role(_ e: AXUIElement) -> String { (attr(e, kAXRoleAttribute) as? String) ?? "" }
 
+/// An app lists no window at all while its windows are on another desktop, as they are whenever the user has a
+/// full-screen app in front. It still says which one is its main one.
+func windowList(_ app: AXUIElement) -> [AXUIElement] {
+    if let list = attr(app, kAXWindowsAttribute) as? [AXUIElement], !list.isEmpty { return list }
+    var out: [AXUIElement] = []
+    for name in [kAXMainWindowAttribute, kAXFocusedWindowAttribute] {
+        guard let v = attr(app, name), CFGetTypeID(v) == AXUIElementGetTypeID() else { continue }
+        let w = v as! AXUIElement
+        if role(w) == "AXWindow", !out.contains(where: { CFEqual($0, w) }) { out.append(w) }
+    }
+    return out
+}
+
 /// The innermost sheet open on a window (a Go To sheet on a Save sheet...), if any.
 func topSheet(_ window: AXUIElement) -> AXUIElement? {
     var found: AXUIElement?
@@ -447,7 +460,7 @@ func snapshot(_ pid: pid_t, all: Bool = false, everyRow: Bool = false) -> Snapsh
     }
 
     // Main window first: helper windows (e.g. Writing Tools) must not come first.
-    let allWindows = ((attr(app, kAXWindowsAttribute) as? [AXUIElement]) ?? [])
+    let allWindows = windowList(app)
         .sorted { ((attr($0, kAXMainAttribute) as? Bool) == true ? 0 : 1) < ((attr($1, kAXMainAttribute) as? Bool) == true ? 0 : 1) }
     // By default read only the window the user/agent is working in plus any dialogs: far fewer
     // tokens and AX calls than every window. Others are named so the agent can ask for them.
@@ -534,7 +547,11 @@ func snapshot(_ pid: pid_t, all: Bool = false, everyRow: Bool = false) -> Snapsh
 // MARK: - Text recognition fallback (apps that expose no AX tree)
 
 func windowInfo(_ pid: pid_t) -> (id: CGWindowID, bounds: CGRect)? {
-    guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+    guard var list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+    // On another desktop none of them is on screen, and they can be read and pictured all the same.
+    if !list.contains(where: { ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowLayer as String] as? Int) == 0 }) {
+        list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? list
+    }
     // The largest of the app's normal windows: small helper windows (Writing Tools...) come first too.
     var best: (id: CGWindowID, bounds: CGRect)?
     for w in list where (w[kCGWindowOwnerPID as String] as? pid_t) == pid && (w[kCGWindowLayer as String] as? Int) == 0 {
@@ -2402,19 +2419,19 @@ func openApp(_ args: [String: Any]) throws -> String {
     defer { stayBehind(args, user, since: start) }
     let name = args["app"] as? String ?? ""
     if let path = args["path"] as? String, !path.isEmpty {
-        let windows = runningApp(name).map { ((attr(AXUIElementCreateApplication($0.processIdentifier), kAXWindowsAttribute) as? [AnyObject]) ?? []).count } ?? 0
+        let windows = runningApp(name).map { windowList(AXUIElementCreateApplication($0.processIdentifier)).count } ?? 0
         try openFile(path, in: name)
         // Wait for the document's window: one more than before, or one with its name where it opened as a tab.
         let stop = Date().addingTimeInterval(5), file = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
         func shown() -> Bool { runningApp(name).flatMap { userWindow(AXUIElementCreateApplication($0.processIdentifier)) }.flatMap { attr($0, kAXTitleAttribute) as? String }?.contains(file) ?? false }
-        while Date() < stop, !shown(), (runningApp(name).map { ((attr(AXUIElementCreateApplication($0.processIdentifier), kAXWindowsAttribute) as? [AnyObject]) ?? []).count } ?? 0) <= windows {
+        while Date() < stop, !shown(), (runningApp(name).map { windowList(AXUIElementCreateApplication($0.processIdentifier)).count } ?? 0) <= windows {
             Thread.sleep(forTimeInterval: 0.05)
         }
     } else if runningApp(name) == nil { try launch(name) }
     // Return the first useful state once the window has content (not an empty frame): saves the agent a call.
     let stop = Date().addingTimeInterval(6)
     while Date() < stop {
-        if let app = runningApp(name), ((attr(AXUIElementCreateApplication(app.processIdentifier), kAXWindowsAttribute) as? [AnyObject]) ?? []).count > 0 {
+        if let app = runningApp(name), windowList(AXUIElementCreateApplication(app.processIdentifier)).count > 0 {
             let filled = Date().addingTimeInterval(3)
             while Date() < filled && snapshot(app.processIdentifier).lines.filter({ !$0.hasPrefix("#") }).count < 8 { Thread.sleep(forTimeInterval: 0.1) }
             break

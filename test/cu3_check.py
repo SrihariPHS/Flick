@@ -4,7 +4,7 @@ sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)),'..'))
 import cu3
 from foreground import CONTROL, consequence, window_titles, window_change
 program,app=sys.argv[1:];LOG=os.environ['FLICK_FIXTURE_LOG']
-subprocess.run(['pkill','-x','FlickFixture']);subprocess.run(['open','-g','--env','FLICK_FIXTURE_LOG='+LOG,app],check=True);time.sleep(1.5)
+subprocess.run(['pkill','-x','FlickFixture']);subprocess.run(['open','-g','--env','FLICK_FIXTURE_UNSEEN=1','--env','FLICK_FIXTURE_LOG='+LOG,app],check=True);time.sleep(1.5)
 engine=cu3.Engine(program);windows={};failed=0
 # Harmless buttons of the test app stand in for the ones that need a yes.
 STOP='^(?:confirm sheet|archive|medium)'
@@ -35,9 +35,10 @@ check(consequence(dict(steps=[dict(key='return')]),{},risky)=='Delete','Return t
 o=act(dict(key='return'));check(o[3] and log()['status']=='Idle','Return is held as well',o)
 o=act(dict(click='Confirm Sheet'),yes='Confirm Sheet');check(log()['status']=='Confirmed hi','after a yes it is pressed',o)
 o=act(dict(select='Size',value='Medium'));check(o[3] and log()['size']=='Large','an option chosen by a step the checks do not know is held too',o)
-o=act(dict(right_click='Context Area'),dict(click='Archive'));check(o[3] and log()['status']=='Confirmed hi','so is an item of a context menu',o);act(dict(key='escape'))
+o=act(dict(right_click='Context Area'),dict(click='Archive'));check(o[3] and log()['status']=='Confirmed hi','so is an item of a context menu',o)
+o=act(dict(click='Archive'),yes='Archive');check(log()['status']=='Archived' and not o[1],'and a yes opens that menu again and presses it',o)
 o=act(dict(click='e5'));check('unknown id' in o[0] and '0 of 1' in o[0],'an ID from the other engine presses nothing',o)
-o=act(dict(click='Item 640'));check(log()['row']==640,f'a row far down is found by name ({o[2]} ms)',o)
+o=act(dict(click='Item 640'));check(log()['row']==640 and o[2]<5000,f'a row far down is found by name ({o[2]} ms)',o)
 began=time.time();o=act(dict(wait=600),dict(wait=5000),dict(click='Load Data'),held=lambda:time.time()-began>.3)
 check('user started speaking' in o[0] or 'may not have finished' in o[0],f'speaking stops it ({o[2]} ms)',o);check(not log()['status'].startswith('Load') and o[2]<4000,'and the rest does not run',o)
 o=act(dict(click='Load Data'),dict(wait_for='Loaded'));check(log()['status'].startswith('Loaded'),'it waits for what a step brings up',o)

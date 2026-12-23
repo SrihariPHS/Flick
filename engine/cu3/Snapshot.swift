@@ -422,7 +422,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
 
     // Main window first: helper windows (e.g. Writing Tools) must not come first.
     let main = attrElement(app, kAXMainWindowAttribute)
-    var allWindows = ((list as? [AXUIElement]) ?? []).sorted { a, b in same(a, main) && !same(b, main) }
+    var allWindows = completed((list as? [AXUIElement]) ?? [], app).sorted { a, b in same(a, main) && !same(b, main) }
     // By default read only the window the user/agent is working in plus any dialogs: far fewer
     // tokens and AX calls than every window. Others are named so the agent can ask for them.
     let focusedWindow = attrElement(app, kAXFocusedWindowAttribute)
@@ -471,7 +471,7 @@ func isOverlay(_ w: AXUIElement) -> Bool {
 // MARK: Documents in tabs. macOS lists only the front tab of a window as a window ("Prefer tabs when opening documents:
 // Always" makes that every document). The others still exist: they can be read, and brought to the front of their tabs.
 
-private func windowsOf(_ pid: pid_t) -> [AXUIElement] { attrList(appElement(pid), kAXWindowsAttribute) }
+private func windowsOf(_ pid: pid_t) -> [AXUIElement] { windowList(appElement(pid)) }
 func title(_ e: AXUIElement) -> String { attrString(e, kAXTitleAttribute) ?? "" }
 
 /// The tab buttons of a window. They sit near the top of the tree; a web page's own tabs are not looked at.

@@ -63,6 +63,19 @@ def pressed(step):
     """What a step presses, however it presses it."""
     return next((step[k] for k in PRESSES if k in step),None)
 
+FLAGS=dict(cmd='cmd',command='cmd',super='cmd',super_l='cmd',meta='cmd',ctrl='ctrl',control='ctrl',control_l='ctrl',alt='alt',opt='alt',option='alt',alt_l='alt',shift='shift',shift_l='shift',fn='fn')
+NAMES={'enter':'return','\n':'return','\r':'return','⏎':'return','↩':'return','backspace':'delete','esc':'escape',' ':'space'}
+def keys(step):
+    """The keys a step presses, each written one way however the model wrote it."""
+    said=step.get('key')
+    if not isinstance(said,str) or not said:return []
+    if not said.strip():return ['return' if re.search(r'[\r\n]',said) else 'space']
+    out=[]
+    for combo in re.sub(r'[\r\n]+',' return ',re.sub(r' *\+ *','+',said.lower())).split():
+        parts=[p for p in combo.split('+') if p];held={FLAGS[p] for p in parts if p in FLAGS};name=next((p for p in reversed(parts) if p not in FLAGS),'')
+        out.append('+'.join([f for f in ('cmd','ctrl','alt','shift','fn') if f in held]+[NAMES.get(name,name)]))
+    return out
+
 def consequence(args,seen,view,utterance="",said=None):
     """Name the first step needing the user's confirmation, or return None."""
     def risky(label):return bool(LOSS.search(label) or REACH.search(label))
@@ -93,12 +106,12 @@ def consequence(args,seen,view,utterance="",said=None):
         if isinstance(step.get('menu'),str):
             label=step['menu'].split('>')[-1].strip()
             if risky(label):return label
-        key=str(step.get('key','')).lower().replace(' ','')
-        if key in ('cmd+delete','cmd+backspace') and not re.search(r'Text(?:Field|Area)|SearchField|ComboBox',focus):
+        pushed=keys(step)
+        if 'cmd+delete' in pushed and not re.search(r'Text(?:Field|Area)|SearchField|ComboBox',focus):
             return 'Delete the selection'
-        if key in ('cmd+return','cmd+enter'):return 'Press Command-Return'
-        if key in ('cmd+shift+d','shift+cmd+d') and 'mail' in args.get('app','').lower():return 'Send mail'
-        if key in ('return','enter'):
+        if 'cmd+return' in pushed:return 'Press Command-Return'
+        if 'cmd+shift+d' in pushed and 'mail' in args.get('app','').lower():return 'Send mail'
+        if 'return' in pushed:
             if re.search(r'(?i)message|reply|comment',focus):return 'Press Return to send'
             if re.search(r'(?m)^# window .*(?:modal|sheet open)',view):
                 for line in view.splitlines():
@@ -113,7 +126,7 @@ def portion(steps,consequential):
     that may only be about to come up."""
     for i,step in enumerate(steps):
         if not isinstance(step,dict):continue
-        if 'selectRow' in step or str(step.get('key','')).lower() in ('return','enter') or consequential(step):return i or 1
+        if 'selectRow' in step or 'return' in keys(step) or consequential(step):return i or 1
         if isinstance(pressed(step),str) and AGREE.match(pressed(step).strip()):return i or 1
     return len(steps)
 
@@ -670,7 +683,9 @@ def main():
                 app=req['params']['app'];value={}
                 running=state_text(call(dict(req,method='tools/call',params=dict(name='apps',arguments={}))))
                 if allowed_target(flag,'state',dict(app=app)) and any(line.partition(' [')[0].casefold()==app.casefold() for line in running.splitlines()):
-                    reply=call(dict(req,method='tools/call',params=dict(name='state',arguments=dict(app=app))))
+                    read=dict(req,method='tools/call',params=dict(name='state',arguments=dict(app=app)))
+                    # The first look has to come from the engine that will act on it: the IDs are its own.
+                    reply=(work_behind(read) if os.path.isfile(flag) else None) or call(read)
                     if not failed(reply):value=dict(text=state_text(annotate(reply)))
                 output(dict(jsonrpc='2.0',id=req['id'],result=value))
                 continue

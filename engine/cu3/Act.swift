@@ -64,7 +64,7 @@ final class Act {
     /// Unless another agent used the app in between: then it may be theirs. Or nothing we did can have opened it: an app
     /// that was just started goes on bringing back its old windows for a while.
     private func followNewWindow() {
-        let all = attrList(appElement(pid), kAXWindowsAttribute).filter { !isOverlay($0) }
+        let all = windowList(appElement(pid)).filter { !isOverlay($0) }
         let new = known == nil ? [] : all.filter { !known!.contains(ElementKey($0)) }
         known = (known ?? []).union(all.map(ElementKey.init))
         let passed = appTurn(pid).handovers
@@ -90,7 +90,7 @@ final class Act {
                 let front = topWindow(attrElement(appElement(pid), kAXFocusedWindowAttribute))
                 guard showTab(own, pid) else { throw CUError("could not switch to the tab \"\(attrString(own, kAXTitleAttribute) ?? "")\"") }
                 if isFront(pid) { userTab = userTab ?? front }
-                known = (known ?? []).union(attrList(appElement(pid), kAXWindowsAttribute).map(ElementKey.init))
+                known = (known ?? []).union(windowList(appElement(pid)).map(ElementKey.init))
                 stale = true
             }
             focusedBefore = topWindow(attrElement(appElement(pid), kAXFocusedWindowAttribute))
@@ -113,7 +113,7 @@ final class Act {
     /// Keys go wherever the app's caret is, and after switching windows it takes the app a moment to move it.
     /// So before any key: the caret must be in this agent's window. Typing into someone else's is never acceptable.
     private func confirmCaret() throws {
-        guard let own = mem.window, attrList(appElement(pid), kAXWindowsAttribute).count > 1 else { return }
+        guard let own = mem.window, windowList(appElement(pid)).count > 1 else { return }
         func here() -> Bool {
             let window = topWindow(attrElement(appElement(pid), kAXFocusedWindowAttribute))
             if window.map(isOverlay) ?? true { return true }
@@ -140,7 +140,7 @@ final class Act {
     /// The last read still describes the screen well enough to press `e`: same windows, and `e` still exists.
     private func stillValid(_ e: AXUIElement, _ snap: Snapshot) -> Bool {
         guard stale else { return true }
-        let windows = attrList(appElement(pid), kAXWindowsAttribute)
+        let windows = windowList(appElement(pid))
         guard windows.count <= snap.windows.count + 1, snap.windows.isEmpty || windows.contains(where: { w in snap.windows.contains(ElementKey(w)) }),
               sameWindow(attrElement(appElement(pid), kAXFocusedWindowAttribute), snap.focusedWindow) else { return false }
         return attr(e, kAXRoleAttribute) != nil
@@ -479,7 +479,7 @@ final class Act {
     }
 
     private func frontWindow() throws -> AXUIElement {
-        guard let w = mem.window ?? attrElement(appElement(pid), kAXFocusedWindowAttribute) ?? attrList(appElement(pid), kAXWindowsAttribute).first else { throw CUError("no window") }
+        guard let w = mem.window ?? attrElement(appElement(pid), kAXFocusedWindowAttribute) ?? windowList(appElement(pid)).first else { throw CUError("no window") }
         return w
     }
 
@@ -671,7 +671,8 @@ final class Act {
         case _ where ["Image", "TextField"].contains(role) && attrString(e, kAXFilenameAttribute) != nil && !same(focusedElement(pid), e): try rename(e, "\(value)")
         case "StaticText" where beingEdited(e) != nil: try finishName(beingEdited(e)!, "\(value)")
         case "DateField", "TimeField", "DateTimeArea": try setDate(e, "\(value)")
-        case "Incrementor" where attrElement(e, kAXParentAttribute).map { dateParts($0).count > 1 } ?? false:
+        // Flick: only a date's own parts. Beside a plain stepper there may be another stepper, or a table with thousands of rows.
+        case "Incrementor" where attrElement(e, kAXParentAttribute).map { (isWeb(e) || ["DateField", "TimeField", "DateTimeArea"].contains(roleOf($0))) && dateParts($0).count > 1 } ?? false:
             guard let n = number(value), n >= 0 else { throw CUError("needs a number") }
             try typePart(e, String(format: nameOf(e).lowercased().hasPrefix("year") ? "%04d" : "%02d", Int(n)))
         case "Slider", "Incrementor", "Stepper", "ValueIndicator", "ScrollBar":
@@ -917,7 +918,9 @@ final class Act {
     }
 
     private func dateParts(_ e: AXUIElement, _ depth: Int = 4) -> [AXUIElement] {
-        attrList(e, kAXChildrenAttribute).flatMap { roleOf($0) == "Incrementor" ? [$0] : depth > 0 ? dateParts($0, depth - 1) : [] }
+        let kids = attrList(e, kAXChildrenAttribute)
+        if kids.count > 30 || ["Table", "Outline", "List", "Browser"].contains(roleOf(e)) { return [] }  // Flick: no date looks like that
+        return kids.flatMap { roleOf($0) == "Incrementor" ? [$0] : depth > 0 ? dateParts($0, depth - 1) : [] }
     }
     private func typePart(_ e: AXUIElement, _ digits: String) throws {
         try focusField(e)

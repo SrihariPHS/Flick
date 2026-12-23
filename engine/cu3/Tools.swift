@@ -209,7 +209,7 @@ func launch(_ name: String, _ document: String?) throws -> NSRunningApplication 
         // Only an app that says it has no window is asked for one: one that is too busy to say may have many.
         var windows: CFTypeRef?
         let answer = AXUIElementCopyAttributeValue(appElement(running.processIdentifier), kAXWindowsAttribute as CFString, &windows)
-        if answer == .cannotComplete || (windows as? [AXUIElement])?.isEmpty == false || running.activationPolicy != .regular { return running }
+        if answer == .cannotComplete || !completed((windows as? [AXUIElement]) ?? [], appElement(running.processIdentifier)).isEmpty || running.activationPolicy != .regular { return running }
     }
     guard let url = running?.bundleURL ?? findApp(name) else { throw CUError("no installed app matching \"\(name)\" (see apps for running ones)") }
     frontGuard.keepBehind(url, 20, start: true)
@@ -236,7 +236,7 @@ func launch(_ name: String, _ document: String?) throws -> NSRunningApplication 
     guard let app = app ?? runningApp(name) else { throw CUError("\(name) did not start") }
     sharedLock.withLock { appCache[name] = app }
     let stop = Date().addingTimeInterval(running == nil ? 6 : 1.5)
-    while Date() < stop, attrList(appElement(app.processIdentifier), kAXWindowsAttribute).isEmpty { Thread.sleep(forTimeInterval: 0.03) }
+    while Date() < stop, windowList(appElement(app.processIdentifier)).isEmpty { Thread.sleep(forTimeInterval: 0.03) }
     return app
 }
 
@@ -264,7 +264,7 @@ private func open(_ app: String, _ document: String?) throws -> (NSRunningApplic
         // Not every app says which document a window shows: stop looking once it has a window and nothing happens any more.
         var opened = CACurrentMediaTime()
         while found == nil && Date() < stop {
-            let windows = attrList(appElement(pid), kAXWindowsAttribute)
+            let windows = windowList(appElement(pid))
             found = windows.first { (attrString($0, kAXDocumentAttribute) ?? "").removingPercentEncoding?.lowercased().hasSuffix("/" + name) == true }
                 ?? windows.first { !bare.isEmpty && (attrString($0, kAXTitleAttribute) ?? "").lowercased().hasPrefix(bare) }
             // It may have come as a tab behind another.
@@ -316,7 +316,7 @@ func call(_ tool: String, _ args: [String: Any]) throws -> Reply {
     case "ax.type": return try act(["app": args["app"] ?? "", "steps": [["type": args["text"] ?? ""]], "return_state": false])
     case "window.bounds":
         let ax = appElement(try appFor(args).processIdentifier)
-        guard let w = attrElement(ax, kAXFocusedWindowAttribute) ?? attrList(ax, kAXWindowsAttribute).first, let f = frame(w) else { throw CUError("no window") }
+        guard let w = attrElement(ax, kAXFocusedWindowAttribute) ?? windowList(ax).first, let f = frame(w) else { throw CUError("no window") }
         return Reply(text: "\(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height))")
     case "window.set":
         var steps: [[String: Any]] = []

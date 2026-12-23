@@ -96,6 +96,17 @@ func attrElement(_ element: AXUIElement, _ name: String) -> AXUIElement? {
 }
 
 func attrList(_ element: AXUIElement, _ name: String) -> [AXUIElement] { (attr(element, name) as? [AXUIElement]) ?? [] }
+/// Flick: an app lists no window at all while its windows are on another desktop, as they are whenever the user has a
+/// full-screen app in front. It still says which one is its main one.
+func windowList(_ app: AXUIElement) -> [AXUIElement] { completed(attrList(app, kAXWindowsAttribute), app) }
+func completed(_ list: [AXUIElement], _ app: AXUIElement) -> [AXUIElement] {
+    guard list.isEmpty else { return list }
+    var out: [AXUIElement] = []
+    for name in [kAXMainWindowAttribute, kAXFocusedWindowAttribute] {
+        if let w = topWindow(attrElement(app, name)) ?? attrElement(app, name), roleOf(w) == "Window", !out.contains(where: { same($0, w) }) { out.append(w) }
+    }
+    return out
+}
 func attrString(_ element: AXUIElement, _ name: String) -> String? { attr(element, name) as? String }
 func attrBool(_ element: AXUIElement, _ name: String) -> Bool { (attr(element, name) as? Bool) == true }
 func roleOf(_ element: AXUIElement) -> String { (attrString(element, kAXRoleAttribute) ?? "").replacingOccurrences(of: "AX", with: "") }
