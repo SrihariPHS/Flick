@@ -28,7 +28,7 @@ pub enum Act {
     Back, Page(u8), Option(u32), Model, Effort, Room,
     NewRoutine, NewNote, ViewNote(usize), ForgetNote(usize),
     // Setting up: the main button, the examples at the end, and going straight to the pill.
-    SetupAgent, SetupClaude, SetupDone, Try(u8),
+    SetupAgent, SetupClaude, SetupSkip, SetupDone, Try(u8),
 }
 
 impl Act {
@@ -43,6 +43,8 @@ impl Act {
 pub struct Hit {
     pub act: Act,
     pub r: D2D_RECT_F,
+    /// What it says, for a screen reader.
+    pub name: String,
     pub tip: String,
     pub enabled: bool,
 }

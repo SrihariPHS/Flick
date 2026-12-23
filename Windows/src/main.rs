@@ -48,6 +48,10 @@ mod install;
 #[cfg(windows)]
 mod marks;
 #[cfg(windows)]
+mod mic;
+#[cfg(windows)]
+mod reader;
+#[cfg(windows)]
 mod nook;
 #[cfg(windows)]
 mod pill;

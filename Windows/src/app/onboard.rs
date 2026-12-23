@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::helper::{self, Fetch};
+use crate::mic;
 use crate::setup::{Stage, LOOP};
 
 #[derive(Default)]
@@ -19,13 +20,36 @@ pub struct FirstRun {
     /// Drawing one more frame of the demonstration, with nothing else changed.
     pub frame: bool,
     pub claude: bool,
+    guide: Guide,
+}
+
+/// Turning the microphone on in Windows' own Settings, with a bar beside it.
+#[derive(Default)]
+struct Guide {
+    /// Pressing Talk brought it here, so a call starts once it is on.
+    call: bool,
+    /// The switch that was off when this was last looked at, and when that was.
+    off: Option<mic::Off>,
+    looked: f64,
+    /// Asked for Settings. It closes again afterwards if it wasn't open before.
+    asked: f64,
+    ours: bool,
+    pane: Option<HWND>,
+    /// Where the bar sets off from, where it is going, and since when.
+    from: (i32, i32),
+    to: (i32, i32),
+    since: f64,
 }
 
 impl App {
     pub(super) fn stage(&self) -> Stage {
         let f = &self.first_run;
         if self.st.ready {
-            return Stage::Ready;
+            return match self.first_run.guide.off.filter(|_| f.guide.call || !self.settings.typing_only) {
+                Some(off) if f.guide.pane.is_some() => Stage::Switch(off),
+                Some(off) => Stage::Microphone(off),
+                None => Stage::Ready,
+            };
         }
         match &f.fetch {
             Some(Fetch::Getting(p, left)) => return Stage::Getting(*p, left.clone()),
@@ -172,6 +196,12 @@ impl App {
     pub(super) fn setup_next(&mut self) {
         match self.stage() {
             Stage::Ready => self.finish_setup(),
+            Stage::Microphone(_) | Stage::Switch(_) => {
+                log("opening the microphone settings");
+                self.first_run.guide.ours = mic::settings().is_none();
+                self.first_run.guide.asked = now();
+                util::shell_open(mic::PAGE);
+            }
             Stage::Trouble(_) => {
                 self.first_run.fetch = None;
                 if crate::codex::find().is_some() { self.drop_agent(); self.connect(); self.staged(); } else { self.get_helper(); }
@@ -191,14 +221,151 @@ impl App {
         }
     }
 
+    // ---------------------------------------------------------------- the microphone
+
+    /// Before a call: whether Windows has the microphone off, in which case the way to turn it on is shown first.
+    pub(super) fn needs_microphone(&mut self) -> bool {
+        self.first_run.guide.off = if std::env::var_os("FLICK_TEST_TRANSCRIPT").is_some() { None } else { mic::off() };
+        if self.first_run.guide.off.is_none() {
+            return false;
+        }
+        log("the microphone is off in Windows");
+        self.first_run.guide.call = true;
+        self.st.setup = true;
+        true
+    }
+
+    pub(super) fn skip_microphone(&mut self) {
+        log("the microphone can wait");
+        self.unpin();
+        if std::mem::take(&mut self.first_run.guide.call) {
+            return self.hide_prefs();
+        }
+        self.settings.typing_only = true;
+        self.settings.save();
+        self.staged();
+        self.to_middle();
+    }
+
+    /// Follows the switches and the Settings window while this step is on screen.
+    fn guide(&mut self) {
+        if !matches!(self.stage(), Stage::Microphone(_) | Stage::Switch(_)) {
+            return;
+        }
+        if now() - self.first_run.guide.looked > 0.3 {
+            self.first_run.guide.looked = now();
+            let off = mic::off();
+            if off != self.first_run.guide.off {
+                self.first_run.guide.off = off;
+                if off.is_none() {
+                    return self.microphone_on();
+                }
+                self.staged();
+            }
+            let g = &self.first_run.guide;
+            let pane = if g.asked > 0.0 { mic::settings() } else { None };
+            if pane.is_some() != g.pane.is_some() {
+                let r = self.prefs.rect();
+                self.first_run.guide.pane = pane;
+                if pane.is_some() {
+                    log("showing which switch to turn on");
+                    self.prefs.top = true;
+                    self.staged();
+                    let bar = self.prefs.rect();
+                    let from = ((r.left + r.right - bar.right + bar.left) / 2, (r.top + r.bottom - bar.bottom + bar.top) / 2);
+                    let g = &mut self.first_run.guide;
+                    (g.from, g.to, g.since) = (from, (i32::MIN, 0), now());
+                } else {
+                    // Settings was closed halfway. The button is here to open it again.
+                    log("settings was closed");
+                    self.unpin();
+                    self.staged();
+                    self.to_middle();
+                }
+            }
+        }
+        let Some(pane) = self.first_run.guide.pane.and_then(mic::seen) else { return };
+        let (r, s) = (self.prefs.rect(), self.prefs.scale());
+        // The window is larger than what is drawn, by the room its shadow takes.
+        let edge = self.prefs.layer.as_ref().map_or(0, |l| l.margin);
+        let (w, h) = (r.right - r.left - edge * 2, r.bottom - r.top - edge * 2);
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        unsafe {
+            let _ = GetMonitorInfoW(MonitorFromRect(&pane, MONITOR_DEFAULTTONEAREST), &mut info);
+        }
+        let (x, y) = mic::beside(pane, info.rcWork, w, h, (12.0 * s) as i32);
+        let to = (x - edge, y - edge);
+        let moving = self.first_run.guide.to.0 != i32::MIN;
+        let g = &mut self.first_run.guide;
+        if to != g.to {
+            // The first time it comes over from the middle. After that it stays with the window.
+            if moving { g.since = 0.0; }
+            g.to = to;
+        } else if g.since == 0.0 {
+            return;
+        }
+        let u = if g.since == 0.0 || self.theme.reduced_motion { 99.0 } else { (now() - g.since) * 13.0 };
+        let k = 1.0 - (1.0 + u) * (-u).exp();
+        if u > 9.0 { g.since = 0.0; }
+        let mid = |a: i32, b: i32| a + ((b - a) as f64 * k).round() as i32;
+        let (x, y) = (mid(g.from.0, to.0), mid(g.from.1, to.1));
+        self.prefs.place(x, y, r.right - r.left, r.bottom - r.top, true);
+        if self.first_run.guide.since == 0.0 { self.dump_hits(); }
+    }
+
+    fn microphone_on(&mut self) {
+        log("the microphone is on");
+        let g = &self.first_run.guide;
+        if let Some(pane) = g.pane.filter(|_| g.ours) {
+            unsafe {
+                let _ = PostMessageW(Some(pane), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+        self.unpin();
+        self.settings.typing_only = false;
+        self.settings.save();
+        if std::mem::take(&mut self.first_run.guide.call) {
+            self.st.setup = false;
+            self.hide_prefs();
+            return self.talk();
+        }
+        self.staged();
+        self.to_middle();
+        crate::desktop::bring(self.prefs.hwnd);
+    }
+
+    /// The bar is an ordinary window again.
+    fn unpin(&mut self) {
+        let g = &mut self.first_run.guide;
+        (g.pane, g.asked) = (None, 0.0);
+        if std::mem::take(&mut self.prefs.top) {
+            unsafe {
+                let _ = SetWindowPos(self.prefs.hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+    }
+
+    /// The window is closing, whatever this step had got to.
+    pub(super) fn leave_guide(&mut self) {
+        self.unpin();
+        self.first_run.guide.call = false;
+    }
+
+    fn to_middle(&self) {
+        let (r, wa) = (self.prefs.rect(), self.work_area());
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        self.prefs.place((wa.left + wa.right - w) / 2, (wa.top + wa.bottom - h) / 2, w, h, false);
+    }
+
     // ---------------------------------------------------------------- the demonstration
 
     pub(super) fn demo_at(&self) -> f32 {
         // Standing still, it shows the finished list.
-        if self.theme.reduced_motion { 7.0 } else { ((now() - self.first_run.demo) as f32).rem_euclid(LOOP) }
+        if self.theme.reduced_motion { if matches!(self.stage(), Stage::Microphone(_) | Stage::Switch(_)) { 2.0 } else { 7.0 } } else { ((now() - self.first_run.demo) as f32).rem_euclid(LOOP) }
     }
 
     pub(super) fn run_demo(&mut self) {
+        self.first_run.guide.off = mic::off();
         if self.st.setup {
             self.first_run.demo = now();
             unsafe { SetTimer(Some(self.host), T_DEMO, if self.theme.reduced_motion { 250 } else { 33 }, None); }
@@ -210,6 +377,8 @@ impl App {
             unsafe { let _ = KillTimer(Some(self.host), T_DEMO); }
             return;
         }
+        self.guide();
+        if !self.prefs_shown { return; }
         // An assistant that hasn't answered by now isn't going to.
         if self.stage() == Stage::Opening && now() - self.first_run.opened > 30.0 {
             log("the assistant didn't answer");
