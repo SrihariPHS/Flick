@@ -1,10 +1,15 @@
 //! Whether Windows lets Flick use the microphone, which of its three switches is in the way, and where its Settings
 //! window is. Reading the switches needs no permission and doesn't open the microphone.
 
-use windows::core::{w, BOOL};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+
+use windows::core::{w, Interface, BOOL, BSTR};
+use windows::Devices::Enumeration::{DeviceAccessInformation, DeviceAccessStatus, DeviceClass};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::*;
+use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::util::{pcw, pid_image, wide};
@@ -39,11 +44,71 @@ fn denied(root: HKEY, more: &str) -> bool {
     let mut buf = [0u16; 16];
     let mut size = (buf.len() * 2) as u32;
     let r = unsafe { RegGetValueW(root, pcw(&k), w!("Value"), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as _), Some(&mut size)) };
-    // A switch that was never touched has no value, and is on.
+    // A switch that was never touched has no value.
     r == ERROR_SUCCESS && String::from_utf16_lossy(&buf).trim_end_matches('\0') == "Deny"
 }
 
+/// Windows' own answer for apps like Flick. The switches themselves are only a guess at it: newer Windows 11 keeps them
+/// somewhere else than the registry, and on some PCs a switch nobody ever touched is off.
+fn allowed() -> Option<bool> {
+    match DeviceAccessInformation::CreateFromDeviceClass(DeviceClass::AudioCapture).and_then(|d| d.CurrentStatus()).ok()? {
+        DeviceAccessStatus::Allowed => Some(true),
+        DeviceAccessStatus::DeniedByUser | DeviceAccessStatus::DeniedBySystem => Some(false),
+        _ => None,
+    }
+}
+
+/// The switch to turn on, or nothing when the microphone can be used.
 pub fn off() -> Option<Off> {
+    // Checks set the registry, which not every Windows they run on listens to.
+    if std::env::var_os("FLICK_TEST_MICROPHONE").is_some() {
+        return saved();
+    }
+    match allowed() {
+        Some(true) => None,
+        Some(false) => shown().or_else(saved).or(Some(Off::Apps)),
+        None => saved(),
+    }
+}
+
+/// Which switch is off on the Settings page, when it is open. Asking another program takes a moment, so it is asked on
+/// the side and this is what it last said.
+fn shown() -> Option<Off> {
+    static LAST: AtomicU8 = AtomicU8::new(0);
+    static ASKING: AtomicBool = AtomicBool::new(false);
+    if !ASKING.swap(true, Ordering::AcqRel) {
+        std::thread::spawn(|| {
+            let found = settings().and_then(|h| unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                let said = first_off(h).ok().flatten();
+                CoUninitialize();
+                said
+            });
+            LAST.store(found.map_or(0, |o| o as u8 + 1), Ordering::Release);
+            ASKING.store(false, Ordering::Release);
+        });
+    }
+    ALL.into_iter().find(|o| *o as u8 + 1 == LAST.load(Ordering::Acquire))
+}
+
+unsafe fn first_off(h: HWND) -> windows::core::Result<Option<Off>> {
+    let a: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
+    let page = a.ElementFromHandle(h)?;
+    for (one, name) in ALL.into_iter().zip(["SystemGlobal", "UserGlobal", "ClassicGlobal"]) {
+        let id = BSTR::from(format!("SystemSettings_CapabilityAccess_Microphone_{name}_ToggleSwitch"));
+        let is = a.CreatePropertyCondition(UIA_AutomationIdPropertyId, &id.into())?;
+        // Not every Windows has all three, and the page fills in from the top.
+        let Ok(e) = page.FindFirst(TreeScope_Descendants, &is) else { continue };
+        let Ok(p) = e.GetCurrentPattern(UIA_TogglePatternId).and_then(|p| p.cast::<IUIAutomationTogglePattern>()) else { continue };
+        if p.CurrentToggleState()? == ToggleState_Off {
+            return Ok(Some(one));
+        }
+    }
+    Ok(None)
+}
+
+/// The switches as the registry has them.
+fn saved() -> Option<Off> {
     if denied(HKEY_LOCAL_MACHINE, "") {
         Some(Off::Device)
     } else if denied(HKEY_CURRENT_USER, "") {

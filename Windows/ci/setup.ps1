@@ -156,6 +156,11 @@ $fake = @{ FLICK_FAKE_AGENT = '1'; FLICK_TEST_HITS = '1' }
 
 # Dark, by pointer. Two of the three microphone switches are off.
 Set-Microphone Allow Deny Deny
+Start-Sleep -Seconds 1
+# Newer Windows 11 keeps its switches somewhere else, so there Flick is told to go by what is set here.
+$says = powershell -NoProfile -Command '[Windows.Devices.Enumeration.DeviceAccessInformation, Windows.Devices.Enumeration, ContentType = WindowsRuntime]::CreateFromDeviceClass(1).CurrentStatus'
+$results.Add("INFO Windows says the microphone is: $says")
+if ("$says" -eq 'Allowed') { $fake.FLICK_TEST_MICROPHONE = '1' }
 Set-Setting 'welcomed' $false
 $flick = Start-Flick ($fake + @{ FLICK_THEME = 'dark'; FLICK_FAKE_SIGNED_OUT = '1' })
 Check (Stage '^SignIn' 10) 'a new person is asked to sign in'
