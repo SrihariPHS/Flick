@@ -2,7 +2,7 @@
 
 No command here touches this Mac. python3 test/mend_test.py
 """
-import json, os, sys, tempfile, time
+import json, os, sys, tempfile, time, unittest
 sys.path.insert(0,os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import mend
 
@@ -144,3 +144,6 @@ with tempfile.TemporaryDirectory() as d:
     escalate.tandem=lambda:'/Applications/Tandem.app';r=kit.call('help.tandem',{},job());check('Tandem asks first',r.ask and 'Nobody is connected' in r.ask.lines[0])
 text=mend.brief(mend.examine(['storage'],'',Fake(free=2e9)));check('the evidence reads plainly','CAUSE FOUND: The disk is almost full' in text and '[settings "storage"]' in text,text)
 print(f'{passed} Mend checks passed')
+class Mend(unittest.TestCase):
+    """The checks above run as this file loads and stop at the first that fails. Newer Pythons call a file without a test case a failure."""
+    def test_all(self):self.assertGreater(passed,100)

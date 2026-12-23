@@ -55,6 +55,8 @@ cp "$dest/Resources/python/lib/python3.13/LICENSE.txt" "$dest/Resources/Python-L
 find "$dest/Resources/python" \( -name '*.so' -o -name python3 \) -type f -print0 | xargs -0 codesign --force --sign "$sign" $chain
 cp Flick.icns "$dest/Resources/"
 cp *.py "$dest/Resources/"
+# Compiled once here, for the same reason: nothing may be written inside the signed app, so every start would do it again.
+(cd "$dest/Resources" && rm -rf __pycache__ && python/bin/python3 -m compileall -q -l --invalidation-mode unchecked-hash .)
 cat > "$dest/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
