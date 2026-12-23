@@ -245,6 +245,9 @@ NUDGE_LIMIT=""" If deleting, sending, paying or changing access could hit the wr
 CLAIM=re.compile(r"(?i)^(?:done|(?:i(?:['’]ve| have)?\s+)?(?:\w+ed|sent|set|put|made|hid|shut|ran|took|wrote|went|brought)\b)")
 
 def read_events(trace):
+    import person
+    return [dict(e,text=person.mask(e['text'])) if isinstance(e.get('text'),str) else e for e in raw_events(trace)]
+def raw_events(trace):
     if not os.path.exists(trace):return []
     with open(trace) as src:return [json.loads(line) for line in src]
 

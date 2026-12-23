@@ -518,6 +518,19 @@ class Screen:
             if self.file and not self.pausing:
                 self.pausing=threading.Timer(after,self.give);self.pausing.daemon=True;self.pausing.start()
 
+def person_in(params):
+    """The saved details a step names, put in just before it runs. The model and the record keep only their names."""
+    steps=(params.get('arguments') or {}).get('steps')
+    if not isinstance(steps,list) or '{me.' not in json.dumps(steps).lower():return params
+    import person
+    return dict(params,arguments=dict(params['arguments'],steps=[{k:person.real(v) if k in ('type','value') else v for k,v in s.items()} if isinstance(s,dict) else s for s in steps]))
+def person_out(result):
+    if not isinstance(result,dict):return result
+    import person
+    if isinstance(result.get('text'),str):result=dict(result,text=person.mask(result['text']))
+    if isinstance(result.get('content'),list):result=dict(result,content=[dict(i,text=person.mask(i['text'])) if i.get('type')=='text' else i for i in result['content']])
+    return result
+
 class Desktop:
     """One guarded MCP connection per bridge, with tools bound at thread start."""
     screen=None;behind=False;waiting=staticmethod(lambda:None)
@@ -543,7 +556,7 @@ class Desktop:
 
     def rpc(self,method,params,notify=False):
         self.sequence+=1
-        msg=dict(jsonrpc='2.0',method=method,params=params)
+        msg=dict(jsonrpc='2.0',method=method,params=person_in(params) if method=='tools/call' else params)
         if not notify:msg['id']=self.sequence
         print(json.dumps(msg),file=self.child.stdin,flush=True)
         if notify:return
@@ -558,7 +571,7 @@ class Desktop:
                 raise RuntimeError('Mac controls timed out. Check current state before continuing.')
             if reply is None:break
             if reply.get('id')==self.sequence and 'method' not in reply:
-                return reply.get('result',dict(isError=True,content=[dict(type='text',text='Tool failed; check actual state.')]))
+                return person_out(reply.get('result',dict(isError=True,content=[dict(type='text',text='Tool failed; check actual state.')])))
         raise EOFError('Mac controls disconnected')
 
     def notice(self,text):

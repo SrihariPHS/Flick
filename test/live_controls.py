@@ -22,7 +22,7 @@ CASES=dict(
 )
 
 def build(root,work):
-    for f in [x.name for x in root.glob('*.py')]:shutil.copy(root/f,work/f)
+    for f in (p.name for p in root.glob('*.py')):shutil.copy(root/f,work/f)
     subprocess.run(['swiftc','-O','-swift-version','5',str(root/'engine/main.swift'),'-o',str(work/'cu')],check=True,stderr=subprocess.DEVNULL)
     subprocess.run(['swiftc',str(root/'Foreground.swift'),'-o',str(work/'Foreground')],check=True,stderr=subprocess.DEVNULL)
     here=Path(__file__).parent;app=work/(APP+'.app')/'Contents';(app/'MacOS').mkdir(parents=True)

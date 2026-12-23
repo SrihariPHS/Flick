@@ -285,7 +285,7 @@ def run(root,rounds,chosen):
     plan=[(name,table[name]) for _ in range(rounds) for name in (chosen or table)]
     with tempfile.TemporaryDirectory() as folder:
         work=Path(folder)
-        for f in [x.name for x in root.glob('*.py')]:shutil.copy(root/f,work/f)
+        for f in (p.name for p in root.glob('*.py')):shutil.copy(root/f,work/f)
         if os.environ.get('VERBOSE'):
             l=work/'live.py';l.write_text(l.read_text().replace('        if self.end is not None:return\n','        import sys,time;print("     line:",round(time.time()%1000,1),str(item)[:300],file=sys.stderr,flush=True)\n        if self.end is not None:return\n',1))
             b=work/'bridge.py'

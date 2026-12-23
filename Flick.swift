@@ -43,6 +43,12 @@ class Agent:ObservableObject {
     var hushed=false,extra=false,wasBusy=false,wasActive=false
     var idleRelease:DispatchWorkItem?
     @Published var draft=""; @Published var answer=""; @Published var question=""; @Published var status=""; @Published var focus=""
+    /// The line in the pill while Flick works. See `say`.
+    @Published var doing=""
+    var nextDoing="",doingSince=Date.distantPast,doingWaits=false
+    /// What Undo would take back, until something else is asked for.
+    @Published var undoable=""
+    @Published var accessLines=[String]()
     @Published var busy=false; @Published var listening=false; @Published var ready=false
     @Published var effort=defaults.double(forKey:"effort") { didSet { defaults.set(effort,forKey:"effort") } }
     @Published var notes=defaults.string(forKey:"notes") ?? "" { didSet { defaults.set(notes,forKey:"notes") } }
@@ -165,7 +171,7 @@ class Agent:ObservableObject {
     @Published var excerpt=""
     @Published var hint=""
     @Published var attachmentName=""
-    @Published var accessMessage="" {didSet{if !accessMessage.isEmpty && oldValue.isEmpty {accessShown=Date()}}}
+    @Published var accessMessage="" {didSet{if !accessMessage.isEmpty && oldValue.isEmpty {accessShown=Date()};if accessMessage.isEmpty && !accessLines.isEmpty {accessLines=[]}}}
     var accessShown=Date.distantPast
     var accessID:Any? {didSet{if accessID == nil {permissionKey=nil;pendingSend=false;consequenceKey=nil}}}
     var permissionKey:String?
@@ -368,7 +374,7 @@ class Agent:ObservableObject {
         let id=generation
         if let p=process,p.isRunning { kill(-p.processIdentifier,SIGTERM);p.terminate() }
         process=nil;input=nil
-        ready=true;busy=false;failed=false
+        ready=true;busy=false;failed=false;clearLine()
         guard connect else{return}
         let p=Process(),i=Pipe(),o=Pipe()
         process=p;input=i
@@ -440,7 +446,7 @@ class Agent:ObservableObject {
                             }
                             // An earlier Allow for this kind of step in this app. A send the request
                             // didn't ask for still asks, and private mode neither uses nor saves these.
-                            if d["confirm"] as? Bool == true,!self.privateMode,
+                            if d["confirm"] as? Bool == true,d["once"]==nil,!self.privateMode,
                                let label=d["actionLabel"] as? String,let app=d["actionApp"] as? String,
                                let memory=Agent.consequenceMemory(label:label,app:app),
                                !(matches(label,#"^(?:yes,? |ok,? |confirm,? )?(?:send|submit|publish|post|reply all|forward)\b"#) && !Agent.sendingAsked(self.question)) {
@@ -453,6 +459,7 @@ class Agent:ObservableObject {
                             if d["confirm"] == nil && (defaults.bool(forKey:"allowComputerUseApps") || self.remembers(self.permissionKey)) {
                                 self.answerAccess(true,manual:false);return
                             }
+                            self.accessLines=d["accessLines"] as? [String] ?? []
                             self.accessMessage=message
                             controller.presentActivity()
                         }
@@ -486,12 +493,14 @@ class Agent:ObservableObject {
                             self.status=self.operationFailed ? "Checking a problem":"Checking the result"
                             self.expectProgress()
                         }
-                        if let s=d["status"] as? String {self.expectProgress(after:d["tool"] != nil ? 30:45);self.status=s;self.event(s);if d["tool"] != nil {self.hadTool=true;self.lastTool=Date()
+                        if let line=d["undoable"] as? String,self.busy {self.undoable=line}
+                        if let request=d["host"] as? [String:Any] {self.host(request)}
+                        if let s=d["status"] as? String {self.say(s);self.expectProgress(after:d["tool"] != nil ? 30:45);self.status=s;self.event(s);if d["tool"] != nil {self.hadTool=true;self.lastTool=Date()
                         }}
                         if let s=d["part"] as? String {self.expectProgress();self.answer=s}
                         if let s=(d["done"] ?? d["error"]) as? String {
                             Coach.shared.clear(for:self)
-                            self.sendConsent=nil;self.cancelProgressCheck();self.accessID=nil;self.accessMessage="";self.answer=s; self.busy=false;self.steerable=false;self.cleanImages()
+                            self.sendConsent=nil;self.cancelProgressCheck();self.accessID=nil;self.accessMessage="";self.answer=s; self.busy=false;self.clearLine();self.steerable=false;self.cleanImages()
                             self.failed=d["error"] != nil || (d["failed"] as? Bool == true)
                             if self.failed,!self.claude,Codex.signedOut(s) {self.answer="Flick needs you to sign in again. Nothing was done.";controller.openGuide(at:.account)}
                             self.outcome=d["outcome"] as? String ?? "reply"
@@ -553,7 +562,7 @@ class Agent:ObservableObject {
         operationCount=0;lastOperation="";operationFailed=false;taskApprovals=[];pickedUp=false
         lastTool = .distantPast;updates="";trail=[];hadTool=false;started=Date();firstApp=NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
         event("Thinking")
-        unread=false;outcome="";failed=false;folded=false;question=text.isEmpty ? attachmentName:text;draft="";answer="";busy=true;status="Thinking"
+        unread=false;outcome="";failed=false;folded=false;question=text.isEmpty ? attachmentName:text;draft="";answer="";undoable="";busy=true;status="Thinking";clearLine()
         expectProgress()
         backgroundTurn=runBehind;backgroundNext=false
         let foreground=visibleFront?.localizedName ?? focus
@@ -563,7 +572,7 @@ class Agent:ObservableObject {
         inkAllowed = foreground=="Freeform" && !backgroundTurn && !reviewOnly && !hasContext && pinned.isEmpty && AXIsProcessTrusted() && defaults.bool(forKey:"allowComputerUseApps")
         let facts=selectedFacts,chosen=Set(facts.map(\.id))
         defer {ownWords=""}
-        let obj:[String:Any]=["utterance":text,"authority":ownWords.isEmpty || modelOnly ? text:ownWords,"points":runBehind ? []:points,"applications":[String:String](),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":runBehind,"activity":activity,"candidates":candidates,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"canDraw":inkAllowed,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText(using:facts),"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history+(runBehind ? "":Markup.shared.reference(for:self))]
+        let obj:[String:Any]=["utterance":text,"authority":ownWords.isEmpty || modelOnly ? text:ownWords,"points":runBehind ? []:points,"applications":[String:String](),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":runBehind,"activity":activity,"candidates":candidates,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"canDraw":inkAllowed,"private":privateMode,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText(using:facts),"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history+(runBehind ? "":Markup.shared.reference(for:self))]
         do {
             func encode() throws -> Data {
                 var payload=obj
@@ -628,6 +637,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
     var resultID=0
     /// A result stays until you dismiss it or ask for something else.
     func finished(_ f:Agent){
+        Clockwork.shared.refresh()
         guard f===a else {
             // One that is waiting says so in its place in the row. It opens by itself only if you aren't using the one that is.
             f.folded=false;presentActivity()
@@ -762,6 +772,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         else if CommandLine.arguments.contains("--compose") {show()}
         else if conflict || a.paused || (defaults.bool(forKey:"welcomed") && defaults.object(forKey:"pillOpen") as? Bool ?? true) {presentActivity()}
         NotchLink.shared.start()
+        Clockwork.shared.start()
         if !defaults.bool(forKey:"welcomed") {welcomeGuide()}
         else {checkSetup()}
     }

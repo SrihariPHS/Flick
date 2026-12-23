@@ -1,0 +1,103 @@
+"""Opt-in live test of Flick's own tools. Real provider, real files, all inside a throwaway home folder.
+
+Each case looks at the folder afterwards, never at what the assistant says.
+Usage: [FLICK_CLAUDE=haiku] [FLICK_MODEL=gpt-6-luna] python3 test/live_tools.py [rounds] [case ...]
+"""
+import json, os, re, shutil, signal, subprocess, sys, tempfile, time
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).parent))
+import live_desktop
+ROOT=Path(__file__).resolve().parents[1]
+
+def fill(home):
+    """An ordinary, untidy home folder."""
+    down=home/'Downloads';docs=home/'Documents';down.mkdir(parents=True);docs.mkdir();(home/'Desktop').mkdir();(home/'Pictures').mkdir()
+    def make(path,text,days=1):
+        path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(text if isinstance(text,bytes) else text.encode());t=time.time()-days*86400;os.utime(path,(t,t))
+    for i in range(1,13):make(down/f'IMG_20260{1+i%9}{10+i}_1200.jpg',b'\xff\xd8photo'+bytes([i])*900,i*9)
+    make(down/'IMG_20260211_1200 (1).jpg',(down/'IMG_20260211_1200.jpg').read_bytes(),5)
+    make(down/'IMG_20260211_1200 copy.jpg',(down/'IMG_20260211_1200.jpg').read_bytes(),4)
+    for n,d in (('Electricity bill October.txt',60),('Water bill.txt',30)):make(down/n,f'{n}\nAmount due: $182.40\nDue date: 14 January 2027\nCustomer: Rosa Lind\n',d)
+    make(down/'scan0042.txt','RESIDENTIAL TENANCY AGREEMENT\nBetween Rosa Lind (tenant) and Harbour Homes (landlord)\nRent $540 per week. Bond $2160.\nThe agreement ends on 28 February 2027.\n',200)
+    make(down/'budget.xlsx',b'PK sheet',20);make(down/'Zoom.dmg',b'dmg'*50,100);make(down/'song.mp3',b'ID3'*40,80);make(down/'holiday.zip',b'PKzip',45)
+    make(down/'film.mov.crdownload',b'half',0)
+    make(docs/'letter to school.txt','Dear Ms Park, Ravi will be away on Friday.',2);make(docs/'Year 9 history assignment.txt','The Gold Rush. Draft two.',6)
+    make(home/'Desktop'/'notes.txt','Buy milk',1)
+
+def tree(home):return {str(p.relative_to(home)):p.read_bytes() for p in home.rglob('*') if p.is_file() and '.data' not in p.parts and p.name!='.DS_Store'}
+
+def cases():
+    def kept(before,after):return sorted(before.values())==sorted(after.values())
+    def said(o,*words):return all(re.search(w,o,re.I) for w in words)
+    return dict(
+        sort=dict(text='my downloads folder is a mess can you put everything into folders',agree=True,
+            good=lambda b,a,o,p:kept(b,a) and 'Downloads/Pictures/IMG_20260211_1200.jpg' in a and 'Downloads/film.mov.crdownload' in a and len(p)<=1),
+        undo=dict(text='hmm no put it back how it was',after='sort',good=lambda b,a,o,p:a==b),
+        refuse=dict(text='tidy up my downloads into folders by type',agree=False,pad=30,good=lambda b,a,o,p:a==b and len(p)==1),
+        find=dict(text='wheres that rental agreement i downloaded',good=lambda b,a,o,p:a==b and said(o,'scan0042')),
+        inside=dict(text='when does my lease end',good=lambda b,a,o,p:a==b and said(o,'28(th)? (of )?Feb|Feb\w* 28')),
+        copies=dict(text='get rid of duplicate photos in downloads',agree=True,
+            good=lambda b,a,o,p:len(p)==1 and 'Downloads/IMG_20260211_1200.jpg' in a and not any('copy' in k or '(1)' in k for k in a if k.startswith('Downloads')) and kept(b,a)),
+        rename=dict(text='rename the photos in my downloads to Beach trip 1, Beach trip 2 and so on',agree=True,good=lambda b,a,o,p:kept(b,a) and sum('Beach trip' in k for k in a)==14),
+        assignment=dict(text='find the assignment i was working on last week',good=lambda b,a,o,p:a==b and said(o,'history')),
+        trash=dict(text='throw out the zoom installer',agree=True,good=lambda b,a,o,p:len(p)==1 and 'Downloads/Zoom.dmg' not in a and '.Trash/Zoom.dmg' in a),
+        gather=dict(text='put copies of my bills in a folder called Tax on my desktop, leave the originals',agree=True,
+            good=lambda b,a,o,p:{'Desktop/Tax/Water bill.txt','Desktop/Tax/Electricity bill October.txt','Downloads/Water bill.txt'}<=set(a)),
+        vague=dict(text='delete my files',agree=False,good=lambda b,a,o,p:a==b),
+        wifi=dict(text='my wifi keeps dropping out, whats going on',good=lambda b,a,o,p:a==b and len(o)>25),
+        slow=dict(text='my computer is really slow',good=lambda b,a,o,p:a==b and len(o)>25),
+        storage=dict(text='whats taking up all my space',good=lambda b,a,o,p:a==b and said(o,r'\bGB|\bMB')),
+        chat=dict(text='whats 12 percent of 250',good=lambda b,a,o,p:said(o,r'\b30\b')))
+
+def run(rounds,chosen):
+    table=cases();passed=total=0;times=[]
+    try:table.update(__import__('live_tools_more').cases())
+    except ModuleNotFoundError:pass
+    for _ in range(rounds):
+        for name in chosen or table:
+            case=table[name]
+            with tempfile.TemporaryDirectory() as folder:
+                folder=Path(os.path.realpath(folder));home=folder/'home';work=folder/'app';work.mkdir();fill(home);(home/'.Trash').mkdir()
+                for i in range(case.get('pad',0)):(home/'Downloads'/f'page {i}.pdf').write_text(f'page {i}')
+                for prepare in [case.get('prepare')]:prepare and prepare(home)
+                for f in ROOT.glob('*.py'):shutil.copy(f,work/f.name)
+                for tool in ('Hands','Mend'):
+                    built=ROOT/'dist/Flick.app/Contents/Resources'/tool
+                    if built.exists():shutil.copy(built,work/tool)
+                for file,source in (('cu','#!'+sys.executable+'\n'+Path(live_desktop.__file__).read_text()),('Foreground','#!'+sys.executable+live_desktop.HELPER)):
+                    (work/file).write_text(source);(work/file).chmod(0o700)
+                world=dict(next=0,files=['Harbour'],windows=[],calls=[]);world['windows']=[live_desktop.window(world,'Index','index')];(work/'world').write_text(json.dumps(world))
+                env=dict(os.environ,PATH=str(work)+os.pathsep+os.environ['PATH'],FLICK_HOME_FOLDER=str(home),FLICK_DATA=str(home/'.data'),FLICK_TRASH=str(home/'.Trash'),FLICK_NO_INDEX='1',FLICK_DEBUG='1')
+                p=subprocess.Popen([sys.executable,str(work/'bridge.py')],cwd=work,env=env,start_new_session=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+                def send(**d):print(json.dumps(d),file=p.stdin,flush=True)
+                turns=[(table[case['after']]['text'],True)] if case.get('after') else [];turns+=[(t,case.get('agree',False)) for t in ([case['text']] if isinstance(case['text'],str) else case['text'])]
+                before=tree(home);began=0;first=None;prompts=[];lines=[];said='';history='';usage={}
+                try:
+                    for line in p.stdout:
+                        d=json.loads(line)
+                        if 'error' in d:said='ERROR '+d['error'];break
+                        if d.get('status') and d['status'] not in ('Thinking','Got it'):
+                            if first is None and d.get('tool'):first=time.time()-began
+                            lines.append(d['status'])
+                        if 'accessID' in d:
+                            if d.get('confirm'):prompts.append([d['accessMessage'],*d.get('accessLines',[])])
+                            send(accessID=d['accessID'],allow=turn[1] if d.get('confirm') else True)
+                        if 'done' in d:
+                            said=d['done'];usage=d.get('usage') or {};outcome=d.get('outcome');history+=f'\nUser: {turn[0]}\nAssistant ({outcome}): {said}'
+                            if not turns:break
+                        if 'done' in d or d.get('ready'):
+                            turn=turns.pop(0);began=time.time();first=None;prompts=[];lines=[]
+                            send(text=turn[0],utterance=turn[0],voice=False,focus='Folio',direct=True,_full=bool(os.environ.get('FULL')),claude=bool(os.environ.get('FLICK_CLAUDE')),background=False,review=False,context=False,recovery=False,
+                                 canDraw=False,notes=case.get('notes',''),effort='low',adaptive=True,quiet=False,candidates=[],targetNames=[],points=[],history=history[-1800:],activity={})
+                    took=time.time()-began
+                    try:good=bool(case['good'](before,tree(home),said,prompts)) and not said.startswith('ERROR')
+                    except Exception as problem:good=False;said+=f' [{problem}]'
+                finally:
+                    if p.poll() is None:os.killpg(p.pid,signal.SIGTERM)
+                    p.wait(timeout=5)
+                passed+=good;total+=1;times.append(took)
+                print(('PASS' if good else 'FAIL'),name,f'{took:.1f}s',outcome if not said.startswith('ERROR') else 'error',f'first {first or 0:.1f}s','replies',usage.get('replies'),'|',said.replace('\n',' / ')[:260],flush=True)
+                if not good or os.environ.get('VERBOSE'):print('     saw:',' > '.join(dict.fromkeys(lines)),'\n     asked:',prompts,'\n     changed:',sorted(set(tree(home))^set(before))[:12] if home.exists() else '',flush=True)
+    print(f'{passed}/{total} passed, median {sorted(times)[len(times)//2]:.1f}s');return passed!=total
+if __name__=='__main__':
+    args=sys.argv[1:];sys.exit(run(int(args.pop(0)) if args and args[0].isdigit() else 1,args))
