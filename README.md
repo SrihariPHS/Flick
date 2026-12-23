@@ -51,7 +51,8 @@ An update keeps your settings, your sign-in and what you allowed. If anything go
 Flick is a small voice and text companion for controlling your Mac. Start a call, ask it to do something, and keep talking while it works. Everything happens in one floating pill. You ask, watch, talk, read, approve and follow up there. Settings has its own box.
 
 - During a call or task, click the **keyboard** or the status text to type to Flick. Press Return to send. You can type while muted.
-- While a task runs the pill says **Working…** and keeps its size. Pause and Stop stay within reach.
+- While a task runs the pill says what it is really doing, such as **Reading inside 14 files** or **Pressing “Save” in Mail**, with your own request underneath. It keeps its size. Pause and Stop stay within reach, and VoiceOver hears each step.
+- When Flick changes files, settings it repaired, or fills in a form, the pill offers **Undo**. “Undo that” works too, even offline.
 - The pill stays until you dismiss it. **Esc** or **×** closes the typing row over a task or a call, and hides the pill at rest. Your draft is kept.
 - The **paperclip** adds files, screenshots, selected text, clipboard contents or the current app. Its menu also offers background work.
 - Click **＋** beside the pill or press **⌥⌘.** to open another Flick. Up to five can share the row. Click a compact pill’s coloured mark to switch back. Calls mute when you leave them and resume when you return, unless you muted them yourself. The red button ends that call without stopping its task.
@@ -60,6 +61,23 @@ Flick is a small voice and text companion for controlling your Mac. Start a call
 - Drag the pill by its words or its top edge. Double-click the top edge to put it back.
 
 This is experimental software that can interact with real apps. Expect recognition errors, slow turns and occasional incorrect success reports. Start with reversible tasks and check the result yourself.
+
+### Everyday help
+
+Ask in your own words, in any language your model knows. Spelling doesn’t matter.
+
+| Say | What happens |
+| --- | --- |
+| “My wifi keeps dropping out”, “no sound”, “it’s really slow” | Flick checks the real state first (network, sound, storage, battery, printers and more), says what it found and offers a repair. It reads the result back before calling anything fixed. |
+| “Show me how to make this a PDF” | It outlines one thing to click at a time and waits for you. Ask a question half way, or say “just do the rest”. |
+| “Where’s that rental agreement?”, “When does my lease end?” | It searches names and what is written inside documents, scans and photos of paper, then answers and names the file. |
+| “Fill in this form with my details” | It fills a copy, lists what is still empty and leaves signatures and declarations to you. Nothing is sent. |
+| “Put my downloads into folders”, “get rid of duplicate photos” | It never replaces a file. Large changes and anything going to the Trash are shown first. |
+| “Do that every Friday at 5”, “Remind me at 8 to take my tablets” | Set once, then it runs without a model. A routine can do only what you agreed to. See **Settings → Routines**. |
+| “Save my phone number for forms” | Kept encrypted on this computer. The model sees only that it exists. Passwords, PINs and card numbers are refused. |
+| “Write this up for my daughter” | A summary of the problem and what was tried, for you to read and send. |
+
+Limits worth knowing: Flick can’t see app permission lists or login items for you, or pair Bluetooth devices by itself. It doesn’t learn by watching you work; it learns from what you ask it to do. Routines run while Flick is open, and one missed while the Mac slept runs within 12 hours. There is no phone app.
 
 ## Fast navigation and pointing
 
@@ -181,6 +199,10 @@ Each new model request starts with fresh provider context. When a request names 
 
 Flick acts by default. If a reply asks a question, or claims an action when no tool ran, the host sends one continuation to look, act or decide. Deleting, discarding and paying pause for Allow or Deny in the pill, even with automatic access on. So does a “Yes”, “OK” or “Replace” that answers a question about deleting or replacing something, every time. Recognised Send, Publish, Post and Submit controls require approval even when the instruction asks for them. Asking for a draft is not asking to send. Flick remembers what you allow so long tasks keep going: Always allow on a send, post or submit covers that kind of step in that app from then on, and an Allow on a delete or payment covers the rest of the task. Bets, uninstalling, resetting, shutting down, closing without saving, cancelling a plan and turning off protection ask every time, and so does a send the request didn’t ask for. Private mode neither uses nor saves approvals. During a call you can say “allow”, “send it” for a send, or “deny” once the prompt is showing. If Claude falls back to the thorough lane, that lane has no prompt, so it stops and asks in text instead. The check works on visible English labels and common keys, so it can miss an unlabelled control.
 
+Flick’s own tools are Python functions in one registry (`kit.py`), such as `files.find` and `mend.check`. The model asks for one by name and Flick runs it beside the main loop, so you can keep talking, and new words stop it. Every tool shares one way to ask you first and one undo journal, written before the change starts so a crash half way can still be undone. `Hands.swift` reads and fills documents, `Mend.swift` reads and repairs settings, and `sizes/` measures folders.
+
+`sizes/` is written in [Blood](https://github.com/anomalyco/blood). On one full Mac it measured seven large folders in 1.6 s where the Python took 11.9 s, with matching totals. Blood is a pre-alpha language whose own README advises against production use, so its compiler is pinned by checksum, the program only reads, and Flick falls back to Python when it is missing or fails. That is also why the rest of Flick isn’t written in it.
+
 Opening a site switches to a browser window already showing that page. Background tabs are not searched. “Open settings” works when one installed app's name ends that way.
 
 Flick checks early requests for help against the original objective and recent tool observations. When a safe approach remains, it carries the unfinished work and prior attempts into the next turn. A foreground action returns fresh state from the same window. The bridge stops on lost focus, denial, unresolved side effects, repeated attempts without progress, or the recovery limit. For protected tasks, automatic preparation is limited to inspection, app activation and list selection. These checks use model judgement and can miss a possible approach.
@@ -191,7 +213,7 @@ Speech recognition runs locally. Transcripts, attached content, relevant memory 
 
 ## Development
 
-Run `zsh test/agent-test.sh` and `python3 -m unittest discover -s test -p '*_test.py'` for local regressions. Opt-in live tests use your provider account or desktop. `python3 test/live_simulator.py` runs the bridge against a simulated timeline whose first control fails, with an unrelated task in front. It checks the final state independently. `python3 test/live_recovery.py` evaluates early handoffs with synthetic screen descriptions. `python3 test/live_desktop.py` runs short, vague and misspelled requests on a simulated multi-window desktop and checks the final state. None of these drives real apps. `python3 test/live_switch.py` checks a switch to a named app without a matching goal and declines desktop access. `python3 test/live_intent.py` evaluates interpretations without dispatching actions. `python3 test/live_bridge.py` observes running apps. Swift flags `--teach`, `--launch` and `--desktop` exercise isolated memory, Calculator and a two-window layout respectively. The latter tests require the fixture apps to be closed, change focus and close the apps they launched. None tests microphone transcription.
+Run `./test/all.sh` for every Python check side by side, `./test/typecheck.sh` to see whether the app compiles, and `zsh test/agent-test.sh` for the app’s own logic. Opt-in live tests use your provider account or desktop. `python3 test/live_simulator.py` runs the bridge against a simulated timeline whose first control fails, with an unrelated task in front. It checks the final state independently. `python3 test/live_recovery.py` evaluates early handoffs with synthetic screen descriptions. `python3 test/live_desktop.py` runs short, vague and misspelled requests on a simulated multi-window desktop and checks the final state. `python3 test/live_tools.py` asks for files, forms, repairs and routines in a throwaway home folder and checks the folder afterwards. Choose the model with `FLICK_CLAUDE=haiku` or `FLICK_MODEL=gpt-6-luna`. None of these drives real apps. `python3 test/live_switch.py` checks a switch to a named app without a matching goal and declines desktop access. `python3 test/live_intent.py` evaluates interpretations without dispatching actions. `python3 test/live_bridge.py` observes running apps. Swift flags `--teach`, `--launch` and `--desktop` exercise isolated memory, Calculator and a two-window layout respectively. The latter tests require the fixture apps to be closed, change focus and close the apps they launched. None tests microphone transcription.
 
 The app uses SwiftUI and AppKit. Start with `Flick.swift` for the panel and lifecycle, `Voice.swift` and `Parakeet.swift` for speech, `Quick.swift` for local app routing, and `bridge.py` for provider integration.
 
