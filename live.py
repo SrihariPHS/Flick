@@ -392,6 +392,7 @@ class Live:
         # the steps that ran with it, and window changes measured across it.
         self.last=None;self.prior=before;self.earlier=[];self.moved=[]
         self.steps=[]           # every step of the latest round that could change something
+        self.fresh_steps=True   # the next step starts a new round
         self.used=[]            # what Flick's own tools answered since the last report
         self.learned=False      # one of them told the model something it can answer from
         self.settled_by=''      # a tool finished the work and checked it itself

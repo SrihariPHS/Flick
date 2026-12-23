@@ -75,11 +75,14 @@ def tool(name,about,effect=READ,says='',asks=None):
 
 class Job:
     """One use of a tool, from the tool's side."""
-    def __init__(self,tell=lambda line:None,stopped=lambda:False,private=False,words=''):
-        self._tell=tell;self._stopped=stopped;self.private=private;self.words=words;self.said='';self.undoable=''
+    def __init__(self,tell=lambda line:None,stopped=lambda:False,private=False,words='',app=None):
+        self._app=app;self._tell=tell;self._stopped=stopped;self.private=private;self.words=words;self.said='';self.undoable=''
     def tell(self,line):
         line=' '.join(str(line).split())[:120]
         if line and line!=self.said:self.said=line;self._tell(line)
+    def app(self,do,**q):
+        """Ask the app itself, for what it owns. Without the app there is no answer."""
+        return self._app(dict(q,do=do)) if self._app else dict(ok=False,said='Open Flick for that.')
     def stopped(self):return self._stopped()
     def check(self):
         if self.stopped():raise Stopped()
@@ -178,10 +181,10 @@ def menu():
 
 class Crew:
     """Runs tools beside the main loop. Reads that arrive together run together."""
-    def __init__(self,post,private=lambda:False):
-        self.post=post;self.private=private;self.ticket=0;self.stop=threading.Event()
+    def __init__(self,post,private=lambda:False,app=None):
+        self.app=app;self.post=post;self.private=private;self.ticket=0;self.stop=threading.Event()
     def job(self,ticket,stop,words):
-        return Job(lambda line:self.post(dict(ticket=ticket,tell=line)),stop.is_set,self.private(),words)
+        return Job(lambda line:self.post(dict(ticket=ticket,tell=line)),stop.is_set,self.private(),words,self.app)
     def alive(self,ticket,jobs,over):
         """Say again what is still going on, so a long job isn't taken for a lost one. Not for ever: a tool can hang."""
         for _ in range(60):
@@ -219,7 +222,7 @@ class Crew:
 def load():
     """Bring in every ability that is installed. One that is missing or broken never stops the others."""
     import importlib
-    for name in ('files','papers','memory','routines','mend','coach','escalate'):
+    for name in ('files','papers','person','memory','routines','mend','coach','escalate'):
         try:importlib.import_module(name)
         except ModuleNotFoundError as gone:
             if gone.name!=name:print(f'{name}: {gone}',file=sys.stderr)

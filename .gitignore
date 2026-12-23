@@ -12,3 +12,4 @@ runtime/transcribe-cpp-sys-*/
 *.m4a
 models.json
 Flick.iconset/
+/Mend

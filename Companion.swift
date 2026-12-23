@@ -251,6 +251,7 @@ extension Agent {
         if Agent.rowCommand(normalized(text)) != nil {draft="";return rowCommand(text)}
         if rememberLocally(text) {draft="";return true}
         let cmd=normalized(text)
+        if !undoable.isEmpty,!busy,["undo","undo it","put it back"].contains(cmd) || Intent.read(cmd) == .undo {draft="";takeBack();return true}
         if ["resume task","resume","continue"].contains(cmd) && paused {
             draft="";resumeWork();return true
         }
@@ -370,6 +371,7 @@ extension Agent {
         case .commit,.resume:
             if mode=="Listen only" {let context=held;held="";mode="Talk";if !context.isEmpty {deliver(context)};return}
         case .undo:
+            if !undoable.isEmpty,!busy {takeBack();return}
             if busy {pauseWork()}
             draft="Review the last action and explain how to reverse it safely. Do not change anything yet.";controller.show();return
         default:break

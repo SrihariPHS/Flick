@@ -176,6 +176,18 @@ def find(job,words='',folder='',kind='',after='',before='',bigger_mb=0,limit=30)
         for path,info in walk(root,job):
             name=plain(os.path.basename(path))
             if all(w in name for w in wanted):take(path,info,2)
+    if wanted and not hits:
+        # Nothing by name, and the index had nothing either. Read what is likely: recent papers, a few hundred at most.
+        import papers
+        likely=sorted(((i.st_mtime,p,i) for p,i in walk(root,job) if papers.readable(p) and fits(os.path.basename(p)) and here(i) and i.st_size<3e7),reverse=True)
+        for scan,rows in ((False,[r for r in likely if kind_of(r[1])!='Pictures'][:400]),(True,[r for r in likely if kind_of(r[1])=='Pictures' or ext(r[1])=='pdf'][:40])):
+            if hits or not rows:continue
+            job.tell(f'Reading inside {plural(len(rows),"file")}')
+            for start in range(0,len(rows),40):
+                job.check();part=rows[start:start+40]
+                for (_,path,info),got in zip(part,papers.read([p for _,p,_ in part],3,scan)):
+                    text=plain(got.get('text',''))
+                    if all(w in text for w in wanted):take(path,info,1)
     if not hits:return f'Nothing found in {nice(root)}'+(f' for “{words}”' if words else '')+'.'
     rows=sorted(hits.items(),key=lambda h:(-h[1][0],-h[1][1].st_mtime))
     job.tell(f'Found {plural(len(rows),"file")}')
@@ -484,7 +496,7 @@ def uncopy(job,copies=(),made=()):
     for d in reversed(list(made)):
         try:os.rmdir(d)
         except OSError:pass
-    return Done(f'Moved {plural(len(left),"copy","copies")} to the Trash.')
+    return Done((f'“{os.path.basename(left[0])}” is' if len(left)==1 else f'The {plural(len(left),"new file")} are' if left else 'They were already gone, so nothing is')+f' in the {bin_name()} now.' if left else 'It was already gone.')
 
 @tool('files.rename','rename files. pattern may use {name} {n} {date}, and the ending is kept. Or replace: "old" with: "new" in names',effect=kit.CHANGE,says='Working out the new names')
 def rename(job,paths=(),pattern='',replace='',with_='',folder='',kind='',start=1,**more):

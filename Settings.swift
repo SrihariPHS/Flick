@@ -5,12 +5,12 @@ import ServiceManagement
 // The small box. It holds preferences and what Flick remembers, never a request.
 
 enum SettingsTab:String,CaseIterable,Identifiable {
-    case general="General",model="Intelligence",voice="Voice",control="Computer use",memory="Memory",activity="Activity",privacy="Privacy",about="About"
+    case general="General",model="Intelligence",voice="Voice",control="Computer use",memory="Memory",routines="Routines",activity="Activity",privacy="Privacy",about="About"
     var id:String {rawValue}
     var symbol:String {
         switch self {
         case .general:"gearshape";case .model:"brain.head.profile";case .voice:"waveform";case .control:"cursorarrow.click.2"
-        case .memory:"bookmark";case .activity:"clock";case .privacy:"hand.raised";case .about:"info.circle"
+        case .memory:"bookmark";case .routines:"repeat";case .activity:"clock";case .privacy:"hand.raised";case .about:"info.circle"
         }
     }
     /// The numbers Nook has always sent for these pages.
@@ -82,6 +82,7 @@ struct SettingsView:View {
         case .voice:CallSettings(a:a)
         case .control:ControlSettings(a:a)
         case .memory:if a.privateMode {hidden} else {MemorySettings(a:a)}
+        case .routines:if a.privateMode {hidden} else {RoutineSettings()}
         case .activity:if a.privateMode {hidden} else {ActivitySettings(a:a)}
         case .privacy:PrivacySettings(a:a)
         case .about:AboutSettings(a:a)
@@ -352,6 +353,8 @@ struct MemorySettings:View {
             }.font(.system(size:12))
             if !note.isEmpty && !durable(note) {Text("Keep notes short, general and free of sensitive details.").font(.system(size:12)).foregroundStyle(.orange)}
             if !a.memoryError.isEmpty {Label(a.memoryError,systemImage:"exclamationmark.triangle").font(.system(size:12)).foregroundStyle(.orange)}
+            Divider().opacity(0.6)
+            DetailSettings()
             Divider().opacity(0.6)
             if a.book.facts.isEmpty {
                 ContentUnavailableView("No saved memories",systemImage:"bookmark",description:Text("Say “remember that…”, or add one above. Flick also learns lasting preferences from corrections."))
