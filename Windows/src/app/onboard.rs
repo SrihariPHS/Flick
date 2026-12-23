@@ -241,6 +241,7 @@ impl App {
 
     pub(super) fn skip_microphone(&mut self) {
         log("the microphone can wait");
+        self.close_settings();
         self.unpin();
         if std::mem::take(&mut self.first_run.guide.call) {
             return self.hide_prefs();
@@ -333,12 +334,7 @@ impl App {
 
     fn microphone_on(&mut self) {
         log("the microphone is on");
-        let g = &self.first_run.guide;
-        if let Some(pane) = g.pane.filter(|_| g.ours) {
-            unsafe {
-                let _ = PostMessageW(Some(pane), WM_CLOSE, WPARAM(0), LPARAM(0));
-            }
-        }
+        self.close_settings();
         self.unpin();
         self.settings.typing_only = false;
         self.settings.save();
@@ -350,6 +346,16 @@ impl App {
         self.staged();
         self.to_middle();
         crate::desktop::bring(self.prefs.hwnd);
+    }
+
+    /// Settings was opened for this, so it is put away after it.
+    fn close_settings(&self) {
+        let g = &self.first_run.guide;
+        if let Some(pane) = g.pane.filter(|_| g.ours) {
+            unsafe {
+                let _ = PostMessageW(Some(pane), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
     }
 
     /// Keeps the window in front of the others. Asked for without letting go first, Windows can leave it where it was.
