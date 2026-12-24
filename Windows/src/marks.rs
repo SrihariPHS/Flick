@@ -577,10 +577,13 @@ impl Eyes {
     unsafe fn shows(&self, e: &IUIAutomationElement, x: f32, y: f32) -> bool {
         let Ok(at) = self.a.ElementFromPoint(POINT { x: x as i32, y: y as i32 }) else { return true };
         if at.CurrentProcessId().is_ok_and(|p| p as u32 == std::process::id()) { return true; }
+        // An older control answers now as itself and now through Windows, which are two names for one thing. Its own
+        // window stays the same.
+        let own = e.CurrentNativeWindowHandle().unwrap_or_default();
         let mut next = Some(at);
         for _ in 0..12 {
             let Some(n) = next else { return false };
-            if self.a.CompareElements(&n, e).is_ok_and(|b| b.as_bool()) { return true; }
+            if self.a.CompareElements(&n, e).is_ok_and(|b| b.as_bool()) || !own.is_invalid() && n.CurrentNativeWindowHandle().is_ok_and(|h| h == own) { return true; }
             next = self.walk.GetParentElement(&n).ok();
         }
         false
