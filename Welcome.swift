@@ -1,177 +1,524 @@
+import Combine
 import SwiftUI
 import AppKit
 import AVFoundation
 
-/// First run. A small practice Mac shows what Flick does, then three short choices.
+// First run. One thing on each screen, and one button. What is already done is passed over, and Flick notices by itself
+// when something has been allowed or signed in to. Closing it halfway loses nothing: it opens again where it was left.
+
+enum Stop:Int,CaseIterable {
+    case hello,control,microphone,account,ready
+    /// The first stop from here that is neither done nor skipped.
+    static func next(after stop:Stop,met:Set<Stop>,skipped:Set<Stop>)->Stop {
+        allCases.first{$0.rawValue>stop.rawValue && !met.contains($0) && !skipped.contains($0)} ?? .ready
+    }
+    static func back(from stop:Stop,met:Set<Stop>)->Stop {
+        allCases.last{$0.rawValue<stop.rawValue && !met.contains($0)} ?? .hello
+    }
+}
+
+final class Setup:ObservableObject {
+    static let shared=Setup()
+    let account=Account(),supplies=Supplies.shared
+    @Published private(set) var stop=Stop.hello
+    /// Allowed or signed in a moment ago, and about to carry on.
+    @Published private(set) var passed=false
+    /// System Settings is on its way, or was closed before Flick was allowed.
+    @Published private(set) var opening=false
+    @Published private(set) var left=false
+    @Published private(set) var control=AXIsProcessTrusted()
+    @Published private(set) var mic=AVCaptureDevice.authorizationStatus(for:.audio)
+    /// macOS is asking about the microphone.
+    @Published private(set) var asking=false
+    @Published var claude=false
+    private var skipped=Set<Stop>(),bag=Set<AnyCancellable>(),timer:Timer?,replaced=false
+    var leave:()->Void={},comeBack:()->Void={}
+    /// What the window last drew.
+    private var drawn=""
+
+    private init(){
+        for change in [account.objectWillChange,supplies.objectWillChange] {
+            change.sink{[weak self] _ in DispatchQueue.main.async {self?.objectWillChange.send();self?.look()}}.store(in:&bag)
+        }
+    }
+    var met:Set<Stop> {
+        var out=Set<Stop>()
+        if control {out.insert(.control)}
+        if mic == .authorized {out.insert(.microphone)}
+        if claude ? Codex.find() != nil:account.state == .signedIn {out.insert(.account)}
+        return out
+    }
+    /// What was passed over and is still missing.
+    var missing:[Stop] {[.control,.microphone,.account].filter{!met.contains($0)}}
+
+    func open(claude:Bool,at wanted:Stop?=nil){
+        self.claude=claude;passed=false;opening=false;left=false;replaced=false
+        refresh()
+        skipped=Set((defaults.array(forKey:"setupSkipped") as? [Int] ?? []).compactMap(Stop.init))
+        supplies.getHelper();supplies.getSpeech()
+        if Codex.find() != nil {account.check()}
+        let begun=defaults.bool(forKey:"setupBegun") && !defaults.bool(forKey:"welcomed")
+        stop=wanted ?? (begun ? Stop.next(after:.hello,met:met,skipped:skipped):.hello)
+        timer?.invalidate()
+        timer=Timer.scheduledTimer(withTimeInterval:0.5,repeats:true){[weak self] _ in self?.look()}
+    }
+    private func refresh(){
+        let now=AXIsProcessTrusted(),sound=AVCaptureDevice.authorizationStatus(for:.audio)
+        if now != control {control=now}
+        if sound != mic {mic=sound}
+        if now {defaults.set(true,forKey:"hadControl")}
+    }
+    func close(){timer?.invalidate();timer=nil;account.stop();if !PermissionBar.shared.active {return};PermissionBar.shared.cancel();opening=false}
+    /// Over for good. It opens by itself no more.
+    func finish(){defaults.set(true,forKey:"welcomed");defaults.removeObject(forKey:"setupSkipped");defaults.removeObject(forKey:"setupBegun")}
+
+    /// What the guide knows, for `test/mac` to compare with what is on the screen. Nothing is written otherwise.
+    private static let notes=ProcessInfo.processInfo.environment["FLICK_SETUP_NOTES"]
+    private var noted=""
+    var seen:()->Bool={true}
+    private func note(_ from:String){
+        guard let path=Self.notes else{return}
+        let now="\(stop) \(account.state) passed \(passed) met \(met.map{"\($0)"}.sorted()) helper \(supplies.helper) bar \(PermissionBar.shared.active) active \(NSApp.isActive) seen \(seen()) drawn \(drawn)"
+        guard now != noted else{return}
+        noted=now
+        if let f=FileHandle(forWritingAtPath:path) ?? {FileManager.default.createFile(atPath:path,contents:nil);return FileHandle(forWritingAtPath:path)}() {
+            f.seekToEndOfFile();f.write(Data("\(Date().timeIntervalSince1970) \(from): \(now)\n".utf8));try? f.close()
+        }
+    }
+    private var now:String {"\(stop) \(passed) \(account.state) \(opening) \(left) \(control) \(mic.rawValue) \(asking) \(claude)"}
+    func drew(){drawn=now}
+    /// The window shows where the guide is.
+    var shown:Bool {drawn==now}
+    private func look(){
+        note("look")
+        guard timer != nil else{return}
+        refresh()
+        if account.state == .unknown || account.state == .broken,case .done=supplies.helper {
+            if account.state == .unknown {account.check()}
+            // The Codex that was on this Mac doesn't work here. Flick's own copy does.
+            else if !replaced,!Codex.supply.ready {replaced=true;supplies.replaceHelper()}
+        }
+        // The bar says so itself, then this comes back.
+        guard met.contains(stop),!passed,!PermissionBar.shared.active else{return}
+        advance(after:0.9)
+    }
+    private func advance(after delay:Double){
+        let from=stop
+        passed=true
+        if from == .account {Model.refreshStandard();comeBack()}
+        note("passed")
+        DispatchQueue.main.asyncAfter(deadline:.now()+delay){[self] in if stop==from,passed {go(Stop.next(after:from,met:met,skipped:skipped))}}
+    }
+    func go(_ to:Stop){
+        let still=NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        // All in one change. With the step on its own after the others, SwiftUI drew the old step without its tick and never the
+        // new one: someone who had just signed in was left looking at “Almost ready…”.
+        withAnimation(still ? .easeOut(duration:0.15):.spring(duration:0.42,bounce:0.1)){passed=false;left=false;opening=false;stop=to}
+        note("go")
+    }
+    func begin(){defaults.set(true,forKey:"setupBegun");skipped=[];defaults.removeObject(forKey:"setupSkipped");go(Stop.next(after:.hello,met:met,skipped:[]))}
+    func skip(){
+        skipped.insert(stop);defaults.set(skipped.map(\.rawValue),forKey:"setupSkipped")
+        PermissionBar.shared.cancel()
+        go(Stop.next(after:stop,met:met,skipped:skipped))
+    }
+    func back(){PermissionBar.shared.cancel();go(Stop.back(from:stop,met:met))}
+    /// Something passed over, wanted after all.
+    func fix(_ stop:Stop){skipped.remove(stop);go(stop)}
+
+    func allow(_ permission:Permission,from:CGRect?){
+        opening=true;left=false
+        PermissionBar.shared.ask(permission,from:from,arrived:{[self] in leave()},ended:{[self] end in
+            opening=false;left=end == .closed
+            refresh()
+            comeBack()
+            if end == .given {go(Stop.next(after:stop,met:met,skipped:skipped))}
+        })
+    }
+    func hear(from:CGRect?){
+        guard mic == .notDetermined else {allow(.microphone,from:from);return}
+        guard !asking else{return}
+        asking=true
+        AVCaptureDevice.requestAccess(for:.audio){_ in DispatchQueue.main.async {self.asking=false;self.look()}}
+    }
+    func signIn(){
+        switch supplies.helper {
+        case .failed:replaced=false;supplies.getHelper()
+        case .getting:break
+        default:if account.state == .broken {supplies.replaceHelper()} else {account.signIn()}
+        }
+    }
+}
+
+#if SETUP_TEST
+extension Setup {
+    /// Shows a step as it would look then, for pictures.
+    struct Pretend {
+        var stop:Stop,helper=Fetch.idle,account=Account.State.unknown,control=false,mic=AVAuthorizationStatus.notDetermined,speech=Fetch.idle,left=false,passed=false
+    }
+    func pretend(_ p:Pretend){
+        stop=p.stop;control=p.control;mic=p.mic;left=p.left;passed=p.passed
+        supplies.pretend(p.helper,p.speech);account.pretend(p.account)
+    }
+    /// Waiting at the sign-in step, with everything there that it needs.
+    func atSignIn(){
+        pretend(.init(stop:.account,helper:.done,speech:.done));account.check()
+        timer=Timer.scheduledTimer(withTimeInterval:0.5,repeats:true){[weak self] _ in self?.look()}
+    }
+}
+#endif
+
 struct Welcome:View {
     @ObservedObject var a:Agent
+    @ObservedObject var s=Setup.shared
     @Environment(\.accessibilityReduceMotion) var reduce
-    @State var step=0
-    @StateObject var micPermission=MicrophonePermission()
-    @State var access=AXIsProcessTrusted()
-    @State var mic=AVCaptureDevice.authorizationStatus(for:.audio)
-    @AppStorage("allowComputerUseApps") var allowApps=false
-    let titles=["Say it. Flick does it.","Connect Flick to your Mac","Set up for where you talk"]
-    let notes=["Flick turns what you say into clicks and typing. Try it on this practice Mac. Nothing on your real one is touched.",
-               "Approve two things, then pick the model. Flick uses your own sign-in and allowance.",
-               "Sound never leaves this Mac. Your words, and what is in the window Flick is using, go to the model you chose."]
+    @State private var button=CGRect.zero
+    static let size=CGSize(width:720,height:540)
     var body:some View {
+        let _=s.drew()
         VStack(alignment:.leading,spacing:0){
             VStack(alignment:.leading,spacing:7){
-                Text(titles[step]).font(.system(size:29,weight:.semibold)).tracking(-0.5).accessibilityAddTraits(.isHeader)
-                Text(notes[step]).font(.system(size:15)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-            }.id(step).transition(.opacity)
+                Text(title).font(.system(size:29,weight:.semibold)).tracking(-0.5).accessibilityAddTraits(.isHeader)
+                Text(note).font(.system(size:15)).foregroundStyle(.secondary).lineLimit(2,reservesSpace:true)
+            }.id(s.stop).transition(.opacity)
             Group {
-                switch step {
-                case 0:Practice()
-                case 1:VStack(alignment:.leading,spacing:20){permissions;thinking}
-                default:calls
+                switch s.stop {
+                case .hello:Practice()
+                case .control:Stage {ListDrawing()}
+                case .microphone:hearing
+                case .account:Stage {SignInStage(s:s,trouble:trouble)}
+                case .ready:ready
                 }
             }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top).padding(.top,22)
+            .transition(reduce ? .opacity:.asymmetric(insertion:.offset(x:28).combined(with:.opacity),removal:.opacity))
             HStack(spacing:12){
-                Trail(step:step,count:titles.count)
+                Trail(step:s.stop.rawValue,count:Stop.allCases.count)
                 Spacer()
-                if step>0 {Button("Back"){go(step-1)}.controlSize(.large)}
-                if step<titles.count-1 {
-                    Button(step==1 && !(access && mic == .authorized) ? "Do this later":"Continue"){go(step+1)}
-                        .keyboardShortcut(.defaultAction).controlSize(.large).buttonStyle(.borderedProminent)
-                } else {
-                    Button("Finish"){controller.closeWelcome();controller.show()}.controlSize(.large)
-                    Button {controller.closeWelcome();controller.talk()} label:{Label("Start a call",systemImage:"mic.fill")}
-                        .keyboardShortcut(.defaultAction).controlSize(.large).buttonStyle(.borderedProminent).disabled(!a.ready)
-                }
-            }
+                buttons
+            }.frame(height:32)
         }
         .padding(.horizontal,34).padding(.top,16).padding(.bottom,26)
-        .frame(width:720,height:540)
-        .task {
-            // Approval happens in System Settings, so watch for it here.
-            while !Task.isCancelled {
-                try? await Task.sleep(for:.seconds(0.8))
-                let prior=access && mic == .authorized
-                access=AXIsProcessTrusted();micPermission.refresh();mic=micPermission.status
-                if step==1 && !prior && access && mic == .authorized {
-                    if await PermissionAdvance.afterDelay(from:1,delay:{try await Task.sleep(for:.milliseconds(400))},current:{step}) {go(2)}
+        .frame(width:Self.size.width,height:Self.size.height)
+        .background{WindowSpot{button=$0}.frame(width:0,height:0)}
+    }
+    private var title:String {
+        switch s.stop {
+        case .hello:"Say it. Flick does it."
+        case .control:"Let Flick use your Mac"
+        case .microphone:"Let Flick hear you"
+        case .account:s.claude ? "Getting Flick ready":"Sign in with ChatGPT"
+        case .ready:s.missing.isEmpty ? "You’re ready. Try one.":"Try one"
+        }
+    }
+    private var note:String {
+        switch s.stop {
+        case .hello:"Flick turns what you say into clicks and typing. Try it on this practice Mac. Nothing on your real one is touched."
+        case .control:
+            s.left ? "Flick isn’t allowed yet. Open System Settings again, then drag the Flick icon into the list."
+                : "It clicks and types for you, so macOS asks you to allow it. System Settings opens, and you drag the Flick icon into the list."
+        case .microphone:
+            s.mic == .notDetermined ? "For talking hands-free. What you say is turned into words on this Mac, and the sound never leaves it."
+                : "The microphone is off for Flick. Open System Settings and click the switch beside Flick."
+        case .account:s.claude ? "Flick will use the Claude you are signed in to on this Mac.":"Flick thinks with your ChatGPT account. You sign in on OpenAI’s own page, and Flick never sees your password."
+        case .ready:"Pick one and watch Flick do it. It asks before it uses an app, and before it sends or deletes anything."
+        }
+    }
+    @ViewBuilder private var buttons:some View {
+        if s.passed {
+            Label(s.stop == .account ? "Signed in":"Allowed",systemImage:"checkmark.circle.fill").font(.system(size:15,weight:.medium)).foregroundStyle(.green)
+                .transition(reduce ? .opacity:.scale(scale:0.8).combined(with:.opacity))
+        } else {
+            switch s.stop {
+            case .hello:main("Set up Flick"){s.begin()}
+            case .control:
+                quiet;main(s.opening ? "Opening System Settings…":"Open System Settings",busy:s.opening){s.allow(.control,from:button)}
+            case .microphone:
+                quiet
+                main(s.opening ? "Opening System Settings…":s.asking ? "Waiting for your answer…":s.mic == .notDetermined ? "Allow the microphone":"Open System Settings",busy:s.opening || s.asking){s.hear(from:button)}
+            case .account:
+                quiet
+                switch s.account.state {
+                case _ where s.supplies.helper.busy:main("Getting ready…",busy:true){}
+                case _ where trouble != nil:main("Try again"){s.signIn()}
+                case .waiting:Button("Open the page again"){s.signIn()}.controlSize(.large)
+                case .opening,.unknown:main(s.account.state == .opening ? "Opening the page…":"Almost ready…",busy:true){}
+                default:main("Sign in with ChatGPT"){s.signIn()}
                 }
+            case .ready:
+                if !s.missing.isEmpty {Button("Back"){s.back()}.controlSize(.large)}
+                main("Just open Flick"){end{controller.show()}}
             }
         }
     }
-    func go(_ to:Int){withAnimation(reduce ? nil:.spring(duration:0.36,bounce:0.12)){step=to}}
-
-    var permissions:some View {
-        VStack(spacing:0){
-            need("cursorarrow.click.2",ControlPermission.name(),"Allow Flick to read and use controls. Drag the app icon into Settings if it’s missing.",access){
-                NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
-            }
-            Divider().padding(.leading,62)
-            need("mic","Microphone","For calls. Your voice is turned into text on this Mac.",mic == .authorized){
-                Task {await micPermission.resolve {Agent.openMicrophoneSettings()}}
-            }
-        }.background(.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:16,style:.continuous))
+    private var quiet:some View {
+        Group {
+            Button("Back"){s.back()}
+            Button(s.stop == .microphone ? "I’ll only type":"Not now"){s.skip()}
+        }.controlSize(.large)
     }
-    func need(_ symbol:String,_ title:String,_ about:String,_ done:Bool,_ ask:@escaping()->Void)->some View {
-        HStack(spacing:16){
-            if symbol=="cursorarrow.click.2" && !done {
-                Image(nsImage:NSWorkspace.shared.icon(forFile:Bundle.main.bundlePath)).resizable().frame(width:32,height:32)
-                    .onDrag {NSItemProvider(object:Bundle.main.bundleURL as NSURL)}.help("Drag Flick into Settings")
-            } else {Image(systemName:symbol).font(.system(size:20)).foregroundStyle(.tint).frame(width:30)}
-            VStack(alignment:.leading,spacing:3){
-                Text(title).font(.system(size:16,weight:.medium))
-                Text(about).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-            }
-            Spacer()
-            if done {
-                Label("Allowed",systemImage:"checkmark.circle.fill").foregroundStyle(.green).transition(.scale(scale:0.8).combined(with:.opacity))
-            } else {Button("Allow…",action:ask).controlSize(.large)}
-        }.padding(16).animation(reduce ? nil:.spring(duration:0.4,bounce:0.3),value:done)
+    private func main(_ words:String,busy:Bool=false,_ act:@escaping()->Void)->some View {
+        Button(action:act){Text(words).contentTransition(.opacity)}.keyboardShortcut(.defaultAction).controlSize(.large).buttonStyle(.borderedProminent).disabled(busy)
     }
+    private var trouble:String? {
+        if case .failed(let why)=s.supplies.helper {return why}
+        return s.account.state == .broken && !s.supplies.helper.busy ? "Something stopped Flick from starting. Trying again usually fixes it.":nil
+    }
+    private func end(_ then:@escaping()->Void){s.finish();controller.closeWelcome();then()}
 
-    var thinking:some View {
-        VStack(alignment:.leading,spacing:16){
-            HStack(spacing:12){
-                choice("Codex","Uses your ChatGPT sign-in.",Welcome.found("codex"),!a.claude){a.claude=false}
-                choice("Claude","Uses your Claude sign-in.",Welcome.found("claude"),a.claude){a.claude=true}
-            }
-            if a.claude {
-                HStack{
-                    Text("Model");Spacer()
-                    Picker("Model",selection:$a.claudeModel){ForEach(Model.claude){Text($0.name).tag($0.id)}}.labelsHidden().pickerStyle(.segmented).fixedSize()
+    private var hearing:some View {
+        VStack(spacing:14){
+            Stage {HearingDrawing()}
+            // Never in the way: talking waits for it, setting up doesn't.
+            Group {
+                switch s.supplies.speech {
+                case .getting(let part,_):
+                    HStack(spacing:10){ProgressView(value:part).frame(width:150);Text("Getting speech ready · \(Int(part*100))%").monospacedDigit()}
+                case .failed:Text("Speech isn’t ready yet. Flick gets it when you first talk to it.")
+                default:Label("Speech is ready on this Mac.",systemImage:"checkmark")
                 }
-                Text(Model.claude.first{$0.id==a.claudeModel}?.about ?? "").foregroundStyle(.secondary)
-            } else {
-                HStack{
-                    Text("Model");Spacer()
-                    Picker("Model",selection:Binding(get:{a.runningModel},set:{a.model=$0})){
-                        if !a.offered.contains(where:{$0.id==a.runningModel}) {Text(a.runningModel.isEmpty ? "Codex default":Model.short(a.runningModel)).tag(a.runningModel)}
-                        ForEach(a.offered){Text($0.name).tag($0.id)}
-                    }.labelsHidden().fixedSize()
-                    Picker("Speed",selection:Binding(get:{a.runningFast},set:{a.fast=$0})){Text("Normal").tag(false);Text("Fast").tag(true)}.labelsHidden().pickerStyle(.segmented).fixedSize()
-                }
-                Text(a.offered.first{$0.id==a.runningModel}?.about ?? "Uses the model set in Codex.").foregroundStyle(.secondary)
-            }
-            if !Welcome.found("codex") {
-                Label("Flick needs the Codex command-line tool installed and signed in, even with Claude.",systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
-            }
+            }.font(.callout).foregroundStyle(.secondary).frame(height:20)
         }
     }
-    /// The same places Flick looks when it starts the model.
-    static func found(_ tool:String)->Bool {
-        [NSHomeDirectory()+"/.local/bin","/opt/homebrew/bin","/usr/local/bin"].contains{FileManager.default.isExecutableFile(atPath:$0+"/"+tool)}
-    }
-    func choice(_ name:String,_ about:String,_ here:Bool,_ on:Bool,_ pick:@escaping()->Void)->some View {
-        Button(action:pick){
-            HStack(alignment:.top){
-                VStack(alignment:.leading,spacing:4){
-                    Text(name).font(.system(size:17,weight:.semibold))
-                    Text(here ? about:"Not installed on this Mac.").foregroundStyle(.secondary)
-                }
-                Spacer()
-                Image(systemName:on ? "checkmark.circle.fill":"circle").font(.system(size:18)).foregroundStyle(on ? AnyShapeStyle(.tint):AnyShapeStyle(.tertiary)).contentTransition(.symbolEffect(.replace))
-            }.padding(16).frame(maxWidth:.infinity)
-            .background(on ? AnyShapeStyle(.tint.opacity(0.12)):AnyShapeStyle(.primary.opacity(0.045)),in:RoundedRectangle(cornerRadius:16,style:.continuous))
-            .overlay{RoundedRectangle(cornerRadius:16,style:.continuous).strokeBorder(.tint.opacity(on ? 0.7:0),lineWidth:1.5)}
-        }.buttonStyle(Tap()).disabled(!here).accessibilityAddTraits(on ? .isSelected:[])
-    }
 
-    var calls:some View {
-        VStack(alignment:.leading,spacing:16){
-            HStack(spacing:10){
-                ForEach(Room.allCases){room in
-                    let on=a.room==room
-                    Button {a.room=room} label:{
-                        VStack(alignment:.leading,spacing:6){
-                            Image(systemName:room.symbol).font(.system(size:18)).foregroundStyle(.tint).frame(height:22)
-                            Text(room.title).font(.system(size:15,weight:.semibold))
-                            Text(room.about).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.leading).lineLimit(3,reservesSpace:true)
-                        }.padding(14).frame(maxWidth:.infinity,alignment:.leading)
-                        .background(on ? AnyShapeStyle(.tint.opacity(0.12)):AnyShapeStyle(.primary.opacity(0.045)),in:RoundedRectangle(cornerRadius:16,style:.continuous))
-                        .overlay{RoundedRectangle(cornerRadius:16,style:.continuous).strokeBorder(.tint.opacity(on ? 0.7:0),lineWidth:1.5)}
-                    }.buttonStyle(Tap()).accessibilityAddTraits(on ? .isSelected:[])
-                }
+    private struct Try:Identifiable {let id:String,symbol:String,words:String}
+    private var tries:[Try] {
+        let met=s.met
+        guard met.contains(.account) else{return [Try(id:"Open Calculator",symbol:"plus.forwardslash.minus",words:"Open Calculator")]}
+        return (met.contains(.control) ? [Try(id:"Open Calculator and work out 18% of 240",symbol:"plus.forwardslash.minus",words:"Open Calculator and work out 18% of 240"),
+                                          Try(id:"What’s on my screen?",symbol:"macwindow",words:"What’s on my screen?")]
+                                       : [Try(id:"Open Calculator",symbol:"plus.forwardslash.minus",words:"Open Calculator"),
+                                          Try(id:"What should I cook tonight with eggs and rice?",symbol:"fork.knife",words:"What should I cook tonight with eggs and rice?")])
+    }
+    private var ready:some View {
+        VStack(spacing:10){
+            ForEach(tries){t in
+                row(t.symbol,t.words){end{controller.show();a.draft=t.id;controller.sendInline()}}
             }
-            VStack(spacing:10){
-                line("Act without asking about each app","Deleting, sending and paying always ask first.",$allowApps)
-                line("Only answer to “Flick”","Good when other people or a TV are talking.",Binding(get:{a.onlyNamed},set:{a.onlyNamed=$0}))
+            if s.met.contains(.microphone),s.met.contains(.account) {row("mic.fill","Talk to me instead"){end{controller.talk()}}}
+            ForEach(s.missing,id:\.self){m in
+                let (symbol,words)=m == .control ? ("cursorarrow.click.2","Let Flick use your Mac"):m == .microphone ? ("mic","Let Flick hear you"):("person.crop.circle","Sign in with ChatGPT")
+                Button {s.fix(m)} label:{
+                    HStack(spacing:14){
+                        Image(systemName:symbol).font(.system(size:16)).foregroundStyle(.secondary).frame(width:26)
+                        Text(words).font(.system(size:15));Spacer();Text("Not done").font(.callout).foregroundStyle(.secondary)
+                        Image(systemName:"chevron.right").font(.system(size:11,weight:.semibold)).foregroundStyle(.tertiary)
+                    }.padding(.horizontal,16).frame(height:44).overlay{RoundedRectangle(cornerRadius:14,style:.continuous).strokeBorder(.primary.opacity(0.14))}
+                }.buttonStyle(Tap())
             }
+            Spacer(minLength:0)
             HStack(spacing:18){
+                key("⌘ →","Type to Flick")
                 key("⌘ .","Start or end a call")
-                key("⌘ →","Type instead")
-                key("“mute”  “unmute”","Hands free")
-            }.frame(maxWidth:.infinity)
+                key("esc","Put it away")
+            }.frame(maxWidth:.infinity).padding(.bottom,20)
         }
     }
-    func line(_ title:String,_ about:String,_ value:Binding<Bool>)->some View {
-        HStack{
-            VStack(alignment:.leading,spacing:2){Text(title).fontWeight(.medium);Text(about).font(.callout).foregroundStyle(.secondary)}
-            Spacer();Toggle(title,isOn:value).labelsHidden().toggleStyle(.switch)
-        }
+    private func row(_ symbol:String,_ words:String,_ act:@escaping()->Void)->some View {
+        Button(action:act){
+            HStack(spacing:14){
+                Image(systemName:symbol).font(.system(size:18,weight:.medium)).foregroundStyle(.tint).frame(width:26)
+                Text(words).font(.system(size:16,weight:.medium));Spacer()
+                Image(systemName:"chevron.right").font(.system(size:12,weight:.semibold)).foregroundStyle(.tertiary)
+            }.padding(.horizontal,16).frame(height:54).background(.primary.opacity(0.05),in:RoundedRectangle(cornerRadius:16,style:.continuous))
+        }.buttonStyle(Tap())
     }
-    func key(_ keys:String,_ about:String)->some View {
+    private func key(_ keys:String,_ about:String)->some View {
         HStack(spacing:8){
             Text(keys).font(.system(size:13,weight:.medium)).padding(.horizontal,9).padding(.vertical,5).background(.primary.opacity(0.08),in:RoundedRectangle(cornerRadius:7,style:.continuous))
             Text(about).font(.callout).foregroundStyle(.secondary)
         }.fixedSize()
     }
+}
+
+/// The backdrop every step is shown on, the same as the practice Mac.
+struct Stage<Content:View>:View {
+    @ViewBuilder var content:Content
+    var body:some View {
+        ZStack{content}.frame(width:652,height:284)
+            .background{LinearGradient(colors:[Color.accentColor.opacity(0.32),Color.mint.opacity(0.22)],startPoint:.topLeading,endPoint:.bottomTrailing)}
+            .clipShape(RoundedRectangle(cornerRadius:18,style:.continuous))
+            .overlay{RoundedRectangle(cornerRadius:18,style:.continuous).strokeBorder(.primary.opacity(0.09))}
+    }
+}
+/// A window on that backdrop.
+struct Paper<Content:View>:View {
+    var width:CGFloat,height:CGFloat
+    @ViewBuilder var content:Content
+    var body:some View {
+        content.frame(width:width,height:height,alignment:.topLeading).background(Color(nsColor:.windowBackgroundColor),in:RoundedRectangle(cornerRadius:12,style:.continuous))
+            .clipShape(RoundedRectangle(cornerRadius:12,style:.continuous))
+            .overlay{RoundedRectangle(cornerRadius:12,style:.continuous).strokeBorder(.primary.opacity(0.12))}
+            .shadow(color:.black.opacity(0.18),radius:14,y:7)
+    }
+}
+
+/// What is about to happen in System Settings: the icon goes from the bar into the list, and its switch comes on.
+struct ListDrawing:View {
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @State private var phase=0
+    private var art:Image {Image(nsImage:NSWorkspace.shared.icon(forFile:Bundle.main.bundlePath))}
+    private var shown:Int {reduce ? 3:phase}
+    var body:some View {
+        ZStack(alignment:.topLeading){
+            Paper(width:410,height:178){
+                HStack(spacing:0){
+                    VStack(alignment:.leading,spacing:11){
+                        HStack(spacing:5){ForEach([Color.red,.yellow,.green],id:\.self){Circle().fill($0.opacity(0.8)).frame(width:8,height:8)}}.padding(.bottom,5)
+                        ForEach([62.0,78,54,70],id:\.self){Capsule().fill(.primary.opacity(0.12)).frame(width:$0,height:7)}
+                        Spacer(minLength:0)
+                    }.padding(11).frame(width:120,alignment:.leading).background(.primary.opacity(0.035))
+                    Divider()
+                    VStack(alignment:.leading,spacing:0){
+                        Text(ControlPermission.name()).font(.system(size:13,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.8).padding(.bottom,9)
+                        VStack(spacing:0){
+                            other(84);Divider().padding(.leading,38);other(112)
+                            if shown>=2 {
+                                Divider().padding(.leading,38)
+                                HStack(spacing:9){
+                                    art.resizable().frame(width:22,height:22)
+                                    Text("Flick").font(.system(size:13,weight:.medium));Spacer()
+                                    Switch(on:shown>=3)
+                                }.padding(.horizontal,9).frame(height:34).transition(.opacity)
+                            }
+                        }.background(.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:9,style:.continuous))
+                    }.padding(13).frame(maxWidth:.infinity,alignment:.leading)
+                }
+            }.offset(x:121,y:18)
+            // The bar, as it will look.
+            HStack(spacing:10){
+                ZStack{
+                    art.resizable().frame(width:34,height:34).opacity(shown==1 ? 0.35:1)
+                }
+                VStack(alignment:.leading,spacing:4){
+                    Text("Drag Flick into the list").font(.system(size:12.5,weight:.semibold))
+                    Capsule().fill(.primary.opacity(0.14)).frame(width:118,height:6)
+                }
+                Spacer(minLength:0)
+            }.padding(.horizontal,12).frame(width:240,height:50).background(Color(nsColor:.windowBackgroundColor).opacity(0.94),in:RoundedRectangle(cornerRadius:16,style:.continuous))
+            .shadow(color:.black.opacity(0.14),radius:8,y:4).offset(x:266,y:216)
+            if !reduce,phase<=1 {
+                ZStack(alignment:.bottomTrailing){
+                    art.resizable().frame(width:34,height:34)
+                    Image(systemName:"cursorarrow").font(.system(size:17,weight:.semibold)).foregroundStyle(.black,.white).shadow(color:.white,radius:0.6).shadow(color:.black.opacity(0.4),radius:1,y:1).offset(x:9,y:9)
+                }.offset(x:phase==1 ? 296:278,y:phase==1 ? 142:224).opacity(phase==1 ? 1:0.001)
+            }
+        }
+        .frame(width:652,height:284,alignment:.topLeading)
+        .task {
+            guard !reduce else{return}
+            while !Task.isCancelled {
+                phase=0;try? await Task.sleep(for:.seconds(0.9))
+                withAnimation(.spring(duration:0.95,bounce:0.08)){phase=1};try? await Task.sleep(for:.seconds(1.05))
+                withAnimation(.spring(duration:0.35,bounce:0.2)){phase=2};try? await Task.sleep(for:.seconds(0.45))
+                withAnimation(.spring(duration:0.3,bounce:0.25)){phase=3};try? await Task.sleep(for:.seconds(2.6))
+            }
+        }
+        .accessibilityElement(children:.ignore).accessibilityLabel("The Flick icon is dragged from a bar into the list in System Settings, and its switch turns on.")
+    }
+    private func other(_ width:CGFloat)->some View {
+        HStack(spacing:9){
+            RoundedRectangle(cornerRadius:5.5,style:.continuous).fill(.primary.opacity(0.13)).frame(width:22,height:22)
+            Capsule().fill(.primary.opacity(0.14)).frame(width:width,height:7);Spacer();Switch(on:false)
+        }.padding(.horizontal,9).frame(height:34)
+    }
+    struct Switch:View {
+        let on:Bool
+        var body:some View {
+            Capsule().fill(on ? AnyShapeStyle(.tint):AnyShapeStyle(.primary.opacity(0.17))).frame(width:28,height:16)
+                .overlay(alignment:on ? .trailing:.leading){Circle().fill(.white).padding(2).shadow(color:.black.opacity(0.2),radius:0.5,y:0.5)}
+        }
+    }
+}
+
+/// Speech becoming words.
+struct HearingDrawing:View {
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @State private var words=0
+    @State private var line=0
+    private let lines=["Open my photos","What’s this button for?","Write to Mum that I’m on my way"]
+    var body:some View {
+        VStack(spacing:22){
+            TimelineView(.animation(minimumInterval:1/30,paused:reduce)){t in
+                HStack(spacing:5){
+                    ForEach(0..<17,id:\.self){i in Capsule().fill(.tint).frame(width:6,height:bar(i,t.date.timeIntervalSinceReferenceDate))}
+                }.frame(height:82)
+            }
+            HStack(spacing:9){
+                Image(systemName:"waveform").foregroundStyle(.mint).frame(width:20)
+                Text(reduce ? lines[0]:lines[line].split(separator:" ").prefix(max(1,words)).joined(separator:" ")).font(.system(size:14,weight:.medium)).contentTransition(.identity)
+            }.padding(.horizontal,16).frame(height:38).background(Color(white:0.13),in:Capsule()).foregroundStyle(.white)
+        }
+        .task {
+            guard !reduce else{return}
+            while !Task.isCancelled {
+                for n in lines.indices {
+                    line=n;words=1
+                    for w in 1...lines[n].split(separator:" ").count {words=w;try? await Task.sleep(for:.milliseconds(230))}
+                    try? await Task.sleep(for:.seconds(1.7));if Task.isCancelled {return}
+                }
+            }
+        }
+        .accessibilityElement(children:.ignore).accessibilityLabel("Speech turning into words")
+    }
+    private func bar(_ i:Int,_ time:Double)->CGFloat {
+        let n=Double(i),far=1-abs(n-8)/9.5
+        let wave:Double=reduce ? 0.62:0.5+0.5*sin(time*5.2+n*0.85)*cos(time*2.1+n*0.4)
+        return 10+66*far*wave
+    }
+}
+
+/// Everything the sign-in step can be doing.
+struct SignInStage:View {
+    @ObservedObject var s:Setup
+    let trouble:String?
+    var body:some View {
+        Paper(width:430,height:168){
+            VStack(spacing:12){
+                Image(nsImage:NSWorkspace.shared.icon(forFile:Bundle.main.bundlePath)).resizable().frame(width:54,height:54)
+                    .overlay(alignment:.bottomTrailing){if s.passed {Image(systemName:"checkmark.circle.fill").font(.system(size:21,weight:.semibold)).symbolRenderingMode(.palette).foregroundStyle(Color.white,Color.green)}}
+                if s.passed {say("You’re signed in","")}
+                else if case .getting(let part,let left)=s.supplies.helper {
+                    VStack(spacing:9){
+                        HStack{Text("Getting Flick ready").fontWeight(.semibold);Spacer();Text("\(Int(part*100))%").fontWeight(.semibold).monospacedDigit().foregroundStyle(.tint)}.font(.system(size:14))
+                        ProgressView(value:part).accessibilityLabel("Getting Flick ready")
+                        Text(left).font(.callout).foregroundStyle(.secondary)
+                    }.padding(.horizontal,40)
+                } else if let trouble {say("That didn’t work",trouble)}
+                else {
+                    switch s.account.state {
+                    case .signedOut(let note):say("One sign-in and you’re set",note.isEmpty ? "It opens in your browser. No account yet? You can make one there.":note)
+                    case .waiting:say("Sign in using your browser","Flick carries on by itself when you’re done.")
+                    default:VStack(spacing:9){Text(s.account.state == .opening ? "Opening the page…":"Almost ready…").font(.system(size:15,weight:.semibold));ProgressView().controlSize(.small)}
+                    }
+                    if !s.claude,case .signedOut=s.account.state,Codex.tool("claude") != nil {
+                        Button("Use Claude instead"){controller.a.claude=true;s.claude=true}.buttonStyle(.plain).font(.system(size:12.5,weight:.medium)).foregroundStyle(.tint)
+                    }
+                }
+            }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        }
+    }
+    private func say(_ title:String,_ about:String)->some View {
+        VStack(spacing:4){
+            Text(title).font(.system(size:16,weight:.semibold))
+            if !about.isEmpty {Text(about).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)}
+        }.padding(.horizontal,24)
+    }
+}
+
+/// Where the main button is on the screen: the bar sets off from there.
+private struct WindowSpot:NSViewRepresentable {
+    let found:(CGRect)->Void
+    final class Spot:NSView {
+        var found:(CGRect)->Void={_ in}
+        override func viewDidMoveToWindow(){tell();NotificationCenter.default.addObserver(self,selector:#selector(tell),name:NSWindow.didMoveNotification,object:window)}
+        @objc func tell(){
+            guard let f=window?.frame else{return}
+            DispatchQueue.main.async {self.found(CGRect(x:f.maxX-34-180,y:f.minY+26,width:180,height:32))}
+        }
+        deinit {NotificationCenter.default.removeObserver(self)}
+    }
+    func makeNSView(context:Context)->Spot {let v=Spot();v.found=found;return v}
+    func updateNSView(_ v:Spot,context:Context){}
 }
 
 /// Progress as the path of the pointer. It travels between stops and lands softly.
@@ -320,23 +667,37 @@ struct Practice:View {
 }
 
 extension Controller {
-    @objc func welcomeGuide(){
-        a.offered=Model.offered()
+    @objc func welcomeGuide(){openGuide()}
+    /// Opens where it was left, or at the one thing that is needed.
+    func openGuide(at stop:Stop?=nil){
+        let s=Setup.shared
         if welcome==nil {
-            let w=NSWindow(contentRect:NSRect(x:0,y:0,width:720,height:540),styleMask:[.titled,.closable,.fullSizeContentView],backing:.buffered,defer:false)
+            let w=NSWindow(contentRect:NSRect(origin:.zero,size:Welcome.size),styleMask:[.titled,.closable,.fullSizeContentView],backing:.buffered,defer:false)
             w.title="Welcome to Flick";w.titleVisibility = .hidden;w.titlebarAppearsTransparent=true;w.isMovableByWindowBackground=true
             w.standardWindowButton(.miniaturizeButton)?.isHidden=true;w.standardWindowButton(.zoomButton)?.isHidden=true
             w.isReleasedWhenClosed=false;w.delegate=self
             welcome=w
         }
-        welcome?.contentView=NSHostingView(rootView:Welcome(a:a))
-        welcome?.center();NSApp.activate();welcome?.makeKeyAndOrderFront(nil)
+        guard let w=welcome else{return}
+        s.leave={[weak w] in
+            NSAnimationContext.runAnimationGroup({$0.duration=NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0:0.25;w?.animator().alphaValue=0}){w?.orderOut(nil)}
+        }
+        s.comeBack={[weak w] in
+            guard let w else{return}
+            w.alphaValue=1;NSApp.activate(ignoringOtherApps:true);w.makeKeyAndOrderFront(nil);w.orderFrontRegardless()
+        }
+        s.seen={[weak w] in w?.occlusionState.contains(.visible) == true}
+        s.open(claude:a.claude,at:stop)
+        w.contentView=NSHostingView(rootView:Welcome(a:a))
+        w.alphaValue=1;w.center();s.comeBack()
     }
     func closeWelcome(){welcome?.close()}
     func windowWillClose(_ note:Notification){
         guard note.object as? NSWindow===welcome else{return}
-        defaults.set(true,forKey:"welcomed");welcome?.contentView=nil
+        if Setup.shared.stop == .ready {Setup.shared.finish()}
+        Setup.shared.close();welcome?.contentView=nil
         // The model or sign-in may have changed while the guide was open.
+        a.offered=Model.offered()
         if !a.busy && !a.conversation {a.boot()}
     }
 }

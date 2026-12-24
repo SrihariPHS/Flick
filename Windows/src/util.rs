@@ -99,6 +99,15 @@ pub fn log(line: &str) {
     }
 }
 
+/// Ends Flick at once. The usual way stops every other thread and then takes down windows and drawing that may be waiting
+/// for one of them, so now and then it never finishes. Everything worth keeping is saved by now.
+pub fn leave(code: i32) -> ! {
+    unsafe {
+        let _ = TerminateProcess(GetCurrentProcess(), code as u32);
+    }
+    std::process::exit(code)
+}
+
 /// The SID of the user Flick runs as, for example `S-1-5-21-…-1001`.
 pub fn user_sid() -> Option<String> {
     unsafe { token_sid(GetCurrentProcess()) }

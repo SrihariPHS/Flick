@@ -5,26 +5,41 @@ Acrylic-style backdrop blur. One self-installing exe of a few MB, with no runtim
 
 ## Install
 
-1. Download [Flick for Windows](https://github.com/SrihariPHS/Flick/releases/download/windows-native-7/Flick-Windows-x64.exe).
-2. Open it and choose **Install**. It goes in your own user folder, so it needs no administrator. If Windows says it
-   protected your PC, choose **More info**, then **Run anyway**. The app isn't signed, and Windows warns about every
-   app that isn't.
-3. Flick opens and gets itself ready. Press **Sign in with ChatGPT**, then finish in your browser.
-4. Pick an example and watch Flick do it.
-
-You'll find Flick on your desktop, in the Start menu and in the notification area. It starts when you sign in to Windows,
-and you can turn that off in Settings. To update, open a newer download. Your settings are kept, and so is your
-installed copy if anything goes wrong.
-
-From PowerShell:
+Press **Start**, type `PowerShell`, press Enter, then paste this and press Enter:
 
 ```powershell
-irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-7/Windows/Install.ps1 | iex
+irm https://raw.githubusercontent.com/SrihariPHS/Flick/main/Windows/Install.ps1 | iex
 ```
 
-The script checks the download against the release's SHA-256 before running it, and the installed copy after. To check
-by hand, compare `Get-FileHash .\Flick-Windows-x64.exe` with the `.sha256` file on the release. That shows the file is the
-one on GitHub. It doesn't prove who built it.
+It works in the PowerShell every PC comes with, picks the version for your processor, and needs no administrator. Then:
+
+1. Flick opens and gets itself ready.
+2. Press **Sign in with ChatGPT** and finish in your browser. Flick notices when you're done.
+3. If Windows has the microphone off, press **Open microphone settings**. A bar beside Settings names the switch to turn
+   on. Flick sees it change, closes Settings and carries on. You can choose **Not now, I'll type** instead.
+4. Pick an example and watch Flick do it.
+
+Close it halfway and it carries on from there the next time. You'll find Flick on your desktop, in the Start menu and in the
+notification area. It starts when you sign in to Windows, and you can turn that off in Settings.
+
+**To update,** paste the same line again. Your settings and sign-in are kept, and so is your installed copy if anything goes
+wrong.
+
+### Without PowerShell
+
+Download [Flick for Windows](https://github.com/SrihariPHS/Flick/releases/download/windows-native-7/Flick-Windows-x64.exe), open
+it and choose **Install**. Flick isn't signed with a paid certificate, so Windows may say it protected your PC. Choose
+**More info**, then **Run anyway**. The line above doesn't bring that up.
+
+### If Windows won't open it
+
+Some new Windows 11 PCs have **Smart App Control** on. It only opens apps Microsoft already knows, and there is no way to
+allow a single one, so Flick can't run there while it is on. The line says so and changes nothing.
+
+### What is checked
+
+The line checks the download against the SHA-256 in [latest.txt](../latest.txt) before running it, and the installed copy
+after. That shows the file is the one this project published. It doesn't prove who built it.
 
 ### What setup fetches
 
@@ -59,7 +74,7 @@ Optional on x64. Run this in PowerShell, then open **Settings → Voice → Lear
 and speak for seven seconds. Use **Forget** there to delete your profile.
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-7/Windows/VoicePack.ps1)))
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/SrihariPHS/Flick/main/Windows/VoicePack.ps1)))
 ```
 
 This downloads a pinned sherpa-onnx runtime and CAMPPlus model. The speaker profile
@@ -107,14 +122,14 @@ identity. Choosing online speech still sends call audio to Microsoft for transcr
 ## What Flick can do on your PC
 
 Flick reads windows through UI Automation, types and clicks with ordinary input, and can
-take a screenshot when asked. It asks before it opens or uses an app, and before a step
+take a screenshot when asked. It asks once before it uses an app, and before a step
 that sends, posts, submits, deletes or buys something. It never reads password fields.
 Results say what Flick actually saw change. When it can't confirm something you still get
 its answer, followed by the part it couldn't confirm.
 
 Flick remembers what you allow, so long tasks keep going:
 
-- **Opening or using an app**, and **sending, posting or submitting** in an app: after you
+- **Using an app** is one question, which covers opening it, reading it and working in it. That, and **sending, posting or submitting** in an app: after you
   choose Always allow (or say "allow", or "send it" for a send), Flick does that in that
   app without asking again.
 - **Deleting or buying**: an Allow covers the rest of that task only. The next task asks
@@ -141,7 +156,9 @@ can choose to delete your settings too.
 ## Nook
 
 Flick can show itself in Nook over a named pipe that only
-your own account can open. See [NOOK-LINK.md](NOOK-LINK.md) for the protocol.
+your own account can open. With **Flick** on in Nook, opening Flick brings it out of Nook's
+island and starts Nook if it's closed, so there is only ever one pill. If Nook isn't there or
+doesn't answer, Flick opens as usual. See [NOOK-LINK.md](NOOK-LINK.md) for the protocol.
 
 ## Build
 
@@ -151,5 +168,6 @@ cargo check --target x86_64-pc-windows-msvc  # type-check the Windows code
 ```
 
 Real builds and the end-to-end run happen on GitHub Actions (`.github/workflows/windows.yml`)
-on x64 and arm64 runners. `ci/drive.ps1` installs the exe, drives it with real keyboard and
-mouse input against a fake Codex, takes screenshots in both themes and checks every step.
+on x64 and arm64 PCs. `ci/setup.ps1` pastes the install line into Windows PowerShell 5.1 and PowerShell 7, goes through
+setup with the pointer, the keyboard and what a screen reader uses, updates and uninstalls. `ci/drive.ps1` covers everyday
+use with real keyboard and mouse input against a fake Codex. Both take screenshots in both themes.

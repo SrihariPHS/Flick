@@ -150,7 +150,7 @@ pub fn waiting(p: &Painter, st: &State, th: &Theme, ox: f32, oy: f32, n: u8, tip
     if hover == Some(Act::Turn(n)) {
         p.fill_round(all, h / 2.0, th.text.alpha(if pressed.is_some() { 0.13 } else { 0.07 }));
     }
-    hits.push(Hit { act: Act::Turn(n), r: all, tip: tip.into(), enabled: true });
+    hits.push(Hit { act: Act::Turn(n), r: all, name: String::new(), tip: tip.into(), enabled: true });
     let dots = status(p, st, th, ox + 26.0 * s, cy, quiet, false);
     let r = rect(ox + w - 40.0 * s, cy - 16.0 * s, 32.0 * s, 32.0 * s);
     let (act, tip) = if st.call { (Act::HangUp(n), if st.working() { "End call · the task continues" } else { "End call" }) }
@@ -164,7 +164,7 @@ pub fn waiting(p: &Painter, st: &State, th: &Theme, ox: f32, oy: f32, n: u8, tip
         if over { p.fill_round(r, radius, th.text.alpha(if down { 0.2 } else { 0.12 })); }
         if st.working() { icons::stop(p, cx, cy, 10.0, th.text) } else { p.glyph(G_CLOSE, 11.0, r, th.text) }
     }
-    hits.push(Hit { act, r, tip: tip.into(), enabled: true });
+    hits.push(Hit { act, r, name: String::new(), tip: tip.into(), enabled: true });
     dots
 }
 
@@ -175,7 +175,7 @@ pub fn plus(p: &Painter, th: &Theme, ox: f32, oy: f32, hover: Option<Act>, press
         p.fill_round(r, PLUS * p.s / 2.0, th.text.alpha(if pressed.is_some() { 0.16 } else { 0.1 }));
     }
     p.glyph(G_ADD, 14.0, r, th.text);
-    hits.push(Hit { act: Act::NewFlick, r, tip: "New Flick · Ctrl+T".into(), enabled: true });
+    hits.push(Hit { act: Act::NewFlick, r, name: String::new(), tip: "New Flick · Ctrl+T".into(), enabled: true });
 }
 
 /// Lays out (and with a context, draws) the pill. Returns the shape's size in pixels.
@@ -204,7 +204,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
         if l.focus == Some(act) {
             p.stroke_round(r, radius, if fill.is_some() { th.text } else { th.signal }, 2.0 * s);
         }
-        hits.push(Hit { act, r, tip: tip.into(), enabled });
+        hits.push(Hit { act, r, name: String::new(), tip: tip.into(), enabled });
     };
     let icon = |g: char, size: f32| move |cx: f32, cy: f32, ink: Rgba| p.glyph(g, size, rect(cx - 16.0 * s, cy - 16.0 * s, 32.0 * s, 32.0 * s), ink);
 
@@ -213,7 +213,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
     if header {
         let row = ROW * s;
         let cy = y + row / 2.0;
-        hits.push(Hit { act: if st.access.is_some() { Act::Body } else { Act::Composer }, r: rect(ox, y, w, row), tip: String::new(), enabled: true });
+        hits.push(Hit { act: if st.access.is_some() { Act::Body } else { Act::Composer }, r: rect(ox, y, w, row), name: String::new(), tip: String::new(), enabled: true });
 
         let ix = ox + 26.0 * s;
         field.dots = status(p, st, th, ix, cy, quiet, true);
@@ -302,7 +302,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
         if let Some(t) = p.layout(&a.message, text_font(), TEXT, DWRITE_FONT_WEIGHT_MEDIUM, inner, 0, false) {
             let h = Painter::text_size(&t).1.min(LINE * 6.0 * s);
             clipped(p, rect(ox + 16.0 * s, y + 2.0 * s, inner, h), || p.draw_layout(&t, ox + 16.0 * s, y + 2.0 * s, th.text));
-            hits.push(Hit { act: Act::Body, r: rect(ox, y, w, h + 2.0 * s), tip: if h < Painter::text_size(&t).1 { a.message.clone() } else { String::new() }, enabled: true });
+            hits.push(Hit { act: Act::Body, r: rect(ox, y, w, h + 2.0 * s), name: String::new(), tip: if h < Painter::text_size(&t).1 { a.message.clone() } else { String::new() }, enabled: true });
             y += h + 14.0 * s;
         }
         let always = (a.scope.is_some() || a.lasting) && !st.private;
@@ -331,7 +331,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
             let at = l.reply_scroll.clamp(0.0, content - h);
             let area = rect(ox, y, w, h);
             clipped(p, area, || p.draw_layout(&t, ox + 16.0 * s, y + 2.0 * s - at, th.text));
-            hits.push(Hit { act: Act::Body, r: area, tip: String::new(), enabled: true });
+            hits.push(Hit { act: Act::Body, r: area, name: String::new(), tip: String::new(), enabled: true });
             if content > h + 1.0 {
                 let track = h - 12.0 * s;
                 let thumb = (track * h / content).max(24.0 * s);
@@ -352,7 +352,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
 
     // The grip along the top edge moves the pill. Double-click puts it back.
     p.fill_round(rect(ox + w / 2.0 - 14.0 * s, oy + 3.0 * s, 28.0 * s, 3.0 * s), 1.5 * s, th.text.alpha(if l.hover.is_some() { 0.34 } else { 0.16 }));
-    hits.push(Hit { act: Act::Grip, r: rect(ox + w / 2.0 - 60.0 * s, oy, 120.0 * s, 8.0 * s), tip: "Drag to move · Double-click to reset".into(), enabled: true });
+    hits.push(Hit { act: Act::Grip, r: rect(ox + w / 2.0 - 60.0 * s, oy, 120.0 * s, 8.0 * s), name: String::new(), tip: "Drag to move · Double-click to reset".into(), enabled: true });
     (w, y - oy)
 }
 
@@ -456,8 +456,8 @@ fn typing(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, field: &m
     let ky = y + row_h - 40.0 * s;
     let at = |x: f32| rect(x, ky, 32.0 * s, 32.0 * s);
 
-    hits.push(Hit { act: Act::Composer, r: rect(ox, y, w, row_h), tip: String::new(), enabled: true });
-    hits.push(Hit { act: Act::Field, r: rect(fx - 6.0 * s, y, fw + 12.0 * s, row_h), tip: String::new(), enabled: true });
+    hits.push(Hit { act: Act::Composer, r: rect(ox, y, w, row_h), name: String::new(), tip: String::new(), enabled: true });
+    hits.push(Hit { act: Act::Field, r: rect(fx - 6.0 * s, y, fw + 12.0 * s, row_h), name: String::new(), tip: String::new(), enabled: true });
     key(hits, at(ox + 8.0 * s), Act::Add, "Add text to this request", !st.pending, None, if confirming { th.signal } else { th.text }, &|cx, cy, c| {
         let r = rect(cx - 16.0 * s, cy - 16.0 * s, 32.0 * s, 32.0 * s);
         if !confirming {

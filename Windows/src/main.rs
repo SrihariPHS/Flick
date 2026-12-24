@@ -8,6 +8,8 @@ mod call;
 mod editor;
 mod fake;
 mod files;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod handoff;
 #[cfg(test)]
 mod live;
 mod notes;
@@ -47,6 +49,10 @@ mod helper;
 mod install;
 #[cfg(windows)]
 mod marks;
+#[cfg(windows)]
+mod mic;
+#[cfg(windows)]
+mod reader;
 #[cfg(windows)]
 mod nook;
 #[cfg(windows)]
@@ -112,7 +118,7 @@ fn main() {
     }
     let portable = has("--portable") || std::env::var("FLICK_PORTABLE").is_ok();
     if !portable && !install::is_installed_copy() {
-        std::process::exit(install::install(has("--quiet")));
+        std::process::exit(install::install(has("--quiet"), has("--from-nook")));
     }
     // What Flick opens starts where Flick is. In its own folder, that would keep the folder from being removed.
     if let Some(home) = std::env::var_os("USERPROFILE") {
@@ -122,17 +128,30 @@ fn main() {
     unsafe {
         use windows::core::w;
         use windows::Win32::Foundation::*;
-        use windows::Win32::System::Threading::CreateMutexW;
+        use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
         use windows::Win32::UI::WindowsAndMessaging::*;
         let m = CreateMutexW(None, true, w!("Local\\Flick.SingleInstance.v1"));
-        if m.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS {
-            if let Ok(h) = FindWindowW(w!("Flick.Host"), None) {
-                let _ = PostMessageW(Some(h), app::WM_SHOW_FLICK, WPARAM(0), LPARAM(0));
+        if let (Ok(m), ERROR_ALREADY_EXISTS) = (&m, GetLastError()) {
+            // The other one may still be starting, or on its way out. Once it has left, this one is Flick.
+            let mut mine = false;
+            for _ in 0..50 {
+                if let Ok(h) = FindWindowW(w!("Flick.Host"), None) {
+                    // You opened this one, so the one already here may come forward, or Nook in its place.
+                    let _ = AllowSetForegroundWindow(ASFW_ANY);
+                    let _ = PostMessageW(Some(h), app::WM_SHOW_FLICK, WPARAM(0), LPARAM(0));
+                    return;
+                }
+                mine = matches!(WaitForSingleObject(*m, 100), WAIT_OBJECT_0 | WAIT_ABANDONED);
+                if mine {
+                    break;
+                }
             }
-            return;
+            if !mine {
+                return;
+            }
         }
         std::mem::forget(m);
     }
     util::log(&format!("Flick {} starting", env!("CARGO_PKG_VERSION")));
-    std::process::exit(app::run());
+    util::leave(app::run());
 }

@@ -78,8 +78,9 @@ def run():
     if not isinstance(settings,dict) or not all(isinstance(v,str) and v.strip() and not v.startswith("-") for v in settings.values()):
         raise ValueError("Check Flick models.json. Use non-empty model names.")
     provider={k:settings[k] for k in ("model","serviceTier") if k in settings}
-    if not shutil.which("codex"):raise RuntimeError("Install and sign in to the Codex CLI, then reopen Flick.")
-    cmd=['codex','-c','features.shell_tool=false']
+    own=os.environ.get('FLICK_CODEX') # Flick's own copy, which is only the server
+    if not own and not shutil.which("codex"):raise RuntimeError("Flick isn’t set up yet. Choose Welcome guide in its menu.")
+    cmd=[own or 'codex','-c','features.shell_tool=false']
     for feature in ('apps','plugins','memories','image_generation','unified_exec','multi_agent','goals','model_catalog_in_context','model_catalog_lookup','browser_use','computer_use','hooks'):
         cmd+=['-c','features.'+feature+'=false']
     session=tempfile.TemporaryDirectory(prefix="flick-focus-")
@@ -139,7 +140,7 @@ def run():
         raise RuntimeError("Codex disconnected")
     while True:
         said=tempfile.TemporaryFile('w+')
-        p=subprocess.Popen(cmd+['app-server'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=said,text=True)
+        p=subprocess.Popen(cmd+([] if own else ['app-server']),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=said,text=True)
         try:
             send('initialize',dict(capabilities=dict(experimentalApi=True),clientInfo=dict(name='flick',title='Flick',version='1.0')),1)
             list(events(1));break

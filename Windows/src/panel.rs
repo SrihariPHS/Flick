@@ -50,6 +50,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         hits.push(Hit {
             act: a,
             r: area,
+            name: title.into(),
             tip: if matches!(a, Act::Back | Act::ForgetNote(_)) {
                 title.into()
             } else {

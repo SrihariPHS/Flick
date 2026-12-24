@@ -3,13 +3,17 @@ name: Windows
 on:
   push:
     branches: [main]
-    paths: ['Windows/**', '.github/workflows/windows.yml']
+    paths: ['Windows/**', 'latest.txt', '.github/workflows/windows.yml']
   pull_request:
-    paths: ['Windows/**', '.github/workflows/windows.yml']
+    paths: ['Windows/**', 'latest.txt', '.github/workflows/windows.yml']
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build:
@@ -61,18 +65,6 @@ jobs:
           [System.IO.File]::WriteAllText("$PWD/Flick-Windows-${{ matrix.arch }}.exe.sha256", (Get-FileHash "Flick-Windows-${{ matrix.arch }}.exe" -Algorithm SHA256).Hash.ToLower() + "  Flick-Windows-${{ matrix.arch }}.exe`n")
           Get-Item "Flick-Windows-${{ matrix.arch }}.exe" | Format-List Name, Length
 
-      - name: Run and drive the real app
-        timeout-minutes: 30
-        run: ./ci/drive.ps1 -Exe "Flick-Windows-${{ matrix.arch }}.exe" -Out "shots-${{ matrix.arch }}"
-
-      - name: Screenshots and logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: shots-${{ matrix.arch }}
-          path: Windows/shots-${{ matrix.arch }}
-          if-no-files-found: warn
-
       - name: Exe
         uses: actions/upload-artifact@v4
         with:
@@ -80,3 +72,42 @@ jobs:
           path: |
             Windows/Flick-Windows-${{ matrix.arch }}.exe
             Windows/Flick-Windows-${{ matrix.arch }}.exe.sha256
+
+  use:
+    name: ${{ matrix.what }} (${{ matrix.arch }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+        what: [a new PC, everyday use]
+    runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-latest' }}
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: Windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Flick-Windows-${{ matrix.arch }}
+          path: Windows
+      - name: Install with the line, set up, update and remove
+        if: matrix.what == 'a new PC'
+        timeout-minutes: 20
+        run: ./ci/setup.ps1 -Exe "Flick-Windows-${{ matrix.arch }}.exe" -Out shots -Commit '${{ github.event.pull_request.head.sha || github.sha }}'
+      - name: Run and drive the real app
+        if: matrix.what == 'everyday use'
+        timeout-minutes: 30
+        run: ./ci/drive.ps1 -Exe "Flick-Windows-${{ matrix.arch }}.exe" -Out shots
+      - name: Opened and quit, over and over
+        if: ${{ !cancelled() && matrix.what == 'everyday use' }}
+        timeout-minutes: 6
+        run: ./ci/leave.ps1 -Exe "Flick-Windows-${{ matrix.arch }}.exe"
+      - name: Screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.what == 'a new PC' && 'new-pc' || 'shots' }}-${{ matrix.arch }}
+          path: Windows/shots
+          if-no-files-found: warn

@@ -11,3 +11,4 @@ runtime/transcribe-cpp-sys-*/
 *.wav
 *.m4a
 models.json
+Flick.iconset/

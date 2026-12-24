@@ -1,0 +1,101 @@
+name: Mac
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['Windows/**', '.github/workflows/windows.yml', '**.md']
+  pull_request:
+    paths-ignore: ['Windows/**', '.github/workflows/windows.yml', '**.md']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            runtime/build
+            runtime/transcribe-cpp-sys-0.4.2
+          key: runtime-${{ runner.arch }}-${{ hashFiles('speech-runtime.sh', 'speaker-runtime.sh', 'python-runtime.sh', 'runtime/*.sh') }}
+      # Two versions signed with one key, made here and thrown away with the runner.
+      - name: Build two versions the way a release is built
+        run: |
+          sed '$d' install.sh > "$RUNNER_TEMP/lib.sh"
+          bash -c 'source "$RUNNER_TEMP/lib.sh"; identity "$HOME/.flick/signing"'
+          mkdir -p site/1/v0.9.0 site/2/v0.9.1
+          ./release.sh 0.9.0 --build-only --new-signer
+          mv dist/Flick-Mac-arm64.zip site/1/v0.9.0/; mv dist/latest.txt site/1/
+          ./release.sh 0.9.1 --build-only --new-signer
+          mv dist/Flick-Mac-arm64.zip site/2/v0.9.1/; mv dist/latest.txt site/2/
+          ln -sf v0.9.0/Flick-Mac-arm64.zip site/1/Flick-Mac-arm64.zip
+          swiftc -target arm64-apple-macos26.0 test/mac/Drive.swift -o site/drive
+          cp install.sh test/fake_codex.py test/mac/clean.sh site/
+          cat site/*/latest.txt; tar -cf site.tar site
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: site.tar
+          retention-days: 5
+
+  checks:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            runtime/build
+            runtime/transcribe-cpp-sys-0.4.2
+          key: runtime-${{ runner.arch }}-${{ hashFiles('speech-runtime.sh', 'speaker-runtime.sh', 'python-runtime.sh', 'runtime/*.sh') }}
+      - run: zsh speech-runtime.sh
+      - name: Setting up, installing and the bridge
+        run: |
+          zsh test/setup-test.sh > setup.txt 2>&1 & one=$!
+          bash test/install-test.sh > install.txt 2>&1 & two=$!
+          # Each file on its own, three at a time.
+          ls test/*_test.py | xargs -n1 basename | xargs -P 3 -I{} sh -c 'python3 -W ignore -m unittest discover -s test -p {} > {}.txt 2>&1 || { echo "FAIL {}"; tail -30 {}.txt; exit 1; }' > python.txt & three=$!
+          failed=0; for p in $one $two $three; do wait $p || failed=1; done
+          cat setup.txt install.txt python.txt; exit $failed
+      - name: The app itself
+        run: |
+          zsh test/agent-test.sh > agent.txt 2>&1 & one=$!
+          zsh test/row-test.sh > row.txt 2>&1 & two=$!
+          failed=0; for p in $one $two; do wait $p || failed=1; done
+          tail -40 agent.txt row.txt; exit $failed
+      - name: Pictures of every step
+        run: zsh test/setup-test.sh shots "$PWD/shots"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: steps
+          path: shots
+
+  new-mac:
+    name: a new Mac
+    needs: build
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+      - name: Install, set up, update and remove
+        run: |
+          tar -xf site.tar
+          bash site/clean.sh site shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: new-mac
+          path: shots

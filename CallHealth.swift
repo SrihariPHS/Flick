@@ -27,8 +27,11 @@ extension Agent {
         print("t",Int(Date().timeIntervalSince(roomStart)),final ? "final":"partial",words.count,"matches",expected.filter{words.contains(Substring($0))})
         fflush(stdout)
     }
-    static func openMicrophoneSettings(){
-        NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
+    static func openMicrophoneSettings(){PermissionBar.shared.ask(.microphone)}
+    /// Only on the first call on a new Mac, and only if it comes before the speech model has.
+    static var gettingSpeech:String? {
+        if case .getting(let part,_)=Supplies.shared.speech {return "Getting speech ready · \(Int(part*100))%"}
+        return nil
     }
     func waitForMicrophone(_ id:Int){
         guard conversation else {voiceFailure("Microphone permission is off.");return}

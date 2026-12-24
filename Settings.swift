@@ -125,13 +125,14 @@ struct GeneralSettings:View {
     private let keys=[("Ask Flick, or put it away","⌘ →"),("Start or end a call","⌘ ."),("Stop everything","⌃ ⌥ →"),("Send · new line","↩ · ⇧ ↩"),("Close","esc")]
     var body:some View {
         SettingScroll {
-            SettingSwitch(title:"Open at login",about:trouble,value:Binding(get:{login},set:{on in
+            // Inside Nook, Nook opens it.
+            if !Release.nested(Bundle.main.bundlePath) {SettingSwitch(title:"Open at login",about:trouble,value:Binding(get:{login},set:{on in
                 do {
                     if on {try SMAppService.mainApp.register()} else {try SMAppService.mainApp.unregister()}
                     trouble=""
                 } catch {trouble="macOS didn’t allow that. Add Flick under System Settings, General, Login Items."}
                 login=SMAppService.mainApp.status == .enabled
-            }))
+            }))}
             SettingSwitch(title:"Show Flick in Nook’s notch",about:"Used when Nook is open and you have allowed it.",value:Binding(get:{NotchLink.allowed},set:{a.objectWillChange.send();NotchLink.allowed=$0}))
             SettingRow(title:"Position",about:"Drag the pill anywhere. It remembers its place on each display."){Button("Reset"){controller.placeActivity(reset:true)}}
             Divider()
@@ -200,12 +201,17 @@ struct ControlSettings:View {
     @ObservedObject var a:Agent
     @AppStorage("allowComputerUseApps") private var allowApps=false
     @State private var access=AXIsProcessTrusted()
+    @State private var sees=CGPreflightScreenCaptureAccess()
+    private func allowed(_ on:Bool,_ what:Permission,_ done:@escaping()->Void)->some View {
+        Group {
+            if on {Label("Allowed",systemImage:"checkmark.circle.fill").font(.system(size:13,weight:.medium)).foregroundStyle(.green)}
+            else {Button("Allow…"){PermissionBar.shared.ask(what,ended:{if $0 == .given {done()}})}}
+        }
+    }
     var body:some View {
         SettingScroll {
-            SettingRow(title:"Control of your Mac",about:access ? "Flick can read and use windows.":"Needed to click, type and read windows."){
-                if access {Label("Allowed",systemImage:"checkmark.circle.fill").font(.system(size:13,weight:.medium)).foregroundStyle(.green)}
-                else {Button("Allow…"){NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)}}
-            }
+            SettingRow(title:"Control of your Mac",about:access ? "Flick can read and use windows.":"Needed to click, type and read windows."){allowed(access,.control){access=true}}
+            SettingRow(title:"Seeing your screen",about:sees ? "Flick can take pictures of windows.":"Optional. For drawing, and for apps that can’t be read any other way."){allowed(sees,.screen){sees=true}}
             SettingSwitch(title:"Use all apps without asking",about:"Deleting, paying and sending still ask, unless you chose Always allow for that app.",value:$allowApps)
             SettingRow(title:"Saved approvals",about:"What you chose Always allow for."){
                 Button("Forget all"){defaults.removeObject(forKey:"approvedAppOperations");a.taskApprovals=[];a.objectWillChange.send()}
@@ -237,6 +243,10 @@ struct PrivacySettings:View {
 
 struct AboutSettings:View {
     @ObservedObject var a:Agent
+    @State private var newer:String?
+    @State private var updating=false
+    @State private var trouble=""
+    private let nested=Release.nested(Bundle.main.bundlePath)
     private var built:String {
         guard let url=Bundle.main.executableURL,let date=try? url.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate else{return "Unknown"}
         return date.formatted(date:.abbreviated,time:.shortened)
@@ -247,14 +257,23 @@ struct AboutSettings:View {
                 Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:56,height:56)
                 VStack(alignment:.leading,spacing:3){
                     Text("Flick").font(.system(size:19,weight:.semibold))
-                    Text("Built \(built)").font(.system(size:12)).foregroundStyle(Pill.quiet)
+                    Text((Release.current.isEmpty ? "":"Version \(Release.current) · ")+"Built \(built)").font(.system(size:12)).foregroundStyle(Pill.quiet)
+                }
+            }
+            if let newer {
+                SettingRow(title:"Flick \(newer) is ready",about:trouble.isEmpty ? "Your settings and permissions stay as they are.":trouble){
+                    Button(updating ? "Updating…":"Update"){
+                        do {try Release.install();updating=true;trouble=""} catch {trouble="That didn’t start. Run the install line on GitHub instead."}
+                        // It quits when the new copy is ready. Still here after this long, it isn't coming.
+                        DispatchQueue.main.asyncAfter(deadline:.now()+180){if updating {updating=false;trouble="The update didn’t finish. Your Flick is unchanged. Try again."}}
+                    }.disabled(updating || a.working || a.conversation)
                 }
             }
             SettingRow(title:"Running",about:a.engineName){EmptyView()}
             SettingRow(title:"Microphone and speech",about:"Check your input and the speech model."){Button("Open Voice"){a.settingsTab = .voice}}
             SettingRow(title:"Files",about:"Memory, chat and speech models."){Button("Show in Finder"){NSWorkspace.shared.activateFileViewerSelecting([a.bookPath.deletingLastPathComponent()])}}
-            SettingRow(title:"Source and updates"){Button("Open GitHub"){NSWorkspace.shared.open(URL(string:"https://github.com/SrihariPHS/Flick")!)}}
-        }
+            SettingRow(title:nested ? "Source":"Source and updates",about:nested ? "Nook keeps this Flick up to date.":newer==nil ? "Flick looks for a new version when you open this page.":""){Button("Open GitHub"){NSWorkspace.shared.open(URL(string:"https://github.com/SrihariPHS/Flick")!)}}
+        }.task{newer=await Release.available()}
     }
 }
 
