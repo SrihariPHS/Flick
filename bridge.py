@@ -619,8 +619,13 @@ def run():
     def agreement(args,label):
         # IDs are handed out again once the first of them has gone, so it goes by what the control is called and stands beside.
         at=foreground.pressed(args['steps'][0]) if len(args['steps'])==1 else None
-        return args['app'],label,witness.place(lane.view,at,1) if lane and isinstance(at,str) and live.TARGET.fullmatch(at) else json.dumps(args['steps'],sort_keys=True)
-    def agreed_before(args,label):return agreement(args,label) in request.get('agreed',())
+        if not lane or not isinstance(at,str) or not live.TARGET.fullmatch(at):return args['app'],label,json.dumps(args['steps'],sort_keys=True),True
+        return args['app'],label,witness.place(lane.view,at,1),bool(witness.place(lane.view,at))
+    def agreed_before(args,label):
+        """What they already said yes to in the question that named it. A name nothing else had is enough: what stands beside
+           it changes as the things above it go."""
+        now=agreement(args,label)
+        return next((a for a in request.get('agreed',()) if a[:2]==now[:2] and (a[2]==now[2] or not a[3] and not now[3])),None)
     def live_next():
         """Run the next finished line, or settle the turn once everything has run."""
         nonlocal access,pending_tool,lane,active,follow
@@ -760,7 +765,7 @@ def run():
                 access='live-'+str(next(check_ids));pending_tool=call
                 if confirm and confirm!=person.FILL and not together:
                     # They said yes to this very step a moment ago, in the question that named it.
-                    request['agreed'].remove(agreement(args,confirm));inbox.put(('kit',dict(accessID=access,allow=True)));return
+                    request['agreed'].remove(agreed_before(args,confirm));inbox.put(('kit',dict(accessID=access,allow=True)));return
                 request['agreed']=[agreement(dict(args,steps=[s]),c) for s,c in together[1:]]
                 if confirm:
                     named=[(c,witness.place(lane.view,foreground.pressed(s))) for s,c in together] or [(confirm,'')]

@@ -109,6 +109,11 @@ class Requests(unittest.TestCase):
         end=self.ask('take the done ones off',[dict(do=[('click','e1 Remove Ferns',''),('click','e2 Remove Parcel',''),('done','','Removed both.')])],COMPLETE,controls=self.REMOVES)
         self.assertEqual(self.questions(),['Remove Ferns and Parcel in Planner?']);self.assertEqual(end['outcome'],'verified')
         self.assertEqual(len(self.vetted),1);self.assertEqual(sum(bool(e.get('mutating')) for e in self.seen),2)
+    def test_what_stood_above_it_going_does_not_ask_again(self):
+        above=self.REMOVES.replace("'# window \"Planner\"\\n'+","'# window \"Planner\"\\n'+('' if 'e1' in gone else 'e9 StaticText \"Monday\"\\n')+")
+        self.assertIn('Monday',above)
+        self.ask('take the done ones off',[dict(do=[('click','e1 Remove Ferns',''),('click','e2 Remove Parcel',''),('done','','Removed both.')])],COMPLETE,controls=above)
+        self.assertEqual(self.questions(),['Remove Ferns and Parcel in Planner?'])
     def test_nobody_is_asked_to_agree_to_the_wrong_one(self):
         end=self.ask('take the done ones off',[dict(do=[('click','e1 Remove Ferns',''),('click','e2 Remove Parcel',''),('done','','Removed both.')]),dict(do=[('click','e2 Remove Parcel',''),('done','','Removed Parcel.')])],COMPLETE,controls=self.REMOVES,keep=['Ferns'])
         self.assertEqual(self.questions(),['Remove Parcel in Planner?']);self.assertEqual(sum(bool(e.get('mutating')) for e in self.seen),1);self.assertEqual(end['done'],'Removed Parcel.')
