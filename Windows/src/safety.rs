@@ -4,7 +4,8 @@
 //! or Deny, even when the instruction asked for them and even with automatic access on.
 //! An Allow is remembered for that kind of step in that app (see `memory`): sends, submits
 //! and posts from then on, deletes and payments for the rest of the task. These checks read
-//! visible English labels and common keys, so an unlabelled control can slip past them.
+//! visible labels and common keys, in English and in the languages of `words_abroad.py`, so an
+//! unlabelled control can slip past them.
 //! That limit is stated in the README.
 
 use regex::Regex;
@@ -164,6 +165,34 @@ pub fn unasked(label: &str, words: &str) -> bool {
     ].iter().map(|(says, calls)| (Regex::new(&format!("(?i)^(?:{says})")).unwrap(), Regex::new(&format!(r"(?i)\b(?:{calls})")).unwrap())).collect())
         .iter().any(|(says, calls)| says.is_match(label) && !calls.is_match(words))
 }
+/// What a button does in other languages. The list is words_abroad.py's, so the Mac and Windows read the same one. This regex has
+/// no way to look ahead, so how long a label is and what it is about are asked separately.
+struct Abroad { about: Regex, acts: Regex, acts_run: Regex, sends: Regex, sends_run: Regex }
+fn abroad() -> &'static Abroad {
+    static R: OnceLock<Abroad> = OnceLock::new();
+    R.get_or_init(|| {
+        let list = include_str!("../../words_abroad.py").split("LIST=r\"\"\"").nth(1).and_then(|t| t.split("\"\"\"").next()).expect("the list");
+        let words = |kinds: &[&str]| list.lines().filter_map(|l| l.split_once(": ")).filter(|(k, _)| kinds.contains(k))
+            .flat_map(|(_, w)| w.split(" | ")).map(str::trim).collect::<Vec<_>>().join("|");
+        let whole = |kinds: &[&str]| format!(r"(?:^|\W)(?:{})(?:$|\W)", words(kinds));
+        let new = |p: String| Regex::new(&format!("(?i){p}")).expect("valid pattern");
+        Abroad {
+            about: new(format!("{}|{}", whole(&["not"]), words(&["notrun"]))),
+            acts: new(format!(r"{}|^(?:{})(?:$|\W)", whole(&["does", "posts", "sends"]), words(&["first"]))),
+            acts_run: new(words(&["run", "runposts", "runsends"])),
+            sends: new(whole(&["sends"])),
+            sends_run: new(words(&["runsends"])),
+        }
+    })
+}
+/// A button says it in a few words. A whole sentence, or a list or page about these things, is not doing them.
+fn says_abroad(label: &str, words: &Regex, run: &Regex) -> bool {
+    let long = label.chars().count();
+    !abroad().about.is_match(label) && (long <= 48 && label.split_whitespace().count() <= 5 && words.is_match(label) || long <= 14 && run.is_match(label))
+}
+fn acts_abroad(label: &str) -> bool { says_abroad(label, &abroad().acts, &abroad().acts_run) }
+fn sends_abroad(label: &str) -> bool { says_abroad(label, &abroad().sends, &abroad().sends_run) }
+
 fn reach() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     re(&R, &format!(r"{PREFIX}(?:send|submit|publish|post|reply all|forward|schedule send|tweet|confirm (?:and|&) (?:send|submit|post|publish)|(?:hand|turn) (?:it |this |them )?in)\b"))
@@ -178,7 +207,7 @@ pub fn rewrites(words: &str) -> bool {
 
 /// A label that reaches someone: send, submit, publish, post.
 pub fn reach_label(label: &str) -> bool {
-    reach().is_match(label.trim())
+    reach().is_match(label.trim()) || sends_abroad(label.trim())
 }
 
 /// What an Allow on a consequential step lets Flick remember for this app: the kind of step
@@ -214,7 +243,7 @@ pub fn memory(label: &str, app: &str) -> Option<(String, bool)> {
 }
 
 pub fn risky(label: &str) -> bool {
-    loss().is_match(label.trim()) || reach().is_match(label.trim()) || commits(label.trim())
+    loss().is_match(label.trim()) || reach().is_match(label.trim()) || commits(label.trim()) || acts_abroad(label.trim())
 }
 
 /// "Yes" says nothing by itself. What it agrees to is in the question above it.
@@ -604,7 +633,7 @@ mod tests {
             "Clear browsing data", "Reset this PC", "Reset all settings", "Cancel subscription", "Shut down", "Restart now", "Merge pull request", "Revert changes"] {
             assert!(risky(l), "{l}");
         }
-        for l in ["Sender", "Settings", "Save", "Open", "Deleted items", "Payment methods", "Remover", "Clear", "Reset zoom", "Close", "Quit", "Order history", "Restart", "Merge cells", "Confirm", "Schedule", "Cancel", "Book now", "Checkout"] {
+        for l in ["Sender", "Settings", "Save", "Open", "Deleted items", "Payment methods", "Removal", "Clear", "Reset zoom", "Close", "Quit", "Order history", "Restart", "Merge cells", "Confirm", "Schedule", "Cancel", "Book now", "Checkout"] {
             assert!(!risky(l), "{l}");
         }
     }

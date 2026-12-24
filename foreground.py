@@ -1,5 +1,5 @@
 """Serialize cu MCP actions, checking the actual front window before each step."""
-import cu3, fcntl, json, os, re, subprocess, sys, queue, tempfile, threading, time, witness
+import cu3, fcntl, json, os, re, subprocess, sys, queue, tempfile, threading, time, witness, words_abroad
 from collections import Counter
 
 def guard(app, expected="-"):
@@ -90,7 +90,8 @@ def sending(words):
 
 # "Yes" says nothing by itself. What it agrees to is in the question above it.
 # What the engine behind other windows stops before by itself, whichever way a step gets there.
-STOP=(LOSS.pattern+'|'+REACH.pattern).replace('(?i)','')
+STOP=(LOSS.pattern+'|'+REACH.pattern).replace('(?i)','')+'|'+words_abroad.ACTS
+ABROAD=re.compile('(?i)'+words_abroad.ACTS)
 AGREE=re.compile(r"(?i)^(?:yes|ok|okay|continue|confirm|proceed|replace|overwrite|clear|reset|restart|quit|leave|turn off|disable|sign out|log out|unpair|reload)(?: (?:all|to all|anyway|file|files|it|them|now|page|site))?$")
 REPLACE=re.compile(r"(?i)^(?:replace|overwrite)\b")
 LOSING=re.compile(r'(?i)already exists|\bcan(?:[’\']t|not) be undone|\bcan[’\']t undo|\b(?:replace|overwrite|delete|erase|discard|remove|permanently|empty|lose)\b[^"]*\?|changes you made may not be saved|unsaved changes|\bwill be lost\b|restart your (?:mac|pc|computer)')
@@ -136,7 +137,7 @@ def private_fill(args):
     app=str(args.get('app') or '').casefold()
     return None if (app in person.OPEN if app else person.OPEN) else person.FILL
 def consequential(args,seen,view,utterance="",said=None):
-    def risky(label,pressed=False):return bool(LOSS.search(label.strip()) or REACH.search(label.strip())) or pressed and unasked(label,utterance)
+    def risky(label,pressed=False):return bool(LOSS.search(label.strip()) or REACH.search(label.strip()) or ABROAD.search(label.strip())) or pressed and unasked(label,utterance)
     focus=next((line for line in view.splitlines() if line.startswith('# focus:')),'')
     for step in args.get('steps') or []:
         if not isinstance(step,dict):continue
