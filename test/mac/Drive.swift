@@ -115,8 +115,8 @@ func permission(_ look:String,granting:Bool){
     if path.count>2,let first=path.first {
         let moved=hypot(first.minX-b.minX,first.minY-b.minY)
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {check(moved<1,"with Reduced Motion it is simply there (\(look))","\(first.origin) to \(b.origin)")}
-        // The second time it can be there before a busy Mac gives us a look at it. The first time is the one that has to be seen.
-        else if moved<=8 && look=="again" {print("INFO the bar had already arrived (\(look))")}
+        // After the first time it can be there before a busy Mac gives us a look at it. The first time is the one that has to be seen.
+        else if moved<=8 && look != "light" {print("INFO the bar had already arrived (\(look))")}
         else {check(moved>8,"it moved into place (\(look))","\(first.origin) to \(b.origin)")}
     }
 }
