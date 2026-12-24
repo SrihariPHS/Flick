@@ -71,8 +71,12 @@ func type(_ s:String){for c in s.utf16 {for down in [true,false] {var u=c;let e=
 func key(_ k:CGKeyCode,_ held:CGEventFlags=[]){for down in [true,false] {let e=CGEvent(keyboardEventSource:nil,virtualKey:k,keyDown:down);e?.flags=held;e?.post(tap:.cghidEventTap);usleep(20000)}}
 let env=ProcessInfo.processInfo.environment
 /// macOS takes any administrator. This one was made for the test, so its password is known.
+/// Without a name, it is the one macOS filled in: whoever is signed in, whose password this is.
 func password(){
-    key(48,.maskShift);pause(0.3);key(0,.maskCommand);pause(0.2);type(env["FLICK_ADMIN"] ?? "");key(48);pause(0.3);type(env["FLICK_PASSWORD"] ?? "");pause(0.3);shot("password");key(36)
+    if let name=env["FLICK_ADMIN"],!name.isEmpty,let w=windows(settings).first(where:{$0.rect.width<320 && $0.rect.height>300})?.rect {
+        click(CGPoint(x:w.midX,y:w.minY+224));pause(0.3);key(0,.maskCommand);pause(0.2);type(name);click(CGPoint(x:w.midX,y:w.minY+261));pause(0.3);key(0,.maskCommand);pause(0.2)
+    }
+    type(env["FLICK_PASSWORD"] ?? "");pause(0.3);shot("password");key(36)
 }
 /// Everything small in front, for reading later when something isn't as expected.
 func inFront()->String {
@@ -204,6 +208,13 @@ func step(_ s:String){
         check(press("I can’t drag it"),"there is a way without dragging");pause(3);shot("no-drag");onlyBar("flip")
         check(see("Turn on Flick in the list",3),"it says what is left to do")
         check(wait(6){rows("kTCCServiceAccessibility") != ""},"macOS has put Flick in the list",rows("kTCCServiceAccessibility"))
+        // Its switch, for someone who can't drag.
+        let turn=tree(settings).first{(get($0,kAXRoleAttribute) as? String==kAXCheckBoxRole) && text($0).contains("Flick")}
+        check(turn.map{AXUIElementPerformAction($0,kAXPressAction as CFString) == .success} ?? false,"its switch is there to turn on")
+        if turn==nil {print("INFO switches: \(tree(settings).filter{get($0,kAXRoleAttribute) as? String==kAXCheckBoxRole}.map(text))")}
+        pause(3);if wait(4,{rows("kTCCServiceAccessibility")=="2"}) == false {password()}
+        check(wait(12){rows("kTCCServiceAccessibility")=="2"},"turning it on allows Flick",rows("kTCCServiceAccessibility"));shot("switched-on")
+        check(wait(10){bar()==nil},"and it notices that too")
     case "updated":
         check(wait(15){pid(flick) != nil},"the new Flick is open");pause(3);shot("updated")
         check(find("Let Flick use your Mac")==nil && windows(flick).allSatisfy{!$0.name.contains("Welcome")},"the update keeps its permission, so nothing is asked again")
