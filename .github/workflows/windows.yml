@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: [main, effortless-setup]
+    branches: [main]
     paths: ['Windows/**', 'latest.txt', '.github/workflows/windows.yml']
   pull_request:
     paths: ['Windows/**', 'latest.txt', '.github/workflows/windows.yml']

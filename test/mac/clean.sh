@@ -18,14 +18,19 @@ for s in kTCCServiceAccessibility kTCCServiceScreenCapture kTCCServicePostEvent;
 old=$(echo 'identifier "local.srihari.Flick" and certificate leaf = H"0000000000000000000000000000000000000001"' | csreq -r- -b "$out/old.csreq" && xxd -p "$out/old.csreq" | tr -d '\n'); rm -f "$out/old.csreq"
 allow "$system" kTCCServiceAccessibility local.srihari.Flick 0 "X'$old'"
 sudo pkill -x tccd; sleep 1
-export FLICK_PASSWORD="flick-$RANDOM$RANDOM"
-sudo dscl . -passwd "/Users/$USER" "$FLICK_PASSWORD" || true
+# Someone who may change settings here, with a password this knows.
+export FLICK_ADMIN=flickadmin FLICK_PASSWORD="flick-$RANDOM$RANDOM"
+sudo sysadminctl -addUser "$FLICK_ADMIN" -fullName "Flick Admin" -password "$FLICK_PASSWORD" -admin 2>&1 | grep -v "$FLICK_PASSWORD"
+check "there is an administrator to ask" 'dseditgroup -o checkmember -m "$FLICK_ADMIN" admin >/dev/null'
+defaults write com.apple.universalaccess reduceMotion -bool false 2>/dev/null
 
 # The bundled Python serves the builds, because in a moment this Mac has no other.
 mkdir "$site/py"; ditto -x -k "$site/1/Flick-Mac-arm64.zip" "$site/py"
 "$site/py/Flick.app/Contents/Resources/python/bin/python3" -m http.server 8017 --bind 127.0.0.1 --directory "$site" >/dev/null 2>&1 & server=$!
+unset DEVELOPER_DIR
 sudo rm -rf /Library/Developer/CommandLineTools /Applications/Xcode*.app; sudo xcode-select --reset 2>/dev/null
-check "this Mac has no developer tools" '! xcode-select -p >/dev/null 2>&1 && ! /usr/bin/python3 -c 1 >/dev/null 2>&1'
+check "this Mac has no developer tools" '! /usr/bin/python3 -c 1 >/dev/null 2>&1 && ! xcrun -f swiftc >/dev/null 2>&1'
+echo "INFO developer folder: $(xcode-select -p 2>&1); Xcode: $(ls -d /Applications/Xcode* 2>&1)"
 check "and no Codex" '! ls ~/.local/bin/codex /opt/homebrew/bin/codex /usr/local/bin/codex 2>/dev/null'
 defaults delete -g AppleInterfaceStyle 2>/dev/null
 pkill -x "System Settings"; pkill -x Terminal
@@ -37,13 +42,18 @@ began=$SECONDS
 line 1; code=$?
 check "the install line works ($((SECONDS - began)) s)" '[[ $code == 0 && -d "$FLICK_APP" ]]'
 check "macOS is happy with the app" 'codesign --verify --deep --strict "$FLICK_APP"'
+cat >"$site/grant" <<GRANT
+#!/bin/bash
+sudo sqlite3 "$system" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,csreq,indirect_object_identifier_type,indirect_object_identifier,flags) VALUES ('kTCCServiceAccessibility','local.srihari.Flick',0,2,4,1,X'$(codesign -d -r- "$FLICK_APP" 2>/dev/null | sed 's/^designated => //' | csreq -r- -b "$out/now.csreq" && xxd -p "$out/now.csreq" | tr -d '\n')',0,'UNUSED',0)"
+sudo pkill -x tccd
+GRANT
+rm -f "$out/now.csreq"; chmod +x "$site/grant"; export FLICK_GRANT="$site/grant"
 drive hello bar drag microphone account resume
 defaults write -g AppleInterfaceStyle Dark; osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true' 2>/dev/null
 drive first removed
 pkill -x "System Settings"
 # Allowed again, by the key it is signed with, then updated.
-codesign -d -r- "$FLICK_APP" 2>/dev/null | sed 's/^designated => //' | csreq -r- -b "$out/now.csreq"
-allow "$system" kTCCServiceAccessibility local.srihari.Flick 0 "X'$(xxd -p "$out/now.csreq" | tr -d '\n')'"; rm -f "$out/now.csreq"; sudo pkill -x tccd
+"$FLICK_GRANT"
 before=$("$FLICK_APP/Contents/MacOS/Flick" --version)
 line 2; code=$?; after=$("$FLICK_APP/Contents/MacOS/Flick" --version)
 check "the same line updates it ($before to $after)" '[[ $code == 0 && "$before" != "$after" ]]'

@@ -2,7 +2,7 @@ name: Mac
 
 on:
   push:
-    branches: [main, effortless-setup]
+    branches: [main]
     paths-ignore: ['Windows/**', '.github/workflows/windows.yml', '**.md']
   pull_request:
     paths-ignore: ['Windows/**', '.github/workflows/windows.yml', '**.md']

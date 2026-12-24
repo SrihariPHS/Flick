@@ -45,7 +45,10 @@ final class Fetcher:NSObject,URLSessionDataDelegate {
         defer {flock(lock,LOCK_UN);close(lock)}
         flock(lock,LOCK_EX)
         if s.ready {return}
-        if let free=(try? folder.resourceValues(forKeys:[.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage,free>0,free<s.room {throw Trouble.full(s.room)}
+        // What macOS would make room for. Some disks and virtual Macs say 0 to that, so then what is free right now.
+        let disk=try? folder.resourceValues(forKeys:[.volumeAvailableCapacityForImportantUsageKey,.volumeAvailableCapacityKey])
+        let free=max(disk?.volumeAvailableCapacityForImportantUsage ?? 0,Int64(disk?.volumeAvailableCapacity ?? 0))
+        if free>0,free<s.room {throw Trouble.full(s.room)}
         var last=Trouble.offline
         for n in 0..<tries {
             if n>0 {Thread.sleep(forTimeInterval:pause*Double(1<<n))}
