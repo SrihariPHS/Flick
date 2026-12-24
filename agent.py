@@ -1,6 +1,7 @@
 """Semantic decisions are data. Only the host can dispatch a capability."""
 from collections import deque
 from claude_lane import CLAUDE
+import person
 import json
 import re
 import os
@@ -43,7 +44,7 @@ def decide(settings, claude, instruction, data, shape, images=()):
             content.append(dict(type='text',text=prompt))
             prompt=json.dumps(dict(type='user',message=dict(role='user',content=content)))+'\n'
             command+=['--input-format','stream-json','--output-format','stream-json','--verbose']
-        output = subprocess.run(command,input=prompt,text=True,capture_output=True,timeout=22 if shape is PLAN else 40,check=True)
+        output = subprocess.run(command,input=person.outgoing(prompt),text=True,capture_output=True,timeout=22 if shape is PLAN else 40,check=True)
         value = json.loads(output.stdout.strip().splitlines()[-1] if images else output.stdout)['structured_output']
     else:
         with tempfile.TemporaryDirectory(prefix='flick-decision-') as folder:
@@ -53,10 +54,17 @@ def decide(settings, claude, instruction, data, shape, images=()):
             command=['codex','exec','--output-last-message',result_path,'--ignore-user-config','--ephemeral','--skip-git-repo-check','--sandbox','read-only',
                      '--output-schema',path,'-c','model_reasoning_effort="low"',
                      '-c','mcp_servers={}','-c','features.shell_tool=false','-']
-            for image in reversed(images):command[2:2]=['--image',image]
+            for n,image in reversed(list(enumerate(images))):
+                with open(image,'rb') as file:was=file.read()
+                now=person.veil(was)
+                if now is None:continue
+                if now is not was:
+                    image=os.path.join(folder,f'{n}.png')
+                    with open(image,'wb') as file:file.write(now)
+                command[2:2]=['--image',image]
             for key, flag in [('model','model'),('serviceTier','service_tier')]:
                 if key in settings:command.extend(['-c',flag+'='+json.dumps(settings[key])])
-            output=subprocess.run(command,cwd=folder,input=prompt,text=True,capture_output=True,timeout=22 if shape is PLAN else 40,check=True)
+            output=subprocess.run(command,cwd=folder,input=person.outgoing(prompt),text=True,capture_output=True,timeout=22 if shape is PLAN else 40,check=True)
             with open(result_path) as result:value=json.load(result)
     if not isinstance(value,dict):raise ValueError('Missing decision')
     for k,spec in shape['properties'].items():

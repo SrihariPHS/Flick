@@ -6,6 +6,7 @@ translates between the CLI's stream and the app-server messages that
 bridge.py already handles, so the two providers share one path.
 """
 import base64, itertools, json, os, subprocess, tempfile, threading
+import person
 
 # Every Claude call in Flick starts with this. Fast mode is billed through the
 # API instead of the user's plan, so it stays off whatever their settings say.
@@ -18,6 +19,7 @@ class Thread:
         self.child=subprocess.Popen([*CLAUDE,'--model',model,'--effort',effort,'--input-format','stream-json','--output-format','stream-json',
             '--include-partial-messages','--verbose','--tools','','--strict-mcp-config','--setting-sources','','--no-session-persistence','--system-prompt',rules],
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,cwd=tempfile.gettempdir())
+        self.child.stdin=person.Gate(self.child.stdin)
         threading.Thread(target=self.pump,daemon=True).start()
     def write(self,**message):
         self.child.stdin.write(json.dumps(message)+'\n');self.child.stdin.flush()

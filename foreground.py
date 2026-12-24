@@ -583,11 +583,8 @@ def person_in(params):
     import person
     return dict(params,arguments=dict(params['arguments'],steps=[{k:person.real(v) if k in ('type','value') else v for k,v in s.items()} if isinstance(s,dict) else s for s in steps]))
 def person_out(result):
-    if not isinstance(result,dict):return result
     import person
-    if isinstance(result.get('text'),str):result=dict(result,text=person.mask(result['text']))
-    if isinstance(result.get('content'),list):result=dict(result,content=[dict(i,text=person.mask(i['text'])) if i.get('type')=='text' else i for i in result['content']])
-    return result
+    return person.clean(result)
 
 class Desktop:
     """One guarded MCP connection per bridge, with tools bound at thread start."""
@@ -713,7 +710,7 @@ def own_tool(req,flag):
 
 def main():
     child=subprocess.Popen([sys.argv[1],"mcp"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
-    def output(msg):print(json.dumps(msg),flush=True)
+    def output(msg):print(json.dumps(person_out(msg)),flush=True)
     def call(msg):
         print(json.dumps(msg),file=child.stdin,flush=True)
         if "id" not in msg:return

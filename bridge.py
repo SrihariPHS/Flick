@@ -134,6 +134,7 @@ def run():
             state['request']=request.get('utterance',request['text'])[:800]
             state['focus']=request.get('focus','')
         if result.get('outcome') in ('verified','observed') and (request.get('kitCalls') or request.get('how')):recent.update(calls=request.get('kitCalls',[])[-6:],how=request.get('how',[])[-24:])
+        result['done']=person.spoken(result.get('done',''))
         emit(**result,activity=state,decision=intent,usage=dict(spent))
         if os.path.exists(trace):os.unlink(trace)
     def give_up(error):
@@ -164,6 +165,7 @@ def run():
     while True:
         said=tempfile.TemporaryFile('w+')
         p=subprocess.Popen(cmd+([] if own else ['app-server']),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=said,text=True)
+        p.stdin=person.Gate(p.stdin)
         try:
             send('initialize',dict(capabilities=dict(experimentalApi=True),clientInfo=dict(name='flick',title='Flick',version='1.0')),1)
             list(events(1));break
@@ -281,9 +283,17 @@ def run():
     def ask_app(q):
         """From a tool's thread: a question only the app can answer."""
         ident='host-'+str(next(check_ids));slot=hosted[ident]=queue.Queue()
+        end=time.monotonic()+q.pop('wait',6);stopped=q.pop('stopped',lambda:False)
         emit(host=dict(q,id=ident))
-        try:return slot.get(timeout=6)
-        except queue.Empty:return dict(ok=False,said='Flick didn’t answer in time.')
+        try:
+            while time.monotonic()<end and not stopped():
+                try:got=slot.get(timeout=.2)
+                except queue.Empty:continue
+                # They typed it for the form in front of them, so it may go there.
+                if q['do']=='details' and got.get('ok') and request.get('focus'):person.OPEN.add(request['focus'].casefold())
+                return got
+            if q['do']=='details':emit(host=dict(do='details',names=[],id='over'))
+            return dict(ok=False,said='Flick didn’t answer in time.')
         finally:hosted.pop(ident,None)
     crew=kit.Crew(lambda message:inbox.put(('kit',message)),lambda:bool(request.get('private')),ask_app)
     request={};using=None;recent=dict(calls=[],how=[])
@@ -353,7 +363,7 @@ def run():
         nonlocal using,access
         child=subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         done=queue.Queue()
-        threading.Thread(target=lambda:done.put(child.communicate(text)),daemon=True).start()
+        threading.Thread(target=lambda:done.put(child.communicate(person.outgoing(text))),daemon=True).start()
         later=[];emit(status='Thinking',steerable=True);told=0
         try:
             while True:
@@ -1236,7 +1246,7 @@ def run():
         emit(status='Thinking',steerable=False)
         using_claude=q.get('claude',False)
         request=q.copy();steered=False;recovery=agent.Recovery()
-        person.OPEN.clear()
+        person.OPEN.clear();person.agreed(q.get('utterance') or q['text'],q.get('focus','') if not background else '')
         intent=dict(route='computer',goal=correction[:500],risk='uncertain',basis='none')
         if background and (len(q.get('targetNames') or [])!=1 or not q.get('allowedApps')):
             finish(dict(outcome='ask',done='Name one app for the background task so I can leave your current window alone.'))
@@ -1279,6 +1289,13 @@ def run():
                 guidance=lane.context(lane.view)
                 if guidance:lines.append(guidance)
             words=q.get('utterance') or q['text']
+            # Something of theirs to keep is kept here. No model needs to hear it.
+            mine=person.told(words) if not q.get('private') and not background else None
+            if mine:
+                spare=lane.thread;lane=None;active=None
+                got=kit.call('me.save',dict(name=mine[0],value=mine[1]),kit.Job())
+                finish(dict(outcome='verified' if got.ok else 'blocked',done=(got.done or got.text)+(' No AI model saw it.' if got.ok else ''),evidence=mine[0]))
+                continue
             tabs=live.tab_answer(words,lane.app,lane.view) if lane.view and (not background or len(names)==1) else None
             if tabs:
                 spare=lane.thread;lane=None;active=None

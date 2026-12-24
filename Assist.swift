@@ -89,6 +89,11 @@ extension Agent {
             Lookout.shared.start(for:self,.init(app:q("app"),words:q("words"),say:q("say"),next:q("next"),gone:request["gone"] as? Bool ?? false)){no in reply(["ok":no==nil,"said":no ?? ""])}
             return
         }
+        if request["do"] as? String=="details" {
+            let names=(request["names"] as? [String] ?? []).prefix(6).map{String($0.prefix(40))}
+            if names.isEmpty {PrivateCard.shared.close()} else {PrivateCard.shared.ask(names){reply(["ok":$0,"said":""])}}
+            return
+        }
         reply(result)
     }
 }
@@ -129,6 +134,90 @@ struct TaughtSettings:View {
     }
 }
 
+/// Where someone types a detail of theirs that a form needs. It is a window of Flick's own: what is typed goes from here
+/// straight to the encrypted list, and the model is told only that it is there.
+final class PrivateCard:NSPanel {
+    static let shared=PrivateCard()
+    private var answer:((Bool)->Void)?
+    init(){
+        super.init(contentRect:.zero,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:true)
+        title="Your details";isOpaque=false;backgroundColor = .clear;hasShadow=false;level = .statusBar;sharingType = .none
+        hidesOnDeactivate=false;isReleasedWhenClosed=false;isMovableByWindowBackground=true;collectionBehavior=[.moveToActiveSpace,.fullScreenAuxiliary]
+    }
+    override var canBecomeKey:Bool {true}
+    override func becomeKey(){super.becomeKey();controller.inSettings=true;controller.syncEscape()}
+    override func resignKey(){super.resignKey();controller.inSettings=false;controller.syncEscape()}
+    override func cancelOperation(_ sender:Any?){finish(false)}
+    func ask(_ names:[String],_ then:@escaping(Bool)->Void){
+        finish(false);answer=then
+        let host=FirstClickHost(rootView:PrivateFields(names:names){[weak self] in self?.finish($0)});host.sizingOptions=[]
+        contentView=host
+        let size=host.fittingSize,pill=controller.pill.frame,area=(controller.pill.screen ?? NSScreen.main)?.visibleFrame ?? .zero
+        // Under the pill, or above it when there is no room.
+        var at=CGPoint(x:pill.midX-size.width/2,y:pill.minY-size.height+PrivateFields.margin-6)
+        if !controller.pill.isVisible {at=CGPoint(x:area.midX-size.width/2,y:area.midY-size.height/2)} else if at.y<area.minY {at.y=pill.maxY-PrivateFields.margin+6}
+        at.x=min(max(at.x,area.minX),area.maxX-size.width);at.y=min(max(at.y,area.minY),area.maxY-size.height)
+        setFrame(CGRect(origin:at,size:size),display:true);makeKeyAndOrderFront(nil)
+    }
+    override func close(){super.close();contentView=nil}
+    private func finish(_ saved:Bool){
+        guard let then=answer else{return}
+        answer=nil;close();then(saved)
+    }
+}
+struct PrivateFields:View {
+    static let margin:CGFloat=28
+    let names:[String],done:(Bool)->Void
+    @State private var values:[String:String]=[:]
+    @State private var trouble=""
+    @State private var saving=false
+    @FocusState private var at:String?
+    private func title(_ n:String)->String {n.prefix(1).uppercased()+n.dropFirst()}
+    private var some:Bool {names.contains{!(values[$0] ?? "").trimmingCharacters(in:.whitespaces).isEmpty}}
+    var body:some View {
+        VStack(alignment:.leading,spacing:14){
+            VStack(alignment:.leading,spacing:4){
+                Text(names.count==1 ? "What’s your \(names[0])?":"A few details for this form").font(.system(size:17,weight:.semibold)).accessibilityAddTraits(.isHeader)
+                HStack(alignment:.firstTextBaseline,spacing:6){
+                    Image(systemName:"lock.fill").font(.system(size:11,weight:.semibold)).accessibilityHidden(true)
+                    Text(Self.promise(names)).fixedSize(horizontal:false,vertical:true)
+                }.font(.system(size:12.5)).foregroundStyle(Pill.quiet)
+            }
+            VStack(spacing:8){
+                ForEach(names,id:\.self){n in
+                    TextField(title(n),text:Binding(get:{values[n] ?? ""},set:{values[n]=$0})).textFieldStyle(.plain).font(.system(size:15)).focused($at,equals:n)
+                        .padding(.horizontal,12).frame(height:38).background(.primary.opacity(at==n ? 0.12:0.07),in:RoundedRectangle(cornerRadius:11,style:.continuous))
+                        .onSubmit{if let i=names.firstIndex(of:n),i+1<names.count {at=names[i+1]} else {save()}}.accessibilityLabel(title(n))
+                }
+            }
+            if !trouble.isEmpty {Text(trouble).font(.system(size:12.5)).foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true)}
+            HStack(spacing:8){
+                Text("See or remove these in Settings, Memory.").font(.system(size:11.5)).foregroundStyle(Pill.quiet).fixedSize(horizontal:false,vertical:true)
+                Spacer(minLength:0)
+                Button{done(false)} label:{Text("Not now").padding(.horizontal,14)}.buttonStyle(Choice())
+                Button{save()} label:{Text("Save and use").padding(.horizontal,14)}.buttonStyle(Choice(main:true)).disabled(!some || saving)
+            }
+        }
+        .padding(18).frame(width:372).flickSurface(22).shadow(color:.black.opacity(0.18),radius:12,y:5).padding(Self.margin)
+        .onAppear{DispatchQueue.main.async{at=names.first}}
+    }
+    /// True of what is asked for here, and no more than that. test/private_test.py holds Flick to it.
+    static func promise(_ names:[String])->String {
+        names.allSatisfy{$0.contains("name")} ? "Encrypted on this Mac. The AI model can still see a name wherever it is on your screen.":"Encrypted on this Mac. Flick types it in for you and hides it from the AI model."
+    }
+    private func save(){
+        let mine=names.compactMap{n in (values[n]?.trimmingCharacters(in:.whitespacesAndNewlines)).flatMap{$0.isEmpty ? nil:(n,$0)}}
+        guard !mine.isEmpty,!saving else{return}
+        saving=true;trouble="";next(mine)
+    }
+    private func next(_ left:[(String,String)]){
+        guard let (n,v)=left.first else{saving=false;done(true);return}
+        Desk.run(["details","set",n],input:Data(v.utf8)){found in
+            if let no=found["error"] as? String {trouble=no;saving=false;at=n} else {next(Array(left.dropFirst()))}
+        }
+    }
+}
+
 /// Details for forms. They show as dots until you point at one, and never leave this Mac from here.
 struct DetailSettings:View {
     struct Detail:Identifiable {let name,value:String;var id:String {name}}
@@ -142,7 +231,7 @@ struct DetailSettings:View {
     var body:some View {
         DisclosureGroup(isExpanded:$open){
             VStack(alignment:.leading,spacing:8){
-                Text("Flick fills these into forms when you ask. They are encrypted on this Mac, and the AI model is only told which ones exist. Once a detail is on a page, a picture of that page can show it.")
+                Text("Encrypted on this Mac. Flick types them into forms for you, and the AI model is told only which ones exist. Flick covers them up in the text and pictures it sends to the model. Names are the exception, and so is a detail that a page shortens or splits up.")
                     .font(.system(size:12)).foregroundStyle(Pill.quiet).fixedSize(horizontal:false,vertical:true)
                 ForEach(details){d in
                     HStack(spacing:10){

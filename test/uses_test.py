@@ -39,7 +39,7 @@ class Uses(unittest.TestCase):
                         if 'host' in e:send(hosted=e['host']['id'],result=dict(ok=True,said=''))
                         if during and e.get('status')==during[0]:send(**during[1]);during=None
                         if 'done' in e or 'error' in e:break
-                    self.files={str(f.relative_to(home)) for f in home.rglob('*.pdf')};self.acts=(work/'acts').read_text();self.turns=len((work/'turns').read_text().splitlines());self.told=(work/'told').read_text();return e,seen
+                    self.files={str(f.relative_to(home)) for f in home.rglob('*.pdf')};self.acts=(work/'acts').read_text();left=lambda n:(work/n).read_text() if (work/n).exists() else '';self.turns=len(left('turns').splitlines());self.told=left('told');return e,seen
                 finally:
                     if p.poll() is None:os.killpg(p.pid,signal.SIGTERM)
                     p.wait(timeout=4)
@@ -67,10 +67,18 @@ class Uses(unittest.TestCase):
             with self.subTest(words):self.run_([dict(do=[('say','','I had a look.')])]*3,words=words,extra=checks);self.assertEqual('Look with files.find first' in self.told,papers)
 
     FILL=dict(do=[('set','e3','{me.phone}'),('set','e4','{me.phone}'),('done','','Filled it in.')])
-    def test_saved_details_go_into_an_app_only_after_a_yes(self):
-        end,seen=self.run_([self.FILL],words='put my number in',allow=False,details={'phone':'0412345678'});cards=[e for e in seen if e.get('confirm')]
-        self.assertEqual([c['accessMessage'] for c in cards],['Fill in your saved details in Sheet?']);self.assertEqual((self.acts,end['outcome']),('','blocked'))
+    def test_asking_for_it_is_the_yes(self):
         end,seen=self.run_([self.FILL]*4,words='put my number in',details={'phone':'0412345678'})
+        self.assertFalse([e for e in seen if e.get('confirm')]);self.assertIn('0412345678',self.acts);self.assertNotIn('0412345678',self.told)
+    def test_a_missing_detail_is_typed_into_the_card(self):
+        ask=dict(do=[('use','me.ask','{"names":["phone","password"]}'),('look','','')]);end,seen=self.run_([ask,dict(do=[('say','','Please fill in the password yourself.')])]+[dict(do=[('say','','Please fill in the password yourself.')])]*3,words='complete this page')
+        self.assertFalse([e for e in seen if 'host' in e]);self.assertIn('never asks for password',self.told)
+        ask=dict(do=[('use','me.ask','{"names":["phone"]}'),('look','','')]);end,seen=self.run_([ask]+[dict(do=[('say','','I left it empty.')])]*3,words='complete this page')
+        self.assertEqual([e['host']['names'] for e in seen if 'host' in e],[['phone']]);self.assertIn('chose not to give phone',self.told)
+    def test_saved_details_go_into_an_app_only_after_a_yes(self):
+        end,seen=self.run_([self.FILL],words='complete this page',allow=False,details={'phone':'0412345678'});cards=[e for e in seen if e.get('confirm')]
+        self.assertEqual([c['accessMessage'] for c in cards],['Fill in your saved details in Sheet?']);self.assertEqual((self.acts,end['outcome']),('','blocked'))
+        end,seen=self.run_([self.FILL]*4,words='complete this page',details={'phone':'0412345678'})
         self.assertEqual(sum(bool(e.get('confirm')) for e in seen),1);self.assertIn('0412345678',self.acts);self.assertNotIn('{me.',self.acts);self.assertFalse(any('0412345678' in json.dumps(e) for e in seen))
 
 if __name__=='__main__':unittest.main()

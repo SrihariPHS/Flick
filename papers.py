@@ -76,7 +76,9 @@ def fill(job,path,values,to=''):
     form=read([path],scan=False)[0]
     if form.get('error'):raise Refused(form['error'])
     fields=form.get('fields') or [];answers={k:person.real(str(v)) for k,v in values.items() if v not in (None,'')};theirs=[]
-    target=beside(path,to,' (filled).pdf')
+    # Filling in what was left goes on from that copy, under its next number.
+    more=re.search(r' \(filled(?: (\d+))?\)$',os.path.splitext(path)[0])
+    target=beside(path[:more.start()]+'.pdf' if more else path,to,f' (filled {int(more[1] or 1)+1}).pdf' if more else ' (filled).pdf')
     if fields:
         chosen={};unknown=[]
         for k,v in answers.items():

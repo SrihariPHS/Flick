@@ -88,6 +88,9 @@ def try_one(table,name):
                 if 'error' in d:said='ERROR '+d['error'];break
                 if 'host' in d:
                     if d['host'].get('do')=='watch':(home/'.data').mkdir(exist_ok=True);(home/'.data'/'watched').write_text('')
+                    if d['host'].get('do')=='details': # they type them into the card
+                        mine={'full name':'Rosa Lind','phone':'0412 345 678','email':'rosa@example.com','address':'12 Elm Street, Parramatta NSW 2150','date of birth':'14/3/1950','suburb':'Parramatta'};f=home/'.data'/'details';f.parent.mkdir(exist_ok=True)
+                        kept=json.loads(f.read_text()) if f.exists() else {};kept.update({n:mine[n] for n in d['host']['names'] if n in mine});f.write_text(json.dumps(kept));(home/'.data'/'asked.json').write_text(json.dumps(d['host']['names']))
                     if d['host'].get('do')=='lookout':(home/'.data').mkdir(exist_ok=True);(home/'.data'/'lookout.json').write_text(json.dumps(d['host']))
                     send(hosted=d['host']['id'],result=dict(ok=True,said=''))
                 if d.get('status') and d['status'] not in ('Thinking','Got it'):

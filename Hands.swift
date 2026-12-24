@@ -243,6 +243,28 @@ func join(_ q:Object) throws->Object {
 
 // MARK: Private notes
 
+/// Paints over every line of a picture that holds one of the patterns, so the picture can be shown to someone else.
+func veil(_ q:Object) throws->Object {
+    guard let source=CGImageSourceCreateWithURL(URL(fileURLWithPath:q["path"] as? String ?? "") as CFURL,nil),let image=CGImageSourceCreateImageAtIndex(source,0,nil) else{throw Problem("That picture can’t be opened.")}
+    let shapes=try (q["patterns"] as? [String] ?? []).map{try NSRegularExpression(pattern:$0,options:.caseInsensitive)}
+    let found=try lines(image)
+    func hit(_ s:String)->Bool {shapes.contains{$0.firstMatch(in:s,range:NSRange(s.startIndex...,in:s)) != nil}}
+    var boxes=[CGRect]()
+    for (i,one) in found.enumerated() {
+        if hit(one.text) {boxes.append(one.box);continue}
+        // One value can run over two boxes side by side, or on to the next line.
+        for j in (i+1)..<max(i+1,min(found.count,i+4)) where !hit(found[j].text) && hit(one.text+" "+found[j].text) {boxes+=[one.box,found[j].box]}
+    }
+    guard !boxes.isEmpty else{return ["hidden":0]}
+    let w=image.width,h=image.height
+    guard let c=CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else{throw Problem("That picture can’t be changed.")}
+    c.draw(image,in:CGRect(x:0,y:0,width:w,height:h));c.setFillColor(CGColor(gray:0,alpha:1))
+    for b in boxes {c.fill(CGRect(x:b.minX*CGFloat(w),y:b.minY*CGFloat(h),width:b.width*CGFloat(w),height:b.height*CGFloat(h)).insetBy(dx:-4,dy:-3))}
+    guard let out=c.makeImage(),let to=CGImageDestinationCreateWithURL(URL(fileURLWithPath:q["to"] as? String ?? "") as CFURL,"public.png" as CFString,1,nil) else{throw Problem("That picture can’t be saved.")}
+    CGImageDestinationAddImage(to,out,nil);guard CGImageDestinationFinalize(to) else{throw Problem("That picture can’t be saved.")}
+    return ["hidden":boxes.count]
+}
+
 /// One key for this Mac, kept in the login keychain and never sent anywhere.
 func key() throws->SymmetricKey {
     let find:[CFString:Any]=[kSecClass:kSecClassGenericPassword,kSecAttrService:"Flick private notes",kSecAttrAccount:"key"]
@@ -279,6 +301,7 @@ func run(_ job:String,_ q:Object) throws->Object {
             do {try FileManager.default.trashItem(at:URL(fileURLWithPath:path),resultingItemURL:&went);out.append((went as URL?)?.path ?? "")} catch {out.append("")}
         }
         return ["now":out]
+    case "veil":return try veil(q)
     case "seal":return ["sealed":try AES.GCM.seal(Data((q["text"] as? String ?? "").utf8),using:key()).combined!.base64EncodedString()]
     case "open":
         guard let data=Data(base64Encoded:q["sealed"] as? String ?? ""),let box=try? AES.GCM.SealedBox(combined:data),let text=try? AES.GCM.open(box,using:key()) else{throw Problem("These notes were made on another Mac and can’t be opened here.")}

@@ -3,7 +3,7 @@
 They are encrypted on this computer with a key in its keychain. A model only ever sees that a detail exists and writes
 `{me.phone}` in its place. Flick puts the real value in at the last moment, and takes it out again of what it reads back.
 """
-import json, os, re, subprocess, sys, threading, time
+import base64, json, os, re, subprocess, sys, tempfile, threading, time
 import kit
 from kit import tool, Done, Refused, WINDOWS
 
@@ -66,33 +66,165 @@ def save(name,value):
     with kit.Locked('details'):found=details();found[name]=value;keep(found)
     return name
 
+def parts(found):
+    """What follows from the saved ones, for forms with a box for each part. A saved one of the same name wins."""
+    out={}
+    whole=found.get('full name','').split()
+    if len(whole)>1:out.update({'first name':whole[0],'last name':whole[-1]})
+    home=re.fullmatch(r'(.+?)[,\n]\s*(.+?)[\s,]+([A-Z]{2,3})[\s,]+(\d{4,5}(?:-\d{4})?)',found.get('address','').strip())
+    if home:out.update(street=home[1],suburb=home[2],state=home[3],postcode=home[4])
+    day=re.fullmatch(r'(\d{1,2})[-/. ](\d{1,2})[-/. ](\d{4})',found.get('date of birth',''))
+    if day and int(day[2])<=12:out.update({'day of birth':day[1],'month of birth':day[2],'year of birth':day[3]})
+    return {k:v for k,v in out.items() if k not in found}
 def real(text):
     """Put saved values where a model wrote their names."""
     if not isinstance(text,str) or '{me.' not in text.lower():return text
-    found=details()
+    found=details();found.update(parts(found))
     def one(m):
         name=key(m[1])
         if name not in found:raise Refused(f'“{name}” is not saved. Ask for it, or leave that field empty.')
         return found[name]
     return PLACE.sub(one,text)
+MONTHS='January February March April May June July August September October November December'.split()
+STREET=dict(street='st',road='rd',avenue='ave',drive='dr',court='ct',place='pl',lane='ln',crescent='cres',parade='pde',highway='hwy',boulevard='blvd',terrace='tce',circuit='cct',close='cl')
+GAP=r'[\s,]+'
+def born(value):
+    """A date as the ways a page may write it. Which of two small numbers is the month is anyone's guess, so both."""
+    m=re.fullmatch(r'(\d{4})[-/. ](\d{1,2})[-/. ](\d{1,2})',value)
+    if m:y,pairs=m[1],[(int(m[3]),int(m[2]))]
+    elif m:=re.fullmatch(r'(\d{1,2})[-/. ](\d{1,2})[-/. ](\d{4})',value):y,pairs=m[3],[(int(m[1]),int(m[2])),(int(m[2]),int(m[1]))]
+    else:
+        m=re.search(r'\b(\d{1,2})(?:st|nd|rd|th)?\b.*?\b(\d{4})\b',value);month=next((n for n,w in enumerate(MONTHS,1) if re.search(r'(?i)\b'+w[:3],value)),0)
+        if not m or not month:return []
+        y,pairs=m[2],[(int(m[1]),month)]
+    out=[]
+    for d,n in {p for p in pairs if 1<=p[1]<=12 and 1<=p[0]<=31}:
+        name=MONTHS[n-1];word=f'(?:{name}|{name[:3]})\\.?';day=f'0?{d}(?:st|nd|rd|th)?';short=f'(?:{y}|{y[2:]})'
+        out+=[rf'(?<!\d){y}[-/. ]0?{n}[-/. ]0?{d}(?!\d)',rf'(?<!\d)0?{d}[-/. ]0?{n}[-/. ]{short}(?!\d)',rf'(?<!\d)0?{n}[-/. ]0?{d}[-/. ]{short}(?!\d)',rf'(?<!\d){day}[\s-]+(?:of )?{word}[\s,-]+{short}(?!\d)',rf'\b{word}\s+{day}[\s,]+{short}(?!\d)']
+    return out
+def shapes(name,value):
+    """How a saved value can look on a page, as patterns. A name is left alone: it is on half of what anyone sees."""
+    if re.search(r'\bname\b',name) or len(value)<5:return []
+    if 'birth' in name and born(value):return born(value)
+    digits=re.sub(r'\D','',value);sep=r'[\s()./-]*'
+    if len(digits)>=7 and re.fullmatch(r'[\d\s()+./-]+',value):
+        # With or without the country in front, and the 0 that goes when it is there.
+        cores=[digits[n:] for n in (1,2,3)] if value.startswith('+') else [digits.lstrip('0')] if digits[0]=='0' else []
+        return [r'(?<!\d)(?:\+?\d{1,3}'+sep+r')?\(?0?'+sep+sep.join(c)+r'(?!\d)' for c in cores if len(c)>=8]+[r'(?<!\d)\(?\+?'+sep.join(digits)+r'(?!\d)']
+    words=[w for w in re.split(GAP,value) if w];flat=lambda ws:GAP.join(f'(?:{re.escape(w)}|{STREET[w.casefold()]}\\.?)' if w.casefold() in STREET else re.escape(w) for w in ws)
+    out=[r'(?<!\w)'+flat(words)+r'(?!\w)']
+    if 'address' in name and '@' not in value:
+        # A form often has the street in a box of its own.
+        street=re.split(r'[,\n]',value)[0].split()
+        if len(street)>1 and street!=words:out.append(r'(?<!\w)'+flat(street)+r'(?!\w)')
+    return out
+_shapes=(None,[])
+def patterns():
+    """Every saved value that is kept from models, longest first. Raises Refused when they can't be read."""
+    global _shapes
+    found=details();stamp=tuple(sorted(found.items()))
+    if _shapes[0]!=stamp:_shapes=(stamp,[(n,p,re.compile(p,re.I)) for n,v in sorted(found.items(),key=lambda i:-len(i[1])) for p in shapes(n,v)])
+    return _shapes[1]
 def mask(text):
-    """Take saved values back out before a model reads the screen. Names stay, since they are everywhere."""
+    """Take saved values back out before a model reads something. Names stay."""
     if not text or not os.path.exists(path()):return text
-    try:found=details()
-    except Refused:return text
-    for name,value in sorted(found.items(),key=lambda i:-len(i[1])):
-        if 'name' in name or len(value)<5:continue
-        text=text.replace(value,'{me.'+name+'}')
-        digits=re.sub(r'\D','',value)
-        if len(digits)>=7 and re.fullmatch(r'[\d\s()+./-]+',value):text=re.sub(r'(?<!\d)\+?'+r'[\s()./-]*'.join(digits)+r'(?!\d)','{me.'+name+'}',text)
+    try:kept=patterns()
+    except Refused:return text # nothing can have been filled in either: the values can't be opened
+    for name,_,shape in kept:text=shape.sub('{me.'+name+'}',text)
     return text
+
+LEFT_OUT='[A picture was left out here, because Flick could not make sure that none of their saved details are in it. Work from the text.]'
+def veil(data):
+    """A picture with saved details painted over, the same one when it has none, or None when that can't be told."""
+    if not os.path.exists(path()):return data
+    try:
+        kept=[p for _,p,_ in patterns()]
+        if not kept:return data
+        import hands
+        with tempfile.TemporaryDirectory(prefix='flick-veil-') as folder:
+            a,b=os.path.join(folder,'a'),os.path.join(folder,'b.png')
+            with open(a,'wb') as f:f.write(data)
+            if not hands.ask('veil',timeout=8,path=a,to=b,patterns=kept)['hidden']:return data
+            with open(b,'rb') as f:return f.read()
+    except (Refused,OSError,KeyError):return None
+def clean(item):
+    """Everything on its way to a model, whatever its shape: words masked, pictures veiled."""
+    if isinstance(item,str):return mask(item)
+    if isinstance(item,list):return [clean(i) for i in item]
+    if not isinstance(item,dict):return item
+    kind=item.get('type')
+    if kind=='localImage' and item.get('path'):
+        try:
+            with open(item['path'],'rb') as f:was=f.read()
+        except OSError:return item
+        now=veil(was)
+        if now is was:return item
+        if now is None:return dict(type='text',text=LEFT_OUT,text_elements=[])
+        return dict(type='image',url='data:image/png;base64,'+base64.b64encode(now).decode())
+    if kind=='inputImage' and str(item.get('imageUrl','')).startswith('data:'):
+        head,_,data=item['imageUrl'].partition(',');was=base64.b64decode(data);now=veil(was)
+        return item if now is was else dict(type='inputText',text=LEFT_OUT) if now is None else dict(item,imageUrl='data:image/png;base64,'+base64.b64encode(now).decode())
+    if kind=='image' and (item.get('data') or isinstance(item.get('source'),dict) and item['source'].get('data')):
+        inner=item.get('source') or item;was=base64.b64decode(inner['data']);now=veil(was)
+        if now is was:return item
+        if now is None:return dict(type='text',text=LEFT_OUT)
+        data=base64.b64encode(now).decode()
+        return dict(item,source=dict(item['source'],data=data,media_type='image/png')) if item.get('source') else dict(item,data=data,mimeType='image/png')
+    return {k:clean(v) for k,v in item.items()}
+def outgoing(text):
+    """A whole message: lines of JSON, or plain words."""
+    if not os.path.exists(path()):return text
+    def one(line):
+        if line[:1]!='{':return mask(line)
+        try:return json.dumps(clean(json.loads(line)))
+        except ValueError:return mask(line)
+    return '\n'.join(map(one,text.split('\n'))) if text[:1]=='{' else mask(text)
+class Gate:
+    """The pipe to a model. Nothing is written to it without going through here."""
+    def __init__(self,pipe):self.pipe=pipe
+    def write(self,text):return self.pipe.write(outgoing(text))
+    def __getattr__(self,name):return getattr(self.pipe,name)
+
+ASKED=re.compile(r"(?i)\b(?:fill|put|enter|type|add|use|complete|write)\b.{0,60}\bmy (?:\w+ )?(?:details|info|information|phone|number|mobile|email|address|name|birthday|date of birth|postcode)\b")
+def agreed(words,app):
+    """“Fill this in with my details” is the yes, for the app in front of them when they said it and no other."""
+    if app and ASKED.search(words or '') and not re.search(r"(?i)\b(?:don['’]?t|do not|without|never|not)\b",words):OPEN.add(app.casefold())
+def spoken(text):
+    """For people: a placeholder a model repeated, in words."""
+    return PLACE.sub(lambda m:'your '+key(m[1]),text) if isinstance(text,str) and '{me.' in text.lower() else text
+KNOWN='phone|mobile|cell|telephone|email|address|home address|street address|postal address|date of birth|birthday|dob|medicare|licen[cs]e|passport|postcode|zip'
+TOLD=re.compile(rf"(?is)^\W*(?:(?:hey|ok|okay|flick|please|can you|could you|will you)\W+)*(?:save|remember|store|keep|note(?: down)?|update|change)\b(?: that)? my ({KNOWN})(?: (?:number|no|address|code))?\b.{{0,24}}?(?:\bis\b|\bto\b|\bas\b|\bits\b|\bit[’']s\b|:|,)\s*(.+?)\s*$")
+def told(words):
+    """“Save my phone number, it's 0412…” as (name, value), so it can be kept without any model hearing it."""
+    m=TOLD.match(words or '')
+    if not m:return None
+    value=re.sub(r"(?i)[\s,.]*\b(?:for (?:me|forms|later|next time)|please|thanks|thank you)\W*$",'',re.sub(r"(?i)^(?:(?:it|that)[’']?s|is|to|as)\s+",'',m[2])).strip(' .,“”"')
+    name=key(m[1])
+    fits=dict(phone=r'\+?[\d\s()./-]{7,20}',email=r'\S+@\S+\.\S+',postcode=r'[\w ]{3,9}').get(name)
+    if fits and not re.fullmatch(fits,value) or not re.search(r'\d|@',value):return None
+    return name,value
 def line():
     """What a model is told: which details exist, never what they are."""
-    try:names=sorted(details())
+    try:found=details();names=sorted({*found,*parts(found)})
     except Refused:return ''
     return 'Details they saved for forms: '+', '.join('{me.'+n+'}' for n in names)+'. Write the braces where the value belongs, in set, type or papers.fill, and Flick fills it in. Never guess any other detail.' if names else ''
 
-@tool('me.save','save one of their own details for forms, only when they ask to. name: phone, address, date of birth...',effect=kit.CHANGE,says=lambda a:f'Saving your {key(a["name"])}')
+@tool('me.ask','ask them for details of theirs that a form needs and that are not saved. They type them into a private card, so you never see them. names: phone, address, date of birth... Only what the form in front really needs, all at once',effect=kit.CHANGE,says='Waiting for you to fill in the card')
+def ask_details(job,names):
+    if job.private:raise Refused('Private mode is on, so nothing is saved. Leave those fields for them.')
+    if isinstance(names,str):names=[names]
+    # Some write them all as one text. What takes more than a few words is a question, not a detail.
+    names=[n.strip() for one in names for n in re.split(r',|\band\b',str(one)) if n.strip() and len(n.split())<5]
+    if not names:raise Refused('Name the details, such as phone or address.')
+    have=lambda:(lambda f:{**f,**parts(f)})(details())
+    want=list(dict.fromkeys(key(n) for n in names))[:6];bad=[n for n in want if SECRET.search(n)]
+    if bad:raise Refused(f'Flick never asks for {bad[0]}. Leave that field for them to fill in.')
+    want=[n for n in want if n and n not in have()]
+    if want:job.app('details',names=want,wait=300,stopped=job.stopped)
+    got=[n for n in want if n in have()];left=[n for n in want if n not in got]
+    if not got and want:raise Refused('They chose not to give '+', '.join(left)+'. Leave those fields empty and say so.')
+    return 'Saved, and yours to place: '+', '.join('{me.'+n+'}' for n in (got or [key(n) for n in names]))+'. Write the braces where the value belongs.'+(' They left out '+', '.join(left)+'.' if left else '')
+@tool('me.save','save a detail for forms that they wrote in this request, only when they ask to. name: phone, address, date of birth...',effect=kit.CHANGE,says=lambda a:f'Saving your {key(a["name"])}')
 def save_detail(job,name,value):
     if job.private:raise Refused('Private mode is on, so nothing is saved.')
     old=details().get(key(name));name=save(name,value)
