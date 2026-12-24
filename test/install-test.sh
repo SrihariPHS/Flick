@@ -51,8 +51,11 @@ check "the old one was closed and the new one opened" '! kill -0 "$first" 2>/dev
 check "the last copy is kept" '[[ $("$FLICK_HOME/previous.app/Contents/MacOS/Flick" --version) == "Flick 1.0.0" ]]'
 rm -f "$FLICK_HOME/installed"; mv "$app" "$app.old"; run --no-open
 check "one that was cut off halfway recovers" '[[ $code == 0 && $(here) == "Flick 1.1.0" ]] && tidy'
-run --uninstall
+# A stand-in for tccutil, which like the real one can't reset an app that is gone. Nothing on this Mac is reset.
+mkdir "$work/bin"; printf '#!/bin/bash\n[[ -d "$FLICK_DEST" ]] && echo "$@" >"%s/reset"\n' "$work" >"$work/bin/tccutil"; chmod +x "$work/bin/tccutil"
+FLICK_KEEP_ACCESS= PATH="$work/bin:$PATH" run --uninstall
 check "removing it takes the app and what it fetched" '[[ $code == 0 && ! -e "$app" && ! -e "$HOME/Library/Application Support/Flick/models" ]] && ! pgrep -f "^$app/Contents/MacOS/Flick" >/dev/null'
 check "and keeps settings and memory" '[[ $(cat "$HOME/Library/Application Support/Flick/memory.json") == keep ]]'
+check "its permissions go before it does" '[[ "$(cat "$work/reset" 2>/dev/null)" == "reset All local.srihari.Flick" ]]'
 run --uninstall; check "removing it twice is fine" '[[ $code == 0 ]]'
 if ((failed)); then echo "$failed failed"; exit 1; fi; echo "All passed"
