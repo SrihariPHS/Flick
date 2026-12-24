@@ -118,7 +118,7 @@ fn main() {
     }
     let portable = has("--portable") || std::env::var("FLICK_PORTABLE").is_ok();
     if !portable && !install::is_installed_copy() {
-        std::process::exit(install::install(has("--quiet")));
+        std::process::exit(install::install(has("--quiet"), has("--from-nook")));
     }
     // What Flick opens starts where Flick is. In its own folder, that would keep the folder from being removed.
     if let Some(home) = std::env::var_os("USERPROFILE") {

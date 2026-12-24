@@ -197,7 +197,7 @@ impl App {
     /// The one button there is to press.
     pub(super) fn setup_next(&mut self) {
         match self.stage() {
-            Stage::Ready => self.finish_setup(),
+            Stage::Ready => self.finish_setup(false),
             Stage::Microphone(_) | Stage::Switch(_) => {
                 log("opening the microphone settings");
                 if self.first_run.guide.pane.is_none() { self.first_run.guide.ours = mic::settings().is_none(); }

@@ -125,6 +125,7 @@ pub struct App {
     handing: Option<(f64, bool)>,
     /// It didn't come, or you said no. It isn't waited for again until it does.
     nook_absent: bool,
+    nook_later: bool,
     prefs_shown: bool,
     pill_visible: bool,
     /// The pointer rests on the pill.
@@ -254,6 +255,7 @@ pub fn run() -> i32 {
             nook_attached: false,
             handing: None,
             nook_absent: false,
+            nook_later: false,
             prefs_shown: false,
             pill_visible: false,
             pill_over: false,
@@ -427,7 +429,8 @@ impl App {
         }
         self.add_tray();
         self.connect();
-        if self.settings.nook_allowed {
+        // Nook has a question of its own, which would come up over the steps of setting up.
+        if self.settings.nook_allowed && self.settings.welcomed {
             self.nook.start(self.settings.nook_peer.clone());
         }
         self.first_run.claude = crate::claude::find().is_some();
@@ -460,13 +463,13 @@ impl App {
             return true;
         }
         let Some(exe) = crate::handoff::nook() else { return false };
-        if opened {
+        if !opened {
+            self.tell_nook();
+        } else {
             log("opening in Nook");
             if !crate::handoff::tell(&exe, "nook://flick/open") {
                 return false;
             }
-        } else if crate::handoff::running() {
-            crate::handoff::tell(&exe, "nook://flick/here");
         }
         self.wait_for_nook(opened);
         true
@@ -475,6 +478,15 @@ impl App {
     fn wait_for_nook(&mut self, opened: bool) {
         self.handing = Some((now() + if opened { crate::handoff::PATIENCE } else { crate::handoff::AT_SIGN_IN }, opened));
         unsafe { SetTimer(Some(self.host), T_NOOK, 250, None); }
+    }
+
+    /// Nook hears that Flick is here, if it's open and shows Flick. Nothing waits for it.
+    fn tell_nook(&self) {
+        if self.settings.nook_allowed && !self.nook_attached && crate::handoff::running() {
+            if let Some(exe) = crate::handoff::nook() {
+                crate::handoff::tell(&exe, "nook://flick/here");
+            }
+        }
     }
 
     /// Nook came, or it isn't going to. Without it, Flick is where it always was.
@@ -547,6 +559,9 @@ impl App {
         let watching = self.pill_visible && !self.visiting;
         // A result, a question or a new task brings a hidden pill back. Progress never does.
         let mut show = false;
+        if matches!(e, Event::Done { .. }) && std::mem::take(&mut self.nook_later) {
+            self.tell_nook();
+        }
         let st = &mut self.st;
         match e {
             Event::NeedsLogin => {
@@ -784,14 +799,19 @@ impl App {
         if !self.theme.reduced_motion { unsafe { SetTimer(Some(self.host), T_PANEL, 16, None); } }
     }
 
-    fn finish_setup(&mut self) {
+    /// `doing` is when an example was picked: Nook shows Flick once that is done.
+    fn finish_setup(&mut self, doing: bool) {
         self.prefs.focus = None;
         self.prefs.keyboard = false;
         self.st.setup = false;
         self.settings.welcomed = true;
         self.settings.save();
         self.hide_prefs();
-        self.begin_typing();
+        if self.settings.nook_allowed {
+            self.nook.start(self.settings.nook_peer.clone());
+        }
+        self.nook_later = doing;
+        if doing { self.begin_typing() } else { self.open() }
     }
 
     fn dismiss_note(&mut self) {
@@ -2693,7 +2713,7 @@ impl App {
             }
             Act::Page(10) => { self.st.library_page=self.st.library_page.saturating_sub(1);self.animate_panel(None); }
             Act::Page(11) => { self.st.library_page+=1;self.animate_panel(None); }
-            Act::SetupDone => self.finish_setup(),
+            Act::SetupDone => self.finish_setup(false),
             Act::SetupAgent => self.setup_next(),
             Act::SetupSkip => self.skip_microphone(),
             Act::SetupClaude => {
@@ -2701,7 +2721,7 @@ impl App {
                 self.save_engine();
             }
             Act::Try(i) => {
-                self.finish_setup();
+                self.finish_setup(true);
                 if i == 2 { return self.talk(); }
                 self.ed.set(crate::setup::TRY[(i as usize).min(1)]);
                 return self.submit();

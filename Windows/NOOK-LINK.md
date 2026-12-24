@@ -65,6 +65,12 @@ itself, so nothing else that has claimed `nook://` can take its place.
 
 After Nook hasn't come once, or you said **Don't allow**, Flick doesn't wait for it again until it has attached.
 
+Flick opens the pipe once it has been set up, so Nook's question never comes up over the first steps.
+
+Nook carries a copy of Flick and runs it with `--quiet --from-nook` when the person connects Flick, and again after an
+update of Nook that brought a newer one. That installs it as usual, without a desktop icon, and starts it quietly. If a
+newer Flick is already on the PC, that one stays.
+
 For tests, `FLICK_NOOK` names the `Nook.exe` to use and `NOOK_DATA` its settings folder.
 
 ## Flick → Nook
