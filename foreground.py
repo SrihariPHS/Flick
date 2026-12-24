@@ -46,6 +46,15 @@ def unasked(label,words):
     """A press that commits them to something their request never mentioned. Judged only when their words are known."""
     label=label.strip()
     return bool(words and words.strip()) and any(says.search(label) and not calls.search(words) for says,calls in UNASKED)
+# Presses that end, turn off, skip or give away something they have now. Harmless when that is what they want, and then they said so. When
+# they didn't, a second reader looks before it is pressed. The person isn't asked.
+ENDS=re.compile(r"(?i)^(?:stop|pause|end|mute|silence|turn (?:it |this )?off|switch off|disable|disconnect|sign out|log ?out|leave|hang up|eject|decline|reject|dismiss all|unpair|reset|clear|undo|(?:accept|allow|agree(?: to)?|enable|share) (?:all|everything)|skip|(?:play |go to )?next (?:video|episode|song|track|lecture|chapter|lesson)|play next)\b(?!.*\b(?:settings|options|history|help)\b)")
+ENDING=re.compile(r"(?i)\b(?:stop\w*|paus\w*|end\w*|mut(?:e|ed|ing)|silen\w+|quiet\w*|off|disabl\w+|disconnect\w*|sign\w*|log\w*|leav\w+|hang\w*|eject\w*|declin\w+|reject\w*|dismiss\w*|unpair\w*|reset\w*|clear\w*|undo\w*|cancel\w*|clos\w+|quit\w*|shut\w*|kill|kick|empty|again|over|restart\w*|rid|accept\w*|agree\w*|allow\w*|cookies|everything|skip\w*|next)\b")
+def ending(step,seen,words):
+    """The name of what a step presses, when that ends something and their request never spoke of ending anything."""
+    target=pressed(step) if isinstance(step,dict) and 'right_click' not in step else None
+    label=(seen.get(target,('',target))[1] if isinstance(target,str) else '') or ''
+    return label if words and words.strip() and ENDS.match(label.strip()) and not ENDING.search(words) else None
 REACH=re.compile(PREFIX+r"(?:send|submit|publish|post|schedule send|tweet|confirm (?:and|&) (?:send|submit|post|publish))\b")
 # Interpret intent separately from the approval required at dispatch.
 # Only as something to do: "message Sam", "start a new chat". A chat, message or

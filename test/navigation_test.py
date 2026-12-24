@@ -32,6 +32,7 @@ def emit(**data):print(json.dumps(data),flush=True)
 for line in sys.stdin:
     m=json.loads(line);method=m.get('method')
     if method=='initialize':emit(id=m['id'],result={})
+    if method=='config/read':emit(id=m['id'],result=dict(config=dict(mcp_servers={'their.own':dict(command='x'),'mail':dict(url='y')})))
     if method=='thread/start':
         if m['id']==40:time.sleep(.12)
         emit(id=m['id'],result=dict(thread=dict(id='C' if 'evaluator' in m['params'].get('baseInstructions','') else 'T')))

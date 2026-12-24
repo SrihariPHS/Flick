@@ -193,6 +193,28 @@ pub fn serve() {
                             turn.clear();
                         }
                     }
+                    // One question to somebody who took no part in the work, beside the conversation that is waiting for it.
+                    Some("flick/judge") => {
+                        let (exe, id, text) = (exe.clone(), id.clone(), params["text"].clone());
+                        let opts = json!({"model": config["model"], "baseInstructions": crate::prompts::JUDGE_BASE, "developerInstructions": ""});
+                        let asked = json!({"effort": "low", "outputSchema": params["schema"]});
+                        std::thread::spawn(move || {
+                            let mut one = spawn(&exe, &opts, &asked).ok();
+                            let out = one.as_mut().and_then(|c| c.stdout.take());
+                            let mut answer = String::new();
+                            if write(&mut one, text) {
+                                for line in out.into_iter().flat_map(|o| std::io::BufReader::new(o).lines().map_while(Result::ok)) {
+                                    let Ok(d) = serde_json::from_str::<Value>(&line) else { continue };
+                                    if d["type"] == "result" {
+                                        answer = d["result"].as_str().unwrap_or("").trim().trim_start_matches("```json").trim_matches('`').trim().to_string();
+                                        break;
+                                    }
+                                }
+                            }
+                            stop(&mut one);
+                            send(json!({"id": id, "result": {"answer": answer}}));
+                        });
+                    }
                     Some("turn/interrupt") => {
                         stop(&mut child);
                         generation += 1;

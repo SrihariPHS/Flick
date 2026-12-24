@@ -86,7 +86,16 @@ impl<W: Write> Fake<W> {
                 self.notify("account/login/completed", json!({"loginId": "l1", "success": true, "error": null}));
             }
             "initialize" => self.send(json!({"id": id, "result": {"userAgent": "flick-fake/1"}})),
+            "account/rateLimits/read" => {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                self.send(json!({"id": id, "result": {"rateLimits": {"primary": {"usedPercent": 100, "resetsAt": now + 3 * 3600}}}}));
+            }
+            "config/read" => self.send(json!({"id": id, "result": {"config": {"mcp_servers": {"their.own": {"command": "x"}, "mail": {"url": "y"}}}}})),
             "thread/start" => {
+                // Someone's own Codex tools are never within Flick's reach, whichever conversation it is.
+                let off = json!({"enabled": false});
+                assert_eq!(v["params"]["config"]["mcp_servers"], json!({"their.own": off, "mail": off}));
+                assert_eq!(v["params"]["config"]["notify"], json!([]));
                 self.threads += 1;
                 let tid = format!("thread-{}", self.threads);
                 if v["params"]["baseInstructions"].as_str().unwrap_or("").contains("independent evaluator") {
@@ -194,6 +203,11 @@ impl<W: Write> Fake<W> {
     }
 
     fn script(&mut self, thread: &str, turn: &str, text: &str) {
+        if self.judges.iter().any(|j| j == thread) && text.contains("step_about_to_run") {
+            let fits = !text.contains("the wrong one");
+            self.say(thread, turn, json!({"shows": "Send", "fits": fits, "why": if fits { "" } else { "It goes to somebody else." }}));
+            return;
+        }
         if self.judges.iter().any(|j| j == thread) {
             if text.contains("resume fixture") && !text.contains("Hello from Flick") {
                 return self.say(thread,turn,json!({"verdict":"incomplete","evidence":"empty document","remaining":"finish in Notepad"}));
@@ -229,10 +243,12 @@ impl<W: Write> Fake<W> {
         if request.contains("send") {
             let Some((ok, said)) = self.tool(thread, turn, "act", json!({"app": "Notepad", "steps": [{"click": "Send"}]})) else { return interrupted(self) };
             let reply = if ok { json!({"result": "done", "reply": "Pressed Send.", "quote": "", "goal": "send"}) }
+                else if said.contains("not what they asked for") { json!({"result": "blocked", "reply": said, "quote": "", "goal": "send"}) }
                 else if said.to_lowercase().contains("denied") { json!({"result": "blocked", "reply": "I stopped before sending, as you asked.", "quote": "", "goal": "send"}) }
                 else { json!({"result": "blocked", "reply": "There is no Send button here.", "quote": "", "goal": "send"}) };
             return self.say(thread, turn, reply);
         }
+        if request.contains("silence fixture") { return; }
         if request.contains("look up") {
             self.notify("item/started", json!({"threadId": thread, "turnId": turn, "item": {"type": "webSearch", "id": "w1"}}));
             if self.pause(200, turn) {

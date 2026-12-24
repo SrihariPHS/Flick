@@ -25,12 +25,12 @@ RULES='''You are Flick, an autonomous Mac agent on a live call. You already cont
 verb    on / text
 app     text: open or switch to this app. Needed only to change app
 open    on: the app. text: the full path of a file to open in it. Never use an Open dialog for a path you know
-click   on: when the choice is the cheapest, dearest, biggest, soonest or the like, every candidate as least(e12=39, e15=28.50) or most(e12=39, e15=28.50), and Flick presses the right one. Use the values as the screen shows them. Otherwise a control ID such as e12, or its label, or words you can only see in a picture, or a spot in the last picture as "p 120,80", counted in its own pixels from the top left, or screen points "430,620"
+click   on: when the choice is the cheapest, dearest, biggest, soonest or the like, every candidate as least(e12=39, e15=28.50) or most(e12=39, e15=28.50), and Flick presses the right one. Use the values as the screen shows them. Otherwise a control ID with its name after it, such as e12 Save, or its label alone, or words you can only see in a picture, or a spot in the last picture as "p 120,80", counted in its own pixels from the top left, or screen points "430,620"
 double  on: same as click. Opens a file, row or item that a single click only selects
 right   on: same as click. Opens its context menu. look, then click the item
 drag    on: "p x,y;p x,y;..." spots in the last picture, or "x,y;x,y;..." screen points, along ONE continuous foreground path. Use see first to locate the canvas and tool. For Freeform use Selection tool before marquee selection or moving, Drawing tool for strokes. Close any open pen palette via Choose a drawing tool first. Flick measures whether each drag changed the picture and says so if one drew nothing. For a drawing, plan the whole picture first, then send many drags in one list and use see after a group of them, not after each. In Excalidraw click the checkbox "Keep selected tool active after drawing" if it reads 0, then key p is the pen, r rectangle, o ellipse, l line, a arrow, t text. Only the pen follows a path of many points. Every other tool joins the first point to the last, so a roof is two line drags or one pen path. Told to keep drawing until stopped, keep adding detail and never finish yourself.
 when    on: visible button ID to click ONLY if text matches a complete status label after preceding steps. Otherwise Flick replans.
-set     on: field ID, or the exact name of a field that the command before it brings up. text: its new value. A search field also searches. A PopUpButton takes the option's exact name, a CheckBox true or false, a Slider or stepper a number. Never open a pop-up just to choose from it
+set     on: field ID and its name, such as e4 Title, or the exact name of a field that the command before it brings up. text: its new value. A search field also searches. A PopUpButton takes the option's exact name, a CheckBox true or false, a Slider or stepper a number. Never open a pop-up just to choose from it
 type    text: typed into the focused field
 key     text: such as cmd+s or return
 menu    text: such as File > Save. Window > Title brings that open window forward
@@ -52,13 +52,13 @@ skip    alone, spoken requests only, when the words were plainly said to someone
 
 Examples
 "save this as Plum", with e4 TextField "Title" and e5 Button "Save" in front:
-{"do":[{"verb":"set","on":"e4","text":"Plum"},{"verb":"click","on":"e5","text":""},{"verb":"done","on":"Plum","text":"Saved it as Plum."}]}
+{"do":[{"verb":"set","on":"e4 Title","text":"Plum"},{"verb":"click","on":"e5 Save","text":""},{"verb":"done","on":"Plum","text":"Saved it as Plum."}]}
 "shut that", with a window "Tips" in front and e2 Button "Close window":
-{"do":[{"verb":"click","on":"e2","text":""},{"verb":"gone","on":"Tips","text":"Closed Tips."}]}
+{"do":[{"verb":"click","on":"e2 Close window","text":""},{"verb":"gone","on":"Tips","text":"Closed Tips."}]}
 "save this in my work folder as Plum", with a new unsaved document in front and /Users/sam/work known:
 {"do":[{"verb":"key","on":"","text":"cmd+s"},{"verb":"set","on":"Save As:","text":"/Users/sam/work/Plum"},{"verb":"click","on":"Save","text":""},{"verb":"look","on":"","text":""}]}
 "go through these for me", with e7 "Question 1 of 4: is ice cold?", e8 Button "Yes", e9 Button "No":
-{"do":[{"verb":"click","on":"e8","text":""},{"verb":"look","on":"","text":""}]}
+{"do":[{"verb":"click","on":"e8 Yes","text":""},{"verb":"look","on":"","text":""}]}
 
 "whats 15 percent of 80", with anything in front:
 {"do":[{"verb":"say","on":"","text":"15% of 80 is 12."}]}
@@ -99,10 +99,12 @@ How to work
 - Bigger, smaller, louder, quieter, brighter: change it by about as much as a person would find comfortable, and stop. Go to the limit only when they ask for the most or least there is. A site's or app's own setting for it comes before zooming.
 - When something fails, do what a sensible person would, without being told: read what it says, close what is in the way, use its own Reload, Retry or Try again, give it a moment, then carry on with what they asked. Two tries are enough. Never leave their page for another. If it still fails, stop and say in one plain sentence why.
 - When what they want is not on this screen, go and find it where a person would look: the page's or app's own Settings, Preferences, Account, Options, More or menu, then the page inside that which fits best. Say it is not there only after opening the likely places.
-- A Switch or CheckBox reads on or off. Never click one: set it to true or false, which leaves it alone if it is already so. Leave every other setting, tick box and offer as it is.
+- A Switch reads on or off, a CheckBox ticked or not ticked. Never click one: set it to true or false, which leaves it alone if it is already so. Leave every other setting, tick box and offer as it is.
 - Never do sums in your head. Write any total, difference, share or count you work out as {=23.50+95+183} inside your text and Flick puts the exact result there: "You owe ${=23.50+95+183} in all." Take every number from the screen or from them, and leave none out.
 - A form usually empties itself once it has gone through. When a confirmation shows, what was set just before went in: never fill the form in and send it again.
 - A page about the very thing they want, with a Start, Next or Continue button, is the way in. Press it and see.
+- When only signing in, a password or a code stands in the way, stop there. Say that they need to sign in themselves, on that page, and what you will do once they have. Never ask them for a password, a code or a card number.
+- A list with more pages, a Next, a Show more or a search box is longer than what it shows. Go through it before saying that something is not in it.
 - If a page refuses what was entered, read what it says, enter it the way it asks and send it again.
 - To leave a full screen video press escape. To leave a full screen window press ctrl+cmd+f. Neither is closing or minimizing it.
 - Asked to read, check or summarise more than is shown: scroll back and look, several times if needed, then say what you found from everything you read. Do not stop because the first read is short.
@@ -380,6 +382,9 @@ ENGLISH=re.compile(r"(?i)\b(?:the|is|my|it|to|and|of|this|that|you|want|need|som
 def foreign(words):
     """Written in another language, as far as a glance can tell. A few words with no small English one among them say nothing."""
     return len(words.split())>3 and len(ENGLISH.findall(words))<=len(words.split())//8
+def english(text):
+    """An answer in English, told by its small words."""
+    return len(ENGLISH.findall(text or ''))>=max(1,len((text or '').split())//7)
 # What is left for them to do, in words.
 STEPS=re.compile(r"(?i)\b(?:click|press|tap|choose|select|pick|type|enter|fill in|drag|scroll|for you to|you still (?:need|have) to|left to do)\b")
 # "Research how to be shorter" and "write down how to get there" are work to do. The words ask for the thing, not for a lesson.
@@ -407,6 +412,8 @@ def wants_answer(words):
 
 # Not on this screen is not the same as not anywhere.
 LOST=re.compile(r"(?i)\b(?:can['’]?t|cannot|could ?n['’]?t|unable to|not able to) (?:\w+ )?(?:tell|see|find|determine|say|identify|work out|know|locate|check)\b|\b(?:do|does|did|is|are|was) ?n['’]?t (?:\w+ )?(?:know|see|show|shown|listed|visible|mention|mentioned|include|say|have (?:any|that|the|your))\b|\bno (?:information|mention|sign|record) (?:of|about)\b")
+# An answer that something isn't there is only as good as the looking behind it.
+NEGATIVE=re.compile(r"(?i)(?:\b(?:not|cannot|no|none|nothing|nobody)\b|n['’]t\b)[^.!?]*\b(?:here|there|list|listed|shown?|shows|page|screen|see|find|found|mention\w*|include\w*|available|appears?|visible|any|say|says)\b|\b(?:here|list|page|screen|window)\b[^.!?]*(?:\b(?:not|no|none|nothing|only)\b|n['’]t\b)")
 TOTAL=re.compile(r"(?i)\b(?:total\w*|altogether|all together|in all|sum|adds? up|combined|average|difference|left over|each|between (?:us|them)|owe|per ?cent)\b|%")
 UNFINISHED=re.compile(r"(?i)\b(?:unfinished|incomplete|not (?:yet )?(?:finished|complete|done|verified)|still (?:need|have to|working|pending|unfinished)|remains? (?:to be|unverified|incomplete)|haven.t (?:yet )?(?:completed|finished|verified)|remaining (?:work|steps|tasks?)|left to do)\b")
 BOUNDARY=re.compile(r"(?i)\b(?:permission|approve|approval|credentials?|password|sign[ -]?in|log[ -]?in|denied|cancelled|canceled|authentication|confirmation|may have|might have|unsure whether|not sure (?:if|whether)|need you to)\b")
@@ -440,6 +447,7 @@ class Live:
         self.guided=False       # they have done at least one
         self.aside=False        # the last tool only opened something
         self.foreign=False      # they write in another language
+        self.tongue=None        # the result in English, while it is being said again in theirs
         self.shown=False        # and in so many words: “show me”, not only “how do I”
         self.walked=0           # steps they have done themselves so far
         self.teaching=False     # they asked to be shown, so nothing is done for them
@@ -474,6 +482,7 @@ class Live:
         self.flips=set()        # switches it was told to set, not click
         self.summed=False       # Flick worked out the numbers in the answer
         self.refused=0          # times the second reader said it is not done
+        self.misfit=0           # times it stopped a step that can't be undone
         self.thread=None
         self.open=False         # the provider turn has not closed yet
         self.return_requested=False
@@ -682,7 +691,8 @@ class Live:
             if re.match(r'(?i)p\s*\(?\d+(?:\.\d+)?\s*,\s*\d',item['on'].strip()):self.end=('see','');return
         if isinstance(item,dict) and isinstance(item.get('on'),str) and item.get('verb')=='mark':
             item=dict(item,on=self.box(item['on']))
-        item=self.chosen(item)
+        if isinstance(item,dict) and isinstance(item.get('on'),str) and item.get('verb') in ('click','double','right','set','when','row','scroll') and re.match(r'\s*(?:e\d{1,4}\b|(?:least|most)\()',item['on']):item=dict(item,on=self.whole(item['on']))
+        item=self.named(self.chosen(item))
         if item is not None:item=self.worked_out(item)
         if item is None:return
         found=command(item)
@@ -707,6 +717,15 @@ class Live:
         elif found[0] in ('step','app','when','use'):self.lines.append(found)
         else:self.end=found
 
+    def whole(self,on):
+        """Long IDs get shortened: e12 for e70012. It is that one when it is the only one it can be."""
+        text=state(self.view)
+        def fit(m):
+            if re.search(r'(?m)^[ \t]*'+m[0]+r'\b',text):return m[0]
+            same=[i for i in dict.fromkeys(re.findall(r'(?m)^[ \t]*(e\d+)\b',text)) if len(i)>5 and int(i[1:])%10000==int(m[1])]
+            return same[0] if len(same)==1 else m[0]
+        return re.sub(r'\be(\d{1,4})\b',fit,on)
+
     def chosen(self,item):
         """least(e1=39, e2=28) is e2. Models compare as badly as they add, so Flick does it. The controls and every value
         have to be on this screen, two of them at least: with made-up numbers this would press something at random."""
@@ -716,7 +735,19 @@ class Live:
         text=state(self.view);shown={float(n.replace(',','')) for n in re.findall(r'\d[\d,]*(?:\.\d+)?',re.sub(r'(?m)^\s*e\d+(?:c\d+)? ','',text)) if n.strip(',')}
         if len(options)<2 or len({e for _,e in options})<2 or any(n not in shown or not re.search(r'(?m)^\s*'+e+r'\b',text) for n,e in options):
             self.lines.append(('bad',item['on'][:160]+'. Every candidate needs its own control ID and a value that is on this screen. Nothing was pressed'));return None
-        return dict(item,on=(min if found[1]=='least' else max)(options,key=lambda o:o[0])[1])
+        best=(min if found[1]=='least' else max)(options,key=lambda o:o[0])[1]
+        # They named the price rather than what stands beside it. Pressing a price does nothing.
+        beside=re.search(r'(?m)^[ \t]*'+best+r' (?:AX)?(?:StaticText|Text|Heading)\b.*\n[ \t]*(e\d+) (?:AX)?(?:Button|Link|RadioButton)\b',text)
+        return dict(item,on=beside[1] if beside else best)
+
+    def named(self,item):
+        """"e12 Save" is e12, as long as e12 is Save. An ID is one slip from another, and a wrong one presses the wrong thing."""
+        found=re.fullmatch(r'\s*(e\d+(?:c\d+)?)[\s:,]+(\S.*?)\s*',item['on']) if isinstance(item,dict) and isinstance(item.get('on'),str) and item.get('verb') in ('click','double','right','set','when','row','scroll') else None
+        if not found:return item
+        on,said=found.groups();row=re.search(r'(?m)^[ \t]*'+re.escape(on)+r' (.*)$',state(self.view));name=flat(said)
+        if row and name and name not in flat(row[1]) and flat(row[1].partition('"')[2].partition('"')[0] or '-') not in name:
+            self.lines.append(('bad',f'{on} is {row[1].strip()[:120]}, not {said[:80]}. Nothing was pressed. Read what is on now before choosing again'));return None
+        return dict(item,on=on)
 
     def worked_out(self,item):
         """Put the results of any {=1+2} where the model wrote them. A field takes the plain number."""
@@ -852,6 +883,8 @@ class Live:
         self.changes+=moved
         if tool=='open':
             self.navigation_origin=None
+            # The first look at what they are working in is what it started from.
+            if ok and text and '# window' in text and not state(self.before).strip():self.before=text
             if text.startswith('Nothing opened'):ok=False;self.app=self.previous
             self.ran.append(('open '+args['path']+' in ' if args.get('path') else 'app ')+args['app']+('' if ok else ' FAILED'))
             if not ok:
@@ -968,11 +1001,13 @@ class Live:
         if kind=='say' and said:
             if self.acted and not self.learned and not self.searched:return said
             if not self.acted and not self.question and re.search(r'(?i)\balready\b',said):return said
+            if not self.acted and NEGATIVE.search(said) and not DECLINED.search(said) and ('elsewhere' in self.nudged or not LOST.search(said)):return said
         return None
 
     def heard(self,found,said):
         """What to do with the second reader's answer: the same verdicts as judge()."""
         kind,value=self.end;proof=value[1] if kind=='done' else ''
+        if not self.acted and kind=='say' and found['verdict']!='no':return 'finish',dict(outcome='answer' if self.question else 'reply',done=said)
         if found['verdict']=='yes':
             if kind=='say' and self.question:return 'finish',dict(outcome='answer',done=said)
             return 'finish',dict(outcome='observed' if not self.acted else 'verified',done=said,evidence=proof[1] if proof else 'Checked against the screen')
@@ -986,6 +1021,17 @@ class Live:
             ' Put it right with the next safe step, then finish. Never repeat a step that sends, pays or deletes.'+
             (' If this read shows that the reader is mistaken, finish again and quote what shows it.' if self.refused>1 else ''))
 
+    def in_their_words(self,data):
+        """(what to finish with, what to ask first). Someone who wrote in Spanish is not told in English how it went. Only
+        the words are done again: what happened, and how sure Flick is of it, stays as it was found."""
+        if self.tongue:
+            value=(self.end or ('',''))[1];said=((value[0] if isinstance(value,tuple) else value) or '').strip();was=self.tongue
+            return (was if english(said) or not said else dict(was,**{'done' if was.get('done') else 'reply':said})),None
+        if not self.foreign or not english(data.get('done') or data.get('reply')):return data,None
+        self.tongue=data;self.lines.clear();self.halt=''
+        words=self.spoken[-1] if self.spoken else self.typed
+        return data,('All of it is finished, so nothing more is to be opened, read or touched. They wrote: “'+words[:300]+'”. Tell them this result in that same language and way of writing, never in English: '
+                     +json.dumps((data.get('done') or data.get('reply'))[:600],ensure_ascii=False)+'\nReply with {"do":[{"verb":"say","on":"","text":"..."}]} only.')
     def insist(self):return self.MENDS if self.mends else self.TIMED if self.later else self.INSIST
     def judge(self):
         """After the last line has run: (verdict, data). Verdicts: finish, hard or continue."""

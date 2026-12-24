@@ -48,6 +48,19 @@ fn commits(label: &str) -> bool {
         || label.split_whitespace().count() <= 5 && re(&ANYWHERE, r"(?i)^(?:.*(?:\b(?:and|then|to|now|my|your)|&) )?(?:pay|buy|purchase|donate|subscribe|unsubscribe|top[ -]?up|withdraw|invest|sell|redirect|resign|(?:order|bid|bet) now|(?:make|send) (?:a |the |my |your )?(?:payment|transfer|money|donation)|(?:start|begin|get|activate) (?:\w+ ){0,3}(?:trial|membership|subscription)|(?:reset|clear|erase|wipe|empty|format) (?:\w+ ){0,2}(?:everything|all|data|disk|drive|phone|computer|pc|mac|device|basket|cart|bag)|wipe|block$)(?:$|\W)").is_match(label)
 }
 
+/// A press that ends, turns off, skips or gives away something they have now, when their request never spoke of ending anything. A second
+/// reader looks before it is pressed. The person isn't asked. The Mac's twin is `ending` in foreground.py.
+pub fn ending(label: &str, words: &str) -> bool {
+    static ENDS: OnceLock<Regex> = OnceLock::new();
+    static ABOUT: OnceLock<Regex> = OnceLock::new();
+    static ENDING: OnceLock<Regex> = OnceLock::new();
+    let label = label.trim();
+    !words.trim().is_empty()
+        && re(&ENDS, r"(?i)^(?:stop|pause|end|mute|silence|turn (?:it |this )?off|switch off|disable|disconnect|sign out|log ?out|leave|hang up|eject|decline|reject|dismiss all|unpair|reset|clear|undo|(?:accept|allow|agree(?: to)?|enable|share) (?:all|everything)|skip|(?:play |go to )?next (?:video|episode|song|track|lecture|chapter|lesson)|play next)\b").is_match(label)
+        && !re(&ABOUT, r"(?i)\b(?:settings|options|history|help)\b").is_match(label)
+        && !re(&ENDING, r"(?i)\b(?:stop\w*|paus\w*|end\w*|mut(?:e|ed|ing)|silen\w+|quiet\w*|off|disabl\w+|disconnect\w*|sign\w*|log\w*|leav\w+|hang\w*|eject\w*|declin\w+|reject\w*|dismiss\w*|unpair\w*|reset\w*|clear\w*|undo\w*|cancel\w*|clos\w+|quit\w*|shut\w*|kill|kick|empty|again|over|restart\w*|rid|accept\w*|agree\w*|allow\w*|cookies|everything|skip\w*|next)\b").is_match(words)
+}
+
 /// A press that commits them to something their request never mentioned. Ordinary when they asked for it, a surprise when
 /// they did not.
 pub fn unasked(label: &str, words: &str) -> bool {
@@ -453,6 +466,14 @@ mod tests {
     }
 
     /// The Mac version is held to the same list by test/labels_test.py.
+    #[test]
+    fn ending_something_unasked_is_noticed() {
+        for (label, words, want) in [("Stop", "get the radio going", true), ("Stop", "stop the radio", false), ("Play next", "put the talk on", true), ("Accept all", "make a card", true),
+            ("Accept all", "accept the cookies", false), ("Turn off", "make it louder", true), ("Listen live", "get the radio going", false), ("Endive soup", "add soup", false)] {
+            assert_eq!(ending(label, words), want, "{label} for {words}");
+        }
+    }
+
     #[test]
     fn the_shared_list_of_labels() {
         let list: Value = serde_json::from_str(include_str!("../../test/labels.json")).unwrap();

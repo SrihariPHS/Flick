@@ -119,6 +119,28 @@ struct Pending {
     step: String,
 }
 
+/// A step waiting for the second reader, who compares it with the request before anyone is asked about it.
+struct Vet {
+    rpc: Value,
+    tool: String,
+    args: Value,
+    what: String,
+    thread: Option<String>,
+    answer: String,
+    since: Instant,
+}
+/// How long the second reader may take. Without an answer the person is asked as before.
+const VET: Duration = Duration::from_secs(15);
+/// How long the AI service may say nothing at all while it is its turn.
+const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 60 });
+
+/// The name of what a step presses, when that ends something they never spoke of ending.
+fn ends(step: &Value, seen: &Seen, words: &str) -> Option<String> {
+    let id = step["click"].as_str()?;
+    let label = seen.labels.get(id).map_or(id, |l| l.1.as_str());
+    safety::ending(label, words).then(|| label.to_string())
+}
+
 fn image_point((left, top, w, h, scale): (i32, i32, i32, i32, f64), args: &Value) -> Option<(i32, i32)> {
     let x = args["x"].as_i64()?;
     let y = args["y"].as_i64()?;
@@ -205,6 +227,9 @@ struct Job {
     reconnects: u32,
     judging: Option<(outcome::Turn, &'static str)>,
     judge_thread: Option<String>,
+    vet: Option<Vet>,
+    /// Steps the second reader stopped. After two, the person decides.
+    misfits: u32,
     stopped: bool,
     /// Consequential steps that have run, as step and screen together. The same step on an
     /// unchanged screen never runs twice, as in the Mac's bridge (`approvedSteps`).
@@ -233,6 +258,12 @@ pub struct Session<W: Write> {
     /// Threads started ahead of time. A new one spends most of a second on setup before its first word.
     spare: Option<String>,
     spare_judge: Option<String>,
+    /// Tools the person has connected to their own Codex, by name.
+    theirs: Vec<String>,
+    /// When the AI service last said anything.
+    heard: Instant,
+    /// When it was asked how long a spent allowance lasts.
+    limits_asked: Option<Instant>,
 }
 
 /// The allowance is used up, so trying again now cannot help.
@@ -240,6 +271,15 @@ fn spent(error: &Value) -> bool {
     Regex::new(r"(?i)out of credits|usage limit|(?:hit|reached) your (?:\w+ )?limit|limit reached|insufficient (?:quota|credits?|balance)|quota (?:exceeded|reached)|exceeded your .{0,20}quota|credit balance|usagelimit")
         .unwrap()
         .is_match(&format!("{} {}", error["message"].as_str().unwrap_or(""), error["codexErrorInfo"]))
+}
+
+/// How long until there is more to use, the way people say it. Empty when nobody knows.
+fn comes_back(limits: &Value, now: i64) -> String {
+    let last = ["primary", "secondary"].iter().filter(|k| limits[**k]["usedPercent"].as_f64().unwrap_or(0.0) >= 100.0).filter_map(|k| limits[*k]["resetsAt"].as_i64()).max().unwrap_or(0);
+    let left = last - now;
+    if left <= 0 || left > 40 * 86400 { return String::new(); }
+    let say = |n: i64, unit: &str| if n == 1 { format!("about {} {unit}", if unit == "hour" { "an" } else { "a" }) } else { format!("about {n} {unit}s") };
+    match left { 0..3300 => say((left + 59) / 60, "minute"), 3300..86400 => say((left + 1800) / 3600, "hour"), _ => say((left + 43200) / 86400, "day") }
 }
 
 /// Signing in again is what helps, not another try.
@@ -258,7 +298,7 @@ fn dropped(reason: &str) -> bool {
 impl<W: Write> Session<W> {
     pub fn new(out: W, emit: Box<dyn Fn(Event) + Send>, tools: Box<dyn Tools>, me: Sender<Input>, model: String, fast: bool, effort: usize) -> Self {
         Session { out, emit, tools, me, next_id: 10, waiting: HashMap::new(), model, fast, effort, job: None, ready: false, hearing: false,
-            hearing_since: None, access_serial: 0, minimal: false, usual: None, spare: None, spare_judge: None }
+            hearing_since: None, access_serial: 0, minimal: false, usual: None, spare: None, spare_judge: None, theirs: vec![], heard: Instant::now(), limits_asked: None }
     }
 
     /// The Claude adapter holds one conversation at a time, so only Codex keeps threads ready.
@@ -281,12 +321,23 @@ impl<W: Write> Session<W> {
             (self.emit)(Event::NeedsLogin);
             return;
         }
-        (self.emit)(if spent(error) {
-            let switch = if self.is_claude() { "" } else { ", or choose another provider in Settings and resume now" };
-            Event::Spent(format!("{}. I saved this request, so press Play or say “resume” to carry on when there is more{switch}.", reason.trim().trim_end_matches('.')))
-        } else {
-            Event::Failed(format!("{otherwise}{reason}"))
-        });
+        if spent(error) {
+            // Codex knows when there is more. Claude doesn't say.
+            if self.is_claude() { return self.used_up(&Value::Null); }
+            self.limits_asked = Some(Instant::now());
+            self.send("account/rateLimits/read", Value::Null, Some("limits"));
+            return;
+        }
+        (self.emit)(Event::Failed(format!("{otherwise}{reason}")));
+    }
+
+    fn used_up(&mut self, limits: &Value) {
+        self.limits_asked = None;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let when = comes_back(limits, now);
+        let switch = if self.is_claude() { "" } else { " To carry on right away, choose another provider in Settings." };
+        (self.emit)(Event::Spent(format!("The AI allowance on this account is used up for now. {}I saved this request, so press Play or say “resume” {}.{switch}",
+            if when.is_empty() { String::new() } else { format!("It comes back in {when}. ") }, if when.is_empty() { "when there is more" } else { "then" })));
     }
 
     fn send(&mut self, method: &str, params: Value, purpose: Option<&'static str>) {
@@ -315,11 +366,12 @@ impl<W: Write> Session<W> {
     pub fn run(&mut self, inbox: Receiver<Input>) {
         self.send("initialize", json!({"capabilities": {"experimentalApi": true}, "clientInfo": {"name": "flick", "title": "Flick", "version": env!("CARGO_PKG_VERSION")}}), Some("init"));
         loop {
-            let timeout = if self.hearing { Duration::from_millis(400) } else { Duration::from_secs(3600) };
+            let timeout = if self.hearing { Duration::from_millis(400) } else if self.job.is_some() || self.limits_asked.is_some() { Duration::from_secs(1) } else { Duration::from_secs(3600) };
             match inbox.recv_timeout(timeout) {
                 Ok(Input::Ui(Command::Quit)) => return,
                 Ok(Input::Ui(c)) => self.command(c),
                 Ok(Input::Server(Some(line))) => {
+                    self.heard = Instant::now();
                     if let Ok(v) = serde_json::from_str::<Value>(&line) {
                         self.server(v);
                     }
@@ -338,7 +390,10 @@ impl<W: Write> Session<W> {
                     if self.job.is_some() { (self.emit)(Event::Status("Waiting for the screen".into())); }
                 }
                 Ok(Input::ToolDone { rpc, native, result, labels }) => self.tool_done(rpc, native, result, labels),
-                Err(RecvTimeoutError::Timeout) => self.release_held(),
+                Err(RecvTimeoutError::Timeout) => {
+                    self.release_held();
+                    self.tick();
+                }
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         }
@@ -361,9 +416,14 @@ impl<W: Write> Session<W> {
             o["developerInstructions"] = json!(if self.is_claude() { format!("{} {} {} {}", prompts::RULES, prompts::NOTES, prompts::MEND, prompts::CONTRACT) } else { format!("{} {} {} {} {}", prompts::RULES, prompts::NOTES, prompts::MEND, prompts::SEARCH, prompts::CONTRACT) });
             o["dynamicTools"] = prompts::tools();
         }
+        if !self.theirs.is_empty() || !self.minimal {
+            o["config"] = prompts::alone(&self.theirs);
+        }
         if !self.minimal {
             // The checking thread works only from what Flick saw.
-            o["config"] = prompts::lean_config(!judge);
+            if let (Some(all), Value::Object(lean)) = (o["config"].as_object_mut(), prompts::lean_config(!judge)) {
+                all.extend(lean);
+            }
             o["environments"] = json!([]);
             o["selectedCapabilityRoots"] = json!([]);
             o["multiAgentMode"] = json!({"custom": "Never delegate."});
@@ -471,6 +531,10 @@ impl<W: Write> Session<W> {
             (self.emit)(Event::Rejected("That request has ended. Send it as a new one.".into()));
             return;
         };
+        if let Some(v) = job.vet.take() {
+            self.tool_text(&v.rpc, false, "Cancelled by a user update. Reassess before acting.");
+        }
+        let Some(job) = &mut self.job else { return };
         // A correction invalidates an outstanding approval.
         if let Some(p) = job.pending.take() {
             let id = p.rpc.clone();
@@ -498,9 +562,16 @@ impl<W: Write> Session<W> {
     }
 
     fn stop(&mut self) {
+        if self.job.is_none() { return; }
+        self.halt();
+        (self.emit)(Event::Done { outcome: "stopped".into(), reply: "Stopped. Check the current state before continuing.".into(), goal: String::new() });
+    }
+    /// Ends the job and everything waiting on it, without a word to the person.
+    fn halt(&mut self) {
         let Some(job) = &mut self.job else { return };
         job.stopped = true;
         let pending = job.pending.take();
+        let vet = job.vet.take();
         let held: Vec<_> = job.held.drain(..).collect();
         let thread = if job.judging.is_some() { job.judge_thread.clone() } else { job.thread.clone() };
         let turn = job.turn.clone();
@@ -510,6 +581,9 @@ impl<W: Write> Session<W> {
         if let Some(p) = pending {
             self.tool_text(&p.rpc, false, "Stopped by the user. Do nothing more.");
         }
+        if let Some(v) = vet {
+            self.tool_text(&v.rpc, false, "Stopped by the user. Do nothing more.");
+        }
         for (rpc, _, _) in held {
             self.tool_text(&rpc, false, "Stopped by the user. Do nothing more.");
         }
@@ -518,7 +592,6 @@ impl<W: Write> Session<W> {
             _ => {}
         }
         self.job = None;
-        (self.emit)(Event::Done { outcome: "stopped".into(), reply: "Stopped. Check the current state before continuing.".into(), goal: String::new() });
     }
 
     fn answer(&mut self, key: String, allow: bool) {
@@ -571,7 +644,72 @@ impl<W: Write> Session<W> {
         }
     }
 
-    fn tool_call(&mut self, rpc: Value, tool: String, mut args: Value) {
+    fn tool_call(&mut self, rpc: Value, tool: String, args: Value) {
+        self.tool_call_read(rpc, tool, args, false)
+    }
+
+    /// Puts a step that can't be taken back to somebody who did not plan it, before the person is asked about it.
+    fn vet(&mut self, rpc: Value, tool: String, args: Value, what: String) {
+        let Some(job) = &mut self.job else { return };
+        job.vet = Some(Vet { rpc, tool, args, what, thread: None, answer: String::new(), since: Instant::now() });
+        (self.emit)(Event::Status("Checking before anything is done".into()));
+        if self.is_claude() {
+            // The adapter holds one conversation, and that one is waiting for this step.
+            let text = self.vet_text();
+            self.send("flick/judge", json!({"text": text, "schema": prompts::before_schema()}), Some("vetted"));
+            return;
+        }
+        if let Some(thread) = self.spare_judge.take() {
+            self.vet_on(thread);
+            self.warm(true);
+        } else {
+            let o = self.options(true);
+            self.send("thread/start", o, Some("vet_thread"));
+        }
+    }
+    fn vet_text(&self) -> String {
+        let Some((job, vet)) = self.job.as_ref().and_then(|j| j.vet.as_ref().map(|v| (j, v))) else { return String::new() };
+        format!("{}\nData:\n{}", prompts::BEFORE, json!({"person_asked": job.request.text, "already_pressed": job.pressed, "step_about_to_run": vet.what,
+            "steps_as_written": vet.args["steps"], "screen_now": crate::text::clip(&job.seen.view, 16000)}))
+    }
+    fn vet_on(&mut self, thread: String) {
+        let text = self.vet_text();
+        let Some(vet) = self.job.as_mut().and_then(|j| j.vet.as_mut()) else { return };
+        vet.thread = Some(thread.clone());
+        let params = json!({"threadId": thread, "input": [{"type": "text", "text": text, "text_elements": []}], "effort": LEVELS[0], "outputSchema": prompts::before_schema()});
+        self.send("turn/start", params, Some("vet_turn"));
+    }
+    /// The second reader's answer, or None when there wasn't one that can be used.
+    fn vetted(&mut self, answer: Option<Value>) {
+        let Some(job) = &mut self.job else { return };
+        let Some(vet) = job.vet.take() else { return };
+        self.heard = Instant::now();
+        if let Some(a) = answer.filter(|a| a["fits"] == false) {
+            job.misfits += 1;
+            let why = a["why"].as_str().filter(|w| !w.trim().is_empty()).or(a["shows"].as_str()).unwrap_or("");
+            let text = format!("Not pressed. The screen shows this is not what they asked for: “{}”: {why}. If what they want is already so, say so. Otherwise read the items again and do only what they asked.", vet.what);
+            self.tool_text(&vet.rpc, false, &text);
+            return;
+        }
+        self.tool_call_read(vet.rpc, vet.tool, vet.args, true);
+    }
+    /// Gives up on whatever has gone quiet, so nobody is left looking at a pill that will never change.
+    fn tick(&mut self) {
+        if self.limits_asked.is_some_and(|t| t.elapsed() > Duration::from_secs(3)) { return self.used_up(&Value::Null); }
+        let Some(job) = &self.job else { return };
+        if job.vet.as_ref().is_some_and(|v| v.since.elapsed() > VET) { return self.vetted(None); }
+        let its_turn = job.turn.is_some() && job.pending.is_none() && job.vet.is_none() && job.held.is_empty() && !job.running_tool && !self.hearing;
+        if its_turn && self.heard.elapsed() > if self.is_claude() { PATIENCE * 2 } else { PATIENCE } {
+            let did = job.mutated;
+            if job.judging.is_some() { return self.finish_judged(None); }
+            self.halt();
+            (self.emit)(Event::Done { outcome: "partial".into(), goal: String::new(), reply: format!("The AI service stopped answering, so I stopped too.{}",
+                if did { " Some steps were already done, so have a look before asking again." } else { " Nothing was changed. Please ask me again." }) });
+        }
+    }
+
+    fn tool_call_read(&mut self, rpc: Value, tool: String, mut args: Value, read: bool) {
+        let original = args.clone();
         let Some(job) = &self.job else {
             self.reply_error(&rpc, "No request is running.");
             return;
@@ -650,7 +788,7 @@ impl<W: Write> Session<W> {
         if let Some(a) = args.as_object_mut() { a.remove("_agreed"); }
         if native == "act" {
             let n = {
-                let consequential = |s: &Value| safety::consequence(&app, std::slice::from_ref(s), &job.seen, &job.points, &words).is_some();
+                let consequential = |s: &Value| safety::consequence(&app, std::slice::from_ref(s), &job.seen, &job.points, &words).is_some() || ends(s, &job.seen, &words).is_some();
                 safety::portion(&steps, consequential).min(steps.len())
             };
             if n < steps.len() {
@@ -661,6 +799,14 @@ impl<W: Write> Session<W> {
             args["_rewrites"] = json!(safety::rewrites(&words));
         }
         let target = if app.is_empty() { "your PC".to_string() } else { app.clone() };
+        if native == "act" && !read && job.misfits < 2 {
+            let first = args["steps"].get(0).cloned().unwrap_or(Value::Null);
+            let what = confirm.as_ref().map(|l| safety::named(l, &job.seen.view)).or_else(|| ends(&first, &job.seen, &words));
+            // An ambiguous one is sent back below without asking anybody.
+            if let Some(what) = what.filter(|_| confirm.as_ref().is_none_or(|l| safety::several(&words, l, &job.seen.view).is_none())) {
+                return self.vet(rpc, tool, original, what);
+            }
+        }
         if let Some(label) = confirm {
             if let Some(same) = safety::several(&words, &label, &job.seen.view) {
                 self.tool_text(&rpc, false, &format!("Not pressed. The selection is ambiguous or does not match the request. Check these items: {}. Return result=ask for clarification before proceeding.", same.join("; ")));
@@ -813,6 +959,14 @@ impl<W: Write> Session<W> {
                     return;
                 }
                 self.send("initialized", json!({}), None);
+                if self.is_claude() { self.command(Command::CheckAccount) } else { self.send("config/read", json!({}), Some("config")) }
+            }
+            // Known before anything else, so no conversation can start with the person's own tools attached.
+            Some("limits") => {
+                if self.limits_asked.is_some() { self.used_up(&v["result"]["rateLimits"]); }
+            }
+            Some("config") => {
+                self.theirs = v["result"]["config"]["mcp_servers"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
                 self.command(Command::CheckAccount);
             }
             Some("account") => {
@@ -844,6 +998,17 @@ impl<W: Write> Session<W> {
             Some(kept @ ("spare" | "spare_judge")) => {
                 let thread = v["result"]["thread"]["id"].as_str().map(str::to_string);
                 if kept == "spare" { self.spare = thread } else { self.spare_judge = thread }
+            }
+            Some("vet_thread") => match v["result"]["thread"]["id"].as_str() {
+                Some(t) => self.vet_on(t.to_string()),
+                None => self.vetted(None),
+            },
+            Some("vet_turn") => {
+                if error.is_some() { self.vetted(None); }
+            }
+            Some("vetted") => {
+                let answer = v["result"]["answer"].as_str().and_then(|t| serde_json::from_str(t.trim()).ok());
+                self.vetted(answer);
             }
             Some("thread") => {
                 if let Some(e) = error {
@@ -925,6 +1090,17 @@ impl<W: Write> Session<W> {
             return;
         }
         let Some(job) = &mut self.job else { return };
+        if let Some(v) = job.vet.as_mut().filter(|v| v.thread.is_some() && v.thread.as_deref() == p["threadId"].as_str()) {
+            match m {
+                "item/completed" if p["item"]["type"] == "agentMessage" => v.answer = p["item"]["text"].as_str().unwrap_or("").to_string(),
+                "turn/completed" => {
+                    let answer = serde_json::from_str(v.answer.trim()).ok();
+                    self.vetted(answer);
+                }
+                _ => {}
+            }
+            return;
+        }
         let judge = job.judging.is_some();
         let thread_ok = p["threadId"].as_str().is_none_or(|t| Some(t) == if judge { job.judge_thread.as_deref() } else { job.thread.as_deref() });
         if !thread_ok {
@@ -1284,6 +1460,23 @@ mod tests {
     }
 
     #[test]
+    fn a_step_that_is_not_what_they_asked_for_is_stopped_before_anyone_is_asked() {
+        let (inbox, events, _) = start();
+        submit(&inbox, &events, "send the wrong one", true);
+        let (seen, done) = until(&events, &inbox, |_| Some(true));
+        assert!(!seen.iter().any(|e| matches!(e, Event::Ask(a) if a.confirm)), "{seen:?}");
+        assert!(matches!(&done, Event::Done { reply, .. } if reply.contains("It goes to somebody else.")), "{done:?}");
+    }
+
+    #[test]
+    fn a_service_that_goes_quiet_is_noticed() {
+        let (inbox, events, _) = start();
+        submit(&inbox, &events, "silence fixture", true);
+        let (_, done) = until(&events, &inbox, |_| Some(true));
+        assert!(matches!(&done, Event::Done { outcome, reply, .. } if outcome == "partial" && reply.contains("stopped answering")), "{done:?}");
+    }
+
+    #[test]
     fn stop_ends_a_running_turn() {
         let (inbox, events, _) = start();
         submit(&inbox, &events, "count slowly", true);
@@ -1342,7 +1535,9 @@ mod tests {
                 _ => {}
             }
         };
-        assert!(kept.starts_with("Your workspace is out of credits. I saved this request"), "{kept}");
+        assert!(kept.starts_with("The AI allowance on this account is used up for now. It comes back in about 3 hours. I saved this request"), "{kept}");
+        let at = |p: i64, w: i64| comes_back(&json!({"primary": {"usedPercent": p, "resetsAt": 1000 + 960}, "secondary": {"usedPercent": w, "resetsAt": 1000 + 3 * 86400}}), 1000);
+        assert_eq!((at(100, 73), at(100, 100), at(9, 9)), ("about 16 minutes".into(), "about 3 days".into(), String::new()));
         // The session is free for the next try.
         inbox.send(Input::Ui(Command::Submit(Request { text: "What can you do?".into(), auto_access: true, ..Default::default() }))).unwrap();
         assert!(matches!(until(&events, &inbox, |_| None).1, Event::Done { ref outcome, .. } if outcome == "answer"));

@@ -18,7 +18,7 @@ def lane(*commands,view=PAGE,after=None,acted=None,**words):
 class Reader(unittest.TestCase):
     def test_it_sees_names_and_states_not_ids_or_bare_numbers(self):
         self.assertEqual(witness.lines(PAGE)[1],'Switch "Alerts" is on')
-        self.assertIn('is off',witness.readable('e9 CheckBox "Offers" = 0'));self.assertEqual(witness.readable('e9 TextField "Count" = "1"'),'e9 TextField "Count" = "1"')
+        self.assertEqual(witness.readable('e9 CheckBox "Offers" = 0'),'e9 CheckBox "Offers" is not ticked');self.assertEqual(witness.readable('e9 TextField "Count" = "1"'),'e9 TextField "Count" = "1"')
     def test_only_a_usable_answer_counts(self):
         for bad in (None,'','yes','{"verdict":"maybe"}','{"verdict":',[]):self.assertIsNone(witness.verdict(bad))
         self.assertEqual(witness.verdict('Here: {"verdict":"no","note":" Set  it. ","tell":""} ok'),dict(verdict='no',note='Set it.',tell=''))
@@ -75,3 +75,50 @@ class WorkedOut(unittest.TestCase):
         l=lane(('click','e1',''));self.assertEqual(l.ran,[]);self.assertIn('is on',l.halt)
         self.assertEqual(lane(('set','e1','true')).ran,['set Switch "Alerts" to "true", and it held that value'])
         l=lane(('click','e2',''),('click','e1',''));self.assertEqual(l.ran,['pressed Button "Add Fern"'])  # what came first still ran
+
+LIST='Notes pid=1\n# window "To do"\ne70010 CheckBox "Ferns" = 0\ne70012 Button "Remove Ferns"\ne70013 CheckBox "Parcel" = 1\ne70015 Button "Remove Parcel"\ne70016 Button "Stop"'
+class BeforeItIsTooLate(unittest.TestCase):
+    """What can't be taken back is read by somebody else first."""
+    def test_the_question_holds_the_steps_the_states_and_the_customs(self):
+        asked=witness.beforehand('clear the done ones',LIST,[],[witness.told(dict(click='e70012'),LIST)],here='Dates are DD/MM/YYYY.')
+        data=json.loads(asked.partition('Data:\n')[2])
+        self.assertEqual(data['steps_about_to_run'],['1: press Button "Remove Ferns"']);self.assertIn('CheckBox "Ferns" is not ticked',data['screen_now']);self.assertIn('DD/MM',data['customs_here'])
+    def test_only_a_full_answer_counts(self):
+        row=lambda n,fits,why='':dict(step=n,shows='x',fits=fits,why=why)
+        self.assertEqual(witness.misfits(dict(steps=[row(1,False,'It is not done.'),row(2,True)]),2),[(0,'It is not done.')])
+        self.assertEqual(witness.misfits(json.dumps(dict(steps=[row(1,True)])),1),[])
+        for bad in (None,'',{},dict(steps=[]),dict(steps=[row(2,True)]),dict(steps=[row(1,'yes')])):self.assertIsNone(witness.misfits(bad,1),bad)
+    def test_a_form_is_said_to_be_sent_by_the_press_that_sent_it(self):
+        ran=['set TextField "To" to "Peter", and it held that value','pressed Button "Make card"','pressed Button "No thanks"']
+        self.assertIn('Make card',witness.went_in(ran,['TextField "To"'],['TextField "To"']))
+    def test_ending_something_unasked_is_noticed(self):
+        import foreground
+        for label,words,want in (('Stop','get the radio going',True),('Stop','stop the radio',False),('Play next','put the talk on',True),('Play next','play the next one',False),('Accept all','make a card',True),
+                                 ('Accept all','accept the cookies',False),('Turn off','make it louder',True),('Listen live','get the radio going',False),('Clear history settings','open settings',False),('Endive soup','add soup',False)):
+            self.assertEqual(bool(foreground.ending(dict(click='e1'),{'e1':('Button',label)},words)),want,(label,words))
+class FirstLook(unittest.TestCase):
+    def test_what_it_started_from_is_the_first_read_of_the_app(self):
+        l=live.Live('','');l.record('open',dict(app='Notes'),True,LIST);self.assertEqual(l.before,LIST)
+        l=live.Live('Shop','Shop pid=1\n# window "Shop"\ne1 Button "Buy"');l.record('open',dict(app='Notes'),True,LIST);self.assertIn('Shop',l.before)
+class TheirWords(unittest.TestCase):
+    def test_a_result_is_told_in_the_language_they_used(self):
+        l=live.Live('Notes',LIST);done=dict(outcome='verified',done='Sorted your files into folders.')
+        self.assertEqual(l.in_their_words(done),(done,None));l.foreign=True
+        kept,ask=l.in_their_words(done);self.assertIn('Sorted your files',ask);l.end=('say','Ordené tus archivos en carpetas.');self.assertEqual(l.in_their_words({})[0],dict(outcome='verified',done='Ordené tus archivos en carpetas.'))
+        l.end=('say','I could not do it for you.');self.assertEqual(l.in_their_words({})[0],done);l.end=('look','');self.assertEqual(l.in_their_words({})[0],done)
+class RightControl(unittest.TestCase):
+    def on(self,verb,on):
+        l=live.Live('Notes',LIST);l.accept(dict(verb=verb,on=on,text=''));return l.lines[0]
+    def test_a_name_that_does_not_match_its_number_is_never_pressed(self):
+        self.assertEqual(self.on('click','e70016 Stop'),('step',dict(click='e70016')));self.assertEqual(self.on('click','e70015 "Remove Parcel"'),('step',dict(click='e70015')))
+        self.assertEqual(self.on('click','e70012 Remove Parcel')[0],'bad');self.assertEqual(self.on('click','Remove Parcel'),('step',dict(click='Remove Parcel')))
+    def test_a_shortened_number_is_the_only_one_it_can_be(self):
+        self.assertEqual(self.on('click','e16 Stop'),('step',dict(click='e70016')));self.assertEqual(self.on('click','e99'),('step',dict(click='e99')))
+    def test_a_price_stands_for_the_button_beside_it(self):
+        l=live.Live('Shop','Shop pid=1\ne1 StaticText = "$39"\ne2 Button "Add Fern"\ne3 StaticText = "$28"\ne4 Button "Add Moss"');l.accept(dict(verb='click',on='least(e1=39, e3=28)',text=''));self.assertEqual(l.lines[0],('step',dict(click='e4')))
+    def test_not_here_is_looked_into(self):
+        l=live.Live('Notes',LIST,question=True);l.accept(dict(verb='say',on='',text='Moss is not on the list.'));self.assertEqual(l.claim(),'Moss is not on the list.')
+        self.assertEqual(l.heard(dict(verdict='no',note='Press Next.',tell=''),l.claim())[0],'continue');self.assertEqual(l.heard(dict(verdict='yes',note='',tell=''),'x')[1]['outcome'],'answer')
+        l=live.Live('Notes',LIST,question=True);l.accept(dict(verb='say',on='',text='Parcel is done.'));self.assertIsNone(l.claim())
+
+if __name__=='__main__':unittest.main()

@@ -30,7 +30,11 @@ def emit(**data):print(json.dumps(data),flush=True)
 for line in sys.stdin:
     m=json.loads(line);method=m.get('method')
     if method=='initialize':emit(id=m['id'],result={})
+    if method=='config/read':emit(id=m['id'],result=dict(config=dict(mcp_servers={'their.own':dict(command='x'),'mail':dict(url='y')})))
+    if method=='account/rateLimits/read':emit(id=m['id'],result=dict(rateLimits=dict(primary=dict(usedPercent=100,resetsAt=int(time.time())+960))))
     if method=='thread/start':
+        # Someone's own Codex tools are never within Flick's reach, whichever conversation it is.
+        assert m['params']['config']['mcp_servers']=={'their.own':dict(enabled=False),'mail':dict(enabled=False)} and m['params']['config']['notify']==[]
         thread='T%d-%d'%(m['id'],time.monotonic_ns())
         if 'evaluator' in m['params']['baseInstructions']:
             checker.add(thread);assert m['params']['config']['web_search']=='disabled'
@@ -43,6 +47,11 @@ for line in sys.stdin:
         emit(id=m['id'],result=dict(turn=dict(id=name)))
         def item(kind,**more):emit(method=kind,params=dict(threadId=thread,turnId=name,**more))
         def end(**more):emit(method='turn/completed',params=dict(threadId=thread,turn=dict(dict(id=name,status='completed'),**more)))
+        if thread in checker and 'about to press' in m['params']['input'][0]['text']:
+            data=json.loads(m['params']['input'][0]['text'].partition('Data:\n')[2])
+            with open('vetted','a') as f:print(json.dumps(data['steps_about_to_run']),file=f)
+            rows=[dict(step=n,shows='',fits=not any(bad in s for bad in script['keep']),why='It is not finished.') for n,s in enumerate(data['steps_about_to_run'],1)]
+            item('item/completed',item=dict(type='agentMessage',text=json.dumps(dict(steps=rows))));end();continue
         if thread in checker:
             item('item/completed',item=dict(type='agentMessage',text=json.dumps(script['verdict'])));end();continue
         if thread in full:
@@ -60,7 +69,7 @@ NO=dict(verdict='no',note='Set Page to two.',tell='It is still on page one.')
 UNSURE=dict(verdict='uncertain',evidence='',remaining='The train times.',method='')
 
 class Requests(unittest.TestCase):
-    def ask(self,text,lane,verdict=UNSURE,voice=False,controls=CONTROLS):
+    def ask(self,text,lane,verdict=UNSURE,voice=False,controls=CONTROLS,keep=()):
         full=dict.fromkeys(agent.TURN['properties'],'');full.update(route='computer',placement='none',basis='none',risk='uncertain',result='partial',reply='Moved over.')
         with tempfile.TemporaryDirectory() as tmp:
             work=Path(tmp);self.turns=[];self.seen=[]
@@ -68,7 +77,7 @@ class Requests(unittest.TestCase):
             for name,body in {'cu':controls,'Foreground':'print("1/2")','codex':PROVIDER}.items():
                 path=work/name;path.write_text('#!'+sys.executable+'\n'+body);path.chmod(0o700)
             (work/'turns').touch()
-            (work/'script').write_text(json.dumps(dict(lane=lane,verdict=verdict,full=full)))
+            (work/'script').write_text(json.dumps(dict(lane=lane,verdict=verdict,full=full,keep=keep)))
             with subprocess.Popen([sys.executable,'bridge.py'],cwd=tmp,env=dict(PATH=tmp,TMPDIR=tmp,HOME=tmp,FLICK_PATIENCE='6'),start_new_session=True,stdin=-1,stdout=-1,bufsize=0) as p:
                 def send(**data):p.stdin.write((json.dumps(data)+'\n').encode())
                 try:
@@ -79,6 +88,7 @@ class Requests(unittest.TestCase):
                         if 'accessID' in event:send(accessID=event['accessID'],allow=True)
                         if 'done' in event or 'error' in event:break
                     self.turns=[json.loads(x) for x in (work/'turns').read_text().splitlines()]
+                    self.vetted=[json.loads(x) for x in (work/'vetted').read_text().splitlines()] if (work/'vetted').exists() else []
                     return event
                 finally:
                     if p.poll() is None:os.killpg(p.pid,signal.SIGTERM)
@@ -91,6 +101,23 @@ class Requests(unittest.TestCase):
             self.assertEqual((result['outcome'],result['done']),('answer',expected))
             self.assertEqual(self.turns,[])
             self.assertFalse(any(e.get('accessID') or e.get('status','').startswith('Reading') for e in self.seen))
+    REMOVES=CONTROLS.replace('presses=0','gone=[]').replace("if name=='act':presses+=1","if name=='act':gone+=[s.get('click') for s in m['params']['arguments']['steps']]").replace(
+        "'# window \"Planner\"\\ne1 Button \"Next\"\\ne2 StaticText \"Page '+' '.join(words[int(c)] for c in str(presses))+'\"'",
+        "'# window \"Planner\"\\n'+'\\n'.join('e%d Button \"%s\"'%(i,n) for i,n in enumerate(('Remove Ferns','Remove Parcel','Remove Post','Stop'),1) if 'e%d'%i not in gone)")
+    def questions(self):return [e['accessMessage'] for e in self.seen if e.get('confirm')]
+    def test_what_belongs_together_is_asked_about_once(self):
+        end=self.ask('take the done ones off',[dict(do=[('click','e1 Remove Ferns',''),('click','e2 Remove Parcel',''),('done','','Removed both.')])],COMPLETE,controls=self.REMOVES)
+        self.assertEqual(self.questions(),['Remove Ferns and Parcel in Planner?']);self.assertEqual(end['outcome'],'verified')
+        self.assertEqual(len(self.vetted),1);self.assertEqual(sum(bool(e.get('mutating')) for e in self.seen),2)
+    def test_nobody_is_asked_to_agree_to_the_wrong_one(self):
+        end=self.ask('take the done ones off',[dict(do=[('click','e1 Remove Ferns',''),('click','e2 Remove Parcel',''),('done','','Removed both.')]),dict(do=[('click','e2 Remove Parcel',''),('done','','Removed Parcel.')])],COMPLETE,controls=self.REMOVES,keep=['Ferns'])
+        self.assertEqual(self.questions(),['Remove Parcel in Planner?']);self.assertEqual(sum(bool(e.get('mutating')) for e in self.seen),1);self.assertEqual(end['done'],'Removed Parcel.')
+    def test_after_two_objections_the_person_decides_and_hears_the_doubt(self):
+        self.ask('take the done ones off',[dict(do=[('click','e1 Remove Ferns',''),('done','','Removed it.')])],COMPLETE,controls=self.REMOVES,keep=['Ferns'])
+        asked=[e for e in self.seen if e.get('confirm')];self.assertEqual(len(asked),1);self.assertIn('It is not finished.',asked[0]['accessLines'][0])
+    def test_ending_something_unasked_is_stopped_without_a_question(self):
+        end=self.ask('get the music going',[dict(do=[('click','e4 Stop',''),('done','','Playing.')]),dict(do=[('already','Stop','It is already playing.')])],COMPLETE,controls=self.REMOVES,keep=['Stop'])
+        self.assertEqual(self.questions(),[]);self.assertFalse(any(e.get('mutating') for e in self.seen));self.assertEqual(end['outcome'],'observed')
     def test_sliding_usage_window_is_resumable(self):
         end=self.ask('turn the page',[dict(error="You've hit your 5-hour limit")])
         self.assertTrue(end.get('limit'))
@@ -136,7 +163,9 @@ class Requests(unittest.TestCase):
         end=self.ask('turn the page',[dict(do=[('click','e1',''),('look','','')]),dict(mute=True)]);self.assertIn('already done',end['done'])
     def test_a_spent_allowance_keeps_the_request(self):
         end=self.ask('go through every page',[dict(error='Your workspace is out of credits. Add credits to continue.')])
-        self.assertTrue(end['failed'] and end['limit']);self.assertIn('I saved this request',end['done'])
+        self.assertTrue(end['failed'] and end['limit']);self.assertIn('It comes back ',end['done']);self.assertIn('I saved this request',end['done']);self.assertNotIn('limit',end['done'])
+        w=lambda left,used=100:dict(usedPercent=used,resetsAt=NOW+left);NOW=time.mktime((2026,12,25,0,25,0,0,0,-1))
+        self.assertEqual([agent.comes_back(dict(primary=w(960),secondary=w(9e5,73)),NOW),agent.comes_back(dict(primary=w(960),secondary=w(2*86400+75000)),NOW),agent.comes_back(dict(primary=w(960,9)),NOW),agent.comes_back(None,NOW)],['at 12:41 am','on Sunday at 9:15 pm','',''])
         end=self.ask('go through every page',[dict(error='Something else broke.')])
         self.assertTrue(end['failed']);self.assertNotIn('limit',end);self.assertEqual(end['done'],'Something else broke.')
     def test_talk_meant_for_someone_else_ends_quietly(self):

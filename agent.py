@@ -548,6 +548,15 @@ def constrain_proposal(plan,result,request):
     return result
 
 
+def comes_back(limits,now):
+    """When there is more to use, the way people say it: at 12:41 am, on Sunday at 9:16 pm. Empty when nobody knows."""
+    import time
+    spent=[w['resetsAt'] for w in ((limits or {}).get('primary'),(limits or {}).get('secondary')) if isinstance(w,dict) and (w.get('usedPercent') or 0)>=100 and w.get('resetsAt')]
+    if not spent or not now<max(spent)<now+40*86400:return ''
+    then,today=time.localtime(max(spent)),time.localtime(now);days=(time.mktime(then[:3]+(12,0,0,0,0,-1))-time.mktime(today[:3]+(12,0,0,0,0,-1)))/86400
+    clock=time.strftime('%I:%M %p',then).lstrip('0').lower()
+    return ('' if days<.5 else 'tomorrow ' if days<1.5 else 'on '+time.strftime('%A ',then) if days<6.5 else 'on '+str(then.tm_mday)+time.strftime(' %B ',then))+'at '+clock
+
 def objective(q):
     """Use the same reference material to resolve follow-ups in every phase."""
     current=q.get('utterance') or q['text'].split('\nAttached reference material')[0]

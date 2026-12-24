@@ -17,7 +17,11 @@ for line in sys.stdin:
     msg=json.loads(line)
     method=msg.get('method')
     if method=='initialize':emit(id=msg['id'],result={})
-    if method=='thread/start':emit(id=msg['id'],result=dict(thread=dict(id='T')))
+    if method=='config/read':emit(id=msg['id'],result=dict(config=dict(mcp_servers={'their.own':dict(command='x'),'mail':dict(url='y')})))
+    if method=='thread/start':
+        # Someone's own Codex tools are never within Flick's reach, whichever conversation it is.
+        assert msg['params']['config']['mcp_servers']=={'their.own':dict(enabled=False),'mail':dict(enabled=False)} and msg['params']['config']['notify']==[]
+        emit(id=msg['id'],result=dict(thread=dict(id='T')))
     if method=='turn/start':
         emit(id=msg['id'],result=dict(turn=dict(id='A')))
         emit(id=42,method='item/tool/call',params=dict(threadId='T',turnId='A',

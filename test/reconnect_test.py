@@ -12,6 +12,7 @@ def out(**m):print(json.dumps(m),flush=True)
 for line in sys.stdin:
     m=json.loads(line);i=m.get('id');k=m.get('method')
     if k=='initialize':out(id=i,result={})
+    elif k=='config/read':out(id=i,error=dict(code=-32600,message='unknown method')) # as an older one says
     elif k=='thread/start':out(id=i,result=dict(thread=dict(id='t%%d'%%i)));thread='t%%d'%%i
     elif k in ('turn/start','turn/steer'):
         if k=='turn/steer':
