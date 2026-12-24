@@ -988,7 +988,7 @@ class Live:
         if counted:done=int(counted[1])
         elif failed and not text.startswith('All steps ran'):done=0
         self.acted=self.acted or done>0
-        self.ran+=[witness.told(s,old) for s in steps[:done] if isinstance(s,dict)] # in names, since IDs change
+        self.ran+=[witness.told(s,old,state(text or '')) for s in steps[:done] if isinstance(s,dict)] # in names, since IDs change
         acting=[s for s in steps[:done] if isinstance(s,dict) and not set(s)<={'wait','scroll','dy'}]
         if failed or acting:
             self.navigation_origin=None

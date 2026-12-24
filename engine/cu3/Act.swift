@@ -45,6 +45,7 @@ final class Act {
     private var opener: (step: String, focus: AXUIElement?, sure: Bool)?  // the step just before this one, if it may open a place to type
     private var placesBefore: Set<ElementKey>?  // the windows and sheets there were before the last step that did something
     private var filled: AXUIElement?  // the box on a page that was written into last, and has not been left since
+    private var pressedOnPage: CFTimeInterval?  // when something on a page was pressed, if nothing was done since
     private var inMenu = false     // the last shortcut is a command in the app's menu
     /// The last step gave a command whose name ends in "…", which means that the app asks something first: the command, and what was there before.
     private var question: (command: String, there: Set<ElementKey>, focus: AXUIElement?)?
@@ -714,6 +715,17 @@ final class Act {
 
     // MARK: Doing things
 
+    /// Many pages draw a part of themselves anew after every press. The browser still shows the old button for a moment, takes
+    /// another press on it, and nobody ever hears of that one.
+    private func letPageAnswer() {
+        guard let pressed = pressedOnPage else { return }
+        pressedOnPage = nil
+        guard CACurrentMediaTime() - pressed < 0.5 else { return }
+        _ = settledFor(0.1) { lastChange(pid) > pressed }
+        waitQuiet(pid, atMost: 0.15)
+        stale = true
+    }
+
     func run(_ step: Step) throws {
         guard CACurrentMediaTime() < deadline else { throw CUError("out of time (\(Int(actBudget)) s per act)") }
         guard !session.isCancelled else { throw CUError("stopped") }
@@ -722,6 +734,7 @@ final class Act {
         // {click:"File > Export…"} is a menu command, unless something on screen is called that.
         if case .click(.name(let name), false, 1, _, let mods) = step, mods.isEmpty, name.contains(">"), mem.targets[name] == nil,
            hasMenu(pid, String(name.split(separator: ">").first ?? "")), case .none = Act.match(name, in: current().entries) { return try run(.menu(name)) }
+        if !step.isWait { letPageAnswer() }
         switch step { case .key, .type(_, into: nil): try awaitQuestion(); case .waitFor, .wait: break; default: question = nil }
         if !step.isWait { menuAsked = false; try enter(key: step.needsKeyWindow); placesBefore = Set(places().map(ElementKey.init)) } else if question == nil, !holdsMenu() { leave() }
         var onText = false  // aimed at a text, which opens nothing
@@ -752,10 +765,15 @@ final class Act {
         switch step {
         case .click(let ref, let right, let count, let times, let mods):
             if !right, count == 1, mods.isEmpty, let list = mem.list, let option = option(ref, of: list.options) { calm(); try ask([option]); mem.list = nil; return try pick(option, from: list.of) }
-            let t = try resolve(ref)
+            var t = try resolve(ref), onPage = false
+            if case .element(let e) = t { onPage = isWeb(e) }
+            defer { if onPage { pressedOnPage = CACurrentMediaTime() } }
             if case .element(let e) = t { workIn(e); onText = !right && count == 1 && textRoles.contains(roleOf(e)) && attrString(e, kAXFilenameAttribute) == nil }
             for i in 0..<times {
-                if i > 0 { syncEvents() }
+                if i > 0 {
+                    syncEvents()
+                    if onPage, case .element(let e) = t { pressedOnPage = CACurrentMediaTime(); letPageAnswer(); if attr(e, kAXRoleAttribute) == nil { t = try resolve(ref) } }
+                }
                 guard guarded, !right else { try click(t, right: right, count: count, mods: mods); continue }  // a right click only opens a menu
                 try askBeforePressing(t, ref)
                 var button: AXUIElement?
@@ -1400,13 +1418,13 @@ final class Act {
             return vertical ? CGPoint(x: f.midX, y: f.maxY - inset - t * (f.height - 2 * inset)) : CGPoint(x: f.minX + inset + t * (f.width - 2 * inset), y: f.midY)
         }
         var aim = want
-        for _ in 0..<4 {
+        for _ in 0..<6 {
             let start = read()
             let p = spot(min(hi, max(lo, aim)))
             clickAt(p, pid, ground(of: .element(e), at: p))
             syncEvents()
             guard settled({ read() != start }) else { break }
-            if abs(read() - want) <= near * 2 { return }
+            if abs(read() - want) <= near / 2 { return }  // Flick: 4.2 is not 5
             aim += want - read()
         }
         if abs(read() - want) > near * 2 { try nearest() }

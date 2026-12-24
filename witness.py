@@ -81,7 +81,7 @@ def differences(before,now):
     pick=lambda source,extra:[l for l in dict.fromkeys(source) if extra[l]]
     return pick(before,gone)[:60],pick(now,new)[:80]
 
-def told(step,view):
+def told(step,view,now=''):
     """One step in the words on the screen. "Set" means the app was asked again and held that value."""
     view=beside(view or '')
     def name(on):
@@ -89,7 +89,13 @@ def told(step,view):
         row=re.search(r'(?m)^[ \t]*'+re.escape(on)+r'(?:c\d+)? (.*)$',view or '') if re.fullmatch(r'e\d+',on) else None
         return ' '.join(filter(None,(row[1].partition(' = ')[0].partition(' (beside “')[0].strip()[:120],''.join(re.findall(r' (\(beside “[^”]*”\))$',row[1]))))) if row else json.dumps(on,ensure_ascii=False)
     quote=lambda v:json.dumps(str(v)[:300],ensure_ascii=False)
-    if 'set' in step:return f'set {name(step["set"])} to {quote(step.get("value",""))}, and it held that value'
+    if 'set' in step:
+        # A slider goes in steps, and may only come near. Told that it holds the exact number, the helper tries again and again.
+        row=re.search(r'(?m)^[ \t]*'+re.escape(str(step['set']))+r' (?:AX)?(?:Slider|Incrementor|Stepper) [^\n]* = "(-?[\d.]+)"',now or '') if re.fullmatch(r'e\d+',str(step['set'])) else None
+        try:
+            if row and abs(float(row[1])-float(str(step.get('value')).rstrip('% ')))>1e-6:return f'set {name(step["set"])} to {quote(format(float(row[1]),".4g"))}, the nearest it goes to {step.get("value")}. That is close enough: leave it'
+        except ValueError:pass
+        return f'set {name(step["set"])} to {quote(step.get("value",""))}, and it held that value'
     if 'type' in step:return 'typed '+quote(step['type'])
     for key,word in (('click','pressed'),('double_click','double clicked'),('right_click','right clicked'),('selectRow','selected')):
         if key in step:return word+' '+name(step[key])

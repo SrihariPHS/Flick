@@ -126,6 +126,11 @@ class Alike(unittest.TestCase):
             l=live.Live('Classroom',HANDIN);l.typed='hand in my poem draft';l.accept(dict(verb='click',on=x,text=''));self.assertEqual((l.lines[0],l.doubtful),(('step',dict(click='e4')),{'e4'})) # somebody else looks first
         self.assertEqual(on('e4 Hand in, Rivers essay','hand in my poem draft'),('step',dict(click='e4'))) # it says which it means
         self.assertEqual(on('e4','hand in my rivers essay'),('step',dict(click='e4')));self.assertEqual(on('e4','hand it in'),('step',dict(click='e4')));self.assertEqual(on('e17','finish the poem'),('step',dict(click='e17')))
+class Sliders(unittest.TestCase):
+    def test_it_says_where_a_slider_really_stopped(self):
+        step=dict(set='e6',value='5');was='e6 Slider "Volume" = "20" [0..100]'
+        self.assertIn('to "4.207", the nearest it goes to 5',witness.told(step,was,'e6 Slider "Volume" = "4.207049802536481" [0..100]'))
+        for now in ('e6 Slider "Volume" = "5" [0..100]','e6 Slider "Volume" = "5.0" [0..100]',''):self.assertIn('held that value',witness.told(step,was,now))
 class Promises(unittest.TestCase):
     def test_nobody_is_promised_what_nothing_will_do(self):
         l=live.Live('Timer','Timer pid=1\n# window "Timer"\ne1 Button "Start"');done=dict(outcome='verified',done='The timer is running. I’ll let you know when it’s up.')
