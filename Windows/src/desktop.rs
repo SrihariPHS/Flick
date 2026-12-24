@@ -1745,6 +1745,8 @@ fn shell(target: &str, args: &str) -> bool {
 }
 
 fn open(app: &str, path: &str) -> Result<Window, String> {
+    let path = util::from_home(path);
+    let path = path.as_str();
     let want = alias(app);
     let before: Vec<isize> = windows().iter().map(|w| w.hwnd.0 as isize).collect();
     if path.is_empty() {

@@ -121,6 +121,12 @@ class Settling(unittest.TestCase):
         self.assertIn('activity shown in front',said('')[1]['note'])
     def test_the_agents_own_words_survive_the_check(self):
         self.assertEqual(agent.settle(dict(outcome='retry',done='No dates.',reply='Wrote the plan.')),dict(outcome='partial',done='Wrote the plan.\n\nNot finished: No dates.'))
+        # As someone once saw it: what to do next, written to Flick, under a video that wouldn't play.
+        note='Check the account and try the available Reload control; ask if the intended account is uncertain.'
+        said='The video didn’t play: X reports “The media could not be played.”'
+        self.assertEqual(agent.settle(dict(outcome='retry',done=note,reply=said)),dict(outcome='partial',done=said))
+        self.assertEqual(agent.settle(dict(outcome='retry',done=note,reply='Reloaded the page.'))['done'],'Reloaded the page.\n\n'+agent.UNSURE)
+        self.assertEqual(agent.settle(dict(outcome='retry',done='The video is not shown playing.',reply='This broadcast has ended.'))['done'],'This broadcast has ended.')
         self.assertEqual(agent.settle(dict(outcome='partial',done='',reply='Wrote the plan.'))['done'],'Wrote the plan.\n\n'+agent.UNSURE)
         self.assertEqual(agent.settle(dict(outcome='partial',done='',reply='It is 11 km.'),question=True),dict(outcome='answer',done='It is 11 km.'))
         for kept in (dict(outcome='verified',done='Saved.'),dict(outcome='partial',done='Half done.'),dict(outcome='blocked',done='Locked.')):self.assertEqual(agent.settle(kept),kept)

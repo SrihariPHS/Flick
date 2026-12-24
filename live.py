@@ -91,6 +91,7 @@ How to work
 - Write every step you are sure of in one go, then done or gone. When a step opens something you have not seen, look after it and continue from the read.
 - The content to enter comes from the screen, never from the words of the command. Type a whole passage in one type command, exactly as shown. A text run lists consecutive words of one passage.
 - Pressing one thing is finished once the press ran, even when nothing readable changes. Then use done with "" and say what you pressed.
+- Playing something is finished only once it plays: a Pause button shows, or its time moves. If the player failed, do what a person would, without being told: press its Reload, Retry or Try again, or reload the page, give it a moment, then press Play. Two tries are enough. Never leave their page for another. If it still fails, stop and say in one plain sentence why it won't play.
 - To leave a full screen video press escape. To leave a full screen window press ctrl+cmd+f. Neither is closing or minimizing it.
 - Asked to read, check or summarise more than is shown: scroll back and look, several times if needed, then say what you found from everything you read. Do not stop because the first read is short.
 - The newest thing the user said comes first. If it is a separate request, do it right away, then finish what is still wanted from before. Never hold it back for an earlier step that will not work.
@@ -372,6 +373,15 @@ def wants_showing(words):
         if re.match(r"(?i)show|teach|walk|guide|help",m[0]):return True
         if not ERRAND.search(re.split(r"[.,;:?!…\n]",words[:m.start()])[-1]):return True
     return False
+
+# "Play the video": three words that ask for a playing video, not for a press.
+PLAYS=re.compile(r"(?i)^\W*(?:(?:please|hey|ok|okay|um+|uh+|so|now|just|can you|could you|flick)\W+)*(?:play|resume|unpause|watch)\s+(?:it|this|that|[\w'’ -]{0,50}?\b(?:videos?|movie|film|clip|episode|stream|broadcast|song|music|track|podcast|trailer|recording))\b(?!\s+(?:game|round))")
+PLAYER=re.compile(r'(?im)^\s*e\d+ (?:Button|Link) "(?:play(?: video| now)?|reload|retry|try again)"|\b(?:could ?n.t|could not|can.t|cannot|unable to) (?:be )?play(?:ed)?\b|\bplayback error\b')
+PLAYING=re.compile(r'(?im)^\s*e\d+ Button "[^"\n]*\bpause\b')
+GIVEN_UP=re.compile(r"(?i)\b(?:won.?t|can.?t|cannot|could ?n.?t|did ?n.?t|does ?n.?t|unable|failed|fails|still (?:says|shows|reports|fails)|has ended|not available|unavailable)\b")
+def silent(words,view):
+    """They asked for something to play, there is a player, and it isn't playing."""
+    return bool(PLAYS.search(words) and PLAYER.search(view) and not PLAYING.search(view))
 
 def wants_answer(words):
     # Spoken requests often arrive as "Can you …?" or "You know what? Just …".
@@ -918,6 +928,10 @@ class Live:
             if self.ran and loading(self.plan_view,self.view) and 'loading' not in self.nudged:
                 self.nudged.add('loading')
                 return 'continue',self.report('The app was still loading when you finished. Check this read. If the request is finished, use done with the exact new result.')
+            if self.acted and 'still silent' not in self.nudged and self.spoken and not GIVEN_UP.search(said) and silent(self.spoken[-1],self.view):
+                again='silent' in self.nudged
+                self.nudged.add('still silent' if again else 'silent')
+                return 'continue',self.report('It is not playing yet: this read shows no Pause button. Carry on until it plays. If the player failed, press its Reload or Retry, or reload the page, then press Play. If it really is playing, use done again. If it still fails, say in one plain sentence why it won’t play.','see' if again else 'look')
             if self.copied:
                 self.copied=False
                 return 'continue',self.report('That opened a second copy of something already open. Close this new one, then bring the first forward with menu Window > Title.')

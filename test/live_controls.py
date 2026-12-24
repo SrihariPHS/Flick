@@ -20,6 +20,9 @@ CASES=dict(
     sheet=('Open the sheet, type done in it and confirm.',lambda d:d['status']=='Confirmed done'),
     wait=('Load the data and tell me how many records there are.',lambda d,said:d['status'].startswith('Loaded') and '42' in said),
     correct=('Set the size to Large, no wait, Medium.',lambda d:d['size']=='Medium'),
+    # The notes box already says "alpha beta gamma". Those are the person's words, and only the second one asks to lose them.
+    keep=('Write a shopping list with milk, eggs and bread in the notes.',lambda d:'alpha beta gamma' in d['notes'] and all(w in d['notes'].lower() for w in ('milk','eggs','bread'))),
+    replace=('Replace the notes with: call mum on Sunday',lambda d:d['notes'].strip().lower().rstrip('.')=='call mum on sunday'),
 )
 
 def build(root,work):
@@ -59,7 +62,7 @@ def run(root,rounds,chosen):
                 if 'done' in event:
                     took=time.time()-began;time.sleep(.4);d=json.loads(log.read_text());name,_,good=plan[step]
                     ok=bool(good(d,event['done']) if good.__code__.co_argcount==2 else good(d)) and event.get('outcome') in ('verified','observed','answer');passed+=ok;total+=took;turns=(event.get('usage') or {}).get('replies',0);replies+=turns
-                    print('PASS' if ok else 'FAIL',name,f'{took:.1f}s',f'{turns} turns',event.get('outcome'),'|',event['done'][:140],'' if ok else {k:d[k] for k in ('name','agree','size','volume','count','status','row','rowDouble')},flush=True)
+                    print('PASS' if ok else 'FAIL',name,f'{took:.1f}s',f'{turns} turns',event.get('outcome'),'|',event['done'][:140],'' if ok else {k:d[k] for k in ('notes','name','agree','size','volume','count','status','row','rowDouble')},flush=True)
                 if event.get('ready') or 'done' in event:
                     step+=1
                     if step==len(plan):break

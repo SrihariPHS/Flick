@@ -172,7 +172,13 @@ pub fn settle(turn: &Turn, mutated: bool, used_tools: bool, before: &str, observ
 /// The agent's own words, then what a check left open, as in the Mac's `agent.settle`.
 pub fn noted(reply: &str, verdict: &str, gap: &str) -> String {
     let (reply, gap) = (reply.trim(), gap.trim());
-    if gap.is_empty() || reply == gap {
+    static ADMITS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static TASK: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    // The reply already says it didn't work, and why. What a checker makes of that adds nothing.
+    let admits = ADMITS.get_or_init(|| regex::Regex::new(r"(?i)\b(?:can.?t|cannot|could ?n.?t|could not|did ?n.?t|did not|won.?t|would ?n.?t|not (?:be )?(?:able|available|possible|finished)|unable|failed|fails|still (?:says|shows|reports|fails)|has ended|no longer)\b").unwrap());
+    // A note written to the assistant is not for the person to read.
+    let task = TASK.get_or_init(|| regex::Regex::new(r"(?i)^(?:please )?(?:confirm|verify|check|run|re-?run|re-?read|inspect|look|open|read|take|use|call|make sure|ensure|ask|try|retry|re-?load|wait|continue|resume|press|click|select|find|get|obtain|determine|identify|navigate|scroll|locate|observe|report)\b|\b(?:the (?:user|assistant|agent)|observations?|fresh (?:read|state)|ask (?:if|the|for|whether))\b").unwrap());
+    if gap.is_empty() || reply == gap || !reply.is_empty() && (admits.is_match(reply) || task.is_match(gap)) {
         return reply.to_string();
     }
     let label = if verdict == "incomplete" { "Not finished: " } else { "Not confirmed: " };
@@ -202,6 +208,9 @@ mod tests {
     #[test]
     fn the_agents_own_words_survive_the_check() {
         assert_eq!(noted("Wrote the plan.", "incomplete", "No dates."), "Wrote the plan.\n\nNot finished: No dates.");
+        let said = "The video didn’t play: the site says it could not be played.";
+        assert_eq!(noted(said, "incomplete", "The video is not shown playing."), said);
+        assert_eq!(noted("Reloaded the page.", "incomplete", "Check the account and try the available Reload control; ask if the intended account is uncertain."), "Reloaded the page.");
         assert_eq!(noted("Wrote the plan.", "uncertain", "The train times."), "Wrote the plan.\n\nNot confirmed: The train times.");
         assert_eq!(noted("Wrote the plan.", "uncertain", " "), "Wrote the plan.");
     }
