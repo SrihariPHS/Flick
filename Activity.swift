@@ -145,13 +145,23 @@ final class ActivityPanel:NSPanel {
         controller.syncEscape()
     }
     override func resignKey(){super.resignKey();controller.a.pillKey=false;controller.syncEscape()}
+    private final class Runner:NSPanel {override var canBecomeKey:Bool {true}}
+    private static let runner:Runner={
+        let r=Runner(contentRect:NSRect(x:0,y:0,width:1,height:1),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+        r.isOpaque=false;r.backgroundColor = .clear;r.hasShadow=false;r.alphaValue=0;r.ignoresMouseEvents=true;r.hidesOnDeactivate=false;r.animationBehavior = .none
+        r.level = .statusBar;r.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.transient,.ignoresCycle];r.isReleasedWhenClosed=false;r.setAccessibilityElement(false)
+        return r
+    }()
     /// Typing goes back to the app you were in, and the pill stays where it is.
     func giveBackKeys(){
         guard isKeyWindow else{return}
         makeFirstResponder(nil)
         takesKeys=false
-        orderOut(nil)
-        if controller.a.pillVisible {orderFrontRegardless()}
+        // Only a window that leaves the screen gives the keys back. If the pill itself does, macOS can take it for
+        // see-through once it is back, and a click on it then lands in the app behind. So this one goes in its place.
+        Self.runner.setFrameOrigin(frame.origin);Self.runner.makeKeyAndOrderFront(nil);Self.runner.orderOut(nil)
+        // What was behind must not come over it.
+        if !controller.a.pillVisible {orderOut(nil)}
         takesKeys=true
     }
     override func sendEvent(_ event:NSEvent){

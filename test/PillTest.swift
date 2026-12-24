@@ -68,6 +68,7 @@ import AppKit
         }
         return "nothing"
     }
+    nonisolated(unsafe) static var arrived=""
     nonisolated(unsafe) static var covers=Set<String>()
     @MainActor static func noteCover(_ p:NSPoint){
         if pill.isVisible,let c=cover(p),covers.insert(c).inserted {print("  (over the pill: \(c); front app \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "none"))")}
@@ -166,16 +167,23 @@ import AppKit
         check(moved==0,"forty progress updates leave it exactly as it was","\(moved)")
         a.waitingForProgress=false
         a.steerable=true
-        var opened=0,closed=0
-        for i in 0..<30 {
-            click(centre,drift:i%2==0 ? 0:4);pump(0.12)
-            if a.inline && pill.isKeyWindow && pill.firstResponder is NSTextView {opened+=1}
+        var opened=0,closed=0,waits:[Double]=[]
+        let tries=Int(ProcessInfo.processInfo.environment["PILL_CLICKS"] ?? "30")!
+        for i in 0..<tries {
+            let under=sink.clicks,seen=NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown,.leftMouseUp]){e in arrived+=(e.type == .leftMouseDown ? "down ":"up ")+(e.window===pill ? String(describing:type(of:pill.contentView!.hitTest(e.locationInWindow) ?? NSView())):"elsewhere")+" ";return e}
+            arrived="";click(centre,drift:i%2==0 ? 0:4)
+            let from=Date()
+            while Date().timeIntervalSince(from)<0.6 && !(a.inline && pill.isKeyWindow && pill.firstResponder is NSTextView) {pump(0.01)}
+            let took=Date().timeIntervalSince(from)
+            if a.inline && pill.isKeyWindow && pill.firstResponder is NSTextView {opened+=1;waits.append(took)} else {print("  (missed \(i): inline \(a.inline), key \(pill.isKeyWindow), \(type(of:pill.firstResponder)), shown \(a.pillVisible), events “\(arrived)”, app underneath got \(sink.clicks-under), over it \(cover(centre) ?? "nothing"))")}
+            NSEvent.removeMonitor(seen as Any)
             // The row's × sits below the header.
             click(NSPoint(x:right-24,y:roof-Pill.row-24.5));pump(0.3)
             if !a.inline && a.pillVisible && a.busy {closed+=1}
         }
-        check(opened==30,"click “Working…” to add something","\(opened)/30")
-        check(closed==30,"its × closes the row and leaves the task alone","\(closed)/30")
+        check(opened==tries,"click “Working…” to add something","\(opened)/\(tries)")
+        waits.sort();if let slow=waits.last {let middle=waits[waits.count/2];print(String(format:"  ready to type %.0f ms after the click, %.0f at worst",middle*1000,slow*1000));check(middle<0.15,"and it opens at once")}
+        check(closed==tries,"its × closes the row and leaves the task alone","\(closed)/30")
         key(11) // b
         check(sink.text.hasSuffix("b"),"the keyboard goes back while it works")
         click(centre);pump(0.3);key(37);key(31);key(53);pump(0.3)
@@ -193,6 +201,7 @@ import AppKit
         a.paused=true;a.checkpoint="Task";pump(0.4);click(control(0));pump(0.2)
         check(!a.paused && a.checkpoint.isEmpty,"stop discards a paused task")
 
+        if tries != 30 {print(failures.isEmpty ? "Clicks passed":"Clicks FAILED");exit(failures.isEmpty ? 0:1)}
         print("On a call")
         idle();a.conversation=true;a.listening=true;a.callStarted=Date();pump(0.7)
         let callFrame=pill.frame,callCard=pill.card
@@ -217,6 +226,7 @@ import AppKit
         click(centre);pump(0.4);check(a.inline && a.typing,"and you can type during it")
         key(53);pump(0.3);check(a.conversation && a.pillVisible && !a.inline,"Escape leaves the call on")
         click(control(0,call:true));pump(0.4)
+        if a.conversation {print("  (missed: over it \(cover(control(0,call:true)) ?? "nothing"))")}
         check(!a.conversation && a.pillVisible,"hang up ends the call and the pill stays")
 
         print("Results")
