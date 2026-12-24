@@ -113,7 +113,15 @@ pub fn agreed(label: &str, view: &str) -> Option<String> {
 fn listed(view: &str) -> Vec<(&str, bool)> {
     static ITEM: OnceLock<Regex> = OnceLock::new();
     let r = re(&ITEM, r#"^e\d+ (?:ListItem|TreeItem|DataItem) "([^"]+)"(?:.*\(([^()]*)\))?"#);
-    view.lines().filter_map(|l| r.captures(l)).map(|c| (c.get(1).unwrap().as_str(), c.get(2).is_some_and(|f| f.as_str().split(", ").any(|x| x == "selected")))).collect()
+    let rows: Vec<_> = view.lines().filter_map(|l| r.captures(l).map(|c| (l.contains(" TreeItem \""), c))).map(|(tree, c)| {
+        let is = |what: &str| c.get(2).is_some_and(|f| f.as_str().split(", ").any(|x| x == what));
+        (tree, c.get(1).unwrap().as_str(), is("selected"), is("focused"))
+    }).collect();
+    // Explorer's sidebar shows the folder you are in as selected, beside the file you chose in it. The one with the
+    // keyboard is meant, and between the two that is the list unless the sidebar has it.
+    let both = rows.iter().any(|x| x.0 && x.2) && rows.iter().any(|x| !x.0 && x.2);
+    let side = rows.iter().any(|x| x.0 && x.3);
+    rows.into_iter().filter(|x| !both || x.0 == side).map(|x| (x.1, x.2)).collect()
 }
 
 /// A press that loses the selected item, rather than everything or something the label itself names.
@@ -360,6 +368,13 @@ mod tests {
         s
     }
 
+    #[test]
+    fn the_sidebar_is_not_what_was_chosen() {
+        let view = "e4 TreeItem \"OneDrive\" (selected)\ne5 TreeItem \"Documents\"\ne9 ListItem \"rent\" (selected, focused)\ne10 ListItem \"Birth certificate\"";
+        assert!(several("delete rent.txt from my documents", "Delete", view).is_none());
+        assert_eq!(named("Delete", view), "Delete “rent”");
+        assert_eq!(named("Delete", "e4 TreeItem \"Old mail\" (selected, focused)\ne9 ListItem \"rent\" (selected)"), "Delete “Old mail”");
+    }
     #[test]
     fn words_already_there_change_only_when_asked() {
         for yes in ["make it shorter", "fix the spelling", "replace this with a poem", "translate that into French", "add eggs instead of milk", "tidy up my notes", "turn this into a letter"] { assert!(rewrites(yes), "{yes}"); }
