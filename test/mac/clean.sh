@@ -22,6 +22,10 @@ sudo pkill -x tccd; sleep 1
 export FLICK_ADMIN=flickadmin FLICK_PASSWORD="flick-$RANDOM$RANDOM"
 sudo sysadminctl -addUser "$FLICK_ADMIN" -fullName "Flick Admin" -password "$FLICK_PASSWORD" -admin 2>&1 | grep -v "$FLICK_PASSWORD"
 check "there is an administrator to ask" 'dseditgroup -o checkmember -m "$FLICK_ADMIN" admin >/dev/null'
+# macOS fills in the name of whoever is signed in and asks for their password. If that can be set here, only the password is typed.
+me=$(stat -f %Su /dev/console)
+sudo dscl . -passwd "/Users/$me" "$FLICK_PASSWORD" </dev/null >/dev/null 2>&1
+if dseditgroup -o checkmember -m "$me" admin >/dev/null && dscl . -authonly "$me" "$FLICK_PASSWORD" >/dev/null 2>&1; then FLICK_ADMIN=; echo "INFO signs in as $me, with a password of its own"; else echo "INFO the password of $me can't be set, so the other administrator is typed in"; fi
 defaults write com.apple.universalaccess reduceMotion -bool false 2>/dev/null
 
 # The bundled Python serves the builds, because in a moment this Mac has no other.
@@ -29,9 +33,9 @@ mkdir "$site/py"; ditto -x -k "$site/1/Flick-Mac-arm64.zip" "$site/py"
 "$site/py/Flick.app/Contents/Resources/python/bin/python3" -m http.server 8017 --bind 127.0.0.1 --directory "$site" >/dev/null 2>&1 & server=$!
 unset DEVELOPER_DIR
 sudo rm -rf /Library/Developer/CommandLineTools /Applications/Xcode*.app; sudo xcode-select --reset 2>/dev/null
-check "this Mac has no developer tools" '! /usr/bin/python3 -c 1 >/dev/null 2>&1 && ! xcrun -f swiftc >/dev/null 2>&1'
-echo "INFO still here: python3 $(/usr/bin/python3 -c "import sys; print(sys.executable)" 2>&1 | head -1); swiftc $(xcrun -f swiftc 2>&1 | head -1); $(ls -d /Library/Developer/* 2>/dev/null | tr "\n" " ")"
-echo "INFO developer folder: $(xcode-select -p 2>&1); Xcode: $(ls -d /Applications/Xcode* 2>&1)"
+sudo rm -f /usr/local/bin/python3* /opt/homebrew/bin/python3*
+# Asked this way, macOS doesn't offer to install them.
+check "this Mac has no developer tools" '! xcode-select -p >/dev/null 2>&1 && ! ls /usr/local/bin/python3 /opt/homebrew/bin/python3 >/dev/null 2>&1'
 check "and no Codex" '! ls ~/.local/bin/codex /opt/homebrew/bin/codex /usr/local/bin/codex 2>/dev/null'
 defaults delete -g AppleInterfaceStyle 2>/dev/null
 pkill -x "System Settings"; pkill -x Terminal
@@ -53,8 +57,9 @@ drive hello bar drag microphone account resume
 defaults write -g AppleInterfaceStyle Dark; osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true' 2>/dev/null
 drive first removed
 pkill -x "System Settings"
-# Allowed again, by the key it is signed with, then updated.
-"$FLICK_GRANT"
+# Allowed again with the switch a moment ago, by the key it is signed with, then updated.
+given() { sudo sqlite3 "$system" "select auth_value from access where client='local.srihari.Flick' and service='kTCCServiceAccessibility'"; }
+[[ $(given) == 2 ]] || { "$FLICK_GRANT"; echo "INFO allowed by hand before the update: $(given)"; }
 before=$("$FLICK_APP/Contents/MacOS/Flick" --version)
 line 2; code=$?; after=$("$FLICK_APP/Contents/MacOS/Flick" --version)
 check "the same line updates it ($before to $after)" '[[ $code == 0 && "$before" != "$after" ]]'
