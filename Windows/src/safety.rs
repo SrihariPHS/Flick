@@ -26,8 +26,47 @@ const LOSING: &str = r"(?:close|quit|exit|leave) without saving|clear (?:all )?(
 fn loss() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     re(&R, &format!(
-        r"{PREFIX}(?:disable protection|disable security|allow full access|turn off protection|place bet|bet now|cash out|deposit|buy in|leave table|forfeit|delete|erase|remove|uninstall|discard|don[’']t save|move .{{0,60}}\b(?:trash|bin|recycle bin)\b|empty .{{0,20}}\b(?:trash|bin|recycle bin)\b|pay|buy|purchase|transfer|format|{SPENDING}|{LOSING})\b"
+        r"{PREFIX}(?:disable protection|disable security|allow full access|turn off protection|place bet|bet now|cash out|deposit|buy in|leave table|forfeit|delete|erase|remove|uninstall|discard|don[’']t save|move .{{0,60}}\b(?:trash|bin|recycle bin)\b|empty .{{0,20}}\b(?:trash|bin|recycle bin)\b|{SPENDING}|{LOSING})\b"
     ))
+}
+
+/// The words that spend or lose something can come anywhere in what a short button says, as in "Check out and pay".
+/// A list, a help page or a setting about them is not doing them. test/labels.json holds both versions to the same labels.
+fn commits(label: &str) -> bool {
+    static ABOUT: OnceLock<Regex> = OnceLock::new();
+    static STARTS: OnceLock<Regex> = OnceLock::new();
+    static ANYWHERE: OnceLock<Regex> = OnceLock::new();
+    static CALLS_OFF: OnceLock<Regex> = OnceLock::new();
+    static KEEPS: OnceLock<Regex> = OnceLock::new();
+    if re(&ABOUT, r"(?i)\b(?:history|methods?|options|settings|details|guide|tips|help|how|ways|why|about|filters?|search|zoom|changes)\b").is_match(label) {
+        return false;
+    }
+    // "Cancel" alone closes a box. "Cancel 11:00 with Joan" calls something off.
+    re(&CALLS_OFF, r"(?i)^(?:yes,? )?(?:cancel|call off) \S").is_match(label)
+        && !re(&KEEPS, r"(?i)^(?:yes,? )?(?:cancel|call off) (?:the |this |my )?(?:changes|search|edit|editing|selection|sync|loading|reply|comment|drag|dialog|recording|renam\w+|and|all changes)\b").is_match(label)
+        || re(&STARTS, &format!(r"{PREFIX}(?:pay|buy|purchase|transfer)\b")).is_match(label)
+        || label.split_whitespace().count() <= 5 && re(&ANYWHERE, r"(?i)^(?:.*(?:\b(?:and|then|to|now|my|your)|&) )?(?:pay|buy|purchase|donate|subscribe|unsubscribe|top[ -]?up|withdraw|invest|sell|redirect|resign|(?:order|bid|bet) now|(?:make|send) (?:a |the |my |your )?(?:payment|transfer|money|donation)|(?:start|begin|get|activate) (?:\w+ ){0,3}(?:trial|membership|subscription)|(?:reset|clear|erase|wipe|empty|format) (?:\w+ ){0,2}(?:everything|all|data|disk|drive|phone|computer|pc|mac|device|basket|cart|bag)|wipe|block$)(?:$|\W)").is_match(label)
+}
+
+/// A press that commits them to something their request never mentioned. Ordinary when they asked for it, a surprise when
+/// they did not.
+pub fn unasked(label: &str, words: &str) -> bool {
+    static LIST: OnceLock<Vec<(Regex, Regex)>> = OnceLock::new();
+    static ABOUT: OnceLock<Regex> = OnceLock::new();
+    let label = label.trim();
+    if words.trim().is_empty() || re(&ABOUT, r"(?i)\b(?:history|settings|options|details|help|cookies)\b|^accept all\b|^block (?:quote|style|code|text|element)").is_match(label) {
+        return false;
+    }
+    LIST.get_or_init(|| [
+        (r"book(?: \w+){0,3}$|reserve\b|make (?:a |the )?(?:booking|reservation|appointment)\b", "book|reserv|appointment|visit|schedul|arrang|get me|table|ticket|seat|need"),
+        (r"(?:check ?out|proceed to (?:checkout|payment)|order)\b", "check|buy|order|pay|purchas|get me"),
+        (r"(?:sign (?:me )?up|register|enrol|join|apply|create (?:an |my )?account)\b", "sign|join|regist|enrol|appl|account|get me|need"),
+        (r"(?:call|dial|ring|start (?:video |audio )?call|facetime)\b", "call|ring|phone|dial|facetime|speak|talk"),
+        (r"(?:upgrade|renew|activate)\b", "upgrad|renew|updat|activat|extend|card|licen"),
+        (r"(?:block|unfriend|unfollow|report)\b", "block|unfriend|unfollow|report|stop"),
+        (r"(?:accept (?:\w+ ?){1,3}$|agree to\b|sign (?:document|contract|agreement)\b)", "accept|agree|sign|yes"),
+    ].iter().map(|(says, calls)| (Regex::new(&format!("(?i)^(?:{says})")).unwrap(), Regex::new(&format!(r"(?i)\b(?:{calls})")).unwrap())).collect())
+        .iter().any(|(says, calls)| says.is_match(label) && !calls.is_match(words))
 }
 fn reach() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -79,7 +118,7 @@ pub fn memory(label: &str, app: &str) -> Option<(String, bool)> {
 }
 
 pub fn risky(label: &str) -> bool {
-    loss().is_match(label.trim()) || reach().is_match(label.trim())
+    loss().is_match(label.trim()) || reach().is_match(label.trim()) || commits(label.trim())
 }
 
 /// "Yes" says nothing by itself. What it agrees to is in the question above it.
@@ -226,7 +265,7 @@ pub fn consequence(app: &str, steps: &[Value], seen: &Seen, points: &HashMap<Str
                 if let Some((role, label)) = points.get(&key) {
                     if PRESSABLE.contains(&role.as_str()) {
                         if let Some(question) = agreed(label, &seen.view) { return Some(question); }
-                        if risky(label) { return Some(label.clone()); }
+                        if risky(label) || !role.ends_with("ink") && unasked(label, utterance) { return Some(label.clone()); }
                     }
                 }
             }
@@ -234,7 +273,7 @@ pub fn consequence(app: &str, steps: &[Value], seen: &Seen, points: &HashMap<Str
                 let (role, label) = seen.labels.get(target).cloned().unwrap_or(("Button".into(), target.clone()));
                 if PRESSABLE.contains(&role.as_str()) {
                     if let Some(question) = agreed(&label, &seen.view) { return Some(question); }
-                    if risky(&label) { return Some(label); }
+                    if risky(&label) || !role.ends_with("ink") && unasked(&label, utterance) { return Some(label); }
                 }
                 // The start of a name finds the control too: "Empty" would press "Empty Recycle Bin".
                 let want = target.trim().to_lowercase();
@@ -413,6 +452,18 @@ mod tests {
         }
     }
 
+    /// The Mac version is held to the same list by test/labels_test.py.
+    #[test]
+    fn the_shared_list_of_labels() {
+        let list: Value = serde_json::from_str(include_str!("../../test/labels.json")).unwrap();
+        let each = |k: &str| list[k].as_array().unwrap().iter().map(|l| l.as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(each("ask").into_iter().filter(|l| !risky(l)).collect::<Vec<_>>(), Vec::<String>::new());
+        assert_eq!(each("fine").into_iter().filter(|l| risky(l) || unasked(l, "do the next thing here")).collect::<Vec<_>>(), Vec::<String>::new());
+        for row in list["unasked"].as_array().unwrap() {
+            let [label, called, other] = [0, 1, 2].map(|i| row[i].as_str().unwrap());
+            assert!(!unasked(label, called) && unasked(label, other), "{label}");
+        }
+    }
     #[test]
     fn clicking_send_by_id_label_or_point_asks() {
         let s = seen("# window \"Mail\" (app)\ne1 Button \"Send\"\ne2 Button \"Bold\"");

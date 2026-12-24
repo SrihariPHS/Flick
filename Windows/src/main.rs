@@ -17,6 +17,7 @@ mod notes;
 mod unpack;
 mod turn;
 mod outcome;
+mod sums;
 mod prompts;
 mod safety;
 mod settings;

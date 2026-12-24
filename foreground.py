@@ -21,10 +21,31 @@ UNRESOLVED=re.compile(r'(?i)(unknown id|nothing labelled|no menu item|unknown ke
 # these with the user. Model judgement alone has chosen between two drafts.
 PREFIX=r"(?i)^(?:yes,? |ok,? |confirm,? |permanently )?"
 LOSS=re.compile(PREFIX+r"(?:disable protection|disable security|allow full access|turn off protection|place bet|bet now|cash out|deposit|buy in|leave table|forfeit|delete|erase|remove|uninstall|discard|don[’']t save|move .{0,60}\b(?:trash|bin)\b|"
-                r"empty .{0,20}\b(?:trash|bin)\b|pay|buy|purchase|transfer|"
+                r"empty .{0,20}\b(?:trash|bin)\b|(?:pay|buy|purchase|transfer)(?! (?:options|history|methods?|settings|details|guide|help)\b)|"
                 r"place (?:your |my )?(?:order|bid)|(?:complete|confirm) (?:your |my |the |this )?(?:purchase|order|payment|booking|bid|transfer)|confirm (?:and|&) (?:pay|buy)|agree (?:and|&) (?:pay|buy|subscribe)|"
                 r"(?:close|quit|exit|leave) without saving|clear (?:all )?(?:browsing |your |search )?(?:history|data)|(?:factory )?reset (?:all|this|your|to factory|to default|settings?)|factory reset|revert (?:to|all|changes)|deactivate|close (?:my |your |this )?account|"
-                r"cancel (?:my |your |this )?(?:order|subscription|booking|membership|plan)|forget this|shut down|restart now|revoke|(?:squash and |rebase and )?merge pull request|(?:squash|rebase) and merge|confirm (?:squash and |rebase and )?merge|leave (?:group|server|team|organi[sz]ation))\b")
+                r"forget this|shut down|restart now|revoke|(?:squash and |rebase and )?merge pull request|(?:squash|rebase) and merge|confirm (?:squash and |rebase and )?merge|leave (?:group|server|team|organi[sz]ation))\b"
+                # The words that spend or lose something can come anywhere in what a short button says, as in "Check out and pay".
+                # A list, a help page or a setting about them is not doing them.
+                r"|^(?=(?:\S+\s*){1,5}$)(?!.*\b(?:history|methods?|options|settings|details|guide|tips|help|how|ways|why|about|filters?|search|zoom|changes)\b)(?:.*(?:\b(?:and|then|to|now|my|your)|&) )?(?:"
+                r"pay|buy|purchase|donate|subscribe|unsubscribe|top[ -]?up|withdraw|invest|sell|redirect|resign|(?:order|bid|bet) now|(?:make|send) (?:a |the |my |your )?(?:payment|transfer|money|donation)|"
+                r"(?:start|begin|get|activate) (?:\w+ ){0,3}(?:trial|membership|subscription)|"
+                r"(?:reset|clear|erase|wipe|empty|format) (?:\w+ ){0,2}(?:everything|all|data|disk|drive|phone|computer|mac|pc|device|basket|cart|bag)|wipe|block$)(?=$|\W)"
+                # "Cancel" alone closes a box. "Cancel 11:00 with Joan" calls something off.
+                r"|^(?:yes,? )?(?:cancel|call off) (?!(?:the |this |my )?(?:changes|search|edit|editing|selection|sync|loading|reply|comment|drag|dialog|recording|renam\w+|and\b|all changes))\S")
+# These are ordinary when somebody asked for them and a surprise when nobody did: what the button says, and the words that call for it.
+UNASKED=[(re.compile(r'(?i)^(?:'+label+r')\b(?!.*\b(?:history|settings|options|details|help)\b)'),re.compile(r'(?i)\b(?:'+asked+')')) for label,asked in (
+    (r'book(?! ?marks?)(?: \w+){0,3}$|reserve|make (?:a |the )?(?:booking|reservation|appointment)','book|reserv|appointment|visit|schedul|arrang|get me|table|ticket|seat|need'),
+    (r'check ?out|proceed to (?:checkout|payment)|order','check|buy|order|pay|purchas|get me'),
+    (r'sign (?:me )?up|register|enrol|join|apply|create (?:an |my )?account','sign|join|regist|enrol|appl|account|get me|need'),
+    (r'call|dial|ring|start (?:video |audio )?call|facetime','call|ring|phone|dial|facetime|speak|talk'),
+    (r'upgrade|renew|activate','upgrad|renew|updat|activat|extend|card|licen'),
+    (r'block(?! (?:quote|style|code|text|element))|unfriend|unfollow|report','block|unfriend|unfollow|report|stop'),
+    (r'accept (?!all\b|cookies)(?:\w+ ?){1,3}$|agree to|sign (?:document|contract|agreement)','accept|agree|sign|yes'))]
+def unasked(label,words):
+    """A press that commits them to something their request never mentioned. Judged only when their words are known."""
+    label=label.strip()
+    return bool(words and words.strip()) and any(says.search(label) and not calls.search(words) for says,calls in UNASKED)
 REACH=re.compile(PREFIX+r"(?:send|submit|publish|post|schedule send|tweet|confirm (?:and|&) (?:send|submit|post|publish))\b")
 # Interpret intent separately from the approval required at dispatch.
 # Only as something to do: "message Sam", "start a new chat". A chat, message or
@@ -87,7 +108,7 @@ def private_fill(args):
     app=str(args.get('app') or '').casefold()
     return None if (app in person.OPEN if app else person.OPEN) else person.FILL
 def consequential(args,seen,view,utterance="",said=None):
-    def risky(label):return bool(LOSS.search(label) or REACH.search(label))
+    def risky(label,pressed=False):return bool(LOSS.search(label.strip()) or REACH.search(label.strip())) or pressed and unasked(label,utterance)
     focus=next((line for line in view.splitlines() if line.startswith('# focus:')),'')
     for step in args.get('steps') or []:
         if not isinstance(step,dict):continue
@@ -100,10 +121,10 @@ def consequential(args,seen,view,utterance="",said=None):
         # Screen points are named by the host before they get here (see Desktop.aim).
         if isinstance(target,list) and tuple(target) in seen:
             role,label=seen[tuple(target)]
-            if role in PRESSABLE and (risky(label) or agreed(label,view)):return agreed(label,view) or label
+            if role in PRESSABLE and (risky(label,role!='Link') or agreed(label,view)):return agreed(label,view) or label
         if isinstance(target,str):
             role,label=seen.get(target,('Button',target))
-            if role in PRESSABLE and (risky(label) or agreed(label,view)):return agreed(label,view) or label
+            if role in PRESSABLE and (risky(label,role!='Link') or agreed(label,view)):return agreed(label,view) or label
             # Part of a name finds the control too: "Everything" would press "Delete Everything".
             if target not in seen and target.strip() and not any(c[1].casefold()==target.casefold() for c in seen.values()):
                 for role,label in seen.values():

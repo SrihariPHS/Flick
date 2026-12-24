@@ -449,7 +449,7 @@ impl<W: Write> Session<W> {
         let data = json!({"request": job.request.text, "before_any_action": crate::text::clip(&job.request.before, 6000),
             // In the order they happened and called so, or a screen from before the last step is taken for the result.
             "observations_oldest_first": job.observations.iter().skip(job.observations.len().saturating_sub(3)).map(|o| crate::text::clip(o, 6000)).collect::<Vec<_>>(),
-            "any_action_ran": job.mutated, "assistant_stopped": job.judging.as_ref().is_some_and(|j| j.1 != "reported"), "controls_pressed": job.pressed, "assistant_claim": job.judging.as_ref().map(|j| j.0.reply.clone())});
+            "any_action_ran": job.mutated, "assistant_stopped": job.judging.as_ref().is_some_and(|j| !matches!(j.1, "reported" | "verified")), "controls_pressed": job.pressed, "assistant_claim": job.judging.as_ref().map(|j| j.0.reply.clone())});
         self.start_turn(format!("{}\n{}", prompts::JUDGE, data), prompts::check_schema(), "judge");
     }
 
@@ -628,6 +628,7 @@ impl<W: Write> Session<W> {
             self.tool_text(&rpc, false, "The user is working elsewhere. Name the original app explicitly. Use state and named controls in the background.");
             return;
         }
+        crate::sums::fill_steps(&mut args);
         let steps = args.get("steps").and_then(|s| s.as_array()).cloned().unwrap_or_default();
         // Name what each screen point would press, so it is judged like any other click.
         let mut under = Vec::new();
@@ -986,7 +987,11 @@ impl<W: Write> Session<W> {
             if let Ok(before) = rx.try_recv() { job.request.before = before; }
         }
         let turn = match outcome::parse(&job.answer) {
-            Ok(t) => t,
+            Ok(mut t) => {
+                t.reply = crate::sums::fill(&t.reply, false);
+                t.quote = crate::sums::fill(&t.quote, true);
+                t
+            }
             Err(e) => {
                 let mutated = job.mutated;
                 self.job = None;
@@ -1019,7 +1024,9 @@ impl<W: Write> Session<W> {
             (self.emit)(Event::Done { outcome:"partial".into(), reply:"I couldn’t get a fresh view to verify the result.".into(), goal:turn.goal });
             return;
         }
-        if settled == "reported" || (matches!(settled, "retry" | "partial" | "blocked" | "ask") && job.fresh_read
+        // Words the assistant picked turning up on screen don't show that the person got what they asked for, so whatever
+        // it changed is always looked at by someone who didn't do it.
+        if job.mutated && matches!(settled, "reported" | "verified") || (matches!(settled, "retry" | "partial" | "blocked" | "ask") && job.fresh_read
             && !job.recovery.blocked && job.allowed_once.is_empty() && !job.request.background) {
             // A separate check on a fresh thread, with no tools, from observations only.
             job.judging = Some((turn, settled));
@@ -1068,11 +1075,12 @@ impl<W: Write> Session<W> {
         let outcome = match verdict.as_ref().and_then(|v| v["verdict"].as_str()) {
             Some("complete") if verdict.as_ref().and_then(|v|v["evidence"].as_str()).is_some_and(|s|!s.trim().is_empty()) => "verified",
             Some("incomplete") => "partial",
+            Some(_) if fallback == "verified" => "observed",
             _ if fallback=="retry" => "partial",
             _ => fallback,
         };
         let judged = |k: &str| verdict.as_ref().and_then(|v| v[k].as_str()).unwrap_or("");
-        let reply = if outcome == "verified" { turn.reply } else { outcome::noted(&turn.reply, judged("verdict"), judged("remaining")) };
+        let reply = if matches!(outcome, "verified" | "observed") { turn.reply } else { outcome::noted(&turn.reply, judged("verdict"), judged("remaining")) };
         let outcome = if answered && matches!(outcome, "partial" | "reported") { "answer" } else { outcome };
         (self.emit)(Event::Done { outcome: outcome.into(), reply, goal: turn.goal });
     }

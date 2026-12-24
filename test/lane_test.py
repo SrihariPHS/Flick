@@ -53,7 +53,9 @@ for line in sys.stdin:
             item('item/started',item=dict(type='webSearch',id='w'));time.sleep(plan['search']);item('item/completed',item=dict(type='webSearch',id='w'))
         item('item/agentMessage/delta',delta=json.dumps({'do':[dict(zip(('verb','on','text'),step)) for step in plan['do']]}));end()
 '''
-COMPLETE=dict(verdict='complete',evidence='Page two is shown',remaining='',method='')
+COMPLETE=dict(verdict='yes',note='',tell='')
+OLD=dict(verdict='complete',evidence='Page two is shown',remaining='',method='')
+NO=dict(verdict='no',note='Set Page to two.',tell='It is still on page one.')
 UNSURE=dict(verdict='uncertain',evidence='',remaining='The train times.',method='')
 
 class Requests(unittest.TestCase):
@@ -156,10 +158,6 @@ class Settling(unittest.TestCase):
             else:l.typed=words
             vars(l).update(dict(acted=True,view='# window "Show"\n'+view)|state);l.accept(dict(verb=verb,on='',text=said));l.finish();return l.judge()
         for voice in (False,True):
-            # A reload is not a playing video, and one that can't be played is not worth a third try.
-            kind,told=end('play the video','Reloaded the video.','e13 Button "Play"',voice);self.assertEqual(kind,'continue');self.assertIn('not playing yet',told['note'])
-            self.assertNotIn('not playing yet',str(end('play the video','It still won’t play.',broken,voice)))
-            self.assertNotIn('not playing yet',str(end('play the video','Playing.','e13 Button "Pause"',voice)))
             kind,told=end('write down what you found so i can send it to my daughter','The router is off.','',voice,'say',acted=False,checked=True)
             self.assertEqual(kind,'continue');self.assertIn('help.summary',told['note'])
         kind,told=end('no sound','The speakers are muted. Should I unmute them?','',verb='say',acted=False,mends=True);self.assertEqual(kind,'continue');self.assertIn('without asking',told['note'])

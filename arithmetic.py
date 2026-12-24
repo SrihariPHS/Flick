@@ -7,11 +7,62 @@ PREFIX = re.compile(r"^(?:please )?(?:(?:what(?:['’]?s| is)|how much is|calcul
 OPERATORS = {'times':'*', 'multiplied by':'*', 'x':'*', '×':'*', 'plus':'+',
              'minus':'-', '−':'-', 'divided by':'/', '÷':'/'}
 
+SUM=re.compile(r'\{=\s*([^{}]{1,400})\}')
+def fill(text,plain=False):
+    """Work out every {=12.50+8} in something the assistant wrote. It writes the sum and Flick does it, since models
+    get sums wrong. Money stays money: 12.5+8 is 20.50 when a part of it was written with cents. None if one can't be read."""
+    broken=[]
+    def work(m):
+        sum_=re.sub(r'(?<=\d),(?=\d{3}\b)|[$£€₹\s]','',m[1])
+        try:value=evaluate(sum_)
+        except (ValueError,ZeroDivisionError):broken.append(m[0]);return m[0]
+        cents=bool(re.search(r'\.\d\d(?!\d)',sum_)) and not re.search(r'\.\d{3}',sum_)
+        shown=f'{float(value):,.2f}' if cents else f'{int(value):,}' if value.denominator==1 else f'{float(value):,.4f}'.rstrip('0').rstrip('.')
+        shown=shown.replace(',','') if plain else shown
+        return shown if abs(value)<10**15 else m[0]
+    done=SUM.sub(work,text)
+    return None if broken else done
+def evaluate(text):
+    """+ - * / and brackets, exactly. Reads tokens one by one and never runs anything."""
+    tokens=re.findall(r'\d+(?:\.\d+)?|[-+*/()%]',text.replace('×','*').replace('÷','/').replace('−','-'))
+    if ''.join(tokens)!=text.replace('×','*').replace('÷','/').replace('−','-') or not 1<=len(tokens)<=200:raise ValueError(text)
+    at=0
+    def peek():return tokens[at] if at<len(tokens) else ''
+    def take():
+        nonlocal at
+        at+=1;return tokens[at-1] if at<=len(tokens) else ''
+    def part(depth):
+        t=take()
+        if t=='-':return -part(depth)
+        if t=='(':
+            if depth>20:raise ValueError(text)
+            v=whole(depth+1)
+            if take()!=')':raise ValueError(text)
+        elif re.match(r'\d',t):v=Fraction(t)
+        else:raise ValueError(text)
+        while peek()=='%':take();v/=100
+        return v
+    def product(depth):
+        v=part(depth)
+        while peek() in ('*','/') and peek():
+            v=v*part(depth) if take()=='*' else v/part(depth)
+        return v
+    def whole(depth):
+        v=product(depth)
+        while peek() in ('+','-') and peek():
+            v=v+product(depth) if take()=='+' else v-product(depth)
+        return v
+    v=whole(0)
+    if at!=len(tokens):raise ValueError(text)
+    return v
+
 def answer(words):
     if len(words)>160:return None
     text=PREFIX.sub('', ' '.join(words.lower().split())).rstrip('?.').strip()
     text=re.sub(r' (?:please|equal)$','',text).rstrip(' =')
     if re.fullmatch(r'(?:[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}|[0-9]{1,2}[-/][0-9]{1,2}[-/][0-9]{2,4})',text):return None
+    # "4-4-2", "9-5" or "24/7" said alone is a formation, a shift or an idiom. A sum someone types has signs that mean only that, or spaces.
+    if re.fullmatch(r'[0-9.]+(?:[-/][0-9.]+)+',text) and not re.search(r'(?i)what|how much|calculate|work out|=',words):return None
     percent=re.fullmatch(f'({NUMBER}) *(?:%|percent|per cent) (of|off) ({NUMBER})',text)
     if percent:
         rate=Fraction(percent[1])/100

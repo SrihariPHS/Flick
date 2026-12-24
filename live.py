@@ -8,7 +8,7 @@ permission: consequential steps still wait for the user.
 import json, re, time
 from collections import Counter, deque
 from foreground import portion
-import kit, outcomes
+import arithmetic, kit, outcomes, witness
 
 VERBS='app open click double right drag when set type key menu row scroll wait look see mark guide use say done gone already ask hard skip'.split()
 SHAPE=dict(type='object',additionalProperties=False,required=['do'],properties=dict(do=dict(type='array',items=dict(
@@ -25,7 +25,7 @@ RULES='''You are Flick, an autonomous Mac agent on a live call. You already cont
 verb    on / text
 app     text: open or switch to this app. Needed only to change app
 open    on: the app. text: the full path of a file to open in it. Never use an Open dialog for a path you know
-click   on: a control ID such as e12, or its label, or words you can only see in a picture, or a spot in the last picture as "p 120,80", counted in its own pixels from the top left, or screen points "430,620"
+click   on: when the choice is the cheapest, dearest, biggest, soonest or the like, every candidate as least(e12=39, e15=28.50) or most(e12=39, e15=28.50), and Flick presses the right one. Use the values as the screen shows them. Otherwise a control ID such as e12, or its label, or words you can only see in a picture, or a spot in the last picture as "p 120,80", counted in its own pixels from the top left, or screen points "430,620"
 double  on: same as click. Opens a file, row or item that a single click only selects
 right   on: same as click. Opens its context menu. look, then click the item
 drag    on: "p x,y;p x,y;..." spots in the last picture, or "x,y;x,y;..." screen points, along ONE continuous foreground path. Use see first to locate the canvas and tool. For Freeform use Selection tool before marquee selection or moving, Drawing tool for strokes. Close any open pen palette via Choose a drawing tool first. Flick measures whether each drag changed the picture and says so if one drew nothing. For a drawing, plan the whole picture first, then send many drags in one list and use see after a group of them, not after each. In Excalidraw click the checkbox "Keep selected tool active after drawing" if it reads 0, then key p is the pen, r rectangle, o ellipse, l line, a arrow, t text. Only the pen follows a path of many points. Every other tool joins the first point to the last, so a roof is two line drags or one pen path. Told to keep drawing until stopped, keep adding detail and never finish yourself.
@@ -93,7 +93,13 @@ How to work
 - Resolve variable instructions using the supplied current date and context. Preserve literal wording when requested.
 - Use the user’s supplied content first. In a transcription exercise copy the displayed passage. Type a whole passage in one type command, exactly as shown. A text run lists consecutive words of one passage.
 - Decide what observable result would satisfy the whole request. Check whether it is already true before acting. A button press only completes an explicit request to press that button. Opening a panel, reconnecting or dismissing an error is only progress. Continue through safe prerequisites until the requested target shows the result. Ignore unrelated changes. If the same route twice leaves the same blocker, stop and explain it. Never repeat uncertain side effects.
-- Playing something is finished only once it plays: a Pause button shows, or its time moves. If the player failed, do what a person would, without being told: press its Reload, Retry or Try again, or reload the page, give it a moment, then press Play. Two tries are enough. Never leave their page for another. If it still fails, stop and say in one plain sentence why it won't play.
+- When something fails, do what a sensible person would, without being told: read what it says, close what is in the way, use its own Reload, Retry or Try again, give it a moment, then carry on with what they asked. Two tries are enough. Never leave their page for another. If it still fails, stop and say in one plain sentence why.
+- When what they want is not on this screen, go and find it where a person would look: the page's or app's own Settings, Preferences, Account, Options, More or menu, then the page inside that which fits best. Say it is not there only after opening the likely places.
+- A Switch or CheckBox reads on or off. Never click one: set it to true or false, which leaves it alone if it is already so. Leave every other setting, tick box and offer as it is.
+- Never do sums in your head. Write any total, difference, share or count you work out as {=23.50+95+183} inside your text and Flick puts the exact result there: "You owe ${=23.50+95+183} in all." Take every number from the screen or from them, and leave none out.
+- A form usually empties itself once it has gone through. When a confirmation shows, what was set just before went in: never fill the form in and send it again.
+- A page about the very thing they want, with a Start, Next or Continue button, is the way in. Press it and see.
+- If a page refuses what was entered, read what it says, enter it the way it asks and send it again.
 - To leave a full screen video press escape. To leave a full screen window press ctrl+cmd+f. Neither is closing or minimizing it.
 - Asked to read, check or summarise more than is shown: scroll back and look, several times if needed, then say what you found from everything you read. Do not stop because the first read is short.
 - The newest thing the user said comes first. If it is a separate request, do it right away, then finish what is still wanted from before. Never hold it back for an earlier step that will not work.
@@ -383,17 +389,9 @@ def wants_showing(words):
         if not ERRAND.search(re.split(r"[.,;:?!…\n]",words[:m.start()])[-1]):return True
     return False
 
-# "Play the video": three words that ask for a playing video, not for a press.
-PLAYS=re.compile(r"(?i)^\W*(?:(?:please|hey|ok|okay|um+|uh+|so|now|just|can you|could you|flick)\W+)*(?:play|resume|unpause|watch)\s+(?:it|this|that|[\w'’ -]{0,50}?\b(?:videos?|movie|film|clip|episode|stream|broadcast|song|music|track|podcast|trailer|recording))\b(?!\s+(?:game|round))")
-PLAYER=re.compile(r'(?im)^\s*e\d+ (?:Button|Link) "(?:play(?: video| now)?|reload|retry|try again)"|\b(?:could ?n.t|could not|can.t|cannot|unable to) (?:be )?play(?:ed)?\b|\bplayback error\b')
-PLAYING=re.compile(r'(?im)^\s*e\d+ Button "pause(?: video| playback| audio| music)?(?: \(k\))?"')
 OFFERED=re.compile(r"(?i)\b(?:should i|shall i|(?:do you )?want me to|would you like me to|may i|is that (?:ok|okay|all right))\b[^.!]*\?\W*$")
 # "Write down what you found so I can send it to my daughter": the note is the work, not only the answer.
 WRITEUP=re.compile(r"(?i)\b(?:write|writes?|put|type|note|sum(?: it| this)? up|summari[sz]e)\b.{0,80}\b(?:send|share|show|give|email|text|message|forward|for) (?:it |this |that |them )?(?:to )?(?:my|our|the|him|her|them|someone|\w+)\b")
-GIVEN_UP=re.compile(r"(?i)\b(?:won.?t|can.?t|cannot|could ?n.?t|did ?n.?t|does ?n.?t|unable|failed|fails|still (?:says|shows|reports|fails)|has ended|not available|unavailable)\b")
-def silent(words,view):
-    """They asked for something to play, there is a player, and it isn't playing."""
-    return bool(PLAYS.search(words) and PLAYER.search(view) and not PLAYING.search(view))
 
 def wants_answer(words):
     # Spoken requests often arrive as "Can you …?" or "You know what? Just …".
@@ -403,6 +401,7 @@ def wants_answer(words):
         return False
     return bool(QUESTION.search(words))
 
+TOTAL=re.compile(r"(?i)\b(?:total\w*|altogether|all together|in all|sum|adds? up|combined|average|difference|left over|each|between (?:us|them)|owe|per ?cent)\b|%")
 UNFINISHED=re.compile(r"(?i)\b(?:unfinished|incomplete|not (?:yet )?(?:finished|complete|done|verified)|still (?:need|have to|working|pending|unfinished)|remains? (?:to be|unverified|incomplete)|haven.t (?:yet )?(?:completed|finished|verified)|remaining (?:work|steps|tasks?)|left to do)\b")
 BOUNDARY=re.compile(r"(?i)\b(?:permission|approve|approval|credentials?|password|sign[ -]?in|log[ -]?in|denied|cancelled|canceled|authentication|confirmation|may have|might have|unsure whether|not sure (?:if|whether)|need you to)\b")
 
@@ -465,6 +464,10 @@ class Live:
         self.rounds=0
         self.odd=0
         self.nudged=set()
+        self.broke_off=False    # they said something while steps of the guide were still to come
+        self.flips=set()        # switches it was told to set, not click
+        self.summed=False       # Flick worked out the numbers in the answer
+        self.refused=0          # times the second reader said it is not done
         self.thread=None
         self.open=False         # the provider turn has not closed yet
         self.return_requested=False
@@ -673,6 +676,9 @@ class Live:
             if re.match(r'(?i)p\s*\(?\d+(?:\.\d+)?\s*,\s*\d',item['on'].strip()):self.end=('see','');return
         if isinstance(item,dict) and isinstance(item.get('on'),str) and item.get('verb')=='mark':
             item=dict(item,on=self.box(item['on']))
+        item=self.chosen(item)
+        if item is not None:item=self.worked_out(item)
+        if item is None:return
         found=command(item)
         # A repair written as if it were a button on screen is still the repair.
         if found and found[0]=='step' and len(found[1])==1 and self.fixes.get(str(next(iter(found[1].values())))):
@@ -694,6 +700,33 @@ class Live:
             self.odd+=1;self.lines.append(('bad',json.dumps(item)[:200]))
         elif found[0] in ('step','app','when','use'):self.lines.append(found)
         else:self.end=found
+
+    def chosen(self,item):
+        """least(e1=39, e2=28) is e2. Models compare as badly as they add, so Flick does it. The controls and every value
+        have to be on this screen, two of them at least: with made-up numbers this would press something at random."""
+        found=re.fullmatch(r'\s*(least|most)\((.*)\)\s*',item['on']) if isinstance(item,dict) and isinstance(item.get('on'),str) else None
+        options=[(float(n.replace(',','')),e) for e,n in re.findall(r'(e\d+)\s*=\s*[$£€₹]?\s*(-?\d[\d,]*(?:\.\d+)?)',found[2])] if found else []
+        if not found:return item
+        text=state(self.view);shown={float(n.replace(',','')) for n in re.findall(r'\d[\d,]*(?:\.\d+)?',re.sub(r'(?m)^\s*e\d+(?:c\d+)? ','',text)) if n.strip(',')}
+        if len(options)<2 or len({e for _,e in options})<2 or any(n not in shown or not re.search(r'(?m)^\s*'+e+r'\b',text) for n,e in options):
+            self.lines.append(('bad',item['on'][:160]+'. Every candidate needs its own control ID and a value that is on this screen. Nothing was pressed'));return None
+        return dict(item,on=(min if found[1]=='least' else max)(options,key=lambda o:o[0])[1])
+
+    def worked_out(self,item):
+        """Put the results of any {=1+2} where the model wrote them. A field takes the plain number."""
+        if not isinstance(item,dict) or not isinstance(item.get('text'),str) or '{=' not in item['text'] or item.get('verb')=='use':return item
+        text=arithmetic.fill(item['text'],plain=item.get('verb') in ('set','type'))
+        if text is None:self.lines.append(('bad',item['text'][:160]+'. Write sums with numbers, + - * / and brackets only.'));return None
+        self.summed=True;return dict(item,text=text)
+
+    def blind_flip(self,step):
+        """A click on a switch turns it over, whichever way it was. Say which way it is and let the model choose."""
+        aim=step.get('click') if isinstance(step,dict) else None
+        if not isinstance(aim,str) or aim in self.flips:return ''
+        row=re.search(r'(?m)^[ \t]*'+re.escape(aim)+r' (?:AX)?(?:Switch|CheckBox|Toggle)\b.*$',state(self.view)) if TARGET.match(aim) else None
+        if not row:return ''
+        self.flips.add(aim)
+        return 'Not pressed: '+witness.readable(row[0]).strip()[:160]+'. A click would turn it over. Use set with true or false for the way they want it. If it is already so, leave it.'
 
     def misplaced(self,step):
         """A new document about to be saved by name only, although they named a folder."""
@@ -762,6 +795,11 @@ class Live:
                     self.halt='They asked to be shown, so do not do it for them. Give the same steps with guide, starting from what is on screen now.';continue
                 if not self.app:
                     self.halt='No app chosen. Use app "Name" first.';continue
+                flip=self.blind_flip(steps[0])
+                if flip:self.halt=flip;continue
+                turn=next((k for k,s in enumerate(steps) if k and isinstance(s,dict) and isinstance(s.get('click'),str) and TARGET.match(s['click']) and s['click'] not in self.flips
+                           and re.search(r'(?m)^[ \t]*'+s['click']+r' (?:AX)?(?:Switch|CheckBox|Toggle)\b',state(self.view))),0)
+                if turn:self.lines.extendleft(('step',s) for s in reversed(steps[turn:]));steps=steps[:turn]
                 if any(self.misplaced(s) for s in steps):
                     self.placed=True
                     self.halt=('Not saved yet. A name alone saves into whatever folder the panel happens to show, and they said where it belongs. '
@@ -822,8 +860,8 @@ class Live:
         counted=re.match(r'(\d+) of \d+ steps ran\. Step',text)
         if counted:done=int(counted[1])
         elif failed and not text.startswith('All steps ran'):done=0
-        self.ran+=[json.dumps(s,ensure_ascii=False)[:160] for s in steps[:done]]
         self.acted=self.acted or done>0
+        self.ran+=[witness.told(s,old) for s in steps[:done] if isinstance(s,dict)] # in names, since IDs change
         acting=[s for s in steps[:done] if isinstance(s,dict) and not set(s)<={'wait','scroll','dy'}]
         if failed or acting:
             self.navigation_origin=None
@@ -908,6 +946,40 @@ class Live:
         self.nudged.add('unfinished')
         return 'continue',self.report('Check the current state. Finish the remaining safe parts of the latest request. Leave blocked parts alone. Never repeat an uncertain action. Ask for required permission or missing information.')
 
+    def claim(self):
+        """What the model says is finished, for someone else to check against the screen. None when there is nothing on
+        screen it rests on, or Flick's own tools and measurements already settle it."""
+        kind,value=self.end or ('','')
+        said=((value[0] if isinstance(value,tuple) else value) or '').strip()
+        if (self.exhausted or self.halt or self.over or self.settled_by or self.used or self.copied or self.waiting or self.teaching or self.guides or self.guided
+                or self.guide or self.marked or not state(self.view).strip()):return None
+        if kind=='already':return said or 'It is already so.'
+        if not self.acted and (self.searched or self.checked or self.mends or self.later or self.learned or CLAIMED.search(said)):return None
+        if kind=='done':
+            if self.acted and self.ran and loading(self.plan_view,self.view) and 'loading' not in self.nudged:return None
+            if self.last and ('drag' in self.last and self.strokes or 'app' in self.last and self.effect()):return None
+            return said or 'Done.'
+        if kind=='say' and said:
+            if self.acted and not self.learned and not self.searched:return said
+            if not self.acted and not self.question and re.search(r'(?i)\balready\b',said):return said
+        return None
+
+    def heard(self,found,said):
+        """What to do with the second reader's answer: the same verdicts as judge()."""
+        kind,value=self.end;proof=value[1] if kind=='done' else ''
+        if found['verdict']=='yes':
+            if kind=='say' and self.question:return 'finish',dict(outcome='answer',done=said)
+            return 'finish',dict(outcome='observed' if not self.acted else 'verified',done=said,evidence=proof[1] if proof else 'Checked against the screen')
+        if found['verdict']=='stuck':return 'finish',dict(outcome='partial',done=said)
+        if found['verdict']=='unsure':
+            backed=self.acted and not self.risky and (proof and (proven(proof,self.before,self.view,self.changes) or flipped(proof,self.before,self.view)) or self.effect())
+            return 'finish',dict(outcome='observed',done=said,evidence=proof[1] if proof else 'The last step changed it') if backed else dict(outcome='partial',done='',reply=said)
+        self.refused+=1
+        if self.refused>3:return 'finish',dict(outcome='partial',done=found['tell'] or 'I couldn’t finish this.')
+        return 'continue',self.report('Not finished yet. A second reader compared the screen with the request: '+(found['note'] or found['tell'])+
+            ' Put it right with the next safe step, then finish. Never repeat a step that sends, pays or deletes.'+
+            (' If this read shows that the reader is mistaken, finish again and quote what shows it.' if self.refused>1 else ''))
+
     def insist(self):return self.MENDS if self.mends else self.TIMED if self.later else self.INSIST
     def judge(self):
         """After the last line has run: (verdict, data). Verdicts: finish, hard or continue."""
@@ -946,6 +1018,12 @@ class Live:
             # Agreeing to watch is not watching. They would show it to nobody.
             self.nudged.add('offer')
             return 'continue',self.report('Nothing is watching them yet. Start it now with the command {"verb":"use","on":"taught.watch","text":"{}"}, unless they meant something else.')
+        if self.guessed_sum(kind,value):
+            self.nudged.add('sum')
+            return 'continue',self.report('That number is not on screen, so it was worked out by head. Say it again with the sum written out as {=23.50+95}, using every number that belongs in it. Flick does the sum.')
+        if self.broke_off and kind in ('say','done') and 'back' not in self.nudged:
+            self.nudged.add('back')
+            return 'continue',self.report('You answered: '+json.dumps((value[0] if isinstance(value,tuple) else value)[:300],ensure_ascii=False)+' They were still being shown something. Unless they turned away from it, go on now: give the steps that are left with guide, with that answer in a few words at the start of the first one. If they did turn away, say the answer again.')
         if self.learned and kind=='say' and value and not self.acted:return 'finish',dict(outcome='answer',done=value)
         if kind=='hard' and not self.acted:return 'hard',None
         if kind in ('say','ask','done') and (self.checked or self.mends) and not self.acted and 'written' not in self.nudged and WRITEUP.search(self.asked_for) and 'help.summary' in kit.TOOLS:
@@ -960,7 +1038,12 @@ class Live:
             return 'finish',dict(outcome='ask' if kind=='ask' and value.rstrip().endswith('?') else 'answer' if self.checked or self.later else 'reply',done=value)
         if kind=='skip':
             # Talk in the room never ends work that is under way, and typed words always count.
-            if self.voice and not self.acted and len(self.spoken)<2:return 'finish',dict(outcome='ignored',done='')
+            if self.voice and not self.acted and len(self.spoken)<2:
+                if len(self.asked_for.split())>4 and 'skip' not in self.nudged:
+                    # A whole sentence in plain words is more often for Flick than not. Losing a request is worse than one more look.
+                    self.nudged.add('skip')
+                    return 'continue',self.report('Read those words once more beside this screen, everyday and slang meanings included. If they could be asking for something here, do it. Skip only if they were clearly for somebody else.')
+                return 'finish',dict(outcome='ignored',done='')
             return 'continue',self.report('Carry on with the original request.' if self.acted or len(self.spoken)>1 else self.insist())
         if kind=='say' and self.teaching and self.shown and not self.guided and not self.marked and not self.guide and not self.searched and self.app and 'show' not in self.nudged:
             # “Show me” is not answered by describing it. Once, in case nothing on this screen has to do with it.
@@ -981,7 +1064,7 @@ class Live:
                 self.nudged.add('navigation')
                 return 'continue',self.report('Keep your answer. Verify the final destination using done with a distinctive visible label from this current view. Do not repeat a completed action.')
             if self.acted and self.ran and not self.question:return 'continue',self.report('Check this read. If the request is finished, use done with the exact new result or gone with the missing label. If not, finish it.')
-            if not self.acted and self.view and re.search(r'(?i)\balready\b',value) and not CLAIMED.search(value):
+            if not self.acted and not self.question and self.view and re.search(r'(?i)\balready\b',value) and not CLAIMED.search(value):
                 if 'already' in self.nudged:return 'finish',dict(outcome='partial',done='I couldn’t confirm the current state.')
                 self.nudged.add('already')
                 return 'continue',self.report('Leave the current state alone. Use already with the exact status proving the result.')
@@ -1007,12 +1090,6 @@ class Live:
             if self.ran and loading(self.plan_view,self.view) and 'loading' not in self.nudged:
                 self.nudged.add('loading')
                 return 'continue',self.report('The app was still loading when you finished. Check this read. If the request is finished, use done with the exact new result.')
-            if self.acted and 'still silent' not in self.nudged and not GIVEN_UP.search(said) and silent(self.asked_for,self.view):
-                again='silent' in self.nudged
-                self.nudged.add('still silent' if again else 'silent')
-                return 'continue',self.report('It is not playing yet: this read shows no Pause button. Carry on until it plays. If the player failed, press its Reload or Retry, or reload the page, then press Play. If it really is playing, use done again. If it still fails, say in one plain sentence why it won’t play.','see' if again else 'look')
-            if self.acted and silent(self.asked_for,self.view):
-                return 'finish',dict(outcome='partial',done=said if GIVEN_UP.search(said) else 'I couldn’t confirm that playback started.')
             if self.copied:
                 self.copied=False
                 return 'continue',self.report('That opened a second copy of something already open. Close this new one, then bring the first forward with menu Window > Title.')
@@ -1080,7 +1157,7 @@ class Live:
             return 'continue',self.report('Check this read. If the request is finished, use done with the exact new result or gone with the missing label. If not, finish it.' if not proof else
                 ('I could not confirm the end of ' if proof[0]=='gone' else 'I could not confirm ')+json.dumps(proof[1],ensure_ascii=False)+'. Check this read. If the request is finished anyway, use done with the exact new result or gone with the missing label. If not, finish it another way.','see' if self.doubts>1 and not self.risky else 'look')
         if kind in ('look','see'):return 'continue',self.report('',kind,value)
-        return 'continue',self.report('Continue.')
+        return 'continue',self.report('No usable command arrived, so nothing ran. Functions are off here: the reply itself is the command list, such as {"do":[{"verb":"click","on":"e12","text":""}]}. Write the next step now.')
 
     def reply_in_kind(self,value):
         """The tool's own words, or the model's when the person writes in a language the tool doesn't have. The tool did check it."""
@@ -1092,6 +1169,14 @@ class Live:
     def unfinished_words(value):
         said=value[0] if isinstance(value,tuple) else value
         return bool(UNFINISHED.search(said or ''))
+
+    def guessed_sum(self,kind,value):
+        """A total that is nowhere on screen or in their words, and that Flick did not work out."""
+        if kind!='say' or not value or self.summed or 'sum' in self.nudged or self.searched or self.pictured:return False
+        if not TOTAL.search(value+' '+self.asked_for):return False
+        numbers=lambda text:{n.replace(',','').rstrip('.') for n in re.findall(r'\d[\d,]*(?:\.\d+)?',text)}
+        known={float(n) for n in numbers(self.view+' '+self.asked_for+' '+' '.join(self.used))}
+        return len(known)>1 and any(len(n)>1 and float(n) not in known for n in numbers(value))
 
     def alarm(self):
         """A line saying something failed that was not there before the last step that could change anything."""

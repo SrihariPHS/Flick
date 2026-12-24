@@ -1334,6 +1334,21 @@ fn wrote(text: &str) {
     if let Ok(mut w) = WROTE.lock() { w.push(letters(text)); let extra = w.len().saturating_sub(12); w.drain(..extra); }
 }
 
+/// Waits until "select all" has really selected all. On a slow PC Notepad gets to it a second or more later, in the middle of
+/// whatever is typed next, and half of that is then typed over.
+unsafe fn until_chosen(uia: &Uia) {
+    let Some(e) = uia.a.GetFocusedElement().ok() else { return };
+    if page(&e).is_none_or(|t| t.trim().is_empty()) { return; }
+    let Some(p) = pattern::<IUIAutomationTextPattern>(&e, UIA_TextPatternId) else { return };
+    let end = Instant::now() + Duration::from_millis(3000);
+    while Instant::now() < end {
+        let all = p.DocumentRange().ok().and_then(|r| r.GetText(-1).ok()).map(|b| letters(&b.to_string()));
+        let picked = p.GetSelection().ok().and_then(|s| s.GetElement(0).ok()).and_then(|r| r.GetText(-1).ok()).map(|b| letters(&b.to_string()));
+        if all.is_none() || all == picked { return; }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
 /// All the text of a document or a box of several lines. None for any other control.
 unsafe fn page(e: &IUIAutomationElement) -> Option<String> {
     let many = e.CurrentControlType().is_ok_and(|t| t == UIA_DocumentControlTypeId)
@@ -1541,6 +1556,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 if keys == [VK_CONTROL, VIRTUAL_KEY('N' as u16)] || keys == [VK_CONTROL, VIRTUAL_KEY('T' as u16)] { return begin_new(uia, &keys, k); }
                 CHOSEN.store(keys == [VK_CONTROL, VIRTUAL_KEY('A' as u16)], Ordering::Release);
                 press(&keys);
+                if CHOSEN.load(Ordering::Acquire) { until_chosen(uia); }
                 return Ok(format!("pressed {k}"));
             }
             for (name, pid, verb) in [("select", UIA_SelectionItemPatternId, "selected"), ("toggle", UIA_TogglePatternId, "toggled"), ("expand", UIA_ExpandCollapsePatternId, "opened")] {

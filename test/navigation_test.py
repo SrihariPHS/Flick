@@ -34,7 +34,11 @@ for line in sys.stdin:
     if method=='initialize':emit(id=m['id'],result={})
     if method=='thread/start':
         if m['id']==40:time.sleep(.12)
-        emit(id=m['id'],result=dict(thread=dict(id='T')))
+        emit(id=m['id'],result=dict(thread=dict(id='C' if 'evaluator' in m['params'].get('baseInstructions','') else 'T')))
+    if method=='turn/start' and m['params']['threadId']=='C':
+        emit(id=m['id'],result=dict(turn=dict(id='B')))
+        emit(method='item/completed',params=dict(threadId='C',item=dict(type='agentMessage',text=json.dumps(dict(verdict='yes',note='',tell='')))))
+        emit(method='turn/completed',params=dict(threadId='C',turn=dict(id='B',status='completed')));continue
     if method=='turn/start':
         with open('prompt','w') as f:f.write(m['params']['input'][0]['text'])
         emit(id=m['id'],result=dict(turn=dict(id='A')))

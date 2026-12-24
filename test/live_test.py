@@ -315,7 +315,7 @@ class ProofTests(unittest.TestCase):
 class PlainDoneTests(unittest.TestCase):
     """A "done" written before its result could be read stands only on what the last step did."""
     FORM='App pid=1 front\n# window "New card"\ne11 TextField "Name" = ""\ne12 Button "Save"'
-    PLAYER='App pid=1 front\n# window "Player"\ne1 Button "Play"\ne2 StaticText "0:41 of 3:10"\ne3 CheckBox "Shuffle" = 0'
+    PLAYER='App pid=1 front\n# window "Player"\ne1 Button "Play"\ne2 StaticText "0:41 of 3:10"\ne3 Button "Shuffle" = 0'
     WINDOWS='App pid=1 front\n# other windows (state all:true to read): "Meadow"\n# window "Index"\ne10 Button "Close window"'
     def judge(self,before,commands,after,**kw):
         l=lane(before,**kw)
