@@ -1083,6 +1083,50 @@ unsafe fn pattern<T: Interface>(el: &IUIAutomationElement, id: UIA_PATTERN_ID) -
 }
 
 /// Presses a control the way it wants to be pressed, falling back to the pointer.
+/// Points of a control worth trying, the middle first and then the middle of the part inside `seen`.
+fn points(r: RECT, seen: RECT) -> Vec<(i32, i32)> {
+    let part = RECT { left: r.left.max(seen.left), top: r.top.max(seen.top), right: r.right.min(seen.right), bottom: r.bottom.min(seen.bottom) };
+    let mut out = vec![center(r)];
+    if part.right - part.left > 3 && part.bottom - part.top > 3 {
+        let (x, y) = center(part);
+        out.extend([(x, y), (x, part.top + ((part.bottom - part.top) / 4).clamp(2, 14)), (part.left + ((part.right - part.left) / 4).clamp(2, 24), y)]);
+    }
+    out
+}
+
+/// Where to click a control: a point that is showing and belongs to the app in front. The middle of a text box that runs on
+/// below its window is on the taskbar, and a click there would do something else entirely.
+unsafe fn spot(n: &Node) -> Result<(i32, i32), String> {
+    let front = GetForegroundWindow();
+    let owner = n.el.CurrentProcessId().unwrap_or(0) as u32;
+    let tray = |h: HWND| { let mut c = [0u16; 24]; let k = GetClassNameW(h, &mut c); String::from_utf16_lossy(&c[..k.max(0) as usize]).ends_with("TrayWnd") };
+    let hits = |(x, y): (i32, i32)| {
+        let root = GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT);
+        root == front || !tray(root) && !root.is_invalid() && (pid_of(root) == pid_of(front) || pid_of(root) == owner) || tray(root) && tray(front)
+    };
+    let look = || {
+        let r = n.el.CurrentBoundingRectangle().unwrap_or(n.rect);
+        let mut w = RECT::default();
+        let _ = GetWindowRect(front, &mut w);
+        if r.right <= r.left { None } else { points(r, w).into_iter().find(|p| hits(*p)) }
+    };
+    if let Some(p) = look() { return Ok(p); }
+    if let Some(p) = pattern::<IUIAutomationScrollItemPattern>(&n.el, UIA_ScrollItemPatternId) {
+        let _ = p.ScrollIntoView();
+        std::thread::sleep(Duration::from_millis(180));
+        if let Some(p) = look() { return Ok(p); }
+    }
+    Err(format!("{} \"{}\" is not on screen or is covered by something. Nothing was clicked. Scroll it into view first.", n.role, n.name))
+}
+#[test]
+fn a_box_that_runs_off_its_window_is_clicked_where_it_shows() {
+    let window = RECT { left: 0, top: 0, right: 800, bottom: 550 };
+    let p = points(RECT { left: 40, top: 400, right: 640, bottom: 760 }, window);
+    assert_eq!(p[0], (340, 580));
+    assert!(p[1..].iter().all(|&(x, y)| x < 640 && (400..550).contains(&y)));
+    assert_eq!(points(RECT { left: 40, top: 900, right: 640, bottom: 990 }, window).len(), 1);
+}
+
 fn press_node(n: &Node, background: bool) -> Result<String, String> {
     unsafe {
         if n.flags.contains(&"disabled") {
@@ -1111,11 +1155,7 @@ fn press_node(n: &Node, background: bool) -> Result<String, String> {
         if background {
             return Err(format!("{} \"{}\" can only be clicked with the pointer, which needs the window in front", n.role, n.name));
         }
-        let r = n.el.CurrentBoundingRectangle().unwrap_or(n.rect);
-        if r.right <= r.left {
-            return Err(format!("{} \"{}\" is not on screen. Scroll it into view first.", n.role, n.name));
-        }
-        let (x, y) = center(r);
+        let (x, y) = spot(n)?;
         click_at(x, y);
         Ok(format!("clicked {} \"{}\"", n.role, n.name))
     }
@@ -1470,10 +1510,8 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 } else {
                     let n = &at.find(t, false)?;
                     if let Some(p) = pattern::<IUIAutomationScrollItemPattern>(&n.el, UIA_ScrollItemPatternId) { let _ = p.ScrollIntoView(); }
-                    let r = n.el.CurrentBoundingRectangle().unwrap_or(n.rect);
-                    if r.right <= r.left { return Err(format!("{} \"{}\" is not on screen. Scroll it into view first.", n.role, n.name)); }
                     if !right { labels.push((n.role.to_string(), n.name.clone())); }
-                    let (x, y) = center(r);
+                    let (x, y) = spot(n)?;
                     (x, y, format!("{} \"{}\"", n.role, n.name))
                 };
                 click_more(x, y, right);
@@ -1688,6 +1726,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         Err(_) => out.push_str("# change: the window can no longer be read\n"),
     }
     // The whole window goes to the safety check and no further: the reply only has what changed.
+    if std::env::var_os("FLICK_TEST_HITS").is_some() { util::log(&format!("steps gave {}", out.chars().take(400).collect::<String>().replace('\n', " | "))); }
     Ok(json!({"success": !failed, "contentItems": [{"type": "inputText", "text": out}], "_view": whole}))
 }
 
