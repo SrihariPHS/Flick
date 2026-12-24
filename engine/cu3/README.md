@@ -1,4 +1,4 @@
-cu-core 3.2 (`mac/`), from github.com/SrihariPHS/cu-core, branch `rows-first`, commit 68c31e4.
+cu-core 3.2 (`mac/`), from github.com/SrihariPHS/cu-core, branch `rows-first`, commit d7effad.
 
 Added for Flick:
 

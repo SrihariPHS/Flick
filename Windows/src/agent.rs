@@ -1195,7 +1195,7 @@ impl<W: Write> Session<W> {
         }
         let turn = match outcome::parse(&job.answer) {
             Ok(mut t) => {
-                t.reply = crate::sums::fill(&t.reply, false);
+                t.reply = outcome::kept_promises(&crate::sums::fill(&t.reply, false));
                 t.quote = crate::sums::fill(&t.quote, true);
                 t
             }

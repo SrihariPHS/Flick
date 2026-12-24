@@ -62,6 +62,17 @@ fn digits_only_change(line: &str, before: &str) -> bool {
     before.lines().any(|b| shape(strip_id(b)) == s)
 }
 
+/// An answer without what nobody will do: nothing here watches, waits or reminds once the answer is given.
+pub fn kept_promises(reply: &str) -> String {
+    let hollow = regex::Regex::new(r"(?i)\b(?:i|flick)(?:['’]ll| will) (?:\w+ )?(?:(?:let you know|tell you|remind you|notify you|alert you|ping you|message you|update you)\b[^.!?]*\b(?:when|whenever|once|as soon as|if|after|before|in \d+|at \d+|until)\b(?P<rest>[^.!?]*)|(?:keep (?:an eye|watch|check|monitor|look(?:ing)? out)|be watching|watch (?:for|out)|monitor|check back))").unwrap();
+    let empty = |s: &str| hollow.captures(s).is_some_and(|c| !c.name("rest").is_some_and(|r| r.as_str().trim_start().to_lowercase().starts_with("you ")));
+    if !empty(reply) { return reply.into(); }
+    let mut kept = String::new();
+    for part in regex::Regex::new(r"(?s).+?[.!?]+(?:\s+|$)|.+$").unwrap().find_iter(reply) { if !empty(part.as_str()) { kept.push_str(part.as_str()); } }
+    let kept = kept.trim_end();
+    format!("{kept}{}I can’t watch it for you, so please look again yourself.", if kept.is_empty() { "" } else { " " })
+}
+
 /// Whether a question only asks for the go-ahead, with everything else in place.
 pub fn asks_to_go_on(reply: &str) -> bool {
     regex::Regex::new(r"(?i)\b(?:(?:please )?confirm\b|go ahead|(?:do you |if you )?want me to|shall i|should i|would you like me to|before (?:sending|submitting|booking|ordering|paying|deleting|pressing)|(?:okay|ok|happy|ready) (?:for me )?to (?:send|submit|book|order|press|delete))").unwrap().is_match(reply)
@@ -287,6 +298,9 @@ mod tests {
 
     #[test]
     fn asking_for_the_go_ahead_is_told_from_asking_which() {
+        assert_eq!(kept_promises("You’re on the list. I’ll let you know if a place opens up."), "You’re on the list. I can’t watch it for you, so please look again yourself.");
+        assert_eq!(kept_promises("I’ll keep watching for a place."), "I can’t watch it for you, so please look again yourself.");
+        for r in ["Saved. $4.50 is left.", "Sign in, and I’ll tell you your balance once you have.", "They will let you know if a place opens up.", "Tell me the number and I’ll finish it."] { assert_eq!(kept_promises(r), r); }
         for r in ["The return request is ready. I stopped before sending it; please confirm if you want me to send it.", "Shall I send it?"] { assert!(asks_to_go_on(r), "{r}"); }
         for r in ["Which Joan should I remove, Joan Rao or Joan Lund?", "What time should I book?", "The page needs the code from your phone."] { assert!(!asks_to_go_on(r), "{r}"); }
     }

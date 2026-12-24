@@ -129,9 +129,10 @@ class Alike(unittest.TestCase):
 class Promises(unittest.TestCase):
     def test_nobody_is_promised_what_nothing_will_do(self):
         l=live.Live('Timer','Timer pid=1\n# window "Timer"\ne1 Button "Start"');done=dict(outcome='verified',done='The timer is running. I’ll let you know when it’s up.')
-        kept,first=l.empty_promise(done);self.assertIn('screen.tell',first['note']);kept,first=l.empty_promise(done);self.assertIsNone(first);self.assertTrue(kept['done'].startswith('The timer is running. I can’t tell you'))
+        kept,first=l.empty_promise(done);self.assertIn('screen.tell',first['note']);kept,first=l.empty_promise(done);self.assertIsNone(first);self.assertTrue(kept['done'].startswith('The timer is running. I can’t watch it'))
         l=live.Live('Timer','');l.reports=True;self.assertEqual(l.empty_promise(done),(done,None))
-        for fine in ('Sign in yourself, and I’ll tell you your balance once you have.','Started the timer.','I’ll leave the rest alone.'):self.assertIsNone(live.Live('T','').empty_promise(dict(done=fine))[1],fine)
+        for hollow in ('You’re on the list. I’ll keep watching for a place.','Done. I’ll let you know if a place opens up.','I will keep an eye on it.'):self.assertIsNotNone(live.Live('T','').empty_promise(dict(done=hollow))[1],hollow)
+        for fine in ('Sign in yourself, and I’ll tell you your balance once you have.','Started the timer.','I’ll leave the rest alone.','Tell me the number and I’ll finish it.','They will let you know if a place opens up.','I’ll tell you more if you want.'):self.assertIsNone(live.Live('T','').empty_promise(dict(done=fine))[1],fine)
 class WhatTheReaderSees(unittest.TestCase):
     def test_values_are_those_that_went_in_and_earlier_screens_are_kept(self):
         before='e1 CheckBox "Gift bag" = 1\ne2 Button "Place order"';steps=['set CheckBox "Gift bag" to "false", and it held that value','pressed Button "Place order"']

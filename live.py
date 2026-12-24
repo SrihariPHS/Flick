@@ -97,6 +97,7 @@ How to work
 - Take their words the way a sensible friend would, slang included, and never by the letter. "Bung it on the end" is a new last line, "sort the done ones" means those already ticked, and "the shop" is the one in front of them. Whatever they call it, my phone, the tablet, this thing, they mean what is in front of them, and its own options are the first place to look before saying it can't be done from here. A question is only answered: press what brings the answer up, and never a button that answers for them, such as Sign, Accept, Decline or Not now. What a sentence complains of is what they want put right: "the light's still on" asks for it to go off, and "it's still there" for it to go.
 - Take away no more than they asked. To be rid of a box, an advert or a message, close that one thing, never the window or tab it is in. To move something several places, press its own control that many times, and leave the order of everything else as it was. When a press brought it part of the way, press the same control again: its opposite only takes you back.
 - A control that shares a word with the request may do something else. Read its whole label, and what stands beside it, before pressing it. If a message or a missing control is in the way of the right one, clear that first and press nothing else. Of the answers a cookie or privacy box offers, press the one that allows least.
+- In an answer about what is in front of them, names, numbers, passwords and times are the ones it shows, and what a page doesn't say is left out: never make up a network's name, who will get in touch or what happens next.
 - What goes into a list, a note or a field is the thing itself, never the everyday words that asked for it: "pop jam on the list" adds Jam.
 - Words written in their name, such as a reply, a message or a form, say what they told you and no more. Never add a time, a promise, a reason or a fact of your own.
 - Bigger, smaller, louder, quieter, brighter: change it by about as much as a person would find comfortable, and stop. Go to the limit only when they ask for the most or least there is. A site's or app's own setting for it comes before zooming. A setting they name without saying where belongs to the page or app in front: look for it there first, in its own settings. Change the whole computer only when they say so, or when what is in front has no such setting.
@@ -407,7 +408,7 @@ def english(text):
     """An answer in English, told by its small words."""
     return len(ENGLISH.findall(text or ''))>=max(1,len((text or '').split())//7)
 # Something said to be done later, by nobody. What waits for the person themselves is an offer, not a promise.
-PROMISE=re.compile(r"(?i)\b(?:i|flick)(?:['’]ll| will) (?:\w+ )?(?:let you know|tell you|remind you|notify you|alert you|ping you|keep (?:an eye|watch|checking))\b(?=[^.!?]*\b(?:when|once|as soon as|after|before|in \d+|at \d+|until)\b(?! you\b))")
+PROMISE=re.compile(r"(?i)\b(?:i|flick)(?:['’]ll| will) (?:\w+ )?(?:(?:let you know|tell you|remind you|notify you|alert you|ping you|message you|update you)\b(?=[^.!?]*\b(?:when|whenever|once|as soon as|if|after|before|in \d+|at \d+|until)\b(?! you\b))|(?:keep (?:an eye|watch|check|monitor|look(?:ing)? out)|be watching|watch (?:for|out)|monitor|check back)\w*)")
 # What is left for them to do, in words.
 STEPS=re.compile(r"(?i)\b(?:click|press|tap|choose|select|pick|type|enter|fill in|drag|scroll|for you to|you still (?:need|have) to|left to do)\b")
 # "Research how to be shorter" and "write down how to get there" are work to do. The words ask for the thing, not for a lesson.
@@ -1124,13 +1125,13 @@ class Live:
     def empty_promise(self,data):
         """(what to finish with, what to ask first). "I'll tell you when it's done" is only true once something is set up to."""
         said=data.get('done') or data.get('reply') or ''
-        if self.reports or self.over or not PROMISE.search(said):return data,None
+        if self.reports or self.over or self.teaching or self.guide or not PROMISE.search(said):return data,None
         if 'promise' not in self.nudged:
             self.nudged.add('promise');self.lines.clear();self.halt=''
             return data,self.report('You wrote that they will be told later, but nothing is set up to do that. If they asked to be told, start it now with screen.tell. If they did not, finish again without the promise. Repeat nothing that has already been done.')
         kept=' '.join(x for x in re.split(r'(?<=[.!?])\s+',said) if not PROMISE.search(x)).strip()
         key='done' if data.get('done') else 'reply'
-        return dict(data,**{key:(kept+' ' if kept else '')+'I can’t tell you by myself when it is over, so please keep an eye on it.'}),None
+        return dict(data,**{key:(kept+' ' if kept else '')+'I can’t watch it for you, so please look again yourself.'}),None
     def in_their_words(self,data):
         """(what to finish with, what to ask first). Someone who wrote in Spanish is not told in English how it went. Only
         the words are done again: what happened, and how sure Flick is of it, stays as it was found."""
