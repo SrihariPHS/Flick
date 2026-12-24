@@ -8,6 +8,7 @@ public static class W {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr p, IntPtr a, string c, string t);
   [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  public static bool Has(int pid) { var h = IntPtr.Zero; while ((h = FindWindowExW(IntPtr.Zero, h, "Flick.Host", null)) != IntPtr.Zero) { uint p; GetWindowThreadProcessId(h, out p); if (p == pid) return true; } return false; }
   public static bool Close(int pid) { var h = IntPtr.Zero; while ((h = FindWindowExW(IntPtr.Zero, h, "Flick.Host", null)) != IntPtr.Zero) { uint p; GetWindowThreadProcessId(h, out p); if (p == pid) return PostMessageW(h, 16, IntPtr.Zero, IntPtr.Zero); } return false; }
 }
 '@
@@ -25,4 +26,11 @@ foreach ($i in 1..$Times) {
     else { $stuck++; Write-Host "   round $i ($(if ($i % 2) { 'guide' } else { 'pill' })): still here after 5 s, threads $($p.Threads.Count): $(($p.Threads | ForEach-Object { "$($_.ThreadState)/$($_.WaitReason)" }) -join ' ')"; Stop-Process -Id $p.Id -Force; Start-Sleep -Milliseconds 300 }
 }
 Write-Host "$($Times - $stuck) of $Times left, $slow took over a second, longest $most ms"; Get-Content "$dir\l\flick.log" -Tail 4 -ErrorAction Ignore
-if ($stuck) { exit 1 }
+# Quit and opened again at once: the new one has to come up.
+$missing = 0; $p = Start-Process "$dir\Flick.exe" -ArgumentList '--portable' -PassThru; Start-Sleep 2
+foreach ($i in 1..8) {
+    [void][W]::Close($p.Id); Start-Sleep -Milliseconds (40 * $i); $p = Start-Process "$dir\Flick.exe" -ArgumentList '--portable' -PassThru; Start-Sleep -Milliseconds 1800
+    if ($p.HasExited -or -not [W]::Has($p.Id)) { $missing++; Write-Host "   opened again $(40 * $i) ms after quitting, and nothing came"; $p = Start-Process "$dir\Flick.exe" -ArgumentList '--portable' -PassThru; Start-Sleep 2 }
+}
+[void][W]::Close($p.Id); Write-Host "$(8 - $missing) of 8 opened again at once"
+if ($stuck -or $missing) { exit 1 }
