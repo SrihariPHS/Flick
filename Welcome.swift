@@ -70,7 +70,20 @@ final class Setup:ObservableObject {
     /// Over for good. It opens by itself no more.
     func finish(){defaults.set(true,forKey:"welcomed");defaults.removeObject(forKey:"setupSkipped");defaults.removeObject(forKey:"setupBegun")}
 
+    /// What the guide knows, for `test/mac` to compare with what is on the screen. Nothing is written otherwise.
+    private static let notes=ProcessInfo.processInfo.environment["FLICK_SETUP_NOTES"]
+    private var noted=""
+    private func note(_ from:String){
+        guard let path=Self.notes else{return}
+        let now="\(stop) \(account.state) passed \(passed) met \(met.map{"\($0)"}.sorted()) helper \(supplies.helper) bar \(PermissionBar.shared.active) active \(NSApp.isActive)"
+        guard now != noted else{return}
+        noted=now
+        if let f=FileHandle(forWritingAtPath:path) ?? {FileManager.default.createFile(atPath:path,contents:nil);return FileHandle(forWritingAtPath:path)}() {
+            f.seekToEndOfFile();f.write(Data("\(Date().timeIntervalSince1970) \(from): \(now)\n".utf8));try? f.close()
+        }
+    }
     private func look(){
+        note("look")
         guard timer != nil else{return}
         refresh()
         if account.state == .unknown || account.state == .broken,case .done=supplies.helper {
@@ -85,13 +98,16 @@ final class Setup:ObservableObject {
     private func advance(after delay:Double){
         let from=stop
         passed=true
-        if from == .account {Model.refreshStandard();comeBack()}
+        // Once the change has been drawn: a window brought forward in the middle of one can be left showing what was there before.
+        if from == .account {Model.refreshStandard();DispatchQueue.main.async {self.comeBack()}}
+        note("passed")
         DispatchQueue.main.asyncAfter(deadline:.now()+delay){[self] in if stop==from,passed {go(Stop.next(after:from,met:met,skipped:skipped))}}
     }
     func go(_ to:Stop){
         passed=false;left=false;opening=false
         let still=NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         withAnimation(still ? .easeOut(duration:0.15):.spring(duration:0.42,bounce:0.1)){stop=to}
+        note("go")
     }
     func begin(){defaults.set(true,forKey:"setupBegun");skipped=[];defaults.removeObject(forKey:"setupSkipped");go(Stop.next(after:.hello,met:met,skipped:[]))}
     func skip(){
