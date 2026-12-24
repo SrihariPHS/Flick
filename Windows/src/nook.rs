@@ -122,6 +122,10 @@ impl Link {
 
     /// Flick wants its typing box. With Nook attached, that's Nook's island.
     pub fn show(&self) {
+        // It was asked for just now, by a key or a click that Flick got. Nook takes the keyboard in its place.
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(windows::Win32::UI::WindowsAndMessaging::ASFW_ANY);
+        }
         self.line(&json!({"show": "show"}));
     }
 
