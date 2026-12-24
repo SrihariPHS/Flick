@@ -686,15 +686,14 @@ impl<W: Write> Session<W> {
             (self.emit)(Event::Ask(access));
             return;
         }
-        let scope = format!("{native}|{}", app.to_lowercase());
-        let needs = native != "apps" && !job.request.auto_access && !job.approved.iter().any(|s| *s == scope);
+        // One question for each app covers opening, reading and using it. Allowed one by one before that, it still counts.
+        let (each, whole) = (format!("{native}|{}", app.to_lowercase()), format!("app|{}", app.to_lowercase()));
+        let needs = native != "apps" && !job.request.auto_access && !job.approved.iter().any(|s| *s == each || (!app.is_empty() && *s == whole));
+        let scope = if app.is_empty() { each } else { whole };
         if needs {
             self.access_serial += 1;
             let verb = match native.as_str() {
-                "state" => format!("read {target}"),
                 "screenshot" if app.is_empty() => "see your screen".to_string(),
-                "screenshot" => format!("see {target}"),
-                "open" => format!("open {target}"),
                 _ => format!("use {target}"),
             };
             let access = Access { key: format!("a{}", self.access_serial), message: format!("Let Flick {verb}?"), confirm: false, scope: Some(scope), unasked: false, lasting: false };
@@ -1168,17 +1167,17 @@ mod tests {
     #[test]
     fn moving_behind_preserves_pending_approval_and_changes_subsequent_dispatch() {
         let (inbox, events, typed) = start();
-        submit(&inbox, &events, "Open Notepad and type hello", false);
+        // Opening it was allowed by an earlier version, one kind of step at a time. That still counts, and only for that.
+        assert_eq!(events.recv_timeout(Duration::from_secs(5)).unwrap(), Event::Ready);
+        inbox.send(Input::Ui(Command::Submit(Request { text: "Open Notepad and type hello".into(), approved: vec!["open|notepad".into()], ..Default::default() }))).unwrap();
         let mut asks = 0;
         let (_, done) = until(&events, &inbox, |_| {
             asks += 1;
-            if asks == 2 {
-                inbox.send(Input::Ui(Command::Background)).unwrap();
-            }
+            inbox.send(Input::Ui(Command::Background)).unwrap();
             Some(true)
         });
         assert!(matches!(done, Event::Done { .. }));
-        assert_eq!(asks, 3);
+        assert_eq!(asks, 1);
         let log = typed.lock().unwrap();
         assert_eq!(log.len(), 3);
         assert!(log[0].ends_with("background=false"));
@@ -1186,7 +1185,7 @@ mod tests {
     }
 
     #[test]
-    fn app_access_is_asked_once_per_tool_and_app() {
+    fn an_app_is_asked_about_once() {
         let (inbox, events, _) = start();
         submit(&inbox, &events, "Open Notepad and type hello", false);
         let mut asked = vec![];
@@ -1194,8 +1193,8 @@ mod tests {
             asked.push(a.message.clone());
             Some(true)
         });
-        assert_eq!(asked, vec!["Let Flick open Notepad?", "Let Flick use Notepad?", "Let Flick read Notepad?"]);
-        assert!(seen.iter().any(|e| *e == Event::Remember("open|notepad".into())));
+        assert_eq!(asked, vec!["Let Flick use Notepad?"]);
+        assert!(seen.iter().any(|e| *e == Event::Remember("app|notepad".into())));
         assert!(matches!(done, Event::Done { ref outcome, .. } if outcome == "verified"));
     }
 

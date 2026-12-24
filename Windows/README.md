@@ -122,14 +122,14 @@ identity. Choosing online speech still sends call audio to Microsoft for transcr
 ## What Flick can do on your PC
 
 Flick reads windows through UI Automation, types and clicks with ordinary input, and can
-take a screenshot when asked. It asks before it opens or uses an app, and before a step
+take a screenshot when asked. It asks once before it uses an app, and before a step
 that sends, posts, submits, deletes or buys something. It never reads password fields.
 Results say what Flick actually saw change. When it can't confirm something you still get
 its answer, followed by the part it couldn't confirm.
 
 Flick remembers what you allow, so long tasks keep going:
 
-- **Opening or using an app**, and **sending, posting or submitting** in an app: after you
+- **Using an app** is one question, which covers opening it, reading it and working in it. That, and **sending, posting or submitting** in an app: after you
   choose Always allow (or say "allow", or "send it" for a send), Flick does that in that
   app without asking again.
 - **Deleting or buying**: an Allow covers the rest of that task only. The next task asks
@@ -156,7 +156,9 @@ can choose to delete your settings too.
 ## Nook
 
 Flick can show itself in Nook over a named pipe that only
-your own account can open. See [NOOK-LINK.md](NOOK-LINK.md) for the protocol.
+your own account can open. With **Flick** on in Nook, opening Flick brings it out of Nook's
+island and starts Nook if it's closed, so there is only ever one pill. If Nook isn't there or
+doesn't answer, Flick opens as usual. See [NOOK-LINK.md](NOOK-LINK.md) for the protocol.
 
 ## Build
 

@@ -104,6 +104,11 @@ public static class In {
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
     public static bool Apart(string a, string b, int edge) { RECT p, q; if (!GetWindowRect(FindWindow(null, a), out p) || !GetWindowRect(FindWindow(null, b), out q)) return false; return p.R - edge <= q.L + edge || q.R - edge <= p.L + edge || p.B - edge <= q.T + edge || q.B - edge <= p.T + edge; }
+    [StructLayout(LayoutKind.Sequential)] struct GUI { public int cb; public uint flags; public IntPtr active, focus, capture, menu, move, caret; public int l, t, r, b; }
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint t, ref GUI g);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+    // The kind of control that has the keyboard.
+    public static string Focus() { var g = new GUI(); g.cb = Marshal.SizeOf(g); GetGUIThreadInfo(0, ref g); var s = new System.Text.StringBuilder(64); GetClassName(g.focus, s, 64); return s.ToString(); }
     public static string Front() { var s = new System.Text.StringBuilder(256); GetWindowText(GetForegroundWindow(), s, 256); return s.ToString(); }
 }
 '@
@@ -277,10 +282,25 @@ function Wait-Gone([string]$path, [int]$seconds = 20) {
 }
 function Notepad-Text() {
     # Notepad has the keyboard here: select everything and copy it, which works in every Notepad.
-    Set-Clipboard -Value 'nothing was copied'
-    [In]::Chord([uint16[]]@(0x11, 0x41)); Start-Sleep -Milliseconds 200
-    [In]::Chord([uint16[]]@(0x11, 0x43)); Start-Sleep -Milliseconds 400
-    return [string](Get-Clipboard -Raw)
+    # A slow runner can still be busy with the last thing.
+    for ($i = 0; $i -lt 3; $i++) {
+        Set-Clipboard -Value 'nothing was copied'
+        [In]::Chord([uint16[]]@(0x11, 0x41)); Start-Sleep -Milliseconds 200
+        [In]::Chord([uint16[]]@(0x11, 0x43)); Start-Sleep -Milliseconds (400 + 600 * $i)
+        $got = [string](Get-Clipboard -Raw)
+        if ($got -ne 'nothing was copied') { return $got }
+    }
+    # Some runners copy nothing at all. Then the document is asked itself, and the log says where the keyboard was.
+    $results.Add("INFO nothing was copied: front '$([In]::Front())', keyboard in '$([In]::Focus())'")
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    $h = (Get-Process notepad | Where-Object MainWindowHandle | Select-Object -First 1).MainWindowHandle
+    $kinds = [System.Windows.Automation.ControlType]::Document, [System.Windows.Automation.ControlType]::Edit
+    foreach ($k in $kinds) {
+        $of = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $k)
+        $e = [System.Windows.Automation.AutomationElement]::FromHandle($h).FindFirst('Descendants', $of)
+        if ($e) { return $e.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1) }
+    }
+    return $got
 }
 function Kill-Notepad() { Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue }
 

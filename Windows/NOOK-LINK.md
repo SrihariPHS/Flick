@@ -1,4 +1,4 @@
-# Flick ↔ Nook link on Windows (protocol v1)
+# Flick ↔ Nook link on Windows (protocol v2)
 
 Nook can show Flick in its island. Flick still listens, thinks and acts. Nook draws the
 state Flick sends and returns what the person pressed. This is the Windows version of the
@@ -15,7 +15,7 @@ renderer can serve both.
 | Access | Security descriptor `D:P(D;;GA;;;NU)(A;;GRGW;;;<SID>)`: network logons are denied and only the current user may open it. The default Medium integrity label keeps Low integrity processes (sandboxed browsers and so on) out. |
 | Client | Nook. `CreateFileW(name, GENERIC_READ \| GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL)`. If the pipe is busy or missing, retry later. Don't spin: wait about 2 s, or for Flick to start. |
 | Framing | UTF-8 JSON, one object per line, each ending with `\n` (0x0A). No `\r`. Lines can be up to 1,000,000 bytes. Longer input closes the link. |
-| Order | Flick sends `{"hello":"flick","version":1}` first, then a full `state`. After that it sends `state` whenever something changes, and only when it changed. |
+| Order | Flick sends `{"hello":"flick","version":2}` first, then a full `state`. After that it sends `state` whenever something changes, and only when it changed. |
 | Backpressure | Flick never blocks on Nook. If Nook stops reading and Flick's write queue passes 4 MB, or one write doesn't finish within 2 s, Flick drops the link. Keep a reader running. |
 
 ### Checking the other end
@@ -50,10 +50,33 @@ sandboxed processes and anything that isn't named like the right app.
 * When the link drops, Flick shows its pill again if a task, call, pause or approval is in
   progress. Otherwise it stays quiet until the next hotkey.
 
+## Opening Flick when Nook is on the PC
+
+`src/handoff.rs`. Flick asks Nook to show it when all of these hold: **Let Nook show Flick** is on in
+Flick, Flick is set up, Nook's own `settings.json` has `"flick.show": true`, and the program behind
+`HKCU\Software\Classes\nook\shell\open\command` is a `Nook.exe` that exists. Flick runs that program
+itself, so nothing else that has claimed `nook://` can take its place.
+
+| | |
+|---|---|
+| You open Flick | `Nook.exe --link nook://flick/open`. This starts Nook if it's closed. Flick's own pill waits up to 8 s for Nook to attach, not counting the time you take to answer the question above, and then opens by itself. |
+| You sign in to Windows | The Run entry has `--login`. If Nook is running it gets `nook://flick/here`, and it looks for Flick itself when it starts later. Neither app comes forward. Flick waits 25 s before putting its pill back. |
+| Flick's shortcuts | Never wait. If Nook isn't attached, Flick's own pill opens at once. |
+
+After Nook hasn't come once, or you said **Don't allow**, Flick doesn't wait for it again until it has attached.
+
+Flick opens the pipe once it has been set up, so Nook's question never comes up over the first steps.
+
+Nook carries a copy of Flick and runs it with `--quiet --from-nook` when the person connects Flick, and again after an
+update of Nook that brought a newer one. That installs it as usual, without a desktop icon, and starts it quietly. If a
+newer Flick is already on the PC, that one stays.
+
+For tests, `FLICK_NOOK` names the `Nook.exe` to use and `NOOK_DATA` its settings folder.
+
 ## Flick → Nook
 
 ```json
-{"hello":"flick","version":1}
+{"hello":"flick","version":2}
 {"state":{ ... see below ... }}
 {"level":0.42}
 {"show":"show"}
@@ -113,6 +136,20 @@ Keys are sorted. Every field is always present.
 | `tuck` | bool | Always `true`: Flick has no composer window to put away. |
 | `control` | bool | Flick can control apps. Always `true` on Windows, because UI Automation needs no permission. |
 
+### Version 2
+
+What Flick's own pill says, so Nook says the same. Everything above is still sent.
+
+| field | type | |
+|---|---|---|
+| `title`, `note`, `words` | string | The pill's line, the quieter one under it, and the reply to read. |
+| `sign` | string | The mark, by the name Nook has a picture for. |
+| `attention`, `lasting` | bool | Something went wrong. The question is one that Allow settles for good. |
+| `behind`, `behindNext` | bool | Working in the background, and whether the next task will. |
+| `row` | array | Every Flick in order: `id`, `title`, `hue` (0 to 4), `open`, `working`, `call`, `alert`, `sign`, `attention`, `unread`, `quiet`, `stopped`. |
+| `full` | bool | There are five already. |
+| `lacks` | array | What a Mac can do and Windows can't yet, so Nook doesn't offer it. |
+
 ### `mark` → Segoe Fluent Icons
 
 | mark | glyph | | mark | glyph |
@@ -131,6 +168,7 @@ anything changed. Flick ignores unknown verbs.
 
 | verb | fields | effect |
 |---|---|---|
+| `hello` | `version: int` | Which version Nook speaks. Until it says 2, Flick sends the version 1 state. |
 | `watch` | `on: bool` | Start or stop `level` messages. |
 | `front` | `on: bool` | Nook's island is in front and focused. While it is on, Flick doesn't treat clicks and keys in Nook as the person taking the PC back from a task. |
 | `opened` | | Nook opened its composer. Flick warms up the agent connection. |
@@ -152,6 +190,11 @@ anything changed. Flick ignores unknown verbs.
 | `next` | | Move the next queued draft into the composer. |
 | `library` | `tab: int` | Open Flick's settings (0 Memory, 4 Voice). |
 | `engine` | `model?`, `fast?`, `effort?` | Change the model when idle and not on a call. |
+| `add` / `turn` / `close` | `id` (not for `add`) | Another Flick, up to five: a new one, open that one, or close it. |
+| `endCall` / `halt` | `id` | End that one's call, or stop its task. |
+| `behind` / `behindNext` | `on: bool` for the second | Carry on in the background, or run the next one there. |
+| `dropped` | | Discard the paused task and what was said about it. |
+| `clearHint` | | Put the message in the box away. |
 | `room` | `text: "quiet"\|"normal"\|"noisy"` | Set the room type. |
 | `onlyNamed` / `videoMode` / `voiceUnmute` | `on: bool` | Call settings. |
 | `quit` | | Quit Flick. |

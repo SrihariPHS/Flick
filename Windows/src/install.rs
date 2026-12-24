@@ -110,6 +110,20 @@ fn set_dword(root: HKEY, key: &str, name: &str, value: u32) -> bool {
     }
 }
 
+fn get_string(key: &str, name: &str) -> Option<String> {
+    let (k, n) = (wide(key), wide(name));
+    let mut b = [0u16; 256];
+    let mut len = std::mem::size_of_val(&b) as u32;
+    let ok = unsafe { RegGetValueW(HKEY_CURRENT_USER, pcw(&k), pcw(&n), RRF_RT_REG_SZ, None, Some(b.as_mut_ptr().cast()), Some(&mut len)) };
+    ok.is_ok().then(|| util::from_wide(&b))
+}
+
+/// Whether version `a` comes after `b`.
+fn newer(a: &str, b: &str) -> bool {
+    let n = |v: &str| v.split('.').map(|p| p.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
+    n(a) > n(b)
+}
+
 fn key_exists(key: &str) -> bool {
     let k = wide(key);
     unsafe {
@@ -202,7 +216,7 @@ fn delete_value(key: &str, name: &str) {
 pub fn set_autostart(on: bool) {
     if on {
         let exe = if installed_exe().is_file() { installed_exe() } else { util::exe_path() };
-        set_string(HKEY_CURRENT_USER, RUN_KEY, "Flick", &format!("\"{}\"", exe.display()));
+        set_string(HKEY_CURRENT_USER, RUN_KEY, "Flick", &format!("\"{}\" --login", exe.display()));
     } else {
         delete_value(RUN_KEY, "Flick");
     }
@@ -296,20 +310,26 @@ fn retire_beta3(dir: &Path) {
     log("replaced Flick Beta 3");
 }
 
-fn launch(exe: &Path) {
+fn launch(exe: &Path, quietly: bool) {
     let p = wide(&exe.display().to_string());
     unsafe {
-        ShellExecuteW(None, w!("open"), pcw(&p), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+        ShellExecuteW(None, w!("open"), pcw(&p), if quietly { w!("--login") } else { PCWSTR::null() }, PCWSTR::null(), SW_SHOWNORMAL);
     }
 }
 
-/// Copies this exe into place, registers it and starts the installed copy.
-pub fn install(quiet: bool) -> i32 {
+/// Copies this exe into place, registers it and starts the installed copy. `nook` is when it came inside Nook, which shows
+/// Flick itself: Flick then starts quietly, and a newer Flick that is already here stays.
+pub fn install(quiet: bool, nook: bool) -> i32 {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
     let updating = installed_exe().is_file();
     let beta3 = key_exists(BETA3_KEY);
+    if nook && updating && get_string(UNINSTALL_KEY, "DisplayVersion").is_some_and(|v| newer(&v, env!("CARGO_PKG_VERSION"))) {
+        log("a newer Flick is already here");
+        launch(&installed_exe(), true);
+        return 0;
+    }
     if !quiet {
         let body = if beta3 {
             "This replaces the earlier Flick for Windows (Beta 3) with the native Flick. Its program files are removed; your Codex sign-in is kept."
@@ -390,7 +410,7 @@ pub fn install(quiet: bool) -> i32 {
     }
     let mut settings = crate::settings::Settings::load();
     // Once. If you take it off your desktop, an update doesn't put it back.
-    if !settings.desktop_icon {
+    if !settings.desktop_icon && !nook {
         match shortcut(&dest, &util::desktop().join("Flick.lnk")) {
             Ok(()) => { settings.desktop_icon = true; settings.save(); }
             Err(e) => log(&format!("desktop shortcut: {e}")),
@@ -400,7 +420,7 @@ pub fn install(quiet: bool) -> i32 {
         set_autostart(true);
     }
     if std::env::var("FLICK_NO_LAUNCH").is_err() {
-        launch(&dest);
+        launch(&dest, nook);
     }
     0
 }

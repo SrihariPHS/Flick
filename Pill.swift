@@ -21,6 +21,8 @@ extension Agent {
         if conversation {return replyText}
         return working || answer==Agent.pausedNote ? "":answer
     }
+    /// Allowing this is remembered, so it says so.
+    var lasting:Bool {!privateMode && (permissionKey != nil && !pendingSend || consequenceKey?.lasting == true)}
     var needsHelp:Bool {failed || ["blocked","retry","error","partial"].contains(outcome)}
     /// “Opened Safari.” fits where you type, so it needs no box of its own.
     var brief:Bool {
@@ -348,11 +350,10 @@ struct Activity:View {
             HStack(spacing:8){
                 Spacer()
                 Button {a.answerAccess(false)} label:{Text("Deny").padding(.horizontal,16)}.buttonStyle(Choice())
-                Button {a.answerAccess(true)} label:{Text(lasting ? "Always allow":"Allow").padding(.horizontal,16)}.buttonStyle(Choice(main:true))
+                Button {a.answerAccess(true)} label:{Text(a.lasting ? "Always allow":"Allow").padding(.horizontal,16)}.buttonStyle(Choice(main:true))
             }
         }.padding(.horizontal,16).padding(.top,2).padding(.bottom,14)
     }
-    private var lasting:Bool {!a.privateMode && (a.permissionKey != nil && !a.pendingSend || a.consequenceKey?.lasting == true)}
     private var answer:some View {
         Group {
             if a.conversation && a.replyText==Agent.hiddenReply {
@@ -652,7 +653,7 @@ extension Controller {
     }
     /// Puts the pill on screen without taking the keyboard from the app you're in.
     func presentActivity(){
-        guard !a.pillVisible,!NotchLink.shared.attached else{return}
+        guard !a.pillVisible,!NotchLink.shared.attached,!Handoff.waiting else{return}
         if !pill.isVisible {
             placeActivity()
             pill.orderFrontRegardless()
@@ -664,6 +665,7 @@ extension Controller {
     }
     func show(){
         if NotchLink.shared.attached {prepareComposer();NotchLink.shared.show();return}
+        Handoff.cancel()
         a.watchNotice=false
         beginInline()
         if !a.working && !a.paused && a.ready && a.input==nil {a.boot(connect:true)}

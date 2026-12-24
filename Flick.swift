@@ -700,6 +700,9 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
             }}
             return
         }
+        Handoff.start{self.begin()}
+    }
+    func begin(){
         DistributedNotificationCenter.default().addObserver(self,selector:#selector(reportAccess),name:Notification.Name("local.srihari.Flick.checkAccess"),object:nil)
         if CommandLine.arguments.contains("--request-access") {
             let key=kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
@@ -765,13 +768,13 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
     }
     /// Opening Flick again from Finder or Spotlight brings the pill to you.
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows:Bool)->Bool {
-        if !defaults.bool(forKey:"welcomed") {if PermissionBar.shared.active {PermissionBar.shared.reopen()} else {welcomeGuide()}} else {show()}
+        if !defaults.bool(forKey:"welcomed") {if PermissionBar.shared.active {PermissionBar.shared.reopen()} else {welcomeGuide()}} else if !Handoff.again() {show()}
         return false
     }
     @objc func settingsAction(){openSettings()}
     @objc func quit(){app.terminate(nil)}
     @objc func newChat(){a.reset();show()}
-    @objc func newFlick(){if NotchLink.shared.attached {return};presentActivity();addFlick()}
+    @objc func newFlick(){if NotchLink.shared.attached && NotchLink.shared.version<2 {return};presentActivity();addFlick()}
     @objc func ask(){show()}
     /// ⌘→ opens the pill, moves the keyboard to it, and puts it away once you're in it.
     @objc func toggle(){
