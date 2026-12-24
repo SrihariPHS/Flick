@@ -1289,7 +1289,7 @@ def run():
                 lane.hear(q.get('utterance') or q['text'])
                 guidance=lane.context(lane.view)
                 if guidance:lines.append(guidance)
-            words=q.get('utterance') or q['text']
+            words=lane.typed=q.get('utterance') or q['text']
             # Something of theirs to keep is kept here. No model needs to hear it.
             mine=person.told(words) if not q.get('private') and not background else None
             if mine:

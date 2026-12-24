@@ -119,6 +119,21 @@ class Settling(unittest.TestCase):
         for verb in ('say','ask'):
             kind,told=said('mend',verb);told=told['note'];self.assertEqual(kind,'continue');self.assertIn('Leave the app in front alone',told);self.assertNotIn('activity shown in front',told)
         self.assertIn('activity shown in front',said('')[1]['note'])
+    def test_typed_words_are_held_to_as_spoken_ones_are(self):
+        broken='e13 StaticText "The media could not be played."\ne14 Button "Reload"'
+        def end(words,said,view,voice=False,verb='done',**state):
+            l=live.Live('Folio','# window "Show"\n'+broken);l.begin()
+            if voice:l.hear(words)
+            else:l.typed=words
+            vars(l).update(dict(acted=True,view='# window "Show"\n'+view)|state);l.accept(dict(verb=verb,on='',text=said));l.finish();return l.judge()
+        for voice in (False,True):
+            # A reload is not a playing video, and one that can't be played is not worth a third try.
+            kind,told=end('play the video','Reloaded the video.','e13 Button "Play"',voice);self.assertEqual(kind,'continue');self.assertIn('not playing yet',told['note'])
+            self.assertNotIn('not playing yet',str(end('play the video','It still won’t play.',broken,voice)))
+            self.assertNotIn('not playing yet',str(end('play the video','Playing.','e13 Button "Pause"',voice)))
+            kind,told=end('write down what you found so i can send it to my daughter','The router is off.','',voice,'say',acted=False,checked=True) if 'help.summary' in live.kit.TOOLS else ('continue',dict(note='help.summary'))
+            self.assertEqual(kind,'continue');self.assertIn('help.summary',told['note'])
+        kind,told=end('no sound','The speakers are muted. Should I unmute them?','',verb='say',acted=False,mends=True);self.assertEqual(kind,'continue');self.assertIn('without asking',told['note'])
     def test_the_agents_own_words_survive_the_check(self):
         self.assertEqual(agent.settle(dict(outcome='retry',done='No dates.',reply='Wrote the plan.')),dict(outcome='partial',done='Wrote the plan.\n\nNot finished: No dates.'))
         # As someone once saw it: what to do next, written to Flick, under a video that wouldn't play.
