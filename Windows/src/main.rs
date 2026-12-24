@@ -134,6 +134,8 @@ fn main() {
         let m = CreateMutexW(None, true, w!("Local\\Flick.SingleInstance.v1"));
         if m.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS {
             if let Ok(h) = FindWindowW(w!("Flick.Host"), None) {
+                // You opened this one, so the one already here may come forward, or Nook in its place.
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
                 let _ = PostMessageW(Some(h), app::WM_SHOW_FLICK, WPARAM(0), LPARAM(0));
             }
             return;

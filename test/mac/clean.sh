@@ -30,6 +30,7 @@ mkdir "$site/py"; ditto -x -k "$site/1/Flick-Mac-arm64.zip" "$site/py"
 unset DEVELOPER_DIR
 sudo rm -rf /Library/Developer/CommandLineTools /Applications/Xcode*.app; sudo xcode-select --reset 2>/dev/null
 check "this Mac has no developer tools" '! /usr/bin/python3 -c 1 >/dev/null 2>&1 && ! xcrun -f swiftc >/dev/null 2>&1'
+echo "INFO still here: python3 $(/usr/bin/python3 -c "import sys; print(sys.executable)" 2>&1 | head -1); swiftc $(xcrun -f swiftc 2>&1 | head -1); $(ls -d /Library/Developer/* 2>/dev/null | tr "\n" " ")"
 echo "INFO developer folder: $(xcode-select -p 2>&1); Xcode: $(ls -d /Applications/Xcode* 2>&1)"
 check "and no Codex" '! ls ~/.local/bin/codex /opt/homebrew/bin/codex /usr/local/bin/codex 2>/dev/null'
 defaults delete -g AppleInterfaceStyle 2>/dev/null

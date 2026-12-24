@@ -153,7 +153,7 @@ impl App {
 
     /// Opens another Flick, by its place in the row from 0.
     pub(super) fn turn_to(&mut self, order: usize) {
-        if order == self.place || order > self.kin.len() || self.nook_attached {
+        if order == self.place || order > self.kin.len() {
             return;
         }
         let typing = self.writing();
@@ -161,6 +161,8 @@ impl App {
         let k = if order < self.place { order } else { order - 1 };
         self.park();
         carry(&self.st, &mut self.kin[k].st);
+        // Nook numbers what is typed there across all of them.
+        self.kin[k].st.draft_number = self.st.draft_number;
         self.used.retain(|i| *i != self.me);
         self.used.push(self.me);
         self.swap(k);
@@ -179,7 +181,7 @@ impl App {
         }
         self.make_room();
         self.refresh();
-        if let Some(l) = &self.pill.layer {
+        if let Some(l) = self.pill.layer.as_ref().filter(|_| self.pill_visible) {
             let _ = l.emerge(&self.gfx, &self.theme, from * 12.0 * self.pill.scale());
             unsafe { SetTimer(Some(self.host), T_SETTLE_PILL, 520, None); }
         }
@@ -188,7 +190,7 @@ impl App {
 
     /// A new Flick comes out of the +. The one you were using mutes, folds up and makes way.
     pub(super) fn add_flick(&mut self) {
-        if self.nook_attached || self.st.setup {
+        if self.st.setup {
             return self.open();
         }
         if self.kin.len() + 1 >= MOST {
@@ -272,6 +274,25 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Where in the row the one Nook named is now.
+    pub(super) fn placed(&self, id: &str) -> Option<usize> {
+        let id = id.parse::<u32>().ok()?;
+        if id == self.me {
+            return Some(self.place);
+        }
+        self.kin.iter().position(|k| k.id == id).map(|k| notes::order(k, self.place))
+    }
+
+    /// Nook draws the row, so it hears about all of them.
+    pub(super) fn push_nook(&self) {
+        self.nook.push(&self.st, || {
+            let mut row: Vec<_> = self.kin.iter().enumerate().map(|(k, n)| (notes::order(k, self.place), n.st.nook_place(n.id, n.hue, false, &pill::parked_title(&n.st, notes::order(k, self.place) + 1)))).collect();
+            row.push((self.place, self.st.nook_place(self.me, self.hue, true, &pill::parked_title(&self.st, self.place + 1))));
+            row.sort_by_key(|r| r.0);
+            (row.into_iter().map(|r| r.1).collect(), self.kin.len() + 1 >= MOST)
+        });
     }
 
     /// A few words back, where they can be seen now.

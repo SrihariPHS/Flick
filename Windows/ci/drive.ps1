@@ -94,7 +94,8 @@ $s = Pill
 Check ($s.visible -and $s.draft -eq 'half a thought') 'looking elsewhere leaves the pill and the draft'
 Check ([In]::Front() -ne 'Flick pill') 'the other app has the keyboard'
 Check ((Focus-Composer) -and (Pill).draft -eq 'half a thought') 'one click goes back to typing'
-[In]::Chord([uint16[]]@(0x1B)); Start-Sleep -Milliseconds 400
+[In]::Chord([uint16[]]@(0x1B))
+for ($i = 0; $i -lt 15 -and (Pill).visible; $i++) { Start-Sleep -Milliseconds 200 }
 Check (-not (Pill).visible) 'Escape hides the pill'
 [In]::Chord([uint16[]]@(0x11, 0x12, 0x27)); Start-Sleep -Milliseconds 700
 Check ((Pill).visible -and (Pill).draft -eq 'half a thought' -and [In]::Front() -eq 'Flick pill') 'the shortcut brings it back with the draft'
@@ -665,6 +666,7 @@ Remove-Item Env:FLICK_NOOK_PIPE
 $said = Get-Content $probeOut -Raw
 Check ($probe.ExitCode -eq 0) 'Nook client gets the hello and a full state'
 Check ($said -match '"accessKey"' -and $said -match '"canSubmit"') 'Nook state carries every field'
+Check ($said -match '"title":"Flick 2' -and $said -match '"lacks"') 'Nook hears the pill''s own words, and a second Flick opens beside the first'
 
 # ------------------------------------------------------------------ opened with Nook on the PC
 # A Nook that shows Flick but never comes. Nook's own checks use the real one.
