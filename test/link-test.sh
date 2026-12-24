@@ -25,4 +25,20 @@ for mode in new old stranger; do
   nook=$work/Nook.app; [[ $mode == stranger ]] && nook=$work/Else.app
   LINK_MODE=$mode LINK_NOOK=$nook/Contents/MacOS/Nook "$inside/MacOS/Flick" || ok=1
 done
+# Opened by itself, with each kind of Nook. A Nook of its own for each, so no answer is left over from the last.
+alone="$work/Alone.app/Contents"; mkdir -p "$alone/MacOS"; cp "$inside/MacOS/Flick" "$alone/MacOS/Flick"; plist test.flick.Flick Flick > "$alone/Info.plist"; codesign -fs - "$alone/.." 2>/dev/null
+swiftc test/HandoffNook.swift -o "$work/HandoffNook"
+for want in none inside joins absent; do
+  home=$work/$want; mkdir -p "$home/Nook.app/Contents/MacOS"; cp "$work/HandoffNook" "$home/Nook.app/Contents/MacOS/Nook"; plist app.nook.Nook Nook > "$home/Nook.app/Contents/Info.plist"
+  if [[ $want == inside ]]; then mkdir -p "$home/Nook.app/Contents/Helpers"; cp -R "$alone/.." "$home/Nook.app/Contents/Helpers/Flick.app"; fi
+  [[ $want == joins ]] && touch "$home/joins"
+  codesign -fs - "$home/Nook.app" 2>/dev/null
+  trust=$(codesign -dr - "$home/Nook.app" 2>/dev/null | sed 's/^#* *designated => //')
+  at="$home/Nook.app"; [[ $want == none ]] && at=
+  FLICK_NOTCH_SOCKET=$home/s FLICK_NOOK=$at LINK_MODE=opened LINK_WANT=$want LINK_HEARD=$home/heard LINK_TRUST=$trust "$alone/MacOS/Flick" || ok=1
+  if [[ $want == inside ]]; then
+    for i in {1..30}; do [[ -s $home/heard ]] && break; sleep 0.1; done
+    if grep -q 'nook://flick/handover' "$home/heard" 2>/dev/null && [[ ! -e $home/s ]]; then print "  ok   with a Flick inside Nook, this one steps aside before it has a socket"; else print "FAIL  it didn't hand over: $(cat "$home/heard" 2>/dev/null)"; ok=1; fi
+  fi
+done
 exit $ok

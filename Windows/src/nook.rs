@@ -292,6 +292,7 @@ fn attached(s: &Arc<Shared>, pipe: HANDLE) {
     });
     let link = Link { shared: Some(s.clone()) };
     link.line(&json!({"hello": "flick", "version": 1}));
+    log("nook attached");
     post(AppEvent::Nook(Event::Attached));
     // Reads lines until Nook goes away or Flick stops.
     let ev = unsafe { CreateEventW(None, true, false, PCWSTR::null()).unwrap_or_default() };

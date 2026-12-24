@@ -202,8 +202,15 @@ Mark
 Check (Press 'settings' 'Try(0)') 'an example can be picked'
 Check (LogHas 'approval asked' 20) 'the example starts at once'
 Shot '08-first-request-dark'
-Press 'pill' 'Deny' | Out-Null
-Check (LogHas 'task finished' 20) 'and it can be turned down'
+Check (Press 'pill' 'Allow') 'one press lets it'
+Check (LogHas 'task finished: verified' 40) 'the first task is done, and checked'
+Shot '08b-first-task-done-dark'
+Check ((LogCount 'approval asked') -eq 1) 'it asked once, not at every step'
+$note = Get-Process notepad -ErrorAction SilentlyContinue | Where-Object MainWindowHandle | Select-Object -First 1
+if ($note) { (New-Object -ComObject WScript.Shell).AppActivate($note.Id) | Out-Null; Start-Sleep -Milliseconds 600 }
+$wrote = Notepad-Text
+$results.Add("INFO Notepad holds: $wrote")
+Check ($wrote -match 'Hello from Flick') 'and Notepad really holds the words'
 Kill-Notepad
 
 # Light, with what a screen reader uses, and saying no to the microphone.
@@ -244,6 +251,7 @@ Shot '12-call-light'
 # By keyboard alone, without motion.
 Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Set-Setting 'welcomed' $false; Set-Setting 'typing_only' $false
+Set-Setting 'approved' @()   # so it asks again
 $flick = Start-Flick ($fake + @{ FLICK_THEME = 'dark'; FLICK_FAKE_SIGNED_OUT = '1'; FLICK_REDUCED_MOTION = '1' })
 Check (Stage '^SignIn' 10) 'keyboard: asked to sign in'
 [In]::Setup(0x0D)

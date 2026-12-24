@@ -720,6 +720,9 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
             }}
             return
         }
+        Handoff.start{self.begin()}
+    }
+    func begin(){
         DistributedNotificationCenter.default().addObserver(self,selector:#selector(reportAccess),name:Notification.Name("local.srihari.Flick.checkAccess"),object:nil)
         if CommandLine.arguments.contains("--request-access") {
             let key=kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
@@ -785,7 +788,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
     }
     /// Opening Flick again from Finder or Spotlight brings the pill to you.
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows:Bool)->Bool {
-        if !defaults.bool(forKey:"welcomed") {if PermissionBar.shared.active {PermissionBar.shared.reopen()} else {welcomeGuide()}} else {show()}
+        if !defaults.bool(forKey:"welcomed") {if PermissionBar.shared.active {PermissionBar.shared.reopen()} else {welcomeGuide()}} else if !Handoff.again() {show()}
         return false
     }
     @objc func settingsAction(){openSettings()}

@@ -275,7 +275,8 @@ Composer
 [In]::Type('saving fixture')
 Mark
 [In]::Chord([uint16[]]@(0x0D))
-if (LogHas 'approval asked: confirm=false' 40) { Press 'pill' 'Allow' $script:pressed | Out-Null }   # to read the window
+# It may have been let into this window already, and then the first question is the one about replacing.
+if ((LogHas 'approval asked' 40) -and (LogHas 'approval asked: confirm=false' 1)) { Press 'pill' 'Allow' $script:pressed | Out-Null }
 $asked = LogHas 'approval asked: confirm=true' 30
 Shot '07b3-replace'
 $results.Add("INFO saving: $(Get-Content (Join-Path $env:TEMP 'flick-saving.log') -Raw -ErrorAction SilentlyContinue)")
@@ -663,6 +664,25 @@ Remove-Item Env:FLICK_NOOK_PIPE
 $said = Get-Content $probeOut -Raw
 Check ($probe.ExitCode -eq 0) 'Nook client gets the hello and a full state'
 Check ($said -match '"accessKey"' -and $said -match '"canSubmit"') 'Nook state carries every field'
+
+# ------------------------------------------------------------------ opened with Nook on the PC
+# A Nook that shows Flick but never comes. Nook's own checks use the real one.
+$nookData = Join-Path $env:TEMP 'flick-nook'; New-Item $nookData -ItemType Directory -Force | Out-Null
+$nookExe = Join-Path $nookData 'Nook.exe'; Copy-Item "$env:SystemRoot\System32\where.exe" $nookExe
+$withNook = $base + @{ NOOK_DATA = $nookData; FLICK_NOOK = $nookExe; FLICK_NOOK_PIPE = $pipe }
+[System.IO.File]::WriteAllText("$nookData\settings.json", '{"flick.show": true}')
+$flick = Start-Flick $withNook
+Check (LogHas 'opening in Nook' 2) 'opening Flick asks Nook to show it'
+Check ($null -eq (Hit 'pill' 'Field' 1)) 'and its own pill waits meanwhile'
+Check (LogHas "Nook didn't come" 12) 'when Nook does not come'
+Check ($null -ne (Hit 'pill' 'Field' 5)) 'Flick shows itself'
+Shot '23-nook-did-not-come'
+$flick = Start-Flick $withNook @('--login')
+Check ((LogLacks 'opening in Nook') -and $null -eq (Hit 'pill' 'Field' 1)) 'at sign-in it neither opens Nook nor shows a second pill'
+[System.IO.File]::WriteAllText("$nookData\settings.json", '{"flick.show": false}')
+$flick = Start-Flick $withNook
+Check ((LogLacks 'opening in Nook') -and $null -ne (Hit 'pill' 'Field' 5)) 'with Nook not showing Flick, it opens as always'
+Remove-Item $nookData -Recurse -Force -ErrorAction SilentlyContinue
 
 # ------------------------------------------------------------------ uninstall
 # Flick is left running: the uninstaller has to close it itself.
