@@ -138,5 +138,5 @@ fn main() {
         std::mem::forget(m);
     }
     util::log(&format!("Flick {} starting", env!("CARGO_PKG_VERSION")));
-    std::process::exit(app::run());
+    util::leave(app::run());
 }

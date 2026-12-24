@@ -303,6 +303,12 @@ pub fn run() -> i32 {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        // Whatever a goodbye gets stuck on, Flick is gone in a moment. One that stayed would keep the next from opening.
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            log("leaving took too long");
+            util::leave(0)
+        });
         with(|a| a.shutdown());
     }
     0
