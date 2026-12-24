@@ -8,6 +8,8 @@ mod call;
 mod editor;
 mod fake;
 mod files;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod handoff;
 #[cfg(test)]
 mod live;
 mod notes;

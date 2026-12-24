@@ -55,6 +55,7 @@ const T_ROW_GONE: usize = 14;
 const T_NEAR: usize = 15;
 const T_CARD: usize = 16;
 const T_DEMO: usize = 17;
+const T_NOOK: usize = 18;
 
 pub enum AppEvent {
     Agent(u64,Event),
@@ -120,6 +121,10 @@ pub struct App {
     access_at_phrase: Option<String>,
     nook: crate::nook::Link,
     nook_attached: bool,
+    /// Waiting for Nook to show Flick: until when, and whether you opened Flick just now.
+    handing: Option<(f64, bool)>,
+    /// It didn't come, or you said no. It isn't waited for again until it does.
+    nook_absent: bool,
     prefs_shown: bool,
     pill_visible: bool,
     /// The pointer rests on the pill.
@@ -247,6 +252,8 @@ pub fn run() -> i32 {
             access_at_phrase: None,
             nook: crate::nook::Link::default(),
             nook_attached: false,
+            handing: None,
+            nook_absent: false,
             prefs_shown: false,
             pill_visible: false,
             pill_over: false,
@@ -427,10 +434,59 @@ impl App {
         if !self.settings.welcomed || self.agent.is_none() {
             self.st.setup = true;
             self.show_prefs();
-        } else if self.settings.pill_open {
-            // Where you left it, without taking the keyboard from what you're doing.
+        } else if std::env::args().any(|a| a == "--login") {
+            // Nobody asked for it just now, so Nook isn't started for it and nothing comes forward.
+            if !self.to_nook(false) {
+                self.back_where_it_was();
+            }
+        } else if !self.to_nook(true) {
+            self.back_where_it_was();
+        }
+    }
+
+    /// Where you left it, without taking the keyboard from what you're doing.
+    fn back_where_it_was(&mut self) {
+        if self.settings.pill_open {
             self.present_pill();
         }
+    }
+
+    /// Has Nook show Flick, if Nook is here and does that. Flick's own pill waits meanwhile, so there is only ever one.
+    fn to_nook(&mut self, opened: bool) -> bool {
+        if !self.settings.nook_allowed || self.nook_attached || self.nook_absent {
+            return false;
+        }
+        if self.handing.is_some() {
+            return true;
+        }
+        let Some(exe) = crate::handoff::nook() else { return false };
+        if opened {
+            log("opening in Nook");
+            if !crate::handoff::tell(&exe, "nook://flick/open") {
+                return false;
+            }
+        } else if crate::handoff::running() {
+            crate::handoff::tell(&exe, "nook://flick/here");
+        }
+        self.wait_for_nook(opened);
+        true
+    }
+
+    fn wait_for_nook(&mut self, opened: bool) {
+        self.handing = Some((now() + if opened { crate::handoff::PATIENCE } else { crate::handoff::AT_SIGN_IN }, opened));
+        unsafe { SetTimer(Some(self.host), T_NOOK, 250, None); }
+    }
+
+    /// Nook came, or it isn't going to. Without it, Flick is where it always was.
+    fn done_waiting(&mut self, came: bool) {
+        unsafe { let _ = KillTimer(Some(self.host), T_NOOK); }
+        let Some((_, opened)) = self.handing.take() else { return };
+        if came {
+            return;
+        }
+        self.nook_absent = true;
+        log("Nook didn't come, so Flick shows itself");
+        if opened { self.begin_typing() } else { self.back_where_it_was() }
     }
 
     fn shutdown(&mut self) {
@@ -1269,6 +1325,8 @@ impl App {
         match e {
             N::Attached => {
                 self.nook_attached = true;
+                self.nook_absent = false;
+                self.done_waiting(true);
                 self.give_keys_back();
                 self.pill_visible = false;
                 self.pill_over = false;
@@ -1288,6 +1346,10 @@ impl App {
                     self.settings.save();
                 }
                 self.nook.decide(path, yes);
+                if let Some((_, opened)) = self.handing {
+                    // The time it took you to answer doesn't count.
+                    if yes { self.wait_for_nook(opened) } else { self.done_waiting(false) }
+                }
             }
             N::Do(v) => self.nook_command(v),
         }
@@ -1470,6 +1532,9 @@ impl App {
                     if t >= 1. || !self.prefs_shown { let _ = KillTimer(Some(self.host),T_PANEL); self.st.transition=1.; }
                     self.draw_prefs();
                 }
+                T_NOOK => {
+                    if self.handing.is_some_and(|(until, _)| now() > until) { self.done_waiting(false); }
+                }
                 T_CLOCK => self.refresh(),
                 T_LEVEL => {
                     if let Some(v) = &self.voice {
@@ -1625,7 +1690,7 @@ impl App {
             self.called = true;
             return;
         }
-        if self.nook_attached {
+        if self.nook_attached || self.handing.is_some() {
             return;
         }
         unsafe {
@@ -1806,8 +1871,11 @@ impl App {
     pub fn toggle(&mut self) {
         if self.pill_visible && self.writing() {
             self.close();
-        } else {
+        } else if self.st.setup {
             self.open();
+        } else {
+            self.connect();
+            self.begin_typing();
         }
     }
 
@@ -1817,7 +1885,7 @@ impl App {
             self.nook.show();
         } else if self.st.setup {
             self.show_prefs();
-        } else {
+        } else if self.pill_visible || !self.to_nook(true) {
             self.begin_typing();
         }
     }
@@ -1825,6 +1893,8 @@ impl App {
     /// Opens the typing row, ready for the keyboard, wherever the pill already is.
     fn begin_typing(&mut self) {
         if self.visiting { return; }
+        // The shortcut never waits.
+        self.done_waiting(true);
         if self.nook_attached {
             self.nook.show();
             return;

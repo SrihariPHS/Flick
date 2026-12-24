@@ -50,6 +50,23 @@ sandboxed processes and anything that isn't named like the right app.
 * When the link drops, Flick shows its pill again if a task, call, pause or approval is in
   progress. Otherwise it stays quiet until the next hotkey.
 
+## Opening Flick when Nook is on the PC
+
+`src/handoff.rs`. Flick asks Nook to show it when all of these hold: **Let Nook show Flick** is on in
+Flick, Flick is set up, Nook's own `settings.json` has `"flick.show": true`, and the program behind
+`HKCU\Software\Classes\nook\shell\open\command` is a `Nook.exe` that exists. Flick runs that program
+itself, so nothing else that has claimed `nook://` can take its place.
+
+| | |
+|---|---|
+| You open Flick | `Nook.exe --link nook://flick/open`. This starts Nook if it's closed. Flick's own pill waits up to 8 s for Nook to attach, not counting the time you take to answer the question above, and then opens by itself. |
+| You sign in to Windows | The Run entry has `--login`. If Nook is running it gets `nook://flick/here`, and it looks for Flick itself when it starts later. Neither app comes forward. Flick waits 25 s before putting its pill back. |
+| Flick's shortcuts | Never wait. If Nook isn't attached, Flick's own pill opens at once. |
+
+After Nook hasn't come once, or you said **Don't allow**, Flick doesn't wait for it again until it has attached.
+
+For tests, `FLICK_NOOK` names the `Nook.exe` to use and `NOOK_DATA` its settings folder.
+
 ## Flick → Nook
 
 ```json

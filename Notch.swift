@@ -23,7 +23,9 @@ final class NotchLink {
     private var door:Int32 = -1,client:Int32 = -1
     private var doorSource:DispatchSourceRead?,source:DispatchSourceRead?
     private var buffer=Data(),last=Data(),lastLevel = -1.0
-    private var watching=false,front=false,peer:pid_t=0,asking=false,refused=false
+    private var watching=false,front=false,peer:pid_t=0
+    /// The question about a Nook it doesn't know is on screen, or was answered with no.
+    private(set) var asking=false,refused=false
     private var draftNumber=0
     /// What the other end can draw. An older Nook shows one Flick.
     private(set) var version=1
@@ -292,5 +294,72 @@ final class NotchLink {
         default:break
         }
         push()
+    }
+}
+
+// MARK: Opened by itself
+
+/// For people who show Flick in Nook, opening Flick opens it there, and opens Nook first if it has to. Nook brings a Flick
+/// of its own, so this one steps aside before it has a pill, a shortcut or a socket, and there are never two. A Nook
+/// without one (on an Intel Mac there is none) shows this one. Without Nook, or if it doesn't come, Flick is as it always was.
+enum Handoff {
+    /// Nook has been asked to show this Flick and hasn't yet, so its own pill waits.
+    private(set) static var waiting=false
+    /// Where Nook is, if you show Flick in it. Nook's own settings say so. Checks bring a stand-in.
+    static var nook:URL? {
+        guard NotchLink.allowed,NotchLink.home==nil else{return nil}
+        if let path=ProcessInfo.processInfo.environment["FLICK_NOOK"] {return path.isEmpty ? nil:URL(fileURLWithPath:path)}
+        guard UserDefaults(suiteName:"app.nook.Nook")?.bool(forKey:"flick.show")==true,
+              let app=NSWorkspace.shared.urlForApplication(withBundleIdentifier:"app.nook.Nook"),!app.path.contains("/.Trash/") else{return nil}
+        return app
+    }
+    private static func carries(_ nook:URL)->Bool {FileManager.default.fileExists(atPath:nook.appendingPathComponent("Contents/Helpers/Flick.app").path)}
+    /// Opened with the Mac rather than by you: nothing should come forward.
+    private static var atLogin:Bool {
+        let e=NSAppleEventManager.shared().currentAppleEvent
+        return e?.eventID==kAEOpenApplication && e?.paramDescriptor(forKeyword:keyAEPropData)?.enumCodeValue==keyAELaunchedAsLogInItem
+    }
+
+    /// `go` is everything Flick does when it opens.
+    static func start(_ go:@escaping()->Void){
+        guard let nook else{return go()}
+        let quiet=atLogin
+        if carries(nook) {
+            // Not even its icon, for the moment this takes.
+            controller.item.isVisible=false
+            tell(nook,quiet ? "handover?arg=quiet":"handover"){ok in if ok {app.terminate(nil)} else {controller.item.isVisible=true;go()}}
+        } else if defaults.bool(forKey:"welcomed") {
+            waiting=true;go();show(in:nook,quiet:quiet)
+        } else {go()}
+    }
+    /// Opened again while it is running. False when there is no Nook to show it.
+    static func again()->Bool {
+        guard !NotchLink.shared.attached,!NotchLink.shared.refused,!waiting,let nook else{return false}
+        waiting=true;show(in:nook,quiet:false);return true
+    }
+    /// Its own shortcut was pressed: that is answered here and now.
+    static func cancel(){waiting=false}
+
+    private static func show(in nook:URL,quiet:Bool){
+        tell(nook,quiet ? "here":"open"){ok in ok ? wait(until:Date().addingTimeInterval(6),quiet):stay(quiet)}
+    }
+    /// Nook joins within a second or two. The question about a Nook it doesn't know takes as long as you take.
+    private static func wait(until end:Date,_ quiet:Bool){
+        let link=NotchLink.shared
+        guard waiting else{return}
+        if link.attached {waiting=false}
+        else if link.refused || (Date()>end && !link.asking) {stay(quiet)}
+        else {DispatchQueue.main.asyncAfter(deadline:.now()+0.2){wait(until:link.asking ? Date().addingTimeInterval(6):end,quiet)}}
+    }
+    private static func stay(_ quiet:Bool){
+        guard waiting else{return}
+        waiting=false
+        if !quiet {controller.show()} else if defaults.object(forKey:"pillOpen") as? Bool ?? true {controller.presentActivity()}
+    }
+    private static func tell(_ nook:URL,_ words:String,_ done:@escaping(Bool)->Void){
+        let how=NSWorkspace.OpenConfiguration();how.activates=false;how.addsToRecentItems=false
+        NSWorkspace.shared.open([URL(string:"nook://flick/"+words)!],withApplicationAt:nook,configuration:how){_,error in
+            DispatchQueue.main.async {done(error==nil)}
+        }
     }
 }

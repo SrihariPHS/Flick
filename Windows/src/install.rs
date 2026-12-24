@@ -202,7 +202,7 @@ fn delete_value(key: &str, name: &str) {
 pub fn set_autostart(on: bool) {
     if on {
         let exe = if installed_exe().is_file() { installed_exe() } else { util::exe_path() };
-        set_string(HKEY_CURRENT_USER, RUN_KEY, "Flick", &format!("\"{}\"", exe.display()));
+        set_string(HKEY_CURRENT_USER, RUN_KEY, "Flick", &format!("\"{}\" --login", exe.display()));
     } else {
         delete_value(RUN_KEY, "Flick");
     }

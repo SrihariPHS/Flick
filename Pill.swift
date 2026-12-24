@@ -653,7 +653,7 @@ extension Controller {
     }
     /// Puts the pill on screen without taking the keyboard from the app you're in.
     func presentActivity(){
-        guard !a.pillVisible,!NotchLink.shared.attached else{return}
+        guard !a.pillVisible,!NotchLink.shared.attached,!Handoff.waiting else{return}
         if !pill.isVisible {
             placeActivity()
             pill.orderFrontRegardless()
@@ -665,6 +665,7 @@ extension Controller {
     }
     func show(){
         if NotchLink.shared.attached {prepareComposer();NotchLink.shared.show();return}
+        Handoff.cancel()
         a.watchNotice=false
         beginInline()
         if !a.working && !a.paused && a.ready && a.input==nil {a.boot(connect:true)}
