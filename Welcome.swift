@@ -33,6 +33,8 @@ final class Setup:ObservableObject {
     @Published var claude=false
     private var skipped=Set<Stop>(),bag=Set<AnyCancellable>(),timer:Timer?,replaced=false
     var leave:()->Void={},comeBack:()->Void={}
+    /// What the window last drew.
+    private var drawn=""
 
     private init(){
         for change in [account.objectWillChange,supplies.objectWillChange] {
@@ -72,7 +74,25 @@ final class Setup:ObservableObject {
     static func trust(_ allowed:Bool){if allowed,defaults.object(forKey:"allowComputerUseApps") == nil {defaults.set(true,forKey:"allowComputerUseApps")}}
     func finish(){Self.trust(control);defaults.set(true,forKey:"welcomed");defaults.removeObject(forKey:"setupSkipped");defaults.removeObject(forKey:"setupBegun")}
 
+    /// What the guide knows, for `test/mac` to compare with what is on the screen. Nothing is written otherwise.
+    private static let notes=ProcessInfo.processInfo.environment["FLICK_SETUP_NOTES"]
+    private var noted=""
+    var seen:()->Bool={true}
+    private func note(_ from:String){
+        guard let path=Self.notes else{return}
+        let now="\(stop) \(account.state) passed \(passed) met \(met.map{"\($0)"}.sorted()) helper \(supplies.helper) bar \(PermissionBar.shared.active) active \(NSApp.isActive) seen \(seen()) drawn \(drawn)"
+        guard now != noted else{return}
+        noted=now
+        if let f=FileHandle(forWritingAtPath:path) ?? {FileManager.default.createFile(atPath:path,contents:nil);return FileHandle(forWritingAtPath:path)}() {
+            f.seekToEndOfFile();f.write(Data("\(Date().timeIntervalSince1970) \(from): \(now)\n".utf8));try? f.close()
+        }
+    }
+    private var now:String {"\(stop) \(passed) \(account.state) \(opening) \(left) \(control) \(mic.rawValue) \(asking) \(claude)"}
+    func drew(){drawn=now}
+    /// The window shows where the guide is.
+    var shown:Bool {drawn==now}
     private func look(){
+        note("look")
         guard timer != nil else{return}
         refresh()
         if account.state == .unknown || account.state == .broken,case .done=supplies.helper {
@@ -88,12 +108,15 @@ final class Setup:ObservableObject {
         let from=stop
         passed=true
         if from == .account {Model.refreshStandard();comeBack()}
+        note("passed")
         DispatchQueue.main.asyncAfter(deadline:.now()+delay){[self] in if stop==from,passed {go(Stop.next(after:from,met:met,skipped:skipped))}}
     }
     func go(_ to:Stop){
-        passed=false;left=false;opening=false
         let still=NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        withAnimation(still ? .easeOut(duration:0.15):.spring(duration:0.42,bounce:0.1)){stop=to}
+        // All in one change. With the step on its own after the others, SwiftUI drew the old step without its tick and never the
+        // new one: someone who had just signed in was left looking at “Almost ready…”.
+        withAnimation(still ? .easeOut(duration:0.15):.spring(duration:0.42,bounce:0.1)){passed=false;left=false;opening=false;stop=to}
+        note("go")
     }
     func begin(){defaults.set(true,forKey:"setupBegun");skipped=[];defaults.removeObject(forKey:"setupSkipped");go(Stop.next(after:.hello,met:met,skipped:[]))}
     func skip(){
@@ -139,6 +162,11 @@ extension Setup {
         stop=p.stop;control=p.control;mic=p.mic;left=p.left;passed=p.passed
         supplies.pretend(p.helper,p.speech);account.pretend(p.account)
     }
+    /// Waiting at the sign-in step, with everything there that it needs.
+    func atSignIn(){
+        pretend(.init(stop:.account,helper:.done,speech:.done));account.check()
+        timer=Timer.scheduledTimer(withTimeInterval:0.5,repeats:true){[weak self] _ in self?.look()}
+    }
 }
 #endif
 
@@ -149,6 +177,7 @@ struct Welcome:View {
     @State private var button=CGRect.zero
     static let size=CGSize(width:720,height:540)
     var body:some View {
+        let _=s.drew()
         VStack(alignment:.leading,spacing:0){
             VStack(alignment:.leading,spacing:7){
                 Text(title).font(.system(size:29,weight:.semibold)).tracking(-0.5).accessibilityAddTraits(.isHeader)
@@ -659,6 +688,7 @@ extension Controller {
             guard let w else{return}
             w.alphaValue=1;NSApp.activate(ignoringOtherApps:true);w.makeKeyAndOrderFront(nil);w.orderFrontRegardless()
         }
+        s.seen={[weak w] in w?.occlusionState.contains(.visible) == true}
         s.open(claude:a.claude,at:stop)
         w.contentView=NSHostingView(rootView:Welcome(a:a))
         w.alphaValue=1;w.center();s.comeBack()

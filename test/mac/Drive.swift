@@ -8,7 +8,10 @@ import ApplicationServices
 setvbuf(stdout,nil,_IOLBF,0)
 let args=Array(CommandLine.arguments.dropFirst()),out=args[0]
 var failures=0
+var looked=0
 func check(_ ok:Bool,_ name:String,_ detail:String=""){
+    // What Flick was doing when something didn't come: waiting, or stuck, and where.
+    if !ok,looked<4,let p=pid(flick) {looked+=1;shell("sudo sample \(p) 2 -mayDie -file '\(out)/stuck-\(args[1])-\(looked).txt' >/dev/null 2>&1; sudo chmod a+r '\(out)'/stuck-*.txt")}
     let line=(ok ? "PASS ":"FAIL ")+name+(detail.isEmpty ? "":"  ["+detail+"]");print(line)
     if !ok {failures+=1}
     let url=URL(fileURLWithPath:out+"/results.txt");let old=(try? String(contentsOf:url,encoding:.utf8)) ?? "";try? (old+line+"\n").write(to:url,atomically:true,encoding:.utf8)
@@ -92,7 +95,7 @@ let tcc="/Library/Application Support/com.apple.TCC/TCC.db"
 func rows(_ service:String,_ db:String=tcc)->String {shell("sudo sqlite3 '\(db)' \"select auth_value from access where client='\(flick)' and service='\(service)'\"").1}
 func relaunch(_ env:String=""){
     if let p=pid(flick) {kill(p,SIGTERM);_=wait(8){pid(flick)==nil}}
-    shell("open \(env) \"$FLICK_APP\"");_=wait(10){pid(flick) != nil}
+    shell("open --env FLICK_SETUP_NOTES='\(out)/guide.txt' \(env) \"$FLICK_APP\"");_=wait(10){pid(flick) != nil}
 }
 func onlyBar(_ file:String){
     guard let b=bar() else{return}
@@ -112,8 +115,8 @@ func permission(_ look:String,granting:Bool){
     if path.count>2,let first=path.first {
         let moved=hypot(first.minX-b.minX,first.minY-b.minY)
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {check(moved<1,"with Reduced Motion it is simply there (\(look))","\(first.origin) to \(b.origin)")}
-        // The second time it can be there before a busy Mac gives us a look at it. The first time is the one that has to be seen.
-        else if moved<=8 && look=="again" {print("INFO the bar had already arrived (\(look))")}
+        // After the first time it can be there before a busy Mac gives us a look at it. The first time is the one that has to be seen.
+        else if moved<=8 && look != "light" {print("INFO the bar had already arrived (\(look))")}
         else {check(moved>8,"it moved into place (\(look))","\(first.origin) to \(b.origin)")}
     }
 }
