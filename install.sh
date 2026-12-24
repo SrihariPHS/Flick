@@ -127,9 +127,10 @@ swap() {
 
 uninstall() {
   quit
-  rm -rf "${app:?}" "${home:?}/previous.app" "${home:?}/src" "${home:?}/tools" "${home:?}/installed" "${data:?}/models" "${data:?}/codex"
-  # Otherwise Flick stays in the lists in System Settings with nothing behind it.
+  # Otherwise Flick stays in the lists in System Settings with nothing behind it. While the app is still there: macOS
+  # won't reset an app it can no longer find.
   [[ -n "${FLICK_KEEP_ACCESS:-}" ]] || tccutil reset All "$id" >/dev/null 2>&1 || true
+  rm -rf "${app:?}" "${home:?}/previous.app" "${home:?}/src" "${home:?}/tools" "${home:?}/installed" "${data:?}/models" "${data:?}/codex"
   say "Flick is removed. Your settings and memory are still in $data."
 }
 
