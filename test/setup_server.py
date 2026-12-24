@@ -17,7 +17,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body=data[first:]
         self.send_response(206 if first else 200);self.send_header('Content-Length',str(len(body)));self.end_headers()
         if how=='drop' and name not in tried:
-            tried.add(name);self.wfile.write(body[:len(body)//2]);self.wfile.flush();self.close_connection=True;return
+            tried.add(name);self.wfile.write(body[:len(body)//2]);self.wfile.flush()
+            time.sleep(0.3)  # What came first has been taken in by then, as on a line that breaks later on.
+            self.close_connection=True;return
         step=max(1,len(body)//(12 if how=='slow' else 1))
         for i in range(0,len(body),step):
             self.wfile.write(body[i:i+step]);self.wfile.flush()
