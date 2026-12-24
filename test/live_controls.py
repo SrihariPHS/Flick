@@ -2,6 +2,7 @@
 
 Brings a small test app to the front and uses the model you are signed in to. Usage:
 python3 test/live_controls.py [source folder] [rounds] [case ...]     BACKGROUND=1 keeps the app behind yours
+FLICK_CU3=0 is Flick's own engine, to compare. FLICK_CU3=behind is that one in front only
 """
 import json, os, shutil, signal, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -24,6 +25,8 @@ CASES=dict(
 def build(root,work):
     for f in (p.name for p in root.glob('*.py')):shutil.copy(root/f,work/f)
     subprocess.run(['swiftc','-O','-swift-version','5',str(root/'engine/main.swift'),'-o',str(work/'cu')],check=True,stderr=subprocess.DEVNULL)
+    if os.environ.get('FLICK_CU3')!='0':
+        subprocess.run(['swiftc','-O','-whole-module-optimization','-swift-version','5',*map(str,sorted((root/'engine/cu3').glob('*.swift'))),'-o',str(work/'cu3')],check=True,stderr=subprocess.DEVNULL)
     subprocess.run(['swiftc',str(root/'Foreground.swift'),'-o',str(work/'Foreground')],check=True,stderr=subprocess.DEVNULL)
     here=Path(__file__).parent;app=work/(APP+'.app')/'Contents';(app/'MacOS').mkdir(parents=True)
     subprocess.run(['swiftc','-O','-swift-version','5','-parse-as-library',str(here/'EngineFixture.swift'),'-o',str(app/'MacOS'/APP)],check=True)
@@ -39,14 +42,14 @@ def run(root,rounds,chosen):
         for first in (['cu','trusted'],['Foreground','Finder','now']):subprocess.run([str(work/first[0]),*first[1:]],stdout=subprocess.DEVNULL)
         def fresh():
             subprocess.run(['pkill','-x',APP]);time.sleep(.4);log.unlink(missing_ok=True)
-            subprocess.run(['open',*(['-g'] if behind else []),'--env','CU_FIXTURE_LOG='+str(log),'--env','FLICK_FIXTURE_LOG='+str(log),str(work/(APP+'.app'))],check=True)
+            subprocess.run(['open',*(['-g'] if behind else []),'--env','CU_FIXTURE_LOG='+str(log),'--env','FLICK_FIXTURE_UNSEEN='+str(int(behind)),'--env','FLICK_FIXTURE_LOG='+str(log),str(work/(APP+'.app'))],check=True)
             end=time.time()+20
             while not log.exists() and time.time()<end:time.sleep(.1)
             time.sleep(1)
         p=subprocess.Popen([sys.executable,str(work/'bridge.py')],cwd=work,env=dict(os.environ,PATH=str(work)+os.pathsep+os.environ['PATH']),
                            start_new_session=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=None if os.environ.get('VERBOSE') else subprocess.DEVNULL,text=True)
         def send(**data):print(json.dumps(data),file=p.stdin,flush=True)
-        step=-1;passed=0;total=0;began=0;fresh()
+        step=-1;passed=0;total=0;replies=0;began=0;fresh()
         try:
             for line in p.stdout:
                 event=json.loads(line)
@@ -55,8 +58,8 @@ def run(root,rounds,chosen):
                 if os.environ.get('VERBOSE') and ('status' in event or 'activity' in event):print('   ',round(time.time()-began,1),event.get('status',event.get('activity')))
                 if 'done' in event:
                     took=time.time()-began;time.sleep(.4);d=json.loads(log.read_text());name,_,good=plan[step]
-                    ok=bool(good(d,event['done']) if good.__code__.co_argcount==2 else good(d)) and event.get('outcome') in ('verified','observed','answer');passed+=ok;total+=took
-                    print('PASS' if ok else 'FAIL',name,f'{took:.1f}s',event.get('outcome'),'|',event['done'][:140],'' if ok else {k:d[k] for k in ('name','agree','size','volume','count','status','row','rowDouble')},flush=True)
+                    ok=bool(good(d,event['done']) if good.__code__.co_argcount==2 else good(d)) and event.get('outcome') in ('verified','observed','answer');passed+=ok;total+=took;turns=(event.get('usage') or {}).get('replies',0);replies+=turns
+                    print('PASS' if ok else 'FAIL',name,f'{took:.1f}s',f'{turns} turns',event.get('outcome'),'|',event['done'][:140],'' if ok else {k:d[k] for k in ('name','agree','size','volume','count','status','row','rowDouble')},flush=True)
                 if event.get('ready') or 'done' in event:
                     step+=1
                     if step==len(plan):break
@@ -65,7 +68,7 @@ def run(root,rounds,chosen):
         finally:
             if p.poll() is None:os.killpg(p.pid,signal.SIGTERM)
             p.wait(timeout=5);subprocess.run(['pkill','-x',APP])
-    print(f'{passed}/{len(plan)} passed, {total:.0f} s')
+    print(f'{passed}/{len(plan)} passed, {total:.0f} s, {replies} turns')
     return passed!=len(plan)
 
 if __name__=='__main__':

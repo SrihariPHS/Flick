@@ -245,6 +245,18 @@ class FocusTests(unittest.TestCase):
             self.assertEqual(needs_agreement(dict(steps=[dict(double_click='e77')]),seen,'',flag),'unread')
             self.assertEqual(needs_agreement(dict(steps=[dict(right_click=[4,5])]),seen,'',flag),'A click on a bare screen point')
 
+    def test_a_key_is_the_same_key_however_it_is_written(self):
+        from foreground import consequence,portion,keys
+        box='# focus: e7 TextArea "Message Ana"'
+        for key in ('return','Enter','\n','\r','⏎','tab return'):
+            self.assertEqual(consequence(dict(steps=[dict(key=key)]),{},box),'Press Return to send',key)
+            self.assertEqual(portion([dict(click='Next'),dict(key=key)],lambda s:None),1,key)
+        for key in ('cmd+return','command+enter','Cmd + Return','super_l+return'):self.assertEqual(consequence(dict(steps=[dict(key=key)]),{},''),'Press Command-Return',key)
+        for key in ('cmd+delete','command+backspace','CMD + Delete'):self.assertEqual(consequence(dict(steps=[dict(key=key)]),{},''),'Delete the selection',key)
+        self.assertEqual(consequence(dict(app='Mail',steps=[dict(key='shift+command+d')]),{},''),'Send mail')
+        for key in ('cmd+a','shift+return','space','down down','cmd++'):self.assertIsNone(consequence(dict(steps=[dict(key=key)]),{},box),key)
+        self.assertEqual(keys(dict(key=' ')),['space']);self.assertEqual(keys({}),[])
+
     def test_sending_requires_final_approval_even_when_requested(self):
         from foreground import consequence
         for said,label,stops in [('tell sam im late','Send',True),('start a thread about trains','Send',True),
@@ -309,7 +321,7 @@ class FocusTests(unittest.TestCase):
     def test_timeout_does_not_replay_mutation(self):
         from foreground import Desktop
         import queue
-        desktop=Desktop.__new__(Desktop)
+        desktop=Desktop.__new__(Desktop);desktop.seen={}
         desktop.child=Mock()
         desktop.sequence=0
         desktop.replies=Mock()

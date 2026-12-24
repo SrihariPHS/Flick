@@ -1,5 +1,5 @@
 """Serialize cu MCP actions, checking the actual front window before each step."""
-import fcntl, json, os, re, subprocess, sys, queue, tempfile, threading, time
+import cu3, fcntl, json, os, re, subprocess, sys, queue, tempfile, threading, time
 from collections import Counter
 
 def guard(app, expected="-"):
@@ -40,6 +40,8 @@ def sending(words):
     return bool(SENDING.search(words) or ASKED.search(words) and not (WRITING.search(words) and not re.search(r"(?i)\b(?:thread|chat|prompt|agent)\b",words)))
 
 # "Yes" says nothing by itself. What it agrees to is in the question above it.
+# What the engine behind other windows stops before by itself, whichever way a step gets there.
+STOP=(LOSS.pattern+'|'+REACH.pattern).replace('(?i)','')
 AGREE=re.compile(r"(?i)^(?:yes|ok|okay|continue|confirm|proceed|replace|overwrite|clear|reset|restart|quit|leave|turn off|disable|sign out|log out|unpair|reload)(?: (?:all|to all|anyway|file|files|it|them|now|page|site))?$")
 REPLACE=re.compile(r"(?i)^(?:replace|overwrite)\b")
 LOSING=re.compile(r'(?i)already exists|\bcan(?:[’\']t|not) be undone|\bcan[’\']t undo|\b(?:replace|overwrite|delete|erase|discard|remove|permanently|empty|lose)\b[^"]*\?|changes you made may not be saved|unsaved changes|\bwill be lost\b|restart your (?:mac|pc|computer)')
@@ -61,6 +63,19 @@ def pressed(step):
     """What a step presses, however it presses it."""
     return next((step[k] for k in PRESSES if k in step),None)
 
+FLAGS=dict(cmd='cmd',command='cmd',super='cmd',super_l='cmd',meta='cmd',ctrl='ctrl',control='ctrl',control_l='ctrl',alt='alt',opt='alt',option='alt',alt_l='alt',shift='shift',shift_l='shift',fn='fn')
+NAMES={'enter':'return','\n':'return','\r':'return','⏎':'return','↩':'return','backspace':'delete','esc':'escape',' ':'space'}
+def keys(step):
+    """The keys a step presses, each written one way however the model wrote it."""
+    said=step.get('key')
+    if not isinstance(said,str) or not said:return []
+    if not said.strip():return ['return' if re.search(r'[\r\n]',said) else 'space']
+    out=[]
+    for combo in re.sub(r'[\r\n]+',' return ',re.sub(r' *\+ *','+',said.lower())).split():
+        parts=[p for p in combo.split('+') if p];held={FLAGS[p] for p in parts if p in FLAGS};name=next((p for p in reversed(parts) if p not in FLAGS),'')
+        out.append('+'.join([f for f in ('cmd','ctrl','alt','shift','fn') if f in held]+[NAMES.get(name,name)]))
+    return out
+
 def consequence(args,seen,view,utterance="",said=None):
     """Name the first step needing the user's confirmation, or return None."""
     return private_fill(args) or consequential(args,seen,view,utterance,said)
@@ -76,6 +91,9 @@ def consequential(args,seen,view,utterance="",said=None):
     focus=next((line for line in view.splitlines() if line.startswith('# focus:')),'')
     for step in args.get('steps') or []:
         if not isinstance(step,dict):continue
+        # The engine has stopped before this very step, so what it presses is known.
+        known=next((seen['held',k,v][1] for k,v in step.items() if isinstance(v,str) and ('held',k,v) in seen),None)
+        if known:return known
         if 'drag' in step and re.search(r'(?i)\b(?:trash|delete|remove|send|upload|share|publish|discard|pay|buy)\b',utterance or ''):return 'Drag to a consequential destination'
         # A right click only opens a menu. The item chosen from it is judged on its own.
         target=pressed(step) if 'right_click' not in step else None
@@ -97,12 +115,12 @@ def consequential(args,seen,view,utterance="",said=None):
         if isinstance(step.get('menu'),str):
             label=step['menu'].split('>')[-1].strip()
             if risky(label):return label
-        key=str(step.get('key','')).lower().replace(' ','')
-        if key in ('cmd+delete','cmd+backspace') and not re.search(r'Text(?:Field|Area)|SearchField|ComboBox',focus):
+        pushed=keys(step)
+        if 'cmd+delete' in pushed and not re.search(r'Text(?:Field|Area)|SearchField|ComboBox',focus):
             return 'Delete the selection'
-        if key in ('cmd+return','cmd+enter'):return 'Press Command-Return'
-        if key in ('cmd+shift+d','shift+cmd+d') and 'mail' in args.get('app','').lower():return 'Send mail'
-        if key in ('return','enter'):
+        if 'cmd+return' in pushed:return 'Press Command-Return'
+        if 'cmd+shift+d' in pushed and 'mail' in args.get('app','').lower():return 'Send mail'
+        if 'return' in pushed:
             if re.search(r'(?i)message|reply|comment',focus):return 'Press Return to send'
             if re.search(r'(?m)^# window .*(?:modal|sheet open)',view):
                 for line in view.splitlines():
@@ -117,7 +135,7 @@ def portion(steps,consequential):
     that may only be about to come up."""
     for i,step in enumerate(steps):
         if not isinstance(step,dict):continue
-        if 'selectRow' in step or str(step.get('key','')).lower() in ('return','enter') or consequential(step):return i or 1
+        if 'selectRow' in step or 'return' in keys(step) or consequential(step):return i or 1
         if isinstance(pressed(step),str) and AGREE.match(pressed(step).strip()):return i or 1
     return len(steps)
 
@@ -185,7 +203,7 @@ def window_change(before,after,moved):
     if copies:note+=' "'+copies[0]+'" was ALREADY open, so this is a second copy. Unless a second copy was requested, close this new one and use the first.'
     return note
 
-def current(request,call,app,windows,note=''):
+def current(request,call,app,windows,note='',menu=()):
     """Adopt whichever window of this app is in front now and read it.
 
     Closing a window, opening one or raising a dialog is an ordinary result of an
@@ -202,6 +220,9 @@ def current(request,call,app,windows,note=''):
             previous,titles=windows.get(app),windows.get((app,'titles'))
             windows[app]=token
             if not failed(after):
+                if menu:
+                    for item in after['result']['content']:
+                        if item.get('type')=='text':item['text']=cu3.with_menu(item['text'],menu)
                 windows[app,'titles']=window_titles(state_text(after))
                 if previous and titles is not None:
                     change=window_change(titles,windows[app,'titles'],previous!=token)
@@ -296,12 +317,15 @@ def behind(request,call,windows,held=lambda:False):
                 return adopt(now,f'{i+1} of {total} steps ran, then the window changed. The rest did not run. Continue from this state.')
     return adopt(read())
 
-def dispatch(request, call, background=False, windows=None, held=lambda:False):
+def dispatch(request, call, background=False, windows=None, held=lambda:False, new=None):
+    """One request. With `new`, cu-core 3 reads and acts, and `call` only draws and takes pictures."""
+    look=new.look if new else call
     method=request.get("method")
     if method=="tools/list":
         reply=call(request)
         for tool in reply.get("result",{}).get("tools",[]):
-            if tool["name"]=="act":
+            if tool["name"]=="act" and new:tool["description"]=cu3.ACT
+            elif tool["name"]=="act":
                 tool["description"]="Run actions on the visible front window. Focus changes stop the batch. Returns fresh window state after the last step. To select a list item use a single {selectRow:\"eN\"} step with its StaticText ID, which resolves the enclosing Cell and returns fresh state. Steps:"+tool["description"].partition("Steps:")[2]
         return reply
     if method!="tools/call":return call(request)
@@ -316,34 +340,34 @@ def dispatch(request, call, background=False, windows=None, held=lambda:False):
     if name=="apps" or (name=="screenshot" and not app):return call(request)
     if not app:return blocked(request)
     if name=="open":
-        reply=call(request)
+        reply=look(request)
         if failed(reply):
             if UNRESOLVED.search(state_text(reply)):
                 return message(request,'Nothing opened. '+state_text(reply)+' Use apps or the full application name.')
             return reply
         guard(app)
         # The original open response may describe the window before activation.
-        return current(request,call,app,windows) or blocked(request)
+        return current(request,look,app,windows) or blocked(request)
     if name not in ("state","screenshot","act","menu"):return blocked(request)
     previous=windows.get(app) if name=="act" else None
     token=guard(app,previous or "-")
     if not token:
         now=guard(app,"now")
         if previous and now and now!=previous:
-            return current(request,call,app,windows,'No step ran. The window changed since it was last read.') or blocked(request)
+            return current(request,look,app,windows,'No step ran. The window changed since it was last read.') or blocked(request)
         # An app can be in front with every window closed. Its menus still work.
         if not now:return blocked(request)
         token=now
     windows[app]=token
     if name!="act":
-        reply=call(request)
+        reply=(call if name=='screenshot' else look)(request)
         if guard(app,"now")!=token:return blocked(request)
         if name=="state" and not failed(reply) and not args.get('find') and not args.get('menu'):
             windows[app,'titles']=window_titles(state_text(reply))
         return reply
     steps=args.get("steps",[])
     if not steps:return blocked(request)
-    if any('selectRow' in step for step in steps):
+    if not new and any('selectRow' in step for step in steps):
         if len(steps)!=1 or set(steps[0])!={'selectRow'} or not isinstance(steps[0]['selectRow'],str):
             return selection_error(request)
         read=dict(request,params=dict(name='state',arguments=dict(app=app)))
@@ -356,33 +380,51 @@ def dispatch(request, call, background=False, windows=None, held=lambda:False):
         reply=call(dict(request,params=dict(params,arguments=dict(app=app,steps=[dict(click=cell)]))))
         if failed(reply):return reply
         return current(request,call,app,windows) or blocked(request,1)
-    total=len(steps);strokes=0
-    for i,step in enumerate(steps):
+    total=len(steps);strokes=0;i=0;menu=[];notes=[];pictures=[]
+    # Drawing along a path is the first engine's. From one spot to another is an ordinary drag.
+    path=lambda step:isinstance(step.get('drag'),list) and any(isinstance(p,list) for p in step['drag'])
+    while i<total:
         if i and guard(app,'now')!=token:
-            return current(request,call,app,windows,f'{i} of {total} steps ran, then the window changed. '
+            return current(request,look,app,windows,f'{i} of {total} steps ran, then the window changed. '
                            'The rest did not run. Continue from this state.') or blocked(request,i)
         if i and held():
-            return current(request,call,app,windows,f'{i} of {total} steps ran, then the user started speaking. '
+            return current(request,look,app,windows,f'{i} of {total} steps ran, then the user started speaking. '
                            'The rest did not run yet.') or blocked(request,i)
-        reply=call(dict(request,params=dict(params,arguments=dict(args,steps=[step]))))
+        if new and not path(steps[i]):
+            # Everything up to the next stroke, or up to a step that may close this window, in one go.
+            j=i+1
+            while j<total and not path(steps[j]) and not cu3.closes(steps[j-1]):j+=1
+            did=new.act(app,steps[i:j],(request['params'].get('_meta') or {}).get('flick',{}).get('yes') if total==1 else None)
+            notes.append(did['notes']);menu=did['menu'];pictures=did['pictures']
+            if did['kind']!='done':
+                reply=current(request,look,app,windows,cu3.tell(did,total,i)) or blocked(request,i+did['ran'])
+                if did['kind']=='unsure':reply['result']['isError']=True
+                if did['held']:reply['result']['_meta']=dict(flick=dict(held=did['held']))
+                return reply
+            i=j;continue
+        step=steps[i]
+        reply=call(dict(request,params=dict(name=name,arguments=dict(args,steps=[step]))))
         if failed(reply):
             reason=state_text(reply)
             if not UNRESOLVED.search(reason.partition('\n')[0]):return reply
-            return current(request,call,app,windows,f'{i} of {total} steps ran. Step {i+1} could not run: '
+            return current(request,look,app,windows,f'{i} of {total} steps ran. Step {i+1} could not run: '
                            +reason.partition('\n')[0][:200]+'. It had no effect.') or reply
         # Canvas contents are never in the read, so pass on what the engine measured.
         drawn=re.search(r'(?m)^# drawn: (.*)$',state_text(reply))
         if drawn and drawn[1].startswith('nothing'):
-            return current(request,call,app,windows,f'{i+1} of {total} steps ran, then a drag drew nothing.\n'+drawn[0]) or blocked(request,i+1)
-        strokes+=bool(drawn)
+            return current(request,look,app,windows,f'{i+1} of {total} steps ran, then a drag drew nothing.\n'+drawn[0]) or blocked(request,i+1)
+        strokes+=bool(drawn);i+=1
+    note='\n'.join(filter(None,notes))
     if strokes:
         note=f'# drawn: the picture changed along {strokes} drag'+'s'*(strokes>1)
-        return current(request,call,app,windows,note) or message(request,note)
+        return current(request,look,app,windows,note) or message(request,note)
     # The action delta is not proof. Read the window that is in front now,
     # without a second model turn. Never expose action arguments as evidence.
-    return current(request,call,app,windows) or message(request,
+    reply=current(request,look,app,windows,note,menu) or message(request,
         'All steps ran. Another application is now in front, so the result is unconfirmed. Read the app that '
         'holds the result. Do not repeat the steps.')
+    reply['result']['content']+=pictures
+    return reply
 
 def preparation_allowed(name,args):
     if name in ('state','apps','open','screenshot'):return True
@@ -590,6 +632,12 @@ class Desktop:
             found=CONTROL.match(re.sub(r'^[+~] ','',line))
             if found:self.seen[found[1]]=(found[2],found[3])
 
+    def hold(self,held):
+        """The engine stopped before a button these checks had not seen coming. Sent again, that step asks the user."""
+        if not held:return
+        for key,value in held['step'].items():
+            if isinstance(value,str) and key!='value':self.seen['held',key,value]=('Held',held['label'])
+
     def aim(self,args):
         """Name what each screen point would press, so it is judged like any other click."""
         if self.behind:return
@@ -601,14 +649,16 @@ class Desktop:
                 found=CONTROL.match(line[9:]) if line.startswith('control: ') else None
                 if found:self.seen[tuple(spot)]=(found[2],found[3])
 
-    def invoke(self,name,args):
+    def invoke(self,name,args,yes=None):
         # In front, even reading a window brings it forward.
         if self.screen and not self.behind and name!='apps' and args.get('app'):
             changed=self.screen.take(self.waiting,cancel=self.moving)
             if changed is None or self.moving():
                 return dict(success=False,contentItems=[dict(type='inputText',text='Switching to background. No step ran. Continue using named controls in the original app.')])
             if changed and name!='open':guard(args['app'])
-        reply=self.rpc('tools/call',dict(name=name,arguments=args))
+        for key in [k for k in self.seen if name=='act' and isinstance(k,tuple) and k[0]=='held']:del self.seen[key]
+        reply=self.rpc('tools/call',dict(name=name,arguments=args,**(dict(_meta=dict(flick=dict(yes=yes))) if yes else {})))
+        self.hold((reply.get('_meta') or {}).get('flick',{}).get('held'))
         self.notice('\n'.join(i['text'] for i in reply.get('content',[]) if i['type']=='text'))
         items=[]
         for item in reply.get('content',[]):
@@ -666,12 +716,37 @@ def main():
             output(reply)
         raise EOFError()
     windows={};seen={};view=''
+    engine=cu3.Engine(os.path.join(os.path.dirname(os.path.realpath(__file__)),'cu3'),
+                      lambda:subprocess.run([sys.argv[1],'trusted'],timeout=4).returncode==0) if cu3.wanted() else None
+    holding=lambda:os.path.exists(flag+'.hold') or os.path.exists(flag+'.moving')
+    def ready():
+        try:return bool(engine and engine.ready())
+        except (OSError,subprocess.SubprocessError):return False
+    def alone(result):
+        if os.path.isfile(flag+'.confirm'):
+            # This route has no prompt of Flick's own to show.
+            for item in result['result'].get('content',[]):
+                if item.get('type')=='text':item['text']=item['text'].replace(cu3.ALONE,'Stop here and ask them, naming exactly what it affects.')
+        return result
+    def work_behind(req):
+        """Background work on cu-core 3, or None when it can't be used here."""
+        if req['params']['name']=='screenshot' or not ready():return None
+        return alone(cu3.behind(req,engine,windows,window_titles,window_change,STOP,holding,((req['params'].get('_meta') or {}).get('flick') or {}).get('yes')))
+    class New:
+        """cu-core 3 in front of the user: what dispatch reads and acts with."""
+        def look(self,req):return cu3.behind(req,engine,{},window_titles,window_change,STOP,front=True)
+        def act(self,app,steps,yes):return cu3.perform(engine,app,steps,STOP,holding,yes,front=True)
+    def new():return New() if cu3.everywhere() and ready() else None
+    if engine:threading.Thread(target=ready,daemon=True).start()
     try:
         for line in sys.stdin:
             req=json.loads(line)
             flag=sys.argv[2]
             if req.get('method') in ('flick/point','flick/selection','flick/shot','flick/where','flick/readrow'):
-                reply=call(dict(req,method='tools/call',params=dict(name=req['method'][6:],arguments=req['params'])))
+                asked=req['method'][6:]
+                if asked in ('point','where','readrow') and new():
+                    output(dict(jsonrpc='2.0',id=req['id'],result=dict(text=cu3.ask_flick(engine,asked,req['params']))));continue
+                reply=call(dict(req,method='tools/call',params=dict(name=asked,arguments=req['params'])))
                 output(dict(jsonrpc='2.0',id=req['id'],result={} if failed(reply) else dict(text=state_text(reply))))
                 continue
             if req.get('method')=='flick/peek':
@@ -679,7 +754,9 @@ def main():
                 app=req['params']['app'];value={}
                 running=state_text(call(dict(req,method='tools/call',params=dict(name='apps',arguments={}))))
                 if allowed_target(flag,'state',dict(app=app)) and any(line.partition(' [')[0].casefold()==app.casefold() for line in running.splitlines()):
-                    reply=call(dict(req,method='tools/call',params=dict(name='state',arguments=dict(app=app))))
+                    read=dict(req,method='tools/call',params=dict(name='state',arguments=dict(app=app)))
+                    # The first look has to come from the engine that will act on it: the IDs are its own.
+                    reply=(work_behind(read) if os.path.isfile(flag) else None) or (new().look if new() else call)(read)
                     if not failed(reply):value=dict(text=state_text(annotate(reply)))
                 output(dict(jsonrpc='2.0',id=req['id'],result=value))
                 continue
@@ -688,7 +765,7 @@ def main():
                     windows.clear()
                     value={}
                 else:
-                    value=observe(req,call,flag)
+                    value=observe(req,new().look if new() else call,flag)
                     if value:windows[req['params']['app'],'titles']=window_titles(value['text'])
                 output(dict(jsonrpc='2.0',id=req['id'],result=value))
                 continue
@@ -709,7 +786,7 @@ def main():
                 result=blocked(req)
             elif name and os.path.isfile(flag+".review"):
                 # Read-only inspection must not activate or unminimize another window.
-                result=call(req)
+                result=(new().look if name!='screenshot' and new() else call)(req)
             elif name=='act' and os.path.isfile(flag+'.confirm') and (held_back:=needs_agreement(req['params'].get('arguments',{}),seen,view,flag)):
                 result=dict(jsonrpc='2.0',id=req['id'],result=dict(isError=True,content=[dict(type='text',text=
                     'No step ran. Read the app with state first and use the IDs it returns. IDs from anywhere else are not valid here.' if held_back==UNREAD else
@@ -723,7 +800,9 @@ def main():
                     with open(flag+'.window') as f:bound=json.load(f)
                     target=req['params']['arguments'].get('app','')
                     if bound and target.casefold()==bound[0].casefold():windows[target]=bound[1]
-                result=dispatch(req,call,os.path.isfile(flag),windows,lambda:os.path.exists(flag+'.hold') or os.path.exists(flag+'.moving'))
+                behind_now=os.path.isfile(flag);result=work_behind(req) if name and behind_now else None
+                # Codex asks for the tools once, before there is any work. Everything else is somebody else's protocol.
+                if not result:result=alone(dispatch(req,call,behind_now,windows,holding,new() if name or req.get('method')=='tools/list' else None)) if name else dispatch(req,call,behind_now,windows,holding,new() if req.get('method')=='tools/list' else None)
                 if name and name!='apps' and not failed(result):
                     bind_window(flag,None)
             if name:
@@ -748,6 +827,7 @@ def main():
                     with open(flag+'.kit') as f:result.get('result',{}).setdefault('tools',[]).append(json.load(f))
                 output(result)
     finally:
+        if engine:engine.close()
         child.terminate()
 
 

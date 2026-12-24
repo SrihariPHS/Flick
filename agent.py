@@ -510,7 +510,7 @@ def direct_chat(pointed,current):
         if not isinstance(data,str):return None
         if line.startswith('Selected text in '):label=data
         else:
-            found=re.search(r'(?m)^control: e\d+ (?:Link|StaticText|Cell|Heading)(?:\[[^\]]+\])? (?:= )?"([^"\n]+)"(?: \*focused)?$',data)
+            found=re.search(r'(?m)^control: e\d+ (?:Link|StaticText|Cell|Row|Heading)(?:\[[^\]]+\])? (?:= )?"([^"\n]+)"(?: \*focused)?$',data)
             if not found:return None
             label=found[1]
         if not re.fullmatch(r"[\w][\w .’'&-]{1,79}",label) or label.endswith('...'):return None
@@ -518,7 +518,7 @@ def direct_chat(pointed,current):
     if len(labels)!=1:return None
     label=labels.pop()
     # A second row with the same name makes the target ambiguous.
-    rows=re.findall(r'(?m)^(e\d+) Cell\[r\d+,c\d+\] "([^"\n]+)"(.*)$',current)
+    rows=re.findall(r'(?m)^(e\d+) (?:Cell\[r\d+,c\d+\]|Row\[r\d+\]) "([^"\n]+)"(.*)$',current)
     hits=[(key,text,suffix) for key,text,suffix in rows if text.casefold()==label]
     if len(hits)!=1 or hits[0][2] or current.casefold().count('"'+label+'"')!=1:return None
     return hits[0][:2]

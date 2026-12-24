@@ -270,6 +270,11 @@ def screen(view):return '\n'.join(line for line in view.splitlines() if not line
 def state(view):
     """Only the window contents of a read, without the host's notes about it."""
     return screen(view.rpartition('Fresh state:\n')[2] if 'Fresh state:\n' in view else view)
+BUSY=re.compile(r"""(?im)^[ \t]*e\d+(?:c\d+)? (?:(?:StaticText|Heading|Text)\b.*"(?:(?:please wait|loading)(?: [\w']+){0,3}|\w+ing\b[^"]{0,40}(?:…|\.{3}))[.…]*"|(?:BusyIndicator|ProgressIndicator)\b).*$""")
+def loading(before,after):
+    """Something started loading since `before` and is not done yet."""
+    seen=lambda v:Counter(re.sub(r'\be\d+(?:c\d+)? |\d+','',m[0]).strip() for m in BUSY.finditer(state(v)))
+    return bool(seen(after)-seen(before))
 def shapes(text):
     """Lines with their numbers blanked. Clocks, timers, counters, positions and renumbered IDs
     change by themselves, so a change in numbers alone is never evidence of an effect."""
@@ -330,6 +335,7 @@ def echoed(proof,steps,before,view):
 
 QUESTION=re.compile(r"(?i)\?|\b(?:what|whats|who|whos|when|where|wheres|why|how|which|whose|explain|tell me|read (?:it|this|that|me)|summari[sz]e|describe|translate|calculate|"
                     r"(?:is|are|was|were|does|did|should|will|has) (?:it|this|that|there|they|he|she|we|i|the|my)|do (?:i|we|you|they)|(?:can|could) i|hi|hey|hello|thanks|thank you|never ?mind|let me know|walk me through|point out|annotate|overlays?|mark (?:it|this|them|everything) up|label (?:it|this|each|every|everything|the)|show me (?:how|where|which|what))\b")
+TOLD=re.compile(r"(?i)\b(?:how (?:many|much|long|far|old|big)|(?:tell|show) me (?:how|what|when|where|which|who|why|if|whether|the)|let me know (?:how|what|when|where|which|who|why|if|whether|the)|(?:and|then) (?:say|read out|read me)|what(?:.s| is| are| does| do) (?:it|the|there|they|that|this))\b")
 # Asking to find something out is a question too, unless something is to be made with it.
 FIND=re.compile(r"(?i)\b(?:find out|find (?:me|us) (?:a|an|some|something|somewhere)|look (?:it |this |that |them )?up)\b|"
                 r"^\W*(?:(?:please|hey|ok|okay|um+|uh+|so|now|can you|could you)\W+)*(?:research|recommend|suggest|compare|look into)\b")
@@ -625,6 +631,8 @@ class Live:
             return
         if isinstance(item,dict) and isinstance(item.get('on'),str) and item.get('verb') in ('click','double','right','drag','scroll'):
             item=dict(item,on=self.spots(item['on']))
+            # A spot in a picture nobody took, or outside it, is a guess. The picture is what this needs next.
+            if re.match(r'(?i)p\s*\(?\d+(?:\.\d+)?\s*,\s*\d',item['on'].strip()):self.end=('see','');return
         if isinstance(item,dict) and isinstance(item.get('on'),str) and item.get('verb')=='mark':
             item=dict(item,on=self.box(item['on']))
         found=command(item)
@@ -904,6 +912,9 @@ class Live:
             said=said or 'Done.'
             # They did it themselves and watched it happen. Flick has nothing of its own to prove.
             if self.guided and not self.ran:return 'finish',dict(outcome='answer',done=said)
+            if self.ran and loading(self.plan_view,self.view) and 'loading' not in self.nudged:
+                self.nudged.add('loading')
+                return 'continue',self.report('The app was still loading when you finished. Check this read. If the request is finished, use done with the exact new result.')
             if self.copied:
                 self.copied=False
                 return 'continue',self.report('That opened a second copy of something already open. Close this new one, then bring the first forward with menu Window > Title.')
@@ -953,6 +964,10 @@ class Live:
             # change anything measurably did, so another round would only confirm it. Changes from earlier
             # rounds, from other steps, or from the screen itself (clocks, counters) are no evidence.
             effect=self.effect() if self.ran and self.acted and not self.risky else None
+            # What they asked to be told was written before there was anything to read it from.
+            if effect and 'told' not in self.nudged and any(TOLD.search(words) for words in self.spoken):
+                self.nudged.add('told')
+                return 'continue',self.report('You wrote that answer before this read. Answer again from what it shows now.')
             if effect and (not proof or proof[0]!='gone' and count(state(self.view),proof[1])):
                 return 'finish',dict(outcome=effect[0],done=said,evidence=effect[1])
             if self.pictured and self.acted and not self.ran and not self.risky:
