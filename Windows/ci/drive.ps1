@@ -72,6 +72,7 @@ Check ($code -eq 0 -and (Get-FileHash $installed).Hash -eq (Get-FileHash $Exe).H
 Check (-not (Test-Path "$installed.old")) 'a good update removes the backup'
 
 Set-Setting 'welcomed' $false
+Set-Setting 'auto_access' $false   # as someone who chose to be asked about each app
 
 # ------------------------------------------------------------------ text loop, dark
 $base = @{ FLICK_FAKE_AGENT = '1'; FLICK_TEST_HITS = '1' }

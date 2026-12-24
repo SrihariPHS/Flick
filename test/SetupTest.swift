@@ -25,6 +25,10 @@ import SwiftUI
         check(Stop.next(after:.hello,met:[.control],skipped:[.microphone])==Stop.account,"what was skipped isn’t asked again")
         check(Stop.next(after:.control,met:[.control,.microphone,.account],skipped:[])==Stop.ready,"nothing left goes to the end")
         check(Stop.back(from:.account,met:[.control])==Stop.microphone && Stop.back(from:.account,met:[.control,.microphone])==Stop.hello,"back goes to the last thing not done")
+        let key="allowComputerUseApps"
+        Setup.trust(false);check(defaults.object(forKey:key)==nil,"without control, nothing about apps is decided")
+        Setup.trust(true);check(defaults.bool(forKey:key),"allowing control lets Flick use apps without a question for each")
+        defaults.set(false,forKey:key);Setup.trust(true);check(!defaults.bool(forKey:key),"someone who turned that off keeps it off");defaults.removeObject(forKey:key)
     }
     @MainActor static func places(){
         print("Where the bar rests")

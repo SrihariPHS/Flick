@@ -299,7 +299,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         hot(hits, Act::SetupClaude, area, 16.0, "Use Claude instead");
         p.text("Use Claude instead", text_font(), 13.5, bold, area, th.signal, Align::Center);
     } else {
-        center("Flick asks before it opens apps, sends or deletes anything.", 462.0, 22.0, 13.0, med, muted);
+        center("Flick asks before it sends, buys or deletes anything.", 462.0, 22.0, 13.0, med, muted);
     }
     (SIZE.0 * s, SIZE.1 * s)
 }

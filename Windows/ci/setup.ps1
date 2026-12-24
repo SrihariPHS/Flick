@@ -200,12 +200,11 @@ Check ($null -eq (Get-Process SystemSettings -ErrorAction SilentlyContinue | Whe
 Shot '07-ready-dark'
 Mark
 Check (Press 'settings' 'Try(0)') 'an example can be picked'
-Check (LogHas 'approval asked' 20) 'the example starts at once'
+Check (LogHas 'typing into' 20) 'the example starts at once'
 Shot '08-first-request-dark'
-Check (Press 'pill' 'Allow') 'one press lets it'
 Check (LogHas 'task finished: verified' 40) 'the first task is done, and checked'
 Shot '08b-first-task-done-dark'
-Check ((LogCount 'approval asked') -eq 1) 'it asked once, not at every step'
+Check (LogLacks 'approval asked') 'and nothing was asked on the way'
 $note = Get-Process notepad -ErrorAction SilentlyContinue | Where-Object MainWindowHandle | Select-Object -First 1
 if ($note) { (New-Object -ComObject WScript.Shell).AppActivate($note.Id) | Out-Null; Start-Sleep -Milliseconds 600 }
 $wrote = Notepad-Text
@@ -260,8 +259,7 @@ Check (Stage '^Ready' 15) 'keyboard: Return signs in, and it goes on to the end'
 Shot '13-keyboard-dark'
 Mark
 [In]::Setup(0x0D)
-Check (LogHas 'approval asked' 20) 'keyboard: Tab and Return pick an example'
-Press 'pill' 'Deny' | Out-Null
+Check (LogHas 'task finished: verified' 40) 'keyboard: Tab and Return pick an example'
 Kill-Notepad
 
 # ------------------------------------------------------------------ taking it away

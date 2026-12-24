@@ -459,7 +459,8 @@ pub fn uninstall(quiet: bool) -> i32 {
     let aside = temp.join(format!("Flick-removed-{}.exe", std::process::id()));
     let moved = inside && std::fs::rename(util::exe_path(), &aside).is_ok();
     if !inside || moved {
-        for _ in 0..20 {
+        // Windows' virus check can hold a file that has only just arrived for several seconds.
+        for _ in 0..70 {
             if !dir.exists() || std::fs::remove_dir_all(&dir).is_ok() {
                 break;
             }

@@ -49,7 +49,8 @@ impl Default for Settings {
             model: String::new(),
             fast: None,
             approved: vec![],
-            auto_access: false,
+            // Setup says what still asks. Someone who had it off keeps it off.
+            auto_access: true,
             nook_allowed: true,
             nook_peer: String::new(),
             start_with_windows: true,
@@ -158,5 +159,10 @@ mod tests {
         assert_eq!(s.effort, 4);
         assert_eq!(s.room, "normal");
         assert!(s.nook_allowed);
+    }
+    #[test]
+    fn someone_new_is_not_asked_about_every_app_and_a_no_is_kept() {
+        assert!(Settings::default().auto_access);
+        assert!(!serde_json::from_str::<Settings>(r#"{"auto_access":false}"#).unwrap().auto_access);
     }
 }
