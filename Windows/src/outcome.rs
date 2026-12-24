@@ -179,7 +179,7 @@ pub fn noted(reply: &str, verdict: &str, gap: &str) -> String {
     static ADMITS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static TASK: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     // The reply already says it didn't work, and why. What a checker makes of that adds nothing.
-    let admits = ADMITS.get_or_init(|| regex::Regex::new(r"(?i)\b(?:can.?t|cannot|could ?n.?t|could not|did ?n.?t|did not|won.?t|would ?n.?t|not (?:be )?(?:able|available|possible|finished)|unable|failed|fails|still (?:says|shows|reports|fails)|has ended|no longer)\b").unwrap());
+    let admits = ADMITS.get_or_init(|| regex::Regex::new(r"(?i)\b(?:can.?t|cannot|could ?n.?t|could not|did ?n.?t|did not|won.?t|would ?n.?t|not (?:be )?(?:able|available|possible|finished)|unable|failed|fails|still (?:says|shows|reports|fails)|has ended|no longer|(?:is|are) (?:closed|unavailable|down|offline)|tried to)\b").unwrap());
     // A note written to the assistant is not for the person to read.
     let task = TASK.get_or_init(|| regex::Regex::new(r"(?i)^(?:please )?(?:confirm|verify|check|run|re-?run|re-?read|inspect|look|open|read|take|use|call|make sure|ensure|ask|try|retry|re-?load|wait|continue|resume|press|click|select|find|get|obtain|determine|identify|navigate|scroll|locate|observe|report)\b|\b(?:the (?:user|assistant|agent)|observations?|fresh (?:read|state)|ask (?:if|the|for|whether))\b").unwrap());
     if gap.is_empty() || reply == gap || !reply.is_empty() && (admits.is_match(reply) || task.is_match(gap)) {

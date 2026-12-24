@@ -16,7 +16,7 @@ from pathlib import Path
 HERE=Path(__file__).resolve().parent;sys.path.insert(0,str(HERE))
 import tasks
 NAMES=['Pemba','Quillo','Zorba','Tamsel','Orrin','Velsa','Ombrio','Kestro']
-PAGES={};TRACES=os.environ.get('EXAM_TRACES','')
+PAGES={};STATES={};LOCK=threading.Lock();TRACES=os.environ.get('EXAM_TRACES','')
 
 class Server(http.server.BaseHTTPRequestHandler):
     def log_message(self,*a):pass
@@ -28,7 +28,10 @@ class Server(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         page=PAGES.get(self.path.rpartition('/')[2]);self.reply(page.encode() if page else b'',code=200 if page else 404)
     def do_POST(self):
-        self.rfile.read(int(self.headers['Content-Length']))
+        got=json.loads(self.rfile.read(int(self.headers['Content-Length'])));key=self.path.rpartition('/')[2]
+        with LOCK:  # two reports can arrive in the wrong order, and the page numbers them
+            old=STATES.get(key)
+            if not old or (got['t'],got['n'])>(old['t'],old['n']):STATES[key]=got
         self.reply(b'{}')
 
 def swift(out,*parts,flags=()):subprocess.run(['swiftc','-O','-swift-version','5',*flags,*map(str,parts),'-o',str(out)],check=True,stderr=subprocess.DEVNULL)

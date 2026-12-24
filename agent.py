@@ -184,7 +184,7 @@ UNSURE='I couldn’t confirm this on screen.'
 TASK=re.compile(r'(?i)^(?:please )?(?:confirm|verify|check|run|re-?run|re-?read|inspect|look|open|read|take|use|call|make sure|ensure|ask|try|retry|re-?load|wait|continue|resume|press|click|select|find|get|obtain|determine|identify|navigate|scroll|locate|observe|report)\b'
     r'|\b(?:the (?:user|assistant|agent)|observations?|fresh (?:read|state)|ask (?:if|the|for|whether))\b')
 # The reply already says it didn't work, and why. What a checker makes of that adds nothing.
-ADMITS=re.compile(r"(?i)\b(?:can.?t|cannot|could ?n.?t|could not|did ?n.?t|did not|won.?t|would ?n.?t|not (?:be )?(?:able|available|possible|finished)|unable|failed|fails|still (?:says|shows|reports|fails)|has ended|no longer)\b")
+ADMITS=re.compile(r"(?i)\b(?:can.?t|cannot|could ?n.?t|could not|did ?n.?t|did not|won.?t|would ?n.?t|not (?:be )?(?:able|available|possible|finished)|unable|failed|fails|still (?:says|shows|reports|fails)|has ended|no longer|(?:is|are) (?:closed|unavailable|down|offline)|tried to)\b")
 def settle(result,question=False):
     """What the user reads when a check did not confirm the work: the agent's own words, then what is
     still open. The checker's note alone hides the answer or the work that was done."""

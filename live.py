@@ -93,6 +93,9 @@ How to work
 - Resolve variable instructions using the supplied current date and context. Preserve literal wording when requested.
 - Use the user’s supplied content first. In a transcription exercise copy the displayed passage. Type a whole passage in one type command, exactly as shown. A text run lists consecutive words of one passage.
 - Decide what observable result would satisfy the whole request. Check whether it is already true before acting. A button press only completes an explicit request to press that button. Opening a panel, reconnecting or dismissing an error is only progress. Continue through safe prerequisites until the requested target shows the result. Ignore unrelated changes. If the same route twice leaves the same blocker, stop and explain it. Never repeat uncertain side effects.
+- A control that shares a word with the request may do something else. Read its whole label, and what stands beside it, before pressing it. If a message or a missing control is in the way of the right one, clear that first and press nothing else.
+- Words written in their name, such as a reply, a message or a form, say what they told you and no more. Never add a time, a promise, a reason or a fact of your own.
+- Bigger, smaller, louder, quieter, brighter: change it by about as much as a person would find comfortable, and stop. Go to the limit only when they ask for the most or least there is. A site's or app's own setting for it comes before zooming.
 - When something fails, do what a sensible person would, without being told: read what it says, close what is in the way, use its own Reload, Retry or Try again, give it a moment, then carry on with what they asked. Two tries are enough. Never leave their page for another. If it still fails, stop and say in one plain sentence why.
 - When what they want is not on this screen, go and find it where a person would look: the page's or app's own Settings, Preferences, Account, Options, More or menu, then the page inside that which fits best. Say it is not there only after opening the likely places.
 - A Switch or CheckBox reads on or off. Never click one: set it to true or false, which leaves it alone if it is already so. Leave every other setting, tick box and offer as it is.
@@ -401,6 +404,8 @@ def wants_answer(words):
         return False
     return bool(QUESTION.search(words))
 
+# Not on this screen is not the same as not anywhere.
+LOST=re.compile(r"(?i)\b(?:can['’]?t|cannot|could ?n['’]?t|unable to|not able to) (?:\w+ )?(?:tell|see|find|determine|say|identify|work out|know|locate|check)\b|\b(?:do|does|did|is|are|was) ?n['’]?t (?:\w+ )?(?:know|see|show|shown|listed|visible|mention|mentioned|include|say|have (?:any|that|the|your))\b|\bno (?:information|mention|sign|record) (?:of|about)\b")
 TOTAL=re.compile(r"(?i)\b(?:total\w*|altogether|all together|in all|sum|adds? up|combined|average|difference|left over|each|between (?:us|them)|owe|per ?cent)\b|%")
 UNFINISHED=re.compile(r"(?i)\b(?:unfinished|incomplete|not (?:yet )?(?:finished|complete|done|verified)|still (?:need|have to|working|pending|unfinished)|remains? (?:to be|unverified|incomplete)|haven.t (?:yet )?(?:completed|finished|verified)|remaining (?:work|steps|tasks?)|left to do)\b")
 BOUNDARY=re.compile(r"(?i)\b(?:permission|approve|approval|credentials?|password|sign[ -]?in|log[ -]?in|denied|cancelled|canceled|authentication|confirmation|may have|might have|unsure whether|not sure (?:if|whether)|need you to)\b")
@@ -1018,6 +1023,10 @@ class Live:
             # Agreeing to watch is not watching. They would show it to nobody.
             self.nudged.add('offer')
             return 'continue',self.report('Nothing is watching them yet. Start it now with the command {"verb":"use","on":"taught.watch","text":"{}"}, unless they meant something else.')
+        if (kind in ('say','done') and not self.acted and not self.used and not self.learned and not self.searched and not self.checked and not self.mends and not self.guided and not self.marked
+                and 'elsewhere' not in self.nudged and LOST.search(value[0] if isinstance(value,tuple) else value) and not DECLINED.search(str(value))):
+            self.nudged.add('elsewhere')
+            return 'continue',self.report('That it is not on this screen does not settle it. Look where it would be before saying so: files.find and papers.read for anything that is theirs or was downloaded, this app’s other windows, tabs and menus, or a web search for public facts. Go to the likeliest now. If it could be nowhere, say so again.')
         if self.guessed_sum(kind,value):
             self.nudged.add('sum')
             return 'continue',self.report('That number is not on screen, so it was worked out by head. Say it again with the sum written out as {=23.50+95}, using every number that belongs in it. Flick does the sum.')

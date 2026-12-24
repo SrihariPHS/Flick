@@ -48,6 +48,7 @@ for line in sys.stdin:
         if thread in full:
             item('item/completed',item=dict(type='agentMessage',text=json.dumps(script['full'])));end();continue
         plan=script['lane'].pop(0) if len(script['lane'])>1 else script['lane'][0]
+        if 'mute' in plan:continue
         if 'error' in plan:end(status='failed',error=dict(message=plan['error']));continue
         if 'search' in plan:
             item('item/started',item=dict(type='webSearch',id='w'));time.sleep(plan['search']);item('item/completed',item=dict(type='webSearch',id='w'))
@@ -68,7 +69,7 @@ class Requests(unittest.TestCase):
                 path=work/name;path.write_text('#!'+sys.executable+'\n'+body);path.chmod(0o700)
             (work/'turns').touch()
             (work/'script').write_text(json.dumps(dict(lane=lane,verdict=verdict,full=full)))
-            with subprocess.Popen([sys.executable,'bridge.py'],cwd=tmp,env=dict(PATH=tmp,TMPDIR=tmp,HOME=tmp),start_new_session=True,stdin=-1,stdout=-1,bufsize=0) as p:
+            with subprocess.Popen([sys.executable,'bridge.py'],cwd=tmp,env=dict(PATH=tmp,TMPDIR=tmp,HOME=tmp,FLICK_PATIENCE='6'),start_new_session=True,stdin=-1,stdout=-1,bufsize=0) as p:
                 def send(**data):p.stdin.write((json.dumps(data)+'\n').encode())
                 try:
                     while True:
@@ -130,6 +131,9 @@ class Requests(unittest.TestCase):
         rounds=[dict(do=[('click','e1',''),('look','','')])]*(live.Live.ROUNDS+12)
         end=self.ask('go through every page',rounds+[dict(do=[('click','e1',''),('done','Page three seven','Reached the last page.')])])
         self.assertEqual(end['outcome'],'verified');self.assertNotIn('full',self.turns);self.assertEqual(self.turns.count('lane'),live.Live.ROUNDS+13)
+    def test_a_service_that_goes_quiet_is_not_waited_for_for_ever(self):
+        end=self.ask('turn the page',[dict(mute=True)]);self.assertEqual(end['outcome'],'partial');self.assertIn('stopped answering',end['done']);self.assertIn('Nothing was changed',end['done'])
+        end=self.ask('turn the page',[dict(do=[('click','e1',''),('look','','')]),dict(mute=True)]);self.assertIn('already done',end['done'])
     def test_a_spent_allowance_keeps_the_request(self):
         end=self.ask('go through every page',[dict(error='Your workspace is out of credits. Add credits to continue.')])
         self.assertTrue(end['failed'] and end['limit']);self.assertIn('I saved this request',end['done'])

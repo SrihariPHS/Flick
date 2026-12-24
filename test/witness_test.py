@@ -58,6 +58,11 @@ class WorkedOut(unittest.TestCase):
         for given,want in (('You owe ${=23.5+95+183+78.25+133}.','You owe $512.75.'),('{=3*(2+4)/5}','3.6'),('{=$1,200.50-200}','1,000.50'),('{=0.10+0.20}','0.30'),('{=2-5}','-3'),('{=7/3}','2.3333'),('no {sum} here','no {sum} here')):self.assertEqual(arithmetic.fill(given),want)
         for bad in ('{=5/0}','{=__import__("os")}','{=(1+2}','{=9**9}'):self.assertIsNone(arithmetic.fill(bad),bad)
         l=lane(('set','e9','{=1000+200.50}'));self.assertEqual(l.ran[0],'set "e9" to "1200.50", and it held that value')
+    def test_not_on_this_screen_is_looked_for_elsewhere_once(self):
+        for lost in ('I can’t tell how big the installer is from this screen.','The size isn’t shown here.','I don’t know when it ends.'):
+            l=lane(('say','',lost),question=True);kind,told=l.judge();self.assertEqual(kind,'continue',lost);self.assertIn('files.find',told['note'])
+            l.accept(dict(verb='say',on='',text=lost));l.end=('say',lost);self.assertEqual(l.judge()[0],'finish')
+        self.assertEqual(lane(('say','','It ends on 28 February.'),question=True).judge()[0],'finish')
     def test_a_total_from_nowhere_is_sent_back_once(self):
         l=lane(('say','','The two come to $68 in total.'),question=True);kind,told=l.judge();self.assertEqual(kind,'continue');self.assertIn('{=',told['note'])
         self.assertEqual(lane(('say','','The two come to ${=39+28} in total.'),question=True).judge()[1]['done'],'The two come to $67 in total.')
