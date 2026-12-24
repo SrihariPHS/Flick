@@ -237,7 +237,7 @@ class Crew:
 def load():
     """Bring in every ability that is installed. One that is missing or broken never stops the others."""
     import importlib
-    for name in ('files','papers','person','memory','routines','mend','coach','escalate','watch'):
+    for name in ('files','papers','person','memory','taught','mend','coach','escalate','watch'):
         try:importlib.import_module(name)
         except ModuleNotFoundError as gone:
             if gone.name!=name:print(f'{name}: {gone}',file=sys.stderr)

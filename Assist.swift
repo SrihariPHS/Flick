@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// What the app does for Flick's own tools: the live line, Undo, saved details, and the clock behind routines.
+// What the app does for Flick's own tools: the live line, Undo, saved details, and what they taught it.
 // The tools themselves are the Python files beside the app. Nothing runs until there is something to do.
 
 /// Runs one short request with Flick's Python, off the main thread.
@@ -85,118 +85,39 @@ extension Agent {
     }
 }
 
-/// Runs routines on time. It sleeps until the next one is due, and does nothing at all when there are none.
-final class Clockwork:ObservableObject {
-    struct Routine:Identifiable {let id,name,when,about,last:String,paused,trouble:Bool}
-    struct Result {let name,said,request:String,ok:Bool}
-    static let shared=Clockwork()
-    @Published private(set) var routines=[Routine]()
-    @Published private(set) var loaded=false
-    private var timer:DispatchSourceTimer?,watches=[String:DispatchSourceFileSystemObject](),stamp:Date?,checking=Set<String>(),waiting=[Result](),started=false
-    static var file:URL {FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Flick/routines.json")}
-
-    func start(){
-        guard !started else{return};started=true
-        NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.didWakeNotification,object:nil,queue:.main){[weak self] _ in self?.wake()}
-        // The clock can also jump, as when you land somewhere else.
-        NotificationCenter.default.addObserver(forName:.NSSystemClockDidChange,object:nil,queue:.main){[weak self] _ in self?.wake()}
-        wake()
-    }
-    /// Look again only if a routine was added or changed since.
-    func refresh(){
-        let now=(try? FileManager.default.attributesOfItem(atPath:Self.file.path))?[.modificationDate] as? Date
-        if now != stamp {ask(["list"])}
-        deliver()
-    }
-    private func wake(){if FileManager.default.fileExists(atPath:Self.file.path) {ask(["due"])} else {loaded=true}}
-    func pause(_ r:Routine){ask([r.paused ? "resume":"pause",r.id])}
-    func remove(_ r:Routine){ask(["remove",r.id])}
-    private func ask(_ args:[String],input:Data?=nil){
-        Desk.run(["routines"]+args,input:input){[weak self] found in self?.take(found)}
-    }
-    private func take(_ found:[String:Any]){
-        loaded=true
-        // Try again later rather than let a routine go quiet for good.
-        guard found["error"]==nil else{DispatchQueue.main.asyncAfter(deadline:.now()+300){[weak self] in self?.wake()};return}
-        stamp=(try? FileManager.default.attributesOfItem(atPath:Self.file.path))?[.modificationDate] as? Date
-        routines=(found["routines"] as? [[String:Any]] ?? []).map{Routine(id:$0["id"] as? String ?? "",name:$0["name"] as? String ?? "",when:$0["when"] as? String ?? "",about:$0["about"] as? String ?? "",last:$0["last"] as? String ?? "",paused:$0["paused"] as? Bool ?? false,trouble:$0["trouble"] as? Bool ?? false)}
-        for ran in found["ran"] as? [[String:Any]] ?? [] {
-            waiting.append(Result(name:ran["name"] as? String ?? "",said:ran["said"] as? String ?? "",request:ran["request"] as? String ?? "",ok:ran["ok"] as? Bool ?? false))
-        }
-        timer?.cancel();timer=nil
-        if let next=found["next"] as? Double {
-            let t=DispatchSource.makeTimerSource(queue:.main)
-            // Wall time, so a Mac that slept through it runs it on waking.
-            t.schedule(wallDeadline:.now()+max(1,next-Date().timeIntervalSince1970+0.5),leeway:.seconds(1))
-            t.setEventHandler{[weak self] in self?.wake()};t.resume();timer=t
-        }
-        watch(Set(found["folders"] as? [String] ?? []));deliver()
-    }
-    private func watch(_ folders:Set<String>){
-        for (folder,source) in watches where !folders.contains(folder) {source.cancel();watches[folder]=nil}
-        for folder in folders where watches[folder]==nil {
-            let fd=open(folder,O_EVTONLY);guard fd>=0 else{continue}
-            let s=DispatchSource.makeFileSystemObjectSource(fileDescriptor:fd,eventMask:.write,queue:.main)
-            s.setEventHandler{[weak self] in self?.stirred(folder)};s.setCancelHandler{close(fd)};s.resume();watches[folder]=s
-        }
-    }
-    /// A download arrives in pieces, so give it a moment, and look once more for a slow one.
-    private func stirred(_ folder:String){
-        guard checking.insert(folder).inserted else{return}
-        for wait in [2.0,12.0] {
-            DispatchQueue.main.asyncAfter(deadline:.now()+wait){[weak self] in
-                guard let self else{return}
-                if wait==2 {self.checking.remove(folder)}
-                let since=Date().addingTimeInterval(-90),root=URL(fileURLWithPath:folder)
-                let names=((try? FileManager.default.contentsOfDirectory(at:root,includingPropertiesForKeys:[.attributeModificationDateKey],options:.skipsHiddenFiles)) ?? []).filter{
-                    ((try? $0.resourceValues(forKeys:[.attributeModificationDateKey]))?.attributeModificationDate ?? .distantPast)>since}.map(\.lastPathComponent)
-                if !names.isEmpty,let data=try? JSONSerialization.data(withJSONObject:names) {self.ask(["arrived",folder],input:data)}
-            }
-        }
-    }
-    /// Say what happened, or start what was asked for, as soon as the pill is free. It never interrupts you.
-    private func deliver(){
-        guard !waiting.isEmpty,case let a=controller.a,!a.underway,a.draft.isEmpty,!a.hasContext,a.ready else{return}
-        let one=waiting.removeFirst()
-        if one.request.isEmpty {
-            a.question=one.name;a.answer=one.said;a.outcome=one.ok ? "verified":"blocked";a.failed=false;a.started=Date();a.record(a.outcome);a.unread=true
-            controller.finished(a)
-        } else {
-            a.draft=one.request;a.submit();a.note(one.name)
-        }
-        if !waiting.isEmpty {DispatchQueue.main.asyncAfter(deadline:.now()+20){[weak self] in self?.deliver()}}
-    }
-}
-
-struct RoutineSettings:View {
-    @ObservedObject var clock=Clockwork.shared
+/// What they taught Flick: each one by name, what it does, and a way to forget it. Nothing here runs by itself.
+struct TaughtSettings:View {
+    struct Taught:Identifiable {let id,name,about:String}
+    @State private var rows=[Taught]()
+    @State private var open=false
+    @State private var loaded=false
+    @State private var trouble=""
     var body:some View {
-        Group {
-            if clock.routines.isEmpty {
-                ContentUnavailableView("No routines yet",systemImage:"repeat",description:Text("Ask Flick to do something, then say “Do this every Friday at 5”. Or say “Remind me on Monday at 9 to call the school”."))
-            } else {
-                ScrollView {
-                    LazyVStack(alignment:.leading,spacing:0){
-                        ForEach(clock.routines){r in
-                            HStack(alignment:.top,spacing:12){
-                                VStack(alignment:.leading,spacing:4){
-                                    Text(r.name).font(.system(size:14,weight:.semibold))
-                                    Text(r.when).font(.system(size:13))
-                                    Text(r.about).font(.system(size:12)).foregroundStyle(Pill.quiet).fixedSize(horizontal:false,vertical:true)
-                                    if !r.last.isEmpty {
-                                        Label("Last time: "+r.last,systemImage:r.trouble ? "exclamationmark.triangle":"checkmark").font(.system(size:12)).foregroundStyle(r.trouble ? AnyShapeStyle(.orange):AnyShapeStyle(Pill.quiet)).lineLimit(3)
-                                    }
-                                }
-                                Spacer(minLength:0)
-                                Toggle(r.name,isOn:Binding(get:{!r.paused},set:{_ in clock.pause(r)})).labelsHidden().toggleStyle(.switch).controlSize(.small).help(r.paused ? "Turn on":"Pause")
-                                Button {clock.remove(r)} label:{Image(systemName:"trash")}.help("Remove").accessibilityLabel("Remove "+r.name)
-                            }.controlSize(.small).padding(.vertical,10).opacity(r.paused ? 0.6:1)
-                            Divider().opacity(0.6)
+        DisclosureGroup(isExpanded:$open){
+            VStack(alignment:.leading,spacing:8){
+                if rows.isEmpty && loaded {
+                    Text("Say “Watch me do this”, do it once, and press Done. Then ask for it by name.").font(.system(size:12)).foregroundStyle(Pill.quiet)
+                }
+                ForEach(rows){r in
+                    HStack(alignment:.top,spacing:10){
+                        VStack(alignment:.leading,spacing:3){
+                            Text(r.name).font(.system(size:13,weight:.medium))
+                            Text(r.about).font(.system(size:12)).foregroundStyle(Pill.quiet).lineLimit(4).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
                         }
-                    }.padding(.trailing,8)
-                }.scrollBounceBehavior(.basedOnSize)
-            }
-        }.onAppear{clock.refresh()}
+                        Spacer(minLength:0)
+                        Button {ask(["forget",r.id])} label:{Image(systemName:"trash")}.help("Forget this").accessibilityLabel("Forget "+r.name)
+                    }.controlSize(.small)
+                }
+                if !trouble.isEmpty {Text(trouble).font(.system(size:12)).foregroundStyle(.orange)}
+            }.padding(.top,8).frame(maxWidth:.infinity,alignment:.leading)
+        } label:{Text("What you taught Flick").font(.system(size:13,weight:.semibold))}
+        .onChange(of:open){_,now in if now {ask(["list"])}}
+    }
+    private func ask(_ args:[String]){
+        Desk.run(["taught"]+args){found in
+            trouble=found["error"] as? String ?? "";guard trouble.isEmpty else{return}
+            loaded=true;rows=(found["taught"] as? [[String:Any]] ?? []).map{Taught(id:$0["id"] as? String ?? "",name:$0["name"] as? String ?? "",about:$0["about"] as? String ?? "")}
+        }
     }
 }
 

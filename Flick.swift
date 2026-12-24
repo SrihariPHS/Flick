@@ -639,7 +639,6 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
     var resultID=0
     /// A result stays until you dismiss it or ask for something else.
     func finished(_ f:Agent){
-        Clockwork.shared.refresh()
         guard f===a else {
             // One that is waiting says so in its place in the row. It opens by itself only if you aren't using the one that is.
             f.folded=false;presentActivity()
@@ -774,7 +773,6 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         else if CommandLine.arguments.contains("--compose") {show()}
         else if conflict || a.paused || (defaults.bool(forKey:"welcomed") && defaults.object(forKey:"pillOpen") as? Bool ?? true) {presentActivity()}
         NotchLink.shared.start()
-        Clockwork.shared.start()
         if !defaults.bool(forKey:"welcomed") {welcomeGuide()}
         else {checkSetup()}
     }

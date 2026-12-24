@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
 os.environ.update(FLICK_NO_INDEX='1',FLICK_PLAIN='1')
-import kit, files, journal, live, papers, person, routines, hands
+import kit, files, journal, live, papers, person, taught, hands
 kit.load()
 
 def tree(home):return {str(p.relative_to(home)):p.read_bytes() for p in home.rglob('*') if p.is_file() and '.data' not in p.parts}
@@ -143,7 +143,7 @@ class Details(Home):
         for n,v in (('password','hunter2'),('bank pin','1234'),('verification code','991122'),('visa','4111 1111 1111 1111'),('card number','1')):self.assertFalse(self.use('me.save',name=n,value=v).ok,n)
         self.assertFalse(os.path.exists(person.path()))
     def test_private_mode_saves_nothing(self):
-        for name,args in (('me.save',dict(name='phone',value='1')),('memory.save',dict(note='x')),('routines.save',dict(name='x',when='every day 9am',remind='y'))):
+        for name,args in (('me.save',dict(name='phone',value='1')),('memory.save',dict(note='x')),('taught.save',dict(name='x',request='y'))):
             self.assertFalse(kit.call(name,args,kit.Job(private=True)).ok,name)
 
 class Forms(Home):
@@ -168,40 +168,31 @@ class Forms(Home):
         self.assertTrue(self.use('undo').ok);self.assertFalse(copy.exists())
     def test_a_photo_of_paper_can_be_read(self):self.assertGreater(len(self.use('papers.read',paths=[str(self.down/'IMG_4471.png')]).text),60)
 
-class Routines(Home):
-    def test_when(self):
-        said=lambda t:routines.said(routines.read_when(t))
-        self.assertEqual(said('every friday 5pm'),'Every Friday at 5 pm');self.assertEqual(said('weekdays 9am'),'Every weekday at 9 am');self.assertEqual(said('daily 17:30'),'Every day at 5:30 pm')
-        self.assertIn('Downloads',said('new pdf in Downloads'))
-        for bad in ('every blue moon','every day 25:00','on 2020-01-01 9am','on 2027-02-31 9am','every month 9am','new pdf in Nowhere','every day 5'):
-            with self.assertRaises(kit.Refused,msg=bad):routines.read_when(bad)
-    def test_short_months_and_clock_changes(self):
-        monthly=dict(on='month',day=31,hour=9,minute=0);self.assertEqual(routines.nearest(monthly,datetime(2027,2,3)),datetime(2027,2,28,9))
-        daily=dict(on='days',days=list(range(7)),hour=2,minute=30)
-        for day in (datetime(2027,4,4),datetime(2027,10,3)):self.assertEqual(routines.nearest(daily,day-timedelta(hours=1)),day.replace(hour=2,minute=30)) # Sydney's clocks change on these
+class Taught(Home):
+    STEP=dict(tool='files.sort',args=dict(folder='Downloads'))
     def save(self,**kw):
-        reply=self.use('routines.save',**dict(dict(name='Tidy',when='every day 9am',steps=[dict(tool='files.sort',args=dict(folder='Downloads'))]),**kw));self.assertTrue(reply.ok,reply.text);return routines.everything()[-1]
-    def test_each_time_runs_once_however_often_it_is_asked(self):
-        r=self.save();routines.change(r['id'],made=time.time()-3*86400);now=datetime.now().replace(hour=9,minute=5)
-        got=[];ts=[threading.Thread(target=lambda:got.extend(routines.claim(now))) for _ in range(6)]
-        for t in ts:t.start()
-        for t in ts:t.join()
-        self.assertEqual(len(got),1);self.assertEqual(routines.claim(now),[]);self.assertEqual(len(routines.claim(now+timedelta(days=1))),1)
-    def test_too_late_is_reported_not_run(self):
-        r=self.save();routines.change(r['id'],made=time.time()-3*86400);self.assertEqual(routines.claim(datetime.now().replace(hour=23,minute=30)),[]);self.assertIn('Missed',routines.everything()[0]['last']['said'])
-    def test_it_does_exactly_what_was_agreed(self):
-        self.make('Downloads/a.pdf');self.save();out=routines.run(routines.everything());self.assertTrue(out[0]['ok']);self.assertTrue((self.down/'Documents/a.pdf').exists());self.assertTrue(self.use('undo').ok)
-        for steps in ([dict(tool='files.back',args={})],[dict(tool='routines.save',args={})],[dict(tool='files.sort',args={})],['x']):self.assertFalse(kit.call('routines.save',dict(name='n',when='every day 9am',steps=steps),kit.Job()).ok,steps)
-    def test_throwing_away_still_waits_for_a_yes(self):
-        self.make('Downloads/a.zip');self.save(steps=[dict(tool='files.trash',args=dict(paths=['Downloads/a.zip']))]);out=routines.run(routines.everything())
-        self.assertFalse(out[0]['ok']);self.assertTrue((self.down/'a.zip').exists());self.assertIn('needs your OK',out[0]['said'])
-    def test_a_new_file_counts_once(self):
-        self.save(when='new pdf in Downloads',steps=[dict(tool='files.move',args=dict(paths=['{file}'],to='Documents/Bills'))]);time.sleep(.02)
-        self.make('Downloads/bill.pdf');self.make('Downloads/half.pdf.crdownload');self.make('Downloads/photo.jpg')
-        rows=routines.arrived(str(self.down),[p.name for p in self.down.iterdir()]);self.assertEqual([os.path.basename(r['file']) for r in rows],['bill.pdf']);self.assertEqual(routines.arrived(str(self.down),['bill.pdf']),[])
-        self.assertTrue(routines.run(rows)[0]['ok']);self.assertTrue((self.home/'Documents/Bills/bill.pdf').exists())
+        reply=self.use('taught.save',**dict(dict(name='Tidy up',steps=[self.STEP]),**kw));self.assertTrue(reply.ok,reply.text);return taught.everything()[-1]
+    def test_it_is_kept_and_found_by_name(self):
+        self.save();self.save(name='Rent',steps=[],request='Open the bank and find the rent page.')
+        self.assertIn('Tidy up; Rent',taught.line());self.assertIn('files.sort',self.use('taught.use',name='tidy').text);self.assertIn('rent page',self.use('taught.use',name='RENT').text)
+        self.assertFalse(self.use('taught.use',name='holiday').ok)
+    def test_teaching_again_replaces_it(self):
+        self.save();self.save(name='tidy UP',steps=[],request='Another way.');self.assertEqual([r['request'] for r in taught.everything()],['Another way.'])
+    def test_doing_it_changes_nothing_by_itself(self):
+        """Learning is not a permission: the steps go back to the ordinary tools, which still ask."""
+        self.make('Downloads/a.pdf');self.save();self.use('taught.use',name='tidy up');self.assertTrue((self.down/'a.pdf').exists())
+    def test_what_cannot_be_kept(self):
+        for steps in ([dict(tool='files.back',args={})],[dict(tool='taught.save',args={})],[dict(tool='files.sort',args={})],['x']):self.assertFalse(kit.call('taught.save',dict(name='n',steps=steps),kit.Job()).ok)
+        for kw in (dict(),dict(steps=[self.STEP],request='both')):self.assertFalse(kit.call('taught.save',dict(name='n',**kw),kit.Job()).ok)
+        self.assertFalse(kit.call('taught.save',dict(name=' ',request='x'),kit.Job()).ok);self.assertEqual(taught.everything(),[])
+    def test_forgetting(self):
+        self.save();self.assertTrue(self.use('taught.forget',name='tidy up').ok);self.assertEqual(taught.main(['list'])['taught'],[])
+        r=self.save();self.assertEqual(taught.main(['forget',r['id']])['taught'],[])
     def test_a_damaged_list_is_kept_aside(self):
-        Path(routines.path()).write_text('[{"id":');self.assertEqual(routines.everything(),[]);self.save();self.assertTrue(Path(routines.path()+'.damaged').exists())
+        Path(taught.path()).write_text('[{"id":');self.assertEqual(taught.everything(),[]);self.save();self.assertTrue(Path(taught.path()+'.damaged').exists())
+    def test_nothing_is_promised_for_later(self):
+        for words in ('remind me at 8 to take my tablets','do that every friday at 5','sort new files daily','back this up weekly'):self.assertIn('Never say it will',taught.later(words),words)
+        for words in ('sort my downloads','open Friday’s notes','what is every one of these buttons','put my reminders in order'):self.assertEqual(taught.later(words),'',words)
 
 class Lane(unittest.TestCase):
     def test_typed_words_do_not_prove_a_save(self):

@@ -89,7 +89,7 @@ class Logic(unittest.TestCase):
         l.hear('just do the rest for me');l.begin();l.accept(dict(verb='click',on='e1',text=''));self.assertEqual(l.next()[0],'act')
 
     def test_other_languages(self):
-        for words,want in {'no se oye nada en mi ordenador, ayúdame':1,'mon imprimante ne marche plus du tout':1,'打印机 不 工作 了 请 帮忙':1,'theres no sound coming out of my computer':0,'my wifi stopped working, please fix it':0,'open calculator':0,'printer broken again today ugh':0}.items():
+        for words,want in {'no se oye nada en mi ordenador, ayúdame':1,'mon imprimante ne marche plus du tout':1,'打印机 不 工作 了 请 帮忙':1,'theres no sound coming out of my computer':0,'my wifi stopped working, please fix it':0,'open calculator':0,'sort my downloads by itself every sunday night':0,'tidy up my downloads into folders by type':0,'can you walk me through making a new card':0,'sortér mine filer i mapper på skrivebordet':1,'kannst du bitte die Dateien in den Ordner legen':1,'printer broken again today ugh':0}.items():
             if words!='printer broken again today ugh':self.assertEqual(live.foreign(words),bool(want),words)
     def test_a_step_is_never_left_as_words(self):
         def end(verb,text):

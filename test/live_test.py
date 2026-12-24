@@ -198,7 +198,7 @@ class RepairTests(unittest.TestCase):
         for words,watches,want in (('can you learn what im about to show you',True,'continue'),('watch how i do this',True,'continue'),('can you learn what im about to show you',False,'finish'),('how do whales learn',True,'finish')):
             l=lane('# window "Index"\ne1 Button "Go"');l.question=True;l.watches=watches;l.hear(words);l.begin();l.accept(dict(verb='say',on='',text='I can learn by watching, so please start.'));l.finish()
             got=l.judge();self.assertEqual(got[0],want,words)
-            if want=='continue':self.assertIn('routines.watch',json.dumps(got[1]))
+            if want=='continue':self.assertIn('taught.watch',json.dumps(got[1]))
     def test_a_repair_written_as_a_button_is_still_the_repair(self):
         for view,kind in (('# window "Finder"\ne1 Button "Go"','use'),('# window "Player"\ne1 Button "unmute"','act')):
             l=lane(view);l.fixes={'unmute':'sound'};l.accept(dict(verb='click',on='unmute',text=''));got=l.next()

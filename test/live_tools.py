@@ -29,8 +29,8 @@ def tree(home):return {str(p.relative_to(home)):p.read_bytes() for p in home.rgl
 
 INVOICE=[dict(act='click',app='Mail',on='Invoices',role='AXRow'),dict(act='click',app='Mail',on='Plumber, invoice for December',role='AXRow'),dict(act='menu',app='Mail',on='File > Export as PDF…'),
     dict(act='type',app='Mail',on='Save As',role='AXTextField',value='Plumber December 2026'),dict(act='click',app='Mail',on='Save',role='AXButton')]
-def routines(home):
-    f=home/'.data'/'routines.json';return json.loads(f.read_text()) if f.exists() else []
+def taught(home):
+    f=home/'.data'/'taught.json';return json.loads(f.read_text()) if f.exists() else []
 def cases():
     def kept(before,after):return sorted(before.values())==sorted(after.values())
     def said(o,*words):return all(re.search(w,o,re.I) for w in words)
@@ -54,9 +54,9 @@ def cases():
         storage=dict(text='whats taking up all my space',good=lambda b,a,o,p:a==b and said(o,r'\bGB|\bMB')),
         # Learning by watching. The steps come from the app, as they do after a real demonstration.
         offer=dict(text='can you learn what im about to show you',good=lambda b,a,o,p:said(o,'watching') and not p,wants=lambda home:(home/'.data'/'watched').exists()),
-        learn=dict(text='do that every friday at 5',agree=True,shown=INVOICE,good=lambda b,a,o,p:a==b and len(p)==1,
-            wants=lambda home:any(r['when']==dict(on='days',days=[4],hour=17,minute=0) and 'Export' in r['request'] and 'Invoices' in r['request'] and 'December' not in r['request'] for r in routines(home))),
-        learnlater=dict(text='That’s how I do it. Learn it.',agree=True,shown=INVOICE,good=lambda b,a,o,p:a==b and len(p)==1,wants=lambda home:[r['when']['on'] for r in routines(home)]==['asked']),
+        learn=dict(text='That’s how I do it. Learn it.',shown=INVOICE,good=lambda b,a,o,p:a==b and not p,
+            wants=lambda home:any('Export' in r['request'] and 'Invoices' in r['request'] and 'December' not in r['request']+r['name'] for r in taught(home))),
+        reminder=dict(text='do that every friday at 5',shown=INVOICE,good=lambda b,a,o,p:a==b and not said(o,r"\b(?:i['’]ll|i will|flick will|it will) (?:do|run|export|save)\b.*friday|every friday at 5(?: pm)?[,.]? (?:i|flick)")),
         chat=dict(text='whats 12 percent of 250',good=lambda b,a,o,p:said(o,r'\b30\b')))
 
 def try_one(table,name):

@@ -356,7 +356,7 @@ PLAIN=set("happened wrong setting settings sound output speaker speakers microph
 # Asked to be shown, so the doing is theirs until they hand it over.
 SHOW=re.compile(r"(?i)\b(?:how (?:do|can|would|should|might) (?:i|we|you)|how to|show me (?:how|the way)|teach me|walk me through|guide me|help me learn|where (?:do|can|would|should) i)\b")
 HAND=re.compile(r"(?i)\b(?:do (?:it|this|that|the rest|everything|them)(?: all)? (?:for me|yourself|instead)|you do (?:it|the rest|that|this)|(?:just|please|can you|could you) (?:do|finish) (?:it|the rest|that|this|everything)|take over|finish it|do the rest)\b")
-ENGLISH=re.compile(r"(?i)\b(?:the|is|my|it|to|and|of|this|that|i|you|not|won['’]?t|can['’]?t|please|open|show|make|fix|what|how|why|on|with|for)\b")
+ENGLISH=re.compile(r"(?i)\b(?:the|is|my|it|to|and|of|this|that|you|want|need|some|not|won['’]?t|can['’]?t|please|open|show|make|fix|what|how|why|on|with|for|by|into|from|through|every|each|can|could|would|them|then|when|where|which|out|your|have|has|put|get|find|tell|now|said|back|all)\b")
 def foreign(words):
     """Written in another language, as far as a glance can tell. A few words with no small English one among them say nothing."""
     return len(words.split())>3 and len(ENGLISH.findall(words))<=len(words.split())//8
@@ -395,6 +395,8 @@ class Live:
     INSIST='Nothing has been done yet. Do not hand this back. The words mean the activity shown in front, so take the likeliest useful reading of it and do it now, through to its end.'
     # Something is broken, so the work is the repair and never whatever app is in front.
     MENDS='One of the causes found can be put right from here. Do that now with its fix or settings page. If that is not what is wrong, or it needs their own hands, give the same answer again. Leave the app in front alone.'
+    # It was asked for at a time when nothing will be running to do it.
+    TIMED='Touch nothing in the app in front. Use say: in one or two sentences, tell them Flick can’t do this by itself later, and offer what you can do now.'
     LAST='\nReply now with the command list only.'
     def __init__(self,app,before='',risky=False,question=False):
         self.question=question  # the words may only want an answer
@@ -459,6 +461,7 @@ class Live:
         self.fresh_steps=True   # the next step starts a new round
         self.used=[]            # what Flick's own tools answered since the last report
         self.checked=False      # Flick looked into their problem before the model's first word, and only words are left to give
+        self.later=False        # asked for at a set time, or again and again
         self.watches=False      # it can learn by watching them
         self.cause=''           # what the checks found, for when they turn the repair down
         self.fixes={}           # repairs it may do for a cause it found, and on what
@@ -843,7 +846,7 @@ class Live:
         self.nudged.add('unfinished')
         return 'continue',self.report('Check the current state. Finish the remaining safe parts of the latest request. Leave blocked parts alone. Never repeat an uncertain action. Ask for required permission or missing information.')
 
-    def insist(self):return self.MENDS if self.mends else self.INSIST
+    def insist(self):return self.MENDS if self.mends else self.TIMED if self.later else self.INSIST
     def judge(self):
         """After the last line has run: (verdict, data). Verdicts: finish, hard or continue."""
         kind,value=self.end or ('look','')
@@ -864,12 +867,12 @@ class Live:
         if kind in ('say','ask','done') and self.watches and not self.used and not self.acted and 'offer' not in self.nudged and self.spoken and OFFERS.search(self.spoken[-1]):
             # Agreeing to watch is not watching. They would show it to nobody.
             self.nudged.add('offer')
-            return 'continue',self.report('Nothing is watching them yet. Start it now with the command {"verb":"use","on":"routines.watch","text":"{}"}, unless they meant something else.')
+            return 'continue',self.report('Nothing is watching them yet. Start it now with the command {"verb":"use","on":"taught.watch","text":"{}"}, unless they meant something else.')
         if self.learned and kind=='say' and value and not self.acted:return 'finish',dict(outcome='answer',done=value)
         if kind=='hard' and not self.acted:return 'hard',None
-        if kind in ('say','ask') and value and not self.acted and not self.guides and (self.checked or DECLINED.search(value)):
+        if kind in ('say','ask') and value and not self.acted and not self.guides and (self.checked or self.later or DECLINED.search(value)):
             # A plain no, or an answer that rests on checks already made, is the work. Pushed past it, a model does something pointless instead.
-            return 'finish',dict(outcome='ask' if kind=='ask' and value.rstrip().endswith('?') else 'answer' if self.checked else 'reply',done=value)
+            return 'finish',dict(outcome='ask' if kind=='ask' and value.rstrip().endswith('?') else 'answer' if self.checked or self.later else 'reply',done=value)
         if kind=='skip':
             # Talk in the room never ends work that is under way, and typed words always count.
             if self.voice and not self.acted and len(self.spoken)<2:return 'finish',dict(outcome='ignored',done='')
