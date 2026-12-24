@@ -84,13 +84,18 @@ import SwiftUI
         setenv("FAKE_CODEX","yes",1);try? "yes".write(toFile:codex+".how",atomically:true,encoding:.utf8)
         let s=Setup.shared,w=NSWindow(contentRect:NSRect(origin:NSPoint(x:-9000,y:-9000),size:Welcome.size),styleMask:[.borderless],backing:.buffered,defer:false)
         w.isReleasedWhenClosed=false;w.contentView=NSHostingView(rootView:Welcome(a:Agent()));w.orderBack(nil)
-        var back=0,drawn=0;s.comeBack={back+=1};s.redraw={drawn+=1;w.contentView=NSHostingView(rootView:Welcome(a:Agent()));w.layoutIfNeeded()};s.account.open={_ in}
+        var back=0;s.comeBack={back+=1};s.account.open={_ in}
         s.atSignIn();pump(20){s.account.state == .signedOut("")}
         s.signIn();pump(8){s.account.state == .signedIn};check(s.account.state == .signedIn,"signed in from the guide","\(s.account.state)")
         pump(6){s.stop == .ready};check(s.stop == .ready && back==1,"  and it goes on to the end by itself","\(s.stop), came back \(back), passed \(s.passed)")
-        pump(1.5){false};check(drawn==0,"  drawn as it went, not anew","\(drawn)")
-        // A window that has stopped drawing shows where the guide really is a moment later.
-        w.contentView=nil;pump(0.4){false};s.go(.hello);pump(4){drawn>0};pump(1.5){false};check(drawn==1,"a window left behind is drawn again, once","\(drawn)")
+        pump(2){s.shown};check(s.shown,"  and the window shows it")
+        // Every step, a few times over: the window once stayed on the step before.
+        var stuck=0
+        for _ in 0..<4 {for to in Stop.allCases {
+            s.pretend(.init(stop:.account,helper:.done,account:.signedIn,speech:.done,passed:true));pump(0.12){false}
+            s.go(to);pump(0.5){s.shown};if !s.shown {stuck+=1}
+        }}
+        check(stuck==0,"  as it does every step","\(stuck) stuck")
         s.close();w.contentView=nil;w.orderOut(nil)
         unsetenv("FLICK_CODEX")
     }

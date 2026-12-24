@@ -33,10 +33,8 @@ final class Setup:ObservableObject {
     @Published var claude=false
     private var skipped=Set<Stop>(),bag=Set<AnyCancellable>(),timer:Timer?,replaced=false
     var leave:()->Void={},comeBack:()->Void={}
-    /// Puts the guide in its window anew.
-    var redraw:()->Void={}
-    /// What the window last drew, and since when that has been behind.
-    private var drawn="",behind:Date?
+    /// What the window last drew.
+    private var drawn=""
 
     private init(){
         for change in [account.objectWillChange,supplies.objectWillChange] {
@@ -88,18 +86,13 @@ final class Setup:ObservableObject {
         }
     }
     private var now:String {"\(stop) \(passed) \(account.state) \(opening) \(left) \(control) \(mic.rawValue) \(asking) \(claude)"}
-    func drew(){drawn=now;behind=nil}
-    /// macOS stops drawing a window the browser covers, and can forget to start again once it is back in front. Someone who had
-    /// just signed in would be looking at “Almost ready…” for good.
-    private func keepDrawing(){
-        guard drawn != now else{behind=nil;return}
-        guard let since=behind else{behind=Date();return}
-        if Date().timeIntervalSince(since)>0.7 {behind=nil;note("redraw");redraw()}
-    }
+    func drew(){drawn=now}
+    /// The window shows where the guide is.
+    var shown:Bool {drawn==now}
     private func look(){
         note("look")
         guard timer != nil else{return}
-        refresh();keepDrawing()
+        refresh()
         if account.state == .unknown || account.state == .broken,case .done=supplies.helper {
             if account.state == .unknown {account.check()}
             // The Codex that was on this Mac doesn't work here. Flick's own copy does.
@@ -117,9 +110,10 @@ final class Setup:ObservableObject {
         DispatchQueue.main.asyncAfter(deadline:.now()+delay){[self] in if stop==from,passed {go(Stop.next(after:from,met:met,skipped:skipped))}}
     }
     func go(_ to:Stop){
-        passed=false;left=false;opening=false
         let still=NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        withAnimation(still ? .easeOut(duration:0.15):.spring(duration:0.42,bounce:0.1)){stop=to}
+        // All in one change. With the step on its own after the others, SwiftUI drew the old step without its tick and never the
+        // new one: someone who had just signed in was left looking at “Almost ready…”.
+        withAnimation(still ? .easeOut(duration:0.15):.spring(duration:0.42,bounce:0.1)){passed=false;left=false;opening=false;stop=to}
         note("go")
     }
     func begin(){defaults.set(true,forKey:"setupBegun");skipped=[];defaults.removeObject(forKey:"setupSkipped");go(Stop.next(after:.hello,met:met,skipped:[]))}
@@ -693,8 +687,8 @@ extension Controller {
             w.alphaValue=1;NSApp.activate(ignoringOtherApps:true);w.makeKeyAndOrderFront(nil);w.orderFrontRegardless()
         }
         s.seen={[weak w] in w?.occlusionState.contains(.visible) == true}
-        s.redraw={[weak w,a] in w?.contentView=NSHostingView(rootView:Welcome(a:a));w?.layoutIfNeeded()}
-        s.open(claude:a.claude,at:stop);s.redraw()
+        s.open(claude:a.claude,at:stop)
+        w.contentView=NSHostingView(rootView:Welcome(a:a))
         w.alphaValue=1;w.center();s.comeBack()
     }
     func closeWelcome(){welcome?.close()}
