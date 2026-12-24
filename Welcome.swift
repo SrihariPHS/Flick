@@ -33,6 +33,10 @@ final class Setup:ObservableObject {
     @Published var claude=false
     private var skipped=Set<Stop>(),bag=Set<AnyCancellable>(),timer:Timer?,replaced=false
     var leave:()->Void={},comeBack:()->Void={}
+    /// Puts the guide in its window anew.
+    var redraw:()->Void={}
+    /// What the window last drew, and since when that has been behind.
+    private var drawn="",behind:Date?
 
     private init(){
         for change in [account.objectWillChange,supplies.objectWillChange] {
@@ -73,19 +77,29 @@ final class Setup:ObservableObject {
     /// What the guide knows, for `test/mac` to compare with what is on the screen. Nothing is written otherwise.
     private static let notes=ProcessInfo.processInfo.environment["FLICK_SETUP_NOTES"]
     private var noted=""
+    var seen:()->Bool={true}
     private func note(_ from:String){
         guard let path=Self.notes else{return}
-        let now="\(stop) \(account.state) passed \(passed) met \(met.map{"\($0)"}.sorted()) helper \(supplies.helper) bar \(PermissionBar.shared.active) active \(NSApp.isActive)"
+        let now="\(stop) \(account.state) passed \(passed) met \(met.map{"\($0)"}.sorted()) helper \(supplies.helper) bar \(PermissionBar.shared.active) active \(NSApp.isActive) seen \(seen()) drawn \(drawn)"
         guard now != noted else{return}
         noted=now
         if let f=FileHandle(forWritingAtPath:path) ?? {FileManager.default.createFile(atPath:path,contents:nil);return FileHandle(forWritingAtPath:path)}() {
             f.seekToEndOfFile();f.write(Data("\(Date().timeIntervalSince1970) \(from): \(now)\n".utf8));try? f.close()
         }
     }
+    private var now:String {"\(stop) \(passed) \(account.state) \(opening) \(left) \(control) \(mic.rawValue) \(asking) \(claude)"}
+    func drew(){drawn=now;behind=nil}
+    /// macOS stops drawing a window the browser covers, and can forget to start again once it is back in front. Someone who had
+    /// just signed in would be looking at “Almost ready…” for good.
+    private func keepDrawing(){
+        guard drawn != now else{behind=nil;return}
+        guard let since=behind else{behind=Date();return}
+        if Date().timeIntervalSince(since)>0.7 {behind=nil;note("redraw");redraw()}
+    }
     private func look(){
         note("look")
         guard timer != nil else{return}
-        refresh()
+        refresh();keepDrawing()
         if account.state == .unknown || account.state == .broken,case .done=supplies.helper {
             if account.state == .unknown {account.check()}
             // The Codex that was on this Mac doesn't work here. Flick's own copy does.
@@ -98,8 +112,7 @@ final class Setup:ObservableObject {
     private func advance(after delay:Double){
         let from=stop
         passed=true
-        // Once the change has been drawn: a window brought forward in the middle of one can be left showing what was there before.
-        if from == .account {Model.refreshStandard();DispatchQueue.main.async {self.comeBack()}}
+        if from == .account {Model.refreshStandard();comeBack()}
         note("passed")
         DispatchQueue.main.asyncAfter(deadline:.now()+delay){[self] in if stop==from,passed {go(Stop.next(after:from,met:met,skipped:skipped))}}
     }
@@ -168,6 +181,7 @@ struct Welcome:View {
     @State private var button=CGRect.zero
     static let size=CGSize(width:720,height:540)
     var body:some View {
+        let _=s.drew()
         VStack(alignment:.leading,spacing:0){
             VStack(alignment:.leading,spacing:7){
                 Text(title).font(.system(size:29,weight:.semibold)).tracking(-0.5).accessibilityAddTraits(.isHeader)
@@ -678,8 +692,9 @@ extension Controller {
             guard let w else{return}
             w.alphaValue=1;NSApp.activate(ignoringOtherApps:true);w.makeKeyAndOrderFront(nil);w.orderFrontRegardless()
         }
-        s.open(claude:a.claude,at:stop)
-        w.contentView=NSHostingView(rootView:Welcome(a:a))
+        s.seen={[weak w] in w?.occlusionState.contains(.visible) == true}
+        s.redraw={[weak w,a] in w?.contentView=NSHostingView(rootView:Welcome(a:a));w?.layoutIfNeeded()}
+        s.open(claude:a.claude,at:stop);s.redraw()
         w.alphaValue=1;w.center();s.comeBack()
     }
     func closeWelcome(){welcome?.close()}
