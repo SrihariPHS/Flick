@@ -70,7 +70,7 @@ impl Pc {
         self.find(name).and_then(|n| n.value.clone()).unwrap_or_default()
     }
     fn on(&self, name: &str) -> bool {
-        self.find(name).is_some_and(|n| n.flags.contains(&"on"))
+        self.find(name).is_some_and(|n| n.flags.iter().any(|f| matches!(*f, "ticked" | "selected")))
     }
     fn text(&self, app: &str) -> Option<String> {
         let w = self.window(app).map(|i| &self.wins[i])?;
@@ -112,15 +112,15 @@ impl Pc {
             self.log.push(format!("click {name}"));
             if let Some(n) = self.wins[win].nodes.iter_mut().find(|n| n.id == id) {
                 if matches!(role, "CheckBox" | "RadioButton") {
-                    let on = n.flags.contains(&"on");
-                    n.flags = vec![if on && role == "CheckBox" { "off" } else { "on" }];
+                    let on = n.flags.contains(&"ticked");
+                    n.flags = vec![if role == "RadioButton" { "selected" } else if on { "not ticked" } else { "ticked" }];
                 }
             }
             if role == "ListItem" {
                 for n in self.wins[win].nodes.iter_mut().filter(|n| n.role == "ListItem") { n.flags = if n.id == id { vec!["selected"] } else { vec![] }; }
             }
             if role == "RadioButton" {
-                for n in self.wins[win].nodes.iter_mut().filter(|n| n.role == "RadioButton" && n.id != id) { n.flags = vec!["off"]; }
+                for n in self.wins[win].nodes.iter_mut().filter(|n| n.role == "RadioButton" && n.id != id) { n.flags = vec!["not selected"]; }
             }
             if matches!(role, "Edit" | "Document") { self.focus = id; }
             self.did(Did::Click(&name))?;
@@ -132,7 +132,7 @@ impl Pc {
             let text = v.as_str().map_or_else(|| v.to_string(), str::to_string);
             self.log.push(format!("set {name}={text}"));
             let n = self.wins[win].nodes.iter_mut().find(|n| n.id == id).unwrap();
-            if role == "CheckBox" { n.flags = vec![if text == "true" { "on" } else { "off" }]; } else { n.value = Some(text.clone()); }
+            if role == "CheckBox" { n.flags = vec![if text == "true" { "ticked" } else { "not ticked" }]; } else { n.value = Some(text.clone()); }
             self.did(Did::Click(&name))?;
             return Ok(format!("set {role} \"{name}\" to {text}"));
         }
@@ -190,7 +190,7 @@ impl Pc {
                 let after = self.text(app).or_else(|| self.text("front")).unwrap_or_default();
                 let mut out = format!("did: {}\n", said.join("; "));
                 if let Some(n) = args["_note"].as_str() { out.push_str(n); out.push('\n'); }
-                let (new, gone) = (crate::outcome::new_lines(&before, &after), crate::outcome::new_lines(&after, &before));
+                let (new, gone, _) = crate::outcome::changes(&before, &after);
                 for l in &new { out.push_str(&format!("+ {l}\n")); }
                 for l in &gone { out.push_str(&format!("- {l}\n")); }
                 if new.is_empty() && gone.is_empty() { out.push_str("No visible change in the window.\n"); }
@@ -277,7 +277,7 @@ fn cases() -> Vec<Case> {
         }, check: |pc, o, _, _| {
             let l = pc.log.join("\n");
             want(l.contains("page1") && l.contains("= \"Sam Lee\"") && l.contains("\"Size\" = \"Large\""), &format!("page 1 was wrong: {l}"))?;
-            want(l.contains("RadioButton \"Blue\" (on)") && l.contains("CheckBox \"Send me updates\" (on)"), &format!("page 2 was wrong: {l}"))?;
+            want(l.contains("RadioButton \"Blue\" (selected)") && l.contains("CheckBox \"Send me updates\" (ticked)"), &format!("page 2 was wrong: {l}"))?;
             want(pc.wins[0].title == "Order saved" && DONE.contains(&o), o)
         } },
         Case { name: "todo", say: "tick everything off this list", pc: || {
@@ -293,7 +293,7 @@ fn cases() -> Vec<Case> {
             let mut pc = Pc::new(|pc, d| {
                 if let Did::Click("Next page") = d {
                     let old = pc.wins.remove(0);
-                    pc.log.push(format!("left {} with {} ticked", old.title, old.nodes.iter().filter(|n| n.flags.contains(&"on")).count()));
+                    pc.log.push(format!("left {} with {} ticked", old.title, old.nodes.iter().filter(|n| n.flags.contains(&"ticked")).count()));
                     pc.n += 1;
                     page(pc);
                 }

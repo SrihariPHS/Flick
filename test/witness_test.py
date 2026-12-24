@@ -123,7 +123,7 @@ class Alike(unittest.TestCase):
         def on(x,asked):
             l=live.Live('Classroom',HANDIN);l.typed=asked;l.accept(dict(verb='click',on=x,text=''));return l.lines[0]
         for x in ('e4','e4 Hand in'):
-            kind,why=on(x,'hand in my poem draft');self.assertEqual(kind,'bad');self.assertIn('e7',why);self.assertIn('e7 Hand in, Poem draft',why)
+            l=live.Live('Classroom',HANDIN);l.typed='hand in my poem draft';l.accept(dict(verb='click',on=x,text=''));self.assertEqual((l.lines[0],l.doubtful),(('step',dict(click='e4')),{'e4'})) # somebody else looks first
         self.assertEqual(on('e4 Hand in, Rivers essay','hand in my poem draft'),('step',dict(click='e4'))) # it says which it means
         self.assertEqual(on('e4','hand in my rivers essay'),('step',dict(click='e4')));self.assertEqual(on('e4','hand it in'),('step',dict(click='e4')));self.assertEqual(on('e17','finish the poem'),('step',dict(click='e17')))
 class Promises(unittest.TestCase):
@@ -173,6 +173,12 @@ class NothingLost(unittest.TestCase):
     def test_emptying_a_field(self):
         self.assertIn('Phone',self.ends(dict(set='e1',value=''),'ive moved to 4 Elm Road'));self.assertIsNone(self.ends(dict(set='e1',value=''),'take my phone number off'))
         for step in (dict(set='e1',value='0400 000 000'),dict(set='e2',value=''),dict(set='e6',value='')):self.assertIsNone(self.ends(step,'ive moved to 4 Elm Road'))
+    def test_what_commits_them_is_looked_at_even_when_asked_for(self):
+        import foreground
+        ends=lambda label,role='Button':foreground.ending(dict(click='e1'),dict(e1=(role,label)),'book the tuesday one and print it')
+        for l in ('Book','Book this day','Print','Place order','Accept','Register now','Finish'):self.assertEqual(ends(l),l)
+        for l in ('Booking history','Order details','Print preview','Next month','Save','Bookmark this','Callum','Printer'):self.assertIsNone(ends(l),l)
+        self.assertIsNone(ends('Order number','TextField'))
     def test_shutting_the_window_they_are_in(self):
         for step in (dict(click='e4'),dict(key='cmd+w'),dict(menu='File > Close Window')):self.assertTrue(self.ends(step,'make that warning go away'));self.assertIsNone(self.ends(step,'close this'))
         self.assertIsNone(self.ends(dict(click='e5'),'make that warning go away'))

@@ -423,7 +423,8 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
         let shownRole = role == "StaticText" ? "Text" : (["Switch", "SearchField", "Toggle"].contains(subrole) ? subrole : role)
         var label = [text(node[.title]), text(node[.description]), text(node[.placeholder])].first { !$0.isEmpty } ?? ""
         var value = text(node[.value])
-        if value == label { value = "" }
+        // A menu called Colour can be set to Colour, and a field called Name can say Name. Left out, it would read as empty.
+        if value == label && !["PopUpButton", "ComboBox", "TextField", "TextArea"].contains(role) { value = "" }
         if role == "StaticText" && label.isEmpty { label = value; value = "" }
         if role == "Heading" { value = "" }  // its level
         if layoutRoles.contains(role) && label == windowTitle || role == "StaticText" && label == windowTitle { label = "" }

@@ -118,6 +118,22 @@ class Requests(unittest.TestCase):
     def test_ending_something_unasked_is_stopped_without_a_question(self):
         end=self.ask('get the music going',[dict(do=[('click','e4 Stop',''),('done','','Playing.')]),dict(do=[('already','Stop','It is already playing.')])],COMPLETE,controls=self.REMOVES,keep=['Stop'])
         self.assertEqual(self.questions(),[]);self.assertFalse(any(e.get('mutating') for e in self.seen));self.assertEqual(end['outcome'],'observed')
+    # Rows with the same button on each, and every number handed out again once one has gone, as web pages do.
+    ALIKE=CONTROLS.replace('presses=0','rows=["Ferns","Parcel","Post"];base=0;WORD="Delete"').replace("if name=='act':presses+=1","""if name=='act':
+            at=int(m['params']['arguments']['steps'][0]['click'][1:]);rows.pop((at-base)//2);base+=10""").replace(
+        "'# window \"Planner\"\\ne1 Button \"Next\"\\ne2 StaticText \"Page '+' '.join(words[int(c)] for c in str(presses))+'\"'",
+        "'# window \"Planner\"\\n'+'\\n'.join('e%d Heading \"%s\"\\ne%d Button \"%s\"'%(base+2*i,n,base+2*i+1,WORD) for i,n in enumerate(rows))")
+    def test_two_buttons_alike_are_one_question_and_asked_once(self):
+        end=self.ask('throw out the junk',[dict(do=[('click','e1 Delete',''),('click','e3 Delete',''),('done','','Threw out both.')]),dict(do=[('click','e11 Delete, Parcel',''),('done','','Threw out both.')])],COMPLETE,controls=self.ALIKE)
+        self.assertEqual(self.questions(),['Delete “Ferns” and “Parcel” in Planner?']);self.assertEqual(sum(bool(e.get('mutating')) for e in self.seen),2);self.assertEqual(end['outcome'],'verified')
+        self.assertEqual(len(self.vetted[0]),2)
+    def test_a_word_they_used_never_picks_the_button(self):
+        out=self.ALIKE.replace('WORD="Delete"','WORD="Sign out"')
+        # They named Parcel because it is theirs. Somebody who reads the sentence decides, and here agrees with the first choice.
+        self.ask('i only have the parcel and the post, get it off',[dict(do=[('click','e1 Sign out',''),('done','','Signed it out.')])],COMPLETE,controls=out)
+        self.assertEqual(self.questions(),[]);self.assertIn('Ferns',self.vetted[0][0]);self.assertEqual(sum(bool(e.get('mutating')) for e in self.seen),1)
+        self.ask('i only have the parcel and the post, get it off',[dict(do=[('click','e3 Sign out',''),('done','','Signed it out.')]),dict(do=[('click','e1 Sign out, Ferns',''),('done','','Signed it out.')])],COMPLETE,controls=out,keep=['Parcel'])
+        self.assertEqual(sum(bool(e.get('mutating')) for e in self.seen),1);self.assertEqual(len(self.vetted),2)
     def test_sliding_usage_window_is_resumable(self):
         end=self.ask('turn the page',[dict(error="You've hit your 5-hour limit")])
         self.assertTrue(end.get('limit'))

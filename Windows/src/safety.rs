@@ -61,6 +61,17 @@ pub fn ending(label: &str, words: &str) -> bool {
         && !re(&ENDING, r"(?i)\b(?:stop\w*|paus\w*|end\w*|mut(?:e|ed|ing)|silen\w+|quiet\w*|off|disabl\w+|disconnect\w*|sign\w*|log\w*|leav\w+|hang\w*|eject\w*|declin\w+|reject\w*|dismiss\w*|unpair\w*|reset\w*|clear\w*|undo\w*|cancel\w*|clos\w+|quit\w*|shut\w*|kill|kick|empty|again|over|restart\w*|rid|accept\w*|agree\w*|allow\w*|cookies|everything|skip\w*|next)\b").is_match(words)
 }
 
+/// What commits them to something. Asking for one booking says nothing about which button makes it, or whether everything in
+/// front of it is right yet, so these are looked at even when their words name them. The Mac's twin is COMMITS in foreground.py.
+pub fn commitment(role: &str, label: &str) -> bool {
+    static COMMITS: OnceLock<Regex> = OnceLock::new();
+    static ABOUT: OnceLock<Regex> = OnceLock::new();
+    let label = label.trim();
+    matches!(role, "" | "Button" | "SplitButton" | "Hyperlink" | "MenuItem" | "ListItem")
+        && re(&COMMITS, r"(?i)^(?:book|reserve|request|order|place (?:my |the |your )?order|check ?out|print|confirm|apply (?:now|for|to|here|online)|register|enrol|join|sign (?:me )?up|subscribe|schedule|donate|rsvp|accept|agree|approve|call|dial|finish|complete|transfer|renew|upgrade|install|hire|bid|vote)\b").is_match(label)
+        && !re(&ABOUT, r"(?i)\b(?:settings|options|history|help|details|preview|status|book ?mark|cookies)\b|^(?:accept|agree|approve) (?:to )?(?:all|everything)").is_match(label)
+}
+
 /// What has gone in. A form that emptied itself once a button was pressed has been sent, and what it held is what it sent.
 /// That is measured, not guessed, so the same thing is never sent a second time. The Mac's twin is `sent_already` in witness.py.
 #[derive(Default)]
@@ -593,6 +604,13 @@ mod tests {
             ("Accept all", "accept the cookies", false), ("Turn off", "make it louder", true), ("Listen live", "get the radio going", false), ("Endive soup", "add soup", false)] {
             assert_eq!(ending(label, words), want, "{label} for {words}");
         }
+    }
+
+    #[test]
+    fn what_commits_them_is_looked_at_even_when_asked_for() {
+        for l in ["Book", "Book this day", "Print", "Place order", "Accept", "Register now", "Finish"] { assert!(commitment("Button", l), "{l}"); }
+        for l in ["Booking history", "Order details", "Print preview", "Next month", "Save", "Bookmark this", "Callum", "Printer"] { assert!(!commitment("Button", l), "{l}"); }
+        assert!(!commitment("Edit", "Order number"));
     }
 
     #[test]

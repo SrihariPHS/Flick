@@ -139,6 +139,8 @@ def assess(settings,claude,plan,request,result,trace,history=(),before='',change
         events=[]
         if os.path.exists(trace):
             with open(trace) as src:events=[json.loads(line) for line in src]
+        # A last look that failed takes nothing away from the look before it.
+        while len(events)>1 and events[-2]['observation'] and not events[-1]['observation'] and events[-1].get('tool') in ('state','apps','screenshot'):events.pop()
         unsafe=any(e.get('failed') and e.get('tool') not in ('state','apps','screenshot') and (e.get('changed') or not str(e.get('tool')).startswith('use ')) for e in events)
         if unsafe:plan['risk']='uncertain'
         alternative=result.get('alternative','')

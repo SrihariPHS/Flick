@@ -689,13 +689,17 @@ impl Uia {
             if let Some(v) = el.GetCachedPropertyValue(UIA_ToggleToggleStatePropertyId).ok().filter(|_| switch) {
                 if let Ok(n) = i32::try_from(&v) {
                     if matches!(role, "CheckBox" | "Button" | "MenuItem" | "ListItem" | "TreeItem") {
-                        flags.push(if n == 1 { "on" } else if n == 0 { "off" } else { "mixed" });
+                        // “On” says little about a box on a to-do list. A box is ticked or it isn't.
+                        let says = if role == "CheckBox" { ["not ticked", "ticked", "partly ticked"] } else { ["off", "on", "partly on"] };
+                        flags.push(says[n.clamp(0, 2) as usize]);
                     }
                 }
             }
             if let Ok(v) = el.GetCachedPropertyValue(UIA_SelectionItemIsSelectedPropertyId) {
                 if bool::try_from(&v).unwrap_or(false) {
                     flags.push("selected");
+                } else if role == "RadioButton" {
+                    flags.push("not selected");
                 }
             }
             if let Ok(v) = el.GetCachedPropertyValue(UIA_ExpandCollapseExpandCollapseStatePropertyId) {
@@ -1007,8 +1011,15 @@ fn same_name<'a>(names: impl Iterator<Item = &'a str> + Clone, want: &str) -> Op
 /// first when something is to be set, and anything but plain text otherwise.
 fn named<'a>(nodes: &'a [Node], want: &str, setting: bool) -> Option<&'a Node> {
     let rank = |n: &Node| {
-        let fits = if setting { matches!(n.role, "Edit" | "ComboBox" | "Document" | "CheckBox" | "RadioButton" | "Slider" | "Spinner" | "ListItem") } else { n.role != "Text" };
-        (!fits, n.flags.contains(&"disabled"))
+        // A page called Print has a button called Print on it, and it is the button that is meant.
+        let tier = match n.role {
+            r if setting => u8::from(!matches!(r, "Edit" | "ComboBox" | "Document" | "CheckBox" | "RadioButton" | "Slider" | "Spinner" | "ListItem")),
+            "Button" | "SplitButton" | "MenuItem" | "Hyperlink" | "TabItem" | "CheckBox" | "RadioButton" | "ListItem" | "TreeItem" => 0,
+            "Text" => 3,
+            "Document" | "Group" | "Pane" | "Window" | "Heading" | "Header" | "Image" | "TitleBar" => 2,
+            _ => 1,
+        };
+        (tier, n.flags.contains(&"disabled"))
     };
     nodes.iter().filter(|n| n.name.to_lowercase() == want).min_by_key(|n| rank(n)).or_else(|| {
         let pressable: Vec<&Node> = nodes.iter().filter(|n| matches!(n.role, "Button" | "SplitButton" | "MenuItem" | "Hyperlink")).collect();
@@ -1168,8 +1179,8 @@ fn as_text(v: &Value) -> String {
 /// On, off, or neither.
 fn as_switch(v: &Value) -> Option<bool> {
     match as_text(v).trim().to_lowercase().as_str() {
-        "true" | "on" | "yes" | "1" | "checked" => Some(true),
-        "false" | "off" | "no" | "0" | "unchecked" => Some(false),
+        "true" | "on" | "yes" | "1" | "checked" | "ticked" => Some(true),
+        "false" | "off" | "no" | "0" | "unchecked" | "not ticked" => Some(false),
         _ => None,
     }
 }
@@ -1293,7 +1304,16 @@ unsafe fn choose(uia: &Uia, w: &Window, n: &Node, title: &str) -> Option<Result<
             if let Some((name, e)) = hit {
                 let ok = pattern::<IUIAutomationSelectionItemPattern>(e, UIA_SelectionItemPatternId).is_some_and(|p| p.Select().is_ok())
                     || pattern::<IUIAutomationInvokePattern>(e, UIA_InvokePatternId).is_some_and(|p| p.Invoke().is_ok());
-                let _ = list.Collapse();
+                // A list that is still sliding open doesn't hear the first time, and one left open loses its choice to the next click.
+                for _ in 0..8 {
+                    let _ = list.Collapse();
+                    std::thread::sleep(Duration::from_millis(70));
+                    if list.CurrentExpandCollapseState().is_ok_and(|s| s == ExpandCollapseState_Collapsed) { break; }
+                }
+                let holds = pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId).and_then(|p| p.CurrentValue().ok()).map(|v| v.to_string());
+                if let Some(now) = holds.filter(|v| ok && v.trim().to_lowercase() != name.trim().to_lowercase()) {
+                    return Some(Err(format!("chose \"{}\", but \"{}\" shows \"{}\"", clean(name, 60), n.name, clean(&now, 60))));
+                }
                 return Some(if ok { Ok(format!("set ComboBox \"{}\" to {}", n.name, clean(name, 60))) } else { Err(format!("couldn't choose \"{}\"", clean(name, 60))) });
             }
             if names.is_empty() { names = all.into_iter().map(|(s, _)| clean(&s, 40)).collect(); }
@@ -1499,6 +1519,10 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 }
                 let n = &at.find(t, false)?;
                 labels.push((n.role.to_string(), n.name.clone()));
+                // Pressing what an open drop-down is already set to takes the choice away again.
+                if n.role == "ListItem" && n.flags.contains(&"selected") && at.ids.nodes.iter().any(|c| c.role == "ComboBox" && c.flags.contains(&"expanded")) {
+                    return Ok(format!("left {} \"{}\" as it is: it was chosen already", n.role, n.name));
+                }
                 return press_node(n, background);
             }
             if let Some((t, right)) = step.get("double_click").map(|t| (t, false)).or_else(|| step.get("right_click").map(|t| (t, true))) {
@@ -1699,8 +1723,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     match uia.view(&target, "", 450) {
         Ok(v) => {
             whole = v.text.clone();
-            let diff = crate::outcome::new_lines(&before, &v.text);
-            let gone = crate::outcome::new_lines(&v.text, &before);
+            let (diff, gone, moved) = crate::outcome::changes(&before, &v.text);
             let mut shown = 0;
             for l in diff.iter().filter(|l| !l.starts_with("# other windows")) {
                 if shown < 60 {
@@ -1715,7 +1738,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 shown += 1;
             }
             if shown == 0 {
-                out.push_str("No visible change in the window.\n");
+                out.push_str(if moved { "Nothing changed except which part of the window is showing.\n" } else { "No visible change in the window.\n" });
             }
             if let Some(f) = v.text.lines().find(|l| l.starts_with("# focus:")) {
                 out.push_str(f);

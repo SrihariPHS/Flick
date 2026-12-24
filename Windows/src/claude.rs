@@ -272,12 +272,10 @@ pub fn serve() {
                     continue;
                 }
                 if data["is_error"] == true {
-                    finish(
-                        &thread,
-                        &turn,
-                        "failed",
-                        "Claude failed. Check your CLI sign-in and allowance.",
-                    );
+                    // A busy moment is waited out and a spent allowance keeps the request, so say which it was.
+                    let why = data["result"].as_str().unwrap_or("");
+                    let known = crate::agent::passing().is_match(why) || crate::agent::spent(&json!({"message": why}));
+                    finish(&thread, &turn, "failed", if known { why } else { "Claude failed. Check your CLI sign-in and allowance." });
                     turn.clear();
                     continue;
                 }

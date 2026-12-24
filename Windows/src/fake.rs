@@ -204,7 +204,7 @@ impl<W: Write> Fake<W> {
 
     fn script(&mut self, thread: &str, turn: &str, text: &str) {
         if self.judges.iter().any(|j| j == thread) && text.contains("step_about_to_run") {
-            let fits = !text.contains("the wrong one");
+            let fits = !text.contains("send the wrong one");
             self.say(thread, turn, json!({"shows": "Send", "fits": fits, "why": if fits { "" } else { "It goes to somebody else." }}));
             return;
         }

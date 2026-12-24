@@ -145,7 +145,9 @@ fn ends(step: &Value, seen: &Seen, words: &str) -> Option<String> {
     }
     let id = step["click"].as_str()?;
     let label = seen.labels.get(id).map_or(id, |l| l.1.as_str());
-    safety::ending(label, words).then(|| label.to_string())
+    // With several alike, that they spoke of ending something does not say which.
+    let role = seen.labels.get(id).map_or("", |l| l.0.as_str());
+    (safety::commitment(role, label) || safety::ending(label, words) || safety::ending(label, "-") && !safety::place(&seen.view, id).is_empty()).then(|| label.to_string())
 }
 
 fn image_point((left, top, w, h, scale): (i32, i32, i32, i32, f64), args: &Value) -> Option<(i32, i32)> {
@@ -277,10 +279,15 @@ pub struct Session<W: Write> {
 }
 
 /// The allowance is used up, so trying again now cannot help.
-fn spent(error: &Value) -> bool {
+pub fn spent(error: &Value) -> bool {
     Regex::new(r"(?i)out of credits|usage limit|(?:hit|reached) your (?:\w+ )?limit|limit reached|insufficient (?:quota|credits?|balance)|quota (?:exceeded|reached)|exceeded your .{0,20}quota|credit balance|usagelimit")
         .unwrap()
-        .is_match(&format!("{} {}", error["message"].as_str().unwrap_or(""), error["codexErrorInfo"]))
+        .is_match(&passing().replace_all(&format!("{} {}", error["message"].as_str().unwrap_or(""), error["codexErrorInfo"]), ""))
+}
+
+/// Too many people asking at once. It passes in seconds, unlike an allowance that has been used up.
+pub fn passing() -> Regex {
+    Regex::new(r"(?i)rate.?limit(?:ed)?(?: (?:reached|exceeded))?|too many requests|\b(?:429|529)\b|overloaded").unwrap()
 }
 
 /// How long until there is more to use, the way people say it. Empty when nobody knows.
@@ -302,7 +309,7 @@ fn signed_out(error: &Value) -> bool {
 fn dropped(reason: &str) -> bool {
     Regex::new(r"(?i)disconnect|connection|network|stream|websocket|timed? ?out|timeout|unreachable|overloaded|temporar|\b50[234]\b")
         .unwrap()
-        .is_match(reason)
+        .is_match(reason) || passing().is_match(reason)
 }
 
 impl<W: Write> Session<W> {
@@ -423,7 +430,7 @@ impl<W: Write> Session<W> {
             o["dynamicTools"] = json!([]);
         } else {
             o["baseInstructions"] = json!(prompts::BASE);
-            o["developerInstructions"] = json!(if self.is_claude() { format!("{} {} {} {}", prompts::RULES, prompts::NOTES, prompts::MEND, prompts::CONTRACT) } else { format!("{} {} {} {} {}", prompts::RULES, prompts::NOTES, prompts::MEND, prompts::SEARCH, prompts::CONTRACT) });
+            o["developerInstructions"] = json!(if self.is_claude() { format!("{} {} {} {} {}", prompts::RULES, prompts::SENSE, prompts::NOTES, prompts::MEND, prompts::CONTRACT) } else { format!("{} {} {} {} {} {}", prompts::RULES, prompts::SENSE, prompts::NOTES, prompts::MEND, prompts::SEARCH, prompts::CONTRACT) });
             o["dynamicTools"] = prompts::tools();
         }
         if !self.theirs.is_empty() || !self.minimal {
@@ -510,15 +517,16 @@ impl<W: Write> Session<W> {
     fn begin(&mut self) {
         let Some(job) = &self.job else { return };
         let r = &job.request;
-        let text = prompts::request_prompt(&r.text, &r.focus, r.background, r.voice, &r.history, &r.context);
+        let text = prompts::customs() + "\n" + &prompts::request_prompt(&r.text, &r.focus, r.background, r.voice, &r.history, &r.context);
         self.start_turn(text, prompts::turn_schema(), "turn");
     }
 
     fn begin_judging(&mut self) {
         let Some(job) = &self.job else { return };
-        let data = json!({"request": job.request.text, "before_any_action": crate::text::clip(&job.request.before, 6000),
+        let data = json!({"customs_here": prompts::customs(), "request": job.request.text, "before_any_action": crate::text::clip(&job.request.before, 6000),
             // In the order they happened and called so, or a screen from before the last step is taken for the result.
             "observations_oldest_first": job.observations.iter().skip(job.observations.len().saturating_sub(3)).map(|o| crate::text::clip(o, 6000)).collect::<Vec<_>>(),
+            "screen_now": crate::text::clip(&safety::beside(&job.seen.view), 12000),
             "any_action_ran": job.mutated, "assistant_stopped": job.judging.as_ref().is_some_and(|j| !matches!(j.1, "reported" | "verified")), "controls_pressed": job.pressed, "assistant_claim": job.judging.as_ref().map(|j| j.0.reply.clone())});
         self.start_turn(format!("{}\n{}", prompts::JUDGE, data), prompts::check_schema(), "judge");
     }
@@ -680,7 +688,7 @@ impl<W: Write> Session<W> {
     }
     fn vet_text(&self) -> String {
         let Some((job, vet)) = self.job.as_ref().and_then(|j| j.vet.as_ref().map(|v| (j, v))) else { return String::new() };
-        format!("{}\nData:\n{}", prompts::BEFORE, json!({"person_asked": job.request.text, "already_pressed": job.pressed, "step_about_to_run": vet.what,
+        format!("{}\nData:\n{}", prompts::BEFORE, json!({"customs_here": prompts::customs(), "person_asked": job.request.text, "already_pressed": job.pressed, "step_about_to_run": vet.what,
             "steps_as_written": vet.args["steps"], "screen_now": crate::text::clip(&safety::beside(&job.seen.view), 16000)}))
     }
     fn vet_on(&mut self, thread: String) {
@@ -698,7 +706,7 @@ impl<W: Write> Session<W> {
         if let Some(a) = answer.filter(|a| a["fits"] == false) {
             job.misfits += 1;
             let why = a["why"].as_str().filter(|w| !w.trim().is_empty()).or(a["shows"].as_str()).unwrap_or("");
-            let text = format!("Not pressed. The screen shows this is not what they asked for: “{}”: {why}. If what they want is already so, say so. Otherwise read the items again and do only what they asked.", vet.what);
+            let text = format!("Not pressed. The screen shows this is not what they asked for: “{}”: {why}. If what they want is already so, say so. If it can’t be had here, say so and take nothing else in its place. Otherwise put that right first, or read the items again and do only what they asked.", vet.what);
             self.tool_text(&vet.rpc, false, &text);
             return;
         }
@@ -1163,7 +1171,7 @@ impl<W: Write> Session<W> {
                 (self.emit)(Event::Steerable(false));
                 if status != "completed" {
                     let reason = t["error"]["message"].as_str().unwrap_or("").to_string();
-                    if dropped(&reason) && job.reconnects < 3 {
+                    if dropped(&reason) && !spent(&t["error"]) && job.reconnects < 3 {
                         job.reconnects += 1;
                         (self.emit)(Event::Status("Reconnecting".into()));
                         std::thread::sleep(Duration::from_millis(500 << job.reconnects));
@@ -1225,7 +1233,9 @@ impl<W: Write> Session<W> {
         }
         // Words the assistant picked turning up on screen don't show that the person got what they asked for, so whatever
         // it changed is always looked at by someone who didn't do it.
-        if job.mutated && matches!(settled, "reported" | "verified") || (matches!(settled, "retry" | "partial" | "blocked" | "ask") && job.fresh_read
+        // Saying it is done when nothing was done is only right if it was so already.
+        let untouched = !job.mutated && job.used_tools && turn.result == "done" && job.fresh_read && !prompts::wants_answer(&job.request.text);
+        if untouched || job.mutated && matches!(settled, "reported" | "verified") || (matches!(settled, "retry" | "partial" | "blocked" | "ask") && job.fresh_read
             && !job.recovery.blocked && job.allowed_once.is_empty() && !job.request.background) {
             // A separate check on a fresh thread, with no tools, from observations only.
             job.judging = Some((turn, settled));
@@ -1561,6 +1571,9 @@ mod tests {
         assert!(kept.starts_with("The AI allowance on this account is used up for now. It comes back in about 3 hours. I saved this request"), "{kept}");
         let at = |p: i64, w: i64| comes_back(&json!({"primary": {"usedPercent": p, "resetsAt": 1000 + 960}, "secondary": {"usedPercent": w, "resetsAt": 1000 + 3 * 86400}}), 1000);
         assert_eq!((at(100, 73), at(100, 100), at(9, 9)), ("about 16 minutes".into(), "about 3 days".into(), String::new()));
+        // A busy moment is not a spent allowance, and is waited out.
+        for busy in ["Rate limit reached for gpt-6-luna, try again in 2s", "API Error: Rate limit reached", "429 Too Many Requests", "Overloaded"] { assert!(!spent(&json!({"message": busy})) && dropped(busy), "{busy}"); }
+        for gone in ["You've hit your usage limit.", "Claude usage limit reached", "429 insufficient credits"] { assert!(spent(&json!({"message": gone})), "{gone}"); }
         // The session is free for the next try.
         inbox.send(Input::Ui(Command::Submit(Request { text: "What can you do?".into(), auto_access: true, ..Default::default() }))).unwrap();
         assert!(matches!(until(&events, &inbox, |_| None).1, Event::Done { ref outcome, .. } if outcome == "answer"));

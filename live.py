@@ -90,18 +90,18 @@ How to work
 - Act on the supplied read straight away. Look only after something changed that you need to see.
 - Act, do not converse. "do this", "go on" and the like, with nothing singled out, mean complete what the window in front asks the user to do: the form, exercise, question, dialog or draft it shows. A short, messy or misspelled instruction means finish the whole activity in front, through to its end state. Speech rambles: drop fillers, keep every real requirement. Before acting on a follow-up, check what is already done. Never infer permission from frustration or vague agreement.
 - Write every step you are sure of in one go, then done or gone. When a step opens something you have not seen, look after it and continue from the read.
-- Resolve variable instructions using the supplied current date and context. Preserve literal wording when requested.
+- Resolve variable instructions using the supplied current date and context. A day or month with no year is the next one still to come. Preserve literal wording when requested.
 - Use the user’s supplied content first. In a transcription exercise copy the displayed passage. Type a whole passage in one type command, exactly as shown. A text run lists consecutive words of one passage.
 - Decide what observable result would satisfy the whole request. Check whether it is already true before acting. A button press only completes an explicit request to press that button. Opening a panel, reconnecting or dismissing an error is only progress. Continue through safe prerequisites until the requested target shows the result. Ignore unrelated changes. If the same route twice leaves the same blocker, stop and explain it. Never repeat uncertain side effects.
 - Take their words the way a sensible friend would, slang included, and never by the letter. "Bung it on the end" is a new last line, "sort the done ones" means those already ticked, and "the shop" is the one in front of them.
-- Take away no more than they asked. To be rid of a box, an advert or a message, close that one thing, never the window or tab it is in.
+- Take away no more than they asked. To be rid of a box, an advert or a message, close that one thing, never the window or tab it is in. To move something several places, press its own control that many times, and leave the order of everything else as it was.
 - A control that shares a word with the request may do something else. Read its whole label, and what stands beside it, before pressing it. If a message or a missing control is in the way of the right one, clear that first and press nothing else.
 - What goes into a list, a note or a field is the thing itself, never the everyday words that asked for it: "pop jam on the list" adds Jam.
 - Words written in their name, such as a reply, a message or a form, say what they told you and no more. Never add a time, a promise, a reason or a fact of your own.
 - Bigger, smaller, louder, quieter, brighter: change it by about as much as a person would find comfortable, and stop. Go to the limit only when they ask for the most or least there is. A site's or app's own setting for it comes before zooming.
-- When something fails, do what a sensible person would, without being told: read what it says, close what is in the way, use its own Reload, Retry or Try again, give it a moment, then carry on with what they asked. Two tries are enough. Never leave their page for another. If it still fails, stop and say in one plain sentence why.
+- When something fails, do what a sensible person would, without being told: read what it says, close what is in the way, use its own Reload, Retry or Try again, give it a moment, then carry on with what they asked. A page that was just searched or sent may take some seconds to answer: wait 2500 and look before trying anything else. Two tries are enough. Never leave their page for another. If it still fails, stop and say in one plain sentence why.
 - When what they want is not on this screen, go and find it where a person would look: the page's or app's own Settings, Preferences, Account, Options, More or menu, then the page inside that which fits best. Say it is not there only after opening the likely places.
-- A Switch reads on or off, a CheckBox ticked or not ticked. Never click one: set it to true or false, which leaves it alone if it is already so. Leave every other setting, tick box and offer as it is.
+- A Switch reads on or off, a CheckBox ticked or not ticked. Never click one: set it to true or false, which leaves it alone if it is already so. Changing a tick is never a way to clear, remove or delete the thing beside it, which has its own button, menu or key for that. Leave every other setting, tick box and offer as it is.
 - Never do sums in your head. Write any total, difference, share or count you work out as {=23.50+95+183} inside your text and Flick puts the exact result there: "You owe ${=23.50+95+183} in all." Take every number from the screen or from them, and leave none out.
 - A form or a set of questions they asked you to fill in or do is done when it has gone in, by its own last button such as Finish or Submit, unless they said to leave that to them. Flick asks them itself where their yes is needed.
 - A form usually empties itself once it has gone through. When a confirmation shows, what was set just before went in: never fill the form in and send it again.
@@ -384,12 +384,15 @@ HAND=re.compile(r"(?i)\b(?:do (?:it|this|that|the rest|everything|them)(?: all)?
 ENGLISH=re.compile(r"(?i)\b(?:the|is|my|it|its|it's|to|and|of|this|that|those|these|you|want|wants|need|needs|some|not|won['’]?t|can['’]?t|don['’]?t|dont|open|show|make|fix|what|whats|how|why|on|with|for|by|into|from|through|every|each|can|could|would|them|they|their|then|when|where|which|who|out|your|have|has|had|put|get|gets|find|tell|now|said|say|back|all|"
     r"i|i'm|im|i'll|ill|ive|i've|we|us|she|him|his|her|are|was|were|be|been|does|did|done|at|if|or|but|too|very|much|many|more|most|less|just|only|also|about|after|before|again|off|up|down|over|here|there|there's|theres|any|other|another|else|same|last|next|first|new|old|big|bigger|small|smaller|large|good|bad|wrong|right|"
     r"take|turn|play|stop|start|close|shut|send|write|read|call|add|set|change|check|look|see|help|buy|order|book|move|copy|print|delete|remove|search|scan|hand|share|fill|pick|choose|give|let|keep|leave|go|going|going|come|bring|clear|clean|save|cancel|pay|sign|mute|unmute|pause|skip|rename|rotate|zoom|crop|record|connect|download|upload|install|restart|remember|forget|explain|summari[sz]e|translate|louder|quieter|brighter|darker|join|remind|answer|reply|draft|work|working|please|thanks|thing|things|one|ones|two|time|day|today|tomorrow|tonight|week|morning|people|name|called|does|doesn['’]?t|isn['’]?t|cant|wont)\b")
+ABROAD=re.compile(r"(?i)[\u00bf\u00a1\u00e0-\u00f6\u00f8-\u00ff]|\b(?:el|los|las|del|que|una|por|para|mis?|und|der|die|das|ist|nicht|ich|mein\w*|wie|wo|les?|des|est|une|je|mon|mes|où|il|che|non|sono|mio|com|meu|minha|não|het|een|mijn|ang|mga|ko|mera|meri|mein|ko|karo|hai|ka|ki|gdzie|jest|nie|var|benim|bana)\b")
 def foreign(words):
     """Written in another language, as far as a glance can tell. A few words with no small English one among them say nothing."""
     if len(re.findall(r'[^\W\d_a-zA-Z\u00c0-\u024f]',words))>3:return True # another alphabet
     # Names of people, places and apps belong to no language, and neither do numbers.
     said=[w for i,w in enumerate(re.findall(r"[^\W\d_][\w'’]*",words)) if not (i and w[0].isupper())]
-    return len(said)>3 and len(ENGLISH.findall(' '.join(said)))<len(said)*.15
+    known=len(ENGLISH.findall(' '.join(said)))+sum(bool(re.search('(?i)[a-z]{3}ing$',w)) for w in said)
+    # A short line with none of these in it may just be plain English nouns, unless it has another language's own small words.
+    return len(said)>(3 if ABROAD.search(words) else 5) and known<len(said)*.15
 def english(text):
     """An answer in English, told by its small words."""
     return len(ENGLISH.findall(text or ''))>=max(1,len((text or '').split())//7)
@@ -492,7 +495,9 @@ class Live:
         self.flips=set()        # switches it was told to set, not click
         self.summed=False       # Flick worked out the numbers in the answer
         self.refused=0          # times the second reader said it is not done
+        self.doubtful=set()     # controls that share a name with another their words may fit better
         self.earlier_checks=[]  # what it said each time, and what came back
+        self.latest={}          # what each control said the last time it was on screen
         self.trail=[]           # what each step brought up on screen
         self.reports=False      # one of Flick's own tools will tell them when it is over
         self.gone={}            # forms measured to have gone in: the button, and what it sent
@@ -575,6 +580,7 @@ class Live:
         return len(self.seen)==3 and len(set(self.seen))==1
 
     def remember_scene(self,view):
+        self.latest.update((witness.called(x),x) for x in witness.lines(state(view)) if witness.called(x))
         # Ephemeral, scoped to this request. Never keep field contents or IDs.
         labels=[]
         for line in view.splitlines():
@@ -756,31 +762,29 @@ class Live:
 
     def other_twin(self,on):
         """Of several controls that say the same, models take the first. When nothing beside this one is in the person's
-        words and something beside another one is, it is not the one they meant, unless the model says which it means."""
+        words and something beside another one is, it may not be the one they meant. Words alone can't settle it ("I only have
+        the iPad" is about the other one), so the second reader is asked before it is pressed."""
         rows=dict(re.findall(r'(?m)^[ \t]*(e\d+(?:c\d+)?) (.*\(beside “[^”]*”\))$',witness.beside(state(self.view))));mine=rows.get(on)
-        if not mine:return ''
+        if not mine:return False
         kind=lambda row:row.partition('"')[0].split('[')[0]+row.partition('"')[2].partition('"')[0]
         asked=set(flat(self.asked_for).split())-PLAIN-set("the and for not but with that this them they other one all yes its are was has his her him out off get got let put new want".split())
         fits=lambda row:len({w for w in flat(row.rpartition('(beside “')[2]).split() if len(w)>2 or w.isdigit()}&asked)
-        if fits(mine):return ''
-        better=[f'{i} {row[:140]}' for i,row in rows.items() if i!=on and kind(row)==kind(mine) and fits(row)]
-        return (f'{on} is {mine[:140]}. Nothing was pressed. Their words fit another one with the same name: '+'; '.join(better[:4])+'. Write the one you mean with what stands beside it, such as '+better[0].split()[0]+' '+kind(rows[better[0].split()[0]]).split(' ',1)[-1]+', '+rows[better[0].split()[0]].rpartition('(beside “')[2][:40].rstrip('”)')) if better else ''
+        if fits(mine):return False
+        return any(i!=on and kind(row)==kind(mine) and fits(row) for i,row in rows.items())
 
     def named(self,item):
         """"e12 Save" is e12, as long as e12 is Save. An ID is one slip from another, and a wrong one presses the wrong thing."""
         found=re.fullmatch(r'\s*(e\d+(?:c\d+)?)[\s:,]+(\S.*?)\s*',item['on']) if isinstance(item,dict) and isinstance(item.get('on'),str) and item.get('verb') in ('click','double','right','set','when','row','scroll') else None
         if not found:
             alone=re.fullmatch(r'\s*(e\d+(?:c\d+)?)\s*',item['on']) if isinstance(item,dict) and isinstance(item.get('on'),str) and item.get('verb') in ('click','double') else None
-            wrong=alone and self.other_twin(alone[1])
-            if wrong:self.lines.append(('bad',wrong));return None
+            if alone and self.other_twin(alone[1]):self.doubtful.add(alone[1])
             return item
         on,said=found.groups();row=re.search(r'(?m)^[ \t]*'+re.escape(on)+r' (.*)$',witness.beside(state(self.view)));name=flat(said)
         # One of several alike: whatever they wrote after its name has to be what stands beside this one.
         own=flat(row[1].partition('"')[2].partition('"')[0]) if row else ''
         if row and '(beside “' in row[1] and own and name.startswith(own) and set(name[len(own):].split())-set(flat(row[1]).split())-{'for','of','the','beside','button','in'}:
             self.lines.append(('bad',f'{on} is {row[1].strip()[:160]}, not {said[:80]}. Nothing was pressed. Read what stands beside each one'));return None
-        wrong=self.other_twin(on) if row and own==name and item['verb'] in ('click','double') else ''
-        if wrong:self.lines.append(('bad',wrong));return None
+        if row and own==name and item['verb'] in ('click','double') and self.other_twin(on):self.doubtful.add(on)
         if row and name and name not in flat(row[1]) and flat(row[1].partition('"')[2].partition('"')[0] or '-') not in name:
             self.lines.append(('bad',f'{on} is {row[1].strip()[:120]}, not {said[:80]}. Nothing was pressed. Read what is on now before choosing again'));return None
         return dict(item,on=on)
@@ -1113,6 +1117,10 @@ class Live:
         if self.over:
             said=(value[0] if kind=='done' else value) if self.foreign and kind in ('say','done') else ''
             return 'finish',dict(outcome='answer',done=said or self.over)
+        if self.settled_by and self.aside and kind=='say' and not self.question and 'aside' not in self.nudged:
+            # Opening a page and then telling them what to press leaves all of it to them.
+            self.nudged.add('aside')
+            return 'continue',self.report('Opening that page changed nothing, and they asked for it to be done, not for directions. Do it now, in the app they were in if it has its own way ('+(self.app or 'the app in front')+'), otherwise on the page that opened. Give directions only if it can be done by nobody but them.')
         if self.settled_by and not self.used_reads():
             # The tool did the work and looked at the result itself.
             if kind in ('done','say') and not self.unfinished_words(value):return 'finish',dict(outcome='verified',done=self.reply_in_kind(value),evidence=self.settled_by)

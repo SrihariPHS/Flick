@@ -32,6 +32,17 @@ pub fn new_lines<'a>(before: &str, after: &'a str) -> Vec<&'a str> {
     after.lines().filter(|l| !old.contains(strip_id(l))).collect()
 }
 
+/// What appeared and what went. A thing that only came into or went out of sight did neither: a list that shuffles up
+/// after something is deleted must not read as though the things below it were deleted as well.
+pub fn changes<'a>(before: &'a str, after: &'a str) -> (Vec<&'a str>, Vec<&'a str>, bool) {
+    let (mut new, mut gone) = (new_lines(before, after), new_lines(after, before));
+    let bare = |l: &str| strip_id(l).replace("(off-screen)", "").replace("off-screen, ", "").trim_end().to_string();
+    let was = new.len();
+    new.retain(|n| match gone.iter().position(|g| bare(g) == bare(n)) { Some(i) => { gone.remove(i); false } None => true });
+    let moved = new.len() < was;
+    (new, gone, moved)
+}
+
 /// Element ids change between reads, so lines are compared without them.
 fn strip_id(line: &str) -> &str {
     let t = line.trim_start_matches(['+', '-', ' ']);
@@ -246,6 +257,15 @@ mod tests {
             assert!(!quote_proves("Saved", "", &["e1 Text Saved".into(), last.into()]), "{last}");
         }
         assert!(quote_proves("Saved", "", &["did: clicked Save\n+ e9 Text Saved".into()]));
+    }
+
+    #[test]
+    fn a_list_that_shuffles_up_has_lost_only_what_was_deleted() {
+        let before = "e1 Text \"Parcel Fee\"\ne2 Button \"Delete\"\ne3 Text \"Priya\" (off-screen)\ne4 Text \"1 deleted\" (off-screen)";
+        let after = "e9 Text \"Priya\"\ne8 Button \"Delete\"\ne7 Text \"2 deleted\" (off-screen)";
+        assert_eq!(changes(before, after), (vec!["e7 Text \"2 deleted\" (off-screen)"], vec!["e1 Text \"Parcel Fee\"", "e4 Text \"1 deleted\" (off-screen)"], true));
+        assert_eq!(changes("e1 Text \"A\" (off-screen, disabled)", "e1 Text \"A\" (disabled)"), (vec![], vec![], true));
+        assert_eq!(changes("e1 CheckBox \"Milk\" (not ticked)", "e1 CheckBox \"Milk\" (ticked)").0.len(), 1);
     }
 
     #[test]

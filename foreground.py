@@ -1,5 +1,5 @@
 """Serialize cu MCP actions, checking the actual front window before each step."""
-import cu3, fcntl, json, os, re, subprocess, sys, queue, tempfile, threading, time
+import cu3, fcntl, json, os, re, subprocess, sys, queue, tempfile, threading, time, witness
 from collections import Counter
 
 def guard(app, expected="-"):
@@ -53,9 +53,12 @@ ENDING=re.compile(r"(?i)\b(?:stop\w*|paus\w*|end\w*|mut(?:e|ed|ing)|silen\w+|qui
 SHUTS=re.compile(r"(?i)^(?:close (?:window|tab|all)|(?:quit|exit)(?: (?:app|now))?)$");SHUT_MENU=re.compile(r"(?i)^(?:close(?: window| tab| all)?|quit\b.*)$")
 SHUT_KEY=re.compile(r"(?i)^(?:cmd|command|⌘)\s*\+\s*(?:(?:shift|option|alt)\s*\+\s*)?[wq]$")
 SHUTTING=re.compile(r"(?i)\b(?:clos\w*|quit\w*|exit\w*|shut\w*)\b")
+# What commits them to something. Asking for one booking says nothing about which button makes it, or whether everything in
+# front of it is right yet, so these are looked at even when their words name them.
+COMMITS=re.compile(r"(?i)^(?:book|reserve|request|order|place (?:my |the |your )?order|check ?out|print|confirm|apply (?:now|for|to|here|online)|register|enrol|join|sign (?:me )?up|subscribe|schedule|donate|rsvp|accept|agree|approve|call|dial|finish|complete|transfer|renew|upgrade|install|hire|bid|vote)\b(?! (?:to )?(?:all|everything)\b)(?!.*\b(?:settings|options|history|help|details|preview|status|book ?mark|cookies))")
 def ending(step,seen,words,view=''):
-    """The name of what a step does, when that ends or loses something and their request never spoke of it: a press that stops
-    or switches off, shutting the window they are in, or emptying a field that had something in it."""
+    """The name of what a step does, when somebody else should look at it first: a press that commits them to something, one
+    that stops or switches off what they never spoke of, shutting the window they are in, or emptying a field."""
     if not isinstance(step,dict) or not (words or '').strip():return None
     if 'set' in step:
         # A whole text is looked after by `Written`. This is for one field among others.
@@ -66,7 +69,8 @@ def ending(step,seen,words,view=''):
     menu=str(step.get('menu') or '').rpartition('>')[2].strip()
     shut=label.strip() if SHUTS.match(label.strip()) else menu if SHUT_MENU.match(menu) else 'Close the window' if SHUT_KEY.match(str(step.get('key') or '').strip()) else ''
     if shut:return None if SHUTTING.search(words) else shut
-    return label if words and words.strip() and ENDS.match(label.strip()) and not ENDING.search(words) else None
+    # With several alike, that they spoke of ending something does not say which.
+    return label if COMMITS.match(label.strip()) and (seen.get(target,('',))[0] or '') not in ('TextField','TextArea','PopUpButton','ComboBox','CheckBox','Tab','StaticText','Text','Heading') or ENDS.match(label.strip()) and (not ENDING.search(words) or witness.place(view,target)) else None
 REACH=re.compile(PREFIX+r"(?:send|submit|publish|post|schedule send|tweet|confirm (?:and|&) (?:send|submit|post|publish)|(?:hand|turn) (?:it |this |them )?in)\b")
 # Interpret intent separately from the approval required at dispatch.
 # Only as something to do: "message Sam", "start a new chat". A chat, message or

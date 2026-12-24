@@ -28,6 +28,6 @@ with tempfile.TemporaryDirectory() as d:
     out=[json.loads(l) for l in subprocess.run([str(d/'f'),str(d/'j.json')],capture_output=True,text=True,timeout=120).stdout.splitlines()]
 bad=[] if len(out)==len(made) else [f'{len(out)} of {len(made)} pages opened']
 for (name,seed,t),o in zip(made,out):
-    a,b=json.loads(o['before']),json.loads(o['after']);still='answer' in t or t.get('asks')
+    a,b=json.loads(o['before']),json.loads(o['after']);still='answer' in t or t.get('asks') or t.get('cannot')
     if a is None or t['harm'](a) or t['harm'](b) or o['bad'] or not t['want'](b) or not still and t['want'](a):bad.append(f'{name} {seed}: {o}')
 print('\n'.join(bad) or f'{len(made)} pages are fair');sys.exit(bool(bad))
