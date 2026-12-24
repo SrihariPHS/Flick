@@ -89,6 +89,11 @@ def told(step,view):
         if key in step:return word+' '+name(step[key])
     return ', '.join(f'{k} {str(v)[:120]}' for k,v in step.items())
 
+# What only gets a box out of the way. It never sends what is in the form behind it.
+DISMISSES=re.compile(r'(?i)^Button "(?:no,? ?thanks?(?: you)?|not (?:now|today)|maybe later|later|skip|close|dismiss|cancel|got it|hide|[×✕x]|only (?:what|the)\b.*|necessary\b.*|reject\b.*|decline\b.*|accept(?: all)?(?: cookies)?|allow all)"')
+def standing(view,name):
+    """What a control says now, or None when it isn't there."""
+    return next(((l[len(name):].partition(' = ')[2].partition(' *')[0].strip().strip('"')) for l in view if l.startswith(name)),None)
 def held_since(steps):
     """What fields were given since a button was last pressed, and the first button pressed after that."""
     held={};button='';sent={};pressed=False
@@ -98,14 +103,14 @@ def held_since(steps):
             if pressed:held={}
             held[m[1]]=m[2].replace('\\"','"');pressed=False
         # Only the first press after the last value was set can have sent it. What came later closed a box or moved on.
-        elif str(s).startswith('pressed Button') and held and not pressed:button=str(s)[8:];sent=dict(held);pressed=True
+        elif str(s).startswith('pressed Button') and held and not pressed and not DISMISSES.match(str(s)[8:]):button=str(s)[8:];sent=dict(held);pressed=True
     return held,button,sent,pressed
 def sent_form(steps,before,now):
     """(button, values) when fields held what was put in them and went back to how they started once a button was pressed.
     That is a form that has gone through, measured rather than guessed, and what it held is what it sent."""
     _,button,sent,_=held_since(steps)
     if not sent:return None
-    value=lambda view,name:next(((l[len(name):].partition(' = ')[2].partition(' *')[0].strip().strip('"')) for l in view if l.startswith(name)),None)
+    value=standing
     reset={n:v for n,v in sent.items() if value(now,n) is not None and value(now,n)!=v and value(now,n)==value(before,n)}
     return None if not reset or any(value(now,n)==v for n,v in sent.items()) else (button,sent)
 def went_in(steps,before,now):

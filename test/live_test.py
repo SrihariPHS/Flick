@@ -158,6 +158,28 @@ class ChoiceTests(unittest.TestCase):
         verdict,data=l.judge();self.assertEqual(verdict,'continue');self.assertIn('“Walking”',data['note'])
         l.begin();l.feed('{"do":[{"verb":"say","on":"","text":"Walking takes 9 minutes."}]}');l.finish();self.assertEqual(l.judge()[0],'finish')
 
+class FormTests(unittest.TestCase):
+    VIEW='# window "Cards"\ne1 TextField "To"\ne2 PopUpButton "Greeting" = "Thank you"\ne3 Button "No thanks"\ne4 Button "Make card"\ne5 CheckBox "Offers" = "1"'
+    def lane(self):
+        l=live.Live('Cards',self.VIEW,False,False);l.typed='make Joan a birthday card';l.begin();return l
+    def test_setting_a_button_presses_it(self):
+        l=self.lane();l.feed('{"do":[{"verb":"set","on":"e5","text":"false"},{"verb":"set","on":"e4","text":""},{"verb":"look","on":"","text":""}]}');l.finish()
+        steps=[]
+        while (c:=l.next()):steps+=c[1]['steps'];l.record(*c,True,self.VIEW)
+        self.assertEqual(steps,[dict(set='e5',value=False) if steps[0]['value'] is False else dict(set='e5',value='false'),dict(click='e4')])
+    def test_a_form_emptied_by_closing_a_box_is_not_sent(self):
+        l=self.lane();l.feed('{"do":[{"verb":"set","on":"e2","text":"Happy birthday"},{"verb":"click","on":"e3","text":""},{"verb":"click","on":"e4","text":""},{"verb":"look","on":"","text":""}]}');l.finish()
+        ran=[]
+        while (c:=l.next()):
+            ran+=c[1]['steps'];l.record(*c,True,self.VIEW if any('click' in s for s in c[1]['steps']) else self.VIEW.replace('Thank you','Happy birthday'))
+        self.assertNotIn(dict(click='e4'),ran);self.assertIn('no longer says “Happy birthday”',l.halt)
+        kept=self.VIEW.replace('Thank you','Happy birthday');l=self.lane();l.feed('{"do":[{"verb":"set","on":"e2","text":"Happy birthday"},{"verb":"click","on":"e3","text":""},{"verb":"click","on":"e4","text":""},{"verb":"look","on":"","text":""}]}');l.finish();ran=[]
+        while (c:=l.next()):ran+=c[1]['steps'];l.record(*c,True,kept)
+        self.assertIn(dict(click='e4'),ran)
+    def test_only_the_go_ahead_is_not_asked_for_in_words(self):
+        for words,again in (('Removing these deletes the tasks. Should I delete both?',True),('Which Joan should I remove, Joan Rao or Joan Lund?',False)):
+            l=self.lane();l.feed(json.dumps(dict(do=[dict(verb='ask',on='',text=words)])));l.finish();self.assertEqual('Do not ask that in words' in str(l.judge()[1]),again)
+
 class MarkTests(unittest.TestCase):
     """Notes drawn over the screen."""
     def lane(self,words='what does this do'):
