@@ -48,6 +48,15 @@ pub fn message(text: &str) {
     }
 }
 
+/// A question that something else led to, such as Connect in Nook, opened behind it and only flashed on the taskbar.
+unsafe extern "system" fn on_top(h: HWND, what: TASKDIALOG_NOTIFICATIONS, _: WPARAM, _: LPARAM, _: isize) -> windows::core::HRESULT {
+    if what == TDN_CREATED {
+        unsafe { let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE); }
+        crate::desktop::bring(h);
+    }
+    S_OK
+}
+
 /// A task dialog with two named buttons. True for the first.
 pub fn ask(title: &str, body: &str, yes: &str, no: &str) -> bool {
     ask_with(title, body, yes, no, None).0
@@ -66,6 +75,7 @@ pub fn ask_with(title: &str, body: &str, yes: &str, no: &str, check: Option<&str
         cButtons: 2,
         pButtons: buttons.as_ptr(),
         nDefaultButton: 100,
+        pfCallback: Some(on_top),
         pszVerificationText: c.as_ref().map(|c| pcw(c)).unwrap_or(PCWSTR::null()),
         ..Default::default()
     };

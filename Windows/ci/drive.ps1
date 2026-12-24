@@ -196,6 +196,16 @@ $want = 'Hello from Flick: "100% (caf' + [char]0xE9 + ')" ' + [char]0x2713 + ' '
 $typed = Notepad-Text
 $results.Add("INFO Notepad holds: $typed")
 Check ($typed.Trim() -ceq $want) 'every character typed into Notepad is the right one'
+# Several lines, typed the moment everything was selected. Return used to arrive with Ctrl still down, and the lines ran together.
+Composer
+[In]::Type('typing fixture')
+Mark
+[In]::Chord([uint16[]]@(0x0D))
+$whole = LogHas 'task finished:' 60
+$typing = Get-Content (Join-Path $env:TEMP 'flick-typing.log') -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+$right = ([regex]::Matches("$typing", '== ok=true')).Count
+if ($right -ne 8) { $results.Add("INFO typing: $typing") }
+Check ($whole -and $right -eq 8) "lists typed over each other keep every line ($right of 8)"
 Kill-Notepad
 
 # ------------------------------------------------------------------ Send waits, Deny stops it

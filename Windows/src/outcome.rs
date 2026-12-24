@@ -53,6 +53,9 @@ fn digits_only_change(line: &str, before: &str) -> bool {
 
 static NEGATION: &[&str] = &["not ", "n't ", "failed", "error", "unable", "couldn", "cannot", "can't", "denied", "invalid"];
 
+/// For comparing: a line end can be quoted as ⏎, as a line break or as a space.
+fn flat(s: &str) -> String { s.replace('⏎', " ").split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase() }
+
 /// The Mac's rule: a result whose wording was already on screen counts only when it sits on
 /// a line that is new since the request began. A failure message or a negation containing
 /// the same words, a line where only numbers changed, and unrelated new lines never count.
@@ -61,11 +64,11 @@ pub fn quote_proves(quote: &str, before: &str, observations: &[String]) -> bool 
     if q.chars().count() < 3 {
         return false;
     }
-    let ql = q.to_lowercase();
+    let ql = flat(q);
     let negated_quote = NEGATION.iter().any(|n| ql.contains(n));
     for obs in observations.iter().rev() {
         for line in new_lines(before, obs) {
-            let l = line.to_lowercase();
+            let l = flat(line);
             if !l.contains(&ql) {
                 continue;
             }
@@ -158,7 +161,7 @@ pub fn settle(turn: &Turn, mutated: bool, used_tools: bool, before: &str, observ
             if mutated {
                 if proved { "verified" } else { "reported" }
             } else if used_tools {
-                if proved || observations.iter().any(|o| !turn.quote.is_empty() && o.contains(turn.quote.trim())) { "observed" } else { "answer" }
+                if proved || observations.iter().any(|o| !turn.quote.is_empty() && flat(o).contains(&flat(turn.quote.trim()))) { "observed" } else { "answer" }
             } else {
                 "answer"
             }
@@ -208,6 +211,8 @@ mod tests {
         let before = "e1 Edit \"Text editor\" = \"\"\ne2 Text \"Status: Not complete\"";
         let after = vec!["e7 Edit \"Text editor\" = \"Hello from Flick\"\ne8 Text \"Status: Not complete\"".to_string()];
         assert!(quote_proves("Hello from Flick", before, &after));
+        let list = vec!["e7 Edit \"Text editor\" = \"To buy⏎- Milk⏎- Eggs\"".to_string()];
+        for q in ["To buy⏎- Milk", "To buy\n- Milk\n- Eggs", "- Milk - Eggs"] { assert!(quote_proves(q, before, &list), "{q}"); }
         // Already on screen before the request: proves nothing.
         assert!(!quote_proves("Not complete", before, &after));
     }

@@ -288,16 +288,74 @@ fn started(pid: u32) {
     }
 }
 
-/// The standard text box with the keyboard, if that is where the caret is.
-fn text_box() -> Option<HWND> {
+fn class_of(h: HWND) -> String {
+    let mut class = [0u16; 64];
+    let n = unsafe { GetClassNameW(h, &mut class) };
+    String::from_utf16_lossy(&class[..n.max(0) as usize]).to_lowercase()
+}
+
+/// The control with the keyboard, and its class.
+fn focused() -> Option<(HWND, String)> {
+    let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    unsafe { GetGUIThreadInfo(0, &mut info) }.ok()?;
+    Some((info.hwndFocus, class_of(info.hwndFocus)))
+}
+
+/// Whether this window has a document of the kind the new Notepad uses.
+fn has_page(window: HWND) -> bool {
+    unsafe extern "system" fn look(h: HWND, found: LPARAM) -> windows::core::BOOL {
+        let yes = class_of(h).starts_with("richedit");
+        if yes { unsafe { *(found.0 as *mut bool) = true }; }
+        (!yes).into()
+    }
+    let mut found = false;
+    let _ = unsafe { EnumChildWindows(Some(window), Some(look), LPARAM(&mut found as *mut bool as isize)) };
+    found
+}
+
+/// What a XAML window's class is. It looks up which character a key event carries only when it gets to it.
+const XAML: &str = "inputsitewindowclass";
+
+/// The standard text box with the keyboard, if that is where the caret is, and the class of what has it.
+fn text_box() -> (Option<HWND>, String) {
+    // A new tab in Notepad has the keyboard on its frame first and on the page a moment later.
+    let end = Instant::now() + Duration::from_millis(1500);
+    let (h, class) = loop {
+        let Some((h, class)) = focused() else { return (None, String::new()) };
+        if class != XAML || Instant::now() > end || !has_page(unsafe { GetForegroundWindow() }) { break (h, class) }
+        std::thread::sleep(Duration::from_millis(30));
+    };
+    util::log(&format!("typing into {class}"));
+    ((class == "edit" || class.starts_with("richedit") || class == "scintilla").then_some(h), class)
+}
+
+/// Waits until this window has seen Ctrl, Alt and Shift let go. Windows hands an app its posted messages before real
+/// keys, so a Return posted right after Ctrl+A was Ctrl+Return to it, and the line break was lost. Tells whether Caps Lock is on.
+fn let_go(window: HWND) -> bool {
     unsafe {
-        let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
-        GetGUIThreadInfo(0, &mut info).ok()?;
-        let mut class = [0u16; 64];
-        let n = GetClassNameW(info.hwndFocus, &mut class);
-        let class = String::from_utf16_lossy(&class[..n.max(0) as usize]).to_lowercase();
-        util::log(&format!("typing into {class}"));
-        (class == "edit" || class.starts_with("richedit") || class == "scintilla").then_some(info.hwndFocus)
+        let (me, them) = (GetCurrentThreadId(), GetWindowThreadProcessId(window, None));
+        let shared = them != 0 && them != me && AttachThreadInput(me, them, true).as_bool();
+        let end = Instant::now() + Duration::from_millis(500);
+        while shared && Instant::now() < end && [VK_CONTROL, VK_MENU, VK_SHIFT].iter().any(|k| GetKeyState(k.0 as i32) < 0) {
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        let caps = GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0;
+        if shared { let _ = AttachThreadInput(me, them, false); }
+        caps
+    }
+}
+
+/// The real key for a character on this keyboard, and whether it needs Shift. None where there isn't a plain one.
+fn plain_key(u: u16, caps: bool) -> Option<(VIRTUAL_KEY, bool)> {
+    unsafe {
+        let layout = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None));
+        let r = VkKeyScanExW(u, layout);
+        let (vk, with) = (VIRTUAL_KEY((r & 0xFF) as u16), (r >> 8) & 0xFF);
+        // Chinese, Japanese, Korean and Vietnamese keyboards turn letters into something else, and an accent key waits
+        // for the next letter.
+        if u < 32 || r == -1 || with > 1 || matches!(layout.0 as usize & 0x3FF, 0x04 | 0x11 | 0x12 | 0x2A) || MapVirtualKeyExW(vk.0 as u32, MAPVK_VK_TO_CHAR, Some(layout)) & 0x8000_0000 != 0 { return None; }
+        let flips = caps && char::from_u32(u as u32).is_some_and(|c| c.is_ascii_alphabetic());
+        Some((vk, (with == 1) != flips))
     }
 }
 
@@ -306,10 +364,10 @@ fn text_box() -> Option<HWND> {
 /// A text box therefore gets each character as a message of its own. Anything else gets paced key events.
 /// Stops if the person moves to another app: the rest must not land there.
 pub fn type_text(text: &str) -> Result<(), String> {
-    if let Some(to) = text_box() {
-        let mut class = [0u16; 32];
-        let n = unsafe { GetClassNameW(to, &mut class) };
-        let rich = String::from_utf16_lossy(&class[..n.max(0) as usize]).to_lowercase().starts_with("richedit");
+    let (page, class) = text_box();
+    if let Some(to) = page {
+        let rich = class.starts_with("richedit");
+        let_go(to);
         for (i, u) in text.replace("\r\n", "\n").encode_utf16().enumerate() {
             if u == b'\n' as u16 && rich {
                 // The new Notepad takes no line break as a character, only as the key.
@@ -328,6 +386,7 @@ pub fn type_text(text: &str) -> Result<(), String> {
         return Ok(());
     }
     let app = pid_of(unsafe { GetForegroundWindow() });
+    let caps = let_go(focused().map_or(HWND::default(), |f| f.0));
     let mut done = 0;
     for (i, line) in text.split('\n').enumerate() {
         if i > 0 {
@@ -339,6 +398,11 @@ pub fn type_text(text: &str) -> Result<(), String> {
                 return Err(format!("the person switched to another app after {done} characters, so typing stopped there"));
             }
             done += 1;
+            if let Some((vk, shift)) = (class == XAML).then(|| plain_key(u, caps)).flatten() {
+                if shift { press(&[VK_SHIFT, vk]); } else { tap(vk); }
+                taken();
+                continue;
+            }
             send(&[false, true].map(|up| INPUT {
                 r#type: INPUT_KEYBOARD,
                 Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: u, dwFlags: KEYEVENTF_UNICODE | if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, time: 0, dwExtraInfo: 0 } },
@@ -526,6 +590,15 @@ fn clean(s: &str, n: usize) -> String {
     util::clip(s.trim(), n)
 }
 
+/// What a box holds, with its line ends as ⏎, as on the Mac. As spaces, a list that had lost its lines read the same as
+/// one that hadn't, and passed as done.
+fn body(s: &str) -> String {
+    let s = s.trim().replace("\r\n", "\n").replace(['\r', '\n', '\u{b}'], "⏎").replace('\t', " ").replace('"', "'");
+    util::clip(&s, 2000)
+}
+/// Models copy what they are shown.
+fn lines(s: &str) -> String { s.replace('⏎', "\n") }
+
 pub struct Uia {
     pub a: IUIAutomation,
     cache: IUIAutomationCacheRequest,
@@ -592,10 +665,10 @@ impl Uia {
             let value = if password {
                 Some("••• (password, never read)".to_string())
             } else if has_value {
-                el.GetCachedPropertyValue(UIA_ValueValuePropertyId).ok().and_then(|v| BSTR::try_from(&v).ok()).map(|b| clean(&b.to_string(), 2000))
+                el.GetCachedPropertyValue(UIA_ValueValuePropertyId).ok().and_then(|v| BSTR::try_from(&v).ok()).map(|b| body(&b.to_string()))
             } else if matches!(role, "Document" | "Edit") {
                 // Rich editors expose their text through the text pattern instead.
-                el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok().and_then(|p| p.DocumentRange().ok()).and_then(|r| r.GetText(2000).ok()).map(|b| clean(&b.to_string(), 2000))
+                el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok().and_then(|p| p.DocumentRange().ok()).and_then(|r| r.GetText(2000).ok()).map(|b| body(&b.to_string()))
             } else {
                 None
             };
@@ -1277,6 +1350,7 @@ fn keep(words: &str) -> String {
 }
 
 fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, background: bool, j: &Job, labels: &mut Vec<(String, String)>) -> Result<Value, String> {
+    if std::env::var_os("FLICK_TEST_HITS").is_some() { util::log(&format!("steps {}", args["steps"])); }
     let w = find(app).ok_or_else(|| format!("No open window matches “{app}”. Use open first."))?;
     let steps = args["steps"].as_array().cloned().unwrap_or_default();
     if steps.is_empty() {
@@ -1371,7 +1445,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     labels.push((n.role.to_string(), n.name.clone()));
                     return done;
                 }
-                let value = as_text(&step["value"]);
+                let value = lines(&as_text(&step["value"]));
                 let value = value.as_str();
                 // A box with a list that also takes other text is typed into, as a person would. The File name box of a
                 // Save dialog shows a text put there any other way, and saves under the old name in the old folder.
@@ -1412,7 +1486,8 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 type_text(value)?;
                 return Ok(format!("replaced the text of {} \"{}\"", n.role, n.name));
             }
-            if let Some(t) = step.get("type").and_then(|v| v.as_str()) {
+            if let Some(t) = step.get("type").and_then(|v| v.as_str()).map(lines) {
+                let t = t.as_str();
                 if background {
                     return Err("Use set with a control ID in the background".into());
                 }

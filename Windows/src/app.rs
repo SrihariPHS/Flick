@@ -2069,7 +2069,11 @@ impl App {
                 let wa = self.work_area();
                 let _ = SetWindowPos(self.prefs.hwnd, Some(HWND_TOP), (wa.left + wa.right - w) / 2, (wa.top + wa.bottom - h) / 2, w, h, SWP_SHOWWINDOW);
             }
+            // Asked for from Nook or the Start menu, it can be behind everything and not allowed to come forward by itself.
             let _ = SetForegroundWindow(self.prefs.hwnd);
+            if GetForegroundWindow() != self.prefs.hwnd && !crate::desktop::bring(self.prefs.hwnd) {
+                for band in [HWND_TOPMOST, HWND_NOTOPMOST] { let _ = SetWindowPos(self.prefs.hwnd, Some(band), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+            }
             let _ = SetFocus(Some(self.prefs.hwnd));
         }
         if fresh {

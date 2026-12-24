@@ -298,6 +298,26 @@ impl<W: Write> Fake<W> {
             let _ = std::fs::write(std::env::temp_dir().join("flick-files.log"), heard);
             return self.say(thread, turn, json!({"result": "done", "reply": "Went through the files.", "quote": "", "goal": "files"}));
         }
+        if request.contains("typing fixture") {
+            // Typing at once into a tab that has only just opened, then over what is there. Every line has to arrive whole.
+            let mut heard = String::new();
+            let mut whole = 0;
+            let (list, over) = ("Shopping list\n- Milk\n- Eggs (12)\n- Bread", "To pack:\n1. Socks & shoes\n2. Hat\n\n3. Charger");
+            let rounds: Vec<(Vec<Value>, &str)> = (0..4).flat_map(|_| {
+                let tab = if request.contains("tabs") { vec![json!({"key": "ctrl+n"}), json!({"type": list})] } else { vec![json!({"key": "ctrl+a"}), json!({"type": list})] };
+                [(tab, list), (vec![json!({"key": "ctrl+a"}), json!({"type": over})], over)]
+            }).collect();
+            for (steps, want) in &rounds {
+                let Some((_, said)) = self.tool(thread, turn, "act", json!({"app": "Notepad", "steps": steps})) else { return interrupted(self) };
+                if self.pause(300, turn) { return interrupted(self) }
+                let Some((_, shown)) = self.tool(thread, turn, "state", json!({"app": "Notepad"})) else { return interrupted(self) };
+                let ok = shown.contains(&format!("= \"{}\"", want.replace('\n', "\u{23ce}")));
+                whole += ok as usize;
+                heard.push_str(&format!("== ok={ok}\n{said}\n{}\n", if ok { "" } else { &shown }));
+            }
+            let _ = std::fs::write(std::env::temp_dir().join("flick-typing.log"), heard);
+            return self.say(thread, turn, json!({"result": if whole == rounds.len() { "done" } else { "blocked" }, "reply": format!("{whole} of {} came out whole.", rounds.len()), "quote": "", "goal": "type"}));
+        }
         if request.contains("saving fixture") {
             let path = std::env::temp_dir().join("flick saved here").join("plum.txt");
             let steps = json!({"app": "Flick Controls", "steps": [{"key": "ctrl+s"}, {"set": "File name:", "value": path.to_string_lossy()}, {"click": "Save"}, {"click": "Yes"}]});

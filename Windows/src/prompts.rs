@@ -93,7 +93,7 @@ pub fn tools() -> Value {
     };
     json!([
         t("apps", "List open windows by app (and today's date and time). The first is in front.", json!({"type": "object", "properties": {}})),
-        t("state", "Read an app's window through UI Automation. One line per element: `id Role \"name\" = \"value\"`. Ids stay valid until the next state/act. `# focus:` names the focused element. Use find to filter (case-insensitive; a|b for either). Password fields are never read.",
+        t("state", "Read an app's window through UI Automation. One line per element: `id Role \"name\" = \"value\"`. Ids stay valid until the next state/act. ⏎ in a value is a line break. `# focus:` names the focused element. Use find to filter (case-insensitive; a|b for either). Password fields are never read.",
           json!({"type": "object", "required": ["app"], "properties": {
               "app": {"type": "string", "description": "app or window name, process name like notepad, or \"front\""},
               "find": {"type": "string"}, "all": {"type": "boolean", "description": "read every window of the app"}}})),
