@@ -145,6 +145,9 @@ def run():
             intent['remaining']=result['done'][:500]
         words=request.get('utterance') or request['text']
         result=agent.settle(result,live.wants_answer(words) and not live.MAKES.search(words) and not request.get('approvedSteps'))
+        # Opening the right page can go well and still leave them without what they asked for. A failure is never filed as done.
+        if result.get('outcome') in ('verified','observed') and live.owns_up(result.get('done'),words):
+            result=dict(result,outcome='partial');intent['remaining']=result['done'][:500]
         state=agent.activity(intent,result)
         if result.get('outcome') in ('ask','blocked','partial'):
             state['request']=request.get('utterance',request['text'])[:800]

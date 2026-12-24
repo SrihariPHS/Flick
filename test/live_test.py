@@ -10,6 +10,13 @@ def lane(before='',**kw):
 def step(l,text='',ok=True,**kw):
     tool,args=l.next(**kw);l.record(tool,args,ok,text);return args
 
+class OwningUp(unittest.TestCase):
+    def test_a_failure_is_not_filed_as_done(self):
+        for said,asked in (('Friday’s lesson is full, so I couldn’t book it. Tuesday has 6 places.','book friday'),('I still can’t start the scan. It shows Connection lost.','start the scan'),
+                           ("The scan hasn't started.",'start the scan'),('Your headphones are known to this Mac but not connected.','my headphones wont connect')):self.assertTrue(live.owns_up(said,asked),said)
+        for said,asked in (('Sent Joan: “Sorry, I can’t make it.”','tell joan i cant make it'),('The form is filled in and not sent yet.','fill it in but dont send it'),('Turned off notifications.','stop it pinging'),
+                           ('Prices are left off the slip. The order is not placed.','its a present, hide the price'),('Playing the video.','play it'),('Your headphones are not connected any more.','disconnect my headphones')):self.assertFalse(live.owns_up(said,asked),said)
+
 class StreamTests(unittest.TestCase):
     def test_each_command_is_ready_when_its_brace_closes(self):
         whole=json.dumps(dict(do=[dict(verb='type',on='',text='a "q" } {\n'),dict(verb='click',on='e2',text='')]))

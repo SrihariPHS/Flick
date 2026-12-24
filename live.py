@@ -458,6 +458,14 @@ LOST=re.compile(r"(?i)\b(?:can['’]?t|cannot|could ?n['’]?t|unable to|not abl
 NEGATIVE=re.compile(r"(?i)(?:\b(?:not|cannot|no|none|nothing|nobody)\b|n['’]t\b)[^.!?]*\b(?:here|there|list|listed|shown?|shows|page|screen|see|find|found|mention\w*|include\w*|available|appears?|visible|any|say|says)\b|\b(?:here|list|page|screen|window)\b[^.!?]*(?:\b(?:not|no|none|nothing|only)\b|n['’]t\b)")
 TOTAL=re.compile(r"(?i)\b(?:total\w*|altogether|all together|in all|sum|adds? up|combined|average|difference|left over|each|between (?:us|them)|owe|per ?cent)\b|%")
 UNFINISHED=re.compile(r"(?i)\b(?:unfinished|incomplete|not (?:yet )?(?:finished|complete|done|verified)|still (?:need|have to|working|pending|unfinished)|remains? (?:to be|unverified|incomplete)|haven.t (?:yet )?(?:completed|finished|verified)|remaining (?:work|steps|tasks?)|left to do)\b")
+# An answer that opens by saying the thing isn't so. What they asked to be left alone may well be "not" done.
+OWNS_UP=re.compile(r"(?i)\b(?:i|we|flick)(?: still| also)* (?:can['’]?t|cannot|could ?n['’]?t|could not|was ?n['’]?t able|was not able|am unable|was unable|did ?n['’]?t manage)\b|\bstill (?:can['’]?t|cannot|won['’]?t|not|does ?n['’]?t|is ?n['’]?t|has ?n['’]?t|lost|disconnected|offline|failing|fails)\b|\b(?:can['’]?t|cannot|won['’]?t|could ?n['’]?t) (?:start|open|connect|load|finish|be (?:started|opened|reached|done|finished|loaded))\b")
+NOT_YET=re.compile(r"(?i)\b(?:has ?n['’]?t|has not|have ?n['’]?t|have not|is ?n['’]?t|is not|are ?n['’]?t|are not|did ?n['’]?t|did not|not)(?: yet| been)* (?:started|begun|connected|finished|completed|complete|done|sent|booked|made|working|loaded|playing|saved|changed)\b")
+KEPT_BACK=re.compile(r"(?i)\b(?:not|don['’]?t|dont|do not|never|without|leave|stop|no|off|yet|myself|later|cancel|disconnect|block|hide)\b")
+def owns_up(said,asked):
+    """Whether an answer says at its start that they don't have what they asked for."""
+    start=re.split(r'(?<=[.!?])\s+',re.sub(r'[“"][^”"]*(?:[”"]|$)','…',said or '').strip())[0]
+    return bool(OWNS_UP.search(start) or NOT_YET.search(start) and not KEPT_BACK.search(asked or ''))
 BOUNDARY=re.compile(r"(?i)\b(?:permission|approve|approval|credentials?|password|sign[ -]?in|log[ -]?in|denied|cancelled|canceled|authentication|confirmation|may have|might have|unsure whether|not sure (?:if|whether)|need you to)\b")
 
 # "I've opened Settings", and the like. Reading, checking and finding are not changes, and "I haven't opened" doesn't match.
