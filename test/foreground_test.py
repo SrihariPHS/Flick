@@ -378,6 +378,15 @@ class PointingTests(unittest.TestCase):
         self.assertIn('e40 StaticText = "far" (off-screen)',text)
         self.assertEqual(passages('e1 StaticText = "a"\ne2 StaticText = "b"'),'e1 StaticText = "a"\ne2 StaticText = "b"')
 
+    def test_here_and_there_are_several_things(self):
+        from foreground import pointing
+        class Desk:
+            seen={}
+            def rpc(self,method,args):return dict(text='') if method=='flick/selection' else dict(text=f'app: A\ncontrol: e{args["x"]} Button "Thing {args["x"]}"')
+        spots=[[1,2],[5,2],[9,2]];text=pointing(Desk(),dict(points=spots,focus='A',utterance='move this in here and that there'))
+        self.assertLess(text.index('Thing 1'),text.index('Thing 5'));self.assertLess(text.index('Thing 5'),text.index('Thing 9'));self.assertIn('e5',Desk.seen)
+        # One “this” is about where they began and ended, and never what the pointer passed over.
+        self.assertNotIn('Thing 5',pointing(Desk(),dict(points=spots,focus='A',utterance='what does this do')))
     def test_pointing_names_selection_and_control(self):
         from foreground import pointing,consequence
         class Desk:

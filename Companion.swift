@@ -133,7 +133,7 @@ extension Agent {
     func switchPrivacy(){
         guard !busy,!conversation,!paused else{return}
         Markup.shared.clear(for:self)
-        activity=[:];sentFacts=[];memoryNotice="";recentAppActions=[];Watch.shared.clear(for:self);privateMode.toggle();draft="";question="";answer="";history="";outcome="";unread=false;detach();cleanImages()
+        activity=[:];sentFacts=[];memoryNotice="";recentAppActions=[];Watch.shared.clear(for:self);Lookout.shared.clear(for:self);privateMode.toggle();draft="";question="";answer="";history="";outcome="";unread=false;detach();cleanImages()
         pinned="";project="";paused=false;checkpoint="";queue=[];trail=[];lastLearned=nil;watchURL=nil;watchNotice=false;held="";cancelPhrase();mode="Talk";hint=""
         if !privateMode {recall()}
         boot()

@@ -444,12 +444,16 @@ def visible_context(desktop,app,limit=5600,quick=False):
     return dict(app=app,token=token,text=text)
 
 # Words that single out one spot. "Do this" or "finish it" is about the activity.
+THESE=re.compile(r"(?i)\b(?:this|that|these|those|here|there)\b")
 SPOT=re.compile(r"(?i)\b(one|here|there|click|tap|press|hit|select|pick|choose|open|play|drag|drop|move|delete|remove|close|copy|zoom|what|whats|what's|who|which|read|explain|point(?:ing)?|pointer|cursor|mouse)\b")
 
 def pointing(desktop,q):
     """Name what the user is pointing at: selected text, then the control under the pointer."""
     found=[]
-    for x,y in (q.get('points') or [])[:2]:
+    spots=q.get('points') or []
+    # “Put this here and that there” is about every place the pointer rested. Otherwise only where it began and ended.
+    several=len(THESE.findall(q.get('utterance') or q.get('text') or ''))>1 and len(spots)>2
+    for x,y in spots[:6] if several else [spots[0],spots[-1]] if len(spots)>1 else spots:
         text=desktop.rpc('flick/point',dict(x=x,y=y)).get('text','').strip()
         # A spot with nothing readable says something only when the words pick it out.
         if 'no readable control' in text and not SPOT.search(q.get('utterance') or q.get('text') or ''):continue
@@ -461,6 +465,9 @@ def pointing(desktop,q):
     chosen=desktop.rpc('flick/selection',dict(app=q['focus'])).get('text','').strip() if q.get('focus') else ''
     lines=[]
     if chosen:lines.append('Selected text in '+q['focus']+': '+json.dumps(chosen,ensure_ascii=False))
+    if several and len(found)>1:
+        lines.append('The pointer rested on these while they spoke, in this order, so match them to “this”, “that”, “here” and “there” in the order said: '+' '.join(f'{n}. {json.dumps(t,ensure_ascii=False)}' for n,t in enumerate(found,1)))
+        return '\n'.join(lines)
     if found:lines.append('Under the pointer when the request began: '+json.dumps(found[0],ensure_ascii=False))
     if len(found)>1:lines.append('Under the pointer when it ended: '+json.dumps(found[1],ensure_ascii=False))
     return '\n'.join(lines)

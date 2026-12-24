@@ -45,6 +45,16 @@ import AppKit
         check(!Watch.shared.on && Watch.shared.steps.isEmpty,"and then it stops and forgets")
     }
     static func main(){
+        var r=Rests()
+        func stay(_ x:Double,_ y:Double,_ from:Double,_ to:Double){var t=from;while t<to {r.see(CGPoint(x:x+(t*37).truncatingRemainder(dividingBy:3),y:y),at:t);t+=0.05}}
+        stay(100,100,0,0.6);for i in 0..<8 {r.see(CGPoint(x:100+Double(i)*60,y:100),at:0.6+Double(i)*0.05)};stay(600,300,1.1,1.6);stay(605,304,1.6,2);stay(300,500,2.1,2.6)
+        check(r.stops.count==3 && r.stops[1].x>=600,"each place the pointer rested counts once, and passing over nothing","\(r.stops)")
+        for n in 0..<20 {stay(Double(n)*50,700,3+Double(n),3.5+Double(n))};check(r.stops.count==Rests.most,"and there is a limit")
+        for w in ["no, I meant here","oops not that one","that was a mistake","wrong button","ignore that"] {check(Watch.corrects(w),"“\(w)” takes the last step back")}
+        for w in ["now I click here","this is the meanest invoice","I’m not sure about this","no need to log in again"] {check(!Watch.corrects(w),"“\(w)” does not")}
+        var c=Watch.Log();for n in ["A","B"] {c.add(Watch.Step(act:.click,app:"X",on:n,role:"AXButton"))};c.correct();c.add(Watch.Step(act:.say,value:"no, I meant here",at:"“C”"));check(c.steps.map(\.on)==["A",""] && c.steps[1].row["at"]=="“C”","what they meant takes its place","\(c.steps)")
+        c.drop(c.steps[0],at:1);check(c.steps.count==2,"a stale tap on the list removes nothing");c.drop(c.steps[0],at:0);check(c.steps.count==1,"and a real one removes that step")
+        check(Lookout.plain("  Export\n COMPLETE’s ")=="export complete's","words on screen are compared as they are read")
         var l=Watch.Log()
         func click(_ t:T){if let s=Watch.Log.step(clicked:t) {l.add(s)}}
         func type(_ t:T,_ now:String...){l.typing(t);for n in now {l.holds(n)};if let s=l.typedStep() {l.add(s)}}

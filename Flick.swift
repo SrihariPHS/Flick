@@ -107,7 +107,7 @@ class Agent:ObservableObject {
     var waitingSince=Date.distantPast
     /// One message at a time, so two long writes can never mix.
     let pipe=DispatchQueue(label:"Flick.pipe")
-    var pointer=CGPoint.zero,pointerEnd=CGPoint.zero
+    var pointer=CGPoint.zero,pointerEnd=CGPoint.zero,rests=Rests(),restTimer:Timer?
     var lastGesture:Quick?,lastGestureAt=Date.distantPast
     var watchStamp=""
     var bookLocked=false
@@ -898,7 +898,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         DispatchQueue.main.asyncAfter(deadline:.now()+(f.claude ? 180 : 900),execute:task)
     }
     func captureFocus(){
-        a.pointer=CGEvent(source:nil)?.location ?? .zero;a.pointerEnd = .zero
+        a.pointer=CGEvent(source:nil)?.location ?? .zero;a.pointerEnd = .zero;a.rests=Rests()
         let front=a.visibleFront
         a.icon=front?.icon;a.focus=front?.localizedName ?? "Mac"
     }

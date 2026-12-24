@@ -10,7 +10,9 @@ final class Watch:ObservableObject {
     struct Step:Equatable {
         enum Act:String {case click,menu,type,secret,key,say}
         var act:Act,app="",on="",role="",value=""
-        var row:[String:String] {["act":act.rawValue,"app":app,"on":on,"role":role,"value":value].filter{!$0.value.isEmpty}}
+        /// What they pointed at while they said it.
+        var at=""
+        var row:[String:String] {["act":act.rawValue,"app":app,"on":on,"role":role,"value":value,"at":at].filter{!$0.value.isEmpty}}
         /// For the card, where someone else may be looking: what was used, never what was typed.
         var line:String {
             let name=on.isEmpty ? (role.isEmpty ? "something":Watch.kind(role)):"“\(on.prefix(40))”"
@@ -20,7 +22,7 @@ final class Watch:ObservableObject {
             case .type:return "Filled in "+name
             case .secret:return "Skipped something private"
             case .key:return "Pressed "+value
-            case .say:return "Heard you explain"
+            case .say:return at.isEmpty ? "Heard you explain":"You pointed at "+at
             }
         }
     }
@@ -65,9 +67,23 @@ final class Watch:ObservableObject {
     func hears(_ words:String,for a:Agent)->Bool {
         guard owner===a,!Self.ends(words) else{return false}
         let said=words.trimmingCharacters(in:.whitespacesAndNewlines);guard !said.isEmpty else{return true}
-        queue.async{self.settle();self.note(Step(act:.say,value:String(said.prefix(200))))}
+        let spots=Self.points(words) ? a.points.map{CGPoint(x:$0[0],y:$0[1])}:[]
+        queue.async{
+            self.settle()
+            var names=[String]()
+            for t in spots.prefix(4).compactMap({Self.thing(at:$0)}) where !Log.hidden(t) {let n=Log.tidy(t.label,60);if !n.isEmpty,!names.contains(n) {names.append(n)}}
+            if Self.corrects(words) {self.log.correct()}
+            self.note(Step(act:.say,value:String(said.prefix(200)),at:names.map{"“\($0)”"}.joined(separator:", then ")))
+        }
         return true
     }
+    static func points(_ words:String)->Bool {words.range(of:#"(?i)\b(?:this|that|these|those|here|there)\b"#,options:.regularExpression) != nil}
+    /// “No, I meant here.” The step before it was not the one.
+    static func corrects(_ words:String)->Bool {
+        words.range(of:#"(?i)\bi meant\b|\b(?:oops|whoops)\b|\bnot (?:that|this)(?: one)?\b|\bwrong (?:one|button|thing|place|box|field)\b|\b(?:ignore|scratch|skip|leave out) (?:that|the last)\b|\bthat was (?:a mistake|wrong|an accident)\b"#,options:.regularExpression) != nil
+    }
+    /// They took one out by hand.
+    func drop(_ step:Step,at i:Int){queue.async{self.log.drop(step,at:i);let rows=self.log.steps;DispatchQueue.main.async{guard self.on else{return};withAnimation(.easeOut(duration:0.2)){self.steps=rows;self.full=false}}}}
     static func ends(_ words:String)->Bool {
         words.range(of:#"(?i)\b(?:done|finished|that['’]?s (?:it|all|how|everything)|stop|cancel|never ?mind|forget (?:it|that)|every (?:day|week|month|morning|evening|night|mon|tues|wednes|thurs|fri|satur|sun)\w*|whenever|each time|learn (?:it|that|this)|save (?:it|that|this)|remember (?:it|that|this|how)|do (?:that|this|it) (?:for me|again|every|when)|hey flick)\b"#,options:.regularExpression) != nil
     }
@@ -105,11 +121,11 @@ final class Watch:ObservableObject {
         guard letter.count==1 && letter.first!.isASCII && !letter.first!.isWhitespace || !special.isEmpty else{return ""}
         return [(NSEvent.ModifierFlags.command,"cmd"),(.control,"ctrl"),(.option,"opt"),(.shift,"shift")].filter{flags.contains($0.0)}.map(\.1).joined(separator:"+")+"+"+letter
     }
-    private func clicked(_ p:CGPoint){
+    private func clicked(_ p:CGPoint){if let t=Self.thing(at:p) {note(Log.step(clicked:t))}}
+    private static func thing(at p:CGPoint)->Thing? {
         let all=AXUIElementCreateSystemWide();AXUIElementSetMessagingTimeout(all,0.25)
-        var e:AXUIElement?;guard AXUIElementCopyElementAtPosition(all,Float(p.x),Float(p.y),&e) == .success,let e else{return}
-        guard let t=Self.describe(e,named:true) else{return}
-        note(Log.step(clicked:t))
+        var e:AXUIElement?;guard AXUIElementCopyElementAtPosition(all,Float(p.x),Float(p.y),&e) == .success,let e else{return nil}
+        return describe(e,named:true)
     }
     private func typed(_ name:String){
         // Pasting changes a field too, and is not a step of its own.
@@ -212,6 +228,9 @@ final class Watch:ObservableObject {
             while j<a.count-i,j<b.count-i,a[a.count-1-j]==b[b.count-1-j] {j+=1}
             return String(b[i..<(b.count-j)])
         }
+        /// The last thing they did was a slip. What they said about it stays.
+        mutating func correct(){if let i=steps.lastIndex(where:{$0.act != .say}) {steps.remove(at:i)}}
+        mutating func drop(_ s:Step,at i:Int){if steps.indices.contains(i),steps[i]==s {steps.remove(at:i)}}
         mutating func add(_ s:Step){
             guard steps.count<Watch.most else{return}
             if let was=steps.last {
@@ -228,37 +247,177 @@ final class Watch:ObservableObject {
     // MARK: The card
 
     private func show(){
-        guard let area=(controller.pill.isVisible ? controller.pill.screen:nil)?.visibleFrame ?? NSScreen.main?.visibleFrame else{return}
-        let host=FirstClickHost(rootView:WatchCard(w:self,tint:owner?.signal(.dark) ?? .mint));host.sizingOptions=[]
-        let p=NSPanel(contentRect:CGRect(x:area.maxX-292,y:area.maxY-124,width:280,height:112),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+        card=Self.card(WatchCard(w:self,tint:owner?.signal(.dark) ?? .mint),height:WatchCard.short,say:"Flick is watching you work")
+    }
+    func open(_ on:Bool){
+        guard let p=card else{return}
+        let h=on ? WatchCard.tall:WatchCard.short,f=p.frame
+        p.setFrame(CGRect(x:f.minX,y:f.maxY-h,width:f.width,height:h),display:true,animate:!NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+    }
+    /// A small dark card in the corner of the screen the pill is on. It never takes the keyboard.
+    static func card<V:View>(_ view:V,height:CGFloat,say:String)->NSPanel? {
+        guard let area=(controller.pill.isVisible ? controller.pill.screen:nil)?.visibleFrame ?? NSScreen.main?.visibleFrame else{return nil}
+        let host=FirstClickHost(rootView:view);host.sizingOptions=[]
+        let p=NSPanel(contentRect:CGRect(x:area.maxX-292,y:area.maxY-12-height,width:280,height:height),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
         p.isOpaque=false;p.backgroundColor = .clear;p.hasShadow=true;p.level = .statusBar;p.hidesOnDeactivate=false;p.isMovableByWindowBackground=true
         p.collectionBehavior=[.fullScreenAuxiliary,.canJoinAllSpaces,.stationary,.ignoresCycle];p.contentView=host
-        p.orderFrontRegardless();card=p
-        if NSWorkspace.shared.isVoiceOverEnabled {NSAccessibility.post(element:NSApp as Any,notification:.announcementRequested,userInfo:[.announcement:"Flick is watching you work",.priority:NSAccessibilityPriorityLevel.high.rawValue])}
+        p.orderFrontRegardless()
+        if NSWorkspace.shared.isVoiceOverEnabled {NSAccessibility.post(element:NSApp as Any,notification:.announcementRequested,userInfo:[.announcement:say,.priority:NSAccessibilityPriorityLevel.high.rawValue])}
+        return p
+    }
+}
+
+/// The dark card both kinds of watching share: an eye, what is watched, and the ways out.
+struct EyeCard<Middle:View,Keys:View>:View {
+    let title:String,detail:String,tint:Color
+    @ViewBuilder var middle:Middle
+    @ViewBuilder var keys:Keys
+    @Environment(\.accessibilityReduceMotion) private var still
+    @State private var looking=false
+    var body:some View {
+        let shape=RoundedRectangle(cornerRadius:18,style:.continuous)
+        VStack(alignment:.leading,spacing:0){
+            HStack(alignment:.top,spacing:10){
+                Image(systemName:"eye.fill").font(.system(size:12.5,weight:.semibold)).foregroundStyle(Color(white:0.07)).scaleEffect(y:looking ? 1:0.86)
+                    .frame(width:25,height:25).background(tint,in:Circle()).accessibilityHidden(true)
+                    .animation(still ? nil:.easeInOut(duration:1.6).repeatForever(),value:looking).onAppear{looking = !still}
+                VStack(alignment:.leading,spacing:3){
+                    Text(title).font(.system(size:15,weight:.semibold)).foregroundStyle(.white).lineLimit(1)
+                    Text(detail).font(.system(size:13)).foregroundStyle(.white.opacity(0.86)).lineLimit(2).truncationMode(.middle).contentTransition(.opacity)
+                }.accessibilityElement(children:.combine)
+            }.padding(.horizontal,14).padding(.top,13)
+            middle
+            Spacer(minLength:0)
+            HStack(spacing:0){keys}.padding(.horizontal,6).padding(.bottom,7)
+        }
+        .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading).background(Color(white:0.1),in:shape)
+        .overlay{shape.strokeBorder(.white.opacity(0.18),lineWidth:0.75)}.clipShape(shape)
     }
 }
 
 struct WatchCard:View {
+    static let short:CGFloat=112,tall:CGFloat=316
     @ObservedObject var w:Watch
     let tint:Color
+    @State private var open=false
     var body:some View {
-        let shape=RoundedRectangle(cornerRadius:16,style:.continuous),n=w.steps.count
-        VStack(alignment:.leading,spacing:0){
-            HStack(alignment:.top,spacing:10){
-                Image(systemName:"eye.fill").font(.system(size:13,weight:.semibold)).foregroundStyle(Color(white:0.07)).frame(width:24,height:24).background(tint,in:Circle()).accessibilityHidden(true)
-                VStack(alignment:.leading,spacing:3){
-                    Text(w.full ? "That’s as much as Flick can hold":"Watching what you do").font(.system(size:15,weight:.semibold)).foregroundStyle(.white)
-                    Text(w.steps.last.map{"\(n) step\(n==1 ? "":"s") · \($0.line)"} ?? "Do it the way you usually do. Passwords are skipped.").font(.system(size:13)).foregroundStyle(.white.opacity(0.86)).lineLimit(2).truncationMode(.middle)
-                }.accessibilityElement(children:.combine)
-            }.padding(.horizontal,14).padding(.top,13)
+        let n=w.steps.count
+        EyeCard(title:w.full ? "That’s as much as Flick can hold":"Watching what you do",
+                detail:w.steps.last.map{"\(n) step\(n==1 ? "":"s") · \($0.line)"} ?? "Do it the way you usually do. Passwords are skipped.",tint:tint){
+            if open {
+                ScrollViewReader{at in
+                    ScrollView{
+                        VStack(alignment:.leading,spacing:0){
+                            ForEach(Array(w.steps.enumerated()),id:\.offset){i,s in
+                                HStack(spacing:8){
+                                    Text("\(i+1)").font(.system(size:11,weight:.semibold).monospacedDigit()).foregroundStyle(tint).frame(width:18,alignment:.trailing)
+                                    Text(s.line).font(.system(size:12.5)).foregroundStyle(.white.opacity(0.92)).lineLimit(1).truncationMode(.middle)
+                                    Spacer(minLength:0)
+                                    Button{w.drop(s,at:i)} label:{Image(systemName:"minus.circle.fill").font(.system(size:13)).foregroundStyle(.white.opacity(0.55)).frame(width:24,height:24).contentShape(Rectangle())}
+                                        .buttonStyle(.plain).help("Leave this out").accessibilityLabel("Leave out step \(i+1), \(s.line)")
+                                }.frame(height:26).id(i)
+                            }
+                        }
+                    }.onChange(of:w.steps.count){_,n in at.scrollTo(n-1)}
+                }.padding(.leading,10).padding(.trailing,8).padding(.top,8)
+                Text("Done sends these steps to your AI model, with what you typed. Passwords and card numbers are never kept.").font(.system(size:11.5)).foregroundStyle(.white.opacity(0.66)).fixedSize(horizontal:false,vertical:true).padding(.horizontal,14).padding(.top,6)
+            }
+        } keys:{
+            Button("Done"){w.finish()}.buttonStyle(CoachKey(tint:tint)).disabled(n==0).opacity(n==0 ? 0.45:1).accessibilityHint("Flick learns these steps")
+            Button(open ? "Hide steps":"Steps"){open.toggle();w.open(open)}.buttonStyle(CoachKey(tint:.white.opacity(0.86))).disabled(n==0 && !open).opacity(n==0 && !open ? 0.45:1)
             Spacer(minLength:0)
-            HStack(spacing:0){
-                Button("Done"){w.finish()}.buttonStyle(CoachKey(tint:tint)).disabled(n==0).opacity(n==0 ? 0.45:1).accessibilityHint("Flick learns the steps and asks before saving them")
-                Spacer(minLength:0)
-                Button("Stop and forget"){w.stop()}.buttonStyle(CoachKey(tint:.white.opacity(0.7)))
-            }.padding(.horizontal,6).padding(.bottom,7)
+            Button("Forget"){w.stop()}.buttonStyle(CoachKey(tint:.white.opacity(0.7))).accessibilityLabel("Stop watching and forget it")
         }
-        .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading).background(Color(white:0.1),in:shape)
-        .overlay{shape.strokeBorder(.white.opacity(0.18),lineWidth:0.75)}.clipShape(shape)
+    }
+}
+
+/// “Tell me when it’s finished.” Looks for some words in one window until they show up or go away. It reads them on this
+/// Mac and keeps nothing: no picture is taken, and no model is asked while it looks.
+final class Lookout:ObservableObject {
+    struct Want:Equatable {var app="",words="",say="",next="",gone=false}
+    static let shared=Lookout()
+    static let longest:TimeInterval=4*3600
+    @Published private(set) var want:Want?
+    private weak var owner:Agent?
+    private var card:NSPanel?,timer:DispatchSourceTimer?,round=0
+    private let queue=DispatchQueue(label:"flick.lookout",qos:.utility)
+
+    enum Look:Equatable {case shows,missing,unsure,closed}
+    /// Calls back with why it can’t, or nil once it is looking.
+    func start(for a:Agent,_ w:Want,_ said:@escaping(String?)->Void){
+        guard AXIsProcessTrusted() else{said("Flick needs Accessibility access to read that window.");return}
+        let apps=NSWorkspace.shared.runningApplications.filter{$0.activationPolicy == .regular}
+        guard let app=apps.first(where:{$0.localizedName?.caseInsensitiveCompare(w.app) == .orderedSame}) ?? apps.first(where:{$0.localizedName?.localizedCaseInsensitiveContains(w.app)==true}) else{said("\(w.app) isn’t open.");return}
+        clear();round+=1;let mine=round
+        queue.async{
+            let e=AXUIElementCreateApplication(app.processIdentifier);AXUIElementSetMessagingTimeout(e,0.4)
+            var v:CFTypeRef?
+            if AXUIElementCopyAttributeValue(e,kAXFocusedWindowAttribute as CFString,&v) != .success {_ = AXUIElementCopyAttributeValue(e,kAXMainWindowAttribute as CFString,&v)}
+            guard let v,CFGetTypeID(v)==AXUIElementGetTypeID() else{DispatchQueue.main.async{said("\(w.app) has no window to look at.")};return}
+            let window=v as! AXUIElement,now=Self.look(for:w.words,in:window)
+            DispatchQueue.main.async{
+                guard self.round==mine else{said("That was replaced by something newer.");return}
+                if w.gone,now != .shows {said("“\(w.words)” is not in that window now, so there is nothing to wait for. Read the window, and use words that are in it.");return}
+                if !w.gone,now == .shows {said("“\(w.words)” is there already.");return}
+                self.owner=a;self.want=w;said(nil);self.show();self.begin(window,w,mine)
+            }
+        }
+    }
+    func clear(for a:Agent?=nil){
+        guard a==nil || a===owner else{return}
+        round+=1;owner=nil;want=nil;timer?.cancel();timer=nil;card?.orderOut(nil);card=nil
+    }
+    func stop(){let a=owner;clear();a?.hint="Stopped looking."}
+    private func begin(_ window:AXUIElement,_ w:Want,_ mine:Int){
+        let t=DispatchSource.makeTimerSource(queue:queue),end=Date()+Self.longest;var hits=0
+        t.schedule(deadline:.now()+1.5,repeating:1.5,leeway:.milliseconds(300))
+        t.setEventHandler{[weak self] in
+            let now=Self.look(for:w.words,in:window)
+            // Seen twice, since a window is briefly empty while it is drawn again.
+            hits=now == .closed || now == (w.gone ? .missing:.shows) ? hits+1:0
+            guard hits>1 || Date()>end else{return}
+            let say=Date()>end ? "Flick looked for four hours and has stopped. It hadn’t happened yet.":now == .closed ? "The \(w.app) window Flick was looking at was closed.":w.say
+            DispatchQueue.main.async{guard let self,self.round==mine,let a=self.owner else{return};self.clear();self.tell(a,say,next:now == .closed || Date()>end ? "":w.next)}
+        }
+        timer=t;t.resume()
+    }
+    /// As soon as the pill is free. It never interrupts them.
+    private func tell(_ a:Agent,_ say:String,next:String){
+        guard !a.underway,a.draft.isEmpty,!a.hasContext,a.ready || next.isEmpty else{DispatchQueue.main.asyncAfter(deadline:.now()+1){[weak self,weak a] in if let a {self?.tell(a,say,next:next)}};return}
+        NSSound(named:"Glass")?.play()
+        if !next.isEmpty {a.draft=next;a.submit();a.note(say);return}
+        a.question="Tell me when";a.answer=say;a.outcome="answer";a.failed=false;a.started=Date();a.record("answer");a.unread=true
+        controller.finished(a);a.presentCallResult()
+    }
+    private func show(){
+        guard let want else{return}
+        card=Watch.card(LookoutCard(want:want,tint:owner?.signal(.dark) ?? .mint),height:WatchCard.short,say:"Flick is keeping an eye on \(want.app)")
+    }
+    /// A read of the words in a window, cut short when it takes too long, which then says nothing either way.
+    static func look(for words:String,in window:AXUIElement,within limit:Double=0.6)->Look {
+        let want=plain(words),end=ProcessInfo.processInfo.systemUptime+limit
+        var v:CFTypeRef?;let e=AXUIElementCopyAttributeValue(window,kAXRoleAttribute as CFString,&v)
+        if e == .invalidUIElement || e == .cannotComplete && kill(pid(window),0) != 0 {return .closed}
+        guard e == .success else{return .unsure}
+        var rest=[window],next=0
+        while next<rest.count {
+            guard next<4000,ProcessInfo.processInfo.systemUptime<end else{return .unsure}
+            let one=rest[next];next+=1;var all:CFArray?
+            guard AXUIElementCopyMultipleAttributeValues(one,[kAXTitleAttribute,kAXValueAttribute,kAXDescriptionAttribute,kAXChildrenAttribute] as CFArray,[],&all) == .success,let all=all as? [AnyObject],all.count==4 else{continue}
+            for x in all.prefix(3) {if let s=x as? String,plain(s).contains(want) {return .shows}}
+            if let kids=all[3] as? [AXUIElement] {rest+=kids}
+        }
+        return .missing
+    }
+    private static func pid(_ e:AXUIElement)->pid_t {var p:pid_t=0;AXUIElementGetPid(e,&p);return p}
+    static func plain(_ s:String)->String {String(s.prefix(20_000)).lowercased().replacingOccurrences(of:"’",with:"'").split(whereSeparator:\.isWhitespace).joined(separator:" ")}
+}
+struct LookoutCard:View {
+    let want:Lookout.Want,tint:Color
+    var body:some View {
+        EyeCard(title:"Keeping an eye on \(want.app)",detail:want.gone ? "Until “\(want.words)” is gone. Carry on, Flick will tell you.":"Until “\(want.words)” shows. Carry on, Flick will tell you.",tint:tint){} keys:{
+            Spacer(minLength:0)
+            Button("Stop"){Lookout.shared.stop()}.buttonStyle(CoachKey(tint:.white.opacity(0.86))).accessibilityLabel("Stop keeping an eye on it")
+        }.help("Only the words in this one window are read, on this Mac")
     }
 }

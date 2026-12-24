@@ -88,6 +88,7 @@ def try_one(table,name):
                 if 'error' in d:said='ERROR '+d['error'];break
                 if 'host' in d:
                     if d['host'].get('do')=='watch':(home/'.data').mkdir(exist_ok=True);(home/'.data'/'watched').write_text('')
+                    if d['host'].get('do')=='lookout':(home/'.data').mkdir(exist_ok=True);(home/'.data'/'lookout.json').write_text(json.dumps(d['host']))
                     send(hosted=d['host']['id'],result=dict(ok=True,said=''))
                 if d.get('status') and d['status'] not in ('Thinking','Got it'):
                     if first is None and d.get('tool'):first=time.time()-began

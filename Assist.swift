@@ -80,8 +80,16 @@ extension Agent {
         if request["do"] as? String=="watch" {
             let no=Watch.shared.start(for:self);result=["ok":no==nil,"said":no ?? ""]
         }
-        guard let data=try? JSONSerialization.data(withJSONObject:["hosted":id,"result":result]) else{return}
-        pipe.async {try? input.fileHandleForWriting.write(contentsOf:data+Data([10]))}
+        func reply(_ result:[String:Any]){
+            guard let data=try? JSONSerialization.data(withJSONObject:["hosted":id,"result":result]) else{return}
+            pipe.async {try? input.fileHandleForWriting.write(contentsOf:data+Data([10]))}
+        }
+        if request["do"] as? String=="lookout" {
+            func q(_ key:String)->String {request[key] as? String ?? ""}
+            Lookout.shared.start(for:self,.init(app:q("app"),words:q("words"),say:q("say"),next:q("next"),gone:request["gone"] as? Bool ?? false)){no in reply(["ok":no==nil,"said":no ?? ""])}
+            return
+        }
+        reply(result)
     }
 }
 

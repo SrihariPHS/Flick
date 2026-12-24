@@ -2,6 +2,17 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Where the pointer came to rest while they spoke. “Put this one here, and that one there” points at several things.
+struct Rests {
+    static let most=6
+    private(set) var stops=[CGPoint]()
+    private var at=CGPoint(x:-9_999,y:-9_999),since=0.0
+    mutating func see(_ p:CGPoint,at now:Double){
+        if hypot(p.x-at.x,p.y-at.y)>8 {at=p;since=now;return}
+        guard now-since>=0.22,stops.count<Self.most,stops.last.map({hypot(p.x-$0.x,p.y-$0.y)>24}) ?? true else{return}
+        stops.append(p)
+    }
+}
 extension Agent {
     var hasContext:Bool {imageURL != nil || !excerpt.isEmpty}
     var canSubmit:Bool {!quickRunning && ready && !pending && (!busy || steerable) && (hasContext || !draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
@@ -121,11 +132,22 @@ extension Agent {
               let app=NSRunningApplication(processIdentifier:top),app.activationPolicy == .regular else{return front}
         return app
     }
-    /// Where the user was pointing as the request began and, when spoken, as it ended.
+    /// Where the user was pointing as the request began and, when spoken, each place the pointer rested until it ended.
     var points:[[Int]] {
         guard pointing,pointer != .zero else{return []}
-        let start=[Int(pointer.x),Int(pointer.y)],end=[Int(pointerEnd.x),Int(pointerEnd.y)]
-        return pointerEnd == .zero || abs(start[0]-end[0])+abs(start[1]-end[1])<12 ? [start]:[start,end]
+        var all=[pointer]
+        for p in rests.stops+(pointerEnd == .zero ? []:[pointerEnd]) where abs(p.x-all.last!.x)+abs(p.y-all.last!.y)>=12 {all.append(p)}
+        return all.map{[Int($0.x),Int($0.y)]}
+    }
+    /// Follows the pointer for one spoken phrase. `followPointer(false)` ends it, and so does half a minute.
+    func followPointer(_ on:Bool){
+        restTimer?.invalidate();restTimer=nil
+        guard on else{return}
+        rests=Rests();let end=Date()+30
+        restTimer=Timer.scheduledTimer(withTimeInterval:0.05,repeats:true){[weak self] t in
+            guard let self,Date()<end else{t.invalidate();return}
+            if let p=CGEvent(source:nil)?.location {self.rests.see(p,at:ProcessInfo.processInfo.systemUptime)}
+        }
     }
     var requestText:String {
         let base=draft.isEmpty ? "Use this as context for the current task." : draft

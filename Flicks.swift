@@ -173,7 +173,7 @@ extension Controller {
         if f.paused {f.clearCheckpoint()}
         if f.busy {f.send()}
         withAnimation(motion){flock.remove(f)}
-        Watch.shared.clear(for:f);forget(f);f.boot();f.detach();f.cleanImages()
+        Watch.shared.clear(for:f);Lookout.shared.clear(for:f);forget(f);f.boot();f.detach();f.cleanImages()
         if was {let next=a;next.pillVisible=f.pillVisible;next.unpark();next.pillKey=pill.isKeyWindow;if pill.isKeyWindow && !next.typing {pill.giveBackKeys()}}
         settled()
     }

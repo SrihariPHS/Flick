@@ -238,7 +238,7 @@ extension Agent {
                     }}
                     self.recognizer.ignored={ [weak self] in DispatchQueue.main.async {
                         guard let self,self.recording==id,!self.muted else{return}
-                        self.hearing=false;self.tellHearing(false)
+                        self.hearing=false;self.followPointer(false);self.tellHearing(false)
                         self.cancelPreview()
                         self.caption="Skipped background speech"
                         DispatchQueue.main.asyncAfter(deadline:.now()+2){if self.caption=="Skipped background speech" {self.caption=""}}
@@ -261,13 +261,13 @@ extension Agent {
                     }}
                     self.recognizer.began={ [weak self] in DispatchQueue.main.async {
                         guard let self,self.recording==id else{return}
-                        self.pointer=CGEvent(source:nil)?.location ?? .zero;self.pointerEnd = .zero;self.phraseStarted=Date()
+                        self.pointer=CGEvent(source:nil)?.location ?? .zero;self.pointerEnd = .zero;self.phraseStarted=Date();self.followPointer(self.pointing)
                         guard self.attentive else{return}
                         self.caption="";self.hearing=true;self.tellHearing(true)
                     }}
                     self.recognizer.decoded={ [weak self] text in DispatchQueue.main.async {
                         guard let self,self.recording==id else{return}
-                        self.pointerEnd=CGEvent(source:nil)?.location ?? .zero
+                        self.pointerEnd=CGEvent(source:nil)?.location ?? .zero;self.followPointer(false)
                         let heard=self.hearing
                         self.hearing=false;self.finishPhrase(text)
                         if heard {self.tellHearing(false)}

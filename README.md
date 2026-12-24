@@ -74,6 +74,8 @@ Ask in your own words, in any language your model knows. Spelling doesn’t matt
 | “Fill in this form with my details” | It fills a copy, lists what is still empty and leaves signatures and declarations to you. Nothing is sent. |
 | “Put my downloads into folders”, “get rid of duplicate photos” | It never replaces a file. Large changes and anything going to the Trash are shown first. |
 | “Can you learn what I’m about to show you?” | A card shows what Flick is watching, step by step. Do it once, pointing and saying what you mean if that helps, then press **Done**. After that, ask for it by name. Password fields and password managers are skipped, and **Stop and forget** keeps nothing. See or forget what you taught it in **Settings → Memory**. |
+| “Tell me when this export is finished”, “When the video ends, close the window” | Flick watches the words in that one window, on this computer, and a small card says so until it happens. No picture is taken and no model is used while it waits. |
+| “Put this one here, and that one there” | During a call, rest the pointer on each thing as you say it. |
 | “Save my phone number for forms” | Kept encrypted on this computer. The model sees only that it exists. Passwords, PINs and card numbers are refused. |
 | “Write this up for my daughter” | A summary of the problem and what was tried, for you to read and send. |
 
