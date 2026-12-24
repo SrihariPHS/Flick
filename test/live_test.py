@@ -143,7 +143,7 @@ class ToldTests(unittest.TestCase):
         after='# window "Shop"\ne1 StaticText = "Found 42 records"\ne2 Button "Load Data"'
         (verdict,data),l=self.run_one('Load the data and tell me how many records there are.',after);self.assertEqual(verdict,'continue');self.assertIn('Answer again',data['note'])
         l.begin();l.feed('{"do":[{"verb":"done","on":"42 records","text":"There are 42 records."}]}');l.finish();self.assertEqual(l.judge()[1]['done'],'There are 42 records.')
-        self.assertEqual(self.run_one('load the data',after)[0][0],'finish')
+        self.assertEqual(self.run_one('load the data',after)[0][0],'continue') # 2,000 was invented
 
 class MarkTests(unittest.TestCase):
     """Notes drawn over the screen."""
@@ -251,7 +251,7 @@ class PictureTests(unittest.TestCase):
     def test_doubt_leads_to_a_picture_and_then_an_answer(self):
         l=lane('x');l.acted=True;l.view='y'
         self.assertEqual([self.claim(l)[1]['kind'] for _ in range(2)],['look','see'])
-        l.pictured=True;verdict,data=self.claim(l);self.assertEqual((verdict,data['outcome']),('finish','observed'))
+        l.pictured=True;self.assertEqual(self.claim(l)[0],'continue') # the claimed label is still absent
     def test_a_picture_never_settles_a_risky_request(self):
         l=lane('x',risky=True);l.acted=l.pictured=True;l.view='x';self.assertEqual(self.claim(l)[0],'continue');self.assertIsNone(l.settle_for())
 
@@ -336,9 +336,16 @@ class PlainDoneTests(unittest.TestCase):
     def test_the_pressed_control_reading_differently_is_proof(self):
         verdict,data=self.judge(self.PLAYER,[('click','e3',''),('done','','Turned on shuffle.')],self.PLAYER.replace('= 0','= 1'))
         self.assertEqual((verdict,data['outcome']),('finish','verified'))
-    def test_a_new_line_after_the_press_is_observed(self):
-        verdict,data=self.judge(self.PLAYER,[('click','e1',''),('done','','Pressed play.')],self.PLAYER+'\ne4 Button "Pause"')
-        self.assertEqual((verdict,data['outcome']),('finish','observed'))
+    def test_only_the_requested_result_is_evidence(self):
+        for label in ('New message','Connected','Pause backup','Pause'):
+            after=self.PLAYER+f'\ne4 Button "{label}"'
+            for quote in ('','Pause'):
+                verdict,data=self.judge(self.PLAYER,[('click','e1',''),('done',quote,'Started it.')],after)
+                self.assertEqual(verdict,'finish' if quote and label=='Pause' else 'continue',(label,quote))
+    def test_partial_typing_is_not_success(self):
+        text='one two three four five six seven eight nine ten'
+        after=self.FORM.replace('= ""','= "one two three four five six seven eight"')
+        self.assertEqual(self.judge(self.FORM,[('type','',text),('done','','Typed.')],after)[0],'continue')
     def test_a_window_change_from_an_earlier_round_is_not_this_ones(self):
         l=lane('x');l.accept(dict(verb='click',on='e1',text=''));l.accept(dict(verb='look',on='',text=''))
         step(l,'# change since the last read: 1 window opened: "A". 2 open now.\ny');l.writing=False;l.judge()

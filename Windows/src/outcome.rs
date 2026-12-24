@@ -66,8 +66,12 @@ pub fn quote_proves(quote: &str, before: &str, observations: &[String]) -> bool 
     }
     let ql = flat(q);
     let negated_quote = NEGATION.iter().any(|n| ql.contains(n));
-    for obs in observations.iter().rev() {
+    // History can guide recovery, but the last read must still support the claim.
+    // An act result is a diff: only added rows describe the resulting window.
+    if let Some(obs) = observations.last() {
         for line in new_lines(before, obs) {
+            if line.starts_with("- ") || line.starts_with("did:") || line.starts_with("# focus:")
+                || (obs.starts_with("did:") && !line.starts_with("+ ")) { continue; }
             let l = flat(line);
             if !l.contains(&ql) {
                 continue;
@@ -161,7 +165,7 @@ pub fn settle(turn: &Turn, mutated: bool, used_tools: bool, before: &str, observ
             if mutated {
                 if proved { "verified" } else { "reported" }
             } else if used_tools {
-                if proved || observations.iter().any(|o| !turn.quote.is_empty() && flat(o).contains(&flat(turn.quote.trim()))) { "observed" } else { "answer" }
+                if proved || observations.last().is_some_and(|o| !turn.quote.trim().is_empty() && flat(o).contains(&flat(&turn.quote))) { "observed" } else { "answer" }
             } else {
                 "answer"
             }
@@ -233,6 +237,15 @@ mod tests {
         assert!(!quote_proves("Items", before, &after));
         assert!(!quote_proves("Message", before, &after));
         assert!(!quote_proves("sent", before, &after));
+    }
+
+    #[test]
+    fn withdrawn_results_and_action_receipts_are_not_evidence() {
+        for last in ["e5 Text Pending", "did: clicked Saved", "did: clicked Save\n- e7 Text Saved\n+ e8 Text Pending",
+                     "did: typed Saved\n# focus: Saved", ""] {
+            assert!(!quote_proves("Saved", "", &["e1 Text Saved".into(), last.into()]), "{last}");
+        }
+        assert!(quote_proves("Saved", "", &["did: clicked Save\n+ e9 Text Saved".into()]));
     }
 
     #[test]

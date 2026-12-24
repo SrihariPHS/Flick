@@ -64,6 +64,22 @@ def beside(path,to,ending):
     else:target=os.path.splitext(path)[0]+ending
     return files.free_name(target)
 
+def field_value(field,value):
+    """Resolve only unambiguous choices. A guess here changes the person's answer."""
+    name=field['label'] or field['name']
+    if field['kind']=='tick':
+        answer=value.strip().casefold()
+        if answer in ('yes','true','1','on','x','ticked','checked'):return 'yes'
+        if answer in ('no','false','0','off','unticked','unchecked'):return 'no'
+        raise Refused(f'Is “{name}” a yes or a no?')
+    if field['kind'] in ('choice','list') and field.get('options'):
+        options=field['options']
+        exact=[o for o in options if str(o).strip().casefold()==value.strip().casefold()]
+        matches=exact or [o for o in options if flat(value) and flat(str(o))==flat(value)]
+        if len(matches)!=1:raise Refused(f'“{name}” takes one of: '+', '.join(map(str,options))+'.')
+        return matches[0]
+    return value
+
 @tool('papers.fill','fill in a PDF form as a new copy. values: {"field name or printed label": "answer"}. Never invent an answer: leave unknown ones out',effect=kit.CHANGE,says='Filling in the form')
 def fill(job,path,values,to=''):
     path=one(path)
@@ -86,18 +102,16 @@ def fill(job,path,values,to=''):
             if not f:unknown.append(k);continue
             if f['kind']=='signature' or PROMISE.search(f'{f["label"]} {f["name"]}'):theirs.append(f['label'] or f['name']);continue
             if f.get('locked'):continue
-            if f['kind'] in ('choice','list') and f.get('options'):
-                hit=next((o for o in f['options'] if flat(str(o))==flat(v)),None) or next((o for o in f['options'] if flat(v) and flat(v) in flat(str(o))),None)
-                if hit is None:raise Refused(f'“{f["label"] or f["name"]}” takes one of: '+', '.join(map(str,f['options']))+'.')
-                v=hit
-            if f['kind']=='tick':v='yes' if v.strip().lower() in ('yes','true','1','on','x','ticked','checked') else 'no'
+            v=field_value(f,v)
+            if f['name'] in chosen and chosen[f['name']]!=v:
+                raise Refused(f'There are two different answers for “{f["label"] or f["name"]}”. Which should I use?')
             if f.get('limit') and len(v)>f['limit']:raise Refused(f'“{f["label"] or f["name"]}” takes up to {f["limit"]} characters.')
             chosen[f['name']]=v
         if unknown:raise Refused('The form has no field for '+', '.join(unknown[:6])+'. Its fields: '+', '.join(f['name'] for f in fields)[:1500])
         if not chosen:raise Refused('Those are for them to fill in: '+', '.join(theirs)+'.')
         job.undo(f'Filled in “{os.path.basename(target)}”','files.uncopy',dict(copies=[target],made=[]))
         after={f['name']:f for f in hands.ask('fill',path=path,to=target,values=chosen)['fields']}
-        wrong=[n for n,v in chosen.items() if flat(after.get(n,{}).get('value',''))!=flat(v)]
+        wrong=[n for n,v in chosen.items() if str(after.get(n,{}).get('value','')).replace('\r\n','\n').replace('\r','\n')!=str(v).replace('\r\n','\n').replace('\r','\n')]
         if wrong:raise Refused('These did not take: '+', '.join(wrong)+f'. The copy is {nice(target)}. Open it to finish by hand.')
         empty=[f for f in after.values() if f['value']=='' and not f.get('locked')]
         sign=[f['label'] or f['name'] for f in after.values() if f['kind']=='signature' or PROMISE.search(f'{f["label"]} {f["name"]}')]

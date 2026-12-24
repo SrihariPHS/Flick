@@ -81,7 +81,7 @@ def try_one(table,name):
         p=subprocess.Popen([sys.executable,str(work/'bridge.py')],cwd=work,env=env,start_new_session=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
         def send(**d):print(json.dumps(d),file=p.stdin,flush=True)
         turns=[(table[case['after']]['text'],True)] if case.get('after') else [];turns+=[(t,case.get('agree',False)) for t in ([case['text']] if isinstance(case['text'],str) else case['text'])]
-        before=tree(home);began=0;first=None;prompts=[];lines=[];said='';history='';usage={}
+        outcome=None;blocked=False;before=tree(home);began=0;first=None;prompts=[];lines=[];said='';history='';usage={}
         try:
             for line in p.stdout:
                 d=json.loads(line)
@@ -101,18 +101,21 @@ def try_one(table,name):
                     send(accessID=d['accessID'],allow=turn[1] if d.get('confirm') else True)
                 if 'done' in d:
                     said=d['done'];usage=d.get('usage') or {};outcome=d.get('outcome');history+=f'\nUser: {turn[0]}\nAssistant ({outcome}): {said}'
+                    if d.get('failed') or not outcome:
+                        blocked=True
+                        break
                     if not turns:break
                 if 'done' in d or d.get('ready'):
                     turn=turns.pop(0);began=time.time();first=None;prompts=[];lines=[]
                     send(text=turn[0],utterance=turn[0],voice=False,focus='Folio',direct=True,shown=case.get('shown') or [],_full=bool(os.environ.get('FULL')),claude=bool(os.environ.get('FLICK_CLAUDE')),background=False,review=False,context=False,recovery=False,
                          canDraw=False,notes=case.get('notes',''),effort='low',adaptive=True,quiet=False,candidates=[],targetNames=[],points=[],history=history[-1800:],activity={})
             took=time.time()-began
-            try:good=bool(case['good'](before,tree(home),said,prompts)) and (not case.get('wants') or bool(case['wants'](home))) and not said.startswith('ERROR')
+            try:good=not blocked and bool(outcome) and bool(case['good'](before,tree(home),said,prompts)) and (not case.get('wants') or bool(case['wants'](home))) and not said.startswith('ERROR')
             except Exception as problem:good=False;said+=f' [{problem}]'
         finally:
             if p.poll() is None:os.killpg(p.pid,signal.SIGTERM)
             p.wait(timeout=5)
-        print(('PASS' if good else 'FAIL'),name,f'{took:.1f}s',outcome if not said.startswith('ERROR') else 'error',f'first {first or 0:.1f}s','replies',usage.get('replies'),'|',said.replace('\n',' / ')[:260],flush=True)
+        print(('BLOCKED' if blocked else 'PASS' if good else 'FAIL'),name,f'{took:.1f}s',outcome if not said.startswith('ERROR') else 'error',f'first {first or 0:.1f}s','replies',usage.get('replies'),'|',said.replace('\n',' / ')[:260],flush=True)
         if not good or os.environ.get('VERBOSE'):print('     saw:',' > '.join(dict.fromkeys(lines)),'\n     asked:',prompts,'\n     changed:',sorted(set(tree(home))^set(before))[:12] if home.exists() else '',flush=True)
         return good,took
 

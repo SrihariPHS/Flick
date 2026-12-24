@@ -57,13 +57,14 @@ COMPLETE=dict(verdict='complete',evidence='Page two is shown',remaining='',metho
 UNSURE=dict(verdict='uncertain',evidence='',remaining='The train times.',method='')
 
 class Requests(unittest.TestCase):
-    def ask(self,text,lane,verdict=UNSURE,voice=False):
+    def ask(self,text,lane,verdict=UNSURE,voice=False,controls=CONTROLS):
         full=dict.fromkeys(agent.TURN['properties'],'');full.update(route='computer',placement='none',basis='none',risk='uncertain',result='partial',reply='Moved over.')
         with tempfile.TemporaryDirectory() as tmp:
             work=Path(tmp);self.turns=[];self.seen=[]
             for name in (p.name for p in ROOT.glob('*.py')):shutil.copy(ROOT/name,work/name)
-            for name,body in {'cu':CONTROLS,'Foreground':'print("1/2")','codex':PROVIDER}.items():
+            for name,body in {'cu':controls,'Foreground':'print("1/2")','codex':PROVIDER}.items():
                 path=work/name;path.write_text('#!'+sys.executable+'\n'+body);path.chmod(0o700)
+            (work/'turns').touch()
             (work/'script').write_text(json.dumps(dict(lane=lane,verdict=verdict,full=full)))
             with subprocess.Popen([sys.executable,'bridge.py'],cwd=tmp,env=dict(PATH=tmp,TMPDIR=tmp,HOME=tmp),start_new_session=True,stdin=-1,stdout=-1,bufsize=0) as p:
                 def send(**data):p.stdin.write((json.dumps(data)+'\n').encode())
@@ -81,6 +82,33 @@ class Requests(unittest.TestCase):
                     p.wait(timeout=4)
     def statuses(self):return [e['status'] for e in self.seen if e.get('status')]
 
+    def test_arithmetic_needs_no_model_or_screen(self):
+        for words,voice,expected in [('8x8',False,'64'),('how much is 12.5 times 4?',True,'50')]:
+            result=self.ask(words,[],voice=voice)
+            self.assertEqual((result['outcome'],result['done']),('answer',expected))
+            self.assertEqual(self.turns,[])
+            self.assertFalse(any(e.get('accessID') or e.get('status','').startswith('Reading') for e in self.seen))
+    def test_sliding_usage_window_is_resumable(self):
+        end=self.ask('turn the page',[dict(error="You've hit your 5-hour limit")])
+        self.assertTrue(end.get('limit'))
+    def test_repeated_unsupported_claim_is_not_an_answer(self):
+        end=self.ask('open the project',[dict(do=[('say','','I opened the project.')])])
+        self.assertEqual(end['outcome'],'partial')
+        self.assertNotIn('I opened',end['done'])
+    def test_existing_status_can_end_the_request_without_a_click(self):
+        end=self.ask('go to page zero',[dict(do=[('already','Page zero','Already on page zero.')])])
+        self.assertEqual(end['outcome'],'observed')
+        self.assertFalse(any(e.get('accessID') for e in self.seen))
+    def test_permanent_blocker_stops_before_a_third_attempt(self):
+        controls=CONTROLS.replace('Button "Next"','Button "Reconnect"').replace('words[int(c)]','c')
+        # The counter changes after each click. The third attempt switches to
+        # a shortcut and queues a fourth click behind it.
+        plan=dict(do=[('click','e1',''),('look','','')])
+        end=self.ask('Get the scanner connected',[plan,plan,dict(do=[
+            ('key','','cmd+r'),('click','e1',''),('done','','Connected.')])],controls=controls)
+        self.assertEqual(end['outcome'],'partial')
+        self.assertEqual(sum(bool(e.get('mutating')) for e in self.seen),2)
+        self.assertIn('twice',end['done'])
     def test_a_search_answers_without_touching_the_mac(self):
         # Longer than the wait for a first word, so a search must not count as silence.
         end=self.ask('find me a quiet walk near a station',[dict(search=4.6,do=[('say','','Try Fern Track, 40 minutes.')])])
@@ -120,6 +148,7 @@ class Settling(unittest.TestCase):
             kind,told=said('mend',verb);told=told['note'];self.assertEqual(kind,'continue');self.assertIn('Leave the app in front alone',told);self.assertNotIn('activity shown in front',told)
         self.assertIn('activity shown in front',said('')[1]['note'])
     def test_typed_words_are_held_to_as_spoken_ones_are(self):
+        self.assertIn("help.summary",live.kit.load())
         broken='e13 StaticText "The media could not be played."\ne14 Button "Reload"'
         def end(words,said,view,voice=False,verb='done',**state):
             l=live.Live('Folio','# window "Show"\n'+broken);l.begin()
@@ -131,7 +160,7 @@ class Settling(unittest.TestCase):
             kind,told=end('play the video','Reloaded the video.','e13 Button "Play"',voice);self.assertEqual(kind,'continue');self.assertIn('not playing yet',told['note'])
             self.assertNotIn('not playing yet',str(end('play the video','It still won’t play.',broken,voice)))
             self.assertNotIn('not playing yet',str(end('play the video','Playing.','e13 Button "Pause"',voice)))
-            kind,told=end('write down what you found so i can send it to my daughter','The router is off.','',voice,'say',acted=False,checked=True) if 'help.summary' in live.kit.TOOLS else ('continue',dict(note='help.summary'))
+            kind,told=end('write down what you found so i can send it to my daughter','The router is off.','',voice,'say',acted=False,checked=True)
             self.assertEqual(kind,'continue');self.assertIn('help.summary',told['note'])
         kind,told=end('no sound','The speakers are muted. Should I unmute them?','',verb='say',acted=False,mends=True);self.assertEqual(kind,'continue');self.assertIn('without asking',told['note'])
     def test_the_agents_own_words_survive_the_check(self):

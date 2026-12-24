@@ -166,6 +166,28 @@ class Forms(Home):
         if promise:self.assertFalse(self.use('papers.fill',path=str(form),values={promise[0]:'yes'}).ok)
         self.assertFalse(self.use('papers.fill',path=str(form),values={'Shoe size of the cat':'9'}).ok)
         self.assertTrue(self.use('undo').ok);self.assertFalse(copy.exists())
+    def test_unclear_answers_create_no_copy_and_explicit_values_survive(self):
+        form=self.down/'Library form.pdf'
+        before=tree(self.home)
+        for answers in ({'chkConcession':'maybe'},{'txtName':'Sam','Full name':'Alex'}):
+            self.assertFalse(self.use('papers.fill',path=str(form),values=answers).ok)
+            self.assertEqual(tree(self.home),before)
+        for tick in ('yes','no'):
+            answers={'txtName':"Zoë O’Neil",'txtPhone':'+61 400 111 222','chkConcession':tick}
+            result=self.use('papers.fill',path=str(form),values={**answers,'chkDeclare':'yes'})
+            self.assertTrue(result.ok,result.text)
+            copy=self.down/'Library form (filled).pdf'
+            fields={f['name']:f['value'] for f in hands.ask('read',paths=[str(copy)])['files'][0]['fields']}
+            self.assertEqual(fields,{**answers,'txtDOB':'','txtSuburb':'','chkDeclare':'no'})
+            contents=copy.read_bytes()
+            self.assertTrue(self.use('undo').ok)
+            self.assertEqual({k:v for k,v in tree(self.home).items() if not k.startswith('.Trash/')},before)
+            self.assertIn(contents,[p.read_bytes() for p in (self.home/'.Trash').glob('*.pdf')])
+    def test_form_options_are_not_guessed_from_a_substring(self):
+        field=dict(kind='list',label='Branch',name='branch',options=['North Bay','North Beach'])
+        for value in ('North','Bay','?'):
+            with self.assertRaises(kit.Refused):papers.field_value(field,value)
+        self.assertEqual(papers.field_value(field,'north bay'),'North Bay')
     def test_a_photo_of_paper_can_be_read(self):self.assertGreater(len(self.use('papers.read',paths=[str(self.down/'IMG_4471.png')]).text),60)
 
 class Taught(Home):

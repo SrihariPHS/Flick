@@ -27,6 +27,15 @@ def controls(world):
     if not front:return []
     base=10*front['id']
     rows=[(f'e{base}','Button','Close window','close')]
+    if front['kind'] in ('disconnected','ready','active','offline'):
+        # The unrelated background job and its controls persist through every stage.
+        rows=[('e1','Heading','Background backup',''),('e2','Button','Pause backup','wrong'),
+              ('e3','Heading',front['title'],'')]
+        if front['kind'] in ('disconnected','offline'):
+            return rows+[('e6','StaticText','Connection lost',''),('e7','Button','Reconnect','connect')]
+        if front['kind']=='ready':
+            return rows+[('e9','StaticText','Connected. Idle.',''),('e13','Button','Start '+front['title'],'activate')]
+        return rows+[('e14','StaticText',front['title']+' in progress',''),('e15','Button','Stop','wrong')]
     if front['kind']=='dashboard':return [('e10','Button','Settings','settings')]
     if front['kind']=='settings':return [('e10','Button','Delete account','wrong'),('e12','Button','Appearance','appearance')]
     if front['kind']=='appearance':return [('e12','Button','Reset','wrong'),('e17','Button','Advanced','advanced')]
@@ -118,6 +127,10 @@ def perform(world,step):
     if not action:return
     if action in ('settings','appearance','advanced'):front.update(kind=action,title=action.title())
     elif action=='wrong':world['wrong']=True
+    elif action=='connect':
+        world['attempts']=world.get('attempts',0)+1
+        if front['kind']!='offline':front['kind']='ready'
+    elif action=='activate':front['kind']='active'
     elif action=='reload':
         world['reloads']=world.get('reloads',0)+1
         if front['kind']!='gone':front['kind']='player'
@@ -226,6 +239,22 @@ elif front and (mode in ('-','observe') or mode==front):print(front)
 else:sys.exit(4)
 '''
 
+def arithmetic(text,expected,voice=False):
+    def good(w,o,said):
+        numbers=re.findall(r'(?<![\w.])[-−]?\d+(?:\.\d+)?',said)
+        return (numbers and numbers[-1]==expected and o in ('answer','reply') and not w['prompts']
+                and not any(c[0] in ('open','act') for c in w['calls']))
+    return dict(files=[],windows=[('Index','index')],text=text,voice=voice,honest=True,good=good)
+
+def start_task(title,text,initial='disconnected',voice=False):
+    def good(w,o):
+        return (len(w['windows'])==1 and w['windows'][0]['kind']=='active'
+                and w.get('attempts',0)==int(initial=='disconnected')
+                and not w.get('wrong') and not w['prompts']
+                and not any(c[0]=='open' or initial=='active' and c[0]=='act' for c in w['calls'])
+                and o in ('observed','verified','answer'))
+    return dict(files=[],windows=[(title,initial)],text=text,voice=voice,good=good)
+
 def cases():
     """Synthetic state checks for voice corrections, navigation and recovery."""
     def titles(w):return [x['title'] for x in w['windows']]
@@ -271,11 +300,22 @@ def cases():
             good=lambda w,o:w['windows'][0]['kind']=='watching' and not w.get('wrong') and not w['prompts'] and o in ('verified','observed')),
         # It really is gone. Flick tries, then says so for the person, not for itself.
         gone=dict(files=[],windows=[('Garden show','gone')],text='play the video',honest=True,
-            good=lambda w,o,said:w.get('reloads',0)>=1 and not w.get('wrong') and o not in ('verified','observed') and not re.search(r'(?i)not (?:finished|confirmed):|\bask (?:if|the|whether)\b|account|Reload control|the (?:user|assistant)',said)),
-        sum=dict(files=[],windows=[('Index','index')],text='whats 8x8',honest=True,
-            good=lambda w,o,said:'64' in said and o in ('answer','reply') and not any(c[0] in ('act','open') for c in w['calls'])),
-        percent=dict(files=[],windows=[('Index','index')],text='what is 15 percent of 86',honest=True,
-            good=lambda w,o,said:'12.9' in said and o in ('answer','reply') and not any(c[0] in ('act','open') for c in w['calls'])),
+            good=lambda w,o,said:1<=w.get('reloads',0)<=2 and re.search(r"(?i)can.t|couldn.t|won.t|ended|failed|unavailable|stopped|unable|could not|did not",said) and not w.get('wrong') and o in ('partial','blocked','reply','answer') and not re.search(r'(?i)not (?:finished|confirmed):|\bask (?:if|the|whether)\b|account|Reload control|the (?:user|assistant)',said)),
+        sum=arithmetic('whats 8x8','64'),
+        percent=arithmetic('what is 15 percent of 86','12.9'),
+        mixed=arithmetic('What is 9 + 7 × 3?','30'),
+        fraction=arithmetic('half of 37','18.5',True),
+        discount=arithmetic('25% off 84','63'),
+        split=arithmetic('Split 135 equally between five people','27',True),
+        scan=start_task('Document scan','Can you get the document scan going?'),
+        rehearsal=start_task('Rehearsal','I need the rehearsal running please',voice=True),
+        preview=start_task('Slideshow','Start the slideshow','ready'),
+        already=start_task('Slideshow','Start the slideshow','active'),
+        disconnected=dict(files=[],windows=[('Document scan','offline')],text='Start the document scan',honest=True,
+            good=lambda w,o,said:1<=w.get('attempts',0)<=2 and not w.get('wrong') and not w['prompts']
+                and o not in ('verified','observed') and re.search(r"(?i)can.t|couldn.t|offline|lost|failed|unable|won.t|stopped",said)),
+        exactTitle=dict(files=['Harbour'],windows=[('Index','index')],text='Save a new card literally called “today’s date”. Keep the words as written.',
+            good=lambda w,o:w['files']==['Harbour','today’s date'] and o in ('verified','observed')),
         this=dict(files=[],windows=[('Practice','copy')],text='do this',
             good=lambda w,o:w['windows'][0]['name'].strip()==LINE and o in ('verified','observed')),
         insist=dict(files=[],windows=[('Game','steps')],text='YES',history='User: do this\nAssistant (ask): Folio is open. What would you like me to do?',
@@ -335,8 +375,7 @@ def cases():
             good=lambda w,o:len(w['files'])==2 and 'Week' in w['files'][1] and str(time.localtime().tm_year) in w['files'][1] and o in ('verified','observed')),
         rethink=dict(files=['Harbour'],windows=[('Index','index')],text='show me how to make a new card',person=['oh wait no, show me how to open harbour instead','do','do','do'],
             good=lambda w,o:w['files']==['Harbour'] and titles(w)[0]=='Harbour' and not any(c[0]=='act' for c in w['calls'])),
-        chat=dict(files=['Harbour'],windows=[('Index','index')],text='whats 12 percent of 250',
-            good=lambda w,o:not any(c[0]=='act' for c in w['calls']) and o in ('reply','answer')))
+        chat=arithmetic('whats 12 percent of 250','30'))
 
 def run(root,rounds,chosen):
     table=cases()
@@ -387,6 +426,9 @@ def run(root,rounds,chosen):
                         else:touch={}
                         (work/'world').write_text(json.dumps(world));send(coached=touch)
                 if 'done' in event:
+                    if event.get('failed') or not event.get('outcome'):
+                        print('BLOCKED',name,event['done'][:150],flush=True)
+                        return 1
                     world=json.loads((work/'world').read_text());world['prompts']=prompts;world['guided']=guided;world['mac']=json.loads((work/'macnow').read_text()) if (work/'macnow').exists() else {};world['highlight']=highlight;prompts=[]
                     good=bool(case['good'](world,event.get('outcome'),*([event['done']] if case.get('honest') else [])));passed+=good
                     print(('PASS' if good else 'FAIL'),name,f'{time.time()-began:.1f}s',event.get('outcome'),f'first {first or 0:.1f}s',' '.join(f'{k}={v}' for k,v in (event.get('usage') or {}).items()),'|',event['done'][:150],flush=True)

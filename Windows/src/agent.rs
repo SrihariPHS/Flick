@@ -743,6 +743,11 @@ impl<W: Write> Session<W> {
         if !ok && matches!(native.as_str(), "act" | "open") && !outcome::never_began(&text) { job.recovery.blocked = true; }
         // A step can fail after others changed the screen, and the next one is judged by what is there now.
         if let Some(view) = &whole { job.seen.notice(view); }
+        if matches!(native.as_str(), "act" | "open") && (!ok || text.is_empty()) {
+            // A failed batch may have changed the desktop. Do not verify from an older screen.
+            job.fresh_read = false;
+            job.observations.clear();
+        }
         if ok && !text.is_empty() {
             job.fresh_read = matches!(native.as_str(),"act"|"state"|"open") || native == "check" && job.mutated;
             // Findings are not a window, so no later click is judged by them.
@@ -998,7 +1003,12 @@ impl<W: Write> Session<W> {
             return;
         }
         // A reply that claims PC work when no tool ran gets one chance to actually do it.
-        if turn.result == "done" && !job.used_tools && !job.searched && !job.nudged && !prompts::wants_answer(&job.request.text) && outcome::claims_action(&turn.reply) {
+        if turn.result == "done" && !job.used_tools && !job.searched && !prompts::wants_answer(&job.request.text) && outcome::claims_action(&turn.reply) {
+            if job.nudged {
+                self.job = None;
+                (self.emit)(Event::Done { outcome: "partial".into(), reply: "I couldn’t make that change. No PC action ran.".into(), goal: turn.goal });
+                return;
+            }
             job.nudged = true;
             self.start_turn("No PC tool ran in this request, so nothing on the PC has changed. Use the tools now to do it, or say what blocks you. Keep the final JSON format.".into(), prompts::turn_schema(), "turn");
             return;
