@@ -100,6 +100,10 @@ jobs:
         if: matrix.what == 'everyday use'
         timeout-minutes: 30
         run: ./ci/drive.ps1 -Exe "Flick-Windows-${{ matrix.arch }}.exe" -Out shots
+      - name: Opened and quit, over and over
+        if: ${{ !cancelled() && matrix.what == 'everyday use' }}
+        timeout-minutes: 6
+        run: ./ci/leave.ps1 -Exe "Flick-Windows-${{ matrix.arch }}.exe"
       - name: Screenshots and logs
         if: always()
         uses: actions/upload-artifact@v4
