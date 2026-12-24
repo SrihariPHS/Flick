@@ -28,8 +28,12 @@ wrong.
 ### Without PowerShell
 
 Download [Flick for Windows](https://github.com/SrihariPHS/Flick/releases/download/windows-native-7/Flick-Windows-x64.exe), open
-it and choose **Install**. Flick isn't signed with a paid certificate, so Windows may say it protected your PC. Choose
-**More info**, then **Run anyway**. The line above doesn't bring that up.
+it and choose **Install**. The line above is easier: Flick isn't signed with a paid certificate, so Edge and Windows warn about
+the file, and the line doesn't bring that up.
+
+- **Edge says it isn't commonly downloaded:** open **Downloads** at the top right and point at the file. Press **⋯**, then
+  **Keep**. Press the small arrow beside **Delete**, then **Keep anyway**, then **Open file**.
+- **Windows says it protected your PC:** press **More info**, then **Run anyway**.
 
 ### If Windows won't open it
 

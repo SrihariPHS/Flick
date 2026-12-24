@@ -167,7 +167,7 @@ If you turn a permission off later, Flick says so when it matters and shows the 
 
 Flick includes its own copy of the cu-core controls (`engine/`), which run inside the app and share its Accessibility permission. If Flick is not yet approved, it falls back to a separately installed `cu`.
 
-`engine/cu3/` is a copy of [cu-core](https://github.com/SrihariPHS/cu-core) 3.1, and does the work both in front of you and behind your windows (`cu3.py`), also while you are in a full-screen app. It runs a whole batch in one go and stops by itself before a button that needs your yes, on top of Flick's own checks. Flick's own engine still draws along a path and takes the pictures, and does everything when 3.1 is switched off.
+`engine/cu3/` is a copy of [cu-core](https://github.com/SrihariPHS/cu-core) 3.2, and does the work both in front of you and behind your windows (`cu3.py`), also while you are in a full-screen app. It runs a whole batch in one go and stops by itself before a button that needs your yes, on top of Flick's own checks. Flick's own engine still draws along a path and takes the pictures, and does everything when 3.2 is switched off.
 
 On the same ten requests, three times each, in one test app, so yours may differ:
 
