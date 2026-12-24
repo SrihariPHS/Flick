@@ -78,6 +78,12 @@ func password(){
     }
     type(env["FLICK_PASSWORD"] ?? "");pause(0.3);shot("password");key(36)
 }
+/// macOS asking about the microphone: small, near the middle, and neither Flick's nor System Settings'.
+func question()->CGRect? {
+    let ours=[pid(flick),pid(settings)].compactMap{$0}
+    return ((CGWindowListCopyWindowInfo([.optionOnScreenOnly],0) as? [[String:Any]]) ?? []).filter{!ours.contains($0[kCGWindowOwnerPID as String] as? pid_t ?? 0)}
+        .compactMap{CGRect(dictionaryRepresentation:$0[kCGWindowBounds as String] as! NSDictionary)}.first{(230...330).contains($0.width) && (180...340).contains($0.height)}
+}
 /// Everything small in front, for reading later when something isn't as expected.
 func inFront()->String {
     ((CGWindowListCopyWindowInfo([.optionOnScreenOnly],0) as? [[String:Any]]) ?? []).prefix(12).map{"\($0[kCGWindowOwnerName as String] ?? "")@\($0[kCGWindowLayer as String] ?? "") \(CGRect(dictionaryRepresentation:$0[kCGWindowBounds as String] as! NSDictionary)!)"}.joined(separator:"; ")
@@ -166,10 +172,10 @@ func step(_ s:String){
     case "microphone":
         check(press("Allow the microphone"),"ask for the microphone")
         pause(2.5);shot("microphone-asked")
-        let users="com.apple.UserNotificationCenter"
-        var pressed=false
-        for name in ["Allow","OK"] where !pressed {if let b=find(name,kAXButtonRole,in:users),text(b).trimmingCharacters(in:.whitespaces)==name || text(b).hasPrefix(name) {pressed=AXUIElementPerformAction(b,kAXPressAction as CFString) == .success}}
-        print("INFO microphone question answered: \(pressed)")
+        // The question is a window of macOS' own that not every version lets another program read, so Allow is clicked where it is.
+        let asked=question();print("INFO the question: \(asked.map{"\($0)"} ?? "not found; "+inFront())")
+        if let q=asked {click(CGPoint(x:q.midX+59,y:q.maxY-30))}
+        check(wait(5){question()==nil},"the question is answered")
         check(see("Sign in with ChatGPT",15),"it notices and goes on to signing in")
     case "account":
         check(see("Getting Flick ready",3) || see("Sign in with ChatGPT",3),"the sign-in step is there");shot("account")
@@ -209,9 +215,9 @@ func step(_ s:String){
         check(see("Turn on Flick in the list",3),"it says what is left to do")
         check(wait(6){rows("kTCCServiceAccessibility") != ""},"macOS has put Flick in the list",rows("kTCCServiceAccessibility"))
         // Its switch, for someone who can't drag.
-        let turn=tree(settings).first{(get($0,kAXRoleAttribute) as? String==kAXCheckBoxRole) && text($0).contains("Flick")}
-        check(turn.map{AXUIElementPerformAction($0,kAXPressAction as CFString) == .success} ?? false,"its switch is there to turn on")
-        if turn==nil {print("INFO switches: \(tree(settings).filter{get($0,kAXRoleAttribute) as? String==kAXCheckBoxRole}.map(text))")}
+        let name=tree(settings).first{(get($0,kAXRoleAttribute) as? String==kAXStaticTextRole) && text($0).trimmingCharacters(in:.whitespaces)=="Flick"}
+        check(name != nil && list() != nil,"its switch is there to turn on",name.map{"\(frame($0))"} ?? "settings open: \(pid(settings) != nil), "+tree(settings).map(text).filter{!$0.isEmpty}.suffix(30).joined(separator:" | "))
+        if let n=name,let w=list() {click(CGPoint(x:w.maxX-49,y:frame(n).midY))}
         pause(3);if wait(4,{rows("kTCCServiceAccessibility")=="2"}) == false {password()}
         check(wait(12){rows("kTCCServiceAccessibility")=="2"},"turning it on allows Flick",rows("kTCCServiceAccessibility"));shot("switched-on")
         check(wait(10){bar()==nil},"and it notices that too")
