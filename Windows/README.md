@@ -5,10 +5,10 @@ Acrylic-style backdrop blur. One self-installing exe of a few MB, with no runtim
 
 ## Install
 
-1. Download [Flick for Windows](https://github.com/SrihariPHS/Flick/releases/download/windows-native-7/Flick-Windows-x64.exe).
-2. Open it and choose **Install**. It goes in your own user folder, so it needs no administrator. If Windows says it
-   protected your PC, choose **More info**, then **Run anyway**. The app isn't signed, and Windows warns about every
-   app that isn't.
+Native 7 is for Windows 10 or 11 on Intel or AMD x64 PCs. This release has no native ARM64 installer. Check **Settings → System → About → System type** if you’re unsure.
+
+1. Download [Flick for Windows (x64)](https://github.com/SrihariPHS/Flick/releases/download/windows-native-7/Flick-Windows-x64.exe).
+2. Open it and choose **Install**. It goes in your own user folder, so it needs no administrator. This beta is unsigned. If Windows blocks it, check the [release and checksum](https://github.com/SrihariPHS/Flick/releases/tag/windows-native-7) before deciding whether to continue.
 3. Flick opens and gets itself ready. Press **Sign in with ChatGPT**, then finish in your browser.
 4. Pick an example and watch Flick do it.
 
