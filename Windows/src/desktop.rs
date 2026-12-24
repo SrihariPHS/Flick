@@ -1334,13 +1334,45 @@ fn wrote(text: &str) {
     if let Ok(mut w) = WROTE.lock() { w.push(letters(text)); let extra = w.len().saturating_sub(12); w.drain(..extra); }
 }
 
-/// The words in a document that Flick didn't put there. An app can bring back an old note when it opens.
-unsafe fn theirs(e: &IUIAutomationElement) -> Option<String> {
+/// All the text of a document or a box of several lines. None for any other control.
+unsafe fn page(e: &IUIAutomationElement) -> Option<String> {
     let many = e.CurrentControlType().is_ok_and(|t| t == UIA_DocumentControlTypeId)
         || e.CurrentNativeWindowHandle().is_ok_and(|h| !h.is_invalid() && GetWindowLongW(h, GWL_STYLE) & 4 != 0 && { let mut c = [0u16; 16]; let n = GetClassNameW(h, &mut c); String::from_utf16_lossy(&c[..n.max(0) as usize]).eq_ignore_ascii_case("edit") });
     if !many || e.CurrentIsKeyboardFocusable().is_ok_and(|b| !b.as_bool()) { return None; }
-    let text = pattern::<IUIAutomationTextPattern>(e, UIA_TextPatternId).and_then(|p| p.DocumentRange().ok()).and_then(|r| r.GetText(4000).ok()).map(|b| b.to_string())
-        .or_else(|| pattern::<IUIAutomationValuePattern>(e, UIA_ValuePatternId).and_then(|p| p.CurrentValue().ok()).map(|b| b.to_string()))?;
+    pattern::<IUIAutomationTextPattern>(e, UIA_TextPatternId).and_then(|p| p.DocumentRange().ok()).and_then(|r| r.GetText(4000).ok()).map(|b| b.to_string())
+        .or_else(|| pattern::<IUIAutomationValuePattern>(e, UIA_ValuePatternId).and_then(|p| p.CurrentValue().ok()).map(|b| b.to_string()))
+}
+
+/// Presses the keys for a new document or tab and waits until it is there. Notepad can take a second over it, and what
+/// was typed meanwhile went into the note that was already open.
+unsafe fn begin_new(uia: &Uia, keys: &[VIRTUAL_KEY], k: &str) -> Result<String, String> {
+    let place = || { let w = GetForegroundWindow(); (w.0 as isize, focused().map_or(0, |f| f.0.0 as isize), describe(w).title) };
+    let here = || uia.a.GetFocusedElement().ok().and_then(|e| page(&e)).map(|t| !t.trim().is_empty());
+    let (was, full) = (place(), here());
+    press(keys);
+    let begun = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(40));
+        let (now, holds) = (place(), here());
+        let moved = now != was;
+        match holds {
+            Some(false) if moved || full == Some(true) => break,
+            None if moved => break,
+            _ => {}
+        }
+        if begun.elapsed() > Duration::from_millis(if full == Some(true) { 4000 } else { 1000 }) {
+            if holds == Some(true) && now.0 == was.0 && now.1 == was.1 {
+                return Err(format!("{k} opened nothing new, and the document in front already has words in it. Nothing was typed. Look before going on."));
+            }
+            break;
+        }
+    }
+    Ok(format!("pressed {k}"))
+}
+
+/// The words in a document that Flick didn't put there. An app can bring back an old note when it opens.
+unsafe fn theirs(e: &IUIAutomationElement) -> Option<String> {
+    let text = page(e)?;
     let mut left = letters(&text);
     for w in WROTE.lock().ok()?.iter().rev().filter(|w| !w.is_empty()) { left = left.replace(w.as_str(), ""); }
     (!left.is_empty()).then(|| clean(text.trim(), 60))
@@ -1506,6 +1538,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 if chosen && (keys == [VK_DELETE] || keys == [VK_BACK] || keys == [VK_CONTROL, VIRTUAL_KEY('X' as u16)] || keys == [VK_CONTROL, VIRTUAL_KEY('V' as u16)]) {
                     if let Some(words) = uia.a.GetFocusedElement().ok().and_then(|e| theirs(&e)) { return Err(keep(&words)); }
                 }
+                if keys == [VK_CONTROL, VIRTUAL_KEY('N' as u16)] || keys == [VK_CONTROL, VIRTUAL_KEY('T' as u16)] { return begin_new(uia, &keys, k); }
                 CHOSEN.store(keys == [VK_CONTROL, VIRTUAL_KEY('A' as u16)], Ordering::Release);
                 press(&keys);
                 return Ok(format!("pressed {k}"));
