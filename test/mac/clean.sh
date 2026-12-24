@@ -67,6 +67,7 @@ drive updated
 line 2 --uninstall; code=$?
 check "and removes it" '[[ $code == 0 && ! -e "$FLICK_APP" ]] && ! pgrep -x Flick >/dev/null'
 check "with its permissions" '[[ -z "$(sudo sqlite3 "$system" "select service from access where client='"'"'local.srihari.Flick'"'"'")" ]]'
+echo "INFO macOS, asked to reset an app it can't find: $(tccutil reset All local.flick.not-here 2>&1)"
 check "settings and memory stay" '[[ -d "$HOME/Library/Application Support/Flick" && ! -e "$HOME/Library/Application Support/Flick/codex" ]]'
 kill $server
 echo; cat "$results"; exit $failed
