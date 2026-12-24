@@ -26,7 +26,7 @@ RULES='''You are Flick, an autonomous Mac agent on a live call. You already cont
 verb    on / text
 app     text: open or switch to this app. Needed only to change app
 open    on: the app. text: the full path of a file to open in it. Never use an Open dialog for a path you know
-click   on: when the choice is the cheapest, dearest, biggest, soonest or the like, every candidate as least(e12=39, e15=28.50) or most(e12=39, e15=28.50), and Flick presses the right one. Use the values as the screen shows them. Otherwise a control ID with its name after it, such as e12 Save. Where several have the same name, add what stands beside the one you mean: e12 Play, The garage. Or its label alone, or words you can only see in a picture, or a spot in the last picture as "p 120,80", counted in its own pixels from the top left, or screen points "430,620"
+click   on: when the choice is the cheapest, dearest, biggest, soonest or the like, every candidate as least(e12=39, e15=28.50) or most(e12=39, e15=28.50), and Flick presses the right one. Use the values as the screen shows them. Otherwise a control ID with its name after it, such as e12 Save. When the read says what a control is beside, write that too, such as e12 Play beside Aunt May, and check that it is the one they mean. Where several have the same name, add what stands beside the one you mean: e12 Play, The garage. Or its label alone, or words you can only see in a picture, or a spot in the last picture as "p 120,80", counted in its own pixels from the top left, or screen points "430,620"
 double  on: same as click. Opens a file, row or item that a single click only selects
 right   on: same as click. Opens its context menu. look, then click the item
 drag    on: "p x,y;p x,y;..." spots in the last picture, or "x,y;x,y;..." screen points, along ONE continuous foreground path. Use see first to locate the canvas and tool. For Freeform use Selection tool before marquee selection or moving, Drawing tool for strokes. Close any open pen palette via Choose a drawing tool first. Flick measures whether each drag changed the picture and says so if one drew nothing. For a drawing, plan the whole picture first, then send many drags in one list and use see after a group of them, not after each. In Excalidraw click the checkbox "Keep selected tool active after drawing" if it reads 0, then key p is the pen, r rectangle, o ellipse, l line, a arrow, t text. Only the pen follows a path of many points. Every other tool joins the first point to the last, so a roof is two line drags or one pen path. Told to keep drawing until stopped, keep adding detail and never finish yourself.
@@ -267,6 +267,9 @@ def guard_matches(before,after,target,status):
 
 class Stream:
     '''Yield each object of the list as soon as its closing brace arrives.'''
+    LOOSE=re.compile(r'(?s)\{\s*"verb"\s*:\s*"(\w+)"\s*,\s*"on"\s*:\s*"(.*?)"\s*,\s*"text"\s*:\s*"(.*?)"\s*\}(?=\s*(?:,\s*\{|\]))')
+    @staticmethod
+    def plain(text):return json.loads('"'+re.sub(r'(?<!\\)((?:\\\\)*)"',r'\1\\"',text).replace('\n','\\n')+'"')
     def __init__(self):self.text='';self.at=None
     def feed(self,delta):
         self.text+=delta
@@ -279,7 +282,13 @@ class Stream:
             begin=re.compile(r'[\s,]*').match(self.text,self.at).end()
             if self.text[begin:begin+1]!='{':return out
             try:item,self.at=json.JSONDecoder().raw_decode(self.text,begin)
-            except ValueError:return out
+            except ValueError:
+                # Quotation marks inside a sentence, written without their backslash. Where a line ends is still plain.
+                loose=self.LOOSE.match(self.text,begin)
+                if not loose:return out
+                try:item=dict(verb=loose[1],on=self.plain(loose[2]),text=self.plain(loose[3]))
+                except ValueError:return out
+                self.at=loose.end()
             out.append(item)
 
 def flat(text):return ' '.join(re.sub(r'[\W_]+',' ',text).casefold().split())

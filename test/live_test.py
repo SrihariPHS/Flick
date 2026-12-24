@@ -180,6 +180,16 @@ class FormTests(unittest.TestCase):
         for words,again in (('Removing these deletes the tasks. Should I delete both?',True),('Which Joan should I remove, Joan Rao or Joan Lund?',False)):
             l=self.lane();l.feed(json.dumps(dict(do=[dict(verb='ask',on='',text=words)])));l.finish();self.assertEqual('Do not ask that in words' in str(l.judge()[1]),again)
 
+class LooseQuotesTests(unittest.TestCase):
+    def test_quotation_marks_without_a_backslash_are_read_as_written(self):
+        whole='{"do":[{"verb":"click","on":"e1 Say "hi"","text":""},{"verb":"say","on":"","text":"RSVP comes from “répondez”, "please reply." It asks, \\"will you come?\\""}]}'
+        for size in (1,7,1000):
+            s=live.Stream();got=[]
+            for i in range(0,len(whole),size):got+=s.feed(whole[i:i+size])
+            self.assertEqual([g['verb'] for g in got],['click','say'],size);self.assertEqual(got[0]['on'],'e1 Say "hi"')
+            self.assertEqual(got[1]['text'],'RSVP comes from “répondez”, "please reply." It asks, "will you come?"')
+        self.assertEqual(live.Stream().feed('{"do":[{"verb":"say","on":"","text":"It is "half'),[])
+
 class GivingUpTests(unittest.TestCase):
     VIEW='# window "Chat"\ne1 Button "Home"\ne2 Button "Group options"\ne3 StaticText = "214 new"'
     def says(self,words,said,view=None):

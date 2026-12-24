@@ -192,6 +192,13 @@ class NothingLost(unittest.TestCase):
         self.assertEqual(said('Press “Go to the new page” to see it.'),'Go to the new page');self.assertEqual(said('This page has moved.'),'');self.assertEqual(said('Use “Sign in to continue” first.'),'')
         self.assertEqual(said('It opens the bins page.','what does go to the new page do'),'')
 
+class LooseQuotesTests(unittest.TestCase):
+    def test_a_reader_who_quotes_the_screen_is_still_understood(self):
+        said='```json\n{"wanted":"1. Play it","shows":"Heading "Dr Menon" is there, and "Playing" too","verdict":"no","note":"Press "Play" beside Dr Menon","tell":""}\n```'
+        self.assertEqual(witness.verdict(said),dict(verdict='no',note='Press "Play" beside Dr Menon',tell=''))
+        self.assertEqual(witness.misfits('{"wanted":"x","steps":[{"step":1,"shows":"Button "Send", for Bill","why":"","fits":true}]}',1),[])
+        self.assertIsNone(witness.verdict('{"wanted":"cut sho'))
+
 class SeveralAlikeTests(unittest.TestCase):
     """A press that could be done to the wrong one of several is looked at first, whatever the button is called."""
     VIEW='# window "Hall"\ne1 StaticText = "Signed in as Ana Rey"\ne2 StaticText "Ben Lund"\ne3 Button "Take off the list"\ne4 StaticText "Ana Rey"\ne5 Button "Take off the list"\ne6 Button "Open"\ne7 Button "Open"\ne8 Button "Cancel the stall"'

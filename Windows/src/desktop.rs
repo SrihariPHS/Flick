@@ -936,6 +936,8 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
     let app = j.args["app"].as_str().unwrap_or("");
     let find_ = j.args["find"].as_str().unwrap_or("");
     let background = j.background || j.moved.load(Ordering::Acquire);
+    // Windows gives whatever is set or pressed the focus, which can pull its window in front of what they are doing.
+    if let Ok(two) = uia.a.cast::<IUIAutomation2>() { let _ = unsafe { two.SetAutoSetFocus(!background) }; }
     if background && (app.trim().is_empty() || app.trim().eq_ignore_ascii_case("front")) && j.native != "apps" {
         return Err("Name the original app for background work.".into());
     }

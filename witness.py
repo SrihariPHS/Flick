@@ -153,8 +153,23 @@ def question(request,said,before,now,steps=(),windows=(),pictured=False,here='',
 def parsed(answer):
     if not isinstance(answer,str):return answer
     start=answer.find('{')
-    try:return json.JSONDecoder().raw_decode(answer[start:])[0] if start>=0 else None
-    except ValueError:return None
+    if start<0:return None
+    for text in (answer[start:],mended(answer[start:])):
+        try:return json.JSONDecoder().raw_decode(text)[0]
+        except ValueError:pass
+    return None
+def mended(text):
+    """Quotation marks inside a sentence, written without their backslash. One that ends a value has a comma, colon or bracket after it."""
+    out=[];inside=False;i=0
+    while i<len(text):
+        c=text[i]
+        if inside and c=='\\':out.append(text[i:i+2]);i+=2;continue
+        if c=='"':
+            if inside and not re.match(r'"\s*(?:[:}\]]|,\s*["{\[]|$)',text[i:i+40]):out.append('\\')
+            else:inside=not inside
+        elif inside and c=='\n':c='\\n'
+        out.append(c);i+=1
+    return ''.join(out)
 def verdict(answer):
     """The reader's answer, or None when it can't be used."""
     answer=parsed(answer)
