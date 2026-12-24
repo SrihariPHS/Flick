@@ -277,10 +277,15 @@ function Wait-Gone([string]$path, [int]$seconds = 20) {
 }
 function Notepad-Text() {
     # Notepad has the keyboard here: select everything and copy it, which works in every Notepad.
-    Set-Clipboard -Value 'nothing was copied'
-    [In]::Chord([uint16[]]@(0x11, 0x41)); Start-Sleep -Milliseconds 200
-    [In]::Chord([uint16[]]@(0x11, 0x43)); Start-Sleep -Milliseconds 400
-    return [string](Get-Clipboard -Raw)
+    # A slow runner can still be busy with the last thing.
+    for ($i = 0; $i -lt 3; $i++) {
+        Set-Clipboard -Value 'nothing was copied'
+        [In]::Chord([uint16[]]@(0x11, 0x41)); Start-Sleep -Milliseconds 200
+        [In]::Chord([uint16[]]@(0x11, 0x43)); Start-Sleep -Milliseconds (400 + 600 * $i)
+        $got = [string](Get-Clipboard -Raw)
+        if ($got -ne 'nothing was copied') { break }
+    }
+    return $got
 }
 function Kill-Notepad() { Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue }
 

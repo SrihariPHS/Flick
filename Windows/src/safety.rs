@@ -34,6 +34,13 @@ fn reach() -> &'static Regex {
     re(&R, &format!(r"{PREFIX}(?:send|submit|publish|post|reply all|forward|schedule send|tweet|confirm (?:and|&) (?:send|submit|post|publish))\b"))
 }
 
+/// Whether they asked for words that are already there to change. "Write a list" is not that: what is in the
+/// document stays, whoever put it there.
+pub fn rewrites(words: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, r"(?i)\b(?:replac|rewrit|rephras|reword|edit|chang|fix|correct|updat|clear|eras|empt|overwrit|delet|remov|translat|proofread|tid(?:y|ied)|clean|format|reformat|improv|polish|convert|sort|shorten|expand|undo|swap|capitali[sz])\w*\b|\b(?:start (?:over|again)|instead|shorter|longer|simpler|(?:turn|make|put) (?:it|this|that|these|those|the)\b)").is_match(words)
+}
+
 /// A label that reaches someone: send, submit, publish, post.
 pub fn reach_label(label: &str) -> bool {
     reach().is_match(label.trim())
@@ -353,6 +360,11 @@ mod tests {
         s
     }
 
+    #[test]
+    fn words_already_there_change_only_when_asked() {
+        for yes in ["make it shorter", "fix the spelling", "replace this with a poem", "translate that into French", "add eggs instead of milk", "tidy up my notes", "turn this into a letter"] { assert!(rewrites(yes), "{yes}"); }
+        for no in ["Write a short shopping list in Notepad", "open notepad and type hello", "add bread to my list", "write me a letter to the bank"] { assert!(!rewrites(no), "{no}"); }
+    }
     #[test]
     fn allows_remember_the_kind_of_step_per_app() {
         let m = |l: &str| memory(l, "Slack");

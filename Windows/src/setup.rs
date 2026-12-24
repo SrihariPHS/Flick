@@ -111,11 +111,11 @@ fn demo(p: &Painter, l: &Look, r: &dyn Fn(f32, f32, f32, f32) -> D2D_RECT_F) {
     } else if at < 5.6 {
         for i in 0..3 {
             let beat = ((at * 4.6 - i as f32 * 0.8).sin() * 0.5 + 0.5) * 0.7 + 0.3;
-            p.fill_circle(cx + (i as f32 - 1.0) * 7.0 * s, cy, 2.5 * s, th.signal.alpha(beat));
+            p.fill_circle(cx + (i as f32 - 1.0) * 7.0 * s, cy, 2.5 * s, th.blue.alpha(beat));
         }
         words("Working…", 1.0);
     } else {
-        p.glyph(crate::state::glyph("checkmark.circle.fill"), 16.0, r(115.0, 40.0, 28.0, 36.0), th.signal.alpha(show));
+        p.glyph(crate::state::glyph("checkmark.circle.fill"), 16.0, r(115.0, 40.0, 28.0, 36.0), th.blue.alpha(show));
         words("Done. Your list is ready.", show);
     }
 }
@@ -171,7 +171,7 @@ fn switches(p: &Painter, l: &Look, off: Off, r: &dyn Fn(f32, f32, f32, f32) -> D
         let this = each == off;
         p.fill_round(r(63.0, y + 1.0, 374.0, 40.0), 8.0 * s, Rgba(0.0, 0.0, 0.0, 0.08));
         p.fill_round(r(64.0, y, 372.0, 40.0), 8.0 * s, paper);
-        if this { p.stroke_round(r(64.0, y, 372.0, 40.0), 8.0 * s, th.signal, 1.6 * s); }
+        if this { p.stroke_round(r(64.0, y, 372.0, 40.0), 8.0 * s, th.blue, 1.6 * s); }
         p.text(each.name(), text_font(), 12.5, if this { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL }, r(78.0, y, 292.0, 40.0), th.text.alpha(if this { 1.0 } else { 0.62 }), Align::Left);
         let k = r(380.0, y + 10.0, 0.0, 0.0);
         let state = if this { on } else if (each as u8) < off as u8 { 1.0 } else { 0.0 };
@@ -187,8 +187,8 @@ fn bar(p: &Painter, l: &Look, off: Off, ox: f32, oy: f32, hits: &mut Vec<Hit>) -
     let ink = th.text;
     let muted = if th.dark { ink.alpha(0.72) } else { th.secondary };
     let c = r(44.0, 46.0, 0.0, 0.0);
-    p.fill_circle(c.left, c.top, 24.0 * s, th.signal.alpha(0.16));
-    p.glyph(G_MIC, 20.0, r(20.0, 22.0, 48.0, 48.0), th.signal);
+    p.fill_circle(c.left, c.top, 24.0 * s, th.blue.alpha(0.16));
+    p.glyph(G_MIC, 20.0, r(20.0, 22.0, 48.0, 48.0), th.blue);
     let dy = 6.0 * (1.0 - l.t);
     p.text(if off == Off::Desktop { "Further down, turn on" } else { "Turn on" }, text_font(), 12.5, DWRITE_FONT_WEIGHT_MEDIUM, r(82.0, 17.0 + dy, 270.0, 18.0), muted, Align::Left);
     p.text(off.name(), text_font(), 15.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, r(82.0, 35.0 + dy, 300.0, 22.0), ink, Align::Left);
@@ -199,7 +199,7 @@ fn bar(p: &Painter, l: &Look, off: Off, ox: f32, oy: f32, hits: &mut Vec<Hit>) -
     let area = r(414.0, 8.0, 30.0, 30.0);
     let (over, down) = (l.hover == Some(Act::SetupSkip), l.pressed == Some(Act::SetupSkip));
     if over || down { p.fill_round(area, 15.0 * s, ink.alpha(if down { 0.14 } else { 0.07 })); }
-    if l.focus == Some(Act::SetupSkip) { p.stroke_round(area, 15.0 * s, th.signal, 2.0 * s); }
+    if l.focus == Some(Act::SetupSkip) { p.stroke_round(area, 15.0 * s, th.blue, 2.0 * s); }
     p.glyph(G_CLOSE, 10.0, area, muted);
     hits.push(Hit { act: Act::SetupSkip, r: area, name: "Not now".into(), tip: "Not now".into(), enabled: true });
     (BAR.0 * s, BAR.1 * s)
@@ -216,7 +216,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
     let hot = |hits: &mut Vec<Hit>, a: Act, area: D2D_RECT_F, radius: f32, name: &str| {
         let (over, down) = (l.hover == Some(a), l.pressed == Some(a));
         if over || down { p.fill_round(area, radius * s, ink.alpha(if down { 0.14 } else { 0.07 })); }
-        if l.focus == Some(a) { p.stroke_round(area, radius * s, th.signal, 2.0 * s); }
+        if l.focus == Some(a) { p.stroke_round(area, radius * s, th.blue, 2.0 * s); }
         hits.push(Hit { act: a, r: area, name: name.into(), tip: if a == Act::Back { name.into() } else { String::new() }, enabled: true });
     };
     // The one thing to press. It gives a little under the pointer.
@@ -247,9 +247,9 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
     match l.stage {
         Stage::Getting(f, left) => {
             p.text("Getting Flick ready", text_font(), 16.0, bold, r(32.0, 312.0 + dy, 300.0, 26.0), ink, Align::Left);
-            p.text(&format!("{}%", (f * 100.0).round()), text_font(), 16.0, bold, r(368.0, 312.0 + dy, 100.0, 26.0), th.signal, Align::Right);
+            p.text(&format!("{}%", (f * 100.0).round()), text_font(), 16.0, bold, r(368.0, 312.0 + dy, 100.0, 26.0), th.blue, Align::Right);
             p.fill_round(r(30.0, 346.0 + dy, 440.0, 12.0), 6.0 * s, ink.alpha(0.11));
-            p.fill_round(r(30.0, 346.0 + dy, (440.0 * f).max(12.0), 12.0), 6.0 * s, th.signal);
+            p.fill_round(r(30.0, 346.0 + dy, (440.0 * f).max(12.0), 12.0), 6.0 * s, th.blue);
             center(left, 370.0 + dy, 24.0, 14.0, med, muted);
         }
         Stage::Opening => {
@@ -287,7 +287,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 let area = r(30.0, y, 440.0, 50.0);
                 p.fill_round(area, 16.0 * s, ink.alpha(0.055));
                 hot(hits, Act::Try(i as u8), area, 16.0, words);
-                p.glyph(['\u{E70F}', '\u{E7F4}', G_MIC][i], 17.0, r(38.0, y, 40.0, 50.0), th.signal);
+                p.glyph(['\u{E70F}', '\u{E7F4}', G_MIC][i], 17.0, r(38.0, y, 40.0, 50.0), th.blue);
                 p.text(words, text_font(), 15.5, bold, r(84.0, y, 340.0, 50.0), ink, Align::Left);
                 p.glyph('\u{E76C}', 11.0, r(432.0, y, 28.0, 50.0), muted);
             }
@@ -296,16 +296,16 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
     if ready {
         let area = r(170.0, 458.0, 160.0, 30.0);
         hot(hits, Act::SetupDone, area, 15.0, "Just open Flick");
-        p.text("Just open Flick", text_font(), 13.5, bold, area, th.signal, Align::Center);
+        p.text("Just open Flick", text_font(), 13.5, bold, area, th.blue, Align::Center);
         center(l.shortcut, 488.0, 20.0, 12.5, med, muted);
     } else if matches!(l.stage, Stage::Microphone(_)) {
         let area = r(150.0, 446.0, 200.0, 32.0);
         hot(hits, Act::SetupSkip, area, 16.0, "Not now, I’ll type");
-        p.text("Not now, I’ll type", text_font(), 13.5, bold, area, th.signal, Align::Center);
+        p.text("Not now, I’ll type", text_font(), 13.5, bold, area, th.blue, Align::Center);
     } else if l.claude && !matches!(l.stage, Stage::Waiting) {
         let area = r(150.0, 446.0, 200.0, 32.0);
         hot(hits, Act::SetupClaude, area, 16.0, "Use Claude instead");
-        p.text("Use Claude instead", text_font(), 13.5, bold, area, th.signal, Align::Center);
+        p.text("Use Claude instead", text_font(), 13.5, bold, area, th.blue, Align::Center);
     } else {
         center("Flick asks before it sends, buys or deletes anything.", 462.0, 22.0, 13.0, med, muted);
     }

@@ -3124,7 +3124,12 @@ fn surface(p: &Painter, th: &Theme, m: f32, w: f32, h: f32, radius: f32) {
     }
     let edge = if th.high_contrast { 1.4 } else { 0.65 } * p.s;
     let inset = crate::gfx::rect(m + edge / 2.0, m + edge / 2.0, w - edge, h - edge);
-    p.stroke_round(inset, radius - edge / 2.0, th.stroke, edge);
+    if th.high_contrast { return p.stroke_round(inset, radius - edge / 2.0, th.stroke, edge); }
+    // A thin edge, and just inside it the light that falls on glass from above.
+    p.stroke_round_fade(inset, radius - edge / 2.0, th.stroke.alpha(0.55), th.stroke, edge);
+    let lit = crate::theme::Rgba(1.0, 1.0, 1.0, if th.dark { 0.20 } else { 0.95 });
+    let inner = crate::gfx::rect(m + edge * 1.5, m + edge * 1.5, w - edge * 3.0, h - edge * 3.0);
+    p.stroke_round_fade(inner, radius - edge * 1.5, lit, lit.alpha(if th.dark { 0.15 } else { 0.4 }), edge);
 }
 
 /// Text in the encodings Windows apps save, or None for anything else.

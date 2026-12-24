@@ -13,8 +13,11 @@ pub const AREAS: [&str; 6] = ["network", "storage", "sound", "printer", "updates
 /// The pages of Settings where each area is put right. Windows' own published addresses, and the only ones `open` takes.
 const PAGES: [(&str, &str); 9] = [("network", "ms-settings:network"), ("network", "ms-settings:network-proxy"), ("network", "ms-settings:dateandtime"), ("storage", "ms-settings:storagesense"),
     ("sound", "ms-settings:sound"), ("sound", "ms-settings:apps-volume"), ("sound", "ms-settings:privacy-microphone"), ("printer", "ms-settings:printers"), ("updates", "ms-settings:windowsupdate")];
+/// And the ones people ask for by what they want: bigger text, a warmer screen, headphones.
+pub const EVERYDAY: [&str; 15] = ["easeofaccess-display", "easeofaccess-magnifier", "easeofaccess-mousepointer", "easeofaccess-closedcaptioning", "display", "nightlight", "personalization-background",
+    "bluetooth", "sound", "network-wifi", "notifications", "powersleep", "appsfeatures", "defaultapps", "startupapps"];
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn is_page(path: &str) -> bool { PAGES.iter().any(|p| p.1 == path) }
+pub fn is_page(path: &str) -> bool { PAGES.iter().any(|p| p.1 == path) || path.strip_prefix("ms-settings:").is_some_and(|p| EVERYDAY.contains(&p)) }
 
 /// What is asked of Windows PowerShell. Single quotes only, since each goes in as one argument. `one` gives a value or
 /// null, `all` a list or null, so an empty list and a question Windows refused are never the same thing.
@@ -153,6 +156,57 @@ fn storage(v: &Value, r: &mut Report) {
         Some(disks) if !disks.is_empty() && disks.iter().all(|d| d.as_i64() == Some(0)) => r.ok("the drives report no fault"),
         _ => r.cannot("the drives' health"),
     }
+    let weighed = |key: &str, least: f64| list(&v["took"][key]).unwrap_or_default().into_iter().filter(|x| x["size"].as_f64().is_some_and(|s| s > least)).collect::<Vec<_>>();
+    let folders = weighed("folders", 104_857_600.0);
+    if !folders.is_empty() {
+        r.note(format!("What takes the space, largest first: {}.", folders.iter().take(8).map(|f| format!("{} {}{}", name(&f["name"]), if yes(&f["whole"]) { "" } else { "at least " }, size(f["size"].as_f64().unwrap_or(0.0)))).collect::<Vec<_>>().join(", ")));
+    }
+    let files = weighed("files", 0.0);
+    if !files.is_empty() {
+        r.note(format!("Their largest files: {}. Deleting any is their choice.", files.iter().map(|f| format!("“{}” in {}, {}", name(&f["name"]), name(&f["in"]), size(f["size"].as_f64().unwrap_or(0.0)))).collect::<Vec<_>>().join("; ")));
+    }
+}
+
+/// How big folders are, largest first, and the largest files in the person's own. Looks for so long and no longer,
+/// each folder on its own, and says when it didn't get to the end. Names and sizes only: nothing is opened.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn weigh(folders: Vec<(&'static str, std::path::PathBuf, bool)>, until: std::time::Instant) -> Value {
+    fn walk(at: &std::path::Path, until: std::time::Instant, own: bool, all: &mut u64, big: &mut Vec<(u64, String)>) -> bool {
+        let mut left = vec![at.to_path_buf()];
+        while let Some(dir) = left.pop() {
+            if std::time::Instant::now() > until { return false; }
+            for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                // A link counts where it points, not here.
+                let Ok(kind) = e.file_type() else { continue };
+                if kind.is_symlink() { continue; }
+                if kind.is_dir() { left.push(e.path()); continue; }
+                let Ok(m) = e.metadata() else { continue };
+                #[cfg(windows)]
+                if std::os::windows::fs::MetadataExt::file_attributes(&m) & 0x0040_1000 != 0 { continue; } // only in the cloud
+                *all += m.len();
+                if own && m.len() > 200 << 20 { big.push((m.len(), e.file_name().to_string_lossy().into_owned())); }
+            }
+        }
+        true
+    }
+    let jobs: Vec<_> = folders.into_iter().map(|(called, at, own)| std::thread::spawn(move || {
+        let (mut all, mut big) = (0, vec![]);
+        let whole = walk(&at, until, own, &mut all, &mut big);
+        big.sort_by(|a, b| b.cmp(a)); big.truncate(3);
+        (json!({"name": called, "size": all, "whole": whole}), big.into_iter().map(|(n, f)| json!({"name": f, "size": n, "in": called})).collect::<Vec<_>>())
+    })).collect();
+    let (mut sizes, mut files) = (vec![], vec![]);
+    for (s, f) in jobs.into_iter().filter_map(|j| j.join().ok()) {
+        files.extend(f);
+        // Two folders can be one thing to a person, as the two for apps are.
+        match sizes.iter_mut().find(|o: &&mut Value| o["name"] == s["name"]) {
+            Some(o) => { o["size"] = json!(o["size"].as_u64().unwrap_or(0) + s["size"].as_u64().unwrap_or(0)); o["whole"] = json!(yes(&o["whole"]) && yes(&s["whole"])); }
+            None => sizes.push(s),
+        }
+    }
+    for l in [&mut sizes, &mut files] { l.sort_by_key(|v| std::cmp::Reverse(v["size"].as_u64())); }
+    files.truncate(5);
+    json!({"folders": sizes, "files": files})
 }
 
 fn sound(v: &Value, r: &mut Report) {
@@ -275,10 +329,17 @@ pub fn check(args: &Value, over: impl Fn() -> bool) -> Value {
     use std::time::{Duration, Instant};
     let until = Instant::now() + Duration::from_secs(16);
     let mut jobs: Vec<_> = chosen(args).into_iter().map(|a| (a, windows_only::Probe::start(a))).collect();
+    let took = jobs.iter().any(|j| j.0 == "storage").then(|| std::thread::spawn(|| weigh(windows_only::folders(), Instant::now() + Duration::from_secs(5))));
     while !over() && Instant::now() < until && jobs.iter_mut().any(|(_, p)| p.as_mut().is_some_and(|p| p.busy())) {
         std::thread::sleep(Duration::from_millis(40));
     }
+    let took = took.and_then(|t| t.join().ok());
     let facts: Vec<_> = jobs.into_iter().map(|(area, p)| {
+        if let ("storage", Some(took)) = (area, &took) {
+            let mut v = p.and_then(windows_only::Probe::finish).filter(Value::is_object).unwrap_or_else(|| json!({}));
+            v["took"] = took.clone();
+            return (area, Some(v));
+        }
         let mut v = p.and_then(windows_only::Probe::finish);
         if area == "sound" {
             // Asked of Windows directly, since PowerShell has no word for it.
@@ -322,6 +383,19 @@ mod windows_only {
             if self.busy() { let _ = self.child.kill(); let _ = self.child.wait(); return None; }
             serde_json::from_slice(self.said.recv_timeout(Duration::from_secs(1)).ok()?.trim_ascii()).ok()
         }
+    }
+
+    /// What fills a PC, in the words people know it by, and whether it is their own.
+    pub fn folders() -> Vec<(&'static str, std::path::PathBuf, bool)> {
+        use windows::Win32::UI::Shell::*;
+        let drive = std::path::PathBuf::from(format!("{}\\", std::env::var("SystemDrive").unwrap_or("C:".into())));
+        let mut all: Vec<_> = [("Downloads", FOLDERID_Downloads), ("Documents", FOLDERID_Documents), ("Desktop", FOLDERID_Desktop), ("Pictures", FOLDERID_Pictures), ("Videos", FOLDERID_Videos), ("Music", FOLDERID_Music)]
+            .into_iter().map(|(n, id)| (n, crate::util::known(&id), true)).collect();
+        all.extend([("Apps", "Program Files"), ("Apps", "Program Files (x86)"), ("Windows itself", "Windows"), ("The previous Windows", "Windows.old"), ("Recycle Bin", "$Recycle.Bin")].map(|(n, d)| (n, drive.join(d), false)));
+        all.push(("What apps keep for you", crate::util::local_app_data(), false));
+        all.push(("Settings of apps", crate::util::roaming_app_data(), false));
+        all.retain(|f| f.1.is_dir());
+        all
     }
 
     /// The speakers or the microphone in use: its name, volume and mute. Null when Windows won't say.
@@ -387,6 +461,22 @@ mod tests {
         assert!(first("storage", drive(12)).contains("LIKELY: The Windows drive is getting full"));
         assert!(first("storage", drive(90)).starts_with("- Fine: C: has 90 GB free of 237 GB; D:"));
         assert!(told("storage", json!({"drives": [], "disks": [0, 2]})).contains("a drive is failing"));
+        let mut full = drive(90);
+        full["took"] = json!({"folders": [{"name": "Videos", "size": 40 * gb, "whole": true}, {"name": "Windows itself", "size": 21 * gb, "whole": false}, {"name": "Music", "size": 5, "whole": true}], "files": [{"name": "holiday.mp4", "in": "Videos", "size": 9 * gb}]});
+        let said = told("storage", full);
+        assert!(said.contains("largest first: Videos 40 GB, Windows itself at least 21 GB.") && said.contains("“holiday.mp4” in Videos, 9.0 GB"), "{said}");
+    }
+
+    #[test]
+    fn folders_are_weighed() {
+        let at = std::env::temp_dir().join(format!("flick-weigh-{}", std::process::id()));
+        std::fs::create_dir_all(at.join("a/b")).unwrap();
+        std::fs::write(at.join("a/b/one"), vec![0; 3000]).unwrap(); std::fs::write(at.join("two"), vec![0; 500]).unwrap();
+        let soon = || std::time::Instant::now() + std::time::Duration::from_secs(5);
+        assert_eq!(weigh(vec![("x", at.clone(), true)], soon())["folders"], json!([{"name": "x", "size": 3500, "whole": true}]));
+        assert_eq!(weigh(vec![("x", at.clone(), true)], std::time::Instant::now() - std::time::Duration::from_secs(1))["folders"][0]["whole"], false);
+        assert_eq!(weigh(vec![("x", at.join("a"), true), ("x", at.clone(), false)], soon())["folders"][0]["size"], 6500);
+        std::fs::remove_dir_all(at).unwrap();
     }
 
     #[test]
@@ -447,7 +537,7 @@ mod tests {
     fn only_known_settings_pages_open() {
         assert!(told("sound", json!({"out": {"name": "Speakers", "muted": true}})).contains("path}: ms-settings:sound, "));
         assert!(!told("network", json!({"web": "yes"})).contains("ms-settings"));
-        assert!(is_page("ms-settings:sound") && !is_page("ms-settings:sound & calc") && !is_page("ms-settings:recovery") && !is_page("calc.exe"));
+        assert!(is_page("ms-settings:sound") && is_page("ms-settings:easeofaccess-display") && !is_page("easeofaccess-display") && !is_page("ms-settings:sound & calc") && !is_page("ms-settings:recovery") && !is_page("calc.exe"));
     }
 
     #[test]

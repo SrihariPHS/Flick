@@ -24,7 +24,7 @@ pub fn from_wide(v: &[u16]) -> String {
 
 pub use crate::text::{base64, clip, now};
 
-fn known(id: &windows::core::GUID) -> PathBuf {
+pub fn known(id: &windows::core::GUID) -> PathBuf {
     unsafe {
         match SHGetKnownFolderPath(id, KNOWN_FOLDER_FLAG(0), None) {
             Ok(p) => {

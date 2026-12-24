@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -307,7 +307,17 @@ fn text_box() -> Option<HWND> {
 /// Stops if the person moves to another app: the rest must not land there.
 pub fn type_text(text: &str) -> Result<(), String> {
     if let Some(to) = text_box() {
+        let mut class = [0u16; 32];
+        let n = unsafe { GetClassNameW(to, &mut class) };
+        let rich = String::from_utf16_lossy(&class[..n.max(0) as usize]).to_lowercase().starts_with("richedit");
         for (i, u) in text.replace("\r\n", "\n").encode_utf16().enumerate() {
+            if u == b'\n' as u16 && rich {
+                // The new Notepad takes no line break as a character, only as the key.
+                for (what, l) in [(WM_KEYDOWN, 0x001C_0001isize), (WM_KEYUP, 0xC01C_0001u32 as i32 as isize)] {
+                    unsafe { PostMessageW(Some(to), what, WPARAM(VK_RETURN.0 as usize), LPARAM(l)) }.map_err(|e| format!("the text box stopped taking text after {i} characters: {e}"))?;
+                }
+                continue;
+            }
             let c = if u == b'\n' as u16 { b'\r' as u16 } else { u };
             unsafe { PostMessageW(Some(to), WM_CHAR, WPARAM(c as usize), LPARAM(1)) }.map_err(|e| format!("the text box stopped taking text after {i} characters: {e}"))?;
             // A window's queue holds 10,000 messages.
@@ -1242,6 +1252,30 @@ fn window_list(pid: u32) -> Vec<(isize, String)> {
     windows().into_iter().filter(|w| w.pid == pid).map(|w| (w.hwnd.0 as isize, w.title)).collect()
 }
 
+/// What Flick itself wrote last, which it may write over.
+static WROTE: Mutex<Vec<String>> = Mutex::new(vec![]);
+/// Everything in a document is selected, so whatever comes next replaces it.
+static CHOSEN: AtomicBool = AtomicBool::new(false);
+fn letters(s: &str) -> String { s.chars().filter(|c| !c.is_whitespace()).collect() }
+fn wrote(text: &str) {
+    if let Ok(mut w) = WROTE.lock() { w.push(letters(text)); let extra = w.len().saturating_sub(12); w.drain(..extra); }
+}
+
+/// The words in a document that Flick didn't put there. An app can bring back an old note when it opens.
+unsafe fn theirs(e: &IUIAutomationElement) -> Option<String> {
+    let many = e.CurrentControlType().is_ok_and(|t| t == UIA_DocumentControlTypeId)
+        || e.CurrentNativeWindowHandle().is_ok_and(|h| !h.is_invalid() && GetWindowLongW(h, GWL_STYLE) & 4 != 0 && { let mut c = [0u16; 16]; let n = GetClassNameW(h, &mut c); String::from_utf16_lossy(&c[..n.max(0) as usize]).eq_ignore_ascii_case("edit") });
+    if !many || e.CurrentIsKeyboardFocusable().is_ok_and(|b| !b.as_bool()) { return None; }
+    let text = pattern::<IUIAutomationTextPattern>(e, UIA_TextPatternId).and_then(|p| p.DocumentRange().ok()).and_then(|r| r.GetText(4000).ok()).map(|b| b.to_string())
+        .or_else(|| pattern::<IUIAutomationValuePattern>(e, UIA_ValuePatternId).and_then(|p| p.CurrentValue().ok()).map(|b| b.to_string()))?;
+    let mut left = letters(&text);
+    for w in WROTE.lock().ok()?.iter().rev().filter(|w| !w.is_empty()) { left = left.replace(w.as_str(), ""); }
+    (!left.is_empty()).then(|| clean(text.trim(), 60))
+}
+fn keep(words: &str) -> String {
+    format!("This document already has words the person didn't ask to change (\"{words}\"), so nothing was typed over them. For something new press ctrl+n and write there. To add to this one press ctrl+end first.")
+}
+
 fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, background: bool, j: &Job, labels: &mut Vec<(String, String)>) -> Result<Value, String> {
     let w = find(app).ok_or_else(|| format!("No open window matches “{app}”. Use open first."))?;
     let steps = args["steps"].as_array().cloned().unwrap_or_default();
@@ -1272,6 +1306,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     let ids = last.as_ref().unwrap_or(&before_view);
     let before_windows = window_list(w.pid);
     let mut did = vec![];
+    let rewrites = args["_rewrites"].as_bool() != Some(false);
     for (i, step) in steps.iter().enumerate() {
         if j.over() {
             did.push(format!("Stopped by the user before step {}.", i + 1));
@@ -1290,6 +1325,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
             }
         }
         let at = Finder { uia, window: &w, ids, start: &before_view, ran: i, agreed: args["_agreed"].as_bool() == Some(true) };
+        let chosen = CHOSEN.swap(false, Ordering::AcqRel) && !rewrites;
         let r: Result<String, String> = (|| unsafe {
             if let Some(t) = step.get("click") {
                 if let Value::Array(p) = t {
@@ -1324,6 +1360,8 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
             }
             if let Some(t) = step.get("set") {
                 let n = &at.find(t, true)?;
+                if let Some(words) = if rewrites { None } else { theirs(&n.el) } { return Err(keep(&words)); }
+                if n.role == "Document" { wrote(&as_text(&step["value"])); }
                 if n.role == "ListItem" && stem(&w.exe).eq_ignore_ascii_case("explorer") {
                     // Its box would take the name but put the hidden ending after it.
                     let new = crate::files::rename(w.hwnd, &w.title, &n.name, &as_text(&step["value"]))?;
@@ -1360,7 +1398,9 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     }
                     return Ok(format!("typed into {} \"{}\"", n.role, n.name));
                 }
-                if let Some(p) = pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId) {
+                // Notepad drops the line breaks of a text put there whole, so what has several lines is typed.
+                let lines = !background && n.role == "Document" && value.contains('\n');
+                if let Some(p) = pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId).filter(|_| !lines) {
                     p.SetValue(&BSTR::from(value)).map_err(|e| format!("couldn't set {} \"{}\": {e}", n.role, n.name))?;
                     return Ok(format!("set {} \"{}\"", n.role, n.name));
                 }
@@ -1376,6 +1416,10 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 if background {
                     return Err("Use set with a control ID in the background".into());
                 }
+                if chosen {
+                    if let Some(words) = uia.a.GetFocusedElement().ok().and_then(|e| theirs(&e)) { press(&[VK_END]); return Err(keep(&words)); }
+                }
+                wrote(t);
                 type_text(t)?;
                 return Ok(format!("typed {} characters", t.chars().count()));
             }
@@ -1384,6 +1428,10 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     return Err("keys need the window in front".into());
                 }
                 let keys = parse_keys(k)?;
+                if chosen && (keys == [VK_DELETE] || keys == [VK_BACK] || keys == [VK_CONTROL, VIRTUAL_KEY('X' as u16)] || keys == [VK_CONTROL, VIRTUAL_KEY('V' as u16)]) {
+                    if let Some(words) = uia.a.GetFocusedElement().ok().and_then(|e| theirs(&e)) { return Err(keep(&words)); }
+                }
+                CHOSEN.store(keys == [VK_CONTROL, VIRTUAL_KEY('A' as u16)], Ordering::Release);
                 press(&keys);
                 return Ok(format!("pressed {k}"));
             }

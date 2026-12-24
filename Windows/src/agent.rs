@@ -657,6 +657,7 @@ impl<W: Write> Session<W> {
                 args["_note"] = json!(format!("Only the first {n} of {} steps ran, because a step that needs the user's say-so, Enter or a selection runs alone. Send the rest again if they are still needed.", steps.len()));
             }
             confirm = safety::consequence(&app, &steps[..n], &job.seen, &job.points, &words);
+            args["_rewrites"] = json!(safety::rewrites(&words));
         }
         let target = if app.is_empty() { "your PC".to_string() } else { app.clone() };
         if let Some(label) = confirm {

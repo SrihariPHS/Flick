@@ -249,7 +249,8 @@ impl Layer {
             let dc: ID2D1DeviceContext = interop.BeginDraw(None, &mut off)?;
             dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             let brush = dc.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.5, g: 0.5, b: 0.5, a: 1.0 }, None)?;
-            let rr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: off.x as f32, top: off.y as f32, right: (off.x + sw) as f32, bottom: (off.y + sh) as f32 }, radiusX: radius, radiusY: radius };
+            // A little smaller than the shape, or its grey shows as a dark rim where the edge is smoothed.
+            let rr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: off.x as f32 + 1.0, top: off.y as f32 + 1.0, right: (off.x + sw) as f32 - 1.0, bottom: (off.y + sh) as f32 - 1.0 }, radiusX: radius - 1.0, radiusY: radius - 1.0 };
             dc.FillRoundedRectangle(&rr, &brush);
             interop.EndDraw()?;
         }
@@ -497,16 +498,24 @@ impl Painter<'_> {
     }
     /// The same, going from one colour at the top left to another at the bottom right.
     pub fn fill_round_fade(&self, r: D2D_RECT_F, radius: f32, from: Rgba, to: Rgba) {
-        let Some(dc) = self.dc else { return };
-        let target: &ID2D1RenderTarget = dc;
+        match self.fade((r.left, r.top), (r.right, r.bottom), from, to) {
+            Some(b) => unsafe { self.dc.unwrap().FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &b) },
+            None => self.fill_round(r, radius, from),
+        }
+    }
+    /// An outline that goes from one colour at the top to another at the bottom, as light falls on an edge.
+    pub fn stroke_round_fade(&self, r: D2D_RECT_F, radius: f32, top: Rgba, bottom: Rgba, width: f32) {
+        if let Some(b) = self.fade((r.left, r.top), (r.left, r.bottom), top, bottom) {
+            unsafe { self.dc.unwrap().DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &b, width, None) }
+        }
+    }
+    fn fade(&self, a: (f32, f32), b: (f32, f32), from: Rgba, to: Rgba) -> Option<ID2D1LinearGradientBrush> {
+        let target: &ID2D1RenderTarget = self.dc?;
         let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: d2c(from) }, D2D1_GRADIENT_STOP { position: 1.0, color: d2c(to) }];
-        let at = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: windows_numerics::Vector2 { X: r.left, Y: r.top }, endPoint: windows_numerics::Vector2 { X: r.right, Y: r.bottom } };
+        let at = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: windows_numerics::Vector2 { X: a.0, Y: a.1 }, endPoint: windows_numerics::Vector2 { X: b.0, Y: b.1 } };
         unsafe {
-            let brush = target.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).and_then(|c| target.CreateLinearGradientBrush(&at, None, &c));
-            match brush {
-                Ok(b) => target.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &b),
-                Err(_) => self.fill_round(r, radius, from),
-            }
+            let stops = target.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?;
+            target.CreateLinearGradientBrush(&at, None, &stops).ok()
         }
     }
     pub fn stroke_round(&self, r: D2D_RECT_F, radius: f32, c: Rgba, width: f32) {
