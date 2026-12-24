@@ -145,6 +145,19 @@ class ToldTests(unittest.TestCase):
         l.begin();l.feed('{"do":[{"verb":"done","on":"42 records","text":"There are 42 records."}]}');l.finish();self.assertEqual(l.judge()[1]['done'],'There are 42 records.')
         self.assertEqual(self.run_one('load the data',after)[0][0],'continue') # 2,000 was invented
 
+class ChoiceTests(unittest.TestCase):
+    """An answer belongs to the choice that is showing."""
+    VIEW='# window "Maps"\ne1 RadioButton "Car" = "1" *selected\ne2 RadioButton "Bus" = "0"\ne3 RadioButton "Walking" = "0"\ne4 StaticText = "9 minutes"'
+    def test_the_choice_they_asked_about_is_the_one_answered_from(self):
+        self.assertEqual(live.unchosen(self.VIEW,'how long would it take me to walk it'),'Walking')
+        for words in ('how long by car','how long will it take','is walking or the bus quicker'):self.assertEqual(live.unchosen(self.VIEW,words),'',words)
+        self.assertEqual(live.unchosen(self.VIEW.replace('"1" *selected','"0"').replace('Walking" = "0"','Walking" = "1"'),'how long to walk'),'')
+    def test_an_answer_about_another_choice_is_not_given(self):
+        l=live.Live('Maps',self.VIEW,False,True);l.typed='how long would it take me to walk it'
+        l.begin();l.feed('{"do":[{"verb":"say","on":"","text":"Walking takes 9 minutes."}]}');l.finish()
+        verdict,data=l.judge();self.assertEqual(verdict,'continue');self.assertIn('“Walking”',data['note'])
+        l.begin();l.feed('{"do":[{"verb":"say","on":"","text":"Walking takes 9 minutes."}]}');l.finish();self.assertEqual(l.judge()[0],'finish')
+
 class MarkTests(unittest.TestCase):
     """Notes drawn over the screen."""
     def lane(self,words='what does this do'):

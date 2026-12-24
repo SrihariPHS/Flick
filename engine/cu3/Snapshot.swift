@@ -404,6 +404,17 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
 
     /// `row` collects the plain text of a table row, printed as one line instead of one per cell.
     final class RowText { var columns: [String] = [] }
+    /// What a box in a table is for, from its row and its column. Pages seldom name such a box themselves.
+    var cellName = ""
+    func words(_ node: Node) -> String {
+        if node.role == "StaticText" { let v = text(node[.value]); return v.isEmpty ? text(node[.title]) : v }
+        return node.children.map(words).filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    func label(of node: Node) -> String {
+        let name = [text(node[.title]), text(node[.description])].first { !$0.isEmpty } ?? ""
+        return name.isEmpty ? "" : ": \"\(clip(name, 60))\""
+    }
 
     func noteSearch(_ node: Node, of total: Int) {
         if node.searched > 0, node.searched < total { snap.short = true; note("# window note: looked through \(node.searched) of \(total) rows so far; the same again goes on from there, or use the app's own search") }
@@ -419,6 +430,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
         if node.more > 0 { snap.cut = true; note("# window note: only the first 1000 of \(node.more) things here are listed; scroll or use the app's own search for the rest") }
 
         if role == "WebArea", !node.children.isEmpty { snap.hasWebContent = true }
+        if ["ApplicationDialog", "ApplicationAlertDialog"].contains(subrole) { note("# a box is open on the page\(label(of: node)). What is behind it can wait: answer it or close it first") }
 
         let shownRole = role == "StaticText" ? "Text" : (["Switch", "SearchField", "Toggle"].contains(subrole) ? subrole : role)
         var label = [text(node[.title]), text(node[.description]), text(node[.placeholder])].first { !$0.isEmpty } ?? ""
@@ -437,6 +449,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
                 if label.isEmpty { label = caption }
                 if label.trimmingCharacters(in: CharacterSet(charactersIn: ": ")) == caption { snap.entries.removeLast() }  // now the control's own name
             }
+            if label.isEmpty, wantsCaption.contains(shownRole) || toggles.contains(shownRole) { label = cellName }
             if label.isEmpty { label = text(node[.help]) }
             if label.isEmpty { let i = text(node[.identifier]); if !i.isEmpty && !i.hasPrefix("_") && !i.hasPrefix("NS") { label = i } }
         }
@@ -444,7 +457,8 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
 
         let isFocused = same(focused, element)
         // Inside a table row plain text joins the row's own line; anything you can operate keeps its own id.
-        if let row, !isFocused || role == "StaticText", ["StaticText", "Image", "Cell"].contains(role) || (role == "TextField" && !(value.isEmpty && label.isEmpty)) {
+        if let row, !isFocused || role == "StaticText", ["StaticText", "Image", "Cell"].contains(role) || (role == "TextField" && !snap.hasWebContent && !(value.isEmpty && label.isEmpty)) {
+            // On a page a TextField is always a box to type into. In a Mac table it is mostly how plain text is shown.
             let s = value.isEmpty ? label : value
             if role != "Cell", !s.isEmpty, row.columns.last != s { row.columns.append(clip(s, 80)) }
             for child in node.children { show(child, cell: cell, row: row) }
@@ -486,12 +500,26 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
                 note("# rows \(number(a, 0))-\(number(b, rows.count - 1)) of \(table.total) in view (state with find searches all)")
             }
             noteSearch(node, of: table.total)
+            let web = snap.hasWebContent, outer = cellName
+            let heads = !table.columns.isEmpty ? table.columns : web ? rows.first.map { $0.children.map(words) } ?? [] : []
             for (i, r) in rows.enumerated() {
                 let number = number(r, i)
                 let slot = snap.entries.count
                 snap.entries.append(Entry(id: "", text: "", role: "Row", target: .element(r.element), cells: r.children.map(\.element), place: options.frames ? frame(r.element) : nil))
                 let collected = RowText()
-                for (c, cell) in r.children.enumerated() { show(cell, cell: "[r\(number),c\(c + 1)]", row: collected) }
+                // Two columns can say the same, and one can be empty: each keeps its place, or an amount ends up under the wrong month.
+                let cells = r.children.count > 1 && r.children.allSatisfy { $0.role == "Cell" }
+                let first = web ? r.children.lazy.map(words).first { !$0.isEmpty } ?? "" : ""
+                for (c, cell) in r.children.enumerated() {
+                    let head = c < heads.count && i > 0 ? heads[c] : ""
+                    cellName = web ? [first, head].filter { !$0.isEmpty }.joined(separator: ", ") : outer
+                    let one = cells ? RowText() : collected
+                    show(cell, cell: "[r\(number),c\(c + 1)]", row: one)
+                    if cells { if web { collected.columns.append(one.columns.joined(separator: " ")) } else { collected.columns += one.columns } }
+                }
+                cellName = outer
+                if web, cells, collected.columns.filter({ !$0.isEmpty }).count * 2 < collected.columns.count || r.children.count < 3 { collected.columns.removeAll { $0.isEmpty } }
+                if collected.columns.allSatisfy(\.isEmpty) { collected.columns = [] }
                 let joined = collected.columns.joined(separator: " | ")
                 var line = "Row[r\(number)]" + (joined.isEmpty ? "" : " \"\(joined)\"")
                 if (r[.selected] as? Bool) == true { line += " *selected" }

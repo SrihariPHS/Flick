@@ -1222,11 +1222,25 @@ unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value) -> Option<Re
     if matches!(n.role, "CheckBox" | "RadioButton" | "Button") {
         if let Some(p) = pattern::<IUIAutomationTogglePattern>(&n.el, UIA_TogglePatternId) {
             let Some(on) = as_switch(value) else { return Some(Err(format!("{} \"{}\" takes true or false", n.role, n.name))) };
+            let right = |s: ToggleState| (s == ToggleState_On) == on && s != ToggleState_Indeterminate;
+            // A page can take a moment to say it changed. Pressing again meanwhile would only turn it back, so press again
+            // once it has gone somewhere else, as a box with three states does.
+            let mut was = p.CurrentToggleState().ok();
             for _ in 0..3 {
-                if p.CurrentToggleState().is_ok_and(|s| (s == ToggleState_On) == on && s != ToggleState_Indeterminate) { return Some(said(if on { "on" } else { "off" })); }
+                if was.is_some_and(right) { return Some(said(if on { "on" } else { "off" })); }
                 if let Err(e) = p.Toggle() { return Some(Err(format!("couldn't switch \"{}\": {e}", n.name))); }
-                std::thread::sleep(Duration::from_millis(60));
+                let end = Instant::now() + Duration::from_millis(1500);
+                let mut now = was;
+                while now == was && Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(40));
+                    now = p.CurrentToggleState().ok();
+                }
+                // A page that built the box anew can't answer for the old one. What it shows now is in the read that follows.
+                if now.is_none() { return Some(Ok(format!("pressed {} \"{}\"", n.role, n.name))); }
+                if now == was { break; }
+                was = now;
             }
+            if was.is_some_and(right) { return Some(said(if on { "on" } else { "off" })); }
             return Some(Err(format!("pressed \"{}\", but it did not change", n.name)));
         }
         if let Some(p) = pattern::<IUIAutomationSelectionItemPattern>(&n.el, UIA_SelectionItemPatternId) {

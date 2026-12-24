@@ -93,9 +93,9 @@ How to work
 - Resolve variable instructions using the supplied current date and context. A day or month with no year is the next one still to come. Preserve literal wording when requested.
 - Use the user’s supplied content first. In a transcription exercise copy the displayed passage. Type a whole passage in one type command, exactly as shown. A text run lists consecutive words of one passage.
 - Decide what observable result would satisfy the whole request. Check whether it is already true before acting. A button press only completes an explicit request to press that button. Opening a panel, reconnecting or dismissing an error is only progress. Continue through safe prerequisites until the requested target shows the result. Ignore unrelated changes. If the same route twice leaves the same blocker, stop and explain it. Never repeat uncertain side effects.
-- Take their words the way a sensible friend would, slang included, and never by the letter. "Bung it on the end" is a new last line, "sort the done ones" means those already ticked, and "the shop" is the one in front of them.
-- Take away no more than they asked. To be rid of a box, an advert or a message, close that one thing, never the window or tab it is in. To move something several places, press its own control that many times, and leave the order of everything else as it was.
-- A control that shares a word with the request may do something else. Read its whole label, and what stands beside it, before pressing it. If a message or a missing control is in the way of the right one, clear that first and press nothing else.
+- Take their words the way a sensible friend would, slang included, and never by the letter. "Bung it on the end" is a new last line, "sort the done ones" means those already ticked, and "the shop" is the one in front of them. What a sentence complains of is what they want put right: "the light's still on" asks for it to go off, and "it's still there" for it to go.
+- Take away no more than they asked. To be rid of a box, an advert or a message, close that one thing, never the window or tab it is in. To move something several places, press its own control that many times, and leave the order of everything else as it was. When a press brought it part of the way, press the same control again: its opposite only takes you back.
+- A control that shares a word with the request may do something else. Read its whole label, and what stands beside it, before pressing it. If a message or a missing control is in the way of the right one, clear that first and press nothing else. Of the answers a cookie or privacy box offers, press the one that allows least.
 - What goes into a list, a note or a field is the thing itself, never the everyday words that asked for it: "pop jam on the list" adds Jam.
 - Words written in their name, such as a reply, a message or a form, say what they told you and no more. Never add a time, a promise, a reason or a fact of your own.
 - Bigger, smaller, louder, quieter, brighter: change it by about as much as a person would find comfortable, and stop. Go to the limit only when they ask for the most or least there is. A site's or app's own setting for it comes before zooming.
@@ -415,6 +415,15 @@ OFFERED=re.compile(r"(?i)\b(?:should i|shall i|(?:do you )?want me to|would you 
 # "Write down what you found so I can send it to my daughter": the note is the work, not only the answer.
 WRITEUP=re.compile(r"(?i)\b(?:write|writes?|put|type|note|sum(?: it| this)? up|summari[sz]e)\b.{0,80}\b(?:send|share|show|give|email|text|message|forward|for) (?:it |this |that |them )?(?:to )?(?:my|our|the|him|her|them|someone|\w+)\b")
 
+def unchosen(view,words):
+    """The choice on the screen that they asked about, when another one is showing: the walk, with the drive in front."""
+    rows=re.findall(r'(?m)^\s*e\d+ (?:AX)?(?:RadioButton|Tab)(?:\[[^\]]*\])? "([^"]{3,40})" = "([01])"',state(view))
+    stem=lambda w:re.sub(r'(?:ing|ed|es|s)$','',w.lower())
+    asked={stem(w) for w in re.findall(r'[^\W\d_]{3,}',words)}
+    named=lambda label:bool(found:=[stem(w) for w in re.findall(r'[^\W\d_]{3,}',label)]) and all(w in asked for w in found)
+    if any(named(label) for label,on in rows if on=='1'):return ''
+    hits=[label for label,on in rows if on=='0' and named(label)]
+    return hits[0] if len(hits)==1 else ''
 def wants_answer(words):
     # Spoken requests often arrive as "Can you …?" or "You know what? Just …".
     # Keep information requests and explicit questions about capability as questions.
@@ -1179,6 +1188,13 @@ class Live:
             # Half shown and half told leaves them on their own for the second half. Once, since it may be a tip for later.
             self.nudged.add('rest')
             return 'continue',self.report('That tells them a step instead of showing it. If any step is left, show each one with guide. If nothing is left, use done without telling them to do more.')
+        if kind=='say' and value and self.question and self.ran and 'told' not in self.nudged and state(self.plan_view)!=state(self.view):
+            # Written before the press that brings the answer up. A guess and a reading sound the same to whoever hears them.
+            self.nudged.add('told')
+            return 'continue',self.report('You wrote that answer before this read. Answer again from what it shows now.')
+        if kind=='say' and value and self.question and not self.acted and 'chosen' not in self.nudged and (other:=unchosen(self.view,self.asked_for)):
+            self.nudged.add('chosen')
+            return 'continue',self.report(f'They asked about “{other}”, and that is not the choice this screen is showing: what it says belongs to another one. Choose “{other}”, look, and answer from that. Only if the answer has nothing to do with it, say it again.')
         if kind=='say':
             pending=self.unfinished_report(value)
             if pending:return pending

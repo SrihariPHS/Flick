@@ -62,6 +62,12 @@ fn digits_only_change(line: &str, before: &str) -> bool {
     before.lines().any(|b| shape(strip_id(b)) == s)
 }
 
+/// Whether a question only asks for the go-ahead, with everything else in place.
+pub fn asks_to_go_on(reply: &str) -> bool {
+    regex::Regex::new(r"(?i)\b(?:(?:please )?confirm\b|go ahead|(?:do you |if you )?want me to|shall i|should i|would you like me to|before (?:sending|submitting|booking|ordering|paying|deleting|pressing)|(?:okay|ok|happy|ready) (?:for me )?to (?:send|submit|book|order|press|delete))").unwrap().is_match(reply)
+        && !regex::Regex::new(r"(?i)\bwhich\b|\bwhat (?:is|are|time|day|date|name|size)\b").unwrap().is_match(reply)
+}
+
 static NEGATION: &[&str] = &["not ", "n't ", "failed", "error", "unable", "couldn", "cannot", "can't", "denied", "invalid"];
 
 /// For comparing: a line end can be quoted as ⏎, as a line break or as a space.
@@ -277,6 +283,12 @@ mod tests {
         assert_eq!(settle(&t2, true, true, "", &["e1 Text \"Saved\"".into()]), "verified");
         let t3 = Turn { result: "blocked".into(), ..t };
         assert_eq!(settle(&t3, true, true, "", &[]), "blocked");
+    }
+
+    #[test]
+    fn asking_for_the_go_ahead_is_told_from_asking_which() {
+        for r in ["The return request is ready. I stopped before sending it; please confirm if you want me to send it.", "Shall I send it?"] { assert!(asks_to_go_on(r), "{r}"); }
+        for r in ["Which Joan should I remove, Joan Rao or Joan Lund?", "What time should I book?", "The page needs the code from your phone."] { assert!(!asks_to_go_on(r), "{r}"); }
     }
 
     #[test]

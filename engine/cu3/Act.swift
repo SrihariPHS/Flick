@@ -43,6 +43,7 @@ final class Act {
     private var waited = false     // the step before this one only waited
     private var nothingOpens = false  // what this step names is there already, if at all: the step before opened nothing
     private var opener: (step: String, focus: AXUIElement?, sure: Bool)?  // the step just before this one, if it may open a place to type
+    private var filled: AXUIElement?  // the box on a page that was written into last, and has not been left since
     private(set) var notes: [String] = []
     private(set) var lookBefore: [UInt8]?  // the window's picture before the first step that may only show in pixels
 
@@ -787,6 +788,18 @@ final class Act {
         notes.append("could not confirm the caret moved to this field: check the text below")
     }
 
+    /// Many pages take note of a box only when it is left, which a person does by pressing somewhere else. Until then it shows
+    /// the new text and nothing has been saved. The caret goes back afterwards: a Return may be next.
+    private func leaveBox() {
+        guard let box = filled else { return }
+        filled = nil
+        guard same(focusedElement(pid), box), setAttr(box, kAXFocusedAttribute, kCFBooleanFalse) else { return }
+        syncEvents()
+        _ = settledFor(0.3) { !same(focusedElement(pid), box) }
+        if attr(box, kAXRoleAttribute) != nil { _ = setAttr(box, kAXFocusedAttribute, kCFBooleanTrue) }
+        stale = true
+    }
+
     /// The caret is still in another field than the one that was clicked: what is typed next would go there.
     private func confirmMoved(to t: Target, from was: AXUIElement?) throws {
         func stuck() -> Bool {
@@ -819,6 +832,8 @@ final class Act {
 
     private func click(_ target: Target, right: Bool, count: Int, mods: CGEventFlags) throws {
         guard case .element(let e) = target else { if right { try menuNext() }; return try press(target, right: right, count: count, flags: mods) }
+        // Not for what turned up since, such as a town offered for what was written: it would go away.
+        if filled != nil, let id = mem.idOf[ElementKey(e)], start[id] != nil { leaveBox() }
         if right {
             try menuNext()
             if mods.isEmpty, actions(e).contains(kAXShowMenuAction), perform(e, kAXShowMenuAction) { return }
@@ -1071,6 +1086,7 @@ final class Act {
                     notes.append("the field now reads \"\(clip(now, 60))\"")
                 }
             }
+            if ["TextField", "TextArea"].contains(role), isWeb(e) { filled = e }
             // A search field searches when confirmed, as if Return was pressed.
             if subrole == "AXSearchField" || role == "SearchField" { _ = perform(e, "AXConfirm") }
         }
@@ -1556,6 +1572,11 @@ final class Act {
         syncEvents()
         waitQuiet(pid, atMost: 0.4)
         var snap = read()
+        if filled != nil, !snap.entries.contains(where: { e in e.isControl && e.id.map { start[$0] == nil } ?? false }) {
+            leaveBox()
+            waitQuiet(pid, atMost: 0.3)
+            snap = read()
+        }
         leave()
         let start = CACurrentMediaTime()
         // A new page whose title came before its content.

@@ -1225,6 +1225,12 @@ impl<W: Write> Session<W> {
             self.start_turn("No PC tool ran in this request, so nothing on the PC has changed. Use the tools now to do it, or say what blocks you. Keep the final JSON format.".into(), prompts::turn_schema(), "turn");
             return;
         }
+        // Asking in words before the last button asks twice: Flick holds that press back itself until they agree.
+        if turn.result == "ask" && job.mutated && !job.nudged && !job.request.background && outcome::asks_to_go_on(&turn.reply) {
+            job.nudged = true;
+            self.start_turn("Don't ask that in words. When their request asks for this step, press its control now with flick_pc_act: Flick itself holds it back and shows them what is about to happen. Ask only if you don't know which one they mean, or something only they know is missing. Keep the final JSON format.".into(), prompts::turn_schema(), "turn");
+            return;
+        }
         let settled = outcome::settle(&turn, job.mutated, job.used_tools, &job.request.before, &job.observations);
         if job.recovery.inspecting && !job.fresh_read {
             self.job=None;

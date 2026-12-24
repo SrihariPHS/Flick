@@ -747,7 +747,7 @@ def run():
                     if user_pending():return lane.put_back(native,args)
                     if wrong and lane.misfit<2:
                         lane.misfit+=1
-                        lane.halt='Nothing was pressed. Before a step that can’t be undone, the screen is compared with the request, and this is not what they asked for: '+'; '.join(f'“{ahead[n][1]}”: {why}' for n,why in wrong)+'. Read each item’s own state again, then give only the steps they asked for'
+                        lane.halt='Nothing was pressed. Before a step that can’t be undone, the screen is compared with the request, and this is not what they asked for: '+'; '.join(f'“{ahead[n][1]}”: {why}' for n,why in wrong)+'. Read each item’s own state again, then give only the steps they asked for. That reader can be mistaken: if this screen plainly shows the step is right, give it once more and the person decides'
                         continue
                     if wrong:doubt=next((why for n,why in wrong if n==0),'');ahead=ahead[:1]
                     together=ahead
