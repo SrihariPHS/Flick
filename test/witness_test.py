@@ -91,6 +91,12 @@ class BeforeItIsTooLate(unittest.TestCase):
     def test_a_form_is_said_to_be_sent_by_the_press_that_sent_it(self):
         ran=['set TextField "To" to "Peter", and it held that value','pressed Button "Make card"','pressed Button "No thanks"']
         self.assertIn('Make card',witness.went_in(ran,['TextField "To"'],['TextField "To"']))
+    def test_a_form_that_has_gone_in_is_not_sent_again(self):
+        view='e1 TextField "To"\ne2 PopUpButton "Greeting" = "Thank you"\ne3 Button "Make card"\ne4 Button "Close"'
+        log=['set PopUpButton "Greeting" to "Congratulations", and it held that value','pressed Button "Make card"'];gone=dict([witness.sent_form(log,witness.lines(view),witness.lines(view))])
+        press=dict(click='e3');again=lambda extra=():witness.sent_already(log+list(extra),press,view,gone)
+        self.assertIn('already sent',again());self.assertIn('already sent',again(['set PopUpButton "Greeting" to "Congratulations", and it held that value']))
+        self.assertEqual(again(['set PopUpButton "Greeting" to "Get well soon", and it held that value']),'');self.assertEqual(witness.sent_already(log,dict(click='e4'),view,gone),'');self.assertEqual(witness.sent_already(log,dict(key='return'),view,{}),'')
     def test_ending_something_unasked_is_noticed(self):
         import foreground
         for label,words,want in (('Stop','get the radio going',True),('Stop','stop the radio',False),('Play next','put the talk on',True),('Play next','play the next one',False),('Accept all','make a card',True),
@@ -100,7 +106,27 @@ class FirstLook(unittest.TestCase):
     def test_what_it_started_from_is_the_first_read_of_the_app(self):
         l=live.Live('','');l.record('open',dict(app='Notes'),True,LIST);self.assertEqual(l.before,LIST)
         l=live.Live('Shop','Shop pid=1\n# window "Shop"\ne1 Button "Buy"');l.record('open',dict(app='Notes'),True,LIST);self.assertIn('Shop',l.before)
+HANDIN='Classroom pid=1\n# window "My work"\ne1 Heading "To hand in"\ne2 Heading "Rivers essay"\ne3 StaticText = "Due Monday."\ne4 Button "Hand in"\ne5 Heading "Poem draft"\ne6 StaticText = "Due Friday."\ne7 Button "Hand in"\ne8 StaticText "Do you smoke?"\ne9 RadioButton "Yes" = 0\ne10 StaticText "Yes"\ne11 RadioButton "No" = 1\ne12 StaticText "No"\ne13 StaticText "Any falls?"\ne14 RadioButton "Yes" = 1\ne15 StaticText "Yes"\ne16 RadioButton "No" = 0\ne17 Button "Finish"'
+class Alike(unittest.TestCase):
+    """Buttons that say the same are told apart by what stands beside them."""
+    def test_each_is_named_by_its_place(self):
+        shown=witness.beside(witness.readable(HANDIN)).splitlines()
+        self.assertIn('Rivers essay',shown[5]);self.assertIn('Poem draft',shown[8]);self.assertNotIn('Rivers',shown[8]);self.assertEqual([('smoke' in x,'falls' in x) for x in (shown[10],shown[12],shown[15],shown[17])],[(True,False)]*2+[(False,True)]*2)
+        self.assertEqual((witness.place(HANDIN,'e7'),witness.place(HANDIN,'e14'),witness.place(HANDIN,'e17')),('Poem draft','Any falls?',''))
+        self.assertEqual(shown[-1],'e17 Button "Finish"');self.assertEqual(shown[10],'e9 RadioButton "Yes" is not ticked (beside “Do you smoke?”)')
+        self.assertEqual(witness.told(dict(click='e7'),HANDIN),'pressed Button "Hand in" (beside “Poem draft Due Friday.”)');self.assertEqual(witness.told(dict(click='e14'),HANDIN),'pressed RadioButton "Yes" (beside “Any falls?”)')
+    def test_the_wrong_twin_is_never_pressed(self):
+        def on(x):
+            l=live.Live('Classroom',HANDIN);l.accept(dict(verb='click',on=x,text=''));return l.lines[0]
+        self.assertEqual(on('e7 Hand in, Poem draft'),('step',dict(click='e7')));self.assertEqual(on('e7 Hand in'),('step',dict(click='e7')));self.assertEqual(on('e4 Hand in (beside “Poem draft”)')[0],'bad')
 class TheirWords(unittest.TestCase):
+    def test_english_is_taken_for_english(self):
+        import random;sys.path.insert(0,str(Path(__file__).parent/'exam'));import tasks
+        for name,(make,_) in tasks.TASKS.items():
+            for seed in range(6):
+                for say in make(random.Random(f'{seed}/{name}'))['say']:self.assertFalse(live.foreign('In Quillo, '+say),say);self.assertFalse(live.foreign(say),say)
+        for say in ('mis descargas son un desastre, ponlas en carpetas por favor','mera downloads folder bahut messy hai, sab files ko folders mein daal do','wo ist mein lebenslauf von letztem jahr','wie viel uhr ist es in new york','où sont mes photos de vacances','non sento niente dal computer, aiutami',
+                    'quero ver as fotos do meu neto','打印机不工作了请帮忙','मेरी फ़ाइलें कहाँ हैं','أين صور العائلة من فضلك','где мои фотографии с отпуска','pakibuksan ang mga larawan ng apo ko'):self.assertTrue(live.foreign(say),say)
     def test_a_result_is_told_in_the_language_they_used(self):
         l=live.Live('Notes',LIST);done=dict(outcome='verified',done='Sorted your files into folders.')
         self.assertEqual(l.in_their_words(done),(done,None));l.foreign=True

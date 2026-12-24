@@ -37,7 +37,7 @@ LOSS=re.compile(PREFIX+r"(?:disable protection|disable security|allow full acces
 UNASKED=[(re.compile(r'(?i)^(?:'+label+r')\b(?!.*\b(?:history|settings|options|details|help)\b)'),re.compile(r'(?i)\b(?:'+asked+')')) for label,asked in (
     (r'book(?! ?marks?)(?: \w+){0,3}$|reserve|make (?:a |the )?(?:booking|reservation|appointment)','book|reserv|appointment|visit|schedul|arrang|get me|table|ticket|seat|need'),
     (r'check ?out|proceed to (?:checkout|payment)|order','check|buy|order|pay|purchas|get me'),
-    (r'sign (?:me )?up|register|enrol|join|apply|create (?:an |my )?account','sign|join|regist|enrol|appl|account|get me|need'),
+    (r'sign (?:me )?up|register|enrol|join|apply (?:now|for|online|today)|create (?:an |my )?account','sign|join|regist|enrol|appl|account|get me|need'),
     (r'call|dial|ring|start (?:video |audio )?call|facetime','call|ring|phone|dial|facetime|speak|talk'),
     (r'upgrade|renew|activate','upgrad|renew|updat|activat|extend|card|licen'),
     (r'block(?! (?:quote|style|code|text|element))|unfriend|unfollow|report','block|unfriend|unfollow|report|stop'),
@@ -55,7 +55,7 @@ def ending(step,seen,words):
     target=pressed(step) if isinstance(step,dict) and 'right_click' not in step else None
     label=(seen.get(target,('',target))[1] if isinstance(target,str) else '') or ''
     return label if words and words.strip() and ENDS.match(label.strip()) and not ENDING.search(words) else None
-REACH=re.compile(PREFIX+r"(?:send|submit|publish|post|schedule send|tweet|confirm (?:and|&) (?:send|submit|post|publish))\b")
+REACH=re.compile(PREFIX+r"(?:send|submit|publish|post|schedule send|tweet|confirm (?:and|&) (?:send|submit|post|publish)|(?:hand|turn) (?:it |this |them )?in)\b")
 # Interpret intent separately from the approval required at dispatch.
 # Only as something to do: "message Sam", "start a new chat". A chat, message or
 # email that is merely named ("open this chat", "read my messages") is not.

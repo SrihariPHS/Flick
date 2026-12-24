@@ -370,7 +370,7 @@ def run():
     def live_turn(inputs):
         """Start one live turn, or hold it until the ready thread exists."""
         nonlocal active,held,thread,answer,sent,asked,retried
-        inputs=[dict(i,text=witness.readable(i['text'])) if i['type']=='text' else i for i in inputs]
+        inputs=[dict(i,text=witness.beside(witness.readable(i['text']))) if i['type']=='text' else i for i in inputs]
         active='starting';answer='';lane.begin();sent=inputs;asked=time.monotonic();retried=0
         if lane.thread is None or lane.open:
             held=inputs;return
@@ -515,7 +515,8 @@ def run():
         emit(status='Checking the result',steerable=True)
         wanted=wanted_now();seen=None
         for look in range(3):
-            if live.state(lane.view)!=seen:
+            # Only a screen that says something else is worth asking about again. Asking twice about the same one would be fishing for a yes.
+            if witness.lines(live.state(lane.view))!=(seen and witness.lines(seen)):
                 seen=live.state(lane.view)
                 found=read_over(witness.question(wanted,said,live.state(lane.before),seen,request.get('log',[]),lane.changes,here=DATES or ''))
                 if not found or found['verdict'] in ('yes','stuck') or user_pending():return found
@@ -697,7 +698,8 @@ def run():
                     emit(renote=int(on[1:]),note=text);continue
                 if isinstance(on,str):on=[int(n) for n in desktop.rpc('flick/where',dict(app=lane.app,id=on)).get('text','').split() if re.fullmatch(r'-?\d+',n)]
                 if len(on)==4 and on[2]>1 and on[3]>1:emit(mark=on,note=text)
-            call=lane.next(lambda step:desktop.aim(dict(steps=[step])) or foreground.consequence(dict(steps=[step]),desktop.seen,desktop.view,words,request.get('authority')) or foreground.ending(step,desktop.seen,words))
+            call=lane.next(lambda step:desktop.aim(dict(steps=[step])) or foreground.consequence(dict(steps=[step]),desktop.seen,desktop.view,words,request.get('authority')) or foreground.ending(step,desktop.seen,words)
+                or bool(lane.gone) and isinstance(step,dict) and 'click' in step and witness.told(step,live.state(lane.view))[8:] in lane.gone)
             if call:
                 native,args=call
                 if native=='use':return use(args['calls'])
@@ -705,6 +707,8 @@ def run():
                 step=(args.get('steps') or [{}])[0]
                 confirm=foreground.consequence(args,desktop.seen,desktop.view,words,request.get('authority')) if native=='act' else None
                 doubt='';together=[]
+                twice=witness.sent_already(request.get('log',[]),step,live.state(lane.view),lane.gone) if native=='act' and lane.gone and 'twice' not in lane.nudged else ''
+                if twice:lane.nudged.add('twice');lane.halt=twice;continue
                 ends=foreground.ending(step,desktop.seen,words) if native=='act' and not confirm and lane.misfit<2 else None
                 if ends:
                     wrong=misfits([step],lane.view)
@@ -744,7 +748,8 @@ def run():
                     request['agreed'].remove(agreement(args,confirm));inbox.put(('kit',dict(accessID=access,allow=True)));return
                 request['agreed']=[agreement(dict(args,steps=[s]),c) for s,c in together[1:]]
                 if confirm:
-                    label=in_one([c for _,c in together]) if together else confirm
+                    named=[(c,witness.place(lane.view,foreground.pressed(s))) for s,c in together] or [(confirm,'')]
+                    label=in_one([c+(f' “{where}”' if where else '') for c,where in named])
                     emit(accessID=access,confirm=True,actionLabel=label,actionApp=args["app"],accessMessage=f'{label[:90 if len(together)<2 else 260]} in {args["app"]}?',**(dict(accessLines=['This may not be what you asked for: '+doubt]) if doubt else {}))
                 else:emit(accessID=access,permissionApp=args["app"],permissionTool=native,accessMessage=f'Allow computer use ({native}) on {args["app"]}?')
                 return
@@ -859,8 +864,11 @@ def run():
         app=data['app'];lines=[]
         if background:lines.append('Flick is working in the background. Use named app controls, without taking focus or using screen points.')
         if data['ran']:lines.append('Ran: '+'; '.join(data['ran'][-14:]))
-        went=witness.went_in(request.get('log',[]),witness.lines(live.state(lane.before)),witness.lines(live.state(lane.view)))
-        if went:lines.append('Measured: '+went)
+        so_far=(request.get('log',[]),witness.lines(live.state(lane.before)),witness.lines(live.state(lane.view)))
+        went=witness.went_in(*so_far)
+        if went:
+            button,values=witness.sent_form(*so_far);lane.gone[button]=values
+            lines.append('Measured: '+went)
         if data['note']:lines.append(data['note'])
         inputs=[]
         lane.pictured=False

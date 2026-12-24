@@ -670,7 +670,7 @@ impl<W: Write> Session<W> {
     fn vet_text(&self) -> String {
         let Some((job, vet)) = self.job.as_ref().and_then(|j| j.vet.as_ref().map(|v| (j, v))) else { return String::new() };
         format!("{}\nData:\n{}", prompts::BEFORE, json!({"person_asked": job.request.text, "already_pressed": job.pressed, "step_about_to_run": vet.what,
-            "steps_as_written": vet.args["steps"], "screen_now": crate::text::clip(&job.seen.view, 16000)}))
+            "steps_as_written": vet.args["steps"], "screen_now": crate::text::clip(&safety::beside(&job.seen.view), 16000)}))
     }
     fn vet_on(&mut self, thread: String) {
         let text = self.vet_text();
@@ -801,7 +801,8 @@ impl<W: Write> Session<W> {
         let target = if app.is_empty() { "your PC".to_string() } else { app.clone() };
         if native == "act" && !read && job.misfits < 2 {
             let first = args["steps"].get(0).cloned().unwrap_or(Value::Null);
-            let what = confirm.as_ref().map(|l| safety::named(l, &job.seen.view)).or_else(|| ends(&first, &job.seen, &words));
+            let place = first["click"].as_str().map(|id| safety::place(&job.seen.view, id)).filter(|p| !p.is_empty()).map(|p| format!(" “{p}”")).unwrap_or_default();
+            let what = confirm.as_ref().map(|l| safety::named(l, &job.seen.view)).or_else(|| ends(&first, &job.seen, &words)).map(|l| l + &place);
             // An ambiguous one is sent back below without asking anybody.
             if let Some(what) = what.filter(|_| confirm.as_ref().is_none_or(|l| safety::several(&words, l, &job.seen.view).is_none())) {
                 return self.vet(rpc, tool, original, what);
@@ -814,7 +815,8 @@ impl<W: Write> Session<W> {
             }
             // Nothing runs from here on without an Allow, given now or remembered.
             args["_agreed"] = json!(true);
-            let message = format!("{} in {}?", crate::text::clip(&safety::named(&label, &job.seen.view), 90), target);
+            let place = args["steps"][0]["click"].as_str().map(|id| safety::place(&job.seen.view, id)).filter(|p| !p.is_empty()).map(|p| format!(" “{p}”")).unwrap_or_default();
+            let message = format!("{}{place} in {}?", crate::text::clip(&safety::named(&label, &job.seen.view), 90), target);
             let unasked = safety::reach_label(&label) && !safety::sending(&words);
             let step = format!("{native}\n{args}\n{}", job.seen.view);
             if job.allowed_once.contains(&step) {
@@ -913,6 +915,11 @@ impl<W: Write> Session<W> {
         if job.stopped {
             self.tool_text(&rpc, false, "Stopped by the user. Do nothing more.");
             return;
+        }
+        if let Some(items) = result["contentItems"].as_array_mut() {
+            for item in items.iter_mut() {
+                if let Some(t) = item["text"].as_str().map(safety::beside) { item["text"] = json!(t); }
+            }
         }
         if let Some(items) = result["contentItems"].as_array_mut() {
             if items.is_empty() {

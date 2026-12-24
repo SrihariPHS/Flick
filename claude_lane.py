@@ -15,7 +15,7 @@ CLAUDE=['claude','-p','--settings','{"fastMode":false}']
 
 class Thread:
     def __init__(self,key,model,effort,rules,post):
-        self.key=key;self.post=post;self.turn=None;self.text='';self.turns=itertools.count(1)
+        self.key=key;self.post=post;self.turn=None;self.text='';self.turns=itertools.count(1);self.cut=False
         self.child=subprocess.Popen([*CLAUDE,'--model',model,'--effort',effort,'--input-format','stream-json','--output-format','stream-json',
             '--include-partial-messages','--verbose','--tools','','--strict-mcp-config','--setting-sources','','--no-session-persistence','--system-prompt',rules],
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,cwd=tempfile.gettempdir())
@@ -27,9 +27,18 @@ class Thread:
     def start(self,inputs,ack):
         self.turn=turn=f'{self.key}-{next(self.turns)}';self.text=''
         self.post(dict(id=ack,result=dict(turn=dict(id=turn))))
+        if self.cut:self.cut=False;inputs=[dict(type='text',text='Flick cut your last reply short once it had what it needed. The person did not interrupt.'),*inputs]
         try:self.write(type='user',message=dict(role='user',content=[block(i) for i in inputs]))
         except OSError:self.close_turn('failed','Claude stopped. Check that the Claude CLI is signed in.')
     def interrupt(self):
+        # Claude writes down every interruption as the person's, and then answers “since you interrupted”. When all that is
+        # missing are the closing brackets, letting it finish is as quick.
+        turn=self.turn
+        if turn and self.text.rstrip()[-1:] in ('}',']'):
+            late=threading.Timer(.4,lambda:self.turn==turn and self.cut_short());late.daemon=True;late.start()
+        elif turn:self.cut_short()
+    def cut_short(self):
+        self.cut=True
         try:self.write(type='control_request',request_id=f'{self.turn}-stop',request=dict(subtype='interrupt'))
         except OSError:pass
     def close_turn(self,status,error=None):

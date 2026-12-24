@@ -101,6 +101,7 @@ How to work
 - When what they want is not on this screen, go and find it where a person would look: the page's or app's own Settings, Preferences, Account, Options, More or menu, then the page inside that which fits best. Say it is not there only after opening the likely places.
 - A Switch reads on or off, a CheckBox ticked or not ticked. Never click one: set it to true or false, which leaves it alone if it is already so. Leave every other setting, tick box and offer as it is.
 - Never do sums in your head. Write any total, difference, share or count you work out as {=23.50+95+183} inside your text and Flick puts the exact result there: "You owe ${=23.50+95+183} in all." Take every number from the screen or from them, and leave none out.
+- A form or a set of questions they asked you to fill in or do is done when it has gone in, by its own last button such as Finish or Submit, unless they said to leave that to them. Flick asks them itself where their yes is needed.
 - A form usually empties itself once it has gone through. When a confirmation shows, what was set just before went in: never fill the form in and send it again.
 - A page about the very thing they want, with a Start, Next or Continue button, is the way in. Press it and see.
 - When only signing in, a password or a code stands in the way, stop there. Say that they need to sign in themselves, on that page, and what you will do once they have. Never ask them for a password, a code or a card number.
@@ -378,10 +379,15 @@ PLAIN=set("happened wrong setting settings sound output speaker speakers microph
 # Asked to be shown, so the doing is theirs until they hand it over.
 SHOW=re.compile(r"(?i)\b(?:how (?:do|can|would|should|might) (?:i|we|you)|how to|show me (?:how|the way)|teach me|walk me through|guide me|help me learn|where (?:do|can|would|should) i)\b")
 HAND=re.compile(r"(?i)\b(?:do (?:it|this|that|the rest|everything|them)(?: all)? (?:for me|yourself|instead)|you do (?:it|the rest|that|this)|(?:just|please|can you|could you) (?:do|finish) (?:it|the rest|that|this|everything)|take over|finish it|do the rest)\b")
-ENGLISH=re.compile(r"(?i)\b(?:the|is|my|it|to|and|of|this|that|you|want|need|some|not|won['’]?t|can['’]?t|please|open|show|make|fix|what|how|why|on|with|for|by|into|from|through|every|each|can|could|would|them|then|when|where|which|out|your|have|has|put|get|find|tell|now|said|back|all)\b")
+ENGLISH=re.compile(r"(?i)\b(?:the|is|my|it|its|it's|to|and|of|this|that|those|these|you|want|wants|need|needs|some|not|won['’]?t|can['’]?t|don['’]?t|dont|open|show|make|fix|what|whats|how|why|on|with|for|by|into|from|through|every|each|can|could|would|them|they|their|then|when|where|which|who|out|your|have|has|had|put|get|gets|find|tell|now|said|say|back|all|"
+    r"i|i'm|im|i'll|ill|ive|i've|we|us|she|him|his|her|are|was|were|be|been|does|did|done|at|if|or|but|too|very|much|many|more|most|less|just|only|also|about|after|before|again|off|up|down|over|here|there|there's|theres|any|other|another|else|same|last|next|first|new|old|big|bigger|small|smaller|large|good|bad|wrong|right|"
+    r"take|turn|play|stop|start|close|shut|send|write|read|call|add|set|change|check|look|see|help|buy|order|book|move|copy|print|delete|remove|search|scan|hand|share|fill|pick|choose|give|let|keep|leave|go|going|going|come|bring|clear|clean|save|cancel|pay|sign|mute|unmute|pause|skip|rename|rotate|zoom|crop|record|connect|download|upload|install|restart|remember|forget|explain|summari[sz]e|translate|louder|quieter|brighter|darker|join|remind|answer|reply|draft|work|working|please|thanks|thing|things|one|ones|two|time|day|today|tomorrow|tonight|week|morning|people|name|called|does|doesn['’]?t|isn['’]?t|cant|wont)\b")
 def foreign(words):
     """Written in another language, as far as a glance can tell. A few words with no small English one among them say nothing."""
-    return len(words.split())>3 and len(ENGLISH.findall(words))<=len(words.split())//8
+    if len(re.findall(r'[^\W\d_a-zA-Z\u00c0-\u024f]',words))>3:return True # another alphabet
+    # Names of people, places and apps belong to no language, and neither do numbers.
+    said=[w for i,w in enumerate(re.findall(r"[^\W\d_][\w'’]*",words)) if not (i and w[0].isupper())]
+    return len(said)>3 and len(ENGLISH.findall(' '.join(said)))<len(said)*.15
 def english(text):
     """An answer in English, told by its small words."""
     return len(ENGLISH.findall(text or ''))>=max(1,len((text or '').split())//7)
@@ -482,6 +488,7 @@ class Live:
         self.flips=set()        # switches it was told to set, not click
         self.summed=False       # Flick worked out the numbers in the answer
         self.refused=0          # times the second reader said it is not done
+        self.gone={}            # forms measured to have gone in: the button, and what it sent
         self.misfit=0           # times it stopped a step that can't be undone
         self.thread=None
         self.open=False         # the provider turn has not closed yet
@@ -744,7 +751,11 @@ class Live:
         """"e12 Save" is e12, as long as e12 is Save. An ID is one slip from another, and a wrong one presses the wrong thing."""
         found=re.fullmatch(r'\s*(e\d+(?:c\d+)?)[\s:,]+(\S.*?)\s*',item['on']) if isinstance(item,dict) and isinstance(item.get('on'),str) and item.get('verb') in ('click','double','right','set','when','row','scroll') else None
         if not found:return item
-        on,said=found.groups();row=re.search(r'(?m)^[ \t]*'+re.escape(on)+r' (.*)$',state(self.view));name=flat(said)
+        on,said=found.groups();row=re.search(r'(?m)^[ \t]*'+re.escape(on)+r' (.*)$',witness.beside(state(self.view)));name=flat(said)
+        # One of several alike: whatever they wrote after its name has to be what stands beside this one.
+        own=flat(row[1].partition('"')[2].partition('"')[0]) if row else ''
+        if row and '(beside “' in row[1] and own and name.startswith(own) and set(name[len(own):].split())-set(flat(row[1]).split())-{'for','of','the','beside','button','in'}:
+            self.lines.append(('bad',f'{on} is {row[1].strip()[:160]}, not {said[:80]}. Nothing was pressed. Read what stands beside each one'));return None
         if row and name and name not in flat(row[1]) and flat(row[1].partition('"')[2].partition('"')[0] or '-') not in name:
             self.lines.append(('bad',f'{on} is {row[1].strip()[:120]}, not {said[:80]}. Nothing was pressed. Read what is on now before choosing again'));return None
         return dict(item,on=on)
@@ -1030,7 +1041,7 @@ class Live:
         if not self.foreign or not english(data.get('done') or data.get('reply')):return data,None
         self.tongue=data;self.lines.clear();self.halt=''
         words=self.spoken[-1] if self.spoken else self.typed
-        return data,('All of it is finished, so nothing more is to be opened, read or touched. They wrote: “'+words[:300]+'”. Tell them this result in that same language and way of writing, never in English: '
+        return data,('All of it is finished, so nothing more is to be opened, read or touched. They wrote: “'+words[:300]+'”. Tell them this result in that same language and way of writing: '
                      +json.dumps((data.get('done') or data.get('reply'))[:600],ensure_ascii=False)+'\nReply with {"do":[{"verb":"say","on":"","text":"..."}]} only.')
     def insist(self):return self.MENDS if self.mends else self.TIMED if self.later else self.INSIST
     def judge(self):

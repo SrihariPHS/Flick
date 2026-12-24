@@ -73,7 +73,7 @@ pub fn unasked(label: &str, words: &str) -> bool {
     LIST.get_or_init(|| [
         (r"book(?: \w+){0,3}$|reserve\b|make (?:a |the )?(?:booking|reservation|appointment)\b", "book|reserv|appointment|visit|schedul|arrang|get me|table|ticket|seat|need"),
         (r"(?:check ?out|proceed to (?:checkout|payment)|order)\b", "check|buy|order|pay|purchas|get me"),
-        (r"(?:sign (?:me )?up|register|enrol|join|apply|create (?:an |my )?account)\b", "sign|join|regist|enrol|appl|account|get me|need"),
+        (r"(?:sign (?:me )?up|register|enrol|join|apply (?:now|for|online|today)|create (?:an |my )?account)\b", "sign|join|regist|enrol|appl|account|get me|need"),
         (r"(?:call|dial|ring|start (?:video |audio )?call|facetime)\b", "call|ring|phone|dial|facetime|speak|talk"),
         (r"(?:upgrade|renew|activate)\b", "upgrad|renew|updat|activat|extend|card|licen"),
         (r"(?:block|unfriend|unfollow|report)\b", "block|unfriend|unfollow|report|stop"),
@@ -83,7 +83,7 @@ pub fn unasked(label: &str, words: &str) -> bool {
 }
 fn reach() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, &format!(r"{PREFIX}(?:send|submit|publish|post|reply all|forward|schedule send|tweet|confirm (?:and|&) (?:send|submit|post|publish))\b"))
+    re(&R, &format!(r"{PREFIX}(?:send|submit|publish|post|reply all|forward|schedule send|tweet|confirm (?:and|&) (?:send|submit|post|publish)|(?:hand|turn) (?:it |this |them )?in)\b"))
 }
 
 /// Whether they asked for words that are already there to change. "Write a list" is not that: what is in the
@@ -227,6 +227,47 @@ pub fn control(line: &str) -> Option<(String, String, String)> {
     let r = re(&R, r#"^(e\d+) (\w+)(?:\[[^\]]*\])?[^"]*"([^"]*)""#);
     let c = r.captures(line)?;
     Some((c[1].to_string(), c[2].to_string(), c[3].to_string()))
+}
+
+/// Three buttons that all say "Hand in" can't be told apart by what they say, only by what stands beside them. So that is
+/// written after each one. The Mac's twin is `beside` in witness.py.
+pub fn beside(view: &str) -> String {
+    let rows: Vec<&str> = view.split('\n').collect();
+    let found: Vec<_> = rows.iter().map(|r| control(r.trim_start())).collect();
+    let words = |i: usize| found[i].as_ref().is_some_and(|f| matches!(f.1.as_str(), "Text" | "Heading" | "Group" | "Header"));
+    let mut same: HashMap<(&str, &str), usize> = HashMap::new();
+    let mut names = std::collections::HashSet::new();
+    for (i, f) in found.iter().enumerate() {
+        if let Some(f) = f.as_ref().filter(|f| !words(i) && !f.2.trim().is_empty()) {
+            *same.entry((&f.1, &f.2)).or_default() += 1;
+            names.insert(f.2.trim());
+        }
+    }
+    let mut out: Vec<String> = rows.iter().map(|r| r.to_string()).collect();
+    for (i, f) in found.iter().enumerate() {
+        let Some(f) = f.as_ref().filter(|_| !words(i)) else { continue };
+        if same.get(&(f.1.as_str(), f.2.as_str())).is_none_or(|n| *n < 2) || f.2.eq_ignore_ascii_case("close") { continue; }
+        let mut near: Vec<&str> = vec![];
+        for j in (i.saturating_sub(15)..i).rev() {
+            let Some(n) = found[j].as_ref() else { break };
+            if words(j) {
+                let t = n.2.trim();
+                if !t.is_empty() && !names.contains(t) { near.insert(0, t); }
+                if n.1 != "Text" && !near.is_empty() { break; }
+            } else if !near.is_empty() || (n.1 == f.1 && n.2 == f.2) { break; }
+        }
+        if !near.is_empty() { out[i] = format!("{} (beside “{}”)", rows[i], crate::text::clip(&near.join(" "), 80)); }
+    }
+    out.join("\n")
+}
+/// What tells one of several alike apart, in a few words. Empty when its name is enough.
+pub fn place(view: &str, id: &str) -> String {
+    let shown = beside(view);
+    let start = format!("{id} ");
+    let Some(row) = shown.lines().find(|l| l.trim_start().starts_with(&start)) else { return String::new() };
+    let Some(near) = row.rsplit_once("(beside “").and_then(|r| r.1.strip_suffix("”)")) else { return String::new() };
+    let first = view.lines().filter_map(|l| control(l.trim_start())).map(|c| c.2.trim().to_string()).find(|t| !t.is_empty() && near.starts_with(t.as_str()));
+    crate::text::clip(&first.unwrap_or_else(|| near.to_string()), 60)
 }
 
 /// What Flick has seen on screen, so a click can be judged by what it presses.
@@ -466,6 +507,14 @@ mod tests {
     }
 
     /// The Mac version is held to the same list by test/labels_test.py.
+    #[test]
+    fn several_alike_are_told_apart_by_their_place() {
+        let view = "Classroom\ne1 Text \"Rivers essay\"\ne2 Text \"Due Monday\"\ne3 Button \"Hand in\"\ne4 Text \"Poem draft\"\ne5 Text \"Due Friday\"\ne6 Button \"Hand in\"\ne7 Button \"Help\"";
+        let shown = beside(view);
+        assert!(shown.contains("e3 Button \"Hand in\" (beside “Rivers essay Due Monday”)") && shown.contains("e6 Button \"Hand in\" (beside “Poem draft Due Friday”)") && shown.ends_with("e7 Button \"Help\""), "{shown}");
+        assert_eq!((place(view, "e6").as_str(), place(view, "e7").as_str()), ("Poem draft", ""));
+    }
+
     #[test]
     fn ending_something_unasked_is_noticed() {
         for (label, words, want) in [("Stop", "get the radio going", true), ("Stop", "stop the radio", false), ("Play next", "put the talk on", true), ("Accept all", "make a card", true),
