@@ -4,7 +4,7 @@ sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)),'..'))
 import cu3
 from foreground import CONTROL, consequence, window_titles, window_change
 program,app=sys.argv[1:];LOG=os.environ['FLICK_FIXTURE_LOG']
-subprocess.run(['pkill','-x','FlickFixture']);subprocess.run(['open','-g','--env','FLICK_FIXTURE_UNSEEN=1','--env','FLICK_FIXTURE_LOG='+LOG,app],check=True);time.sleep(1.5)
+subprocess.run(['pkill','-f',os.path.realpath(app)+'/']);subprocess.run(['open','-g','--env','FLICK_FIXTURE_UNSEEN=1','--env','FLICK_FIXTURE_LOG='+LOG,app],check=True);time.sleep(1.5)
 engine=cu3.Engine(program);windows={};failed=0
 # Harmless buttons of the test app stand in for the ones that need a yes.
 STOP='^(?:confirm sheet|archive|medium)'
@@ -48,4 +48,4 @@ box=cu3.ask_flick(engine,'where',dict(app='FlickFixture',id=one('Load Data')))
 check(re.match(r'-?\d+ -?\d+ \d+ \d+$',box),'a control can be placed on the screen',box)
 check(cu3.ask_flick(engine,'where',dict(app='FlickFixture',id='e5'))=='','but not by an ID from the other engine')
 check(front()==mine,'your own app stayed in front',(mine,front()))
-engine.close();subprocess.run(['pkill','-x','FlickFixture']);print(f'{failed} failed' if failed else 'all passed');sys.exit(bool(failed))
+engine.close();subprocess.run(['pkill','-f',os.path.realpath(app)+'/']);print(f'{failed} failed' if failed else 'all passed');sys.exit(bool(failed))

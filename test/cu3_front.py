@@ -9,11 +9,11 @@ root=Path(__file__).resolve().parents[1];sys.path.insert(0,str(root))
 made=Path(sys.argv[1]).resolve();APP='FlickFixture';failed=0;NEW=os.environ.get('FLICK_CU3')!='behind' # resting and dragging between spots are new with 3.1
 import shutil, foreground
 work=Path(tempfile.mkdtemp());LOG=work/'log.json'
-for f in ('foreground.py','cu3.py'):shutil.copy(root/f,work)
+for f in ('foreground.py','cu3.py','person.py','kit.py'):shutil.copy(root/f,work)
 for f in ('cu','cu3','Foreground'):shutil.copy(made/f,work)
 def front():return re.findall(r'"([^"]+)"',subprocess.run('lsappinfo info -only bundleid $(lsappinfo front)',shell=True,capture_output=True,text=True).stdout)[-1]
 mine=front()
-subprocess.run(['pkill','-x',APP]);subprocess.run(['open','--env','FLICK_FIXTURE_LOG='+str(LOG),str(made/(APP+'.app'))],check=True);time.sleep(1.8)
+subprocess.run(['pkill','-f',str(made/(APP+'.app'))+'/']);subprocess.run(['open','--env','FLICK_FIXTURE_LOG='+str(LOG),'--env','FLICK_FIXTURE_AT='+os.environ.get('FLICK_FIXTURE_AT',''),str(made/(APP+'.app'))],check=True);time.sleep(1.8)
 desktop=foreground.Desktop([str(work/'foreground.py'),str(work/'cu'),str(work/'flag')]);time.sleep(.6)
 def tool(name,**args):
     began=time.time();r=desktop.rpc('tools/call',dict(name=name,arguments=dict(app=APP,**args)))
@@ -56,5 +56,5 @@ finally:
     desktop.child.stdin.close()
     try:desktop.child.wait(6)
     except subprocess.TimeoutExpired:desktop.child.kill()
-    subprocess.run(['pkill','-x',APP]);subprocess.run(['open','-b',mine]);shutil.rmtree(work,ignore_errors=True)
+    subprocess.run(['pkill','-f',str(made/(APP+'.app'))+'/']);subprocess.run(['open','-b',mine]);shutil.rmtree(work,ignore_errors=True)
 print(f'{failed} failed' if failed else 'all passed');sys.exit(bool(failed))

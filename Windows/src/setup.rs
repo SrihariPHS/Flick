@@ -58,6 +58,14 @@ fn typed(words: &str, since: f32, speed: f32) -> String {
     words.chars().take((since * speed).max(0.0) as usize).collect()
 }
 
+/// The Mac's backdrop for its drawings: system blue going to mint.
+fn backdrop(p: &Painter, th: &Theme, area: D2D_RECT_F) {
+    let s = p.s;
+    if th.high_contrast { return p.stroke_round(area, 20.0 * s, th.stroke, s); }
+    p.fill_round_fade(area, 20.0 * s, th.accent.alpha(0.34), Rgba::hex(0x00C7BE, if th.dark { 0.30 } else { 0.26 }));
+    p.stroke_round(area, 20.0 * s, th.text.alpha(0.09), 0.7 * s);
+}
+
 /// A little desktop where Flick is asked for something and does it.
 fn demo(p: &Painter, l: &Look, r: &dyn Fn(f32, f32, f32, f32) -> D2D_RECT_F) {
     let (s, th) = (p.s, l.th);
@@ -66,7 +74,7 @@ fn demo(p: &Painter, l: &Look, r: &dyn Fn(f32, f32, f32, f32) -> D2D_RECT_F) {
     let show = smooth(at / 0.35) * smooth((LOOP - at) / 0.35);
     let regular = DWRITE_FONT_WEIGHT_NORMAL;
     let bold = DWRITE_FONT_WEIGHT_SEMI_BOLD;
-    p.fill_round(r(24.0, 24.0, 452.0, 174.0), 20.0 * s, th.signal.alpha(if th.dark { 0.13 } else { 0.12 }));
+    backdrop(p, th, r(24.0, 24.0, 452.0, 174.0));
 
     // Notepad comes up once Flick starts on it, and fills in by itself.
     let up = smooth((at - 2.7) / 0.4) * show;
@@ -155,7 +163,7 @@ fn pointer(p: &Painter, x: f32, y: f32, a: f32) {
 /// Windows' own list of microphone switches, as this PC has them now, with the one to turn on turning on.
 fn switches(p: &Painter, l: &Look, off: Off, r: &dyn Fn(f32, f32, f32, f32) -> D2D_RECT_F) {
     let (s, th) = (p.s, l.th);
-    p.fill_round(r(24.0, 24.0, 452.0, 174.0), 20.0 * s, th.signal.alpha(if th.dark { 0.13 } else { 0.12 }));
+    backdrop(p, th, r(24.0, 24.0, 452.0, 174.0));
     let paper = if th.dark { Rgba::hex(0x20262C, 1.0) } else { Rgba::hex(0xFFFFFF, 1.0) };
     let (on, near, show) = press_it(l.at);
     for (i, each) in mic::ALL.into_iter().enumerate() {

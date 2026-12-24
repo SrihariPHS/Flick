@@ -27,6 +27,13 @@ struct Entry {
     var focused = false, selected = false
     var place: CGRect?  // on screen, when asked for: never part of `text`, or a mere read would look like a change
     var line: String { id.map { "\($0) \(text)" } ?? text }
+    /// Does it have this (in small letters) in it anywhere, also past where its line is cut short?
+    func says(_ q: String) -> Bool {
+        if text.lowercased().contains(q) { return true }
+        guard value.utf16.count > 60 || label.utf16.count > 60 || q.contains("⏎") || q.contains("\n") else { return false }
+        let q = q.replacingOccurrences(of: "⏎", with: "\n")
+        return value.range(of: q, options: .caseInsensitive) != nil || label.range(of: q, options: .caseInsensitive) != nil
+    }
     var isControl: Bool { actionable.contains(role) }
 }
 
@@ -36,6 +43,9 @@ final class Snapshot {
     var unanswered = false     // the app did not answer, or not in time: what is missing here can still be on screen
     var busy = false           // a spinner, or a page still loading
     var hasWebContent = false
+    var short = false            // a search ran out of time before it had seen every row
+    var loading = false        // a page still loading
+    var cut = false            // more things side by side than are read
     var narrowed = false       // read while searching a table: its rows are the hits, not what is in view
     var takenAt: CFTimeInterval = 0
     var focusedWindow: AXUIElement?
@@ -50,9 +60,11 @@ final class AppMemory {
     var idOf: [ElementKey: String] = [:]
     var targets: [String: Entry] = [:]   // every id handed out, so an older id still works while its element lives
     var nextId = 0
+    var spinning = false                 // a spinner here goes on and on: no reason to wait for it each time
     var examined = Set<ElementKey>()     // windows already checked for parts that are only a picture
     var list: (of: AXUIElement, options: [String])?  // the drop-down of a web page that was opened last, and what it offers
     var window: AXUIElement?             // the window this agent works in, whatever the app or the user focuses
+    var wrote: (window: AXUIElement, looks: String, at: CFTimeInterval)?  // text just written into a document, and its title bar before
     var shotScale: (window: CGWindowID, origin: CGPoint, perPixel: CGFloat)?  // how pixels of the last picture map to the screen
 }
 
@@ -109,10 +121,14 @@ func clip(_ s: String, _ n: Int = 160) -> String {
 
 /// Electron and Chromium apps ship "<Name> Framework.framework" (Electron Framework, Google Chrome Framework...).
 func isChromium(_ pid: pid_t) -> Bool {
+    if let known = sharedLock.withLock({ chromium[pid] }) { return known }
     guard let url = NSRunningApplication(processIdentifier: pid)?.bundleURL?.appendingPathComponent("Contents/Frameworks"),
           let items = try? FileManager.default.contentsOfDirectory(atPath: url.path) else { return false }
-    return items.contains { $0.hasSuffix(" Framework.framework") }
+    let answer = items.contains { $0.hasSuffix(" Framework.framework") }
+    sharedLock.withLock { chromium[pid] = answer }
+    return answer
 }
+var chromium = [pid_t: Bool]()
 
 // MARK: - Fetching
 
@@ -126,6 +142,7 @@ private final class Node {
     var searched = 0  // rows or items looked through when searching
     var loading = false
     var submenu = false
+    var more = 0                    // things in it in all, when they are not all read
     var chosen: [AXUIElement] = []  // what a list says is chosen in it
     var table: (columns: [String], total: Int)?
     init(_ e: AXUIElement) { element = e }
@@ -173,7 +190,8 @@ private final class Node {
         case "WebArea": loading = (attr(element, "AXLoaded") as? Bool) == false
         default: break
         }
-        children = kids.prefix(300).map(Node.init)
+        children = kids.prefix(1000).map(Node.init)
+        if kids.count > 1000 { more = kids.count }
     }
 }
 
@@ -186,8 +204,12 @@ private func inView(_ items: [AXUIElement], of list: AXUIElement) -> [AXUIElemen
     return Array(items[from..<to]) + attrList(list, kAXSelectedChildrenAttribute).filter { chosen in !items[from..<to].contains { same($0, chosen) } }
 }
 
-/// Rows or items whose text contains `query`, in order, wherever they are scrolled to: stops at 20 hits or after 5 s.
-/// "Item 640" is most often row 640: look there first. `first`: one row is wanted, so one that says exactly `query` ends the search.
+/// What rows out of view said when they were last read. An app can take milliseconds to make up each one, so a long list is
+/// read once: the next search looks where this says first, and one that ran out of time goes on where it stopped.
+private var rowTexts = [ElementKey: (text: String, at: CFTimeInterval)]()
+
+/// Rows or items whose text contains `query`, in order, wherever they are scrolled to: stops at 20 hits or after `limit`.
+/// "Item 640" is most often row 640, and most lists are sorted: look there first. `first`: one row is wanted, so one that says exactly `query` ends the search.
 private func matching(_ items: [AXUIElement], _ query: String, first: Bool, limit: Double) -> (hits: [AXUIElement], searched: Int) {
     // A row is printed as "first | second": look for its first column.
     let session = Session.current, stop = CACurrentMediaTime() + limit, q = query.lowercased().components(separatedBy: " | ")[0]
@@ -200,26 +222,84 @@ private func matching(_ items: [AXUIElement], _ query: String, first: Bool, limi
         if let s = [v[0], v[1]].lazy.compactMap({ $0 as? String }).first(where: { !$0.isEmpty }) { let s = s.lowercased(); if s == q { exact = true }; return s.contains(q) }
         return depth < 5 && ((v[2] as? [AXUIElement]) ?? []).contains { contains($0, depth + 1) }
     }
+    /// All the texts of a row, a line for each, or nil when the app did not say in time.
+    func everything(_ e: AXUIElement) -> String? {
+        var texts: [String] = [], whole = true
+        func add(_ e: AXUIElement, _ depth: Int) {
+            guard whole, CACurrentMediaTime() < stop + 0.5 else { whole = false; return }
+            var raw: CFArray?
+            let answer = AXUIElementCopyMultipleAttributeValues(e, wanted, AXCopyMultipleAttributeOptions(rawValue: 0), &raw)
+            guard answer == .success, let v = raw as? [AnyObject], v.count == 3 else { if answer == .cannotComplete { whole = false }; return }
+            if let s = [v[0], v[1]].lazy.compactMap({ $0 as? String }).first(where: { !$0.isEmpty }) { texts.append(s.lowercased()) }
+            if depth < 5 { for kid in (v[2] as? [AXUIElement]) ?? [] { add(kid, depth + 1) } }
+        }
+        add(e, 0)
+        return whole ? texts.joined(separator: "\n") : nil
+    }
     var hits: [AXUIElement] = [], searched = 0
     if let n = q.components(separatedBy: CharacterSet.decimalDigits.inverted).last(where: { !$0.isEmpty }).flatMap({ Int($0) }), n < items.count + 2 {
         for i in [n - 1, n, n + 1, n - 2] where items.indices.contains(i) { exact = false; if contains(items[i], 0), exact { hits = [items[i]]; break } }
         if first, !hits.isEmpty { return (hits, items.count) }
     }
-    let likely = hits.first
+    // As in a phone book: a dozen looks instead of one at every row. In a list with another order this finds nothing, or a
+    // row that says exactly this all the same.
+    if hits.isEmpty, items.count > 60 {
+        func words(_ e: AXUIElement, _ depth: Int) -> String? {
+            var raw: CFArray?
+            guard AXUIElementCopyMultipleAttributeValues(e, wanted, AXCopyMultipleAttributeOptions(rawValue: 0), &raw) == .success, let v = raw as? [AnyObject], v.count == 3 else { return nil }
+            if let s = [v[0], v[1]].lazy.compactMap({ $0 as? String }).first(where: { !$0.isEmpty }) { return s }
+            return depth < 5 ? ((v[2] as? [AXUIElement]) ?? []).lazy.compactMap { words($0, depth + 1) }.first : nil
+        }
+        // Finder keeps an empty row at the top.
+        func says(_ i: Int) -> String? { [i, i + 1, i - 1].lazy.filter(items.indices.contains).compactMap { words(items[$0], 0) }.first }
+        let began = CACurrentMediaTime()
+        if let top = says(0), let end = says(items.count - 1) {
+            let falling = top.localizedStandardCompare(end) == .orderedDescending
+            var low = 0, high = items.count - 1
+            while low < high, CACurrentMediaTime() - began < max(0.4, limit * 0.3), let s = says((low + high) / 2) {
+                if s.localizedStandardCompare(q) == (falling ? .orderedDescending : .orderedAscending) { low = (low + high) / 2 + 1 } else { high = (low + high) / 2 }
+            }
+            for i in [low, low + 1, low - 1] where items.indices.contains(i) {
+                exact = false
+                if contains(items[i], 0) { if exact { hits = [items[i]]; break }; hits.append(items[i]) }  // a part of its name, perhaps of two
+            }
+            if first, exact { return (hits, items.count) }
+        }
+    }
     exact = false
-    for start in stride(from: 0, to: items.count, by: 60) {
+    // What it said is a hint where to look, never an answer by itself.
+    let keys = items.map(ElementKey.init), began = CACurrentMediaTime()
+    let said = sharedLock.withLock { keys.map { rowTexts[$0] } }
+    for (i, was) in said.enumerated() where hits.count < 20 && was?.text.contains(q) == true && !hits.contains(where: { same($0, items[i]) }) {
+        if CACurrentMediaTime() > stop { break }
+        if contains(items[i], 0) { if first, exact { return ([items[i]], items.count) }; hits.append(items[i]) }
+    }
+    let likely = hits
+    exact = false
+    let order = items.indices.filter { said[$0] == nil } + items.indices.filter { said[$0] != nil }
+    var fresh = said.filter { $0.map { began - $0.at < 30 } ?? false }.count
+    for start in stride(from: 0, to: order.count, by: 60) {
         if hits.count >= 20 || CACurrentMediaTime() > stop || session.isCancelled || (!hits.isEmpty && CACurrentMediaTime() > stop - limit * 0.8) { break }
-        let batch = Array(items[start..<min(items.count, start + 60)])
-        var found = [Bool](repeating: false, count: batch.count)
+        let batch = Array(order[start..<min(order.count, start + 60)])
+        var found = [String?](repeating: nil, count: batch.count)
         found.withUnsafeMutableBufferPointer { out in
             let out = UncheckedBuffer(out)
-            DispatchQueue.concurrentPerform(iterations: batch.count) { out.base[$0] = contains(batch[$0], 0) }
+            DispatchQueue.concurrentPerform(iterations: batch.count) { out.base[$0] = everything(items[batch[$0]]) }
         }
-        hits += zip(batch, found).filter { $1 && !same($0, likely) }.map(\.0)
+        let now = CACurrentMediaTime()
+        sharedLock.withLock {
+            if rowTexts.count > 100_000 { rowTexts.removeAll() }
+            for (i, text) in zip(batch, found) where text != nil { rowTexts[keys[i]] = (text!, now) }
+        }
+        for (i, text) in zip(batch, found) {
+            guard let text else { continue }
+            if !(said[i].map { began - $0.at < 30 } ?? false) { fresh += 1 }
+            if text.contains(q), !likely.contains(where: { same($0, items[i]) }) { hits.append(items[i]) }
+        }
+        if first, let i = zip(batch, found).first(where: { $1?.components(separatedBy: "\n").contains(q) ?? false })?.0 { return ([items[i]], items.count) }
         searched += batch.count
-        if first, exact, !hits.isEmpty { return (hits, searched) }
     }
-    return (hits, searched)
+    return (hits.sorted { a, b in (keys.firstIndex(of: ElementKey(a)) ?? 0) < (keys.firstIndex(of: ElementKey(b)) ?? 0) }, max(searched, fresh))
 }
 struct UncheckedBuffer<T>: @unchecked Sendable { let base: UnsafeMutableBufferPointer<T>; init(_ b: UnsafeMutableBufferPointer<T>) { base = b } }
 
@@ -247,7 +327,10 @@ private func fetch(_ root: Node, _ options: ReadOptions, _ deadline: CFTimeInter
 }
 
 let maxLines = 300
-var manualAXDone = Set<pid_t>()
+/// The switch works about 2 s after it is thrown, and throwing it again starts that over. An app that was still starting, or
+/// that another program switched back, needs it again; one that has no page to show is asked less and less often.
+struct WebSwitch { var at: CFTimeInterval, times = 1, shown: ElementKey? = nil }  // `shown`: the window that had a page last
+var webSwitch = [pid_t: WebSwitch]()
 
 struct ReadOptions {
     var allWindows = false
@@ -262,13 +345,40 @@ struct ReadOptions {
 /// Read the app's UI. The first look at a Chromium or Electron app also switches its accessibility on and waits
 /// for the page to appear in the tree, which takes it a second or two.
 func snapshot(_ pid: pid_t, _ options: ReadOptions = ReadOptions()) -> Snapshot {
-    guard sharedLock.withLock({ manualAXDone.insert(pid).inserted }), isChromium(pid) else { return readOnce(pid, options) }
+    var snap = readOnce(pid, options)
+    if snap.unanswered || !isChromium(pid) { return snap }
+    let window = snap.focusedWindow.map(ElementKey.init), now = CACurrentMediaTime()
+    let due = sharedLock.withLock {
+        guard let last = webSwitch[pid] else { webSwitch[pid] = WebSwitch(at: now); return true }
+        if snap.hasWebContent { webSwitch[pid]!.shown = window; webSwitch[pid]!.times = 1; return false }
+        // A question or a panel has no page, and neither has an app without a window.
+        guard snap.elementCount > 0, let w = snap.focusedWindow, ["AXStandardWindow", ""].contains(attrString(w, kAXSubroleAttribute) ?? ""), !attrBool(w, kAXModalAttribute) else { return false }
+        guard now - last.at > (last.shown == window ? 3 : min(60, 5 * pow(4, Double(last.times - 1)))) else { return false }
+        webSwitch[pid]!.at = now; webSwitch[pid]!.times += 1; return true
+    }
+    guard due else { return snap }
     for name in ["AXManualAccessibility", "AXEnhancedUserInterface"] {  // reports an error but works
         AXUIElementSetAttributeValue(appElement(pid), name as CFString, kCFBooleanTrue)
     }
-    let stop = CACurrentMediaTime() + 4
-    var snap = readOnce(pid, options)
-    while !snap.hasWebContent && CACurrentMediaTime() < stop { Thread.sleep(forTimeInterval: 0.1); snap = readOnce(pid, options) }
+    while !snap.hasWebContent && CACurrentMediaTime() < now + 4 { Thread.sleep(forTimeInterval: 0.1); snap = readOnce(pid, options) }
+    if snap.hasWebContent { let shown = snap.focusedWindow.map(ElementKey.init); sharedLock.withLock { webSwitch[pid]?.shown = shown; webSwitch[pid]?.times = 1 } }
+    return snap
+}
+
+/// Read on while something loads, until `stop`. A spinner that turns while nothing else changes is not waited for to the end,
+/// and once that is known not again. `read` answers nil when there is nothing more to read.
+func loaded(_ pid: pid_t, _ first: Snapshot, by stop: CFTimeInterval, _ read: () -> Snapshot?) -> Snapshot {
+    let mem = memory(pid)
+    var snap = first, lines = first.lines, since = CACurrentMediaTime()
+    while snap.busy, CACurrentMediaTime() < stop {
+        let only = !snap.loading && !snap.unanswered  // a spinner in a page or window that is there
+        if only, CACurrentMediaTime() - since > (mem.spinning ? 0.3 : 1.5) { mem.spinning = true; return snap }
+        Thread.sleep(forTimeInterval: 0.15)
+        guard let next = read() else { return snap }
+        snap = next
+        if snap.lines != lines { lines = snap.lines; since = CACurrentMediaTime() }
+    }
+    if !snap.busy { mem.spinning = false }
     return snap
 }
 
@@ -296,7 +406,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
     final class RowText { var columns: [String] = [] }
 
     func noteSearch(_ node: Node, of total: Int) {
-        if node.searched > 0, node.searched < total { note("# window note: searched only the first \(node.searched) of \(total) rows; for the rest use the app's own search or scroll") }
+        if node.searched > 0, node.searched < total { snap.short = true; note("# window note: looked through \(node.searched) of \(total) rows so far; the same again goes on from there, or use the app's own search") }
     }
 
     func show(_ node: Node, cell: String = "", row: RowText? = nil) {
@@ -305,6 +415,8 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
         if role == "Sheet" || role == "Drawer" { snap.windows.append(ElementKey(element)) }
         if role == "Sheet", !node.children.contains(where: { $0.role == "Sheet" }) { note("# sheet \"\(clip(text(node[.description]), 40))\" (answer it first)") }
         if role == "BusyIndicator" || (role == "ProgressIndicator" && text(node[.value]).isEmpty) || node.loading { snap.busy = true }
+        if node.loading { snap.loading = true }
+        if node.more > 0 { snap.cut = true; note("# window note: only the first 1000 of \(node.more) things here are listed; scroll or use the app's own search for the rest") }
 
         if role == "WebArea", !node.children.isEmpty { snap.hasWebContent = true }
 
