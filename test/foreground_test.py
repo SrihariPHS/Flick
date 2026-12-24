@@ -378,6 +378,24 @@ class PointingTests(unittest.TestCase):
         self.assertIn('e40 StaticText = "far" (off-screen)',text)
         self.assertEqual(passages('e1 StaticText = "a"\ne2 StaticText = "b"'),'e1 StaticText = "a"\ne2 StaticText = "b"')
 
+    def test_words_already_there_are_not_written_over(self):
+        from foreground import Written,keep
+        w=Written();view='# window "Notes"\n# focus: e7 TextArea "Body" = "Call Dr Lee on Monday"\ne7 TextArea "Body" = "Call Dr Lee on Monday" *focused\ne3 TextField "Title" = "x"'
+        over=lambda words,*steps,view=view:w.over(dict(steps=list(steps)),view,words)
+        ask='write a shopping list in notes'
+        self.assertEqual(over(ask,dict(set='e7',value='Milk')),'Call Dr Lee on Monday')
+        self.assertEqual(over(ask,dict(set='Body',value='Milk')),'Call Dr Lee on Monday')
+        self.assertTrue(over(ask,dict(key='cmd+a'),dict(type='Milk')))
+        self.assertIsNone(over(ask,dict(key='cmd+a')));self.assertTrue(over(ask,dict(key='delete')))
+        self.assertIsNone(over(ask,dict(key='cmd+a')));self.assertIsNone(over(ask,dict(key='cmd+c')));self.assertIsNone(over(ask,dict(type='Milk')))
+        # Adding, other fields, a request to change it, and Flick's own words are all fine.
+        self.assertIsNone(over(ask,dict(set='e7',value='Call Dr Lee on Monday⏎Milk')));self.assertIsNone(over(ask,dict(set='e3',value='y')))
+        for yes in ('make it shorter','fix the spelling','replace that with a poem','fill in this form'):self.assertIsNone(over(yes,dict(set='e7',value='Milk')))
+        w.note([dict(type='Call Dr Lee'),dict(set='e7',value='on Monday')]);self.assertIsNone(over(ask,dict(set='e7',value='Milk')))
+        hint='e7 TextArea "Message Ana" = "Message Ana" *focused\ne8 TextArea "" = "Type a message"'
+        self.assertIsNone(over('tell ana hi',dict(set='e7',value='hi'),view=hint));self.assertIsNone(over('tell ana hi',dict(set='e8',value='hi'),view=hint))
+        self.assertIn('cmd+n',keep('x'))
+
     def test_here_and_there_are_several_things(self):
         from foreground import pointing
         class Desk:

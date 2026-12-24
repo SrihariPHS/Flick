@@ -588,12 +588,12 @@ def person_out(result):
 
 class Desktop:
     """One guarded MCP connection per bridge, with tools bound at thread start."""
-    screen=None;behind=False;waiting=staticmethod(lambda:None)
+    screen=None;behind=False;written=None;words='';waiting=staticmethod(lambda:None)
     def __init__(self,proxy):
         self.child=subprocess.Popen([sys.executable,*proxy],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
         self.sequence=0
         self.seen={}
-        self.view=''
+        self.view='';self.words='';self.written=Written()
         self.screen=Screen()
         self.moving=lambda:os.path.exists(proxy[2]+'.moving')
         self.replies=queue.Queue()
@@ -660,6 +660,9 @@ class Desktop:
             if changed is None or self.moving():
                 return dict(success=False,contentItems=[dict(type='inputText',text='Switching to background. No step ran. Continue using named controls in the original app.')])
             if changed and name!='open':guard(args['app'])
+        if name=='act' and self.written:
+            if (words:=self.written.over(args,self.view,self.words)):return dict(success=False,contentItems=[dict(type='inputText',text=keep(words))])
+            self.written.note([s for s in args.get('steps') or [] if isinstance(s,dict)])
         for key in [k for k in self.seen if name=='act' and isinstance(k,tuple) and k[0]=='held']:del self.seen[key]
         reply=self.rpc('tools/call',dict(name=name,arguments=args,**(dict(_meta=dict(flick=dict(yes=yes))) if yes else {})))
         self.hold((reply.get('_meta') or {}).get('flick',{}).get('held'))
@@ -681,6 +684,48 @@ def observe(req,call,flag):
     reply=call(read)
     if 'error' in reply or reply['result'].get('isError') or guard(app,token)!=token:return {}
     return dict(token=token,text=state_text(annotate(reply)))
+
+# Words that are already there change only when the person asked for that. "Write a list" is not that: what is in the
+# document stays, whoever put it there. The same rule as `safety::rewrites` on Windows.
+REWRITES=re.compile(r"(?i)\b(?:replac|rewrit|rephras|reword|edit|chang|fix|correct|updat|clear|eras|empt|overwrit|delet|remov|translat|proofread|tid(?:y|ied)|clean|format|reformat|improv|polish|convert|sort|shorten|expand|undo|swap|capitali[sz]|fill)\w*\b"
+    r"|\b(?:start (?:over|again)|instead|shorter|longer|simpler|(?:turn|make|put) (?:it|this|that|these|those|the)\b)")
+AREA=re.compile(r'^(?:[+~] )?(?:# focus: )?(e\d+) TextArea(?: "([^"]*)")? = "(.*?)"(?: \*focused| \(|$)')
+HINT=re.compile(r'(?i)(?:message|type|write|ask|search|reply|send|say|add|enter|start)\b.{0,40}$')
+def letters(text):return re.sub(r'[\s⏎…]+','',text)
+class Written:
+    """What Flick itself put into documents, which it may write over."""
+    def __init__(self):self.texts=[];self.all=False
+    def note(self,steps):
+        for s in steps:
+            for k in ('type','value'):
+                if isinstance(s.get(k),str) and (k=='type' or 'set' in s):self.texts=[*self.texts[-11:],letters(s[k])]
+    def theirs(self,text):
+        left=letters(text)
+        for t in sorted(filter(None,self.texts),key=len,reverse=True):
+            # A long text is shown cut short.
+            left='' if left and t.startswith(left) else left.replace(t,'')
+        return left
+    def over(self,args,view,words):
+        """What the person wrote that these steps would replace, or None. Works on what the last read showed."""
+        steps=[s for s in args.get('steps') or [] if isinstance(s,dict)]
+        if not words or REWRITES.search(words):return None
+        areas=[(m[1],m[2] or '',m[3],'*focused' in l or '# focus' in l) for l in view.splitlines() if (m:=AREA.match(l))]
+        chosen,self.all=self.all,False
+        for s in steps:
+            hit=None
+            if isinstance(s.get('set'),str) and isinstance(s.get('value'),str):
+                hit=next((a for a in areas if s['set'] in (a[0],a[1])),None)
+                # Everything that was there and more is an addition.
+                if hit and letters(s['value']).startswith(letters(hit[2])):hit=None
+            elif chosen and ('type' in s and 'into' not in s or str(s.get('key','')).lower() in ('delete','backspace','cmd+x','cmd+v')):hit=next((a for a in areas if a[3]),None)
+            chosen=str(s.get('key','')).lower()=='cmd+a'
+            # A message box can give its hint as if it were text.
+            if hit and not (letters(hit[2]).casefold() in letters(hit[1]).casefold() or HINT.match(hit[2])) and self.theirs(hit[2]):return hit[2][:60]
+        self.all=chosen
+        return None
+def keep(words):
+    return (f'No step ran. This document already has words the person did not ask to change ("{words}"), so nothing was written over them. '
+        'For something new press cmd+n and write there. To add to this one press cmd+down first, then type.')
 
 UNREAD='unread'
 def needs_agreement(args,seen,view,flag):
@@ -719,7 +764,7 @@ def main():
             if reply.get("id")==msg["id"] and "method" not in reply:return reply
             output(reply)
         raise EOFError()
-    windows={};seen={};view=''
+    windows={};seen={};view='';written=Written()
     engine=cu3.Engine(os.path.join(os.path.dirname(os.path.realpath(__file__)),'cu3'),
                       lambda:subprocess.run([sys.argv[1],'trusted'],timeout=4).returncode==0) if cu3.wanted() else None
     holding=lambda:os.path.exists(flag+'.hold') or os.path.exists(flag+'.moving')
@@ -795,6 +840,8 @@ def main():
                 result=dict(jsonrpc='2.0',id=req['id'],result=dict(isError=True,content=[dict(type='text',text=
                     'No step ran. Read the app with state first and use the IDs it returns. IDs from anywhere else are not valid here.' if held_back==UNREAD else
                     f'No step ran. "{held_back}" needs the user to agree first. Stop here and ask them, naming exactly what it affects.')]))
+            elif name=='act' and os.path.isfile(flag+'.confirm') and (words:=written.over(req['params'].get('arguments',{}),view,open(flag+'.confirm').read())):
+                result=dict(jsonrpc='2.0',id=req['id'],result=dict(isError=True,content=[dict(type='text',text=keep(words))]))
             elif name and os.path.isfile(flag+".prepare") and not preparation_allowed(name,req["params"].get("arguments",{})):
                 result=selection_error(req)
             elif name and name not in ("open","state","screenshot","apps","act","menu"):
@@ -809,6 +856,7 @@ def main():
                 if not result:result=alone(dispatch(req,call,behind_now,windows,holding,new() if name or req.get('method')=='tools/list' else None)) if name else dispatch(req,call,behind_now,windows,holding,new() if req.get('method')=='tools/list' else None)
                 if name and name!='apps' and not failed(result):
                     bind_window(flag,None)
+                    if name=='act':written.note([s for s in req['params'].get('arguments',{}).get('steps') or [] if isinstance(s,dict)])
             if name:
                 annotate(result)
                 if not failed(result):
