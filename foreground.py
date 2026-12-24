@@ -50,10 +50,22 @@ def unasked(label,words):
 # they didn't, a second reader looks before it is pressed. The person isn't asked.
 ENDS=re.compile(r"(?i)^(?:stop|pause|end|mute|silence|turn (?:it |this )?off|switch off|disable|disconnect|sign out|log ?out|leave|hang up|eject|decline|reject|dismiss all|unpair|reset|clear|undo|(?:accept|allow|agree(?: to)?|enable|share) (?:all|everything)|skip|(?:play |go to )?next (?:video|episode|song|track|lecture|chapter|lesson)|play next)\b(?!.*\b(?:settings|options|history|help)\b)")
 ENDING=re.compile(r"(?i)\b(?:stop\w*|paus\w*|end\w*|mut(?:e|ed|ing)|silen\w+|quiet\w*|off|disabl\w+|disconnect\w*|sign\w*|log\w*|leav\w+|hang\w*|eject\w*|declin\w+|reject\w*|dismiss\w*|unpair\w*|reset\w*|clear\w*|undo\w*|cancel\w*|clos\w+|quit\w*|shut\w*|kill|kick|empty|again|over|restart\w*|rid|accept\w*|agree\w*|allow\w*|cookies|everything|skip\w*|next)\b")
-def ending(step,seen,words):
-    """The name of what a step presses, when that ends something and their request never spoke of ending anything."""
-    target=pressed(step) if isinstance(step,dict) and 'right_click' not in step else None
+SHUTS=re.compile(r"(?i)^(?:close (?:window|tab|all)|(?:quit|exit)(?: (?:app|now))?)$");SHUT_MENU=re.compile(r"(?i)^(?:close(?: window| tab| all)?|quit\b.*)$")
+SHUT_KEY=re.compile(r"(?i)^(?:cmd|command|⌘)\s*\+\s*(?:(?:shift|option|alt)\s*\+\s*)?[wq]$")
+SHUTTING=re.compile(r"(?i)\b(?:clos\w*|quit\w*|exit\w*|shut\w*)\b")
+def ending(step,seen,words,view=''):
+    """The name of what a step does, when that ends or loses something and their request never spoke of it: a press that stops
+    or switches off, shutting the window they are in, or emptying a field that had something in it."""
+    if not isinstance(step,dict) or not (words or '').strip():return None
+    if 'set' in step:
+        # A whole text is looked after by `Written`. This is for one field among others.
+        row=not str(step.get('value','')).strip() and not REWRITES.search(words) and re.search(r'(?m)^[ \t]*'+re.escape(str(step['set']))+r' (?:AX)?(?:TextField|ComboBox)\b[^"\n]*"([^"\n]*)" = "([^"\n]*\S[^"\n]*)"',view)
+        return f'Empty {row[1]}, which says {row[2][:60]}' if row and not re.search(r'(?i)search|filter',row[1]) else None
+    target=pressed(step) if 'right_click' not in step else None
     label=(seen.get(target,('',target))[1] if isinstance(target,str) else '') or ''
+    menu=str(step.get('menu') or '').rpartition('>')[2].strip()
+    shut=label.strip() if SHUTS.match(label.strip()) else menu if SHUT_MENU.match(menu) else 'Close the window' if SHUT_KEY.match(str(step.get('key') or '').strip()) else ''
+    if shut:return None if SHUTTING.search(words) else shut
     return label if words and words.strip() and ENDS.match(label.strip()) and not ENDING.search(words) else None
 REACH=re.compile(PREFIX+r"(?:send|submit|publish|post|schedule send|tweet|confirm (?:and|&) (?:send|submit|post|publish)|(?:hand|turn) (?:it |this |them )?in)\b")
 # Interpret intent separately from the approval required at dispatch.
@@ -717,8 +729,8 @@ def observe(req,call,flag):
 
 # Words that are already there change only when the person asked for that. "Write a list" is not that: what is in the
 # document stays, whoever put it there. The same rule as `safety::rewrites` on Windows.
-REWRITES=re.compile(r"(?i)\b(?:replac|rewrit|rephras|reword|edit|chang|fix|correct|updat|clear|eras|empt|overwrit|delet|remov|translat|proofread|tid(?:y|ied)|clean|format|reformat|improv|polish|convert|sort|shorten|expand|undo|swap|capitali[sz]|fill)\w*\b"
-    r"|\b(?:start (?:over|again)|instead|shorter|longer|simpler|(?:turn|make|put) (?:it|this|that|these|those|the)\b)")
+REWRITES=re.compile(r"(?i)\b(?:replac|rewrit|rephras|reword|edit|chang|fix|correct|updat|clear|eras|empt|overwrit|delet|remov|translat|proofread|tid(?:y|ied)|clean|format|reformat|improv|polish|convert|sort|shorten|expand|undo|swap|capitali[sz]|fill|blank|wip|reset)\w*\b"
+    r"|\b(?:rid|start (?:over|again)|take (?:\w+ ){0,4}(?:out|off|away)|instead|shorter|longer|simpler|(?:turn|make|put) (?:it|this|that|these|those|the)\b)")
 AREA=re.compile(r'^(?:[+~] )?(?:# focus: )?(e\d+) TextArea(?: "([^"]*)")? = "(.*?)"(?: \*focused| \(|$)')
 HINT=re.compile(r'(?i)(?:message|type|write|ask|search|reply|send|say|add|enter|start)\b.{0,40}$')
 def letters(text):return re.sub(r'[\s⏎…]+','',text)

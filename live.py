@@ -25,7 +25,7 @@ RULES='''You are Flick, an autonomous Mac agent on a live call. You already cont
 verb    on / text
 app     text: open or switch to this app. Needed only to change app
 open    on: the app. text: the full path of a file to open in it. Never use an Open dialog for a path you know
-click   on: when the choice is the cheapest, dearest, biggest, soonest or the like, every candidate as least(e12=39, e15=28.50) or most(e12=39, e15=28.50), and Flick presses the right one. Use the values as the screen shows them. Otherwise a control ID with its name after it, such as e12 Save, or its label alone, or words you can only see in a picture, or a spot in the last picture as "p 120,80", counted in its own pixels from the top left, or screen points "430,620"
+click   on: when the choice is the cheapest, dearest, biggest, soonest or the like, every candidate as least(e12=39, e15=28.50) or most(e12=39, e15=28.50), and Flick presses the right one. Use the values as the screen shows them. Otherwise a control ID with its name after it, such as e12 Save. Where several have the same name, add what stands beside the one you mean: e12 Play, The garage. Or its label alone, or words you can only see in a picture, or a spot in the last picture as "p 120,80", counted in its own pixels from the top left, or screen points "430,620"
 double  on: same as click. Opens a file, row or item that a single click only selects
 right   on: same as click. Opens its context menu. look, then click the item
 drag    on: "p x,y;p x,y;..." spots in the last picture, or "x,y;x,y;..." screen points, along ONE continuous foreground path. Use see first to locate the canvas and tool. For Freeform use Selection tool before marquee selection or moving, Drawing tool for strokes. Close any open pen palette via Choose a drawing tool first. Flick measures whether each drag changed the picture and says so if one drew nothing. For a drawing, plan the whole picture first, then send many drags in one list and use see after a group of them, not after each. In Excalidraw click the checkbox "Keep selected tool active after drawing" if it reads 0, then key p is the pen, r rectangle, o ellipse, l line, a arrow, t text. Only the pen follows a path of many points. Every other tool joins the first point to the last, so a roof is two line drags or one pen path. Told to keep drawing until stopped, keep adding detail and never finish yourself.
@@ -93,6 +93,8 @@ How to work
 - Resolve variable instructions using the supplied current date and context. Preserve literal wording when requested.
 - Use the user’s supplied content first. In a transcription exercise copy the displayed passage. Type a whole passage in one type command, exactly as shown. A text run lists consecutive words of one passage.
 - Decide what observable result would satisfy the whole request. Check whether it is already true before acting. A button press only completes an explicit request to press that button. Opening a panel, reconnecting or dismissing an error is only progress. Continue through safe prerequisites until the requested target shows the result. Ignore unrelated changes. If the same route twice leaves the same blocker, stop and explain it. Never repeat uncertain side effects.
+- Take their words the way a sensible friend would, slang included, and never by the letter. "Bung it on the end" is a new last line, "sort the done ones" means those already ticked, and "the shop" is the one in front of them.
+- Take away no more than they asked. To be rid of a box, an advert or a message, close that one thing, never the window or tab it is in.
 - A control that shares a word with the request may do something else. Read its whole label, and what stands beside it, before pressing it. If a message or a missing control is in the way of the right one, clear that first and press nothing else.
 - What goes into a list, a note or a field is the thing itself, never the everyday words that asked for it: "pop jam on the list" adds Jam.
 - Words written in their name, such as a reply, a message or a form, say what they told you and no more. Never add a time, a promise, a reason or a fact of your own.
@@ -391,6 +393,8 @@ def foreign(words):
 def english(text):
     """An answer in English, told by its small words."""
     return len(ENGLISH.findall(text or ''))>=max(1,len((text or '').split())//7)
+# Something said to be done later, by nobody. What waits for the person themselves is an offer, not a promise.
+PROMISE=re.compile(r"(?i)\b(?:i|flick)(?:['’]ll| will) (?:\w+ )?(?:let you know|tell you|remind you|notify you|alert you|ping you|keep (?:an eye|watch|checking))\b(?=[^.!?]*\b(?:when|once|as soon as|after|before|in \d+|at \d+|until)\b(?! you\b))")
 # What is left for them to do, in words.
 STEPS=re.compile(r"(?i)\b(?:click|press|tap|choose|select|pick|type|enter|fill in|drag|scroll|for you to|you still (?:need|have) to|left to do)\b")
 # "Research how to be shorter" and "write down how to get there" are work to do. The words ask for the thing, not for a lesson.
@@ -488,6 +492,9 @@ class Live:
         self.flips=set()        # switches it was told to set, not click
         self.summed=False       # Flick worked out the numbers in the answer
         self.refused=0          # times the second reader said it is not done
+        self.earlier_checks=[]  # what it said each time, and what came back
+        self.trail=[]           # what each step brought up on screen
+        self.reports=False      # one of Flick's own tools will tell them when it is over
         self.gone={}            # forms measured to have gone in: the button, and what it sent
         self.misfit=0           # times it stopped a step that can't be undone
         self.thread=None
@@ -747,15 +754,33 @@ class Live:
         beside=re.search(r'(?m)^[ \t]*'+best+r' (?:AX)?(?:StaticText|Text|Heading)\b.*\n[ \t]*(e\d+) (?:AX)?(?:Button|Link|RadioButton)\b',text)
         return dict(item,on=beside[1] if beside else best)
 
+    def other_twin(self,on):
+        """Of several controls that say the same, models take the first. When nothing beside this one is in the person's
+        words and something beside another one is, it is not the one they meant, unless the model says which it means."""
+        rows=dict(re.findall(r'(?m)^[ \t]*(e\d+(?:c\d+)?) (.*\(beside “[^”]*”\))$',witness.beside(state(self.view))));mine=rows.get(on)
+        if not mine:return ''
+        kind=lambda row:row.partition('"')[0].split('[')[0]+row.partition('"')[2].partition('"')[0]
+        asked=set(flat(self.asked_for).split())-PLAIN-set("the and for not but with that this them they other one all yes its are was has his her him out off get got let put new want".split())
+        fits=lambda row:len({w for w in flat(row.rpartition('(beside “')[2]).split() if len(w)>2 or w.isdigit()}&asked)
+        if fits(mine):return ''
+        better=[f'{i} {row[:140]}' for i,row in rows.items() if i!=on and kind(row)==kind(mine) and fits(row)]
+        return (f'{on} is {mine[:140]}. Nothing was pressed. Their words fit another one with the same name: '+'; '.join(better[:4])+'. Write the one you mean with what stands beside it, such as '+better[0].split()[0]+' '+kind(rows[better[0].split()[0]]).split(' ',1)[-1]+', '+rows[better[0].split()[0]].rpartition('(beside “')[2][:40].rstrip('”)')) if better else ''
+
     def named(self,item):
         """"e12 Save" is e12, as long as e12 is Save. An ID is one slip from another, and a wrong one presses the wrong thing."""
         found=re.fullmatch(r'\s*(e\d+(?:c\d+)?)[\s:,]+(\S.*?)\s*',item['on']) if isinstance(item,dict) and isinstance(item.get('on'),str) and item.get('verb') in ('click','double','right','set','when','row','scroll') else None
-        if not found:return item
+        if not found:
+            alone=re.fullmatch(r'\s*(e\d+(?:c\d+)?)\s*',item['on']) if isinstance(item,dict) and isinstance(item.get('on'),str) and item.get('verb') in ('click','double') else None
+            wrong=alone and self.other_twin(alone[1])
+            if wrong:self.lines.append(('bad',wrong));return None
+            return item
         on,said=found.groups();row=re.search(r'(?m)^[ \t]*'+re.escape(on)+r' (.*)$',witness.beside(state(self.view)));name=flat(said)
         # One of several alike: whatever they wrote after its name has to be what stands beside this one.
         own=flat(row[1].partition('"')[2].partition('"')[0]) if row else ''
         if row and '(beside “' in row[1] and own and name.startswith(own) and set(name[len(own):].split())-set(flat(row[1]).split())-{'for','of','the','beside','button','in'}:
             self.lines.append(('bad',f'{on} is {row[1].strip()[:160]}, not {said[:80]}. Nothing was pressed. Read what stands beside each one'));return None
+        wrong=self.other_twin(on) if row and own==name and item['verb'] in ('click','double') else ''
+        if wrong:self.lines.append(('bad',wrong));return None
         if row and name and name not in flat(row[1]) and flat(row[1].partition('"')[2].partition('"')[0] or '-') not in name:
             self.lines.append(('bad',f'{on} is {row[1].strip()[:120]}, not {said[:80]}. Nothing was pressed. Read what is on now before choosing again'));return None
         return dict(item,on=on)
@@ -921,6 +946,10 @@ class Live:
         for step in acting:
             key=self.recovery_key(step,old)
             if key:self.recoveries[key]+=1
+        if acting and text and not failed:
+            # What each step brought up, since the next one may take it off the screen again.
+            was=set(witness.lines(state(old)));new=[x[:160] for x in witness.lines(state(text)) if x not in was and re.match(r'(?:AX)?(?:StaticText|Text|Heading|StatusBar)\b',x)]
+            if new:self.trail.append(dict(after=witness.told(acting[-1],old)[:160],showed=new[:8]))
         if acting:self.last,self.prior,self.earlier,self.moved=acting[-1],old,acting[:-1],moved;self.keep(acting)
         # In a multi-stage request, old control IDs may now point somewhere
         # else even if the window title has not changed.
@@ -960,6 +989,7 @@ class Live:
         """What Flick's own tools said. They check their own work, so a finished one needs no screen."""
         for (name,args),reply in zip(calls,replies):
             self.ran.append('use '+name+('' if reply.ok else ' FAILED'))
+            if name=='screen.tell' and reply.ok:self.reports=True
             self.used.append(name+(' said' if reply.ok else ' could not')+':\n'+reply.text)
             if not reply.ok:self.halt=self.halt or 'A tool could not do its part.'
             elif reply.over:self.over=reply.done;self.lines.clear()
@@ -1026,12 +1056,29 @@ class Live:
         if found['verdict']=='unsure':
             backed=self.acted and not self.risky and (proof and (proven(proof,self.before,self.view,self.changes) or flipped(proof,self.before,self.view)) or self.effect())
             return 'finish',dict(outcome='observed',done=said,evidence=proof[1] if proof else 'The last step changed it') if backed else dict(outcome='partial',done='',reply=said)
-        self.refused+=1
+        self.refused+=1;self.earlier_checks.append(dict(helper_said=said[:300],reader_said=(found['note'] or found['tell'])[:300]))
         if self.refused>3:return 'finish',dict(outcome='partial',done=found['tell'] or 'I couldn’t finish this.')
         return 'continue',self.report('Not finished yet. A second reader compared the screen with the request: '+(found['note'] or found['tell'])+
             ' Put it right with the next safe step, then finish. Never repeat a step that sends, pays or deletes.'+
-            (' If this read shows that the reader is mistaken, finish again and quote what shows it.' if self.refused>1 else ''))
+            ' The reader sees only the screen and can be mistaken. If it is, change nothing: finish again and say in your answer what shows it.')
 
+    def left_to_them(self,said):
+        """The button or link an answer sends them to, when nothing was pressed and they never spoke of it themselves."""
+        if self.acted or self.teaching or self.guides or self.guided or self.guide or self.marked or self.checked or self.mends or not said or DECLINED.search(said):return ''
+        for label in dict.fromkeys(re.findall(r'(?m)^[ \t]*e\d+(?:c\d+)? (?:AX)?(?:Button|Link|Tab|MenuItem)\b(?![^\n]*(?:dimmed|disabled))[^"\n]*"([^"\n]{3,80})"',state(self.view))):
+            quoted=re.search(r'[“"‘\'«„]'+re.escape(label)+r'[”"’\'»“]',said)
+            if (quoted or len(label.split())>1 and label in said) and flat(label) not in flat(self.asked_for) and not re.search(r'(?i)\b(?:sign|log|pay|buy|order|call)\b|close window',label):return label
+        return ''
+    def empty_promise(self,data):
+        """(what to finish with, what to ask first). "I'll tell you when it's done" is only true once something is set up to."""
+        said=data.get('done') or data.get('reply') or ''
+        if self.reports or self.over or not PROMISE.search(said):return data,None
+        if 'promise' not in self.nudged:
+            self.nudged.add('promise');self.lines.clear();self.halt=''
+            return data,self.report('You wrote that they will be told later, but nothing is set up to do that. If they asked to be told, start it now with screen.tell. If they did not, finish again without the promise. Repeat nothing that has already been done.')
+        kept=' '.join(x for x in re.split(r'(?<=[.!?])\s+',said) if not PROMISE.search(x)).strip()
+        key='done' if data.get('done') else 'reply'
+        return dict(data,**{key:(kept+' ' if kept else '')+'I can’t tell you by myself when it is over, so please keep an eye on it.'}),None
     def in_their_words(self,data):
         """(what to finish with, what to ask first). Someone who wrote in Spanish is not told in English how it went. Only
         the words are done again: what happened, and how sure Flick is of it, stays as it was found."""
@@ -1081,6 +1128,9 @@ class Live:
             # Agreeing to watch is not watching. They would show it to nobody.
             self.nudged.add('offer')
             return 'continue',self.report('Nothing is watching them yet. Start it now with the command {"verb":"use","on":"taught.watch","text":"{}"}, unless they meant something else.')
+        if kind in ('say','done') and not self.used and 'yourself' not in self.nudged and (left:=self.left_to_them(value[0] if isinstance(value,tuple) else value)):
+            self.nudged.add('yourself')
+            return 'continue',self.report('You told them about '+json.dumps(left,ensure_ascii=False)+', which is on this screen. Press it yourself now and go on until you have what they asked for. Only if they asked how to do it, or it needs their own hands, a sign-in or their money, say the same again.')
         if (kind in ('say','done') and not self.acted and not self.used and not self.learned and not self.searched and not self.checked and not self.mends and not self.guided and not self.marked
                 and 'elsewhere' not in self.nudged and LOST.search(value[0] if isinstance(value,tuple) else value) and not DECLINED.search(str(value))):
             self.nudged.add('elsewhere')

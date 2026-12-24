@@ -134,8 +134,15 @@ const VET: Duration = Duration::from_secs(15);
 /// How long the AI service may say nothing at all while it is its turn.
 const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 60 });
 
-/// The name of what a step presses, when that ends something they never spoke of ending.
+/// The name of what a step does, when that ends or loses something they never spoke of: a press that stops or switches
+/// off, shutting the window they are in, or emptying a field that had something in it.
 fn ends(step: &Value, seen: &Seen, words: &str) -> Option<String> {
+    if let Some(key) = step["key"].as_str() {
+        return safety::shuts(key, words).then(|| "Close the window".to_string());
+    }
+    if let (Some(field), Some("")) = (step["set"].as_str(), step["value"].as_str().map(str::trim)) {
+        return safety::empties(field, &seen.view, words);
+    }
     let id = step["click"].as_str()?;
     let label = seen.labels.get(id).map_or(id, |l| l.1.as_str());
     safety::ending(label, words).then(|| label.to_string())
@@ -230,6 +237,9 @@ struct Job {
     vet: Option<Vet>,
     /// Steps the second reader stopped. After two, the person decides.
     misfits: u32,
+    /// Forms that have gone in, and the steps under way with the screen they were chosen from.
+    forms: safety::Forms,
+    acting: Option<(Vec<Value>, Seen)>,
     stopped: bool,
     /// Consequential steps that have run, as step and screen together. The same step on an
     /// unchanged screen never runs twice, as in the Mac's bridge (`approvedSteps`).
@@ -627,6 +637,7 @@ impl<W: Write> Session<W> {
     fn dispatch(&mut self, rpc: Value, native: String, args: Value, background: bool) {
         if let Some(j) = &mut self.job {
             j.running_tool = true;
+            j.acting = (native == "act").then(|| (args["steps"].as_array().cloned().unwrap_or_default(), j.seen.clone()));
         }
         (self.emit)(Event::Status(prompts::action_label(&native, &args).into()));
         self.tools.run(rpc, native, args, background, self.me.clone());
@@ -788,7 +799,7 @@ impl<W: Write> Session<W> {
         if let Some(a) = args.as_object_mut() { a.remove("_agreed"); }
         if native == "act" {
             let n = {
-                let consequential = |s: &Value| safety::consequence(&app, std::slice::from_ref(s), &job.seen, &job.points, &words).is_some() || ends(s, &job.seen, &words).is_some();
+                let consequential = |s: &Value| safety::consequence(&app, std::slice::from_ref(s), &job.seen, &job.points, &words).is_some() || ends(s, &job.seen, &words).is_some() || job.forms.sent(s, &job.seen);
                 safety::portion(&steps, consequential).min(steps.len())
             };
             if n < steps.len() {
@@ -799,6 +810,10 @@ impl<W: Write> Session<W> {
             args["_rewrites"] = json!(safety::rewrites(&words));
         }
         let target = if app.is_empty() { "your PC".to_string() } else { app.clone() };
+        if let Some(why) = (native == "act").then(|| job.forms.again(&args["steps"][0], &job.seen)).flatten() {
+            self.tool_text(&rpc, false, &why);
+            return;
+        }
         if native == "act" && !read && job.misfits < 2 {
             let first = args["steps"].get(0).cloned().unwrap_or(Value::Null);
             let place = first["click"].as_str().map(|id| safety::place(&job.seen.view, id)).filter(|p| !p.is_empty()).map(|p| format!(" “{p}”")).unwrap_or_default();
@@ -907,6 +922,7 @@ impl<W: Write> Session<W> {
             }
         }
         let mutating = ok && (native == "act" || native == "open");
+        if let Some((steps, from)) = job.acting.take().filter(|_| ok && native == "act") { job.forms.ran(&steps, &from, &job.seen.view); }
         if mutating {
             job.mutated = true;
             job.pressed.extend(labels.iter().map(|(r, l)| format!("{r} \"{l}\"")));

@@ -504,7 +504,7 @@ def run():
     def misfits(steps,view):
         """Which of these irreversible steps are not what was asked for. Nobody is asked to agree to one of those."""
         emit(status='Checking before anything is done',steerable=True)
-        return read_over(witness.beforehand(wanted_now(),live.state(view),request.get('log',[]),[witness.told(s,view) for s in steps],here=DATES or ''),shape=witness.FITS,read=lambda a:witness.misfits(a,len(steps)))
+        return read_over(witness.beforehand(wanted_now(),live.state(view),request.get('log',[]),[witness.told(s,view) for s in steps],here=DATES or '',app=lane.app if lane else ''),shape=witness.FITS,read=lambda a:witness.misfits(a,len(steps)))
     def in_one(names):
         """One question for steps that belong together. Five in a row teach people to say yes without reading."""
         first=names[0].split()[0];same=len(names)>1 and all(n.startswith(first+' ') and len(n)>len(first)+1 for n in names)
@@ -518,15 +518,18 @@ def run():
             # Only a screen that says something else is worth asking about again. Asking twice about the same one would be fishing for a yes.
             if witness.lines(live.state(lane.view))!=(seen and witness.lines(seen)):
                 seen=live.state(lane.view)
-                found=read_over(witness.question(wanted,said,live.state(lane.before),seen,request.get('log',[]),lane.changes,here=DATES or ''))
+                found=read_over(witness.question(wanted,said,live.state(lane.before),seen,request.get('log',[]),lane.changes,here=DATES or '',trail=lane.trail,app=lane.app,earlier=lane.earlier_checks))
                 if not found or found['verdict'] in ('yes','stuck') or user_pending():return found
                 fresh=live_read(lane.app) if lane.app else ''
                 if fresh:lane.view=fresh
+                if (lane.end or ('',))[0]=='say' and witness.lines(live.state(lane.view))!=witness.lines(seen):
+                    # An answer is about the screen it was written from. A newer one needs a new answer, not a second opinion on the old one.
+                    return dict(verdict='no',note='The screen has changed since that was written. Read it again now and answer from what it shows.',tell='')
                 continue
             break
         if found['verdict']=='unsure' and lane.app and not background and not request.get('private'):
             shots=[dict(type='image',url=i['imageUrl']) for i in desktop.invoke('screenshot',dict(app=lane.app))['contentItems'] if i['type']=='inputImage']
-            if shots:found=read_over(witness.question(wanted,said,live.state(lane.before),seen,request.get('log',[]),lane.changes,pictured=True,here=DATES or ''),shots) or found
+            if shots:found=read_over(witness.question(wanted,said,live.state(lane.before),seen,request.get('log',[]),lane.changes,pictured=True,here=DATES or '',trail=lane.trail,app=lane.app,earlier=lane.earlier_checks),shots) or found
         return found
     if sonnet and desktop:reader_ready()
     def coached(note=None):
@@ -698,7 +701,7 @@ def run():
                     emit(renote=int(on[1:]),note=text);continue
                 if isinstance(on,str):on=[int(n) for n in desktop.rpc('flick/where',dict(app=lane.app,id=on)).get('text','').split() if re.fullmatch(r'-?\d+',n)]
                 if len(on)==4 and on[2]>1 and on[3]>1:emit(mark=on,note=text)
-            call=lane.next(lambda step:desktop.aim(dict(steps=[step])) or foreground.consequence(dict(steps=[step]),desktop.seen,desktop.view,words,request.get('authority')) or foreground.ending(step,desktop.seen,words)
+            call=lane.next(lambda step:desktop.aim(dict(steps=[step])) or foreground.consequence(dict(steps=[step]),desktop.seen,desktop.view,words,request.get('authority')) or foreground.ending(step,desktop.seen,words,lane.view)
                 or bool(lane.gone) and isinstance(step,dict) and 'click' in step and witness.told(step,live.state(lane.view))[8:] in lane.gone)
             if call:
                 native,args=call
@@ -707,9 +710,13 @@ def run():
                 step=(args.get('steps') or [{}])[0]
                 confirm=foreground.consequence(args,desktop.seen,desktop.view,words,request.get('authority')) if native=='act' else None
                 doubt='';together=[]
+                aim=foreground.pressed(step)
+                if native=='act' and isinstance(aim,str) and live.TARGET.fullmatch(aim) and '[... omitted ...]' not in lane.view and lane.view.strip() and args['app']==lane.app and not re.search(r'(?m)^[ \t]*'+re.escape(aim)+r'\b',lane.view):
+                    # Its number was read before the screen changed. What it was called then says nothing about now.
+                    lane.halt=f'{aim} has gone since the screen changed, so nothing was pressed. Choose from the fresh read';continue
                 twice=witness.sent_already(request.get('log',[]),step,live.state(lane.view),lane.gone) if native=='act' and lane.gone and 'twice' not in lane.nudged else ''
                 if twice:lane.nudged.add('twice');lane.halt=twice;continue
-                ends=foreground.ending(step,desktop.seen,words) if native=='act' and not confirm and lane.misfit<2 else None
+                ends=foreground.ending(step,desktop.seen,words,lane.view) if native=='act' and not confirm and lane.misfit<2 else None
                 if ends:
                     wrong=misfits([step],lane.view)
                     if user_pending():return lane.put_back(native,args)
@@ -778,6 +785,8 @@ def run():
                     found=desktop.rpc('flick/where',dict(app=lane.app,id=lane.guide)).get('text','').split()
                     if len(found)==4 and all(re.fullmatch(r'-?\d+',v) for v in found):
                         emit(target=list(map(int,found)),guidance=True)
+                data,first=lane.empty_promise(data)
+                if first:return live_report(first)
                 data,again=lane.in_their_words(data)
                 if again:return live_turn([dict(type='text',text=again,text_elements=[])])
                 lane=None;active=None;finish(data);return
@@ -1056,11 +1065,15 @@ def run():
                             access=None;pending_tool=None;request['inspectOnly']=True
                             p.stdin.write(json.dumps(dict(id=d['id'],error=dict(code=-32601,message='Already dispatched. Inspect the result without repeating it.'))) + '\n');p.stdin.flush()
                             continue
-                        if confirm and confirm!=person.FILL and request.get('misfit',0)<2:
+                        ends=None
+                        if native=='act' and not confirm:
+                            # Only the first of these steps has been looked at, so one that ends something goes by itself.
+                            ends=next((e for s in args['steps'] for e in [foreground.ending(s,desktop.seen,request.get('utterance') or request['text'],desktop.view)] if e),None)
+                        if (confirm and confirm!=person.FILL or ends) and request.get('misfit',0)<2:
                             wrong=misfits(args['steps'],desktop.view)
                             if wrong:
                                 request['misfit']=request.get('misfit',0)+1;access=None;pending_tool=None
-                                p.stdin.write(json.dumps(dict(id=d['id'],result=dict(success=False,contentItems=[dict(type='inputText',text=f'Not pressed. The screen shows this is not what they asked for: “{confirm}”: {wrong[0][1]}. Read it again and do only what they asked.')])))+'\n');p.stdin.flush();continue
+                                p.stdin.write(json.dumps(dict(id=d['id'],result=dict(success=False,contentItems=[dict(type='inputText',text=f'Not pressed. The screen shows this is not what they asked for: “{confirm or ends}”: {wrong[0][1]}. Read it again and do only what they asked.')])))+'\n');p.stdin.flush();continue
                         request['confirming']=confirm
                         if confirm:emit(accessID=access,confirm=True,actionLabel=confirm,actionApp=target,accessMessage=f'{confirm[:90]} in {target}?')
                         else:emit(accessID=access,permissionApp=target,permissionTool=native,accessMessage=f'Allow computer use ({native}) on {target}?')

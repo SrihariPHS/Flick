@@ -119,6 +119,24 @@ class Alike(unittest.TestCase):
         def on(x):
             l=live.Live('Classroom',HANDIN);l.accept(dict(verb='click',on=x,text=''));return l.lines[0]
         self.assertEqual(on('e7 Hand in, Poem draft'),('step',dict(click='e7')));self.assertEqual(on('e7 Hand in'),('step',dict(click='e7')));self.assertEqual(on('e4 Hand in (beside “Poem draft”)')[0],'bad')
+    def test_their_words_choose_between_twins(self):
+        def on(x,asked):
+            l=live.Live('Classroom',HANDIN);l.typed=asked;l.accept(dict(verb='click',on=x,text=''));return l.lines[0]
+        for x in ('e4','e4 Hand in'):
+            kind,why=on(x,'hand in my poem draft');self.assertEqual(kind,'bad');self.assertIn('e7',why);self.assertIn('e7 Hand in, Poem draft',why)
+        self.assertEqual(on('e4 Hand in, Rivers essay','hand in my poem draft'),('step',dict(click='e4'))) # it says which it means
+        self.assertEqual(on('e4','hand in my rivers essay'),('step',dict(click='e4')));self.assertEqual(on('e4','hand it in'),('step',dict(click='e4')));self.assertEqual(on('e17','finish the poem'),('step',dict(click='e17')))
+class Promises(unittest.TestCase):
+    def test_nobody_is_promised_what_nothing_will_do(self):
+        l=live.Live('Timer','Timer pid=1\n# window "Timer"\ne1 Button "Start"');done=dict(outcome='verified',done='The timer is running. I’ll let you know when it’s up.')
+        kept,first=l.empty_promise(done);self.assertIn('screen.tell',first['note']);kept,first=l.empty_promise(done);self.assertIsNone(first);self.assertTrue(kept['done'].startswith('The timer is running. I can’t tell you'))
+        l=live.Live('Timer','');l.reports=True;self.assertEqual(l.empty_promise(done),(done,None))
+        for fine in ('Sign in yourself, and I’ll tell you your balance once you have.','Started the timer.','I’ll leave the rest alone.'):self.assertIsNone(live.Live('T','').empty_promise(dict(done=fine))[1],fine)
+class WhatTheReaderSees(unittest.TestCase):
+    def test_values_are_those_that_went_in_and_earlier_screens_are_kept(self):
+        before='e1 CheckBox "Gift bag" = 1\ne2 Button "Place order"';steps=['set CheckBox "Gift bag" to "false", and it held that value','pressed Button "Place order"']
+        data=json.loads(witness.question('no extras','Done.',before,'e3 StaticText "Thank you"',steps,trail=[dict(after='pressed Button "7 March"',showed=['StaticText "Lunch"'])]).partition('Data:\n')[2])
+        self.assertIn('was then set to "false"',data['no_longer_on_screen']);self.assertNotIn('is ticked',data['no_longer_on_screen']);self.assertEqual(data['what_each_step_brought_up'][0]['showed'],['StaticText "Lunch"'])
 class TheirWords(unittest.TestCase):
     def test_english_is_taken_for_english(self):
         import random;sys.path.insert(0,str(Path(__file__).parent/'exam'));import tasks
@@ -146,5 +164,26 @@ class RightControl(unittest.TestCase):
         l=live.Live('Notes',LIST,question=True);l.accept(dict(verb='say',on='',text='Moss is not on the list.'));self.assertEqual(l.claim(),'Moss is not on the list.')
         self.assertEqual(l.heard(dict(verdict='no',note='Press Next.',tell=''),l.claim())[0],'continue');self.assertEqual(l.heard(dict(verdict='yes',note='',tell=''),'x')[1]['outcome'],'answer')
         l=live.Live('Notes',LIST,question=True);l.accept(dict(verb='say',on='',text='Parcel is done.'));self.assertIsNone(l.claim())
+class NothingLost(unittest.TestCase):
+    """What would end or lose something they never spoke of is looked at by someone else first."""
+    VIEW='e1 TextField "Phone" = "0491 570 156"\ne2 TextField "Town"\ne3 TextArea "List" = "Milk⏎Call Jo⏎Bins"\ne4 Button "close window"\ne5 Button "Close advert"\ne6 TextField "Search" = "ham"'
+    def ends(self,step,words):
+        import foreground
+        return foreground.ending(step,dict(e4=('Button','close window'),e5=('Button','Close advert')),words,self.VIEW)
+    def test_emptying_a_field(self):
+        self.assertIn('Phone',self.ends(dict(set='e1',value=''),'ive moved to 4 Elm Road'));self.assertIsNone(self.ends(dict(set='e1',value=''),'take my phone number off'))
+        for step in (dict(set='e1',value='0400 000 000'),dict(set='e2',value=''),dict(set='e6',value='')):self.assertIsNone(self.ends(step,'ive moved to 4 Elm Road'))
+    def test_shutting_the_window_they_are_in(self):
+        for step in (dict(click='e4'),dict(key='cmd+w'),dict(menu='File > Close Window')):self.assertTrue(self.ends(step,'make that warning go away'));self.assertIsNone(self.ends(step,'close this'))
+        self.assertIsNone(self.ends(dict(click='e5'),'make that warning go away'))
+    def test_what_it_said_at_first_is_not_forgotten(self):
+        data=json.loads(witness.question('ive moved','Done',self.VIEW,self.VIEW.replace(' = "0491 570 156"',''),['set TextField "Phone" to "", and it held that value']).partition('Data:\n')[2])
+        self.assertIn('0491 570 156',data['no_longer_on_screen']);self.assertNotIn('left the screen',data['no_longer_on_screen'])
+    def test_a_button_is_pressed_rather_than_described(self):
+        view='App pid=1\ne1 StaticText "This page has moved"\ne2 Button "Go to the new page"\ne3 Button "Sign in to continue"'
+        def said(text,ask='when do the bins go'):
+            l=live.Live('Page',view,question=True);l.hear(ask);l.accept(dict(verb='say',on='',text=text));return l.left_to_them(text)
+        self.assertEqual(said('Press “Go to the new page” to see it.'),'Go to the new page');self.assertEqual(said('This page has moved.'),'');self.assertEqual(said('Use “Sign in to continue” first.'),'')
+        self.assertEqual(said('It opens the bins page.','what does go to the new page do'),'')
 
 if __name__=='__main__':unittest.main()

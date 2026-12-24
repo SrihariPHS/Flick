@@ -61,6 +61,78 @@ pub fn ending(label: &str, words: &str) -> bool {
         && !re(&ENDING, r"(?i)\b(?:stop\w*|paus\w*|end\w*|mut(?:e|ed|ing)|silen\w+|quiet\w*|off|disabl\w+|disconnect\w*|sign\w*|log\w*|leav\w+|hang\w*|eject\w*|declin\w+|reject\w*|dismiss\w*|unpair\w*|reset\w*|clear\w*|undo\w*|cancel\w*|clos\w+|quit\w*|shut\w*|kill|kick|empty|again|over|restart\w*|rid|accept\w*|agree\w*|allow\w*|cookies|everything|skip\w*|next)\b").is_match(words)
 }
 
+/// What has gone in. A form that emptied itself once a button was pressed has been sent, and what it held is what it sent.
+/// That is measured, not guessed, so the same thing is never sent a second time. The Mac's twin is `sent_already` in witness.py.
+#[derive(Default)]
+pub struct Forms {
+    first: HashMap<String, String>,
+    held: Vec<(String, String)>,
+    pressed: Option<(String, Vec<(String, String)>)>,
+    gone: HashMap<String, Vec<(String, String)>>,
+    told: bool,
+}
+impl Forms {
+    fn fields(view: &str) -> HashMap<String, String> {
+        static ROW: OnceLock<Regex> = OnceLock::new();
+        re(&ROW, r#"(?m)^\s*e\d+ (?:Edit|ComboBox|CheckBox|Spinner|Slider)\b[^"\n]*"([^"\n]*)"(?: = "?([^"\n]*?)"?)?(?: \*focused)?$"#)
+            .captures_iter(view).map(|c| (c[1].to_string(), c.get(2).map_or("", |v| v.as_str()).to_string())).collect()
+    }
+    fn name(target: &Value, seen: &Seen) -> String {
+        let t = target.as_str().unwrap_or("");
+        seen.labels.get(t).map_or(t, |l| l.1.as_str()).to_string()
+    }
+    /// Steps that ran, on the screen they were chosen from, and the screen after them.
+    pub fn ran(&mut self, steps: &[Value], seen: &Seen, after: &str) {
+        for (k, v) in Self::fields(&seen.view) { self.first.entry(k).or_insert(v); }
+        for s in steps {
+            if let (true, Some(v)) = (s["set"].is_string(), s["value"].as_str()) {
+                let name = Self::name(&s["set"], seen);
+                if self.pressed.take().is_some() { self.held.clear(); }
+                self.held.retain(|h| h.0 != name);
+                self.held.push((name, v.to_string()));
+            } else if s["click"].is_string() && !self.held.is_empty() && self.pressed.is_none() {
+                // Only the first press after the last value was set can have sent it. What came later moved on.
+                self.pressed = Some((Self::name(&s["click"], seen), self.held.clone()));
+            }
+        }
+        let now = Self::fields(after);
+        if let Some((button, sent)) = &self.pressed {
+            let back = sent.iter().any(|(n, v)| now.get(n).is_some_and(|x| x != v && Some(x) == self.first.get(n)));
+            if back && !sent.iter().any(|(n, v)| now.get(n) == Some(v)) { self.gone.insert(button.clone(), sent.clone()); }
+        }
+    }
+    /// Whether this presses something that has already sent a form, so it runs alone.
+    pub fn sent(&self, step: &Value, seen: &Seen) -> bool {
+        step["click"].is_string() && self.gone.contains_key(&Self::name(&step["click"], seen))
+    }
+    /// Why this press would send the same thing again. Said once: they may have asked for several.
+    pub fn again(&mut self, step: &Value, seen: &Seen) -> Option<String> {
+        let button = Self::name(&step["click"], seen);
+        let sent = self.gone.get(&button).filter(|_| !self.told)?;
+        if self.pressed.is_none() && self.held.iter().any(|h| !sent.contains(h)) { return None; }
+        let what = sent.iter().map(|(n, v)| format!("{n} = \"{v}\"")).collect::<Vec<_>>().join(", ");
+        self.told = true;
+        Some(format!("Not pressed. {button} has already sent this, with {what}. Pressing it again would send a second one. If they asked for one, it is done: say so. Only if they asked for several, press it again."))
+    }
+}
+
+/// Keys that shut the window or tab they are in, when they never asked for that.
+pub fn shuts(key: &str, words: &str) -> bool {
+    static KEYS: OnceLock<Regex> = OnceLock::new();
+    static ASKED: OnceLock<Regex> = OnceLock::new();
+    !words.trim().is_empty() && re(&KEYS, r"(?i)^(?:alt\s*\+\s*f4|(?:ctrl|cmd)\s*\+\s*(?:shift\s*\+\s*)?(?:w|f4))$").is_match(key.trim())
+        && !re(&ASKED, r"(?i)\b(?:clos\w*|quit\w*|exit\w*|shut\w*)\b").is_match(words)
+}
+/// What a field says that is about to be emptied, when they never asked for that. A whole document is looked after elsewhere.
+pub fn empties(field: &str, view: &str, words: &str) -> Option<String> {
+    static ROW: OnceLock<Regex> = OnceLock::new();
+    if words.trim().is_empty() || rewrites(words) { return None; }
+    let row = re(&ROW, r#"(?m)^\s*(e\d+) (?:Edit|ComboBox)\b[^"\n]*"([^"\n]*)" = "([^"\n]*\S[^"\n]*)""#);
+    row.captures_iter(view).find(|c| &c[1] == field || &c[2] == field)
+        .filter(|c| !["search", "filter", "address"].iter().any(|w| c[2].to_lowercase().contains(w)))
+        .map(|c| format!("Empty {}, which says {}", &c[2], c[3].chars().take(60).collect::<String>()))
+}
+
 /// A press that commits them to something their request never mentioned. Ordinary when they asked for it, a surprise when
 /// they did not.
 pub fn unasked(label: &str, words: &str) -> bool {
@@ -90,7 +162,7 @@ fn reach() -> &'static Regex {
 /// document stays, whoever put it there.
 pub fn rewrites(words: &str) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, r"(?i)\b(?:replac|rewrit|rephras|reword|edit|chang|fix|correct|updat|clear|eras|empt|overwrit|delet|remov|translat|proofread|tid(?:y|ied)|clean|format|reformat|improv|polish|convert|sort|shorten|expand|undo|swap|capitali[sz])\w*\b|\b(?:start (?:over|again)|instead|shorter|longer|simpler|(?:turn|make|put) (?:it|this|that|these|those|the)\b)").is_match(words)
+    re(&R, r"(?i)\b(?:replac|rewrit|rephras|reword|edit|chang|fix|correct|updat|clear|eras|empt|overwrit|delet|remov|translat|proofread|tid(?:y|ied)|clean|format|reformat|improv|polish|convert|sort|shorten|expand|undo|swap|capitali[sz]|blank|wip|reset)\w*\b|\b(?:rid|start (?:over|again)|take (?:\w+ ){0,4}(?:out|off|away)|instead|shorter|longer|simpler|(?:turn|make|put) (?:it|this|that|these|those|the)\b)").is_match(words)
 }
 
 /// A label that reaches someone: send, submit, publish, post.
@@ -521,6 +593,39 @@ mod tests {
             ("Accept all", "accept the cookies", false), ("Turn off", "make it louder", true), ("Listen live", "get the radio going", false), ("Endive soup", "add soup", false)] {
             assert_eq!(ending(label, words), want, "{label} for {words}");
         }
+    }
+
+    #[test]
+    fn a_form_that_went_in_is_not_sent_twice() {
+        let view = |name: &str| format!("e1 Edit \"Name\" = \"{name}\"\ne2 Edit \"Day\" = \"{}\"\ne3 Button \"Book\"", if name.is_empty() { "" } else { "Friday" });
+        let (blank, full) = (seen(&view("")), seen(&view("Joan")));
+        let fill = [json!({"set": "e1", "value": "Joan"}), json!({"set": "e2", "value": "Friday"})];
+        let book = json!({"click": "e3"});
+        let mut f = Forms::default();
+        f.ran(&fill, &blank, &full.view);
+        assert_eq!(f.again(&book, &full), None);
+        f.ran(std::slice::from_ref(&book), &full, &blank.view);
+        assert!(f.again(&book, &blank).is_some_and(|w| w.contains("Joan") && w.contains("Friday")));
+        assert_eq!(f.again(&book, &blank), None, "said once");
+        // Another person's visit is another form, and a form that kept its values has not gone in.
+        let mut f = Forms::default();
+        f.ran(&fill, &blank, &full.view);
+        f.ran(std::slice::from_ref(&book), &full, &blank.view);
+        f.ran(&[json!({"set": "e1", "value": "Bill"})], &blank, &view("Bill"));
+        assert_eq!(f.again(&book, &blank), None);
+        let mut f = Forms::default();
+        f.ran(&fill, &blank, &full.view);
+        f.ran(std::slice::from_ref(&book), &full, &full.view);
+        assert_eq!(f.again(&book, &full), None);
+    }
+
+    #[test]
+    fn nothing_of_theirs_is_shut_or_emptied_unasked() {
+        assert!(shuts("alt+f4", "make that warning go away") && shuts("ctrl+w", "save it"));
+        assert!(!shuts("alt+f4", "close this") && !shuts("ctrl+s", "save it"));
+        let view = "e1 Edit \"Phone\" = \"0491\"\ne2 Edit \"Town\" = \"\"\ne3 Edit \"Search\" = \"ham\"";
+        assert_eq!(empties("e1", view, "ive moved to 4 Elm Road"), Some("Empty Phone, which says 0491".into()));
+        for (field, words) in [("e1", "take my phone number off"), ("e2", "ive moved"), ("e3", "show me everything")] { assert_eq!(empties(field, view, words), None); }
     }
 
     #[test]
