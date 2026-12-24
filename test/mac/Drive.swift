@@ -8,7 +8,10 @@ import ApplicationServices
 setvbuf(stdout,nil,_IOLBF,0)
 let args=Array(CommandLine.arguments.dropFirst()),out=args[0]
 var failures=0
+var looked=0
 func check(_ ok:Bool,_ name:String,_ detail:String=""){
+    // What Flick was doing when something didn't come: waiting, or stuck, and where.
+    if !ok,looked<4,let p=pid(flick) {looked+=1;shell("sudo sample \(p) 2 -mayDie -file '\(out)/stuck-\(looked).txt' >/dev/null 2>&1; sudo chmod a+r '\(out)'/stuck-*.txt")}
     let line=(ok ? "PASS ":"FAIL ")+name+(detail.isEmpty ? "":"  ["+detail+"]");print(line)
     if !ok {failures+=1}
     let url=URL(fileURLWithPath:out+"/results.txt");let old=(try? String(contentsOf:url,encoding:.utf8)) ?? "";try? (old+line+"\n").write(to:url,atomically:true,encoding:.utf8)

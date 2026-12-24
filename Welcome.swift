@@ -137,6 +137,11 @@ extension Setup {
         stop=p.stop;control=p.control;mic=p.mic;left=p.left;passed=p.passed
         supplies.pretend(p.helper,p.speech);account.pretend(p.account)
     }
+    /// Waiting at the sign-in step, with everything there that it needs.
+    func atSignIn(){
+        pretend(.init(stop:.account,helper:.done,speech:.done));account.check()
+        timer=Timer.scheduledTimer(withTimeInterval:0.5,repeats:true){[weak self] _ in self?.look()}
+    }
 }
 #endif
 
