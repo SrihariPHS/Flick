@@ -46,6 +46,8 @@ struct Shared {
     last: Mutex<String>,
     last_level: Mutex<f64>,
     decide: Mutex<Option<Sender<(String, bool)>>>,
+    /// What the Nook at the other end understands. It says so after the hello.
+    version: AtomicU64,
 }
 unsafe impl Send for Shared {}
 unsafe impl Sync for Shared {}
@@ -63,7 +65,7 @@ impl Link {
         let stop = unsafe { CreateEventW(None, true, false, PCWSTR::null()).unwrap_or_default() };
         let (dtx, drx) = channel();
         let shared = Arc::new(Shared { stop, out: Mutex::new(None), queued: AtomicU64::new(0), watching: AtomicBool::new(false), attached: AtomicBool::new(false),
-            last: Mutex::new(String::new()), last_level: Mutex::new(-1.0), decide: Mutex::new(Some(dtx)) });
+            last: Mutex::new(String::new()), last_level: Mutex::new(-1.0), decide: Mutex::new(Some(dtx)), version: AtomicU64::new(1) });
         let s = shared.clone();
         util::spawn("nook", move || serve(s, approved, drx));
         self.shared = Some(shared);
@@ -83,6 +85,14 @@ impl Link {
             if let Some(tx) = s.decide.lock().unwrap().as_ref() {
                 let _ = tx.send((path, yes));
             }
+        }
+    }
+
+    /// Nook said which version it speaks. It gets everything again in that.
+    pub fn speaks(&self, version: u64) {
+        if let Some(s) = &self.shared {
+            s.version.store(version.clamp(1, 2), Ordering::Relaxed);
+            s.last.lock().unwrap().clear();
         }
     }
 
@@ -116,7 +126,7 @@ impl Link {
     }
 
     /// Sends what changed. Called on every redraw, so nothing has to ask.
-    pub fn push(&self, st: &State) {
+    pub fn push(&self, st: &State, row: impl FnOnce() -> (Vec<Value>, bool)) {
         let Some(s) = &self.shared else { return };
         if !s.attached.load(Ordering::Relaxed) {
             return;
@@ -129,7 +139,7 @@ impl Link {
                 self.line(&json!({"level": (st.level * 100.0).round() / 100.0}));
             }
         }
-        let body = json!({"state": st.nook()}).to_string();
+        let body = json!({"state": if s.version.load(Ordering::Relaxed) > 1 { let (row, full) = row(); st.nook2(row, full) } else { st.nook() }}).to_string();
         let mut last = s.last.lock().unwrap();
         if *last == body {
             return;
@@ -262,6 +272,7 @@ fn attached(s: &Arc<Shared>, pipe: HANDLE) {
     let (tx, rx) = channel::<Vec<u8>>();
     *s.out.lock().unwrap() = Some(tx);
     s.queued.store(0, Ordering::Relaxed);
+    s.version.store(1, Ordering::Relaxed);
     *s.last.lock().unwrap() = String::new();
     s.attached.store(true, Ordering::Relaxed);
     let raw = pipe.0 as isize;
@@ -291,7 +302,7 @@ fn attached(s: &Arc<Shared>, pipe: HANDLE) {
         }
     });
     let link = Link { shared: Some(s.clone()) };
-    link.line(&json!({"hello": "flick", "version": 1}));
+    link.line(&json!({"hello": "flick", "version": 2}));
     log("nook attached");
     post(AppEvent::Nook(Event::Attached));
     // Reads lines until Nook goes away or Flick stops.
@@ -364,9 +375,17 @@ pub fn probe() -> i32 {
             got.push_str(&String::from_utf8_lossy(&buf[..n as usize]));
             lines = got.matches('\n').count();
         }
-        let msg = b"{\"do\":\"watch\",\"on\":true}\n";
+        // As Nook does: the version it speaks, and then another Flick beside the first.
+        let msg = b"{\"do\":\"watch\",\"on\":true}\n{\"do\":\"hello\",\"version\":2}\n{\"do\":\"add\"}\n";
         let mut n = 0;
         let _ = WriteFile(h, Some(msg), Some(&mut n), None);
+        while !got.contains("\"title\":\"Flick 2") {
+            let mut n = 0;
+            if ReadFile(h, Some(&mut buf), Some(&mut n), None).is_err() || n == 0 {
+                break;
+            }
+            got.push_str(&String::from_utf8_lossy(&buf[..n as usize]));
+        }
         let mut out = std::io::stdout();
         let _ = out.write_all(got.as_bytes());
         let _ = out.flush();

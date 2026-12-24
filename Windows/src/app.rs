@@ -1381,6 +1381,7 @@ impl App {
         match d["do"].as_str().unwrap_or("") {
             "watch" => self.nook.watching(d["on"].as_bool().unwrap_or(false)),
             "front" => {}
+            "hello" => self.nook.speaks(d["version"].as_u64().unwrap_or(1)),
             "opened" => self.connect(),
             "draft" => {
                 self.st.draft = util::clip(&text, 20000);
@@ -1407,6 +1408,24 @@ impl App {
                 self.st.paused = false;
                 self.st.shelf.clear();
                 self.st.checkpoint.clear();
+            }
+            "dropped" => self.act(Act::Discard),
+            "behind" => self.act(Act::MoveBehind),
+            "behindNext" => self.st.background_next = d["on"].as_bool().unwrap_or(!self.st.background_next),
+            "clearHint" => self.st.hint.clear(),
+            // The row. A Flick is named, so a press can't land on one that took its place.
+            "add" => self.add_flick(),
+            "turn" | "close" | "endCall" | "halt" => {
+                let Some(n) = d["id"].as_str().and_then(|id| self.placed(id)) else { return };
+                match d["do"].as_str().unwrap_or("") {
+                    "turn" => self.turn_to(n),
+                    "close" if self.several() => self.close_flick(n),
+                    "endCall" if n == self.place => self.end_call(),
+                    "endCall" => self.row_act(Act::HangUp(n as u8)),
+                    "halt" if n == self.place => self.stop(),
+                    "halt" => self.row_act(Act::StopFlick(n as u8)),
+                    _ => {}
+                }
             }
             "answer" => {
                 let key = d["key"].as_str().unwrap_or("");
@@ -1448,6 +1467,9 @@ impl App {
             }
             "engine" => {
                 if !self.st.busy && !self.st.call {
+                    if let Some(c) = d["claude"].as_bool().filter(|c| *c != self.st.model.starts_with("claude-")) {
+                        self.st.model = if c { "claude-sonnet".into() } else { String::new() };
+                    }
                     if let Some(m) = d["model"].as_str() {
                         self.st.model = m.into();
                     }
@@ -1677,7 +1699,7 @@ impl App {
                 let _ = KillTimer(Some(self.host), T_LEVEL);
             }
         }
-        self.nook.push(&self.st);
+        self.push_nook();
         self.tray_tip();
     }
 
@@ -2633,7 +2655,7 @@ impl App {
         self.pill.focus = None;
         self.blink();
         self.draw_pill();
-        self.nook.push(&self.st);
+        self.push_nook();
     }
 
     fn field_index(&self, x: f32, y: f32) -> Option<usize> {

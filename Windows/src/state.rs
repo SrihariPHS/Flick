@@ -419,6 +419,46 @@ impl State {
         }
     }
 
+    /// The pill's mark by the names Nook has a picture for on Windows.
+    fn sign(&self) -> &'static str {
+        if self.access.is_some() {
+            return "hand.raised.fill";
+        }
+        if self.paused {
+            return "pause.fill";
+        }
+        if self.needs_help() {
+            return "exclamationmark.circle.fill";
+        }
+        match self.outcome.as_str() {
+            "ask" => "text.bubble.fill",
+            "stopped" => "stop.fill",
+            _ => "checkmark.circle.fill",
+        }
+    }
+
+    /// Version 2: the pill in Flick's own words, so Nook says exactly what Flick would. `row` is every Flick, in order.
+    pub fn nook2(&self, row: Vec<Value>, full: bool) -> Value {
+        let mut v = self.nook();
+        let more = json!({
+            "title": self.pill_title(), "note": self.pill_note(), "sign": self.sign(), "attention": self.needs_help() || self.spent(),
+            "words": crate::text::clip(self.words(), 20000), "lasting": self.access.as_ref().is_some_and(|a| a.lasting),
+            "behind": self.background, "behindNext": self.background_next, "row": row, "full": full,
+            // What a Mac can do and this can't, so Nook doesn't offer it.
+            "lacks": ["capture", "steps", "watchFile", "pin", "selection"],
+        });
+        if let (Some(v), Value::Object(more)) = (v.as_object_mut(), more) {
+            v.extend(more);
+        }
+        v
+    }
+    /// One place in the row.
+    pub fn nook_place(&self, id: u32, hue: usize, open: bool, title: &str) -> Value {
+        json!({"id": id.to_string(), "title": crate::text::clip(title, 60), "hue": hue, "open": open, "working": self.working() && !self.paused, "call": self.call,
+            "alert": self.access.is_some(), "sign": self.sign(), "attention": self.needs_help() || self.spent(), "unread": self.unread,
+            "quiet": self.words().is_empty() && !self.paused && !self.needs_help(), "stopped": self.outcome == "stopped"})
+    }
+
     /// The `state` object for Nook. Keys sort themselves (serde_json's map is a BTreeMap).
     pub fn nook(&self) -> Value {
         let caption = if self.muted || ((self.busy || self.quick) && !self.hearing) { self.task_detail() } else { self.caption.clone() };
@@ -435,7 +475,7 @@ impl State {
             "callStarted": self.call_started,
             "access": self.access.as_ref().map(|a| a.message.clone()).unwrap_or_default(),
             "accessKey": self.access.as_ref().map(|a| a.key.clone()).unwrap_or_default(),
-            "engine": self.engine_name(), "claude": false, "model": self.model, "fast": self.fast, "effort": self.effort,
+            "engine": self.engine_name(), "claude": self.model.starts_with("claude-"), "model": self.model, "fast": self.fast, "effort": self.effort,
             "models": self.offered.iter().map(|m| json!({"id": m.id, "name": m.name})).collect::<Vec<_>>(),
             "room": self.room, "onlyNamed": self.only_named, "videoMode": self.video_mode, "voiceUnmute": self.voice_unmute,
             "tuck": true, "control": true,
@@ -521,6 +561,23 @@ mod tests {
         }
         assert_eq!(v.as_object().unwrap().len(), 44);
         assert_eq!(v["engine"], "Codex · Medium");
+    }
+
+    #[test]
+    fn nook_hears_what_the_pill_says() {
+        let mut s = ready();
+        s.question = "Open Notepad".into();
+        s.answer = "Opened it.".into();
+        s.outcome = "verified".into();
+        let v = s.nook2(vec![s.nook_place(1, 0, true, "Open Notepad")], false);
+        assert_eq!((v["title"].as_str(), v["note"].as_str(), v["words"].as_str(), v["sign"].as_str()), (Some("Done"), Some("Open Notepad"), Some("Opened it."), Some("checkmark.circle.fill")));
+        assert_eq!((v["row"][0]["id"].as_str(), v["row"][0]["open"].as_bool(), v["row"][0]["quiet"].as_bool()), (Some("1"), Some(true), Some(false)));
+        assert!(v.get("accessKey").is_some(), "everything from version 1 is still there");
+        s.outcome = "stopped".into();
+        assert_eq!(s.nook2(vec![], false)["sign"], "stop.fill");
+        s.access = Some(Access { key: "1".into(), message: "Send in Mail?".into(), confirm: true, scope: None, unasked: false, lasting: true });
+        let v = s.nook2(vec![], true);
+        assert_eq!((v["title"].as_str(), v["sign"].as_str(), v["lasting"].as_bool(), v["full"].as_bool()), (Some("Needs approval"), Some("hand.raised.fill"), Some(true), Some(true)));
     }
 
     /// Steps, retries and status changes must not move the pill or put planning on screen.
