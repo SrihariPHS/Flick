@@ -22,6 +22,9 @@ def fill(text,plain=False):
         return shown if abs(value)<10**15 else m[0]
     done=SUM.sub(work,text)
     return None if broken else done
+def loose(text):
+    """“$60/3 each” is a sum nobody worked out. Only an amount of money: 24/7 and 1/2 are what they look like."""
+    return re.sub(r'(?<![\w{=/.,])([$£€])(\d[\d,]*(?:\.\d+)?(?:\s*[-+*/×÷]\s*[$£€]?\d[\d,]*(?:\.\d+)?)+)(?![\w/])(?!\s*(?:=|a |per ))',lambda m:m[1]+'{='+m[2]+'}' if re.search(r'[*/×÷]',m[2]) else m[0],text)
 def evaluate(text):
     """+ - * / and brackets, exactly. Reads tokens one by one and never runs anything."""
     tokens=re.findall(r'\d+(?:\.\d+)?|[-+*/()%]',text.replace('×','*').replace('÷','/').replace('−','-'))

@@ -1338,7 +1338,15 @@ unsafe fn choose(uia: &Uia, w: &Window, n: &Node, title: &str) -> Option<Result<
     }
     let _ = list.Collapse();
     // A box you can also type into takes other text.
-    if pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId).is_some_and(|p| p.CurrentIsReadOnly().is_ok_and(|r| !r.as_bool())) { return None; }
+    if let Some(p) = pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId).filter(|p| p.CurrentIsReadOnly().is_ok_and(|r| !r.as_bool())) {
+        if names.is_empty() { return None; }
+        // A browser says this of every list. Only one that keeps the words can really be typed into.
+        let _ = p.SetValue(&windows::core::BSTR::from(title));
+        for _ in 0..6 {
+            if p.CurrentValue().is_ok_and(|v| v.to_string().trim().to_lowercase() == want) { return Some(Ok(format!("set ComboBox \"{}\" to {}", n.name, clean(title, 60)))); }
+            std::thread::sleep(Duration::from_millis(60));
+        }
+    }
     names.truncate(40);
     Some(Err(if names.is_empty() { format!("\"{}\" shows no options to read", n.name) } else { format!("\"{}\" has no option \"{}\"; options: {}", n.name, clean(title, 60), names.join(", ")) }))
 }

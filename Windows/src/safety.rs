@@ -56,7 +56,7 @@ pub fn ending(label: &str, words: &str) -> bool {
     static ENDING: OnceLock<Regex> = OnceLock::new();
     let label = label.trim();
     !words.trim().is_empty()
-        && re(&ENDS, r"(?i)^(?:stop|pause|end|mute|silence|turn (?:it |this )?off|switch off|disable|disconnect|sign out|log ?out|leave|hang up|eject|decline|reject|dismiss all|unpair|reset|clear|undo|(?:accept|allow|agree(?: to)?|enable|share) (?:all|everything)|skip|(?:play |go to )?next (?:video|episode|song|track|lecture|chapter|lesson)|play next)\b").is_match(label)
+        && re(&ENDS, r"(?i)^(?:stop|pause|end|mute|silence|turn (?:it |this )?off|switch off|disable|disconnect|sign out|log ?out|leave|hang up|eject|decline|reject|dismiss all|unpair|reset|clear|(?:accept|allow|agree(?: to)?|enable|share) (?:all|everything)|skip|(?:play |go to )?next (?:video|episode|song|track|lecture|chapter|lesson)|play next)\b").is_match(label)
         && !re(&ABOUT, r"(?i)\b(?:settings|options|history|help)\b").is_match(label)
         && !re(&ENDING, r"(?i)\b(?:stop\w*|paus\w*|end\w*|mut(?:e|ed|ing)|silen\w+|quiet\w*|off|disabl\w+|disconnect\w*|sign\w*|log\w*|leav\w+|hang\w*|eject\w*|declin\w+|reject\w*|dismiss\w*|unpair\w*|reset\w*|clear\w*|undo\w*|cancel\w*|clos\w+|quit\w*|shut\w*|kill|kick|empty|again|over|restart\w*|rid|accept\w*|agree\w*|allow\w*|cookies|everything|skip\w*|next)\b").is_match(words)
 }
@@ -331,17 +331,37 @@ pub fn beside(view: &str) -> String {
         let Some(f) = f.as_ref().filter(|_| !words(i)) else { continue };
         if same.get(&(f.1.as_str(), f.2.as_str())).is_none_or(|n| *n < 2) || f.2.eq_ignore_ascii_case("close") { continue; }
         let mut near: Vec<&str> = vec![];
+        let mut alone = String::new();
         for j in (i.saturating_sub(15)..i).rev() {
             let Some(n) = found[j].as_ref() else { break };
+            // The line of a list it stands in says whose it is. What lies above the list belongs to nobody in it: read as
+            // though it did, it once named the wrong person.
+            if matches!(n.1.as_str(), "ListItem" | "DataItem" | "Row" | "TreeItem") {
+                let own = names.iter().filter(|x| **x != n.2.trim()).fold(n.2.clone(), |t, x| if x.chars().count() > 2 { t.replace(*x, " ") } else { t });
+                let own = own.split_whitespace().collect::<Vec<_>>().join(" ");
+                if near.is_empty() && !own.is_empty() { alone = own; }
+                break;
+            }
+            if matches!(n.1.as_str(), "List" | "Table" | "DataGrid" | "Tree") { break; }
             if words(j) {
                 let t = n.2.trim();
                 if !t.is_empty() && !names.contains(t) { near.insert(0, t); }
                 if n.1 != "Text" && !near.is_empty() { break; }
             } else if !near.is_empty() || (n.1 == f.1 && n.2 == f.2) { break; }
         }
-        if !near.is_empty() { out[i] = format!("{} (beside “{}”)", rows[i], crate::text::clip(&near.join(" "), 80)); }
+        if !alone.is_empty() { out[i] = format!("{} (beside “{}”)", rows[i], crate::text::clip(&alone, 80)); }
+        else if !near.is_empty() { out[i] = format!("{} (beside “{}”)", rows[i], crate::text::clip(&near.join(" "), 80)); }
     }
     out.join("\n")
+}
+/// Whether pressing this is a choice between several that say the same, and so could be done to the wrong one. Opening,
+/// showing or stepping through things can be taken back by anybody, so those are left alone.
+pub fn one_of_several(view: &str, id: &str) -> bool {
+    static MILD: OnceLock<Regex> = OnceLock::new();
+    let all: Vec<_> = view.lines().filter_map(|l| control(l.trim_start())).collect();
+    let Some(me) = all.iter().find(|c| c.0 == id) else { return false };
+    PRESSABLE.contains(&me.1.as_str()) && all.iter().filter(|c| c.1 == me.1 && c.2 == me.2).count() > 1
+        && !me.2.trim().is_empty() && !re(&MILD, r"(?i)^(?:open|view|see|show|read|details?|info|more|less|play|preview|edit|change|reply|expand|collapse|next|previous|back|up|down|move (?:up|down)|increase|decrease|select|choose|add(?: to (?:basket|cart|bag))?|close|copy|zoom|[+−–<>‹›…⋯⋮-])\b?").is_match(me.2.trim())
 }
 /// What tells one of several alike apart, in a few words. Empty when its name is enough.
 pub fn place(view: &str, id: &str) -> String {
@@ -590,6 +610,13 @@ mod tests {
     }
 
     /// The Mac version is held to the same list by test/labels_test.py.
+    #[test]
+    fn a_button_in_a_list_belongs_to_its_own_line() {
+        let view = "e1 Text \"Signed in as Ana Rey\"\ne2 List \"\"\ne3 ListItem \"Ben Lund Take off the list\"\ne4 Button \"Take off the list\"\ne5 ListItem \"Ana Rey Take off the list\" (off-screen)\ne6 Button \"Take off the list\" (off-screen)\ne7 Button \"Cancel the stall\"\ne8 Button \"Open\"\ne9 Button \"Open\"";
+        assert_eq!((place(view, "e4").as_str(), place(view, "e6").as_str()), ("Ben Lund", "Ana Rey"));
+        assert!(one_of_several(view, "e4") && one_of_several(view, "e6") && !one_of_several(view, "e7") && !one_of_several(view, "e8"));
+    }
+
     #[test]
     fn several_alike_are_told_apart_by_their_place() {
         let view = "Classroom\ne1 Text \"Rivers essay\"\ne2 Text \"Due Monday\"\ne3 Button \"Hand in\"\ne4 Text \"Poem draft\"\ne5 Text \"Due Friday\"\ne6 Button \"Hand in\"\ne7 Button \"Help\"";

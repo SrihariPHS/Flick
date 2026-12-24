@@ -192,4 +192,14 @@ class NothingLost(unittest.TestCase):
         self.assertEqual(said('Press “Go to the new page” to see it.'),'Go to the new page');self.assertEqual(said('This page has moved.'),'');self.assertEqual(said('Use “Sign in to continue” first.'),'')
         self.assertEqual(said('It opens the bins page.','what does go to the new page do'),'')
 
+class SeveralAlikeTests(unittest.TestCase):
+    """A press that could be done to the wrong one of several is looked at first, whatever the button is called."""
+    VIEW='# window "Hall"\ne1 StaticText = "Signed in as Ana Rey"\ne2 StaticText "Ben Lund"\ne3 Button "Take off the list"\ne4 StaticText "Ana Rey"\ne5 Button "Take off the list"\ne6 Button "Open"\ne7 Button "Open"\ne8 Button "Cancel the stall"'
+    def test_only_a_choice_that_matters(self):
+        self.assertEqual([witness.one_of_several(self.VIEW,f'e{n}') for n in (3,5,6,8)],[True,True,False,False])
+        self.assertEqual(witness.place(self.VIEW,'e5'),'Ana Rey')
+        import foreground
+        seen={'e5':('Button','Take off the list'),'e6':('Button','Open')}
+        self.assertEqual([foreground.ending(dict(click=e),seen,'take me off this list',self.VIEW) for e in ('e5','e6')],['Take off the list',None])
+
 if __name__=='__main__':unittest.main()

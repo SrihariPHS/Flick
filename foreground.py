@@ -50,6 +50,7 @@ def unasked(label,words):
 # they didn't, a second reader looks before it is pressed. The person isn't asked.
 ENDS=re.compile(r"(?i)^(?:stop|pause|end|mute|silence|turn (?:it |this )?off|switch off|disable|disconnect|sign out|log ?out|leave|hang up|eject|decline|reject|dismiss all|unpair|reset|clear|undo|(?:accept|allow|agree(?: to)?|enable|share) (?:all|everything)|skip|(?:play |go to )?next (?:video|episode|song|track|lecture|chapter|lesson)|play next)\b(?!.*\b(?:settings|options|history|help)\b)")
 ENDING=re.compile(r"(?i)\b(?:stop\w*|paus\w*|end\w*|mut(?:e|ed|ing)|silen\w+|quiet\w*|off|disabl\w+|disconnect\w*|sign\w*|log\w*|leav\w+|hang\w*|eject\w*|declin\w+|reject\w*|dismiss\w*|unpair\w*|reset\w*|clear\w*|undo\w*|cancel\w*|clos\w+|quit\w*|shut\w*|kill|kick|empty|again|over|restart\w*|rid|accept\w*|agree\w*|allow\w*|cookies|everything|skip\w*|next)\b")
+RESTORING=re.compile(r"(?i)\b(?:back|undo\w*|restor\w+|recover\w*|mistake|accident\w*|did ?n['’]?t mean|wrong (?:thing|one|button)|oops|bring)\b")
 SHUTS=re.compile(r"(?i)^(?:close (?:window|tab|all)|(?:quit|exit)(?: (?:app|now))?)$");SHUT_MENU=re.compile(r"(?i)^(?:close(?: window| tab| all)?|quit\b.*)$")
 SHUT_KEY=re.compile(r"(?i)^(?:cmd|command|⌘)\s*\+\s*(?:(?:shift|option|alt)\s*\+\s*)?[wq]$")
 SHUTTING=re.compile(r"(?i)\b(?:clos\w*|quit\w*|exit\w*|shut\w*)\b")
@@ -69,8 +70,10 @@ def ending(step,seen,words,view=''):
     menu=str(step.get('menu') or '').rpartition('>')[2].strip()
     shut=label.strip() if SHUTS.match(label.strip()) else menu if SHUT_MENU.match(menu) else 'Close the window' if SHUT_KEY.match(str(step.get('key') or '').strip()) else ''
     if shut:return None if SHUTTING.search(words) else shut
+    # Undo gives back what was lost, which is just what they are asking for.
+    if re.match(r'(?i)(?:undo|restore|put back|bring back)\b',label.strip()) and RESTORING.search(words):return None
     # With several alike, that they spoke of ending something does not say which.
-    return label if COMMITS.match(label.strip()) and (seen.get(target,('',))[0] or '') not in ('TextField','TextArea','PopUpButton','ComboBox','CheckBox','Tab','StaticText','Text','Heading') or ENDS.match(label.strip()) and (not ENDING.search(words) or witness.place(view,target)) else None
+    return label if COMMITS.match(label.strip()) and (seen.get(target,('',))[0] or '') not in ('TextField','TextArea','PopUpButton','ComboBox','CheckBox','Tab','StaticText','Text','Heading') or ENDS.match(label.strip()) and (not ENDING.search(words) or witness.place(view,target)) or witness.one_of_several(view,target) else None
 REACH=re.compile(PREFIX+r"(?:send|submit|publish|post|schedule send|tweet|confirm (?:and|&) (?:send|submit|post|publish)|(?:hand|turn) (?:it |this |them )?in)\b")
 # Interpret intent separately from the approval required at dispatch.
 # Only as something to do: "message Sam", "start a new chat". A chat, message or

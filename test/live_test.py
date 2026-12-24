@@ -180,6 +180,20 @@ class FormTests(unittest.TestCase):
         for words,again in (('Removing these deletes the tasks. Should I delete both?',True),('Which Joan should I remove, Joan Rao or Joan Lund?',False)):
             l=self.lane();l.feed(json.dumps(dict(do=[dict(verb='ask',on='',text=words)])));l.finish();self.assertEqual('Do not ask that in words' in str(l.judge()[1]),again)
 
+class GivingUpTests(unittest.TestCase):
+    VIEW='# window "Chat"\ne1 Button "Home"\ne2 Button "Group options"\ne3 StaticText = "214 new"'
+    def says(self,words,said,view=None):
+        l=live.Live('Chat',view or self.VIEW,False,live.wants_answer(words));l.typed=words;l.begin();l.feed(json.dumps(dict(do=[dict(verb='say',on='',text=said)])));l.finish();return str(l.judge()[1])
+    def test_a_way_in_is_tried_before_saying_no(self):
+        no='I can’t change the phone from here. On your phone, open Settings > Notifications.'
+        self.assertIn('open “Group options”',self.says('stop this lot making my phone ping',no))
+        self.assertNotIn('Before saying that',self.says('stop this lot making my phone ping',no,self.VIEW.replace('Group options','Send')))
+    def test_saying_what_comes_next_is_not_doing_it(self):
+        self.assertIn('Do it now',self.says('i cant read this, its not in english','I can translate that. Let me look at what’s on screen first.'))
+        self.assertNotIn('Do it now',self.says('what does this say','It says the shop opens at 9.'))
+    def test_a_sum_left_in_a_reply_is_worked_out(self):
+        self.assertIn('$20 each',self.says('split this 3 ways, how much each','Split 3 ways, it’s $60/3 each.','# window "Bill"\ne1 StaticText = "Total $60"'))
+
 class MarkTests(unittest.TestCase):
     """Notes drawn over the screen."""
     def lane(self,words='what does this do'):

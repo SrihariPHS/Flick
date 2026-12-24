@@ -147,7 +147,7 @@ fn ends(step: &Value, seen: &Seen, words: &str) -> Option<String> {
     let label = seen.labels.get(id).map_or(id, |l| l.1.as_str());
     // With several alike, that they spoke of ending something does not say which.
     let role = seen.labels.get(id).map_or("", |l| l.0.as_str());
-    (safety::commitment(role, label) || safety::ending(label, words) || safety::ending(label, "-") && !safety::place(&seen.view, id).is_empty()).then(|| label.to_string())
+    (safety::commitment(role, label) || safety::ending(label, words) || safety::one_of_several(&seen.view, id)).then(|| label.to_string())
 }
 
 fn image_point((left, top, w, h, scale): (i32, i32, i32, i32, f64), args: &Value) -> Option<(i32, i32)> {

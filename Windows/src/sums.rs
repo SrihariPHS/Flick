@@ -91,6 +91,12 @@ fn result(sum: &str, plain: bool) -> Option<String> {
 
 /// Puts every result in place. A sum that can't be read stays as it was written, without the marks.
 pub fn fill(text: &str, plain: bool) -> String {
+    static LOOSE: OnceLock<Regex> = OnceLock::new();
+    // “$60/3 each” is a sum nobody worked out. Only for money: 24/7 and 1/2 are what they look like.
+    let loose = if plain { std::borrow::Cow::Borrowed(text) } else {
+        LOOSE.get_or_init(|| Regex::new(r"(^|[\s(“])([$£€])(\d[\d,]*(?:\.\d+)?\s*[*/×÷]\s*\d+(?:\.\d+)?)([\s,.;:)!?]|$)").unwrap()).replace_all(text, "$1$2{=$3}$4")
+    };
+    let text = loose.as_ref();
     static SUM: OnceLock<Regex> = OnceLock::new();
     SUM.get_or_init(|| Regex::new(r"\{=\s*([^{}]{1,400})\}").unwrap()).replace_all(text, |c: &regex::Captures| result(&c[1], plain).unwrap_or_else(|| c[1].to_string())).into_owned()
 }
@@ -108,7 +114,7 @@ pub fn fill_steps(args: &mut serde_json::Value) {
 fn sums_are_exact_and_written_as_people_write_them() {
     for (given, plain, want) in [("You owe ${=23.5+95+183+78.25+133} in all.", false, "You owe $512.75 in all."), ("{=3*(2+4)/5}", false, "3.6"), ("{=$1,200.50-200}", false, "1,000.50"),
         ("{=$1,200.50-200}", true, "1000.50"), ("{=10%*80}", false, "8"), ("{=7/3}", false, "2.3333"), ("{=2-5}", false, "-3"), ("{=0.10+0.20}", false, "0.30"), ("{=1000000*3}", false, "3,000,000"),
-        ("no sums {here}", false, "no sums {here}"), ("{=5/0}", false, "5/0"), ("{=rm -rf}", false, "rm -rf"), ("{=(1+2}", false, "(1+2")] {
+        ("no sums {here}", false, "no sums {here}"), ("It is $60/3 each.", false, "It is $20 each."), ("Open 24/7, 1/2 cup", false, "Open 24/7, 1/2 cup"), ("{=5/0}", false, "5/0"), ("{=rm -rf}", false, "rm -rf"), ("{=(1+2}", false, "(1+2")] {
         assert_eq!(fill(given, plain), want, "{given}");
     }
     let mut args = serde_json::json!({"steps": [{"set": "e1", "value": "{=12+30}"}, {"click": "e2"}, {"type": "Total {=1.50*2}"}]});

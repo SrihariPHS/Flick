@@ -48,7 +48,7 @@ def later(words):
     return ('Flick does nothing by itself at a later time. Never say it will. For a reminder or something at a set time, put it in their Reminders or Calendar app if they want that. '
             'For work they repeat, do it now if they asked for it now, or keep the way with taught.save, and say they can ask for it by name.') if LATER.search(words or '') else ''
 
-@tool('taught.save','keep how to do something, so they can ask for it by name later. Either steps: [{"tool","args"}] from these tools, or request: the way to do it, in words',effect=kit.CHANGE,says='Learning that')
+@tool('taught.save','keep how to do something, so they can ask for it by name later. Only when they want Flick to learn a way of doing it. Saving a page, an item or a message for later is done with that page’s own wish list, bookmark or save button. Either steps: [{"tool","args"}] from these tools, or request: the way to do it, in words',effect=kit.CHANGE,says='Learning that')
 def save(job,name,steps=(),request=''):
     if job.private:raise Refused('Private mode is on, so nothing is saved.')
     name=' '.join(name.split())[:60];steps=checked(steps);request=' '.join(request.split())[:2000]

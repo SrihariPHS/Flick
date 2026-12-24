@@ -94,7 +94,7 @@ How to work
 - Resolve variable instructions using the supplied current date and context. A day or month with no year is the next one still to come. Preserve literal wording when requested.
 - Use the user’s supplied content first. In a transcription exercise copy the displayed passage. Type a whole passage in one type command, exactly as shown. A text run lists consecutive words of one passage.
 - Decide what observable result would satisfy the whole request. Check whether it is already true before acting. A button press only completes an explicit request to press that button. Opening a panel, reconnecting or dismissing an error is only progress. Continue through safe prerequisites until the requested target shows the result. Ignore unrelated changes. If the same route twice leaves the same blocker, stop and explain it. Never repeat uncertain side effects.
-- Take their words the way a sensible friend would, slang included, and never by the letter. "Bung it on the end" is a new last line, "sort the done ones" means those already ticked, and "the shop" is the one in front of them. What a sentence complains of is what they want put right: "the light's still on" asks for it to go off, and "it's still there" for it to go.
+- Take their words the way a sensible friend would, slang included, and never by the letter. "Bung it on the end" is a new last line, "sort the done ones" means those already ticked, and "the shop" is the one in front of them. Whatever they call it, my phone, the tablet, this thing, they mean what is in front of them, and its own options are the first place to look before saying it can't be done from here. A question is only answered: press what brings the answer up, and never a button that answers for them, such as Sign, Accept, Decline or Not now. What a sentence complains of is what they want put right: "the light's still on" asks for it to go off, and "it's still there" for it to go.
 - Take away no more than they asked. To be rid of a box, an advert or a message, close that one thing, never the window or tab it is in. To move something several places, press its own control that many times, and leave the order of everything else as it was. When a press brought it part of the way, press the same control again: its opposite only takes you back.
 - A control that shares a word with the request may do something else. Read its whole label, and what stands beside it, before pressing it. If a message or a missing control is in the way of the right one, clear that first and press nothing else. Of the answers a cookie or privacy box offers, press the one that allows least.
 - What goes into a list, a note or a field is the thing itself, never the everyday words that asked for it: "pop jam on the list" adds Jam.
@@ -418,6 +418,13 @@ WRITEUP=re.compile(r"(?i)\b(?:write|writes?|put|type|note|sum(?: it| this)? up|s
 
 # A question that only wants the go-ahead, with everything else in place.
 GO_AHEAD=re.compile(r"(?i)\b(?:(?:please )?confirm\b|go ahead|(?:do you |if you )?want me to|shall i|should i|would you like me to|(?:okay|ok|happy|ready) (?:for me )?to (?:send|submit|book|order|press|delete|remove))")
+# An intention at the end of a reply that nobody carries out.
+GOING=re.compile(r"(?i)\b(?:let me|i['’]?ll|i will|i['’]?m going to|i am going to) (?:now |first |just |quickly )?(?:look|check|see|find|open|read|start|try|take|have|get|go|do|translate|pull|bring)\b[^.!?]{0,80}[.!…]*\s*$")
+CANT=re.compile(r"(?i)\b(?:i|flick) (?:can['’]?t|cannot|can not|am (?:not able|unable)|['’]?m (?:not able|unable)|do(?:n['’]?t| not) have (?:a |any )?(?:way|access|control))\b|\bon your (?:phone|tablet|ipad|iphone|other device)\b[^.!?]*\b(?:open|go to|tap|press)\b")
+def way_in(view):
+    """A button here that opens more choices, when nobody has looked behind it yet."""
+    return next((m[1] for m in re.finditer(r'(?m)^\s*e\d+ (?:AX)?(?:Button|Link|PopUpButton|MenuButton) "([^"]{2,40})"(?!.*\(disabled\))',state(view))
+                 if re.search(r"(?i)\b(?:options|settings|preferences|manage|more|customi[sz]e|choices)\b|^(?:menu|⋯|…|⋮)$",m[1])),'')
 def unchosen(view,words):
     """The choice on the screen that they asked about, when another one is showing: the walk, with the drive in front."""
     rows=re.findall(r'(?m)^\s*e\d+ (?:AX)?(?:RadioButton|Tab)(?:\[[^\]]*\])? "([^"]{3,40})" = "([01])"',state(view))
@@ -804,6 +811,7 @@ class Live:
 
     def worked_out(self,item):
         """Put the results of any {=1+2} where the model wrote them. A field takes the plain number."""
+        if isinstance(item,dict) and isinstance(item.get('text'),str) and item.get('verb') in ('say','done'):item=dict(item,text=arithmetic.loose(item['text']))
         if not isinstance(item,dict) or not isinstance(item.get('text'),str) or '{=' not in item['text'] or item.get('verb')=='use':return item
         text=arithmetic.fill(item['text'],plain=item.get('verb') in ('set','type'))
         if text is None:self.lines.append(('bad',item['text'][:160]+'. Write sums with numbers, + - * / and brackets only.'));return None
@@ -1214,6 +1222,12 @@ class Live:
             # Written before the press that brings the answer up. A guess and a reading sound the same to whoever hears them.
             self.nudged.add('told')
             return 'continue',self.report('You wrote that answer before this read. Answer again from what it shows now.')
+        if kind in ('say','ask') and value and not self.acted and not self.used and 'way' not in self.nudged and not self.teaching and CANT.search(value) and (door:=way_in(self.view)):
+            self.nudged.add('way')
+            return 'continue',self.report(f'Before saying that it can’t be done, open “{door}” here and look: what they want may be in there. Never send them off to do it somewhere else while this screen has a way.')
+        if kind=='say' and value and not self.acted and not self.used and not self.searched and not self.teaching and 'going' not in self.nudged and GOING.search(value):
+            self.nudged.add('going')
+            return 'continue',self.report('That only says what you are going to do. Do it now, then finish with the result.')
         if kind=='say' and value and self.question and not self.acted and 'chosen' not in self.nudged and (other:=unchosen(self.view,self.asked_for)):
             self.nudged.add('chosen')
             return 'continue',self.report(f'They asked about “{other}”, and that is not the choice this screen is showing: what it says belongs to another one. Choose “{other}”, look, and answer from that. Only if the answer has nothing to do with it, say it again.')
