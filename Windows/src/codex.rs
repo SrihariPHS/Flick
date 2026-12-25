@@ -28,8 +28,14 @@ pub fn works_too(claude: bool) -> &'static str {
     }
     use std::os::windows::process::CommandExt;
     let Some(exe) = crate::claude::find() else { return "" };
-    let said = Command::new(exe).args(["auth", "status"]).stdin(Stdio::null()).creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0).output();
-    let known = said.ok().and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()).is_some_and(|v| v["loggedIn"] == true);
+    let Ok(mut c) = Command::new(exe).args(["auth", "status"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0).spawn() else { return "" };
+    // The person is waiting for what to do next, so this never holds them up for long.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while matches!(c.try_wait(), Ok(None)) {
+        if std::time::Instant::now() > end { let _ = c.kill(); }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    let known = c.wait_with_output().ok().and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()).is_some_and(|v| v["loggedIn"] == true);
     if known { "Claude" } else { "" }
 }
 /// Codex on this PC: the helper Flick fetched, or one that was there already. The native codex.exe is also behind npm's `codex.cmd` shim.

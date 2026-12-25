@@ -274,7 +274,7 @@ pub fn serve() {
                 if data["is_error"] == true {
                     // A busy moment is waited out and a spent allowance keeps the request, so say which it was.
                     let why = data["result"].as_str().unwrap_or("");
-                    let known = crate::agent::passing().is_match(why) || crate::agent::spent(&json!({"message": why}));
+                    let known = crate::agent::passing().is_match(why) || crate::agent::spent(&json!({"message": why})) || crate::agent::unusable(&json!({"message": why}));
                     finish(&thread, &turn, "failed", if known { why } else { "Claude failed. Check your CLI sign-in and allowance." });
                     turn.clear();
                     continue;

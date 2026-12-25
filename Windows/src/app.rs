@@ -74,7 +74,7 @@ pub enum AppEvent {
     /// While a step is on show: where they clicked, or that they typed. Never what.
     Tried { at: Option<(i32, i32)>, typed: bool, enter: bool },
     /// What they did while Flick watched.
-    Shown(Vec<serde_json::Value>),
+    Shown(u64, Vec<serde_json::Value>),
     /// Undo has run, for the Flick with this number: whether it worked, and what to say.
     Undone(u64, bool, String),
 }
@@ -198,9 +198,9 @@ pub struct App {
     /// Watching how something is done, and the words that ended it.
     learn: Option<crate::watch::Eye>,
     lesson: Option<String>,
-    /// The other AI was chosen for paused work, which starts when it is ready.
-    carry_on: bool,
     shown: Vec<serde_json::Value>,
+    /// The request on its way is one that was paused.
+    resuming: bool,
     tray: NOTIFYICONDATAW,
 }
 
@@ -318,8 +318,8 @@ pub fn run() -> i32 {
             marks: Default::default(),
             guide: Default::default(),
             learn: None,
+            resuming: false,
             lesson: None,
-            carry_on: false,
             shown: vec![],
             tray: NOTIFYICONDATAW::default(),
         };
@@ -437,6 +437,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 
 fn key_down(vk: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(vk.0 as i32) < 0 }
+}
+
+/// A request as it is kept for later. When it is too long the middle goes: what they corrected stands at the end.
+fn whole(text: &str) -> String {
+    let n = text.chars().count();
+    if n <= 5000 { return text.into(); }
+    format!("{}\n...\n{}", text.chars().take(3400).collect::<String>(), text.chars().skip(n - 1500).collect::<String>())
 }
 
 impl App {
@@ -610,11 +617,19 @@ impl App {
             }
             Event::CardGone => return self.card_gone(),
             Event::Watch => {
+                // One that waits has nothing on the screen to show that it is watching.
+                if self.visiting { return; }
                 st.learning = true;
                 self.learn = Some(crate::watch::Eye::learning());
                 return;
             }
-            Event::Undoable(line) => { st.undoable = line; return; }
+            Event::Undoable(line, id) => { (st.undoable, st.undo) = (line, id); return; }
+            Event::Kept(name) => {
+                // Later requests take the chat along, so what they told Flick to keep is not in it.
+                st.question = format!("Save my {name}");
+                self.sent = st.question.clone();
+                return;
+            }
             Event::Point(x, y) => { crate::extras::ring(x, y, 4200); return; }
             Event::Ready => {
                 st.ready = true;
@@ -623,7 +638,7 @@ impl App {
                 }
                 st.hint.clear();
                 self.signed_in();
-                if std::mem::take(&mut self.carry_on) { self.resume_work(); }
+                if std::mem::take(&mut self.st.carry_on) { self.resume_work(); }
                 return;
             }
             Event::Unavailable(m) => {
@@ -660,7 +675,12 @@ impl App {
             Event::Reused(key) => log(&format!("approval remembered: {key}")),
             Event::Steered => {
                 st.hint.clear();
-                self.steering = None;
+                // What was kept for later has to be what they want by now, not what they first said.
+                if let Some((text, _, context)) = self.steering.take() {
+                    let update = if context.is_empty() { format!("\nUpdate: {text}") } else { format!("\nUpdate: {text}\n{}", crate::prompts::attached(&context)) };
+                    self.sent.push_str(&update);
+                    if !st.shelf.is_empty() { st.shelf.push_str(&update); }
+                }
             }
             // The task was already finishing. The words wait and go in next.
             Event::Rejected(r) => {
@@ -725,9 +745,10 @@ impl App {
                 st.failed = false;
                 st.status.clear();
                 if st.shelf.is_empty() {
-                    st.shelf = util::clip(&self.sent, 5000);
+                    st.shelf = whole(&self.sent);
                 }
                 st.checkpoint = st.shelf.clone();
+                st.stay_behind = st.background;
                 st.paused = true;
                 st.outcome = "paused".into();
                 st.answer = m.clone();
@@ -929,6 +950,9 @@ impl App {
         if lower.starts_with("remember that ") {
             if self.st.private { return Some("Private sessions don’t save notes.".into()); }
             let note = text[14..].trim().to_string();
+            // Notes are plain and go along with every request. A private detail has a place of its own, and a secret has none.
+            if crate::kit::detail(text) { return None; }
+            if crate::kit::secret(&note) { return Some("Flick never saves passwords, PINs, codes or card numbers. Your password manager is the right place for those.".into()); }
             if note.is_empty() || note.chars().count() > 300 || self.settings.memories.len() >= 20 {
                 return Some("Keep notes under 301 characters. The library holds 20 notes.".into());
             }
@@ -1062,7 +1086,8 @@ impl App {
             self.refresh();
             return;
         }
-        if !self.st.call {
+        let behind = std::mem::take(&mut self.st.stay_behind) && std::mem::take(&mut self.resuming);
+        if !self.st.call && !behind {
             self.capture_focus();
         }
         let context = self.take_context();
@@ -1082,8 +1107,11 @@ impl App {
         st.last_operation.clear();
         st.hint.clear();
         st.undoable.clear();
+        st.offer.clear();
+        st.unusable = false;
+        st.carry_on = false;
         st.started = now();
-        st.background = crate::shortcuts::background(&text);
+        st.background = behind || crate::shortcuts::background(&text);
         // The next notes are about something new. The ones on screen stay until then.
         let seen = if self.visiting { self.kept.renew = true; self.kept.reference() } else { self.marks.renew = true; self.marks.reference() };
         let st = &mut self.st;
@@ -1136,22 +1164,32 @@ impl App {
             return;
         }
         self.pausing = true;
-        self.st.checkpoint = util::clip(&self.sent, 5000);
+        self.st.checkpoint = whole(&self.sent);
+        self.st.stay_behind = self.st.background;
         self.send(Command::Stop);
     }
 
+    fn forget_work(&mut self) {
+        let st = &mut self.st;
+        st.shelf.clear();
+        st.checkpoint.clear();
+        st.offer.clear();
+        (st.unusable, st.carry_on, st.stay_behind) = (false, false, false);
+    }
     /// Goes on with the other AI, from where the chosen one stopped. It carries on once that one is ready.
     fn use_other(&mut self) {
         if self.st.offer.is_empty() || self.st.busy { return; }
         self.st.model = if std::mem::take(&mut self.st.offer) == "Claude" { "claude-sonnet".into() } else { String::new() };
         self.st.unusable = false;
-        self.carry_on = true;
         // A change of AI starts a new chat. The paused work goes with them to it.
         let kept = (self.st.checkpoint.clone(), self.st.shelf.clone(), self.st.focus.clone(), self.ed.string());
         self.save_engine();
         (self.st.checkpoint, self.st.shelf, self.st.focus) = (kept.0, kept.1, kept.2);
         self.st.paused = true;
         if !kept.3.is_empty() { self.ed.set(&kept.3); }
+        // They may have chosen it in Settings already, and then nothing is still to come.
+        if self.agent.is_some() && self.st.ready { return self.resume_work(); }
+        self.st.carry_on = self.agent.is_some();
         self.refresh();
     }
     fn resume_work(&mut self) {
@@ -1166,7 +1204,9 @@ impl App {
         // A draft you haven't sent stays open under the task.
         self.st.inline = !self.ed.string().trim().is_empty();
         self.give_keys_back();
+        self.resuming = true;
         self.dispatch(text, false);
+        self.resuming = false;
     }
 
     fn answer_access(&mut self, allow: bool) {
@@ -1499,8 +1539,7 @@ impl App {
             "resume" => self.resume_work(),
             "discard" => {
                 self.st.paused = false;
-                self.st.shelf.clear();
-                self.st.checkpoint.clear();
+                self.forget_work();
             }
             "dropped" => self.act(Act::Discard),
             "behind" => self.act(Act::MoveBehind),
@@ -1594,6 +1633,10 @@ impl App {
     }
 
     fn save_engine(&mut self) {
+        // An offer is about the AI that was chosen when it was made.
+        self.st.offer.clear();
+        self.st.unusable = false;
+        self.st.carry_on = false;
         let switching = self.st.model.starts_with("claude-") != self.engine.starts_with("claude-");
         if self.st.model.starts_with("claude-"){self.st.fast=false;}
         self.settings.model = self.st.model.clone();
@@ -1623,7 +1666,9 @@ impl App {
                     let ours = at.is_some_and(|(x, y)| self.ours(unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) }));
                     if self.guide.on && !ours { self.send(Command::Touch { inside: at.is_some_and(|(x, y)| self.guide.inside(x, y)), typed, enter }); }
                 }
-                AppEvent::Shown(rows) => {
+                // From a watch that was given up since.
+                AppEvent::Shown(round, _) if round != crate::watch::round() => {}
+                AppEvent::Shown(_, rows) => {
                     self.learn = None;
                     match self.lesson.take() {
                         Some(text) => { self.st.learning = false; self.shown = rows; self.dispatch(text, false); }
@@ -2798,8 +2843,7 @@ impl App {
             Act::Resume => self.resume_work(),
             Act::Discard => {
                 self.st.paused = false;
-                self.st.shelf.clear();
-                self.st.checkpoint.clear();
+                self.forget_work();
                 self.st.outcome.clear();
                 self.st.answer.clear();
             }
@@ -3011,7 +3055,13 @@ impl App {
                 self.settings.approved.clear();
                 self.settings.save();
             }
-            403 => { self.new_chat(); self.st.hint.clear(); self.st.private = !self.st.private; }
+            403 => {
+                self.new_chat();
+                self.st.hint.clear();
+                self.st.private = !self.st.private;
+                // Until now its changes could still be undone. After this nothing of them is left.
+                if !self.st.private { util::spawn("private", || { if let Ok(k) = crate::kit::shared(&|_| {}) { k.call(serde_json::json!({"do": "desk", "args": ["private-over"]}), |_| {}, std::sync::Arc::new(|_| serde_json::json!({"ok": false}))); } }); }
+            }
             404 => {
                 self.settings.nook_allowed = !self.settings.nook_allowed;
                 if self.settings.nook_allowed {

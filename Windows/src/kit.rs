@@ -50,6 +50,7 @@ pub struct Kept {
     pub taught: String,
 }
 
+const FIELD: &str = "= \"";
 /// Python's patterns look at the letter before and after without taking it. Here that letter is part of the match and the
 /// value itself is group 1, which finds exactly the same places.
 fn shape(pattern: &str) -> Option<Regex> {
@@ -59,6 +60,8 @@ fn shape(pattern: &str) -> Option<Regex> {
         if let Some(rest) = core.strip_prefix(&format!(r"(?<!\{k})")) { core = rest; before = format!(r"(?:^|[^\{k}])"); }
         if let Some(rest) = core.strip_suffix(&format!(r"(?!\{k})")) { core = rest; after = format!(r"(?:$|[^\{k}])"); }
     }
+    // The whole of a field, for what is too common to hide elsewhere.
+    if let Some(rest) = core.strip_prefix(r#"(?<== ")"#).and_then(|c| c.strip_suffix(r#"(?=")"#)) { (core, before, after) = (rest, FIELD.into(), "\"".into()); }
     Regex::new(&format!("(?i){before}({core}){after}")).ok()
 }
 
@@ -74,6 +77,8 @@ impl Kept {
             shapes, locked, line: v["line"].as_str().unwrap_or("").into(), taught: v["taught"].as_str().unwrap_or("").into() }
     }
     pub fn any(&self) -> bool { self.locked || !self.shapes.is_empty() }
+    /// Whether a picture could show one. What is hidden only as the whole of a field is not looked for there.
+    fn pictured(&self) -> bool { self.locked || self.shapes.iter().any(|(_, r)| !r.as_str().contains(FIELD)) }
     pub fn has(&self, name: &str) -> bool { self.values.contains_key(name) }
     /// Puts the values into the words of these steps, wherever they are.
     pub fn fill_steps(&self, v: &mut Value) -> Result<(), String> {
@@ -182,6 +187,7 @@ pub fn clean(v: &mut Value, kept: &Kept) {
         Value::Array(a) => a.iter_mut().for_each(|x| clean(x, kept)),
         Value::Object(o) => {
             if let Some(url) = o.get("imageUrl").or_else(|| o.get("url")).and_then(Value::as_str).filter(|u| u.starts_with("data:")) {
+                if !kept.pictured() { return; }
                 let to = if o.get("type").is_some_and(|t| t == "inputImage") { "imageUrl" } else { "url" };
                 match veil(url, kept) {
                     Some(new) => { o.insert(to.into(), json!(new)); }
@@ -204,13 +210,36 @@ pub fn keeps(words: &str) -> bool {
 /// Whether this tool changes something. The menu marks those with a star.
 pub fn changes(name: &str) -> bool { MENU.lines().any(|l| l.strip_prefix(name).is_some_and(|r| r.starts_with('*'))) }
 
-/// “Fill this in with my details” is the yes, for the app in front when they said it and no other.
-pub fn agreed(words: &str) -> bool {
+/// The details they asked for in so many words, for the app in front when they said it and no other. “My details” is all
+/// that forms usually want, and not a passport. The Mac's twin is `allowed` in person.py.
+pub fn allowed(words: &str, kept: &Kept) -> Vec<String> {
     static ASKED: OnceLock<[Regex; 2]> = OnceLock::new();
     let [yes, no] = ASKED.get_or_init(|| [
-        Regex::new(r"(?i)\b(?:fill|put|enter|type|add|use|complete|write)\b.{0,60}\bmy (?:\w+ )?(?:details|info|information|phone|number|mobile|email|address|name|birthday|date of birth|postcode)\b").unwrap(),
+        Regex::new(r"(?is)\b(?:fill|put|enter|type|add|use|complete|write)\b.{0,60}?\bmy\b(.*)").unwrap(),
         Regex::new(r"(?i)\b(?:don['’]?t|do not|without|never|not)\b").unwrap()]);
-    yes.is_match(words) && !no.is_match(words)
+    let Some(m) = yes.captures(words).filter(|_| !no.is_match(words)) else { return vec![] };
+    static KINDS: OnceLock<Vec<(Regex, &[&str])>> = OnceLock::new();
+    let kinds = KINDS.get_or_init(|| [
+        (r"\b(?:first |last |full |sur)?name\b", &["full name", "first name", "last name"][..]), (r"\b(?:phone|telephone|mobile|cell)\b|(?:^|\band|,)\s*number\b", &["phone"]), (r"\be-?mail\b", &["email"]),
+        (r"\baddress\b", &["address", "street", "suburb", "state", "postcode"]), (r"\b(?:birthday|date of birth|dob|birth ?date)\b", &["date of birth", "day of birth", "month of birth", "year of birth"]), (r"\b(?:post ?code|zip)\b", &["postcode"]),
+    ].into_iter().map(|(r, n)| (Regex::new(&format!("(?i){r}")).unwrap(), n)).collect());
+    let after = m[1].to_lowercase();
+    let all = ["details", "info", "information"].iter().any(|w| after.split(|c: char| !c.is_alphanumeric()).any(|x| x == *w));
+    let mut out: Vec<String> = kinds.iter().filter(|(r, _)| all || r.is_match(&after)).flat_map(|(_, n)| n.iter().map(|n| n.to_string())).collect();
+    let usual = |n: &str| kinds.iter().any(|(_, k)| k.contains(&n));
+    out.extend(kept.values.keys().filter(|n| !usual(n) && format!(" {} ", after.replace(|c: char| !c.is_alphanumeric(), " ")).contains(&format!(" {n} "))).cloned());
+    out
+}
+/// “Remember that my phone number is …”: a detail with a place of its own, and never a note. `person.told` decides the rest.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn detail(words: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    keeps(words) && R.get_or_init(|| Regex::new(r"(?i)\bmy (?:saved |home |street |postal )?(?:phone|mobile|cell|telephone|e-?mail|address|date of birth|birthday|dob|medicare|licen[cs]e|passport|postcode|zip)\b").unwrap()).is_match(words)
+}
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn secret(words: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"(?i)\b(?:pass ?(?:word|code|phrase)|pin|cvv?|security code|recovery (?:code|key)|api.?key|private key)s?\b(?:\W+(?:is|are|for|the|my|bank|card|phone|number))*\W+\S*\d|\bpass ?(?:word|code|phrase)\b.{0,30}?(?:\bis\b|[:=])|\b(?:\d[ -]?){13,19}\b").unwrap()).is_match(words)
 }
 
 // ------------------------------------------------------------------------------- the process
@@ -294,7 +323,7 @@ fn write(to: &Mutex<Box<dyn Write + Send>>, v: &Value) -> bool { to.lock().is_ok
 /// What a tool came to, in the shape every other tool of Flick's answers in. What starts with `_` is for the session.
 pub fn result(id: u64, r: Value) -> Value {
     if let Some(ask) = r.get("ask").filter(|a| a.is_object()) { return json!({"success": true, "_ask": ask, "_of": id, "contentItems": []}); }
-    json!({"success": r["ok"] == true, "_kit": {"done": r["done"], "undoable": r["undoable"], "changed": r["changed"], "aside": r["aside"], "over": r["over"]},
+    json!({"success": r["ok"] == true, "_kit": {"done": r["done"], "undoable": r["undoable"], "changed": r["changed"], "aside": r["aside"], "over": r["over"], "undo": r["undo"], "detail": r["detail"]},
         "contentItems": [{"type": "inputText", "text": r["text"].as_str().unwrap_or("done")}]})
 }
 
@@ -332,7 +361,14 @@ pub mod tests {
         assert!(k.fill("{me.passport}").unwrap_err().contains("passport"));
         assert_eq!(named(&json!({"steps": [{"set": "e1", "value": "{me.mobile}"}, {"type": "{me.phone}"}, {"type": "{me.dob}"}]})), ["phone", "date of birth"]);
         assert_eq!(spoken("I used {me.phone}."), "I used your phone.");
-        assert!(agreed("Fill this in with my details") && agreed("put my phone number in there") && !agreed("fill it in without my phone number") && !agreed("what is my name"));
+        let k = Kept::of(&json!({"values": {"passport": "A1234567"}}));
+        let has = |w: &str, n: &str| allowed(w, &k).iter().any(|a| a == n);
+        assert!(has("Fill this in with my details", "address") && !has("Fill this in with my details", "passport") && has("put my passport number in", "passport") && !has("put my passport number in", "phone"));
+        assert!(has("put my phone number in there", "phone") && has("put my number in", "phone") && !has("put my phone number in there", "email") && allowed("fill it in without my phone number", &k).is_empty() && allowed("what is my name", &k).is_empty());
+        assert!(detail("remember that my phone number is 0412 345 678") && !detail("remember that my train is at 5:30"));
+        assert!(secret("my wifi password is tulip") && secret("the pin is 4412") && !secret("my desk is on Pin Oak Drive") && !secret("I like short answers"));
+        let named = Kept::of(&json!({"values": {}, "shapes": [["full name", "(?<== \")Rosa[\\s,]+Lind(?=\")"]]}));
+        assert_eq!(named.mask("e1 Edit \"Name\" = \"Rosa Lind\"\nRosa Lind wrote"), "e1 Edit \"Name\" = \"{me.full name}\"\nRosa Lind wrote");
     }
     #[test]
     fn a_shape_that_cannot_be_read_blocks_pictures() {

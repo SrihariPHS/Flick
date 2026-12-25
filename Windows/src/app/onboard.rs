@@ -119,6 +119,7 @@ impl App {
         let worked = self.st.ready || self.first_run.signed_out;
         self.agent = None;
         self.st.ready = false;
+        self.st.carry_on = false;
         log(&format!("assistant gone: {why}"));
         if !worked && crate::codex::again() {
             return self.connect();

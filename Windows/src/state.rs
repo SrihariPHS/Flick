@@ -97,6 +97,8 @@ pub struct State {
     pub card: Option<Card>,
     /// What Undo would take back.
     pub undoable: String,
+    /// Which change that was. Another Flick may have made one since.
+    pub undo: String,
     /// It has numbered notes on the screen.
     pub marked: bool,
     /// Seeing how you do something.
@@ -112,6 +114,10 @@ pub struct State {
     pub offer: String,
     /// The chosen AI can’t be used at all, so waiting won’t help.
     pub unusable: bool,
+    /// It was chosen for the paused work, which starts when that one is ready.
+    pub carry_on: bool,
+    /// The paused work was going on behind, and goes on there.
+    pub stay_behind: bool,
     pub operation_count: u32,
     pub last_operation: String,
     pub trail: Vec<String>,

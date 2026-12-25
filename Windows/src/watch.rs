@@ -22,15 +22,20 @@ use crate::util;
 pub struct Eye { over: Arc<AtomicBool> }
 impl Drop for Eye { fn drop(&mut self) { self.over.store(true, Ordering::Release); } }
 
+static ROUND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Which watch counts. What an earlier one still has to say is dropped.
+pub fn round() -> u64 { ROUND.load(Ordering::Acquire) }
+pub fn given_up() { ROUND.fetch_add(1, Ordering::AcqRel); }
+
 impl Eye {
     pub fn on_step() -> Eye { Eye::open(false) }
-    pub fn learning() -> Eye { Eye::open(true) }
+    pub fn learning() -> Eye { given_up(); Eye::open(true) }
     fn open(learn: bool) -> Eye {
         let over = Arc::new(AtomicBool::new(false));
-        let end = over.clone();
+        let (end, mine) = (over.clone(), round());
         util::spawn("watch", move || {
             unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
-            run(learn, &end);
+            run(learn, mine, &end);
         });
         Eye { over }
     }
@@ -55,7 +60,7 @@ fn mine(e: &IUIAutomationElement) -> bool { unsafe { e.CurrentProcessId() }.is_o
 /// A field somebody is typing in.
 struct Typing { el: IUIAutomationElement, app: String, on: String, role: &'static str, secret: bool, was: String, now: String }
 
-fn run(learn: bool, over: &AtomicBool) {
+fn run(learn: bool, mine: u64, over: &AtomicBool) {
     let uia = if learn { Uia::new().ok() } else { None };
     let button = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 { VK_RBUTTON } else { VK_LBUTTON };
     let (mut pressed, mut enter, mut combo) = (state(button).0, state(VK_RETURN).0, false);
@@ -115,7 +120,7 @@ fn run(learn: bool, over: &AtomicBool) {
     if learn {
         settle(&mut field, &mut rows);
         rows.truncate(MOST);
-        post(AppEvent::Shown(rows));
+        post(AppEvent::Shown(mine, rows));
     }
 }
 

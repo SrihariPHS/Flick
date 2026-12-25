@@ -174,7 +174,7 @@ SENDER=re.compile(PREFIX+r'send(?:\W*$|\W+(?:message|reply|now|it|text)\b|\W*[(�
 LETTER=re.compile(r'(?im)^\s*e\d+ (?:AX)?(?:TextField|ComboBox)\b[^"\n]*"(?:your |full |first )*(?:subject|name|e-?mail|phone|betreff|asunto|assunto|objet|oggetto|onderwerp|temat|konu|nombre|nom|nome|naam|тема|имя|主题|主旨|件名|姓名|名前|제목|이름)\b|^# focus: [^"\n]*"[^"\n]*\bbody\b')
 def line_end(step):
     """Whether a step types a line end, which is Return pressed."""
-    return isinstance(step.get('type'),str) and bool(re.search(r'[\r\n]',step['type']))
+    return isinstance(step.get('type'),str) and bool(re.search(r'[\r\n⏎]',step['type']))
 def sends_line(focus,view):
     """Whether a line end in the box that has the keys would send what is in it. A box can be called anything, so a button
     beside it that sends counts as well."""

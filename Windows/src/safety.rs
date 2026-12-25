@@ -466,13 +466,13 @@ fn key_of(step: &Value) -> String {
     step.get("key").and_then(|k| k.as_str()).unwrap_or("").to_lowercase().replace(' ', "")
 }
 
-/// Whether a step types a line end, which is Enter pressed.
+/// Whether a step types a line end, which is Enter pressed. Reads show one as ⏎, and models write what they are shown.
 fn line_end(step: &Value) -> bool {
-    step["type"].as_str().is_some_and(|t| t.contains(['\r', '\n']))
+    step["type"].as_str().is_some_and(|t| t.contains(['\r', '\n', '⏎']))
 }
 /// Whether a line end in the box that has the keys would send what is in it. A box can be called anything, so a button beside
 /// it that sends counts as well. The Mac's twin is `sends_line` in foreground.py.
-fn sends_line(role: &str, name: &str, view: &str) -> bool {
+pub fn sends_line(role: &str, name: &str, view: &str) -> bool {
     static CHAT: OnceLock<Regex> = OnceLock::new();
     static SENDER: OnceLock<Regex> = OnceLock::new();
     static SEARCH: OnceLock<Regex> = OnceLock::new();
@@ -813,7 +813,7 @@ mod tests {
         let ask = |view: &str, step: Value| consequence("Chat", &[step], &seen(view), &none, "write hello to sam but dont send it");
         for (name, button) in [("Type a message", "Send"), ("Escribe algo", "Enviar"), ("Ask anything", "Send"), ("Nachricht", "Mikrofon"), ("Aa", "发送")] {
             let view = format!("# focus: e1 Edit \"{name}\"\ne1 Edit \"{name}\"\ne2 Button \"{button}\"");
-            for step in [json!({"type": "hello\n"}), json!({"type": "hello\r\nare you there"}), json!({"type": "hello\n", "into": "e1"}), json!({"type": "hello\n", "into": name}), json!({"key": "enter"})] {
+            for step in [json!({"type": "hello\n"}), json!({"type": "hello⏎are you there"}), json!({"type": "hello\r\nare you there"}), json!({"type": "hello\n", "into": "e1"}), json!({"type": "hello\n", "into": name}), json!({"key": "enter"})] {
                 assert_eq!(ask(&view, step.clone()), Some("Press Enter to send".into()), "{name} {step}");
             }
             for step in [json!({"type": "hello"}), json!({"set": "e1", "value": "hello\nyou"})] { assert_eq!(ask(&view, step.clone()), None, "{name} {step}"); }

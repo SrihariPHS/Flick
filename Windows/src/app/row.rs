@@ -128,6 +128,15 @@ impl App {
         self.kept = self.marks.fold();
         self.st.marked = false;
         self.guide.clear();
+        if self.st.learning {
+            // Nothing on the screen would say that it is still watching.
+            self.st.learning = false;
+            self.learn = None;
+            self.lesson = None;
+            self.st.answer.clear();
+            self.st.hint = "Stopped watching when you switched. Nothing was kept.".into();
+            crate::watch::given_up();
+        }
         if self.st.call {
             self.hushed = !self.st.muted;
             self.quiet();
@@ -494,6 +503,7 @@ impl App {
     pub(super) fn take_back(&mut self) {
         if self.st.undoable.is_empty() || self.st.working() { return; }
         self.st.undoable.clear();
+        let undo = std::mem::take(&mut self.st.undo);
         self.st.question = "Undo".into();
         self.st.answer.clear();
         self.st.outcome.clear();
@@ -501,7 +511,7 @@ impl App {
         self.st.status = "Putting it back".into();
         let id = self.generation;
         crate::util::spawn("undo", move || {
-            let r = crate::kit::shared(&|_| {}).map(|k| k.call(serde_json::json!({"do": "desk", "args": ["undo"]}), |_| {}, std::sync::Arc::new(|_| serde_json::json!({"ok": false}))).1.recv().unwrap_or_default());
+            let r = crate::kit::shared(&|_| {}).map(|k| k.call(serde_json::json!({"do": "desk", "args": ["undo", undo]}), |_| {}, std::sync::Arc::new(|_| serde_json::json!({"ok": false}))).1.recv().unwrap_or_default());
             let (ok, said) = match r { Ok(v) => (v["ok"] == true, v["said"].as_str().or(v["text"].as_str()).unwrap_or("").to_string()), Err(e) => (false, e) };
             crate::app::post(crate::app::AppEvent::Undone(id, ok, if said.is_empty() { if ok { "It’s all back where it was." } else { "That couldn’t be put back." }.into() } else { said }));
         });

@@ -49,7 +49,10 @@ pub enum Event {
     Guide(Value),
     GuideGone,
     /// Undo would take this back.
-    Undoable(String),
+    /// What Undo would take back, and which change that is.
+    Undoable(String, String),
+    /// They told Flick a detail to keep, by this name. Their words had it in them.
+    Kept(String),
     Remember(String),
     /// A consequential step went ahead on an earlier Allow for this kind of step and app.
     Reused(String),
@@ -279,6 +282,9 @@ struct Job {
     kit: Option<(u64, Arc<Mutex<Running>>)>,
     card: Option<(String, Sender<Value>)>,
     did: Vec<String>,
+    /// The ability in use, and why the last one that was to change something didn't.
+    using: String,
+    missed: String,
     guided: bool,
     /// Saved details they said yes to filling in, by app, and the ones they gave for this request.
     given: Vec<String>,
@@ -449,7 +455,7 @@ impl<W: Write> Session<W> {
         loop {
             let timeout = if self.hearing { Duration::from_millis(400) } else if self.job.is_some() || self.limits_asked.is_some() { Duration::from_secs(1) } else { Duration::from_secs(3600) };
             match inbox.recv_timeout(timeout) {
-                Ok(Input::Ui(Command::Quit)) => return,
+                Ok(Input::Ui(Command::Quit)) => { self.end_kit(); return }
                 Ok(Input::Ui(c)) => self.command(c),
                 Ok(Input::Server(Some(line))) => {
                     self.heard = Instant::now();
@@ -459,6 +465,7 @@ impl<W: Write> Session<W> {
                 }
                 Ok(Input::Server(None)) => {
                     let had = self.job.is_some();
+                    self.end_kit();
                     self.job = None;
                     self.ready = false;
                     if had {
@@ -621,11 +628,13 @@ impl<W: Write> Session<W> {
         let run = Arc::new(Mutex::new(Running::default()));
         job.running_tool = true;
         job.kit = Some((n, run.clone()));
+        if native == "use" && q["do"] == "use" { job.using = q["name"].as_str().unwrap_or("").into(); }
         let (start, me) = (self.kit.clone(), self.me.clone());
         std::thread::spawn(move || {
             let tell = { let me = me.clone(); move |line: String| { let _ = me.send(Input::Tell(n, line)); } };
             let result = match start(&tell) {
                 Err(why) => json!({"success": false, "contentItems": [{"type": "inputText", "text": why}]}),
+                Ok(_) if run.lock().is_ok_and(|r| r.over) => json!({"success": false, "contentItems": [{"type": "inputText", "text": "Stopped before it started."}]}),
                 Ok(kit) => {
                     let asks: kit::Asks = {
                         let me = Mutex::new(me.clone());
@@ -702,7 +711,7 @@ impl<W: Write> Session<W> {
         let text = result["contentItems"][0]["text"].as_str().unwrap_or("").to_string();
         let undoable = more["undoable"].as_str().unwrap_or("").to_string();
         // Even when they stopped it: what it had done by then can be taken back.
-        if !undoable.is_empty() { (self.emit)(Event::Undoable(undoable)); }
+        if !undoable.is_empty() { (self.emit)(Event::Undoable(undoable, more["undo"].as_str().unwrap_or("").into())); }
         let Some(job) = self.job.as_mut().filter(|j| j.kit.as_ref().is_some_and(|k| k.0 == n)) else {
             if !rpc.is_null() { self.tool_text(&rpc, false, "Stopped. Do nothing more."); }
             return;
@@ -711,9 +720,21 @@ impl<W: Write> Session<W> {
         job.running_tool = false;
         if job.card.take().is_some() { (self.emit)(Event::CardGone); }
         match native.as_str() {
-            "told" if ok => {
+            "told" if ok || !text.is_empty() => {
+                // It was theirs to keep, or nobody could tell. Either way it isn't for a model to read.
                 self.job = None;
+                if let Some(name) = more["detail"].as_str().filter(|n| !n.is_empty()) { (self.emit)(Event::Kept(name.into())); }
+                if !ok {
+                    let about = if more["detail"].as_str().is_some_and(|n| !n.is_empty()) { "Nothing was saved, and no AI saw it." } else { "What you wrote looks private, so it wasn’t sent to an AI." };
+                    (self.emit)(Event::Done { outcome: "blocked".into(), reply: format!("{text} {about}"), goal: String::new() });
+                    return;
+                }
                 (self.emit)(Event::Done { outcome: "verified".into(), reply: format!("{text} No AI saw it."), goal: String::new() });
+                return;
+            }
+            "steps" | "ready" if kit::expected() && !kit::known() => {
+                self.job = None;
+                (self.emit)(Event::Done { outcome: "blocked".into(), goal: String::new(), reply: "Flick couldn’t open the details you saved, so it can’t keep them out of what an AI sees. Nothing was sent. Close Flick from the icons beside the clock, open it again and ask once more.".into() });
                 return;
             }
             "steps" => {
@@ -755,6 +776,8 @@ impl<W: Write> Session<W> {
             job.observations.push(if native == "guide" { crate::text::clip(&text, 30000) } else { format!("Flick's own file and detail tools reported: {}", crate::text::clip(&text, 8000)) });
             if job.observations.len() > 8 { job.observations.remove(0); }
         }
+        // One that failed and wasn't made good by a later one keeps the whole from counting as done.
+        if native == "use" && (more["changed"] == true || kit::changes(&job.using)) { job.missed = if ok { String::new() } else { text.clone() }; }
         if ok && !done.is_empty() { job.did.push(done); }
         (self.emit)(Event::Status("Thinking".into()));
         self.reply(&rpc, result);
@@ -877,7 +900,7 @@ impl<W: Write> Session<W> {
         }
         if p.native == "fill" {
             // Their yes was for these details in this app. The step itself is judged like any other.
-            job.given.push(p.step);
+            job.given.extend(kit::named(&p.args["steps"]).into_iter().map(|n| format!("{}|{n}", p.step)));
             return self.tool_call(p.rpc, format!("{TOOL_PREFIX}act"), p.args);
         }
         if p.native == "use_go" {
@@ -890,6 +913,7 @@ impl<W: Write> Session<W> {
                 (self.emit)(Event::Remember(scope.clone()));
             }
         }
+        if p.native == "guide" { return self.tool_call(p.rpc, format!("{TOOL_PREFIX}guide"), p.args); }
         if let Some((key, lasting)) = &p.memory {
             // This kind of step in this app goes ahead from now on: for good, or for this task.
             job.approved.push(key.clone());
@@ -990,7 +1014,7 @@ impl<W: Write> Session<W> {
         if job.vet.as_ref().is_some_and(|v| v.since.elapsed() > VET) { return self.vetted(None); }
         let its_turn = job.turn.is_some() && job.pending.is_none() && job.vet.is_none() && job.held.is_empty() && !job.running_tool && !self.hearing;
         if its_turn && self.heard.elapsed() > if self.is_claude() { PATIENCE * 2 } else { PATIENCE } {
-            let did = job.mutated;
+            let did = job.mutated || !job.did.is_empty();
             if job.judging.is_some() { return self.finish_judged(None); }
             self.halt();
             (self.emit)(Event::Done { outcome: "partial".into(), goal: String::new(), reply: format!("The AI service stopped answering, so I stopped too.{}",
@@ -1060,6 +1084,10 @@ impl<W: Write> Session<W> {
         }
         if native == "guide" {
             if job.request.background { return self.tool_text(&rpc, false, "They are working elsewhere, so nothing can be shown to them. Say it in words."); }
+            // It reads that window as `state` does, so it needs the same say-so.
+            let app = args["app"].as_str().unwrap_or("").trim().to_string();
+            if self.ask_access(&rpc, &native, &args, &app) { return; }
+            let Some(job) = &self.job else { return };
             let q = json!({"do": "guide", "app": args["app"], "steps": args["steps"], "before": job.did.len()});
             (self.emit)(Event::Status("Your turn".into()));
             return self.call_kit(rpc, native, q);
@@ -1109,11 +1137,12 @@ impl<W: Write> Session<W> {
                 let why = format!("“{gone}” is not saved. Ask for it with me.ask, or leave that field empty.");
                 return self.tool_text(&rpc, false, &why);
             }
-            // Asking for it in so many words, typing it just now or having it in the request is the yes. Otherwise they are asked once for each app.
+            // Asking for it in so many words, typing it just now or having it in the request is the yes. Otherwise they are asked, once for each detail and app.
             let place = format!("in {}", app.to_lowercase());
             let own = kept.mask(&words);
-            let unasked: Vec<&String> = wanted.iter().filter(|n| !job.given.contains(n) && !own.contains(&format!("{{me.{n}}}"))).collect();
-            if !unasked.is_empty() && !kit::agreed(&words) && !job.given.contains(&place) {
+            let asked = kit::allowed(&words, &kept);
+            let unasked: Vec<&String> = wanted.iter().filter(|n| !asked.contains(n) && !job.given.contains(n) && !job.given.contains(&format!("{place}|{n}")) && !own.contains(&format!("{{me.{n}}}"))).collect();
+            if !unasked.is_empty() {
                 self.access_serial += 1;
                 let list = unasked.iter().map(|n| n.as_str()).collect::<Vec<_>>();
                 let list = match list.split_last() { Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")), _ => list.concat() };
@@ -1183,23 +1212,29 @@ impl<W: Write> Session<W> {
             (self.emit)(Event::Ask(access));
             return;
         }
-        // One question for each app covers opening, reading and using it. Allowed one by one before that, it still counts.
+        if self.ask_access(&rpc, &native, &args, &app) { return; }
+        let Some(job) = &self.job else { return };
+        let background = job.request.background;
+        self.dispatch(rpc, native, args, background);
+    }
+    /// One question for each app covers opening, reading and using it. Allowed one by one before that, it still counts.
+    fn ask_access(&mut self, rpc: &Value, native: &str, args: &Value, app: &str) -> bool {
+        let Some(job) = &mut self.job else { return true };
+        let target = if app.is_empty() { "your PC".to_string() } else { app.to_string() };
         let (each, whole) = (format!("{native}|{}", app.to_lowercase()), format!("app|{}", app.to_lowercase()));
         let needs = native != "apps" && !job.request.auto_access && !job.approved.iter().any(|s| *s == each || (!app.is_empty() && *s == whole));
         let scope = if app.is_empty() { each } else { whole };
         if needs {
             self.access_serial += 1;
-            let verb = match native.as_str() {
+            let verb = match native {
                 "screenshot" if app.is_empty() => "see your screen".to_string(),
                 _ => format!("use {target}"),
             };
             let access = Access { key: format!("a{}", self.access_serial), message: format!("Let Flick {verb}?"), confirm: false, scope: Some(scope), unasked: false, lasting: false, lines: vec![] };
-            job.pending = Some(Pending { rpc, native, args, access: access.clone(), memory: None, step: String::new() });
+            job.pending = Some(Pending { rpc: rpc.clone(), native: native.into(), args: args.clone(), access: access.clone(), memory: None, step: String::new() });
             (self.emit)(Event::Ask(access));
-            return;
         }
-        let background = job.request.background;
-        self.dispatch(rpc, native, args, background);
+        needs
     }
 
     fn tool_done(&mut self, rpc: Value, native: String, mut result: Value, labels: Vec<(String, String)>) {
@@ -1552,6 +1587,12 @@ impl<W: Write> Session<W> {
         // Flick's own tools report what they really did, so their words stand and nothing on screen has to prove them.
         if !job.did.is_empty() && !job.mutated && turn.result == "done" {
             let own = job.did.join(" ");
+            if !job.missed.is_empty() {
+                let reply = format!("{own} The rest didn’t work: {}", job.missed);
+                self.job = None;
+                (self.emit)(Event::Done { outcome: "partial".into(), reply, goal: turn.goal });
+                return;
+            }
             let reply = if turn.reply.trim().is_empty() || !prompts::wants_answer(&job.request.text) && turn.reply.is_ascii() && own.is_ascii() { own } else { turn.reply };
             self.job = None;
             (self.emit)(Event::Done { outcome: "verified".into(), reply, goal: turn.goal });
@@ -1717,6 +1758,77 @@ mod tests {
     fn submit(inbox: &Sender<Input>, events: &std::sync::mpsc::Receiver<Event>, text: &str, auto: bool) {
         assert_eq!(events.recv_timeout(Duration::from_secs(5)).unwrap(), Event::Ready);
         inbox.send(Input::Ui(Command::Submit(Request { text: text.into(), auto_access: auto, ..Default::default() }))).unwrap();
+    }
+
+    /// A session with a request under way, and nothing on the other end.
+    fn alone(words: &str) -> (Session<Vec<u8>>, std::sync::mpsc::Receiver<Event>, Receiver<Input>) {
+        let ((etx, events), (me, inbox)) = (channel(), channel());
+        let mut s = Session::new(vec![], Box::new(move |e| { let _ = etx.send(e); }), Box::new(Desk { typed: Default::default() }), me, String::new(), false, 0);
+        s.ready = true;
+        s.job = Some(Job { request: Request { text: words.into(), ..Default::default() }, thread: Some("t".into()), turn: Some("u".into()), ..Default::default() });
+        (s, events, inbox)
+    }
+
+    #[test]
+    fn a_private_detail_that_could_not_be_kept_is_not_sent() {
+        let (inbox, events, _) = start();
+        submit(&inbox, &events, "save my phone number, it's 0412 345 678", true);
+        let (_, done) = until(&events, &inbox, |_| None);
+        assert!(matches!(&done, Event::Done { outcome, reply, .. } if outcome == "blocked" && reply.contains("wasn’t sent")), "{done:?}");
+        // Known to be one, and private mode is on.
+        let (mut s, events, _i) = alone("save my phone number, it's 0412 345 678");
+        s.job.as_mut().unwrap().kit = Some((1, Default::default()));
+        s.kit_done(1, Value::Null, "told".into(), kit::result(1, json!({"ok": false, "text": "Private mode is on, so nothing is saved.", "detail": "phone"})));
+        let seen: Vec<_> = events.try_iter().collect();
+        assert!(seen.contains(&Event::Kept("phone".into())) && s.job.is_none() && s.out.is_empty(), "{seen:?}");
+        // Not a detail after all, so the request goes on.
+        let (mut s, _e, _i) = alone("change my flight to 4 pm");
+        s.job.as_mut().unwrap().kit = Some((1, Default::default()));
+        s.kit_done(1, Value::Null, "told".into(), kit::result(1, json!({"ok": false, "text": ""})));
+        assert!(s.job.is_some() && !s.out.is_empty());
+    }
+
+    #[test]
+    fn a_failed_part_keeps_the_whole_from_being_done() {
+        let use_ = |s: &mut Session<Vec<u8>>, name: &str, r: Value| {
+            let j = s.job.as_mut().unwrap();
+            (j.kit, j.using) = (Some((1, Default::default())), name.into());
+            s.kit_done(1, json!(1), "use".into(), kit::result(1, r));
+        };
+        let finish = |s: &mut Session<Vec<u8>>| { s.job.as_mut().unwrap().answer = json!({"result": "done", "reply": "All done.", "quote": "", "goal": "tidy"}).to_string(); s.finish_turn(); };
+        let last = |e: &std::sync::mpsc::Receiver<Event>| e.try_iter().last().unwrap();
+        let (copied, failed) = (json!({"ok": true, "text": "Copied 3 files.", "done": "Copied 3 files.", "changed": true, "undoable": "Copied 3 files", "undo": "ab"}), json!({"ok": false, "text": "There is no such PDF."}));
+        let (mut s, events, _i) = alone("gather my receipts and make one PDF of them");
+        use_(&mut s, "files.gather", copied.clone());
+        assert!(events.try_iter().any(|e| e == Event::Undoable("Copied 3 files".into(), "ab".into())));
+        use_(&mut s, "papers.join", failed);
+        finish(&mut s);
+        assert!(matches!(last(&events), Event::Done { outcome, reply, .. } if outcome == "partial" && reply.contains("Copied 3 files.") && reply.contains("no such PDF")));
+        let (mut s, events, _i) = alone("gather my receipts and make one PDF of them");
+        use_(&mut s, "papers.join", json!({"ok": false, "text": "no"}));
+        use_(&mut s, "files.gather", copied);
+        finish(&mut s);
+        assert!(matches!(last(&events), Event::Done { outcome, .. } if outcome == "verified"));
+    }
+
+    #[test]
+    fn a_guide_asks_before_it_reads_an_app() {
+        let (mut s, events, _i) = alone("show me how to add a contact");
+        s.tool_call(json!(1), format!("{TOOL_PREFIX}guide"), json!({"app": "People", "steps": [{"on": "New", "text": "Press New"}]}));
+        assert!(matches!(events.try_iter().last(), Some(Event::Ask(a)) if a.message == "Let Flick use People?") && s.job.as_ref().unwrap().kit.is_none());
+        let key = s.job.as_ref().unwrap().pending.as_ref().unwrap().access.key.clone();
+        s.answer(key, true);
+        assert!(s.job.as_ref().unwrap().kit.is_some());
+    }
+
+    #[test]
+    fn a_yes_covers_one_detail_in_one_app() {
+        // Any test may hold the store, so this looks only at what a yes adds.
+        let (mut s, _e, _i) = alone("complete this page");
+        let access = Access { key: "a1".into(), message: String::new(), confirm: true, scope: None, unasked: false, lasting: false, lines: vec![] };
+        s.job.as_mut().unwrap().pending = Some(Pending { rpc: json!(1), native: "fill".into(), args: json!({"app": "Shop", "steps": [{"set": "e1", "value": "{me.phone}"}]}), access, memory: None, step: "in shop".into() });
+        s.answer("a1".into(), true);
+        assert_eq!(s.job.as_ref().unwrap().given, ["in shop|phone"]);
     }
 
     #[test]

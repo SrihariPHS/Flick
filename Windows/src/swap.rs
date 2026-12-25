@@ -89,9 +89,10 @@ pub fn replace(src: &Path, dest: &Path, last: Option<&Path>, tries: u32, check: 
     let same = || matches!((std::fs::read(&old), std::fs::read(dest)), (Ok(a), Ok(b)) if a == b);
     if let Some(last) = last.filter(|_| had_old && !same()) {
         if let Some(d) = last.parent() { let _ = std::fs::create_dir_all(d); }
-        let _ = std::fs::remove_file(last);
-        // The two can be on different drives.
-        if std::fs::rename(&old, last).is_err() { let _ = std::fs::copy(&old, last); }
+        // The two can be on different drives. The copy kept so far gives way only to a whole one.
+        let next = last.with_extension("new");
+        if std::fs::rename(&old, &next).is_ok() || std::fs::copy(&old, &next).is_ok_and(|n| std::fs::metadata(&old).is_ok_and(|m| m.len() == n)) { let _ = std::fs::rename(&next, last); }
+        let _ = std::fs::remove_file(&next);
     }
     let _ = std::fs::remove_file(&old);
     Ok(())

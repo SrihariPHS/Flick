@@ -597,6 +597,7 @@ fn body(s: &str) -> String {
     util::clip(&s, 2000)
 }
 /// Models copy what they are shown.
+const IN_LINES: &str = "Enter sends in this box, so it can't take several lines this way. Write it as one line.";
 fn lines(s: &str) -> String { s.replace('⏎', "\n") }
 
 pub struct Uia {
@@ -1594,6 +1595,8 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 }
                 let value = lines(&as_text(&step["value"]));
                 let value = value.as_str();
+                // Typed there, each line end would send what is before it, and nobody was asked about that.
+                let sends = value.contains('\n') && crate::safety::sends_line(n.role, &n.name, &at.start.text);
                 // A box with a list that also takes other text is typed into, as a person would. The File name box of a
                 // Save dialog shows a text put there any other way, and saves under the old name in the old folder.
                 let inner = (n.role == "ComboBox").then(|| uia.a.CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::Win32::System::Variant::VARIANT::from(UIA_EditControlTypeId.0)).ok()
@@ -1610,6 +1613,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     if background {
                         return Err(format!("{} \"{}\" has to be typed into, which needs the window in front", n.role, n.name));
                     }
+                    if sends { return Err(IN_LINES.into()); }
                     press(&[VK_CONTROL, VIRTUAL_KEY('A' as u16)]);
                     if value.is_empty() { press(&[VK_DELETE]); } else { type_text(value)?; }
                     let end = Instant::now() + Duration::from_millis(800);
@@ -1628,6 +1632,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 if background {
                     return Err(format!("{} \"{}\" can't be set in the background", n.role, n.name));
                 }
+                if sends { return Err(IN_LINES.into()); }
                 let _ = n.el.SetFocus();
                 press(&[VK_CONTROL, VIRTUAL_KEY('A' as u16)]);
                 type_text(value)?;
