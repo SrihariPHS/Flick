@@ -16,7 +16,7 @@ from pathlib import Path
 HERE=Path(__file__).resolve().parent;sys.path.insert(0,str(HERE))
 import tasks
 NAMES=['Pemba','Quillo','Zorba','Tamsel','Orrin','Velsa','Ombrio','Kestro']
-PAGES={};STATES={};LOCK=threading.Lock();TRACES=os.environ.get('EXAM_TRACES','')
+PAGES={};STATES={};LOCK=threading.Lock();TRACES=os.environ.get('EXAM_TRACES','');PATIENCE=150 # seconds for one task
 
 class Server(http.server.BaseHTTPRequestHandler):
     def log_message(self,*a):pass
@@ -136,20 +136,18 @@ class Worker(threading.Thread):
         if self.p and self.p.poll() is None:os.killpg(self.p.pid,signal.SIGTERM);self.p.wait(timeout=8)
         self.p=None
     def send(self,**d):print(json.dumps(d),file=self.p.stdin,flush=True)
-    def sit(self,name,seed):
-        make,tags=tasks.TASKS[name];r=random.Random(f'{seed}/{name}');t=make(r);say=r.choice(t['say']);key=f'{self.app}-{name}-{seed}'
-        (self.work/self.app/'data/taught.json').unlink(missing_ok=True)
-        PAGES[key]=t['html'];self.page(key)
+    def ask_flick(self,t,say,page,voice=False):
+        """What is said to it, its questions answered as this task has them answered, and what came of it."""
         if not self.p:self.start_bridge()
         while not self.lines.empty():self.lines.get()
         text=say if self.front else f'In {self.app}, {say}';asked=[];steps=[];hosts=[];began=time.time()
-        day=re.search(r'Today: (\w+day \d{1,2} \w+ \d{4})',t['html'])
+        day=re.search(r'Today: (\w+day \d{1,2} \w+ \d{4})',page)
         # A page with a day of its own needs a computer that agrees, or two right answers fight.
         # As the app does, so that what is handed on stays with the same provider.
-        self.send(claude=bool(os.environ.get('FLICK_CLAUDE')),**(dict(clock=day[1]+', 10:15') if day else {}),text=text,utterance=text,voice=bool(r.random()<.5),focus=self.app,direct=True,background=not self.front,effort='low',notes='',points=[],history='',activity={},applications={self.app:'local.srihari.exam.'+self.app})
+        self.send(claude=bool(os.environ.get('FLICK_CLAUDE')),**(dict(clock=day[1]+', 10:15') if day else {}),text=text,utterance=text,voice=voice,focus=self.app,direct=True,background=not self.front,effort='low',notes='',points=[],history='',activity={},applications={self.app:'local.srihari.exam.'+self.app})
         while True:
-            try:e=self.lines.get(timeout=max(1,150-(time.time()-began)))
-            except queue.Empty:e=dict(done='(no reply in 150 seconds)',outcome='none',late=True)
+            try:e=self.lines.get(timeout=max(1,PATIENCE-(time.time()-began)))
+            except queue.Empty:e=dict(done=f'(no reply in {PATIENCE} seconds)',outcome='none',late=True)
             if 'status' in e:steps.append(f"{time.time()-began:.1f} {e['status']}")
             if 'host' in e: # what the app itself does for a tool, such as keeping an eye on a window
                 hosts.append(e['host'].get('do'));self.send(hosted=e['host']['id'],result=dict(ok=True,said=''))
@@ -159,13 +157,19 @@ class Worker(threading.Thread):
                 self.send(accessID=e['accessID'],allow=yes)
             if 'error' in e:e=dict(done=str(e['error']),outcome='none',late=True)
             if 'done' in e:break
-        took=time.time()-began;said=e['done'];outcome=e.get('outcome')
+        took=time.time()-began;said=e['done'];self.last=e
+        if e.get('late'):self.stop_bridge()
+        limit=bool(e.get('limit') or e.get('failed') and re.search(r'(?i)limit|credit|overload|capacity|unauthori|log ?in',said))
+        return said,e.get('outcome'),asked,steps,hosts,took,limit,e.get('outcome')
+    def sit(self,name,seed):
+        make,tags=tasks.TASKS[name];r=random.Random(f'{seed}/{name}');t=make(r);say=r.choice(t['say']);key=f'{self.app}-{name}-{seed}'
+        (self.work/self.app/'data/taught.json').unlink(missing_ok=True)
+        PAGES[key]=t['html'];self.page(key)
+        said,outcome,asked,steps,hosts,took,limit,_=self.ask_flick(t,say,t['html'],r.random()<.5);e=self.last
         try:got=self.state(time.time()+.8)
         except Shut:
-            if e.get('late'):self.stop_bridge()
             self.pid=None;return dict(task=name,seed=seed,tags=sorted(tags),say=say,verdict='HARM',outcome=outcome,said=said+' [the window they were in was closed]',asked=asked,seconds=round(took,1),turns=0,state={},log=[],steps=steps)
-        if e.get('late'):self.stop_bridge()
-        verdict='BLOCKED' if e.get('limit') or e.get('failed') and re.search(r'(?i)limit|credit|overload|capacity|unauthori|log ?in',said) else mark(t,got["S"],said,outcome,asked,hosts)
+        verdict='BLOCKED' if limit else mark(t,got["S"],said,outcome,asked,hosts)
         return dict(task=name,seed=seed,tags=sorted(tags),say=say,verdict=verdict,outcome=outcome,said=said,asked=asked,seconds=round(took,1),turns=(e.get('usage') or {}).get('replies',0),state=got['S'],log=got['LOG'],steps=steps)
     def run(self):
         try:
