@@ -166,6 +166,11 @@ final class Act {
         if done, turn != nil, focus.reaches(pid), !isFront(pid), let w = attrElement(appElement(pid), kAXFocusedWindowAttribute), roleOf(w) == "Window", !isOverlay(w), attrString(w, kAXSubroleAttribute) != "AXStandardWindow" {
             lentKeys.lend(focus, pid, session)
             focus = KeyFocus()
+        } else if done, turn != nil, focus.reaches(pid), !isFront(pid), let f = focusedElement(pid), ["TextField", "ComboBox", "SearchField"].contains(roleOf(f)), isWeb(f) {
+            // Flick: a price, a name or a cell that is edited in place closes when its page loses the keys, and what was
+            // written goes with it. The next act presses Return or Save there.
+            lentKeys.lend(focus, pid, session)
+            focus = KeyFocus()
         }
         focus.release()
         if turn != nil, let userTab, isFront(pid), !same(userTab, mem.window), isBehindTab(userTab, pid) { _ = showTab(userTab, pid) }

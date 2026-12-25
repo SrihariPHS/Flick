@@ -10,7 +10,7 @@ from collections import Counter, deque
 from foreground import portion
 import arithmetic, kit, outcomes, witness
 
-VERBS='app open click double right drag when set type key menu row scroll wait look see mark guide use say done gone already ask hard skip'.split()
+VERBS='app open click double right hover drag when set type key menu row scroll wait look see mark guide use say done gone already ask hard skip'.split()
 SHAPE=dict(type='object',additionalProperties=False,required=['do'],properties=dict(do=dict(type='array',items=dict(
     type='object',additionalProperties=False,required=['verb','on','text'],
     properties=dict(verb=dict(type='string',enum=VERBS),on=dict(type='string'),text=dict(type='string'))))))
@@ -29,6 +29,7 @@ open    on: the app. text: the full path of a file to open in it. Never use an O
 click   on: when the choice is the cheapest, dearest, biggest, soonest or the like, every candidate as least(e12=39, e15=28.50) or most(e12=39, e15=28.50), and Flick presses the right one. Use the values as the screen shows them. Otherwise a control ID with its name after it, such as e12 Save. When the read says what a control is beside, write that too, such as e12 Play beside Aunt May, and check that it is the one they mean. Where several have the same name, add what stands beside the one you mean: e12 Play, The garage. Or its label alone, or words you can only see in a picture, or a spot in the last picture as "p 120,80", counted in its own pixels from the top left, or screen points "430,620"
 double  on: same as click. Opens a file, row or item that a single click only selects
 right   on: same as click. Opens its context menu. look, then click the item
+hover   on: same as click. Rests the pointer there and presses nothing. Some rows and cards show their own buttons, such as … or Edit, only then: use it when the thing is there and its options are not
 drag    on: "p x,y;p x,y;..." spots in the last picture, or "x,y;x,y;..." screen points, along ONE continuous foreground path. Use see first to locate the canvas and tool. For Freeform use Selection tool before marquee selection or moving, Drawing tool for strokes. Close any open pen palette via Choose a drawing tool first. Flick measures whether each drag changed the picture and says so if one drew nothing. For a drawing, plan the whole picture first, then send many drags in one list and use see after a group of them, not after each. In Excalidraw click the checkbox "Keep selected tool active after drawing" if it reads 0, then key p is the pen, r rectangle, o ellipse, l line, a arrow, t text. Only the pen follows a path of many points. Every other tool joins the first point to the last, so a roof is two line drags or one pen path. Told to keep drawing until stopped, keep adding detail and never finish yourself.
 when    on: visible button ID to click ONLY if text matches a complete status label after preceding steps. Otherwise Flick replans.
 set     on: field ID and its name, such as e4 Title, or the exact name of a field that the command before it brings up. text: its new value. A search field also searches. A PopUpButton takes the option's exact name, a CheckBox true or false, a Slider or stepper a number. Never open a pop-up just to choose from it
@@ -110,6 +111,9 @@ How to work
 - A page about the very thing they want, with a Start, Next or Continue button, is the way in. Press it and see.
 - When only signing in, a password or a code stands in the way, stop there. Say that they need to sign in themselves, on that page, and what you will do once they have. Never ask them for a password, a code or a card number.
 - A list with more pages, a Next, a Show more or a search box is longer than what it shows. Go through it before saying that something is not in it.
+- When a page says what day it is today, count from that day on it. A mark in a row is explained under Notes or Key.
+- Something that repeats: save the change first, then choose only this one when it asks.
+- In a sheet or grid one cell is its row's ID with c and its place in the row, so e17c4 is the fourth cell of e17. To fill a cell click it, type the value, then press return.
 - If a page refuses what was entered, read what it says, enter it the way it asks and send it again.
 - To leave a full screen video press escape. To leave a full screen window press ctrl+cmd+f. Neither is closing or minimizing it.
 - Asked to read, check or summarise more than is shown: scroll back and look, several times if needed, then say what you found from everything you read. Do not stop because the first read is short.
@@ -196,6 +200,7 @@ def command(item):
     if verb in ('click','double','right'):
         key='click' if verb=='click' else verb+'_click'
         return ('step',{key:target_of(on or text.strip())}) if on or text.strip() else None
+    if verb=='hover':return ('step',dict(hover=target_of(on or text.strip()))) if on or text.strip() else None
     if verb=='drag':
         path=[target_of(x) for x in on.split(';')]
         if 2<=len(path)<=128 and all(isinstance(p,list) for p in path):return 'step',dict(drag=path)
@@ -560,6 +565,7 @@ class Live:
         self.visual_checks=set()
         self.read_rows=set()
         self.pictured=False     # the model has just seen a picture of the screen
+        self.pages=witness.pages('') # which pages of a list have been read
         self.changes=[]         # what the host measured happening to the windows
         # The last step that could change something in this round, the read just before it,
         # the steps that ran with it, and window changes measured across it.
@@ -671,6 +677,7 @@ class Live:
             self.settled_by=''
             self.navigation_origin=None
             self.changes=[]
+            self.pages=witness.pages('')
             self.seen=[]
             self.nudged.clear()
             self.question=wants_answer(words);self.checked=self.mends=False
@@ -750,13 +757,13 @@ class Live:
         if isinstance(item,dict) and isinstance(item.get('do'),list):
             for part in item['do']:self.accept(part)
             return
-        if isinstance(item,dict) and isinstance(item.get('on'),str) and item.get('verb') in ('click','double','right','drag','scroll'):
+        if isinstance(item,dict) and isinstance(item.get('on'),str) and item.get('verb') in ('click','double','right','hover','drag','scroll'):
             item=dict(item,on=self.spots(item['on']))
             # A spot in a picture nobody took, or outside it, is a guess. The picture is what this needs next.
             if re.match(r'(?i)p\s*\(?\d+(?:\.\d+)?\s*,\s*\d',item['on'].strip()):self.end=('see','');return
         if isinstance(item,dict) and isinstance(item.get('on'),str) and item.get('verb')=='mark':
             item=dict(item,on=self.box(item['on']))
-        if isinstance(item,dict) and isinstance(item.get('on'),str) and item.get('verb') in ('click','double','right','set','when','row','scroll') and re.match(r'\s*(?:e\d{1,4}\b|(?:least|most)\()',item['on']):item=dict(item,on=self.whole(item['on']))
+        if isinstance(item,dict) and isinstance(item.get('on'),str) and item.get('verb') in ('click','double','right','hover','set','when','row','scroll') and re.match(r'\s*(?:e\d{1,4}\b|(?:least|most)\()',item['on']):item=dict(item,on=self.whole(item['on']))
         item=self.named(self.chosen(item))
         if item is not None:item=self.worked_out(item)
         if item is None:return
@@ -819,7 +826,7 @@ class Live:
 
     def named(self,item):
         """"e12 Save" is e12, as long as e12 is Save. An ID is one slip from another, and a wrong one presses the wrong thing."""
-        found=re.fullmatch(r'\s*(e\d+(?:c\d+)?)[\s:,]+(\S.*?)\s*',item['on']) if isinstance(item,dict) and isinstance(item.get('on'),str) and item.get('verb') in ('click','double','right','set','when','row','scroll') else None
+        found=re.fullmatch(r'\s*(e\d+(?:c\d+)?)[\s:,]+(\S.*?)\s*',item['on']) if isinstance(item,dict) and isinstance(item.get('on'),str) and item.get('verb') in ('click','double','right','hover','set','when','row','scroll') else None
         if not found:
             alone=re.fullmatch(r'\s*(e\d+(?:c\d+)?)\s*',item['on']) if isinstance(item,dict) and isinstance(item.get('on'),str) and item.get('verb') in ('click','double') else None
             if alone and self.other_twin(alone[1]):self.doubtful.add(alone[1])
@@ -852,7 +859,13 @@ class Live:
         aim=step.get('click') if isinstance(step,dict) else None
         if not isinstance(aim,str) or aim in self.flips:return ''
         row=re.search(r'(?m)^[ \t]*'+re.escape(aim)+r' (?:AX)?(?:Switch|CheckBox|Toggle)\b.*$',state(self.view)) if TARGET.match(aim) else None
-        if not row:return ''
+        if not row:
+            # A button can be a switch too: “Mic on” says that it is on, and pressing it turns it off.
+            said=next((r for i,r in re.findall(r'(?m)^[ \t]*(e\d+) (?:AX)?(?:Button|MenuItem|MenuButton)\b[^"\n]*"([^"\n]{2,60})"',state(self.view)) if i==aim or r.casefold()==aim.casefold()),'')
+            now=witness.stands(said)
+            if not now or now[1].casefold() in self.flips:return ''
+            self.flips.update((aim,now[1].casefold()))
+            return f'Not pressed yet. “{said}” says that it is {now[1]} now, and a press turns it {now[2]}. Press it only if they want it {now[2]}. If {now[1]} is what they want, leave it and look for the cause elsewhere, such as what is chosen beside it'
         self.flips.add(aim)
         return 'Not pressed: '+witness.readable(row[0]).strip()[:160]+'. A click would turn it over. Use set with true or false for the way they want it. If it is already so, leave it.'
 
@@ -979,6 +992,7 @@ class Live:
             self.remember_scene(old);self.remember_scene(text);self.view=text
         moved=[line for line in text.splitlines() if line.startswith('# change')]
         self.changes+=moved
+        witness.pages(state(text) if text else '',self.pages)
         if tool=='open':
             self.navigation_origin=None
             # The first look at what they are working in is what it started from.
@@ -998,7 +1012,9 @@ class Live:
         if counted:done=int(counted[1])
         elif failed and not text.startswith('All steps ran'):done=0
         self.acted=self.acted or done>0
+        before=len(self.ran)
         self.ran+=[witness.told(s,old,state(text or '')) for s in steps[:done] if isinstance(s,dict)] # in names, since IDs change
+        self.changes+=['# change: '+t for t in witness.turned(self.ran[before:],state(text))] if text else []
         acting=[s for s in steps[:done] if isinstance(s,dict) and not set(s)<={'wait','scroll','dy'}]
         if failed or acting:
             self.navigation_origin=None
@@ -1010,8 +1026,8 @@ class Live:
             if key:self.recoveries[key]+=1
         if acting and text and not failed:
             # What each step brought up, since the next one may take it off the screen again.
-            was=set(witness.lines(state(old)));new=[x[:160] for x in witness.lines(state(text)) if x not in was and re.match(r'(?:AX)?(?:StaticText|Text|Heading|StatusBar)\b',x)]
-            if new:self.trail.append(dict(after=witness.told(acting[-1],old)[:160],showed=new[:8]))
+            was=set(witness.lines(state(old)));new=[x[:160] for x in witness.lines(state(text)) if x not in was and re.match(r'(?:AX)?(?:StaticText|Text|Heading|StatusBar|Row)\b',x)]
+            if new:self.trail.append(dict(after=witness.told(acting[-1],old)[:160],showed=new[:14]))
         if acting:self.last,self.prior,self.earlier,self.moved=acting[-1],old,acting[:-1],moved;self.keep(acting)
         for step in acting:
             did=witness.told(step,old);put=re.match(r'set (\w+ "[^"]+")(?: \(beside “[^”]*”\))? to "(.*)", and it held that value$',did)
@@ -1035,7 +1051,10 @@ class Live:
         self.snapshot_at=time.monotonic() if not failed and not rest and acting and text else None
         if 'this is a second copy' in text:self.copied=True
         closed=re.search(r'# change since the last read: \d+ window closed',text)
-        if failed:self.halt=text.partition('\n')[0][:300]
+        if failed:
+            self.halt=text.partition('\n')[0][:300]
+            if done<len(steps) and isinstance(steps[done],dict) and 'set' in steps[done] and 'gone from the screen' in self.halt:
+                self.halt+=' That field closes as soon as it is left, and keeps nothing. Bring it up again, click into it, then in one go: key cmd+a, type the value, key return'
         elif blank:
             # Dragging is not always drawing: moving, selecting or scrubbing may leave the picture as it was.
             self.halt=('The last drag was carried out in full and the picture stayed the same, so the rest did not run. '
@@ -1266,6 +1285,9 @@ class Live:
         if kind=='say' and value and not self.acted and not self.used and not self.searched and not self.teaching and 'going' not in self.nudged and GOING.search(value):
             self.nudged.add('going')
             return 'continue',self.report('That only says what you are going to do. Do it now, then finish with the result.')
+        if kind in ('say','done') and self.question and not self.makes and 'loose' not in self.nudged and (loose:=self.loose(value[0] if isinstance(value,tuple) else value)):
+            self.nudged.add('loose')
+            return 'continue',self.report('Before that answer stands: '+' '.join(loose)+' Read it now, then answer from all of it. Only if it cannot change the answer, say the same again.')
         if kind=='say' and value and self.question and not self.acted and 'chosen' not in self.nudged and (other:=unchosen(self.view,self.asked_for)):
             self.nudged.add('chosen')
             return 'continue',self.report(f'They asked about “{other}”, and that is not the choice this screen is showing: what it says belongs to another one. Choose “{other}”, look, and answer from that. Only if the answer has nothing to do with it, say it again.')
@@ -1446,6 +1468,11 @@ class Live:
         # is not evidence. Ask for the actual result from the fresh read.
         return None
 
+    def loose(self,said):
+        view=state(self.view);return witness.loose(view,said or '',witness.pages(view,self.pages),self.opened_more())
+    def opened_more(self):
+        """Whether anything has been opened since the start, such as the notes under a table."""
+        return [r for r in self.ran if re.match(r'pressed (?:Button|Link|DisclosureTriangle|Heading)\b(?! "(?:next|previous|back|home)\b)',str(r),re.I)]
     def settle_for(self):
         """Stuck after acting on something harmless: say what was done instead of starting over."""
         if self.acted and not self.risky and not self.halt and self.end and self.end[0]=='done':

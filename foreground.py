@@ -48,7 +48,7 @@ def unasked(label,words):
     return bool(words and words.strip()) and any(says.search(label) and not calls.search(words) for says,calls in UNASKED)
 # Presses that end, turn off, skip or give away something they have now. Harmless when that is what they want, and then they said so. When
 # they didn't, a second reader looks before it is pressed. The person isn't asked.
-ENDS=re.compile(r"(?i)^(?:stop|pause|end|mute|silence|turn (?:it |this )?off|switch off|disable|disconnect|sign out|log ?out|leave|hang up|eject|decline|reject|dismiss all|unpair|reset|clear|undo|(?:accept|allow|agree(?: to)?|enable|share) (?:all|everything)|skip|(?:play |go to )?next (?:video|episode|song|track|lecture|chapter|lesson)|play next)\b(?!.*\b(?:settings|options|history|help)\b)")
+ENDS=re.compile(r"(?i)^(?:stop|pause|end|mute|silence|turn (?:it |this )?off|switch off|disable|disconnect|sign out|log ?out|leave|hang up|eject|decline|reject|dismiss all|unpair|reset|restart|reboot|power off|clear|undo|(?:accept|allow|agree(?: to)?|enable|share) (?:all|everything)|skip|(?:play |go to )?next (?:video|episode|song|track|lecture|chapter|lesson)|play next)\b(?!.*\b(?:settings|options|history|help)\b)")
 ENDING=re.compile(r"(?i)\b(?:stop\w*|paus\w*|end\w*|mut(?:e|ed|ing)|silen\w+|quiet\w*|off|disabl\w+|disconnect\w*|sign\w*|log\w*|leav\w+|hang\w*|eject\w*|declin\w+|reject\w*|dismiss\w*|unpair\w*|reset\w*|clear\w*|undo\w*|cancel\w*|clos\w+|quit\w*|shut\w*|kill|kick|empty|again|over|restart\w*|rid|accept\w*|agree\w*|allow\w*|cookies|everything|skip\w*|next)\b")
 RESTORING=re.compile(r"(?i)\b(?:back|undo\w*|restor\w+|recover\w*|mistake|accident\w*|did ?n['’]?t mean|wrong (?:thing|one|button)|oops|bring)\b")
 SHUTS=re.compile(r"(?i)^(?:close (?:window|tab|all)|(?:quit|exit)(?: (?:app|now))?)$");SHUT_MENU=re.compile(r"(?i)^(?:close(?: window| tab| all)?|quit\b.*)$")
@@ -65,7 +65,7 @@ SPOKE_OF_ALL=re.compile(r"(?i)\b(?:all|every\w*|each|entire|whole|lot|both|them|
 SMALL={'this','that','your','from','with','now','the','and','for','off','out','session','please','page'}
 def unnamed(label,words):
     """"Turn off step sounds" to somebody who wanted the oven off: the deed is theirs, and what it is done to is not."""
-    m=re.match(r"(?i)(?:turn (?:it |this )?off|switch off|stop|pause|disable|mute|silence|disconnect|leave|clear|reset|end|skip|unpair|eject)\s+(.+)",label.strip())
+    m=re.match(r"(?i)(?:turn (?:it |this )?off|switch off|stop|pause|disable|mute|silence|disconnect|leave|clear|reset|restart|reboot|end|skip|unpair|eject)\s+(.+)",label.strip())
     things=[w for w in re.findall(r"[^\W\d_]{3,}",m[1].lower()) if w not in SMALL] if m else []
     said=(words or '').lower();return bool(things) and not any(w[:max(3,len(w)-2)] in said for w in things)
 def sweeping(label,words):return bool(WHOLE.search(label) and not ONLY_SHOWS.match(label.strip()) and not SPOKE_OF_ALL.search(words or ''))

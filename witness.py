@@ -26,7 +26,7 @@ no = the screen shows it did not happen, happened to the wrong thing, is only pa
 stuck = it is not done, the helper says so plainly, and nothing reasonable is left to try on this screen: it is not possible now, or only the person can do the next step. If another safe route is still untried, such as a Start or Next button nobody pressed or a settings, preferences, account or menu page nobody opened, the verdict is no.
 unsure = nothing on any screen could show it either way. If a step should have left a trace here and left none, it did not work, so the verdict is no.
 note = to the helper, under 30 words, empty for yes. For no: exactly what is wrong and what to do about it, using names on the screen. Never suggest buying, sending, deleting or signing in unless they asked for it. For unsure: what is missing.
-tell = to the person, one short plain sentence on how things really stand now, no instructions, empty for yes.'''
+tell = to the person, who has heard nothing yet and knows of no helper and no earlier answer: one short plain sentence on how things really stand now, or for a question the right answer as the screen shows it. No instructions, never that something said before was wrong, empty for yes.'''
 SHAPE=dict(type='object',additionalProperties=False,required=['wanted','shows','verdict','note','tell'],properties=dict(
     wanted=dict(type='string'),shows=dict(type='string'),verdict=dict(type='string',enum=['yes','no','stuck','unsure']),note=dict(type='string'),tell=dict(type='string')))
 ROOM=9000
@@ -136,7 +136,7 @@ def sent_already(steps,step,view,gone):
     if any(gone[name].get(n)!=v for n,v in now.items()):return ''
     return f'Not pressed. {name} has already sent this, with '+', '.join(f'{n.partition(" ")[2]} = "{v}"' for n,v in gone[name].items())+'. Pressing it again would send a second one. If they asked for one, it is done: say so. Only if they asked for several, press it again'
 
-def question(request,said,before,now,steps=(),windows=(),pictured=False,here='',trail=(),app='',earlier=(),latest={}):
+def question(request,said,before,now,steps=(),windows=(),pictured=False,here='',trail=(),app='',earlier=(),latest={},asked=False,known=None,opened=()):
     was,has=lines(before),lines(now);gone,new=differences(was,has)
     # Set or pressed, what it said last is what counted. What it said at the start is only where it came from.
     gone=[f'{latest[k]} when it was last on the screen (at first: {x[len(k):].strip(" =")})' if (k:=called(x)) in latest and latest[k]!=x else x for x in gone]
@@ -151,10 +151,66 @@ def question(request,said,before,now,steps=(),windows=(),pictured=False,here='',
     if earlier:data['earlier_checks']=list(earlier)[-3:]
     if trail:data['what_each_step_brought_up']=list(trail)[-12:]
     sent=went_in(steps,was,has)
+    read=[of for of,have in (known or {}).items() if asked and len(have)==of]
+    facts=[*(f'All {of} pages of this list were opened and read.' for of in read),*turned(steps,now),*(loose(now,said,known,opened) if asked else [])]
+    if day:=page_day(now):facts.append(f'This page says that today is {day}. Days on it count from then.')
     if sent:data['measured_by_flick']=sent
     elif steps and before.strip() and not gone and not new and not windows:data['measured_by_flick']='Nothing readable on this screen changed after any of these steps.'
+    if facts:data['measured_by_flick']=' '.join(filter(None,(data.get('measured_by_flick'),*facts)))
     if not before.strip():data['no_longer_on_screen']='(the screen before was not recorded)'
     return ASK+('\nA picture of the screen now is attached. Use it for what the text does not show.' if pictured else '')+'\nReturn one JSON object with wanted, shows, verdict, note and tell, in that order.\nData:\n'+json.dumps(data,ensure_ascii=False)
+
+# --- What an answer may have missed --------------------------------------------------------------------------------
+
+STATES={'on':'off','off':'on','muted':'unmuted','unmuted':'muted','enabled':'disabled','disabled':'enabled','locked':'unlocked','unlocked':'locked','paused':'playing','playing':'paused'}
+def stands(label):
+    """What a label such as “Mic on” or “Captions: off” is about, how it stands, and what a press makes of it."""
+    word=re.search(r'(?i)\b('+'|'.join(STATES)+r')\W*$',label or '')
+    return (label[:word.start()].strip(' :,-'),word[1].lower(),STATES[word[1].lower()]) if word and label[:word.start()].strip(' :,-') and not re.search(r'(?i)\b(?:turn|switch|put|set|go|log|sign|add|move|carry|keep|hold|come|get|take)\s*$',label[:word.start()]) else None
+def turned(steps,now):
+    """A button such as “Mic on” says how things stand. Pressed, it says the opposite, and whoever pressed it may not have meant that."""
+    has=lines(now) if now else [];last={};shows=lambda word:any(re.search(r'"'+re.escape(word)+r'"',l,re.I) for l in has)
+    for s in steps:
+        m=re.match(r'pressed (?:Button|MenuItem|MenuButton|Link) "([^"]{2,60})"',str(s));now_=stands(m[1]) if m else None
+        if now_:last[now_[0].casefold()]=(m[1],m[1][:len(m[1])-len(re.search(r'(?i)'+now_[1]+r'\W*$',m[1])[0])]+now_[2],now_)
+    return [f'{what} is {state.upper()} now: pressing “{was}” turned it {state}, and the button reads “{is_}”.' for was,is_,(what,_,state) in last.values() if shows(is_) and not shows(was)]
+OF=re.compile(r'(?i)\bpage (\d{1,3}) of (\d{1,3})\b')
+QUALIFIED=re.compile(r'(?i)[^".;|]*\b(?:see (?:below|over(?:leaf)?|notes?|conditions|exceptions)|(?:changes|conditions|exceptions|exclusions|restrictions) (?:may |might |can |also |still )?apply)\b[^".;|]*')
+MARKED=re.compile(r'^(?:[a-hj-z]|[*†‡§#¹²³⁴⁵]{1,3}|\((?:[a-z]|\d)\))$')
+def pages(view,known=None):
+    """Which pages of a list have been read so far, as {how many there are: {the ones seen}}."""
+    known=known if known is not None else {}
+    for n,of in OF.findall(view or ''):
+        if 1<int(of) and int(n)<=int(of):known.setdefault(int(of),set()).add(int(n))
+    return known
+def loose(view,answer,known=None,opened=()):
+    """What on this screen can change the answer and has not been read, in a sentence each. It is measured, never guessed:
+    a row the answer rests on carries a mark nobody looked up, the list goes on, or the page itself says that more applies."""
+    out=[];texts=lines(view)
+    for of,have in (known or {}).items():
+        left=[n for n in range(1,of+1) if n not in have]
+        if left:out.append(f'This list has {of} pages and only page {", ".join(map(str,sorted(have)))} was read.')
+    flat=' '.join(texts)
+    for row in re.findall(r'Row(?:\[[^\]]*\])? "([^"]+)"',flat):
+        cells=[c.strip() for c in row.split(' | ')];marks=[c for c in cells if MARKED.match(c)]
+        if len(cells)<3 or len(marks)!=1:continue
+        named=[c for c in cells if len(c)>2 and c.casefold() in (answer or '').casefold()]
+        if len(named)<2 or re.search(r'(?<!\w)'+re.escape(marks[0])+r'(?:\)|:| =| -| –)\s*\w',re.sub(r'Row(?:\[[^\]]*\])? "[^"]+"','',flat)):continue
+        out.append(f'The row “{row}” carries the mark “{marks[0]}”, and what it stands for was not read. It may rule that row out. It is explained under a heading such as Notes, Key or Conditions.')
+    said=QUALIFIED.search(flat)
+    if said and not opened:out.append(f'The page says “{said[0].strip(chr(32)+chr(34))}”, and that part was not opened.')
+    return list(dict.fromkeys(out))[:3]
+DAY=re.compile(r'(?i)\btoday(?:[’\']s date)?(?: is|:)?,? (?:(?:mon|tues|wednes|thurs|fri|satur|sun)day,? )?(\d{1,2}(?:st|nd|rd|th)? (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*,? \d{4}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* \d{1,2}(?:st|nd|rd|th)?,? \d{4})')
+def page_day(view):
+    """The day a page itself says it is. Everything on that page counts from it."""
+    m=DAY.search(' '.join(lines(view or '')));return m[1] if m else ''
+def already(steps):
+    """What had been changed before a step was refused, for the person, who would not know it otherwise."""
+    kept={}
+    for s in steps or ():
+        m=re.match(r'set \w+ "([^"]+)"(?: \(beside “[^”]*”\))? to "(.*)", and it held that value$',str(s))
+        if m:kept[m[1]]={'true':'on','false':'off'}.get(m[2].lower(),f'“{m[2][:40]}”')
+    return 'Before that I had already changed '+' and '.join(f'“{k[:60]}” to {v}' for k,v in list(kept.items())[-3:])+'.' if kept else ''
 
 # "The second check was wrong to say so." It is said to win the next check over, and the person never met a reader.
 ARGUED=re.compile(r"(?i)\b(?:(?:second|other|last|earlier|previous|first) (?:reader|check(?:er)?)|(?:the|that) (?:reader|checker|check)(?:'s|’s)? (?:is|was|has|had|got|may|might|must|can|could|seems?|misread|missed|note|claim|says?|said))\b")

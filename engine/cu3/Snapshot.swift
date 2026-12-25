@@ -414,7 +414,8 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
         }
         /// An empty cell keeps its place where its column can be told, or everything after it would seem to stand one to the left.
         func end(keep: Bool) { columns += cell.isEmpty && keep ? [""] : cell; cell = [] }
-        func line(tidy: Bool) -> String {
+        func line(tidy: Bool, sheet: Bool = false) -> String {
+            if sheet { return columns.map { $0.isEmpty ? "(empty)" : $0 }.joined(separator: " | ") }  // Flick: every cell of a sheet can be filled in
             // A table that only places things on the page is mostly empty cells.
             if tidy, columns.count < 3 || columns.filter({ !$0.isEmpty }).count * 2 < columns.count { columns.removeAll { $0.isEmpty } }
             while columns.last == "" { columns.removeLast() }; return columns.joined(separator: " | ")
@@ -518,6 +519,9 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
                 note("# rows \(number(a, 0))-\(number(b, rows.count - 1)) of \(table.total) in view (state with find searches all)")
             }
             noteSearch(node, of: table.total)
+            // Flick: one cell of it is chosen, so it is a sheet to type into and not a table that lays out a page.
+            let sheet = webDepth > 0 && rows.contains { $0.children.count > 1 && $0.children.contains { ($0[.selected] as? Bool) == true } }
+            if sheet { note("# a sheet: one cell is its row's ID with c and its place, so e17c4 is the fourth cell of e17") }
             let outer = headings
             headings = table.columns
             defer { headings = outer }
@@ -533,9 +537,10 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
                     collected.end(keep: webDepth > 0 || c < table.columns.count && !table.columns[c].isEmpty)
                 }
                 if webDepth > 0, i == 0, headings.isEmpty, snap.entries.count == written { headings = collected.columns }
-                let joined = collected.line(tidy: webDepth > 0)
+                let joined = collected.line(tidy: webDepth > 0, sheet: sheet)
                 var line = "Row[r\(number)]" + (joined.isEmpty ? "" : " \"\(joined)\"")
                 if (r[.selected] as? Bool) == true { line += " *selected" }
+                if sheet, let c = r.children.firstIndex(where: { ($0[.selected] as? Bool) == true }) { line += " (cell c\(c + 1) selected)" }  // Flick
                 if (r[.disclosing] as? Bool) == true { line += " (expanded)" }
                 snap.entries[slot].text = line
                 snap.entries[slot].label = joined
