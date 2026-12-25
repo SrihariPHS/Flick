@@ -35,8 +35,15 @@ jobs:
           mkdir -p site/1/v0.9.0 site/2/v0.9.1
           ./release.sh 0.9.0 --build-only --new-signer
           mv dist/Flick-Mac-arm64.zip site/1/v0.9.0/; mv dist/latest.txt site/1/
-          ./release.sh 0.9.1 --build-only --new-signer
-          mv dist/Flick-Mac-arm64.zip site/2/v0.9.1/; mv dist/latest.txt site/2/
+          # The second is the first with a new number, signed again with the same key: nothing needs compiling twice.
+          chain="$HOME/.flick/signing/flick.keychain-db"; signer=$(awk '$1=="mac-signer"{print $2}' site/1/latest.txt)
+          security list-keychains -d user -s login.keychain-db "$chain"
+          for k in CFBundleShortVersionString CFBundleVersion; do /usr/libexec/PlistBuddy -c "Set :$k 0.9.1" dist/Flick.app/Contents/Info.plist; done
+          codesign --force --sign "$(tr a-f A-F <<<"$signer")" --keychain "$chain" dist/Flick.app
+          codesign --verify --deep --strict -R="identifier \"local.srihari.Flick\" and certificate leaf = H\"$signer\"" dist/Flick.app
+          [[ $(dist/Flick.app/Contents/MacOS/Flick --version) == "Flick 0.9.1" ]]
+          zip=site/2/v0.9.1/Flick-Mac-arm64.zip; ditto -c -k --norsrc --keepParent dist/Flick.app $zip
+          awk -v sum="$(shasum -a 256 $zip | cut -d' ' -f1)" '$1=="mac-arm64"{$2="0.9.1";$3="v0.9.1";$4=sum} 1' site/1/latest.txt > site/2/latest.txt
           ln -sf v0.9.0/Flick-Mac-arm64.zip site/1/Flick-Mac-arm64.zip
           swiftc -target arm64-apple-macos26.0 test/mac/Drive.swift -o site/drive
           cp install.sh test/fake_codex.py test/mac/clean.sh site/

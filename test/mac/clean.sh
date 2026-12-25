@@ -32,7 +32,8 @@ defaults write com.apple.universalaccess reduceMotion -bool false 2>/dev/null
 mkdir "$site/py"; ditto -x -k "$site/1/Flick-Mac-arm64.zip" "$site/py"
 "$site/py/Flick.app/Contents/Resources/python/bin/python3" -m http.server 8017 --bind 127.0.0.1 --directory "$site" >/dev/null 2>&1 & server=$!
 unset DEVELOPER_DIR
-sudo rm -rf /Library/Developer/CommandLineTools /Applications/Xcode*.app; sudo xcode-select --reset 2>/dev/null
+# Moved to where nothing looks, not deleted: that takes minutes for a few hundred thousand files.
+gone=/private/var/flick-gone; sudo mkdir -p "$gone"; sudo mv /Library/Developer/CommandLineTools /Applications/Xcode*.app "$gone/"; sudo xcode-select --reset 2>/dev/null
 sudo rm -f /usr/local/bin/python3* /opt/homebrew/bin/python3*
 # Asked this way, macOS doesn't offer to install them.
 check "this Mac has no developer tools" '! xcode-select -p >/dev/null 2>&1 && ! ls /usr/local/bin/python3 /opt/homebrew/bin/python3 >/dev/null 2>&1'
