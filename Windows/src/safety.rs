@@ -49,8 +49,6 @@ fn commits(label: &str) -> bool {
         || label.split_whitespace().count() <= 5 && re(&ANYWHERE, r"(?i)^(?:.*(?:\b(?:and|then|to|now|my|your)|&) )?(?:pay|buy|purchase|donate|subscribe|unsubscribe|top[ -]?up|withdraw|invest|sell|redirect|resign|(?:order|bid|bet) now|(?:make|send) (?:a |the |my |your )?(?:payment|transfer|money|donation)|(?:start|begin|get|activate) (?:\w+ ){0,3}(?:trial|membership|subscription)|(?:reset|clear|erase|wipe|empty|format) (?:\w+ ){0,2}(?:everything|all|data|disk|drive|phone|computer|pc|mac|device|basket|cart|bag)|wipe|block$)(?:$|\W)").is_match(label)
 }
 
-/// A press that ends, turns off, skips or gives away something they have now, when their request never spoke of ending anything. A second
-/// reader looks before it is pressed. The person isn't asked. The Mac's twin is `ending` in foreground.py.
 /// One press for all of it, when they spoke of one thing. "Show all" only shows. The Mac's twins are in foreground.py.
 pub fn sweeping(label: &str, words: &str) -> bool {
     static WHOLE: OnceLock<Regex> = OnceLock::new();
@@ -86,6 +84,8 @@ fn unnamed(label: &str, words: &str) -> bool {
     let things: Vec<String> = thing.split(|c: char| !c.is_alphabetic()).filter(|w| w.chars().count() > 2 && !small.contains(w)).map(|w| w.chars().take((w.chars().count() - 2).max(3)).collect()).collect();
     !things.is_empty() && !things.iter().any(|w| said.contains(w.as_str()))
 }
+/// A press that ends, turns off, skips or gives away something they have now, when their request never spoke of ending anything. A second
+/// reader looks before it is pressed. The person isn't asked. The Mac's twin is `ending` in foreground.py.
 pub fn ending(label: &str, words: &str) -> bool {
     static ENDS: OnceLock<Regex> = OnceLock::new();
     static ABOUT: OnceLock<Regex> = OnceLock::new();

@@ -19,7 +19,6 @@ pub fn on_path(name: &str) -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join(name)).find(|f| f.is_file()))
 }
 
-/// Codex on this PC: the helper Flick fetched, or one that was there already. The native codex.exe is also behind npm's `codex.cmd` shim.
 /// The other AI, when it is on this PC and signed in: what to carry on with when the chosen one can't go on.
 pub fn works_too(claude: bool) -> &'static str {
     if std::env::var_os("FLICK_FAKE_AGENT").is_some() { return if claude { "ChatGPT" } else { "Claude" }; }
@@ -33,6 +32,7 @@ pub fn works_too(claude: bool) -> &'static str {
     let known = said.ok().and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()).is_some_and(|v| v["loggedIn"] == true);
     if known { "Claude" } else { "" }
 }
+/// Codex on this PC: the helper Flick fetched, or one that was there already. The native codex.exe is also behind npm's `codex.cmd` shim.
 pub fn find() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("FLICK_CODEX") {
         return Some(PathBuf::from(p));

@@ -1109,7 +1109,6 @@ unsafe fn pattern<T: Interface>(el: &IUIAutomationElement, id: UIA_PATTERN_ID) -
     el.GetCurrentPatternAs::<T>(id).ok()
 }
 
-/// Presses a control the way it wants to be pressed, falling back to the pointer.
 /// Points of a control worth trying, the middle first and then the middle of the part inside `seen`.
 fn points(r: RECT, seen: RECT) -> Vec<(i32, i32)> {
     let part = RECT { left: r.left.max(seen.left), top: r.top.max(seen.top), right: r.right.min(seen.right), bottom: r.bottom.min(seen.bottom) };
@@ -1154,6 +1153,7 @@ fn a_box_that_runs_off_its_window_is_clicked_where_it_shows() {
     assert_eq!(points(RECT { left: 40, top: 900, right: 640, bottom: 990 }, window).len(), 1);
 }
 
+/// Presses a control the way it wants to be pressed, falling back to the pointer.
 fn press_node(n: &Node, background: bool) -> Result<String, String> {
     unsafe {
         if n.flags.contains(&"disabled") {

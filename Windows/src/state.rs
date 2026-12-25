@@ -182,7 +182,7 @@ impl State {
             return "Watching you".into();
         }
         if self.paused {
-            return if self.spent() && self.unusable { "Paused · AI not available" } else if self.spent() && self.unusable { "Paused · AI not available" } else if self.spent() { "Paused · usage limit" } else { "Paused" }.into();
+            return if self.spent() && self.unusable { "Paused · AI not available" } else if self.spent() { "Paused · usage limit" } else { "Paused" }.into();
         }
         if self.busy && self.background && self.mic_warning.is_empty() {
             return if self.call && self.muted { "Background · muted" } else { "Background" }.into();
