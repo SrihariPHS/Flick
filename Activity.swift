@@ -7,6 +7,22 @@ final class FirstClickHost<Content:View>:NSHostingView<Content> {
     override func acceptsFirstMouse(for event:NSEvent?)->Bool {true}
 }
 
+/// The row, as wide as it can ever get and held at the window's right end. The window shows more or less of it. If the row
+/// were laid out anew whenever the window changed size, whatever still moves in it would slide along with the edge.
+final class RowHost:NSView {
+    static let full=Pill.window+ActivityPanel.plus*2+CGFloat(Flock.most-1)*(Pill.gap+WaitingFlick.width)
+    private let row:NSView
+    init(_ row:NSView){self.row=row;super.init(frame:.zero);addSubview(row)}
+    required init?(coder:NSCoder){nil}
+    override func setFrameSize(_ size:NSSize){
+        super.setFrameSize(size)
+        let place=NSRect(x:size.width-Self.full,y:0,width:Self.full,height:size.height)
+        if row.frame != place {row.frame=place}
+    }
+    override func hitTest(_ point:NSPoint)->NSView? {let hit=super.hitTest(point);return hit===self ? nil:hit}
+    override func acceptsFirstMouse(for event:NSEvent?)->Bool {true}
+}
+
 final class ActivityPanel:NSPanel {
     var takesKeys=true
     override var canBecomeKey:Bool {takesKeys}

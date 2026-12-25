@@ -828,7 +828,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         pill.hidesOnDeactivate=false;pill.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.transient]
         pill.isMovableByWindowBackground=false;pill.becomesKeyOnlyIfNeeded=true
         let host=FirstClickHost(rootView:FlickRow(flock:flock))
-        host.sizingOptions=[];pill.contentView=host;pill.setContentSize(NSSize(width:Pill.window+ActivityPanel.plus*2,height:Pill.row+Pill.margin*2))
+        host.sizingOptions=[];pill.contentView=RowHost(host);pill.setContentSize(NSSize(width:Pill.window+ActivityPanel.plus*2,height:Pill.row+Pill.margin*2))
     }
     func pillKeyDown(_ e:NSEvent)->NSEvent? {
         let command=e.modifierFlags.contains(.command),letter=e.charactersIgnoringModifiers?.lowercased() ?? ""

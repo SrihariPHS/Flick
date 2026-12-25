@@ -65,6 +65,8 @@ enum Intent:String {
         }
     }
 }
+/// A request as it is kept for later. When it is too long the middle goes: what they corrected stands at the end.
+func whole(_ s:String)->String {s.count<=5000 ? s:String(s.prefix(3400))+"\n...\n"+String(s.suffix(1500))}
 func sensitive(_ s:String)->Bool {
     s.range(of:#"(?i)https?://|@|/Users/|\b(password|passcode|secret|api.?key|token|pin|credential|otp|bank|card number|address|social security|private key|recovery code)\b|\d{4}|[A-Za-z0-9_-]{32,}"#,options:.regularExpression) != nil
 }
@@ -157,7 +159,7 @@ extension Agent {
     func pauseWork(){
         guard busy else{return}
         returnTyped()
-        voiceBacklog=[];shelf="";checkpoint=String((question+updates).prefix(5000));paused=true;hush()
+        voiceBacklog=[];shelf="";checkpoint=whole(question+updates);paused=true;hush()
         if remember && !privateMode && !sensitive(checkpoint) {
             book.checkpoint=checkpoint;book.target=focus;saveBook()
         }
@@ -180,7 +182,7 @@ extension Agent {
     /// keep the first one when more requests fail before the allowance is back.
     func shelve(){
         returnTyped()
-        let work=shelf.isEmpty ? String((question+updates).prefix(5000)):shelf
+        let work=whole(shelf.isEmpty ? question+updates:shelf+updates)
         failed=false;outcome="paused";paused=true;shelf=work;checkpoint=work;voiceBacklog=[]
         history=String((history+"\nStopped when the provider allowance ran out. Check current state before resuming.").suffix(8000))
         if remember && !privateMode && !sensitive(work) {book.checkpoint=work;book.target=focus;saveBook()}
