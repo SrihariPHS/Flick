@@ -186,7 +186,14 @@ final class Coach:ObservableObject {
         let right=(CGRect(x:b.maxX+gap,y:y,width:s.width,height:s.height),Side.left),left=(CGRect(x:b.minX-gap-s.width,y:y,width:s.width,height:s.height),Side.right)
         let order=menu ? [right,left,below,above]:[below,above,right,left]
         let fits=order.filter{area.insetBy(dx:-1,dy:-1).contains($0.0)}
-        if let best=fits.first(where:{clear==nil || !$0.0.intersects(clear!)}) ?? fits.first {return best}
+        if let best=fits.first(where:{clear==nil || !$0.0.intersects(clear!)}) {return best}
+        // The pill is in the way everywhere: move just far enough to be off it.
+        if let p=clear {
+            let moved=order.flatMap{(o:(CGRect,Side))->[CGRect] in let r=o.0;return [CGPoint(x:p.minX-gap-s.width,y:r.minY),CGPoint(x:p.maxX+gap,y:r.minY),CGPoint(x:r.minX,y:p.maxY+gap),CGPoint(x:r.minX,y:p.minY-gap-s.height)].map{CGRect(origin:$0,size:s)}}
+            let free=moved.filter{area.insetBy(dx:-1,dy:-1).contains($0) && !$0.intersects(p) && !$0.intersects(b)}
+            if let near=free.min(by:{hypot($0.midX-b.midX,$0.midY-b.midY)<hypot($1.midX-b.midX,$1.midY-b.midY)}) {return (near,.none)}
+        }
+        if let first=fits.first {return first}
         // Something as big as the screen: the corner that is furthest from its middle.
         let corners=[CGPoint(x:area.maxX-s.width,y:area.maxY-s.height),CGPoint(x:area.minX,y:area.maxY-s.height),CGPoint(x:area.maxX-s.width,y:area.minY),CGPoint(x:area.minX,y:area.minY)].map{CGRect(origin:$0,size:s)}
         return (corners.first{clear==nil || !$0.intersects(clear!)} ?? corners[0],.none)

@@ -129,7 +129,13 @@ pub fn beside(b: &Area, w: f32, h: f32, area: &Area, pill: &Area, menu: bool, s:
     let (right, left) = (Area::new(b.right() + gap, y, w, h), Area::new(b.x - gap - w, y, w, h));
     let order = if menu { [right, left, below, above] } else { [below, above, right, left] };
     let fits = |r: &&Area| r.x >= area.x - 1.0 && r.y >= area.y - 1.0 && r.right() <= area.right() + 1.0 && r.bottom() <= area.bottom() + 1.0;
-    if let Some(r) = order.iter().filter(fits).find(|r| r.shared(pill) == 0.0).or_else(|| order.iter().find(fits)) { return *r; }
+    let free = |r: &&Area| r.shared(pill) == 0.0 && r.shared(b) == 0.0;
+    if let Some(r) = order.iter().filter(fits).find(free) { return *r; }
+    // The pill is in the way everywhere: move just far enough to be off it.
+    let moved = order.iter().flat_map(|r| [Area { x: pill.x - gap - w, ..*r }, Area { x: pill.right() + gap, ..*r }, Area { y: pill.bottom() + gap, ..*r }, Area { y: pill.y - gap - h, ..*r }]);
+    let far = |r: &Area| { let (p, q) = (r.middle(), b.middle()); (p.0 - q.0).hypot(p.1 - q.1) };
+    if let Some(r) = moved.filter(|r| fits(&r)).filter(|r| free(&r)).min_by(|a, b| far(a).total_cmp(&far(b))) { return r; }
+    if let Some(r) = order.iter().find(fits) { return *r; }
     // Something as big as the screen: a corner.
     let corners = [(area.right() - w, area.bottom() - h), (area.x, area.bottom() - h), (area.right() - w, area.y), (area.x, area.y)].map(|(x, y)| Area::new(x, y, w, h));
     *corners.iter().find(|r| r.shared(pill) == 0.0).unwrap_or(&corners[0])
