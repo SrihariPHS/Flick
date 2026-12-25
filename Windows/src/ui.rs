@@ -15,6 +15,8 @@ pub enum Act {
     Allow, Deny,
     Talk, Mute, EndCall,
     Pause, Resume, Discard, Stop,
+    /// Takes back what was just done, takes the notes off the screen, and ends showing Flick how it is done.
+    UndoIt, ClearNotes, Shown,
     /// The words beside the mark: a click types, a drag moves the pill.
     Composer,
     Field, Send, Add, Detach, Background, MoveBehind, TypeMessage, Next, ClearHint, Setup,

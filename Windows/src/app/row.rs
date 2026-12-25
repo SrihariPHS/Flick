@@ -126,6 +126,8 @@ impl App {
         self.pill_press = None;
         self.drag = None;
         self.kept = self.marks.fold();
+        self.st.marked = false;
+        self.guide.clear();
         if self.st.call {
             self.hushed = !self.st.muted;
             self.quiet();
@@ -140,6 +142,7 @@ impl App {
         self.st.unread = false;
         let kept = std::mem::take(&mut self.kept);
         self.marks.unfold(kept, self.hue);
+        if let Some(q) = self.st.guide.clone() { self.put_guide(q); }
         if self.st.call {
             if std::mem::take(&mut self.hushed) {
                 self.st.muted = false;
@@ -362,6 +365,7 @@ impl App {
             let r = if self.pill_visible { self.pill.rect() } else { RECT::default() };
             self.marks.pill = Area::new(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32);
             self.marks.draw(&self.gfx, &self.theme);
+            self.st.marked = self.marks.shown();
             self.dump_hits();
         }
     }
@@ -408,7 +412,7 @@ impl App {
                     }
                     Some(Press::Back) => self.marks.step(-1),
                     Some(Press::On) => self.marks.step(1),
-                    Some(Press::Clear) => self.marks.clear(),
+                    Some(Press::Clear) => { self.marks.clear(); self.show_marks(); self.refresh(); return Some(LRESULT(0)); }
                     None => return Some(LRESULT(0)),
                 }
             }
@@ -416,6 +420,93 @@ impl App {
         }
         self.show_marks();
         Some(LRESULT(0))
+    }
+
+    // ---------------------------------------------------------------- a step at a time
+
+    pub(super) fn put_guide(&mut self, q: serde_json::Value) {
+        if q["hint"].is_null() { self.st.guide = Some(q.clone()); }
+        if self.visiting { self.called = true; return; }
+        self.marks.clear();
+        self.st.marked = false;
+        self.guide.show(&q, crate::marks::tint(self.hue));
+        self.draw_guide();
+    }
+    pub(super) fn end_guide(&mut self) {
+        self.st.guide = None;
+        if !self.visiting && self.guide.on { self.guide.clear(); self.dump_hits(); }
+    }
+    pub(super) fn draw_guide(&mut self) {
+        if self.visiting { return; }
+        let r = if self.pill_visible { self.pill.rect() } else { RECT::default() };
+        self.guide.pill = Area::new(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32);
+        self.guide.draw(&self.gfx, &self.theme);
+        self.dump_hits();
+    }
+    pub(super) fn guide_window(&mut self, hwnd: HWND, msg: u32, lp: LPARAM) -> Option<LRESULT> {
+        match msg {
+            WM_MOUSEACTIVATE => return Some(LRESULT(MA_NOACTIVATE as isize)),
+            WM_SETCURSOR => unsafe {
+                let mut p = POINT::default();
+                let _ = GetCursorPos(&mut p);
+                let _ = ScreenToClient(hwnd, &mut p);
+                let hand = self.guide.at(hwnd, p.x as f32, p.y as f32).is_some();
+                SetCursor(LoadCursorW(None, if hand { IDC_HAND } else { IDC_ARROW }).ok());
+                return Some(LRESULT(1));
+            },
+            WM_LBUTTONUP => {
+                let (x, y) = xy(lp);
+                match self.guide.at(hwnd, x, y) {
+                    Some(crate::guide::Press::DoIt) => { self.end_guide(); self.dispatch("Do the rest for me".into(), false); }
+                    Some(crate::guide::Press::Stop) => { self.end_guide(); self.stop(); self.refresh(); }
+                    None => {}
+                }
+                return Some(LRESULT(0));
+            }
+            _ => None,
+        }
+    }
+
+    // ---------------------------------------------------------------- private details, and Undo
+
+    /// Enter, or the arrow: this one is saved or skipped, and the next one asked for.
+    pub(super) fn card_next(&mut self) {
+        let typed = self.ed.string();
+        self.ed.set("");
+        let Some(c) = &mut self.st.card else { return };
+        if !c.next(&typed) { let v = std::mem::take(&mut c.values); return self.card_done(Some(v)); }
+        self.refresh();
+    }
+    /// What was typed goes from here to the locked store. Nothing keeps it on the way.
+    pub(super) fn card_done(&mut self, values: Option<std::collections::HashMap<String, String>>) {
+        let Some(key) = self.st.card.as_ref().map(|c| c.key.clone()) else { return };
+        self.send(Command::Card { key, values: values.filter(|v| !v.is_empty()) });
+        self.card_gone();
+    }
+    pub(super) fn card_gone(&mut self) {
+        let Some(c) = self.st.card.take() else { return };
+        self.ed.set(&c.draft);
+        self.st.inline = false;
+        self.give_keys_back();
+        if self.nook_attached && !self.visiting { self.hide_pill(); }
+        self.refresh();
+    }
+    pub(super) fn take_back(&mut self) {
+        if self.st.undoable.is_empty() || self.st.working() { return; }
+        self.st.undoable.clear();
+        self.st.question = "Undo".into();
+        self.st.answer.clear();
+        self.st.outcome.clear();
+        self.st.quick = true;
+        self.st.status = "Putting it back".into();
+        let id = self.generation;
+        crate::util::spawn("undo", move || {
+            let r = crate::kit::shared(&|_| {}).map(|k| k.call(serde_json::json!({"do": "desk", "args": ["undo"]}), |_| {}, std::sync::Arc::new(|_| serde_json::json!({"ok": false}))).1.recv().unwrap_or_default());
+            let (ok, said) = match r { Ok(v) => (v["ok"] == true, v["said"].as_str().or(v["text"].as_str()).unwrap_or("").to_string()), Err(e) => (false, e) };
+            crate::app::post(crate::app::AppEvent::Undone(id, ok, if said.is_empty() { if ok { "It’s all back where it was." } else { "That couldn’t be put back." }.into() } else { said }));
+        });
+        self.present_pill();
+        self.refresh();
     }
 
     // ---------------------------------------------------------------- the windows beside the pill

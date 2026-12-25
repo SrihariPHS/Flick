@@ -89,7 +89,7 @@ fn best(spots: &[(f32, f32)], w: f32, h: f32, area: &Area, cost: impl Fn(&Area) 
 }
 
 /// Each number sits on a corner of its box, clear of the other boxes and numbers. A small thing isn't covered at all.
-pub fn place(boxes: &[Area], area: &Area, s: f32) -> Vec<Area> {
+pub fn place(boxes: &[Area], area: &Area, s: f32, pill: &Area) -> Vec<Area> {
     let mut out: Vec<Area> = vec![];
     let d = BADGE * s;
     for (i, b) in boxes.iter().enumerate() {
@@ -97,7 +97,9 @@ pub fn place(boxes: &[Area], area: &Area, s: f32) -> Vec<Area> {
         let spots = [(b.x + over - d, b.y + over - d), (b.right() - over, b.y + over - d), (b.x + over - d, b.bottom() - over), (b.right() - over, b.bottom() - over),
             (b.x - d - 4.0 * s, b.y + (b.h - d) / 2.0), (b.right() + 4.0 * s, b.y + (b.h - d) / 2.0), (b.x, b.y - d - 4.0 * s), (b.x, b.bottom() + 4.0 * s), (b.x + 7.0 * s, b.y + 7.0 * s)];
         let next = best(&spots, d, d, area, |r| {
-            out.iter().map(|o| r.grow(3.0 * s).shared(o) * 8.0).sum::<f32>() + boxes.iter().enumerate().map(|(n, o)| r.shared(o) * if n == i { 0.15 } else { 2.0 }).sum::<f32>()
+            // Touching the edge of a neighbour is fine. Lying on it is not.
+            out.iter().map(|o| r.grow(3.0 * s).shared(o) * 8.0).sum::<f32>() + r.shared(pill) * 20.0
+                + boxes.iter().enumerate().map(|(n, o)| if n == i { r.shared(o) * 0.15 } else { r.shared(&o.grow(-6.0 * s)) * 2.0 }).sum::<f32>()
         });
         out.push(next);
     }
@@ -109,10 +111,36 @@ pub fn card(notes: &[Note], id: u32, w: f32, h: f32, area: &Area, s: f32, pill: 
     let Some(n) = notes.iter().find(|n| n.id == id) else { return Area::default() };
     let (l, b, gap) = (n.label, n.area, 8.0 * s);
     let spots = [(l.x, l.bottom() + gap), (l.x, l.y - gap - h), (l.right() + gap, l.y), (l.x - gap - w, l.y), (l.right() - w, l.bottom() + gap), (l.right() - w, l.y - gap - h),
-        (b.right() + gap, l.y), (b.x - gap - w, l.y), (b.x, b.bottom() + gap), (b.x, b.y - gap - h), (l.right() + gap, l.bottom() + gap)];
+        (b.right() + gap, l.y), (b.x - gap - w, l.y), (b.x, b.bottom() + gap), (b.x, b.y - gap - h), (l.right() + gap, l.bottom() + gap),
+        (b.right() + gap, b.y + (b.h - h) / 2.0), (b.x - gap - w, b.y + (b.h - h) / 2.0), (b.right() + gap, b.bottom() - h), (b.x - gap - w, b.bottom() - h)];
     best(&spots, w, h, area, |r| {
-        r.shared(&b) * 2.0 + r.shared(pill) * 3.0 + if r.shared(&l) > 0.0 { 1e7 } else { 0.0 } + notes.iter().filter(|o| o.id != id && o.spot != Spot::Away).map(|o| r.shared(&o.label) * 14.0 + r.shared(&o.area)).sum::<f32>()
+        r.shared(&b) * 2.0 + r.shared(pill) * 20.0 + if r.shared(&l) > 0.0 { 1e7 } else { 0.0 } + notes.iter().filter(|o| o.id != id && o.spot != Spot::Away).map(|o| r.shared(&o.label) * 14.0 + r.shared(&o.area)).sum::<f32>()
     })
+}
+
+/// Where the card of a step goes: all on screen, off the thing itself and off the pill. Below it first, where a hand
+/// covers least, and beside an open menu, since the rest of the menu is below.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn beside(b: &Area, w: f32, h: f32, area: &Area, pill: &Area, menu: bool, s: f32) -> Area {
+    let slide = |v: f32, low: f32, high: f32| v.max(low).min(high.max(low));
+    let gap = 12.0 * s;
+    let (x, y) = (slide(b.x + b.w / 2.0 - (w / 2.0).min(60.0 * s), area.x, area.right() - w), slide(b.y + b.h / 2.0 - h / 2.0, area.y, area.bottom() - h));
+    let (below, above) = (Area::new(x, b.bottom() + gap, w, h), Area::new(x, b.y - gap - h, w, h));
+    let (right, left) = (Area::new(b.right() + gap, y, w, h), Area::new(b.x - gap - w, y, w, h));
+    let order = if menu { [right, left, below, above] } else { [below, above, right, left] };
+    let fits = |r: &&Area| r.x >= area.x - 1.0 && r.y >= area.y - 1.0 && r.right() <= area.right() + 1.0 && r.bottom() <= area.bottom() + 1.0;
+    if let Some(r) = order.iter().filter(fits).find(|r| r.shared(pill) == 0.0).or_else(|| order.iter().find(fits)) { return *r; }
+    // Something as big as the screen: a corner.
+    let corners = [(area.right() - w, area.bottom() - h), (area.x, area.bottom() - h), (area.right() - w, area.y), (area.x, area.y)].map(|(x, y)| Area::new(x, y, w, h));
+    *corners.iter().find(|r| r.shared(pill) == 0.0).unwrap_or(&corners[0])
+}
+/// “Click Insert: charts live here” is what to do, and why.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn told(text: &str) -> (String, String) {
+    match text.split_once(": ") {
+        Some((act, why)) if act.chars().count() <= 70 => { let why = why.trim(); let mut c = why.chars(); (act.into(), c.next().map(|f| f.to_uppercase().to_string()).unwrap_or_default() + c.as_str()) }
+        _ => (text.into(), String::new()),
+    }
 }
 
 // ------------------------------------------------------------------------------- words
@@ -512,7 +540,7 @@ mod tests {
     fn numbers_stay_on_screen_and_apart() {
         let area = Area::new(0.0, 0.0, 900.0, 560.0);
         for s in [1.0f32, 1.5] {
-            let at = place(&made(), &area, s);
+            let at = place(&made(), &area, s, &Area::default());
             assert!(at.iter().all(|r| inside(&area, r)));
             for i in 0..at.len() {
                 for j in 0..i {
@@ -520,13 +548,13 @@ mod tests {
                 }
             }
         }
-        assert!(inside(&area, &place(&[area], &area, 1.0)[0]), "even a note about the whole screen fits");
+        assert!(inside(&area, &place(&[area], &area, 1.0, &Area::default())[0]), "even a note about the whole screen fits");
     }
 
     #[test]
     fn an_open_note_leaves_its_number_in_reach() {
         let area = Area::new(0.0, 0.0, 900.0, 560.0);
-        let at = place(&made(), &area, 1.0);
+        let at = place(&made(), &area, 1.0, &Area::default());
         let notes: Vec<Note> = made().iter().zip(&at).enumerate().map(|(i, (a, l))| Note { id: i as u32 + 1, text: "x".into(), area: *a, label: *l, spot: Spot::At(*a), window: 0 }).collect();
         for n in &notes {
             let c = card(&notes, n.id, 280.0, 120.0, &area, 1.0, &Area::default());
@@ -602,4 +630,22 @@ mod tests {
         }
         assert_eq!(follow(&old, &scene(0.0, 0.0, 1.0, 99), size, &spots, Shift::default()), None, "a different page is not mistaken for it");
     }
+}
+
+#[test]
+fn a_step_says_what_to_do_beside_the_thing() {
+    let area = Area::new(10.0, 10.0, 1260.0, 700.0);
+    for pill in [Area::default(), Area::new(420.0, 20.0, 440.0, 90.0)] {
+        for x in [0.0, 300.0, 700.0, 1180.0] { for y in [0.0, 60.0, 350.0, 660.0] { for menu in [false, true] {
+            let b = Area::new(x, y, 90.0, 30.0);
+            let r = beside(&b, 300.0, 120.0, &area, &pill, menu, 1.0);
+            assert!(r.shared(&b) == 0.0 && r.shared(&pill) == 0.0, "{b:?} {r:?}");
+            assert!(r.x >= 9.0 && r.y >= 9.0 && r.right() <= 1271.0 && r.bottom() <= 711.0, "{r:?}");
+        } } }
+    }
+    // Its own screen is no place to hide it.
+    let whole = beside(&Area::new(0.0, 0.0, 1280.0, 720.0), 300.0, 120.0, &area, &Area::default(), false, 1.0);
+    assert!(whole.right() <= 1271.0);
+    assert_eq!(told("Click Insert: charts live here"), ("Click Insert".into(), "Charts live here".into()));
+    assert_eq!(told("Click Save"), ("Click Save".into(), String::new()));
 }

@@ -601,7 +601,7 @@ fn lines(s: &str) -> String { s.replace('⏎', "\n") }
 
 pub struct Uia {
     pub a: IUIAutomation,
-    cache: IUIAutomationCacheRequest,
+    pub cache: IUIAutomationCacheRequest,
     ids: std::cell::RefCell<Ids>,
 }
 
@@ -655,7 +655,7 @@ impl Uia {
         }
     }
 
-    fn node(&self, el: IUIAutomationElement) -> Option<Node> {
+    pub fn node(&self, el: IUIAutomationElement) -> Option<Node> {
         unsafe {
             let ct = el.CachedControlType().ok()?;
             let role = role(ct);
@@ -949,6 +949,20 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
         turn::take(j.desk, seen, front, || j.over(), || { let _ = j.done.send(Input::Waiting); })?;
     }
     match j.native.as_str() {
+        // For a guide, which waits while they do the step themselves. It looks and never brings anything forward.
+        "for_guide_read" => {
+            let w = find(app).ok_or("closed")?;
+            let v = uia.view(&w, "", 450).map_err(|e| e.to_string())?;
+            let text = v.text.clone();
+            views.insert(w.hwnd.0 as isize, v);
+            Ok(ok(text))
+        }
+        "for_guide_where" => {
+            let e = views.values().find_map(|v| element(v, &j.args["on"], false)).ok_or("gone")?;
+            let r = unsafe { e.el.CurrentBoundingRectangle() }.map_err(|e| e.to_string())?;
+            if r.right - r.left < 2 || r.bottom - r.top < 2 || unsafe { e.el.CurrentIsOffscreen() }.is_ok_and(|o| o.as_bool()) { return Err("out of sight".into()); }
+            Ok(json!({"success": true, "box": [r.left, r.top, r.right - r.left, r.bottom - r.top], "contentItems": []}))
+        }
         "mark" => mark(views, app, &j.args, background),
         "apps" => Ok(ok(apps_text())),
         "state" => {

@@ -102,6 +102,16 @@ impl Kept {
         }
         text
     }
+    /// Where the saved values are in these words.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn places(&self, text: &str) -> Vec<(usize, usize)> {
+        let mut out = vec![];
+        for (_, r) in &self.shapes {
+            let mut at = 0;
+            while let Some(m) = r.captures_at(text, at).and_then(|c| c.get(1)).filter(|m| !m.is_empty()) { out.push((m.start(), m.end())); at = m.end(); }
+        }
+        out
+    }
     /// Puts saved values where the model wrote their names, or says which one there isn't.
     pub fn fill(&self, text: &str) -> Result<String, String> {
         let mut missing = None;
@@ -258,6 +268,8 @@ impl Kit {
         if is_ready.recv_timeout(std::time::Duration::from_secs(20)).is_err() { kit.end(); return Err(std::io::Error::other("it did not start")); }
         Ok(kit)
     }
+    #[cfg(windows)]
+    pub fn child(&self) -> Option<&Child> { self.child.as_ref() }
     pub fn alive(&self) -> bool { self.alive.load(Ordering::Acquire) }
     /// Starts one thing. Exactly one answer follows on the receiver.
     pub fn call(&self, mut q: Value, tell: impl Fn(String) + Send + 'static, asks: Asks) -> (u64, Receiver<Value>) {
@@ -302,6 +314,7 @@ pub mod tests {
         for (from, to) in [("call 0412345678 now", "call {me.phone} now"), ("0412 345 678, 0412-345-678", "{me.phone}, {me.phone}"), ("+61 412 345 678", "{me.phone}"), ("90412345678901", "90412345678901"),
             ("12 elm st. and rosa@lind.example", "{me.address} and {me.email}"), ("112 Elm Street", "112 Elm Street"), ("12 Elm Street, Newtown NSW 2042", "{me.address}"), ("12 Elm Straight", "12 Elm Straight")] {
             assert_eq!(k.mask(from), to);
+            assert_eq!(k.places(from).is_empty(), !to.contains("{me."));
         }
         let mut v = json!({"id": 4, "result": {"contentItems": [{"type": "inputText", "text": "e3 Edit \"Phone\" = \"0412 345 678\""}, {"type": "inputImage", "imageUrl": "data:image/png;base64,AAAA"}]}});
         clean(&mut v, &k);

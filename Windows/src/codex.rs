@@ -59,7 +59,7 @@ pub fn find() -> Option<PathBuf> {
 }
 
 /// Ties a child to Flick: when Flick ends, for any reason, so does the child.
-fn bind(child: &std::process::Child) {
+pub fn bind(child: &std::process::Child) {
     use std::os::windows::io::AsRawHandle;
     unsafe {
         let Ok(job) = CreateJobObjectW(None, None) else { return };

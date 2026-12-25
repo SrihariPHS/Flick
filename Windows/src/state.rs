@@ -23,6 +23,30 @@ pub struct Access {
     pub lines: Vec<String>,
 }
 
+/// The private card. One detail at a time, in the row where you type.
+#[derive(Clone, Debug, Default)]
+pub struct Card {
+    pub key: String,
+    pub names: Vec<String>,
+    pub values: std::collections::HashMap<String, String>,
+    pub at: usize,
+    /// What you were writing before it asked.
+    pub draft: String,
+}
+impl Card {
+    pub fn title(&self) -> String {
+        let name = self.names.get(self.at).map(String::as_str).unwrap_or("detail");
+        if self.names.len() > 1 { format!("Your {name} · {} of {}", self.at + 1, self.names.len()) } else { format!("Your {name}") }
+    }
+    /// Takes what was typed, or skips it when there is nothing. True while there is another to ask for.
+    pub fn next(&mut self, typed: &str) -> bool {
+        if let Some(n) = self.names.get(self.at).filter(|_| !typed.trim().is_empty()) { self.values.insert(n.clone(), typed.trim().into()); }
+        self.at += 1;
+        self.at < self.names.len()
+    }
+}
+
+
 #[derive(Clone, Debug, Default)]
 pub struct State {
     pub draft: String,
@@ -69,6 +93,17 @@ pub struct State {
     pub background: bool,
     pub private: bool,
 
+    /// A private detail it asks for, one after another. The words go from here to the store and never to a model.
+    pub card: Option<Card>,
+    /// What Undo would take back.
+    pub undoable: String,
+    /// It has numbered notes on the screen.
+    pub marked: bool,
+    /// Seeing how you do something.
+    pub learning: bool,
+    /// The step you are being shown, to bring back when this Flick does.
+    pub guide: Option<Value>,
+
     pub access: Option<Access>,
     pub checkpoint: String,
     /// Work a spent allowance stopped. It outlives the attempts that fail after it.
@@ -106,10 +141,10 @@ impl State {
     }
     /// Something is going on, so typing opens a row beneath it instead of being the pill itself.
     pub fn underway(&self) -> bool {
-        self.working() || self.call || self.paused || self.access.is_some()
+        self.working() || self.call || self.paused || self.access.is_some() || self.card.is_some()
     }
     pub fn typing(&self) -> bool {
-        self.access.is_none() && (!self.underway() || self.inline)
+        self.access.is_none() && (!self.underway() || self.inline || self.card.is_some())
     }
     /// The words worth showing. While a task runs, its steps stay out of the way.
     pub fn words(&self) -> &str {
@@ -121,16 +156,26 @@ impl State {
             &self.answer
         }
     }
+    /// What it just did can be taken back.
+    pub fn undoes(&self) -> bool {
+        !self.undoable.is_empty() && !self.working() && !self.paused && self.access.is_none()
+    }
     pub fn needs_help(&self) -> bool {
         self.failed || ["blocked", "retry", "error", "partial"].contains(&self.outcome.as_str())
     }
     /// A one-line result such as "Opened Notepad." can sit where you type, if it fits there.
     pub fn may_be_brief(&self) -> bool {
-        !self.underway() && !self.needs_help() && self.outcome != "ask" && !self.words().is_empty() && !self.words().trim().contains('\n')
+        !self.underway() && !self.learning && !self.needs_help() && self.outcome != "ask" && !self.words().is_empty() && !self.words().trim().contains('\n')
     }
     pub fn pill_title(&self) -> String {
         if self.access.is_some() {
             return "Needs approval".into();
+        }
+        if let Some(c) = &self.card {
+            return c.title();
+        }
+        if self.learning && !self.working() {
+            return "Watching you".into();
         }
         if self.paused {
             return if self.spent() { "Paused · usage limit" } else { "Paused" }.into();
@@ -182,6 +227,12 @@ impl State {
         }
         if let Some(a) = &self.access {
             return if a.unasked { "You didn’t ask for this step".into() } else { String::new() };
+        }
+        if self.card.is_some() {
+            return "Encrypted on this PC. The AI never sees it.".into();
+        }
+        if self.learning && !self.working() {
+            return "Do it once, then press Done".into();
         }
         if self.paused || self.working() {
             return String::new();

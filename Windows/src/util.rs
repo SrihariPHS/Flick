@@ -22,7 +22,7 @@ pub fn from_wide(v: &[u16]) -> String {
     String::from_utf16_lossy(&v[..end])
 }
 
-pub use crate::text::{base64, clip, now};
+pub use crate::text::{base64, clip, now, unbase64};
 
 pub fn known(id: &windows::core::GUID) -> PathBuf {
     unsafe {

@@ -77,11 +77,13 @@ fn clock(secs: f64) -> String {
 
 /// "Opened Notepad." fits where you type, so it needs no box of its own.
 pub fn brief(p: &Painter, st: &State) -> bool {
-    st.may_be_brief() && p.measure(st.words().trim(), text_font(), TEXT, DWRITE_FONT_WEIGHT_MEDIUM) <= (WIDTH - 152.0) * p.s
+    st.may_be_brief() && p.measure(st.words().trim(), text_font(), TEXT, DWRITE_FONT_WEIGHT_MEDIUM) <= (WIDTH - 152.0 - if st.undoes() { 66.0 } else { 0.0 } - if st.marked { 104.0 } else { 0.0 }) * p.s
 }
 
 fn placeholder(st: &State) -> &'static str {
-    if st.background_next {
+    if st.card.is_some() {
+        "Type it here, or Enter to skip"
+    } else if st.background_next {
         "Name the app and task…"
     } else if st.working() {
         "Add to this task…"
@@ -108,7 +110,11 @@ pub fn own(th: &Theme, hue: usize) -> Theme {
 /// What a Flick is doing, as one mark. Returns where the working dots go.
 fn status(p: &Painter, st: &State, th: &Theme, ix: f32, cy: f32, quiet: Rgba, open: bool) -> Option<(f32, f32)> {
     let s = p.s;
-    if st.access.is_some() {
+    if st.card.is_some() {
+        p.glyph('\u{E72E}', 17.0, rect(ix - 14.0 * s, cy - 14.0 * s, 28.0 * s, 28.0 * s), th.signal);
+    } else if st.learning && !st.working() {
+        p.glyph('\u{E7B3}', 17.0, rect(ix - 14.0 * s, cy - 14.0 * s, 28.0 * s, 28.0 * s), th.signal);
+    } else if st.access.is_some() {
         icons::hand(p, ix, cy, if open { th.signal } else { th.warning });
     } else if st.working() {
         return Some((ix, cy));
@@ -206,10 +212,17 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
         }
         hits.push(Hit { act, r, name: String::new(), tip: tip.into(), enabled });
     };
+    let word = |hits: &mut Vec<Hit>, r: D2D_RECT_F, act: Act| {
+        let (label, tip) = match act { Act::Shown => ("Done", "That’s how it’s done"), Act::UndoIt => ("Undo", st.undoable.as_str()), _ => ("Clear notes", "Take the numbered notes off the screen") };
+        let main = act == Act::Shown;
+        key(hits, r, act, tip, true, Some(if main { th.accent } else { th.text.alpha(0.11) }), if main { th.on_accent } else { th.text }, &|_, _, c| {
+            p.text(label, text_font(), 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, r, c, Align::Center);
+        });
+    };
     let icon = |g: char, size: f32| move |cx: f32, cy: f32, ink: Rgba| p.glyph(g, size, rect(cx - 16.0 * s, cy - 16.0 * s, 32.0 * s, 32.0 * s), ink);
 
     // ---------------------------------------------------------------- what Flick is doing
-    let header = st.underway() || reads;
+    let header = st.underway() || reads || st.learning;
     if header {
         let row = ROW * s;
         let cy = y + row / 2.0;
@@ -220,16 +233,25 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
 
         // The controls keep to the right edge, so the words never move them.
         let mut keys: Vec<(Act, f32)> = vec![];
-        if st.underway() && st.access.is_none() {
+        if st.underway() && st.access.is_none() && st.card.is_none() {
             keys.push((Act::TypeMessage, 32.0));
         }
         if reads {
             keys.push((Act::Fold, 32.0));
         }
+        if st.learning && !st.working() {
+            keys.push((Act::Shown, 58.0));
+        }
+        if st.undoes() {
+            keys.push((Act::UndoIt, 62.0));
+        }
+        if st.marked && !st.working() && st.access.is_none() {
+            keys.push((Act::ClearNotes, 100.0));
+        }
         if st.paused {
             keys.extend([(Act::Resume, 32.0), (Act::Discard, 32.0)]);
         }
-        if st.busy {
+        if st.busy && st.card.is_none() {
             keys.push((Act::MoveBehind, 32.0));
             keys.push((Act::Pause, 32.0));
         }
@@ -246,6 +268,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
             let r = rect(x, cy - 16.0 * s, kw * s, 32.0 * s);
             match act {
                 Act::Fold => key(hits, r, act, if st.folded { "Show reply" } else { "Hide reply" }, true, None, th.text, &icon(if st.folded { G_DOWN_CHEVRON } else { G_UP_CHEVRON }, 12.0)),
+                Act::Shown | Act::UndoIt | Act::ClearNotes => word(hits, r, act),
                 Act::Resume => key(hits, r, act, "Resume", st.ready, None, th.text, &|cx, cy, c| icons::play(p, cx, cy, c)),
                 Act::Discard => key(hits, r, act, "Discard this task", true, None, th.text, &|cx, cy, c| icons::stop(p, cx, cy, 10.0, c)),
                 Act::TypeMessage => key(hits, r, act, "Type to Flick", true, None, if st.inline { th.signal } else { th.text }, &icon('\u{E765}', 16.0)),
@@ -305,6 +328,12 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
             hits.push(Hit { act: Act::Body, r: rect(ox, y, w, h + 2.0 * s), name: String::new(), tip: if h < Painter::text_size(&t).1 { a.message.clone() } else { String::new() }, enabled: true });
             y += h + 14.0 * s;
         }
+        // The files it is about, by name.
+        for line in a.lines.iter().take(6) {
+            let r = rect(ox + 16.0 * s, y - 6.0 * s, inner, 18.0 * s);
+            p.text(line, text_font(), 13.0, DWRITE_FONT_WEIGHT_NORMAL, r, quiet, Align::Left);
+            y += 19.0 * s;
+        }
         let always = (a.scope.is_some() || a.lasting) && !st.private;
         let allow = if always { "Always allow" } else { "Allow" };
         let bold = DWRITE_FONT_WEIGHT_SEMI_BOLD;
@@ -347,7 +376,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
             p.line(ox + 14.0 * s, y, ox + w - 14.0 * s, y, th.stroke, s);
         }
         y = extras(p, l, ox, y, hits, quiet, &key);
-        y = typing(p, l, ox, y, hits, field, quiet, brief, &key);
+        y = typing(p, l, ox, y, hits, field, quiet, brief, !header, &key, &word);
     }
 
     // The grip along the top edge moves the pill. Double-click puts it back.
@@ -356,6 +385,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
     (w, y - oy)
 }
 
+type Word<'k> = dyn Fn(&mut Vec<Hit>, D2D_RECT_F, Act) + 'k;
 type Key<'k> = dyn Fn(&mut Vec<Hit>, D2D_RECT_F, Act, &str, bool, Option<Rgba>, Rgba, &dyn Fn(f32, f32, Rgba)) + 'k;
 
 fn clipped(p: &Painter, r: D2D_RECT_F, draw: impl FnOnce()) {
@@ -429,7 +459,7 @@ fn extras(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, quiet: Rg
 }
 
 #[allow(clippy::too_many_arguments)]
-fn typing(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, field: &mut Field, quiet: Rgba, brief: bool, key: &Key) -> f32 {
+fn typing(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, field: &mut Field, quiet: Rgba, brief: bool, alone: bool, key: &Key, word: &Word) -> f32 {
     let s = p.s;
     let st = l.st;
     let th = l.th;
@@ -441,7 +471,10 @@ fn typing(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, field: &m
     let fx = ox + 48.0 * s;
     let close_x = ox + w - 40.0 * s;
     let send_x = close_x - 36.0 * s;
-    let fw = send_x - 8.0 * s - fx;
+    let mut fw = send_x - 8.0 * s - fx;
+    // “Sorted 12 files.” has its Undo beside it.
+    let beside: Vec<(Act, f32)> = [(confirming && alone && st.undoes(), Act::UndoIt, 62.0), (alone && st.marked && text.is_empty(), Act::ClearNotes, 100.0)].into_iter().filter(|b| b.0).map(|b| (b.1, b.2)).collect();
+    for b in &beside { fw -= (b.1 + 4.0) * s; }
     let lay = p.layout(if text.is_empty() { " " } else { &text }, text_font(), TEXT, DWRITE_FONT_WEIGHT_NORMAL, fw, 0, false);
     let content_h = lay.as_ref().map_or(line, |t| Painter::text_size(t).1).max(line);
     let fh = content_h.min(line * 6.0);
@@ -505,6 +538,17 @@ fn typing(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, field: &m
     }
     field.layout = lay;
 
+    let mut bx = fx + fw + 8.0 * s;
+    for (act, bw) in beside {
+        word(hits, rect(bx, ky, bw * s, 32.0 * s), act);
+        bx += (bw + 4.0) * s;
+    }
+    if st.card.is_some() {
+        let some = !text.trim().is_empty();
+        key(hits, at(send_x), Act::Send, if some { "Save · Enter" } else { "Skip · Enter" }, true, Some(if some { th.accent } else { th.text.alpha(0.11) }), if some { th.on_accent } else { th.text }, &|cx, cy, c| if some { icons::arrow_up(p, cx, cy, c) } else { p.glyph('\u{E76C}', 12.0, at(send_x), c); let _ = (cx, cy); });
+        key(hits, at(close_x), Act::Close, "Don’t give any", true, None, th.text, &|_, _, c| { p.glyph(G_CLOSE, 12.0, at(close_x), c); });
+        return y + row_h;
+    }
     let sendable = !text.trim().is_empty() || !st.attachment.is_empty();
     if sendable || st.underway() {
         key(hits, at(send_x), Act::Send, if st.working() { "Add to this task · Enter" } else { "Send · Enter" }, sendable && !st.pending, Some(th.accent), th.on_accent, &|cx, cy, c| icons::arrow_up(p, cx, cy, c));

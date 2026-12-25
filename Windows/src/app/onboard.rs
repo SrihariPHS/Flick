@@ -172,6 +172,7 @@ impl App {
     }
 
     pub(super) fn signed_in(&mut self) {
+        if std::env::var_os("FLICK_FAKE_AGENT").is_none() { crate::helper::ahead(); }
         let fresh = std::mem::take(&mut self.first_run.signed_out);
         self.first_run.asked = false;
         self.first_run.page = None;

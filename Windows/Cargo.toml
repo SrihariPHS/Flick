@@ -33,6 +33,7 @@ features = [
   "Win32_Devices_FunctionDiscovery", "Win32_System_WindowsProgramming", "Win32_Globalization",
   "Win32_System_WinRT", "Win32_System_WinRT_Composition", "UI_Composition", "UI_Composition_Desktop", "Foundation", "Foundation_Numerics",
   "System", "Graphics", "Graphics_DirectX", "UI", "Win32_UI_Input_Pointer", "Win32_System_Power", "Win32_UI_TextServices", "Media_SpeechRecognition", "Win32_Media_Audio_Endpoints", "Win32_Storage_EnhancedStorage", "Foundation_Collections", "Globalization", "Media",
+  "Media_Ocr", "Graphics_Imaging", "Storage_Streams",
 ]
 
 [target.'cfg(windows)'.dependencies.windows-core]

@@ -48,7 +48,13 @@ mod gfx;
 #[cfg(windows)]
 mod icons;
 #[cfg(windows)]
+mod guide;
+#[cfg(windows)]
 mod helper;
+#[cfg(windows)]
+mod picture;
+#[cfg(windows)]
+mod watch;
 #[cfg(windows)]
 mod install;
 #[cfg(windows)]
@@ -109,6 +115,9 @@ fn main() {
     if has("--fake-codex") {
         fake::serve(std::io::BufReader::new(std::io::stdin()), std::io::stdout(), std::env::var_os("FLICK_FAKE_SIGNED_OUT").is_some());
         return;
+    }
+    if let Some(at) = std::env::args().position(|a| a == "--picture") {
+        std::process::exit(picture::serve(&std::env::args().skip(at + 1).collect::<Vec<_>>()));
     }
     if has("--local-speech-check") { std::process::exit(if offline::probe(){0}else{2}); }
     if has("--voice-pack-check") {
