@@ -12,6 +12,7 @@
 //! * "yeah ben": treats the words as meant for someone else.
 //! * "notes fixture": reads the app in front, numbers what it finds, then says more in note 1 when asked to.
 //! * "no sound fixture": asks Windows what is wrong, then answers from it.
+//! * "tidy fixture", "paper fixture", "private fixture", "guide fixture", "show you fixture": Flick's own abilities, for ci/skills.ps1.
 //! * anything else: a plain text answer with no tools.
 //!
 //! Started with `Flick.exe --fake-codex`, or in-process by the tests.
@@ -342,6 +343,50 @@ impl<W: Write> Fake<W> {
             }
             let _ = std::fs::write(std::env::temp_dir().join("flick-typing.log"), heard);
             return self.say(thread, turn, json!({"result": if whole == rounds.len() { "done" } else { "blocked" }, "reply": format!("{whole} of {} came out whole.", rounds.len()), "quote": "", "goal": "type"}));
+        }
+        // A saved detail must never get this far, whichever way it comes.
+        let mut leaks = usize::from(text.contains("0412 555 019"));
+        let own = |f: &mut Self, leaks: &mut usize, native: &str, args: Value| {
+            let r = f.tool(thread, turn, native, args);
+            *leaks += r.as_ref().map_or(0, |r| usize::from(r.1.contains("0412 555 019")));
+            r
+        };
+        if request.contains("tidy fixture") {
+            let folder = std::env::var("FLICK_HOME_FOLDER").unwrap_or_default() + "\\Documents\\Pile";
+            let Some((ok, said)) = own(self, &mut leaks, "use", json!({"name": "files.sort", "args": {"folder": folder, "by": "kind"}})) else { return interrupted(self) };
+            return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": said, "quote": "", "goal": "tidy"}));
+        }
+        if request.contains("paper fixture") {
+            let paper = std::env::var("FLICK_HOME_FOLDER").unwrap_or_default() + "\\Documents\\letter.png";
+            let Some((ok, said)) = own(self, &mut leaks, "use", json!({"name": "papers.read", "args": {"paths": [paper]}})) else { return interrupted(self) };
+            return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": said, "quote": "", "goal": "read"}));
+        }
+        if request.contains("private fixture") {
+            let Some((ok, said)) = own(self, &mut leaks, "use", json!({"name": "me.ask", "args": {"names": ["phone", "postcode"]}})) else { return interrupted(self) };
+            let mut heard = format!("ask ok={ok}: {said}\n");
+            let fill = json!({"app": "Flick Form", "steps": [{"set": "Phone", "value": "{me.phone}"}]});
+            let Some((ok, said)) = own(self, &mut leaks, "act", fill) else { return interrupted(self) };
+            heard += &format!("fill ok={ok}: {said}\n");
+            let Some((_, seen)) = own(self, &mut leaks, "state", json!({"app": "Flick Form"})) else { return interrupted(self) };
+            let named = seen.contains("{me.phone}");
+            let _ = std::fs::write(std::env::temp_dir().join("flick-private.log"), format!("leaks={leaks} named={named}\n{heard}{seen}"));
+            return self.say(thread, turn, json!({"result": if ok && leaks == 0 && named { "done" } else { "blocked" }, "reply": format!("Filled in. leaks={leaks} named={named}"), "quote": "", "goal": "fill"}));
+        }
+        if request.contains("guide fixture") {
+            let Some(_) = own(self, &mut leaks, "state", json!({"app": "Flick Form"})) else { return interrupted(self) };
+            let steps = json!([{"on": "Next", "text": "Click Next: the rest of the form is behind it"}, {"on": "Finish", "text": "Click Finish: this hands it in"}]);
+            let Some((ok, said)) = own(self, &mut leaks, "guide", json!({"app": "Flick Form", "steps": steps})) else { return interrupted(self) };
+            let _ = std::fs::write(std::env::temp_dir().join("flick-guide.log"), &said);
+            return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": if ok { "That’s it, the form is in.".to_string() } else { said }, "quote": "", "goal": "show how"}));
+        }
+        if request.contains("show you fixture") {
+            let Some((ok, said)) = own(self, &mut leaks, "use", json!({"name": "taught.watch", "args": {}})) else { return interrupted(self) };
+            return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": said, "quote": "", "goal": "learn"}));
+        }
+        if request.contains("that’s how i do it") {
+            let _ = std::fs::write(std::env::temp_dir().join("flick-shown.log"), text);
+            let Some((ok, said)) = own(self, &mut leaks, "use", json!({"name": "taught.save", "args": {"name": "hand in the form", "request": "In Flick Form press Next, then Finish"}})) else { return interrupted(self) };
+            return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": said, "quote": "", "goal": "learn"}));
         }
         if request.contains("saving fixture") {
             let path = std::env::temp_dir().join("flick saved here").join("plum.txt");

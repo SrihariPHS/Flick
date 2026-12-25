@@ -81,7 +81,7 @@ jobs:
       fail-fast: false
       matrix:
         arch: [x64, arm64]
-        what: [a new PC, everyday use, calls and leaving]
+        what: [a new PC, everyday use, calls and leaving, files and lessons]
     runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-latest' }}
     defaults:
       run:
@@ -105,6 +105,10 @@ jobs:
         if: matrix.what == 'calls and leaving'
         timeout-minutes: 20
         run: ./ci/calls.ps1 -Exe "Flick-Windows-${{ matrix.arch }}.exe" -Out shots
+      - name: Files, private details, showing and learning
+        if: matrix.what == 'files and lessons'
+        timeout-minutes: 15
+        run: ./ci/skills.ps1 -Exe "Flick-Windows-${{ matrix.arch }}.exe" -Out shots
       - name: Opened and quit, over and over
         if: ${{ !cancelled() && matrix.what == 'a new PC' }}
         timeout-minutes: 6
@@ -113,6 +117,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.what == 'a new PC' && 'new-pc' || matrix.what == 'everyday use' && 'shots' || 'calls' }}-${{ matrix.arch }}
+          name: ${{ matrix.what == 'a new PC' && 'new-pc' || matrix.what == 'everyday use' && 'shots' || matrix.what == 'files and lessons' && 'skills' || 'calls' }}-${{ matrix.arch }}
           path: Windows/shots
           if-no-files-found: warn
