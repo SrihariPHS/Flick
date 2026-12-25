@@ -69,12 +69,12 @@ NO=dict(verdict='no',note='Set Page to two.',tell='It is still on page one.')
 UNSURE=dict(verdict='uncertain',evidence='',remaining='The train times.',method='')
 
 class Requests(unittest.TestCase):
-    def ask(self,text,lane,verdict=UNSURE,voice=False,controls=CONTROLS,keep=()):
+    def ask(self,text,lane,verdict=UNSURE,voice=False,controls=CONTROLS,keep=(),also={}):
         full=dict.fromkeys(agent.TURN['properties'],'');full.update(route='computer',placement='none',basis='none',risk='uncertain',result='partial',reply='Moved over.')
         with tempfile.TemporaryDirectory() as tmp:
             work=Path(tmp);self.turns=[];self.seen=[]
             for name in (p.name for p in ROOT.glob('*.py')):shutil.copy(ROOT/name,work/name)
-            for name,body in {'cu':controls,'Foreground':'print("1/2")','codex':PROVIDER}.items():
+            for name,body in {'cu':controls,'Foreground':'print("1/2")','codex':PROVIDER,**also}.items():
                 path=work/name;path.write_text('#!'+sys.executable+'\n'+body);path.chmod(0o700)
             (work/'turns').touch()
             (work/'script').write_text(json.dumps(dict(lane=lane,verdict=verdict,full=full,keep=keep)))
@@ -189,6 +189,20 @@ class Requests(unittest.TestCase):
         self.assertEqual([agent.comes_back(dict(primary=w(960),secondary=w(9e5,73)),NOW),agent.comes_back(dict(primary=w(960),secondary=w(2*86400+75000)),NOW),agent.comes_back(dict(primary=w(960,9)),NOW),agent.comes_back(None,NOW)],['at 12:41 am','on Sunday at 9:15 pm','',''])
         end=self.ask('go through every page',[dict(error='Something else broke.')])
         self.assertTrue(end['failed']);self.assertNotIn('limit',end);self.assertEqual(end['done'],'Something else broke.')
+    SIGNED_IN={'claude':'import json,sys;print(json.dumps(dict(loggedIn=sys.argv[1:]==["auth","status"])))'}
+    def test_an_ai_that_works_is_offered_when_the_chosen_one_cant_go_on(self):
+        for fault,unusable in (('Your workspace is out of credits. Add credits to continue.',False),('The model `gpt-6-luna` does not exist or you do not have access to it.',True),("The 'gpt-6-luna' model is not supported when using Codex with a ChatGPT account.",True)):
+            end=self.ask('go through every page',[dict(error=fault)],also=self.SIGNED_IN)
+            self.assertEqual((end.get('offer'),bool(end.get('unusable')),end['limit']),('Claude',unusable,True));self.assertIn('press Use Claude',end['done']);self.assertIn('I saved this request',end['done']);self.assertNotIn('gpt',end['done'])
+            # One that isn't signed in works no better, so it isn't offered.
+            end=self.ask('go through every page',[dict(error=fault)],also={'claude':'print("{\\"loggedIn\\": false}")'})
+            self.assertFalse(end.get('offer'));self.assertNotIn('Use Claude',end['done'])
+    def test_controls_that_die_or_never_start_are_said_plainly(self):
+        end=self.ask('turn the page',[dict(do=[('click','e1',''),('look','','')])],controls=CONTROLS.replace("if name=='act':presses+=1","if name=='act':sys.exit(1)"))
+        self.assertIn('stopped, so this may be only partly done',end.get('error') or end.get('done'))
+        for gone in ('import sys;sys.exit(1)',):
+            end=self.ask('turn the page',[dict(do=[('done','','Turned it.')])],controls=gone)
+            self.assertEqual(end['outcome'],'blocked');self.assertIn('can’t use the apps on this Mac',end['done']);self.assertIn('Nothing was done',end['done'])
     def test_talk_meant_for_someone_else_ends_quietly(self):
         end=self.ask('yeah ben',[dict(do=[('skip','','')])],voice=True)
         self.assertEqual((end['outcome'],end['done']),('ignored',''))

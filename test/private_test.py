@@ -65,7 +65,7 @@ class Out(Home):
         import re
         for name in ('bridge.py','claude_lane.py','agent.py','ink.py'):
             code=(ROOT/name).read_text()
-            for m in re.finditer(r'subprocess\.(?:run|Popen)\((?!\[\'sips\'|\[engine)',code):
+            for m in re.finditer(r'subprocess\.(?:run|Popen)\((?!\[\'sips\'|\[engine|\[\'claude\',\'auth\',\'status\'\],stdin=subprocess\.DEVNULL)',code):
                 near=code[m.start():m.start()+900];self.assertRegex(near,r'person\.(?:Gate|outgoing)\(',name+': '+near[:90])
         self.assertRegex((ROOT/'foreground.py').read_text(),r'def output\(msg\):print\(json\.dumps\(person_out\(msg\)\)')
     @unittest.skipUnless(sys.platform=='darwin' and __import__('hands').path(),'needs the Hands helper')

@@ -79,6 +79,22 @@ LEAN={'agents.enabled':False,'features.sleep_tool':False,'tools.experimental_req
 RESEARCH=dict(LEAN,web_search='live')
 OTHERS='AGENTS.md text was written for other tools, so ignore it. '
 LIMIT=re.compile(r"(?i)out of credits|usage limit|(?:hit|reached) your (?:[\w-]+ )?limit|(?<!rate )(?<!rate-)limit reached|insufficient (?:quota|credits?|balance)|quota (?:exceeded|reached)|exceeded your .{0,20}quota|credit balance")
+# The chosen model can't be used at all with this account, which no waiting changes.
+UNUSABLE=re.compile(r"(?i)\bmodel\b[^.\n]{0,90}(?:not (?:supported|found|available|exist)|does ?n[o'’]?t (?:exist|support)|unavailable|unsupported|not have access)|(?:unsupported|unknown|invalid|selected) model\b|model_not_found|deactivated_workspace|(?:account|workspace|organi[sz]ation) (?:has been |is )?(?:deactivated|disabled|suspended)")
+UNSIGNED=re.compile(r"(?i)invalid api key|please run /login|not logged in|oauth (?:token|session) (?:has )?expired")
+# Said when the part that reads and presses things in apps can't be started or has died.
+NO_HANDS='Flick can’t use the apps on this Mac right now, because the part of it that does that isn’t working. Nothing was done. Quit Flick and open it again. If that doesn’t help, update it in Settings → About.'
+HANDS_STOPPED='The part of Flick that uses your apps stopped, so this may be only partly done. Look at what’s on screen, then ask again. Flick starts it afresh.'
+def works_too(claude):
+    """The other AI, when it is on this Mac and signed in: what to carry on with when the chosen one can't be used."""
+    if claude:
+        if not (os.environ.get('FLICK_CODEX') or shutil.which('codex')):return ''
+        return 'ChatGPT' if os.path.isfile(os.path.join(os.environ.get('CODEX_HOME') or os.path.expanduser('~/.codex'),'auth.json')) else ''
+    if not shutil.which('claude'):return ''
+    try:
+        got=subprocess.run(['claude','auth','status'],stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=6).stdout
+        return 'Claude' if json.loads(got).get('loggedIn') is True else ''
+    except (OSError,ValueError,AttributeError,subprocess.SubprocessError):return ''
 PATIENCE=float(os.environ.get('FLICK_PATIENCE') or 45) # seconds without a word from the AI service
 TRACE=os.environ.get('FLICK_TRACE') # a file for the exam to see what was asked and answered. Off unless a developer sets it
 def traced(kind,who,what):
@@ -155,6 +171,7 @@ def run():
             state['request']=request.get('utterance',request['text'])[:800]
             state['focus']=request.get('focus','')
         if result.get('outcome') in ('verified','observed') and (request.get('kitCalls') or request.get('how')):recent.update(calls=request.get('kitCalls',[])[-6:],how=request.get('how',[])[-24:])
+        if not desktop and result.get('outcome') in ('partial','blocked','retry','reported','verified','observed'):result=dict(outcome='blocked',done=NO_HANDS)
         result['done']=person.spoken(result.get('done',''))
         emit(**result,activity=state,decision=intent,usage=dict(spent))
         if os.path.exists(trace):os.unlink(trace)
@@ -163,6 +180,10 @@ def run():
         error=error or {}
         reason=error.get('message') or 'Request interrupted.'
         if TRACE:traced('stopped','service',reason)
+        if UNUSABLE.search(reason) or (using_claude or sonnet) and UNSIGNED.search(reason):
+            now='Claude' if using_claude or sonnet else 'ChatGPT';other=works_too(now=='Claude')
+            why=now+' isn’t signed in on this Mac.' if UNSIGNED.search(reason) else 'The AI model Flick is set to can’t be used with your '+now+' account.'
+            return emit(failed=True,limit=True,unusable=True,offer=other,done=why+' I saved this request. '+(f'To carry on right away, press Use {other} or say “use {other}”.' if other else 'Choose another one in Settings, then press Play.'))
         if not LIMIT.search(reason) and 'usagelimit' not in str(error.get('codexErrorInfo')).casefold():return emit(failed=True,done=reason)
         if using_claude or sonnet:return used_up(None)
         # Codex knows when there is more. If it doesn't say soon, that part is left out.
@@ -173,9 +194,9 @@ def run():
     def used_up(limits):
         nonlocal waiting_for_limits
         waiting_for_limits=False
-        when=agent.comes_back(limits,time.time())
-        emit(failed=True,limit=True,done='The AI allowance on this account is used up for now. '+(f'It comes back {when}. ' if when else '')+'I saved this request, so press Play or say “resume” '+('then' if when else 'when there is more')+'.'
-             +('' if using_claude or sonnet or not shutil.which('claude') else ' To carry on right away, choose Claude in Flick’s settings.'))
+        when=agent.comes_back(limits,time.time());other=works_too(bool(using_claude or sonnet))
+        emit(failed=True,limit=True,offer=other,done='The AI allowance on this account is used up for now. '+(f'It comes back {when}. ' if when else '')+'I saved this request, so press Play or say “resume” '+('then' if when else 'when there is more')+'.'
+             +(f' To carry on right away, press Use {other} or say “use {other}”.' if other else ''))
     using_claude=False
     sonnet=None
     spent=dict(new=0,reused=0,written=0,replies=0)
@@ -1625,7 +1646,7 @@ def run():
         prompt=('BACKGROUND explicitly requested for this turn only. ' if background else 'Use the foreground until switched to background. Flick can keep working in the original app using named controls without taking focus. ')+prompt
         if q.get('canDraw') and not q.get('ink'):
             prompt+="\nResolve references using recent intent, corrections and outcomes. If this is a follow-up requesting a drawing on this board, carry out the resolved instruction with the available controls. Never return a stroke plan as chat."
-        if not desktop and not using_claude:
+        if not desktop:
             prompt+='\nMac tools disconnected. Do not claim any computer action.'
         if desktop and not using_claude and not q['ink']:
             prompt+='\nConnected tools: '+', '.join(t['name'] for t in desktop.specs)+'. Call them directly. Never suggest controls are unavailable without a tool failure. A successful foreground act already returns fresh state.'
@@ -1660,7 +1681,7 @@ def run():
             cfg=json.dumps(dict(mcpServers=dict(cu=dict(command=sys.executable,args=proxy))))
             # This route has no prompt of its own, so the guard holds back any step that needs agreement.
             with open(flag+'.confirm','w') as f:f.write(request['authority'] if request.get('authority') and not foreground.sending(request['authority']) else request.get('utterance') or request['text'])
-            c=claude_run([*claude_lane.CLAUDE,'--model',settings.get('claude','sonnet'),'--strict-mcp-config','--mcp-config',cfg,'--tools','','--allowedTools','mcp__cu','--no-session-persistence','--append-system-prompt',rules.replace(' '+live.SEARCH,'').replace('flick_mac','cu')],q.get('history','')+'\n'+prompt)
+            c=claude_run([*claude_lane.CLAUDE,'--model',settings.get('claude','sonnet'),'--strict-mcp-config',*(['--mcp-config',cfg] if desktop else []),'--tools','','--allowedTools','mcp__cu','--no-session-persistence','--append-system-prompt',rules.replace(' '+live.SEARCH,'').replace('flick_mac','cu')],q.get('history','')+'\n'+prompt)
             while True:
                 if c is None:break
                 if c.returncode:
@@ -1711,6 +1732,7 @@ def shutdown(*_):
     raise SystemExit
 signal.signal(signal.SIGTERM,shutdown)
 try:run()
+except foreground.Stopped:emit(error=HANDS_STOPPED)
 except Exception as e:emit(error=str(e))
 finally:
     if p:p.terminate()

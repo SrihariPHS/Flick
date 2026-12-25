@@ -187,6 +187,12 @@ extension Agent {
         event("Out of allowance");record("paused");saveRecent()
         unread=true;controller.finished(self);showReply(answer)
     }
+    /// Goes on with the other AI, from where the chosen one stopped.
+    func useOffer(){
+        guard !offer.isEmpty,!busy else{return}
+        claude=offer=="Claude";offer="";unusable=false
+        boot();resumeWork()
+    }
     /// Words the model judged were said to someone else. Go back to listening without a reply.
     func overheard(){
         outcome="";answer="";unread=false;caption="Listening"
@@ -197,7 +203,7 @@ extension Agent {
     func clearCheckpoint(){
         // Another Flick's paused task is not this one's to forget.
         let own=book.checkpoint==checkpoint || !controller.flock.several
-        paused=false;checkpoint="";shelf=""
+        paused=false;checkpoint="";shelf="";offer="";unusable=false
         if !privateMode && own {book.checkpoint="";book.target="";saveBook()}
     }
     func nextDraft(){
@@ -252,6 +258,7 @@ extension Agent {
         if rememberLocally(text) {draft="";return true}
         let cmd=normalized(text)
         if !undoable.isEmpty,!busy,["undo","undo it","put it back"].contains(cmd) || Intent.read(cmd) == .undo {draft="";takeBack();return true}
+        if !offer.isEmpty,!busy,["use","switch to","try","change to","go with"].contains(where:{cmd==$0+" "+normalized(offer)}) {draft="";useOffer();return true}
         if ["resume task","resume","continue"].contains(cmd) && paused {
             draft="";resumeWork();return true
         }

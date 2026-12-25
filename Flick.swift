@@ -48,6 +48,10 @@ class Agent:ObservableObject {
     var nextDoing="",doingSince=Date.distantPast,doingWaits=false
     /// What Undo would take back, until something else is asked for.
     @Published var undoable=""
+    /// The other AI, when the chosen one can’t go on and this one can. The pill offers it.
+    @Published var offer=""
+    /// The chosen AI can’t be used at all, so waiting won’t help.
+    var unusable=false
     /// It has numbered notes on the screen.
     @Published var marked=false
     @Published var accessLines=[String]()
@@ -506,7 +510,7 @@ class Agent:ObservableObject {
                             self.failed=d["error"] != nil || (d["failed"] as? Bool == true)
                             if self.failed,!self.claude,Codex.signedOut(s) {self.answer="Flick needs you to sign in again. Nothing was done.";controller.openGuide(at:.account)}
                             self.outcome=d["outcome"] as? String ?? "reply"
-                            if d["limit"] as? Bool == true {self.shelve();return}
+                            if d["limit"] as? Bool == true {self.offer=d["offer"] as? String ?? "";self.unusable=d["unusable"] as? Bool == true;self.shelve();return}
                             if self.outcome=="ignored" {self.overheard();return}
                             self.shelf=""
                             let previousSite=self.activity["siteHost"]
@@ -566,7 +570,7 @@ class Agent:ObservableObject {
         operationCount=0;lastOperation="";operationFailed=false;taskApprovals=[];pickedUp=false
         lastTool = .distantPast;updates="";trail=[];hadTool=false;started=Date();firstApp=NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
         event("Thinking")
-        unread=false;outcome="";failed=false;folded=false;question=text.isEmpty ? attachmentName:text;draft="";answer="";undoable="";busy=true;status="Thinking";clearLine()
+        unread=false;outcome="";failed=false;folded=false;question=text.isEmpty ? attachmentName:text;draft="";answer="";undoable="";offer="";unusable=false;busy=true;status="Thinking";clearLine()
         expectProgress()
         backgroundTurn=runBehind;backgroundNext=false
         let foreground=visibleFront?.localizedName ?? focus

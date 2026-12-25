@@ -33,7 +33,7 @@ extension Agent {
     var live:String {doing.isEmpty || doing=="Thinking" ? "Working…":doing}
     var pillTitle:String {
         if !accessMessage.isEmpty {return "Needs approval"}
-        if paused {return spent ? "Paused · usage limit":"Paused"}
+        if paused {return spent ? "Paused · "+blocked:"Paused"}
         if busy && backgroundTurn && mode=="Talk" && micWarning.isEmpty {return conversation && muted ? "Background · muted":"Background"}
         if conversation {
             if preparing {return micWarning.isEmpty ? "Connecting…":micWarning}
@@ -316,12 +316,14 @@ struct Activity:View {
         if !a.reply.isEmpty && !a.brief && a.accessMessage.isEmpty {parts.append(32)}
         if undoes {parts.append(62)}
         if clears {parts.append(98)}
+        if offers {parts.append(104)}
         if a.paused {parts+=[32,32]}
         if a.busy {parts+=[32,32,32]} else if a.quickRunning {parts.append(32)}
         if a.conversation {parts+=[32,40]}
         return parts.reduce(0,+)+CGFloat(max(0,parts.count-1))*4
     }
     private var undoes:Bool {!a.undoable.isEmpty && !a.working && !a.paused && a.accessMessage.isEmpty}
+    private var offers:Bool {!a.offer.isEmpty && a.paused && !a.working}
     private var clears:Bool {a.marked && !a.working && a.accessMessage.isEmpty}
     private var clear:some View {
         Button("Clear notes"){Markup.shared.clear(for:a)}.buttonStyle(PillKey(fill:.primary.opacity(0.12),width:98)).help("Take the numbered notes off the screen").accessibilityLabel("Clear the notes on the screen")
@@ -341,6 +343,7 @@ struct Activity:View {
             }
             if undoes {undo}
             if clears {clear}
+            if offers {Button("Use "+a.offer){a.useOffer()}.buttonStyle(PillKey(fill:.primary.opacity(0.12),width:104)).help("Carry on with "+a.offer).accessibilityLabel("Carry on with "+a.offer)}
             if a.paused {
                 Button {controller.resume()} label:{Image(systemName:"play.fill")}.buttonStyle(PillKey()).help("Resume").accessibilityLabel("Resume task")
                 Button {a.clearCheckpoint();if a.answer==Agent.pausedNote {a.answer="";a.outcome=""}} label:{Image(systemName:"stop.fill")}.buttonStyle(PillKey()).help("Discard this task").accessibilityLabel("Discard task")

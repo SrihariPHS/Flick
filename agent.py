@@ -251,7 +251,7 @@ def resolve(raw,q,trace,steered=False):
                 raise ValueError(key)
     except (ValueError,TypeError,KeyError):
         return dict(route='computer',risk='uncertain',basis='none',goal=q['text'][:500]),dict(
-            outcome='partial',done='The response was incomplete. No action will be repeated automatically.')
+            outcome='partial',done='I lost track of how far this got. Look at what’s on screen, then ask again. I won’t repeat anything by myself.')
     plan={k:v for k,v in data.items() if k not in ('result','reply','quote','alternative')}
     touched=os.path.exists(trace)
     if steered:

@@ -31,6 +31,14 @@ Download [Flick for Windows](https://github.com/SrihariPHS/Flick/releases/downlo
 it and choose **Install**. The line above is easier: Flick isn't signed with a paid certificate, so Edge and Windows warn about
 the file, and the line doesn't bring that up.
 
+That file is for PCs with an Intel or AMD processor, which is most of them. Not sure? Look in **Settings → System → About →
+System type**. If it says ARM, take `Flick-Windows-arm64.exe` from the [latest release](https://github.com/SrihariPHS/Flick/releases/latest)
+instead.
+
+A warning about an unsigned app is worth taking seriously. To be sure you have the file this project published, open PowerShell in
+your Downloads folder, run `Get-FileHash .\Flick-Windows-x64.exe` and compare the result with the `.sha256` file beside it in the release.
+If they differ, delete the file.
+
 - **Edge says it isn't commonly downloaded:** open **Downloads** at the top right and point at the file. Press **⋯**, then
   **Keep**. Press the small arrow beside **Delete**, then **Keep anyway**, then **Open file**.
 - **Windows says it protected your PC:** press **More info**, then **Run anyway**.

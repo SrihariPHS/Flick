@@ -715,6 +715,8 @@ def person_out(result):
     import person
     return person.clean(result)
 
+class Stopped(EOFError,RuntimeError):
+    """The process that reads and presses things in apps is gone, or answers no more."""
 class Desktop:
     """One guarded MCP connection per bridge, with tools bound at thread start."""
     screen=None;behind=False;written=None;words='';waiting=staticmethod(lambda:None)
@@ -747,7 +749,8 @@ class Desktop:
             except kit.Refused as no:return dict(isError=True,content=[dict(type='text',text='0 steps ran. '+str(no))])
         msg=dict(jsonrpc='2.0',method=method,params=params)
         if not notify:msg['id']=self.sequence
-        print(json.dumps(msg),file=self.child.stdin,flush=True)
+        try:print(json.dumps(msg),file=self.child.stdin,flush=True)
+        except (OSError,ValueError):raise Stopped('Mac controls disconnected') from None
         if notify:return
         deadline=time.monotonic()+{'flick/observe':3.2,'flick/point':1.5,'flick/selection':1,'flick/shot':3,'flick/peek':1,'flick/where':.5,'flick/readrow':3,'tools/call':25}.get(method,6)
         while True:
@@ -757,11 +760,11 @@ class Desktop:
                 # A late reply has a different id and cannot satisfy the next call.
                 if method.startswith('flick/'):return {}
                 self.child.terminate()
-                raise RuntimeError('Mac controls timed out. Check current state before continuing.')
+                raise Stopped('Mac controls timed out')
             if reply is None:break
             if reply.get('id')==self.sequence and 'method' not in reply:
                 return person_out(reply.get('result',dict(isError=True,content=[dict(type='text',text='Tool failed; check actual state.')])))
-        raise EOFError('Mac controls disconnected')
+        raise Stopped('Mac controls disconnected')
 
     def notice(self,text):
         """Remember labels by ID so a click can be judged by what it presses."""
