@@ -57,6 +57,7 @@ func state(_ args: [String: Any]) throws -> Reply {
             if !shown.isEmpty { lines += ["# text read from the picture (click an id to press at that spot)"] + shown.map(line) }
         }
     }
+    if options.frames, place == nil { lines.append("# no places: this window has no picture they could be in" + (windowInfo(pid)?.parked == true ? " (Stage Manager has parked it as a thumbnail); act [{\"focus\":true}] brings it back" : "")) }
     if find.isEmpty, snap.elementCount >= 3, let window = memory(pid).window, memory(pid).examined.insert(ElementKey(window)).inserted, hasDrawing(pid, snap) {
         // Not where: a model that has seen no picture yet takes such numbers for a place to click.
         lines.append("# part of this window has no elements (a canvas or picture?): a screenshot shows it; words in it can be clicked by name")
@@ -168,7 +169,7 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
     for (i, step) in steps.enumerated() {
         let began = CACurrentMediaTime()
         defer { if tracing { fputs("\(Int((CACurrentMediaTime() - began) * 1000)) ms  \(describe(step, memory(run.app.processIdentifier)))\n", stderr) } }
-        do { try run.run(step); done.append(describe(step, memory(run.app.processIdentifier))); host?.ran = done.count } catch {
+        do { try run.carryOut(step); done.append(describe(step, memory(run.app.processIdentifier))); host?.ran = done.count } catch {
             if let stop = error as? NeedsYes { host?.held = (i + 1, stop.label) }
             let left = steps.count - i - 1
             failure = "step \(i + 1) (\(describe(step, memory(run.app.processIdentifier)))) failed: \(error)" + (left > 0 ? "\n\(left) later step\(left == 1 ? "" : "s") not run" : "") + "\n"

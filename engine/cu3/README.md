@@ -1,4 +1,4 @@
-cu-core 3.2 (`mac/`), from github.com/SrihariPHS/cu-core, branch `rows-first`, commit 4a047a0.
+cu-core 3.2 (`mac/`), from github.com/SrihariPHS/cu-core, branch `main`, commit 8c3b469.
 
 Added for Flick:
 
@@ -9,3 +9,7 @@ Added for Flick:
   socket path, where any program of the same user could have used the permission Flick was given.
 
 `stop_before` is an extra here, never the only guard: `foreground.py` judges every step first.
+
+Also changed for Flick, each marked `Flick` in the source: a short table on a page is read whole, a page that is longer than its window scrolls
+from the part that shows, an edited cell on a page keeps the keys between acts, a box that opens on a page is named, and why drawn words could not be read
+comes first in the reply.

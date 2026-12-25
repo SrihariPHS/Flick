@@ -128,10 +128,22 @@ func pressKey(_ combo: String, _ pid: pid_t, keys: Bool, command: ((AXUIElement)
         throw CUError("an Open or Save panel is open in this window and has the keys, so \(combo) would not reach the app; nothing was pressed. Answer the panel or cancel it first, or go to another window with {window:\"title\"}")
     }
     var greyed: String?
+    // A page tells the menu late that there is something to select, so whether it is selected is seen in the box itself.
+    let box = flags == .maskCommand && keyName == "a" ? focusedElement(pid).flatMap { textRoles.contains(roleOf($0)) && attrString($0, kAXValueAttribute)?.isEmpty == false ? $0 : nil } : nil
+    func selected(_ e: AXUIElement) -> Bool {
+        for i in 0..<30 { if i > 0 { Thread.sleep(forTimeInterval: 0.01) }; if attrString(e, kAXSelectedTextAttribute)?.isEmpty == false { return true } }
+        return false
+    }
+    defer {
+        if let box, !selected(box) {
+            var all = CFRange(location: 0, length: ((attrString(box, kAXValueAttribute) ?? "") as NSString).length)
+            _ = setAttr(box, kAXSelectedTextRangeAttribute, AXValueCreate(.cfRange, &all)!)
+        }
+    }
     if to.pid == pid || new, let item = menuItemFor(combo, pid) {
         command?(item)
         if try pressMenuItem({ menuItemFor(combo, pid) }) { return nil }
-        if (attr(item, kAXEnabledAttribute) as? Bool) == false { greyed = attrString(item, kAXTitleAttribute) }
+        if (attr(item, kAXEnabledAttribute) as? Bool) == false, box == nil { greyed = attrString(item, kAXTitleAttribute) }
     }
     // 2. When key events cannot reach the app: the focused element's own confirm/cancel action. Only then,
     //    because confirming a field ends its editing without pressing the dialog's default button as Return does.
@@ -167,13 +179,13 @@ func write(_ e: AXUIElement, _ attribute: String, _ string: String) -> Bool {
 /// Type at the caret. Fields get real keystrokes when the app can receive them (search and autocomplete need
 /// to see typing). Documents and long texts are inserted instead: exact, with no autocorrect or capitalizing.
 func typeText(_ string: String, _ pid: pid_t, keys: Bool) {
-    if let f = focusedElement(pid), !keys || string.count > 200 || (roleOf(f) == "TextArea" && !isChromium(pid)) {
+    if let f = caretBox(pid), !keys || string.count > 200 || (roleOf(f) == "TextArea" && !isChromium(pid)) {
         // The same text over itself changes nothing, and some apps take a moment: neither is a reason to type it again.
-        let before = attrString(f, kAXValueAttribute), picked = attrString(f, kAXSelectedTextAttribute)
+        let before = textNow(f), picked = attrString(f, kAXSelectedTextAttribute)
         if insertText(string, into: f) {
             if picked == string { return }
-            for i in 0..<12 { if i > 0 { Thread.sleep(forTimeInterval: 0.02) }; if attrString(f, kAXValueAttribute) != before { return } }
-        }
+            for i in 0..<12 { if i > 0 { Thread.sleep(forTimeInterval: 0.02) }; if textNow(f) != before { return } }
+        } else if textNow(f) != before { return }  // too busy to say yes, and it did it
     }
     typeKeys(string, pid)
 }
@@ -182,20 +194,24 @@ func typeText(_ string: String, _ pid: pid_t, keys: Bool) {
 /// has got as much longer as it should, or has stopped changing (it may leave letters out), or shows nothing of them at all.
 private func arrived(_ string: String, in field: AXUIElement, after before: String, replacing picked: Int) {
     let want = (before as NSString).length - picked + (string as NSString).length, began = CACurrentMediaTime()
-    var last = before, since = began
-    while CACurrentMediaTime() - began < 2 {
-        guard let now = attrString(field, kAXValueAttribute) else { return }
+    var last = before, since = began, nudged = began, pid: pid_t = 0
+    AXUIElementGetPid(field, &pid)
+    while CACurrentMediaTime() - began < 4 {
+        let asked = CACurrentMediaTime()
+        guard let now = textNow(field) else { return }
+        since += CACurrentMediaTime() - asked  // an app that is busy answers late, and has not got to the keys yet either
         if now != last { last = now; since = CACurrentMediaTime() }
+        if CACurrentMediaTime() - since > 0.1, CACurrentMediaTime() - nudged > 0.15 { nudged = CACurrentMediaTime(); nudge(pid, field) }
         if now != before, (now as NSString).length >= want { return }
-        if CACurrentMediaTime() - since > 0.4 { return }
+        if CACurrentMediaTime() - since > (now == before ? 0.6 : 1) { return }
         Thread.sleep(forTimeInterval: 0.01)
     }
 }
 
 func typeKeys(_ string: String, _ pid: pid_t) {
-    let to = keyTarget(pid), field = focusedElement(pid).flatMap { textRoles.contains(roleOf($0)) ? $0 : nil }
-    let before = field.flatMap { attrString($0, kAXValueAttribute) }, picked = field.flatMap { attrString($0, kAXSelectedTextAttribute) } ?? ""
-    defer { if let field, let before, !string.contains(where: \.isNewline) { arrived(string, in: field, after: before, replacing: (picked as NSString).length) } }
+    let to = keyTarget(pid), field = caretBox(pid).flatMap { textRoles.contains(roleOf($0)) ? $0 : nil }
+    let before = field.flatMap(textNow), picked = field.flatMap { attrString($0, kAXSelectedTextAttribute) } ?? ""
+    defer { if let field, let before, !string.contains(where: \.isNewline) || roleOf(field) == "TextArea" { arrived(string, in: field, after: before, replacing: (picked as NSString).length) } }
     for (i, ch) in string.enumerated() {
         if ch.isNewline { postKey(36, [], to, chars: "\r") }
         else if ch == "\t" { postKey(48, [], to, chars: "\t") }
@@ -252,8 +268,10 @@ func typingPause(within limit: Double, sure: Double) -> Bool {
 }
 
 /// Work behind leaves a person's typing alone, with one exception: an open menu takes the whole keyboard, whoever
-/// opened it, and what they type meanwhile goes to its app. So open one only in a pause.
-func beforeMenu() throws {
+/// opened it. UserKeys sends what they type meanwhile where it belongs. Where it cannot, because they are in this very app or
+/// somebody asks for a password, open a menu only in a pause.
+func beforeMenu(_ pid: pid_t) throws {
+    if !isFront(pid), userKeys.guarding { return }
     if !typingPause(within: 8, sure: 3) { throw CUError("the user is typing, and opening a menu now would take their keys: try again in a moment") }
 }
 

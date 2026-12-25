@@ -209,7 +209,7 @@ class Engine:
 def words(result):return '\n'.join(i.get('text','') for i in result.get('content',[]) if i.get('type')=='text')
 
 # It says so when it never got as far as doing anything.
-UNDONE=re.compile(r"(?i)unknown id|nothing labelled|no menu item|unknown key|bad step|disabled|greyed out|is not on screen any more|no window \"|no installed app|which app|"
+UNDONE=re.compile(r"(?i)unknown id|\" fits \d+ things|nothing labelled|no menu item|unknown key|bad step|disabled|greyed out|is not on screen any more|no window \"|no installed app|which app|"
                   r"is not a text field|element has no text|user is typing|another agent|value not settable|needs a number|needs true or false|range is |not pressed: |screen is locked")
 
 def perform(engine,app,steps,stop,held=lambda:False,yes=None,front=False):

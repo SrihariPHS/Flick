@@ -20,8 +20,11 @@ struct Entry {
     var text: String           // the printed line without its id
     var role = ""
     var label = ""
+    var also = ""              // what stands before it, for a box that is only called by its hint
     var target: Target?
     var cells: [AXUIElement] = []  // rows only: e12c2 is column 2 of row e12
+    var columns: [String] = []     // rows only: what its columns are called
+    var headings: [String] = []    // the same for a row of a page's table, whose boxes go by row and column already
     var enabled = true
     var value = ""             // as the app gives it, whole
     var focused = false, selected = false
@@ -62,6 +65,8 @@ final class AppMemory {
     var nextId = 0
     var spinning = false                 // a spinner here goes on and on: no reason to wait for it each time
     var examined = Set<ElementKey>()     // windows already checked for parts that are only a picture
+    var popup: AXUIElement?              // the drop-down or menu that was pressed last, if nothing was done since
+    var menu: (of: AXUIElement, options: [String])?  // the same for the menu of a button in an app
     var list: (of: AXUIElement, options: [String])?  // the drop-down of a web page that was opened last, and what it offers
     var window: AXUIElement?             // the window this agent works in, whatever the app or the user focuses
     var wrote: (window: AXUIElement, looks: String, at: CFTimeInterval)?  // text just written into a document, and its title bar before
@@ -78,12 +83,12 @@ let actionable: Set<String> = [
 let toggles: Set<String> = ["CheckBox", "RadioButton", "Switch", "Toggle"]
 /// Controls that are meaningless without a name: when they have none, the text just before them is it.
 let holdsValue: Set<String> = ["PopUpButton", "ComboBox", "TextField", "TextArea", "SearchField"]
-let wantsCaption: Set<String> = ["PopUpButton", "MenuButton", "TextField", "TextArea", "SearchField", "ComboBox", "Slider", "Incrementor", "Stepper", "DateField", "TimeField", "ColorWell"]
+let wantsCaption: Set<String> = ["PopUpButton", "MenuButton", "TextField", "TextArea", "SearchField", "ComboBox", "Slider", "Incrementor", "Stepper", "DateField", "TimeField", "ColorWell", "Switch", "Toggle"]
 let subroleNames = ["IncrementArrow": "increment", "DecrementArrow": "decrement", "CloseButton": "close window",
                     "MinimizeButton": "minimize window", "ZoomButton": "zoom window", "FullScreenButton": "full screen"]
 
 private enum A: Int, CaseIterable {
-    case role, subrole, title, description, value, placeholder, enabled, children, min, max, selected, help, identifier, titleElement, disclosing, index
+    case role, subrole, title, description, value, placeholder, enabled, children, min, max, selected, help, identifier, titleElement, disclosing, index, expanded
     var name: String {
         switch self {
         case .role: return kAXRoleAttribute
@@ -102,6 +107,7 @@ private enum A: Int, CaseIterable {
         case .titleElement: return kAXTitleUIElementAttribute
         case .disclosing: return kAXDisclosingAttribute
         case .index: return kAXIndexAttribute
+        case .expanded: return kAXExpandedAttribute
         }
     }
 }
@@ -113,6 +119,13 @@ func text(_ value: AnyObject?) -> String {
     case let n as NSNumber: return n.stringValue
     default: return ""
     }
+}
+
+/// A date the way it can be set: only the parts of it that are there. `parts` are the bits of NSDatePicker's elements.
+func day(_ date: Date, parts: Int) -> String {
+    let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.calendar = Calendar(identifier: .gregorian)
+    f.dateFormat = [parts & 0xE0 == 0xE0 ? "yyyy-MM-dd" : parts & 0xC0 != 0 ? "yyyy-MM" : "", parts & 0x02 != 0 ? "HH:mm:ss" : parts & 0x0C != 0 ? "HH:mm" : ""].filter { !$0.isEmpty }.joined(separator: " ")
+    return f.string(from: date)
 }
 
 func clip(_ s: String, _ n: Int = 160) -> String {
@@ -148,6 +161,7 @@ private final class Node {
     var table: (columns: [String], total: Int)?
     init(_ e: AXUIElement) { element = e }
     subscript(_ a: A) -> AnyObject? { values.isEmpty ? nil : values[a.rawValue] }
+    var lost: Bool { values.isEmpty }
     var titleElement: AXUIElement? {
         guard let t = self[.titleElement], CFGetTypeID(t) == AXUIElementGetTypeID() else { return nil }
         return (t as! AXUIElement)
@@ -333,7 +347,18 @@ private func fetch(_ root: Node, _ options: ReadOptions, _ deadline: CFTimeInter
         level = level.flatMap(\.children)
         depth += 1
     }
+    var again = 60
+    regain(root, options, deadline, &again)
     return true
+}
+
+/// SwiftUI makes a row that is out of view only for as long as somebody reads it, and lets go of the one before. Read side by side,
+/// some are gone by the time their words are asked for. What was lost that way is read once more, one after the other.
+private func regain(_ node: Node, _ options: ReadOptions, _ deadline: CFTimeInterval, _ left: inout Int) {
+    func whole(_ n: Node, _ depth: Int) { n.load(options); if depth < 12, CACurrentMediaTime() < deadline { for c in n.children { whole(c, depth + 1) } } }
+    for child in node.children where left > 0 {
+        if child.children.contains(where: \.lost) || child.lost { left -= 1; whole(child, 0) } else { regain(child, options, deadline, &left) }
+    }
 }
 
 let maxLines = 300
@@ -352,10 +377,31 @@ struct ReadOptions {
     var budget = 2.0          // seconds
 }
 
+/// Chromium says nothing more about a page that is out of sight (covered, or parked by Stage Manager) until something is asked of it. To
+/// scroll to what is in view already changes nothing, and it tells everything within 30 ms. `e`: what is worked on, else the page seen last.
+private nonisolated(unsafe) var pageSeen: [pid_t: AXUIElement] = [:]
+func nudge(_ pid: pid_t, _ e: AXUIElement? = nil) {
+    guard isChromium(pid), !isFront(pid), let e = e ?? sharedLock.withLock({ pageSeen[pid] }) else { return }
+    _ = AXUIElementPerformAction(e, "AXScrollToVisible" as CFString)
+}
+/// Is its window parked, or all of it under another one?
+func outOfSight(_ pid: pid_t) -> Bool {
+    guard !isFront(pid), let own = windowInfo(pid) else { return false }
+    if own.parked { return true }
+    for w in (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? [] {
+        if w[kCGWindowNumber as String] as? CGWindowID == own.id { return false }
+        if w[kCGWindowLayer as String] as? Int == 0, w[kCGWindowAlpha as String] as? Double == 1, let b = w[kCGWindowBounds as String] as? NSDictionary, CGRect(dictionaryRepresentation: b)?.contains(own.bounds) == true { return true }
+    }
+    return true  // not on this screen at all
+}
+
 /// Read the app's UI. The first look at a Chromium or Electron app also switches its accessibility on and waits
 /// for the page to appear in the tree, which takes it a second or two.
 func snapshot(_ pid: pid_t, _ options: ReadOptions = ReadOptions()) -> Snapshot {
+    if isChromium(pid), outOfSight(pid) { nudge(pid); Thread.sleep(forTimeInterval: 0.03) }
     var snap = readOnce(pid, options)
+    // Many apps only begin to put this together when they are asked for the first time, and at first have nothing but a window.
+    if memory(pid).targets.count < 3 { let start = CACurrentMediaTime(); while !snap.windows.isEmpty, snap.elementCount < 3, CACurrentMediaTime() - start < 0.8 { Thread.sleep(forTimeInterval: 0.05); snap = readOnce(pid, options) } }
     if snap.unanswered || !isChromium(pid) { return snap }
     let window = snap.focusedWindow.map(ElementKey.init), now = CACurrentMediaTime()
     let due = sharedLock.withLock {
@@ -406,7 +452,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
         snap.entries = [Entry(id: nil, text: "(the app is not answering)")]
         return snap
     }
-    let focused = attrElement(app, kAXFocusedUIElementAttribute)
+    let focused = focusedElement(pid)
     var lastLabel = "", windowTitle = ""
     var chosenBefore: [Int] = []  // lines marked in the columns further left of a file browser
 
@@ -447,7 +493,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
         if node.loading { snap.loading = true }
         if node.more > 0 { snap.cut = true; note("# window note: only the first 1000 of \(node.more) things here are listed; scroll or use the app's own search for the rest") }
 
-        if role == "WebArea", !node.children.isEmpty { snap.hasWebContent = true }
+        if role == "WebArea", !node.children.isEmpty { if !snap.hasWebContent { sharedLock.withLock { pageSeen[pid] = node.element } }; snap.hasWebContent = true }
         if ["ApplicationDialog", "ApplicationAlertDialog"].contains(subrole) {  // Flick
             let name = [text(node[.title]), text(node[.description])].first { !$0.isEmpty } ?? ""
             note("# a box is open on the page" + (name.isEmpty ? "" : ": \"\(clip(name, 60))\"") + ". What is behind it can wait: answer it or close it first")
@@ -458,21 +504,25 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
             note("# a dialog is open on the page\(name.isEmpty ? "" : ": \"\(clip(name, 60))\""). Answer or close it before using what is behind it")
         }
 
-        let shownRole = role == "StaticText" ? "Text" : (["Switch", "SearchField", "Toggle"].contains(subrole) ? subrole : role)
+        // The arrows beside a date belong to it and say nothing: half of one.
+        if role == "Incrementor", let last = snap.entries.last, ["DateField", "TimeField"].contains(last.role), case .element(let d)? = last.target, roleOf(d) == "DateTimeArea" { return }
+        let parts = role == "DateTimeArea" ? (attr(element, "AXDateTimeComponents") as? NSNumber)?.intValue ?? 0xE0 : 0
+        let shownRole = role == "StaticText" ? "Text" : role == "DateTimeArea" ? (parts & 0xE0 == 0 ? "TimeField" : "DateField") : (["Switch", "SearchField", "Toggle"].contains(subrole) ? subrole : role)
         var label = [text(node[.title]), text(node[.description]), text(node[.placeholder])].first { !$0.isEmpty } ?? ""
-        var value = text(node[.value])
+        var value = (node[.value] as? Date).map { day($0, parts: parts == 0 ? 0xE0 : parts) } ?? text(node[.value])
         // Said twice is noise, but a box called "Colour" that holds "Colour" is not empty. (Some give their placeholder as value.)
         if value == label, !(holdsValue.contains(shownRole) && [text(node[.title]), text(node[.description])].contains(label)) { value = "" }
         if role == "StaticText" && label.isEmpty { label = value; value = "" }
         if role == "Heading" { value = "" }  // its level
         if layoutRoles.contains(role) && label == windowTitle || role == "StaticText" && label == windowTitle { label = "" }
         let isActionable = actionable.contains(shownRole)
+        var also = ""
         if isActionable && role != "Cell" && role != "Row" {
             if label.isEmpty, let t = node.titleElement { label = attrString(t, kAXValueAttribute) ?? attrString(t, kAXTitleAttribute) ?? "" }
             if label.isEmpty { label = subroleNames[subrole] ?? "" }
             if wantsCaption.contains(shownRole), row == nil, let last = snap.entries.last, last.role == "Text", last.id != nil, last.label.count <= 40 {
                 let caption = last.label.trimmingCharacters(in: CharacterSet(charactersIn: ": "))
-                if label.isEmpty { label = caption }
+                if label.isEmpty { label = caption } else if label == text(node[.placeholder]) { also = caption }
                 if label.trimmingCharacters(in: CharacterSet(charactersIn: ": ")) == caption { snap.entries.removeLast() }  // now the control's own name
             }
             if label.isEmpty { label = text(node[.help]) }
@@ -501,6 +551,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
             if toggles.contains(shownRole) {
                 key += value == "1" ? " on" : (value == "0" ? " off" : (value == "2" ? " mixed" : ""))
             } else if role == "DisclosureTriangle" { key += value == "1" ? " open" : " closed"
+            } else if role == "Button", let open = node[.expanded] as? Bool { key += open ? " open" : isChromium(pid) ? "" : " closed"  // Chromium says "closed" of every button
             } else if !value.isEmpty { key += " = \"\(clip(value, 300))\"" }
             if ["Slider", "Stepper"].contains(role) {
                 let lo = text(node[.min]), hi = text(node[.max])
@@ -515,7 +566,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
             if node.submenu { key += " (submenu)" }
             let enabled = (node[.enabled] as? Bool) != false
             if !enabled { key += " (disabled)" }
-            snap.entries.append(Entry(id: "", text: key, role: shownRole, label: label, target: .element(element), enabled: enabled, value: text(node[.value]),
+            snap.entries.append(Entry(id: "", text: key, role: shownRole, label: label, also: also, target: .element(element), enabled: enabled, value: text(node[.value]),
                                       focused: isFocused, selected: (node[.selected] as? Bool) == true, place: options.frames ? frame(element) : nil))
             lastLabel = label.isEmpty ? value : label
         }
@@ -534,10 +585,19 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
             let outer = headings
             headings = table.columns
             defer { headings = outer }
+            // The row that says what the columns of a page's table are called can be scrolled out of view.
+            if webDepth > 0, headings.isEmpty, let first = rows.first, number(first, 0) > 1, let top = attrList(element, kAXRowsAttribute).first {
+                func words(_ e: AXUIElement, _ depth: Int) -> String {
+                    let own = roleOf(e) == "StaticText" ? text(attr(e, kAXValueAttribute)) : ""
+                    if !own.isEmpty || depth == 0 { return own }
+                    return attrList(e, kAXChildrenAttribute).prefix(6).lazy.map { words($0, depth - 1) }.first { !$0.isEmpty } ?? ""
+                }
+                headings = attrList(top, kAXChildrenAttribute).prefix(60).map { words($0, 3) }
+            }
             for (i, r) in rows.enumerated() {
                 let number = number(r, i)
                 let slot = snap.entries.count
-                snap.entries.append(Entry(id: "", text: "", role: "Row", target: .element(r.element), cells: r.children.map(\.element), place: options.frames ? frame(r.element) : nil))
+                snap.entries.append(Entry(id: "", text: "", role: "Row", target: .element(r.element), cells: r.children.map(\.element), columns: table.columns, place: options.frames ? frame(r.element) : nil))
                 let collected = RowText()
                 let written = snap.entries.count
                 for (c, cell) in r.children.enumerated() {
@@ -553,6 +613,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
                 if (r[.disclosing] as? Bool) == true { line += " (expanded)" }
                 snap.entries[slot].text = line
                 snap.entries[slot].label = joined
+                if webDepth > 0 { snap.entries[slot].headings = headings }
                 snap.entries[slot].selected = (r[.selected] as? Bool) == true
                 // A row that only wraps one control (a settings sidebar) is that control: one line, not two.
                 if joined.isEmpty, snap.entries.count == slot + 2, snap.entries[slot + 1].id != nil, snap.entries[slot + 1].isControl {

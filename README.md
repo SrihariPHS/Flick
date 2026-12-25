@@ -171,12 +171,12 @@ Flick includes its own copy of the cu-core controls (`engine/`), which run insid
 
 On the same ten requests, three times each, in one test app, so yours may differ:
 
-| | Flick's own engine | cu-core 3.1 |
+| | Flick's own engine | cu-core 3.1 (when measured) |
 |---|---|---|
 | Behind your windows | 26 of 30, 5.3 s each | 30 of 30, 3.3 s each |
 | In front | 30 of 30, 4.0 s each | 30 of 30, 4.2 s each |
 
-`touch ~/.flick/cu3-off` goes back to Flick's own engine at the next start of Flick, and `FLICK_CU3=behind` keeps 3.1 to work behind your windows. To compare, run `python3 test/live_controls.py` with `FLICK_CU3=1`, `behind` or `0`, and with `BACKGROUND=1` for work behind your windows. Two checks need no model: `zsh test/cu3-test.sh` stays behind your apps, and `zsh test/cu3-test.sh front` takes the pointer for half a minute.
+`touch ~/.flick/cu3-off` goes back to Flick's own engine at the next start of Flick, and `FLICK_CU3=behind` keeps 3.2 to work behind your windows. To compare, run `python3 test/live_controls.py` with `FLICK_CU3=1`, `behind` or `0`, and with `BACKGROUND=1` for work behind your windows. Two checks need no model: `zsh test/cu3-test.sh` stays behind your apps, and `zsh test/cu3-test.sh front` takes the pointer for half a minute.
 
 Simple navigation can run locally. During calls, “go back” uses screen context so Flick can choose an in-app control.
 
