@@ -51,6 +51,10 @@ Flick works through OpenAI's Codex. If this PC doesn't have it, Flick downloads 
 once unpacked) into `%LOCALAPPDATA%\Flick\codex`, checks it against a fixed SHA-256 and uses only that version. Uninstalling
 removes it. If you have the Claude CLI and are signed in to it, setup offers **Use Claude instead**.
 
+For files, papers, saved details and things you teach it, Flick also fetches Python from python.org and PDFium, about 15 MB, into
+`%LOCALAPPDATA%\Flick`, each checked against a fixed SHA-256. It happens quietly once setup is done, and only Flick uses them.
+Their licences are in those folders.
+
 ## Use
 
 Flick is one pill. You ask, watch, talk, read, approve and follow up in it. A separate box
@@ -106,6 +110,23 @@ identity. Choosing online speech still sends call audio to Microsoft for transcr
   “next note” or “show note 3”. Ask “explain 3 more” and that note gets the detail.
 - The notes follow what they explain when it scrolls or moves, and hide while it's covered. Say “clear the numbers”
   or press **Clear** when you're done.
+
+## Files, papers and forms
+
+- “Tidy my Downloads”, “find the rates notice”, “put these photos in one folder”. Press **Undo** on the pill, or say “undo”, to
+  take back the last thing it did to your files. It shows you the names and asks before anything goes to the Recycle Bin.
+- “What does this letter say?” works on PDFs, Word files, scans and photos. It can fill in a PDF form as a new copy, and join
+  papers into one PDF.
+- When a form needs something of yours, such as your phone number, a private card asks for it in the pill. It is encrypted on
+  this PC, and no AI is sent it: the AI writes a name such as “your phone”, and Flick puts the real one in at the last moment.
+  Say “forget my saved details” to remove them.
+
+## Being shown, and showing it
+
+- Ask “how do I…” or “show me how”. Flick outlines the first thing to press, waits while you do it, then shows the next. Press
+  **Do it for me** to hand over the rest, or **Stop**.
+- Say “let me show you how I do this”, do it once, then press **Done**. Flick keeps the names of what you pressed and what the
+  fields held, never passwords. Ask for it by name later.
 
 ## While you work
 
@@ -182,4 +203,4 @@ Real builds and the end-to-end run happen on GitHub Actions (`.github/workflows/
 on x64 and arm64 PCs. `ci/setup.ps1` pastes the install line into Windows PowerShell 5.1 and PowerShell 7, goes through
 setup with the pointer, the keyboard and what a screen reader uses, updates and uninstalls. `ci/drive.ps1` covers everyday
 use with real keyboard and mouse input against a fake Codex, and `ci/calls.ps1` covers calls, the light theme, the link to
-Nook and leaving. They run at the same time on PCs of their own, and take screenshots in both themes.
+Nook and leaving. `ci/skills.ps1` covers files with Undo, reading a letter, private details, guides and learning. They run at the same time on PCs of their own, and take screenshots in both themes.
