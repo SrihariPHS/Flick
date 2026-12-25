@@ -115,6 +115,15 @@ class Batches(unittest.TestCase):
         self.assertIsNone(consequence(dict(steps=[steps[0]]),desk.seen,''))
         there,_,_=self.run_steps([steps[1]],yes='Delete Everything');meta=next(m for n,_,m in there.calls if n=='act')
         self.assertEqual((meta['stop_before'],meta['allow']),(STOP,['Delete Everything']))
+    def test_a_yes_to_a_name_with_a_colon_in_it_counts(self):
+        there,_,_=self.run_steps([dict(click='Delete Ella: swimming gala')],yes='Delete Ella: swimming gala')
+        self.assertIn('Delete Ella: swimming gala',next(m for n,_,m in there.calls if n=='act')['allow'])
+    def test_down_is_down(self):
+        """The live lane says 300 for down. The engine's wheel says -30."""
+        import live
+        steps=[live.command(dict(verb='scroll',on='e70003',text=t))[1] for t in ('300','-4','')]
+        self.assertEqual([a[0]['dy'] for a in (self.run_steps([s])[0].acts()[0] for s in steps)],[-30,1,-50])
+        self.assertEqual(self.run_steps([dict(scroll='e70003',dy=-10)])[0].acts(),[[dict(scroll='e3',dy=-10)]]) # the careful lane is told the engine's own way
     def test_the_user_speaking_stops_it_between_steps(self):
         def act(there,args,meta):
             self.assertTrue(there.cancelled.wait(3));return 'step 3 (click "C") failed: stopped\n',dict(act=dict(ran=2,of=3)),True

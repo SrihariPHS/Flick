@@ -116,7 +116,9 @@ def guard_for(stop,yes,steps):
     if 'key' in steps[0] or 'drag' in steps[0]:return {}
     # So is text with a line end, when that is the one thing in it that presses anything.
     if re.fullmatch(r'[^\r\n\t]*(?:\r\n|\r|\n)',str(steps[0].get('type') or '')):return {}
-    return dict(stop_before=stop,allow=[yes.partition(': ')[0].strip()])
+    # An agreeing button is asked about with its question after a colon, "Replace: “plan.txt” exists". Any other name may have a colon of its own.
+    name=yes.partition(': ')[0].strip()
+    return dict(stop_before=stop,allow=[name if foreground().AGREE.match(name) else yes.strip()])
 
 # What the model reads about acting. Spots are points of the screen, and only while Flick works in front.
 ACT="""Run steps on an app in order and return its state afterwards; that is your check. Batch every step you can predict. A target is an id, a label (found when its step runs, so it may appear during the batch), or [x,y] on the screen. Steps:
@@ -222,6 +224,8 @@ def perform(engine,app,steps,stop,held=lambda:False,yes=None,front=False):
     for i,s in enumerate(steps[:bad[0]] if bad else steps):
         s={k:row(v) if k in PRESSED else v for k,v in s.items()}
         s={k:inward(v) if k in TARGETS else v for k,v in s.items()}
+        # The live lane counts in points and down is up in numbers. The engine turns a wheel: lines of ten points, down below nought.
+        if s.pop('points',False):s['dy']=-(round(s['dy']/10) or (s['dy']>0)-(s['dy']<0))
         if 'key' in s and foreground().keys(s)==['return']:s['key']='return'
         if front and 'focus' in s:s=dict(wait=1)
         # Pressing three times is three presses: the button may have become another one in between.

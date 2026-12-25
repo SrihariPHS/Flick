@@ -27,6 +27,8 @@ class OwningUp(unittest.TestCase):
                            ('Prices are left off the slip. The order is not placed.','its a present, hide the price'),('Playing the video.','play it'),('Your headphones are not connected any more.','disconnect my headphones')):self.assertFalse(live.owns_up(said,asked),said)
 
 class StreamTests(unittest.TestCase):
+    def test_who_wants_a_lesson_and_who_wants_it_done(self):
+        for words,lesson in (("Nowhere on this page can I see how to give £15 every month. That's what I want set up, please.",False),("I can't work out how to export this. Can you show me?",True),("I don't know how to export this",True),("how do I export this",True)):self.assertEqual(live.wants_showing(words),lesson,words)
     def test_each_command_is_ready_when_its_brace_closes(self):
         whole=json.dumps(dict(do=[dict(verb='type',on='',text='a "q" } {\n'),dict(verb='click',on='e2',text='')]))
         l=lane();seen=[]

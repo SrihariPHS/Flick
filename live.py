@@ -212,7 +212,7 @@ def command(item):
     if verb=='set':return ('step',dict(set=on,value=text)) if on else None
     try:
         if verb=='wait':return 'step',dict(wait=max(0,min(5000,int(float(text or on)))))
-        if verb=='scroll':return 'step',dict(scroll=target_of(on),**(dict(dy=int(float(text))) if text.strip() else {}))
+        if verb=='scroll':return 'step',dict(scroll=target_of(on),dy=int(float(text)) if text.strip() else 500,points=True)
     except ValueError:return None
 
 PLACE=re.compile(r"(?i)\b(?:folder|director(?:y|ies))\b|(?:^|\s)~?/\w[^\s]*/|\b(?:in|on|to|into)\s+(?:my\s+|the\s+)?(?:desktop|documents|downloads|icloud drive)\b")
@@ -420,9 +420,14 @@ STEPS=re.compile(r"(?i)\b(?:click|press|tap|choose|select|pick|type|enter|fill i
 WORK=(r"(?:research|search|google|look|find|start|write|draft|send|email|message|text|tell|ask|remind|make|create|add|save|put|type|summari[sz]e|print|book|schedule|have|get)")
 ERRAND=re.compile(r"(?i)^\W*(?:(?:please|hey|ok|okay|um+|uh+|so|now|and|then|also|like|just|can you|could you|i want you to|i need you to)\W+)*"+WORK+r"\b(?!\s+me\b)|"
                   r"\b(?:and|then|also|like|please|to)\s+(?:research|search|google|look up|write|draft|send|ask|tell|remind|summari[sz]e)\b(?!\s+me\b)[^.;?!]*$")
+BAFFLED=re.compile(r"(?i)\b(?:nowhere|no idea|(?:can|could|do|did|does)(?: ?n['’]?t|not| not)|cannot|never|unable)\b[^,]*$")
+ASKS=re.compile(r"(?i)\b(?:please|i(?:['’]d| would)? (?:want|need|like)|can you|could you|would you|will you|set (?:it|that|this|one) up|do (?:it|that|this))\b")
 def wants_showing(words):
     if HAND.search(words):return False
     for m in SHOW.finditer(words):
+        # "I can't see how to set up a monthly gift. That's what I want, please" is a thing to do, with the reason they ask.
+        clause=re.split(r"[.;:?!…\n]",words[:m.start()])[-1];rest=words[:m.start()-len(clause)]+' '+' '.join(re.split(r"(?<=[.;:?!…\n])",words[m.start():])[1:])
+        if BAFFLED.search(clause) and ASKS.search(rest):continue
         if re.match(r"(?i)show|teach|walk|guide|help",m[0]):return True
         if not ERRAND.search(re.split(r"[.,;:?!…\n]",words[:m.start()])[-1]):return True
     return False
@@ -772,6 +777,7 @@ class Live:
         if isinstance(item,dict) and isinstance(item.get('on'),str) and item.get('verb')=='mark':
             item=dict(item,on=self.box(item['on']))
         if isinstance(item,dict) and isinstance(item.get('on'),str) and item.get('verb') in ('click','double','right','hover','set','when','row','scroll') and re.match(r'\s*(?:e\d{1,4}\b|(?:least|most)\()',item['on']):item=dict(item,on=self.whole(item['on']))
+        if isinstance(item,dict) and item.get('verb')=='guide' and (own:=re.match(r'\s*(e\d+(?:c\d+)?)[\s:,]+\S',str(item.get('on') or ''))) and re.search(r'(?m)^[ \t]*'+own[1]+r'\b',state(self.view)):item=dict(item,on=own[1])
         item=self.named(self.chosen(item))
         if item is not None:item=self.worked_out(item)
         if item is None:return
@@ -943,7 +949,7 @@ class Live:
                     if recovery:break
                 steps=steps[:portion(steps,consequential)]
                 for _ in steps:self.lines.popleft()
-                if self.teaching and any(not set(s)<={'wait','scroll','dy'} for s in steps):
+                if self.teaching and any(not set(s)<={'wait','scroll','dy','points'} for s in steps):
                     self.halt='They asked to be shown, so do not do it for them. Give the same steps with guide, starting from what is on screen now.';continue
                 if not self.app:
                     self.halt='No app chosen. Use app "Name" first.';continue
@@ -1025,7 +1031,7 @@ class Live:
         before=len(self.ran)
         self.ran+=[witness.told(s,old,state(text or '')) for s in steps[:done] if isinstance(s,dict)] # in names, since IDs change
         self.changes+=['# change: '+t for t in witness.turned(self.ran[before:],state(text))] if text else []
-        acting=[s for s in steps[:done] if isinstance(s,dict) and not set(s)<={'wait','scroll','dy'}]
+        acting=[s for s in steps[:done] if isinstance(s,dict) and not set(s)<={'wait','scroll','dy','points'}]
         if failed or acting:
             self.navigation_origin=None
             if (not failed and len(acting)==1 and old and text and not self.risky
