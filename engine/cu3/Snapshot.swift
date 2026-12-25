@@ -171,6 +171,8 @@ private final class Node {
             var rows = attrList(element, kAXVisibleRowsAttribute)
             if rows.isEmpty { rows = Array(attrList(element, kAXRowsAttribute).prefix(200)) }
             if rows.isEmpty { rows = Array(kids.filter { roleOf($0) == "Row" }.prefix(200)) }
+            // Flick: a page's table that is short enough is read whole. With the rest left out, the first row that fits looks like the only one.
+            if options.search == nil, rows.count < total, total <= 80, onPage(element) { rows = attrList(element, kAXRowsAttribute) }
             if let q = options.search, rows.count < total { (rows, searched) = matching(attrList(element, kAXRowsAttribute), q, first: options.first, limit: options.searchLimit) }
             // A selected row matters even when it is scrolled away: it is what the next command acts on.
             for r in attrList(element, kAXSelectedRowsAttribute).prefix(5) where !rows.contains(where: { same($0, r) }) { rows.append(r) }
@@ -208,6 +210,13 @@ private func inView(_ items: [AXUIElement], of list: AXUIElement) -> [AXUIElemen
 /// What rows out of view said when they were last read. An app can take milliseconds to make up each one, so a long list is
 /// read once: the next search looks where this says first, and one that ran out of time goes on where it stopped.
 private var rowTexts = [ElementKey: (text: String, at: CFTimeInterval)]()
+
+/// Flick: part of a web page.
+func onPage(_ e: AXUIElement) -> Bool {
+    var node: AXUIElement? = e
+    for _ in 0..<60 { guard let n = node else { break }; let r = roleOf(n); if r == "WebArea" { return true }; if r == "Window" { break }; node = attrElement(n, kAXParentAttribute) }
+    return false
+}
 
 /// Rows or items whose text contains `query`, in order, wherever they are scrolled to: stops at 20 hits or after `limit`.
 /// "Item 640" is most often row 640, and most lists are sorted: look there first. `first`: one row is wanted, so one that says exactly `query` ends the search.

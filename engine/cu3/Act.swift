@@ -1477,11 +1477,7 @@ final class Act {
 
     // MARK: What web pages have of their own
 
-    private func isWeb(_ e: AXUIElement) -> Bool {
-        var node: AXUIElement? = e
-        for _ in 0..<60 { guard let n = node else { break }; let r = roleOf(n); if r == "WebArea" { return true }; if r == "Window" { break }; node = attrElement(n, kAXParentAttribute) }
-        return false
-    }
+    private func isWeb(_ e: AXUIElement) -> Bool { onPage(e) }
     private func webOptions(_ e: AXUIElement) -> [AXUIElement] {
         func under(_ e: AXUIElement, _ depth: Int) -> [AXUIElement] { attrList(e, kAXChildrenAttribute).flatMap { roleOf($0) == "MenuItem" ? [$0] : depth > 0 ? under($0, depth - 1) : [] } }
         let own = under(e, 3)
@@ -1652,11 +1648,24 @@ final class Act {
 
     // MARK: Scrolling and waiting
 
+    /// Flick: the middle of the part of it that shows. A long page is far taller than its window, so its own middle is out of sight, and
+    /// bringing that into view would move the page by itself.
+    private func inSight(_ t: Target) -> CGPoint? {
+        guard case .element(let e) = t, let f = frame(e), let w = topWindow(attrElement(e, kAXWindowAttribute)).flatMap(frame) else { return nil }
+        var seen = f.intersection(w), up = attrElement(e, kAXParentAttribute)
+        for _ in 0..<30 {
+            guard let u = up else { break }
+            if roleOf(u) == "ScrollArea", let g = frame(u) { seen = seen.intersection(g) }
+            up = attrElement(u, kAXParentAttribute)
+        }
+        return seen.width > 8 && seen.height > 8 ? CGPoint(x: seen.midX, y: seen.midY) : nil
+    }
+
     private func scroll(_ ref: Ref?, _ move: ScrollMove) throws {
         let t: Target
         if let ref { t = try resolve(ref) } else { t = .element(try frontWindow()) }
         switch move {
-        case .by(let dx, let dy): let p = try point(t); scrollAt(p, pid, ground(of: t, at: p), dx: dx, dy: dy)
+        case .by(let dx, let dy): let p = try inSight(t) ?? point(t); scrollAt(p, pid, ground(of: t, at: p), dx: dx, dy: dy)
         case .to(let fraction):
             guard case .element(var e) = t else { throw CUError("scroll to needs an element") }
             for _ in 0..<12 {

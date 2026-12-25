@@ -8,7 +8,7 @@ permission: consequential steps still wait for the user.
 import json, re, time
 from collections import Counter, deque
 from foreground import portion
-import arithmetic, kit, outcomes, witness
+import arithmetic, foreground, kit, outcomes, witness
 
 VERBS='app open click double right hover drag when set type key menu row scroll wait look see mark guide use say done gone already ask hard skip'.split()
 SHAPE=dict(type='object',additionalProperties=False,required=['do'],properties=dict(do=dict(type='array',items=dict(
@@ -871,7 +871,7 @@ class Live:
     def blind_flip(self,step):
         """A click on a switch turns it over, whichever way it was. Say which way it is and let the model choose."""
         aim=step.get('click') if isinstance(step,dict) else None
-        if not isinstance(aim,str) or aim in self.flips:return ''
+        if not isinstance(aim,str) or aim in self.flips or foreground.one_of_a_strip(state(self.view),aim):return ''
         row=re.search(r'(?m)^[ \t]*'+re.escape(aim)+r' (?:AX)?(?:Switch|CheckBox|Toggle)\b.*$',state(self.view)) if TARGET.match(aim) else None
         if not row:
             # A button can be a switch too: “Mic on” says that it is on, and pressing it turns it off.
@@ -955,7 +955,7 @@ class Live:
                     self.halt='No app chosen. Use app "Name" first.';continue
                 flip=self.blind_flip(steps[0])
                 if flip:self.halt=flip;continue
-                turn=next((k for k,s in enumerate(steps) if k and isinstance(s,dict) and isinstance(s.get('click'),str) and TARGET.match(s['click']) and s['click'] not in self.flips
+                turn=next((k for k,s in enumerate(steps) if k and isinstance(s,dict) and isinstance(s.get('click'),str) and TARGET.match(s['click']) and s['click'] not in self.flips and not foreground.one_of_a_strip(state(self.view),s['click'])
                            and re.search(r'(?m)^[ \t]*'+s['click']+r' (?:AX)?(?:Switch|CheckBox|Toggle)\b',state(self.view))),0)
                 if turn:self.lines.extendleft(('step',s) for s in reversed(steps[turn:]));steps=steps[:turn]
                 # Closing a box can put the form behind it back to how it started, so look before anything is sent.

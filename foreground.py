@@ -77,6 +77,17 @@ LOOKS=re.compile(r"(?i)\b(?:home|page|next|prev\w*|back|more|less|show|view|see|
 # Asked only to find something out, a press that starts with one of these changes something. Any other name, such as Brakes or
 # Opening times, is a heading that opens, and a second look at each of those takes longer than finding the answer.
 CHANGES=re.compile(r"(?i)^(?:\+|(?:accept|activate|add|agree|allow|answer|apply|approve|archive|arrive|assign|attach|begin|bid|block|book|borrow|boost|call|change|charge|choose|claim|clear|clone|collect|combine|complete|confirm|connect|convert|copy|create|deactivate|delete|deliver|deny|disable|disconnect|donate|download|draw|duplicate|edit|eject|empty|enable|end|enrol|enroll|enter|erase|extend|favourite|favorite|file|finish|fix|flag|follow|forward|freeze|give|grant|hide|hold|ignore|import|export|include|increase|decrease|insert|install|invite|join|keep|launch|leave|lend|like|link|lock|lower|make|mark|merge|message|move|mute|order|park|pause|pay|pick|pin|place|post|postpone|print|publish|put|raise|rate|reactivate|record|recover|redeem|register|remind|remove|rename|renew|rent|reorder|repeat|replace|reply|report|request|reschedule|reserve|reset|resend|restart|restore|resume|retire|return|revoke|run|save|schedule|send|set|share|sign|silence|skip|snooze|split|start|stop|submit|subscribe|swap|switch|sync|take|tick|transfer|trash|turn|undo|unlock|unpin|unsubscribe|update|upgrade|upload|use|vote|wipe|withdraw|write|yes)\b)")
+def one_of_a_strip(view,target):
+    """Whether this is an unchosen button in a row of buttons of which exactly one is on, such as Details | Parts | History.
+    Pressing it chooses it. Nothing that was on by itself goes off, so it isn't a switch to be careful with."""
+    if not isinstance(target,str):return False
+    lines=[re.match(r'\s*(e\d+) (?:AX)?Toggle\b[^"\n]*"[^"\n]*"[^"\n]*?\b(on|off)\b',l) for l in view.splitlines()]
+    at=next((i for i,m in enumerate(lines) if m and m[1]==target),None)
+    if at is None or lines[at][2]!='off':return False
+    a=b=at
+    while a and lines[a-1]:a-=1
+    while b+1<len(lines) and lines[b+1]:b+=1
+    return sum(m[2]=='on' for m in lines[a:b+1])==1
 def beyond(role,label,words):
     """A press that answers no question, or a switch they never named. Somebody else looks first, since it may be a guess."""
     said=(words or '').lower();things=[w for w in re.findall(r'[^\W\d_]{3,}',label.lower()) if w not in SMALL]
@@ -103,7 +114,7 @@ def ending(step,seen,words,view=''):
     # Undo gives back what was lost, which is just what they are asking for.
     if re.match(r'(?i)(?:undo|restore|put back|bring back)\b',label.strip()) and RESTORING.search(words):return None
     # With several alike, that they spoke of ending something does not say which.
-    return label if COMMITS.match(label.strip()) and (seen.get(target,('',))[0] or '') not in ('TextField','TextArea','PopUpButton','ComboBox','CheckBox','Tab','StaticText','Text','Heading') or ENDS.match(label.strip()) and (not ENDING.search(words) or witness.place(view,target) or unnamed(label,words)) or (seen.get(target,('Button',))[0] or 'Button') in PRESSABLE and sweeping(label,words) or witness.one_of_several(view,target) or beyond(seen.get(target,('',))[0],label.strip(),words) else None
+    return label if COMMITS.match(label.strip()) and (seen.get(target,('',))[0] or '') not in ('TextField','TextArea','PopUpButton','ComboBox','CheckBox','Tab','StaticText','Text','Heading') or ENDS.match(label.strip()) and (not ENDING.search(words) or witness.place(view,target) or unnamed(label,words)) or (seen.get(target,('Button',))[0] or 'Button') in PRESSABLE and sweeping(label,words) or witness.one_of_several(view,target) or beyond('Button' if one_of_a_strip(view,target) else seen.get(target,('',))[0],label.strip(),words) else None
 REACH=re.compile(PREFIX+r"(?:send|submit|publish|post|schedule send|tweet|confirm (?:and|&) (?:send|submit|post|publish)|(?:hand|turn) (?:it |this |them )?in)\b")
 # Interpret intent separately from the approval required at dispatch.
 # Only as something to do: "message Sam", "start a new chat". A chat, message or

@@ -444,6 +444,12 @@ class PointingTests(unittest.TestCase):
         self.assertLess(text.index('Thing 1'),text.index('Thing 5'));self.assertLess(text.index('Thing 5'),text.index('Thing 9'));self.assertIn('e5',Desk.seen)
         # One “this” is about where they began and ended, and never what the pointer passed over.
         self.assertNotIn('Thing 5',pointing(Desk(),dict(points=spots,focus='A',utterance='what does this do')))
+    def test_a_button_in_a_strip_is_a_choice_and_not_a_switch(self):
+        from foreground import ending,one_of_a_strip
+        view='e1 Toggle "Details" on\ne2 Toggle "Parts" off\ne3 Heading "Bike"\ne4 Toggle "Mute" off\ne5 Text "x"\ne6 Toggle "Bold" off\ne7 Toggle "Italic" off'
+        self.assertEqual([one_of_a_strip(view,f'e{i}') for i in range(1,8)],[False,True,False,False,False,False,False])
+        self.assertIsNone(ending(dict(click='e2'),{'e2':('Toggle','Parts')},'which bolt does the old bike need',view))
+        self.assertEqual(ending(dict(click='e4'),{'e4':('Toggle','Mute')},'which bolt does the old bike need',view),'Mute')
     def test_pointing_names_selection_and_control(self):
         from foreground import pointing,consequence
         class Desk:

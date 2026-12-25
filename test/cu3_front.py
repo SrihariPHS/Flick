@@ -9,7 +9,7 @@ root=Path(__file__).resolve().parents[1];sys.path.insert(0,str(root))
 made=Path(sys.argv[1]).resolve();APP='FlickFixture';failed=0;NEW=os.environ.get('FLICK_CU3')!='behind' # resting and dragging between spots are new with 3.1
 import shutil, foreground
 work=Path(tempfile.mkdtemp());LOG=work/'log.json'
-for f in ('foreground.py','cu3.py','person.py','kit.py'):shutil.copy(root/f,work)
+for f in root.glob('*.py'):shutil.copy(f,work)
 for f in ('cu','cu3','Foreground'):shutil.copy(made/f,work)
 def front():return re.findall(r'"([^"]+)"',subprocess.run('lsappinfo info -only bundleid $(lsappinfo front)',shell=True,capture_output=True,text=True).stdout)[-1]
 mine=front()

@@ -33,6 +33,21 @@ def pump(a,b,done=None):
             while d:d=d[os.write(b,d):]
     except OSError:pass
     if done:done()
+def line(f):
+    """The first line and not a byte more: what comes right behind it belongs to whoever is put through."""
+    got=bytearray()
+    while len(got)<400_000 and not got.endswith(b'\n'):
+        d=f.read(1)
+        if not d:break
+        got+=d
+    return bytes(got)
+def whole(f,n):
+    got=b''
+    while len(got)<n:
+        d=f.read(n-len(got))
+        if not d:break
+        got+=d
+    return got
 def shut(s):
     try:s.shutdown(socket.SHUT_RDWR)
     except OSError:pass
@@ -41,16 +56,17 @@ def serve(keyfile):
     with open(os.open(keyfile,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600),'w') as f:f.write(key)
     s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(('127.0.0.1',PORT));s.listen(64);print('serving',PORT,flush=True);empty=tempfile.mkdtemp(prefix='flick-guest-')
     def one(c,at):
-        f=c.makefile('rb')
+        f=c.makefile('rb',buffering=0)
         try:
-            c.settimeout(10);q=json.loads(f.readline(400_000));c.settimeout(None)
+            c.settimeout(10);q=json.loads(line(f));c.settimeout(None)
             if not hmac.compare_digest(str(q.get('key')),key):c.close();return
             if 'tools' in q: # the other Mac's tools, waiting for whoever will use them
                 WAITING[str(q['tools'])]=c;return
             if 'take' in q:
                 end=time.monotonic()+10
                 while str(q['take']) not in WAITING and time.monotonic()<end:time.sleep(.02)
-                o=WAITING.pop(str(q['take']));threading.Thread(target=pump,args=(o.fileno(),c.fileno(),lambda:shut(c)),daemon=True).start();pump(c.fileno(),o.fileno());shut(o);return
+                o=WAITING.pop(str(q['take']));threading.Thread(target=pump,args=(o.fileno(),c.fileno(),lambda:shut(c)),daemon=True).start()
+                pump(c.fileno(),o.fileno());shut(o);return
             no=allowed(q['who'],q['args'])
             if no:print('turned down:',no,flush=True);c.sendall(json.dumps(dict(no=no)).encode()+b'\n');c.close();return
         except (OSError,ValueError,KeyError,TypeError):c.close();return
@@ -61,11 +77,11 @@ def serve(keyfile):
         def words(): # each piece says how long it is and an empty one ends the words, so a line that just stops means the program over there was ended
             try:
                 while True:
-                    n=f.read(4)
+                    n=whole(f,4)
                     if len(n)<4:break
                     n=int.from_bytes(n,'big')
                     if not n:p.stdin.close();continue
-                    d=f.read(n);p.stdin.write(d);p.stdin.flush()
+                    d=whole(f,n);p.stdin.write(d);p.stdin.flush()
             except (OSError,ValueError):pass
             if p.poll() is None:
                 try:os.killpg(p.pid,signal.SIGTERM)
@@ -85,7 +101,7 @@ def hand(who,args):
     host,port,key=os.environ['FLICK_GUEST'].split(':');q=dict(who=who,args=args,key=key,env={k:os.environ[k] for k in ('MAX_THINKING_TOKENS','CLAUDE_CODE_DISABLE_FAST_MODE') if k in os.environ})
     if '--mcp-config' in args: # the tools are here, and the one who uses them is over there
         tool=json.loads(args[args.index('--mcp-config')+1])['mcpServers']['cu'];q['back']=secrets.token_hex(8);c=call(host,port,key=key,tools=q['back'])
-        subprocess.Popen([tool['command'],*tool.get('args',[])],stdin=c.fileno(),stdout=c.fileno(),env=dict(os.environ,**tool.get('env',{})));c.close()
+        subprocess.Popen([tool['command'],*tool.get('args',[])],stdin=c.fileno(),stdout=c.fileno(),stderr=open(os.path.expanduser('~/tool.err'),'a'),env=dict(os.environ,**tool.get('env',{})));c.close()
     s=call(host,port,**q);first=b''
     while not first.endswith(b'\n'):
         d=s.recv(1)

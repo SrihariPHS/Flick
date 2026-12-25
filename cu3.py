@@ -225,7 +225,7 @@ def perform(engine,app,steps,stop,held=lambda:False,yes=None,front=False):
         s={k:row(v) if k in PRESSED else v for k,v in s.items()}
         s={k:inward(v) if k in TARGETS else v for k,v in s.items()}
         # The live lane counts in points and down is up in numbers. The engine turns a wheel: lines of ten points, down below nought.
-        if s.pop('points',False):s['dy']=-(round(s['dy']/10) or (s['dy']>0)-(s['dy']<0))
+        if s.pop('points',False):s['dy']=-(round(s['dy']/40) or (s['dy']>0)-(s['dy']<0))
         if 'key' in s and foreground().keys(s)==['return']:s['key']='return'
         if front and 'focus' in s:s=dict(wait=1)
         # Pressing three times is three presses: the button may have become another one in between.

@@ -122,7 +122,7 @@ class Batches(unittest.TestCase):
         """The live lane says 300 for down. The engine's wheel says -30."""
         import live
         steps=[live.command(dict(verb='scroll',on='e70003',text=t))[1] for t in ('300','-4','')]
-        self.assertEqual([a[0]['dy'] for a in (self.run_steps([s])[0].acts()[0] for s in steps)],[-30,1,-50])
+        self.assertEqual([a[0]['dy'] for a in (self.run_steps([s])[0].acts()[0] for s in steps)],[-8,1,-12])
         self.assertEqual(self.run_steps([dict(scroll='e70003',dy=-10)])[0].acts(),[[dict(scroll='e3',dy=-10)]]) # the careful lane is told the engine's own way
     def test_the_user_speaking_stops_it_between_steps(self):
         def act(there,args,meta):
