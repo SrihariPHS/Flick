@@ -145,7 +145,7 @@ extension Controller {
         follow(new)
         pill.makeRoom(for:flock.all.count)
         old.park()
-        withAnimation(motion){flock.insert(new)}
+        pill.moving(motion){flock.insert(new)}
         new.pillKey=typing
         settled()
         new.boot(connect:true)
@@ -160,7 +160,7 @@ extension Controller {
         f.match(old)
         old.park()
         f.pillVisible=old.pillVisible
-        withAnimation(motion){flock.turn(to:f)}
+        pill.moving(motion){flock.turn(to:f)}
         f.unpark();f.pillKey=typing
         settled()
         if typing {if f.typing {beginInline()} else {pill.giveBackKeys()}}
@@ -173,7 +173,7 @@ extension Controller {
         if f.quickRunning {f.stopQuick()}
         if f.paused {f.clearCheckpoint()}
         if f.busy {f.send()}
-        withAnimation(motion){flock.remove(f)}
+        pill.moving(motion){flock.remove(f)}
         Watch.shared.clear(for:f);Lookout.shared.clear(for:f);forget(f);f.boot();f.detach();f.cleanImages()
         if was {let next=a;next.pillVisible=f.pillVisible;next.unpark();next.pillKey=pill.isKeyWindow;if pill.isKeyWindow && !next.typing {pill.giveBackKeys()}}
         settled()
@@ -202,9 +202,11 @@ private struct FlickRowBody:View {
     var body:some View {
         FromTheRight {
             ForEach(flock.all,id:\.ident){f in
+                let middle=UnitPoint(x:1-FlickCell.room(f===a)/2/Pill.width,y:0.5)
                 FlickCell(a:f,flock:flock,open:f===a)
+                    .layoutValue(key:RowRoom.self,value:FlickCell.room(f===a))
                     .transition(reduce ? .opacity:.asymmetric(insertion:.scale(scale:0.3,anchor:.trailing).combined(with:.opacity.animation(.easeOut(duration:0.1))),
-                                                              removal:.scale(scale:0.4).combined(with:.opacity.animation(.easeOut(duration:0.16)))))
+                                                              removal:.scale(scale:0.4,anchor:middle).combined(with:.opacity.animation(.easeOut(duration:0.16)))))
             }
         }
         .padding(.trailing,Pill.margin+ActivityPanel.plus)
@@ -223,11 +225,13 @@ private struct FlickRowBody:View {
         .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topTrailing)
     }
 }
+private struct RowRoom:LayoutValueKey {static let defaultValue:CGFloat=0}
 /// Lines things up against the right edge. Each one's place is its own, so one that joins starts where it belongs
-/// instead of being carried there by the others moving over.
+/// instead of being carried there by the others moving over. Everyone gets a place as wide as an open one and keeps to
+/// the right end of it, so opening and folding never moves that end.
 private struct FromTheRight:Layout {
     func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout ())->CGSize {
-        let sizes=subviews.map{$0.sizeThatFits(.unspecified)},least=sizes.map(\.width).reduce(0,+)+Pill.gap*CGFloat(max(0,sizes.count-1))
+        let sizes=subviews.map{$0.sizeThatFits(.unspecified)},rooms:[CGFloat]=subviews.map{$0[RowRoom.self]},least=rooms.reduce(0,+)+Pill.gap*CGFloat(max(0,sizes.count-1))
         let given=proposal.width ?? least
         return CGSize(width:given.isFinite ? max(given,least):least,height:sizes.map(\.height).max() ?? 0)
     }
@@ -235,7 +239,7 @@ private struct FromTheRight:Layout {
         var x=bounds.maxX
         for v in subviews.reversed() {
             let size=v.sizeThatFits(.unspecified)
-            v.place(at:CGPoint(x:x-size.width,y:bounds.minY),proposal:ProposedViewSize(size));x-=size.width+Pill.gap
+            v.place(at:CGPoint(x:x-size.width,y:bounds.minY),proposal:ProposedViewSize(size));x-=v[RowRoom.self]+Pill.gap
         }
     }
 }
@@ -254,7 +258,7 @@ struct FlickCell:View {
         self.a=a;self.flock=flock;self.open=open
         _grown=State(initialValue:!a.extra)
     }
-    private var room:CGFloat {open ? Pill.width:WaitingFlick.width}
+    static func room(_ open:Bool)->CGFloat {open ? Pill.width:WaitingFlick.width}
     var body:some View {
         ZStack(alignment:.topTrailing){
             if open {
@@ -264,7 +268,7 @@ struct FlickCell:View {
             }
             if a.conversation {CallKeys(a:a,open:open).padding(.trailing,8).padding(.top,8).transition(.opacity.animation(.easeOut(duration:0.14)))}
         }
-        .modifier(Pour(amount:grown ? 1:0,room:room))
+        .modifier(Pour(amount:grown ? 1:0,room:Self.room(open)))
         .frame(minHeight:Pill.row,alignment:.topTrailing)
         .overlay(alignment:.topLeading){
             if !open || Activity.header(a) {
@@ -275,19 +279,20 @@ struct FlickCell:View {
         .foregroundStyle(.primary)
         .flickSurface(Pill.radius)
         .shadow(color:.black.opacity(0.12),radius:7,y:3)
-        // Its place in the row is full size from the start, so it pours out to the left from beside the +.
-        .frame(width:room,alignment:.topTrailing)
-        .animation(reduce ? nil:.spring(duration:0.28,bounce:0.06),value:Activity.shape(a))
+        // What it says can change in the same moment as the row. Then its width keeps the row's own movement, in step with the others.
+        .transaction(value:Activity.shape(a)){if reduce {$0.animation=nil} else if $0.animation == nil {$0.animation = .spring(duration:0.28,bounce:0.06)}}
         .onHover{inside in withAnimation(reduce ? .easeOut(duration:0.12):.spring(duration:0.3,bounce:0.4)){over=inside};flock.hover(inside)}
         .onAppear{if !grown {withAnimation(Flock.motion(reduce)){grown=true}}}
+        // Its place in the row is full size from the start, so it pours out to the left from beside the +.
+        .frame(width:Pill.width,alignment:.topTrailing)
     }
 }
 
 /// From a drop to its full width, measured afresh on every frame so its right end never leaves its place.
 private struct Pour:ViewModifier,Animatable {
     var amount:CGFloat
-    let room:CGFloat
-    var animatableData:CGFloat {get{amount} set{amount=newValue}}
+    var room:CGFloat
+    var animatableData:AnimatablePair<CGFloat,CGFloat> {get{.init(amount,room)} set{(amount,room)=(newValue.first,newValue.second)}}
     func body(content:Content)->some View {content.frame(width:max(Pill.row,Pill.row+(room-Pill.row)*amount),alignment:.topTrailing)}
 }
 

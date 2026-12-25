@@ -72,18 +72,29 @@ final class ActivityPanel:NSPanel {
     func lineUp(_ width:CGFloat){
         let want=max(0,ceil(width)-Pill.width)
         guard want != lined else{return}
-        lined=want;narrow?.cancel()
+        lined=want;narrow?.cancel();rest=nil
         if want>extra {widen(want)}
         // The room a movement was given is not the row's true size until it is over.
         if want != extra {
-            let task=DispatchWorkItem{[weak self] in self?.widen(want);self?.keepOnScreen()}
+            let task=DispatchWorkItem{[weak self] in self?.rest=want;self?.takeIn()}
             narrow=task;DispatchQueue.main.asyncAfter(deadline:.now()+0.8,execute:task)
         }
         keepOnScreen(animate:isVisible)
     }
+    private var moves=0,rest:CGFloat?
+    /// Around a movement of the row. On a busy Mac one can take much longer than it should, and a window that got smaller
+    /// meanwhile would cut off whatever is still on its way out.
+    func moving(_ motion:Animation,_ change:()->Void){
+        moves+=1
+        withAnimation(motion,completionCriteria:.removed){change()} completion:{[weak self] in self?.moves-=1;self?.takeIn()}
+    }
+    private func takeIn(){
+        guard moves<=0,let want=rest else{return}
+        rest=nil;widen(want);keepOnScreen()
+    }
     /// Before a movement begins. If the window changed size during it, the row would slide along with the window's edge.
     func makeRoom(for waiting:Int){
-        lined = -1
+        lined = -1;rest=nil
         let most=CGFloat(waiting)*(Pill.gap+WaitingFlick.width)
         if most>extra {widen(most);contentView?.layoutSubtreeIfNeeded()}
     }

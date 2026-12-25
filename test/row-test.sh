@@ -11,7 +11,17 @@ offline=1 app_test row test/RowPreview.swift "$work/Row" 2> >(grep -v 'was built
 status_=0
 "$work/Row" "$@" || status_=$?
 # Added, closed and switched at any moment, at each edge of the screen: nothing may touch the window's own edge.
-"$work/Row" stress 1 2 3 || status_=$?
+# Also on a Mac that is held up in the middle of a movement. Side by side, each with things of its own.
+suite=$FLICK_TEST_SUITE;names=();pids=()
+for each in "1" "2 3" "1 slow" "4 slow" "5 slow"; do
+  name=${each// /-};mkdir -p "$work/$name"
+  FLICK_TEST_WORK="$work/$name" FLICK_TEST_SUITE="$suite-$name" "$work/Row" stress ${=each} >"$work/$name.txt" 2>&1 &
+  names+=($name);pids+=($!)
+done
+for i in {1..$#names}; do
+  name=$names[i];wait $pids[i] || status_=$?
+  echo "stress $name";cat "$work/$name.txt";defaults delete "$suite-$name" 2>/dev/null || true
+done
 if [[ -n ${1:-} ]]; then "$work/Row" "$1" dark || status_=$?; fi
 defaults delete "$FLICK_TEST_SUITE" 2>/dev/null || true
 rm -rf "$work"

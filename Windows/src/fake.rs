@@ -94,8 +94,10 @@ impl<W: Write> Fake<W> {
             "config/read" => self.send(json!({"id": id, "result": {"config": {"mcp_servers": {"their.own": {"command": "x"}, "mail": {"url": "y"}}}}})),
             "thread/start" => {
                 // Someone's own Codex tools are never within Flick's reach, whichever conversation it is.
+                // Claude has none of these to turn off here: its own start leaves them all out.
                 let off = json!({"enabled": false});
-                assert_eq!(v["params"]["config"]["mcp_servers"], json!({"their.own": off, "mail": off}));
+                let claude = v["params"]["model"].as_str().is_some_and(|m| m.starts_with("claude"));
+                assert_eq!(v["params"]["config"]["mcp_servers"], if claude { json!({}) } else { json!({"their.own": off, "mail": off}) });
                 assert_eq!(v["params"]["config"]["notify"], json!([]));
                 self.threads += 1;
                 let tid = format!("thread-{}", self.threads);

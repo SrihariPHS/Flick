@@ -107,16 +107,17 @@ import AppKit
         }
         m.clear();check(!owner.marked && m.notes.isEmpty,"cleared, the pill says no more about them")
     }
+    nonisolated(unsafe) static var cuts=0
     /// Whether anything is drawn against the window's own edge, where it would be cut off with a straight line.
     @MainActor static func cut()->String? {
         guard let rep=picture(),let data=rep.bitmapData else{return nil}
         let w=rep.pixelsWide,h=rep.pixelsHigh,row=rep.bytesPerRow,n=rep.samplesPerPixel
         func seen(_ x:Int)->Int {(0..<h).reduce(0){$0+(data[$1*row+x*n+3]>12 ? 1:0)}}
-        for x in [0,1,w-2,w-1] {let c=seen(x);if c>3 {return "x \(x) of \(w), \(c) high, \(controller.flock.all.count) in the row, room \(Int(controller.pill.extra))"}}
+        for x in [0,1,w-2,w-1] {let c=seen(x);if c>3 {if let to=ProcessInfo.processInfo.environment["FLICK_CUT"] {cuts+=1;try? rep.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:to+"/cut-\(cuts).png"))};return "x \(x) of \(w), \(c) high, \(controller.flock.all.count) in the row, room \(Int(controller.pill.extra))"}}
         return nil
     }
     /// Pills added, closed and switched at any moment, also while the last movement is still going.
-    @MainActor static func stress(_ seed:UInt64,_ rounds:Int)->[String] {
+    @MainActor static func stress(_ seed:UInt64,_ rounds:Int,slow:Bool=false)->[String] {
         var x=seed;func roll(_ n:Int)->Int {x=x &* 6364136223846793005 &+ 1442695040888963407;return Int((x>>33)%UInt64(n))}
         let flock=controller.flock;var told=[String](),bad=[String]()
         for i in 0..<rounds {
@@ -126,6 +127,8 @@ import AppKit
             else if pick<9 && flock.several {let n=roll(flock.all.count);told.append("open \(n+1)");controller.turn(to:flock.all[n])}
             else {told.append("words");controller.a.question=["Hi","Rename every invoice in my Downloads folder by date and who sent it, then sort them"][roll(2)]}
             let gap=[0.0,0.02,0.05,0.12,0.3,0.79,0.85][roll(7)];told.append("\(gap)")
+            // A Mac that is busy with something else holds the row up in the middle of a movement.
+            if slow {let held=[0.0,0.0,0.3,0.9][roll(4)];if held>0 {told.append("held \(held)");pump(0.016);Thread.sleep(forTimeInterval:held)}}
             let end=Date()+gap
             repeat {pump(0.016);if let c=cut() {bad.append("round \(i) moving: \(c) after \(told.suffix(8).joined(separator:" "))")}} while Date()<end
             if i%6==5 {
@@ -155,7 +158,7 @@ import AppKit
                 print(cut()==nil ? "  ok  ":"FAIL  ","one Flick at the \(side), with its +",cut() ?? "");if cut() != nil {failures.append(side)}
             }
             controller.flock.near=false;pill.anchor=NSPoint(x:NSScreen.main!.visibleFrame.maxX-Pill.window,y:NSScreen.main!.visibleFrame.maxY);pill.keepOnScreen();pump(0.6)
-            var bad=failures;for s in args[(n+1)...].compactMap({UInt64($0)}) {controller.a.conversation=true;bad+=stress(s,60)}
+            var bad=failures;for s in args[(n+1)...].compactMap({UInt64($0)}) {controller.a.conversation=true;bad+=stress(s,60,slow:args.contains("slow"))}
             for b in bad.prefix(12) {print("FAIL ",b)};print(bad.isEmpty ? "Row holds":"\(bad.count) cut");exit(bad.isEmpty ? 0:1)
         }
         first.inline=true;flock.near=true;pump(0.5);save([picture()],"0-type")
