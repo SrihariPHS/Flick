@@ -26,6 +26,11 @@ class Reader(unittest.TestCase):
         blank=['TextField "To"','PopUpButton "Kind" = "Plain"'];steps=['set TextField "To" to "Priya", and it held that value','set PopUpButton "Kind" to "Gold", and it held that value','pressed Button "Make"']
         sent=witness.went_in(steps,blank,blank);self.assertIn('"Kind" = "Gold"',sent);self.assertIn('Button "Make"',sent)
         self.assertEqual(witness.went_in(steps,blank,['TextField "To" = "Priya"','PopUpButton "Kind" = "Gold"']),'')  # still filled in
+        # A page that saves each tick as it is made has sent nothing, and a tick that is still there hasn't gone back.
+        ticks=['set Toggle "Read receipt" to "true", and it held that value','set Toggle "Copy to me" to "false", and it held that value','pressed Button "More days"'];on=witness.lines('e1 Toggle "Read receipt" is on\ne2 Toggle "Copy to me" is off\ne3 TextField "Note" = "Hi"')
+        self.assertEqual(witness.went_in(ticks,on,on),'')
+        self.assertEqual((witness.standing(on,'Toggle "Read receipt"'),witness.standing(on,'Toggle "Copy to me"'),witness.standing(['CheckBox "Milk" is not ticked'],'CheckBox "Milk"')),('true','false','false'))
+        self.assertEqual(witness.went_in(ticks+['set TextField "Note" to "Bye", and it held that value','pressed Button "Clear"'],on,on),'')
         self.assertEqual(witness.went_in(steps[:2],blank,blank),'')                                                    # nothing was pressed
         self.assertEqual(witness.went_in(steps,blank,['StaticText "Thanks"']),'')                                      # another page
     def test_the_question_carries_the_request_and_what_changed_as_data(self):

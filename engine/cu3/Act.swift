@@ -1241,6 +1241,8 @@ final class Act {
         if roleOf(e) == "Row" {
             // To choose a row says nothing to an app that does something when one is clicked. In front it gets the click.
             if session.asked, let p = try? point(grip(target)), let top = top(at: p), isIn(top, e) { clickAt(p, pid, ground(of: target, at: p)); syncEvents(); if settledFor(0.3, { attrBool(e, kAXSelectedAttribute) }) { return } }
+            // Flick: a page says yes to having its row chosen, and hears nothing of it. A branch of a list there opens when it is pressed.
+            if isWeb(e) { if perform(e, kAXPressAction) { return }; return try press(target) }
             if setAttr(e, kAXSelectedAttribute, kCFBooleanTrue) { return }
         }
         menuPressed = roleOf(e) == "MenuItem"; choicePressed = menuPressed && attrList(e, kAXChildrenAttribute).isEmpty

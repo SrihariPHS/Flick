@@ -145,6 +145,9 @@ impl Forms {
         let now = Self::fields(after);
         if let Some((button, sent)) = &self.pressed {
             let back = sent.iter().any(|(n, v)| now.get(n).is_some_and(|x| x != v && Some(x) == self.first.get(n)));
+            static CLEARS: OnceLock<Regex> = OnceLock::new();
+            // These empty a form without sending it.
+            let back = back && !re(&CLEARS, r"(?i)^(?:clear|reset|undo|back|start over|remove|cancel|close|discard|delete)\b").is_match(button);
             if back && !sent.iter().any(|(n, v)| now.get(n) == Some(v)) { self.gone.insert(button.clone(), sent.clone()); }
         }
     }
