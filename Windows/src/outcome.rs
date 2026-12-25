@@ -73,10 +73,18 @@ pub fn kept_promises(reply: &str) -> String {
     format!("{kept}{}I can’t watch it for you, so please look again yourself.", if kept.is_empty() { "" } else { " " })
 }
 
+/// What they asked for is not there, and something else is offered for it. That is theirs to decide. The Mac's twin is STAND_IN in live.py.
+pub fn stands_in(reply: &str) -> bool {
+    regex::Regex::new(r"(?i)\b(?:nearest|closest|similar|instead)\b|\b(?:has|have|lists?|shows?|there(?:['’]s| is| are)) no (?P<what>\w+)|\b(?:not|isn['’]t|aren['’]t|no longer) (?:listed|available|offered|in stock|on (?:the|this)|in (?:the|this)|here)\b|\b(?:don['’]t|doesn['’]t|can['’]t|couldn['’]t) (?:see|find|offer|list|have)\b").unwrap()
+        .captures_iter(reply).any(|c| !c.name("what").is_some_and(|w| ["going", "way", "need", "undo", "charge", "cost", "fee", "refund", "other"].contains(&w.as_str().to_lowercase().as_str())))
+}
+
 /// Whether a question only asks for the go-ahead, with everything else in place.
 pub fn asks_to_go_on(reply: &str) -> bool {
     regex::Regex::new(r"(?i)\b(?:(?:please )?confirm\b|go ahead|(?:do you |if you )?want me to|shall i|should i|would you like me to|before (?:sending|submitting|booking|ordering|paying|deleting|pressing)|(?:okay|ok|happy|ready) (?:for me )?to (?:send|submit|book|order|press|delete))").unwrap().is_match(reply)
-        && !regex::Regex::new(r"(?i)\bwhich\b|\bwhat (?:is|are|time|day|date|name|size)\b").unwrap().is_match(reply)
+        // "...to the card, which is charged now" asks nothing: only a "which" of their own is a question.
+        && !regex::Regex::new(r"(?i)(?:^|[^,\s]\s+|[^,\s])which\b|\bwhat (?:is|are|time|day|date|name|size)\b").unwrap().is_match(reply.trim())
+        && !stands_in(reply)
 }
 
 static NEGATION: &[&str] = &["not ", "n't ", "failed", "error", "unable", "couldn", "cannot", "can't", "denied", "invalid"];
@@ -301,8 +309,8 @@ mod tests {
         assert_eq!(kept_promises("You’re on the list. I’ll let you know if a place opens up."), "You’re on the list. I can’t watch it for you, so please look again yourself.");
         assert_eq!(kept_promises("I’ll keep watching for a place."), "I can’t watch it for you, so please look again yourself.");
         for r in ["Saved. $4.50 is left.", "Sign in, and I’ll tell you your balance once you have.", "They will let you know if a place opens up.", "Tell me the number and I’ll finish it."] { assert_eq!(kept_promises(r), r); }
-        for r in ["The return request is ready. I stopped before sending it; please confirm if you want me to send it.", "Shall I send it?"] { assert!(asks_to_go_on(r), "{r}"); }
-        for r in ["Which Joan should I remove, Joan Rao or Joan Lund?", "What time should I book?", "The page needs the code from your phone."] { assert!(!asks_to_go_on(r), "{r}"); }
+        for r in ["The return request is ready. I stopped before sending it; please confirm if you want me to send it.", "Shall I send it?", "Should I move it from the card ending 4417, which is charged now, to the room bill, and then place the order?"] { assert!(asks_to_go_on(r), "{r}"); }
+        for r in ["Which Joan should I remove, Joan Rao or Joan Lund?", "What time should I book?", "The list has no fitted sheet. The nearest is a flat sheet. Shall I add that and send the order?", "The page needs the code from your phone."] { assert!(!asks_to_go_on(r), "{r}"); }
     }
 
     #[test]

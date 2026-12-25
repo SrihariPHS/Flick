@@ -39,7 +39,7 @@ fn commits(label: &str) -> bool {
     static ANYWHERE: OnceLock<Regex> = OnceLock::new();
     static CALLS_OFF: OnceLock<Regex> = OnceLock::new();
     static KEEPS: OnceLock<Regex> = OnceLock::new();
-    if re(&ABOUT, r"(?i)\b(?:history|methods?|options|settings|details|guide|tips|help|how|ways|why|about|filters?|search|zoom|changes)\b").is_match(label) {
+    if re(&ABOUT, r"(?i)\b(?:history|methods?|options|settings|details|guide|tips|help|how|ways|why|about|filters?|search|zoom|changes)\b|\b(?:with|by|from|using|via)\W*$").is_match(label) {
         return false;
     }
     // "Cancel" alone closes a box. "Cancel 11:00 with Joan" calls something off.

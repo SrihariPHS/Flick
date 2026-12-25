@@ -217,6 +217,31 @@ class Settling(unittest.TestCase):
         for verb in ('say','ask'):
             kind,told=said('mend',verb);told=told['note'];self.assertEqual(kind,'continue');self.assertIn('Leave the app in front alone',told);self.assertNotIn('activity shown in front',told)
         self.assertIn('activity shown in front',said('')[1]['note'])
+    def test_a_right_question_reaches_them(self):
+        rows='# window "Rota"\ne1 WebArea "Rota"\ne2 Row[r2] "Wedding: Tolley and Marsh | Altos 2"\ne3 Button "Change numbers"\ne4 Row[r3] "Wedding: Birtles and Crane | Altos 2"\ne5 Button "Send order"\n'
+        def ask(said,view=rows,**state):
+            l=live.Live('Rota',view);l.begin();vars(l).update(dict(acted=True)|state);l.accept(dict(verb='ask',on='',text=said));l.finish();return l,l.judge()
+        both='There are two weddings with Altos 2: Tolley and Marsh, and Birtles and Crane. Which one should go to Altos 4?'
+        self.assertEqual(ask(both.replace('Tolley','Wedding: Tolley').replace('Birtles','Wedding: Birtles'))[1],('finish',dict(outcome='ask',done=both.replace('Tolley','Wedding: Tolley').replace('Birtles','Wedding: Birtles'))))
+        self.assertEqual(ask(both)[1][0],'finish')
+        # Naming one of them, or nothing on the screen, is still worth a second look first.
+        for said in ('Which wedding do you mean?','Should Tolley and Marsh go to Altos 4?'):self.assertEqual(ask(said)[1][0],'continue',said)
+        short='The list has no fitted sheet. The nearest is a flat sheet (£4.60). Shall I add that and send the order?'
+        self.assertEqual(ask(short)[1][0],'finish')
+        # Not before the rest of a list that is cut short was looked through.
+        l,(kind,told)=ask(short,rows+'e6 StaticText = "Showing 6 of 18. Type to find the rest."\ne7 TextField "Find an item"');self.assertEqual(kind,'continue');self.assertIn('Find an item',told['note'])
+        l.begin();l.accept(dict(verb='ask',on='',text=short));l.finish();self.assertEqual(l.judge()[0],'finish')
+        # Only the go-ahead is wanted, whatever else has a “which” in it.
+        kind,told=ask('Should I change the payment from the card ending 4417, which is charged now, to the room bill, and then place the order?')[1];self.assertEqual(kind,'continue');self.assertIn('press its control now',told['note'])
+    def test_what_was_set_on_each_page_is_shown_to_the_reader(self):
+        home='# window "Contacts"\ne1 Heading "Contacts"\ne2 Button "Ada"\ne3 Button "Ben"\n';page=lambda n,v:f'# window "Contacts"\ne1 Heading "{n}"\ne5 TextField "Mobile" = "{v}"\ne6 Button "Back"\n'
+        l=live.Live('Contacts',home);l.view=l.before;l.begin()
+        def act(steps,text):l.record('act',dict(steps=steps),True,text)
+        act([dict(click='e2')],page('Ada','1'));act([dict(set='e5',value='2')],page('Ada','2'));act([dict(click='e6')],home)
+        act([dict(click='e3')],page('Ben','7'));act([dict(set='e5',value='8'),dict(click='e6')],home)
+        self.assertIn('"2"',l.worked['Ada']['stood']);self.assertEqual(l.worked['Ada']['then'],[]);self.assertIn('to "8"',l.worked['Ben']['then'][0]);self.assertEqual(list(l.worked),['Ada','Ben'])
+        asked=live.witness.question('ada to 2 and ben to 8','Done.',home,home,worked=l.worked);self.assertIn('"page": "Ada"',asked);self.assertIn('"page": "Ben"',asked)
+        self.assertNotIn('"pages_worked_on"',live.witness.question('x','Done.',home,page('Ada','2'),worked=dict(Ada=l.worked['Ada'])))
     def test_typed_words_are_held_to_as_spoken_ones_are(self):
         self.assertIn("help.summary",live.kit.load())
         broken='e13 StaticText "The media could not be played."\ne14 Button "Reload"'

@@ -201,6 +201,7 @@ class NothingLost(unittest.TestCase):
         page='e1 StaticText = "Showing 8 of 22 items"\ne2 Button "Show more items"'
         self.assertIn('Showing 8 of 22 items',witness.goes_on(page));self.assertIn('Show more items',witness.goes_on(page))
         self.assertIn('measured_by_flick',witness.beforehand('the 300 g pack',page,[],['pressed Button "Save"']))
+        cut='e1 StaticText = "Showing 6 of 18. Type to find the rest."\ne2 TextField "Find an item"';self.assertIn('“Find an item” finds the rest',witness.goes_on(cut));self.assertEqual(witness.goes_on(cut.replace('6 of 18','18 of 18')),'')
         self.assertIn('1-5 of 17',witness.goes_on('# rows 1-5 of 17 in view (state with find searches all)\ne1 Row "Log 444"'))
         groups='e1 Button[r1,c1] "Neighbours" (expanded)\ne2 Row[r2] "Daniel Marsh | 1 seat"\ne3 Button[r3,c1] "Rowing club"\ne4 Button "Save"'
         self.assertIn('“Rowing club” is shut',witness.goes_on(groups,'give daniel marsh from the rowing club 4 stars'));self.assertEqual(witness.goes_on(groups,'give daniel marsh next door 4 stars and save'),'')

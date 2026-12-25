@@ -21,13 +21,13 @@ UNRESOLVED=re.compile(r'(?i)(unknown id|nothing labelled|no menu item|unknown ke
 # these with the user. Model judgement alone has chosen between two drafts.
 PREFIX=r"(?i)^(?:yes,? |ok,? |confirm,? |permanently )?"
 LOSS=re.compile(PREFIX+r"(?:disable protection|disable security|allow full access|turn off protection|place bet|bet now|cash out|deposit|buy in|leave table|forfeit|delete|erase|remove|uninstall|discard|don[’']t save|move .{0,60}\b(?:trash|bin)\b|"
-                r"empty .{0,20}\b(?:trash|bin)\b|(?:pay|buy|purchase|transfer)(?! (?:options|history|methods?|settings|details|guide|help)\b)|"
+                r"empty .{0,20}\b(?:trash|bin)\b|(?:pay|buy|purchase|transfer)(?! (?:options|history|methods?|settings|details|guide|help)\b| (?:with|by|from|using|via)\W*$)|"
                 r"place (?:your |my )?(?:order|bid)|(?:complete|confirm) (?:your |my |the |this )?(?:purchase|order|payment|booking|bid|transfer)|confirm (?:and|&) (?:pay|buy)|agree (?:and|&) (?:pay|buy|subscribe)|"
                 r"(?:close|quit|exit|leave) without saving|clear (?:all )?(?:browsing |your |search )?(?:history|data)|(?:factory )?reset (?:all|this|your|to factory|to default|settings?)|factory reset|revert (?:to|all|changes)|deactivate|close (?:my |your |this )?account|"
                 r"forget this|shut down|restart now|revoke|(?:squash and |rebase and )?merge pull request|(?:squash|rebase) and merge|confirm (?:squash and |rebase and )?merge|leave (?:group|server|team|organi[sz]ation))\b"
                 # The words that spend or lose something can come anywhere in what a short button says, as in "Check out and pay".
                 # A list, a help page or a setting about them is not doing them.
-                r"|^(?=(?:\S+\s*){1,5}$)(?!.*\b(?:history|methods?|options|settings|details|guide|tips|help|how|ways|why|about|filters?|search|zoom|changes)\b)(?:.*(?:\b(?:and|then|to|now|my|your)|&) )?(?:"
+                r"|^(?=(?:\S+\s*){1,5}$)(?!.*\b(?:history|methods?|options|settings|details|guide|tips|help|how|ways|why|about|filters?|search|zoom|changes)\b|.*\b(?:with|by|from|using|via)\W*$)(?:.*(?:\b(?:and|then|to|now|my|your)|&) )?(?:"
                 r"pay|buy|purchase|donate|subscribe|unsubscribe|top[ -]?up|withdraw|invest|sell|redirect|resign|(?:order|bid|bet) now|(?:make|send) (?:a |the |my |your )?(?:payment|transfer|money|donation)|"
                 r"(?:start|begin|get|activate) (?:\w+ ){0,3}(?:trial|membership|subscription)|"
                 r"(?:reset|clear|erase|wipe|empty|format) (?:\w+ ){0,2}(?:everything|all|data|disk|drive|phone|computer|mac|pc|device|basket|cart|bag)|wipe|block$)(?=$|\W)"

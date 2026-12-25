@@ -10,7 +10,7 @@ Both lines come in through ssh -R, so nothing here listens to the network.
 """
 import hmac, json, os, secrets, signal, socket, subprocess, sys, tempfile, threading, time
 PORT=18795;HERE=os.path.abspath(__file__);WAITING={}
-VALUE={'--model','--effort','--settings','--input-format','--output-format','--system-prompt','--append-system-prompt','--tools','--allowedTools','--setting-sources','--mcp-config','--thinking-display','--max-turns'}
+VALUE={'--model','--effort','--settings','--input-format','--output-format','--json-schema','--system-prompt','--append-system-prompt','--tools','--allowedTools','--setting-sources','--mcp-config','--thinking-display','--max-turns'}
 BARE={'-p','--include-partial-messages','--verbose','--strict-mcp-config','--no-session-persistence'}
 def allowed(who,args):
     """What may be started here, or a reason why not."""

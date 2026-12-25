@@ -552,7 +552,7 @@ def run():
             # Only a screen that says something else is worth asking about again. Asking twice about the same one would be fishing for a yes.
             if witness.lines(live.state(lane.view))!=(seen and witness.lines(seen)):
                 seen=live.state(lane.view)
-                found=read_over(witness.question(wanted,said,live.state(lane.before),seen,request.get('log',[]),lane.changes,here=DATES or '',trail=lane.trail,app=lane.app,earlier=lane.earlier_checks,latest=lane.latest,**({'asked':True,'known':witness.pages(seen,lane.pages),'opened':lane.opened_more()} if lane.question and not lane.makes else {})))
+                found=read_over(witness.question(wanted,said,live.state(lane.before),seen,request.get('log',[]),lane.changes,here=DATES or '',trail=lane.trail,app=lane.app,earlier=lane.earlier_checks,latest=lane.latest,worked=lane.worked,**({'asked':True,'known':witness.pages(seen,lane.pages),'opened':lane.opened_more()} if lane.question and not lane.makes else {})))
                 if not found or found['verdict'] in ('yes','stuck') or user_pending():return found
                 fresh=live_read(lane.app) if lane.app else ''
                 if fresh:lane.view=fresh
@@ -563,7 +563,7 @@ def run():
             break
         if found['verdict']=='unsure' and lane.app and not background and not request.get('private'):
             shots=[dict(type='image',url=i['imageUrl']) for i in desktop.invoke('screenshot',dict(app=lane.app))['contentItems'] if i['type']=='inputImage']
-            if shots:found=read_over(witness.question(wanted,said,live.state(lane.before),seen,request.get('log',[]),lane.changes,pictured=True,here=DATES or '',trail=lane.trail,app=lane.app,earlier=lane.earlier_checks,latest=lane.latest,**({'asked':True,'known':witness.pages(seen,lane.pages),'opened':lane.opened_more()} if lane.question and not lane.makes else {})),shots) or found
+            if shots:found=read_over(witness.question(wanted,said,live.state(lane.before),seen,request.get('log',[]),lane.changes,pictured=True,here=DATES or '',trail=lane.trail,app=lane.app,earlier=lane.earlier_checks,latest=lane.latest,worked=lane.worked,**({'asked':True,'known':witness.pages(seen,lane.pages),'opened':lane.opened_more()} if lane.question and not lane.makes else {})),shots) or found
         return found
     if sonnet and desktop:reader_ready()
     def coached(note=None):

@@ -440,6 +440,18 @@ WRITEUP=re.compile(r"(?i)\b(?:write|writes?|put|type|note|sum(?: it| this)? up|s
 
 # A question that only wants the go-ahead, with everything else in place.
 GO_AHEAD=re.compile(r"(?i)\b(?:(?:please )?confirm\b|go ahead|(?:do you |if you )?want me to|shall i|should i|would you like me to|(?:okay|ok|happy|ready) (?:for me )?to (?:send|submit|book|order|press|delete|remove))")
+# “…charged to the card, which is” asks nothing. Only a “which” of their own is a question.
+WHICH=re.compile(r"(?i)(?<!, )\bwhich\b|\bwhat (?:is|are|time|day|date|name|size)\b")
+# What they asked for is not here, and something else is offered for it. That is theirs to decide, however ready the button is.
+STAND_IN=re.compile(r"(?i)\b(?:nearest|closest|similar|instead)\b|\b(?:has|have|lists?|shows?|there(?:['’]s| is| are)) no (?!going|way|need|undo|charge|cost|fee|refund|other)\w|\b(?:not|isn['’]t|aren['’]t|no longer) (?:listed|available|offered|in stock|on (?:the|this)|in (?:the|this)|here)\b|\b(?:don['’]t|doesn['’]t|can['’]t|couldn['’]t) (?:see|find|offer|list|have)\b")
+def a_choice(question,view):
+    """A question that names two or more things on this screen and asks which: they fit equally, so a guess is a coin toss."""
+    if not re.search(r'(?i)(?<!, )\bwhich\b|\bdo you mean\b',question):return False
+    said=flat(question);rows=[]
+    for row in re.findall(r'(?m)^[ \t]*e\d+(?:c\d+)? [^"\n]*"([^"\n]{4,200})"',state(view)):
+        rows.append({p for p in map(flat,re.split(r' \| |: ',row)) if len(p)>3 and re.search(r'(?<!\w)'+re.escape(p)+r'(?!\w)',said)})
+    # Each has something of its own that the question names. What both say, such as “Altos 2”, tells nothing apart.
+    return any(a-b and b-a and not any(x in y or y in x for x in a-b for y in b-a) for i,a in enumerate(rows) for b in rows[i+1:])
 # An intention at the end of a reply that nobody carries out.
 GOING=re.compile(r"(?i)\b(?:let me|i['’]?ll|i will|i['’]?m going to|i am going to) (?:now |first |just |quickly )?(?:look|check|see|find|open|read|start|try|take|have|get|go|do|translate|pull|bring)\b[^.!?]{0,80}[.!…]*\s*$")
 CANT=re.compile(r"(?i)\b(?:i|flick) (?:can['’]?t|cannot|can not|am (?:not able|unable)|['’]?m (?:not able|unable)|do(?:n['’]?t| not) have (?:a |any )?(?:way|access|control))\b|\bon your (?:phone|tablet|ipad|iphone|other device)\b[^.!?]*\b(?:open|go to|tap|press)\b")
@@ -559,6 +571,7 @@ class Live:
         self.earlier_checks=[]  # what it said each time, and what came back
         self.latest={}          # what each control said the last time it was on screen
         self.trail=[]           # what each step brought up on screen
+        self.worked={}          # each page something was done on: how it last stood, and what was done there after that
         self.reports=False      # one of Flick's own tools will tell them when it is over
         self.gone={}            # forms measured to have gone in: the button, and what it sent
         self.misfit=0           # times it stopped a step that can't be undone
@@ -642,6 +655,8 @@ class Live:
         return len(self.seen)==3 and len(set(self.seen))==1
 
     def remember_scene(self,view):
+        # What a page said while it was still loading is no reading of it.
+        if (page:=witness.page(state(view))) in self.worked and not BUSY.search(state(view)):self.worked[page]=dict(stood=witness.worth(state(view)),then=[])
         self.latest.update((witness.called(x),x) for x in witness.lines(state(view)) if witness.called(x))
         # Ephemeral, scoped to this request. Never keep field contents or IDs.
         labels=[]
@@ -1042,6 +1057,12 @@ class Live:
         for step in acting:
             key=self.recovery_key(step,old)
             if key:self.recoveries[key]+=1
+        if acting and old and (page:=witness.page(state(old))):
+            # Several things on pages of their own can't all be on one screen at the end.
+            there=[t for s,t in zip(acting,(witness.told(s,old,state(text or '')) for s in acting)) if 'set' in s and TARGET.match(str(s['set'])) and re.search(r'(?m)^[ \t]*'+re.escape(str(s['set']))+r' ',state(old))]
+            if there and (page!=witness.page(state(text or '')) or BUSY.search(state(text or ''))):
+                self.worked.setdefault(page,dict(stood=witness.worth(state(old)),then=[]))['then']+=there
+            elif there and text:self.worked[page]=dict(stood=witness.worth(state(text)),then=[])
         if acting and text and not failed:
             # What each step brought up, since the next one may take it off the screen again.
             # What stands between two new lines belongs to them: "Restart needed | No" of this one may read just like that of the last.
@@ -1346,12 +1367,16 @@ class Live:
             answered=self.question and (not self.acted or not (self.makes or self.risky or self.uncertain_action))
             return 'finish',dict(outcome='answer' if answered else 'reply',done=value)
         if kind=='ask':
-            if 'agree' not in self.nudged and GO_AHEAD.search(value) and not re.search(r'(?i)\bwhich\b|\bwhat (?:is|are|time|day|date|name|size)\b',value):
+            stand_in=STAND_IN.search(value);theirs=stand_in or a_choice(value,self.view)
+            if stand_in and 'more' not in self.nudged and (more:=self.goes_on(self.view)):
+                self.nudged.add('more')
+                return 'continue',self.report('Not all of it was read. '+more+' Do that now for each thing that is missing. If it is still not there, ask the same again.')
+            if 'agree' not in self.nudged and not theirs and GO_AHEAD.search(value) and not WHICH.search(value):
                 self.nudged.add('agree')
                 return 'continue',self.report('Do not ask that in words. When their request asks for this step, press its control now: Flick itself holds it back and shows them what is about to happen. Ask only if you do not know which one they mean, or something only they know is missing.')
-            if 'ask' not in self.nudged and not self.risky:
+            if 'ask' not in self.nudged and not self.risky and not theirs:
                 self.nudged.add('ask')
-                return 'continue',self.report(self.insist()+' Ask again only if every reading could delete, send, pay or change access on the wrong target, or needs something only the user has. Then name the options.')
+                return 'continue',self.report(self.insist()+' Ask again if something only they know is missing, or if two or more things fit their words equally and nothing settles which. Then name the options. Never settle for what is only nearest.')
             return 'finish',dict(outcome='ask',done=value)
         if kind=='done':
             said,proof=value
