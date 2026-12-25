@@ -8,6 +8,8 @@ import kit
 from kit import tool, Done, Refused, WINDOWS
 
 SECRET=re.compile(r'(?i)pass ?(?:word|code|phrase)|\bpin\b|\bcvv?\b|\bcvc\b|security code|one.?time|\botp\b|verification code|recovery|secret|\btoken\b|api.?key|private key|card (?:number|no)|(?:credit|debit) card|bank log')
+# The same, said along with something harmless: "4 Elm Rd, and my pin is 1234". A street may well be called Pin Oak Drive.
+HELD=re.compile(r'(?i)-----BEGIN|\b(?:pass ?(?:word|code|phrase)|security code|verification code|recovery (?:code|key)|api.?key|private key)s?\b|\b(?:pin|cvv?|cvc|otp|token|secret)\b(?:\W+(?:is|are|was|number|no|code|for|the|my|bank|card|phone))*\W+\S*\d')
 COMMON=dict(name='full name',fullname='full name',first='first name',surname='last name',family='last name',mobile='phone',cell='phone',telephone='phone',phone_number='phone',mobile_number='phone',mail='email',email_address='email',
             home_address='address',street_address='address',dob='date of birth',birthday='date of birth',birth_date='date of birth',zip='postcode',post_code='postcode',zip_code='postcode')
 PLACE=re.compile(r'\{me\.([\w -]{1,40})\}',re.I)
@@ -61,7 +63,7 @@ def keep(found):
 def save(name,value):
     name=key(name);value=' '.join(str(value).split())
     if not name or not value:raise Refused('Give the name of the detail and its value.')
-    if SECRET.search(name) or luhn(value) or re.search(r'(?i)-----BEGIN|\bpassword\b',value):raise Refused('Flick never saves passwords, PINs, codes or card numbers. Your password manager is the right place for those.')
+    if SECRET.search(name) or luhn(value) or HELD.search(value):raise Refused('Flick never saves passwords, PINs, codes or card numbers. Your password manager is the right place for those.')
     if len(value)>300:raise Refused('That is too long for a saved detail.')
     with kit.Locked('details'):found=details();found[name]=value;keep(found)
     return name

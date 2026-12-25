@@ -36,6 +36,15 @@ class Words(Home):
         self.assertEqual(person.real('{me.first name}|{me.last name}|{me.street}|{me.suburb}|{me.state}|{me.postcode}|{me.day of birth}|{me.year of birth}'),'Rosa|Lind|12 Elm Street|Parramatta|NSW|2150|14|1950')
         self.have({'address':'the blue house','full name':'Cher','date of birth':'spring'});self.assertEqual(person.parts(person.details()),{})
         self.have({'suburb':'Manly','address':MINE['address']});self.assertEqual(person.real('{me.suburb}'),'Manly')
+    def test_a_secret_said_along_with_it_is_not_saved(self):
+        for value in ('4 Elm Rd, and my pin 1234','4 Elm Rd my pin is 1234','12 High St, password hunter2','4 Elm Rd, cvv 123'):
+            with self.assertRaises(person.Refused,msg=value):person.save('address',value)
+        for value in ('12 Pin Oak Drive, Dunmore','3 Secret Garden Lane 2','Pin Oak Court 14'):self.assertEqual(person.save('address',value),'address',value)
+    def test_a_detail_that_is_not_saved_stops_the_step_and_not_flick(self):
+        import foreground
+        desk=foreground.Desktop.__new__(foreground.Desktop);desk.sequence=0;desk.child=None # nothing may be written to it
+        reply=desk.rpc('tools/call',dict(name='act',arguments=dict(app='Notes',steps=[dict(type='{me.work phone}')])))
+        self.assertTrue(reply['isError']);self.assertIn('not saved',reply['content'][0]['text'])
     def test_nothing_saved_costs_nothing(self):
         self.have({});big='x'*500000;self.assertIs(person.outgoing(big),big)
     def test_reading_a_long_page_stays_quick(self):

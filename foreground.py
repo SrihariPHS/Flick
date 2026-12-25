@@ -680,7 +680,12 @@ class Desktop:
 
     def rpc(self,method,params,notify=False):
         self.sequence+=1
-        msg=dict(jsonrpc='2.0',method=method,params=person_in(params) if method=='tools/call' else params)
+        if method=='tools/call':
+            import kit
+            # A detail that isn't saved stops this step, not Flick.
+            try:params=person_in(params)
+            except kit.Refused as no:return dict(isError=True,content=[dict(type='text',text='0 steps ran. '+str(no))])
+        msg=dict(jsonrpc='2.0',method=method,params=params)
         if not notify:msg['id']=self.sequence
         print(json.dumps(msg),file=self.child.stdin,flush=True)
         if notify:return

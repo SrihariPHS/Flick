@@ -1091,6 +1091,8 @@ def run():
                         if native=='act' and not confirm:
                             # Only the first of these steps has been looked at, so one that ends something goes by itself.
                             ends=next((e for s in args['steps'] for e in [foreground.ending(s,desktop.seen,request.get('utterance') or request['text'],desktop.view)] if e),None)
+                        # Twice stopped and still wanting to: the person decides.
+                        if ends and request.get('misfit',0)>1:confirm,ends=ends,None
                         if (confirm and confirm!=person.FILL or ends) and request.get('misfit',0)<2:
                             wrong=misfits(args['steps'],desktop.view)
                             if wrong:

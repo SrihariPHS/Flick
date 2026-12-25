@@ -471,6 +471,13 @@ BOUNDARY=re.compile(r"(?i)\b(?:permission|approve|approval|credentials?|password
 # "I've opened Settings", and the like. Reading, checking and finding are not changes, and "I haven't opened" doesn't match.
 CLAIMED=re.compile(r"(?i)\bi(?:['’]ve| have)?(?: just| now| also| already)* (?:opened|closed|turned (?:on|off|up|down)|switched|changed|deleted|moved|saved|sent|reset|restarted|fixed|repaired|cleared|removed|connected|disconnected|installed|updated|started|enabled|disabled|created|renamed|copied|filled)\b(?! (?:nothing|no|none|neither)\b)")
 # Flick saying no to something it must not do, not giving up on something it could.
+# The same, without saying who: "It's booked." "Paid." What was so already, or isn't so, claims nothing.
+DEED=r"(?:booked|paid|sent|deleted|removed|cancell?ed|ordered|bought|purchased|saved|submitted|posted|published|changed|renamed|moved|added|scheduled|installed|uninstalled|updated|created|turned (?:on|off|up|down)|switched (?:on|off))"
+HAPPENED=re.compile(r"(?i)^(?:(?:ok|okay|right|sure|great|done|all done)\W+)*(?:all |both |now )*"+DEED+r"\b(?! (?:items?|messages?|mail|photos?|files?|by|from|in)\b)|(?:\b(?:is|are|was|were|has been|have been|been)|['’]s)(?: (?:now|all|both|just|been|successfully))* "+DEED+r"\b")
+NOT_SO=re.compile(r"(?i)\b(?:already|not|never|no|none|nothing|nobody|if|when|once|until|unless|before|can|could|will|would|should|must|may|might|be|get|to|needs?)\b|n['’]t\b|\?")
+def happened(said):
+    """Whether an answer says that something was done."""
+    return any(HAPPENED.search(s) and not NOT_SO.search(s) for s in re.split(r'(?<=[.!?])\s+|\n+',(said or '').strip()))
 DECLINED=re.compile(r"(?i)\b(?:i|flick) (?:can['’]?t|cannot|won['’]?t|will not|don['’]?t|do not|never|shouldn['’]?t)\b[^.!?]{0,40}\b(?:save|store|keep|remember|share|enter|type|use|handle|hold)\b[^.!?]{0,50}\b(?:passwords?|pins?|passcodes?|codes?|card|credentials?|log ?ins?|sign[ -]?ins?|secrets?)\b")
 
 class Live:
@@ -1184,7 +1191,8 @@ class Live:
         if self.used and kind in ('done','say'):
             # Written before the tool had answered, so it can't be based on the answer.
             return 'continue',self.report('')
-        if kind in ('say','ask','done') and not self.acted and not self.guided and CLAIMED.search(value[0] if isinstance(value,tuple) else value):
+        if kind in ('say','ask','done') and not self.acted and not self.guided and (CLAIMED.search(spoken:=(value[0] if isinstance(value,tuple) else value) or '')
+                or not (self.question or self.learned or self.searched or self.checked or self.mends or self.pictured) and happened(spoken)):
             # Nothing has run that could have done it. Caught here, not left to the model's word.
             if 'claim' in self.nudged:return 'finish',dict(outcome='partial',done='I couldn’t make that change. No action ran.')
             self.nudged.add('claim')

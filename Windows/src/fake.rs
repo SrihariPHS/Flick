@@ -240,6 +240,15 @@ impl<W: Write> Fake<W> {
             let quote = if seen.contains("Hello from Flick") { "Hello from Flick" } else { "" };
             return self.say(thread, turn, json!({"result": "done", "reply": "Opened Notepad and typed “Hello from Flick”.", "quote": quote, "goal": "type hello in Notepad"}));
         }
+        // It wants the same step again, whatever the second reader says of it.
+        if request.contains("stubborn fixture") {
+            let mut told = vec![];
+            for _ in 0..3 {
+                let Some((ok, said)) = self.tool(thread, turn, "act", json!({"app": "Notepad", "steps": [{"click": "Sign out"}]})) else { return interrupted(self) };
+                told.push(if ok { "ran".to_string() } else { said });
+            }
+            return self.say(thread, turn, json!({"result": "blocked", "reply": told.join(" / "), "quote": "", "goal": "send"}));
+        }
         if request.contains("send") {
             let Some((ok, said)) = self.tool(thread, turn, "act", json!({"app": "Notepad", "steps": [{"click": "Send"}]})) else { return interrupted(self) };
             let reply = if ok { json!({"result": "done", "reply": "Pressed Send.", "quote": "", "goal": "send"}) }

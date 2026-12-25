@@ -11,6 +11,11 @@ def step(l,text='',ok=True,**kw):
     tool,args=l.next(**kw);l.record(tool,args,ok,text);return args
 
 class OwningUp(unittest.TestCase):
+    def test_a_deed_nobody_did_is_not_believed(self):
+        for said in ("It's booked.",'Paid.','The photo has been deleted.','OK. Your table is booked for 7.'):
+            l=live.Live('Notes','# window "Notes"\ne1 Button "New"');l.typed='can you book me a table';l.end=('say',said);step,what=l.judge()
+            self.assertEqual(step,'continue',said);self.assertIn('nothing has been opened',what['note']);l.end=('say',said);step,what=l.judge();self.assertEqual(what['outcome'],'partial',said)
+        for said in ('It is already turned off.','Nothing was deleted.','Tell me the number and it will be booked.','Sent items are in the Sent folder.','Should it be deleted?'):self.assertFalse(live.happened(said),said)
     def test_a_failure_is_not_filed_as_done(self):
         for said,asked in (('Friday’s lesson is full, so I couldn’t book it. Tuesday has 6 places.','book friday'),('I still can’t start the scan. It shows Connection lost.','start the scan'),
                            ("The scan hasn't started.",'start the scan'),('Your headphones are known to this Mac but not connected.','my headphones wont connect')):self.assertTrue(live.owns_up(said,asked),said)

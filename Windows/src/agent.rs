@@ -831,6 +831,10 @@ impl<W: Write> Session<W> {
                 return self.vet(rpc, tool, original, what);
             }
         }
+        // Twice stopped and still wanting to: the person decides, and that yes is for this once.
+        let doubted = native == "act" && confirm.is_none() && job.misfits >= 2;
+        if doubted { confirm = ends(&args["steps"][0], &job.seen, &words); }
+        let doubted = doubted && confirm.is_some();
         if let Some(label) = confirm {
             if let Some(same) = safety::several(&words, &label, &job.seen.view) {
                 self.tool_text(&rpc, false, &format!("Not pressed. The selection is ambiguous or does not match the request. Check these items: {}. Return result=ask for clarification before proceeding.", same.join("; ")));
@@ -840,7 +844,7 @@ impl<W: Write> Session<W> {
             args["_agreed"] = json!(true);
             let place = args["steps"][0]["click"].as_str().map(|id| safety::place(&job.seen.view, id)).filter(|p| !p.is_empty()).map(|p| format!(" “{p}”")).unwrap_or_default();
             let message = format!("{}{place} in {}?", crate::text::clip(&safety::named(&label, &job.seen.view), 90), target);
-            let unasked = safety::reach_label(&label) && !safety::sending(&words);
+            let unasked = doubted || safety::reach_label(&label) && !safety::sending(&words);
             let step = format!("{native}\n{args}\n{}", job.seen.view);
             if job.allowed_once.contains(&step) {
                 // That exact step already ran on this screen. Never twice.
@@ -1616,6 +1620,18 @@ mod tests {
         assert!(seen.iter().any(|e| matches!(e, Event::Mark(m) if matches!(&m[0], Mark::Put([10, 20, 30, 40], t, 5) if t.starts_with("Text box")))), "{seen:?}");
         assert_eq!(seen.iter().filter(|e| matches!(e, Event::Ask(_))).count(), 1, "only reading the app asks");
         assert!(matches!(done, Event::Done { ref outcome, .. } if outcome == "answer" || outcome == "observed"), "{done:?}");
+    }
+
+    #[test]
+    fn a_step_refused_twice_is_for_the_person_to_decide() {
+        for allow in [false, true] {
+            let (inbox, events, typed) = start();
+            submit(&inbox, &events, "stubborn fixture, send the wrong one", true);
+            let (seen, done) = until(&events, &inbox, |_| Some(allow));
+            let asked: Vec<_> = seen.iter().filter_map(|e| if let Event::Ask(a) = e { Some(a) } else { None }).collect();
+            assert!(asked.len() == 1 && asked[0].confirm && !asked[0].lasting && asked[0].message.contains("Sign out"), "{asked:?}");
+            assert_eq!(typed.lock().unwrap().iter().filter(|l| l.contains("Sign out")).count(), allow as usize, "{done:?}");
+        }
     }
 
     #[test]
