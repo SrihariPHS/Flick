@@ -38,6 +38,9 @@ def build(root,work):
 
 def run(root,rounds,chosen):
     plan=[(n,*CASES[n]) for _ in range(rounds) for n in (chosen or CASES)]
+    # "Hold here" is only drawn. Stage Manager shrinks a window behind the others to a thumbnail, whose words nobody can read.
+    if os.environ.get('BACKGROUND') and subprocess.run(['defaults','read','com.apple.WindowManager','GloballyEnabled'],capture_output=True,text=True).stdout.strip()=='1' and any('menu' in x for x in plan):
+        plan=[x for x in plan if 'menu' not in x];print('SKIPPED menu: Stage Manager is on, so words that are only drawn need the window in front')
     behind=bool(os.environ.get('BACKGROUND'))
     with tempfile.TemporaryDirectory() as folder:
         work=Path(folder);build(root,work);log=work/'log.json'
@@ -49,7 +52,8 @@ def run(root,rounds,chosen):
             end=time.time()+20
             while not log.exists() and time.time()<end:time.sleep(.1)
             time.sleep(1)
-        p=subprocess.Popen([sys.executable,str(work/'bridge.py')],cwd=work,env=dict(os.environ,PATH=str(work)+os.pathsep+os.environ['PATH']),
+        for d in ('data','home/Downloads','home/Documents','home/Desktop'):(work/d).mkdir(parents=True,exist_ok=True) # never the person's own
+        p=subprocess.Popen([sys.executable,str(work/'bridge.py')],cwd=work,env=dict(os.environ,FLICK_DATA=str(work/'data'),FLICK_HOME_FOLDER=str(work/'home'),PATH=str(work)+os.pathsep+os.environ['PATH']),
                            start_new_session=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=None if os.environ.get('VERBOSE') else subprocess.DEVNULL,text=True)
         def send(**data):print(json.dumps(data),file=p.stdin,flush=True)
         step=-1;passed=0;total=0;replies=0;began=0;fresh()

@@ -4,7 +4,7 @@ It runs a whole batch in one go, waits for what a step brings up, and stops by i
 user's yes, however that button is reached. Flick's first engine still draws, along a path with the real pointer, takes
 the pictures, and does everything when this one is switched off.
 """
-import json, os, re, socket, subprocess, threading, time
+import json, math, os, re, socket, subprocess, threading, time
 
 # Both engines number controls from e1. An ID kept from the other one must never press anything, so these are apart.
 BASE=70000
@@ -15,6 +15,14 @@ TARGETS=('click','double_click','right_click','hover','drag','to','set','into','
 LINE=re.compile(r'^((?:[+~-] )?)(\s*)e(\d+)((?:c\d+)?) (\w+)(.*)$')
 BARE=re.compile(r'^((?:- )?)Text (".*)$')
 MARK=re.compile(r'^(.*"|(?:\[[^\]]*\])?) (on|off|mixed)((?: \*?\(?\w[^"]*)?)$')
+
+# A slider rests between two pixels: 5.01397 on a scale to 100 is 5 to anybody.
+SLIDER=re.compile(r'( Slider [^\n]*? = ")(-?\d+\.\d+)(" \[(-?[\d.]+)\.\.(-?[\d.]+)\])')
+def plainly(m):
+    wide=abs(float(m[5])-float(m[4]))
+    if not wide:return m[0]
+    places=max(0,1-math.floor(math.log10(wide/10)));value=f'{float(m[2]):.{places}f}'
+    return m[1]+(value.rstrip('0').rstrip('.') if '.' in value else value)+m[3]
 
 def outward(line):
     """One line as Flick's own engine would write it."""
@@ -45,6 +53,7 @@ def translate(text,data=None):
             continue
         if line=='# open menu':line=OPEN
         # Places in a picture that was not taken. Said here, they are taken for places on the screen.
+        line=SLIDER.sub(plainly,line)
         if line.startswith('# part of this window has no elements'):line=re.sub(r' within \[[^\]]*\] to \[[^\]]*\]','',line)
         if line.startswith('# columns: '):line+=' (name a row by its first column only, also one that is not listed)'
         if re.match(r'^(?:[+~] )?# window "',line):window=len(out)

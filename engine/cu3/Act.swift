@@ -379,7 +379,7 @@ final class Act {
                 notes.append("\"\(name)\" found by reading the picture")
                 return t
             }
-        } catch { hint = " (\(error))" }
+        } catch { hint = "\(error)".hasPrefix("Stage Manager") ? ". Words that are only drawn can't be read while this window is behind the others: tell them to bring it to the front and ask again, unless a listed control does it" : " (words that are only drawn could not be read: \(error))" }  // Flick
         let most = max(1, min(10, deadline - CACurrentMediaTime() - 3))
         switch Act.match(name, in: read(ReadOptions(search: name, first: true, searchLimit: most, budget: most + 2)).entries, setting: setting) {
         case .one(let hit): if let t = hit.target { return t }
@@ -392,7 +392,7 @@ final class Act {
         // The search above may have run out of time.
         let short = mem.latest?.entries.first { $0.text.hasPrefix("# window note: looked through") }.map { " (" + $0.text.dropFirst("# window note: ".count) + ")" } ?? ""
         let near = read().entries.filter { $0.id != nil && $0.isControl && !$0.label.isEmpty }.prefix(40).map { "\($0.id!) \($0.label.prefix(30))" }
-        throw CUError("nothing labelled \"\(name)\" on screen\(short). Controls here: " + near.joined(separator: ", ") + hint)
+        throw CUError("nothing labelled \"\(name)\" on screen\(hint)\(short). Controls here: " + near.joined(separator: ", "))
     }
 
     /// A table or list has more in it than is in view.

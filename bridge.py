@@ -337,6 +337,9 @@ def run():
             return dict(ok=False,said='Flick didn’t answer in time.')
         finally:hosted.pop(ident,None)
     crew=kit.Crew(lambda message:inbox.put(('kit',message)),lambda:bool(request.get('private')),ask_app)
+    def said_to_tools():
+        """Their words, for a tool that has to know whether they asked for what it does."""
+        return (request.get('utterance') or request['text'])+(' They just showed you.' if request.get('shown') else '')
     request={};using=None;recent=dict(calls=[],how=[])
     def standing():
         """What every request may need to know, in a few words."""
@@ -564,7 +567,7 @@ def run():
         nonlocal using
         if review and any(kit.TOOLS[n].effect!=kit.READ for n,_ in calls if n in kit.TOOLS):
             using=dict(calls=calls,ticket=-1);inbox.put(('kit',dict(ticket=-1,replies=[kit.Reply('Observe only is on, so nothing was changed.',ok=False)]*len(calls))));return
-        using=dict(calls=calls,ticket=crew.start(calls,request.get('utterance') or request['text']))
+        using=dict(calls=calls,ticket=crew.start(calls,said_to_tools()))
     def answer_use(who,ok,text):
         """Give the careful lane what its tool call came to. Claude's waits for a file beside the proxy."""
         if who=='proxy':
@@ -577,7 +580,7 @@ def run():
         if access is None or q['accessID']!=access or not using or not using.get('ask'):return False
         access=None;pending_tool=None;ask=using.pop('ask')
         if q.get('allow') is True:
-            request['confirming']=None;using['ticket']=crew.go(ask,request.get('utterance') or request['text']);emit(status='Working on it',tool=True)
+            request['confirming']=None;using['ticket']=crew.go(ask,said_to_tools());emit(status='Working on it',tool=True)
             return True
         who=using.get('id');using=None
         if who is not None:

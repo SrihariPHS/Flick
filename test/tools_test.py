@@ -206,6 +206,9 @@ class Taught(Home):
     def test_what_cannot_be_kept(self):
         for steps in ([dict(tool='files.back',args={})],[dict(tool='taught.save',args={})],[dict(tool='files.sort',args={})],['x']):self.assertFalse(kit.call('taught.save',dict(name='n',steps=steps),kit.Job()).ok)
         for kw in (dict(),dict(steps=[self.STEP],request='both')):self.assertFalse(kit.call('taught.save',dict(name='n',**kw),kit.Job()).ok)
+        for words in ('i like this but not today, keep it for me so i can find it again','call this one Winter by the sea','save this for later, im not buying it now'):self.assertFalse(kit.call('taught.save',dict(name='n',request='x'),kit.Job(words=words)).ok,words)
+        for words in ('learn how i send the invoice','from now on when i say tidy up do this','remember how to do that','done They just showed you.','do this every friday'):
+            self.assertTrue(kit.call('taught.save',dict(name='n',request='x'),kit.Job(words=words)).ok,words);taught.store([])
         self.assertFalse(kit.call('taught.save',dict(name=' ',request='x'),kit.Job()).ok);self.assertEqual(taught.everything(),[])
     def test_forgetting(self):
         self.save();self.assertTrue(self.use('taught.forget',name='tidy up').ok);self.assertEqual(taught.main(['list'])['taught'],[])

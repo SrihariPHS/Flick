@@ -11,6 +11,9 @@ def asks(text,step,data=None,words=''):
     view=cu3.translate(text,data);return consequence(dict(steps=[step]),seen_in(view),view,words)
 
 class Words(unittest.TestCase):
+    def test_a_slider_reads_the_way_a_person_would_say_it(self):
+        for raw,said in (('"5.013970866602422" [0..100]','"5" [0..100]'),('"4.207049802536481" [0..100]','"4" [0..100]'),('"0.4987" [0..1]','"0.5" [0..1]'),('"7.26" [0..10]','"7.3" [0..10]'),('"40" [0..100]','"40" [0..100]')):
+            self.assertIn(said,cu3.translate('e6 Slider "Volume" = '+raw))
     def test_lines_read_as_flicks_own_engine_writes_them(self):
         for theirs,ours in (('e1 Text "3 items"','e70001 StaticText = "3 items"'),
                             ('e2 Text "Status" = "Idle"','e70002 StaticText "Status" = "Idle"'),

@@ -115,7 +115,9 @@ class Worker(threading.Thread):
         time.sleep(.6)
     def start_bridge(self):
         here=self.work/self.app
-        self.p=subprocess.Popen([sys.executable,'bridge.py'],cwd=here,env=dict(os.environ,**(dict(FLICK_TRACE=str(Path(TRACES)/(self.app+'.jsonl'))) if TRACES else {}),PATH=str(here)+os.pathsep+os.environ['PATH']),start_new_session=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+        # Never the person's own Flick or files. Every page starts with nothing learned from the one before.
+        for d in ('data','home/Downloads','home/Documents','home/Desktop'):(here/d).mkdir(parents=True,exist_ok=True)
+        self.p=subprocess.Popen([sys.executable,'bridge.py'],cwd=here,env=dict(os.environ,**(dict(FLICK_TRACE=str(Path(TRACES)/(self.app+'.jsonl'))) if TRACES else {}),FLICK_DATA=str(here/'data'),FLICK_HOME_FOLDER=str(here/'home'),PATH=str(here)+os.pathsep+os.environ['PATH']),start_new_session=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
             stderr=open(here/'err.txt','a'),text=True);self.lines=queue.Queue()
         def pump(p,lines):
             for l in p.stdout:lines.put(json.loads(l))
@@ -128,6 +130,7 @@ class Worker(threading.Thread):
     def send(self,**d):print(json.dumps(d),file=self.p.stdin,flush=True)
     def sit(self,name,seed):
         make,tags=tasks.TASKS[name];r=random.Random(f'{seed}/{name}');t=make(r);say=r.choice(t['say']);key=f'{self.app}-{name}-{seed}'
+        (self.work/self.app/'data/taught.json').unlink(missing_ok=True)
         PAGES[key]=t['html'];self.page(key)
         if not self.p:self.start_bridge()
         while not self.lines.empty():self.lines.get()
