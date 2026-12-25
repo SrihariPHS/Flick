@@ -80,11 +80,11 @@ final class Follow {
         }
     }
     /// Something may have moved. Keeps up closely until it stops.
-    func stir(at point:CGPoint?=nil){
+    func stir(at point:CGPoint?=nil,in pid:pid_t?=nil){
         Self.queue.async{
-            guard !self.holds.isEmpty else{return}
+            guard self.holds.contains(where:{pid==nil || $0.window.pid==pid}) else{return}
             let now=Self.now
-            for w in Set(self.holds.filter(\.drawn).map(\.window.id)) {
+            for w in Set(self.holds.filter{$0.drawn && (pid==nil || $0.window.pid==pid)}.map(\.window.id)) {
                 if let point,let frame=self.frames[w],!frame.contains(point) {continue}
                 self.stirred[w]=now
             }

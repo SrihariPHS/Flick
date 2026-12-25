@@ -27,7 +27,7 @@ extension Agent {
     /// “Opened Safari.” fits where you type, so it needs no box of its own.
     var brief:Bool {
         guard !underway,!needsHelp,outcome != "ask",!reply.isEmpty,!reply.contains("\n") else{return false}
-        return (reply as NSString).size(withAttributes:[.font:NSFont.systemFont(ofSize:15,weight:.medium)]).width<=Pill.width-152-(undoable.isEmpty ? 0:66)
+        return (reply as NSString).size(withAttributes:[.font:NSFont.systemFont(ofSize:15,weight:.medium)]).width<=Pill.width-152-(undoable.isEmpty ? 0:66)-(marked ? 102:0)
     }
     /// What is happening right now, in the words of the step itself.
     var live:String {doing.isEmpty || doing=="Thinking" ? "Working…":doing}
@@ -315,12 +315,17 @@ struct Activity:View {
         if a.underway && a.accessMessage.isEmpty {parts.append(32)}
         if !a.reply.isEmpty && !a.brief && a.accessMessage.isEmpty {parts.append(32)}
         if undoes {parts.append(62)}
+        if clears {parts.append(98)}
         if a.paused {parts+=[32,32]}
         if a.busy {parts+=[32,32,32]} else if a.quickRunning {parts.append(32)}
         if a.conversation {parts+=[32,40]}
         return parts.reduce(0,+)+CGFloat(max(0,parts.count-1))*4
     }
     private var undoes:Bool {!a.undoable.isEmpty && !a.working && !a.paused && a.accessMessage.isEmpty}
+    private var clears:Bool {a.marked && !a.working && a.accessMessage.isEmpty}
+    private var clear:some View {
+        Button("Clear notes"){Markup.shared.clear(for:a)}.buttonStyle(PillKey(fill:.primary.opacity(0.12),width:98)).help("Take the numbered notes off the screen").accessibilityLabel("Clear the notes on the screen")
+    }
     private var undo:some View {
         Button("Undo"){a.takeBack()}.buttonStyle(PillKey(fill:.primary.opacity(0.12),width:62)).help("Undo: "+a.undoable).accessibilityLabel("Undo. "+a.undoable)
     }
@@ -335,6 +340,7 @@ struct Activity:View {
                     .buttonStyle(PillKey()).help(a.folded ? "Show reply":"Hide reply").accessibilityLabel(a.folded ? "Show reply":"Hide reply")
             }
             if undoes {undo}
+            if clears {clear}
             if a.paused {
                 Button {controller.resume()} label:{Image(systemName:"play.fill")}.buttonStyle(PillKey()).help("Resume").accessibilityLabel("Resume task")
                 Button {a.clearCheckpoint();if a.answer==Agent.pausedNote {a.answer="";a.outcome=""}} label:{Image(systemName:"stop.fill")}.buttonStyle(PillKey()).help("Discard this task").accessibilityLabel("Discard task")
@@ -467,6 +473,7 @@ struct Activity:View {
                 }
             }.padding(.vertical,7).padding(.horizontal,4).frame(maxWidth:.infinity,minHeight:32)
             if confirming && undoes {undo}
+            if !showsHeader && clears {clear}
             if sendable || a.underway {
                 Button {controller.sendInline()} label:{Image(systemName:"arrow.up").foregroundStyle(.white)}
                     .buttonStyle(PillKey(fill:.accentColor)).disabled(!sendable || a.pending).help("Send").accessibilityLabel("Send")
@@ -622,6 +629,7 @@ extension Controller {
     }
     /// The ×. With several Flicks it takes this one out of the row, and one you used before comes back.
     func dismiss(){
+        Markup.shared.clear(for:a)
         if flock.several && !a.underway && a.accessMessage.isEmpty {closeFlick(a)} else {close()}
     }
     /// Escape. Over a call or a task it closes the typing row and nothing else.

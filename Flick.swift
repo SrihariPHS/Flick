@@ -48,6 +48,8 @@ class Agent:ObservableObject {
     var nextDoing="",doingSince=Date.distantPast,doingWaits=false
     /// What Undo would take back, until something else is asked for.
     @Published var undoable=""
+    /// It has numbered notes on the screen.
+    @Published var marked=false
     @Published var accessLines=[String]()
     @Published var busy=false; @Published var listening=false; @Published var ready=false
     @Published var effort=defaults.double(forKey:"effort") { didSet { defaults.set(effort,forKey:"effort") } }

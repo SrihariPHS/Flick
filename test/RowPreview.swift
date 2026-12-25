@@ -59,8 +59,8 @@ import AppKit
         check(area.contains(whole[0]),"even a note about the whole screen fits")
         let quiet=Agent();quiet.privateMode=true;quiet.ready=true;quiet.busy=true;quiet.question="Draw a cat";quiet.status="Checking";quiet.expectProgress(after:0.01);pump(0.1)
         check(quiet.pickedUp && quiet.paused && !quiet.busy && quiet.checkpoint.hasPrefix("Draw a cat"),"a silent task is started again by itself, and kept if that fails","\(quiet.pickedUp) \(quiet.paused)")
-        let m=Markup.shared;m.preview(zip(made,places).enumerated().map{Markup.Note(id:$0.offset+1,text:$0.element.0.1,box:$0.element.0.0,label:$0.element.1)},controller.a.signal(.dark))
-        check(m.notes.allSatisfy{let c=m.card($0),l=$0.label;return m.bounds.contains(c) && !c.intersects(l)},"every open note is on the screen and leaves its number in reach")
+        let m=Markup.shared;m.preview(zip(made,places).enumerated().map{Markup.Note(id:$0.offset+1,text:$0.element.0.1,box:$0.element.0.0,label:$0.element.1)},controller.a.signal(.dark),on:area)
+        check(m.notes.allSatisfy{let c=m.card($0),l=$0.label;return m.bounds($0.box).contains(c) && !c.intersects(l)},"every open note is on the screen and leaves its number in reach")
         check(m.notes.allSatisfy{n in let k=Markup.keys(m.card(n),several:true);return [k.clear,k.back!,k.on!].allSatisfy{m.card(n).contains($0)} && !k.on!.intersects(k.clear)},"the keys fit inside")
         check(m.notes[3].parts.name=="Folders" && m.notes[3].parts.more.hasPrefix("The number") && m.notes[1].parts.more.isEmpty,"a note has a name and an explanation")
         m.hovered=2;check(m.expanded==2,"hover previews the note")
@@ -96,7 +96,16 @@ import AppKit
         m.beginTurn(for:owner)
         m.add(CGRect(x:240,y:230,width:100,height:32),"New label",for:owner)
         check(m.notes.count==1 && m.notes.first?.text=="New label" && m.expanded==nil,"new guidance replaces the previous set")
-        m.clear()
+        check(owner.marked,"the pill offers to clear them")
+        let words=owner.answer,done=owner.outcome;controller.pill.orderFrontRegardless();pump(0.5)
+        owner.answer="I’ve numbered the form. Start with your name (1), check the excess and medical cover (2 and 3), then press Get quote (4).";owner.outcome="answer";pump(0.8);save([picture()],"8-notes-pill")
+        owner.answer="Marked on your screen.";pump(0.8);save([picture()],"8-notes-brief");owner.answer=words;owner.outcome=done
+        // On another display, and back.
+        if let far=Markup.screens.dropFirst().first?.1 {
+            m.moved([1:.at(CGRect(x:far.midX,y:far.midY,width:100,height:32))]);pump(0.3)
+            check(m.bounds(m.notes[0].box).contains(m.notes[0].label),"a window dragged to another display takes its notes along")
+        }
+        m.clear();check(!owner.marked && m.notes.isEmpty,"cleared, the pill says no more about them")
     }
     /// Whether anything is drawn against the window's own edge, where it would be cut off with a straight line.
     @MainActor static func cut()->String? {

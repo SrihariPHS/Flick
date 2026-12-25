@@ -30,7 +30,9 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         if let out = ProcessInfo.processInfo.environment["EXAM_STATE"] {
             awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "exam")
             Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-                self?.web.evaluateJavaScript("JSON.stringify({S,LOG,at:Date.now()/1000})") { v, _ in if let t = v as? String { try? t.write(toFile: out, atomically: true, encoding: .utf8) } }
+                guard let web = self?.web, let w = web.window, let top = NSScreen.screens.first?.frame.maxY else { return }
+                let r = w.convertToScreen(web.convert(web.bounds, to: nil))
+                web.evaluateJavaScript("JSON.stringify({S,LOG,at:Date.now()/1000,web:[\(r.minX),\(top - r.maxY),\(r.width),\(r.height)]})") { v, _ in if let t = v as? String { try? t.write(toFile: out, atomically: true, encoding: .utf8) } }
             }
         }
         web.load(URLRequest(url: URL(string: CommandLine.arguments[1])!))
