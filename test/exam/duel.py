@@ -311,6 +311,7 @@ def play(a):
     plan=[p for p in plan if (p[0][0]['id'],p[0][1],p[1]) not in have];[todo.put(p) for p in plan]
     server=http.server.ThreadingHTTPServer(('127.0.0.1',0),exam.Server);threading.Thread(target=server.serve_forever,daemon=True).start()
     about=dict(round=Path(a.round).name,seed=book['seed'],model=os.environ['FLICK_CLAUDE'],flick=subprocess.run(['git','describe','--always','--dirty'],cwd=a.source,capture_output=True,text=True).stdout.strip(),began=time.strftime('%Y-%m-%d %H:%M'),repeats=a.repeats,front=a.front)
+    if a.front and subprocess.run(['pgrep','-x',exam.NAMES[0]],capture_output=True).stdout:sys.exit('A window of an earlier round is still open. Close it first.')
     with tempfile.TemporaryDirectory(prefix='flick-duel-') as folder:
         work=Path(folder);exam.build(Path(a.source).resolve(),work,a.jobs);crew=[Both(n,work,todo,results,server.server_port,a.front,rival=a.rival,model=a.rival_model) for n in exam.NAMES[:a.jobs]]
         for w in crew:w.start()
