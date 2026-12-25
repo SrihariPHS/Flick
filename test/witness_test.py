@@ -51,6 +51,9 @@ class Claims(unittest.TestCase):
         for _ in range(3):kind,told=l.heard(dict(verdict='no',note='x',tell='The wrong one is in the basket.'),said)
         self.assertEqual((kind,told['outcome'],told['done']),('finish','partial','The wrong one is in the basket.'))
         # Nobody could tell and nothing backs it up, so it is not called done.
+        # Told no, it may stand by its answer, but not win by arguing, and the person never hears of a reader.
+        l=lane(('click','e2',''),('done','','Added it. The second reader is mistaken.'));l.refused=1;self.assertEqual(l.claim(),'Added it.')
+        self.assertEqual(witness.unargued('The card reader is connected. Your second reading is 41.2.'),'The card reader is connected. Your second reading is 41.2.')
         l=lane(('click','e2',''),('done','','Added it.'));self.assertEqual(l.heard(dict(verdict='unsure',note='',tell=''),l.claim())[1]['outcome'],'partial')
 
 class WorkedOut(unittest.TestCase):

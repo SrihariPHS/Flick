@@ -156,6 +156,12 @@ def question(request,said,before,now,steps=(),windows=(),pictured=False,here='',
     if not before.strip():data['no_longer_on_screen']='(the screen before was not recorded)'
     return ASK+('\nA picture of the screen now is attached. Use it for what the text does not show.' if pictured else '')+'\nReturn one JSON object with wanted, shows, verdict, note and tell, in that order.\nData:\n'+json.dumps(data,ensure_ascii=False)
 
+# "The second check was wrong to say so." It is said to win the next check over, and the person never met a reader.
+ARGUED=re.compile(r"(?i)\b(?:(?:second|other|last|earlier|previous|first) (?:reader|check(?:er)?)|(?:the|that) (?:reader|checker|check)(?:'s|’s)? (?:is|was|has|had|got|may|might|must|can|could|seems?|misread|missed|note|claim|says?|said))\b")
+def unargued(said):
+    """An answer without what it says about the reader. All of it when nothing else is left."""
+    return ' '.join(s for s in re.split(r'(?<=[.!?])\s+',said.strip()) if not ARGUED.search(s)) or said
+
 def parsed(answer):
     if not isinstance(answer,str):return answer
     start=answer.find('{')

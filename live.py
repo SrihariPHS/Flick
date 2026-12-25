@@ -1102,6 +1102,7 @@ class Live:
         screen it rests on, or Flick's own tools and measurements already settle it."""
         kind,value=self.end or ('','')
         said=((value[0] if isinstance(value,tuple) else value) or '').strip()
+        if self.refused:said=witness.unargued(said)
         if (self.exhausted or self.halt or self.over or self.settled_by or self.used or self.copied or self.waiting or self.teaching or self.guides or self.guided
                 or self.guide or self.marked or not state(self.view).strip()):return None
         if kind=='already':return said or 'It is already so.'
@@ -1131,7 +1132,7 @@ class Live:
         if self.refused>3:return 'finish',dict(outcome='partial',done=found['tell'] or 'I couldn’t finish this.')
         return 'continue',self.report('Not finished yet. A second reader compared the screen with the request: '+(found['note'] or found['tell'])+
             ' Put it right with the next safe step, then finish. Never repeat a step that sends, pays or deletes.'+
-            ' The reader sees only the screen and can be mistaken. If it is, change nothing: finish again and say in your answer what shows it.')
+            ' The reader sees only the screen and can be mistaken. If it is, change nothing and finish again. Your answer is read by the person, who knows nothing of a reader or a check: say only what is true now and the words on the screen that show it.')
 
     def already_shown(self,args):
         """The line of this screen that gives a detail they were about to be asked for."""
