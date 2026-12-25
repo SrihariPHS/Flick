@@ -11,6 +11,10 @@ def step(l,text='',ok=True,**kw):
     tool,args=l.next(**kw);l.record(tool,args,ok,text);return args
 
 class OwningUp(unittest.TestCase):
+    def test_nobody_is_asked_for_what_the_screen_says(self):
+        l=live.Live('Home','# window "My place"\ne1 StaticText = "Address: 68 Willow Lane, Dunmore"\ne2 TextField "Phone"\ne3 StaticText = "Give your phone: it helps"')
+        self.assertEqual(l.already_shown('{"names":["address"]}'),'“Address: 68 Willow Lane, Dunmore”')
+        for args in ('{"names":["email"]}','{"names":["date of birth"]}','','nonsense','{"names":"address"}'):self.assertEqual(l.already_shown(args),'',args)
     def test_a_deed_nobody_did_is_not_believed(self):
         for said in ("It's booked.",'Paid.','The photo has been deleted.','OK. Your table is booked for 7.'):
             l=live.Live('Notes','# window "Notes"\ne1 Button "New"');l.typed='can you book me a table';l.end=('say',said);step,what=l.judge()

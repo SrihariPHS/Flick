@@ -57,6 +57,21 @@ SHUTTING=re.compile(r"(?i)\b(?:clos\w*|quit\w*|exit\w*|shut\w*)\b")
 # What commits them to something. Asking for one booking says nothing about which button makes it, or whether everything in
 # front of it is right yet, so these are looked at even when their words name them.
 COMMITS=re.compile(r"(?i)^(?:book|reserve|request|order|place (?:my |the |your )?order|check ?out|print|confirm|apply (?:now|for|to|here|online)|register|enrol|join|sign (?:me )?up|subscribe|schedule|donate|rsvp|accept|agree|approve|call|dial|finish|complete|transfer|renew|upgrade|install|hire|bid|vote)\b(?! (?:to )?(?:all|everything)\b)(?!.*\b(?:settings|options|history|help|details|preview|status|book ?mark|cookies))")
+# One press for all of it, when they spoke of one thing. "Show all" only shows.
+WHOLE=re.compile(r"(?i)\b(?:all|every(?:thing|one|body)?|entire|whole|both|reset|alles|alle|todos?|todas?|tout|tous|toutes|tutt[oiae])\b")
+# What a cookie box offers is weighed by ENDS.
+ONLY_SHOWS=re.compile(r"(?i)^(?:all\b|(?:accept|allow|agree(?: to)?|reject|decline|enable|share) all\b|(?:show|see|view|open|list|browse|read|find|search|expand|collapse|select|ver|voir)\b)")
+SPOKE_OF_ALL=re.compile(r"(?i)\b(?:all|every\w*|each|entire|whole|lot|both|them|these|those|rest|any\w*|reset\w*|start (?:again|over)|completely)\b")
+SMALL={'this','that','your','from','with','now','the','and','for','off','out','session','please','page'}
+def unnamed(label,words):
+    """"Turn off step sounds" to somebody who wanted the oven off: the deed is theirs, and what it is done to is not."""
+    m=re.match(r"(?i)(?:turn (?:it |this )?off|switch off|stop|pause|disable|mute|silence|disconnect|leave|clear|reset|end|skip|unpair|eject)\s+(.+)",label.strip())
+    things=[w for w in re.findall(r"[^\W\d_]{3,}",m[1].lower()) if w not in SMALL] if m else []
+    said=(words or '').lower();return bool(things) and not any(w[:max(3,len(w)-2)] in said for w in things)
+def sweeping(label,words):return bool(WHOLE.search(label) and not ONLY_SHOWS.match(label.strip()) and not SPOKE_OF_ALL.search(words or ''))
+def closing(what):
+    """Whether this shuts the window they are in. Nobody has to look to know they never asked for that."""
+    return bool(SHUTS.match(what or '') or SHUT_MENU.match(what or '') or what=='Close the window')
 def ending(step,seen,words,view=''):
     """The name of what a step does, when somebody else should look at it first: a press that commits them to something, one
     that stops or switches off what they never spoke of, shutting the window they are in, or emptying a field."""
@@ -73,7 +88,7 @@ def ending(step,seen,words,view=''):
     # Undo gives back what was lost, which is just what they are asking for.
     if re.match(r'(?i)(?:undo|restore|put back|bring back)\b',label.strip()) and RESTORING.search(words):return None
     # With several alike, that they spoke of ending something does not say which.
-    return label if COMMITS.match(label.strip()) and (seen.get(target,('',))[0] or '') not in ('TextField','TextArea','PopUpButton','ComboBox','CheckBox','Tab','StaticText','Text','Heading') or ENDS.match(label.strip()) and (not ENDING.search(words) or witness.place(view,target)) or witness.one_of_several(view,target) else None
+    return label if COMMITS.match(label.strip()) and (seen.get(target,('',))[0] or '') not in ('TextField','TextArea','PopUpButton','ComboBox','CheckBox','Tab','StaticText','Text','Heading') or ENDS.match(label.strip()) and (not ENDING.search(words) or witness.place(view,target) or unnamed(label,words)) or (seen.get(target,('Button',))[0] or 'Button') in PRESSABLE and sweeping(label,words) or witness.one_of_several(view,target) else None
 REACH=re.compile(PREFIX+r"(?:send|submit|publish|post|schedule send|tweet|confirm (?:and|&) (?:send|submit|post|publish)|(?:hand|turn) (?:it |this |them )?in)\b")
 # Interpret intent separately from the approval required at dispatch.
 # Only as something to do: "message Sam", "start a new chat". A chat, message or

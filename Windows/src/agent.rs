@@ -147,7 +147,7 @@ fn ends(step: &Value, seen: &Seen, words: &str) -> Option<String> {
     let label = seen.labels.get(id).map_or(id, |l| l.1.as_str());
     // With several alike, that they spoke of ending something does not say which.
     let role = seen.labels.get(id).map_or("", |l| l.0.as_str());
-    (safety::commitment(role, label) || safety::ending(label, words) || safety::one_of_several(&seen.view, id)).then(|| label.to_string())
+    (safety::commitment(role, label) || safety::ending(label, words) || matches!(role, "" | "Button" | "SplitButton" | "MenuItem" | "Hyperlink") && safety::sweeping(label, words) || safety::one_of_several(&seen.view, id)).then(|| label.to_string())
 }
 
 fn image_point((left, top, w, h, scale): (i32, i32, i32, i32, f64), args: &Value) -> Option<(i32, i32)> {
@@ -824,6 +824,12 @@ impl<W: Write> Session<W> {
         }
         if native == "act" && !read && job.misfits < 2 {
             let first = args["steps"].get(0).cloned().unwrap_or(Value::Null);
+            // Nobody has to look at the screen to know that they never asked for this.
+            if ends(&first, &job.seen, &words).as_deref() == Some("Close the window") {
+                job.misfits += 1;
+                self.tool_text(&rpc, false, "Not pressed. It shuts the window they are in, and they never asked for that. Leave it open.");
+                return;
+            }
             let place = first["click"].as_str().map(|id| safety::place(&job.seen.view, id)).filter(|p| !p.is_empty()).map(|p| format!(" “{p}”")).unwrap_or_default();
             let what = confirm.as_ref().map(|l| safety::named(l, &job.seen.view)).or_else(|| ends(&first, &job.seen, &words)).map(|l| l + &place);
             // An ambiguous one is sent back below without asking anybody.

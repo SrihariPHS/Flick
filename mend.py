@@ -466,11 +466,14 @@ SIGNS=[('sound',r"\b(?:sound|audio|speakers?|headphones?|headset|earphones?|earb
        ('speed',r"\b(?:slow\w*|sluggish|lag\w*|takes? (?:forever|ages|so long)|memory)\b")]
 SIGNS=[(a,re.compile('(?i)'+p)) for a,p in SIGNS]
 SERVICE=re.compile(r"(?i)\b(?:check ?up|health check|diagnos\w*|what['’]?s wrong with (?:my|this|the) (?:mac|computer|laptop)|fix my (?:mac|computer|laptop)|is (?:my|this|the) (?:mac|computer|laptop) (?:ok|okay|healthy|alright))\b")
+SWALLOWED=re.compile(r"(?i)\b(?:(?:take|took|taken|taking|missed|swallow\w*)\s+(?:\w+\s+){0,3}|(?:\d+ ?mg|yellow|white|blue|pink|red|green|round|little|morning|evening|night|water|heart|blood pressure|sleeping|dishwasher|vitamin)\s+)tablets?\b")
+GADGET=re.compile(r"(?i)\b(?:charg\w*|battery|screen|wi-?fi|apps?|updat\w*|froz\w*|crash\w*|turn(?:s|ed)? on)\b")
 PHONE=re.compile(r"(?i)\b(?:(?:i|smart)?phones?|ipads?|android|tablets?|galaxy|pixel)(?:['’]s)?\b")
 HERE=re.compile(r"(?i)\b(?:mac(?:book)?s?|imac|computer|laptop|pc|desktop|finder|airdrop|hotspot|tether\w*|cable|usb|transfer\w*|import\w*|mirror\w*|headset)\b")
 ELSEWHERE='This is about a phone or tablet, which Flick can’t see or change from this computer. Nothing here was checked, and this computer’s own battery, storage and settings say nothing about it. Say so in a few words, then give the one or two steps most likely to help on that device, naming the exact Settings page. Ask which phone it is only if the steps differ.'
 def another(words):
     """The trouble is on their phone itself. Looking at this Mac's battery would blame the wrong thing."""
+    if not GADGET.search(words):words=SWALLOWED.sub('medicine',words)
     return bool(PHONE.search(words) and not HERE.search(words) and (TROUBLE.search(words) or any(p.search(words) for _,p in SIGNS)))
 def areas(words):
     """Which checks a complaint calls for, or none when it is not about something going wrong."""

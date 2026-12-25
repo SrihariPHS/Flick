@@ -511,6 +511,7 @@ def run():
     def misfits(steps,view):
         """Which of these irreversible steps are not what was asked for. Nobody is asked to agree to one of those."""
         emit(status='Checking before anything is done',steerable=True)
+        if len(steps)==1 and foreground.closing(foreground.ending(steps[0],desktop.seen,request.get('utterance') or request['text'],view)):return [(0,'it shuts the window they are in, and they never asked for that. Leave it open')]
         return read_over(witness.beforehand(wanted_now(),live.state(view),request.get('log',[]),[witness.told(s,view) for s in steps],here=DATES or '',app=lane.app if lane else ''),shape=witness.FITS,read=lambda a:witness.misfits(a,len(steps)))
     def in_one(names):
         """One question for steps that belong together. Five in a row teach people to say yes without reading."""

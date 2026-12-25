@@ -944,8 +944,11 @@ class Live:
                     name,args=self.lines[0][1];known=kit.TOOLS.get(name)
                     reads=bool(known) and known.effect==kit.READ
                     if calls and not reads:break
+                    if name=='me.ask' and 'shown' not in self.nudged and (there:=self.already_shown(args)):
+                        self.nudged.add('shown');self.lines.popleft();self.halt='The screen already says '+there+'. If that is theirs, use it and ask them nothing. If it is somebody else’s, ask again';break
                     calls.append((name,args));self.lines.popleft()
                     if not reads:break
+                if not calls:continue
                 return 'use',dict(calls=calls)
             if kind=='bad':
                 self.lines.popleft();self.halt='This command was not usable: '+value;continue
@@ -1130,6 +1133,14 @@ class Live:
             ' Put it right with the next safe step, then finish. Never repeat a step that sends, pays or deletes.'+
             ' The reader sees only the screen and can be mistaken. If it is, change nothing: finish again and say in your answer what shows it.')
 
+    def already_shown(self,args):
+        """The line of this screen that gives a detail they were about to be asked for."""
+        try:names=json.loads(args or '{}').get('names') or []
+        except (ValueError,AttributeError):return ''
+        for name in names if isinstance(names,list) else []:
+            found=re.search(r'(?im)^[ \t]*e\d+ (?:AX)?(?:StaticText|Text|Heading)\b[^"\n]*"((?:[^"\n]*\s)?'+re.escape(str(name).strip())+r'\s*[:=–-]\s*[^"\n]{2,120})"',state(self.view)) if str(name).strip() else None
+            if found:return '“'+found[1].strip()+'”'
+        return ''
     def left_to_them(self,said):
         """The button or link an answer sends them to, when nothing was pressed and they never spoke of it themselves."""
         if self.acted or self.teaching or self.guides or self.guided or self.guide or self.marked or self.checked or self.mends or not said or DECLINED.search(said):return ''

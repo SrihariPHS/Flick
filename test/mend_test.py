@@ -149,5 +149,8 @@ with tempfile.TemporaryDirectory() as d:
 text=mend.brief(mend.examine(['storage'],'',Fake(free=2e9)));check('the evidence reads plainly','CAUSE FOUND: The disk is almost full' in text and '[settings "storage"]' in text,text)
 print(f'{passed} Mend checks passed')
 class Mend(unittest.TestCase):
+    def test_a_tablet_can_be_one_that_is_swallowed(self):
+        for words in ('cant remember if i took the yellow tablet','did i take my blood pressure tablet, i cant remember','whats wrong, i missed my morning tablets'):self.assertFalse(mend.another(words),words)
+        for words in ('my tablet wont charge','my tablet is so slow','my phone battery drains way too fast','the blue tablet wont turn on'):self.assertTrue(mend.another(words),words)
     """The checks above run as this file loads and stop at the first that fails. Newer Pythons call a file without a test case a failure."""
     def test_all(self):self.assertGreater(passed,100)

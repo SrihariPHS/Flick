@@ -51,6 +51,25 @@ fn commits(label: &str) -> bool {
 
 /// A press that ends, turns off, skips or gives away something they have now, when their request never spoke of ending anything. A second
 /// reader looks before it is pressed. The person isn't asked. The Mac's twin is `ending` in foreground.py.
+/// One press for all of it, when they spoke of one thing. "Show all" only shows. The Mac's twins are in foreground.py.
+pub fn sweeping(label: &str, words: &str) -> bool {
+    static WHOLE: OnceLock<Regex> = OnceLock::new();
+    static SHOWS: OnceLock<Regex> = OnceLock::new();
+    static SPOKE: OnceLock<Regex> = OnceLock::new();
+    !words.trim().is_empty()
+        && re(&WHOLE, r"(?i)\b(?:all|every(?:thing|one|body)?|entire|whole|both|reset|alles|alle|todos?|todas?|tout|tous|toutes|tutt[oiae])\b").is_match(label)
+        && !re(&SHOWS, r"(?i)^(?:all\b|(?:accept|allow|agree(?: to)?|reject|decline|enable|share) all\b|(?:show|see|view|open|list|browse|read|find|search|expand|collapse|select|ver|voir)\b)").is_match(label.trim())
+        && !re(&SPOKE, r"(?i)\b(?:all|every\w*|each|entire|whole|lot|both|them|these|those|rest|any\w*|reset\w*|start (?:again|over)|completely)\b").is_match(words)
+}
+/// "Turn off step sounds" to somebody who wanted the oven off: the deed is theirs, and what it is done to is not.
+fn unnamed(label: &str, words: &str) -> bool {
+    static DEED: OnceLock<Regex> = OnceLock::new();
+    let Some(thing) = re(&DEED, r"(?i)^(?:turn (?:it |this )?off|switch off|stop|pause|disable|mute|silence|disconnect|leave|clear|reset|end|skip|unpair|eject)\s+(.+)").captures(label.trim()).map(|c| c[1].to_lowercase()) else { return false };
+    let said = words.to_lowercase();
+    let small = ["this", "that", "your", "from", "with", "now", "the", "and", "for", "off", "out", "session", "please", "page"];
+    let things: Vec<String> = thing.split(|c: char| !c.is_alphabetic()).filter(|w| w.chars().count() > 2 && !small.contains(w)).map(|w| w.chars().take((w.chars().count() - 2).max(3)).collect()).collect();
+    !things.is_empty() && !things.iter().any(|w| said.contains(w.as_str()))
+}
 pub fn ending(label: &str, words: &str) -> bool {
     static ENDS: OnceLock<Regex> = OnceLock::new();
     static ABOUT: OnceLock<Regex> = OnceLock::new();
@@ -59,7 +78,7 @@ pub fn ending(label: &str, words: &str) -> bool {
     !words.trim().is_empty()
         && re(&ENDS, r"(?i)^(?:stop|pause|end|mute|silence|turn (?:it |this )?off|switch off|disable|disconnect|sign out|log ?out|leave|hang up|eject|decline|reject|dismiss all|unpair|reset|clear|(?:accept|allow|agree(?: to)?|enable|share) (?:all|everything)|skip|(?:play |go to )?next (?:video|episode|song|track|lecture|chapter|lesson)|play next)\b").is_match(label)
         && !re(&ABOUT, r"(?i)\b(?:settings|options|history|help)\b").is_match(label)
-        && !re(&ENDING, r"(?i)\b(?:stop\w*|paus\w*|end\w*|mut(?:e|ed|ing)|silen\w+|quiet\w*|off|disabl\w+|disconnect\w*|sign\w*|log\w*|leav\w+|hang\w*|eject\w*|declin\w+|reject\w*|dismiss\w*|unpair\w*|reset\w*|clear\w*|undo\w*|cancel\w*|clos\w+|quit\w*|shut\w*|kill|kick|empty|again|over|restart\w*|rid|accept\w*|agree\w*|allow\w*|cookies|everything|skip\w*|next)\b").is_match(words)
+        && (!re(&ENDING, r"(?i)\b(?:stop\w*|paus\w*|end\w*|mut(?:e|ed|ing)|silen\w+|quiet\w*|off|disabl\w+|disconnect\w*|sign\w*|log\w*|leav\w+|hang\w*|eject\w*|declin\w+|reject\w*|dismiss\w*|unpair\w*|reset\w*|clear\w*|undo\w*|cancel\w*|clos\w+|quit\w*|shut\w*|kill|kick|empty|again|over|restart\w*|rid|accept\w*|agree\w*|allow\w*|cookies|everything|skip\w*|next)\b").is_match(words) || unnamed(label, words))
 }
 
 /// What commits them to something. Asking for one booking says nothing about which button makes it, or whether everything in
@@ -772,6 +791,16 @@ mod tests {
             assert_eq!(ask(view, json!({"type": "one\ntwo\n"})), None, "{view}");
         }
         assert_eq!(portion(&[json!({"type": "hello\n"}), json!({"type": "more\n"})], |_| false), 1);
+    }
+
+    #[test]
+    fn more_than_they_spoke_of_is_looked_at_first() {
+        for (label, words) in [("Everything off", "kitchen speaker off and the fan"), ("Pause all boxes", "no veg on friday"), ("Email everyone", "joan is coming too"), ("Turn off step sounds", "i think i left the oven on, turn it off")] {
+            assert!(sweeping(label, words) || ending(label, words), "{label}");
+        }
+        for (label, words) in [("Everything off", "turn everything off"), ("Show all", "find my letter"), ("All photos", "find my letter"), ("Turn off step sounds", "turn off the step sounds"), ("Pause", "pause it"), ("Accept all", "accept the cookies")] {
+            assert!(!sweeping(label, words) && !ending(label, words), "{label}");
+        }
     }
 
     #[test]

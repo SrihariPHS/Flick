@@ -257,6 +257,12 @@ class FocusTests(unittest.TestCase):
         for key in ('cmd+a','shift+return','space','down down','cmd++'):self.assertIsNone(consequence(dict(steps=[dict(key=key)]),{},box),key)
         self.assertEqual(keys(dict(key=' ')),['space']);self.assertEqual(keys({}),[])
 
+    def test_more_than_they_spoke_of_is_looked_at_first(self):
+        from foreground import closing,ending
+        look=lambda label,words,role='Button':ending(dict(click='e1'),{'e1':(role,label)},words,f'e1 {role} "{label}"')
+        for label,words in (('Everything off','kitchen speaker off and the fan'),('Pause all boxes','no veg on friday'),('Email everyone','joan is coming too'),('Reset','make it a bit bigger'),('Turn off step sounds','i think i left the oven on, turn it off'),('Stop recording','stop the music')):self.assertEqual(look(label,words),label,words)
+        for label,words in (('Everything off','turn everything off'),('Show all','find my letter'),('All photos','find my letter'),('Turn off step sounds','turn off the step sounds'),('Turn off notifications','stop the notification noises, turn them off'),('Open','open my letter'),('Pause','pause it')):self.assertIsNone(look(label,words),label)
+        self.assertTrue(closing(look('close window','dont let him in')));self.assertIsNone(look('close window','close this window'));self.assertFalse(closing('Stop'))
     def test_a_typed_line_end_sends_as_return_does(self):
         from foreground import CONTROL,consequence,portion
         def ask(view,step):return consequence(dict(steps=[step]),{m[1]:(m[2],m[3]) for m in map(CONTROL.match,view.splitlines()) if m},view,'write hello to sam but dont send it')
