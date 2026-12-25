@@ -46,7 +46,7 @@ class Claims(unittest.TestCase):
     def test_each_answer_leads_somewhere(self):
         l=lane(('click','e2',''),('done','','Added it.'),after=PAGE+'\ne7 StaticText "1 item"');said=l.claim()
         self.assertEqual(l.heard(dict(verdict='yes',note='',tell=''),said)[1]['outcome'],'verified')
-        self.assertEqual(l.heard(dict(verdict='stuck',note='',tell=''),said)[1]['outcome'],'partial')
+        self.assertEqual(l.heard(dict(verdict='stuck',note='',tell='Still there: only Walt can delete it.'),said)[1]['outcome'],'partial')
         kind,told=l.heard(dict(verdict='no',note='Moss is cheaper.',tell=''),said);self.assertEqual(kind,'continue');self.assertIn('Moss is cheaper.',told['note']);self.assertIn('Never repeat a step that sends',told['note'])
         for _ in range(3):kind,told=l.heard(dict(verdict='no',note='x',tell='The wrong one is in the basket.'),said)
         self.assertEqual((kind,told['outcome'],told['done']),('finish','partial','The wrong one is in the basket.'))
@@ -54,6 +54,9 @@ class Claims(unittest.TestCase):
         # Told no, it may stand by its answer, but not win by arguing, and the person never hears of a reader.
         l=lane(('click','e2',''),('done','','Added it. The second reader is mistaken.'));l.refused=1;self.assertEqual(l.claim(),'Added it.')
         self.assertEqual(witness.unargued('The card reader is connected. Your second reading is 41.2.'),'The card reader is connected. Your second reading is 41.2.')
+        # Told it can't be done, the person never hears that it was.
+        l=lane(('click','e2',''),('done','','Added it.'));self.assertEqual(l.heard(dict(verdict='stuck',note='',tell='It is not in the basket: it is sold out.'),l.claim())[1]['done'],'It is not in the basket: it is sold out.')
+        l=lane(('click','e2',''),('done','','Added it.'));self.assertEqual(l.heard(dict(verdict='stuck',note='Sold out.',tell=''),l.claim())[0],'continue')
         l=lane(('click','e2',''),('done','','Added it.'));self.assertEqual(l.heard(dict(verdict='unsure',note='',tell=''),l.claim())[1]['outcome'],'partial')
 
 class WorkedOut(unittest.TestCase):

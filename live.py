@@ -1161,7 +1161,10 @@ class Live:
         if found['verdict']=='yes':
             if kind=='say' and self.question:return 'finish',dict(outcome='answer',done=said)
             return 'finish',dict(outcome='observed' if not self.acted else 'verified',done=said,evidence=proof[1] if proof else 'Checked against the screen')
-        if found['verdict']=='stuck':return 'finish',dict(outcome='partial',done=said)
+        if found['verdict']=='stuck':
+            # Words that say it is done are not a plain "it can't be". The person hears how things really stand.
+            if kind=='say' or NEGATIVE.search(said):return 'finish',dict(outcome='partial',done=said)
+            if found['tell']:return 'finish',dict(outcome='partial',done=found['tell'])
         if found['verdict']=='unsure':
             backed=self.acted and not self.risky and (proof and (proven(proof,self.before,self.view,self.changes) or flipped(proof,self.before,self.view)) or self.effect())
             return 'finish',dict(outcome='observed',done=said,evidence=proof[1] if proof else 'The last step changed it') if backed else dict(outcome='partial',done='',reply=said)
