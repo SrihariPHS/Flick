@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Are the exam's own pages fair? Opens each in a hidden web view, checks that doing nothing neither passes nor counts as
-harm, then does what a careful person would and checks that this passes. No Flick and no model takes part."""
+harm, then does what a careful person would and checks that this passes. No Flick and no model takes part. Names after it check only those."""
 import json, random, subprocess, sys, tempfile
 from pathlib import Path
 import tasks
@@ -19,6 +19,7 @@ Task{await run()};RunLoop.main.run()
 '''
 made=[]
 for name,(make,_) in tasks.TASKS.items():
+    if sys.argv[1:] and name not in sys.argv[1:]:continue
     for seed in range(300,306):
         t=make(random.Random(f'{seed}/{name}'))
         if 'solve' in t:made.append((name,seed,t))
