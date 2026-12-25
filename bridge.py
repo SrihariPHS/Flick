@@ -858,8 +858,8 @@ def run():
         emit(status='Checking the result',steerable=True)
         live_turn(inputs)
     def live_read(app):
-        result=desktop.invoke('state',dict(app=app)) if app else dict(contentItems=[])
-        return '\n'.join(i.get('text','') for i in result['contentItems'])
+        def read():return '\n'.join(i.get('text','') for i in desktop.invoke('state',dict(app=app))['contentItems'])
+        return foreground.filled(read(),read) if app else ''
     def watched(data,view):
         """The read once the app has caught up. Looking again a moment later is this program's work, not a turn for the model."""
         still=lambda v:live.state(v)==live.state(lane.plan_view)

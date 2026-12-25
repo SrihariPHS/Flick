@@ -1440,6 +1440,8 @@ final class Act {
         if text(attr(e, kAXValueAttribute)).lowercased() == title.lowercased() { return }
         if title.hasPrefix("/") || title.hasPrefix("~"), inSheet(e) { return try goToFolder((title as NSString).expandingTildeInPath) }
         if roleOf(e) == "MenuButton" { calm(); try ask(names(e)) }  // it can do something itself when pressed, like Send with a menu of ways to
+        // Flick: a page's list that a step before left open takes an option without telling the page, which then forgets it. So start from a closed one.
+        if isWeb(e), !webOptions(e).isEmpty { try closeList(e) }
         try menuNext()
         AXUIElementSetMessagingTimeout(e, 0.06)  // the app answers only once its menu has closed again: don't wait for that
         defer { AXUIElementSetMessagingTimeout(e, 0) }

@@ -11,6 +11,12 @@ class FocusTests(unittest.TestCase):
         dispatch(self.action,self.call,held=lambda:True)
         actions=[c.args[0]["params"]["arguments"]["steps"] for c in self.call.call_args_list if c.args[0]["params"]["name"]=="act"]
         self.assertEqual(actions,[[{"wait":50}]])
+    def test_a_page_is_read_again_until_it_says_what_is_on_it(self):
+        import foreground
+        frame='e1 Button "Back"\ne2 Button "Reload"\n';blank=frame+foreground.BLANK+' (a canvas or picture?)';page=frame+'e6 WebArea "Mail"\ne7 Button "Settings"'
+        reads=iter([frame,page]);self.assertEqual(foreground.filled(blank,lambda:next(reads)),page)
+        self.assertEqual(foreground.filled(blank,lambda:frame,patience=.2),blank)      # a drawing stays one
+        self.assertEqual(foreground.filled(page,lambda:self.fail('read twice')),page)
     def test_background_handoff(self):
         from foreground import background_target
         scope=background_target(dict(focus="Safari"),"")

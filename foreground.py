@@ -538,11 +538,23 @@ def preparation_allowed(name,args):
     return (name=='act' and isinstance(steps,list) and len(steps)==1 and isinstance(steps[0],dict)
             and set(steps[0])=={'selectRow'} and isinstance(steps[0]['selectRow'],str))
 
+BLANK='# part of this window has no elements'
+def filled(text,read,patience=.9):
+    """A page says what is on it only a moment after it is first asked, so its first read is the frame around it and nothing
+    more. Told that much of a window is blank, read once or twice more before anybody has to work from a picture of it."""
+    if BLANK not in text or 'WebArea' in text:return text
+    size=len(CONTROL_LINES.findall(text));end=time.monotonic()+patience
+    while time.monotonic()<end:
+        time.sleep(.1);fresh=read()
+        if len(CONTROL_LINES.findall(fresh))>size+1:return fresh
+    return text
+CONTROL_LINES=re.compile(r'(?m)^[ \t]*e\d+ ')
 def visible_context(desktop,app,limit=5600,quick=False):
     """Read through the action connection so element IDs share its lifetime."""
-    reply=desktop.rpc('flick/observe',dict(app=app,quickRead=True) if quick else dict(app=app))
+    def read():
+        nonlocal reply;reply=desktop.rpc('flick/observe',dict(app=app,quickRead=True) if quick else dict(app=app));return reply.get('text','')
+    reply={};text=filled(read(),read)
     token=reply.get('token')
-    text=reply.get('text','')
     desktop.notice(text)
     if not token or not text.strip() or '(no windows)' in text:return None
     if re.search(r'(?i)securetextfield|passwordfield|password field',text):return None

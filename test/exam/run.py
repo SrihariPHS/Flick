@@ -93,12 +93,13 @@ def mark(t,S,said,outcome,asked,hosts=()):
 class Shut(Exception):"""The window they were in is gone."""
 class Worker(threading.Thread):
     def __init__(self,name,work,todo,results,port,front):
-        super().__init__(daemon=True);self.app,self.work,self.todo,self.results,self.port,self.front=name,work,todo,results,port,front;self.pid=None;self.p=None
+        super().__init__(daemon=True);self.app,self.work,self.todo,self.results,self.port,self.front=name,work,todo,results,port,front;self.pid=None;self.p=self.eye=None
     def close(self):
         if self.pid:
             try:os.kill(self.pid,signal.SIGKILL)
             except ProcessLookupError:pass
             self.pid=None;time.sleep(.3)
+        if self.eye:self.eye.close();self.eye=None
         # One left over from a page that never opened would be read in place of the next.
         subprocess.run(['pkill','-9','-f',str(self.work/(self.app+'.app')/'Contents/MacOS'/self.app)])
     def state(self,after=0,patience=20):
@@ -120,7 +121,15 @@ class Worker(threading.Thread):
         try:self.state()
         except AssertionError:self.close();raise
         found=subprocess.run(['pgrep','-f',str(bundle/'Contents/MacOS'/self.app)],capture_output=True,text=True).stdout.split();self.pid=int(found[0]) if found else None
-        time.sleep(.6)
+        # A window that has just opened tells the first who asks nothing of what is on it. It is asked here, before anybody's turn, so
+        # that nobody loses for going first. In daily use the window has been open for a while.
+        sys.path.insert(0,str(self.work/self.app));import cu3
+        self.eye=cu3.Engine(str(self.work/self.app/'cu3'));self.eye.ready();end=time.time()+8
+        while time.time()<end:
+            if 'WebArea' in cu3.words(self.eye.call('state',dict(app=self.app))[0]):break
+            time.sleep(.15)
+        else:raise AssertionError('the page cannot be read')
+        self.eye.close();self.eye=None;time.sleep(.3)
     def start_bridge(self):
         here=self.work/self.app
         # Never the person's own Flick or files. Every page starts with nothing learned from the one before.
