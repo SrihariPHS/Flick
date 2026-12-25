@@ -142,6 +142,7 @@ with tempfile.TemporaryDirectory() as d:
     check('nothing moves before yes',sent==[])
     r=kit.settle(r.ask.go(job()),job(),True);check('then exactly what was shown',sent==[(('pbcopy',),text)] or sys.platform=='win32',sent)
     check('the record is private',oct(os.stat(escalate.path()).st_mode&0o777)=='0o600')
+    escalate.checked('no wifi, my password is Tulip4412 and wifi password Rose991',dict(areas=['wifi'],found=[],fine=[]));check('no password is written down','4412' not in open(escalate.path()).read() and '991' not in open(escalate.path()).read())
     os.unlink(escalate.path());kit.call('mend.check',dict(problem='no sound'),job(True));check('a private session leaves no record',not os.path.exists(escalate.path()))
     r=kit.call('help.summary',{},job());check('nothing to say yet',not r.ok)
     escalate.tandem=lambda:None;r=kit.call('help.tandem',{},job());check('no Tandem',not r.ok and 'FaceTime' in r.text)

@@ -339,6 +339,8 @@ final class Lookout:ObservableObject {
     static let longest:TimeInterval=4*3600
     @Published private(set) var want:Want?
     private weak var owner:Agent?
+    /// Finished waiting, and only the news is left to give.
+    private weak var telling:Agent?
     private var card:NSPanel?,timer:DispatchSourceTimer?,round=0
     private let queue=DispatchQueue(label:"flick.lookout",qos:.utility)
 
@@ -348,43 +350,47 @@ final class Lookout:ObservableObject {
         guard AXIsProcessTrusted() else{said("Flick needs Accessibility access to read that window.");return}
         let apps=NSWorkspace.shared.runningApplications.filter{$0.activationPolicy == .regular}
         guard let app=apps.first(where:{$0.localizedName?.caseInsensitiveCompare(w.app) == .orderedSame}) ?? apps.first(where:{$0.localizedName?.localizedCaseInsensitiveContains(w.app)==true}) else{said("\(w.app) isn’t open.");return}
-        clear();round+=1;let mine=round
+        clear();round+=1;owner=a;let mine=round
         queue.async{
             let e=AXUIElementCreateApplication(app.processIdentifier);AXUIElementSetMessagingTimeout(e,0.4)
             var v:CFTypeRef?
             if AXUIElementCopyAttributeValue(e,kAXFocusedWindowAttribute as CFString,&v) != .success {_ = AXUIElementCopyAttributeValue(e,kAXMainWindowAttribute as CFString,&v)}
             guard let v,CFGetTypeID(v)==AXUIElementGetTypeID() else{DispatchQueue.main.async{said("\(w.app) has no window to look at.")};return}
-            let window=v as! AXUIElement,now=Self.look(for:w.words,in:window)
+            let window=v as! AXUIElement,now=Self.look(for:w.words,in:window),tab=Self.tab(in:window)
             DispatchQueue.main.async{
                 guard self.round==mine else{said("That was replaced by something newer.");return}
                 if w.gone,now != .shows {said("“\(w.words)” is not in that window now, so there is nothing to wait for. Read the window, and use words that are in it.");return}
                 if !w.gone,now == .shows {said("“\(w.words)” is there already.");return}
-                self.owner=a;self.want=w;said(nil);self.show();self.begin(window,w,mine)
+                self.owner=a;self.want=w;said(nil);self.show();self.begin(window,tab,w,mine)
             }
         }
     }
     func clear(for a:Agent?=nil){
+        if a==nil || a===telling {telling=nil}
         guard a==nil || a===owner else{return}
         round+=1;owner=nil;want=nil;timer?.cancel();timer=nil;card?.orderOut(nil);card=nil
     }
     func stop(){let a=owner;clear();a?.hint="Stopped looking."}
-    private func begin(_ window:AXUIElement,_ w:Want,_ mine:Int){
+    private func begin(_ window:AXUIElement,_ tab:AXUIElement?,_ w:Want,_ mine:Int){
         let t=DispatchSource.makeTimerSource(queue:queue),end=Date()+Self.longest;var hits=0
         t.schedule(deadline:.now()+1.5,repeating:1.5,leeway:.milliseconds(300))
         t.setEventHandler{[weak self] in
-            let now=Self.look(for:w.words,in:window)
+            var now=Self.look(for:w.words,in:window)
+            // Another tab in the same window says nothing about the one that was being looked at.
+            if let tab,now != .closed {now=Self.gone(tab) ? .closed:Self.tab(in:window).map{CFEqual($0,tab)}==true ? now:.unsure}
             // Seen twice, since a window is briefly empty while it is drawn again.
             hits=now == .closed || now == (w.gone ? .missing:.shows) ? hits+1:0
             guard hits>1 || Date()>end else{return}
             let say=Date()>end ? "Flick looked for four hours and has stopped. It hadn’t happened yet.":now == .closed ? "The \(w.app) window Flick was looking at was closed.":w.say
-            DispatchQueue.main.async{guard let self,self.round==mine,let a=self.owner else{return};self.clear();self.tell(a,say,next:now == .closed || Date()>end ? "":w.next)}
+            DispatchQueue.main.async{guard let self,self.round==mine,let a=self.owner else{return};self.clear();self.telling=a;self.tell(a,say,next:now == .closed || Date()>end ? "":w.next)}
         }
         timer=t;t.resume()
     }
     /// As soon as the pill is free. It never interrupts them.
     private func tell(_ a:Agent,_ say:String,next:String){
+        guard telling===a else{return} // stopped meanwhile
         guard !a.underway,a.draft.isEmpty,!a.hasContext,a.ready || next.isEmpty else{DispatchQueue.main.asyncAfter(deadline:.now()+1){[weak self,weak a] in if let a {self?.tell(a,say,next:next)}};return}
-        NSSound(named:"Glass")?.play()
+        telling=nil;NSSound(named:"Glass")?.play()
         if !next.isEmpty {a.draft=next;a.submit();a.note(say);return}
         a.question="Tell me when";a.answer=say;a.outcome="answer";a.failed=false;a.started=Date();a.record("answer");a.unread=true
         controller.finished(a);a.presentCallResult()
@@ -409,6 +415,22 @@ final class Lookout:ObservableObject {
         }
         return .missing
     }
+    /// The tab in front in a browser or an app with tabs, or nil when there are none. What a page itself draws is not looked at.
+    static func tab(in window:AXUIElement)->AXUIElement? {
+        func text(_ e:AXUIElement,_ name:String)->String {var v:CFTypeRef?;return AXUIElementCopyAttributeValue(e,name as CFString,&v) == .success ? v as? String ?? "":""}
+        var rest=[window],next=0
+        while next<rest.count,next<400 {
+            let one=rest[next];next+=1;var v:CFTypeRef?
+            if text(one,kAXRoleAttribute)=="AXWebArea" {continue}
+            if text(one,kAXSubroleAttribute)=="AXTabButton" {
+                if AXUIElementCopyAttributeValue(one,kAXValueAttribute as CFString,&v) == .success,(v as? NSNumber)?.boolValue==true {return one}
+                continue
+            }
+            if AXUIElementCopyAttributeValue(one,kAXChildrenAttribute as CFString,&v) == .success,let kids=v as? [AXUIElement] {rest+=kids}
+        }
+        return nil
+    }
+    private static func gone(_ e:AXUIElement)->Bool {var v:CFTypeRef?;return AXUIElementCopyAttributeValue(e,kAXRoleAttribute as CFString,&v) == .invalidUIElement}
     private static func pid(_ e:AXUIElement)->pid_t {var p:pid_t=0;AXUIElementGetPid(e,&p);return p}
     static func plain(_ s:String)->String {String(s.prefix(20_000)).lowercased().replacingOccurrences(of:"’",with:"'").split(whereSeparator:\.isWhitespace).joined(separator:" ")}
 }

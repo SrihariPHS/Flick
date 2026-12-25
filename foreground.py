@@ -189,7 +189,7 @@ def private_fill(args):
     if not isinstance(steps,list) or '{me.' not in json.dumps(steps).lower():return None
     import person
     app=str(args.get('app') or '').casefold()
-    return None if (app in person.OPEN if app else person.OPEN) else person.FILL
+    return None if all((app,n) in person.OPEN if app else any(n==o for _,o in person.OPEN) for n in person.named(json.dumps(steps))) else person.FILL
 def consequential(args,seen,view,utterance="",said=None):
     def risky(label,pressed=False):return bool(LOSS.search(label.strip()) or REACH.search(label.strip()) or ABROAD.search(label.strip())) or pressed and unasked(label,utterance)
     focus=next((line for line in view.splitlines() if line.startswith('# focus:')),'')

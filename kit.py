@@ -89,7 +89,7 @@ def tool(name,about,effect=READ,says='',asks=None):
 class Job:
     """One use of a tool, from the tool's side."""
     def __init__(self,tell=lambda line:None,stopped=lambda:False,private=False,words='',app=None):
-        self._app=app;self._tell=tell;self._stopped=stopped;self.private=private;self.words=words;self.said='';self.undoable=''
+        self._app=app;self._tell=tell;self._stopped=stopped;self.private=private;self.words=words;self.said='';self.undoable='';self.undo_id='';self.agreed=False
     def tell(self,line):
         line=' '.join(str(line).split())[:120]
         if line and line!=self.said:self.said=line;self._tell(line)
@@ -103,7 +103,8 @@ class Job:
         """Record how to take back what is about to happen. Call this first, so a crash half way can be undone too."""
         import journal
         self.undoable=title
-        return journal.add(title,tool,args)
+        self.undo_id=journal.add(title,tool,args,self.private)
+        return self.undo_id
 
 class Stopped(Exception):pass
 
@@ -149,12 +150,21 @@ class Reply:
     done:str=''         # finished, and this is what to tell the person
     ask:object=None
     undoable:str=''     # what Undo would take back
+    detail:str=''       # the saved detail these words of theirs were about, so no model hears them
+    undo_id:str=''      # and which change that is: another Flick may have made one since
     changed:bool=False
     aside:bool=False
     over:bool=False
 
 def call(name,args,job):
     """Run one tool. It never raises: a problem comes back as words."""
+    return marked(run(name,args,job),job)
+def marked(reply,job):
+    if reply.undoable:
+        import journal
+        reply.undo_id=job.undo_id;journal.over(job.undo_id)
+    return reply
+def run(name,args,job):
     try:
         if name in TOOLS and not TOOLS[name].about:raise Refused(f'{name} only runs as part of undo.')
         args=arguments(name,args);entry=TOOLS[name];kind=entry.kind(args)
@@ -227,7 +237,7 @@ class Crew:
             threading.Thread(target=self.alive,args=(ticket,[job],over),daemon=True).start()
             try:reply=settle(ask.go(job),job,True)
             except BaseException as problem:reply=trouble(problem,job)
-            over.set();self.post(dict(ticket=ticket,replies=[reply]))
+            over.set();self.post(dict(ticket=ticket,replies=[marked(reply,job)]))
         threading.Thread(target=run,daemon=True).start()
         return ticket
     def cancel(self):
@@ -250,6 +260,7 @@ def load():
 def undo(job,which=''):
     import journal
     entry=journal.last(which)
+    if not entry and re.fullmatch(r'[0-9a-f]{32}',which):raise Refused('That was already put back.')
     if not entry:raise Refused('There is nothing Flick can undo'+(f' that matches “{which}”.' if which else '.')+' In an app, use its own Undo, cmd+z.')
     back=TOOLS.get(entry['tool'])
     if not back:raise Refused('Flick no longer knows how to undo that.')

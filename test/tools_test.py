@@ -91,6 +91,63 @@ class Files(Home):
         code='import os,kit,files;kit.load();n=[0];real=files.carry\ndef carry(a,b):\n n[0]+=1\n if n[0]==4:os._exit(9)\n real(a,b)\nfiles.carry=carry\nkit.call("files.sort",dict(folder="Downloads"),kit.Job())'
         self.assertEqual(subprocess.run([sys.executable,'-c',code],cwd=ROOT,env=dict(os.environ)).returncode,9)
         self.assertNotEqual(tree(self.home),before);self.assertTrue(self.use('undo').ok);self.assertEqual(tree(self.home),before)
+    def test_undo_follows_the_result_even_when_another_flick_has_worked_since(self):
+        import desk
+        a=self.make('Downloads/a.pdf');b=self.make('Downloads/b.pdf')
+        first=self.use('files.move',paths=[str(a)],to='Desktop')
+        second=self.use('files.move',paths=[str(b)],to='Desktop')
+        self.assertEqual(first.undoable,second.undoable.replace('b.pdf','a.pdf'))
+        self.assertTrue(desk.main(['undo',first.undo_id])['ok'])
+        self.assertTrue(a.exists());self.assertFalse(b.exists())
+        self.assertFalse(desk.main(['undo',first.undo_id])['ok']);self.assertFalse(b.exists())
+    def test_undo_spares_same_size_replacements_and_edits(self):
+        for tool in ('files.move','files.gather'):
+            for swap in (True,False):
+                with self.subTest(tool=tool,swap=swap):
+                    name=tool+str(swap);src=self.make('Downloads/'+name,'one',2)
+                    self.assertTrue(self.use(tool,paths=[str(src)],to='Desktop').ok)
+                    dst=self.home/'Desktop'/name
+                    if swap:self.make('new','two').replace(dst)
+                    else:dst.write_text('two')
+                    # A file that was only moved goes back with what they wrote in it. Nothing is lost by that.
+                    back=self.use('undo').ok;self.assertEqual(back,tool=='files.move' and not swap);self.assertEqual((src if back else dst).read_text(),'two')
+    def test_duplicates_are_checked_again_after_yes(self):
+        for change in ('original','copy','missing'):
+            with self.subTest(change=change):
+                folder='Downloads/'+change
+                a=self.make(folder+'/a.txt','abc');b=self.make(folder+'/a copy.txt','abc')
+                ask=self.use('files.clear_copies',folder=folder,allow=False).ask
+                if change=='missing':a.unlink()
+                else:(a if change=='original' else b).write_text('xyz')
+                try:said=ask.go(kit.Job()).text
+                except kit.Refused as no:said=str(no)
+                self.assertTrue(b.exists());self.assertIn('changed',said)
+    def test_a_missing_drive_has_no_parent(self):
+        import ntpath
+        from unittest.mock import patch
+        src=str(self.make('Downloads/a.txt'));target=r'D:\away'
+        for tool in ('files.move','files.gather'):
+            with self.subTest(tool=tool),patch.object(files,'place',return_value=target),patch.object(files,'exact',return_value=src),patch.object(files,'allowed'),patch.object(files,'movable',return_value=''),patch.object(files,'cloud',return_value=''),patch.object(os.path,'dirname',side_effect=[ntpath.dirname(target+'\\a.txt'),ntpath.dirname(target),ntpath.dirname('D:\\')]):
+                reply=self.use(tool,paths=[src],to=target)
+                self.assertIn('drive',reply.text.lower())
+    def test_a_private_session_leaves_no_names_behind(self):
+        import desk,journal
+        a=self.make('Downloads/a.pdf');self.make('Downloads/b.pdf')
+        self.assertTrue(self.use('files.move',paths=[str(self.down/'b.pdf')],to='Desktop').ok)
+        self.assertTrue(self.use('files.move',paths=[str(a)],to='Desktop',job=kit.Job(private=True)).ok)
+        self.assertEqual(len(journal.entries()),2);desk.main(['private-over'])
+        self.assertEqual(len(journal.entries()),1);self.assertNotIn('a.pdf',Path(journal.path()).read_text())
+    def test_a_folder_that_was_only_copied_is_not_called_moved(self):
+        import errno
+        from unittest.mock import patch
+        self.make('Downloads/Trip/a.txt')
+        class Far:
+            def renamex_np(self,*_):return -1
+        with patch.object(files.ctypes,'CDLL',return_value=Far()),patch.object(files.ctypes,'get_errno',return_value=errno.EXDEV):
+            reply=self.use('files.move',paths=[str(self.down/'Trip')],to='Desktop')
+        self.assertTrue((self.down/'Trip/a.txt').exists());self.assertTrue((self.home/'Desktop/Trip/a.txt').exists())
+        self.assertIn('copied, not moved',reply.done);self.assertNotIn('Moved',reply.done)
+        self.assertTrue(self.use('undo').ok);self.assertEqual([p.name for p in self.down.iterdir()],['Trip']);self.assertFalse((self.home/'Desktop/Trip').exists())
     def test_undo_leaves_what_changed_since(self):
         self.make('Downloads/a.pdf','one');self.use('files.sort',folder='Downloads');moved=self.down/'Documents/a.pdf'
         moved.unlink();self.make('Downloads/Documents/a.pdf','something quite different')
@@ -156,6 +213,14 @@ class Forms(Home):
         super().setUp()
         if not hands.path():self.skipTest('needs the Mac helper')
         for f in (ROOT/'test/papers').iterdir():shutil.copy(f,self.down/f.name)
+    def test_pdf_consent_is_for_the_requested_detail(self):
+        form=self.down/'Library form.pdf';person.keep({'phone':'0412345678','email':'a@example.com'})
+        field=next(f['name'] for f in hands.ask('read',paths=[str(form)])['files'][0]['fields'] if f['kind']=='text' and not papers.PROMISE.search(f['label']+f['name']) and not f.get('limit'))
+        def fill(words,name):return self.use('papers.fill',path=str(form),values={field:'{me.'+name+'}'},job=kit.Job(words=words),allow=False)
+        ask=fill('put my phone number in','email').ask
+        self.assertTrue(ask);self.assertIn('email',ask.question);self.assertFalse((self.down/'Library form (filled).pdf').exists())
+        self.assertTrue(fill('put my phone number in','phone').done)
+        self.assertTrue(fill('fill in this form with my details','email').done)
     def test_a_form_is_filled_in_a_copy_and_promises_are_left(self):
         form=self.down/'Library form.pdf';original=form.read_bytes();text=self.use('papers.read',paths=[str(form)]).text;self.assertIn('It is a form',text)
         fields=[f for f in hands.ask('read',paths=[str(form)])['files'][0]['fields']];first=next(f for f in fields if f['kind']=='text' and not papers.PROMISE.search(f['label']+f['name']) and not f.get('limit'))

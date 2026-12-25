@@ -25,6 +25,19 @@ class Words(Home):
         for name,ways in SEEN.items():
             for way in ways:
                 with self.subTest(way):self.assertEqual(person.mask(f'x: {way}, y'),'x: {me.'+name+'}, y')
+    def test_short_details_are_hidden_in_fields_only(self):
+        self.have({'full name':'Rosa Lind','postcode':'2150'})
+        for value in ('Rosa Lind','Rosa','Lind','2150'):
+            page=f'e1 TextField "Entry" = "{value}"'
+            self.assertNotIn(value,person.mask(page));self.assertEqual(person.mask('Search for '+value),'Search for '+value)
+    def test_asking_for_a_phone_does_not_allow_an_address(self):
+        import foreground
+        person.OPEN.clear();self.addCleanup(person.OPEN.clear)
+        def ask(name):return foreground.private_fill(dict(app='Sheet',steps=[dict(type='{me.'+name+'}')]))
+        person.agreed('put my phone number in','Sheet')
+        self.assertFalse(ask('phone'));self.assertTrue(ask('address'))
+        person.agreed('fill in this form with my details','Sheet')
+        self.assertFalse(ask('address'));self.assertTrue(ask('passport'))
     def test_other_things_stay(self):
         for text in ('Rosa Lind','Parramatta','0412 345 679','9041234567812','12 Elmwood Street','14/3/1951','Room 14, March 1950s hits','e14 Button "Mar 14"','PA12345678','$2,150'):
             with self.subTest(text):self.assertEqual(person.mask(text),text)
@@ -93,8 +106,8 @@ class Told(Uses):
     def test_said_to_flick_and_heard_by_no_model(self):
         for words,name,value in (("save my phone number, it's 0412 345 678",'phone','0412 345 678'),('remember my email is rosa@example.com please','email','rosa@example.com'),('hey flick can you save my address as 12 Elm Street, Parramatta','address','12 Elm Street, Parramatta'),('update my date of birth to 14 March 1950','date of birth','14 March 1950')):
             self.assertEqual(person.told(words),(name,value),words)
-        for words in ('save my phone number','remember my password is Tulip4412','save my work as report 2','what is my address','change my address on the form in front to 12 Elm Street and send it','remember my email to Sam is about 2 things'):
-            got=person.told(words);self.assertTrue(got is None or words.startswith('change my address'),(words,got))
+        for words in ('save my phone number','remember my password is Tulip4412','save my work as report 2','what is my address','change my address on the form in front to 12 Elm Street and send it','remember my email to Sam is about 2 things','change my email on this account to new@example.org','update my address on this order to 123 Main Street'):
+            self.assertIsNone(person.told(words),words)
     def test_the_real_bridge_keeps_it_from_the_model(self):
         end,seen=self.run_([dict(do=[('done','','Saved.')])],words="save my phone number for forms, it's 0412 345 678")
         self.assertEqual(end['outcome'],'verified');self.assertIn('No AI model saw it',end['done']);self.assertEqual((self.turns,'0412' in self.told),(0,False))

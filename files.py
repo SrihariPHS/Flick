@@ -369,6 +369,8 @@ def free_name(path,taken=()):
         next_=f'{stem} {n}{end}'
         if not os.path.lexists(next_) and next_.casefold() not in taken:return next_
     raise Refused('There are too many files with that name.')
+class Copied(Refused):
+    """A folder on another disk. It can't be compared in one look, so the original is never removed."""
 def carry(src,dst):
     """Move one file without ever landing on another."""
     if os.path.lexists(dst) and not (src.casefold()==dst.casefold() and os.path.samefile(src,dst)):raise FileExistsError(errno.EEXIST,'already there',dst)
@@ -384,7 +386,7 @@ def carry(src,dst):
         if problem.errno!=errno.EXDEV and getattr(problem,'winerror',0)!=17:raise
         # Another disk. The original goes only once the copy is known to be the same.
         duplicate(src,dst)
-        if os.path.isdir(src):raise Refused(f'“{os.path.basename(src)}” is copied, and the original is still where it was.')
+        if os.path.isdir(src):raise Copied(os.path.basename(src))
         os.unlink(src)
 def duplicate(src,dst):
     part=dst+'.flick-part'
@@ -396,7 +398,24 @@ def duplicate(src,dst):
     if os.path.lexists(dst):raise FileExistsError(errno.EEXIST,'already there',dst)
     os.rename(part,dst)
 def mark(path):
-    info=os.lstat(path);return [info.st_ino,info.st_size]
+    info=os.lstat(path);return [info.st_ino,info.st_size,info.st_mtime_ns]
+def moved_here(path,ino,length,stamp=0):
+    """Whether this is the file that was moved. On another disk it has a new number, but still its size and time."""
+    now=os.lstat(path)
+    return now.st_ino==ino or now.st_size==length and (not stamp or abs(now.st_mtime_ns-stamp)<=2_000_000_000)
+def look_of(path):
+    """How a file or folder that Flick made looks, to tell later whether someone has worked on it since."""
+    rows=[path] if not os.path.isdir(path) or os.path.islink(path) else [os.path.join(d,f) for d,_,fs in os.walk(path) for f in fs if f!='.DS_Store']
+    seen=[os.lstat(p) for p in rows];return [len(seen),sum(i.st_size for i in seen),max((i.st_mtime_ns for i in seen),default=0)]
+def missing_folders(folder):
+    """The folders that have to be made for this one to be there, outermost first."""
+    out=[]
+    while not os.path.isdir(folder):
+        if os.path.lexists(folder):raise Refused(f'There is already a file called “{os.path.basename(folder)}”, so no folder can have that name.')
+        above=os.path.dirname(folder)
+        if above==folder:raise Refused(f'The drive {folder} isn’t there. Connect it, or choose another folder.')
+        out.insert(0,folder);folder=above
+    return out
 
 def main_folder(path):
     real=os.path.realpath(path);return os.path.dirname(real)==os.path.realpath(kit.home()) and os.path.basename(real) in HOMES
@@ -425,29 +444,27 @@ def transfer(job,title,pairs,question='',lines=(),always=False,folder=''):
     service=cloud(folder or os.path.dirname(plan[0][0]))
     def go(job):
         made=[]
-        for d in sorted({os.path.dirname(dst) for _,dst in plan},key=len):
-            missing=[]
-            while not os.path.isdir(d):
-                if os.path.lexists(d):raise Refused(f'There is already a file called “{os.path.basename(d)}”, so no folder can have that name.')
-                missing.append(d);d=os.path.dirname(d)
-            made+=reversed([m for m in missing if m not in made])
+        for d in sorted({os.path.dirname(dst) for _,dst in plan},key=len):made+=[m for m in missing_folders(d) if m not in made]
         # Written first. Undo compares each file with this, so it is right however far the move got.
         job.undo(title,'files.back',dict(moves=[[s,d,*mark(s)] for s,d in plan],made=made))
         for d in made:os.makedirs(d,exist_ok=True)
-        done=0;failed=[]
+        done=0;failed=[];both=[]
         for i,(src,dst) in enumerate(plan):
             job.check()
             try:carry(src,dst);done+=1
+            except Copied as problem:both.append(str(problem))
             except (OSError,Refused) as problem:failed.append(f'{os.path.basename(src)} ({problem.strerror if isinstance(problem,OSError) else problem})')
             if i%50==49:job.tell(f'Moved {done:,} of {len(plan):,}')
         # What the disk says now, not what was asked of it.
-        landed=sum(os.path.lexists(d) for _,d in plan)
+        landed=sum(os.path.lexists(d) for _,d in plan)-len(both)
+        copied='“'+'”, “'.join(both[:4])+f'” {"is" if len(both)==1 else "are"} copied, not moved: that folder is on another disk, so the original is still where it was.' if both else ''
+        if both and not landed:return Done(copied+(' These could not be moved: '+'; '.join(failed[:4])+'.' if failed else ''))
         if not landed:
             for d in reversed(made):
                 try:os.rmdir(d)
                 except OSError:pass
             raise Refused('Nothing could be moved: '+'; '.join(failed[:5]))
-        said=title+'.' if landed==len(plan) else f'{title}, except {plural(len(plan)-landed,"file")}: '+'; '.join(failed[:4])+'.'
+        said=title+'.' if not failed and not both else f'Moved {landed:,} of {len(plan):,}.'+(' '+copied if copied else '')+(' These stayed: '+'; '.join(failed[:4])+'.' if failed else '')
         return Done(said+(f' {aside.capitalize()}.' if aside else ''),'\n'.join(f'{s} -> {d}' for s,d in plan[:12])+(f'\n... and {len(plan)-12} more' if len(plan)>12 else ''))
     if always or len(plan)>MANY or service:
         return Ask(question or title.replace('Moved','Move').replace('Sorted','Sort').replace('Renamed','Rename')+'?',go,list(lines)+([f'{service} will move them on your other devices too'] if service else [])+([aside.capitalize()] if aside else [])+['Nothing is deleted, and you can undo it'])
@@ -456,15 +473,19 @@ def transfer(job,title,pairs,question='',lines=(),always=False,folder=''):
 @tool('files.back','',effect=kit.CHANGE,says='Putting files back')
 def back(job,moves=(),made=()):
     returned=0;lost=[];untouched=0
-    for src,dst,ino,length in reversed(list(moves)):
+    for src,dst,*was in reversed(list(moves)):
         job.check()
         if not os.path.lexists(dst):
             if os.path.lexists(src):untouched+=1
             else:lost.append(os.path.basename(dst))
             continue
         # Something else may have taken either name since.
-        now=os.lstat(dst)
-        if now.st_ino!=ino and now.st_size!=length:lost.append(os.path.basename(dst));continue
+        if os.path.lexists(src) and os.lstat(src).st_ino==was[0]!=os.lstat(dst).st_ino:
+            # The original never left, so this is a copy of it.
+            if look_of(dst)[:2]==look_of(src)[:2]:discard([dst]);returned+=1
+            else:lost.append(os.path.basename(dst))
+            continue
+        if not moved_here(dst,*was):lost.append(os.path.basename(dst));continue
         try:
             os.makedirs(os.path.dirname(src),exist_ok=True)
             carry(dst,src if src.casefold()==dst.casefold() else free_name(src));returned+=1
@@ -533,10 +554,7 @@ def exact(path):
 def gather(job,paths=(),to=''):
     folder=place(to);sources=[exact(p) for p in paths]
     if not sources:raise Refused('Which files?')
-    fresh=[] ;taken=set()
-    d=folder
-    while not os.path.isdir(d):fresh.insert(0,d);d=os.path.dirname(d)
-    plan=[]
+    fresh=missing_folders(folder);taken=set();plan=[]
     for s in sources:
         t=free_name(os.path.join(folder,os.path.basename(s)),taken);taken.add(t.casefold());plan.append((s,t))
     job.undo(f'Copied {plural(len(plan),"file")} to {nice(folder)}','files.uncopy',dict(copies=[t for _,t in plan],made=fresh))
@@ -545,13 +563,19 @@ def gather(job,paths=(),to=''):
         job.check();job.tell('Copying '+os.path.basename(s));duplicate(s,t)
     return Done(f'Copied {plural(len(plan),"file")} to {nice(folder)}. The originals are where they were.','\n'.join(t for _,t in plan[:20]))
 @tool('files.uncopy','',effect=kit.CHANGE,says='Taking the copies away')
-def uncopy(job,copies=(),made=()):
-    left=[c for c in copies if os.path.lexists(c)]
-    if left:discard(left)
+def uncopy(job,copies=(),made=(),looks=None):
+    there=[c for c in copies if os.path.lexists(c)]
+    # What someone has worked on since, or put there themselves, is theirs.
+    theirs=[c for c in there if looks and c in looks and look_of(c)!=looks[c]];left=[c for c in there if c not in theirs]
+    stays=f'{plural(len(theirs),"file")} had changed since and stayed: '+', '.join(map(os.path.basename,theirs[:4]))+'.' if theirs else ''
+    if theirs and not left:raise Refused('Nothing was taken away. '+stays)
+    if left:
+        discard(left);stuck=[c for c in left if os.path.lexists(c)]
+        if stuck:raise Refused(f'“{os.path.basename(stuck[0])}” couldn’t be moved to the {bin_name()}. It may be locked or in use.')
     for d in reversed(list(made)):
         try:os.rmdir(d)
         except OSError:pass
-    return Done((f'“{os.path.basename(left[0])}” is' if len(left)==1 else f'The {plural(len(left),"new file")} are' if left else 'They were already gone, so nothing is')+f' in the {bin_name()} now.' if left else 'It was already gone.')
+    return Done((f'“{os.path.basename(left[0])}” is' if len(left)==1 else f'The {plural(len(left),"new file")} are' if left else 'They were already gone, so nothing is')+f' in the {bin_name()} now.'+(' '+stays if stays else '') if left else 'It was already gone.')
 
 @tool('files.rename','rename files. pattern may use {name} {n} {date}, and the ending is kept. Or replace: "old" with: "new" in names',effect=kit.CHANGE,says='Working out the new names')
 def rename(job,paths=(),pattern='',replace='',with_='',folder='',kind='',start=1,**more):
@@ -592,7 +616,8 @@ def discard(paths):
     import hands
     return hands.trash(paths)
 def bin_name():return 'Recycle Bin' if WINDOWS else 'Trash'
-def throw(job,title,paths,question,lines):
+def throw(job,title,paths,question,lines,still=None):
+    """title takes the number of files. still: whether one may go now, looked at again after the person's yes."""
     for p in paths:
         allowed(p)
         if os.path.realpath(p)==os.path.realpath(kit.home()) or main_folder(p):raise Refused(f'{nice(p)} is one of your main folders, so Flick never throws it away.')
@@ -601,13 +626,15 @@ def throw(job,title,paths,question,lines):
         try:total+=used(os.lstat(p)) if not os.path.isdir(p) else 0
         except OSError:pass
     def go(job):
-        marks=[(p,*mark(p)) for p in paths if os.path.lexists(p)]
+        ready=[p for p in paths if os.path.lexists(p) and (not still or still(p))];spared=len(paths)-len(ready) if still else 0
+        if spared and not ready:raise Refused('Nothing was thrown away. Those files have changed since Flick compared them.')
+        marks=[(p,*mark(p)) for p in ready]
         where=discard([m[0] for m in marks])
         gone=[m for m in marks if not os.path.lexists(m[0])]
         if not gone:raise Refused('Nothing was thrown away. The files may be locked or in use.')
-        kept=[[m[0],w,m[1],m[2]] for m,w in zip(marks,where) if w]
-        if kept:job.undo(title,'files.back',dict(moves=kept,made=[]))
-        return Done(title+'.'+('' if len(gone)==len(marks) else f' {plural(len(marks)-len(gone),"file")} could not be moved.')+(f' {size(total)} is free once the {bin_name()} is emptied.' if total>1e8 else ''))
+        kept=[[m[0],w,*m[1:]] for m,w in zip(marks,where) if w];name=title(len(gone))
+        if kept:job.undo(name,'files.back',dict(moves=kept,made=[]))
+        return Done(name+'.'+(f' {plural(spared,"file")} had changed since Flick compared them and stayed.' if spared else '')+('' if len(gone)==len(marks) else f' {plural(len(marks)-len(gone),"file")} could not be moved.')+(f' {size(total)} is free once the {bin_name()} is emptied.' if total>1e8 else ''))
     return Ask(question,go,lines+([f'{service} removes them from your other devices too'] if service else [])+[f'They stay in the {bin_name()} until you empty it'])
 
 @tool('files.trash','move files to the Trash. Flick shows them and asks first',effect=kit.CHANGE,says='Checking those files')
@@ -615,15 +642,19 @@ def trash(job,paths=()):
     sources=[exact(p) for p in paths]
     if not sources:raise Refused('Which files?')
     names=[os.path.basename(s) for s in sources];what=f'“{names[0]}”' if len(names)==1 else plural(len(names),'file')
-    return throw(job,f'Moved {what} to the {bin_name()}',sources,f'Move {what} to the {bin_name()}?',[', '.join(names[:6])+(f' and {len(names)-6} more' if len(names)>6 else '')] if len(names)>1 else [])
+    return throw(job,lambda n:f'Moved {what if n==len(sources) else plural(n,"file")} to the {bin_name()}',sources,f'Move {what} to the {bin_name()}?',[', '.join(names[:6])+(f' and {len(names)-6} more' if len(names)>6 else '')] if len(names)>1 else [])
 
 @tool('files.clear_copies','keep one of each file and move its exact copies to the Trash. Flick asks first',effect=kit.CHANGE,says='Looking for copies')
 def clear_copies(job,folder='',kind=''):
     root=place(folder,'home');groups,_=copies(root,job,kind_named(kind))
     extra=[p for g in groups for p,_ in g[1:] if not in_project(p,root)]
     if not extra:return Done(f'There are no exact copies in {nice(root)}.')
+    keeper={p:g[0][0] for g in groups for p,_ in g[1:]}
+    def still(p):
+        try:return not os.path.samefile(p,keeper[p]) and fingerprint(p)==fingerprint(keeper[p])
+        except OSError:return False
     waste=sum(g[0][1].st_size*(len(g)-1) for g in groups)
-    return throw(job,f'Moved {plural(len(extra),"copy","copies")} to the {bin_name()}',extra,f'Move {plural(len(extra),"extra copy","extra copies")} ({size(waste)}) to the {bin_name()}?',['One of each stays: '+', '.join(os.path.basename(g[0][0]) for g in groups[:4])+(' …' if len(groups)>4 else '')])
+    return throw(job,lambda n:f'Moved {plural(n,"copy","copies")} to the {bin_name()}',extra,f'Move {plural(len(extra),"extra copy","extra copies")} ({size(waste)}) to the {bin_name()}?',['One of each stays: '+', '.join(os.path.basename(g[0][0]) for g in groups[:4])+(' …' if len(groups)>4 else '')],still)
 def in_project(path,root):
     folder=os.path.dirname(path)
     while len(folder)>=len(root):

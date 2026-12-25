@@ -21,7 +21,7 @@ def tell(job,app,words,say,gone=False,after=False):
     if len(words)<3:raise Refused('Give words of at least three letters.')
     # It is carried out later as something they asked for, so it is in their words and never the model's.
     after=bool(theirs) and (after or not TELL.search(theirs))
-    got=job.app('lookout',app=app,words=words[:120],say=say[:200],next=f'The waiting is over, so do what comes after it now: “{theirs}”' if after else '',gone=gone)
+    got=job.app('lookout',app=app,words=words[:120],say=say[:200],next=f'The waiting in {app} is over, so do what comes after it now, there: “{theirs}”' if after else '',gone=gone)
     if not got.get('ok'):raise Refused(got.get('said') or 'Flick can’t look at that just now.')
     return Done(f'I’m keeping an eye on {app}. Carry on, and I’ll '+('do the rest' if after else 'tell you')+' when it’s finished.',over=True)
 

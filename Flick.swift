@@ -48,6 +48,8 @@ class Agent:ObservableObject {
     var nextDoing="",doingSince=Date.distantPast,doingWaits=false
     /// What Undo would take back, until something else is asked for.
     @Published var undoable=""
+    /// Which change that was. Another Flick may have made one since.
+    var undo=""
     /// The other AI, when the chosen one can’t go on and this one can. The pill offers it.
     @Published var offer=""
     /// The chosen AI can’t be used at all, so waiting won’t help.
@@ -227,6 +229,13 @@ class Agent:ObservableObject {
             ("spend",lead+#"(?:pay|buy|purchase|transfer|place (?:your |my )?(?:order|bid)|(?:complete|confirm) (?:your |my |the |this )?(?:purchase|order|payment|booking|bid|transfer)|confirm (?:and|&) (?:pay|buy)|agree (?:and|&) (?:pay|buy|subscribe))\b"#,false)]
         guard let kind=kinds.first(where:{matches(l,$0.1)}) else{return nil}
         return ("allow|"+kind.0+"|"+app,kind.2)
+    }
+    /// One question can cover several steps. It is remembered, and answered from memory, only when every one of them is of
+    /// the same kind, so an allowed “Send” never lets a “Delete” through with it.
+    static func groupMemory(labels:[String],app:String)->(key:String,lasting:Bool)? {
+        let all=labels.map{consequenceMemory(label:$0,app:app)}
+        guard let first=all.first ?? nil,all.allSatisfy({$0?.key==first.key}) else{return nil}
+        return first
     }
     /// The bridge's `foreground.sending`: did the request ask for something to go out?
     static func sendingAsked(_ words:String)->Bool {
@@ -454,7 +463,7 @@ class Agent:ObservableObject {
                             // didn't ask for still asks, and private mode neither uses nor saves these.
                             if d["confirm"] as? Bool == true,d["once"]==nil,!self.privateMode,
                                let label=d["actionLabel"] as? String,let app=d["actionApp"] as? String,
-                               let memory=Agent.consequenceMemory(label:label,app:app),
+                               let memory=Agent.groupMemory(labels:d["actionLabels"] as? [String] ?? [label],app:app),
                                !(matches(label,#"^(?:yes,? |ok,? |confirm,? )?(?:send|submit|publish|post|reply all|forward)\b"#) && !Agent.sendingAsked(self.question)) {
                                 if self.remembers(memory.key) || self.taskApprovals.contains(memory.key) {
                                     self.answerAccess(true,manual:false);return
@@ -499,7 +508,13 @@ class Agent:ObservableObject {
                             self.status=self.operationFailed ? "Checking a problem":"Checking the result"
                             self.expectProgress()
                         }
-                        if let line=d["undoable"] as? String,self.busy {self.undoable=line}
+                        if let line=d["undoable"] as? String,self.busy {self.undoable=line;self.undo=d["undo"] as? String ?? ""}
+                        if let name=d["detail"] as? String,self.busy {
+                            // Later requests take the chat along, so what they told Flick to keep is not in it.
+                            let said="Save my "+name
+                            self.history=self.history.replacingOccurrences(of:"\nUser: "+self.question,with:"\nUser: "+said)
+                            self.question=said;self.activity.removeAll();self.saveRecent()
+                        }
                         if let request=d["host"] as? [String:Any] {self.host(request)}
                         if let s=d["status"] as? String {self.say(s);self.expectProgress(after:d["tool"] != nil ? 30:45);self.status=s;self.event(s);if d["tool"] != nil {self.hadTool=true;self.lastTool=Date()
                         }}
@@ -548,7 +563,7 @@ class Agent:ObservableObject {
         }
     }
     func reset(){
-        Markup.shared.clear(for:self)
+        Markup.shared.clear(for:self);Watch.shared.clear(for:self);Lookout.shared.clear(for:self)
         activity=[:];sentFacts=[];recentAppActions=[];clearCheckpoint();pinned="";queue=[];trail=[];held="";unread=false;outcome="";typedBacklog=[];stopVoice();detach();cleanImages();clearRecent();history="";answer="";question="";draft="";failed=false;folded=false;boot()
     }
     func send(modelOnly:Bool=false,spokenSend:Bool=false){
@@ -692,6 +707,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
     }
     @objc func stopAll(){
         for f in flock.all {
+            Watch.shared.clear(for:f);Lookout.shared.clear(for:f)
             if f.quickRunning {f.stopQuick()}
             if f.paused {f.clearCheckpoint()}
             f.stopVoice();f.clearCallContext();if f.busy {f.send()}

@@ -67,6 +67,11 @@ class Uses(unittest.TestCase):
             with self.subTest(words):self.run_([dict(do=[('say','','I had a look.')])]*3,words=words,extra=checks);self.assertEqual('Look with files.find first' in self.told,papers)
 
     FILL=dict(do=[('set','e3','{me.phone}'),('set','e4','{me.phone}'),('done','','Filled it in.')])
+    def test_a_yes_for_phone_does_not_approve_email(self):
+        first=dict(do=[('set','e3','{me.phone}'),('look','','')])
+        second=dict(do=[('set','e4','{me.email}'),('done','','Filled it in.')])
+        _,seen=self.run_([first]+[second]*4,words='complete this page',details={'phone':'0412345678','email':'a@example.com'})
+        self.assertEqual(sum(bool(e.get('confirm')) for e in seen),2)
     def test_asking_for_it_is_the_yes(self):
         end,seen=self.run_([self.FILL]*4,words='put my number in',details={'phone':'0412345678'})
         self.assertFalse([e for e in seen if e.get('confirm')]);self.assertIn('0412345678',self.acts);self.assertNotIn('0412345678',self.told)

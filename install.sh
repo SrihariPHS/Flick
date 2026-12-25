@@ -32,11 +32,14 @@ main() {
   [[ "$(uname -s)" == Darwin ]] || die "This line is for a Mac. For Windows, see https://github.com/$repo"
 
   home="${FLICK_HOME:-$HOME/.flick}" data="$HOME/Library/Application Support/Flick" app=$(place) work=""
+  # Another app may have the same name. It is never replaced or removed.
+  theirs "$app" && die "There is another app called Flick in $(dirname "$app"), not this one. Move or rename it, then run this again. Nothing was changed."
   if ((remove)); then uninstall; return; fi
 
   if ((back)); then
     [[ -d "$home/previous.app" ]] || die "There is no earlier Flick on this Mac to go back to."
     codesign --verify --deep --strict "$home/previous.app" 2>/dev/null || die "The earlier Flick is damaged. Nothing was changed."
+    theirs "$home/previous.app" && die "The app kept there isn’t this Flick. Nothing was changed."
     # The one it replaces is kept in turn, so the same line goes forward again.
     work=$(mktemp -d "$home/new.XXXXXX"); trap 'rm -rf "${work:?}"' EXIT
     ditto "$home/previous.app" "$work/Flick.app"; swap "$work/Flick.app"; rm -f "$home/installed"
@@ -70,6 +73,13 @@ main() {
 
 say() { printf '\033[1m›\033[0m %s\n' "$*"; }
 die() { printf '\nFlick: %s\n' "$*" >&2; exit 1; }
+
+# Whether this is some other app. One that can't be read is a broken Flick, which an update puts right.
+theirs() {
+  local name
+  name=$(defaults read "$1/Contents/Info" CFBundleIdentifier 2>/dev/null) || return 1
+  [[ -n "$name" && "$name" != "$id" && "$name" != "${FLICK_TEST_ID:-}" ]]
+}
 
 # Where Flick is already, or Applications.
 place() {
@@ -135,7 +145,11 @@ swap() {
     [[ ! -d "$old" ]] || mv "$old" "$app"
     die "Couldn’t put the new Flick in place. The one you had is still there."
   fi
-  if [[ -d "$old" ]]; then rm -rf "${home:?}/previous.app"; mv "$old" "$home/previous.app" 2>/dev/null || rm -rf "${old:?}"; fi
+  # The earlier copy gives way only once this one is beside it.
+  if [[ -d "$old" ]]; then
+    rm -rf "${home:?}/previous.new"
+    if mv "$old" "$home/previous.new" 2>/dev/null; then rm -rf "${home:?}/previous.app"; mv "$home/previous.new" "$home/previous.app"; else rm -rf "${old:?}" "${home:?}/previous.new"; fi
+  fi
 }
 
 uninstall() {

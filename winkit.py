@@ -74,7 +74,7 @@ class Host:
             send(dict(id=ident,reply=dict(ask=dict(question=reply.ask.question,lines=[str(l) for l in reply.ask.lines][:6]))));return
         import person
         if reply.changed:self.tell_kept()
-        send(dict(id=ident,reply=dict(text=person.mask(reply.text),ok=reply.ok,done=person.mask(reply.done),undoable=reply.undoable,changed=reply.changed,aside=reply.aside,over=reply.over)))
+        send(dict(id=ident,reply=dict(text=person.mask(reply.text),ok=reply.ok,done=person.mask(reply.done),undoable=reply.undoable,undo=reply.undo_id,changed=reply.changed,aside=reply.aside,over=reply.over,detail=reply.detail)))
     def handle(self,q,stop):
         do=q.get('do')
         if do=='use':
@@ -86,14 +86,16 @@ class Host:
             if not ask:return self.reply(q,kit.Reply('That question is no longer open. Ask again.',ok=False))
             try:reply=kit.settle(ask.go(job),job,True)
             except BaseException as problem:reply=kit.trouble(problem,job)
-            return self.reply(q,reply)
+            return self.reply(q,kit.marked(reply,job))
         if do=='told':
             # “Save my phone number, it's 0412…” is kept without any model hearing it.
             import person
             mine=person.told(str(q.get('words') or ''))
-            return self.reply(q,kit.call('me.save',dict(name=mine[0],value=mine[1]),self.job(q,stop)) if mine else kit.Reply('',ok=False))
+            if not mine:return self.reply(q,kit.Reply('',ok=False))
+            # What it was, without what it is: that is all a later turn may know of it.
+            got=kit.call('me.save',dict(name=mine[0],value=mine[1]),self.job(q,stop));got.detail=mine[0];return self.reply(q,got)
         if do=='agreed':
-            import person;person.OPEN.clear();person.agreed(str(q.get('words') or ''),'here');return send(dict(id=q['id'],reply=dict(ok='here' in person.OPEN)))
+            import person;person.OPEN.clear();return send(dict(id=q['id'],reply=dict(ok=True)))
         if do=='desk':
             import desk
             try:got={'ok':True,**desk.main([str(a) for a in q.get('args') or []])}
@@ -137,6 +139,7 @@ class Host:
         look()
         send(dict(id=q['id'],reply=dict(ok=True,text=note+(' So far they: '+'; '.join(guide.done)+'.' if guide.done else '')+'\n'+raw[0],done=len(guide.done))))
     def run(self,lines):
+        import journal;journal.forget_private()
         self.tell_kept();send(dict(ready=len(kit.TOOLS)))
         for line in lines:
             try:q=json.loads(line)

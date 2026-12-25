@@ -14,14 +14,15 @@ def path():return kit.data('help.json')
 def case():
     try:
         with open(path(),encoding='utf-8') as f:c=json.load(f)
-        return c if isinstance(c,dict) and time.time()-c.get('at',0)<SAME else None
+        if isinstance(c,dict) and time.time()-c.get('at',0)<SAME:return c
+        os.unlink(path());return None # nobody is on it any more, so it doesn't stay on the disk
     except (OSError,ValueError):return None
 def keep(c):
     c['at']=time.time()
     try:kit.write(path(),json.dumps(c,ensure_ascii=False))
     except OSError:pass
 def checked(words,result):
-    c=case()
+    c=case();words=clean(words or '')
     if not c or not set(result['areas'])&set(c['areas']):c=dict(began=time.time(),words=[],areas=[],found=[],fine=[],tried=[])
     c['areas']=sorted(set(c['areas'])|set(result['areas']))
     if words and words not in c['words']:c['words']=(c['words']+[words[:300]])[-3:]
@@ -36,7 +37,7 @@ def tried(what,worked):
 
 # What a helper doesn't need: who and where this is, and anything that opens something.
 HIDE=[(re.compile(r'(?i)\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b'),'[hidden]'),(re.compile(r'\b(?:\d{1,3}\.){3}\d{1,3}\b'),'[address hidden]'),(re.compile(r'[\w.+-]+@[\w-]+\.[\w.]+'),'[email hidden]'),
-      (re.compile(r'(?i)\b(pass(?:word|code)?|pin|code|key|token)(\s*(?:is|was|:|=)\s*)\S+'),r'\1\2[hidden]'),(re.compile(r'\b(?:\d[ -]?){12,19}\b'),'[number hidden]')]
+      (re.compile(r'(?i)\b(pass(?:word|code)?|pin|code|key|token)(\s*(?:is|was|:|=)\s*)\S+'),r'\1\2[hidden]'),(re.compile(r"(?i)\b(pass(?:word|code|phrase)?|pin)((?:['’]s)?\s+)(?=\S*\d)\S+"),r'\1\2[hidden]'),(re.compile(r'\b(?:\d[ -]?){12,19}\b'),'[number hidden]')]
 def clean(text):
     text=str(text)
     for pattern,put in HIDE:text=pattern.sub(put,text)

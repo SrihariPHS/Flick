@@ -6,7 +6,7 @@ listed. Nothing here sends or submits anything.
 import os, re, unicodedata
 import files, hands, kit, person
 from files import nice, plural
-from kit import tool, Done, Refused
+from kit import tool, Ask, Done, Refused
 
 READS='pdf doc docx rtf rtfd odt txt md csv html htm'.split()
 # Ticking one of these is a promise. Only the person can make it.
@@ -88,6 +88,10 @@ def fill(job,path,values,to=''):
         try:values=json.loads(values)
         except (ValueError,TypeError):values=None
     if not isinstance(values,dict) or not values:raise Refused('values should be a JSON object of fields and answers.')
+    asked=[n for n in person.named(' '.join(map(str,values.values()))) if n not in person.allowed(job.words) and (job.words,n) not in person.GIVEN]
+    if asked and not job.agreed:
+        def go(job):job.agreed=True;return fill(job,path,values,to)
+        return Ask(f'Put your {", ".join(asked[:-1])+" and "+asked[-1] if len(asked)>1 else asked[0]} into “{os.path.basename(path)}”?',go,['In a new copy on this computer. Nothing is sent'])
     if files.ext(path)!='pdf':raise Refused('That is not a PDF. For a Word file, type into it in its app. A picture can be made into a PDF with papers.pdf first.')
     form=read([path],scan=False)[0]
     if form.get('error'):raise Refused(form['error'])

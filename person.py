@@ -14,7 +14,8 @@ COMMON=dict(name='full name',fullname='full name',first='first name',surname='la
             home_address='address',street_address='address',dob='date of birth',birthday='date of birth',birth_date='date of birth',zip='postcode',post_code='postcode',zip_code='postcode')
 PLACE=re.compile(r'\{me\.([\w -]{1,40})\}',re.I)
 FILL='Fill in your saved details' # the question before they go into an app
-OPEN=set() # apps they agreed to in this request
+OPEN=set() # which details they agreed to in this request, each with the app it may go into: (app, name)
+GIVEN=set() # what they typed into the card for a request: (its words, name)
 _lock=threading.Lock();_kept=(None,None)
 
 def path():return kit.data('details')
@@ -120,15 +121,19 @@ def shapes(name,value):
         street=re.split(r'[,\n]',value)[0].split()
         if len(street)>1 and street!=words:out.append(r'(?<!\w)'+flat(street)+r'(?!\w)')
     return out
+def fields(found):
+    """A name or a postcode is too common to hide wherever it stands, but as the whole of a field it is theirs."""
+    every={**found,**parts(found)}
+    return [(n,r'(?<== ")'+GAP.join(map(re.escape,v.split()))+r'(?=")') for n,v in sorted(every.items(),key=lambda i:-len(i[1])) if len(v)>1 and not shapes(n,v) and (re.search(r'\bname\b',n) or len(v)>3) and 'birth' not in n]
 _shapes=(None,[])
 def patterns():
     """Every saved value that is kept from models, longest first. Raises Refused when they can't be read."""
     global _shapes
     found=details();stamp=tuple(sorted(found.items()))
-    if _shapes[0]!=stamp:_shapes=(stamp,[(n,p,re.compile(p,re.I)) for n,v in sorted(found.items(),key=lambda i:-len(i[1])) for p in shapes(n,v)])
+    if _shapes[0]!=stamp:_shapes=(stamp,[(n,p,re.compile(p,re.I)) for n,p in [(n,p) for n,v in sorted(found.items(),key=lambda i:-len(i[1])) for p in shapes(n,v)]+fields(found)])
     return _shapes[1]
 def mask(text):
-    """Take saved values back out before a model reads something. Names stay."""
+    """Take saved values back out before a model reads something. A name stays, except as the whole of a field."""
     if not text or not os.path.exists(path()):return text
     try:kept=patterns()
     except Refused:return text # nothing can have been filled in either: the values can't be opened
@@ -187,19 +192,37 @@ class Gate:
     def write(self,text):return self.pipe.write(outgoing(text))
     def __getattr__(self,name):return getattr(self.pipe,name)
 
-ASKED=re.compile(r"(?i)\b(?:fill|put|enter|type|add|use|complete|write)\b.{0,60}\bmy (?:\w+ )?(?:details|info|information|phone|number|mobile|email|address|name|birthday|date of birth|postcode)\b")
+ASKED=re.compile(r"(?i)\b(?:fill|put|enter|type|add|use|complete|write)\b.{0,60}?\bmy\b(.*)",re.S)
+ALL=re.compile(r'(?i)\b(?:details|info|information)\b')
+KINDS={r'(?:first |last |full |sur)?name':('full name','first name','last name'),r'phone|telephone|mobile|cell':('phone',),r'e-?mail':('email',),r'address':('address','street','suburb','state','postcode'),
+       r'birthday|date of birth|dob|birth ?date':('date of birth','day of birth','month of birth','year of birth'),r'post ?code|zip':('postcode',)}
+def allowed(words):
+    """The details they asked for in so many words. “My details” is all that forms usually want, and not a passport."""
+    m=ASKED.search(words or '')
+    if not m or re.search(r"(?i)\b(?:don['’]?t|do not|without|never|not)\b",words):return set()
+    out={n for way,names in KINDS.items() if ALL.search(m[1]) or re.search(rf'(?i)\b(?:{way})\b',m[1]) for n in names}
+    # “My number” is the phone's. “My passport number” is not.
+    if re.search(r'(?i)(?:^|\band|,)\s*number\b',m[1]):out.add('phone')
+    try:return out|{n for n in details() if n not in {x for names in KINDS.values() for x in names} and re.search(rf'(?i)\b{re.escape(n)}\b',m[1])}
+    except Refused:return out
+def grant(app,names):OPEN.update((app.casefold(),n) for n in names)
 def agreed(words,app):
     """“Fill this in with my details” is the yes, for the app in front of them when they said it and no other."""
-    if app and ASKED.search(words or '') and not re.search(r"(?i)\b(?:don['’]?t|do not|without|never|not)\b",words):OPEN.add(app.casefold())
+    if app:grant(app,allowed(words))
+def named(text):
+    """The saved details some steps or answers would put in."""
+    return list(dict.fromkeys(key(n) for n in PLACE.findall(text)))
 def spoken(text):
     """For people: a placeholder a model repeated, in words."""
     return PLACE.sub(lambda m:'your '+key(m[1]),text) if isinstance(text,str) and '{me.' in text.lower() else text
 KNOWN='phone|mobile|cell|telephone|email|address|home address|street address|postal address|date of birth|birthday|dob|medicare|licen[cs]e|passport|postcode|zip'
-TOLD=re.compile(rf"(?is)^\W*(?:(?:hey|ok|okay|flick|please|can you|could you|will you)\W+)*(?:save|remember|store|keep|note(?: down)?|update|change)\b(?: that)? my ({KNOWN})(?: (?:number|no|address|code))?\b.{{0,24}}?(?:\bis\b|\bto\b|\bas\b|\bits\b|\bit[’']s\b|:|,)\s*(.+?)\s*$")
+TOLD=re.compile(rf"(?is)^\W*(?:(?:hey|ok|okay|flick|please|can you|could you|will you)\W+)*(?:save|remember|store|keep|note(?: down)?|update|change)\b(?: that)? my (?:saved )?({KNOWN})(?: (?:number|no|address|code))?\b.{{0,24}}?(?:\bis\b|\bto\b|\bas\b|\bits\b|\bit[’']s\b|:|,)\s*(.+?)\s*$")
+# “Change my email on this account to …” is work to do there, not a detail to keep.
+ELSEWHERE=re.compile(r"(?i)\b(?:on|in|for|to|with|at|under) (?:this|that|the|my|their|our)\b(?! (?:next time|future|later|forms?\b(?! in front)))")
 def told(words):
     """“Save my phone number, it's 0412…” as (name, value), so it can be kept without any model hearing it."""
     m=TOLD.match(words or '')
-    if not m:return None
+    if not m or ELSEWHERE.search(words):return None
     value=re.sub(r"(?i)[\s,.]*\b(?:for (?:me|forms|later|next time)|please|thanks|thank you)\W*$",'',re.sub(r"(?i)^(?:(?:it|that)[’']?s|is|to|as)\s+",'',m[2])).strip(' .,“”"')
     name=key(m[1])
     fits=dict(phone=r'\+?[\d\s()./-]{7,20}',email=r'\S+@\S+\.\S+',postcode=r'[\w ]{3,9}').get(name)
@@ -223,7 +246,7 @@ def ask_details(job,names):
     if bad:raise Refused(f'Flick never asks for {bad[0]}. Leave that field for them to fill in.')
     want=[n for n in want if n and n not in have()]
     if want:job.app('details',names=want,wait=300,stopped=job.stopped)
-    got=[n for n in want if n in have()];left=[n for n in want if n not in got]
+    got=[n for n in want if n in have()];GIVEN.update((job.words,n) for n in got);left=[n for n in want if n not in got]
     if not got and want:raise Refused('They chose not to give '+', '.join(left)+'. Leave those fields empty and say so.')
     return 'Saved, and yours to place: '+', '.join('{me.'+n+'}' for n in (got or [key(n) for n in names]))+'. Write the braces where the value belongs.'+(' They left out '+', '.join(left)+'.' if left else '')
 @tool('me.save','save a detail for forms that they wrote in this request, only when they ask to. name: phone, address, date of birth...',effect=kit.CHANGE,says=lambda a:f'Saving your {key(a["name"])}')

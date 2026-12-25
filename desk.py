@@ -7,6 +7,8 @@ def main(args):
     if what=='undo':
         reply=kit.call('undo',dict(which=' '.join(args)),kit.Job())
         return dict(ok=reply.ok,said=reply.done or reply.text)
+    if what=='private-over':
+        import journal;journal.forget_private();return dict(ok=True)
     if what=='details':
         import person;return person.main(args)
     if what=='taught':

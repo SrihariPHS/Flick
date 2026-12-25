@@ -53,9 +53,9 @@ extension Agent {
     /// Put back what Flick changed last. It needs no model and works while offline.
     func takeBack(){
         guard !undoable.isEmpty,!underwayBesidesCall else{return}
-        undoable="";question="Undo";busy=true;clearLine();say("Putting it back");started=Date();hadTool=false;outcome="";answer="";folded=false
+        let undoing=undo;undoable="";question="Undo";busy=true;clearLine();say("Putting it back");started=Date();hadTool=false;outcome="";answer="";folded=false
         let ticket=generation
-        Desk.run(["undo"]){[weak self] found in
+        Desk.run(["undo",undoing]){[weak self] found in
             guard let self,self.generation==ticket else{return}
             self.busy=false;self.clearLine();let ok=found["ok"] as? Bool==true
             self.outcome=ok ? "verified":"blocked";self.answer=found["said"] as? String ?? found["error"] as? String ?? "That couldn’t be undone."

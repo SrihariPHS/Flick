@@ -7,7 +7,7 @@ work=$(cd "$(mktemp -d)" && pwd -P)
 app="$work/Applications/Flick.app" web="$work/web"
 trap 'pkill -f "^$app/Contents/MacOS/Flick" 2>/dev/null; rm -rf "${work:?}"' EXIT
 mkdir -p "$work/home" "$web/v1" "$web/v2" "$web/v3"
-export HOME="$work/home" FLICK_HOME="$work/home/.flick" FLICK_DEST="$app" FLICK_KEEP_ACCESS=1 FLICK_LATEST="file://$web/latest.txt" FLICK_DOWNLOADS="file://$web"
+export HOME="$work/home" FLICK_HOME="$work/home/.flick" FLICK_DEST="$app" FLICK_KEEP_ACCESS=1 FLICK_TEST_ID=local.flick.install-test FLICK_LATEST="file://$web/latest.txt" FLICK_DOWNLOADS="file://$web"
 failed=0
 check() { if eval "$2"; then echo "  ok   $1"; else echo "FAIL   $1"; failed=$((failed + 1)); fi; }
 cat >"$work/stub.swift" <<'S'
@@ -62,4 +62,12 @@ check "removing it takes the app and what it fetched" '[[ $code == 0 && ! -e "$a
 check "and keeps settings and memory" '[[ $(cat "$HOME/Library/Application Support/Flick/memory.json") == keep ]]'
 check "its permissions go before it does" '[[ "$(cat "$work/reset" 2>/dev/null)" == "reset All local.srihari.Flick" ]]'
 run --uninstall; check "removing it twice is fine" '[[ $code == 0 ]]'
+# Somebody else's app, by the same name and in the same place.
+other() { [[ -e "$app/Contents/theirs" ]]; }
+make_app 1.0.0 v1; mkdir -p "$(dirname "$app")"; ditto "$work/make/Flick.app" "$app"; touch "$app/Contents/theirs"
+plutil -replace CFBundleIdentifier -string com.example.flick "$app/Contents/Info.plist"
+row 1.1.0 v2; run --no-open; check "another app of that name is never replaced" '[[ $code != 0 && $said == *"another app called Flick"* ]] && other && tidy'
+run --uninstall; check "and never removed" '[[ $code != 0 ]] && other'
+mkdir -p "$FLICK_HOME"; mv "$app" "$FLICK_HOME/previous.app"; run --previous --no-open
+check "and never put back as Flick" '[[ $code != 0 && ! -e "$app" && -e "$FLICK_HOME/previous.app/Contents/theirs" ]]'
 if ((failed)); then echo "$failed failed"; exit 1; fi; echo "All passed"
