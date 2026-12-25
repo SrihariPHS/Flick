@@ -97,7 +97,8 @@ Shot '45-guide-two'
 $two = Hit 'guide' 'Step' 2
 if ($two) { [In]::Click($two.x, $two.y) }
 Check (LogHas 'task finished' 20) 'after the last one it says so'
-Check ((Got 'finish') -eq 1 -and @((Pill).guide).Count -eq 0) 'and nothing is left on the screen'
+Check ((Got 'finish') -eq 1) 'their last click counted once'
+Check (@((Pill).guide | Where-Object { $_ }).Count -eq 0) 'and nothing is left on the screen'
 Shot '46-guide-over'
 
 # ------------------------------------------------------------------ learning by watching

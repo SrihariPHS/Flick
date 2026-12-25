@@ -42,6 +42,8 @@ const MOST: usize = 60;
 const PATIENCE: Duration = Duration::from_secs(600);
 
 fn down(k: VIRTUAL_KEY) -> bool { unsafe { GetAsyncKeyState(k.0 as i32) < 0 } }
+/// Whether it is held now, and whether it was pressed since the last look. A tap on a touchpad is over before anybody can look twice.
+fn state(k: VIRTUAL_KEY) -> (bool, bool) { let s = unsafe { GetAsyncKeyState(k.0 as i32) }; (s < 0, s & 1 != 0) }
 fn last_input() -> u32 {
     let mut i = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
     unsafe { let _ = GetLastInputInfo(&mut i); }
@@ -56,30 +58,32 @@ struct Typing { el: IUIAutomationElement, app: String, on: String, role: &'stati
 fn run(learn: bool, over: &AtomicBool) {
     let uia = if learn { Uia::new().ok() } else { None };
     let button = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 { VK_RBUTTON } else { VK_LBUTTON };
-    let (mut pressed, mut enter, mut combo) = (down(button), down(VK_RETURN), false);
+    let (mut pressed, mut enter, mut combo) = (state(button).0, state(VK_RETURN).0, false);
     let (mut tick, mut at, mut typed) = (last_input(), pointer(), None::<Instant>);
     let (mut rows, mut field, mut quiet): (Vec<Value>, Option<Typing>, Instant) = (vec![], None, Instant::now());
     while !over.load(Ordering::Acquire) {
         std::thread::sleep(Duration::from_millis(12));
         let p = pointer();
-        let click = down(button);
-        if click != pressed {
+        let (click, since) = state(button);
+        let tap = since && !click && !pressed;
+        if click != pressed || tap {
             pressed = click;
             quiet = Instant::now();
-            if let (true, Some(u)) = (click, &uia) {
+            if let (true, Some(u)) = (click || tap, &uia) {
                 settle(&mut field, &mut rows);
                 if let Some(r) = clicked(u, p) { rows.push(r); }
             }
             if !click && !learn { post(AppEvent::Tried { at: Some((p.x, p.y)), typed: false, enter: false }); }
         }
-        let ret = down(VK_RETURN);
+        let (held, since) = state(VK_RETURN);
+        let ret = held || since && !enter;
         if ret && !enter {
             typed = None;
             quiet = Instant::now();
             if learn { settle(&mut field, &mut rows); rows.push(json!({"act": "key", "app": front(), "value": "return"})); }
             else { post(AppEvent::Tried { at: None, typed: false, enter: true }); }
         }
-        enter = ret;
+        enter = held;
         if learn {
             let ctrl = down(VK_CONTROL) && !down(VK_MENU);
             let letter = ctrl.then(|| (b'A'..=b'Z').find(|k| down(VIRTUAL_KEY(*k as u16)))).flatten();
@@ -94,7 +98,7 @@ fn run(learn: bool, over: &AtomicBool) {
         }
         // Something came in and it was not the mouse, so it was the keyboard.
         let now = last_input();
-        if now != tick && p.x == at.x && p.y == at.y && !click && !ret {
+        if now != tick && p.x == at.x && p.y == at.y && !click && !tap && !ret {
             typed = Some(Instant::now());
             quiet = Instant::now();
             if let (Some(u), None) = (&uia, &field) { field = begin(u); }

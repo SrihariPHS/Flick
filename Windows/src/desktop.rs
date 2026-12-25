@@ -1495,7 +1495,7 @@ fn keep(words: &str) -> String {
 }
 
 fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, background: bool, j: &Job, labels: &mut Vec<(String, String)>) -> Result<Value, String> {
-    if std::env::var_os("FLICK_TEST_HITS").is_some() { util::log(&format!("steps {}", args["steps"])); }
+    if std::env::var_os("FLICK_TEST_HITS").is_some() { util::log(&crate::kit::kept().mask(&format!("steps {}", args["steps"]))); }
     let w = find(app).ok_or_else(|| format!("No open window matches “{app}”. Use open first."))?;
     let steps = args["steps"].as_array().cloned().unwrap_or_default();
     if steps.is_empty() {
@@ -1787,7 +1787,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         Err(_) => out.push_str("# change: the window can no longer be read\n"),
     }
     // The whole window goes to the safety check and no further: the reply only has what changed.
-    if std::env::var_os("FLICK_TEST_HITS").is_some() { util::log(&format!("steps gave {}", out.chars().take(400).collect::<String>().replace('\n', " | "))); }
+    if std::env::var_os("FLICK_TEST_HITS").is_some() { util::log(&crate::kit::kept().mask(&format!("steps gave {}", out.chars().take(400).collect::<String>().replace('\n', " | ")))); }
     Ok(json!({"success": !failed, "contentItems": [{"type": "inputText", "text": out}], "_view": whole}))
 }
 
