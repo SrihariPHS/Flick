@@ -206,6 +206,12 @@ class NothingLost(unittest.TestCase):
         groups='e1 Button[r1,c1] "Neighbours" (expanded)\ne2 Row[r2] "Daniel Marsh | 1 seat"\ne3 Button[r3,c1] "Rowing club"\ne4 Button "Save"'
         self.assertIn('“Rowing club” is shut',witness.goes_on(groups,'give daniel marsh from the rowing club 4 stars'));self.assertEqual(witness.goes_on(groups,'give daniel marsh next door 4 stars and save'),'')
         for other in ('e2 Button "Next month"','e2 Button "Show details"','e1 StaticText = "Step 1 of 4"\ne2 Button "Next"','e2 Button "Show more items" (disabled)','e2 Button "Show password"'):self.assertEqual(witness.goes_on(other),'',other)
+    def test_what_is_nearest_is_looked_at_while_a_list_goes_on(self):
+        import foreground
+        stars='e1 StaticText = "Ada, card"\ne2 Toggle "5 stars" is off\ne3 StaticText = "Ben, parcel"\ne4 Toggle "5 stars" is off\ne5 Toggle "Dark mode" is off'
+        more=stars+'\ne6 StaticText = "Showing 2 of 9 messages"\ne7 Button "Show older messages"';seen=dict(e2=('Toggle','5 stars'),e5=('Toggle','Dark mode'))
+        asks=lambda on,view:foreground.ending(dict(set=on,value='true'),seen,'5 stars for the one where ada sings, and dark mode',view)
+        self.assertIsNone(asks('e2',stars));self.assertEqual(asks('e2',more),'5 stars');self.assertIsNone(asks('e5',more))
     def test_a_long_wait_stands_alone(self):
         import live
         lane=live.Live('Mail','# window "Mail"\ne1 Button "Send"\ne2 Button "Find"');lane.view=lane.before;lane.begin()

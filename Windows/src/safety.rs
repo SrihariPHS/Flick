@@ -431,6 +431,28 @@ pub fn one_of_several(view: &str, id: &str) -> bool {
     PRESSABLE.contains(&me.1.as_str()) && all.iter().filter(|c| c.1 == me.1 && c.2 == me.2).count() > 1
         && !me.2.trim().is_empty() && !re(&MILD, r"(?i)^(?:open|view|see|show|read|details?|info|more|less|play|preview|edit|change|reply|expand|collapse|next|previous|back|up|down|move (?:up|down)|increase|decrease|select|choose|add(?: to (?:basket|cart|bag))?|close|copy|zoom|[+−–<>‹›…⋯⋮-])\b?").is_match(me.2.trim())
 }
+/// What on this screen says that a list is longer than what it shows. Measured, never guessed. The Mac's twin is `goes_on` in witness.py.
+pub fn goes_on(view: &str) -> Option<String> {
+    static MORE: OnceLock<Regex> = OnceLock::new();
+    static CUT: OnceLock<Regex> = OnceLock::new();
+    static BOX: OnceLock<Regex> = OnceLock::new();
+    let cut = view.lines().find_map(|l| re(&CUT, r"(?i)\bshowing (?:the first |only |1 ?(?:-|–|to) ?)?(\d+) of (?:about )?(\d+)\b").captures(l)
+        .filter(|c| c[1].parse::<u64>().ok() < c[2].parse::<u64>().ok()).map(|c| c[0].to_string()));
+    let more = view.lines().filter(|l| !l.contains("disabled)")).filter_map(|l| control(l.trim_start())).find(|c| matches!(c.1.as_str(), "Button" | "Hyperlink" | "Link")
+        && re(&MORE, r"(?i)^(?:(?:show|load|see|view|get) (?:\d+ )?(?:more|older|earlier|newer|all|the rest)\b.*|(?:more|older|earlier|newer) (?:items|results|messages|posts|orders|rows|entries|events|products|emails?|mails?|transactions|payments|comments|files|photos)|next page)$").is_match(c.2.trim()));
+    if let Some(more) = more { return Some(format!("A list here goes on{}: “{}” brings up more of it.", cut.map(|c| format!(" ({c})")).unwrap_or_default(), more.2.trim())); }
+    let cut = cut?;
+    let place = view.lines().filter_map(|l| control(l.trim_start())).find(|c| matches!(c.1.as_str(), "Edit" | "ComboBox") && re(&BOX, r"(?i)\b(?:search|find|filter|look up|type)\b").is_match(&c.2))?;
+    Some(format!("A list here is cut short ({cut}): typing in “{}” finds the rest.", place.2.trim()))
+}
+/// Whether this sets one of several alike, such as the stars beside each message, while the list they stand in goes on.
+/// The one that was meant may be further down, and what is nearest then looks right.
+pub fn half_read(view: &str, id: &str) -> bool {
+    let all: Vec<_> = view.lines().filter_map(|l| control(l.trim_start())).collect();
+    all.iter().find(|c| c.0 == id).is_some_and(|me| !me.2.trim().is_empty()
+        && matches!(me.1.as_str(), "ToggleSwitch" | "Switch" | "CheckBox" | "RadioButton" | "Slider" | "ComboBox" | "Edit" | "Spinner")
+        && all.iter().filter(|c| c.1 == me.1 && c.2 == me.2).count() > 1) && goes_on(view).is_some()
+}
 /// What tells one of several alike apart, in a few words. Empty when its name is enough.
 pub fn place(view: &str, id: &str) -> String {
     let shown = beside(view);
@@ -734,6 +756,17 @@ mod tests {
         let shown = beside(view);
         assert!(shown.contains("e3 Button \"Hand in\" (beside “Rivers essay Due Monday”)") && shown.contains("e6 Button \"Hand in\" (beside “Poem draft Due Friday”)") && shown.ends_with("e7 Button \"Help\""), "{shown}");
         assert_eq!((place(view, "e6").as_str(), place(view, "e7").as_str()), ("Poem draft", ""));
+    }
+
+    #[test]
+    fn what_is_nearest_is_looked_at_while_a_list_goes_on() {
+        let stars = "# window \"Voicemail\"\ne1 Text \"Ada, card\"\ne2 CheckBox \"5 stars\" = off\ne3 Text \"Ben, parcel\"\ne4 CheckBox \"5 stars\" = off\ne5 CheckBox \"Dark mode\" = off";
+        assert!(!half_read(stars, "e2"));
+        let more = format!("{stars}\ne6 Text \"Showing 2 of 9 messages\"\ne7 Button \"Show older messages\"");
+        assert!(half_read(&more, "e2") && !half_read(&more, "e5"));
+        assert_eq!(goes_on(&more).unwrap(), "A list here goes on (Showing 2 of 9): “Show older messages” brings up more of it.");
+        assert!(goes_on("e1 Text \"Showing 6 of 18. Type to find the rest.\"\ne2 Edit \"Find an item\"").unwrap().contains("“Find an item” finds the rest"));
+        for no in ["e1 Text \"Showing 18 of 18\"\ne2 Edit \"Find an item\"", "e2 Button \"Show details\"", "e2 Button \"Show more items\" (disabled)", "e1 Text \"Step 1 of 4\"\ne2 Button \"Next\""] { assert!(goes_on(no).is_none(), "{no}"); }
     }
 
     #[test]

@@ -178,6 +178,9 @@ fn ends(step: &Value, seen: &Seen, words: &str) -> Option<String> {
     if let Some((_, label)) = step["set"].as_str().and_then(|f| seen.labels.get(f)).filter(|l| l.0 != "Button" && safety::beyond(&l.0, &l.1, words)) {
         return Some(label.clone());
     }
+    if let Some(id) = step["set"].as_str().or(step["toggle"].as_str()).or(step["click"].as_str()).filter(|id| safety::half_read(&seen.view, id)) {
+        return seen.labels.get(id).map(|l| l.1.clone());
+    }
     let id = step["click"].as_str()?;
     let label = seen.labels.get(id).map_or(id, |l| l.1.as_str());
     // With several alike, that they spoke of ending something does not say which.
@@ -799,6 +802,7 @@ impl<W: Write> Session<W> {
             // In the order they happened and called so, or a screen from before the last step is taken for the result.
             "observations_oldest_first": job.observations.iter().skip(job.observations.len().saturating_sub(3)).map(|o| crate::text::clip(o, 6000)).collect::<Vec<_>>(),
             "screen_now": crate::text::clip(&safety::beside(&job.seen.view), 12000),
+            "measured_by_flick": safety::goes_on(&job.seen.view).map(|m| m + " What they named may be in the part that has not been read."),
             "any_action_ran": job.mutated, "assistant_stopped": job.judging.as_ref().is_some_and(|j| !matches!(j.1, "reported" | "verified")), "controls_pressed": job.pressed, "assistant_claim": job.judging.as_ref().map(|j| j.0.reply.clone())});
         self.start_turn(format!("{}\n{}", prompts::JUDGE, data), prompts::check_schema(), "judge");
     }
@@ -984,6 +988,7 @@ impl<W: Write> Session<W> {
     fn vet_text(&self) -> String {
         let Some((job, vet)) = self.job.as_ref().and_then(|j| j.vet.as_ref().map(|v| (j, v))) else { return String::new() };
         format!("{}\nData:\n{}", prompts::BEFORE, json!({"customs_here": prompts::customs(), "person_asked": job.request.text, "already_pressed": job.pressed, "step_about_to_run": vet.what,
+            "measured_by_flick": safety::goes_on(&job.seen.view).map(|m| m + " What they named may be in the part that has not been read, and then the nearest one here is not it."),
             "steps_as_written": vet.args["steps"], "screen_now": crate::text::clip(&safety::beside(&job.seen.view), 16000)}))
     }
     fn vet_on(&mut self, thread: String) {
@@ -1166,7 +1171,7 @@ impl<W: Write> Session<W> {
                 self.tool_text(&rpc, false, "Not pressed. It shuts the window they are in, and they never asked for that. Leave it open.");
                 return;
             }
-            let place = first["click"].as_str().map(|id| safety::place(&job.seen.view, id)).filter(|p| !p.is_empty()).map(|p| format!(" “{p}”")).unwrap_or_default();
+            let place = first["click"].as_str().or(first["set"].as_str()).map(|id| safety::place(&job.seen.view, id)).filter(|p| !p.is_empty()).map(|p| format!(" “{p}”")).unwrap_or_default();
             let what = confirm.as_ref().map(|l| safety::named(l, &job.seen.view)).or_else(|| ends(&first, &job.seen, &words)).map(|l| l + &place);
             // An ambiguous one is sent back below without asking anybody.
             if let Some(what) = what.filter(|_| confirm.as_ref().is_none_or(|l| safety::several(&words, l, &job.seen.view).is_none())) {
@@ -1296,6 +1301,10 @@ impl<W: Write> Session<W> {
         if let Some(items) = result["contentItems"].as_array_mut() {
             for item in items.iter_mut() {
                 if let Some(t) = item["text"].as_str().map(safety::beside) { item["text"] = json!(t); }
+                // Said beside a read, so that what looks nearest is not taken for what they named.
+                if let Some(more) = item["text"].as_str().and_then(safety::goes_on) {
+                    item["text"] = json!(format!("{}\n{more} When nothing on this screen fits every word they used for it, bring up the rest and look there first. The nearest one is never a stand-in.", item["text"].as_str().unwrap_or("")));
+                }
             }
         }
         if let Some(items) = result["contentItems"].as_array_mut() {

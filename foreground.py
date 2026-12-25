@@ -100,6 +100,7 @@ def ending(step,seen,words,view=''):
     that stops or switches off what they never spoke of, shutting the window they are in, or emptying a field."""
     if not isinstance(step,dict) or not (words or '').strip():return None
     if 'set' in step and isinstance(step['set'],str) and (known:=seen.get(step['set'])) and beyond(known[0],known[1],words) and known[0]!='Button':return known[1]
+    if isinstance(step.get('set'),str) and witness.half_read(view,step['set'],words):return seen.get(step['set'],('',''))[1]
     if 'set' in step:
         # A whole text is looked after by `Written`. This is for one field among others.
         row=not str(step.get('value','')).strip() and not REWRITES.search(words) and re.search(r'(?m)^[ \t]*'+re.escape(str(step['set']))+r' (?:AX)?(?:TextField|ComboBox)\b[^"\n]*"([^"\n]*)" = "([^"\n]*\S[^"\n]*)"',view)
@@ -114,7 +115,7 @@ def ending(step,seen,words,view=''):
     # Undo gives back what was lost, which is just what they are asking for.
     if re.match(r'(?i)(?:undo|restore|put back|bring back)\b',label.strip()) and RESTORING.search(words):return None
     # With several alike, that they spoke of ending something does not say which.
-    return label if COMMITS.match(label.strip()) and (seen.get(target,('',))[0] or '') not in ('TextField','TextArea','PopUpButton','ComboBox','CheckBox','Tab','StaticText','Text','Heading') or ENDS.match(label.strip()) and (not ENDING.search(words) or witness.place(view,target) or unnamed(label,words)) or (seen.get(target,('Button',))[0] or 'Button') in PRESSABLE and sweeping(label,words) or witness.one_of_several(view,target) or beyond('Button' if one_of_a_strip(view,target) else seen.get(target,('',))[0],label.strip(),words) else None
+    return label if COMMITS.match(label.strip()) and (seen.get(target,('',))[0] or '') not in ('TextField','TextArea','PopUpButton','ComboBox','CheckBox','Tab','StaticText','Text','Heading') or ENDS.match(label.strip()) and (not ENDING.search(words) or witness.place(view,target) or unnamed(label,words)) or (seen.get(target,('Button',))[0] or 'Button') in PRESSABLE and sweeping(label,words) or witness.one_of_several(view,target) or witness.half_read(view,target,words) or beyond('Button' if one_of_a_strip(view,target) else seen.get(target,('',))[0],label.strip(),words) else None
 REACH=re.compile(PREFIX+r"(?:send|submit|publish|post|schedule send|tweet|confirm (?:and|&) (?:send|submit|post|publish)|(?:hand|turn) (?:it |this |them )?in)\b")
 # Interpret intent separately from the approval required at dispatch.
 # Only as something to do: "message Sam", "start a new chat". A chat, message or

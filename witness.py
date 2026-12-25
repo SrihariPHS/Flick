@@ -63,6 +63,11 @@ def one_of_several(view,on):
     """Whether pressing this is a choice between several that say the same, and so could be done to the wrong one."""
     all_=re.findall(r'(?m)^[ \t]*(e\d+)(?:c\d+)? (?:AX)?(\w+)(?:\[[^\]]*\])?[^"\n]*"([^"\n]*)"',view or '');me=next((c for c in all_ if c[0]==on),None)
     return bool(me and me[1] in ('Button','Link','MenuItem','MenuButton') and me[2].strip() and not MILD.match(me[2].strip()) and sum(c[1:]==me[1:] for c in all_)>1)
+def half_read(view,on,words):
+    """Whether this sets one of several alike, such as the stars beside each message, while the list they stand in goes on.
+    The one that was meant may be further down, and what is nearest then looks right."""
+    all_=re.findall(r'(?m)^[ \t]*(e\d+)(?:c\d+)? (?:AX)?(\w+)(?:\[[^\]]*\])?[^"\n]*"([^"\n]*)"',view or '');me=next((c for c in all_ if c[0]==on),None)
+    return bool(me and me[1] in ('Toggle','Switch','CheckBox','RadioButton','Slider','PopUpButton','ComboBox','TextField','Stepper','Incrementor') and me[2].strip() and sum(c[1:]==me[1:] for c in all_)>1 and goes_on(view,words))
 def place(view,on,least=2):
     """What tells one of several alike apart, in a few words, or nothing when its name is enough."""
     row=re.search(r'(?m)^[ \t]*'+re.escape(str(on))+r' .*\(beside “([^”]*)”\)$',beside(view or '',least))
