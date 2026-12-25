@@ -152,7 +152,7 @@ def question(request,said,before,now,steps=(),windows=(),pictured=False,here='',
     if trail:data['what_each_step_brought_up']=list(trail)[-12:]
     sent=went_in(steps,was,has)
     read=[of for of,have in (known or {}).items() if asked and len(have)==of]
-    facts=[*(f'All {of} pages of this list were opened and read.' for of in read),*turned(steps,now),*(loose(now,said,known,opened) if asked else [])]
+    more=goes_on(now);facts=[*([more+' What they named may be in the part that has not been read.'] if more else []),*(f'All {of} pages of this list were opened and read.' for of in read),*turned(steps,now),*(loose(now,said,known,opened) if asked else [])]
     if day:=page_day(now):facts.append(f'This page says that today is {day}. Days on it count from then.')
     if sent:data['measured_by_flick']=sent
     elif steps and before.strip() and not gone and not new and not windows:data['measured_by_flick']='Nothing readable on this screen changed after any of these steps.'
@@ -183,6 +183,14 @@ def pages(view,known=None):
     for n,of in OF.findall(view or ''):
         if 1<int(of) and int(n)<=int(of):known.setdefault(int(of),set()).add(int(n))
     return known
+MORE=re.compile(r'(?i)^(?:(?:show|load|see|view|get) (?:\d+ )?(?:more|older|earlier|newer|all|the rest)\b.*|(?:more|older|earlier|newer) (?:items|results|messages|posts|orders|rows|entries|events|products|emails?|mails?|transactions|payments|comments|files|photos)|next page)$')
+PART=re.compile(r'(?i)\b(?:showing |rows? |items? |results? )?(?:(\d+)\s*(?:-|–|to)\s*)?(\d+) of (?:about )?(\d+)(?: (?:items|results|messages|orders|rows|entries|events|products|emails?|mails?|records|people|contacts|files|photos|transactions))?\b')
+def goes_on(view):
+    """What on this screen says that a list is longer than what it shows, or nothing. Measured, never guessed."""
+    button=next((n for r,rest,n in re.findall(r'(?m)^[ \t]*e\d+(?:c\d+)? (?:AX)?(Button|Link)\b([^"\n]*)"([^"\n]{4,40})"(?![^\n]*(?:dimmed|disabled))',view or '') if MORE.match(n)),'')
+    if not button:return ''
+    count=next((m[0].strip() for l in lines(view) for m in [PART.search(l)] if m and int(m[2])<int(m[3]) and re.search(r'(?i)showing|items|results|rows',l)),'')
+    return f'A list here goes on{f" ({count})" if count else ""}: “{button}” brings up more of it.'
 def loose(view,answer,known=None,opened=()):
     """What on this screen can change the answer and has not been read, in a sentence each. It is measured, never guessed:
     a row the answer rests on carries a mark nobody looked up, the list goes on, or the page itself says that more applies."""
@@ -255,7 +263,7 @@ fits = true only when that agrees with the request. It is false when the screen 
 FITS=dict(type='object',additionalProperties=False,required=['wanted','steps'],properties=dict(wanted=dict(type='string'),steps=dict(type='array',items=dict(type='object',additionalProperties=False,
     required=['step','shows','why','fits'],properties=dict(step=dict(type='integer'),shows=dict(type='string'),why=dict(type='string'),fits=dict(type='boolean'))))))
 def beforehand(request,view,ran,planned,here='',app=''):
-    data=dict(**(dict(app_they_are_in=app) if app else {}),**(dict(customs_here=here) if here else {}),person_asked=request[:3000],already_ran=[str(s)[:200] for s in ran][-20:],steps_about_to_run=[f'{n}: '+re.sub('^pressed ','press ',re.sub(', and it held that value$','',str(s))) for n,s in enumerate(planned,1)],screen_now=trimmed('\n'.join(lines(beside(view)))))
+    data=dict(**(dict(app_they_are_in=app) if app else {}),**(dict(customs_here=here) if here else {}),person_asked=request[:3000],already_ran=[str(s)[:200] for s in ran][-20:],**({'measured_by_flick':more+' What they named may be in the part that has not been read, and then the nearest one here is not it.'} if (more:=goes_on(view)) else {}),steps_about_to_run=[f'{n}: '+re.sub('^pressed ','press ',re.sub(', and it held that value$','',str(s))) for n,s in enumerate(planned,1)],screen_now=trimmed('\n'.join(lines(beside(view)))))
     return BEFORE+'\nReturn one JSON object: {"wanted":"","steps":[{"step":1,"shows":"","why":"","fits":true}]}, one entry for each step.\nData:\n'+json.dumps(data,ensure_ascii=False)
 def misfits(answer,count):
     """The steps that are not what they asked for, as (which, why). None when the answer can't be used."""

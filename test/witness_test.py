@@ -189,6 +189,18 @@ class NothingLost(unittest.TestCase):
         ends=lambda label:foreground.ending(dict(click='e1'),dict(e1=('Button',label)),'what would a service and new brakes come to?')
         for label in ('Brakes','Wheels and tyres','Courtesy cars','Saturday visits','Care Plan'):self.assertIsNone(ends(label),label)
         for label in ('Install Virtual machines','Send reply','+ Oil change','Turn off alerts'):self.assertEqual(ends(label),label)
+    def test_a_list_that_goes_on_is_said_to(self):
+        page='e1 StaticText = "Showing 8 of 22 items"\ne2 Button "Show more items"'
+        self.assertIn('Showing 8 of 22 items',witness.goes_on(page));self.assertIn('Show more items',witness.goes_on(page))
+        self.assertIn('measured_by_flick',witness.beforehand('the 300 g pack',page,[],['pressed Button "Save"']))
+        for other in ('e2 Button "Next month"','e2 Button "Show details"','e1 StaticText = "Step 1 of 4"\ne2 Button "Next"','e2 Button "Show more items" (disabled)','e2 Button "Show password"'):self.assertEqual(witness.goes_on(other),'',other)
+    def test_a_long_wait_stands_alone(self):
+        import live
+        lane=live.Live('Mail','# window "Mail"\ne1 Button "Send"\ne2 Button "Find"');lane.view=lane.before;lane.begin()
+        lane.feed('{"do":[{"verb":"click","on":"e2","text":""},{"verb":"wait","on":"","text":"2500"},{"verb":"click","on":"e1","text":""},{"verb":"look","on":"","text":""}]}');lane.finish()
+        ran=[]
+        while (call:=lane.next()):ran.append(call[1]['steps'])
+        self.assertEqual(ran,[[dict(click='e2')],[dict(wait=2500)],[dict(click='e1')]])
     def test_a_spot_is_judged_by_what_lies_under_it(self):
         import foreground;seen={(10,20):('Button','Close window')}
         self.assertEqual(foreground.ending(dict(click=[10,20]),seen,'book the tuesday one'),'Close window')

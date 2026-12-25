@@ -487,6 +487,7 @@ def happened(said):
     return any(HAPPENED.search(s) and not NOT_SO.search(s) for s in re.split(r'(?<=[.!?])\s+|\n+',(said or '').strip()))
 DECLINED=re.compile(r"(?i)\b(?:i|flick) (?:can['’]?t|cannot|won['’]?t|will not|don['’]?t|do not|never|shouldn['’]?t)\b[^.!?]{0,40}\b(?:save|store|keep|remember|share|enter|type|use|handle|hold)\b[^.!?]{0,50}\b(?:passwords?|pins?|passcodes?|codes?|card|credentials?|log ?ins?|sign[ -]?ins?|secrets?)\b")
 
+def long_wait(step):return isinstance(step,dict) and set(step)=={'wait'} and step['wait']>=600
 class Live:
     """The state of one request on the live lane. The bridge owns all I/O."""
     ROUNDS=24
@@ -708,6 +709,10 @@ class Live:
             notes.append('Resolve the foreground dialog before using the underlying window. Check for changed options after dismissal.')
         return '\n'.join(notes)
 
+    def goes_on(self,view):
+        """Said beside a read, so that what looks nearest is not taken for what they named."""
+        more=witness.goes_on(state(view))
+        return more+' When nothing on this screen fits every word they used for it (its size, colour, day, name), bring up the rest and look there first. The nearest one is never a stand-in.' if more else ''
     def begin(self):
         self.guide=None;self.guides=[]
         self.plan_view=self.view
@@ -926,6 +931,8 @@ class Live:
                 steps=[]
                 for k,step in self.lines:
                     if k!='step' or len(steps)==(1 if isolated or self.staged else 12):break
+                    # A long wait stands alone, since it ends as soon as the app has caught up.
+                    if steps and (long_wait(step) or long_wait(steps[-1])):break
                     recovery=self.recovery_key(step,self.view)
                     if recovery and steps:break
                     if recovery and self.recoveries[recovery]>=2:
