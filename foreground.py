@@ -222,13 +222,20 @@ def consequential(args,seen,view,utterance="",said=None):
                     if found and found[2]=='Button' and (risky(found[3]) or agreed(found[3],view)):return agreed(found[3],view) or found[3]
     return None
 
+STAYS=re.compile(r'(?:(?:cmd|ctrl|alt|shift)\+)*(?:a|left|right|up|down|home|end|delete|forwarddelete)')
+def stays(step):
+    """Whether a step leaves the keys going to the box they already go to."""
+    if set(step)=={'type'}:return not line_end(step)
+    return set(step)=={'key'} and bool(keys(step)) and all(STAYS.fullmatch(k) for k in keys(step))
 def portion(steps,consequential):
     """How many steps may run together. One that needs the user's agreement runs
     alone, so one Allow never covers another. So does Return, pressed or typed, which is
     judged by what has focus when it is pressed, a row selection, and a "Yes" to a question
-    that may only be about to come up."""
+    that may only be about to come up. Typed after steps that leave the keys where they were,
+    it has been judged already and only ends the batch: everything selected, then a list typed over it."""
     for i,step in enumerate(steps):
         if not isinstance(step,dict):continue
+        if i and line_end(step) and not consequential(step) and all(isinstance(s,dict) and stays(s) for s in steps[:i]):return i+1
         if 'selectRow' in step or 'return' in keys(step) or line_end(step) or consequential(step):return i or 1
         if isinstance(pressed(step),str) and AGREE.match(pressed(step).strip()):return i or 1
     return len(steps)

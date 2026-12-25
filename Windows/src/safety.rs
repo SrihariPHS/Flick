@@ -586,13 +586,28 @@ pub fn consequence(app: &str, steps: &[Value], seen: &Seen, points: &HashMap<Str
     None
 }
 
+/// Whether a step leaves the keys going to the box they already go to. The Mac's twin is `stays` in foreground.py.
+fn stays(step: &Value) -> bool {
+    static STAYS: OnceLock<Regex> = OnceLock::new();
+    let Some(only) = step.as_object().filter(|o| o.len() == 1).and_then(|o| o.keys().next()) else { return false };
+    match only.as_str() {
+        "type" => !line_end(step),
+        "key" => re(&STAYS, r"^(?:(?:ctrl|control|shift)\+)*(?:left|right|up|down|home|end|backspace|delete|del)$|^(?:ctrl|control)\+a$").is_match(&key_of(step)),
+        _ => false,
+    }
+}
+
 /// How many steps may run together. A step that needs the person's agreement runs alone,
 /// so one Allow never covers another. So do Enter, pressed or typed, judged by what has focus when it is
-/// pressed, a row selection, and a "Yes" to a question that may only be about to come up.
+/// pressed, a row selection, and a "Yes" to a question that may only be about to come up. Typed after steps that leave the
+/// keys where they were, it has been judged already and only ends the batch: everything selected, then a list typed over it.
 pub fn portion(steps: &[Value], consequential: impl Fn(&Value) -> bool) -> usize {
     for (i, step) in steps.iter().enumerate() {
         if !step.is_object() {
             continue;
+        }
+        if i > 0 && line_end(step) && !consequential(step) && steps[..i].iter().all(stays) {
+            return i + 1;
         }
         let key = key_of(step);
         if step.get("selectRow").is_some() || key == "return" || key == "enter" || line_end(step) || consequential(step) {
@@ -807,6 +822,14 @@ mod tests {
             assert_eq!(ask(view, json!({"type": "one\ntwo\n"})), None, "{view}");
         }
         assert_eq!(portion(&[json!({"type": "hello\n"}), json!({"type": "more\n"})], |_| false), 1);
+        // Everything selected and a list typed over it is one go. Whatever could move the keys first, or sends, still stands apart.
+        let list = json!({"type": "one\ntwo"});
+        assert_eq!(portion(&[json!({"key": "ctrl+a"}), list.clone(), json!({"key": "ctrl+s"})], |_| false), 2);
+        assert_eq!(portion(&[json!({"key": "ctrl+end"}), json!({"type": "- "}), list.clone()], |_| false), 3);
+        assert_eq!(portion(&[json!({"key": "ctrl+a"}), list.clone()], |s| line_end(s)), 1);
+        for first in [json!({"click": "e3"}), json!({"key": "tab"}), json!({"key": "ctrl+n"}), json!({"key": "alt+left"}), json!({"key": "ctrl+tab"}), json!({"type": "a", "into": "e2"}), json!({"key": "escape"}), json!("odd")] {
+            assert_eq!(portion(&[first.clone(), list.clone()], |_| false), 1, "{first}");
+        }
     }
 
     #[test]

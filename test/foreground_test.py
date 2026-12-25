@@ -283,6 +283,12 @@ class FocusTests(unittest.TestCase):
         # Nothing before it or after it goes out on the same yes.
         self.assertEqual(portion([dict(click='e1'),dict(type='hello\n'),dict(click='e3')],lambda s:None),1)
         self.assertEqual(portion([dict(type='hello\n'),dict(type='more\n')],lambda s:None),1)
+        # Everything selected and a list typed over it is one go. Whatever could move the keys first, or sends, still stands apart.
+        list_=dict(type='one\ntwo')
+        self.assertEqual(portion([dict(key='cmd+a'),list_,dict(key='cmd+s')],lambda s:None),2)
+        self.assertEqual(portion([dict(key='cmd+down'),dict(type='- '),list_],lambda s:None),3)
+        self.assertEqual(portion([dict(key='cmd+a'),list_],lambda s:'\n' in s.get('type','')),1)
+        for first in (dict(click='e3'),dict(key='tab'),dict(key='cmd+n'),dict(key='cmd+a tab'),dict(type='a',into='e2'),dict(key='escape'),'odd'):self.assertEqual(portion([first,list_],lambda s:None),1,first)
 
     def test_sending_requires_final_approval_even_when_requested(self):
         from foreground import consequence
