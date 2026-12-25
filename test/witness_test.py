@@ -179,6 +179,10 @@ class NothingLost(unittest.TestCase):
     def ends(self,step,words):
         import foreground
         return foreground.ending(step,dict(e4=('Button','close window'),e5=('Button','Close advert')),words,self.VIEW)
+    def test_a_spot_is_judged_by_what_lies_under_it(self):
+        import foreground;seen={(10,20):('Button','Close window')}
+        self.assertEqual(foreground.ending(dict(click=[10,20]),seen,'book the tuesday one'),'Close window')
+        for step in (dict(click=[1,2]),dict(double_click=[1,2]),dict(right_click=[1,2]),dict(hover=[1,2]),dict(scroll=[1,2],dy=3),dict(drag=[[1,2],[3,4]])):self.assertIsNone(foreground.ending(step,seen,'book the tuesday one'),step)
     def test_emptying_a_field(self):
         self.assertIn('Phone',self.ends(dict(set='e1',value=''),'ive moved to 4 Elm Road'));self.assertIsNone(self.ends(dict(set='e1',value=''),'take my phone number off'))
         for step in (dict(set='e1',value='0400 000 000'),dict(set='e2',value=''),dict(set='e6',value='')):self.assertIsNone(self.ends(step,'ive moved to 4 Elm Road'))

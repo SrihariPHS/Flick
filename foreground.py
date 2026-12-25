@@ -91,7 +91,9 @@ def ending(step,seen,words,view=''):
         row=not str(step.get('value','')).strip() and not REWRITES.search(words) and re.search(r'(?m)^[ \t]*'+re.escape(str(step['set']))+r' (?:AX)?(?:TextField|ComboBox)\b[^"\n]*"([^"\n]*)" = "([^"\n]*\S[^"\n]*)"',view)
         return f'Empty {row[1]}, which says {row[2][:60]}' if row and not re.search(r'(?i)search|filter',row[1]) else None
     target=pressed(step) if 'right_click' not in step else None
-    label=(seen.get(target,('',target))[1] if isinstance(target,str) else '') or ''
+    # A spot goes by the control the host found under it, and has no name when there was none.
+    if isinstance(target,list):target=tuple(target)
+    label=seen.get(target,('',target if isinstance(target,str) else ''))[1] or ''
     menu=str(step.get('menu') or '').rpartition('>')[2].strip()
     shut=label.strip() if SHUTS.match(label.strip()) else menu if SHUT_MENU.match(menu) else 'Close the window' if SHUT_KEY.match(str(step.get('key') or '').strip()) else ''
     if shut:return None if SHUTTING.search(words) else shut
