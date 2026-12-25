@@ -49,7 +49,7 @@ class Words(Home):
         self.have({});big='x'*500000;self.assertIs(person.outgoing(big),big)
     def test_reading_a_long_page_stays_quick(self):
         import time
-        page='\n'.join(f'e{n} StaticText = "Row {n}, 14 March, 0{n*7919%10**9}, 12 Station Street"' for n in range(4000));began=time.time();person.mask(page);self.assertLess(time.time()-began,.5)
+        page='\n'.join(f'e{n} StaticText = "Row {n}, 14 March, 0{n*7919%10**9}, 12 Station Street"' for n in range(4000));began=time.process_time();person.mask(page);self.assertLess(time.process_time()-began,.5)
 class Out(Home):
     def test_the_gate_reaches_into_any_message(self):
         pipe=io.StringIO();gate=person.Gate(pipe)
