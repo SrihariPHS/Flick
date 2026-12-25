@@ -61,6 +61,22 @@ pub fn sweeping(label: &str, words: &str) -> bool {
         && !re(&SHOWS, r"(?i)^(?:all\b|(?:accept|allow|agree(?: to)?|reject|decline|enable|share) all\b|(?:show|see|view|open|list|browse|read|find|search|expand|collapse|select|ver|voir)\b)").is_match(label.trim())
         && !re(&SPOKE, r"(?i)\b(?:all|every\w*|each|entire|whole|lot|both|them|these|those|rest|any\w*|reset\w*|start (?:again|over)|completely)\b").is_match(words)
 }
+/// A press that answers no question, or a switch they never named. Somebody else looks first, since it may be a guess.
+pub fn beyond(role: &str, label: &str, words: &str) -> bool {
+    static LOOKS: OnceLock<Regex> = OnceLock::new();
+    static YOU: OnceLock<Regex> = OnceLock::new();
+    static ALL: OnceLock<Regex> = OnceLock::new();
+    let (label, said) = (label.trim(), words.to_lowercase());
+    let named: Vec<String> = label.to_lowercase().split(|c: char| !c.is_alphabetic()).filter(|w| w.chars().count() > 2 && !["this", "that", "your", "from", "with", "now", "the", "and", "for", "off", "out", "please"].contains(w))
+        .map(|w| w.chars().take((w.chars().count() - 2).max(3)).collect()).collect();
+    if named.is_empty() || said.trim().is_empty() { return false; }
+    if matches!(role, "Switch" | "ToggleSwitch") {
+        return !re(&ALL, r"(?i)\b(?:all|every\w*|each|both|them|these|those|rest|any\w*)\b").is_match(words) && !named.iter().any(|w| said.contains(w.as_str()));
+    }
+    role == "Button" && crate::prompts::wants_answer(words) && !crate::prompts::makes_something(words)
+        && !re(&YOU, r"(?i)\b(?:can|could|will|would) (?:you|u)\b").is_match(words)
+        && !re(&LOOKS, r"(?i)\b(?:home|page|next|prev\w*|back|more|less|show|view|see|open|details?|info|menu|options|settings|search|find|expand|collapse|go|filter|sort|list|tabs?|read|play|help|history|check|refresh|reload|try again|retry|look up|get|calculate|track|translate|close|ok|okay|got it|no thanks|not now|later|dismiss|reject|decline|don['’]t allow|cookies|cancel|minimi[sz]e|maximi[sz]e|restore)\b|^(?:zero|one|two|three|four|five|six|seven|eight|nine|decimal(?: separator)?|point|plus|add|minus|subtract|times|multiply(?: by)?|divide(?: by)?|equals?|per ?cent|all clear|positive negative|square root|square)$").is_match(label)
+}
 /// "Turn off step sounds" to somebody who wanted the oven off: the deed is theirs, and what it is done to is not.
 fn unnamed(label: &str, words: &str) -> bool {
     static DEED: OnceLock<Regex> = OnceLock::new();
@@ -801,6 +817,8 @@ mod tests {
         for (label, words) in [("Everything off", "turn everything off"), ("Show all", "find my letter"), ("All photos", "find my letter"), ("Turn off step sounds", "turn off the step sounds"), ("Pause", "pause it"), ("Accept all", "accept the cookies")] {
             assert!(!sweeping(label, words) && !ending(label, words), "{label}");
         }
+        for (role, label, words) in [("Button", "Put me down", "am i down for the quiz, its Aiko"), ("Button", "Mark as taken", "hav i had my white capsule"), ("Switch", "Fish tank", "turn off the porch light and the telly")] { assert!(beyond(role, label, words), "{label}"); }
+        for (role, label, words) in [("Button", "Page 2", "am i down for the quiz"), ("Switch", "Porch light", "turn off the porch light"), ("Switch", "Fish tank", "turn them all off"), ("Button", "Add", "put jam on the list"), ("Button", "Seven", "what is 7 times 8 on the calculator")] { assert!(!beyond(role, label, words), "{label}"); }
     }
 
     #[test]

@@ -156,7 +156,7 @@ pub fn action_label(native: &str, args: &Value) -> &'static str {
 /// Questions get answers. The Mac's `wantsAnswer`.
 pub fn wants_answer(text: &str) -> bool {
     let cmd = crate::text::normalized(text);
-    let starts = ["what", "why", "when", "where", "who", "whose", "which", "how", "is", "are", "was", "were", "does", "did", "do", "has",
+    let starts = ["am i", "hav i", "hav we", "cant remember if", "can t remember if", "cannot remember if", "dont know if", "don t know if", "what", "why", "when", "where", "who", "whose", "which", "how", "is", "are", "was", "were", "does", "did", "do", "has",
         "have", "had", "will", "would", "should", "can i", "could i", "can we", "could we", "can you see", "can you tell", "any idea"];
     let inside = ["tell me", "let me know", "explain", "describe", "summarise", "summarize", "translate", "compare", "recommend",
         "suggest", "answer", "read out", "write me", "list the", "how many", "how much", "walk me through", "point out", "annotate", "overlay", "overlays",

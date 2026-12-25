@@ -143,11 +143,14 @@ fn ends(step: &Value, seen: &Seen, words: &str) -> Option<String> {
     if let (Some(field), Some("")) = (step["set"].as_str(), step["value"].as_str().map(str::trim)) {
         return safety::empties(field, &seen.view, words);
     }
+    if let Some((_, label)) = step["set"].as_str().and_then(|f| seen.labels.get(f)).filter(|l| l.0 != "Button" && safety::beyond(&l.0, &l.1, words)) {
+        return Some(label.clone());
+    }
     let id = step["click"].as_str()?;
     let label = seen.labels.get(id).map_or(id, |l| l.1.as_str());
     // With several alike, that they spoke of ending something does not say which.
     let role = seen.labels.get(id).map_or("", |l| l.0.as_str());
-    (safety::commitment(role, label) || safety::ending(label, words) || matches!(role, "" | "Button" | "SplitButton" | "MenuItem" | "Hyperlink") && safety::sweeping(label, words) || safety::one_of_several(&seen.view, id)).then(|| label.to_string())
+    (safety::commitment(role, label) || safety::ending(label, words) || matches!(role, "" | "Button" | "SplitButton" | "MenuItem" | "Hyperlink") && safety::sweeping(label, words) || safety::beyond(role, label, words) || safety::one_of_several(&seen.view, id)).then(|| label.to_string())
 }
 
 fn image_point((left, top, w, h, scale): (i32, i32, i32, i32, f64), args: &Value) -> Option<(i32, i32)> {

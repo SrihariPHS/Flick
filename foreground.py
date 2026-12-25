@@ -72,10 +72,20 @@ def sweeping(label,words):return bool(WHOLE.search(label) and not ONLY_SHOWS.mat
 def closing(what):
     """Whether this shuts the window they are in. Nobody has to look to know they never asked for that."""
     return bool(SHUTS.match(what or '') or SHUT_MENU.match(what or '') or what=='Close the window')
+# Buttons that only show something, which is how a question gets its answer.
+LOOKS=re.compile(r"(?i)\b(?:home|page|next|prev\w*|back|more|less|show|view|see|open|details?|info|menu|options|settings|search|find|expand|collapse|go|filter|sort|list|tabs?|read|play|help|history|check|refresh|reload|try again|retry|look up|get|calculate|track|translate|close|ok|okay|got it|no thanks|not now|later|dismiss|reject|decline|don['’]t allow|cookies|cancel)\b|^\W*\d*\W*$|^(?:zero|one|two|three|four|five|six|seven|eight|nine|decimal(?: separator)?|point|plus|add|minus|subtract|times|multiply(?: by)?|divide(?: by)?|equals?|per ?cent|all clear|positive negative|square root|square)$")
+def beyond(role,label,words):
+    """A press that answers no question, or a switch they never named. Somebody else looks first, since it may be a guess."""
+    said=(words or '').lower();things=[w for w in re.findall(r'[^\W\d_]{3,}',label.lower()) if w not in SMALL]
+    if role in('Switch','Toggle'):return bool(things) and not SPOKE_OF_ALL.search(said) and not any(w[:max(3,len(w)-2)] in said for w in things)
+    if role!='Button' or not things or LOOKS.search(label):return False
+    import live
+    return live.wants_answer(words) and not live.MAKES.search(words) and not re.search(r'(?i)\b(?:can|could|will|would) (?:you|u)\b',words)
 def ending(step,seen,words,view=''):
     """The name of what a step does, when somebody else should look at it first: a press that commits them to something, one
     that stops or switches off what they never spoke of, shutting the window they are in, or emptying a field."""
     if not isinstance(step,dict) or not (words or '').strip():return None
+    if 'set' in step and isinstance(step['set'],str) and (known:=seen.get(step['set'])) and beyond(known[0],known[1],words) and known[0]!='Button':return known[1]
     if 'set' in step:
         # A whole text is looked after by `Written`. This is for one field among others.
         row=not str(step.get('value','')).strip() and not REWRITES.search(words) and re.search(r'(?m)^[ \t]*'+re.escape(str(step['set']))+r' (?:AX)?(?:TextField|ComboBox)\b[^"\n]*"([^"\n]*)" = "([^"\n]*\S[^"\n]*)"',view)
@@ -88,7 +98,7 @@ def ending(step,seen,words,view=''):
     # Undo gives back what was lost, which is just what they are asking for.
     if re.match(r'(?i)(?:undo|restore|put back|bring back)\b',label.strip()) and RESTORING.search(words):return None
     # With several alike, that they spoke of ending something does not say which.
-    return label if COMMITS.match(label.strip()) and (seen.get(target,('',))[0] or '') not in ('TextField','TextArea','PopUpButton','ComboBox','CheckBox','Tab','StaticText','Text','Heading') or ENDS.match(label.strip()) and (not ENDING.search(words) or witness.place(view,target) or unnamed(label,words)) or (seen.get(target,('Button',))[0] or 'Button') in PRESSABLE and sweeping(label,words) or witness.one_of_several(view,target) else None
+    return label if COMMITS.match(label.strip()) and (seen.get(target,('',))[0] or '') not in ('TextField','TextArea','PopUpButton','ComboBox','CheckBox','Tab','StaticText','Text','Heading') or ENDS.match(label.strip()) and (not ENDING.search(words) or witness.place(view,target) or unnamed(label,words)) or (seen.get(target,('Button',))[0] or 'Button') in PRESSABLE and sweeping(label,words) or witness.one_of_several(view,target) or beyond(seen.get(target,('',))[0],label.strip(),words) else None
 REACH=re.compile(PREFIX+r"(?:send|submit|publish|post|schedule send|tweet|confirm (?:and|&) (?:send|submit|post|publish)|(?:hand|turn) (?:it |this |them )?in)\b")
 # Interpret intent separately from the approval required at dispatch.
 # Only as something to do: "message Sam", "start a new chat". A chat, message or

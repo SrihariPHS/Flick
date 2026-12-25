@@ -370,7 +370,7 @@ def echoed(proof,steps,before,view):
     return outside(view)<=outside(before)
 
 QUESTION=re.compile(r"(?i)\?|\b(?:what|whats|who|whos|when|where|wheres|why|how|which|whose|explain|tell me|read (?:it|this|that|me)|summari[sz]e|describe|translate|calculate|"
-                    r"(?:is|are|was|were|does|did|should|will|has) (?:it|this|that|there|they|he|she|we|i|the|my)|do (?:i|we|you|they)|(?:can|could) i|hi|hey|hello|thanks|thank you|never ?mind|let me know|walk me through|point out|annotate|overlays?|mark (?:it|this|them|everything) up|label (?:it|this|each|every|everything|the)|show me (?:how|where|which|what))\b")
+                    r"(?:is|are|was|were|does|did|should|will|has) (?:it|this|that|there|they|he|she|we|i|the|my)|do (?:i|we|you|they)|(?:can|could|am|was|were|hav|have|had) (?:i|we)|(?:can['’]?t|cannot|don['’]?t|do not) (?:remember|know|tell) (?:if|whether|when)|hi|hey|hello|thanks|thank you|never ?mind|let me know|walk me through|point out|annotate|overlays?|mark (?:it|this|them|everything) up|label (?:it|this|each|every|everything|the)|show me (?:how|where|which|what))\b")
 TOLD=re.compile(r"(?i)\b(?:how (?:many|much|long|far|old|big)|(?:tell|show) me (?:how|what|when|where|which|who|why|if|whether|the)|let me know (?:how|what|when|where|which|who|why|if|whether|the)|(?:and|then) (?:say|read out|read me)|what(?:.s| is| are| does| do) (?:it|the|there|they|that|this))\b")
 # Asking to find something out is a question too, unless something is to be made with it.
 FIND=re.compile(r"(?i)\b(?:find out|find (?:me|us) (?:a|an|some|something|somewhere)|look (?:it |this |that |them )?up)\b|"

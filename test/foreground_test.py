@@ -262,6 +262,10 @@ class FocusTests(unittest.TestCase):
         look=lambda label,words,role='Button':ending(dict(click='e1'),{'e1':(role,label)},words,f'e1 {role} "{label}"')
         for label,words in (('Everything off','kitchen speaker off and the fan'),('Pause all boxes','no veg on friday'),('Email everyone','joan is coming too'),('Reset','make it a bit bigger'),('Turn off step sounds','i think i left the oven on, turn it off'),('Stop recording','stop the music')):self.assertEqual(look(label,words),label,words)
         for label,words in (('Everything off','turn everything off'),('Show all','find my letter'),('All photos','find my letter'),('Turn off step sounds','turn off the step sounds'),('Turn off notifications','stop the notification noises, turn them off'),('Open','open my letter'),('Pause','pause it')):self.assertIsNone(look(label,words),label)
+        # A question is answered by looking, and a switch they never named may be a guess.
+        for label,words,role in (('Put me down','am i down for the quiz, its Aiko','Button'),('Mark as taken','hav i had my white capsule','Button'),('Fish tank','turn off the porch light and the telly','Switch')):self.assertEqual(look(label,words,role),label,words)
+        for label,words,role in (('Page 2','am i down for the quiz','Button'),('Show more','who is coming','Button'),('Porch light','turn off the porch light and the telly','Switch'),('Dark theme','make it dark','Switch'),('Fish tank','turn them all off','Switch'),('Add','put jam on the list','Button'),('Add to basket','can you get me the blue one','Button')):self.assertIsNone(look(label,words,role),label)
+        self.assertEqual(ending(dict(set='e1',value='false'),{'e1':('Switch','Fish tank')},'the telly off'),'Fish tank')
         self.assertTrue(closing(look('close window','dont let him in')));self.assertIsNone(look('close window','close this window'));self.assertFalse(closing('Stop'))
     def test_a_typed_line_end_sends_as_return_does(self):
         from foreground import CONTROL,consequence,portion
