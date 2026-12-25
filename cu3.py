@@ -114,6 +114,8 @@ def guard_for(stop,yes,steps):
     if not yes or len(steps)!=1:return dict(stop_before=stop)
     # A key is the whole step, whichever button it turns out to press.
     if 'key' in steps[0] or 'drag' in steps[0]:return {}
+    # So is text with a line end, when that is the one thing in it that presses anything.
+    if re.fullmatch(r'[^\r\n\t]*(?:\r\n|\r|\n)',str(steps[0].get('type') or '')):return {}
     return dict(stop_before=stop,allow=[yes.partition(': ')[0].strip()])
 
 # What the model reads about acting. Spots are points of the screen, and only while Flick works in front.

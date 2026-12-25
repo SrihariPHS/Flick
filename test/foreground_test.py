@@ -257,6 +257,23 @@ class FocusTests(unittest.TestCase):
         for key in ('cmd+a','shift+return','space','down down','cmd++'):self.assertIsNone(consequence(dict(steps=[dict(key=key)]),{},box),key)
         self.assertEqual(keys(dict(key=' ')),['space']);self.assertEqual(keys({}),[])
 
+    def test_a_typed_line_end_sends_as_return_does(self):
+        from foreground import CONTROL,consequence,portion
+        def ask(view,step):return consequence(dict(steps=[step]),{m[1]:(m[2],m[3]) for m in map(CONTROL.match,view.splitlines()) if m},view,'write hello to sam but dont send it')
+        chat='# window "Chat"\n# focus: e1 TextArea "{}"\ne1 TextArea "{}"\ne2 Button "{}"'
+        for box,button in (('Type a message','Send'),('Escribe algo','Enviar'),('Ask anything','Send'),('Nachricht','Mikrofon'),('Aa','发送')):
+            view=chat.format(box,box,button)
+            for step in (dict(type='hello\n'),dict(type='hello\r\nare you there'),dict(type='hello\n',into='e1'),dict(type='hello\n',into=box),dict(key='return')):self.assertEqual(ask(view,step),'Press Return to send',(box,step))
+            for step in (dict(type='hello'),dict(set='e1',value='hello\nyou'),dict(key='shift+return')):self.assertIsNone(ask(view,step),(box,step))
+        # A line end that only starts a new line is nobody's business: a document, a letter, a form, a search.
+        for view in ('# focus: e1 TextArea "Notes"\ne1 TextArea "Notes"\ne2 Button "Share"','# focus: e1 TextArea "Post"\ne1 TextArea "Post"\ne2 Button "Publish"',
+                     '# focus: e1 TextArea "Message body"\ne3 TextField "Subject"\ne1 TextArea "Message body"\ne2 Button "Send"',
+                     '# focus: e1 TextArea "Your message"\ne3 TextField "Your name"\ne1 TextArea "Your message"\ne2 Button "Send"',
+                     '# focus: e1 TextField "Search chats"\ne1 TextField "Search chats"\ne2 Button "Send"'):self.assertIsNone(ask(view,dict(type='one\ntwo\n')),view)
+        # Nothing before it or after it goes out on the same yes.
+        self.assertEqual(portion([dict(click='e1'),dict(type='hello\n'),dict(click='e3')],lambda s:None),1)
+        self.assertEqual(portion([dict(type='hello\n'),dict(type='more\n')],lambda s:None),1)
+
     def test_sending_requires_final_approval_even_when_requested(self):
         from foreground import consequence
         for said,label,stops in [('tell sam im late','Send',True),('start a thread about trains','Send',True),

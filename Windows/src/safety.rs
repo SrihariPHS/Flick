@@ -167,7 +167,7 @@ pub fn unasked(label: &str, words: &str) -> bool {
 }
 /// What a button does in other languages. The list is words_abroad.py's, so the Mac and Windows read the same one. This regex has
 /// no way to look ahead, so how long a label is and what it is about are asked separately.
-struct Abroad { about: Regex, acts: Regex, acts_run: Regex, sends: Regex, sends_run: Regex }
+struct Abroad { about: Regex, acts: Regex, acts_run: Regex, sends: Regex, sends_run: Regex, message: Regex }
 fn abroad() -> &'static Abroad {
     static R: OnceLock<Abroad> = OnceLock::new();
     R.get_or_init(|| {
@@ -182,6 +182,7 @@ fn abroad() -> &'static Abroad {
             acts_run: new(words(&["run", "runposts", "runsends"])),
             sends: new(whole(&["sends"])),
             sends_run: new(words(&["runsends"])),
+            message: new(format!("{}|{}", whole(&["message"]), words(&["messagerun"]))),
         }
     })
 }
@@ -427,6 +428,28 @@ fn key_of(step: &Value) -> String {
     step.get("key").and_then(|k| k.as_str()).unwrap_or("").to_lowercase().replace(' ', "")
 }
 
+/// Whether a step types a line end, which is Enter pressed.
+fn line_end(step: &Value) -> bool {
+    step["type"].as_str().is_some_and(|t| t.contains(['\r', '\n']))
+}
+/// Whether a line end in the box that has the keys would send what is in it. A box can be called anything, so a button beside
+/// it that sends counts as well. The Mac's twin is `sends_line` in foreground.py.
+fn sends_line(role: &str, name: &str, view: &str) -> bool {
+    static CHAT: OnceLock<Regex> = OnceLock::new();
+    static SENDER: OnceLock<Regex> = OnceLock::new();
+    static SEARCH: OnceLock<Regex> = OnceLock::new();
+    static LETTER: OnceLock<Regex> = OnceLock::new();
+    static BODY: OnceLock<Regex> = OnceLock::new();
+    // In a letter or a form Enter only starts a new line. It has a line for what it is about or who it is from, or its box is called the body.
+    if !matches!(role, "Edit" | "Document" | "ComboBox") || re(&SEARCH, r"(?i)\b(?:search|find|filter)\b").is_match(name) || re(&BODY, r"(?i)\bbody\b").is_match(name)
+        || re(&LETTER, r#"(?im)^\s*e\d+ (?:Edit|ComboBox)\b[^"\n]*"(?:your |full |first )*(?:subject|name|e-?mail|phone|betreff|asunto|assunto|objet|oggetto|onderwerp|temat|konu|nombre|nom|nome|naam|тема|имя|主题|主旨|件名|姓名|名前|제목|이름)\b"#).is_match(view) {
+        return false;
+    }
+    re(&CHAT, r"(?i)message|reply|comment|chat|compose").is_match(name) || abroad().message.is_match(name)
+        || view.lines().filter_map(control).any(|(_, r, l)| PRESSABLE.contains(&r.as_str())
+            && (re(&SENDER, &format!(r"{PREFIX}send(?:\W*$|\W+(?:message|reply|now|it|text)\b|\W*[(⏎↩↵])")).is_match(l.trim()) || sends_abroad(l.trim())))
+}
+
 /// Names the first step that needs the person's confirmation, or None.
 /// `points` maps a screen point "x,y" to what is under it.
 pub fn consequence(app: &str, steps: &[Value], seen: &Seen, points: &HashMap<String, (String, String)>, utterance: &str) -> Option<String> {
@@ -443,6 +466,12 @@ pub fn consequence(app: &str, steps: &[Value], seen: &Seen, points: &HashMap<Str
             && re(&DRAG, r"(?i)\b(?:trash|recycle|delete|remove|send|upload|share|publish|discard|pay|buy)\b").is_match(utterance)
         {
             return Some("Drag to a consequential destination".into());
+        }
+        let held = control(focus.trim_start_matches("# focus: "));
+        if line_end(step) {
+            let into = step["into"].as_str().map(|t| seen.labels.get(t).cloned()
+                .or_else(|| seen.labels.values().find(|l| l.1.eq_ignore_ascii_case(t.trim())).cloned()).unwrap_or(("Edit".into(), t.into())));
+            if into.or(held.clone().map(|h| (h.1, h.2))).is_some_and(|(role, name)| sends_line(&role, &name, &seen.view)) { return Some("Press Enter to send".into()); }
         }
         // A right click only opens a menu. The item chosen from it is judged on its own.
         match step.get("click").or_else(|| step.get("double_click")) {
@@ -502,7 +531,7 @@ pub fn consequence(app: &str, steps: &[Value], seen: &Seen, points: &HashMap<Str
             "alt+s" if re(&MESSAGE, r"(?i)outlook|mail|thunderbird").is_match(app) => return Some("Send mail".into()),
             "return" | "enter" => {
                 static SENDS: OnceLock<Regex> = OnceLock::new();
-                if re(&SENDS, r"(?i)message|reply|comment|chat|compose|send").is_match(focus) {
+                if re(&SENDS, r"(?i)message|reply|comment|chat|compose|send").is_match(focus) || held.is_some_and(|h| sends_line(&h.1, &h.2, &seen.view)) {
                     return Some("Press Enter to send".into());
                 }
                 if boxed(&seen.view) {
@@ -523,7 +552,7 @@ pub fn consequence(app: &str, steps: &[Value], seen: &Seen, points: &HashMap<Str
 }
 
 /// How many steps may run together. A step that needs the person's agreement runs alone,
-/// so one Allow never covers another. So do Enter, judged by what has focus when it is
+/// so one Allow never covers another. So do Enter, pressed or typed, judged by what has focus when it is
 /// pressed, a row selection, and a "Yes" to a question that may only be about to come up.
 pub fn portion(steps: &[Value], consequential: impl Fn(&Value) -> bool) -> usize {
     for (i, step) in steps.iter().enumerate() {
@@ -531,7 +560,7 @@ pub fn portion(steps: &[Value], consequential: impl Fn(&Value) -> bool) -> usize
             continue;
         }
         let key = key_of(step);
-        if step.get("selectRow").is_some() || key == "return" || key == "enter" || consequential(step) {
+        if step.get("selectRow").is_some() || key == "return" || key == "enter" || line_end(step) || consequential(step) {
             return i.max(1);
         }
         if step.get("click").or_else(|| step.get("double_click")).and_then(|t| t.as_str()).is_some_and(agree) {
@@ -723,6 +752,26 @@ mod tests {
         let mut points = HashMap::new();
         points.insert("10,20".to_string(), ("Button".to_string(), "Delete".to_string()));
         assert_eq!(consequence("Files", &[json!({"click":[10,20]})], &s, &points, ""), Some("Delete".into()));
+    }
+
+    #[test]
+    fn a_typed_line_end_sends_as_enter_does() {
+        let none = HashMap::new();
+        let ask = |view: &str, step: Value| consequence("Chat", &[step], &seen(view), &none, "write hello to sam but dont send it");
+        for (name, button) in [("Type a message", "Send"), ("Escribe algo", "Enviar"), ("Ask anything", "Send"), ("Nachricht", "Mikrofon"), ("Aa", "发送")] {
+            let view = format!("# focus: e1 Edit \"{name}\"\ne1 Edit \"{name}\"\ne2 Button \"{button}\"");
+            for step in [json!({"type": "hello\n"}), json!({"type": "hello\r\nare you there"}), json!({"type": "hello\n", "into": "e1"}), json!({"type": "hello\n", "into": name}), json!({"key": "enter"})] {
+                assert_eq!(ask(&view, step.clone()), Some("Press Enter to send".into()), "{name} {step}");
+            }
+            for step in [json!({"type": "hello"}), json!({"set": "e1", "value": "hello\nyou"})] { assert_eq!(ask(&view, step.clone()), None, "{name} {step}"); }
+        }
+        // A line end that only starts a new line is nobody's business: a document, a letter, a form, a search.
+        for view in ["# focus: e1 Document \"Notes\"\ne2 Button \"Share\"", "# focus: e1 Edit \"Post\"\ne2 Button \"Publish\"",
+            "# focus: e1 Edit \"Message body\"\ne3 Edit \"Subject\"\ne2 Button \"Send\"", "# focus: e1 Edit \"Your message\"\ne3 Edit \"Your name\"\ne2 Button \"Send\"",
+            "# focus: e1 Edit \"Search chats\"\ne2 Button \"Send\""] {
+            assert_eq!(ask(view, json!({"type": "one\ntwo\n"})), None, "{view}");
+        }
+        assert_eq!(portion(&[json!({"type": "hello\n"}), json!({"type": "more\n"})], |_| false), 1);
     }
 
     #[test]

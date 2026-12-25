@@ -63,6 +63,9 @@ class Confirmations(unittest.TestCase):
         self.assertEqual(cu3.guard_for(STOP,'Replace: “a” exists',[dict(click='x')]),dict(stop_before=STOP,allow=['Replace']))
         self.assertEqual(cu3.guard_for(STOP,'Delete',[dict(click='x'),dict(click='y')]),dict(stop_before=STOP))
         self.assertEqual(cu3.guard_for(STOP,'Press Return to send',[dict(key='return')]),{})
+        self.assertEqual(cu3.guard_for(STOP,'Press Return to send',[dict(type='hello\n')]),{})
+        # A yes to one line end is not a yes to what a second one, or a tab, would press.
+        for more in ('a\nb\n','a\tb\n'):self.assertIn('stop_before',cu3.guard_for(STOP,'Press Return to send',[dict(type=more)]),more)
 
 class Standin:
     """An engine that answers over a socket as cu-core 3 does. `screen` is what it shows; `act` decides how an act ends."""

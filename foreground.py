@@ -126,6 +126,19 @@ def keys(step):
         out.append('+'.join([f for f in ('cmd','ctrl','alt','shift','fn') if f in held]+[NAMES.get(name,name)]))
     return out
 
+# A box whose words go to somebody when Return is pressed in it.
+CHAT=re.compile(r'(?i)message|reply|comment|'+words_abroad.MESSAGE)
+SENDER=re.compile(PREFIX+r'send(?:\W*$|\W+(?:message|reply|now|it|text)\b|\W*[(⌘⏎↩↵])|'+words_abroad.SENDS)
+# In a letter or a form Return only starts a new line. It has a line for what it is about or who it is from, or its box is called the body.
+LETTER=re.compile(r'(?im)^\s*e\d+ (?:AX)?(?:TextField|ComboBox)\b[^"\n]*"(?:your |full |first )*(?:subject|name|e-?mail|phone|betreff|asunto|assunto|objet|oggetto|onderwerp|temat|konu|nombre|nom|nome|naam|тема|имя|主题|主旨|件名|姓名|名前|제목|이름)\b|^# focus: [^"\n]*"[^"\n]*\bbody\b')
+def line_end(step):
+    """Whether a step types a line end, which is Return pressed."""
+    return isinstance(step.get('type'),str) and bool(re.search(r'[\r\n]',step['type']))
+def sends_line(focus,view):
+    """Whether a line end in the box that has the keys would send what is in it. A box can be called anything, so a button
+    beside it that sends counts as well."""
+    if not re.search(r'Text(?:Field|Area)|ComboBox',focus) or re.search(r'(?i)"[^"]*\b(?:search|find|filter)\b',focus) or LETTER.search(view):return False
+    return bool(CHAT.search(focus)) or any(m[2] in PRESSABLE and SENDER.search(m[3].strip()) for m in map(CONTROL.match,view.splitlines()) if m)
 def consequence(args,seen,view,utterance="",said=None):
     """Name the first step needing the user's confirmation, or return None."""
     return private_fill(args) or consequential(args,seen,view,utterance,said)
@@ -145,6 +158,12 @@ def consequential(args,seen,view,utterance="",said=None):
         known=next((seen['held',k,v][1] for k,v in step.items() if isinstance(v,str) and ('held',k,v) in seen),None)
         if known:return known
         if 'drag' in step and re.search(r'(?i)\b(?:trash|delete|remove|send|upload|share|publish|discard|pay|buy)\b',utterance or ''):return 'Drag to a consequential destination'
+        if line_end(step):
+            box=focus
+            if isinstance(step.get('into'),str):
+                role,label=seen.get(step['into']) or next((c for c in seen.values() if c[1].casefold()==step['into'].strip().casefold()),('TextArea',step['into']))
+                box=f'# focus: {role} "{label}"'
+            if sends_line(box,'\n'.join([*(l for l in view.splitlines() if l!=focus),box])):return 'Press Return to send'
         # A right click only opens a menu. The item chosen from it is judged on its own.
         target=pressed(step) if 'right_click' not in step else None
         # Screen points are named by the host before they get here (see Desktop.aim).
@@ -171,7 +190,7 @@ def consequential(args,seen,view,utterance="",said=None):
         if 'cmd+return' in pushed:return 'Press Command-Return'
         if 'cmd+shift+d' in pushed and 'mail' in args.get('app','').lower():return 'Send mail'
         if 'return' in pushed:
-            if re.search(r'(?i)message|reply|comment',focus):return 'Press Return to send'
+            if CHAT.search(focus) or sends_line(focus,view):return 'Press Return to send'
             if re.search(r'(?m)^# window .*(?:modal|sheet open)',view):
                 for line in view.splitlines():
                     found=CONTROL.match(line)
@@ -180,12 +199,12 @@ def consequential(args,seen,view,utterance="",said=None):
 
 def portion(steps,consequential):
     """How many steps may run together. One that needs the user's agreement runs
-    alone, so one Allow never covers another. So does Return, which is judged by
-    what has focus when it is pressed, a row selection, and a "Yes" to a question
+    alone, so one Allow never covers another. So does Return, pressed or typed, which is
+    judged by what has focus when it is pressed, a row selection, and a "Yes" to a question
     that may only be about to come up."""
     for i,step in enumerate(steps):
         if not isinstance(step,dict):continue
-        if 'selectRow' in step or 'return' in keys(step) or consequential(step):return i or 1
+        if 'selectRow' in step or 'return' in keys(step) or line_end(step) or consequential(step):return i or 1
         if isinstance(pressed(step),str) and AGREE.match(pressed(step).strip()):return i or 1
     return len(steps)
 
