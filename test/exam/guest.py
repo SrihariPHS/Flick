@@ -5,10 +5,11 @@ On this Mac:     python3 test/exam/guest.py serve KEYFILE            answers for
 On the other:    this same file, linked as `claude` and `codex`      hands its words over, and nothing else. FLICK_GUEST=address:port:key
 A model there can only be spoken to. What it may be started with is checked here: no tools of its own, no files, no settings of the person's.
 Codex can run commands, so it is not handed over at all: over there `codex` only says it is ready, for a Flick that thinks with Claude.
-Flick's careful way gives Claude the `cu` tools. Those run on the other Mac, so that one line goes back there.
+Flick's careful way gives Claude the `cu` tools. Those run on the other Mac, which calls here a second time for them.
+Both lines come in through ssh -R, so nothing here listens to the network.
 """
-import hmac, json, os, secrets, signal, socket, subprocess, sys, tempfile, threading
-PORT=18795;HERE=os.path.abspath(__file__)
+import hmac, json, os, secrets, signal, socket, subprocess, sys, tempfile, threading, time
+PORT=18795;HERE=os.path.abspath(__file__);WAITING={}
 VALUE={'--model','--effort','--settings','--input-format','--output-format','--system-prompt','--append-system-prompt','--tools','--allowedTools','--setting-sources','--mcp-config','--thinking-display','--max-turns'}
 BARE={'-p','--include-partial-messages','--verbose','--strict-mcp-config','--no-session-persistence'}
 def allowed(who,args):
@@ -32,20 +33,29 @@ def pump(a,b,done=None):
             while d:d=d[os.write(b,d):]
     except OSError:pass
     if done:done()
+def shut(s):
+    try:s.shutdown(socket.SHUT_RDWR)
+    except OSError:pass
 def serve(keyfile):
     key=secrets.token_hex(24)
     with open(os.open(keyfile,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600),'w') as f:f.write(key)
-    s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(('0.0.0.0',PORT));s.listen(64);print('serving',PORT,flush=True);empty=tempfile.mkdtemp(prefix='flick-guest-')
+    s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(('127.0.0.1',PORT));s.listen(64);print('serving',PORT,flush=True);empty=tempfile.mkdtemp(prefix='flick-guest-')
     def one(c,at):
         f=c.makefile('rb')
         try:
             c.settimeout(10);q=json.loads(f.readline(400_000));c.settimeout(None)
-            if not at[0].startswith('192.168.64.') and at[0]!='127.0.0.1' or not hmac.compare_digest(str(q.get('key')),key):c.close();return
+            if not hmac.compare_digest(str(q.get('key')),key):c.close();return
+            if 'tools' in q: # the other Mac's tools, waiting for whoever will use them
+                WAITING[str(q['tools'])]=c;return
+            if 'take' in q:
+                end=time.monotonic()+10
+                while str(q['take']) not in WAITING and time.monotonic()<end:time.sleep(.02)
+                o=WAITING.pop(str(q['take']));threading.Thread(target=pump,args=(o.fileno(),c.fileno(),lambda:shut(c)),daemon=True).start();pump(c.fileno(),o.fileno());shut(o);return
             no=allowed(q['who'],q['args'])
             if no:print('turned down:',no,flush=True);c.sendall(json.dumps(dict(no=no)).encode()+b'\n');c.close();return
         except (OSError,ValueError,KeyError,TypeError):c.close();return
         args=list(q['args'])
-        if '--mcp-config' in args:args[args.index('--mcp-config')+1]=json.dumps(dict(mcpServers=dict(cu=dict(command=sys.executable,args=[HERE,'back',at[0],str(int(q['back']))]))))
+        if '--mcp-config' in args:args[args.index('--mcp-config')+1]=json.dumps(dict(mcpServers=dict(cu=dict(command=sys.executable,args=[HERE,'back',keyfile,str(q['back'])]))))
         env={k:v for k,v in os.environ.items() if not k.startswith(('CLAUDE','ANTHROPIC'))};env.update({k:v for k,v in q.get('env',{}).items() if k in ('MAX_THINKING_TOKENS','CLAUDE_CODE_DISABLE_FAST_MODE')})
         c.sendall(b'{"ok":true}\n');p=subprocess.Popen([q['who'],*args],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,cwd=empty,env=env,start_new_session=True)
         def words(): # each piece says how long it is and an empty one ends the words, so a line that just stops means the program over there was ended
@@ -67,22 +77,16 @@ def serve(keyfile):
         c.close()
     while True:
         c,at=s.accept();c.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1);threading.Thread(target=one,args=(c,at),daemon=True).start()
-def back(host,port):
-    s=socket.create_connection((host,int(port)),10);s.settimeout(None);s.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
-    def end():
-        try:s.shutdown(socket.SHUT_WR)
-        except OSError:pass
-    threading.Thread(target=pump,args=(0,s.fileno(),end),daemon=True).start();pump(s.fileno(),1)
+def call(host,port,**first):
+    s=socket.create_connection((host,int(port)),10);s.settimeout(None);s.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1);s.sendall(json.dumps(first).encode()+b'\n');return s
+def back(keyfile,which):
+    s=call('127.0.0.1',PORT,key=open(keyfile).read(),take=which);threading.Thread(target=pump,args=(0,s.fileno(),lambda:shut(s)),daemon=True).start();pump(s.fileno(),1);os._exit(0)
 def hand(who,args):
     host,port,key=os.environ['FLICK_GUEST'].split(':');q=dict(who=who,args=args,key=key,env={k:os.environ[k] for k in ('MAX_THINKING_TOKENS','CLAUDE_CODE_DISABLE_FAST_MODE') if k in os.environ})
     if '--mcp-config' in args: # the tools are here, and the one who uses them is over there
-        tool=json.loads(args[args.index('--mcp-config')+1])['mcpServers']['cu'];l=socket.socket();l.bind(('0.0.0.0',0));l.listen(1);q['back']=l.getsockname()[1]
-        def tools():
-            c,at=l.accept()
-            if at[0]!=host:return
-            p=subprocess.Popen([tool['command'],*tool.get('args',[])],stdin=c.fileno(),stdout=c.fileno(),env=dict(os.environ,**tool.get('env',{})));p.wait();c.close()
-        threading.Thread(target=tools,daemon=True).start()
-    s=socket.create_connection((host,int(port)),10);s.settimeout(None);s.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1);s.sendall(json.dumps(q).encode()+b'\n');first=b''
+        tool=json.loads(args[args.index('--mcp-config')+1])['mcpServers']['cu'];q['back']=secrets.token_hex(8);c=call(host,port,key=key,tools=q['back'])
+        subprocess.Popen([tool['command'],*tool.get('args',[])],stdin=c.fileno(),stdout=c.fileno(),env=dict(os.environ,**tool.get('env',{})));c.close()
+    s=call(host,port,**q);first=b''
     while not first.endswith(b'\n'):
         d=s.recv(1)
         if not d:break
