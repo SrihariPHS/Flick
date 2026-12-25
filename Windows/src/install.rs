@@ -327,6 +327,9 @@ fn launch(exe: &Path, quietly: bool) {
     }
 }
 
+/// The copy an update took the place of, for `Install.ps1 -Previous`.
+fn previous() -> PathBuf { util::local_dir().join("previous").join("Flick.exe") }
+
 /// Copies this exe into place, registers it and starts the installed copy. `nook` is when it came inside Nook, which shows
 /// Flick itself: Flick then starts quietly, and a newer Flick that is already here stays.
 pub fn install(quiet: bool, nook: bool) -> i32 {
@@ -367,7 +370,7 @@ pub fn install(quiet: bool, nook: bool) -> i32 {
     let dest = installed_exe();
     // The new copy is checked before and after it takes the old one's place; the old one
     // stays as a backup until then and goes back if anything fails.
-    if let Err(f) = crate::swap::replace(&me, &dest, 20, |p| runs(p, if p == dest.as_path() { "placed" } else { "staged" })) {
+    if let Err(f) = crate::swap::replace(&me, &dest, Some(&previous()), 20, |p| runs(p, if p == dest.as_path() { "placed" } else { "staged" })) {
         use crate::swap::Failure;
         log(&format!("install failed: {f:?}"));
         if !updating {
@@ -457,6 +460,7 @@ pub fn uninstall(quiet: bool) -> i32 {
     // Large, and fetched again if Flick comes back. The sign-in is kept elsewhere.
     let _ = std::fs::remove_dir_all(crate::helper::dir());
     let _ = std::fs::remove_dir_all(crate::helper::kit_dir());
+    let _ = std::fs::remove_file(previous());
     if wipe {
         let _ = std::fs::remove_dir_all(util::data_dir());
         let _ = std::fs::remove_dir_all(util::local_dir());

@@ -49,6 +49,10 @@ row 1.1.0 v2; run
 check "an update takes its place" '[[ $code == 0 && $(here) == "Flick 1.1.0" ]] && tidy'
 check "the old one was closed and the new one opened" '! kill -0 "$first" 2>/dev/null && second=$(running) && [[ $second != "$first" ]]'
 check "the last copy is kept" '[[ $("$FLICK_HOME/previous.app/Contents/MacOS/Flick" --version) == "Flick 1.0.0" ]]'
+run --previous --no-open
+check "there is a way back to it" '[[ $code == 0 && $(here) == "Flick 1.0.0" && $("$FLICK_HOME/previous.app/Contents/MacOS/Flick" --version) == "Flick 1.1.0" ]] && tidy'
+check "with settings and memory as they were" '[[ $(cat "$HOME/Library/Application Support/Flick/memory.json") == keep ]]'
+run --no-open; check "and the install line goes forward again" '[[ $code == 0 && $(here) == "Flick 1.1.0" ]] && tidy'
 rm -f "$FLICK_HOME/installed"; mv "$app" "$app.old"; run --no-open
 check "one that was cut off halfway recovers" '[[ $code == 0 && $(here) == "Flick 1.1.0" ]] && tidy'
 # A stand-in for tccutil, which like the real one can't reset an app that is gone. Nothing on this Mac is reset.

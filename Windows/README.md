@@ -25,6 +25,14 @@ notification area. It starts when you sign in to Windows, and you can turn that 
 **To update,** paste the same line again. Your settings and sign-in are kept, and so is your installed copy if anything goes
 wrong.
 
+### Going back
+
+If an update doesn't suit you, this puts back the Flick you had before it. Your settings stay. The install line above returns to the newest.
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/SrihariPHS/Flick/main/Windows/Install.ps1))) -Previous
+```
+
 ### Without PowerShell
 
 Download [Flick for Windows](https://github.com/SrihariPHS/Flick/releases/download/windows-native-7/Flick-Windows-x64.exe), open

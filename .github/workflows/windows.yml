@@ -81,7 +81,7 @@ jobs:
       fail-fast: false
       matrix:
         arch: [x64, arm64]
-        what: [a new PC, everyday use, calls and leaving, files and lessons]
+        what: [a new PC, everyday use, calls and leaving, files and lessons, from the beta]
     runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-latest' }}
     defaults:
       run:
@@ -109,6 +109,10 @@ jobs:
         if: matrix.what == 'files and lessons'
         timeout-minutes: 15
         run: ./ci/skills.ps1 -Exe "Flick-Windows-${{ matrix.arch }}.exe" -Out shots
+      - name: From the public beta and back
+        if: matrix.what == 'from the beta'
+        timeout-minutes: 12
+        run: ./ci/upgrade.ps1 -Exe "Flick-Windows-${{ matrix.arch }}.exe" -Out shots
       - name: Opened and quit, over and over
         if: ${{ !cancelled() && matrix.what == 'a new PC' }}
         timeout-minutes: 6
@@ -117,6 +121,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.what == 'a new PC' && 'new-pc' || matrix.what == 'everyday use' && 'shots' || matrix.what == 'files and lessons' && 'skills' || 'calls' }}-${{ matrix.arch }}
+          name: ${{ matrix.what == 'a new PC' && 'new-pc' || matrix.what == 'everyday use' && 'shots' || matrix.what == 'files and lessons' && 'skills' || matrix.what == 'from the beta' && 'upgrade' || 'calls' }}-${{ matrix.arch }}
           path: Windows/shots
           if-no-files-found: warn

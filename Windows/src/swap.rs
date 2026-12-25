@@ -51,8 +51,8 @@ fn retry<T>(tries: u32, mut f: impl FnMut() -> std::io::Result<T>) -> std::io::R
 
 /// Puts `src` at `dest`. `check` runs against the staged copy, then against the program in
 /// place, and must return true both times. On success the backup is removed when possible
-/// (a leftover is cleaned on the next install).
-pub fn replace(src: &Path, dest: &Path, tries: u32, check: impl Fn(&Path) -> bool) -> Result<(), Failure> {
+/// (a leftover is cleaned on the next install), or kept as `last` so there is a way back to it.
+pub fn replace(src: &Path, dest: &Path, last: Option<&Path>, tries: u32, check: impl Fn(&Path) -> bool) -> Result<(), Failure> {
     let new = staged(dest);
     let old = backup(dest);
     let _ = std::fs::remove_file(&new);
@@ -85,6 +85,14 @@ pub fn replace(src: &Path, dest: &Path, tries: u32, check: impl Fn(&Path) -> boo
         restore();
         return Err(Failure::Check);
     }
+    // Installing the same one again says nothing about which came before it.
+    let same = || matches!((std::fs::read(&old), std::fs::read(dest)), (Ok(a), Ok(b)) if a == b);
+    if let Some(last) = last.filter(|_| had_old && !same()) {
+        if let Some(d) = last.parent() { let _ = std::fs::create_dir_all(d); }
+        let _ = std::fs::remove_file(last);
+        // The two can be on different drives.
+        if std::fs::rename(&old, last).is_err() { let _ = std::fs::copy(&old, last); }
+    }
     let _ = std::fs::remove_file(&old);
     Ok(())
 }
@@ -105,12 +113,17 @@ mod tests {
         let d = dir("ok");
         let (src, dest) = (d.join("setup.exe"), d.join("Flick.exe"));
         std::fs::write(&src, "v2").unwrap();
-        assert_eq!(replace(&src, &dest, 1, |_| true), Ok(()));
+        assert_eq!(replace(&src, &dest, None, 1, |_| true), Ok(()));
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), "v2");
         std::fs::write(&src, "v3").unwrap();
-        assert_eq!(replace(&src, &dest, 1, |_| true), Ok(()));
+        assert_eq!(replace(&src, &dest, None, 1, |_| true), Ok(()));
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), "v3");
         assert!(!backup(&dest).exists() && !staged(&dest).exists());
+        // The one before is kept where it was asked for, and installing the same again doesn't take its place.
+        let last = d.join("kept").join("Flick.exe");
+        std::fs::write(&src, "v4").unwrap();
+        for _ in 0..2 { assert_eq!(replace(&src, &dest, Some(&last), 1, |_| true), Ok(())); }
+        assert_eq!((std::fs::read_to_string(&dest).unwrap(), std::fs::read_to_string(&last).unwrap()), ("v4".to_string(), "v3".to_string()));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -120,7 +133,7 @@ mod tests {
         let (src, dest) = (d.join("setup.exe"), d.join("Flick.exe"));
         std::fs::write(&dest, "v1").unwrap();
         std::fs::write(&src, "broken").unwrap();
-        assert_eq!(replace(&src, &dest, 1, |p| std::fs::read_to_string(p).unwrap() != "broken"), Err(Failure::Check));
+        assert_eq!(replace(&src, &dest, None, 1, |p| std::fs::read_to_string(p).unwrap() != "broken"), Err(Failure::Check));
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), "v1");
         assert!(!backup(&dest).exists() && !staged(&dest).exists());
         let _ = std::fs::remove_dir_all(&d);
@@ -133,7 +146,7 @@ mod tests {
         std::fs::write(&dest, "v1").unwrap();
         std::fs::write(&src, "v2").unwrap();
         // Passes as a staged copy, fails once in place.
-        let r = replace(&src, &dest, 1, |p| p.to_string_lossy().contains(".new."));
+        let r = replace(&src, &dest, None, 1, |p| p.to_string_lossy().contains(".new."));
         assert_eq!(r, Err(Failure::Check));
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), "v1");
         let _ = std::fs::remove_dir_all(&d);
@@ -144,10 +157,10 @@ mod tests {
         let d = dir("fresh");
         let (src, dest) = (d.join("setup.exe"), d.join("Flick.exe"));
         std::fs::write(&src, "v2").unwrap();
-        let r = replace(&src, &dest, 1, |p| p.to_string_lossy().contains(".new."));
+        let r = replace(&src, &dest, None, 1, |p| p.to_string_lossy().contains(".new."));
         assert_eq!(r, Err(Failure::Check));
         assert!(!dest.exists() && !staged(&dest).exists());
-        assert_eq!(replace(&d.join("missing.exe"), &dest, 1, |_| true), Err(Failure::Copy));
+        assert_eq!(replace(&d.join("missing.exe"), &dest, None, 1, |_| true), Err(Failure::Copy));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

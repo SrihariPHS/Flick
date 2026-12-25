@@ -10,6 +10,7 @@
 # Options (after "bash -s --"):
 #   --source      build it on this Mac instead (needs Apple's Command Line Tools and a few minutes)
 #   --no-open     install without opening Flick
+#   --previous    go back to the copy the last update replaced
 #   --uninstall   remove Flick, what it fetched and its permissions. Settings and memory are kept
 set -euo pipefail
 
@@ -17,12 +18,13 @@ repo=SrihariPHS/Flick
 id=local.srihari.Flick
 
 main() {
-  local open=1 remove=0 source=0
+  local open=1 remove=0 source=0 back=0
   for option in "$@"; do
     case "$option" in
       --source) source=1 ;;
       --no-open) open=0 ;;
       --uninstall) remove=1 ;;
+      --previous) back=1 ;;
       --small-speech) ;; # Flick fetches the small speech model itself now.
       *) die "Unknown option: $option" ;;
     esac
@@ -31,6 +33,17 @@ main() {
 
   home="${FLICK_HOME:-$HOME/.flick}" data="$HOME/Library/Application Support/Flick" app=$(place) work=""
   if ((remove)); then uninstall; return; fi
+
+  if ((back)); then
+    [[ -d "$home/previous.app" ]] || die "There is no earlier Flick on this Mac to go back to."
+    codesign --verify --deep --strict "$home/previous.app" 2>/dev/null || die "The earlier Flick is damaged. Nothing was changed."
+    # The one it replaces is kept in turn, so the same line goes forward again.
+    work=$(mktemp -d "$home/new.XXXXXX"); trap 'rm -rf "${work:?}"' EXIT
+    ditto "$home/previous.app" "$work/Flick.app"; swap "$work/Flick.app"; rm -f "$home/installed"
+    say "The Flick you had before is back, with your settings. Run the install line to return to the newest."
+    ((!open)) || open "$app"
+    return
+  fi
 
   # A Terminal running under Rosetta says x86_64 on Apple silicon too, so ask the chip.
   [[ "$(sysctl -n hw.optional.arm64 2>/dev/null)" == 1 ]] || die "Flick needs a Mac with an Apple chip (M1 or newer). This one has an Intel chip."

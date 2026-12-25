@@ -42,6 +42,7 @@ Needs 64-bit Windows 10 or 11 (Intel, AMD or ARM), 700 MB of free space and a Ch
 |  | Mac | Windows |
 | --- | --- | --- |
 | **Update** | Paste the same line again, or **Settings → About → Update** | Paste the same line again |
+| **Go back** to the one you had before | Add ` -s -- --previous` to the end of the line | See the [Windows guide](Windows/README.md#going-back) |
 | **Remove** | Add ` -s -- --uninstall` to the end of the line | **Settings → Apps → Installed apps → Flick → Uninstall** |
 
 An update keeps your settings, your sign-in and what you allowed. If anything goes wrong, the copy you had stays. Both lines check the download against the SHA-256 in [latest.txt](latest.txt) before using it. That shows it is the file this project published. Flick isn’t notarized by Apple or signed for Microsoft, so they haven’t checked it.
