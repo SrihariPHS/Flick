@@ -170,4 +170,5 @@ cargo check --target x86_64-pc-windows-msvc  # type-check the Windows code
 Real builds and the end-to-end run happen on GitHub Actions (`.github/workflows/windows.yml`)
 on x64 and arm64 PCs. `ci/setup.ps1` pastes the install line into Windows PowerShell 5.1 and PowerShell 7, goes through
 setup with the pointer, the keyboard and what a screen reader uses, updates and uninstalls. `ci/drive.ps1` covers everyday
-use with real keyboard and mouse input against a fake Codex. Both take screenshots in both themes.
+use with real keyboard and mouse input against a fake Codex, and `ci/calls.ps1` covers calls, the light theme, the link to
+Nook and leaving. They run at the same time on PCs of their own, and take screenshots in both themes.

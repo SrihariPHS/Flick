@@ -18,7 +18,7 @@ concurrency:
 jobs:
   build:
     name: ${{ matrix.arch }}
-    strategy:
+    strategy: &both
       fail-fast: false
       matrix:
         include:
@@ -29,14 +29,16 @@ jobs:
             target: aarch64-pc-windows-msvc
             arch: arm64
     runs-on: ${{ matrix.os }}
-    defaults:
+    defaults: &here
       run:
         shell: pwsh
         working-directory: Windows
     steps:
-      - uses: actions/checkout@v4
+      - &checkout
+        uses: actions/checkout@v4
 
-      - name: Rust
+      - &rust
+        name: Rust
         run: |
           if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
             $host_triple = if ('${{ matrix.arch }}' -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
@@ -50,12 +52,10 @@ jobs:
           rustup default stable
           rustc --version
 
-      - uses: Swatinem/rust-cache@v2
+      - &cache
+        uses: Swatinem/rust-cache@v2
         with:
           workspaces: Windows
-
-      - name: Unit tests
-        run: cargo test --release --target ${{ matrix.target }}
 
       - name: Build
         run: |
@@ -73,6 +73,19 @@ jobs:
             Windows/Flick-Windows-${{ matrix.arch }}.exe
             Windows/Flick-Windows-${{ matrix.arch }}.exe.sha256
 
+  # Beside the build, so driving the app doesn't wait for them.
+  unit:
+    name: unit tests (${{ matrix.arch }})
+    strategy: *both
+    runs-on: ${{ matrix.os }}
+    defaults: *here
+    steps:
+      - *checkout
+      - *rust
+      - *cache
+      - name: Unit tests
+        run: cargo test --release --target ${{ matrix.target }}
+
   use:
     name: ${{ matrix.what }} (${{ matrix.arch }})
     needs: build
@@ -80,7 +93,7 @@ jobs:
       fail-fast: false
       matrix:
         arch: [x64, arm64]
-        what: [a new PC, everyday use]
+        what: [a new PC, everyday use, calls and leaving]
     runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-latest' }}
     defaults:
       run:
@@ -100,14 +113,18 @@ jobs:
         if: matrix.what == 'everyday use'
         timeout-minutes: 30
         run: ./ci/drive.ps1 -Exe "Flick-Windows-${{ matrix.arch }}.exe" -Out shots
+      - name: Calls, the light theme, Nook and uninstalling
+        if: matrix.what == 'calls and leaving'
+        timeout-minutes: 20
+        run: ./ci/calls.ps1 -Exe "Flick-Windows-${{ matrix.arch }}.exe" -Out shots
       - name: Opened and quit, over and over
-        if: ${{ !cancelled() && matrix.what == 'everyday use' }}
+        if: ${{ !cancelled() && matrix.what == 'a new PC' }}
         timeout-minutes: 6
         run: ./ci/leave.ps1 -Exe "Flick-Windows-${{ matrix.arch }}.exe"
       - name: Screenshots and logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.what == 'a new PC' && 'new-pc' || 'shots' }}-${{ matrix.arch }}
+          name: ${{ matrix.what == 'a new PC' && 'new-pc' || matrix.what == 'everyday use' && 'shots' || 'calls' }}-${{ matrix.arch }}
           path: Windows/shots
           if-no-files-found: warn
