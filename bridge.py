@@ -616,7 +616,7 @@ def run():
         if lane:
             lane.answered(calls,replies);request.setdefault('told',[]).extend(n+': '+r.text[:3000] for (n,_),r in zip(calls,replies));request.setdefault('log',[]).extend('use '+n+(' '+a[:120] if isinstance(a,str) else '') for n,a in calls)
             live_next()
-    def broken(words):return bool('mend.check' in kit.TOOLS and sys.modules['mend'].areas(words))
+    def broken(words):return bool('mend.check' in kit.TOOLS and sys.modules['mend'].areas(words,live.state(lane.view) if lane and re.search(r'\bWebArea\b',lane.view or '') else ''))
     def checked_first(words):
         """Someone says something is wrong, so look before the model says anything. It then starts from facts."""
         if not broken(words):return ''

@@ -39,6 +39,7 @@ class Shortcuts(unittest.TestCase):
         self.assertFalse(x.needs_visual_check(data))
         x.view='e8 Group "Canvas"'
         x.stuck(data)
+        x.halt='Not pressed';self.assertFalse(x.needs_visual_check(data));x.halt=''
         self.assertTrue(x.needs_visual_check(data))
         self.assertFalse(x.needs_visual_check(data))
         x.view='e9 SecureTextField "Password"'

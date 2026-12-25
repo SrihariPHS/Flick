@@ -149,6 +149,12 @@ with tempfile.TemporaryDirectory() as d:
 text=mend.brief(mend.examine(['storage'],'',Fake(free=2e9)));check('the evidence reads plainly','CAUSE FOUND: The disk is almost full' in text and '[settings "storage"]' in text,text)
 print(f'{passed} Mend checks passed')
 class Mend(unittest.TestCase):
+    def test_a_page_in_front_is_not_this_computer(self):
+        import mend
+        self.assertEqual(mend.areas("How much disk space do these features take up, and which needs a restart? Just tell me, don't install anything."),[])
+        self.assertEqual(mend.areas("My laptop keeps picking the wrong wifi. Make the one upstairs the first.",'Known wifi networks'),[])
+        self.assertEqual(mend.areas("wifi isn't working",'Bread recipe'),['network'])
+        self.assertIn('sound',mend.areas("I plugged in my headphones. It won't play"))
     def test_a_tablet_can_be_one_that_is_swallowed(self):
         for words in ('cant remember if i took the yellow tablet','did i take my blood pressure tablet, i cant remember','whats wrong, i missed my morning tablets'):self.assertFalse(mend.another(words),words)
         for words in ('my tablet wont charge','my tablet is so slow','my phone battery drains way too fast','the blue tablet wont turn on'):self.assertTrue(mend.another(words),words)

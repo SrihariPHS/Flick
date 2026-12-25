@@ -462,6 +462,8 @@ LOST=re.compile(r"(?i)\b(?:can['’]?t|cannot|could ?n['’]?t|unable to|not abl
 # An answer that something isn't there is only as good as the looking behind it.
 NEGATIVE=re.compile(r"(?i)(?:\b(?:not|cannot|no|none|nothing|nobody)\b|n['’]t\b)[^.!?]*\b(?:here|there|list|listed|shown?|shows|page|screen|see|find|found|mention\w*|include\w*|available|appears?|visible|any|say|says)\b|\b(?:here|list|page|screen|window)\b[^.!?]*(?:\b(?:not|no|none|nothing|only)\b|n['’]t\b)")
 TOTAL=re.compile(r"(?i)\b(?:total\w*|altogether|all together|in all|sum|adds? up|combined|average|difference|left over|each|between (?:us|them)|owe|per ?cent)\b|%")
+# "So I'm checking each one now" as the last word leaves them waiting for something that has just ended.
+ANNOUNCES=re.compile(r"(?i)\b(?:i(?:['’]m| am) (?:now |still |just |going to |about to )*(?:check|look|open|work|search|read|go|try|find|scroll|gather|add)\w*|(?:next,? |now,? |then,? )i(?:['’]ll| will)|i(?:['’]ll| will) (?:now|next)|let me (?:check|look|open|search|read|find|try|see))\b[^.!?]*[.!…]?\s*$")
 UNFINISHED=re.compile(r"(?i)\b(?:unfinished|incomplete|not (?:yet )?(?:finished|complete|done|verified)|still (?:need|have to|working|pending|unfinished)|remains? (?:to be|unverified|incomplete)|haven.t (?:yet )?(?:completed|finished|verified)|remaining (?:work|steps|tasks?)|left to do)\b")
 # An answer that opens by saying the thing isn't so. What they asked to be left alone may well be "not" done.
 OWNS_UP=re.compile(r"(?i)\b(?:i|we|flick)(?: still| also)* (?:can['’]?t|cannot|could ?n['’]?t|could not|was ?n['’]?t able|was not able|am unable|was unable|did ?n['’]?t manage)\b|\bstill (?:can['’]?t|cannot|won['’]?t|not|does ?n['’]?t|is ?n['’]?t|has ?n['’]?t|lost|disconnected|offline|failing|fails)\b|\b(?:can['’]?t|cannot|won['’]?t|could ?n['’]?t) (?:start|open|connect|load|finish|be (?:started|opened|reached|done|finished|loaded))\b")
@@ -587,7 +589,8 @@ class Live:
 
     def needs_visual_check(self,data):
         """When controls stall, check pixels once before spending another turn."""
-        if (data.get('kind')!='look' or not self.app or self.app!=data.get('app')
+        # A step was refused, so nothing could have changed, and a picture would only show the same again.
+        if (data.get('kind')!='look' or self.halt and not data.get('ran') or not self.app or self.app!=data.get('app')
                 or self.pictured or self.waiting or self.risky or not self.acted
                 or len(self.visual_checks)>=2 or len(self.seen)<2):return False
         def normalized(view):
@@ -1171,7 +1174,11 @@ class Live:
     def empty_promise(self,data):
         """(what to finish with, what to ask first). "I'll tell you when it's done" is only true once something is set up to."""
         said=data.get('done') or data.get('reply') or ''
-        if self.reports or self.over or self.teaching or self.guide or not PROMISE.search(said):return data,None
+        if self.reports or self.over or self.teaching or self.guide:return data,None
+        if 'announced' not in self.nudged and ANNOUNCES.search(said) and '?' not in said[-3:]:
+            self.nudged.add('announced');self.lines.clear();self.halt=''
+            return data,self.report('You wrote that you are about to do more, but those words end the work and nobody does it. Do it now, then finish with what came of it.')
+        if not PROMISE.search(said):return data,None
         if 'promise' not in self.nudged:
             self.nudged.add('promise');self.lines.clear();self.halt=''
             return data,self.report('You wrote that they will be told later, but nothing is set up to do that. If they asked to be told, start it now with screen.tell. If they did not, finish again without the promise. Repeat nothing that has already been done.')

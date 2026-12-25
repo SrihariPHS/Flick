@@ -135,6 +135,11 @@ class Sliders(unittest.TestCase):
         self.assertIn('to "4.207", the nearest it goes to 5',witness.told(step,was,'e6 Slider "Volume" = "4.207049802536481" [0..100]'))
         for now in ('e6 Slider "Volume" = "5" [0..100]','e6 Slider "Volume" = "5.0" [0..100]',''):self.assertIn('held that value',witness.told(step,was,now))
 class Promises(unittest.TestCase):
+    def test_work_that_is_only_announced_is_done_first(self):
+        import live
+        for said,again in (("The installed sizes aren't on this screen yet, so I'm checking each one.",True),("Let me open it",True),("Your bill is $5.",False),("I'm going to need your password. Please sign in.",False),("Shall I open it?",False)):
+            lane=live.Live('Mail','# window "Mail"');self.assertEqual(bool(lane.empty_promise(dict(done=said))[1]),again,said)
+            self.assertIsNone(lane.empty_promise(dict(done=said))[1])
     def test_nobody_is_promised_what_nothing_will_do(self):
         l=live.Live('Timer','Timer pid=1\n# window "Timer"\ne1 Button "Start"');done=dict(outcome='verified',done='The timer is running. I’ll let you know when it’s up.')
         kept,first=l.empty_promise(done);self.assertIn('screen.tell',first['note']);kept,first=l.empty_promise(done);self.assertIsNone(first);self.assertTrue(kept['done'].startswith('The timer is running. I can’t watch it'))
@@ -179,6 +184,11 @@ class NothingLost(unittest.TestCase):
     def ends(self,step,words):
         import foreground
         return foreground.ending(step,dict(e4=('Button','close window'),e5=('Button','Close advert')),words,self.VIEW)
+    def test_a_heading_opens_without_a_second_look(self):
+        import foreground
+        ends=lambda label:foreground.ending(dict(click='e1'),dict(e1=('Button',label)),'what would a service and new brakes come to?')
+        for label in ('Brakes','Wheels and tyres','Courtesy cars','Saturday visits','Care Plan'):self.assertIsNone(ends(label),label)
+        for label in ('Install Virtual machines','Send reply','+ Oil change','Turn off alerts'):self.assertEqual(ends(label),label)
     def test_a_spot_is_judged_by_what_lies_under_it(self):
         import foreground;seen={(10,20):('Button','Close window')}
         self.assertEqual(foreground.ending(dict(click=[10,20]),seen,'book the tuesday one'),'Close window')

@@ -74,11 +74,14 @@ def closing(what):
     return bool(SHUTS.match(what or '') or SHUT_MENU.match(what or '') or what=='Close the window')
 # Buttons that only show something, which is how a question gets its answer.
 LOOKS=re.compile(r"(?i)\b(?:home|page|next|prev\w*|back|more|less|show|view|see|open|details?|info|menu|options|settings|search|find|expand|collapse|go|filter|sort|list|tabs?|read|play|help|history|check|refresh|reload|try again|retry|look up|get|calculate|track|translate|close|ok|okay|got it|no thanks|not now|later|dismiss|reject|decline|don['’]t allow|cookies|cancel)\b|^\W*\d*\W*$|^(?:zero|one|two|three|four|five|six|seven|eight|nine|decimal(?: separator)?|point|plus|add|minus|subtract|times|multiply(?: by)?|divide(?: by)?|equals?|per ?cent|all clear|positive negative|square root|square)$")
+# Asked only to find something out, a press that starts with one of these changes something. Any other name, such as Brakes or
+# Opening times, is a heading that opens, and a second look at each of those takes longer than finding the answer.
+CHANGES=re.compile(r"(?i)^(?:\+|(?:accept|activate|add|agree|allow|answer|apply|approve|archive|arrive|assign|attach|begin|bid|block|book|borrow|boost|call|change|charge|choose|claim|clear|clone|collect|combine|complete|confirm|connect|convert|copy|create|deactivate|delete|deliver|deny|disable|disconnect|donate|download|draw|duplicate|edit|eject|empty|enable|end|enrol|enroll|enter|erase|extend|favourite|favorite|file|finish|fix|flag|follow|forward|freeze|give|grant|hide|hold|ignore|import|export|include|increase|decrease|insert|install|invite|join|keep|launch|leave|lend|like|link|lock|lower|make|mark|merge|message|move|mute|order|park|pause|pay|pick|pin|place|post|postpone|print|publish|put|raise|rate|reactivate|record|recover|redeem|register|remind|remove|rename|renew|rent|reorder|repeat|replace|reply|report|request|reschedule|reserve|reset|resend|restart|restore|resume|retire|return|revoke|run|save|schedule|send|set|share|sign|silence|skip|snooze|split|start|stop|submit|subscribe|swap|switch|sync|take|tick|transfer|trash|turn|undo|unlock|unpin|unsubscribe|update|upgrade|upload|use|vote|wipe|withdraw|write|yes)\b)")
 def beyond(role,label,words):
     """A press that answers no question, or a switch they never named. Somebody else looks first, since it may be a guess."""
     said=(words or '').lower();things=[w for w in re.findall(r'[^\W\d_]{3,}',label.lower()) if w not in SMALL]
     if role in('Switch','Toggle'):return bool(things) and not SPOKE_OF_ALL.search(said) and not any(w[:max(3,len(w)-2)] in said for w in things)
-    if role!='Button' or not things or LOOKS.search(label):return False
+    if role!='Button' or not things or LOOKS.search(label) or not CHANGES.search(label.strip()):return False
     import live
     return live.wants_answer(words) and not live.MAKES.search(words) and not re.search(r'(?i)\b(?:can|could|will|would) (?:you|u)\b',words)
 def ending(step,seen,words,view=''):

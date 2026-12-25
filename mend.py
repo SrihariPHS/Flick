@@ -475,12 +475,18 @@ def another(words):
     """The trouble is on their phone itself. Looking at this Mac's battery would blame the wrong thing."""
     if not GADGET.search(words):words=SWALLOWED.sub('medicine',words)
     return bool(PHONE.search(words) and not HERE.search(words) and (TROUBLE.search(words) or any(p.search(words) for _,p in SIGNS)))
-def areas(words):
+ON_PAGES={'storage','network','updates','heat','sync'}
+def areas(words,page=''):
     """Which checks a complaint calls for, or none when it is not about something going wrong."""
     if another(words):return []
     if SERVICE.search(words) and not any(p.search(words) for a,p in SIGNS if a!='health'):return ['speed','storage','network','health','apps']
     if not (TROUBLE.search(words) or SERVICE.search(words)):return []
-    found=[a for a,p in SIGNS if p.search(words)]
+    # The trouble and what it is with stand in one sentence. "How much disk space do these take? Don't install them" has none.
+    said=[s for s in re.split(r'(?<=[.!?;])\s+|\n',words) if TROUBLE.search(s) or SERVICE.search(s)]
+    if any(re.match(r"(?i)\W*(?:(?:but|and|now|so) )?(?:it|this|that|they)\b",s) for s in said) or SERVICE.search(words):said=[words] # "I plugged in my headphones. It won't play"
+    found=[a for a,p in SIGNS if any(p.search(s) for s in said)]
+    # A page in front that is about that very thing is what they mean, not this computer.
+    if page and not SERVICE.search(words):found=[a for a in found if a not in ON_PAGES or not any(m[0].casefold() in page.casefold() for s in said for m in dict(SIGNS)[a].finditer(s))]
     # “It's running slow” with a page or a download in the sentence is about the network too, but a slow Mac isn't.
     if 'apps' in found and 'speed' not in found and re.search(r'(?i)freez|frozen|respond|ball',words):found.append('speed')
     if 'sound' in found and 'bluetooth' in found and not re.search(r'(?i)connect|pair|bluetooth|disconnect|drop',words):found.remove('bluetooth')
