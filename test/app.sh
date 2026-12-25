@@ -6,7 +6,6 @@
 # The app's own settings and memory are never touched: a build only knows the folder and the defaults it is given when it
 # runs, in FLICK_TEST_WORK and FLICK_TEST_SUITE, and stops at once without them. Set before calling:
 #   offline=1        the app never starts the bridge
-#   all_homes=1      every file sees $work as the home folder, not only the memory
 #   voice_edit=...   a sed script for Voice.swift
 source runtime/flags.sh
 zmodload zsh/system
@@ -14,7 +13,7 @@ app_test() {
   local name=$1 main=$2 out=$3 dir=$PWD/dist/tests/$1 f edit lock; shift 3
   export FLICK_TEST_WORK=${FLICK_TEST_WORK:-$work} FLICK_TEST_SUITE=${FLICK_TEST_SUITE:-Flick-$name-$$}
   mkdir -p "$dir"; : >>"$dir/lock"; zsystem flock -f lock "$dir/lock"
-  local home='s|FileManager.default.homeDirectoryForCurrentUser|URL(fileURLWithPath:ProcessInfo.processInfo.environment["FLICK_TEST_WORK"]!)|'
+  local home='s|FileManager.default.homeDirectoryForCurrentUser|URL(fileURLWithPath:ProcessInfo.processInfo.environment["FLICK_TEST_WORK"]!)|g'
   local sources=("$main" ThirdParty/Freefall/*.swift)
   for f in *.swift; do
     edit=
@@ -23,10 +22,10 @@ app_test() {
       Flick.swift)
         edit='/^@main struct FlickApp/,$d;s/UserDefaults.standard/UserDefaults(suiteName:ProcessInfo.processInfo.environment["FLICK_TEST_SUITE"]!)!/'
         [[ -z ${offline:-} ]] || edit+=';s/guard connect else{return}/guard connect \&\& false else{return}/' ;;
-      Recall.swift) edit=$home ;;
       Voice.swift) edit=${voice_edit:-} ;;
     esac
-    [[ -z ${all_homes:-} || $f == (Flick|Recall).swift ]] || edit+="${edit:+;}$home"
+    # Every file, not only the memory: setup, the notch and the record of what is allowed keep things in the home folder too.
+    if grep -q homeDirectoryForCurrentUser "$f"; then edit+="${edit:+;}$home"; fi
     if [[ -z $edit ]]; then sources+=("$f"); continue; fi
     sed "$edit" "$f" >"$dir/new"
     # Left alone when it is the same, so it isn't compiled again.

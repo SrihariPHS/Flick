@@ -18,7 +18,7 @@ concurrency:
 jobs:
   build:
     name: ${{ matrix.arch }}
-    strategy: &both
+    strategy:
       fail-fast: false
       matrix:
         include:
@@ -29,16 +29,14 @@ jobs:
             target: aarch64-pc-windows-msvc
             arch: arm64
     runs-on: ${{ matrix.os }}
-    defaults: &here
+    defaults:
       run:
         shell: pwsh
         working-directory: Windows
     steps:
-      - &checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - &rust
-        name: Rust
+      - name: Rust
         run: |
           if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
             $host_triple = if ('${{ matrix.arch }}' -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
@@ -52,8 +50,7 @@ jobs:
           rustup default stable
           rustc --version
 
-      - &cache
-        uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2
         with:
           workspaces: Windows
 
@@ -65,6 +62,10 @@ jobs:
           [System.IO.File]::WriteAllText("$PWD/Flick-Windows-${{ matrix.arch }}.exe.sha256", (Get-FileHash "Flick-Windows-${{ matrix.arch }}.exe" -Algorithm SHA256).Hash.ToLower() + "  Flick-Windows-${{ matrix.arch }}.exe`n")
           Get-Item "Flick-Windows-${{ matrix.arch }}.exe" | Format-List Name, Length
 
+      # On the PC that has just built it, most of their work is done already.
+      - name: Unit tests
+        run: cargo test --release --target ${{ matrix.target }}
+
       - name: Exe
         uses: actions/upload-artifact@v4
         with:
@@ -72,19 +73,6 @@ jobs:
           path: |
             Windows/Flick-Windows-${{ matrix.arch }}.exe
             Windows/Flick-Windows-${{ matrix.arch }}.exe.sha256
-
-  # Beside the build, so driving the app doesn't wait for them.
-  unit:
-    name: unit tests (${{ matrix.arch }})
-    strategy: *both
-    runs-on: ${{ matrix.os }}
-    defaults: *here
-    steps:
-      - *checkout
-      - *rust
-      - *cache
-      - name: Unit tests
-        run: cargo test --release --target ${{ matrix.target }}
 
   use:
     name: ${{ matrix.what }} (${{ matrix.arch }})

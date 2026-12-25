@@ -7,7 +7,7 @@ source test/app.sh
 work=$(mktemp -d /tmp/flick-link.XXXXXX); trap 'defaults delete "$FLICK_TEST_SUITE" 2>/dev/null; rm -rf "$work"' EXIT
 inside="$work/Nook.app/Contents/Helpers/Flick.app/Contents" outside="$work/Else.app/Contents"
 mkdir -p "$inside/MacOS" "$work/Nook.app/Contents/MacOS" "$outside/MacOS"
-offline=1 all_homes=1 app_test link test/LinkTest.swift "$inside/MacOS/Flick" 2> >(grep -E 'error:' >&2)
+offline=1 app_test link test/LinkTest.swift "$inside/MacOS/Flick" 2> >(grep -E 'error:' >&2)
 swiftc test/LinkPeer.swift -o "$work/Nook.app/Contents/MacOS/Nook"; wait
 plist(){ print -r -- "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>$1</string><key>CFBundleExecutable</key><string>$2</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>"; }
 plist test.flick.Flick Flick > "$inside/Info.plist"; plist app.nook.Nook Nook > "$work/Nook.app/Contents/Info.plist"; plist app.nook.Nook Nook > "$outside/Info.plist"
