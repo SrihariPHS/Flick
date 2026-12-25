@@ -18,7 +18,8 @@ final class ActivityPanel:NSPanel {
     }
     // The window includes transparent padding for the shadow and for growth. Clear pixels
     // pass clicks through to whatever is underneath.
-    /// Room for the + past the end of the row. It is clear until you point at Flick.
+    /// Room for the + past either end of the row, because it changes ends beside the edge of the screen. It is clear until
+    /// you point at Flick.
     static let plus:CGFloat=AddFlick.size+Pill.gap
     /// What the row takes beyond the open pill, on its left.
     private(set) var extra:CGFloat=0
@@ -32,13 +33,13 @@ final class ActivityPanel:NSPanel {
 
     var logical:NSRect {
         let height=card+Pill.margin*2
-        return NSRect(x:frame.minX,y:frame.maxY-height,width:frame.width-Self.plus,height:height)
+        return NSRect(x:frame.minX+Self.plus,y:frame.maxY-height,width:frame.width-Self.plus*2,height:height)
     }
     /// The place of a single pill, at the right end of the row.
     var slot:NSRect {let l=logical;return NSRect(x:l.maxX-Pill.window,y:l.minY,width:Pill.window,height:l.height)}
     func row(_ slot:NSRect)->NSRect {NSRect(x:slot.minX-extra,y:slot.minY,width:slot.width+extra,height:slot.height)}
     func actual(_ logical:NSRect)->NSRect {
-        NSRect(x:logical.minX,y:logical.maxY-frame.height,width:frame.width,height:frame.height)
+        NSRect(x:logical.minX-Self.plus,y:logical.maxY-frame.height,width:frame.width,height:frame.height)
     }
     func resting(_ rect:NSRect,in area:NSRect,snap:Bool)->NSRect {
         let side=Pill.margin

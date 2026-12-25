@@ -352,7 +352,7 @@ import SwiftUI
     let screen=NSScreen.screens.first{$0.frame.contains(NSEvent.mouseLocation)} ?? NSScreen.main!
     let b=screen.visibleFrame
     let pill=controller.pill
-    pill.setFrame(NSRect(x:b.midX-230,y:b.midY-40,width:Pill.window+ActivityPanel.plus,height:80),display:false)
+    pill.setFrame(NSRect(x:b.midX-230,y:b.midY-40,width:Pill.window+ActivityPanel.plus*2,height:80),display:false)
     // The visible capsule, not its transparent window, docks eight points in.
     for dx in [-1.0,1.0] {
         for dy in [-1.0,1.0] {

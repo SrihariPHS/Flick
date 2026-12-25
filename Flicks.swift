@@ -54,7 +54,8 @@ final class Flock:ObservableObject {
         }
         controller.hovering=inside;controller.syncEscape()
     }
-    static func motion(_ reduce:Bool)->Animation {reduce ? .easeOut(duration:0.16):.spring(duration:0.52,bounce:0.27)}
+    /// The same springs as the row in Nook’s notch, so both move alike.
+    static func motion(_ reduce:Bool)->Animation {reduce ? .easeOut(duration:0.16):.spring(duration:0.44,bounce:0.22)}
 }
 
 extension Agent {
@@ -214,7 +215,7 @@ private struct FlickRowBody:View {
                     .transition(reduce ? .opacity:.scale(scale:0.4,anchor:flock.plusLeads ? .trailing:.leading).combined(with:.opacity))
             }
         }
-        .animation(reduce ? .easeOut(duration:0.12):.spring(duration:0.34,bounce:0.3),value:offer)
+        .animation(reduce ? .easeOut(duration:0.12):.spring(duration:0.34,bounce:0.24),value:offer)
         .scaleEffect(a.pillVisible || reduce ? 1:0.9,anchor:.top)
         .offset(y:a.pillVisible || reduce ? 0:-10).opacity(a.pillVisible ? 1:0)
         .animation(reduce ? .easeOut(duration:0.12):.spring(duration:0.3,bounce:0.1),value:a.pillVisible)

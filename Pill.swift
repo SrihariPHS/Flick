@@ -459,7 +459,7 @@ struct Activity:View {
                 }
             }.buttonStyle(PillKey()).disabled(a.pending).help("Add a file, screenshot or selection").accessibilityLabel("Add to request")
             ZStack(alignment:.leading){
-                TextField("",text:$a.draft,prompt:Text(confirming ? "":prompt),axis:.vertical)
+                TextField("",text:$a.draft,prompt:Text(confirming ? "":"\u{2009}"+prompt),axis:.vertical) // a sliver of room, so the caret isn’t on the first letter
                     .textFieldStyle(.plain).font(.system(size:15)).lineLimit(1...8).focused($writing).disabled(a.pending)
                     .accessibilityLabel(prompt)
                 if confirming {
