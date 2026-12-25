@@ -59,7 +59,7 @@ pub enum Event {
     Done { outcome: String, reply: String, goal: String },
     Failed(String),
     /// The provider's allowance ran out. The request is kept so it can carry on later.
-    Spent(String),
+    Spent { said: String, offer: String, unusable: bool },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -328,6 +328,16 @@ pub fn spent(error: &Value) -> bool {
         .is_match(&passing().replace_all(&format!("{} {}", error["message"].as_str().unwrap_or(""), error["codexErrorInfo"]), ""))
 }
 
+/// The chosen model can't be used at all with this account, which no waiting changes.
+pub fn unusable(error: &Value) -> bool {
+    static R: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    R.get_or_init(|| Regex::new(r"(?i)\bmodel\b[^.\n]{0,90}(?:not (?:supported|found|available|exist)|does ?n[o'’]?t (?:exist|support)|unavailable|unsupported|not have access)|(?:unsupported|unknown|invalid|selected) model\b|model_not_found|deactivated_workspace|(?:account|workspace|organi[sz]ation) (?:has been |is )?(?:deactivated|disabled|suspended)").unwrap())
+        .is_match(error["message"].as_str().unwrap_or(""))
+}
+#[cfg(windows)]
+use crate::codex::works_too;
+#[cfg(not(windows))]
+fn works_too(_claude: bool) -> &'static str { "" }
 /// Too many people asking at once. It passes in seconds, unlike an allowance that has been used up.
 pub fn passing() -> Regex {
     Regex::new(r"(?i)rate.?limit(?:ed)?(?: (?:reached|exceeded))?|too many requests|\b(?:429|529)\b|overloaded").unwrap()
@@ -376,6 +386,12 @@ impl<W: Write> Session<W> {
     fn give_up(&mut self, error: &Value, otherwise: &str) {
         let reason = error["message"].as_str().filter(|m| !m.trim().is_empty()).unwrap_or("Request interrupted.");
         self.job = None;
+        if unusable(error) {
+            let (now, other) = (if self.is_claude() { "Claude" } else { "ChatGPT" }, works_too(self.is_claude()));
+            let next = if other.is_empty() { "Choose another one in Settings, then press Play.".to_string() } else { format!("To carry on right away, press Use {other} or say “use {other}”.") };
+            (self.emit)(Event::Spent { said: format!("The AI model Flick is set to can’t be used with your {now} account. I saved this request. {next}"), offer: other.into(), unusable: true });
+            return;
+        }
         if signed_out(error) {
             self.ready = false;
             (self.emit)(Event::Failed("You’ve been signed out. Sign in again, then send that once more.".into()));
@@ -396,9 +412,10 @@ impl<W: Write> Session<W> {
         self.limits_asked = None;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         let when = comes_back(limits, now);
-        let switch = if self.is_claude() { "" } else { " To carry on right away, choose another provider in Settings." };
-        (self.emit)(Event::Spent(format!("The AI allowance on this account is used up for now. {}I saved this request, so press Play or say “resume” {}.{switch}",
-            if when.is_empty() { String::new() } else { format!("It comes back in {when}. ") }, if when.is_empty() { "when there is more" } else { "then" })));
+        let other = works_too(self.is_claude());
+        let switch = if other.is_empty() { String::new() } else { format!(" To carry on right away, press Use {other} or say “use {other}”.") };
+        (self.emit)(Event::Spent { offer: other.into(), unusable: false, said: format!("The AI allowance on this account is used up for now. {}I saved this request, so press Play or say “resume” {}.{switch}",
+            if when.is_empty() { String::new() } else { format!("It comes back in {when}. ") }, if when.is_empty() { "when there is more" } else { "then" }) });
     }
 
     fn send(&mut self, method: &str, params: Value, purpose: Option<&'static str>) {
@@ -1884,7 +1901,7 @@ mod tests {
         submit(&inbox, &events, "use up the allowance", true);
         let kept = loop {
             match events.recv_timeout(Duration::from_secs(5)).unwrap() {
-                Event::Spent(m) => break m,
+                Event::Spent { said, unusable: false, .. } => break said,
                 Event::Failed(m) => panic!("{m}"),
                 _ => {}
             }
@@ -1895,6 +1912,8 @@ mod tests {
         // A busy moment is not a spent allowance, and is waited out.
         for busy in ["Rate limit reached for gpt-6-luna, try again in 2s", "API Error: Rate limit reached", "429 Too Many Requests", "Overloaded"] { assert!(!spent(&json!({"message": busy})) && dropped(busy), "{busy}"); }
         for gone in ["You've hit your usage limit.", "Claude usage limit reached", "429 insufficient credits"] { assert!(spent(&json!({"message": gone})), "{gone}"); }
+        for no in ["The model `gpt-6-luna` does not exist or you do not have access to it.", "The 'gpt-6-luna' model is not supported when using Codex with a ChatGPT account."] { assert!(unusable(&json!({"message": no})), "{no}"); }
+        for other in ["Something else broke.", "The page does not exist", "You've hit your usage limit."] { assert!(!unusable(&json!({"message": other})), "{other}"); }
         // The session is free for the next try.
         inbox.send(Input::Ui(Command::Submit(Request { text: "What can you do?".into(), auto_access: true, ..Default::default() }))).unwrap();
         assert!(matches!(until(&events, &inbox, |_| None).1, Event::Done { ref outcome, .. } if outcome == "answer"));

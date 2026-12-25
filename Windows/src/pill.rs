@@ -213,7 +213,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
         hits.push(Hit { act, r, name: String::new(), tip: tip.into(), enabled });
     };
     let word = |hits: &mut Vec<Hit>, r: D2D_RECT_F, act: Act| {
-        let (label, tip) = match act { Act::Shown => ("Done", "That’s how it’s done"), Act::UndoIt => ("Undo", st.undoable.as_str()), _ => ("Clear notes", "Take the numbered notes off the screen") };
+        let (label, tip) = match act { Act::Shown => ("Done", "That’s how it’s done"), Act::UndoIt => ("Undo", st.undoable.as_str()), Act::UseOther => (if st.offer == "Claude" { "Use Claude" } else { "Use ChatGPT" }, "Carry on with it now"), _ => ("Clear notes", "Take the numbered notes off the screen") };
         let main = act == Act::Shown;
         key(hits, r, act, tip, true, Some(if main { th.accent } else { th.text.alpha(0.11) }), if main { th.on_accent } else { th.text }, &|_, _, c| {
             p.text(label, text_font(), 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, r, c, Align::Center);
@@ -248,6 +248,9 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
         if st.marked && !st.working() && st.access.is_none() {
             keys.push((Act::ClearNotes, 100.0));
         }
+        if st.paused && !st.offer.is_empty() {
+            keys.push((Act::UseOther, 108.0));
+        }
         if st.paused {
             keys.extend([(Act::Resume, 32.0), (Act::Discard, 32.0)]);
         }
@@ -268,7 +271,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
             let r = rect(x, cy - 16.0 * s, kw * s, 32.0 * s);
             match act {
                 Act::Fold => key(hits, r, act, if st.folded { "Show reply" } else { "Hide reply" }, true, None, th.text, &icon(if st.folded { G_DOWN_CHEVRON } else { G_UP_CHEVRON }, 12.0)),
-                Act::Shown | Act::UndoIt | Act::ClearNotes => word(hits, r, act),
+                Act::Shown | Act::UndoIt | Act::ClearNotes | Act::UseOther => word(hits, r, act),
                 Act::Resume => key(hits, r, act, "Resume", st.ready, None, th.text, &|cx, cy, c| icons::play(p, cx, cy, c)),
                 Act::Discard => key(hits, r, act, "Discard this task", true, None, th.text, &|cx, cy, c| icons::stop(p, cx, cy, 10.0, c)),
                 Act::TypeMessage => key(hits, r, act, "Type to Flick", true, None, if st.inline { th.signal } else { th.text }, &icon('\u{E765}', 16.0)),

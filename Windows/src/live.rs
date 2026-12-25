@@ -498,7 +498,7 @@ fn play(case: &Case) -> bool {
             Ok(Event::Ask(a)) => { asked.push(a.message.clone()); let _ = tx.send(Input::Ui(Command::Answer { key: a.key, allow: true })); }
             Ok(Event::Status(s)) => status.push(s),
             Ok(Event::Done { outcome, reply, .. }) => break (outcome, reply),
-            Ok(Event::Failed(e) | Event::Spent(e) | Event::Unavailable(e)) => break ("failed".into(), e),
+            Ok(Event::Failed(e) | Event::Spent { said: e, .. } | Event::Unavailable(e)) => break ("failed".into(), e),
             Ok(Event::NeedsLogin) => break ("failed".into(), "Codex is not signed in".into()),
             Ok(_) => {}
             Err(_) => break ("failed".into(), "nothing for 150 seconds".into()),

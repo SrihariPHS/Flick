@@ -198,6 +198,8 @@ pub struct App {
     /// Watching how something is done, and the words that ended it.
     learn: Option<crate::watch::Eye>,
     lesson: Option<String>,
+    /// The other AI was chosen for paused work, which starts when it is ready.
+    carry_on: bool,
     shown: Vec<serde_json::Value>,
     tray: NOTIFYICONDATAW,
 }
@@ -317,6 +319,7 @@ pub fn run() -> i32 {
             guide: Default::default(),
             learn: None,
             lesson: None,
+            carry_on: false,
             shown: vec![],
             tray: NOTIFYICONDATAW::default(),
         };
@@ -582,7 +585,7 @@ impl App {
         let watching = self.pill_visible && !self.visiting;
         // A result, a question or a new task brings a hidden pill back. Progress never does.
         let mut show = false;
-        if matches!(e, Event::Done { .. } | Event::Failed(_) | Event::Spent(_)) { self.end_guide(); self.card_gone(); }
+        if matches!(e, Event::Done { .. } | Event::Failed(_) | Event::Spent { .. }) { self.end_guide(); self.card_gone(); }
         if matches!(e, Event::Done { .. }) && std::mem::take(&mut self.nook_later) {
             self.tell_nook();
         }
@@ -619,7 +622,9 @@ impl App {
                     st.setup = false;
                 }
                 st.hint.clear();
-                return self.signed_in();
+                self.signed_in();
+                if std::mem::take(&mut self.carry_on) { self.resume_work(); }
+                return;
             }
             Event::Unavailable(m) => {
                 self.lost(m);
@@ -711,7 +716,8 @@ impl App {
                     }
                 }
             }
-            Event::Spent(m) => {
+            Event::Spent { said: m, offer, unusable } => {
+                (st.offer, st.unusable) = (offer, unusable);
                 log("allowance spent; request kept");
                 st.busy = false;
                 st.steerable = false;
@@ -996,6 +1002,10 @@ impl App {
             self.learn = None;
             return;
         }
+        if !self.st.busy && !self.st.offer.is_empty() {
+            let (word, other) = (crate::text::normalized(&text), self.st.offer.to_lowercase());
+            if ["use", "switch to", "try", "change to", "go with"].iter().any(|v| word == format!("{v} {other}")) { return self.use_other(); }
+        }
         if !self.st.busy && !self.st.undoable.is_empty() && ["undo", "undo it", "undo that", "put it back", "put them back"].contains(&crate::text::normalized(&text).as_str()) {
             return self.take_back();
         }
@@ -1130,12 +1140,28 @@ impl App {
         self.send(Command::Stop);
     }
 
+    /// Goes on with the other AI, from where the chosen one stopped. It carries on once that one is ready.
+    fn use_other(&mut self) {
+        if self.st.offer.is_empty() || self.st.busy { return; }
+        self.st.model = if std::mem::take(&mut self.st.offer) == "Claude" { "claude-sonnet".into() } else { String::new() };
+        self.st.unusable = false;
+        self.carry_on = true;
+        // A change of AI starts a new chat. The paused work goes with them to it.
+        let kept = (self.st.checkpoint.clone(), self.st.shelf.clone(), self.st.focus.clone(), self.ed.string());
+        self.save_engine();
+        (self.st.checkpoint, self.st.shelf, self.st.focus) = (kept.0, kept.1, kept.2);
+        self.st.paused = true;
+        if !kept.3.is_empty() { self.ed.set(&kept.3); }
+        self.refresh();
+    }
     fn resume_work(&mut self) {
         if self.st.busy || !self.st.ready || self.st.checkpoint.is_empty() {
             return;
         }
         let text = format!("Resume this interrupted task in {}. Check the current state first. Never repeat a side effect. Ask if uncertain. Goal: {}", if self.st.focus.is_empty() { "the app in front" } else { &self.st.focus }, self.st.checkpoint);
         self.st.paused = false;
+        self.st.offer.clear();
+        self.st.unusable = false;
         self.st.checkpoint.clear();
         // A draft you haven't sent stays open under the task.
         self.st.inline = !self.ed.string().trim().is_empty();
@@ -2779,6 +2805,7 @@ impl App {
             }
             Act::Stop => self.stop(),
             Act::UndoIt => self.take_back(),
+            Act::UseOther => self.use_other(),
             Act::ClearNotes => { self.marks.clear(); self.show_marks(); }
             Act::Shown => self.dispatch("That’s how I do it. Learn it.".into(), false),
             Act::TypeMessage | Act::Composer | Act::Field => self.begin_typing(),

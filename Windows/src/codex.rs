@@ -20,6 +20,19 @@ pub fn on_path(name: &str) -> Option<PathBuf> {
 }
 
 /// Codex on this PC: the helper Flick fetched, or one that was there already. The native codex.exe is also behind npm's `codex.cmd` shim.
+/// The other AI, when it is on this PC and signed in: what to carry on with when the chosen one can't go on.
+pub fn works_too(claude: bool) -> &'static str {
+    if std::env::var_os("FLICK_FAKE_AGENT").is_some() { return if claude { "ChatGPT" } else { "Claude" }; }
+    if claude {
+        let home = std::env::var_os("CODEX_HOME").map(PathBuf::from).or_else(|| std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join(".codex")));
+        return if find().is_some() && home.is_some_and(|h| h.join("auth.json").is_file()) { "ChatGPT" } else { "" };
+    }
+    use std::os::windows::process::CommandExt;
+    let Some(exe) = crate::claude::find() else { return "" };
+    let said = Command::new(exe).args(["auth", "status"]).stdin(Stdio::null()).creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0).output();
+    let known = said.ok().and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()).is_some_and(|v| v["loggedIn"] == true);
+    if known { "Claude" } else { "" }
+}
 pub fn find() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("FLICK_CODEX") {
         return Some(PathBuf::from(p));
@@ -155,7 +168,7 @@ pub fn start(generation:u64, model: String, fast: bool, effort: usize) -> Result
         let tell = {
             let epoch = epoch.clone();
             move |e: Event| {
-                let ended = matches!(e, Event::Done { .. } | Event::Failed(_) | Event::Spent(_) | Event::Unavailable(_));
+                let ended = matches!(e, Event::Done { .. } | Event::Failed(_) | Event::Spent { .. } | Event::Unavailable(_));
                 if ended { epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel); }
                 // Another Flick can have the screen while this one waits for the person.
                 if ended || matches!(e, Event::Ask(_)) { crate::turn::leave(id); }

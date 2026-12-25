@@ -108,6 +108,10 @@ pub struct State {
     pub checkpoint: String,
     /// Work a spent allowance stopped. It outlives the attempts that fail after it.
     pub shelf: String,
+    /// The other AI, when the chosen one can’t go on and this one can.
+    pub offer: String,
+    /// The chosen AI can’t be used at all, so waiting won’t help.
+    pub unusable: bool,
     pub operation_count: u32,
     pub last_operation: String,
     pub trail: Vec<String>,
@@ -178,7 +182,7 @@ impl State {
             return "Watching you".into();
         }
         if self.paused {
-            return if self.spent() { "Paused · usage limit" } else { "Paused" }.into();
+            return if self.spent() && self.unusable { "Paused · AI not available" } else if self.spent() && self.unusable { "Paused · AI not available" } else if self.spent() { "Paused · usage limit" } else { "Paused" }.into();
         }
         if self.busy && self.background && self.mic_warning.is_empty() {
             return if self.call && self.muted { "Background · muted" } else { "Background" }.into();
@@ -330,7 +334,7 @@ impl State {
             return if a.unasked { "You didn't ask for this step".into() } else { "Review the request".into() };
         }
         if self.paused {
-            return if self.spent() { "Usage limit reached" } else { "Resume when ready" }.into();
+            return if self.spent() && self.unusable { "This AI can’t be used" } else if self.spent() { "Usage limit reached" } else { "Resume when ready" }.into();
         }
         if self.busy || self.quick {
             if self.waiting_for_progress {

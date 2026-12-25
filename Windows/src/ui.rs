@@ -17,6 +17,8 @@ pub enum Act {
     Pause, Resume, Discard, Stop,
     /// Takes back what was just done, takes the notes off the screen, and ends showing Flick how it is done.
     UndoIt, ClearNotes, Shown,
+    /// Goes on with the other AI, when the chosen one can’t.
+    UseOther,
     /// The words beside the mark: a click types, a drag moves the pill.
     Composer,
     Field, Send, Add, Detach, Background, MoveBehind, TypeMessage, Next, ClearHint, Setup,

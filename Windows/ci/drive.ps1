@@ -342,6 +342,17 @@ Check ($null -ne (Hit 'pill' 'Resume' 5)) 'the kept request can be resumed'
 Mark
 Check (Press 'pill' 'Resume') 'Resume can be pressed'
 Check (LogHas 'allowance spent; request kept' 20) 'resuming tries the kept request again'
+# The other AI is offered, and takes the kept request over. It has run out here too, so the first is offered back.
+foreach ($i in 1, 2) {
+    $other = @((Pill).words | Select-String 'press (Use \w+)' | ForEach-Object { $_.Matches[0].Groups[1].Value })[0]
+    Check ($other -eq $(if ($i -eq 1) { 'Use Claude' } else { 'Use ChatGPT' })) "the one that works is offered ($other)"
+    Shot "07e-other-$i"
+    Mark
+    Check (Press 'pill' 'UseOther') 'and one press takes it'
+    Check (LogHas 'allowance spent; request kept' 40) 'the kept request goes to it by itself'
+    Start-Sleep -Milliseconds 700
+}
+Press 'pill' 'Discard' | Out-Null
 
 # ------------------------------------------------------------------ Stop and pause
 Composer
