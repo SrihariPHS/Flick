@@ -711,7 +711,7 @@ class Live:
 
     def goes_on(self,view):
         """Said beside a read, so that what looks nearest is not taken for what they named."""
-        more=witness.goes_on(state(view))
+        more=witness.goes_on(state(view),self.asked_for)
         return more+' When nothing on this screen fits every word they used for it (its size, colour, day, name), bring up the rest and look there first. The nearest one is never a stand-in.' if more else ''
     def begin(self):
         self.guide=None;self.guides=[]

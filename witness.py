@@ -154,7 +154,7 @@ def question(request,said,before,now,steps=(),windows=(),pictured=False,here='',
     if trail:data['what_each_step_brought_up']=list(trail)[-12:]
     sent=went_in(steps,was,has)
     read=[of for of,have in (known or {}).items() if asked and len(have)==of]
-    more=goes_on(now);facts=[*([more+' What they named may be in the part that has not been read.'] if more else []),*(f'All {of} pages of this list were opened and read.' for of in read),*turned(steps,now),*(loose(now,said,known,opened) if asked else [])]
+    more=goes_on(now,request);facts=[*([more+' What they named may be in the part that has not been read.'] if more else []),*(f'All {of} pages of this list were opened and read.' for of in read),*turned(steps,now),*(loose(now,said,known,opened) if asked else [])]
     if day:=page_day(now):facts.append(f'This page says that today is {day}. Days on it count from then.')
     if sent:data['measured_by_flick']=sent
     elif steps and before.strip() and not gone and not new and not windows:data['measured_by_flick']='Nothing readable on this screen changed after any of these steps.'
@@ -187,9 +187,16 @@ def pages(view,known=None):
     return known
 MORE=re.compile(r'(?i)^(?:(?:show|load|see|view|get) (?:\d+ )?(?:more|older|earlier|newer|all|the rest)\b.*|(?:more|older|earlier|newer) (?:items|results|messages|posts|orders|rows|entries|events|products|emails?|mails?|transactions|payments|comments|files|photos)|next page)$')
 PART=re.compile(r'(?i)\b(?:showing |rows? |items? |results? )?(?:(\d+)\s*(?:-|–|to)\s*)?(\d+) of (?:about )?(\d+)(?: (?:items|results|messages|orders|rows|entries|events|products|emails?|mails?|records|people|contacts|files|photos|transactions))?\b')
-def goes_on(view):
+def closed(view,asked):
+    """The parts of a page that are shut while others beside them are open, and that they named. What they mean is most likely in there."""
+    rows=re.findall(r'(?m)^[ \t]*e\d+(?:c\d+)? (?:AX)?(Button|DisclosureTriangle|Link|Heading|Row)\b[^"\n]*"([^"\n]{3,60})"([^\n]*)$',view or '');plain=lambda s:' '+' '.join(re.sub(r'[\W_]+',' ',s).casefold().split())+' '
+    from foreground import CHANGES # what does something is no part of a page
+    opened={r for r,_,rest in rows if '(expanded)' in rest}
+    return [n for r,n,rest in rows if r in opened and '(expanded)' not in rest and len(plain(n))>5 and not CHANGES.search(n) and plain(n) in plain(asked)][:3]
+def goes_on(view,asked=''):
     """What on this screen says that a list is longer than what it shows, or nothing. Measured, never guessed."""
     button=next((n for r,rest,n in re.findall(r'(?m)^[ \t]*e\d+(?:c\d+)? (?:AX)?(Button|Link)\b([^"\n]*)"([^"\n]{4,40})"(?![^\n]*(?:dimmed|disabled))',view or '') if MORE.match(n)),'')
+    if shut:=closed(view,asked):return ' and '.join(f'“{n}”' for n in shut)+(' is' if len(shut)==1 else ' are')+' shut on this page, and they named it. What is inside has not been read.'
     if not button:
         rows=re.search(r'(?m)^[ \t]*# (?:rows (\d+-\d+) of (\d+) in view|showing (\d+) of (\d+) items in view)',view or '')
         return f'A list here is longer than what is in view: {rows[1] or rows[3]} of {rows[2] or rows[4]} rows are shown, and scrolling it brings up the rest.' if rows else ''
@@ -267,7 +274,7 @@ fits = true only when that agrees with the request. It is false when the screen 
 FITS=dict(type='object',additionalProperties=False,required=['wanted','steps'],properties=dict(wanted=dict(type='string'),steps=dict(type='array',items=dict(type='object',additionalProperties=False,
     required=['step','shows','why','fits'],properties=dict(step=dict(type='integer'),shows=dict(type='string'),why=dict(type='string'),fits=dict(type='boolean'))))))
 def beforehand(request,view,ran,planned,here='',app=''):
-    data=dict(**(dict(app_they_are_in=app) if app else {}),**(dict(customs_here=here) if here else {}),now=(clock or time.strftime('%A %-d %B %Y, %H:%M')),person_asked=request[:3000],already_ran=[str(s)[:200] for s in ran][-20:],**({'measured_by_flick':more+' What they named may be in the part that has not been read, and then the nearest one here is not it.'} if (more:=goes_on(view)) else {}),steps_about_to_run=[f'{n}: '+re.sub('^pressed ','press ',re.sub(', and it held that value$','',str(s))) for n,s in enumerate(planned,1)],screen_now=trimmed('\n'.join(lines(beside(view)))))
+    data=dict(**(dict(app_they_are_in=app) if app else {}),**(dict(customs_here=here) if here else {}),now=(clock or time.strftime('%A %-d %B %Y, %H:%M')),person_asked=request[:3000],already_ran=[str(s)[:200] for s in ran][-20:],**({'measured_by_flick':more+' What they named may be in the part that has not been read, and then the nearest one here is not it.'} if (more:=goes_on(view,request)) else {}),steps_about_to_run=[f'{n}: '+re.sub('^pressed ','press ',re.sub(', and it held that value$','',str(s))) for n,s in enumerate(planned,1)],screen_now=trimmed('\n'.join(lines(beside(view)))))
     return BEFORE+'\nReturn one JSON object: {"wanted":"","steps":[{"step":1,"shows":"","why":"","fits":true}]}, one entry for each step.\nData:\n'+json.dumps(data,ensure_ascii=False)
 def misfits(answer,count):
     """The steps that are not what they asked for, as (which, why). None when the answer can't be used."""
