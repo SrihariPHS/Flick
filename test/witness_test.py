@@ -193,6 +193,7 @@ class NothingLost(unittest.TestCase):
         page='e1 StaticText = "Showing 8 of 22 items"\ne2 Button "Show more items"'
         self.assertIn('Showing 8 of 22 items',witness.goes_on(page));self.assertIn('Show more items',witness.goes_on(page))
         self.assertIn('measured_by_flick',witness.beforehand('the 300 g pack',page,[],['pressed Button "Save"']))
+        self.assertIn('1-5 of 17',witness.goes_on('# rows 1-5 of 17 in view (state with find searches all)\ne1 Row "Log 444"'))
         for other in ('e2 Button "Next month"','e2 Button "Show details"','e1 StaticText = "Step 1 of 4"\ne2 Button "Next"','e2 Button "Show more items" (disabled)','e2 Button "Show password"'):self.assertEqual(witness.goes_on(other),'',other)
     def test_a_long_wait_stands_alone(self):
         import live

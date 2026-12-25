@@ -82,7 +82,7 @@ LIMIT=re.compile(r"(?i)out of credits|usage limit|(?:hit|reached) your (?:[\w-]+
 PATIENCE=float(os.environ.get('FLICK_PATIENCE') or 45) # seconds without a word from the AI service
 TRACE=os.environ.get('FLICK_TRACE') # a file for the exam to see what was asked and answered. Off unless a developer sets it
 def traced(kind,who,what):
-    with open(TRACE,'a') as f:print(json.dumps(dict(kind=kind,who=who,what=what),ensure_ascii=False),file=f)
+    with open(TRACE,'a') as f:print(json.dumps(dict(at=round(time.time(),2),kind=kind,who=who,what=what),ensure_ascii=False),file=f)
 def dates():
     """How this person's Mac writes a date, so 3 December never becomes 12 March in a form."""
     import plistlib
@@ -345,6 +345,7 @@ def run():
     request={};using=None;recent=dict(calls=[],how=[])
     def standing():
         """What every request may need to know, in a few words."""
+        witness.clock=request.get('clock') or ''
         lines=['Now: '+(request.get('clock') or time.strftime('%A %d %B %Y, %H:%M'))+'.'] # only the tests set a clock, for pages with a day of their own
         if DATES:lines.append(DATES)
         if person.line():lines.append(person.line())

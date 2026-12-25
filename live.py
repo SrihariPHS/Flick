@@ -1036,7 +1036,9 @@ class Live:
             if key:self.recoveries[key]+=1
         if acting and text and not failed:
             # What each step brought up, since the next one may take it off the screen again.
-            was=set(witness.lines(state(old)));new=[x[:160] for x in witness.lines(state(text)) if x not in was and re.match(r'(?:AX)?(?:StaticText|Text|Heading|StatusBar|Row)\b',x)]
+            # What stands between two new lines belongs to them: "Restart needed | No" of this one may read just like that of the last.
+            was=set(witness.lines(state(old)));told=[x[:160] for x in witness.lines(state(text)) if re.match(r'(?:AX)?(?:StaticText|Text|Heading|StatusBar|Row)\b',x) or x not in was]
+            at=[n for n,x in enumerate(told) if x not in was and re.match(r'(?:AX)?(?:StaticText|Text|Heading|StatusBar|Row)\b',x)];new=told[at[0]:at[-1]+3] if at else []
             if new:self.trail.append(dict(after=witness.told(acting[-1],old)[:160],showed=new[:14]))
         if acting:self.last,self.prior,self.earlier,self.moved=acting[-1],old,acting[:-1],moved;self.keep(acting)
         for step in acting:
@@ -1253,6 +1255,10 @@ class Live:
                 and 'elsewhere' not in self.nudged and LOST.search(value[0] if isinstance(value,tuple) else value) and not DECLINED.search(str(value))):
             self.nudged.add('elsewhere')
             return 'continue',self.report('That it is not on this screen does not settle it. Look where it would be before saying so: files.find and papers.read for anything that is theirs or was downloaded, this app’s other windows, tabs and menus, or a web search for public facts. Go to the likeliest now. If it could be nowhere, say so again.')
+        if (kind in ('say','ask','done') and value and not self.acted and not self.teaching and not self.marked and not self.used and 'rest' not in self.nudged and 'more' not in self.nudged and (more:=self.goes_on(self.view))
+                and not DECLINED.search(str(value)) and (not self.question or LOST.search(str(value)) or NEGATIVE.search(str(value)))):
+            self.nudged.add('more')
+            return 'continue',self.report('Nothing has been done yet, and not all of it was read. '+more+' Do that now. If this has nothing to do with a list, say the same again.')
         if self.guessed_sum(kind,value):
             self.nudged.add('sum')
             return 'continue',self.report('That number is not on screen, so it was worked out by head. Say it again with the sum written out as {=23.50+95}, using every number that belongs in it. Flick does the sum.')
