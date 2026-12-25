@@ -21,7 +21,7 @@ PLAINLY='txt md csv'.split()
 def read(paths,pages=40,scan=True):
     """What each file says. Plain text needs no helper."""
     paths=[person.real(p) for p in paths];rest=[p for p in paths if files.ext(p) not in PLAINLY]
-    found=dict(zip(rest,hands.ask('read',paths=rest,pages=pages,scan=scan)['files'])) if rest and (hands.path() or len(rest)==len(paths)) else {}
+    found=dict(zip(rest,hands.ask('read',paths=rest,pages=pages,scan=scan)['files'])) if rest and (hands.path() or hands.WINDOWS or len(rest)==len(paths)) else {}
     return [found.get(p) or plain_text(p) for p in paths]
 def plain_text(path):
     if files.ext(path) not in PLAINLY:return dict(error='Flick can’t read this kind of file here.')

@@ -9,6 +9,8 @@ mod editor;
 mod fake;
 mod files;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod kit;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod handoff;
 #[cfg(test)]
 mod live;
@@ -81,10 +83,14 @@ mod paths {
         let _ = std::fs::create_dir_all(&d);
         d
     }
+    pub fn kept_dir() -> std::path::PathBuf { data_dir().join("kept") }
 }
 #[cfg(windows)]
 mod paths {
     pub use crate::util::data_dir;
+    /// What the person saved and taught, and the way back from changes to files. It is locked to this PC and account, so it
+    /// never roams. Another folder given for testing holds this too.
+    pub fn kept_dir() -> std::path::PathBuf { if std::env::var_os("FLICK_DATA").is_some() { data_dir() } else { crate::util::local_dir().join("data") } }
 }
 
 #[cfg(not(windows))]

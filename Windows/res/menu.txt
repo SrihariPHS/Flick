@@ -1,0 +1,22 @@
+undo*(which?) take back the last change Flick made to files or settings. which: words from it, if not the last
+files.find(words?, folder?, kind?, after?, before?, bigger_mb?, limit?) find files by name or by words written inside them, newest first. kind: pictures, pdf... after/before: 2026-12-01 or "7 days"
+files.look(folder) what is in a folder: how many of each kind, sizes, dates and names
+files.copies(folder?, kind?) find files that are exact copies of each other
+files.space(folder?) what is taking up room: free space, biggest folders and files, old downloads, the Trash
+files.sort*(folder, by?, groups?) tidy the loose files of one folder into folders. by: kind, year or month. Or groups: {"Folder name": ["file", ...]} for any other arrangement
+files.move*(paths?, to?) move files to a folder, making it if needed
+files.gather*(paths?, to?) copy files into one folder and leave the originals where they are
+files.rename*(paths?, pattern?, replace?, with_?, folder?, kind?, start?) rename files. pattern may use {name} {n} {date}, and the ending is kept. Or replace: "old" with: "new" in names
+files.trash*(paths?) move files to the Trash. Flick shows them and asks first
+files.clear_copies*(folder?, kind?) keep one of each file and move its exact copies to the Trash. Flick asks first
+me.ask*(names) ask them for details of theirs that a form needs and that are not saved. They type them into a private card, so you never see them. names: phone, address, date of birth... Only what the form in front really needs, all at once
+me.save*(name, value) save a detail for forms that they wrote in this request, only when they ask to. name: phone, address, date of birth...
+me.forget*(name) remove a saved detail, or all of them with name "everything"
+papers.read(paths?, pages?) read letters, PDFs, forms, Word files, scans and photos of paper, and list the fields of a form
+papers.fill*(path, values, to?) fill in a PDF form as a new copy. values: {"field name or printed label": "answer"}. Never invent an answer: leave unknown ones out
+papers.join*(paths?, to?, pages?) put PDFs, photos, scans and documents together into one PDF, in the order given. pages: keep only these page numbers of the result
+papers.pdf*(paths?, to?) turn each photo, Word file or text file into its own PDF. For one PDF out of several, use papers.join
+taught.save*(name, steps?, request?) keep how to do something, so they can ask for it by name later. Only when they want Flick to learn a way of doing it. Saving a page, an item or a message for later is done with that page’s own wish list, bookmark or save button. Either steps: [{"tool","args"}] from these tools, or request: the way to do it, in words
+taught.use(name) do something they taught you, by its name
+taught.forget*(name) forget something they taught you
+taught.watch() watch them do something once, to learn it. Only when they offer to show you or ask you to learn by watching

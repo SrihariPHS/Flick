@@ -7,14 +7,12 @@ import re
 from kit import tool, Done, Refused, WINDOWS
 import person
 
-if WINDOWS:tool=lambda *a,**k:lambda run:run
-
 @tool('taught.watch','watch them do something once, to learn it. Only when they offer to show you or ask you to learn by watching',says='Getting ready to watch')
 def watch(job):
     if job.private:raise Refused('Private mode is on, so Flick can’t watch and learn.')
     reply=job.app('watch')
     if not reply.get('ok'):raise Refused(reply.get('said') or 'Flick can’t watch just now.')
-    return Done('I’m watching. Do it once, the way you usually do. Point at something and say what you mean if it helps. Then press Done.',over=True)
+    return Done('I’m watching. Do it once, the way you usually do. '+('' if WINDOWS else 'Point at something and say what you mean if it helps. ')+'Then press Done.',over=True)
 
 TELL=re.compile(r"(?i)\b(?:tell|let|notify|alert|ping|shout|warn|message|call|show) (?:me|us)\b")
 @tool('screen.tell','tell them when something on screen has happened, such as an export or a video finishing, so nobody has to wait. app: whose window. words: text that shows there now and goes when it is over, with gone:true, best; or text sure to show then. Leave out numbers that change. say: what to tell them. after: true if they also asked for something to be done then. It is done later, never now',says='Keeping an eye on it')

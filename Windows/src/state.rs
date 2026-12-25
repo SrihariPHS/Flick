@@ -19,6 +19,8 @@ pub struct Access {
     /// An Allow on this consequential step is remembered for this kind of step in this app
     /// from now on, so the button reads "Always allow".
     pub lasting: bool,
+    /// What it is about, such as the files that would go. A few at most.
+    pub lines: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -516,7 +518,7 @@ mod tests {
         s.busy = true;
         s.status = "Opening app".into();
         assert_eq!(s.phase(), "Opening app");
-        s.access = Some(Access { key: "1".into(), message: "Send in Mail?".into(), confirm: true, scope: None, unasked: false, lasting: false });
+        s.access = Some(Access { key: "1".into(), message: "Send in Mail?".into(), confirm: true, scope: None, unasked: false, lasting: false, lines: vec![] });
         assert_eq!(s.task_phase(), "Needs approval");
         s.access = None;
         s.busy = false;
@@ -575,7 +577,7 @@ mod tests {
         assert!(v.get("accessKey").is_some(), "everything from version 1 is still there");
         s.outcome = "stopped".into();
         assert_eq!(s.nook2(vec![], false)["sign"], "stop.fill");
-        s.access = Some(Access { key: "1".into(), message: "Send in Mail?".into(), confirm: true, scope: None, unasked: false, lasting: true });
+        s.access = Some(Access { key: "1".into(), message: "Send in Mail?".into(), confirm: true, scope: None, unasked: false, lasting: true, lines: vec![] });
         let v = s.nook2(vec![], true);
         assert_eq!((v["title"].as_str(), v["sign"].as_str(), v["lasting"].as_bool(), v["full"].as_bool()), (Some("Needs approval"), Some("hand.raised.fill"), Some(true), Some(true)));
     }
@@ -647,7 +649,7 @@ mod tests {
         assert_eq!(s.pill_title(), "Working · muted");
         s.busy = false;
         assert_eq!(s.pill_title(), "Muted");
-        s.access = Some(Access { key: "1".into(), message: "Send in Mail?".into(), confirm: true, scope: None, unasked: false, lasting: false });
+        s.access = Some(Access { key: "1".into(), message: "Send in Mail?".into(), confirm: true, scope: None, unasked: false, lasting: false, lines: vec![] });
         s.inline = true;
         assert_eq!(s.pill_title(), "Needs approval");
         assert!(!s.typing(), "an approval takes the place of typing");

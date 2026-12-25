@@ -9,12 +9,14 @@
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use regex::Regex;
 use serde_json::{json, Value};
 
+use crate::kit::{self, Kit};
 use crate::outcome;
 use crate::prompts::{self, TOOL_PREFIX};
 use crate::safety::{self, Seen};
@@ -38,6 +40,16 @@ pub enum Event {
     Operation { label: String, ok: bool, mutating: bool },
     Ask(Access),
     ClearAccess,
+    /// Ask for these details of theirs, which go from the card to the store and never to a model.
+    Card { key: String, names: Vec<String> },
+    CardGone,
+    /// They are about to show how they do something.
+    Watch,
+    /// One step for the person to do themselves, and where it is.
+    Guide(Value),
+    GuideGone,
+    /// Undo would take this back.
+    Undoable(String),
     Remember(String),
     /// A consequential step went ahead on an earlier Allow for this kind of step and app.
     Reused(String),
@@ -68,6 +80,10 @@ pub enum Command {
     Steer { text: String, voice: bool, context: String },
     Stop,
     Answer { key: String, allow: bool },
+    /// What they typed into the private card. None when they closed it.
+    Card { key: String, values: Option<HashMap<String, String>> },
+    /// They clicked or typed while being guided. Never what.
+    Touch { inside: bool, typed: bool, enter: bool },
     Hearing(bool),
     Configure { model: String, fast: bool, effort: usize },
     Quit,
@@ -88,6 +104,8 @@ pub struct Request {
     pub initial_window: isize,
     /// What the person attached. Kept apart from their words, which alone decide what is allowed.
     pub context: String,
+    /// What they did while Flick watched, for it to learn.
+    pub shown: Vec<Value>,
 }
 
 /// Everything that reaches the session's loop.
@@ -97,7 +115,18 @@ pub enum Input {
     /// A step is waiting for another Flick to finish with the screen.
     Waiting,
     ToolDone { rpc: Value, native: String, result: Value, labels: Vec<(String, String)> },
+    /// From Flick's own abilities: how it is going, what only the app can do for it, and what it came to.
+    /// The number says for which call, so nothing late lands in the next request.
+    Tell(u64, String),
+    Host(u64, Value, Sender<Value>),
+    KitDone(u64, Value, String, Value),
 }
+
+/// Starts Flick's own abilities, or finds them running. It can take a while, and says what for.
+pub type Starter = Arc<dyn Fn(&dyn Fn(String)) -> Result<Arc<Kit>, String> + Send + Sync>;
+/// A call under way, so that stopping the request stops it too.
+#[derive(Default)]
+struct Running { kit: Option<Arc<Kit>>, id: u64, over: bool }
 
 /// Runs PC tools off the session thread and posts `Input::ToolDone` when finished.
 pub trait Tools: Send {
@@ -246,6 +275,13 @@ struct Job {
     forms: safety::Forms,
     acting: Option<(Vec<Value>, Seen)>,
     stopped: bool,
+    /// Flick's own abilities: the call under way, the card on show, and what they came to in their own words.
+    kit: Option<(u64, Arc<Mutex<Running>>)>,
+    card: Option<(String, Sender<Value>)>,
+    did: Vec<String>,
+    guided: bool,
+    /// Saved details they said yes to filling in, by app, and the ones they gave for this request.
+    given: Vec<String>,
     /// Consequential steps that have run, as step and screen together. The same step on an
     /// unchanged screen never runs twice, as in the Mac's bridge (`approvedSteps`).
     allowed_once: Vec<String>,
@@ -279,6 +315,10 @@ pub struct Session<W: Write> {
     heard: Instant,
     /// When it was asked how long a spent allowance lasts.
     limits_asked: Option<Instant>,
+    pub kit: Starter,
+    calls: u64,
+    /// Reads made for a guide, and who is waiting for each.
+    looks: HashMap<u64, Sender<Value>>,
 }
 
 /// The allowance is used up, so trying again now cannot help.
@@ -318,7 +358,8 @@ fn dropped(reason: &str) -> bool {
 impl<W: Write> Session<W> {
     pub fn new(out: W, emit: Box<dyn Fn(Event) + Send>, tools: Box<dyn Tools>, me: Sender<Input>, model: String, fast: bool, effort: usize) -> Self {
         Session { out, emit, tools, me, next_id: 10, waiting: HashMap::new(), model, fast, effort, job: None, ready: false, hearing: false,
-            hearing_since: None, access_serial: 0, minimal: false, usual: None, spare: None, spare_judge: None, theirs: vec![], heard: Instant::now(), limits_asked: None }
+            hearing_since: None, access_serial: 0, minimal: false, usual: None, spare: None, spare_judge: None, theirs: vec![], heard: Instant::now(), limits_asked: None,
+            kit: Arc::new(|tell| kit::shared(tell)), calls: 0, looks: HashMap::new() }
     }
 
     /// The Claude adapter holds one conversation at a time, so only Codex keeps threads ready.
@@ -367,16 +408,19 @@ impl<W: Write> Session<W> {
             msg["id"] = json!(self.next_id);
             self.waiting.insert(self.next_id, p);
         }
+        self.write(msg);
+    }
+    /// The only way out to a model, so nothing they saved gets past it.
+    fn write(&mut self, mut msg: Value) {
+        kit::clean(&mut msg, &kit::kept());
         let _ = writeln!(self.out, "{msg}");
         let _ = self.out.flush();
     }
     fn reply(&mut self, id: &Value, result: Value) {
-        let _ = writeln!(self.out, "{}", json!({"id": id, "result": result}));
-        let _ = self.out.flush();
+        self.write(json!({"id": id, "result": result}));
     }
     fn reply_error(&mut self, id: &Value, message: &str) {
-        let _ = writeln!(self.out, "{}", json!({"id": id, "error": {"code": -32601, "message": message}}));
-        let _ = self.out.flush();
+        self.write(json!({"id": id, "error": {"code": -32601, "message": message}}));
     }
     fn tool_text(&mut self, id: &Value, ok: bool, text: &str) {
         self.reply(id, json!({"success": ok, "contentItems": [{"type": "inputText", "text": text}]}));
@@ -410,6 +454,11 @@ impl<W: Write> Session<W> {
                     if self.job.is_some() { (self.emit)(Event::Status("Waiting for the screen".into())); }
                 }
                 Ok(Input::ToolDone { rpc, native, result, labels }) => self.tool_done(rpc, native, result, labels),
+                Ok(Input::Tell(n, line)) => {
+                    if self.job.as_ref().is_some_and(|j| j.kit.as_ref().is_some_and(|k| k.0 == n)) { (self.emit)(Event::Status(line)); }
+                }
+                Ok(Input::Host(n, q, answer)) => self.host(n, q, answer),
+                Ok(Input::KitDone(n, rpc, native, result)) => self.kit_done(n, rpc, native, result),
                 Err(RecvTimeoutError::Timeout) => {
                     self.release_held();
                     self.tick();
@@ -471,17 +520,17 @@ impl<W: Write> Session<W> {
                 let snapshot = self.tools.prepare(if r.background { 0 } else { r.initial_window });
                 self.job = Some(Job { request: r, approved, snapshot, ..Default::default() });
                 (self.emit)(Event::Status("Thinking".into()));
-                if let Some(thread) = self.spare.take() {
-                    if let Some(job) = &mut self.job {
-                        job.thread = Some(thread);
-                        job.from_spare = true;
-                    }
-                    self.begin();
-                    self.warm(false);
-                } else {
-                    let o = self.options(false);
-                    self.send("thread/start", o, Some("thread"));
-                }
+                self.first();
+            }
+            Command::Card { key, values } => {
+                let Some(job) = &mut self.job else { return };
+                let Some((_, answer)) = job.card.take_if(|c| c.0 == key) else { return };
+                (self.emit)(Event::CardGone);
+                job.given.extend(values.iter().flat_map(|v| v.keys().cloned()));
+                let _ = answer.send(match values { Some(v) => json!({"ok": true, "values": v}), None => json!({"ok": false}) });
+            }
+            Command::Touch { inside, typed, enter } => {
+                if let Some(k) = self.job.as_ref().and_then(|j| j.kit.as_ref()).and_then(|k| k.1.lock().ok().and_then(|r| r.kit.clone())) { k.touch(inside, typed, enter); }
             }
             Command::Steer { text, voice, context } => self.steer(text, voice, context),
             Command::Background => {
@@ -517,10 +566,190 @@ impl<W: Write> Session<W> {
         }
     }
 
+    /// What has to happen before any model hears of the request: a detail to save, a lesson to put into words, and
+    /// knowing what is saved so that it can be kept back.
+    fn first(&mut self) {
+        let Some(job) = &self.job else { return };
+        let r = &job.request;
+        if !r.shown.is_empty() {
+            let q = json!({"do": "steps", "rows": r.shown});
+            return self.call_kit(Value::Null, "steps".into(), q);
+        }
+        if kit::keeps(&r.text) {
+            let q = json!({"do": "told", "words": r.text, "private": r.private});
+            return self.call_kit(Value::Null, "told".into(), q);
+        }
+        if kit::expected() && !kit::known() { return self.call_kit(Value::Null, "ready".into(), json!({"do": "agreed", "words": ""})); }
+        self.open();
+    }
+    fn open(&mut self) {
+        if let Some(thread) = self.spare.take() {
+            if let Some(job) = &mut self.job {
+                job.thread = Some(thread);
+                job.from_spare = true;
+            }
+            self.begin();
+            self.warm(false);
+        } else {
+            let o = self.options(false);
+            self.send("thread/start", o, Some("thread"));
+        }
+    }
+
+    /// Runs one of Flick's own abilities away from this loop. Its answer comes back as `Input::KitDone`.
+    fn call_kit(&mut self, rpc: Value, native: String, q: Value) {
+        self.calls += 1;
+        let n = self.calls;
+        let Some(job) = &mut self.job else { return };
+        let run = Arc::new(Mutex::new(Running::default()));
+        job.running_tool = true;
+        job.kit = Some((n, run.clone()));
+        let (start, me) = (self.kit.clone(), self.me.clone());
+        std::thread::spawn(move || {
+            let tell = { let me = me.clone(); move |line: String| { let _ = me.send(Input::Tell(n, line)); } };
+            let result = match start(&tell) {
+                Err(why) => json!({"success": false, "contentItems": [{"type": "inputText", "text": why}]}),
+                Ok(kit) => {
+                    let asks: kit::Asks = {
+                        let me = Mutex::new(me.clone());
+                        Arc::new(move |q| {
+                            let (tx, rx) = channel();
+                            if let Ok(me) = me.lock() { let _ = me.send(Input::Host(n, q, tx)); }
+                            rx.recv_timeout(Duration::from_secs(400)).unwrap_or(json!({"ok": false}))
+                        })
+                    };
+                    let (id, answer) = kit.call(q, tell, asks);
+                    if let Ok(mut r) = run.lock() {
+                        r.id = id;
+                        r.kit = Some(kit.clone());
+                        if r.over { kit.stop(id); }
+                    }
+                    kit::result(id, answer.recv().unwrap_or_default())
+                }
+            };
+            let _ = me.send(Input::KitDone(n, rpc, native, result));
+        });
+    }
+    /// Ends the call under way and closes what it had on show. It still answers, with how far it got.
+    fn end_kit(&mut self) {
+        let Some(job) = &mut self.job else { return };
+        if let Some((_, answer)) = job.card.take() {
+            (self.emit)(Event::CardGone);
+            let _ = answer.send(json!({"ok": false}));
+        }
+        if let Some(mut r) = job.kit.as_ref().and_then(|k| k.1.lock().ok()) {
+            r.over = true;
+            if let Some(k) = &r.kit { k.stop(r.id); }
+        }
+    }
+    /// What a tool asks of the person or the screen.
+    fn host(&mut self, n: u64, q: Value, answer: Sender<Value>) {
+        let Some(job) = self.job.as_mut().filter(|j| j.kit.as_ref().is_some_and(|k| k.0 == n)) else {
+            if q["do"] == "shown" { (self.emit)(Event::GuideGone); }
+            let _ = answer.send(json!({"ok": false}));
+            return;
+        };
+        match q["do"].as_str().unwrap_or("") {
+            "details" => {
+                self.access_serial += 1;
+                let key = format!("c{}", self.access_serial);
+                job.card = Some((key.clone(), answer));
+                (self.emit)(Event::Card { key, names: q["names"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_string)).collect() });
+                return;
+            }
+            "over" => {
+                if job.card.take().is_some() { (self.emit)(Event::CardGone); }
+            }
+            "watch" => (self.emit)(Event::Watch),
+            what @ ("read" | "where") => {
+                self.calls += 1;
+                self.looks.insert(self.calls, answer);
+                let background = job.request.background;
+                self.tools.run(json!(self.calls), format!("for_guide_{what}"), json!({"app": q["app"], "on": q["on"]}), background, self.me.clone());
+                return;
+            }
+            "show" => (self.emit)(Event::Guide(q)),
+            "shown" => (self.emit)(Event::GuideGone),
+            _ => { let _ = answer.send(json!({"ok": false})); return; }
+        }
+        let _ = answer.send(json!({"ok": true}));
+    }
+    fn looked(&mut self, rpc: Value, native: &str, mut result: Value) {
+        let Some(answer) = rpc.as_u64().and_then(|n| self.looks.remove(&n)) else { return };
+        let ok = result["success"] == true;
+        let _ = answer.send(if native.ends_with("read") { json!({"ok": ok, "text": if ok { result["contentItems"][0]["text"].take() } else { json!("") }}) } else { json!({"ok": ok, "box": result["box"].take()}) });
+    }
+    fn kit_done(&mut self, n: u64, rpc: Value, native: String, mut result: Value) {
+        let more = result.as_object_mut().and_then(|r| r.remove("_kit")).unwrap_or_default();
+        let ok = result["success"] == true;
+        let text = result["contentItems"][0]["text"].as_str().unwrap_or("").to_string();
+        let undoable = more["undoable"].as_str().unwrap_or("").to_string();
+        // Even when they stopped it: what it had done by then can be taken back.
+        if !undoable.is_empty() { (self.emit)(Event::Undoable(undoable)); }
+        let Some(job) = self.job.as_mut().filter(|j| j.kit.as_ref().is_some_and(|k| k.0 == n)) else {
+            if !rpc.is_null() { self.tool_text(&rpc, false, "Stopped. Do nothing more."); }
+            return;
+        };
+        job.kit = None;
+        job.running_tool = false;
+        if job.card.take().is_some() { (self.emit)(Event::CardGone); }
+        match native.as_str() {
+            "told" if ok => {
+                self.job = None;
+                (self.emit)(Event::Done { outcome: "verified".into(), reply: format!("{text} No AI saw it."), goal: String::new() });
+                return;
+            }
+            "steps" => {
+                job.request.context = format!("{}\n{text}", job.request.context).trim().to_string();
+                return self.open();
+            }
+            "told" | "ready" => return self.open(),
+            _ => {}
+        }
+        job.used_tools = true;
+        let r = result.as_object_mut();
+        if let (Some(ask), Some(r)) = (r.as_ref().and_then(|r| r.get("_ask").cloned()), r) {
+            // It has done nothing yet. What it is about to do is shown, and runs only on their yes.
+            let of = r.get("_of").cloned().unwrap_or_default();
+            self.access_serial += 1;
+            let access = Access { key: format!("a{}", self.access_serial), message: ask["question"].as_str().unwrap_or("Go ahead?").into(), confirm: true, scope: None, unasked: false, lasting: false,
+                lines: ask["lines"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect() };
+            job.pending = Some(Pending { rpc, native: "use_go".into(), args: json!({"of": of}), access: access.clone(), memory: None, step: String::new() });
+            (self.emit)(Event::Ask(access));
+            return;
+        }
+        (self.emit)(Event::Operation { label: prompts::action_label(&native, &Value::Null).into(), ok, mutating: more["changed"] == true });
+        let done = more["done"].as_str().unwrap_or("").to_string();
+        if ok && more["over"] == true {
+            // It said all there is to say, and now it is their turn.
+            self.reply(&rpc, result);
+            self.halt();
+            (self.emit)(Event::Done { outcome: "answer".into(), reply: done, goal: String::new() });
+            return;
+        }
+        if !text.is_empty() {
+            if native == "guide" {
+                job.guided = true;
+                job.picture = None;
+                job.fresh_read = ok;
+                job.seen.notice(&text);
+                job.observations.clear();
+            }
+            job.observations.push(if native == "guide" { crate::text::clip(&text, 30000) } else { format!("Flick's own file and detail tools reported: {}", crate::text::clip(&text, 8000)) });
+            if job.observations.len() > 8 { job.observations.remove(0); }
+        }
+        if ok && !done.is_empty() { job.did.push(done); }
+        (self.emit)(Event::Status("Thinking".into()));
+        self.reply(&rpc, result);
+    }
+
     fn begin(&mut self) {
         let Some(job) = &self.job else { return };
         let r = &job.request;
-        let text = prompts::customs() + "\n" + &prompts::request_prompt(&r.text, &r.focus, r.background, r.voice, &r.history, &r.context);
+        let kept = kit::kept();
+        let mut text = prompts::customs() + "\n";
+        for line in [&kept.line, &kept.taught] { if !line.is_empty() && !r.private { text += &format!("{line}\n"); } }
+        text += &prompts::request_prompt(&r.text, &r.focus, r.background, r.voice, &r.history, &r.context);
         self.start_turn(text, prompts::turn_schema(), "turn");
     }
 
@@ -556,7 +785,10 @@ impl<W: Write> Session<W> {
             self.tool_text(&v.rpc, false, "Cancelled by a user update. Reassess before acting.");
         }
         let Some(job) = &mut self.job else { return };
-        // A correction invalidates an outstanding approval.
+        // A correction ends what Flick is in the middle of showing or asking.
+        if job.guided || job.card.is_some() || job.kit.is_some() { self.end_kit(); }
+        let Some(job) = &mut self.job else { return };
+        // It also invalidates an outstanding approval.
         if let Some(p) = job.pending.take() {
             let id = p.rpc.clone();
             (self.emit)(Event::ClearAccess);
@@ -589,6 +821,7 @@ impl<W: Write> Session<W> {
     }
     /// Ends the job and everything waiting on it, without a word to the person.
     fn halt(&mut self) {
+        self.end_kit();
         let Some(job) = &mut self.job else { return };
         job.stopped = true;
         let pending = job.pending.take();
@@ -625,6 +858,15 @@ impl<W: Write> Session<W> {
             self.tool_text(&p.rpc, false, &format!("{target} The user denied it. Do not try another way to do the same step."));
             return;
         }
+        if p.native == "fill" {
+            // Their yes was for these details in this app. The step itself is judged like any other.
+            job.given.push(p.step);
+            return self.tool_call(p.rpc, format!("{TOOL_PREFIX}act"), p.args);
+        }
+        if p.native == "use_go" {
+            let q = json!({"do": "go", "of": p.args["of"], "words": job.request.text, "private": job.request.private});
+            return self.call_kit(p.rpc, "use".into(), q);
+        }
         if let Some(scope) = &p.access.scope {
             job.approved.push(scope.clone());
             if !job.request.private {
@@ -651,6 +893,15 @@ impl<W: Write> Session<W> {
             j.acting = (native == "act").then(|| (args["steps"].as_array().cloned().unwrap_or_default(), j.seen.clone()));
         }
         (self.emit)(Event::Status(prompts::action_label(&native, &args).into()));
+        let mut args = args;
+        if native == "act" {
+            // Saved details go in here, after everything that is read, shown or kept.
+            if let Err(why) = kit::kept().fill_steps(&mut args["steps"]) {
+                if let Some(j) = &mut self.job { j.running_tool = false; j.acting = None; }
+                self.tool_text(&rpc, false, &why);
+                return;
+            }
+        }
         self.tools.run(rpc, native, args, background, self.me.clone());
     }
 
@@ -744,7 +995,7 @@ impl<W: Write> Session<W> {
             self.reply_error(&rpc, "Tool unavailable in this context");
             return;
         };
-        if !["apps", "state", "act", "screenshot", "open", "point", "mark", "check"].contains(&native.as_str()) {
+        if !["apps", "state", "act", "screenshot", "open", "point", "mark", "check", "use", "guide"].contains(&native.as_str()) {
             self.reply_error(&rpc, "Tool unavailable in this context");
             return;
         }
@@ -782,6 +1033,19 @@ impl<W: Write> Session<W> {
             let background = job.request.background;
             self.dispatch(rpc, native, args, background);
             return;
+        }
+        if native == "use" {
+            let name = args["name"].as_str().unwrap_or("").to_string();
+            if job.recovery.inspecting && kit::changes(&name) { return self.tool_text(&rpc, false, "Final check is read-only. Do not repeat an action."); }
+            let q = json!({"do": "use", "name": name, "args": args["args"], "words": job.request.text, "private": job.request.private});
+            (self.emit)(Event::Status(prompts::action_label(&native, &args).into()));
+            return self.call_kit(rpc, native, q);
+        }
+        if native == "guide" {
+            if job.request.background { return self.tool_text(&rpc, false, "They are working elsewhere, so nothing can be shown to them. Say it in words."); }
+            let q = json!({"do": "guide", "app": args["app"], "steps": args["steps"], "before": job.did.len()});
+            (self.emit)(Event::Status("Your turn".into()));
+            return self.call_kit(rpc, native, q);
         }
         let app = args.get("app").and_then(|a| a.as_str()).unwrap_or("").trim().to_string();
         if job.request.background && matches!(native.as_str(), "act" | "state") && (app.trim().is_empty() || app.trim().eq_ignore_ascii_case("front")) {
@@ -821,6 +1085,29 @@ impl<W: Write> Session<W> {
             args["_rewrites"] = json!(safety::rewrites(&words));
         }
         let target = if app.is_empty() { "your PC".to_string() } else { app.clone() };
+        let wanted = if native == "act" { kit::named(&args["steps"]) } else { vec![] };
+        if !wanted.is_empty() {
+            let kept = kit::kept();
+            if let Some(gone) = wanted.iter().find(|n| !kept.has(n)) {
+                let why = format!("“{gone}” is not saved. Ask for it with me.ask, or leave that field empty.");
+                return self.tool_text(&rpc, false, &why);
+            }
+            // Asking for it in so many words, typing it just now or having it in the request is the yes. Otherwise they are asked once for each app.
+            let place = format!("in {}", app.to_lowercase());
+            let own = kept.mask(&words);
+            let unasked: Vec<&String> = wanted.iter().filter(|n| !job.given.contains(n) && !own.contains(&format!("{{me.{n}}}"))).collect();
+            if !unasked.is_empty() && !kit::agreed(&words) && !job.given.contains(&place) {
+                self.access_serial += 1;
+                let list = unasked.iter().map(|n| n.as_str()).collect::<Vec<_>>();
+                let list = match list.split_last() { Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")), _ => list.concat() };
+                let access = Access { key: format!("a{}", self.access_serial), message: format!("Fill in your saved {list} in {target}?"), confirm: true, scope: None, unasked: false, lasting: false, lines: vec![] };
+                let mut args = original;
+                if let Some(a) = args.as_object_mut() { a.remove("_agreed"); }
+                job.pending = Some(Pending { rpc, native: "fill".into(), args, access: access.clone(), memory: None, step: place });
+                (self.emit)(Event::Ask(access));
+                return;
+            }
+        }
         if let Some(why) = (native == "act").then(|| job.forms.again(&args["steps"][0], &job.seen)).flatten() {
             self.tool_text(&rpc, false, &why);
             return;
@@ -874,7 +1161,7 @@ impl<W: Write> Session<W> {
             }
             self.access_serial += 1;
             let lasting = memory.as_ref().is_some_and(|m| m.1) && !unasked;
-            let access = Access { key: format!("a{}", self.access_serial), message, confirm: true, scope: None, unasked, lasting };
+            let access = Access { key: format!("a{}", self.access_serial), message, confirm: true, scope: None, unasked, lasting, lines: vec![] };
             job.pending = Some(Pending { rpc, native, args, access: access.clone(), memory: if unasked { None } else { memory }, step });
             (self.emit)(Event::Ask(access));
             return;
@@ -889,7 +1176,7 @@ impl<W: Write> Session<W> {
                 "screenshot" if app.is_empty() => "see your screen".to_string(),
                 _ => format!("use {target}"),
             };
-            let access = Access { key: format!("a{}", self.access_serial), message: format!("Let Flick {verb}?"), confirm: false, scope: Some(scope), unasked: false, lasting: false };
+            let access = Access { key: format!("a{}", self.access_serial), message: format!("Let Flick {verb}?"), confirm: false, scope: Some(scope), unasked: false, lasting: false, lines: vec![] };
             job.pending = Some(Pending { rpc, native, args, access: access.clone(), memory: None, step: String::new() });
             (self.emit)(Event::Ask(access));
             return;
@@ -899,6 +1186,7 @@ impl<W: Write> Session<W> {
     }
 
     fn tool_done(&mut self, rpc: Value, native: String, mut result: Value, labels: Vec<(String, String)>) {
+        if native.starts_with("for_guide_") { return self.looked(rpc, &native, result); }
         let whole = result.as_object_mut().and_then(|r| r.remove("_view")).and_then(|v| v.as_str().map(str::to_string)).filter(|v| !v.is_empty());
         let Some(job) = &mut self.job else {
             self.tool_text(&rpc, false, "Stopped. Do nothing more.");
@@ -1208,7 +1496,7 @@ impl<W: Write> Session<W> {
         }
         let turn = match outcome::parse(&job.answer) {
             Ok(mut t) => {
-                t.reply = outcome::kept_promises(&crate::sums::fill(&t.reply, false));
+                t.reply = kit::spoken(&outcome::kept_promises(&crate::sums::fill(&t.reply, false)));
                 t.quote = crate::sums::fill(&t.quote, true);
                 t
             }
@@ -1242,6 +1530,20 @@ impl<W: Write> Session<W> {
         if turn.result == "ask" && job.mutated && !job.nudged && !job.request.background && outcome::asks_to_go_on(&turn.reply) {
             job.nudged = true;
             self.start_turn("Don't ask that in words. When their request asks for this step, press its control now with flick_pc_act: Flick itself holds it back and shows them what is about to happen. Ask only if you don't know which one they mean, or something only they know is missing. Keep the final JSON format.".into(), prompts::turn_schema(), "turn");
+            return;
+        }
+        // Flick's own tools report what they really did, so their words stand and nothing on screen has to prove them.
+        if !job.did.is_empty() && !job.mutated && turn.result == "done" {
+            let own = job.did.join(" ");
+            let reply = if turn.reply.trim().is_empty() || !prompts::wants_answer(&job.request.text) && turn.reply.is_ascii() && own.is_ascii() { own } else { turn.reply };
+            self.job = None;
+            (self.emit)(Event::Done { outcome: "verified".into(), reply, goal: turn.goal });
+            return;
+        }
+        // They did the steps themselves, so there is nothing of Flick's to check.
+        if job.guided && !job.mutated && turn.result == "done" {
+            self.job = None;
+            (self.emit)(Event::Done { outcome: "answer".into(), reply: turn.reply, goal: turn.goal });
             return;
         }
         let settled = outcome::settle(&turn, job.mutated, job.used_tools, &job.request.before, &job.observations);
