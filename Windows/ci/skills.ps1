@@ -121,6 +121,9 @@ Check (-not (Pill).learning) 'and has stopped watching'
 Stop-Process -Id $panel.Id -Force -ErrorAction SilentlyContinue
 Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Remove-Item $person -Recurse -Force -ErrorAction SilentlyContinue
+$tools = Join-Path $local 'tools'
+Check (Test-Path $tools) 'the tools it fetched are in a folder of their own'
+Check ((Run-Exe $installed @('--uninstall', '--quiet')) -eq 0 -and (Wait-Gone $tools 10)) 'and go when Flick is uninstalled'
 
 $results | Set-Content (Join-Path $Out 'results.txt')
 $results | ForEach-Object { Write-Host $_ }

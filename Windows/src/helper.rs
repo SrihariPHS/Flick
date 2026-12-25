@@ -160,7 +160,7 @@ const PARTS: [File; 2] = [
 ];
 const PLACES: [(&str, &str); 2] = [("python-3.13.11", "python.exe"), ("pdfium-5.16.0", "pypdfium2")];
 
-fn kit_dir() -> PathBuf { util::local_dir().join("tools") }
+pub fn kit_dir() -> PathBuf { util::local_dir().join("tools") }
 
 /// Fetches what isn't there yet. Two at once would only undo each other's work.
 fn parts() -> Result<(), String> {

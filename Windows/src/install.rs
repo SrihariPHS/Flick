@@ -456,6 +456,7 @@ pub fn uninstall(quiet: bool) -> i32 {
     }
     // Large, and fetched again if Flick comes back. The sign-in is kept elsewhere.
     let _ = std::fs::remove_dir_all(crate::helper::dir());
+    let _ = std::fs::remove_dir_all(crate::helper::kit_dir());
     if wipe {
         let _ = std::fs::remove_dir_all(util::data_dir());
         let _ = std::fs::remove_dir_all(util::local_dir());
