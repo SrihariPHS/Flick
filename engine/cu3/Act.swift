@@ -932,7 +932,20 @@ final class Act {
                 if !settledFor(0.5, open) || settledFor(0.12, { !open() }) { try click(.element(e), right: false, count: 1, mods: []); _ = settledFor(0.5, open) }
                 if open() { mem.list = (e, names) }
             }
-        case .hover(let ref): let t = try resolve(ref), p = try point(t); hoverAt(p, pid, ground(of: t, at: p))
+        case .hover(let ref):
+            // Flick: AppKit tracking areas can discard a process-only move when the
+            // pointer is outside the view. Only a foreground hover may move it.
+            let front = session.host?.front == true
+            let t = try resolve(ref), p = try point(t, pointer: front), window = ground(of: t, at: p)
+            guard front else { hoverAt(p, pid, window); break }
+            guard let window, !window.parked, cover(at: p, pid) == nil,
+                  appWindows(pid).first(where: { $0.bounds.contains(p) })?.id == window.id,
+                  isFront(pid), NSEvent.pressedMouseButtons == 0,
+                  let move = CGEvent(mouseEventSource: CGEventSource(stateID: .hidSystemState),
+                                     mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left)
+            else { throw CUError("cannot hover there while the target is covered or the pointer is busy") }
+            move.post(tap: .cghidEventTap)
+            session.postedEvents = true
         case .drag(let a, let b, let mods):
             let start = try resolve(a), end = try resolve(b)
             var from = try point(grip(start), pointer: session.asked), to = try point(grip(end), pointer: session.asked)

@@ -33,7 +33,12 @@ try:
     check(len(downs)==1 and abs(downs[0]['x']-100)<4 and abs(downs[0]['y']-120)<8,f'a click on a point of the screen lands there ({o[2]} ms)',(downs,c,o[0][:120]))
     o=act(dict(right_click=spot(60,90)));check([e['kind'] for e in log()['canvas']][-1:]==['right'] or 'right' in [e['kind'] for e in log()['canvas']],'so does a right click',o)
     o=act(dict(double_click=spot(140,60)));check(max(e['clicks'] for e in log()['canvas'])==2,'and a double click',o)
-    if NEW:was=len(log()['canvas']);o=act(dict(hover=spot(200,150)));moved=[e for e in log()['canvas'][was:] if e['kind']=='move'];check(moved and abs(moved[-1]['x']-200)<4,'the pointer can rest somewhere',(moved[-2:],log()['canvas'][was:][-3:],o[0][:120]))
+    if NEW:
+        for x,y in [(200,150),(54,48),(184,110)]:
+            was=len(log()['canvas']);o=act(dict(hover=spot(x,y)));events=log()['canvas'][was:]
+            moved=[e for e in events if e['kind']=='move']
+            check(not o[1] and moved and abs(moved[-1]['x']-x)<4 and abs(moved[-1]['y']-y)<8 and len(moved)==len(events),
+                  f'the pointer rests at {x},{y} without pressing anything',(events[-3:],o[0][:160]))
     was=log()['wheel'];o=act(dict(scroll=spot(100,120),dy=-10));check(log()['wheel']!=was,'a picture can be scrolled',o)
     if NEW:
         was=len(log()['canvas']);o=act(dict(drag=spot(40,60),to=spot(200,160)));d=log()['canvas'][was:]
