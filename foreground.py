@@ -68,7 +68,14 @@ def unnamed(label,words):
     m=re.match(r"(?i)(?:turn (?:it |this )?off|switch off|stop|pause|disable|mute|silence|disconnect|leave|clear|reset|restart|reboot|end|skip|unpair|eject)\s+(.+)",label.strip())
     things=[w for w in re.findall(r"[^\W\d_]{3,}",m[1].lower()) if w not in SMALL] if m else []
     said=(words or '').lower();return bool(things) and not any(w[:max(3,len(w)-2)] in said for w in things)
-def sweeping(label,words):return bool(WHOLE.search(label) and not ONLY_SHOWS.match(label.strip()) and not SPOKE_OF_ALL.search(words or ''))
+NAVIGATION_ALL=re.compile(r'(?i)^(?:back|return|go|open|show|view|see|browse|list|next|previous)\b.*\ball\b')
+def sweeping(label,words):
+    # Navigation labels such as “Back to all people” contain a broad word but
+    # do not apply an operation to every item. Keep the broad guard for phrases
+    # like “Everything off” and “Pause all boxes”.
+    return bool(WHOLE.search(label) and not NAVIGATION_ALL.match(label.strip())
+                and not ONLY_SHOWS.match(label.strip()) and not SPOKE_OF_ALL.search(words or ''))
+
 def closing(what):
     """Whether this shuts the window they are in. Nobody has to look to know they never asked for that."""
     return bool(SHUTS.match(what or '') or SHUT_MENU.match(what or '') or what=='Close the window')

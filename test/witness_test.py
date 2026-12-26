@@ -113,6 +113,9 @@ class BeforeItIsTooLate(unittest.TestCase):
         for label,words,want in (('Stop','get the radio going',True),('Stop','stop the radio',False),('Play next','put the talk on',True),('Play next','play the next one',False),('Accept all','make a card',True),
                                  ('Accept all','accept the cookies',False),('Turn off','make it louder',True),('Listen live','get the radio going',False),('Clear history settings','open settings',False),('Endive soup','add soup',False)):
             self.assertEqual(bool(foreground.ending(dict(click='e1'),{'e1':('Button',label)},words)),want,(label,words))
+        self.assertIsNone(foreground.ending(dict(click='e1'),{'e1':('Button','Back to all people')},'add a daughter'))
+        self.assertEqual(foreground.ending(dict(click='e1'),{'e1':('Button','Delete all')},'delete this one'),'Delete all')
+        self.assertEqual(foreground.ending(dict(click='e1'),{'e1':('Button','Pause all boxes')},'no veg on friday'),'Pause all boxes')
 class FirstLook(unittest.TestCase):
     def test_what_it_started_from_is_the_first_read_of_the_app(self):
         l=live.Live('','');l.record('open',dict(app='Notes'),True,LIST);self.assertEqual(l.before,LIST)
