@@ -1095,6 +1095,23 @@ impl Finder<'_> {
             if Instant::now() > end { break; }
             std::thread::sleep(Duration::from_millis(80));
         }
+        // A key such as Ctrl+S can open a native modal window in the same
+        // process. UI Automation exposes that dialog as a separate top-level
+        // window, while the original window still owns the app name the model
+        // supplied. Search only the foreground window in that same process so
+        // a late Save/Yes (or another dialog control) cannot be missed, and do
+        // not broaden this to unrelated applications.
+        let foreground = unsafe { GetForegroundWindow() };
+        let foreground_pid = pid_of(foreground);
+        if foreground_pid == self.window.pid && foreground != self.window.hwnd {
+            if let Some(dialog) = windows().into_iter().find(|candidate| candidate.pid == self.window.pid && candidate.hwnd == foreground) {
+                if let Ok(v) = self.uia.view(&dialog, "", 450) {
+                    if let Some(n) = named(&v.nodes, &want, setting) {
+                        return self.late(n, &v.text);
+                    }
+                }
+            }
+        }
         element(self.ids, target, setting).cloned().ok_or_else(missing)
     }
 

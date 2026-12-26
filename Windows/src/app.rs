@@ -1212,6 +1212,13 @@ impl App {
         if let Some(a) = self.st.access.take() {
             log(&format!("approval answered: allow={allow}"));
             self.send(Command::Answer { key: a.key, allow });
+            // The approval belongs to the app the task will use. The pill may
+            // still own the keyboard because the person clicked Allow on it.
+            // Return focus before the next tool call brings that app forward,
+            // so the finished task leaves the person's window usable.
+            if allow {
+                self.give_keys_back();
+            }
             self.st.status = if allow { "Continuing".into() } else { "Stopping".into() };
         }
         self.refresh();
