@@ -192,14 +192,17 @@ import Vision
             while Date().timeIntervalSince(from)<0.6 && !(a.inline && pill.isKeyWindow && pill.firstResponder is NSTextView) {pump(0.01)}
             let took=Date().timeIntervalSince(from)
             if a.inline && pill.isKeyWindow && pill.firstResponder is NSTextView {opened+=1;waits.append(took)} else {print("  (missed \(i): inline \(a.inline), key \(pill.isKeyWindow), \(type(of:pill.firstResponder)), shown \(a.pillVisible), events “\(arrived)”, app underneath got \(sink.clicks-under), over it \(cover(centre) ?? "nothing"))")}
-            NSEvent.removeMonitor(seen as Any)
             // The row's × sits below the header.
+            arrived=""
+            let beforeClose=sink.clicks
             click(NSPoint(x:right-24,y:roof-Pill.row-24.5));pump(0.3)
             if !a.inline && a.pillVisible && a.busy {closed+=1}
+            else {print("  (missed close \(i): inline \(a.inline), busy \(a.busy), shown \(a.pillVisible), events “\(arrived)”, app underneath got \(sink.clicks-beforeClose))")}
+            NSEvent.removeMonitor(seen as Any)
         }
         check(opened==tries,"click “Working…” to add something","\(opened)/\(tries)")
         waits.sort();if let slow=waits.last {let middle=waits[waits.count/2];print(String(format:"  ready to type %.0f ms after the click, %.0f at worst",middle*1000,slow*1000));check(middle<0.15,"and it opens at once")}
-        check(closed==tries,"its × closes the row and leaves the task alone","\(closed)/30")
+        check(closed==tries,"its × closes the row and leaves the task alone","\(closed)/\(tries)")
         key(11) // b
         check(sink.text.hasSuffix("b"),"the keyboard goes back while it works")
         click(centre);pump(0.3);key(37);key(31);key(53);pump(0.3)
