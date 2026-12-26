@@ -786,10 +786,7 @@ def run():
                     lane.doubtful.discard(aim);ends=desktop.seen.get(aim,('',''))[1] or 'That'
                 # Twice stopped and still wanting to: the person decides.
                 if ends and lane.misfit>1:confirm,ends=ends,None
-                # In speed mode, a reversible navigation or selection step does not need a
-                # second model to restate the target. Consequential actions still go through
-                # the independent reader, including deletes, sends, bookings and publishes.
-                if ends and (not SPEED_FIRST or confirm):
+                if ends:
                     wrong=misfits([step],lane.view)
                     if user_pending():return lane.put_back(native,args)
                     if wrong:
