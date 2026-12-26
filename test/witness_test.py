@@ -314,6 +314,19 @@ class SeveralAlikeTests(unittest.TestCase):
         seen={'e5':('Button','Take off the list'),'e6':('Button','Open')}
         self.assertEqual([foreground.ending(dict(click=e),seen,'take me off this list',self.VIEW) for e in ('e5','e6')],['Take off the list',None])
 
+class WrongTab(unittest.TestCase):
+    """The same seat, on another day's tab."""
+    VIEW='# window "Page"\ne1 TabGroup "Bookings by day"\ne2 RadioButton "Friday" is ticked *selected\ne3 RadioButton "Saturday" is not ticked\ne4 RadioButton "Past visits" is not ticked\ne5 Heading "Friday 1 January"\ne6 PopUpButton "Seat F7" = "Adult"\ne7 Button "Save"'
+    STEPS=[dict(set='e6',value='Child'),dict(click='e7')]
+    def test_the_tab_they_named_comes_first(self):
+        for said in ('change seat F7 to a child ticket on Saturday','seat F7 to child on saterday and save it'):self.assertEqual(witness.unopened(said,self.VIEW,self.STEPS),('Saturday','Friday'))
+    def test_nothing_is_held_up_when_it_is_opened_open_or_not_meant(self):
+        self.assertIsNone(witness.unopened('seat F7 on Saturday',self.VIEW,[dict(click='e3')]+self.STEPS))
+        self.assertIsNone(witness.unopened('seat F7 on Saturday',self.VIEW,self.STEPS,['Pressing “Saturday” in Page']))
+        self.assertIsNone(witness.unopened('seat F7 to child on friday, not the saturday one',self.VIEW,self.STEPS))
+        self.assertIsNone(witness.unopened('seat F7 to child',self.VIEW,self.STEPS))
+        self.assertIsNone(witness.unopened('once a week, not every day',self.VIEW.replace('TabGroup','Group'),self.STEPS))
+
 class Decided(unittest.TestCase):
     BEFORE='# window "Records"\ne1 Heading "Basket"\ne2 StaticText = "Vaccination certificate £2.00"\ne3 Button "Send request"'
     def box(self,*lines):return self.BEFORE+'\n'+'\n'.join(lines)

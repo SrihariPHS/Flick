@@ -8,7 +8,7 @@ request needs one, the question below is what needs improving.
 It also looks before a step that can't be taken back. Whoever writes the steps commits to the first of them before
 having thought about the rest, and afterwards is too late to notice that the wrong thing was deleted.
 """
-import json, re, time
+import difflib, json, re, time
 clock='' # set by the tests alone, for pages with a day of their own
 
 # Said last, or a model thinks for seconds about what it then writes in two lines.
@@ -336,6 +336,28 @@ def same_decision(said,then,label,now):
     new=' '.join(fresh);old=' '.join(before)+' '+said
     if set(FIGURES.findall(new))-set(FIGURES.findall(old)):return False
     return {w.casefold() for w in WIDER.findall(new)}<={w.casefold() for w in WIDER.findall(old)}
+
+def unopened(request,view,steps,ran=()):
+    """The tab they named, when another one is open and nothing planned or done opens it: "seat F7 on Saturday" with
+    Friday's seats in front, where the same seat is there too. As (theirs, open). Their spelling may be off."""
+    said=re.findall(r"[^\W_]+",request.casefold())
+    def named(label):
+        parts=re.findall(r"[^\W\d_]+",label.casefold())
+        return bool(parts) and len(''.join(parts))>3 and all(any(p==w or len(p)>4 and difflib.SequenceMatcher(None,p,w).ratio()>=.8 for w in said) for p in parts)
+    rows=[l for l in readable(view).splitlines() if l.strip()]
+    for at,row in enumerate(rows):
+        if not re.search(r'\bTabGroup\b',row):continue
+        tabs=[]
+        for later in rows[at+1:]:
+            tab=re.search(r'\bRadioButton(?:\[[^\]]*\])? "([^"]+)" is (not )?ticked',later)
+            if not tab:break
+            tabs.append((tab[1],not tab[2],re.search(r'\be\d+\b',later)))
+        front=next((n for n,on,_ in tabs if on),None)
+        theirs=[(n,i) for n,on,i in tabs if not on and named(n)]
+        if not front or named(front) or len(theirs)!=1:continue
+        name,number=theirs[0];touched=json.dumps([list(steps),list(ran)],ensure_ascii=False)
+        if name not in touched and not (number and re.search(r'\b'+number[0]+r'\b',touched)):return name,front
+    return None
 
 def beforehand(request,view,ran,planned,here='',app=''):
     data=dict(**(dict(app_they_are_in=app) if app else {}),**(dict(customs_here=here) if here else {}),now=(clock or time.strftime('%A %-d %B %Y, %H:%M')),person_asked=request[:3000],already_ran=[str(s)[:200] for s in ran][-20:],**({'measured_by_flick':more+' What they named may be in the part that has not been read, and then the nearest one here is not it.'} if (more:=goes_on(view,request)) else {}),steps_about_to_run=[f'{n}: '+re.sub('^pressed ','press ',re.sub(', and it held that value$','',str(s))) for n,s in enumerate(planned,1)],screen_now=trimmed('\n'.join(lines(beside(view)))))

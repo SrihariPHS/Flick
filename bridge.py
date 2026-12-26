@@ -781,6 +781,12 @@ def run():
                     lane.halt=f'{aim} has gone since the screen changed, so nothing was pressed. Choose from the fresh read';continue
                 twice=witness.sent_already(request.get('log',[]),step,live.state(lane.view),lane.gone) if native=='act' and lane.gone and 'twice' not in lane.nudged else ''
                 if twice:lane.nudged.add('twice');lane.halt=twice;continue
+                # They named a tab that isn't the open one. What is in front may look the same and be another day's or person's.
+                if native=='act' and args['app']==lane.app and 'tab' not in lane.nudged and (aim or 'set' in step):
+                    tab=witness.unopened(wanted_now(),lane.view,args['steps']+[s for k,s in lane.lines if k=='step'],request.get('log',[]))
+                    if tab and lane.writing:return lane.put_back(native,args)
+                    if tab:
+                        lane.nudged.add('tab');lane.halt=f'Nothing was pressed. They named “{tab[0]}”, and the open tab is “{tab[1]}”. If what they want is under {tab[0]}, open that tab first and find it there. If it really is on this one, give the same steps again';continue
                 ends=foreground.ending(step,desktop.seen,words,lane.view) if native=='act' and not confirm else None
                 if native=='act' and not confirm and not ends and isinstance(aim,str) and aim in lane.doubtful:
                     lane.doubtful.discard(aim);ends=desktop.seen.get(aim,('',''))[1] or 'That'
