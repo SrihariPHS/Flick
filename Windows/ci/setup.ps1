@@ -262,6 +262,23 @@ Mark
 Check (LogHas 'task finished: verified' 40) 'keyboard: Tab and Return pick an example'
 Kill-Notepad
 
+# A saved Claude choice must not start a different provider if Claude Code was removed.
+$isolated = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))
+'{"welcomed":true,"model":"claude-haiku"}' | Set-Content (Join-Path $isolated 'settings.json') -Encoding ascii
+$pathBefore = $env:PATH; $profileBefore = $env:USERPROFILE
+try {
+    $flick = Start-Flick @{
+        FLICK_TEST_HITS = '1'; FLICK_DATA = $isolated.FullName; FLICK_LOCAL = $local; FLICK_PORTABLE = '1'
+        PATH = "$env:WINDIR\System32"; USERPROFILE = $isolated.FullName; FLICK_CODEX = (Join-Path $isolated 'absent.exe')
+    }
+} finally { $env:PATH = $pathBefore; $env:USERPROFILE = $profileBefore }
+Check (Stage '^Trouble.*Claude' 5) 'a missing Claude installation is explained'
+Check ($null -ne (Hit 'settings' 'SetupCodex' 2)) 'switching to ChatGPT is a choice'
+Check ((LogLacks 'started codex') -and (LogLacks 'fetching the helper')) 'no other provider is started or downloaded'
+Check (Press 'settings' 'SetupAgent') 'Claude can be tried again'
+Check ((Stage '^Trouble.*Claude' 5) -and (LogLacks 'fetching the helper')) 'retry stays with Claude'
+Shot '13-missing-claude'
+
 # ------------------------------------------------------------------ taking it away
 Set-ItemProperty $runKey -Name Flick -Value $atSignIn
 $gone = Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSScriptRoot/../Install.ps1`"", '-Uninstall' -PassThru

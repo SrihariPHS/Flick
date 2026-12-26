@@ -41,7 +41,7 @@ pub struct Look<'a> {
     /// 0 as a stage comes in, 1 once it has.
     pub t: f32,
     pub shortcut: &'a str,
-    pub claude: bool,
+    pub alternative: Option<(Act, &'static str)>,
     pub hover: Option<Act>,
     pub pressed: Option<Act>,
     pub focus: Option<Act>,
@@ -302,10 +302,10 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         let area = r(150.0, 446.0, 200.0, 32.0);
         hot(hits, Act::SetupSkip, area, 16.0, "Not now, I’ll type");
         p.text("Not now, I’ll type", text_font(), 13.5, bold, area, th.blue, Align::Center);
-    } else if l.claude && !matches!(l.stage, Stage::Waiting) {
+    } else if let Some((act, label)) = l.alternative.filter(|_| !matches!(l.stage, Stage::Waiting)) {
         let area = r(150.0, 446.0, 200.0, 32.0);
-        hot(hits, Act::SetupClaude, area, 16.0, "Use Claude instead");
-        p.text("Use Claude instead", text_font(), 13.5, bold, area, th.blue, Align::Center);
+        hot(hits, act, area, 16.0, label);
+        p.text(label, text_font(), 13.5, bold, area, th.blue, Align::Center);
     } else {
         center("Flick asks before it sends, buys or deletes anything.", 462.0, 22.0, 13.0, med, muted);
     }

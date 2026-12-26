@@ -229,7 +229,9 @@ function Start-Flick([hashtable]$envs, [string[]]$extra = @()) {
     foreach ($k in $envs.Keys) { Set-Item -Path "Env:$k" -Value $envs[$k] }
     [In]::CloseStray() | Out-Null
     Strays 0
-    $p = Start-Process -FilePath $installed -ArgumentList $extra -PassThru
+    # Windows PowerShell 5.1 refuses an empty ArgumentList.
+    $p = if ($extra.Count) { Start-Process -FilePath $installed -ArgumentList $extra -PassThru }
+         else { Start-Process -FilePath $installed -PassThru }
     [In]::AppPid = $p.Id
     foreach ($k in $envs.Keys) { Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue }
     Start-Sleep -Seconds 3

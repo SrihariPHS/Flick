@@ -464,7 +464,6 @@ impl App {
         if self.settings.nook_allowed && self.settings.welcomed {
             self.nook.start(self.settings.nook_peer.clone());
         }
-        self.first_run.claude = crate::claude::find().is_some();
         if !self.settings.welcomed || self.agent.is_none() {
             self.st.setup = true;
             self.show_prefs();
@@ -563,11 +562,7 @@ impl App {
         self.generations += 1;
         self.generation = self.generations;
         self.engine = self.st.model.clone();
-        if self.st.model.starts_with("claude-") && std::env::var_os("FLICK_FAKE_AGENT").is_none() && crate::claude::find().is_none() {
-            // It was taken off this PC.
-            self.st.model.clear();
-            self.engine.clear();
-        }
+        self.first_run.claude = crate::claude::find().is_some();
         match crate::codex::start(self.generation,self.st.model.clone(), self.st.fast, self.st.effort) {
             Ok((tx, process)) => {
                 self.agent = Some(AgentLink { tx, _process: process });
@@ -575,7 +570,11 @@ impl App {
             }
             Err(e) => {
                 log(&format!("no assistant: {e}"));
-                self.first_get();
+                // A missing provider isn't consent to use another one. Nor will a
+                // second download help if the helper we just installed can't start.
+                if !self.st.model.starts_with("claude-") && !crate::helper::exe().is_file() {
+                    self.first_get();
+                }
             }
         }
     }
@@ -2333,7 +2332,11 @@ impl App {
         let stage = self.stage();
         let words = if self.st.setup { crate::setup::words(&stage) } else { ("Flick settings".into(), String::new()) };
         let first = if self.st.setup { Some(crate::setup::Look { stage: &stage, th: &self.theme, at: self.demo_at(), t: self.st.transition, shortcut: if self.fallback { "Open it any time from your desktop, or with Ctrl+Alt+F" } else { "Open it any time from your desktop, or with Ctrl+Alt+→" },
-            claude: self.first_run.claude, hover: self.prefs.hover, pressed: self.prefs.pressed, focus: self.prefs.focused() }) } else { None };
+            alternative: if self.st.model.starts_with("claude-") {
+                matches!(stage, crate::setup::Stage::Trouble(_)).then_some((Act::SetupCodex, "Use ChatGPT instead"))
+            } else {
+                self.first_run.claude.then_some((Act::SetupClaude, "Use Claude instead"))
+            }, hover: self.prefs.hover, pressed: self.prefs.pressed, focus: self.prefs.focused() }) } else { None };
         let paint = |p: &Painter, x: f32, y: f32, hits: &mut Vec<ui::Hit>| match &first {
             Some(l) => crate::setup::draw(p, l, x, y, hits),
             None => panel::draw(p, &look, x, y, hits),
@@ -2906,6 +2909,10 @@ impl App {
             Act::SetupSkip => self.skip_microphone(),
             Act::SetupClaude => {
                 self.st.model = "claude-sonnet".into();
+                self.save_engine();
+            }
+            Act::SetupCodex => {
+                self.st.model.clear();
                 self.save_engine();
             }
             Act::Try(i) => {
