@@ -3018,6 +3018,7 @@ impl App {
         if crate::claude::find().is_some() {
             items.push((197,"Model/Claude Sonnet".into(),st.model=="claude-sonnet",free));
             items.push((198,"Model/Claude Opus".into(),st.model=="claude-opus",free));
+            items.push((202,"Model/Claude Haiku · use with care".into(),st.model=="claude-haiku",free));
         }
         if !st.model.starts_with("claude-") && !st.model.is_empty() && !st.offered.iter().any(|m| m.id == st.model) {
             items.push((199, format!("Model/{}", settings::short_name(&st.model)), true, free));
@@ -3035,6 +3036,7 @@ impl App {
             100 => self.st.model.clear(),
             197 => self.st.model="claude-sonnet".into(),
             198 => self.st.model="claude-opus".into(),
+            202 => self.st.model="claude-haiku".into(),
             101..=196 => {
                 if let Some(m) = self.st.offered.get((id - 101) as usize) {
                     self.st.model = m.id.clone();

@@ -7,6 +7,11 @@ use crate::paths;
 pub const LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 pub const LEVEL_NAMES: [&str; 5] = ["Low", "Medium", "High", "Extra high", "Max"];
 
+/// An unknown choice must never silently run a different model.
+pub fn claude_model(id: &str) -> Option<&str> {
+    id.strip_prefix("claude-").filter(|name| matches!(*name, "sonnet" | "opus" | "haiku"))
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Settings {
@@ -147,6 +152,14 @@ pub fn offered() -> Vec<Model> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn claude_uses_only_the_selected_model() {
+        for name in ["sonnet", "opus", "haiku"] {
+            assert_eq!(claude_model(&format!("claude-{name}")), Some(name));
+        }
+        assert_eq!(claude_model("claude-unknown"), None);
+        assert_eq!(claude_model(""), None);
+    }
     #[test]
     fn short_names_match_the_mac() {
         assert_eq!(short_name("gpt-6.1-terra"), "6.1 Terra");

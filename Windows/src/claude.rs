@@ -48,11 +48,7 @@ fn write(child: &mut Option<Child>, content: Value) -> bool {
     .is_ok()
         && stdin.flush().is_ok()
 }
-fn spawn(exe: &std::path::Path, opts: &Value, params: &Value) -> std::io::Result<Child> {
-    let model = match opts["model"].as_str() {
-        Some("claude-opus") => "opus",
-        _ => "sonnet",
-    };
+fn spawn(exe: &std::path::Path, model: &str, opts: &Value, params: &Value) -> std::io::Result<Child> {
     let effort = match params["effort"].as_str() {
         Some("low") => "low",
         Some("medium") => "medium",
@@ -163,10 +159,12 @@ pub fn serve() {
                         serial += 1;
                         turn = format!("t{serial}");
                         if child.is_none() {
-                            let Ok(mut process) = spawn(&exe, &config, params) else {
-                                send(
-                                    json!({"id":id,"error":{"message":"Claude could not start. Check the native CLI."}}),
-                                );
+                            let Some(model) = config["model"].as_str().and_then(crate::settings::claude_model) else {
+                                send(json!({"id":id,"error":{"message":"Unsupported Claude model."}}));
+                                continue;
+                            };
+                            let Ok(mut process) = spawn(&exe, model, &config, params) else {
+                                send(json!({"id":id,"error":{"message":"Claude could not start. Check the native CLI."}}));
                                 continue;
                             };
                             let stdout = process.stdout.take().unwrap();
@@ -199,7 +197,8 @@ pub fn serve() {
                         let opts = json!({"model": config["model"], "baseInstructions": crate::prompts::JUDGE_BASE, "developerInstructions": ""});
                         let asked = json!({"effort": "low", "outputSchema": params["schema"]});
                         std::thread::spawn(move || {
-                            let mut one = spawn(&exe, &opts, &asked).ok();
+                            let mut one = opts["model"].as_str().and_then(crate::settings::claude_model)
+                                .and_then(|model| spawn(&exe, model, &opts, &asked).ok());
                             let out = one.as_mut().and_then(|c| c.stdout.take());
                             let mut answer = String::new();
                             if write(&mut one, text) {
