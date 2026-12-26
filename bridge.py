@@ -2,9 +2,9 @@ import re,sys,json,subprocess,os,threading,shutil,time
 if os.getpgrp()!=os.getpid():os.setpgrp()
 # Speed-first mode mirrors TerpPilot's direct loop. Routine completions use the
 # fresh action read instead of starting a second model turn. Risky or uncertain
-# actions retain the independent checker. Set FLICK_SPEED_FIRST=0 for the old
-# full-verification behavior, and FLICK_SETTLE_SECONDS to tune the short poll.
-SPEED_FIRST=os.environ.get('FLICK_SPEED_FIRST','0').lower() not in ('0','false','no','off')
+# actions retain the independent checker. On unless told otherwise, so that a test
+# measures what the app runs. Set FLICK_SPEED_FIRST=0 for the old full-verification behavior, and FLICK_SETTLE_SECONDS to tune the short poll.
+SPEED_FIRST=os.environ.get('FLICK_SPEED_FIRST','1').lower() not in ('0','false','no','off')
 try:SPEED_SETTLE=max(0.0,min(1.6,float(os.environ.get('FLICK_SETTLE_SECONDS','0.15'))))
 except ValueError:SPEED_SETTLE=.15
 screen=None
@@ -105,7 +105,7 @@ def works_too(claude):
 PATIENCE=float(os.environ.get('FLICK_PATIENCE') or 45) # seconds without a word from the AI service
 TRACE=os.environ.get('FLICK_TRACE') # a file for the exam to see what was asked and answered. Off unless a developer sets it
 def traced(kind,who,what):
-    with open(TRACE,'a') as f:print(json.dumps(dict(at=round(time.time(),2),kind=kind,who=who,what=what),ensure_ascii=False),file=f)
+    with open(TRACE,'a') as f:print(json.dumps(dict(at=round(time.time(),3),kind=kind,who=who,what=what),ensure_ascii=False),file=f)
 def dates():
     """How this person's Mac writes a date, so 3 December never becomes 12 March in a form."""
     import plistlib
@@ -689,7 +689,7 @@ def run():
             if follow is not None:
                 lane.lines.clear();lane.writing=False
                 text,follow=follow,None
-                request.pop('agreed',None) # new words, so whatever they agreed to before is asked again
+                request.pop('agreed',None);request.pop('decided',None) # new words, so whatever they agreed to before is asked again
                 if request.get('navigation'):return finish_navigation(text)
                 if lane.coach:
                     # Asking something half way through is not giving up on being shown.
@@ -791,6 +791,10 @@ def run():
                     if user_pending():return lane.put_back(native,args)
                     if wrong:
                         lane.misfit+=1;lane.halt=f'Nothing was pressed. “{ends}” is not what they asked for: {wrong[0][1]}. If what they want is already so, use already. If it can’t be had here, say so and take nothing else in its place. Otherwise put that right first, or find the control that does it';continue
+                # The page asking "are you sure?" about what they have just agreed to is no second decision.
+                last=request.pop('decided',None) if confirm else None
+                if last and confirm!=person.FILL and last[0]==args['app'] and witness.same_decision(last[1],last[2],confirm,live.state(lane.view)):
+                    request.setdefault('agreed',[]).append(agreement(args,confirm))
                 if confirm and confirm!=person.FILL and not agreed_before(args,confirm):
                     # Everything still to come belongs to the same decision, so wait until it is all written.
                     if lane.writing:return lane.put_back(native,args)
@@ -847,15 +851,15 @@ def run():
             # The action read is already fresh for ordinary work. Starting a
             # second model here doubled latency in the duel. Keep the extra
             # reader where a wrong result could have lasting consequences or
-            # where the lane itself says the action is uncertain.
-            check_claim=said and (not SPEED_FIRST or lane.risky or lane.uncertain_action)
+            # where the lane itself says the action is uncertain, or where there is only its word for it.
+            check_claim=said and (not SPEED_FIRST or lane.risky or lane.uncertain_action or lane.bare_word())
             found=second_reader(said) if check_claim else None
             if said and user_pending():
                 # New words came in during the check. They go first, and this is looked at again after them.
                 inbox.put(('kit',dict(again=lane)));return
             verdict,data=lane.heard(found,said) if found else lane.judge()
             if verdict=='finish':
-                if data['outcome']=='reply' and lane.acted and (not SPEED_FIRST or lane.risky or lane.uncertain_action):
+                if data['outcome']=='reply' and lane.acted and (not SPEED_FIRST or lane.risky or lane.uncertain_action or lane.bare_word()):
                     data=second_look(data['done'])
                 if lane.guide and not background and lane.app and data.get('outcome')=='answer':
                     found=desktop.rpc('flick/where',dict(app=lane.app,id=lane.guide)).get('text','').split()
@@ -1367,6 +1371,9 @@ def run():
                         native,args=pending_tool
                         access=None;pending_tool=None
                         if request.get("confirming"):lane.risky=True
+                        # Remembered for the very next step only.
+                        request.pop('decided',None)
+                        if native=='act' and result['success'] and request.get('confirming') not in (None,person.FILL):request['decided']=(args['app'],request['confirming'],live.state(lane.view))
                         before=len(lane.ran)
                         lane.record(native,args,result['success'],'\n'.join(i.get('text','') for i in result['contentItems']))
                         request.setdefault('log',[]).extend(lane.ran[before:])

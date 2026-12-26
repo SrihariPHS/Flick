@@ -314,4 +314,22 @@ class SeveralAlikeTests(unittest.TestCase):
         seen={'e5':('Button','Take off the list'),'e6':('Button','Open')}
         self.assertEqual([foreground.ending(dict(click=e),seen,'take me off this list',self.VIEW) for e in ('e5','e6')],['Take off the list',None])
 
+class Decided(unittest.TestCase):
+    BEFORE='# window "Records"\ne1 Heading "Basket"\ne2 StaticText = "Vaccination certificate £2.00"\ne3 Button "Send request"'
+    def box(self,*lines):return self.BEFORE+'\n'+'\n'.join(lines)
+    def test_the_pages_own_are_you_sure_is_the_same_decision(self):
+        now=self.box('e9 Group "Send this request?"','e10 StaticText = "It goes to the front desk."','e11 Button "Yes, send request"')
+        self.assertTrue(witness.same_decision('Send request',self.BEFORE,'Yes, send request',now))
+        self.assertTrue(witness.same_decision('Delete Fern',self.BEFORE,'Delete Fern',self.box('e9 Heading "Delete Fern?"','e11 Button "Delete Fern"')))
+        self.assertTrue(witness.same_decision('Delete Fern',self.BEFORE,'Yes',self.box('e9 Heading "Delete Fern?"','e11 Button "Yes"')))
+    def test_anything_new_is_asked_about(self):
+        sent=lambda *l:witness.same_decision('Send request',self.BEFORE,'Yes, send request',self.box(*l,'e11 Button "Yes, send request"'))
+        self.assertFalse(sent('e9 Group "Send this request?"','e10 StaticText = "£45.00 goes on your bill."'))
+        self.assertFalse(sent('e9 Group "Send this request?"','e10 StaticText = "All your other requests are sent too."'))
+        # No box came up, another action, or money.
+        self.assertFalse(sent())
+        self.assertFalse(witness.same_decision('Send request',self.BEFORE,'Delete request',self.box('e9 Group "Sure?"','e11 Button "Delete request"')))
+        self.assertFalse(witness.same_decision('Place order',self.BEFORE,'Yes, place order',self.box('e9 Group "Place this order?"','e11 Button "Yes, place order"')))
+        self.assertFalse(witness.same_decision('',self.BEFORE,'Yes',self.box('e9 Group "Sure?"')))
+
 if __name__=='__main__':unittest.main()

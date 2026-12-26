@@ -167,7 +167,7 @@ class Engine:
         """The reply to one call. FLICK_CU3_LOG names a file to note what was asked and answered."""
         began=time.time();out=self.ask(name,args,host,held,limit);path=os.environ.get('FLICK_CU3_LOG')
         if path:
-            with open(path,'a') as f:print(json.dumps(dict(ms=round((time.time()-began)*1000),asked=dict(name=name,arguments=args),answer=words(out[0])[:1500],failed=bool(out[0].get('isError')))),file=f)
+            with open(path,'a') as f:print(json.dumps(dict(at=round(began,3),ms=round((time.time()-began)*1000),asked=dict(name=name,arguments=args),answer=words(out[0])[:1500],failed=bool(out[0].get('isError')))),file=f)
         return out
     def ask(self,name,args,host,held,limit):
         """It ends early, between two steps, when the user speaks or time runs out."""

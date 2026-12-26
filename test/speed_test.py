@@ -24,6 +24,21 @@ class SpeedPath(unittest.TestCase):
         self.assertIn('Changed', delta)
         self.assertIn('Item 20', delta)
 
+    def test_a_redrawn_control_is_still_the_same_control(self):
+        plan = '# window "Shop"\ne7 Button "More copies"\ne8 PopUpButton "Pick up at" = "Any"\ne9 Button "Edit"\ne10 Button "Edit"'
+        now = '# window "Shop"\ne21 Button "More copies"\ne22 PopUpButton "Pick up at" = "Fernhill"\ne23 Button "Edit"'
+        self.assertEqual(live.renumbered('e7', plan, now), 'e21')
+        self.assertEqual(live.renumbered('e8', plan, now), 'e22')
+        # One of several alike is a guess, even when only one is left.
+        self.assertIsNone(live.renumbered('e9', plan, now))
+        # Two now, none now, another kind of control, or an ID nobody knows.
+        self.assertIsNone(live.renumbered('e7', plan, now + '\ne30 Button "More copies"'))
+        self.assertIsNone(live.renumbered('e7', plan, now.replace('More copies', 'Fewer copies')))
+        self.assertIsNone(live.renumbered('e7', plan, now.replace('Button "More', 'Link "More')))
+        self.assertIsNone(live.renumbered('e99', plan, now))
+        # Still there: nothing to do.
+        self.assertIsNone(live.renumbered('e7', plan, plan))
+
     def test_navigation_change_gets_a_full_read(self):
         before = '# window "Planner"\n' + '\n'.join(
             f'e{i} Button "Item {i}"' for i in range(400))
