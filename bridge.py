@@ -255,7 +255,7 @@ def run():
                  developerInstructions=rules,dynamicTools=(desktop.specs if desktop else [])+[kit_spec])
     # The live lane keeps one thread ready so a request never waits for setup.
     # Its thread has no tools to run, while the full lane's thread needs the tool host.
-    quick=dict(options,config=dict(options['config'],**{'features.code_mode_host':False}),dynamicTools=[],baseInstructions='You are Flick, a macOS assistant. '+OTHERS+'Follow the current user and preserve unrelated work.',developerInstructions=live.RULES+live.abilities())
+    quick=dict(options,config=dict(options['config'],**{'features.code_mode_host':False}),dynamicTools=[],baseInstructions='You are Flick, a macOS assistant. '+OTHERS+'Follow the current user and preserve unrelated work.',developerInstructions=(live.SPEED_RULES if SPEED_FIRST else live.RULES)+live.abilities())
     send('thread/start',options,2)
     thread=base=list(events(2))[-1]['thread']['id']
     import queue
