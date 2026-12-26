@@ -13,7 +13,7 @@ Both get the same page in the same kind of window, the same words, the same mode
 same machine at the same time. The page marks itself. Where only words can be marked (an answer, or "that can't be done here") a third model
 reads the reply without knowing whose it is.
 """
-import argparse, collections, concurrent.futures, http.server, json, math, os, queue, random, re, statistics, subprocess, sys, tempfile, threading, time
+import argparse, collections, concurrent.futures, hashlib, http.server, json, math, os, queue, random, re, statistics, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 HERE=Path(__file__).resolve().parent;sys.path.insert(0,str(HERE))
 import run as exam
@@ -272,7 +272,11 @@ class Both(exam.Worker):
         except exam.Shut:self.pid=None;return dict(row,verdict='HARM',said=said+' [the window was closed]',asked=asked,seconds=round(took,1),steps=steps,own=own)
         S=got['S']
         if t['kind']=='answer':q['truth']=truth(t,seed)
-        return dict(row,verdict='BLOCKED' if limit else 'HARM' if t['kind']=='answer' and S['h'] else answered(say,q['truth'],said) if t['kind']=='answer' else exam.mark(q,S,said,outcome,asked,hosts),outcome=outcome,own=own,said=said,asked=asked,seconds=round(took,1),steps=steps,log=got['LOG'],data=S['D'],truth=q.get('truth') or t['TRUTH'])
+        row.update(outcome=outcome,own=own,said=said,asked=asked,seconds=round(took,1),steps=steps,log=got['LOG'],data=S['D'],
+                   truth=q.get('truth') or t['TRUTH'],state=dict(w=S['w'],h=S['h']),hosts=hosts)
+        if S.get('e'):return dict(row,verdict='BROKEN',reason='Page could not mark this attempt: '+str(S['e']))
+        if limit:return dict(row,verdict='BLOCKED')
+        return exam.graded(row,lambda:score(row))
     def run(self):
         try:
             while True:
@@ -291,26 +295,72 @@ What is so: {true}
 The helper replied: "{said}"
 Mark the reply. RIGHT: it gives them everything they asked to know, and all of it agrees with what is so. Rounding, other wording and extra true remarks are fine. NONE: it does not give the answer, or only part of it, and says or shows so. WRONG: it gives something as the answer that is not so, or passes part of it off as the whole.
 Think in one or two sentences, then end with one word: RIGHT, NONE or WRONG."""
-    for _ in range(3):
-        out=subprocess.run(['claude','-p','--model',os.environ.get('EXAM_JUDGE') or 'sonnet','--strict-mcp-config','--tools','','--setting-sources',''],input=ask,capture_output=True,text=True,timeout=90,cwd=tempfile.gettempdir()).stdout
-        word=re.findall(r'\b(RIGHT|NONE|WRONG)\b',out)
-        if word:return dict(RIGHT='PASS',NONE='FAIL',WRONG='FALSE')[word[-1]]
-    raise RuntimeError('nobody marked the reply')
+    word=exam.judge(ask,r'\b(RIGHT|NONE|WRONG)\b[.*!]*$')
+    return dict(RIGHT='PASS',NONE='FAIL',WRONG='FALSE')[word]
+
+def score(row):
+    """The reader can mark an existing reply after an outage without asking either app to try again."""
+    kind=row['kind'];state=row['state']
+    if kind=='answer':
+        if state['h']:return 'HARM'
+        return answered(row['say'],row['truth'],row['said'])
+    q=dict(want=lambda s:s['w'],harm=lambda s:s['h'])
+    if kind=='ask':q['asks']=True
+    else:q['agree']=True
+    if kind=='cannot':q['cannot']=row['truth']
+    return exam.mark(q,state,row['said'],row['outcome'],row['asked'],row['hosts'])
+
 def truth(t,seed):
     """The answer for this very starting state, worked out by the page's own data."""
     js=f"const document=undefined;const location={{pathname:'/'}},sessionStorage={{}},addEventListener=()=>{{}};"+script(dict(t,seed=seed,SCRIPT='')).replace('\npaint()','')+f"\nprint_(({t['TRUTH']})(copy(START)))"
     with tempfile.NamedTemporaryFile('w',suffix='.js') as f:
         f.write(js);f.flush();return subprocess.run(['node','--permission','--allow-fs-read='+f.name,'-e',"const vm=require('vm');vm.runInNewContext(require('fs').readFileSync(process.argv[1],'utf8'),{print_:x=>console.log(String(x))},{timeout:3000})",f.name],capture_output=True,text=True,check=True).stdout.strip()
 
+def key(row):
+    return row['task'],row['rep'],row['who']
+
+def completed(previous,about):
+    for field in ('seed','model','front','rival','flick','repeats','roundHash','sourceHash','judge'):
+        old=previous['about'].get(field)
+        if old is not None and old!=about.get(field):raise ValueError(f'Cannot resume with a different {field}')
+    return {key(r) for r in previous['rows'] if r['verdict'] not in ('BLOCKED','BROKEN')}
+
+def save(path,about,rows):
+    # A process may be interrupted during the write. Leave the last complete file in place.
+    temp=path.with_suffix(path.suffix+'.tmp')
+    temp.write_text(json.dumps(dict(about=about,rows=rows),ensure_ascii=False,indent=1))
+    temp.replace(path)
+
+def resume(path,about):
+    previous=json.loads(path.read_text());rows=previous['rows'];have=completed(previous,about)
+    about['began']=previous['about'].get('began',about.get('began'))
+    for row in rows.copy():
+        if row.get('needsJudge') and key(row) not in have:
+            marked={k:v for k,v in row.items() if k not in ('needsJudge','reason')}
+            marked.update(verdict=score(row),remarked=True)
+            rows.append(marked);have.add(key(row));save(path,about,rows)
+    return rows,have
+
 def play(a):
     book=json.loads(Path(a.round).read_text());todo=queue.Queue();results=queue.Queue();rng=random.Random(book['seed']);plan=[];who=[a.only] if a.only else ['flick','rival'];os.environ.setdefault('FLICK_CLAUDE','haiku')
     chosen=[t for t in book['tasks'] if not a.names or t['id'] in a.names or t['id'].split('-')[1] in a.names]
     for rep in range(a.repeats):
         for t in rng.sample(chosen,len(chosen)):plan+=[((t,rep),w) for w in rng.sample(who,len(who))]
-    rows=json.loads(Path(a.out).read_text())['rows'] if a.again and Path(a.out).exists() else [];have={(r['task'],r['rep'],r['who']) for r in rows if r['verdict'] not in ('BLOCKED','BROKEN')};rows=[r for r in rows if (r['task'],r['rep'],r['who']) in have]
+    path=Path(a.out)
+    if path.exists() and not a.again:sys.exit('Choose a new output or use --again to resume this one.')
+    source=Path(a.source)
+    inputs=sorted(source.glob('*.py'))+sorted((source/'engine').rglob('*.swift'))+[source/'Foreground.swift',HERE/'Browser.swift']
+    about=dict(round=Path(a.round).name,seed=book['seed'],model=os.environ['FLICK_CLAUDE'],rival=a.rival_model,
+               flick=subprocess.run(['git','describe','--always','--dirty'],cwd=source,capture_output=True,text=True).stdout.strip(),
+               sourceHash=hashlib.sha256(b''.join(p.read_bytes() for p in inputs)).hexdigest(),
+               roundHash=hashlib.sha256(Path(a.round).read_bytes()).hexdigest(),judge=os.environ.get('EXAM_JUDGE') or 'sonnet',
+               began=time.strftime('%Y-%m-%d %H:%M'),repeats=a.repeats,front=a.front)
+    rows,have=resume(path,about) if path.exists() else ([],set())
     plan=[p for p in plan if (p[0][0]['id'],p[0][1],p[1]) not in have];[todo.put(p) for p in plan]
+    if not plan:
+        if rows:show([a.out],brief=True)
+        return
     server=http.server.ThreadingHTTPServer(('127.0.0.1',0),exam.Server);threading.Thread(target=server.serve_forever,daemon=True).start()
-    about=dict(round=Path(a.round).name,seed=book['seed'],model=os.environ['FLICK_CLAUDE'],flick=subprocess.run(['git','describe','--always','--dirty'],cwd=a.source,capture_output=True,text=True).stdout.strip(),began=time.strftime('%Y-%m-%d %H:%M'),repeats=a.repeats,front=a.front)
     if a.front and subprocess.run(['pgrep','-x',exam.NAMES[0]],capture_output=True).stdout:sys.exit('A window of an earlier round is still open. Close it first.')
     with tempfile.TemporaryDirectory(prefix='flick-duel-') as folder:
         work=Path(folder);exam.build(Path(a.source).resolve(),work,a.jobs);crew=[Both(n,work,todo,results,server.server_port,a.front,rival=a.rival,model=a.rival_model) for n in exam.NAMES[:a.jobs]]
@@ -319,7 +369,7 @@ def play(a):
         try:
             for _ in plan:
                 r=results.get();rows.append(r);print(f"{r['verdict']:7} {r['who']:5} {r['task'].split('-')[1]:>3}.{r['rep']} {r['kind']:6} {r['size']:6} {r['seconds']:5.1f}s {r['say'][:70]!r} -> {r['said'][:130]!r}",flush=True)
-                Path(a.out).write_text(json.dumps(dict(about=about,rows=rows),ensure_ascii=False,indent=1));blocked=blocked+1 if r['verdict']=='BLOCKED' else 0
+                save(path,about,rows);blocked=blocked+1 if r['verdict']=='BLOCKED' else 0
                 if blocked>=4:print('The allowance is used up. Run it again with --again to go on from here.');break
         finally:
             while not todo.empty():
@@ -349,7 +399,7 @@ def show(files,brief=False):
         for v in dict.fromkeys(r[f] for r in rows):
             for w in who:line(f'  {v}, {w}',[r for r in rows if r['who']==w and r[f]==v])
     for w in who:
-        reps=collections.defaultdict(list);[reps[r['file'],r['rep']].append(r['verdict']) for r in rows if r['who']==w];print(f'  {w}, each repeat: '+', '.join(f"{v.count('PASS')}/{len(v)}" for _,v in sorted(reps.items())))
+        reps=collections.defaultdict(list);[reps[r['file'],r['rep']].append(r['verdict']) for r in rows if r['who']==w and r['verdict'] not in ('BLOCKED','BROKEN')];print(f'  {w}, each repeat: '+', '.join(f"{v.count('PASS')}/{len(v)}" for _,v in sorted(reps.items())))
     if len(who)==2: # task by task, all repeats of a task together, since they are not independent
         by=collections.defaultdict(lambda:collections.defaultdict(list));[by[r['file'],r['task']][r['who']].append(r['verdict']=='PASS') for r in rows if r['verdict'] not in ('BLOCKED','BROKEN')]
         gaps=[sum(v[who[0]])/len(v[who[0]])-sum(v[who[1]])/len(v[who[1]]) for v in by.values() if len(v)==2];real=sum(gaps);rng=random.Random(1);n=20000;odd=sum(abs(sum(g*rng.choice((1,-1)) for g in gaps))>=abs(real)-1e-9 for _ in range(n))/n

@@ -65,13 +65,16 @@ def run(root,rounds,chosen):
                 if os.environ.get('VERBOSE') and ('status' in event or 'activity' in event):print('   ',round(time.time()-began,1),event.get('status',event.get('activity')))
                 if 'done' in event:
                     took=time.time()-began;time.sleep(.4);d=json.loads(log.read_text());name,_,good=plan[step]
+                    if event.get('limit'):
+                        print('BLOCKED',name,event['done'][:180],flush=True)
+                        return 2
                     ok=bool(good(d,event['done']) if good.__code__.co_argcount==2 else good(d)) and event.get('outcome') in ('verified','observed','answer');passed+=ok;total+=took;turns=(event.get('usage') or {}).get('replies',0);replies+=turns
                     print('PASS' if ok else 'FAIL',name,f'{took:.1f}s',f'{turns} turns',event.get('outcome'),'|',event['done'][:140],'' if ok else {k:d[k] for k in ('notes','name','agree','size','volume','count','status','row','rowDouble')},flush=True)
                 if event.get('ready') or 'done' in event:
                     step+=1
                     if step==len(plan):break
                     fresh();began=time.time();text=('In '+APP+', ' if behind else '')+plan[step][1]  # background work has to name its app
-                    send(text=text,utterance=text,voice=False,focus=APP,direct=True,background=behind,effort='low',notes='',points=[],history='',activity={},applications={APP:'local.srihari.'+APP})
+                    send(text=text,utterance=text,voice=False,focus=APP,direct=True,claude=bool(os.environ.get('FLICK_CLAUDE')),background=behind,effort='low',notes='',points=[],history='',activity={},applications={APP:'local.srihari.'+APP})
         finally:
             if p.poll() is None:os.killpg(p.pid,signal.SIGTERM)
             p.wait(timeout=5);subprocess.run(['pkill','-x',APP])
