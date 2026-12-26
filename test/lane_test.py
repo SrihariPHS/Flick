@@ -187,6 +187,10 @@ class Requests(unittest.TestCase):
         self.assertTrue(end['failed'] and end['limit']);self.assertIn('It comes back ',end['done']);self.assertIn('I saved this request',end['done']);self.assertNotIn('limit',end['done'])
         w=lambda left,used=100:dict(usedPercent=used,resetsAt=NOW+left);NOW=time.mktime((2026,12,25,0,25,0,0,0,-1))
         self.assertEqual([agent.comes_back(dict(primary=w(960),secondary=w(9e5,73)),NOW),agent.comes_back(dict(primary=w(960),secondary=w(2*86400+75000)),NOW),agent.comes_back(dict(primary=w(960,9)),NOW),agent.comes_back(None,NOW)],['at 12:41 am','on Sunday at 9:15 pm','',''])
+        self.assertEqual(agent.comes_back(dict(primary=w(960),rateLimitReachedType='workspace_member_credits_depleted'),NOW),'')
+        for fault in ("You've hit your 5-hour limit · resets 2:50pm (Australia/Sydney) · out of usage credits",'Workspace member credits depleted'):
+            end=self.ask('go through every page',[dict(error=fault)])
+            self.assertTrue(end['limit']);self.assertIn('I saved this request',end['done'])
         end=self.ask('go through every page',[dict(error='Something else broke.')])
         self.assertTrue(end['failed']);self.assertNotIn('limit',end);self.assertEqual(end['done'],'Something else broke.')
     SIGNED_IN={'claude':'import json,sys;print(json.dumps(dict(loggedIn=sys.argv[1:]==["auth","status"])))'}

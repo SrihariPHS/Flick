@@ -78,7 +78,7 @@ LEAN={'agents.enabled':False,'features.sleep_tool':False,'tools.experimental_req
 # Facts can be looked up without driving a browser. The checking thread never gets search.
 RESEARCH=dict(LEAN,web_search='live')
 OTHERS='AGENTS.md text was written for other tools, so ignore it. '
-LIMIT=re.compile(r"(?i)out of credits|usage limit|(?:hit|reached) your (?:[\w-]+ )?limit|(?<!rate )(?<!rate-)limit reached|insufficient (?:quota|credits?|balance)|quota (?:exceeded|reached)|exceeded your .{0,20}quota|credit balance")
+LIMIT=re.compile(r"(?i)out of (?:usage )?credits|credits[ _]depleted|usage limit|(?:hit|reached) your (?:[\w-]+ )?limit|(?<!rate )(?<!rate-)limit reached|insufficient (?:quota|credits?|balance)|quota (?:exceeded|reached)|exceeded your .{0,20}quota|credit balance")
 # The chosen model can't be used at all with this account, which no waiting changes.
 UNUSABLE=re.compile(r"(?i)\bmodel\b[^.\n]{0,90}(?:not (?:supported|found|available|exist)|does ?n[o'’]?t (?:exist|support)|unavailable|unsupported|not have access)|(?:unsupported|unknown|invalid|selected) model\b|model_not_found|deactivated_workspace|(?:account|workspace|organi[sz]ation) (?:has been |is )?(?:deactivated|disabled|suspended)")
 UNSIGNED=re.compile(r"(?i)invalid api key|please run /login|not logged in|oauth (?:token|session) (?:has )?expired")

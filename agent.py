@@ -553,6 +553,8 @@ def constrain_proposal(plan,result,request):
 def comes_back(limits,now):
     """When there is more to use, the way people say it: at 12:41 am, on Sunday at 9:16 pm. Empty when nobody knows."""
     import time
+    # A rolling window reset doesn't restore a workspace credit balance.
+    if (limits or {}).get('rateLimitReachedType')=='workspace_member_credits_depleted':return ''
     spent=[w['resetsAt'] for w in ((limits or {}).get('primary'),(limits or {}).get('secondary')) if isinstance(w,dict) and (w.get('usedPercent') or 0)>=100 and w.get('resetsAt')]
     if not spent or not now<max(spent)<now+40*86400:return ''
     then,today=time.localtime(max(spent)),time.localtime(now);days=(time.mktime(then[:3]+(12,0,0,0,0,-1))-time.mktime(today[:3]+(12,0,0,0,0,-1)))/86400

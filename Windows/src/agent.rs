@@ -334,7 +334,7 @@ pub struct Session<W: Write> {
 
 /// The allowance is used up, so trying again now cannot help.
 pub fn spent(error: &Value) -> bool {
-    Regex::new(r"(?i)out of credits|usage limit|(?:hit|reached) your (?:\w+ )?limit|limit reached|insufficient (?:quota|credits?|balance)|quota (?:exceeded|reached)|exceeded your .{0,20}quota|credit balance|usagelimit")
+    Regex::new(r"(?i)out of (?:usage )?credits|credits[ _]depleted|usage limit|(?:hit|reached) your (?:[\w-]+ )?limit|limit reached|insufficient (?:quota|credits?|balance)|quota (?:exceeded|reached)|exceeded your .{0,20}quota|credit balance|usagelimit")
         .unwrap()
         .is_match(&passing().replace_all(&format!("{} {}", error["message"].as_str().unwrap_or(""), error["codexErrorInfo"]), ""))
 }
@@ -356,6 +356,8 @@ pub fn passing() -> Regex {
 
 /// How long until there is more to use, the way people say it. Empty when nobody knows.
 fn comes_back(limits: &Value, now: i64) -> String {
+    // A rolling window reset doesn't restore a workspace credit balance.
+    if limits["rateLimitReachedType"] == "workspace_member_credits_depleted" { return String::new(); }
     let last = ["primary", "secondary"].iter().filter(|k| limits[**k]["usedPercent"].as_f64().unwrap_or(0.0) >= 100.0).filter_map(|k| limits[*k]["resetsAt"].as_i64()).max().unwrap_or(0);
     let left = last - now;
     if left <= 0 || left > 40 * 86400 { return String::new(); }
@@ -2036,9 +2038,10 @@ mod tests {
         assert!(kept.starts_with("The AI allowance on this account is used up for now. It comes back in about 3 hours. I saved this request"), "{kept}");
         let at = |p: i64, w: i64| comes_back(&json!({"primary": {"usedPercent": p, "resetsAt": 1000 + 960}, "secondary": {"usedPercent": w, "resetsAt": 1000 + 3 * 86400}}), 1000);
         assert_eq!((at(100, 73), at(100, 100), at(9, 9)), ("about 16 minutes".into(), "about 3 days".into(), String::new()));
+        assert!(comes_back(&json!({"rateLimitReachedType":"workspace_member_credits_depleted", "primary":{"usedPercent":100, "resetsAt":1960}}), 1000).is_empty());
         // A busy moment is not a spent allowance, and is waited out.
         for busy in ["Rate limit reached for gpt-6-luna, try again in 2s", "API Error: Rate limit reached", "429 Too Many Requests", "Overloaded"] { assert!(!spent(&json!({"message": busy})) && dropped(busy), "{busy}"); }
-        for gone in ["You've hit your usage limit.", "Claude usage limit reached", "429 insufficient credits"] { assert!(spent(&json!({"message": gone})), "{gone}"); }
+        for gone in ["You've hit your usage limit.", "Claude usage limit reached", "429 insufficient credits", "You've hit your 5-hour limit · resets 2:50pm (Australia/Sydney) · out of usage credits", "Workspace member credits depleted"] { assert!(spent(&json!({"message": gone})), "{gone}"); }
         for no in ["The model `gpt-6-luna` does not exist or you do not have access to it.", "The 'gpt-6-luna' model is not supported when using Codex with a ChatGPT account."] { assert!(unusable(&json!({"message": no})), "{no}"); }
         for other in ["Something else broke.", "The page does not exist", "You've hit your usage limit."] { assert!(!unusable(&json!({"message": other})), "{other}"); }
         // The session is free for the next try.
