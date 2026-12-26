@@ -229,6 +229,12 @@ class NothingLost(unittest.TestCase):
         self.assertEqual(witness.closed(view,'a car loan'),[]);self.assertNotIn('Loans',witness.goes_on(view,'a car loan'))
         for words in ('what is the weather like?','which card game is best?'):self.assertNotIn('Loans',witness.places(view,words))
         self.assertEqual(witness.places('e1 Button "Delete loans"\ne2 Button "Loans" (disabled)\ne3 Button "Loans" open','a car loan'),[])
+    def test_what_a_page_can_still_show_is_shown_before_they_are_asked(self):
+        view='e1 Toggle "Show owner" off\ne2 Toggle "Show prices" on\ne3 CheckBox "Show notifications" off\ne4 Switch "Wi-Fi" off\ne5 CheckBox "Show hidden notes" off (disabled)\ne6 Button "Bay 4"'
+        self.assertEqual(witness.hidden(view),['Show owner'])
+        l=lane(('ask','','Which bay is Priya’s?'),view=view,words='move Priya’s van to bay 6')
+        kind,told=l.judge();self.assertEqual(kind,'continue');self.assertIn('“Show owner” is off',told['note'])
+        self.assertNotIn('Show owner',str(lane(('ask','','Which bay is Priya’s?'),view=view.replace('"Show owner" off','"Show owner" on'),words='move Priya’s van to bay 6').judge()))
     def test_the_checker_is_told_to_answer_at_once(self):
         self.assertTrue(witness.question('a','b','c','d').endswith(witness.NOW));self.assertTrue(witness.beforehand('a','b',[],['pressed Button "Save"']).endswith(witness.NOW))
         # Asking for the thinking itself is refused by some models, and the check with it.

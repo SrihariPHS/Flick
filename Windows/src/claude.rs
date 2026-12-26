@@ -96,6 +96,48 @@ fn spawn(exe: &std::path::Path, model: &str, opts: &Value, params: &Value) -> st
         .creation_flags(CREATE_NO_WINDOW.0)
         .spawn()
 }
+/// Whoever reads the work over. Sonnet does it in a third of the time Haiku takes, and catches more. Once it has turned out
+/// that this person can't use it, the model they chose does.
+const CHECKER: &str = "sonnet";
+static NO_CHECKER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn model_for(opts: &Value) -> Option<String> {
+    let own = opts["model"].as_str().and_then(crate::settings::claude_model)?;
+    let checks = opts["baseInstructions"] == crate::prompts::JUDGE_BASE && !NO_CHECKER.load(std::sync::atomic::Ordering::Relaxed);
+    Some(if checks { CHECKER.into() } else { own.into() })
+}
+/// Checkers that are up and waiting, so a check starts at once and not after the seconds the CLI needs to start.
+static READY: std::sync::Mutex<Vec<(String, Child)>> = std::sync::Mutex::new(Vec::new());
+fn checker_key(model: &str, opts: &Value, asked: &Value) -> String {
+    format!("{model}|{}|{}|{}", opts["developerInstructions"], asked["effort"], asked["outputSchema"])
+}
+fn ready_ahead(exe: &std::path::Path, opts: &Value, asked: &Value) {
+    let Some(model) = model_for(opts) else { return };
+    let key = checker_key(&model, opts, asked);
+    let mut all = READY.lock().unwrap();
+    all.retain_mut(|(k, c)| (*k != key || matches!(c.try_wait(), Ok(None))) && k.starts_with(&format!("{model}|")) || { let _ = c.kill(); let _ = c.wait(); false });
+    if !all.iter().any(|(k, _)| *k == key) {
+        if let Ok(one) = spawn(exe, &model, opts, asked) { all.push((key, one)); }
+    }
+}
+/// One that is ready, or a new one. Another takes its place for the next check.
+fn checker(exe: &std::path::Path, opts: &Value, asked: &Value) -> Option<Child> {
+    let model = model_for(opts)?;
+    let key = checker_key(&model, opts, asked);
+    let kept = { let mut all = READY.lock().unwrap(); all.iter().position(|(k, _)| *k == key).map(|i| all.remove(i).1) };
+    let one = kept.and_then(|mut c| matches!(c.try_wait(), Ok(None)).then_some(c)).or_else(|| spawn(exe, &model, opts, asked).ok());
+    let (exe, opts, asked) = (exe.to_path_buf(), opts.clone(), asked.clone());
+    std::thread::spawn(move || ready_ahead(&exe, &opts, &asked));
+    one
+}
+/// Whether this refusal means the checker's model isn't to be had here and the person's own should try.
+fn try_own(opts: &Value) -> bool {
+    let own = opts["model"].as_str().and_then(crate::settings::claude_model);
+    own.is_some_and(|o| o != CHECKER) && !NO_CHECKER.swap(true, std::sync::atomic::Ordering::Relaxed)
+}
+fn before_opts(config: &Value) -> (Value, Value) {
+    (json!({"model": config["model"], "baseInstructions": crate::prompts::JUDGE_BASE, "developerInstructions": ""}),
+     json!({"effort": "low", "outputSchema": crate::prompts::before_schema()}))
+}
 pub fn serve() {
     let Some(exe) = find() else { return };
     let (tx, rx) = channel();
@@ -119,6 +161,8 @@ pub fn serve() {
     let mut worker: Option<(String, Value, u64, Option<Child>)> = None;
     let mut pending = None;
     let mut correction = String::new();
+    // What the judge was asked, so that another model can be asked the same.
+    let mut asked_judge: Option<(Value, Value)> = None;
     while let Ok(event) = rx.recv() {
         match event {
             Input::Quit => break,
@@ -157,13 +201,16 @@ pub fn serve() {
                             }
                         }
                         serial += 1;
-                        turn = format!("t{serial}");
+                        let again = params["again"] == true;
+                        if !again { turn = format!("t{serial}"); }
                         if child.is_none() {
-                            let Some(model) = config["model"].as_str().and_then(crate::settings::claude_model) else {
+                            let Some(model) = model_for(&config) else {
                                 send(json!({"id":id,"error":{"message":"Unsupported Claude model."}}));
                                 continue;
                             };
-                            let Ok(mut process) = spawn(&exe, model, &config, params) else {
+                            let judging = config["baseInstructions"] == crate::prompts::JUDGE_BASE;
+                            let started = if judging { checker(&exe, &config, params) } else { spawn(&exe, &model, &config, params).ok() };
+                            let Some(mut process) = started else {
                                 send(json!({"id":id,"error":{"message":"Claude could not start. Check the native CLI."}}));
                                 continue;
                             };
@@ -185,7 +232,13 @@ pub fn serve() {
                                 let _ = output.send(Input::Closed(current));
                             });
                         }
-                        send(json!({"id":id,"result":{"turn":{"id":turn}}}));
+                        if !again { send(json!({"id":id,"result":{"turn":{"id":turn}}})); }
+                        asked_judge = (config["baseInstructions"] == crate::prompts::JUDGE_BASE).then(|| (id.clone(), params.clone()));
+                        if asked_judge.is_none() {
+                            // By the time a step has to be looked at first, whoever looks is up.
+                            let (exe, (opts, asked)) = (exe.clone(), before_opts(&config));
+                            std::thread::spawn(move || ready_ahead(&exe, &opts, &asked));
+                        }
                         if !write(&mut child, params["input"][0]["text"].clone()) {
                             finish(&thread, &turn, "failed", "Claude stopped.");
                             turn.clear();
@@ -194,23 +247,27 @@ pub fn serve() {
                     // One question to somebody who took no part in the work, beside the conversation that is waiting for it.
                     Some("flick/judge") => {
                         let (exe, id, text) = (exe.clone(), id.clone(), params["text"].clone());
-                        let opts = json!({"model": config["model"], "baseInstructions": crate::prompts::JUDGE_BASE, "developerInstructions": ""});
-                        let asked = json!({"effort": "low", "outputSchema": params["schema"]});
+                        let (opts, mut asked) = before_opts(&config);
+                        asked["outputSchema"] = params["schema"].clone();
                         std::thread::spawn(move || {
-                            let mut one = opts["model"].as_str().and_then(crate::settings::claude_model)
-                                .and_then(|model| spawn(&exe, model, &opts, &asked).ok());
-                            let out = one.as_mut().and_then(|c| c.stdout.take());
                             let mut answer = String::new();
-                            if write(&mut one, text) {
-                                for line in out.into_iter().flat_map(|o| std::io::BufReader::new(o).lines().map_while(Result::ok)) {
-                                    let Ok(d) = serde_json::from_str::<Value>(&line) else { continue };
-                                    if d["type"] == "result" {
-                                        answer = d["result"].as_str().unwrap_or("").trim().trim_start_matches("```json").trim_matches('`').trim().to_string();
-                                        break;
+                            loop {
+                                let mut one = checker(&exe, &opts, &asked);
+                                let out = one.as_mut().and_then(|c| c.stdout.take());
+                                let mut refused = false;
+                                if write(&mut one, text.clone()) {
+                                    for line in out.into_iter().flat_map(|o| std::io::BufReader::new(o).lines().map_while(Result::ok)) {
+                                        let Ok(d) = serde_json::from_str::<Value>(&line) else { continue };
+                                        if d["type"] == "result" {
+                                            refused = d["is_error"] == true;
+                                            answer = d["result"].as_str().unwrap_or("").trim().trim_start_matches("```json").trim_matches('`').trim().to_string();
+                                            break;
+                                        }
                                     }
                                 }
+                                stop(&mut one);
+                                if !(refused && try_own(&opts)) { break; }
                             }
-                            stop(&mut one);
                             send(json!({"id": id, "result": {"answer": answer}}));
                         });
                     }
@@ -273,6 +330,15 @@ pub fn serve() {
                 if data["is_error"] == true {
                     // A busy moment is waited out and a spent allowance keeps the request, so say which it was.
                     let why = data["result"].as_str().unwrap_or("");
+                    if let Some((id, mut params)) = asked_judge.take().filter(|_| config["baseInstructions"] == crate::prompts::JUDGE_BASE && try_own(&config)) {
+                        stop(&mut child);
+                        serial += 1;
+                        generation = serial;
+                        // The same turn goes on, with somebody else answering it.
+                        params["again"] = json!(true);
+                        let _ = tx.send(Input::Host(json!({"id": id, "method": "turn/start", "params": params})));
+                        continue;
+                    }
                     let error = json!({"message": why});
                     let known = crate::agent::passing().is_match(why) || crate::agent::spent(&error)
                         || crate::agent::unusable(&error) || crate::agent::signed_out(&error);
@@ -352,4 +418,5 @@ pub fn serve() {
     }
     stop(&mut child);
     if let Some((_, _, _, mut previous)) = worker { stop(&mut previous); }
+    for (_, mut one) in std::mem::take(&mut *READY.lock().unwrap()) { let _ = one.kill(); let _ = one.wait(); }
 }

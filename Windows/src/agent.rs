@@ -825,7 +825,7 @@ impl<W: Write> Session<W> {
             "screen_now": crate::text::clip(&safety::beside(&job.seen.view), 12000),
             "measured_by_flick": safety::goes_on(&job.seen.view).map(|m| m + " What they named may be in the part that has not been read."),
             "any_action_ran": job.mutated, "assistant_stopped": job.judging.as_ref().is_some_and(|j| !matches!(j.1, "reported" | "verified")), "controls_pressed": job.pressed, "assistant_claim": job.judging.as_ref().map(|j| j.0.reply.clone())});
-        self.start_turn(format!("{}\n{}", prompts::JUDGE, data), prompts::check_schema(), "judge");
+        self.start_turn(format!("{}\n{}{}", prompts::JUDGE, data, prompts::NOW), prompts::check_schema(), "judge");
     }
 
     fn start_turn(&mut self, text: String, schema: Value, purpose: &'static str) {
@@ -1010,7 +1010,7 @@ impl<W: Write> Session<W> {
         let Some((job, vet)) = self.job.as_ref().and_then(|j| j.vet.as_ref().map(|v| (j, v))) else { return String::new() };
         format!("{}\nData:\n{}", prompts::BEFORE, json!({"customs_here": prompts::customs(), "person_asked": job.request.text, "already_pressed": job.pressed, "step_about_to_run": vet.what,
             "measured_by_flick": safety::goes_on(&job.seen.view).map(|m| m + " What they named may be in the part that has not been read, and then the nearest one here is not it."),
-            "steps_as_written": vet.args["steps"], "screen_now": crate::text::clip(&safety::beside(&job.seen.view), 16000)}))
+            "steps_as_written": vet.args["steps"], "screen_now": crate::text::clip(&safety::beside(&job.seen.view), 16000)})) + prompts::NOW
     }
     fn vet_on(&mut self, thread: String) {
         let text = self.vet_text();
@@ -1191,7 +1191,7 @@ impl<W: Write> Session<W> {
             // Nobody has to look at the screen to know that they never asked for this.
             if ends(&first, &job.seen, &words).as_deref() == Some("Close the window") {
                 job.misfits += 1;
-                self.tool_text(&rpc, false, "Not pressed. It shuts the window they are in, and they never asked for that. Leave it open.");
+                self.tool_text(&rpc, false, "Not pressed. It shuts the window they are in, and they never asked for that. Leave it open. If a box or an offer is in the way, use a button inside it, such as its own Not now, No thanks, Skip or ×: that only sends it away.");
                 return;
             }
             let place = first["click"].as_str().or(first["set"].as_str()).map(|id| safety::place(&job.seen.view, id)).filter(|p| !p.is_empty()).map(|p| format!(" “{p}”")).unwrap_or_default();

@@ -279,8 +279,17 @@ pub fn close_running() {
 /// Stops every process whose program is inside `dir`, apart from this one: Beta 3 ran a
 /// launcher and a Python runtime from there, and neither has Flick's window to ask.
 fn stop_programs_in(dir: &Path) {
+    stop_programs(|path| path.starts_with(&format!("{}\\", dir.display().to_string().to_lowercase())), 0)
+}
+/// Flick's connection to an AI is a second Flick.exe without a window. It goes by itself once the first has, but a moment
+/// later, and until then it holds on to the program that is being replaced.
+fn helpers_gone() {
+    let exe = installed_exe().display().to_string().to_lowercase();
+    stop_programs(|path| path == exe, 3000)
+}
+/// `patience` is how long, in milliseconds, one may take to end by itself.
+fn stop_programs(ours: impl Fn(&str) -> bool, patience: u32) {
     use windows::Win32::System::ProcessStatus::EnumProcesses;
-    let root = dir.display().to_string().to_lowercase();
     let mut pids = vec![0u32; 4096];
     let mut got = 0u32;
     unsafe {
@@ -296,7 +305,7 @@ fn stop_programs_in(dir: &Path) {
             let mut n = buf.len() as u32;
             if QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut n).is_ok() {
                 let path = String::from_utf16_lossy(&buf[..n as usize]).to_lowercase();
-                if path.starts_with(&format!("{root}\\")) {
+                if ours(&path) && WaitForSingleObject(p, patience) != WAIT_OBJECT_0 {
                     log(&format!("stopping an earlier Flick process: {pid}"));
                     let _ = TerminateProcess(p, 0);
                     let _ = WaitForSingleObject(p, 3000);
@@ -356,6 +365,7 @@ pub fn install(quiet: bool, nook: bool) -> i32 {
         }
     }
     close_running();
+    helpers_gone();
     let dir = install_dir();
     if beta3 {
         stop_programs_in(&dir);
@@ -451,6 +461,7 @@ pub fn uninstall(quiet: bool) -> i32 {
         wipe = check;
     }
     close_running();
+    helpers_gone();
     unregister();
     // Coming back puts it on the desktop again, as the first time did.
     let mut settings = crate::settings::Settings::load();

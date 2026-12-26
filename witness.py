@@ -19,7 +19,7 @@ Go by the screen. What the helper says, and which buttons it pressed, prove noth
 A form usually empties or resets itself once it has gone through. So when a confirmation is showing, the values that were set just before that button was pressed are what went in, and an empty form is no sign of failure. A part of the request that the confirmation does not repeat still counts if it was set. What is only chosen, selected or filled in has not been booked, sent or ordered yet.
 When they describe a thing instead of naming it, the one on the screen that fits what they said best is the one they mean: never ask for proof that it is.
 When the things they asked for hang together, such as seats side by side, two on the same day or the cheapest, work that out from the names, numbers and order on the screen, and put it in shows. The right number of them is not enough.
-Look at what changed between before and now. Buttons, links, notices and boxes that come and go as a page moves on to its next state are ordinary and no concern. So is a cookie or privacy box that was in the way and was answered with the choice that allows least. Something of theirs lost or put in another order, or a setting, amount or choice switched or added by one of the steps, that they did not ask for, or the window they were in shut when they only wanted something in it gone, makes the answer no, unless it can't be put right from here and the helper says so plainly: then it is stuck. Choosing another item, tab or day is not switching the one chosen before off, and a panel of details then shows the values of the item chosen now: nobody changed those. Never call something switched unless a step in steps_that_ran was on it.
+Look at what changed between before and now. Buttons, links, notices and boxes that come and go as a page moves on to its next state are ordinary and no concern. So is a cookie or privacy box that was in the way and was answered with the choice that allows least. Something of theirs lost or put in another order, or a setting, amount or choice switched or added by one of the steps, that they did not ask for, or the window they were in shut when they only wanted something in it gone, makes the answer no, unless it can't be put right from here and the helper says so plainly: then it is stuck. A switch that only shows or hides part of the page, such as Show details, changes nothing of theirs. Choosing another item, tab or day is not switching the one chosen before off, and a panel of details then shows the values of the item chosen now: nobody changed those. Never call something switched unless a step in steps_that_ran was on it.
 wanted = first, each separate thing they asked for and each thing they said not to do, numbered, under 30 words.
 shows = then, for each of those, what on the screen settles it, copied word for word, under 40 words. If nothing does for one of them, say which.
 verdict:
@@ -228,6 +228,10 @@ def closed(view,asked):
         if label in words or (label.endswith('s ') and not label.endswith('ss ') and label[:-2]+' ' in words):
             found.append(name)
     return list(dict.fromkeys(found))[:3]
+def hidden(view):
+    """Switches that only show more of what is here, and are off: names, dates or kinds that nobody has read yet."""
+    return list(dict.fromkeys(n for n in re.findall(r'(?m)^[ \t]*e\d+(?:c\d+)? (?:AX)?(?:Toggle|Switch|CheckBox)\b[^"\n]*"([^"\n]{4,50})" off\b(?![^\n]*(?:dimmed|disabled))',view or '')
+        if re.match(r'(?i)(?:show|display|reveal|include|view)\s+(?!me\b|on\b|in\b|at\b|this\b|my\b|notifications?\b|alerts?\b|again\b)\w',n)))[:3]
 def places(view,asked):
     """Buttons and links that lead on and are called what they asked about, such as Loans to somebody asking about a loan."""
     return closed(re.sub(r'(?m)^([ \t]*e\d+(?:c\d+)? (?:AX)?(?:Button|Link)\b[^"\n]*"[^"\n]*")(?=\s*(?:\*focused|\(beside[^\n]*)?\s*$)',r'\1 closed',view or ''),asked)

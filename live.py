@@ -735,6 +735,9 @@ class Live:
         """A question answered without opening the very thing on this page that is called what they asked about."""
         there=witness.places(state(self.view),self.asked_for) if self.question else []
         return 'This page has '+' and '.join(f'“{n}”' for n in there)+', which they named and which was not opened. What they ask about is most likely in there. Never make up a rate, a price or a date that it may give.' if there else ''
+    def unshown(self):
+        off=witness.hidden(state(self.view))
+        return 'This page can show more than it does: '+' and '.join(f'“{n}” is off' for n in off)+'. Set it to true and read again before asking them or giving up: that changes nothing of theirs.' if off else ''
     def goes_on(self,view):
         """Said beside a read, so that what looks nearest is not taken for what they named."""
         more=witness.goes_on(state(view),self.asked_for)
@@ -1317,7 +1320,7 @@ class Live:
                 and 'elsewhere' not in self.nudged and LOST.search(value[0] if isinstance(value,tuple) else value) and not DECLINED.search(str(value))):
             self.nudged.add('elsewhere')
             return 'continue',self.report('That it is not on this screen does not settle it. Look where it would be before saying so: files.find and papers.read for anything that is theirs or was downloaded, this app’s other windows, tabs and menus, or a web search for public facts. Go to the likeliest now. If it could be nowhere, say so again.')
-        if (kind in ('say','ask','done') and value and not self.acted and not self.teaching and not self.marked and not self.used and 'rest' not in self.nudged and 'more' not in self.nudged and (more:=self.goes_on(self.view) or self.places())
+        if (kind in ('say','ask','done') and value and not self.acted and not self.teaching and not self.marked and not self.used and 'rest' not in self.nudged and 'more' not in self.nudged and (more:=self.goes_on(self.view) or self.places() or self.unshown())
                 and not DECLINED.search(str(value)) and (not self.question or LOST.search(str(value)) or NEGATIVE.search(str(value)) or witness.closed(state(self.view),self.asked_for) or witness.places(state(self.view),self.asked_for))):
             self.nudged.add('more')
             return 'continue',self.report('Nothing has been done yet, and not all of it was read. '+more+' Do that now. If this has nothing to do with a list, say the same again.')
