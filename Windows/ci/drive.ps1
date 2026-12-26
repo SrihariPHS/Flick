@@ -87,28 +87,26 @@ Shot '01b-after-setup'
 
 # ------------------------------------------------------------------ only you dismiss it
 # A desktop icon doesn't necessarily take the keyboard. Click a real field in a second app.
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-$other = Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$PSScriptRoot/form.ps1`"", '-Log', "`"$Out/focus.json`"" -PassThru
+$position = Join-Path $Out 'focus.json'
+$other = Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', (Join-Path $PSScriptRoot 'form.ps1'), '-Position', $position -PassThru
 try {
-    $edit = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
     $field = $null
-    for ($i = 0; $i -lt 75 -and -not $field; $i++) {
-        Start-Sleep -Milliseconds 200
-        $hwnd = [In]::Window('Flick Form')
-        if ($hwnd -ne [IntPtr]::Zero) {
-            $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
-            $field = $root.FindFirst('Descendants', $edit)
+    $end = (Get-Date).AddSeconds(60)
+    while (-not $field -and (Get-Date) -lt $end) {
+        if ($other.HasExited) { throw "The form exited with code $($other.ExitCode)" }
+        if (Test-Path $position) {
+            try { $field = Get-Content $position -Raw | ConvertFrom-Json } catch {}
         }
+        if (-not $field) { Start-Sleep -Milliseconds 200 }
     }
-    if (-not $field) { throw 'The other app did not show its text field' }
+    if (-not $field -or -not [In]::Shown('Flick Form')) { throw 'The other app did not show its text field' }
     Check (Focus-Composer) 'the pill takes the keyboard from the form'
     [In]::Type('half a thought')
-    $box = $field.Current.BoundingRectangle
-    [In]::Click(($box.X + $box.Width/2), ($box.Y + $box.Height/2))
+    [In]::Click($field.x, $field.y)
     Start-Sleep -Seconds 6
     $s = Pill
     Check ($s.visible -and $s.draft -eq 'half a thought') 'looking elsewhere leaves the pill and the draft'
-    Check ([In]::Front() -eq 'Flick Form' -and $field.Current.HasKeyboardFocus) 'the other app has the keyboard'
+    Check ([In]::Front() -eq 'Flick Form' -and [In]::FocusedWindow() -eq $field.handle) 'the other app has the keyboard'
     $hit = Hit 'pill' 'Field'
     [In]::Click($hit.x, $hit.y)
     Start-Sleep -Milliseconds 400

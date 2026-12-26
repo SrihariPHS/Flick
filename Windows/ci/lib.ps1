@@ -100,14 +100,14 @@ public static class In {
     public static void Move(int x, int y) { SetCursorPos(x, y); }
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags);
     public static void Shift(string title, int dx, int dy) { RECT r; var h = FindWindow(null, title); if (GetWindowRect(h, out r)) SetWindowPos(h, IntPtr.Zero, r.L + dx, r.T + dy, 0, 0, 0x15); }
-    public static IntPtr Window(string title) { return FindWindow(null, title); }
-    public static bool Shown(string title) { return Window(title) != IntPtr.Zero; }
+    public static bool Shown(string title) { return FindWindow(null, title) != IntPtr.Zero; }
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
     public static bool Apart(string a, string b, int edge) { RECT p, q; if (!GetWindowRect(FindWindow(null, a), out p) || !GetWindowRect(FindWindow(null, b), out q)) return false; return p.R - edge <= q.L + edge || q.R - edge <= p.L + edge || p.B - edge <= q.T + edge || q.B - edge <= p.T + edge; }
     [StructLayout(LayoutKind.Sequential)] struct GUI { public int cb; public uint flags; public IntPtr active, focus, capture, menu, move, caret; public int l, t, r, b; }
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint t, ref GUI g);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+    public static long FocusedWindow() { var g = new GUI(); g.cb = Marshal.SizeOf(g); return GetGUIThreadInfo(0, ref g) ? g.focus.ToInt64() : 0; }
     // The kind of control that has the keyboard.
     public static string Focus() { var g = new GUI(); g.cb = Marshal.SizeOf(g); GetGUIThreadInfo(0, ref g); var s = new System.Text.StringBuilder(64); GetClassName(g.focus, s, 64); return s.ToString(); }
     public static string Front() { var s = new System.Text.StringBuilder(256); GetWindowText(GetForegroundWindow(), s, 256); return s.ToString(); }
