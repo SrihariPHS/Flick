@@ -408,6 +408,9 @@ class Agent:ObservableObject {
         p.environment?["FLICK_APP"]=Agent.app;p.environment?["FLICK_PILL"]=pillID
         // Nothing is written beside the signed programs.
         p.environment?["PYTHONDONTWRITEBYTECODE"]="1"
+        // The app uses the direct, speed-first lane. Set FLICK_SPEED_FIRST=0
+        // when diagnosing a result that needs the older independent check.
+        p.environment?["FLICK_SPEED_FIRST"]="1"
         p.environment?["CODEX_HOME"]=ProcessInfo.processInfo.environment["CODEX_HOME"]
         if let codex=Codex.find(),codex.arguments.isEmpty {p.environment?["FLICK_CODEX"]=codex.path}
         if claude {p.environment?["FLICK_CLAUDE"]=claudeModel;p.environment?["FLICK_EFFORT"]=levels[Int(effort)]}

@@ -1,5 +1,12 @@
 import re,sys,json,subprocess,os,threading,shutil,time
 if os.getpgrp()!=os.getpid():os.setpgrp()
+# Speed-first mode mirrors TerpPilot's direct loop. Routine completions use the
+# fresh action read instead of starting a second model turn. Risky or uncertain
+# actions retain the independent checker. Set FLICK_SPEED_FIRST=0 for the old
+# full-verification behavior, and FLICK_SETTLE_SECONDS to tune the short poll.
+SPEED_FIRST=os.environ.get('FLICK_SPEED_FIRST','0').lower() not in ('0','false','no','off')
+try:SPEED_SETTLE=max(0.0,min(1.6,float(os.environ.get('FLICK_SETTLE_SECONDS','0.25'))))
+except ValueError:SPEED_SETTLE=.25
 screen=None
 _out=threading.Lock()
 def emit(**kw):
@@ -823,23 +830,30 @@ def run():
             if lane.guides and not lane.halt and lane.app and not background:return guide_on()
             if request.get('navigation'):
                 return finish_navigation()
-            deadline=time.monotonic()+1.6
+            deadline=time.monotonic()+(SPEED_SETTLE if SPEED_FIRST else 1.6)
             while not lane.settled() and time.monotonic()<deadline and inbox.empty():
                 # A page or window can take a moment to show the predicted result.
-                time.sleep(.15);lane.view=live_read(lane.app) or lane.view
+                time.sleep(.10 if SPEED_FIRST else .15);lane.view=live_read(lane.app) or lane.view
             if not lane.halt and lane.last==dict(app=lane.app) and not lane.risky:
                 tabs=live.tab_answer(words,lane.app,lane.view)
                 if tabs:
                     lane=None;active=None
                     return finish(dict(outcome='answer',done=tabs))
             if lane.tongue:data,_=lane.in_their_words({});lane=None;active=None;finish(data);return
-            said=lane.claim();found=second_reader(said) if said else None
+            said=lane.claim()
+            # The action read is already fresh for ordinary work. Starting a
+            # second model here doubled latency in the duel. Keep the extra
+            # reader where a wrong result could have lasting consequences or
+            # where the lane itself says the action is uncertain.
+            check_claim=said and (not SPEED_FIRST or lane.risky or lane.uncertain_action)
+            found=second_reader(said) if check_claim else None
             if said and user_pending():
                 # New words came in during the check. They go first, and this is looked at again after them.
                 inbox.put(('kit',dict(again=lane)));return
             verdict,data=lane.heard(found,said) if found else lane.judge()
             if verdict=='finish':
-                if data['outcome']=='reply' and lane.acted:data=second_look(data['done'])
+                if data['outcome']=='reply' and lane.acted and (not SPEED_FIRST or lane.risky or lane.uncertain_action):
+                    data=second_look(data['done'])
                 if lane.guide and not background and lane.app and data.get('outcome')=='answer':
                     found=desktop.rpc('flick/where',dict(app=lane.app,id=lane.guide)).get('text','').split()
                     if len(found)==4 and all(re.fullmatch(r'-?\d+',v) for v in found):
