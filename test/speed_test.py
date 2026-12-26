@@ -9,7 +9,9 @@ import live
 class SpeedPath(unittest.TestCase):
     def test_compact_prompts_keep_the_command_contract(self):
         self.assertLess(len(live.SPEED_RULES), len(live.RULES) * .6)
-        for phrase in ('Reply with JSON commands only', 'Deleting, sending, paying', 'Never repeat'):
+        for phrase in ('Reply with JSON commands only', 'Deleting, sending, paying', 'Never repeat',
+                       'use set with true or false', 'PopUpButton use set with the exact option',
+                       'After a scene or window change'):
             self.assertIn(phrase, live.SPEED_RULES)
         self.assertNotIn('Web search is the only function you have.', live.SPEED_OFFLINE_RULES)
 
