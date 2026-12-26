@@ -526,7 +526,7 @@ impl<W: Write> Session<W> {
             o["dynamicTools"] = json!([]);
         } else {
             o["baseInstructions"] = json!(prompts::BASE);
-            o["developerInstructions"] = json!(if self.is_claude() { format!("{} {} {} {} {}", prompts::RULES, prompts::SENSE, prompts::NOTES, prompts::MEND, prompts::CONTRACT) } else { format!("{} {} {} {} {} {}", prompts::RULES, prompts::SENSE, prompts::NOTES, prompts::MEND, prompts::SEARCH, prompts::CONTRACT) });
+            o["developerInstructions"] = json!(if self.is_claude() { format!("{} {} {} {} {} {}", prompts::HOW, prompts::RULES, prompts::SENSE, prompts::NOTES, prompts::MEND, prompts::CONTRACT) } else { format!("{} {} {} {} {} {} {}", prompts::HOW, prompts::RULES, prompts::SENSE, prompts::NOTES, prompts::MEND, prompts::SEARCH, prompts::CONTRACT) });
             o["dynamicTools"] = prompts::tools();
         }
         if !self.theirs.is_empty() || !self.minimal {
