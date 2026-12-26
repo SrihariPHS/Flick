@@ -1,4 +1,4 @@
-cu-core 3.2 (`mac/`), from github.com/SrihariPHS/cu-core, branch `main`, commit 8c3b469.
+cu-core 3.2.1 (`mac/`), from github.com/SrihariPHS/cu-core, branch `main`, commit 6a47196.
 
 Added for Flick:
 
