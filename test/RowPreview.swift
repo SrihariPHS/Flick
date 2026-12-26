@@ -110,7 +110,7 @@ import AppKit
     nonisolated(unsafe) static var cuts=0
     /// Whether anything is drawn against the window's own edge, where it would be cut off with a straight line.
     @MainActor static func cut()->String? {
-        guard let rep=picture(),let data=rep.bitmapData else{return nil}
+        guard let rep=picture(),let data=rep.bitmapData else{return "the row could not be captured"}
         let w=rep.pixelsWide,h=rep.pixelsHigh,row=rep.bytesPerRow,n=rep.samplesPerPixel
         func seen(_ x:Int)->Int {(0..<h).reduce(0){$0+(data[$1*row+x*n+3]>12 ? 1:0)}}
         for x in [0,1,w-2,w-1] {let c=seen(x);if c>3 {if let to=ProcessInfo.processInfo.environment["FLICK_CUT"] {cuts+=1;try? rep.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:to+"/cut-\(cuts).png"))};return "x \(x) of \(w), \(c) high, \(controller.flock.all.count) in the row, room \(Int(controller.pill.extra))"}}
@@ -170,6 +170,20 @@ import AppKit
                     if let c=cut() {bad.append("closing during a fold at \(delay): \(c)")}
                 } while Date()<end
                 if pill.extra != 0 || flock.several {bad.append("after a fold at \(delay): \(flock.all.count) in the row, room \(pill.extra)")}
+            }
+            // A new call can take a closing call's place while the first is still
+            // on its way out. Reuse the same width, and change the words too.
+            for gap in [0.016,0.05,0.12] {
+                controller.a.conversation=true;controller.addFlick();pump(0.79)
+                controller.closeFlick(flock.all[0]);pump(gap)
+                controller.a.question="Is it ready?";controller.addFlick()
+                let end=Date()+0.8
+                repeat {
+                    pump(0.016)
+                    if let c=cut() {bad.append("replacing a call at \(gap): \(c)")}
+                } while Date()<end
+                controller.closeFlick(flock.all[0]);pump(1.1)
+                if pill.extra != 0 || flock.several || cut() != nil {bad.append("after replacing a call at \(gap) the row did not settle")}
             }
             for b in bad.prefix(12) {print("FAIL ",b)};print(bad.isEmpty ? "Row holds":"\(bad.count) cut");exit(bad.isEmpty ? 0:1)
         }

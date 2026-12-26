@@ -208,8 +208,7 @@ private struct FlickRowBody:View {
                 let after=flock.all.dropFirst(flock.number(f))
                 let inset=after.reduce(CGFloat.zero){$0+FlickCell.room($1===a)+Pill.gap}
                 let middle=UnitPoint(x:1-room/2/Pill.width,y:0.5)
-                FlickCell(a:f,flock:flock,open:f===a)
-                    .modifier(RowPosition(inset:inset,room:room,span:flock.width))
+                FlickCell(a:f,flock:flock,open:f===a,inset:inset,span:flock.width)
                     .transition(reduce ? .opacity:.asymmetric(insertion:.scale(scale:0.3,anchor:.trailing).combined(with:.opacity.animation(.easeOut(duration:0.1))),
                                                               removal:.scale(scale:0.4,anchor:middle).combined(with:.opacity.animation(.easeOut(duration:0.16)))))
             }
@@ -231,34 +230,19 @@ private struct FlickRowBody:View {
         .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topTrailing)
     }
 }
-/// Each cell has a fixed trailing anchor. SwiftUI may carry the velocity of
-/// a previous spring into the next one. Bound the position on every frame,
-/// including when a new cell starts moving before its neighbour has folded.
-private struct RowPosition:ViewModifier,Animatable {
-    var inset,room,span:CGFloat
-    var animatableData:AnimatablePair<CGFloat,AnimatablePair<CGFloat,CGFloat>> {
-        get{.init(inset,.init(room,span))}
-        set{inset=newValue.first;room=newValue.second.first;span=newValue.second.second}
-    }
-    func body(content:Content)->some View {
-        let width=min(Pill.width,max(WaitingFlick.width,room))
-        let row=min(RowHost.full-2*(ActivityPanel.plus+Pill.margin),max(Pill.width,span))
-        content.offset(x:-min(max(0,inset),row-width))
-    }
-}
-
 /// One Flick, open or waiting. It is a single piece of glass throughout, so folding up is one movement: everything
 /// keeps its distance from the right edge, which is why the microphone and hang-up button never leave your sight.
 struct FlickCell:View {
     @ObservedObject var a:Agent
     @ObservedObject var flock:Flock
     let open:Bool
+    let inset,span:CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduce
     /// A new one starts as a drop the size of the + and pours itself out.
     @State private var grown:Bool
     @State private var over=false
-    init(a:Agent,flock:Flock,open:Bool){
-        self.a=a;self.flock=flock;self.open=open
+    init(a:Agent,flock:Flock,open:Bool,inset:CGFloat=0,span:CGFloat=Pill.width){
+        self.a=a;self.flock=flock;self.open=open;self.inset=inset;self.span=span
         _grown=State(initialValue:!a.extra)
     }
     static func room(_ open:Bool)->CGFloat {open ? Pill.width:WaitingFlick.width}
@@ -271,34 +255,45 @@ struct FlickCell:View {
             }
             if a.conversation {CallKeys(a:a,open:open).padding(.trailing,8).padding(.top,8).transition(.opacity.animation(.easeOut(duration:0.14)))}
         }
-        .modifier(Pour(amount:grown ? 1:0,room:Self.room(open)))
-        .frame(minHeight:Pill.row,alignment:.topTrailing)
-        .overlay(alignment:.topLeading){
+        .modifier(CellMotion(amount:grown ? 1:0,room:Self.room(open),inset:inset,span:span,hover:{inside in
+            withAnimation(reduce ? .easeOut(duration:0.12):.spring(duration:0.3,bounce:0.4)){over=inside}
+            flock.hover(inside)
+        }){
             if !open || Activity.header(a) {
                 FlickMark(a:a,open:open).scaleEffect(over && !open && !reduce ? 1.14:1).padding(.leading,14).padding(.top,12)
                     .allowsHitTesting(false).transition(.opacity.animation(.easeOut(duration:0.14)))
             }
-        }
+        })
         .foregroundStyle(.primary)
-        .flickSurface(Pill.radius)
-        .shadow(color:.black.opacity(0.12),radius:7,y:3)
-        // What it says can change in the same moment as the row. Then its width keeps the row's own movement, in step with the others.
+        // What it says can change in the same moment as the row. Keep the row's own movement.
         .transaction(value:Activity.shape(a)){if reduce {$0.animation=nil} else if $0.animation == nil {$0.animation = .spring(duration:0.28,bounce:0.06)}}
-        .onHover{inside in withAnimation(reduce ? .easeOut(duration:0.12):.spring(duration:0.3,bounce:0.4)){over=inside};flock.hover(inside)}
         .onAppear{if !grown {withAnimation(Flock.motion(reduce)){grown=true}}}
-        // Its place in the row is full size from the start, so it pours out to the left from beside the +.
-        .frame(width:Pill.width,alignment:.topTrailing)
     }
 }
 
-/// From a drop to its full width, measured afresh on every frame so its right end never leaves its place.
-private struct Pour:ViewModifier,Animatable {
-    var amount:CGFloat
-    var room:CGFloat
-    var animatableData:AnimatablePair<CGFloat,CGFloat> {get{.init(amount,room)} set{(amount,room)=(newValue.first,newValue.second)}}
+/// A fold and its slide have to be one animation. If they are interrupted,
+/// the outgoing call must never slide into a small slot while still wide.
+private struct CellMotion<Mark:View>:ViewModifier,Animatable {
+    var amount,room,inset,span:CGFloat
+    let hover:(Bool)->Void
+    @ViewBuilder let mark:Mark
+    typealias Pair=AnimatablePair<CGFloat,CGFloat>
+    var animatableData:AnimatablePair<Pair,Pair> {
+        get{.init(.init(amount,room),.init(inset,span))}
+        set{amount=newValue.first.first;room=newValue.first.second;inset=newValue.second.first;span=newValue.second.second}
+    }
     func body(content:Content)->some View {
-        let width=min(Pill.width,max(WaitingFlick.width,room))
-        content.frame(width:Pill.row+(width-Pill.row)*min(1,max(0,amount)),alignment:.topTrailing)
+        let slot=min(Pill.width,max(WaitingFlick.width,room))
+        let width=Pill.row+(slot-Pill.row)*min(1,max(0,amount))
+        let row=min(RowHost.full-2*(ActivityPanel.plus+Pill.margin),max(Pill.width,span))
+        content.frame(width:width,alignment:.topTrailing)
+            .frame(minHeight:Pill.row,alignment:.topTrailing)
+            .overlay(alignment:.topLeading){mark}
+            .flickSurface(Pill.radius)
+            .shadow(color:.black.opacity(0.12),radius:7,y:3)
+            .onHover(perform:hover)
+            .frame(width:Pill.width,alignment:.topTrailing)
+            .offset(x:-min(max(0,inset),row-width))
     }
 }
 
