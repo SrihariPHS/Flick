@@ -1077,6 +1077,11 @@ impl Finder<'_> {
             if let Some(n) = element(self.ids, target, setting) { return Ok(n.clone()); }
             if let Some(n) = named(&self.start.nodes, &want, setting) { return self.late(n, &self.start.text); }
         }
+        // A previous step may already have put a native modal in front. Check
+        // that window before waiting on the original window's tree.
+        if self.ran > 0 {
+            if let Some(result) = self.foreground(&want, setting) { return result; }
+        }
         // The first Save box after a restart can take a slow PC longer than that. While things keep turning up it is
         // still opening, so it gets more time, up to a limit.
         let mut end = Instant::now() + Duration::from_millis(if self.ran == 0 { 500 } else { 6000 });
@@ -1101,18 +1106,17 @@ impl Finder<'_> {
         // supplied. Search only the foreground window in that same process so
         // a late Save/Yes (or another dialog control) cannot be missed, and do
         // not broaden this to unrelated applications.
+        if let Some(result) = self.foreground(&want, setting) { return result; }
+        element(self.ids, target, setting).cloned().ok_or_else(missing)
+    }
+
+    fn foreground(&self, want: &str, setting: bool) -> Option<Result<Node, String>> {
         let foreground = unsafe { GetForegroundWindow() };
         let foreground_pid = pid_of(foreground);
-        if foreground_pid == self.window.pid && foreground != self.window.hwnd {
-            if let Some(dialog) = windows().into_iter().find(|candidate| candidate.pid == self.window.pid && candidate.hwnd == foreground) {
-                if let Ok(v) = self.uia.view(&dialog, "", 450) {
-                    if let Some(n) = named(&v.nodes, &want, setting) {
-                        return self.late(n, &v.text);
-                    }
-                }
-            }
-        }
-        element(self.ids, target, setting).cloned().ok_or_else(missing)
+        if foreground_pid != self.window.pid || foreground == self.window.hwnd { return None; }
+        let dialog = windows().into_iter().find(|candidate| candidate.pid == self.window.pid && candidate.hwnd == foreground)?;
+        let view = self.uia.view(&dialog, "", 450).ok()?;
+        named(&view.nodes, want, setting).map(|n| self.late(n, &view.text))
     }
 
     fn late(&self, n: &Node, view: &str) -> Result<Node, String> {
