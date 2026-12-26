@@ -157,7 +157,7 @@ class Mend(unittest.TestCase):
         self.assertEqual(mend.areas("wifi isn't working",'Bread recipe'),['network'])
         self.assertIn('sound',mend.areas("I plugged in my headphones. It won't play"))
     def test_a_tablet_can_be_one_that_is_swallowed(self):
-        for words in ('cant remember if i took the yellow tablet','did i take my blood pressure tablet, i cant remember','whats wrong, i missed my morning tablets'):self.assertFalse(mend.another(words),words)
+        for words in ('cant remember if i took the yellow tablet','did i take my blood pressure tablet, i cant remember','whats wrong, i missed my morning tablets','the phone number people see is wrong, please change it','my phone bill looks too high, whats wrong with it'):self.assertFalse(mend.another(words),words)
         for words in ('my tablet wont charge','my tablet is so slow','my phone battery drains way too fast','the blue tablet wont turn on'):self.assertTrue(mend.another(words),words)
     """The checks above run as this file loads and stop at the first that fails. Newer Pythons call a file without a test case a failure."""
     def test_all(self):self.assertGreater(passed,100)
