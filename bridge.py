@@ -5,8 +5,8 @@ if os.getpgrp()!=os.getpid():os.setpgrp()
 # actions retain the independent checker. Set FLICK_SPEED_FIRST=0 for the old
 # full-verification behavior, and FLICK_SETTLE_SECONDS to tune the short poll.
 SPEED_FIRST=os.environ.get('FLICK_SPEED_FIRST','0').lower() not in ('0','false','no','off')
-try:SPEED_SETTLE=max(0.0,min(1.6,float(os.environ.get('FLICK_SETTLE_SECONDS','0.25'))))
-except ValueError:SPEED_SETTLE=.25
+try:SPEED_SETTLE=max(0.0,min(1.6,float(os.environ.get('FLICK_SETTLE_SECONDS','0.15'))))
+except ValueError:SPEED_SETTLE=.15
 screen=None
 _out=threading.Lock()
 def emit(**kw):

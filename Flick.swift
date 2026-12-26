@@ -411,6 +411,10 @@ class Agent:ObservableObject {
         // The app uses the direct, speed-first lane. Set FLICK_SPEED_FIRST=0
         // when diagnosing a result that needs the older independent check.
         p.environment?["FLICK_SPEED_FIRST"]="1"
+        // The action reply already contains a fresh screen. Give genuinely
+        // asynchronous controls a short settling poll, then let the next
+        // read decide from evidence instead of paying a full quiet-period tax.
+        p.environment?["FLICK_SETTLE_SECONDS"]="0.15"
         p.environment?["CODEX_HOME"]=ProcessInfo.processInfo.environment["CODEX_HOME"]
         if let codex=Codex.find(),codex.arguments.isEmpty {p.environment?["FLICK_CODEX"]=codex.path}
         if claude {p.environment?["FLICK_CLAUDE"]=claudeModel;p.environment?["FLICK_EFFORT"]=levels[Int(effort)]}
