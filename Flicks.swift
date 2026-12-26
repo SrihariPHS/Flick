@@ -173,7 +173,7 @@ extension Controller {
         if f.quickRunning {f.stopQuick()}
         if f.paused {f.clearCheckpoint()}
         if f.busy {f.send()}
-        pill.moving(motion,removing:true){flock.remove(f)}
+        pill.moving(motion){flock.remove(f)}
         Watch.shared.clear(for:f);Lookout.shared.clear(for:f);forget(f);f.boot()
         if f.privateMode {Desk.run(["private-over",Agent.app,f.pillID])}
         f.detach();f.cleanImages()
@@ -202,15 +202,19 @@ private struct FlickRowBody:View {
     @Environment(\.accessibilityReduceMotion) private var reduce
     private var offer:Bool {!flock.full && (flock.several || flock.near || a.underway || a.pillKey)}
     var body:some View {
-        FromTheRight {
+        ZStack(alignment:.topTrailing) {
             ForEach(flock.all,id:\.ident){f in
-                let middle=UnitPoint(x:1-FlickCell.room(f===a)/2/Pill.width,y:0.5)
+                let room=FlickCell.room(f===a)
+                let after=flock.all.dropFirst(flock.number(f))
+                let inset=after.reduce(CGFloat.zero){$0+FlickCell.room($1===a)+Pill.gap}
+                let middle=UnitPoint(x:1-room/2/Pill.width,y:0.5)
                 FlickCell(a:f,flock:flock,open:f===a)
-                    .layoutValue(key:RowRoom.self,value:FlickCell.room(f===a))
+                    .modifier(RowPosition(inset:inset,room:room,span:flock.width))
                     .transition(reduce ? .opacity:.asymmetric(insertion:.scale(scale:0.3,anchor:.trailing).combined(with:.opacity.animation(.easeOut(duration:0.1))),
                                                               removal:.scale(scale:0.4,anchor:middle).combined(with:.opacity.animation(.easeOut(duration:0.16)))))
             }
         }
+        .frame(maxWidth:.infinity,alignment:.topTrailing)
         .padding(.trailing,Pill.margin+ActivityPanel.plus)
         .overlay(alignment:.topTrailing){
             if offer {
@@ -227,22 +231,19 @@ private struct FlickRowBody:View {
         .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topTrailing)
     }
 }
-private struct RowRoom:LayoutValueKey {static let defaultValue:CGFloat=0}
-/// Lines things up against the right edge. Each one's place is its own, so one that joins starts where it belongs
-/// instead of being carried there by the others moving over. Everyone gets a place as wide as an open one and keeps to
-/// the right end of it, so opening and folding never moves that end.
-private struct FromTheRight:Layout {
-    func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout ())->CGSize {
-        let sizes=subviews.map{$0.sizeThatFits(.unspecified)},rooms:[CGFloat]=subviews.map{$0[RowRoom.self]},least=rooms.reduce(0,+)+Pill.gap*CGFloat(max(0,sizes.count-1))
-        let given=proposal.width ?? least
-        return CGSize(width:given.isFinite ? max(given,least):least,height:sizes.map(\.height).max() ?? 0)
+/// Each cell has a fixed trailing anchor. SwiftUI may carry the velocity of
+/// a previous spring into the next one. Bound the position on every frame,
+/// including when a new cell starts moving before its neighbour has folded.
+private struct RowPosition:ViewModifier,Animatable {
+    var inset,room,span:CGFloat
+    var animatableData:AnimatablePair<CGFloat,AnimatablePair<CGFloat,CGFloat>> {
+        get{.init(inset,.init(room,span))}
+        set{inset=newValue.first;room=newValue.second.first;span=newValue.second.second}
     }
-    func placeSubviews(in bounds:CGRect,proposal:ProposedViewSize,subviews:Subviews,cache:inout ()){
-        var x=bounds.maxX
-        for v in subviews.reversed() {
-            let size=v.sizeThatFits(.unspecified)
-            v.place(at:CGPoint(x:x-size.width,y:bounds.minY),proposal:ProposedViewSize(size));x-=v[RowRoom.self]+Pill.gap
-        }
+    func body(content:Content)->some View {
+        let width=min(Pill.width,max(WaitingFlick.width,room))
+        let row=min(RowHost.full-2*(ActivityPanel.plus+Pill.margin),max(Pill.width,span))
+        content.offset(x:-min(max(0,inset),row-width))
     }
 }
 
@@ -295,7 +296,10 @@ private struct Pour:ViewModifier,Animatable {
     var amount:CGFloat
     var room:CGFloat
     var animatableData:AnimatablePair<CGFloat,CGFloat> {get{.init(amount,room)} set{(amount,room)=(newValue.first,newValue.second)}}
-    func body(content:Content)->some View {content.frame(width:max(Pill.row,Pill.row+(room-Pill.row)*amount),alignment:.topTrailing)}
+    func body(content:Content)->some View {
+        let width=min(Pill.width,max(WaitingFlick.width,room))
+        content.frame(width:Pill.row+(width-Pill.row)*min(1,max(0,amount)),alignment:.topTrailing)
+    }
 }
 
 /// Keep hang-up anchored at the right edge. Only the active call has a microphone.

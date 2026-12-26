@@ -9,6 +9,7 @@ work=$(mktemp -d)
 voice_edit='s/AVCaptureDevice.requestAccess(for:.audio){ok in/({(done:@escaping(Bool)->Void) in}){ok in/'
 offline=1 app_test row test/RowPreview.swift "$work/Row" 2> >(grep -v 'was built for newer' >&2)
 status_=0
+if [[ -n ${1:-} ]]; then mkdir -p "$1"; fi
 "$work/Row" "$@" || status_=$?
 # Added, closed and switched at any moment, at each edge of the screen: nothing may touch the window's own edge.
 # Also on a Mac that is held up in the middle of a movement. Side by side, each with things of its own.

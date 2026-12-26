@@ -169,7 +169,7 @@ import AppKit
                     pump(0.016)
                     if let c=cut() {bad.append("closing during a fold at \(delay): \(c)")}
                 } while Date()<end
-                if pill.extra != 0 || flock.several {bad.append("room left after closing during a fold at \(delay)")}
+                if pill.extra != 0 || flock.several {bad.append("after a fold at \(delay): \(flock.all.count) in the row, room \(pill.extra)")}
             }
             for b in bad.prefix(12) {print("FAIL ",b)};print(bad.isEmpty ? "Row holds":"\(bad.count) cut");exit(bad.isEmpty ? 0:1)
         }

@@ -302,6 +302,19 @@ import Vision
         idle();controller.openSettings(.memory);pump(0.8)
         check(controller.settings.isVisible && a.pillVisible,"Settings opens beside the pill")
         key(53);pump(0.4);check(!controller.settings.isVisible && a.pillVisible,"Escape closes Settings and leaves the pill")
+
+        print("Switching between pills")
+        idle();controller.beginInline();pump(0.6)
+        let plusX=controller.flock.plusLeads ? left-Pill.gap-AddFlick.size/2 : right+Pill.gap+AddFlick.size/2
+        click(NSPoint(x:plusX,y:roof-Pill.row/2));pump(0.8)
+        let other=controller.a
+        check(other !== a && controller.flock.all.count==2,"the plus opens another pill")
+        if other !== a {
+            click(NSPoint(x:pill.logical.minX+Pill.margin+24,y:roof-Pill.row/2));pump(0.8)
+            check(controller.a === a,"clicking the waiting pill opens it")
+            click(NSPoint(x:right-24,y:roof-Pill.row/2));pump(1.1)
+            check(controller.a === a && !controller.flock.several && pill.extra==0,"the waiting pill closes without closing the active one")
+        }
         if strangers>0 {print("Other input arrived during this run (\(strangers) events). Run it again with nobody at the Mac.")}
         print(failures.isEmpty ? "Pill test passed":"Pill test FAILED: "+failures.joined(separator:", "))
         helper.terminate();exit(failures.isEmpty ? 0:1)
