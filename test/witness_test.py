@@ -35,7 +35,7 @@ class Reader(unittest.TestCase):
         self.assertEqual(witness.went_in(steps,blank,['StaticText "Thanks"']),'')                                      # another page
     def test_the_question_carries_the_request_and_what_changed_as_data(self):
         asked=witness.question('turn alerts off','Turned off.',PAGE,PAGE.replace('= "1"','= "0"'),['set it'],['# change: none'])
-        data=json.loads(asked.partition('Data:\n')[2]);self.assertEqual((data['person_asked'],data['new_on_screen'],data['no_longer_on_screen']),('turn alerts off','Switch "Alerts" is off','Switch "Alerts" is on'))
+        data=json.JSONDecoder().raw_decode(asked.partition('Data:\n')[2])[0];self.assertEqual((data['person_asked'],data['new_on_screen'],data['no_longer_on_screen']),('turn alerts off','Switch "Alerts" is off','Switch "Alerts" is on'))
 
 class Claims(unittest.TestCase):
     def test_work_on_screen_is_never_taken_on_trust(self):
@@ -92,7 +92,7 @@ class BeforeItIsTooLate(unittest.TestCase):
     """What can't be taken back is read by somebody else first."""
     def test_the_question_holds_the_steps_the_states_and_the_customs(self):
         asked=witness.beforehand('clear the done ones',LIST,[],[witness.told(dict(click='e70012'),LIST)],here='Dates are DD/MM/YYYY.')
-        data=json.loads(asked.partition('Data:\n')[2])
+        data=json.JSONDecoder().raw_decode(asked.partition('Data:\n')[2])[0]
         self.assertEqual(data['steps_about_to_run'],['1: press Button "Remove Ferns"']);self.assertIn('CheckBox "Ferns" is not ticked',data['screen_now']);self.assertIn('DD/MM',data['customs_here'])
     def test_only_a_full_answer_counts(self):
         row=lambda n,fits,why='':dict(step=n,shows='x',fits=fits,why=why)
@@ -157,7 +157,7 @@ class Promises(unittest.TestCase):
 class WhatTheReaderSees(unittest.TestCase):
     def test_values_are_those_that_went_in_and_earlier_screens_are_kept(self):
         before='e1 CheckBox "Gift bag" = 1\ne2 Button "Place order"';steps=['set CheckBox "Gift bag" to "false", and it held that value','pressed Button "Place order"']
-        data=json.loads(witness.question('no extras','Done.',before,'e3 StaticText "Thank you"',steps,trail=[dict(after='pressed Button "7 March"',showed=['StaticText "Lunch"'])]).partition('Data:\n')[2])
+        data=json.JSONDecoder().raw_decode(witness.question('no extras','Done.',before,'e3 StaticText "Thank you"',steps,trail=[dict(after='pressed Button "7 March"',showed=['StaticText "Lunch"'])]).partition('Data:\n')[2])[0]
         self.assertIn('was then set to "false"',data['no_longer_on_screen']);self.assertNotIn('is ticked',data['no_longer_on_screen']);self.assertEqual(data['what_each_step_brought_up'][0]['showed'],['StaticText "Lunch"'])
 class TheirWords(unittest.TestCase):
     def test_english_is_taken_for_english(self):
@@ -221,6 +221,18 @@ class NothingLost(unittest.TestCase):
         page='e1 Button "Back" closed\ne2 Button "Home" closed\ne3 Button "Next" closed\ne4 Button "Close" closed\ne5 Button "Invoices" closed\ne6 Heading "Invoices"\ne7 Button "Search" closed'
         self.assertEqual(witness.closed(page,'search invoices back home, then close the next one'),[])
 
+    def test_a_question_opens_the_page_called_what_it_is_about(self):
+        view='# window "Bank"\ne70010 Button "Payments"\ne70012 Button "Loans"\ne70013 Link "Cards"\ne70014 Heading "Your accounts"'
+        l=lane(('say','','At 6% a year it is about $580 more.'),view=view,words='how much more would a 9000 car loan cost over 5 years than over 3?',question=True)
+        kind,told=l.judge();self.assertEqual(kind,'continue');self.assertIn('“Loans”',told['note'])
+        # Said again after another look, it stands. Nothing here is a hidden part of the page, so it is no fact for a checker.
+        self.assertEqual(witness.closed(view,'a car loan'),[]);self.assertNotIn('Loans',witness.goes_on(view,'a car loan'))
+        for words in ('what is the weather like?','which card game is best?'):self.assertNotIn('Loans',witness.places(view,words))
+        self.assertEqual(witness.places('e1 Button "Delete loans"\ne2 Button "Loans" (disabled)\ne3 Button "Loans" open','a car loan'),[])
+    def test_the_checker_is_told_to_answer_at_once(self):
+        self.assertTrue(witness.question('a','b','c','d').endswith(witness.NOW));self.assertTrue(witness.beforehand('a','b',[],['pressed Button "Save"']).endswith(witness.NOW))
+        # Asking for the thinking itself is refused by some models, and the check with it.
+        self.assertNotRegex(witness.ASK+witness.BEFORE+witness.NOW,r'(?i)step by step|your (?:thinking|reasoning)|work it out inside')
     def test_questions_use_a_named_closed_section_before_an_estimate(self):
         view='# window "Diary"\ne70010 Button "Bookings" closed\ne70011 Button "Opening hours" closed'
         l=lane(('say','','For example, a visit might last half an hour.'),view=view,words='How long is my booking?',question=True)
@@ -261,7 +273,7 @@ class NothingLost(unittest.TestCase):
         for step in (dict(click='e4'),dict(key='cmd+w'),dict(menu='File > Close Window')):self.assertTrue(self.ends(step,'make that warning go away'));self.assertIsNone(self.ends(step,'close this'))
         self.assertIsNone(self.ends(dict(click='e5'),'make that warning go away'))
     def test_what_it_said_at_first_is_not_forgotten(self):
-        data=json.loads(witness.question('ive moved','Done',self.VIEW,self.VIEW.replace(' = "0491 570 156"',''),['set TextField "Phone" to "", and it held that value']).partition('Data:\n')[2])
+        data=json.JSONDecoder().raw_decode(witness.question('ive moved','Done',self.VIEW,self.VIEW.replace(' = "0491 570 156"',''),['set TextField "Phone" to "", and it held that value']).partition('Data:\n')[2])[0]
         self.assertIn('0491 570 156',data['no_longer_on_screen']);self.assertNotIn('left the screen',data['no_longer_on_screen'])
     def test_a_button_is_pressed_rather_than_described(self):
         view='App pid=1\ne1 StaticText "This page has moved"\ne2 Button "Go to the new page"\ne3 Button "Sign in to continue"'

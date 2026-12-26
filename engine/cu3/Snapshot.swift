@@ -438,6 +438,12 @@ func loaded(_ pid: pid_t, _ first: Snapshot, by stop: CFTimeInterval, _ read: ()
     return snap
 }
 
+/// Flick: WebKit answers "closed" for every button on a page, and lists the attribute only for one that really opens something.
+private func opens(_ e: AXUIElement) -> Bool {
+    var names: CFArray?
+    return AXUIElementCopyAttributeNames(e, &names) == .success && (names as? [String])?.contains(kAXExpandedAttribute) == true
+}
+
 private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
     let snap = Snapshot()
     let app = appElement(pid)
@@ -494,11 +500,6 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
         if node.more > 0 { snap.cut = true; note("# window note: only the first 1000 of \(node.more) things here are listed; scroll or use the app's own search for the rest") }
 
         if role == "WebArea", !node.children.isEmpty { if !snap.hasWebContent { sharedLock.withLock { pageSeen[pid] = node.element } }; snap.hasWebContent = true }
-        if ["ApplicationDialog", "ApplicationAlertDialog"].contains(subrole) {  // Flick
-            let name = [text(node[.title]), text(node[.description])].first { !$0.isEmpty } ?? ""
-            note("# a box is open on the page" + (name.isEmpty ? "" : ": \"\(clip(name, 60))\"") + ". What is behind it can wait: answer it or close it first")
-        }
-
         if ["ApplicationDialog", "ApplicationAlertDialog"].contains(subrole) {
             let name = [text(node[.title]), text(node[.description])].first { !$0.isEmpty } ?? ""
             note("# a dialog is open on the page\(name.isEmpty ? "" : ": \"\(clip(name, 60))\""). Answer or close it before using what is behind it")
@@ -548,10 +549,12 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
         if interesting && !(layoutRoles.contains(role) && label.isEmpty && value.isEmpty) && !duplicateText {
             var key = shownRole + cell
             if !label.isEmpty { key += " \"\(clip(label))\"" }
+            // Flick: this button belongs to the whole window even if listed just after a web dialog.
+            if subrole == "CloseButton" { key += " (window control)" }
             if toggles.contains(shownRole) {
                 key += value == "1" ? " on" : (value == "0" ? " off" : (value == "2" ? " mixed" : ""))
             } else if role == "DisclosureTriangle" { key += value == "1" ? " open" : " closed"
-            } else if role == "Button", let open = node[.expanded] as? Bool { key += open ? " open" : isChromium(pid) ? "" : " closed"  // Chromium says "closed" of every button
+            } else if role == "Button", let open = node[.expanded] as? Bool { key += open ? " open" : isChromium(pid) || !opens(node.element) ? "" : " closed"  // Chromium says "closed" of every button
             } else if !value.isEmpty { key += " = \"\(clip(value, 300))\"" }
             if ["Slider", "Stepper"].contains(role) {
                 let lo = text(node[.min]), hi = text(node[.max])

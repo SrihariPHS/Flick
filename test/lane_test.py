@@ -50,7 +50,7 @@ for line in sys.stdin:
         def item(kind,**more):emit(method=kind,params=dict(threadId=thread,turnId=name,**more))
         def end(**more):emit(method='turn/completed',params=dict(threadId=thread,turn=dict(dict(id=name,status='completed'),**more)))
         if thread in checker and 'about to press' in m['params']['input'][0]['text']:
-            data=json.loads(m['params']['input'][0]['text'].partition('Data:\n')[2])
+            data=json.JSONDecoder().raw_decode(m['params']['input'][0]['text'].partition('Data:\n')[2])[0]
             with open('vetted','a') as f:print(json.dumps(data['steps_about_to_run']),file=f)
             rows=[dict(step=n,shows='',fits=not any(bad in s for bad in script['keep']),why='It is not finished.') for n,s in enumerate(data['steps_about_to_run'],1)]
             item('item/completed',item=dict(type='agentMessage',text=json.dumps(dict(steps=rows))));end();continue
@@ -133,6 +133,12 @@ class Requests(unittest.TestCase):
     def test_ending_something_unasked_is_stopped_without_a_question(self):
         end=self.ask('get the music going',[dict(do=[('click','e4 Stop',''),('done','','Playing.')]),dict(do=[('already','Stop','It is already playing.')])],COMPLETE,controls=self.REMOVES,keep=['Stop'])
         self.assertEqual(self.questions(),[]);self.assertFalse(any(e.get('mutating') for e in self.seen));self.assertEqual(end['outcome'],'observed')
+    def test_an_offer_inside_a_page_does_not_own_the_window_control(self):
+        view=CONTROLS.replace('e1 Button "Next"', '# a dialog is open on the page: "Welcome"\\ne1 Button "Not now" closed\\ne3 Button "close window" (window control)')
+        close=dict(do=[('click','e3 close window',''),('look','','')])
+        self.ask('check my balance',[close]*3+[dict(do=[('ask','','May I dismiss the offer?')])],controls=view)
+        self.assertEqual(self.questions(),[])
+        self.assertFalse(any(e.get('mutating') for e in self.seen))
     # Rows with the same button on each, and every number handed out again once one has gone, as web pages do.
     ALIKE=CONTROLS.replace('presses=0','rows=["Ferns","Parcel","Post"];base=0;WORD="Delete"').replace("if name=='act':presses+=1","""if name=='act':
             at=int(m['params']['arguments']['steps'][0]['click'][1:]);rows.pop((at-base)//2);base+=10""").replace(

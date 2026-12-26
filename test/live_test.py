@@ -58,6 +58,24 @@ class StreamTests(unittest.TestCase):
         return l.effect()
 
 class SafetyTests(unittest.TestCase):
+    def test_a_longer_name_does_not_take_the_place_of_an_exact_one(self):
+        view='e14 Button "Edit, Green Park West"\ne15 Button "Edit, Green Park"\ne16 TextField "Seats, Green Park West"\ne17 TextField "Seats, Green Park"'
+        for verb,on in [('set','e16 Seats, Green Park West'),('click','e14'),('set','e16')]:
+            with self.subTest(verb=verb,on=on):
+                l=lane(view);l.typed='Change Green Park to 22 seats'
+                l.accept(dict(verb=verb,on=on,text='22' if verb=='set' else ''))
+                self.assertIsNone(l.next())
+                self.assertIn('Green Park West',l.halt)
+                self.assertIn('Green Park',l.halt)
+                self.assertFalse(l.acted)
+        for words,on in [('22 seats for Green Park West','e16'),('22 seats for Green Park','e17'),('make them both 22 seats','e16'),('set the west one in Green Park to 22 seats','e16')]:
+            l=lane(view);l.typed=words;l.accept(dict(verb='set',on=on,text='22'))
+            self.assertEqual(l.next()[1]['steps'][0]['set'],on)
+        # Told once and chosen again, it is what they meant.
+        l=lane(view);l.typed='Change Green Park to 22 seats'
+        for _ in range(2):l.halt='';l.accept(dict(verb='set',on='e16',text='22'));got=l.next()
+        self.assertEqual(got[1]['steps'][0]['set'],'e16')
+
     def test_one_agreement_covers_one_step(self):
         l=lane();risky=lambda s:s.get('click') in ('e2','e3')
         for i in (1,2,3,4):l.accept(dict(verb='click',on=f'e{i}',text=''))

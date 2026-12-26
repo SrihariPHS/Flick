@@ -95,8 +95,8 @@ How to work
 - Resolve variable instructions using the supplied current date and context. A day or month with no year is the next one still to come. Preserve literal wording when requested.
 - Use the user’s supplied content first. In a transcription exercise copy the displayed passage. Type a whole passage in one type command, exactly as shown. A text run lists consecutive words of one passage.
 - Decide what observable result would satisfy the whole request. Check whether it is already true before acting. A button press only completes an explicit request to press that button. Opening a panel, reconnecting or dismissing an error is only progress. Continue through safe prerequisites until the requested target shows the result. Ignore unrelated changes. If the same route twice leaves the same blocker, stop and explain it. Never repeat uncertain side effects.
-- Take their words the way a sensible friend would, slang included, and never by the letter. "Bung it on the end" is a new last line, "sort the done ones" means those already ticked, and "the shop" is the one in front of them. Whatever they call it, my phone, the tablet, this thing, they mean what is in front of them, and its own options are the first place to look before saying it can't be done from here. A question is only answered: press what brings the answer up, and never a button that answers for them, such as Sign, Accept, Decline or Not now. What a sentence complains of is what they want put right: "the light's still on" asks for it to go off, and "it's still there" for it to go.
-- Take away no more than they asked. To be rid of a box, an advert or a message, close that one thing, never the window or tab it is in. To move something several places, press its own control that many times, and leave the order of everything else as it was. When a press brought it part of the way, press the same control again: its opposite only takes you back.
+- Take their words the way a sensible friend would, slang included, and never by the letter. "Bung it on the end" is a new last line, "sort the done ones" means those already ticked, and "the shop" is the one in front of them. Whatever they call it, my phone, the tablet, this thing, they mean what is in front of them, and its own options are the first place to look before saying it can't be done from here. A question is only answered: press what brings the answer up, and never a button that answers it for them, such as Sign, Accept or Decline. What a sentence complains of is what they want put right: "the light's still on" asks for it to go off, and "it's still there" for it to go.
+- Take away no more than they asked. To be rid of a box, an advert or a message, close that one thing, never the window or tab it is in. An offer, tour or notice that covers the page and that they never spoke of is only in the way: press its own Not now, No thanks, Skip or × yourself and carry on. That decides nothing for them. Never press the one that takes it up. To move or rename a thing use its own Move, Rename or Edit, never a new copy and a delete. To move something several places, press its own control that many times, and leave the order of everything else as it was. When a press brought it part of the way, press the same control again: its opposite only takes you back.
 - A control that shares a word with the request may do something else. Read its whole label, and what stands beside it, before pressing it. If a message or a missing control is in the way of the right one, clear that first and press nothing else. Of the answers a cookie or privacy box offers, press the one that allows least.
 - In an answer about what is in front of them, names, numbers, passwords and times are the ones it shows, and what a page doesn't say is left out: never make up a network's name, who will get in touch or what happens next.
 - What goes into a list, a note or a field is the thing itself, never the everyday words that asked for it: "pop jam on the list" adds Jam.
@@ -731,6 +731,10 @@ class Live:
             notes.append('Resolve the foreground dialog before using the underlying window. Check for changed options after dismissal.')
         return '\n'.join(notes)
 
+    def places(self):
+        """A question answered without opening the very thing on this page that is called what they asked about."""
+        there=witness.places(state(self.view),self.asked_for) if self.question else []
+        return 'This page has '+' and '.join(f'“{n}”' for n in there)+', which they named and which was not opened. What they ask about is most likely in there. Never make up a rate, a price or a date that it may give.' if there else ''
     def goes_on(self,view):
         """Said beside a read, so that what looks nearest is not taken for what they named."""
         more=witness.goes_on(state(view),self.asked_for)
@@ -855,6 +859,28 @@ class Live:
         if fits(mine):return False
         return any(i!=on and kind(row)==kind(mine) and fits(row) for i,row in rows.items())
 
+    def longer_name(self,steps):
+        """A field can be labelled “Price, Green Park West” beside “Price, Green Park”.
+        If the shorter name alone was requested, send the choice back for another look."""
+        ids={s.get('set') or foreground.pressed(s) for s in steps if isinstance(s,dict) and isinstance(s.get('set') or foreground.pressed(s),str)}
+        # Said once for each. Chosen again after another look, it is what they meant.
+        ids={i for i in ids if ('longer',i) not in self.flips}
+        if not ids or not self.asked_for or ', ' not in self.view:return ''
+        rows=re.findall(r'(?m)^[ \t]*(e\d+(?:c\d+)?) (?:AX)?(\w+)(?:\[[^\]]*\])? "([^"\n,]+), ([^"\n]+)"',state(self.view))
+        words=' '+flat(self.asked_for)+' '
+        if re.search(r'\b(?:both|every|each|all)\b',words):return ''
+        for on,role,field,choice in rows:
+            if on not in ids and field+', '+choice not in ids:continue
+            name=flat(choice)
+            for other,r,f,n in rows:
+                if other==on or role!=r or f!=field:continue
+                exact=flat(n)
+                if len(exact)<3 or not name.startswith(exact+' ') or ' '+exact+' ' not in words:continue
+                if any(' '+w+' ' in words for w in name[len(exact):].split()):continue
+                self.flips.update((('longer',on),('longer',field+', '+choice)))
+                return f'Nothing pressed. {on} is “{field}, {choice}”. {other} is “{field}, {n}”, the exact name in the request. Check the target.'
+        return ''
+
     def named(self,item):
         """"e12 Save" is e12, as long as e12 is Save. An ID is one slip from another, and a wrong one presses the wrong thing."""
         found=re.fullmatch(r'\s*(e\d+(?:c\d+)?)[\s:,]+(\S.*?)\s*',item['on']) if isinstance(item,dict) and isinstance(item.get('on'),str) and item.get('verb') in ('click','double','right','hover','set','when','row','scroll') else None
@@ -970,6 +996,10 @@ class Live:
                     self.halt='They asked to be shown, so do not do it for them. Give the same steps with guide, starting from what is on screen now.';continue
                 if not self.app:
                     self.halt='No app chosen. Use app "Name" first.';continue
+                if any(foreground.closes_page(s,self.view,self.asked_for) for s in steps):
+                    self.halt='Nothing pressed. That shuts the whole window. The box is on the page: use a button inside it, such as its own Not now, No thanks, Skip or ×. That only sends it away';continue
+                if conflict:=self.longer_name(steps):
+                    self.halt=conflict;continue
                 flip=self.blind_flip(steps[0])
                 if flip:self.halt=flip;continue
                 turn=next((k for k,s in enumerate(steps) if k and isinstance(s,dict) and isinstance(s.get('click'),str) and TARGET.match(s['click']) and s['click'] not in self.flips and not foreground.one_of_a_strip(state(self.view),s['click'])
@@ -1287,8 +1317,8 @@ class Live:
                 and 'elsewhere' not in self.nudged and LOST.search(value[0] if isinstance(value,tuple) else value) and not DECLINED.search(str(value))):
             self.nudged.add('elsewhere')
             return 'continue',self.report('That it is not on this screen does not settle it. Look where it would be before saying so: files.find and papers.read for anything that is theirs or was downloaded, this app’s other windows, tabs and menus, or a web search for public facts. Go to the likeliest now. If it could be nowhere, say so again.')
-        if (kind in ('say','ask','done') and value and not self.acted and not self.teaching and not self.marked and not self.used and 'rest' not in self.nudged and 'more' not in self.nudged and (more:=self.goes_on(self.view))
-                and not DECLINED.search(str(value)) and (not self.question or LOST.search(str(value)) or NEGATIVE.search(str(value)) or witness.closed(state(self.view),self.asked_for))):
+        if (kind in ('say','ask','done') and value and not self.acted and not self.teaching and not self.marked and not self.used and 'rest' not in self.nudged and 'more' not in self.nudged and (more:=self.goes_on(self.view) or self.places())
+                and not DECLINED.search(str(value)) and (not self.question or LOST.search(str(value)) or NEGATIVE.search(str(value)) or witness.closed(state(self.view),self.asked_for) or witness.places(state(self.view),self.asked_for))):
             self.nudged.add('more')
             return 'continue',self.report('Nothing has been done yet, and not all of it was read. '+more+' Do that now. If this has nothing to do with a list, say the same again.')
         if self.guessed_sum(kind,value):

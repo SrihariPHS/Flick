@@ -72,6 +72,15 @@ def sweeping(label,words):return bool(WHOLE.search(label) and not ONLY_SHOWS.mat
 def closing(what):
     """Whether this shuts the window they are in. Nobody has to look to know they never asked for that."""
     return bool(SHUTS.match(what or '') or SHUT_MENU.match(what or '') or what=='Close the window')
+
+def closes_page(step,view,words):
+    """The system's close button can be listed right after a dialog inside a page."""
+    if '# a dialog is open on the page' not in view:return False
+    if SHUTTING.search(words) and re.search(r'(?i)\b(?:window|tab|app|browser|quit|exit)\b',words):return False
+    on=pressed(step)
+    return bool(SHUT_KEY.match(str(step.get('key','')).strip()) or
+                SHUT_MENU.match(str(step.get('menu','')).rpartition('>')[2].strip()) or
+                isinstance(on,str) and re.search(r'(?m)^[ \t]*'+re.escape(on)+r' (?:AX)?Button "[^"\n]*" \(window control\)',view))
 # Buttons that only show something, which is how a question gets its answer.
 LOOKS=re.compile(r"(?i)\b(?:home|page|next|prev\w*|back|more|less|show|view|see|open|details?|info|menu|options|settings|search|find|expand|collapse|go|filter|sort|list|tabs?|read|play|help|history|check|refresh|reload|try again|retry|look up|get|calculate|track|translate|close|ok|okay|got it|no thanks|not now|later|dismiss|reject|decline|don['’]t allow|cookies|cancel)\b|^\W*\d*\W*$|^(?:zero|one|two|three|four|five|six|seven|eight|nine|decimal(?: separator)?|point|plus|add|minus|subtract|times|multiply(?: by)?|divide(?: by)?|equals?|per ?cent|all clear|positive negative|square root|square)$")
 # Asked only to find something out, a press that starts with one of these changes something. Any other name, such as Brakes or
