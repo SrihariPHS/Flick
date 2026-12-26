@@ -188,7 +188,7 @@ impl State {
             return "Watching you".into();
         }
         if self.paused {
-            return if self.spent() && self.unusable { "Paused · AI not available" } else if self.spent() { "Paused · usage limit" } else { "Paused" }.into();
+            return self.pause_title().into();
         }
         if self.busy && self.background && self.mic_warning.is_empty() {
             return if self.call && self.muted { "Background · muted" } else { "Background" }.into();
@@ -292,6 +292,10 @@ impl State {
     /// Paused by the provider, not by the person.
     pub fn spent(&self) -> bool {
         self.paused && !self.shelf.is_empty()
+    }
+
+    fn pause_title(&self) -> &'static str {
+        if !self.spent() { "Paused" } else if self.unusable { "Paused · AI not available" } else { "Paused · usage limit" }
     }
 
     pub fn task_phase(&self) -> String {
@@ -398,7 +402,7 @@ impl State {
             return "Hearing you…".into();
         }
         if self.paused {
-            return if !self.draft.is_empty() { "Paused · draft ready" } else if self.spent() { "Paused · usage limit" } else { "Paused" }.into();
+            return if !self.draft.is_empty() { "Paused · draft ready" } else { self.pause_title() }.into();
         }
         if self.call && !self.draft.is_empty() && !self.busy {
             return "Review draft".into();
@@ -594,6 +598,10 @@ mod tests {
         s.shelf = "Plan the trip".into();
         assert_eq!(s.phase(), "Paused · usage limit");
         assert_eq!(s.task_detail(), "Usage limit reached");
+        s.unusable = true;
+        assert_eq!(s.phase(), "Paused · AI not available");
+        assert_eq!(s.pill_title(), s.phase());
+        assert_eq!(s.task_detail(), "This AI can’t be used");
     }
 
     #[test]

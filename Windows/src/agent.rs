@@ -366,7 +366,7 @@ fn comes_back(limits: &Value, now: i64) -> String {
 }
 
 /// Signing in again is what helps, not another try.
-fn signed_out(error: &Value) -> bool {
+pub(crate) fn signed_out(error: &Value) -> bool {
     static R: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     R.get_or_init(|| Regex::new(r"(?i)\b401\b|unauthori[sz]ed|(?:log|sign) ?(?:in|out) again|refresh token|token (?:has )?expired|not (?:logged|signed) in").unwrap())
         .is_match(&format!("{} {}", error["message"].as_str().unwrap_or(""), error["codexErrorInfo"]))
@@ -387,7 +387,10 @@ impl<W: Write> Session<W> {
 
     /// The Claude adapter holds one conversation at a time, so only Codex keeps threads ready.
     fn is_claude(&self) -> bool {
-        self.model.starts_with("claude")
+        self.model.starts_with("claude-")
+    }
+    fn provider(&self) -> &'static str {
+        if self.is_claude() { "Claude" } else { "Codex" }
     }
     fn warm(&mut self, judge: bool) {
         if self.ready && !self.is_claude() {
@@ -406,6 +409,14 @@ impl<W: Write> Session<W> {
             return;
         }
         if signed_out(error) {
+            if self.is_claude() {
+                // The built-in sign-in window only knows how to sign in to ChatGPT.
+                (self.emit)(Event::Spent {
+                    said: "You’re signed out of Claude Code. I saved this request. Sign in to Claude Code, then press Play.".into(),
+                    offer: String::new(), unusable: true,
+                });
+                return;
+            }
             self.ready = false;
             (self.emit)(Event::Failed("You’ve been signed out. Sign in again, then send that once more.".into()));
             (self.emit)(Event::NeedsLogin);
@@ -476,9 +487,9 @@ impl<W: Write> Session<W> {
                     self.job = None;
                     self.ready = false;
                     if had {
-                        (self.emit)(Event::Failed("Codex stopped unexpectedly. Nothing more will run. Check the current state.".into()));
+                        (self.emit)(Event::Failed(format!("{} stopped unexpectedly. Nothing more will run. Check the current state.", self.provider())));
                     }
-                    (self.emit)(Event::Unavailable("Codex stopped. Flick will reconnect on your next request.".into()));
+                    (self.emit)(Event::Unavailable(format!("{} stopped. Flick will reconnect on your next request.", self.provider())));
                     return;
                 }
                 Ok(Input::Waiting) => {
@@ -1356,7 +1367,7 @@ impl<W: Write> Session<W> {
         match purpose {
             Some("init") => {
                 if let Some(e) = error {
-                    (self.emit)(Event::Unavailable(format!("Codex didn't start: {e}")));
+                    (self.emit)(Event::Unavailable(format!("{} didn't start: {e}", self.provider())));
                     return;
                 }
                 self.send("initialized", json!({}), None);
@@ -1420,7 +1431,7 @@ impl<W: Write> Session<W> {
                         self.send("thread/start", o, Some("thread"));
                         return;
                     }
-                    self.give_up(&v["error"], "Codex couldn't start a conversation: ");
+                    self.give_up(&v["error"], &format!("{} couldn't start a conversation: ", self.provider()));
                     return;
                 }
                 let thread = v["result"]["thread"]["id"].as_str().map(str::to_string);
@@ -1462,7 +1473,7 @@ impl<W: Write> Session<W> {
                         self.send("thread/start", o, Some("thread"));
                         return;
                     }
-                    self.give_up(&v["error"], "Codex refused the request: ");
+                    self.give_up(&v["error"], &format!("{} refused the request: ", self.provider()));
                     return;
                 }
                 let turn = v["result"]["turn"]["id"].as_str().map(str::to_string);
@@ -2022,6 +2033,27 @@ mod tests {
         assert!(seen.contains(&Event::Status("Searching the web".into())));
         assert_eq!(done, Event::Done { outcome: "answer".into(), reply: "I found Fern Track, 40 minutes.".into(), goal: "find a walk".into() });
         assert!(typed.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn claude_login_keeps_the_request_without_opening_chatgpt_sign_in() {
+        let (mut s, events, _) = alone("Check my totals");
+        s.model = "claude-sonnet".into();
+        s.give_up(&json!({"message":"Not logged in. Please run /login."}), "");
+        let event = events.try_recv().unwrap();
+        assert!(matches!(&event, Event::Spent { said, unusable: true, .. }
+            if said.contains("Claude Code") && said.contains("Play")), "{event:?}");
+        assert!(events.try_recv().is_err() && s.ready);
+    }
+
+    #[test]
+    fn a_refused_turn_names_the_provider_that_was_selected() {
+        let (mut s, events, _) = alone("Check my totals");
+        s.model = "claude-haiku".into();
+        s.waiting.insert(1, "turn");
+        s.response(json!(1), json!({"error":{"message":"The session is closed."}}));
+        let event = events.try_recv().unwrap();
+        assert!(matches!(&event, Event::Failed(why) if why.contains("Claude") && !why.contains("Codex")), "{event:?}");
     }
 
     #[test]

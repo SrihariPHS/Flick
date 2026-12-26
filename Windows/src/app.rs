@@ -737,7 +737,7 @@ impl App {
             }
             Event::Spent { said: m, offer, unusable } => {
                 (st.offer, st.unusable) = (offer, unusable);
-                log("allowance spent; request kept");
+                log(if unusable { "model unavailable; request kept" } else { "allowance spent; request kept" });
                 st.busy = false;
                 st.steerable = false;
                 st.access = None;

@@ -120,6 +120,7 @@ pub fn start(generation:u64, model: String, fast: bool, effort: usize) -> Result
         }
         (codex, args)
     };
+    let provider = if model.starts_with("claude-") { "Claude" } else { "Codex" };
     let mut child = Command::new(&program)
         .args(&args)
         .stdin(Stdio::piped())
@@ -128,11 +129,11 @@ pub fn start(generation:u64, model: String, fast: bool, effort: usize) -> Result
         .current_dir(util::local_dir())
         .creation_flags(CREATE_NO_WINDOW.0)
         .spawn()
-        .map_err(|e| format!("Codex didn't start: {e}"))?;
+        .map_err(|e| format!("{provider} didn't start: {e}"))?;
     bind(&child);
-    log(if fake { "started the fake agent" } else { "started codex app-server" });
-    let stdin = child.stdin.take().ok_or("Codex has no input")?;
-    let stdout = child.stdout.take().ok_or("Codex has no output")?;
+    log(if fake { "started the fake agent" } else if model.starts_with("claude-") { "started the Claude adapter" } else { "started codex app-server" });
+    let stdin = child.stdin.take().ok_or_else(|| format!("{provider} has no input"))?;
+    let stdout = child.stdout.take().ok_or_else(|| format!("{provider} has no output"))?;
     let stderr = child.stderr.take();
     let errors = std::thread::spawn(move || {
         // Read to the end, so it is never held up. Only what stopped it from starting is of interest.
