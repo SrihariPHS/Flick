@@ -244,9 +244,10 @@ pub fn secret(words: &str) -> bool {
 
 // ------------------------------------------------------------------------------- the process
 
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 pub fn shared(tell: &dyn Fn(String)) -> Result<Arc<Kit>, String> { crate::helper::kit(tell) }
-#[cfg(not(windows))]
+// A test never reaches what the person at this PC has saved.
+#[cfg(any(test, not(windows)))]
 pub fn shared(_: &dyn Fn(String)) -> Result<Arc<Kit>, String> { Err("Not on this computer.".into()) }
 
 /// Answers what a tool asks of the app. It may take as long as the person does.
