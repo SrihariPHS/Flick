@@ -412,6 +412,9 @@ def run():
         """Start one live turn, or hold it until the ready thread exists."""
         nonlocal active,held,thread,answer,sent,asked,retried
         inputs=[dict(i,text=witness.beside(witness.readable(i['text']))) if i['type']=='text' else i for i in inputs]
+        if SPEED_FIRST and inputs and inputs[0].get('type')=='text':
+            inputs[0]=dict(inputs[0],text=inputs[0]['text']+
+                '\nSpeed priority: batch safe predictable controls in one response, avoid a separate look when the action read is enough, and finish with done once the visible effect is clear. Do not repeat a completed step.')
         active='starting';answer='';lane.begin();sent=inputs;asked=time.monotonic();retried=0
         if lane.thread is None or lane.open:
             held=inputs;return
