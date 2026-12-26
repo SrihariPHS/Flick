@@ -39,6 +39,8 @@ mod edges;
 mod extras;
 #[cfg(windows)]
 mod codex;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod reply;
 #[cfg(windows)]
 mod claude;
 #[cfg(windows)]

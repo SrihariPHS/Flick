@@ -48,6 +48,7 @@ fn write(child: &mut Option<Child>, content: Value) -> bool {
     .is_ok()
         && stdin.flush().is_ok()
 }
+
 fn spawn(exe: &std::path::Path, model: &str, opts: &Value, params: &Value) -> std::io::Result<Child> {
     let effort = match params["effort"].as_str() {
         Some("low") => "low",
@@ -161,6 +162,7 @@ pub fn serve() {
     let mut worker: Option<(String, Value, u64, Option<Child>)> = None;
     let mut pending = None;
     let mut correction = String::new();
+    let mut repaired = false;
     // What the judge was asked, so that another model can be asked the same.
     let mut asked_judge: Option<(Value, Value)> = None;
     while let Ok(event) = rx.recv() {
@@ -188,6 +190,7 @@ pub fn serve() {
                         config = params.clone();
                         pending = None;
                         correction.clear();
+                        repaired = false;
                         send(json!({"id":id,"result":{"thread":{"id":thread}}}));
                     }
                     Some("turn/start") => {
@@ -353,14 +356,15 @@ pub fn serve() {
                     }
                     continue;
                 }
-                let body = data["result"]
-                    .as_str()
-                    .unwrap_or("")
-                    .trim()
-                    .trim_start_matches("```json")
-                    .trim_matches('`')
-                    .trim();
-                let Ok(response) = serde_json::from_str::<Value>(body) else {
+                let body = data["result"].as_str().unwrap_or("").trim();
+                let Some(response) = crate::reply::response_json(body) else {
+                    // Asked again once. Nothing has run, so nothing is done twice.
+                    if !repaired {
+                        repaired = true;
+                        if write(&mut child, json!("Return exactly one JSON object now. Use the requested tool and its arguments, with no prose, XML, or Markdown.")) {
+                            continue;
+                        }
+                    }
                     finish(
                         &thread,
                         &turn,
@@ -370,6 +374,7 @@ pub fn serve() {
                     turn.clear();
                     continue;
                 };
+                repaired = false;
                 if let Some(tool) = response["tool"].as_str() {
                     if !config["dynamicTools"]
                         .as_array()
@@ -392,7 +397,7 @@ pub fn serve() {
                     );
                 } else {
                     send(
-                        json!({"method":"item/completed","params":{"threadId":thread,"turnId":turn,"item":{"type":"agentMessage","text":body}}}),
+                        json!({"method":"item/completed","params":{"threadId":thread,"turnId":turn,"item":{"type":"agentMessage","text":response.to_string()}}}),
                     );
                     finish(&thread, &turn, "completed", "");
                     turn.clear();
