@@ -206,11 +206,26 @@ def pages(view,known=None):
 MORE=re.compile(r'(?i)^(?:(?:show|load|see|view|get) (?:\d+ )?(?:more|older|earlier|newer|all|the rest)\b.*|(?:more|older|earlier|newer) (?:items|results|messages|posts|orders|rows|entries|events|products|emails?|mails?|transactions|payments|comments|files|photos)|next page)$')
 PART=re.compile(r'(?i)\b(?:showing |rows? |items? |results? )?(?:(\d+)\s*(?:-|–|to)\s*)?(\d+) of (?:about )?(\d+)(?: (?:items|results|messages|orders|rows|entries|events|products|emails?|mails?|records|people|contacts|files|photos|transactions))?\b')
 def closed(view,asked):
-    """The parts of a page that are shut while others beside them are open, and that they named. What they mean is most likely in there."""
-    rows=re.findall(r'(?m)^[ \t]*e\d+(?:c\d+)? (?:AX)?(Button|DisclosureTriangle|Link|Heading|Row)\b[^"\n]*"([^"\n]{3,60})"([^\n]*)$',view or '');plain=lambda s:' '+' '.join(re.sub(r'[\W_]+',' ',s).casefold().split())+' '
-    from foreground import CHANGES # what does something is no part of a page
-    opened={r for r,_,rest in rows if '(expanded)' in rest}
-    return [n for r,n,rest in rows if r in opened and '(expanded)' not in rest and len(plain(n))>5 and not CHANGES.search(n) and plain(n) in plain(asked)][:3]
+    """Sections they named. cu-core reports open/closed, older trees mark only expanded siblings."""
+    if not asked:return []
+    from foreground import CHANGES
+    rows=re.findall(r'(?m)^[ \t]*e\d+(?:c\d+)? (?:AX)?(Button|DisclosureTriangle|Link|Heading|Row)\b[^"\n]*"([^"\n]{3,60})"([^\n]*)$',view or '')
+    expanded={role for role,_,rest in rows if '(expanded)' in rest}
+    def plain(text):return ' '+' '.join(re.findall(r'[^\W_]+',text.casefold()))+' '
+    # WebKit also marks ordinary buttons closed. A heading already in view
+    # or a navigation command isn't evidence of a hidden collection.
+    visible={plain(name) for role,name,_ in rows if role=='Heading'}
+    words=plain(asked);found=[]
+    for role,name,rest in rows:
+        if re.search(r'\b(?:open|expanded|dimmed|disabled)\b',rest) or CHANGES.search(name):continue
+        if not re.match(r'\s+(?:closed|\(collapsed\))',rest) and role not in expanded:continue
+        label=plain(name)
+        if len(label)<=5 or (role!='Heading' and label in visible):continue
+        if label.strip() in ('back','home','next','previous','close','cancel','done','search','more','continue','refresh','help'):continue
+        # A single item can be named in the request and its collection in the window.
+        if label in words or (label.endswith('s ') and not label.endswith('ss ') and label[:-2]+' ' in words):
+            found.append(name)
+    return list(dict.fromkeys(found))[:3]
 def goes_on(view,asked=''):
     """What on this screen says that a list is longer than what it shows, or nothing. Measured, never guessed."""
     button=next((n for r,rest,n in re.findall(r'(?m)^[ \t]*e\d+(?:c\d+)? (?:AX)?(Button|Link)\b([^"\n]*)"([^"\n]{4,40})"(?![^\n]*(?:dimmed|disabled))',view or '') if MORE.match(n)),'')

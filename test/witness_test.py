@@ -206,6 +206,31 @@ class NothingLost(unittest.TestCase):
         groups='e1 Button[r1,c1] "Neighbours" (expanded)\ne2 Row[r2] "Daniel Marsh | 1 seat"\ne3 Button[r3,c1] "Rowing club"\ne4 Button "Save"'
         self.assertIn('“Rowing club” is shut',witness.goes_on(groups,'give daniel marsh from the rowing club 4 stars'));self.assertEqual(witness.goes_on(groups,'give daniel marsh next door 4 stars and save'),'')
         for other in ('e2 Button "Next month"','e2 Button "Show details"','e1 StaticText = "Step 1 of 4"\ne2 Button "Next"','e2 Button "Show more items" (disabled)','e2 Button "Show password"'):self.assertEqual(witness.goes_on(other),'',other)
+    def test_collapsed_sections_as_reported_by_cu3(self):
+        page='e70110 Button "Appointments" closed\ne70111 Button "Team" open\ne70112 DisclosureTriangle "Night shifts" closed *focused'
+        self.assertEqual(witness.closed(page,'when is my appointment?'),['Appointments'])
+        self.assertEqual(witness.closed(page,'show night shifts'),['Night shifts'])
+        self.assertEqual(witness.closed(page,'who is on the team?'),[])
+        self.assertEqual(witness.closed(page,'change my appointment book'),['Appointments'])
+        self.assertEqual(witness.closed(page,'what is a reappointment?'),[])
+        self.assertEqual(witness.closed('e70111 Button "Groups" closed','which group am i in?'),['Groups'])
+        for other in ('e1 Button "Groups" closed (disabled)','e2 Button "Groups" open','e3 Button "Groups"','e4 Button "Delete groups" closed','e5 TextField "Groups" = "closed"'):
+            self.assertEqual(witness.closed(other,'delete groups'),[],other)
+
+    def test_web_buttons_arent_all_unread_sections(self):
+        page='e1 Button "Back" closed\ne2 Button "Home" closed\ne3 Button "Next" closed\ne4 Button "Close" closed\ne5 Button "Invoices" closed\ne6 Heading "Invoices"\ne7 Button "Search" closed'
+        self.assertEqual(witness.closed(page,'search invoices back home, then close the next one'),[])
+
+    def test_questions_use_a_named_closed_section_before_an_estimate(self):
+        view='# window "Diary"\ne70010 Button "Bookings" closed\ne70011 Button "Opening hours" closed'
+        l=lane(('say','','For example, a visit might last half an hour.'),view=view,words='How long is my booking?',question=True)
+        kind,told=l.judge()
+        self.assertEqual(kind,'continue')
+        self.assertIn('Bookings',told['note'])
+        self.assertNotIn('Opening hours',told['note'])
+        self.assertFalse(l.ran)
+        self.assertEqual(lane(('say','','The shop closes at noon.'),view=view,words='When does the shop close?',question=True).judge()[0],'finish')
+
     def test_what_is_nearest_is_looked_at_while_a_list_goes_on(self):
         import foreground
         stars='e1 StaticText = "Ada, card"\ne2 Toggle "5 stars" is off\ne3 StaticText = "Ben, parcel"\ne4 Toggle "5 stars" is off\ne5 Toggle "Dark mode" is off'

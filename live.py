@@ -1288,7 +1288,7 @@ class Live:
             self.nudged.add('elsewhere')
             return 'continue',self.report('That it is not on this screen does not settle it. Look where it would be before saying so: files.find and papers.read for anything that is theirs or was downloaded, this app’s other windows, tabs and menus, or a web search for public facts. Go to the likeliest now. If it could be nowhere, say so again.')
         if (kind in ('say','ask','done') and value and not self.acted and not self.teaching and not self.marked and not self.used and 'rest' not in self.nudged and 'more' not in self.nudged and (more:=self.goes_on(self.view))
-                and not DECLINED.search(str(value)) and (not self.question or LOST.search(str(value)) or NEGATIVE.search(str(value)))):
+                and not DECLINED.search(str(value)) and (not self.question or LOST.search(str(value)) or NEGATIVE.search(str(value)) or witness.closed(state(self.view),self.asked_for))):
             self.nudged.add('more')
             return 'continue',self.report('Nothing has been done yet, and not all of it was read. '+more+' Do that now. If this has nothing to do with a list, say the same again.')
         if self.guessed_sum(kind,value):

@@ -43,6 +43,8 @@ for line in sys.stdin:
         emit(id=m['id'],result=dict(thread=dict(id=thread)))
     if method=='turn/start':
         thread=m['params']['threadId'];turn+=1;name='A%d'%turn
+        if turn==1:
+            with open('first','w') as f:f.write(m['params']['input'][0]['text'])
         with open('turns','a') as f:print(json.dumps('checker' if thread in checker else 'full' if thread in full else 'lane'),file=f)
         emit(id=m['id'],result=dict(turn=dict(id=name)))
         def item(kind,**more):emit(method=kind,params=dict(threadId=thread,turnId=name,**more))
@@ -88,12 +90,20 @@ class Requests(unittest.TestCase):
                         if 'accessID' in event:send(accessID=event['accessID'],allow=True)
                         if 'done' in event or 'error' in event:break
                     self.turns=[json.loads(x) for x in (work/'turns').read_text().splitlines()]
+                    self.first=(work/'first').read_text() if (work/'first').exists() else ''
                     self.vetted=[json.loads(x) for x in (work/'vetted').read_text().splitlines()] if (work/'vetted').exists() else []
                     return event
                 finally:
                     if p.poll() is None:os.killpg(p.pid,signal.SIGTERM)
                     p.wait(timeout=4)
     def statuses(self):return [e['status'] for e in self.seen if e.get('status')]
+
+    def test_first_read_matches_closed_sections_to_typed_and_spoken_requests(self):
+        controls=CONTROLS.replace('e1 Button "Next"', 'e1 Button "Appointments" closed')
+        for voice in (False,True):
+            with self.subTest(voice=voice):
+                self.ask('When is my appointment on this screen?',[dict(do=[('say','','I cannot tell yet.')])],voice=voice,controls=controls)
+                self.assertIn('“Appointments” is shut',self.first)
 
     def test_arithmetic_needs_no_model_or_screen(self):
         for words,voice,expected in [('8x8',False,'64'),('how much is 12.5 times 4?',True,'50')]:
