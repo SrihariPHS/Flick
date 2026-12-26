@@ -100,7 +100,8 @@ public static class In {
     public static void Move(int x, int y) { SetCursorPos(x, y); }
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags);
     public static void Shift(string title, int dx, int dy) { RECT r; var h = FindWindow(null, title); if (GetWindowRect(h, out r)) SetWindowPos(h, IntPtr.Zero, r.L + dx, r.T + dy, 0, 0, 0x15); }
-    public static bool Shown(string title) { return FindWindow(null, title) != IntPtr.Zero; }
+    public static IntPtr Window(string title) { return FindWindow(null, title); }
+    public static bool Shown(string title) { return Window(title) != IntPtr.Zero; }
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
     public static bool Apart(string a, string b, int edge) { RECT p, q; if (!GetWindowRect(FindWindow(null, a), out p) || !GetWindowRect(FindWindow(null, b), out q)) return false; return p.R - edge <= q.L + edge || q.R - edge <= p.L + edge || p.B - edge <= q.T + edge || q.B - edge <= p.T + edge; }

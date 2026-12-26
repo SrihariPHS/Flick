@@ -86,13 +86,34 @@ Check ($null -eq (Hit 'settings' 'SetupDone' 1)) 'the setup box has gone'
 Shot '01b-after-setup'
 
 # ------------------------------------------------------------------ only you dismiss it
-[In]::Type('half a thought')
-[In]::Click(60, 400)
-Start-Sleep -Seconds 6
-$s = Pill
-Check ($s.visible -and $s.draft -eq 'half a thought') 'looking elsewhere leaves the pill and the draft'
-Check ([In]::Front() -ne 'Flick pill') 'the other app has the keyboard'
-Check ((Focus-Composer) -and (Pill).draft -eq 'half a thought') 'one click goes back to typing'
+# A desktop icon doesn't necessarily take the keyboard. Click a real field in a second app.
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$other = Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$PSScriptRoot/form.ps1`"", '-Log', "`"$Out/focus.json`"" -PassThru
+try {
+    $edit = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
+    $field = $null
+    for ($i = 0; $i -lt 75 -and -not $field; $i++) {
+        Start-Sleep -Milliseconds 200
+        $hwnd = [In]::Window('Flick Form')
+        if ($hwnd -ne [IntPtr]::Zero) {
+            $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+            $field = $root.FindFirst('Descendants', $edit)
+        }
+    }
+    if (-not $field) { throw 'The other app did not show its text field' }
+    Check (Focus-Composer) 'the pill takes the keyboard from the form'
+    [In]::Type('half a thought')
+    $box = $field.Current.BoundingRectangle
+    [In]::Click(($box.X + $box.Width/2), ($box.Y + $box.Height/2))
+    Start-Sleep -Seconds 6
+    $s = Pill
+    Check ($s.visible -and $s.draft -eq 'half a thought') 'looking elsewhere leaves the pill and the draft'
+    Check ([In]::Front() -eq 'Flick Form' -and $field.Current.HasKeyboardFocus) 'the other app has the keyboard'
+    $hit = Hit 'pill' 'Field'
+    [In]::Click($hit.x, $hit.y)
+    Start-Sleep -Milliseconds 400
+    Check ([In]::Front() -eq 'Flick pill' -and (Pill).draft -eq 'half a thought') 'one click goes back to typing'
+} finally { if (-not $other.HasExited) { $other.Kill() } }
 [In]::Chord([uint16[]]@(0x1B))
 for ($i = 0; $i -lt 15 -and (Pill).visible; $i++) { Start-Sleep -Milliseconds 200 }
 Check (-not (Pill).visible) 'Escape hides the pill'
