@@ -232,7 +232,6 @@ struct Activity:View {
     @FocusState private var writing:Bool
     @State private var over=false
     @State private var dropping=false
-    @State private var replyHeight:CGFloat=0
     @State private var linesHeight:CGFloat=0
     private var signal:Color {a.signal(scheme)}
     var showsHeader:Bool {Self.header(a)}
@@ -390,20 +389,23 @@ struct Activity:View {
                     Button("Show"){a.replyText=a.hiddenText}.buttonStyle(Choice())
                 }.font(.system(size:14)).padding(.horizontal,16).padding(.bottom,12)
             } else {
-                ScrollView {
-                    Text(a.conversation ? AttributedString(a.replyText):a.formatted)
-                        .font(.system(size:a.conversation ? 17:15)).lineSpacing(3.5).textSelection(.enabled)
-                        .frame(maxWidth:.infinity,alignment:.leading).fixedSize(horizontal:false,vertical:true)
-                        .padding(.horizontal,16).padding(.top,2).padding(.bottom,13)
-                        .onGeometryChange(for:CGFloat.self){$0.size.height} action:{replyHeight=$0}
-                }.scrollBounceBehavior(.basedOnSize).frame(height:min(replyLimit,max(replyHeight,20)))
-                 .mask{
-                    // Text runs on under a soft edge only when there is more to scroll to.
-                    VStack(spacing:0){
-                        Rectangle()
-                        LinearGradient(colors:[.black,.black.opacity(replyHeight>replyLimit ? 0.15:1)],startPoint:.top,endPoint:.bottom).frame(height:16)
-                    }
-                 }
+                // Fit this reply in one layout pass. Reusing a long reply's height
+                // for a short one can animate the glass mask down past zero.
+                let message=Text(a.conversation ? AttributedString(a.replyText):a.formatted)
+                    .font(.system(size:a.conversation ? 17:15)).lineSpacing(3.5).textSelection(.enabled)
+                    .frame(maxWidth:.infinity,alignment:.leading).fixedSize(horizontal:false,vertical:true)
+                    .padding(.horizontal,16).padding(.top,2).padding(.bottom,13)
+                ViewThatFits(in:.vertical) {
+                    message
+                    ScrollView {message}
+                        .frame(height:replyLimit)
+                        .mask {
+                            VStack(spacing:0) {
+                                Rectangle()
+                                LinearGradient(colors:[.black,.black.opacity(0.15)],startPoint:.top,endPoint:.bottom).frame(height:16)
+                            }
+                        }
+                }.frame(maxHeight:replyLimit)
             }
         }
     }

@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Vision
 
 /// Drives the real pill with real mouse and keyboard events, over a stand-in app.
 @main struct PillTest {
@@ -97,6 +98,14 @@ import AppKit
         let p=Process();p.executableURL=URL(fileURLWithPath:"/usr/sbin/screencapture")
         p.arguments=["-x","-R\(Int(r.minX)),\(Int(top-r.maxY)),\(Int(r.width)),\(Int(r.height))",out+"/"+name+".png"]
         try? p.run();p.waitUntilExit()
+        if name.hasSuffix("-attention") {
+            // An off-screen redraw can see the message even when only the border
+            // reached the screen. Read the actual capture after folding a long reply.
+            let read=VNRecognizeTextRequest()
+            try? VNImageRequestHandler(url:URL(fileURLWithPath:out+"/"+name+".png")).perform([read])
+            let words=(read.results ?? []).compactMap{$0.topCandidates(1).first?.string}.joined(separator:" ").lowercased()
+            check(words.contains("attention") && words.contains("rename") && words.contains("preview"),"the reason for a failure is visible",words)
+        }
     }
     @MainActor static func idle(){
         let a=controller.a
@@ -130,7 +139,11 @@ import AppKit
         // Away from the edges, so growth and dragging have room.
         pill.setFrameOrigin(NSPoint(x:mid-Pill.window/2,y:screen.midY+120));controller.placeActivity(save:true);pump(0.6)
 
-        if shots {gallery(dark ? "dark":"light");return}
+        if shots {
+            gallery(dark ? "dark":"light")
+            if !failures.isEmpty {helper.terminate();exit(1)}
+            return
+        }
 
         watch()
         print("Opening and typing")
