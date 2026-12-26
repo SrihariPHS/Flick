@@ -13,7 +13,7 @@ var standardModel=Model.standard()
 struct Model:Identifiable,Hashable {
     static let claude=[Model(id:"sonnet",name:"Sonnet",about:"Quick to start and strong at using the screen."),
                        Model(id:"opus",name:"Opus",about:"Best for hard, long tasks. Slower."),
-                       Model(id:"haiku",name:"Haiku",about:"Lightest. For simple steps.")]
+                       Model(id:"haiku",name:"Haiku",about:"Best for simple questions. In tests it sometimes changed the wrong item.")]
     let id:String,name:String,about:String
     /// The provider says its fast tier counts for more.
     var costly=false

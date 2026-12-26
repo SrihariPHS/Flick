@@ -162,7 +162,7 @@ struct ModelSettings:View {
                 if a.claude {
                     SettingRow(title:"Model",about:(Model.claude.first{$0.id==a.claudeModel}?.about ?? "")+" Uses your Claude plan."){
                         Picker("Model",selection:Binding(get:{a.claudeModel},set:{a.claudeModel=$0;a.boot()})){
-                            ForEach(Model.claude){Text($0.name).tag($0.id)}
+                            ForEach(Model.claude){Text($0.id=="haiku" ? "Haiku · use with care":$0.name).tag($0.id)}
                         }.labelsHidden().pickerStyle(.segmented).fixedSize()
                     }
                 } else {
