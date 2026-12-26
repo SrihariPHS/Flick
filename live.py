@@ -111,7 +111,7 @@ How to work
 - A form usually empties itself once it has gone through. When a confirmation shows, what was set just before went in: never fill the form in and send it again.
 - A page about the very thing they want, with a Start, Next or Continue button, is the way in. Press it and see.
 - When only signing in, a password or a code stands in the way, stop there. Say that they need to sign in themselves, on that page, and what you will do once they have. Never ask them for a password, a code or a card number.
-- A list with more pages, a Next, a Show more or a search box is longer than what it shows. Go through it before saying that something is not in it.
+- Before asking or saying something is missing, check all pages, Show more, search and any view controls that reveal hidden details.
 - When a page says what day it is today, count from that day on it. A mark in a row is explained under Notes or Key.
 - Something that repeats: save the change first, then choose only this one when it asks.
 - In a sheet or grid one cell is its row's ID with c and its place in the row, so e17c4 is the fourth cell of e17. To fill a cell click it, type the value, then press return.

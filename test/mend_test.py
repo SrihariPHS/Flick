@@ -156,6 +156,11 @@ class Mend(unittest.TestCase):
         self.assertEqual(mend.areas("My laptop keeps picking the wrong wifi. Make the one upstairs the first.",'Known wifi networks'),[])
         self.assertEqual(mend.areas("wifi isn't working",'Bread recipe'),['network'])
         self.assertIn('sound',mend.areas("I plugged in my headphones. It won't play"))
+    def test_a_device_name_can_describe_local_files(self):
+        for words in ('how much disk space do my phone backups take', 'iPad photos take up too much storage', 'how big are the Android backup files on this disk', 'can I free disk space by moving my iPhone videos'):
+            self.assertFalse(mend.another(words),words)
+        for words in ('my phone storage is full','my iPad is full of photos','my phone has no space for backups','the phone battery drains when I open photos'):
+            self.assertTrue(mend.another(words),words)
     def test_a_tablet_can_be_one_that_is_swallowed(self):
         for words in ('cant remember if i took the yellow tablet','did i take my blood pressure tablet, i cant remember','whats wrong, i missed my morning tablets','the phone number people see is wrong, please change it','my phone bill looks too high, whats wrong with it'):self.assertFalse(mend.another(words),words)
         for words in ('my tablet wont charge','my tablet is so slow','my phone battery drains way too fast','the blue tablet wont turn on'):self.assertTrue(mend.another(words),words)

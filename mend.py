@@ -468,7 +468,7 @@ SIGNS=[(a,re.compile('(?i)'+p)) for a,p in SIGNS]
 SERVICE=re.compile(r"(?i)\b(?:check ?up|health check|diagnos\w*|what['’]?s wrong with (?:my|this|the) (?:mac|computer|laptop)|fix my (?:mac|computer|laptop)|is (?:my|this|the) (?:mac|computer|laptop) (?:ok|okay|healthy|alright))\b")
 SWALLOWED=re.compile(r"(?i)\b(?:(?:take|took|taken|taking|missed|swallow\w*)\s+(?:\w+\s+){0,3}|(?:\d+ ?mg|yellow|white|blue|pink|red|green|round|little|morning|evening|night|water|heart|blood pressure|sleeping|dishwasher|vitamin)\s+)tablets?\b")
 GADGET=re.compile(r"(?i)\b(?:charg\w*|battery|screen|wi-?fi|apps?|updat\w*|froz\w*|crash\w*|turn(?:s|ed)? on)\b")
-PHONE=re.compile(r"(?i)\b(?:(?:i|smart)?phones?(?! (?:numbers?|calls?|books?|bills?|contracts?|cases?|details|lines?|shops?|interviews?)\b)|ipads?|android|tablets?|galaxy|pixel)(?:['’]s)?\b")
+PHONE=re.compile(r"(?i)\b(?:(?:i|smart)?phones?(?! (?:numbers?|calls?|books?|bills?|contracts?|cases?|details|lines?|shops?|interviews?)\b)|ipads?|android|tablets?|galaxy|pixel)(?:['’]s)?\b(?![ -](?:back[ -]?ups?|photos?|videos?|recordings?|screenshots?|files?|archives?)\b)")
 HERE=re.compile(r"(?i)\b(?:mac(?:book)?s?|imac|computer|laptop|pc|desktop|finder|airdrop|hotspot|tether\w*|cable|usb|transfer\w*|import\w*|mirror\w*|headset)\b")
 ELSEWHERE='This is about a phone or tablet, which Flick can’t see or change from this computer. Nothing here was checked, and this computer’s own battery, storage and settings say nothing about it. Say so in a few words, then give the one or two steps most likely to help on that device, naming the exact Settings page. Ask which phone it is only if the steps differ.'
 def another(words):
