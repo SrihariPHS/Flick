@@ -14,7 +14,15 @@ final class Flock:ObservableObject {
     /// Someone is pointing at the row, or was a moment ago: long enough to cross the gap to the +.
     @Published var near=false
     private var leaving:DispatchWorkItem?
+    /// Closed, and on its way out at the place it had. SwiftUI can leave a view that is taken away in the middle of another
+    /// movement on screen for ever, so the row shows these itself for a moment and then drops them.
+    struct Departed {let agent:Agent,open:Bool,inset:CGFloat}
+    @Published private(set) var departed=[Departed]()
     var width:CGFloat {all.map{$0===active ? Pill.width:WaitingFlick.width}.reduce(0,+)+Pill.gap*CGFloat(all.count-1)}
+    /// Every one that is still drawn, whether it is staying or on its way out.
+    var shown:Set<UUID> {Set(all.map(\.ident)+departed.map(\.agent.ident))}
+    /// How far a Flick's right end is from the right end of the row.
+    func inset(of f:Agent)->CGFloat {all.dropFirst(number(f)).reduce(0){$0+FlickCell.room($1===active)+Pill.gap}}
     private var order=[UUID]()
     init(){let first=Agent();all=[first];active=first;order=[first.ident]}
     var several:Bool {all.count>1}
@@ -32,6 +40,11 @@ final class Flock:ObservableObject {
     func remove(_ f:Agent){
         guard several,let at=all.firstIndex(where:{$0===f}) else{return}
         order.removeAll{$0==f.ident}
+        departed.append(Departed(agent:f,open:f===active,inset:inset(of:f)))
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.3){[weak self] in
+            var still=Transaction();still.disablesAnimations=true
+            withTransaction(still){self?.departed.removeAll{$0.agent===f}}
+        }
         if f===active {
             // Back to whichever you used before this one.
             let next=order.last.flatMap{id in all.first{$0.ident==id}} ?? all[at==0 ? 1:at-1]
@@ -200,29 +213,29 @@ private struct FlickRowBody:View {
     @ObservedObject var flock:Flock
     @ObservedObject var a:Agent
     @Environment(\.accessibilityReduceMotion) private var reduce
+    private struct Cell:Identifiable {let agent:Agent,open:Bool,inset:CGFloat,gone:Bool;var id:UUID {agent.ident}}
+    private var cells:[Cell] {
+        flock.departed.map{Cell(agent:$0.agent,open:$0.open,inset:$0.inset,gone:true)}+flock.all.map{Cell(agent:$0,open:$0===a,inset:flock.inset(of:$0),gone:false)}
+    }
     private var offer:Bool {!flock.full && (flock.several || flock.near || a.underway || a.pillKey)}
     var body:some View {
         ZStack(alignment:.topTrailing) {
-            ForEach(flock.all,id:\.ident){f in
-                let room=FlickCell.room(f===a)
-                let after=flock.all.dropFirst(flock.number(f))
-                let inset=after.reduce(CGFloat.zero){$0+FlickCell.room($1===a)+Pill.gap}
-                let middle=UnitPoint(x:1-room/2/Pill.width,y:0.5)
-                FlickCell(a:f,flock:flock,open:f===a,inset:inset,span:flock.width)
-                    .onDisappear{RowReach.shared.gone(f.ident)}
-                    .transition(reduce ? .opacity:.asymmetric(insertion:.scale(scale:0.3,anchor:.trailing).combined(with:.opacity.animation(.easeOut(duration:0.1))),
-                                                              removal:.scale(scale:0.4,anchor:middle).combined(with:.opacity.animation(.easeOut(duration:0.16)))))
+            ForEach(cells){cell in
+                let middle=UnitPoint(x:1-FlickCell.room(cell.open)/2/Pill.width,y:0.5)
+                FlickCell(a:cell.agent,flock:flock,open:cell.open,inset:cell.inset,span:flock.width)
+                    .scaleEffect(cell.gone && !reduce ? 0.4:1,anchor:middle)
+                    .opacity(cell.gone ? 0:1).animation(.easeOut(duration:0.16),value:cell.gone)
+                    .allowsHitTesting(!cell.gone).accessibilityHidden(cell.gone)
+                    .transition(.asymmetric(insertion:reduce ? .opacity:.scale(scale:0.3,anchor:.trailing).combined(with:.opacity.animation(.easeOut(duration:0.1))),removal:.identity))
             }
         }
         .frame(maxWidth:.infinity,alignment:.topTrailing)
         .padding(.trailing,Pill.margin+ActivityPanel.plus)
         .overlay(alignment:.topTrailing){
-            if offer {
-                AddFlick().padding(.top,(Pill.row-AddFlick.size)/2)
-                    .modifier(PlusPlace(out:flock.plusLeads ? ActivityPanel.plus+Pill.margin+flock.width+Pill.gap:Pill.margin))
-                    .onDisappear{RowReach.shared.gone(nil)}
-                    .transition(reduce ? .opacity:.scale(scale:0.4,anchor:flock.plusLeads ? .trailing:.leading).combined(with:.opacity))
-            }
+            AddFlick().padding(.top,(Pill.row-AddFlick.size)/2)
+                .scaleEffect(offer || reduce ? 1:0.4,anchor:flock.plusLeads ? .trailing:.leading).opacity(offer ? 1:0)
+                .allowsHitTesting(offer).accessibilityHidden(!offer)
+                .modifier(PlusPlace(out:flock.plusLeads ? ActivityPanel.plus+Pill.margin+flock.width+Pill.gap:Pill.margin))
         }
         .animation(reduce ? .easeOut(duration:0.12):.spring(duration:0.34,bounce:0.24),value:offer)
         .scaleEffect(a.pillVisible || reduce ? 1:0.9,anchor:.top)
@@ -279,9 +292,12 @@ final class RowReach {
     static let shared=RowReach()
     private var cells=[UUID:CGFloat](),plus:CGFloat=0
     func drawn(_ id:UUID?,_ far:CGFloat){if let id {cells[id]=far} else {plus=far}}
-    func gone(_ id:UUID?){if let id {cells[id]=nil} else {plus=0}}
-    /// Whether everything on screen fits in a row this wide. The + may stand past its left end.
-    func fits(_ width:CGFloat)->Bool {(cells.values.max() ?? 0)<=width+1 && plus<=width+Pill.gap+AddFlick.size+1}
+    /// Whether every one of these fits in a row this wide. The + may stand past its left end. One that has left can still be
+    /// worked out once more after it went, so only those in the row now count.
+    func fits(_ width:CGFloat,_ shown:Set<UUID>)->Bool {
+        cells=cells.filter{shown.contains($0.key)}
+        return (cells.values.max() ?? 0)<=width+1 && plus<=width+Pill.gap+AddFlick.size+1
+    }
 }
 private struct PlusPlace:ViewModifier,Animatable {
     var out:CGFloat

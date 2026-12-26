@@ -445,6 +445,25 @@ pub fn goes_on(view: &str) -> Option<String> {
     let place = view.lines().filter_map(|l| control(l.trim_start())).find(|c| matches!(c.1.as_str(), "Edit" | "ComboBox") && re(&BOX, r"(?i)\b(?:search|find|filter|look up|type)\b").is_match(&c.2))?;
     Some(format!("A list here is cut short ({cut}): typing in “{}” finds the rest.", place.2.trim()))
 }
+/// Switches that only show more of what is here, and are off: names, dates or kinds that nobody has read yet. Showing a
+/// password, or changing how the PC itself looks, is never one of them. The Mac's twin is `hidden` in witness.py.
+pub fn hidden(view: &str) -> Vec<String> {
+    static OFF: OnceLock<Regex> = OnceLock::new();
+    static SHOWS: OnceLock<Regex> = OnceLock::new();
+    static NOT: OnceLock<Regex> = OnceLock::new();
+    let mut found: Vec<String> = vec![];
+    for line in view.lines() {
+        let Some((_, role, name)) = control(line.trim_start()) else { continue };
+        let name = name.trim().to_string();
+        if !matches!(role.as_str(), "CheckBox" | "Button" | "ToggleSwitch" | "Switch") || !(4..=50).contains(&name.chars().count()) || found.contains(&name) { continue; }
+        let after = line.rsplit('"').next().unwrap_or_default();
+        if re(&OFF, r"(?:\(|, )(?:off|not ticked)(?:[,)]|$)|= (?:off|not ticked)\b").is_match(after) && !after.contains("disabled")
+            && re(&SHOWS, r"(?i)^(?:show|display|reveal|include|view)\s+\w").is_match(&name)
+            && !re(&NOT, r"(?i)^\w+\s+(?:me|on|in|at|this|my|notifications?|alerts?|again|pass(?:word|code)s?|pins?|battery|previews?)\b|menu bar|dock|desktop|lock screen|taskbar").is_match(&name) { found.push(name); }
+    }
+    found.truncate(3);
+    found
+}
 /// Whether this sets one of several alike, such as the stars beside each message, while the list they stand in goes on.
 /// The one that was meant may be further down, and what is nearest then looks right.
 pub fn half_read(view: &str, id: &str) -> bool {
@@ -770,6 +789,12 @@ mod tests {
         assert_eq!(goes_on(&more).unwrap(), "A list here goes on (Showing 2 of 9): “Show older messages” brings up more of it.");
         assert!(goes_on("e1 Text \"Showing 6 of 18. Type to find the rest.\"\ne2 Edit \"Find an item\"").unwrap().contains("“Find an item” finds the rest"));
         for no in ["e1 Text \"Showing 18 of 18\"\ne2 Edit \"Find an item\"", "e2 Button \"Show details\"", "e2 Button \"Show more items\" (disabled)", "e1 Text \"Step 1 of 4\"\ne2 Button \"Next\""] { assert!(goes_on(no).is_none(), "{no}"); }
+    }
+
+    #[test]
+    fn what_a_page_can_show_but_does_not_is_named() {
+        let view = "e1 CheckBox \"Show relationship\" (not ticked)\ne2 Button \"Show prices\" (on)\ne3 Button \"Show owners\" (off-screen, off)\ne4 CheckBox \"Show notifications\" (not ticked)\ne5 CheckBox \"Show hidden notes\" (disabled, not ticked)\ne6 CheckBox \"Show password\" (not ticked)\ne7 Button \"Show details\" (off-screen)\ne8 CheckBox \"Show clock on the taskbar\" (not ticked)";
+        assert_eq!(hidden(view), ["Show relationship", "Show owners"]);
     }
 
     #[test]

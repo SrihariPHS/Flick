@@ -420,7 +420,8 @@ def run():
     def silent():
         """Seconds until a turn that has not written anything counts as lost, or None."""
         if not lane or not lane.open or not lane.writing or lane.stream.text or retried>1 or active in (None,'starting','closing') or held is not None:return None
-        return asked+(14 if retried else 4 if lane.effort_for_step(effort)=='low' else 7)-time.monotonic()
+        # A model that thinks before it writes is not lost. Cutting it off costs the thinking and the wait again.
+        return asked+(14 if retried else 7 if sonnet or lane.effort_for_step(effort)!='low' else 4)-time.monotonic()
     def given_up_in():
         """Seconds until a service that has gone quiet is not coming back, or None while the wait is the person's, a tool's or nobody's.
         Someone looking at “Thinking” for ever can't tell that nothing is happening."""
@@ -896,10 +897,12 @@ def run():
     def live_read(app):
         def read():return '\n'.join(i.get('text','') for i in desktop.invoke('state',dict(app=app))['contentItems'])
         return foreground.filled(read(),read) if app else ''
-    def caught_up(most,calm=.8):
+    def caught_up(most,calm=None):
         """Wait for the app, for as long as the model said at most, and no longer than until nothing has changed for a moment. False when the person spoke."""
         emit(status='Waiting for the app',steerable=True)
         began=since=time.monotonic();first=lane.view;seen=live.state(lane.view)
+        # What the step did is on the screen already, so only what is still moving has to be waited for.
+        calm=calm or (.8 if live.state(lane.view)==live.state(lane.plan_view) else .3)
         while time.monotonic()-began<most:
             if user_pending() or os.path.exists(flag+'.hold'):return False
             time.sleep(.12);fresh=live_read(lane.app)

@@ -230,11 +230,14 @@ class NothingLost(unittest.TestCase):
         for words in ('what is the weather like?','which card game is best?'):self.assertNotIn('Loans',witness.places(view,words))
         self.assertEqual(witness.places('e1 Button "Delete loans"\ne2 Button "Loans" (disabled)\ne3 Button "Loans" open','a car loan'),[])
     def test_what_a_page_can_still_show_is_shown_before_they_are_asked(self):
-        view='e1 Toggle "Show owner" off\ne2 Toggle "Show prices" on\ne3 CheckBox "Show notifications" off\ne4 Switch "Wi-Fi" off\ne5 CheckBox "Show hidden notes" off (disabled)\ne6 Button "Bay 4"'
+        view='e1 Toggle "Show owner" = "0"\ne2 Toggle "Show prices" = "1"\ne3 CheckBox "Show notifications" = 0\ne4 Switch "Wi-Fi" = "0"\ne5 CheckBox "Show hidden notes" = "0" (disabled)\ne6 Button "Bay 4"'
         self.assertEqual(witness.hidden(view),['Show owner'])
+        self.assertEqual(witness.hidden('e70011 Toggle "Show relationship" is off\ne70012 Toggle "Show needs" is on\ne9 CheckBox "Include archived" = 0'),['Show relationship','Include archived'])
+        # Showing a password, or changing how the computer itself looks, is never a way of reading more.
+        self.assertEqual(witness.hidden('e1 CheckBox "Show password" = "0"\ne2 Toggle "Show battery percentage" = "0"\ne3 Toggle "Show clock in menu bar" = "0"'),[])
         l=lane(('ask','','Which bay is Priya’s?'),view=view,words='move Priya’s van to bay 6')
         kind,told=l.judge();self.assertEqual(kind,'continue');self.assertIn('“Show owner” is off',told['note'])
-        self.assertNotIn('Show owner',str(lane(('ask','','Which bay is Priya’s?'),view=view.replace('"Show owner" off','"Show owner" on'),words='move Priya’s van to bay 6').judge()))
+        self.assertNotIn('Show owner',str(lane(('ask','','Which bay is Priya’s?'),view=view.replace('"Show owner" = "0"','"Show owner" = "1"'),words='move Priya’s van to bay 6').judge()))
     def test_the_checker_is_told_to_answer_at_once(self):
         self.assertTrue(witness.question('a','b','c','d').endswith(witness.NOW));self.assertTrue(witness.beforehand('a','b',[],['pressed Button "Save"']).endswith(witness.NOW))
         # Asking for the thinking itself is refused by some models, and the check with it.

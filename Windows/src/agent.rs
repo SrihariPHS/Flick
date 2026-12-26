@@ -1622,6 +1622,16 @@ impl<W: Write> Session<W> {
             self.start_turn("Don't ask that in words. When their request asks for this step, press its control now with flick_pc_act: Flick itself holds it back and shows them what is about to happen. Ask only if you don't know which one they mean, or something only they know is missing. Keep the final JSON format.".into(), prompts::turn_schema(), "turn");
             return;
         }
+        // What they would be asked may be on the page already, behind a switch that shows it.
+        if turn.result == "ask" && !job.nudged && !job.request.background && job.fresh_read && !outcome::asks_to_go_on(&turn.reply) {
+            let off = safety::hidden(&job.seen.view);
+            if !off.is_empty() {
+                job.nudged = true;
+                self.start_turn(format!("This page can show more than it does: {} off. If that could answer what you are about to ask, turn it on with flick_pc_act and read again before asking them: it changes nothing of theirs. If it could not, ask again in the same words. Keep the final JSON format.",
+                    off.iter().map(|n| format!("“{n}” is")).collect::<Vec<_>>().join(" and ")), prompts::turn_schema(), "turn");
+                return;
+            }
+        }
         // Flick's own tools report what they really did, so their words stand and nothing on screen has to prove them.
         if !job.did.is_empty() && !job.mutated && turn.result == "done" {
             let own = job.did.join(" ");

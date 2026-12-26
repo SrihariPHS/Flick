@@ -108,7 +108,7 @@ final class ActivityPanel:NSPanel {
     }
     private func takeIn(){
         guard moves<=0,let want=rest else{return}
-        guard RowReach.shared.fits(Pill.width+want) else {
+        guard RowReach.shared.fits(Pill.width+want,controller.flock.shown) else {
             // A pill is still on its way out. Look again shortly.
             narrow?.cancel()
             let task=DispatchWorkItem{[weak self] in self?.takeIn()}

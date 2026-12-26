@@ -230,8 +230,8 @@ def closed(view,asked):
     return list(dict.fromkeys(found))[:3]
 def hidden(view):
     """Switches that only show more of what is here, and are off: names, dates or kinds that nobody has read yet."""
-    return list(dict.fromkeys(n for n in re.findall(r'(?m)^[ \t]*e\d+(?:c\d+)? (?:AX)?(?:Toggle|Switch|CheckBox)\b[^"\n]*"([^"\n]{4,50})" off\b(?![^\n]*(?:dimmed|disabled))',view or '')
-        if re.match(r'(?i)(?:show|display|reveal|include|view)\s+(?!me\b|on\b|in\b|at\b|this\b|my\b|notifications?\b|alerts?\b|again\b)\w',n)))[:3]
+    return list(dict.fromkeys(n for n in re.findall(r'(?m)^[ \t]*e\d+(?:c\d+)? (?:AX)?(?:Toggle|Switch|CheckBox)\b[^"\n]*"([^"\n]{4,50})"(?: is| =)? "?(?:off|not ticked)\b(?![^\n]*(?:dimmed|disabled))',readable(view or ''))
+        if re.match(r'(?i)(?:show|display|reveal|include|view)\s+(?!me\b|on\b|in\b|at\b|this\b|my\b|notifications?\b|alerts?\b|again\b|pass(?:word|code)s?\b|pins?\b|battery\b|previews?\b)\w',n) and not re.search(r'(?i)menu bar|dock|desktop|lock screen|taskbar',n)))[:3]
 def places(view,asked):
     """Buttons and links that lead on and are called what they asked about, such as Loans to somebody asking about a loan."""
     return closed(re.sub(r'(?m)^([ \t]*e\d+(?:c\d+)? (?:AX)?(?:Button|Link)\b[^"\n]*"[^"\n]*")(?=\s*(?:\*focused|\(beside[^\n]*)?\s*$)',r'\1 closed',view or ''),asked)
