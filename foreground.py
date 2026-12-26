@@ -104,8 +104,23 @@ def one_of_a_strip(view,target):
     while a and lines[a-1]:a-=1
     while b+1<len(lines) and lines[b+1]:b+=1
     return sum(m[2]=='on' for m in lines[a:b+1])==1
+DAY=re.compile(r"(?i)\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b")
+def a_day(label):
+    """A day in a calendar, such as "Sunday 3 January 2027". Nobody who says "a week from today" speaks its name."""
+    return bool(DAY.search(label) and re.search(r'\d',label))
+def a_tab(view,target):
+    """One of a row of tabs. Pressing it only shows its page, whatever it is called: "Schedule", "Orders", "Send money"."""
+    if not isinstance(target,str):return False
+    inside=False
+    for line in (view or '').splitlines():
+        if re.search(r'\bTabGroup\b',line):inside=True;continue
+        tab=re.match(r'\s*(e\d+)(?:c\d+)? (?:AX)?(?:RadioButton|Tab)\b',line)
+        if not tab:inside=False
+        elif inside and tab[1]==target:return True
+    return False
 def beyond(role,label,words):
     """A press that answers no question, or a switch they never named. Somebody else looks first, since it may be a guess."""
+    if role=='Toggle' and a_day(label):return False
     said=(words or '').lower();things=[w for w in re.findall(r'[^\W\d_]{3,}',label.lower()) if w not in SMALL]
     if role in('Switch','Toggle'):return bool(things) and not SPOKE_OF_ALL.search(said) and not any(w[:max(3,len(w)-2)] in said for w in things)
     if role!='Button' or not things or LOOKS.search(label) or not CHANGES.search(label.strip()):return False
@@ -122,6 +137,7 @@ def ending(step,seen,words,view=''):
         row=not str(step.get('value','')).strip() and not REWRITES.search(words) and re.search(r'(?m)^[ \t]*'+re.escape(str(step['set']))+r' (?:AX)?(?:TextField|ComboBox)\b[^"\n]*"([^"\n]*)" = "([^"\n]*\S[^"\n]*)"',view)
         return f'Empty {row[1]}, which says {row[2][:60]}' if row and not re.search(r'(?i)search|filter',row[1]) else None
     target=pressed(step) if 'right_click' not in step else None
+    if a_tab(view,target) or one_of_a_strip(view,target):return None
     # A spot goes by the control the host found under it, and has no name when there was none.
     if isinstance(target,list):target=tuple(target)
     label=seen.get(target,('',target if isinstance(target,str) else ''))[1] or ''

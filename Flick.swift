@@ -232,6 +232,10 @@ class Agent:ObservableObject {
         guard let kind=kinds.first(where:{matches(l,$0.1)}) else{return nil}
         return ("allow|"+kind.0+"|"+app,kind.2)
     }
+    /// Every one of these only sends, submits or posts.
+    static func goesOut(_ labels:[String])->Bool {
+        !labels.isEmpty && labels.allSatisfy{matches($0,#"^(?:yes,? |ok,? |confirm,? )?(?:send|submit|publish|post|reply)\b"#) && !matches($0,#"(?i)\b(?:pay|payment|money|order|transfer|all|everyone|bet|bid|delete)\b|[£$€]"#)}
+    }
     /// One question can cover several steps. It is remembered, and answered from memory, only when every one of them is of
     /// the same kind, so an allowed “Send” never lets a “Delete” through with it.
     static func groupMemory(labels:[String],app:String)->(key:String,lasting:Bool)? {
@@ -468,6 +472,12 @@ class Agent:ObservableObject {
                             }
                             if d["confirm"] as? Bool == true,self.sendConsent != nil,
                                self.consumeSendConsent(d,front:self.visibleFront?.localizedName ?? "") {
+                                self.answerAccess(true,manual:false);return
+                            }
+                            // They asked for it to go out, a second reader found it is what they asked for, and access is
+                            // automatic. Deleting, paying and the rest still ask.
+                            if d["confirm"] as? Bool == true,d["once"]==nil,d["checked"] as? Bool==true,!self.privateMode,defaults.bool(forKey:"allowComputerUseApps"),
+                               Agent.goesOut(d["actionLabels"] as? [String] ?? [d["actionLabel"] as? String ?? ""]),Agent.sendingAsked(self.question) {
                                 self.answerAccess(true,manual:false);return
                             }
                             // An earlier Allow for this kind of step in this app. A send the request

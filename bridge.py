@@ -774,7 +774,7 @@ def run():
                     if not caught_up(step['wait']/1000):return lane.put_back(native,args)
                     lane.record(native,args,True,lane.view);continue
                 confirm=foreground.consequence(args,desktop.seen,desktop.view,words,request.get('authority')) if native=='act' else None
-                doubt='';together=[]
+                doubt='';together=[];checked=False
                 aim=foreground.pressed(step)
                 if native=='act' and isinstance(aim,str) and live.TARGET.fullmatch(aim) and '[... omitted ...]' not in lane.view and lane.view.strip() and args['app']==lane.app and not re.search(r'(?m)^[ \t]*'+re.escape(aim)+r'\b',lane.view):
                     # Its number was read before the screen changed. What it was called then says nothing about now.
@@ -782,6 +782,8 @@ def run():
                 twice=witness.sent_already(request.get('log',[]),step,live.state(lane.view),lane.gone) if native=='act' and lane.gone and 'twice' not in lane.nudged else ''
                 if twice:lane.nudged.add('twice');lane.halt=twice;continue
                 # They named a tab that isn't the open one. What is in front may look the same and be another day's or person's.
+                # Only at the start: once they have been through the tabs, the open one was chosen.
+                if native=='act' and foreground.a_tab(lane.view,aim):lane.nudged.add('tab')
                 if native=='act' and args['app']==lane.app and 'tab' not in lane.nudged and (aim or 'set' in step):
                     tab=witness.unopened(wanted_now(),lane.view,args['steps']+[s for k,s in lane.lines if k=='step'],request.get('log',[]))
                     if tab and lane.writing:return lane.put_back(native,args)
@@ -816,6 +818,7 @@ def run():
                         lane.halt='Nothing was pressed. Before a step that can’t be undone, the screen is compared with the request, and this is not what they asked for: '+'; '.join(f'“{ahead[n][1]}”: {why}' for n,why in wrong)+'. Read each item’s own state again, then give only the steps they asked for. That reader can be mistaken: if this screen plainly shows the step is right, give it once more and the person decides'
                         continue
                     if wrong:doubt=next((why for n,why in wrong if n==0),'');ahead=ahead[:1]
+                    checked=wrong==[]
                     together=ahead
                 spot=foreground.pressed(step) or step.get('set')
                 if not background and isinstance(spot,list):emit(target=[spot[0]-14,spot[1]-14,28,28])
@@ -836,7 +839,7 @@ def run():
                 if confirm:
                     named=[(c,witness.place(lane.view,foreground.pressed(s))) for s,c in together] or [(confirm,'')]
                     label=in_one([c+(f' “{where}”' if where else '') for c,where in named])
-                    emit(accessID=access,confirm=True,actionLabel=label,actionLabels=[c for c,_ in named],actionApp=args["app"],accessMessage=f'{label[:90 if len(together)<2 else 260]} in {args["app"]}?',**(dict(accessLines=['This may not be what you asked for: '+doubt]) if doubt else {}))
+                    emit(accessID=access,confirm=True,actionLabel=label,actionLabels=[c for c,_ in named],actionApp=args["app"],checked=checked,accessMessage=f'{label[:90 if len(together)<2 else 260]} in {args["app"]}?',**(dict(accessLines=['This may not be what you asked for: '+doubt]) if doubt else {}))
                 else:emit(accessID=access,permissionApp=args["app"],permissionTool=native,accessMessage=f'Allow computer use ({native}) on {args["app"]}?')
                 return
             if not lane.idle():return
@@ -929,10 +932,10 @@ def run():
         emit(status='Waiting for the app',steerable=True)
         began=since=time.monotonic();first=lane.view;seen=live.state(lane.view)
         # What the step did is on the screen already, so only what is still moving has to be waited for.
-        calm=calm or (.8 if live.state(lane.view)==live.state(lane.plan_view) else .3)
+        calm=calm or (.8 if live.state(lane.view)==live.state(lane.plan_view) else .2 if SPEED_FIRST else .3)
         while time.monotonic()-began<most:
             if user_pending() or os.path.exists(flag+'.hold'):return False
-            time.sleep(.12);fresh=live_read(lane.app)
+            time.sleep(.08 if SPEED_FIRST else .12);fresh=live_read(lane.app)
             if not fresh:continue
             if live.state(fresh)!=seen:since=time.monotonic();seen=live.state(fresh)
             lane.view=fresh

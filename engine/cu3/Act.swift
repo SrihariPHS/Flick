@@ -1549,7 +1549,15 @@ final class Act {
             calm()
             try ask(names(e))
             guard perform(e, kAXPressAction) else { throw CUError("could not press it") }
-            if !settledFor(1.5, { now() == on }) { throw CUError("pressed, but it is still \(on ? "off" : "on")") }
+            // Flick: the day pressed in a calendar goes away with the calendar. That is the press having worked, not failed.
+            var since: Double?
+            let gone = { () -> Bool in
+                if attached(e) { since = nil; return false }
+                since = since ?? CACurrentMediaTime()
+                return CACurrentMediaTime() - since! > 0.2
+            }
+            guard settledFor(1.5, { now() == on || gone() }) else { throw CUError("pressed, but it is still \(on ? "off" : "on")") }
+            if gone(), now() != on { notes.append("\"\(nameOf(e))\" was pressed and went away with what it was in") }
         case "PopUpButton", "MenuButton": try choose(e, "\(value)")
         case "Row": try rename(e, "\(value)")
         case "Cell" where inside(e) != nil: try set(inside(e)!, value)

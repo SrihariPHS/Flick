@@ -212,7 +212,7 @@ struct ControlSettings:View {
         SettingScroll {
             SettingRow(title:"Control of your Mac",about:access ? "Flick can read and use windows.":"Needed to click, type and read windows."){allowed(access,.control){access=true}}
             SettingRow(title:"Seeing your screen",about:sees ? "Flick can take pictures of windows.":"Optional. For drawing, and for apps that can’t be read any other way."){allowed(sees,.screen){sees=true}}
-            SettingSwitch(title:"Use all apps without asking",about:"Deleting, paying and sending still ask, unless you chose Always allow for that app.",value:$allowApps)
+            SettingSwitch(title:"Use all apps without asking",about:"Deleting and paying still ask, and so does sending something you didn’t ask to send.",value:$allowApps)
             SettingRow(title:"Saved approvals",about:"What you chose Always allow for."){
                 Button("Forget all"){defaults.removeObject(forKey:"approvedAppOperations");a.taskApprovals=[];a.objectWillChange.send()}
                     .disabled((defaults.stringArray(forKey:"approvedAppOperations") ?? []).isEmpty)

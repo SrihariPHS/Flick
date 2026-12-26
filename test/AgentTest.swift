@@ -65,6 +65,8 @@ import SwiftUI
     precondition(Agent.consequenceMemory(label:"Send",app:"Messages")! == ("allow|send|messages",true))
     precondition(Agent.consequenceMemory(label:"Press Return to send",app:"Slack")! == ("allow|send|slack",true))
     precondition(Agent.groupMemory(labels:["Send","Send to Alex"],app:"Mail")! == ("allow|send|mail",true))
+    precondition(Agent.goesOut(["Send now"]) && Agent.goesOut(["Submit","Publish quiz"]))
+    for labels in [[],["Send","Delete"],["Send money"],["Send £20"],["Submit order"],["Pay now"],["Send to everyone"],["Place order"]] {precondition(!Agent.goesOut(labels))}
     precondition(Agent.groupMemory(labels:["Send","Delete"],app:"Mail")==nil && Agent.groupMemory(labels:["Send","Uninstall"],app:"Mail")==nil && Agent.groupMemory(labels:[],app:"Mail")==nil)
     precondition(Agent.consequenceMemory(label:"Post",app:"Safari")! == ("allow|post|safari",true))
     precondition(Agent.consequenceMemory(label:"Move to Trash",app:"Finder")! == ("allow|delete|finder",false))

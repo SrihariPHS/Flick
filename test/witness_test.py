@@ -327,6 +327,17 @@ class WrongTab(unittest.TestCase):
         self.assertIsNone(witness.unopened('seat F7 to child',self.VIEW,self.STEPS))
         self.assertIsNone(witness.unopened('once a week, not every day',self.VIEW.replace('TabGroup','Group'),self.STEPS))
 
+class OnlyShows(unittest.TestCase):
+    """A press that only shows something is not worth a second look, whatever it is called."""
+    VIEW='e1 TabGroup "Sections"\ne2 RadioButton "Questions" is ticked *selected\ne3 RadioButton "Schedule" is not ticked\ne4 Heading "Questions"\ne5 Button "Schedule"\ne6 Toggle "Sunday 3 January 2027" is off\ne7 Toggle "Send me offers" is off'
+    SEEN={'e2':('RadioButton','Questions'),'e3':('RadioButton','Schedule'),'e5':('Button','Schedule'),'e6':('Toggle','Sunday 3 January 2027'),'e7':('Toggle','Send me offers')}
+    def test_tabs_and_days_run_and_the_rest_is_looked_at(self):
+        import foreground
+        end=lambda s:foreground.ending(s,self.SEEN,'have it open a week from today, then publish it',self.VIEW)
+        self.assertIsNone(end(dict(click='e3')));self.assertIsNone(end(dict(set='e6',value='true')))
+        self.assertEqual(end(dict(click='e5')),'Schedule');self.assertEqual(end(dict(set='e7',value='true')),'Send me offers')
+        self.assertEqual([foreground.a_tab(self.VIEW,e) for e in ('e2','e3','e5','e6',None)],[True,True,False,False,False])
+
 class Decided(unittest.TestCase):
     BEFORE='# window "Records"\ne1 Heading "Basket"\ne2 StaticText = "Vaccination certificate £2.00"\ne3 Button "Send request"'
     def box(self,*lines):return self.BEFORE+'\n'+'\n'.join(lines)
