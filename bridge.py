@@ -405,7 +405,7 @@ def run():
     updates=[];closed=set();remaining=[];sent=[];asked=0;retried=0;news=time.monotonic()
     if os.environ.get('FLICK_CLAUDE'):
         settings['claude']=os.environ['FLICK_CLAUDE']
-        sonnet=claude_lane.Lane(settings['claude'],os.environ.get('FLICK_EFFORT','low'),live.OFFLINE+live.abilities(),lambda d:(TRACE and d.get('method')=='item/completed' and traced('said',d['params'].get('threadId'),d['params']['item'].get('text')),inbox.put(('server',d))))
+        sonnet=claude_lane.Lane(settings['claude'],os.environ.get('FLICK_EFFORT','low'),(live.SPEED_OFFLINE_RULES if SPEED_FIRST else live.OFFLINE)+live.abilities(),lambda d:(TRACE and d.get('method')=='item/completed' and traced('said',d['params'].get('threadId'),d['params']['item'].get('text')),inbox.put(('server',d))))
     if desktop:send('thread/start',quick,40)
     send('thread/start',options,50);send('thread/start',judging,51)
     def live_turn(inputs):
