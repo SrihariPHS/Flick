@@ -921,6 +921,8 @@ class Live:
             if alone and self.other_twin(alone[1]):self.doubtful.add(alone[1])
             return item
         on,said=found.groups();row=re.search(r'(?m)^[ \t]*'+re.escape(on)+r' (.*)$',witness.beside(state(self.view)));name=flat(said)
+        if item['verb'] in ('click','double','set') and (ambiguity:=foreground.ambiguous_person(state(self.view),on,self.asked_for)):
+            self.lines.append(('bad',ambiguity));self.doubtful.add(on);return None
         # One of several alike: whatever they wrote after its name has to be what stands beside this one.
         own=flat(row[1].partition('"')[2].partition('"')[0]) if row else ''
         if row and '(beside “' in row[1] and own and name.startswith(own) and set(name[len(own):].split())-set(flat(row[1]).split())-{'for','of','the','beside','button','in'}:

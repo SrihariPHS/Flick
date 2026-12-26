@@ -165,6 +165,25 @@ def agreed(label,view):
 
 CONTROL=re.compile(r'^(e\d+) (\w+)(?:\[[^\]]*\])?[^"]*"([^"]*)"')
 PRESSABLE=('Button','MenuItem','MenuButton','Link')
+PERSON_NAME=re.compile(r'(?i)\b(Mrs|Mr|Ms|Miss|Dr|Sir|Prof)\s+([A-Za-z][A-Za-z’\'-]*(?:\s+[A-Za-z][A-Za-z’\'-]*){1,3})\b')
+def ambiguous_person(view,on,words):
+    """Stop a named-person action when duplicate titled surnames are ambiguous."""
+    line=next((row for row in (view or '').splitlines()
+               if re.match(r'^\s*'+re.escape(str(on))+r'\s',row)), '')
+    target=PERSON_NAME.search(line)
+    if not target:return ''
+    title=target[1].casefold();tokens=target[2].split();surname=tokens[-1].casefold()
+    candidates=[]
+    for row in (view or '').splitlines():
+        for match in PERSON_NAME.finditer(row):
+            if match[1].casefold()==title and match[2].split()[-1].casefold()==surname:
+                full=' '.join(match[2].split())
+                if full not in candidates:candidates.append(full)
+    if len(candidates)<2:return ''
+    asked=(words or '').casefold()
+    distinctive=[token.casefold() for token in tokens[:-1] if len(token)>2]
+    if any(re.search(r'(?<![a-z])'+re.escape(token)+r'(?![a-z])',asked) for token in distinctive):return ''
+    return f'Ambiguous person target {on}: '+', '.join(candidates)+'. The request names only '+target[1]+' '+surname+'. Ask which person before changing anything.'
 CHOOSERS=('PopUpButton','MenuButton')
 PRESSES=('click','double_click','right_click')
 def pressed(step):

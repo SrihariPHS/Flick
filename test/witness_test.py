@@ -116,6 +116,9 @@ class BeforeItIsTooLate(unittest.TestCase):
         self.assertIsNone(foreground.ending(dict(click='e1'),{'e1':('Button','Back to all people')},'add a daughter'))
         self.assertEqual(foreground.ending(dict(click='e1'),{'e1':('Button','Delete all')},'delete this one'),'Delete all')
         self.assertEqual(foreground.ending(dict(click='e1'),{'e1':('Button','Pause all boxes')},'no veg on friday'),'Pause all boxes')
+        people='e1 Toggle \"5 stars for Mrs Maureen Halloran\"\ne2 Toggle \"5 stars for Mrs Denise Halloran\"'
+        self.assertIn('Ambiguous person target',foreground.ambiguous_person(people,'e2','put Mrs Halloran up to five stars'))
+        self.assertEqual(foreground.ambiguous_person(people,'e2','put Mrs Denise Halloran up to five stars'),'')
 class FirstLook(unittest.TestCase):
     def test_what_it_started_from_is_the_first_read_of_the_app(self):
         l=live.Live('','');l.record('open',dict(app='Notes'),True,LIST);self.assertEqual(l.before,LIST)
