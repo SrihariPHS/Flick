@@ -931,10 +931,13 @@ def run():
         if data['kind']!='look' or not data['app'] or not view:return view
         busy=live.loading(lane.plan_view,view)
         if not busy and (data['ran'] or data['note'] or not still(view)):return view
-        end=time.monotonic()+(3 if busy else 1.2)
+        # TerpPilot trusts the action's returned surface for ordinary pages.
+        # Keep enough time for a genuinely loading page, but avoid the old
+        # 1.2-second quiet-period tax after every plain look in speed mode.
+        end=time.monotonic()+((.8 if busy else .35) if SPEED_FIRST else (3 if busy else 1.2))
         emit(status='Waiting for the app',steerable=True)
         while time.monotonic()<end and not user_pending() and not os.path.exists(flag+'.hold'):
-            time.sleep(.12);fresh=live_read(data['app'])
+            time.sleep(.08 if SPEED_FIRST else .12);fresh=live_read(data['app'])
             if not fresh:break
             view=fresh
             if not (live.loading(lane.plan_view,view) if busy else still(view)):break
