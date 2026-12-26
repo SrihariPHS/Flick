@@ -22,6 +22,8 @@ final class NotchLink {
     private(set) var attached=false
     private var door:Int32 = -1,client:Int32 = -1
     private var doorSource:DispatchSourceRead?,source:DispatchSourceRead?
+    /// The file this copy put there, so it never removes another copy's, and the folder it is in.
+    private var mark:ino_t=0,folderWatch:DispatchSourceFileSystemObject?
     private var buffer=Data(),last=Data(),lastLevel = -1.0
     private var watching=false,front=false,peer:pid_t=0
     /// The question about a Nook it doesn't know is on screen, or was answered with no.
@@ -50,17 +52,37 @@ final class NotchLink {
         umask(mask)
         guard bound==0,listen(fd,4)==0 else{close(fd);return}
         chmod(path,0o600)
-        door=fd
+        door=fd;mark=Self.node(path) ?? 0
         let s=DispatchSource.makeReadSource(fileDescriptor:fd,queue:.main)
         s.setEventHandler{[weak self] in self?.knock()}
         s.setCancelHandler{close(fd)}
         s.resume();doorSource=s
+        keepDoor()
     }
     func stop(){
         letGo()
+        folderWatch?.cancel();folderWatch=nil
+        shutDoor()
+    }
+    private func shutDoor(){
         guard door>=0 else{return}
         doorSource?.cancel();doorSource=nil;door = -1
-        unlink(Self.path)
+        if Self.node(Self.path)==mark {unlink(Self.path)}
+    }
+    private static func node(_ path:String)->ino_t? {var s=stat();return lstat(path,&s)==0 ? s.st_ino:nil}
+    /// Another copy that was open for a moment, or a tidy-up of the folder, takes the file away. This one would then wait
+    /// at a door nobody can find, and Nook would say Flick is too old. So when it goes, it is put back.
+    private func keepDoor(){
+        guard folderWatch==nil else{return}
+        let folder=open(URL(fileURLWithPath:Self.path).deletingLastPathComponent().path,O_EVTONLY)
+        guard folder>=0 else{return}
+        let s=DispatchSource.makeFileSystemObjectSource(fileDescriptor:folder,eventMask:.write,queue:.main)
+        s.setEventHandler{[weak self] in
+            guard let self,self.door>=0,Self.node(Self.path)==nil else{return}
+            self.shutDoor();self.start()
+        }
+        s.setCancelHandler{close(folder)}
+        s.resume();folderWatch=s
     }
 
     // MARK: Who is it?

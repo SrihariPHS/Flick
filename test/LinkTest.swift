@@ -33,6 +33,16 @@ import AppKit
         if ProcessInfo.processInfo.environment["LINK_MODE"]=="opened" {return opened(link)}
         a.ready=true;controller.follow(a);link.start()
         func peer(_ path:String)->Process {let p=Process();p.executableURL=URL(fileURLWithPath:path);try! p.run();return p}
+        if ProcessInfo.processInfo.environment["LINK_MODE"]=="new" {
+            // Another copy opened, took the place and quit. Nook has to find this one all the same.
+            unlink(NotchLink.path);pump(0.3)
+            let back=FileManager.default.fileExists(atPath:NotchLink.path)
+            print(back ? "  ok   its place is put back when another copy takes it away":"FAIL  its place is gone and Nook can't find it");if !back {exit(1)}
+            unlink(NotchLink.path);FileManager.default.createFile(atPath:NotchLink.path,contents:nil);pump(0.1)
+            link.stop();let kept=FileManager.default.fileExists(atPath:NotchLink.path)
+            print(kept ? "  ok   and quitting leaves another copy's place alone":"FAIL  quitting took another copy's place away");if !kept {exit(1)}
+            link.start()
+        }
         let nook=ProcessInfo.processInfo.environment["LINK_NOOK"]!,mode=ProcessInfo.processInfo.environment["LINK_MODE"]!
         if mode=="stranger" {
             // It has Nook's name but isn't the app this came in, so it is asked about and gets nothing.
