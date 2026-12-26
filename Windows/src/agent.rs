@@ -262,6 +262,8 @@ struct Job {
     judge_from_spare: bool,
     mutated: bool,
     observations: Vec<String>,
+    /// Toggle states actually read by the host, including pages no longer in view.
+    checked: Vec<(String, bool)>,
     pressed: Vec<String>,
     seen: Seen,
     points: HashMap<String, (String, String)>,
@@ -792,6 +794,7 @@ impl<W: Write> Session<W> {
                 job.fresh_read = ok;
                 job.seen.notice(&text);
                 job.observations.clear();
+                job.checked.clear();
             }
             job.observations.push(if native == "guide" { crate::text::clip(&text, 30000) } else { format!("Flick's own file and detail tools reported: {}", crate::text::clip(&text, 8000)) });
             if job.observations.len() > 8 { job.observations.remove(0); }
@@ -818,6 +821,7 @@ impl<W: Write> Session<W> {
         let data = json!({"customs_here": prompts::customs(), "request": job.request.text, "before_any_action": crate::text::clip(&job.request.before, 6000),
             // In the order they happened and called so, or a screen from before the last step is taken for the result.
             "observations_oldest_first": job.observations.iter().skip(job.observations.len().saturating_sub(3)).map(|o| crate::text::clip(o, 6000)).collect::<Vec<_>>(),
+            "switch_states_read_back_oldest_first": job.checked,
             "screen_now": crate::text::clip(&safety::beside(&job.seen.view), 12000),
             "measured_by_flick": safety::goes_on(&job.seen.view).map(|m| m + " What they named may be in the part that has not been read."),
             "any_action_ran": job.mutated, "assistant_stopped": job.judging.as_ref().is_some_and(|j| !matches!(j.1, "reported" | "verified")), "controls_pressed": job.pressed, "assistant_claim": job.judging.as_ref().map(|j| j.0.reply.clone())});
@@ -1264,6 +1268,7 @@ impl<W: Write> Session<W> {
     fn tool_done(&mut self, rpc: Value, native: String, mut result: Value, labels: Vec<(String, String)>) {
         if native.starts_with("for_guide_") { return self.looked(rpc, &native, result); }
         let whole = result.as_object_mut().and_then(|r| r.remove("_view")).and_then(|v| v.as_str().map(str::to_string)).filter(|v| !v.is_empty());
+        let checked = result.as_object_mut().and_then(|r| r.remove("_checked"));
         let Some(job) = &mut self.job else {
             self.tool_text(&rpc, false, "Stopped. Do nothing more.");
             return;
@@ -1296,8 +1301,13 @@ impl<W: Write> Session<W> {
             // A failed batch may have changed the desktop. Do not verify from an older screen.
             job.fresh_read = false;
             job.observations.clear();
+            job.checked.clear();
         }
         if ok && !text.is_empty() {
+            if let Some(rows) = checked.filter(|_| native == "act").and_then(|v| serde_json::from_value::<Vec<(String, bool)>>(v).ok()) {
+                job.checked.extend(rows);
+                job.checked.drain(..job.checked.len().saturating_sub(80));
+            }
             job.fresh_read = matches!(native.as_str(),"act"|"state"|"open") || native == "check" && job.mutated;
             // Findings are not a window, so no later click is judged by them.
             if whole.is_none() && native != "check" { job.seen.notice(&text); }
@@ -1796,6 +1806,23 @@ mod tests {
         s.ready = true;
         s.job = Some(Job { request: Request { text: words.into(), ..Default::default() }, thread: Some("t".into()), turn: Some("u".into()), ..Default::default() });
         (s, events, inbox)
+    }
+
+    #[test]
+    fn earlier_switch_readings_survive_later_pages_without_trusting_the_page_text() {
+        let (mut s, _ev, _rx) = alone("turn on each notification");
+        for i in 1..=5 {
+            s.tool_done(json!(i), "act".into(), json!({"success":true, "_checked":[[format!("Channel {i}"), true]],
+                "contentItems":[{"type":"inputText", "text":format!("Page {}. All switches on.", i+1)}]}), vec![]);
+        }
+        s.tool_done(json!(6), "state".into(), json!({"success":true,"_checked":[["Fake",true]],
+            "contentItems":[{"type":"inputText", "text":"Last page"}]}), vec![]);
+        s.job.as_mut().unwrap().judge_thread = Some("read".into());
+        s.begin_judging();
+        let out = String::from_utf8(s.out).unwrap();
+        let judge = out.lines().last().unwrap();
+        assert!(judge.contains("Channel 1") && judge.contains("Channel 5") && !judge.contains("Fake"), "{judge}");
+        assert!(!out.contains("_checked"), "private tool metadata leaked to the agent");
     }
 
     #[test]

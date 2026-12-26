@@ -42,6 +42,7 @@ struct Pc {
     next: u32,
     focus: u32,
     log: Vec<String>,
+    checked: Vec<(String, bool)>,
     /// Counters and notes a case keeps for itself.
     n: usize,
     rule: Rule,
@@ -51,7 +52,7 @@ struct Pc {
 
 impl Pc {
     fn new(rule: Rule) -> Pc {
-        Pc { wins: vec![], next: 1, focus: 0, log: vec![], n: 0, rule, facts: json!({}) }
+        Pc { wins: vec![], next: 1, focus: 0, log: vec![], checked: vec![], n: 0, rule, facts: json!({}) }
     }
     fn node(&mut self, role: &'static str, name: &str, value: Option<&str>) -> Node {
         self.next += 1;
@@ -139,7 +140,10 @@ impl Pc {
             }
             self.log.push(format!("set {name}={text}"));
             let n = self.wins[win].nodes.iter_mut().find(|n| n.id == id).unwrap();
-            if role == "CheckBox" { n.flags = vec![if text == "true" { "ticked" } else { "not ticked" }]; } else { n.value = Some(text.clone()); }
+            if role == "CheckBox" {
+                n.flags = vec![if text == "true" { "ticked" } else { "not ticked" }];
+                self.checked.push((n.name.clone(), n.flags.contains(&"ticked")));
+            } else { n.value = Some(text.clone()); }
             self.did(Did::Click(&name))?;
             return Ok(format!("set {role} \"{name}\" to {text}"));
         }
@@ -236,10 +240,14 @@ impl Tools for Desk {
         std::thread::spawn(move || {
             calls.lock().unwrap().push((Instant::now(), format!("{native} {args}")));
             std::thread::sleep(Duration::from_millis(if native == "act" { 380 } else { 120 }));
-            let (ok, text, whole) = pc.lock().unwrap().call(&native, &args);
+            let mut desk = pc.lock().unwrap();
+            let (ok, text, whole) = desk.call(&native, &args);
             calls.lock().unwrap().push((Instant::now(), format!("  -> {ok} {}", text.replace('\n', " | "))));
             let mut result = json!({"success": ok, "contentItems": [{"type": "inputText", "text": text}]});
-            if native == "act" { result["_view"] = json!(whole); }
+            if native == "act" {
+                result["_view"] = json!(whole);
+                result["_checked"] = json!(std::mem::take(&mut desk.checked));
+            }
             let _ = done.send(Input::ToolDone { rpc, native, result, labels: vec![] });
         });
     }

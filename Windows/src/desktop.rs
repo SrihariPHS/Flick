@@ -1234,17 +1234,21 @@ unsafe fn enter_text(e: &IUIAutomationElement, text: &str) -> bool {
 }
 
 /// Gives a control its value the way that kind of control takes one. None: it is a plain text field.
-unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value) -> Option<Result<String, String>> {
+unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value, checked: &mut Vec<(String, bool)>) -> Option<Result<String, String>> {
     let said = |v: &str| Ok(format!("set {} \"{}\" to {}", n.role, n.name, clean(v, 60)));
     if matches!(n.role, "CheckBox" | "RadioButton" | "Button") {
         if let Some(p) = pattern::<IUIAutomationTogglePattern>(&n.el, UIA_TogglePatternId) {
             let Some(on) = as_switch(value) else { return Some(Err(format!("{} \"{}\" takes true or false", n.role, n.name))) };
             let right = |s: ToggleState| (s == ToggleState_On) == on && s != ToggleState_Indeterminate;
+            let mut confirmed = || {
+                checked.push((clean(&n.name, 100), on));
+                Some(said(if on { "on" } else { "off" }))
+            };
             // A page can take a moment to say it changed. Pressing again meanwhile would only turn it back, so press again
             // once it has gone somewhere else, as a box with three states does.
             let mut was = p.CurrentToggleState().ok();
             for _ in 0..3 {
-                if was.is_some_and(right) { return Some(said(if on { "on" } else { "off" })); }
+                if was.is_some_and(right) { return confirmed(); }
                 if let Err(e) = p.Toggle() { return Some(Err(format!("couldn't switch \"{}\": {e}", n.name))); }
                 let end = Instant::now() + Duration::from_millis(1500);
                 let mut now = was;
@@ -1257,7 +1261,7 @@ unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value) -> Option<Re
                 if now == was { break; }
                 was = now;
             }
-            if was.is_some_and(right) { return Some(said(if on { "on" } else { "off" })); }
+            if was.is_some_and(right) { return confirmed(); }
             return Some(Err(format!("pressed \"{}\", but it did not change", n.name)));
         }
         if let Some(p) = pattern::<IUIAutomationSelectionItemPattern>(&n.el, UIA_SelectionItemPatternId) {
@@ -1526,6 +1530,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     let ids = last.as_ref().unwrap_or(&before_view);
     let before_windows = window_list(w.pid);
     let mut did = vec![];
+    let mut checked = vec![];
     let rewrites = args["_rewrites"].as_bool() != Some(false);
     for (i, step) in steps.iter().enumerate() {
         if j.over() {
@@ -1589,7 +1594,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     let new = crate::files::rename(w.hwnd, &w.title, &n.name, &as_text(&step["value"]))?;
                     return Ok(format!("renamed \"{}\" to \"{new}\"", n.name));
                 }
-                if let Some(done) = set_value(uia, &w, n, &step["value"]) {
+                if let Some(done) = set_value(uia, &w, n, &step["value"], &mut checked) {
                     labels.push((n.role.to_string(), n.name.clone()));
                     return done;
                 }
@@ -1793,7 +1798,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     }
     // The whole window goes to the safety check and no further: the reply only has what changed.
     if std::env::var_os("FLICK_TEST_HITS").is_some() { util::log(&crate::kit::kept().mask(&format!("steps gave {}", out.chars().take(400).collect::<String>().replace('\n', " | ")))); }
-    Ok(json!({"success": !failed, "contentItems": [{"type": "inputText", "text": out}], "_view": whole}))
+    Ok(json!({"success": !failed, "contentItems": [{"type": "inputText", "text": out}], "_view": whole, "_checked": checked}))
 }
 
 /// Finds what each note is about. The drawing is the app's own work.
