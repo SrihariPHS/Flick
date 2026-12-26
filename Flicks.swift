@@ -209,6 +209,7 @@ private struct FlickRowBody:View {
                 let inset=after.reduce(CGFloat.zero){$0+FlickCell.room($1===a)+Pill.gap}
                 let middle=UnitPoint(x:1-room/2/Pill.width,y:0.5)
                 FlickCell(a:f,flock:flock,open:f===a,inset:inset,span:flock.width)
+                    .onDisappear{RowReach.shared.gone(f.ident)}
                     .transition(reduce ? .opacity:.asymmetric(insertion:.scale(scale:0.3,anchor:.trailing).combined(with:.opacity.animation(.easeOut(duration:0.1))),
                                                               removal:.scale(scale:0.4,anchor:middle).combined(with:.opacity.animation(.easeOut(duration:0.16)))))
             }
@@ -218,7 +219,8 @@ private struct FlickRowBody:View {
         .overlay(alignment:.topTrailing){
             if offer {
                 AddFlick().padding(.top,(Pill.row-AddFlick.size)/2)
-                    .offset(x:flock.plusLeads ? -(ActivityPanel.plus+Pill.margin+flock.width+Pill.gap):-Pill.margin)
+                    .modifier(PlusPlace(out:flock.plusLeads ? ActivityPanel.plus+Pill.margin+flock.width+Pill.gap:Pill.margin))
+                    .onDisappear{RowReach.shared.gone(nil)}
                     .transition(reduce ? .opacity:.scale(scale:0.4,anchor:flock.plusLeads ? .trailing:.leading).combined(with:.opacity))
             }
         }
@@ -255,7 +257,7 @@ struct FlickCell:View {
             }
             if a.conversation {CallKeys(a:a,open:open).padding(.trailing,8).padding(.top,8).transition(.opacity.animation(.easeOut(duration:0.14)))}
         }
-        .modifier(CellMotion(amount:grown ? 1:0,room:Self.room(open),inset:inset,span:span,hover:{inside in
+        .modifier(CellMotion(id:a.ident,amount:grown ? 1:0,room:Self.room(open),inset:inset,span:span,hover:{inside in
             withAnimation(reduce ? .easeOut(duration:0.12):.spring(duration:0.3,bounce:0.4)){over=inside}
             flock.hover(inside)
         }){
@@ -271,9 +273,28 @@ struct FlickCell:View {
     }
 }
 
+/// How far left the row is really drawn, from the right end of the open pill. On a busy Mac a movement can end long after
+/// it was due, so the window goes by this, and not by the clock, before it takes back the room.
+final class RowReach {
+    static let shared=RowReach()
+    private var cells=[UUID:CGFloat](),plus:CGFloat=0
+    func drawn(_ id:UUID?,_ far:CGFloat){if let id {cells[id]=far} else {plus=far}}
+    func gone(_ id:UUID?){if let id {cells[id]=nil} else {plus=0}}
+    /// Whether everything on screen fits in a row this wide. The + may stand past its left end.
+    func fits(_ width:CGFloat)->Bool {(cells.values.max() ?? 0)<=width+1 && plus<=width+Pill.gap+AddFlick.size+1}
+}
+private struct PlusPlace:ViewModifier,Animatable {
+    var out:CGFloat
+    var animatableData:CGFloat {get{out} set{out=newValue}}
+    func body(content:Content)->some View {
+        let _=RowReach.shared.drawn(nil,out-ActivityPanel.plus-Pill.margin+AddFlick.size)
+        content.offset(x:-out)
+    }
+}
 /// A fold and its slide have to be one animation. If they are interrupted,
 /// the outgoing call must never slide into a small slot while still wide.
 private struct CellMotion<Mark:View>:ViewModifier,Animatable {
+    let id:UUID
     var amount,room,inset,span:CGFloat
     let hover:(Bool)->Void
     @ViewBuilder let mark:Mark
@@ -286,6 +307,8 @@ private struct CellMotion<Mark:View>:ViewModifier,Animatable {
         let slot=min(Pill.width,max(WaitingFlick.width,room))
         let width=Pill.row+(slot-Pill.row)*min(1,max(0,amount))
         let row=min(RowHost.full-2*(ActivityPanel.plus+Pill.margin),max(Pill.width,span))
+        let away=min(max(0,inset),row-width)
+        let _=RowReach.shared.drawn(id,away+width)
         content.frame(width:width,alignment:.topTrailing)
             .frame(minHeight:Pill.row,alignment:.topTrailing)
             .overlay(alignment:.topLeading){mark}
@@ -293,7 +316,7 @@ private struct CellMotion<Mark:View>:ViewModifier,Animatable {
             .shadow(color:.black.opacity(0.12),radius:7,y:3)
             .onHover(perform:hover)
             .frame(width:Pill.width,alignment:.topTrailing)
-            .offset(x:-min(max(0,inset),row-width))
+            .offset(x:-away)
     }
 }
 

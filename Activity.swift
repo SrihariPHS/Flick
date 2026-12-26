@@ -108,6 +108,12 @@ final class ActivityPanel:NSPanel {
     }
     private func takeIn(){
         guard moves<=0,let want=rest else{return}
+        guard RowReach.shared.fits(Pill.width+want) else {
+            // A pill is still on its way out. Look again shortly.
+            narrow?.cancel()
+            let task=DispatchWorkItem{[weak self] in self?.takeIn()}
+            narrow=task;DispatchQueue.main.asyncAfter(deadline:.now()+0.05,execute:task);return
+        }
         rest=nil;widen(want);keepOnScreen()
     }
     /// Before a movement begins. If the window changed size during it, the row would slide along with the window's edge.

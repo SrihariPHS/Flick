@@ -117,6 +117,12 @@ import AppKit
         return nil
     }
     /// Pills added, closed and switched at any moment, also while the last movement is still going.
+    /// Until the row has come to rest: a Mac that is held up gets there late, but it has to get there, and stay.
+    @MainActor static func rest(_ want:CGFloat){
+        pump(1.1);let end=Date()+4
+        while Date()<end && (abs(controller.pill.extra-want)>1 || cut() != nil) {pump(0.05)}
+        pump(0.1)
+    }
     @MainActor static func stress(_ seed:UInt64,_ rounds:Int,slow:Bool=false)->[String] {
         var x=seed;func roll(_ n:Int)->Int {x=x &* 6364136223846793005 &+ 1442695040888963407;return Int((x>>33)%UInt64(n))}
         let flock=controller.flock;var told=[String](),bad=[String]()
@@ -132,12 +138,12 @@ import AppKit
             let end=Date()+gap
             repeat {pump(0.016);if let c=cut() {bad.append("round \(i) moving: \(c) after \(told.suffix(8).joined(separator:" "))")}} while Date()<end
             if i%6==5 {
-                pump(1.1);let want=CGFloat(flock.all.count-1)*(WaitingFlick.width+Pill.gap)
+                let want=CGFloat(flock.all.count-1)*(WaitingFlick.width+Pill.gap);rest(want)
                 if abs(controller.pill.extra-want)>1 || cut() != nil {bad.append("round \(i) at rest: room \(Int(controller.pill.extra)) for \(Int(want)), \(cut() ?? "nothing cut") after \(told.suffix(16).joined(separator:" "))")}
             }
         }
         while flock.several {controller.closeFlick(controller.a)}
-        pump(1.1);return bad
+        rest(0);return bad
     }
     @MainActor static func main(){
         let args=CommandLine.arguments
@@ -169,6 +175,7 @@ import AppKit
                     pump(0.016)
                     if let c=cut() {bad.append("closing during a fold at \(delay): \(c)")}
                 } while Date()<end
+                rest(0)
                 if pill.extra != 0 || flock.several {bad.append("after a fold at \(delay): \(flock.all.count) in the row, room \(pill.extra)")}
             }
             // A new call can take a closing call's place while the first is still
@@ -182,7 +189,7 @@ import AppKit
                     pump(0.016)
                     if let c=cut() {bad.append("replacing a call at \(gap): \(c)")}
                 } while Date()<end
-                controller.closeFlick(flock.all[0]);pump(1.1)
+                controller.closeFlick(flock.all[0]);rest(0)
                 if pill.extra != 0 || flock.several || cut() != nil {bad.append("after replacing a call at \(gap) the row did not settle")}
             }
             for b in bad.prefix(12) {print("FAIL ",b)};print(bad.isEmpty ? "Row holds":"\(bad.count) cut");exit(bad.isEmpty ? 0:1)
