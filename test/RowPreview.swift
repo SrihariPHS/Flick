@@ -159,6 +159,18 @@ import AppKit
             }
             controller.flock.near=false;pill.anchor=NSPoint(x:NSScreen.main!.visibleFrame.maxX-Pill.window,y:NSScreen.main!.visibleFrame.maxY);pill.keepOnScreen();pump(0.6)
             var bad=failures;for s in args[(n+1)...].compactMap({UInt64($0)}) {controller.a.conversation=true;bad+=stress(s,60,slow:args.contains("slow"))}
+            // Close the previous call before it has finished folding. Check both
+            // sides of the moment the window gives the extra width back.
+            for delay in [0.0,0.016,0.02,0.05,0.12] {
+                let old=controller.a
+                old.conversation=true;controller.addFlick();pump(delay);controller.closeFlick(old)
+                let end=Date()+1.1
+                repeat {
+                    pump(0.016)
+                    if let c=cut() {bad.append("closing during a fold at \(delay): \(c)")}
+                } while Date()<end
+                if pill.extra != 0 || flock.several {bad.append("room left after closing during a fold at \(delay)")}
+            }
             for b in bad.prefix(12) {print("FAIL ",b)};print(bad.isEmpty ? "Row holds":"\(bad.count) cut");exit(bad.isEmpty ? 0:1)
         }
         first.inline=true;flock.near=true;pump(0.5);save([picture()],"0-type")

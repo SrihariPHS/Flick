@@ -100,7 +100,16 @@ final class ActivityPanel:NSPanel {
     private var moves=0,rest:CGFloat?
     /// Around a movement of the row. On a busy Mac one can take much longer than it should, and a window that got smaller
     /// meanwhile would cut off whatever is still on its way out.
-    func moving(_ motion:Animation,_ change:()->Void){
+    func moving(_ motion:Animation,removing:Bool=false,_ change:()->Void){
+        // Closing a cell while it is still folding can leave SwiftUI drawing the
+        // outgoing copy at its old width after the window has shrunk. In that
+        // case finish the layout in one transaction, with no outgoing copy.
+        if removing && moves>0 {
+            var transaction=Transaction(animation:nil)
+            transaction.disablesAnimations=true
+            withTransaction(transaction,change)
+            return
+        }
         moves+=1
         withAnimation(motion,completionCriteria:.removed){change()} completion:{[weak self] in self?.moves-=1;self?.takeIn()}
     }

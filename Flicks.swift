@@ -173,7 +173,7 @@ extension Controller {
         if f.quickRunning {f.stopQuick()}
         if f.paused {f.clearCheckpoint()}
         if f.busy {f.send()}
-        pill.moving(motion){flock.remove(f)}
+        pill.moving(motion,removing:true){flock.remove(f)}
         Watch.shared.clear(for:f);Lookout.shared.clear(for:f);forget(f);f.boot()
         if f.privateMode {Desk.run(["private-over",Agent.app,f.pillID])}
         f.detach();f.cleanImages()
