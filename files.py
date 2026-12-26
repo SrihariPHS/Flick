@@ -406,7 +406,8 @@ def moved_here(path,ino,length,stamp=0):
 def look_of(path):
     """How a file or folder that Flick made looks, to tell later whether someone has worked on it since."""
     rows=[path] if not os.path.isdir(path) or os.path.islink(path) else [os.path.join(d,f) for d,_,fs in os.walk(path) for f in fs if f!='.DS_Store']
-    seen=[os.lstat(p) for p in rows];return [len(seen),sum(i.st_size for i in seen),max((i.st_mtime_ns for i in seen),default=0)]
+    seen=[(os.path.relpath(p,path),i.st_size,i.st_mtime_ns) for p in sorted(rows) for i in [os.lstat(p)]]
+    return [os.lstat(path).st_ino,hashlib.sha256(json.dumps(seen).encode()).hexdigest()]
 def missing_folders(folder):
     """The folders that have to be made for this one to be there, outermost first."""
     out=[]
@@ -451,8 +452,11 @@ def transfer(job,title,pairs,question='',lines=(),always=False,folder=''):
         done=0;failed=[];both=[]
         for i,(src,dst) in enumerate(plan):
             job.check()
-            try:carry(src,dst);done+=1
-            except Copied as problem:both.append(str(problem))
+            was=os.lstat(src).st_ino if os.path.lexists(src) else 0
+            try:
+                carry(src,dst);done+=1
+                if os.lstat(dst).st_ino!=was:job.made(dst) # it is on another disk, where only this says that it is the same file
+            except Copied as problem:job.made(dst);both.append(str(problem))
             except (OSError,Refused) as problem:failed.append(f'{os.path.basename(src)} ({problem.strerror if isinstance(problem,OSError) else problem})')
             if i%50==49:job.tell(f'Moved {done:,} of {len(plan):,}')
         # What the disk says now, not what was asked of it.
@@ -480,12 +484,14 @@ def back(job,moves=(),made=()):
             else:lost.append(os.path.basename(dst))
             continue
         # Something else may have taken either name since.
-        if os.path.lexists(src) and os.lstat(src).st_ino==was[0]!=os.lstat(dst).st_ino:
-            # The original never left, so this is a copy of it.
-            if look_of(dst)[:2]==look_of(src)[:2]:discard([dst]);returned+=1
+        mine=job.proof.get(dst);now=os.lstat(dst).st_ino
+        if os.path.lexists(src) and os.lstat(src).st_ino==was[0]!=now:
+            # The original never left. What is there goes only if Flick put it there and nobody has touched it.
+            if not mine:untouched+=1
+            elif look_of(dst)==mine:discard([dst]);returned+=1
             else:lost.append(os.path.basename(dst))
             continue
-        if not moved_here(dst,*was):lost.append(os.path.basename(dst));continue
+        if not (mine and mine[0]==now or moved_here(dst,*was)):lost.append(os.path.basename(dst));continue
         try:
             os.makedirs(os.path.dirname(src),exist_ok=True)
             carry(dst,src if src.casefold()==dst.casefold() else free_name(src));returned+=1
@@ -496,6 +502,7 @@ def back(job,moves=(),made=()):
             os.rmdir(d)
         except OSError:pass # not empty, so it stays
     if not returned and lost:raise Refused('Those files have moved again since, so they were left where they are: '+', '.join(lost[:5])+'.')
+    if not returned:return Done('Nothing had moved, so there was nothing to put back.')
     return Done(f'Put {plural(returned,"file")} back.'+(f' {plural(len(lost),"file")} had changed since and stayed: '+', '.join(lost[:4])+'.' if lost else ''))
 
 @tool('files.sort','tidy the loose files of one folder into folders. by: kind, year or month. Or groups: {"Folder name": ["file", ...]} for any other arrangement',effect=kit.CHANGE,
@@ -560,14 +567,14 @@ def gather(job,paths=(),to=''):
     job.undo(f'Copied {plural(len(plan),"file")} to {nice(folder)}','files.uncopy',dict(copies=[t for _,t in plan],made=fresh))
     os.makedirs(folder,exist_ok=True)
     for s,t in plan:
-        job.check();job.tell('Copying '+os.path.basename(s));duplicate(s,t)
+        job.check();job.tell('Copying '+os.path.basename(s));duplicate(s,t);job.made(t)
     return Done(f'Copied {plural(len(plan),"file")} to {nice(folder)}. The originals are where they were.','\n'.join(t for _,t in plan[:20]))
 @tool('files.uncopy','',effect=kit.CHANGE,says='Taking the copies away')
-def uncopy(job,copies=(),made=(),looks=None):
+def uncopy(job,copies=(),made=()):
     there=[c for c in copies if os.path.lexists(c)]
-    # What someone has worked on since, or put there themselves, is theirs.
-    theirs=[c for c in there if looks and c in looks and look_of(c)!=looks[c]];left=[c for c in there if c not in theirs]
-    stays=f'{plural(len(theirs),"file")} had changed since and stayed: '+', '.join(map(os.path.basename,theirs[:4]))+'.' if theirs else ''
+    # Only what Flick put there, as it left it. What someone has worked on since, or put there themselves, is theirs.
+    left=[c for c in there if job.proof.get(c) and job.proof[c]==look_of(c)];theirs=[c for c in there if c not in left]
+    stays=f'{plural(len(theirs),"file")} may have changed since and stayed: '+', '.join(map(os.path.basename,theirs[:4]))+'.' if theirs else ''
     if theirs and not left:raise Refused('Nothing was taken away. '+stays)
     if left:
         discard(left);stuck=[c for c in left if os.path.lexists(c)]

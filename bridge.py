@@ -235,7 +235,8 @@ def run():
     except RuntimeError:theirs=[] # an older Codex can't say
     alone=dict(mcp_servers={name:dict(enabled=False) for name in theirs},notify=[])
     kit.load()
-    import escalate,journal;journal.forget_private();escalate.case()
+    import escalate,journal;journal.forget_private() # of an app that is gone
+    escalate.case()
     kit_spec=dict(type='function',name='flick_use',description="Use one of Flick's own abilities. Prefer it to driving an app for anything it covers.\n"+kit.menu(),deferLoading=False,
                   inputSchema=dict(type='object',properties=dict(tool=dict(type='string'),arguments=dict(type='object')),required=['tool']))
     # Claude's careful lane reaches them through the same proxy as the Mac controls.
@@ -1513,7 +1514,7 @@ def run():
         emit(status='Thinking',steerable=False)
         using_claude=q.get('claude',False)
         request=q.copy();steered=False;recovery=agent.Recovery()
-        person.OPEN.clear();person.agreed(q.get('utterance') or q['text'],q.get('focus','') if not background else '')
+        person.OPEN.clear();person.GIVEN.clear();person.agreed(q.get('utterance') or q['text'],q.get('focus','') if not background else '')
         intent=dict(route='computer',goal=correction[:500],risk='uncertain',basis='none')
         if background and (len(q.get('targetNames') or [])!=1 or not q.get('allowedApps')):
             finish(dict(outcome='ask',done='Name one app for the background task so I can leave your current window alone.'))
@@ -1561,6 +1562,7 @@ def run():
             if mine:
                 spare=lane.thread;lane=None;active=None
                 emit(detail=mine[0]) # what they said it is stays out of the chat that later requests take along
+                request.update(text='Save my '+mine[0],utterance='Save my '+mine[0]);intent['goal']=request['text']
                 got=kit.call('me.save',dict(name=mine[0],value=mine[1]),kit.Job())
                 finish(dict(outcome='verified' if got.ok else 'blocked',done=(got.done or got.text)+(' No AI model saw it.' if got.ok else ''),evidence=mine[0]))
                 continue

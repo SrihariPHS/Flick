@@ -441,12 +441,12 @@ WRITEUP=re.compile(r"(?i)\b(?:write|writes?|put|type|note|sum(?: it| this)? up|s
 # A question that only wants the go-ahead, with everything else in place.
 GO_AHEAD=re.compile(r"(?i)\b(?:(?:please )?confirm\b|go ahead|(?:do you |if you )?want me to|shall i|should i|would you like me to|(?:okay|ok|happy|ready) (?:for me )?to (?:send|submit|book|order|press|delete|remove))")
 # “…charged to the card, which is” asks nothing. Only a “which” of their own is a question.
-WHICH=re.compile(r"(?i)(?<!, )\bwhich\b|\bwhat (?:is|are|time|day|date|name|size)\b")
+WHICH=re.compile(r"(?i)(?<!, )\bwhich\b|\bwhich (?:one|of|\w+ (?:should|do|did|would|is it|shall|can|are you))\b|\bwhich (?:should|do|did|would|shall)\b|\bwhat (?:is|are|time|day|date|name|size)\b")
 # What they asked for is not here, and something else is offered for it. That is theirs to decide, however ready the button is.
 STAND_IN=re.compile(r"(?i)\b(?:nearest|closest|similar|instead)\b|\b(?:has|have|lists?|shows?|there(?:['’]s| is| are)) no (?!going|way|need|undo|charge|cost|fee|refund|other)\w|\b(?:not|isn['’]t|aren['’]t|no longer) (?:listed|available|offered|in stock|on (?:the|this)|in (?:the|this)|here)\b|\b(?:don['’]t|doesn['’]t|can['’]t|couldn['’]t) (?:see|find|offer|list|have)\b")
 def a_choice(question,view):
     """A question that names two or more things on this screen and asks which: they fit equally, so a guess is a coin toss."""
-    if not re.search(r'(?i)(?<!, )\bwhich\b|\bdo you mean\b',question):return False
+    if not re.search(r'(?i)\bdo you mean\b',question) and not re.search(WHICH.pattern.partition(r'|\bwhat ')[0],question):return False
     said=flat(question);rows=[]
     for row in re.findall(r'(?m)^[ \t]*e\d+(?:c\d+)? [^"\n]*"([^"\n]{4,200})"',state(view)):
         rows.append({p for p in map(flat,re.split(r' \| |: ',row)) if len(p)>3 and re.search(r'(?<!\w)'+re.escape(p)+r'(?!\w)',said)})

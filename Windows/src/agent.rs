@@ -248,6 +248,8 @@ fn pointing_uses_image_pixels_on_the_correct_display() {
 
 #[derive(Default)]
 struct Job {
+    /// Which request this is. The same words can come twice.
+    serial: String,
     snapshot: Option<Receiver<String>>,
     picture: Option<(i32, i32, i32, i32, f64)>,
     request: Request,
@@ -545,7 +547,8 @@ impl<W: Write> Session<W> {
                 // Queue the baseline on the same worker as subsequent actions. It always
                 // precedes them, but neither model startup nor the UI has to wait for it.
                 let snapshot = self.tools.prepare(if r.background { 0 } else { r.initial_window });
-                self.job = Some(Job { request: r, approved, snapshot, ..Default::default() });
+                static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                self.job = Some(Job { serial: format!("r{}", SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)), request: r, approved, snapshot, ..Default::default() });
                 (self.emit)(Event::Status("Thinking".into()));
                 self.first();
             }
@@ -726,7 +729,8 @@ impl<W: Write> Session<W> {
             "told" if ok || !text.is_empty() => {
                 // It was theirs to keep, or nobody could tell. Either way it isn't for a model to read.
                 self.job = None;
-                if let Some(name) = more["detail"].as_str().filter(|n| !n.is_empty()) { (self.emit)(Event::Kept(name.into())); }
+                // Also when nobody could tell which one it is: the chat goes along with later requests.
+                (self.emit)(Event::Kept(more["detail"].as_str().filter(|n| !n.is_empty()).unwrap_or("private detail").into()));
                 if !ok {
                     let about = if more["detail"].as_str().is_some_and(|n| !n.is_empty()) { "Nothing was saved, and no AI saw it." } else { "What you wrote looks private, so it wasn’t sent to an AI." };
                     (self.emit)(Event::Done { outcome: "blocked".into(), reply: format!("{text} {about}"), goal: String::new() });
@@ -904,11 +908,11 @@ impl<W: Write> Session<W> {
         }
         if p.native == "fill" {
             // Their yes was for these details in this app. The step itself is judged like any other.
-            job.given.extend(kit::named(&p.args["steps"]).into_iter().map(|n| format!("{}|{n}", p.step)));
+            job.given.extend(p.step.lines().map(String::from));
             return self.tool_call(p.rpc, format!("{TOOL_PREFIX}act"), p.args);
         }
         if p.native == "use_go" {
-            let q = json!({"do": "go", "of": p.args["of"], "words": job.request.text, "private": job.request.private});
+            let q = json!({"do": "go", "of": p.args["of"], "words": job.request.text, "request": job.serial, "private": job.request.private});
             return self.call_kit(p.rpc, "use".into(), q);
         }
         if let Some(scope) = &p.access.scope {
@@ -1083,7 +1087,7 @@ impl<W: Write> Session<W> {
         if native == "use" {
             let name = args["name"].as_str().unwrap_or("").to_string();
             if job.recovery.inspecting && kit::changes(&name) { return self.tool_text(&rpc, false, "Final check is read-only. Do not repeat an action."); }
-            let q = json!({"do": "use", "name": name, "args": args["args"], "words": job.request.text, "private": job.request.private});
+            let q = json!({"do": "use", "name": name, "args": args["args"], "words": job.request.text, "request": job.serial, "private": job.request.private});
             (self.emit)(Event::Status(prompts::action_label(&native, &args).into()));
             return self.call_kit(rpc, native, q);
         }
@@ -1152,9 +1156,11 @@ impl<W: Write> Session<W> {
                 let list = unasked.iter().map(|n| n.as_str()).collect::<Vec<_>>();
                 let list = match list.split_last() { Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")), _ => list.concat() };
                 let access = Access { key: format!("a{}", self.access_serial), message: format!("Fill in your saved {list} in {target}?"), confirm: true, scope: None, unasked: false, lasting: false, lines: vec![] };
+                // The yes is for the ones it names. A later step may want more of them.
+                let named = unasked.iter().map(|n| format!("{place}|{n}")).collect::<Vec<_>>().join("\n");
                 let mut args = original;
                 if let Some(a) = args.as_object_mut() { a.remove("_agreed"); }
-                job.pending = Some(Pending { rpc, native: "fill".into(), args, access: access.clone(), memory: None, step: place });
+                job.pending = Some(Pending { rpc, native: "fill".into(), args, access: access.clone(), memory: None, step: named });
                 (self.emit)(Event::Ask(access));
                 return;
             }
@@ -1832,10 +1838,10 @@ mod tests {
 
     #[test]
     fn a_yes_covers_one_detail_in_one_app() {
-        // Any test may hold the store, so this looks only at what a yes adds.
+        // Any test may hold the store, so this looks only at what a yes adds: what the question named, and no later step's.
         let (mut s, _e, _i) = alone("complete this page");
         let access = Access { key: "a1".into(), message: String::new(), confirm: true, scope: None, unasked: false, lasting: false, lines: vec![] };
-        s.job.as_mut().unwrap().pending = Some(Pending { rpc: json!(1), native: "fill".into(), args: json!({"app": "Shop", "steps": [{"set": "e1", "value": "{me.phone}"}]}), access, memory: None, step: "in shop".into() });
+        s.job.as_mut().unwrap().pending = Some(Pending { rpc: json!(1), native: "fill".into(), args: json!({"app": "Shop", "steps": [{"set": "e1", "value": "{me.phone}"}, {"click": "e2"}, {"set": "e3", "value": "{me.passport}"}]}), access, memory: None, step: "in shop|phone".into() });
         s.answer("a1".into(), true);
         assert_eq!(s.job.as_ref().unwrap().given, ["in shop|phone"]);
     }

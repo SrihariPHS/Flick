@@ -7,7 +7,7 @@ program,app=sys.argv[1:];LOG=os.environ['FLICK_FIXTURE_LOG']
 subprocess.run(['pkill','-f',os.path.realpath(app)+'/']);subprocess.run(['open','-g','--env','FLICK_FIXTURE_UNSEEN=1','--env','FLICK_FIXTURE_LOG='+LOG,app],check=True);time.sleep(1.5)
 engine=cu3.Engine(program);windows={};failed=0
 # Harmless buttons of the test app stand in for the ones that need a yes.
-STOP='^(?:confirm sheet|archive|medium)'
+STOP='^(?:confirm sheet|archive|medium|size$)'
 def go(name,yes=None,held=lambda:False,**args):
     began=time.time();r=cu3.behind(dict(id=1,params=dict(name=name,arguments=dict(app='FlickFixture',**args))),engine,windows,window_titles,window_change,STOP,held,yes)['result']
     return r['content'][0]['text'],r['isError'],round((time.time()-began)*1000),(r.get('_meta') or {}).get('flick',{}).get('held')
@@ -35,6 +35,7 @@ check(consequence(dict(steps=[dict(key='return')]),{},risky)=='Delete','Return t
 o=act(dict(key='return'));check(o[3] and log()['status']=='Idle','Return is held as well',o)
 o=act(dict(click='Confirm Sheet'),yes='Confirm Sheet');check(log()['status']=='Confirmed hi','after a yes it is pressed',o)
 o=act(dict(select='Size',value='Medium'));check(o[3] and log()['size']=='Large','an option chosen by a step the checks do not know is held too',o)
+o=act(dict(click='Size'),dict(key='escape'));check(not o[3] and log()['size']=='Large','a drop-down whose name would need a yes only opens',o)
 o=act(dict(right_click='Context Area'),dict(click='Archive'));check(o[3] and log()['status']=='Confirmed hi','so is an item of a context menu',o)
 o=act(dict(click='Archive'),yes='Archive');check(log()['status']=='Archived' and not o[1],'and a yes opens that menu again and presses it',o)
 o=act(dict(click='e5'));check('unknown id' in o[0] and '0 of 1' in o[0],'an ID from the other engine presses nothing',o)

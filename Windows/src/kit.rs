@@ -218,16 +218,29 @@ pub fn allowed(words: &str, kept: &Kept) -> Vec<String> {
         Regex::new(r"(?is)\b(?:fill|put|enter|type|add|use|complete|write)\b.{0,60}?\bmy\b(.*)").unwrap(),
         Regex::new(r"(?i)\b(?:don['’]?t|do not|without|never|not)\b").unwrap()]);
     let Some(m) = yes.captures(words).filter(|_| !no.is_match(words)) else { return vec![] };
+    // The longer name first, and each word counts once: “my email address” is no street, and “my first name” no surname.
     static KINDS: OnceLock<Vec<(Regex, &[&str])>> = OnceLock::new();
     let kinds = KINDS.get_or_init(|| [
-        (r"\b(?:first |last |full |sur)?name\b", &["full name", "first name", "last name"][..]), (r"\b(?:phone|telephone|mobile|cell)\b|(?:^|\band|,)\s*number\b", &["phone"]), (r"\be-?mail\b", &["email"]),
-        (r"\baddress\b", &["address", "street", "suburb", "state", "postcode"]), (r"\b(?:birthday|date of birth|dob|birth ?date)\b", &["date of birth", "day of birth", "month of birth", "year of birth"]), (r"\b(?:post ?code|zip)\b", &["postcode"]),
-    ].into_iter().map(|(r, n)| (Regex::new(&format!("(?i){r}")).unwrap(), n)).collect());
-    let after = m[1].to_lowercase();
-    let all = ["details", "info", "information"].iter().any(|w| after.split(|c: char| !c.is_alphanumeric()).any(|x| x == *w));
-    let mut out: Vec<String> = kinds.iter().filter(|(r, _)| all || r.is_match(&after)).flat_map(|(_, n)| n.iter().map(|n| n.to_string())).collect();
+        (r"e-?mails?(?: address(?:es)?)?", &["email"][..]), (r"(?:first|given) name", &["first name"]), (r"(?:last|family) name|surname", &["last name"]), (r"(?:full )?names?", &["full name", "first name", "last name"]),
+        (r"date of birth|birthday|dob|birth ?date", &["date of birth", "day of birth", "month of birth", "year of birth"]), (r"post ?code|zip(?: code)?", &["postcode"]),
+        (r"(?:phone|telephone|mobile|cell)(?: (?:phone|number))*", &["phone"]), (r"(?:(?:home|street|postal|mailing) )?address", &["address", "street", "suburb", "state", "postcode"]),
+    ].into_iter().map(|(r, n)| (Regex::new(&format!(r"(?i)\b(?:{r})\b")).unwrap(), n)).collect());
+    static NUMBER: OnceLock<Regex> = OnceLock::new();
+    let mut left = m[1].to_lowercase();
+    let all = ["details", "info", "information"].iter().any(|w| left.split(|c: char| !c.is_alphanumeric()).any(|x| x == *w));
+    let mut out: Vec<String> = if all { kinds.iter().flat_map(|(_, n)| n.iter().map(|n| n.to_string())).collect() } else { vec![] };
     let usual = |n: &str| kinds.iter().any(|(_, k)| k.contains(&n));
-    out.extend(kept.values.keys().filter(|n| !usual(n) && format!(" {} ", after.replace(|c: char| !c.is_alphanumeric(), " ")).contains(&format!(" {n} "))).cloned());
+    let mut own: Vec<&String> = kept.values.keys().filter(|n| !usual(n)).collect();
+    own.sort_by_key(|n| std::cmp::Reverse(n.len()));
+    for n in own {
+        let Ok(way) = Regex::new(&format!(r"(?i)\b{}\b", regex::escape(n))) else { continue };
+        if way.is_match(&left) { left = way.replace_all(&left, "|").into_owned(); out.push(n.clone()); }
+    }
+    for (way, names) in kinds {
+        if way.is_match(&left) { left = way.replace_all(&left, "|").into_owned(); out.extend(names.iter().map(|n| n.to_string())); }
+    }
+    // “My number” is the phone's. “My passport number” is not.
+    if NUMBER.get_or_init(|| Regex::new(r"(?:^|\band|,)\s*number\b").unwrap()).is_match(&left) { out.push("phone".into()); }
     out
 }
 /// “Remember that my phone number is …”: a detail with a place of its own, and never a note. `person.told` decides the rest.
@@ -365,6 +378,10 @@ pub mod tests {
         let k = Kept::of(&json!({"values": {"passport": "A1234567"}}));
         let has = |w: &str, n: &str| allowed(w, &k).iter().any(|a| a == n);
         assert!(has("Fill this in with my details", "address") && !has("Fill this in with my details", "passport") && has("put my passport number in", "passport") && !has("put my passport number in", "phone"));
+        let mail = Kept::of(&json!({"values": {"email": "rosa@lind.example", "address": "1 Fern St"}}));
+        assert_eq!(allowed("Enter my email address", &mail), ["email"]);
+        assert_eq!(allowed("type my first name", &mail), ["first name"]);
+        assert!(allowed("put in my email and address", &mail).iter().any(|n| n == "street") && allowed("put in my email and address", &mail).iter().any(|n| n == "email"));
         assert!(has("put my phone number in there", "phone") && has("put my number in", "phone") && !has("put my phone number in there", "email") && allowed("fill it in without my phone number", &k).is_empty() && allowed("what is my name", &k).is_empty());
         assert!(detail("remember that my phone number is 0412 345 678") && !detail("remember that my train is at 5:30"));
         assert!(secret("my wifi password is tulip") && secret("the pin is 4412") && !secret("my desk is on Pin Oak Drive") && !secret("I like short answers"));

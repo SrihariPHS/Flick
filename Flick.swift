@@ -91,6 +91,8 @@ class Agent:ObservableObject {
     @Published var queue=[String]()
     @Published var trail=[String]()
     @Published var privateMode=false
+    static let app=String(ProcessInfo.processInfo.processIdentifier)
+    let pillID=UUID().uuidString
     @Published var reviewOnly=false
     @Published var adaptive=defaults.object(forKey:"adaptive") as? Bool ?? true {didSet{defaults.set(adaptive,forKey:"adaptive")}}
     @Published var pointing=true
@@ -402,6 +404,8 @@ class Agent:ObservableObject {
         p.executableURL=URL(fileURLWithPath:FileManager.default.isExecutableFile(atPath:python) ? python:"/usr/bin/python3")
         p.arguments=[Bundle.main.path(forResource:"bridge",ofType:"py")!]
         p.environment=["PATH":home+"/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin","HOME":home,"USER":NSUserName(),"LANG":"en_US.UTF-8","TMPDIR":NSTemporaryDirectory()]
+        // Whose private changes are whose.
+        p.environment?["FLICK_APP"]=Agent.app;p.environment?["FLICK_PILL"]=pillID
         // Nothing is written beside the signed programs.
         p.environment?["PYTHONDONTWRITEBYTECODE"]="1"
         p.environment?["CODEX_HOME"]=ProcessInfo.processInfo.environment["CODEX_HOME"]

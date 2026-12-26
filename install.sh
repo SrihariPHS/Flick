@@ -74,11 +74,14 @@ main() {
 say() { printf '\033[1m›\033[0m %s\n' "$*"; }
 die() { printf '\nFlick: %s\n' "$*" >&2; exit 1; }
 
-# Whether this is some other app. One that can't be read is a broken Flick, which an update puts right.
+# Whether this is something else that happens to have the name. Only what is known to be Flick is ever replaced or removed:
+# by what it says it is, or, when that is damaged, by Flick's own parts still being inside.
 theirs() {
   local name
-  name=$(defaults read "$1/Contents/Info" CFBundleIdentifier 2>/dev/null) || return 1
-  [[ -n "$name" && "$name" != "$id" && "$name" != "${FLICK_TEST_ID:-}" ]]
+  [[ -e "$1" ]] || return 1
+  name=$(defaults read "$1/Contents/Info" CFBundleIdentifier 2>/dev/null) || name=
+  if [[ -n "$name" ]]; then [[ "$name" != "$id" && "$name" != "${FLICK_TEST_ID:-}" ]]; return; fi
+  [[ ! -f "$1/Contents/Resources/bridge.py" || ! -f "$1/Contents/Resources/foreground.py" ]]
 }
 
 # Where Flick is already, or Applications.

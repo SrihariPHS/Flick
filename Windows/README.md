@@ -35,7 +35,7 @@ If an update doesn't suit you, this puts back the Flick you had before it. Your 
 
 ### Without PowerShell
 
-Download [Flick for Windows](https://github.com/SrihariPHS/Flick/releases/download/windows-native-7/Flick-Windows-x64.exe), open
+Download [Flick for Windows (x64)](https://github.com/SrihariPHS/Flick/releases/download/windows-native-7/Flick-Windows-x64.exe), open
 it and choose **Install**. The line above is easier: Flick isn't signed with a paid certificate, so Edge and Windows warn about
 the file, and the line doesn't bring that up.
 

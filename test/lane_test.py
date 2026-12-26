@@ -231,6 +231,8 @@ class Settling(unittest.TestCase):
         # Not before the rest of a list that is cut short was looked through.
         l,(kind,told)=ask(short,rows+'e6 StaticText = "Showing 6 of 18. Type to find the rest."\ne7 TextField "Find an item"');self.assertEqual(kind,'continue');self.assertIn('Find an item',told['note'])
         l.begin();l.accept(dict(verb='ask',on='',text=short));l.finish();self.assertEqual(l.judge()[0],'finish')
+        self.assertIn('press its control now',ask('Please confirm, should I send the order?')[1][1]['note'])
+        for said in ('Please confirm, which account should I use, Alice or Brian?','Before I send it, which one do you want?'):self.assertNotIn('press its control now',str(ask(said,risky=True)[1][1]),said)
         # Only the go-ahead is wanted, whatever else has a “which” in it.
         kind,told=ask('Should I change the payment from the card ending 4417, which is charged now, to the room bill, and then place the order?')[1];self.assertEqual(kind,'continue');self.assertIn('press its control now',told['note'])
     def test_what_was_set_on_each_page_is_shown_to_the_reader(self):

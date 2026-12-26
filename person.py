@@ -15,7 +15,7 @@ COMMON=dict(name='full name',fullname='full name',first='first name',surname='la
 PLACE=re.compile(r'\{me\.([\w -]{1,40})\}',re.I)
 FILL='Fill in your saved details' # the question before they go into an app
 OPEN=set() # which details they agreed to in this request, each with the app it may go into: (app, name)
-GIVEN=set() # what they typed into the card for a request: (its words, name)
+GIVEN=set() # what they typed into the card for a request: (which request, name)
 _lock=threading.Lock();_kept=(None,None)
 
 def path():return kit.data('details')
@@ -194,17 +194,24 @@ class Gate:
 
 ASKED=re.compile(r"(?i)\b(?:fill|put|enter|type|add|use|complete|write)\b.{0,60}?\bmy\b(.*)",re.S)
 ALL=re.compile(r'(?i)\b(?:details|info|information)\b')
-KINDS={r'(?:first |last |full |sur)?name':('full name','first name','last name'),r'phone|telephone|mobile|cell':('phone',),r'e-?mail':('email',),r'address':('address','street','suburb','state','postcode'),
-       r'birthday|date of birth|dob|birth ?date':('date of birth','day of birth','month of birth','year of birth'),r'post ?code|zip':('postcode',)}
+# The longer name first, and each word counts once: “my email address” is no street, and “my first name” no surname.
+KINDS=((r'e-?mails?(?: address(?:es)?)?',('email',)),(r'(?:first|given) name',('first name',)),(r'(?:last|family) name|surname',('last name',)),(r'(?:full )?names?',('full name','first name','last name')),
+       (r'date of birth|birthday|dob|birth ?date',('date of birth','day of birth','month of birth','year of birth')),(r'post ?code|zip(?: code)?',('postcode',)),
+       (r'(?:phone|telephone|mobile|cell)(?: (?:phone|number))*',('phone',)),(r'(?:(?:home|street|postal|mailing) )?address',('address','street','suburb','state','postcode')))
+USUAL={n for _,names in KINDS for n in names}
 def allowed(words):
     """The details they asked for in so many words. “My details” is all that forms usually want, and not a passport."""
     m=ASKED.search(words or '')
     if not m or re.search(r"(?i)\b(?:don['’]?t|do not|without|never|not)\b",words):return set()
-    out={n for way,names in KINDS.items() if ALL.search(m[1]) or re.search(rf'(?i)\b(?:{way})\b',m[1]) for n in names}
+    left=m[1];out=set(USUAL) if ALL.search(left) else set()
+    try:own=sorted((n for n in details() if n not in USUAL),key=len,reverse=True)
+    except Refused:own=[]
+    for way,names in (*((re.escape(n),(n,)) for n in own),*KINDS):
+        rest=re.sub(rf'(?i)\b(?:{way})\b','|',left)
+        if rest!=left:out.update(names);left=rest
     # “My number” is the phone's. “My passport number” is not.
-    if re.search(r'(?i)(?:^|\band|,)\s*number\b',m[1]):out.add('phone')
-    try:return out|{n for n in details() if n not in {x for names in KINDS.values() for x in names} and re.search(rf'(?i)\b{re.escape(n)}\b',m[1])}
-    except Refused:return out
+    if re.search(r'(?i)(?:^|\band|,)\s*number\b',left):out.add('phone')
+    return out
 def grant(app,names):OPEN.update((app.casefold(),n) for n in names)
 def agreed(words,app):
     """“Fill this in with my details” is the yes, for the app in front of them when they said it and no other."""
@@ -246,7 +253,7 @@ def ask_details(job,names):
     if bad:raise Refused(f'Flick never asks for {bad[0]}. Leave that field for them to fill in.')
     want=[n for n in want if n and n not in have()]
     if want:job.app('details',names=want,wait=300,stopped=job.stopped)
-    got=[n for n in want if n in have()];GIVEN.update((job.words,n) for n in got);left=[n for n in want if n not in got]
+    got=[n for n in want if n in have()];GIVEN.update((job.request,n) for n in got);left=[n for n in want if n not in got]
     if not got and want:raise Refused('They chose not to give '+', '.join(left)+'. Leave those fields empty and say so.')
     return 'Saved, and yours to place: '+', '.join('{me.'+n+'}' for n in (got or [key(n) for n in names]))+'. Write the braces where the value belongs.'+(' They left out '+', '.join(left)+'.' if left else '')
 @tool('me.save','save a detail for forms that they wrote in this request, only when they ask to. name: phone, address, date of birth...',effect=kit.CHANGE,says=lambda a:f'Saving your {key(a["name"])}')

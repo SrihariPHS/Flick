@@ -731,6 +731,8 @@ final class Act {
     /// A row, a file or a field is only chosen by a press; anything else may do something.
     private func askAbout(_ e: AXUIElement) throws {
         let role = roleOf(e)
+        // Flick: a drop-down only opens. What is chosen from it is asked about by itself.
+        if roleOf(pressed(e) ?? e) == "PopUpButton" { return }
         if let b = pressed(e) { return try ask(names(b) + (same(b, e) ? [] : names(e))) }
         // A choice in a list of commands on a page: pressing it does it. In an app's own list it only becomes the chosen one.
         if ["Row", "Cell", "ListItem"].contains(role), isWeb(e), actions(e).contains(kAXPressAction) { try ask(names(e)) }

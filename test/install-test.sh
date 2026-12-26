@@ -70,4 +70,7 @@ row 1.1.0 v2; run --no-open; check "another app of that name is never replaced" 
 run --uninstall; check "and never removed" '[[ $code != 0 ]] && other'
 mkdir -p "$FLICK_HOME"; mv "$app" "$FLICK_HOME/previous.app"; run --previous --no-open
 check "and never put back as Flick" '[[ $code != 0 && ! -e "$app" && -e "$FLICK_HOME/previous.app/Contents/theirs" ]]'
+rm -rf "$FLICK_HOME/previous.app"; mkdir -p "$app/Contents"; touch "$app/Contents/theirs"
+run --uninstall; check "nor is a folder of that name that says nothing about itself" '[[ $code != 0 ]] && other'
+run --no-open; check "which an install leaves alone too" '[[ $code != 0 ]] && other'
 if ((failed)); then echo "$failed failed"; exit 1; fi; echo "All passed"

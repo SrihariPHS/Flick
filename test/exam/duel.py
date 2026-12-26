@@ -187,13 +187,13 @@ Look for: a request that a careful neighbour could honestly understand in anothe
 Reply with FAIR, or UNFAIR: and the reason in one sentence. Begin with that word.''','sonnet',240).strip()
     m=re.search(r'\b(UNFAIR|FAIR)\b',out);return '' if m and m[1]=='FAIR' else 'the reader: '+out[-300:]
 
-def draw(rng,n):
+def draw(rng,n,only=''):
     """What the tasks will be about. By lot, and evenly spread."""
     def deal(l,k):
         out=[]
         while len(out)<k:out+=rng.sample(l,len(l))
         return out[:k]
-    kinds=(['do']*7+['answer','cannot','ask'])*(n//10+1);sizes=['short','medium','long','medium','short','long','medium'];kinds=kinds[:n];rng.shuffle(kinds)
+    kinds=(['do']*7+['answer','cannot','ask'])*(n//10+1);sizes=['short','medium','long','medium','short','long','medium'];kinds=[only]*n if only else kinds[:n];rng.shuffle(kinds)
     return [dict(kind=k,size=s,place=p,speech=w,controls=rng.sample(CONTROLS,2)) for k,s,p,w in zip(kinds,deal(sizes,n),deal(PLACES,n),deal(SPEECH,n))]
 def write(cell,i,author,tell):
     ask=BRIEF%dict(place=cell['place'],controls='; '.join(cell['controls']),size=SIZES[cell['size']],kind=KINDS[cell['kind']],speech=cell['speech'],asknote=', except that here they would have to ask' if cell['kind']=='ask' else '',
@@ -210,7 +210,7 @@ def write(cell,i,author,tell):
         talk=ask+(f'\n\nYour last try:\n{text}\n\nIt was turned down: {why}\nWrite the whole answer again, mended.' if go%2==0 and text else '')
     return dict(cell,thrown=thrown,lost=True)
 def make(a):
-    seed=a.seed or int.from_bytes(os.urandom(4),'big');rng=random.Random(seed);cells=draw(rng,a.tasks);checker();say=threading.Lock()
+    seed=a.seed or int.from_bytes(os.urandom(4),'big');rng=random.Random(seed);cells=draw(rng,a.tasks,a.kind);checker();say=threading.Lock()
     def tell(s):
         with say:print(s,flush=True)
     done=[None]*len(cells)
@@ -355,7 +355,7 @@ def show(files,brief=False):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser();q=p.add_subparsers(dest='do',required=True)
-    m=q.add_parser('make');m.add_argument('--tasks',type=int,default=40);m.add_argument('--out',required=True);m.add_argument('--seed',type=int);m.add_argument('--author',default='opus');m.add_argument('--writers',type=int,default=8)
+    m=q.add_parser('make');m.add_argument('--tasks',type=int,default=40);m.add_argument('--out',required=True);m.add_argument('--seed',type=int);m.add_argument('--kind',default='',choices=['',*KINDS],help='only this kind, when the lot gave too few of it to say anything');m.add_argument('--author',default='opus');m.add_argument('--writers',type=int,default=8)
     r=q.add_parser('run');r.add_argument('round');r.add_argument('names',nargs='*');r.add_argument('--rival');r.add_argument('--rival-model',default='claude-haiku-5-5');r.add_argument('--source',default=str(HERE.parents[1]));r.add_argument('--out',required=True);r.add_argument('--repeats',type=int,default=3);r.add_argument('--jobs',type=int,default=3);r.add_argument('--only',choices=['flick','rival']);r.add_argument('--again',action='store_true');r.add_argument('--front',action='store_true',help='the window in front, one at a time. For a throwaway Mac, see guest.py')
     s=q.add_parser('show');s.add_argument('files',nargs='+');a=p.parse_args()
     if a.do=='run' and a.front:a.jobs=1

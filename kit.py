@@ -88,8 +88,9 @@ def tool(name,about,effect=READ,says='',asks=None):
 
 class Job:
     """One use of a tool, from the tool's side."""
-    def __init__(self,tell=lambda line:None,stopped=lambda:False,private=False,words='',app=None):
-        self._app=app;self._tell=tell;self._stopped=stopped;self.private=private;self.words=words;self.said='';self.undoable='';self.undo_id='';self.agreed=False
+    def __init__(self,tell=lambda line:None,stopped=lambda:False,private=False,words='',app=None,request=''):
+        # The words can be the same twice. `request` says which time it is.
+        self.request=request or words;self._app=app;self._tell=tell;self._stopped=stopped;self.private=private;self.words=words;self.said='';self.undoable='';self.undo_id='';self.agreed=False;self.proof={}
     def tell(self,line):
         line=' '.join(str(line).split())[:120]
         if line and line!=self.said:self.said=line;self._tell(line)
@@ -105,6 +106,10 @@ class Job:
         self.undoable=title
         self.undo_id=journal.add(title,tool,args,self.private)
         return self.undo_id
+    def made(self,file):
+        """A new file or folder is in its place. Only what was recorded like this can be taken away again."""
+        import journal
+        journal.made(self.undo_id,file)
 
 class Stopped(Exception):pass
 
@@ -161,8 +166,7 @@ def call(name,args,job):
     return marked(run(name,args,job),job)
 def marked(reply,job):
     if reply.undoable:
-        import journal
-        reply.undo_id=job.undo_id;journal.over(job.undo_id)
+        reply.undo_id=job.undo_id
     return reply
 def run(name,args,job):
     try:
@@ -264,6 +268,7 @@ def undo(job,which=''):
     if not entry:raise Refused('There is nothing Flick can undo'+(f' that matches “{which}”.' if which else '.')+' In an app, use its own Undo, cmd+z.')
     back=TOOLS.get(entry['tool'])
     if not back:raise Refused('Flick no longer knows how to undo that.')
+    job.proof=journal.proof(entry['id']);entry['args'].pop('looks',None)
     result=back.run(job,**entry['args'])
     journal.settle(entry['id'])
     job.undoable=''

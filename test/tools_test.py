@@ -148,6 +148,35 @@ class Files(Home):
         self.assertTrue((self.down/'Trip/a.txt').exists());self.assertTrue((self.home/'Desktop/Trip/a.txt').exists())
         self.assertIn('copied, not moved',reply.done);self.assertNotIn('Moved',reply.done)
         self.assertTrue(self.use('undo').ok);self.assertEqual([p.name for p in self.down.iterdir()],['Trip']);self.assertFalse((self.home/'Desktop/Trip').exists())
+    def test_undo_only_takes_away_what_flick_put_there(self):
+        # Stopped before anything moved, and then somebody made a file of the same size at that very name.
+        a=self.make('Downloads/a.txt','A'*100);n=iter([False]);job=kit.Job(stopped=lambda:next(n,True))
+        def stop():raise kit.Stopped()
+        job.check=stop;self.assertFalse(self.use('files.move',paths=[str(a)],to='Desktop',job=job).ok)
+        mine=self.make('Desktop/a.txt','B'*100);self.use('undo');self.assertEqual(mine.read_text(),'B'*100);self.assertTrue(a.exists())
+        # Two to copy, stopped after the first. The second name is theirs.
+        x=self.make('Downloads/x.txt','x');y=self.make('Downloads/y.txt','y');job=kit.Job();seen=[]
+        def once():
+            seen.append(1)
+            if len(seen)>1:raise kit.Stopped()
+        job.check=once;reply=self.use('files.gather',paths=[str(x),str(y)],to='Documents',job=job);self.assertFalse(reply.ok);self.assertTrue(reply.undo_id)
+        mine=self.make('Documents/y.txt','mine');got=self.use('undo');self.assertTrue(got.ok,got.text)
+        self.assertEqual(mine.read_text(),'mine');self.assertFalse((self.home/'Documents/x.txt').exists())
+    def test_without_proof_undo_leaves_it(self):
+        # The disk was full, or Flick stopped, before it could write down what it had made.
+        from unittest.mock import patch
+        a=self.make('Downloads/a.txt')
+        with patch.object(files,'look_of',side_effect=OSError(28,'full')):reply=self.use('files.gather',paths=[str(a)],to='Desktop')
+        self.assertTrue(reply.ok);self.assertFalse(self.use('undo').ok);self.assertTrue((self.home/'Desktop/a.txt').exists())
+        self.assertEqual(len(os.listdir(kit.data('undo-made'))),0)
+    def test_another_flick_keeps_a_private_undo(self):
+        from unittest.mock import patch
+        a=self.make('Downloads/a.pdf')
+        with patch.dict(os.environ,FLICK_APP=str(os.getpid()),FLICK_PILL='one'):self.assertTrue(self.use('files.move',paths=[str(a)],to='Desktop',job=kit.Job(private=True)).ok)
+        journal.forget_private();self.assertEqual(len(journal.entries()),1)
+        import desk
+        desk.main(['private-over',str(os.getpid()),'two']);self.assertEqual(len(journal.entries()),1)
+        desk.main(['private-over',str(os.getpid()),'one']);self.assertEqual(len(journal.entries()),0)
     def test_undo_leaves_what_changed_since(self):
         self.make('Downloads/a.pdf','one');self.use('files.sort',folder='Downloads');moved=self.down/'Documents/a.pdf'
         moved.unlink();self.make('Downloads/Documents/a.pdf','something quite different')
@@ -196,6 +225,13 @@ class Details(Home):
         self.assertTrue(self.use('me.save',name='mobile number',value='0412 345 678').ok);self.assertIn('{me.phone}',person.line());self.assertNotIn('0412',person.line())
         self.assertEqual(person.real('call {me.phone}'),'call 0412 345 678');self.assertEqual(person.mask('e1 TextField = "0412345678"'),'e1 TextField = "{me.phone}"')
         with self.assertRaises(kit.Refused):person.real('{me.passport}')
+    def test_each_detail_is_asked_for_by_its_own_name(self):
+        for words,want in (('Enter my email address',{'email'}),('enter my first name',{'first name'}),('put my surname and phone number in',{'last name','phone'}),('type my zip code',{'postcode'})):self.assertEqual(person.allowed(words),want,words)
+        self.assertIn('street',person.allowed('put my email and address in'));self.assertIn('postcode',person.allowed('fill it in with my details'))
+    def test_a_yes_for_one_form_is_not_for_the_next(self):
+        # The same words, another time.
+        person.GIVEN.clear();first=kit.Job(words='Fill this form',request='r1',app=lambda q:[person.save(n,'PA123456') for n in q['names']] and dict(ok=True));kit.call('me.ask',dict(names=['passport']),first)
+        self.assertIn(('r1','passport'),person.GIVEN);self.assertNotIn(('r2','passport'),person.GIVEN)
     def test_secrets_are_refused(self):
         for n,v in (('password','hunter2'),('bank pin','1234'),('verification code','991122'),('visa','4111 1111 1111 1111'),('card number','1')):self.assertFalse(self.use('me.save',name=n,value=v).ok,n)
         self.assertFalse(os.path.exists(person.path()))

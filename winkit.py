@@ -66,7 +66,7 @@ class Host:
             self.tell_kept()
         return got
     def job(self,q,stop):
-        return kit.Job(lambda line:send(dict(id=q['id'],tell=line)),stop.is_set,q.get('private') is True,str(q.get('words') or ''),lambda asked:self.from_app(asked,q['id']))
+        return kit.Job(lambda line:send(dict(id=q['id'],tell=line)),stop.is_set,q.get('private') is True,str(q.get('words') or ''),lambda asked:self.from_app(asked,q['id']),str(q.get('request') or ''))
     def reply(self,q,reply):
         ident=q['id']
         if reply.ask:

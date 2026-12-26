@@ -88,7 +88,7 @@ def fill(job,path,values,to=''):
         try:values=json.loads(values)
         except (ValueError,TypeError):values=None
     if not isinstance(values,dict) or not values:raise Refused('values should be a JSON object of fields and answers.')
-    asked=[n for n in person.named(' '.join(map(str,values.values()))) if n not in person.allowed(job.words) and (job.words,n) not in person.GIVEN]
+    asked=[n for n in person.named(' '.join(map(str,values.values()))) if n not in person.allowed(job.words) and (job.request,n) not in person.GIVEN]
     if asked and not job.agreed:
         def go(job):job.agreed=True;return fill(job,path,values,to)
         return Ask(f'Put your {", ".join(asked[:-1])+" and "+asked[-1] if len(asked)>1 else asked[0]} into “{os.path.basename(path)}”?',go,['In a new copy on this computer. Nothing is sent'])
@@ -115,6 +115,7 @@ def fill(job,path,values,to=''):
         if not chosen:raise Refused('Those are for them to fill in: '+', '.join(theirs)+'.')
         job.undo(f'Filled in “{os.path.basename(target)}”','files.uncopy',dict(copies=[target],made=[]))
         after={f['name']:f for f in hands.ask('fill',path=path,to=target,values=chosen)['fields']}
+        if os.path.lexists(target):job.made(target)
         wrong=[n for n,v in chosen.items() if str(after.get(n,{}).get('value','')).replace('\r\n','\n').replace('\r','\n')!=str(v).replace('\r\n','\n').replace('\r','\n')]
         if wrong:raise Refused('These did not take: '+', '.join(wrong)+f'. The copy is {nice(target)}. Open it to finish by hand.')
         empty=[f for f in after.values() if f['value']=='' and not f.get('locked')]
@@ -131,7 +132,9 @@ def fill(job,path,values,to=''):
             spot=here[0];size=min(spot['size'],max(6,spot['room']/max(1,len(v)*0.5)));marks.append(dict(spot,size=size,text=v))
         if not marks:raise Refused('There is no blank next to '+', '.join(nowhere or theirs)+'. Use the exact words printed before the blank.')
         job.undo(f'Filled in “{os.path.basename(target)}”','files.uncopy',dict(copies=[target],made=[]))
-        hands.ask('fill',path=path,to=target,values={},marks=marks);done=len(marks);left=nowhere;sign=theirs
+        hands.ask('fill',path=path,to=target,values={},marks=marks)
+        if os.path.lexists(target):job.made(target)
+        done=len(marks);left=nowhere;sign=theirs
         if not os.path.exists(target):raise Refused('The filled copy couldn’t be saved.')
     said=f'Filled in {plural(done,"answer")} in a new copy, “{os.path.basename(target)}”.'
     if left:said+=' Still empty: '+', '.join(dict.fromkeys(left[:8]))+('…' if len(left)>8 else '')+'.'
@@ -154,6 +157,7 @@ def join(job,paths=(),to='',pages=()):
     target=beside(wanted[0],to,' (pages).pdf' if keep else ' (combined).pdf' if len(wanted)>1 else '.pdf')
     job.undo(f'Made “{os.path.basename(target)}”','files.uncopy',dict(copies=[target],made=[]))
     got=hands.ask('join',paths=wanted,to=target,**(dict(keep=keep) if keep else {}))
+    job.made(target)
     return Done(f'Made “{os.path.basename(target)}”, {plural(got["pages"],"page")}, in {nice(os.path.dirname(target))}. The originals are unchanged.',target)
 TOGETHER=re.compile(r'(?i)\b(?:(?:one|a single|1) (?:big )?(?:pdf|file|document)|together|combine|merge|join)\b')
 @tool('papers.pdf','turn each photo, Word file or text file into its own PDF. For one PDF out of several, use papers.join',effect=kit.CHANGE,says='Making a PDF')
@@ -163,5 +167,5 @@ def pdf(job,paths=(),to=''):
     if len(wanted)==1 or TOGETHER.search(job.words or ''):return join(job,wanted,to)
     targets=[beside(p,to,'.pdf') for p in wanted]
     job.undo(f'Made {plural(len(targets),"PDF")}','files.uncopy',dict(copies=targets,made=[]))
-    for p,t in zip(wanted,targets):job.check();job.tell('Making a PDF of '+os.path.basename(p));hands.ask('join',paths=[p],to=t)
+    for p,t in zip(wanted,targets):job.check();job.tell('Making a PDF of '+os.path.basename(p));hands.ask('join',paths=[p],to=t);job.made(t)
     return Done(f'Made {plural(len(targets),"PDF")} next to the originals.','\n'.join(targets))
