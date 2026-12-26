@@ -32,9 +32,14 @@ def emit(**data):print(json.dumps(data),flush=True)
 for line in sys.stdin:
     m=json.loads(line);method=m.get('method')
     if method=='initialize':emit(id=m['id'],result={})
+    if method=='config/read':emit(id=m['id'],result=dict(config=dict(mcp_servers={'their.own':dict(command='x'),'mail':dict(url='y')})))
     if method=='thread/start':
         if m['id']==40:time.sleep(.12)
-        emit(id=m['id'],result=dict(thread=dict(id='T')))
+        emit(id=m['id'],result=dict(thread=dict(id='C' if 'evaluator' in m['params'].get('baseInstructions','') else 'T')))
+    if method=='turn/start' and m['params']['threadId']=='C':
+        emit(id=m['id'],result=dict(turn=dict(id='B')))
+        emit(method='item/completed',params=dict(threadId='C',item=dict(type='agentMessage',text=json.dumps(dict(verdict='yes',note='',tell='')))))
+        emit(method='turn/completed',params=dict(threadId='C',turn=dict(id='B',status='completed')));continue
     if method=='turn/start':
         with open('prompt','w') as f:f.write(m['params']['input'][0]['text'])
         emit(id=m['id'],result=dict(turn=dict(id='A')))
@@ -46,21 +51,21 @@ class Navigation(unittest.TestCase):
     def run_case(self,deny=False,real=False,cells=False):
         with tempfile.TemporaryDirectory() as tmp:
             work=Path(tmp)
-            for name in ('bridge.py','agent.py','live.py','claude_lane.py','foreground.py','outcomes.py','ink.py'):
+            for name in (p.name for p in Path(__file__).resolve().parents[1].glob('*.py')):
                 shutil.copy(Path(__file__).resolve().parents[1]/name,work/name)
             files={'cu':CONTROLS,'Foreground':'print("1/2")'}
             if cells:files['cu']=CONTROLS.replace('e7 Button',r'e5 Heading "Chats"\ne7 Cell[r1,c1]').replace('e8 Button','e8 Cell[r2,c1]')
             if not real:files['codex']=PROVIDER
             for name,body in files.items():
                 path=work/name;path.write_text('#!'+sys.executable+'\n'+body);path.chmod(0o700)
-            env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH']) if real else dict(PATH=tmp,HOME=tmp)
+            env=dict(os.environ,PATH=tmp+os.pathsep+os.environ['PATH']) if real else dict(PATH=tmp,TMPDIR=tmp,HOME=tmp)
             with subprocess.Popen([sys.executable,'bridge.py'],cwd=tmp,env=env,start_new_session=True,
                     stdin=subprocess.PIPE,stdout=subprocess.PIPE,bufsize=0) as p:
                 def send(**data):p.stdin.write((json.dumps(data)+'\n').encode())
                 first=None
                 try:
                     for i in range(60):
-                        self.assertTrue(select.select([p.stdout],[],[],20 if real else 4)[0])
+                        self.assertTrue(select.select([p.stdout],[],[],20)[0])
                         event=json.loads(p.stdout.readline())
                         if os.environ.get("TRACE_NAV"):print(event,flush=True)
                         if event.get('ready'):

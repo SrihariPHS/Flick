@@ -53,6 +53,11 @@ impl App {
                 None => Stage::Ready,
             };
         }
+        if self.st.model.starts_with("claude-") {
+            return if self.agent.is_some() { Stage::Opening }
+                else if f.claude { Stage::Trouble("Claude Code couldn’t start. Check that you’re signed in, then try again.".into()) }
+                else { Stage::Trouble("Flick can’t find Claude Code on this PC. Install it, then try again.".into()) };
+        }
         match &f.fetch {
             Some(Fetch::Getting(p, left)) => return Stage::Getting(*p, left.clone()),
             Some(Fetch::Failed(why)) => return Stage::Trouble(why.clone()),
@@ -119,6 +124,7 @@ impl App {
         let worked = self.st.ready || self.first_run.signed_out;
         self.agent = None;
         self.st.ready = false;
+        self.st.carry_on = false;
         log(&format!("assistant gone: {why}"));
         if !worked && crate::codex::again() {
             return self.connect();
@@ -172,6 +178,7 @@ impl App {
     }
 
     pub(super) fn signed_in(&mut self) {
+        if std::env::var_os("FLICK_FAKE_AGENT").is_none() { crate::helper::ahead(); }
         let fresh = std::mem::take(&mut self.first_run.signed_out);
         self.first_run.asked = false;
         self.first_run.page = None;
@@ -208,7 +215,11 @@ impl App {
             }
             Stage::Trouble(_) => {
                 self.first_run.fetch = None;
-                if crate::codex::find().is_some() { self.drop_agent(); self.connect(); self.staged(); } else { self.get_helper(); }
+                if self.st.model.starts_with("claude-") || crate::codex::find().is_some() {
+                    self.drop_agent();
+                    self.connect();
+                    self.staged();
+                } else { self.get_helper(); }
             }
             Stage::SignIn(_) => {
                 self.first_run.asked = true;

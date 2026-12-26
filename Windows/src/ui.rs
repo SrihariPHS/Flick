@@ -15,6 +15,10 @@ pub enum Act {
     Allow, Deny,
     Talk, Mute, EndCall,
     Pause, Resume, Discard, Stop,
+    /// Takes back what was just done, takes the notes off the screen, and ends showing Flick how it is done.
+    UndoIt, ClearNotes, Shown,
+    /// Goes on with the other AI, when the chosen one can’t.
+    UseOther,
     /// The words beside the mark: a click types, a drag moves the pill.
     Composer,
     Field, Send, Add, Detach, Background, MoveBehind, TypeMessage, Next, ClearHint, Setup,
@@ -28,7 +32,7 @@ pub enum Act {
     Back, Page(u8), Option(u32), Model, Effort, Room,
     NewRoutine, NewNote, ViewNote(usize), ForgetNote(usize),
     // Setting up: the main button, the examples at the end, and going straight to the pill.
-    SetupAgent, SetupClaude, SetupSkip, SetupDone, Try(u8),
+    SetupAgent, SetupClaude, SetupCodex, SetupSkip, SetupDone, Try(u8),
 }
 
 impl Act {

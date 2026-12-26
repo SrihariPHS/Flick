@@ -10,6 +10,7 @@
 # Options (after "bash -s --"):
 #   --source      build it on this Mac instead (needs Apple's Command Line Tools and a few minutes)
 #   --no-open     install without opening Flick
+#   --previous    go back to the copy the last update replaced
 #   --uninstall   remove Flick, what it fetched and its permissions. Settings and memory are kept
 set -euo pipefail
 
@@ -17,12 +18,13 @@ repo=SrihariPHS/Flick
 id=local.srihari.Flick
 
 main() {
-  local open=1 remove=0 source=0
+  local open=1 remove=0 source=0 back=0
   for option in "$@"; do
     case "$option" in
       --source) source=1 ;;
       --no-open) open=0 ;;
       --uninstall) remove=1 ;;
+      --previous) back=1 ;;
       --small-speech) ;; # Flick fetches the small speech model itself now.
       *) die "Unknown option: $option" ;;
     esac
@@ -30,7 +32,21 @@ main() {
   [[ "$(uname -s)" == Darwin ]] || die "This line is for a Mac. For Windows, see https://github.com/$repo"
 
   home="${FLICK_HOME:-$HOME/.flick}" data="$HOME/Library/Application Support/Flick" app=$(place) work=""
+  # Another app may have the same name. It is never replaced or removed.
+  theirs "$app" && die "There is another app called Flick in $(dirname "$app"), not this one. Move or rename it, then run this again. Nothing was changed."
   if ((remove)); then uninstall; return; fi
+
+  if ((back)); then
+    [[ -d "$home/previous.app" ]] || die "There is no earlier Flick on this Mac to go back to."
+    codesign --verify --deep --strict "$home/previous.app" 2>/dev/null || die "The earlier Flick is damaged. Nothing was changed."
+    theirs "$home/previous.app" && die "The app kept there isn’t this Flick. Nothing was changed."
+    # The one it replaces is kept in turn, so the same line goes forward again.
+    work=$(mktemp -d "$home/new.XXXXXX"); trap 'rm -rf "${work:?}"' EXIT
+    ditto "$home/previous.app" "$work/Flick.app"; swap "$work/Flick.app"; rm -f "$home/installed"
+    say "The Flick you had before is back, with your settings. Run the install line to return to the newest."
+    ((!open)) || open "$app"
+    return
+  fi
 
   # A Terminal running under Rosetta says x86_64 on Apple silicon too, so ask the chip.
   [[ "$(sysctl -n hw.optional.arm64 2>/dev/null)" == 1 ]] || die "Flick needs a Mac with an Apple chip (M1 or newer). This one has an Intel chip."
@@ -57,6 +73,16 @@ main() {
 
 say() { printf '\033[1m›\033[0m %s\n' "$*"; }
 die() { printf '\nFlick: %s\n' "$*" >&2; exit 1; }
+
+# Whether this is something else that happens to have the name. Only what is known to be Flick is ever replaced or removed:
+# by what it says it is, or, when that is damaged, by Flick's own parts still being inside.
+theirs() {
+  local name
+  [[ -e "$1" ]] || return 1
+  name=$(defaults read "$1/Contents/Info" CFBundleIdentifier 2>/dev/null) || name=
+  if [[ -n "$name" ]]; then [[ "$name" != "$id" && "$name" != "${FLICK_TEST_ID:-}" ]]; return; fi
+  [[ ! -f "$1/Contents/Resources/bridge.py" || ! -f "$1/Contents/Resources/foreground.py" ]]
+}
 
 # Where Flick is already, or Applications.
 place() {
@@ -122,7 +148,11 @@ swap() {
     [[ ! -d "$old" ]] || mv "$old" "$app"
     die "Couldn’t put the new Flick in place. The one you had is still there."
   fi
-  if [[ -d "$old" ]]; then rm -rf "${home:?}/previous.app"; mv "$old" "$home/previous.app" 2>/dev/null || rm -rf "${old:?}"; fi
+  # The earlier copy gives way only once this one is beside it.
+  if [[ -d "$old" ]]; then
+    rm -rf "${home:?}/previous.new"
+    if mv "$old" "$home/previous.new" 2>/dev/null; then rm -rf "${home:?}/previous.app"; mv "$home/previous.new" "$home/previous.app"; else rm -rf "${old:?}" "${home:?}/previous.new"; fi
+  fi
 }
 
 uninstall() {

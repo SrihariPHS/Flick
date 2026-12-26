@@ -13,7 +13,7 @@ var standardModel=Model.standard()
 struct Model:Identifiable,Hashable {
     static let claude=[Model(id:"sonnet",name:"Sonnet",about:"Quick to start and strong at using the screen."),
                        Model(id:"opus",name:"Opus",about:"Best for hard, long tasks. Slower."),
-                       Model(id:"haiku",name:"Haiku",about:"Lightest. For simple steps.")]
+                       Model(id:"haiku",name:"Haiku",about:"Best for simple questions. In tests it sometimes changed the wrong item.")]
     let id:String,name:String,about:String
     /// The provider says its fast tier counts for more.
     var costly=false
@@ -43,6 +43,20 @@ class Agent:ObservableObject {
     var hushed=false,extra=false,wasBusy=false,wasActive=false
     var idleRelease:DispatchWorkItem?
     @Published var draft=""; @Published var answer=""; @Published var question=""; @Published var status=""; @Published var focus=""
+    /// The line in the pill while Flick works. See `say`.
+    @Published var doing=""
+    var nextDoing="",doingSince=Date.distantPast,doingWaits=false
+    /// What Undo would take back, until something else is asked for.
+    @Published var undoable=""
+    /// Which change that was. Another Flick may have made one since.
+    var undo=""
+    /// The other AI, when the chosen one can’t go on and this one can. The pill offers it.
+    @Published var offer=""
+    /// The chosen AI can’t be used at all, so waiting won’t help.
+    var unusable=false
+    /// It has numbered notes on the screen.
+    @Published var marked=false
+    @Published var accessLines=[String]()
     @Published var busy=false; @Published var listening=false; @Published var ready=false
     @Published var effort=defaults.double(forKey:"effort") { didSet { defaults.set(effort,forKey:"effort") } }
     @Published var notes=defaults.string(forKey:"notes") ?? "" { didSet { defaults.set(notes,forKey:"notes") } }
@@ -77,6 +91,8 @@ class Agent:ObservableObject {
     @Published var queue=[String]()
     @Published var trail=[String]()
     @Published var privateMode=false
+    static let app=String(ProcessInfo.processInfo.processIdentifier)
+    let pillID=UUID().uuidString
     @Published var reviewOnly=false
     @Published var adaptive=defaults.object(forKey:"adaptive") as? Bool ?? true {didSet{defaults.set(adaptive,forKey:"adaptive")}}
     @Published var pointing=true
@@ -101,7 +117,7 @@ class Agent:ObservableObject {
     var waitingSince=Date.distantPast
     /// One message at a time, so two long writes can never mix.
     let pipe=DispatchQueue(label:"Flick.pipe")
-    var pointer=CGPoint.zero,pointerEnd=CGPoint.zero
+    var pointer=CGPoint.zero,pointerEnd=CGPoint.zero,rests=Rests(),restTimer:Timer?
     var lastGesture:Quick?,lastGestureAt=Date.distantPast
     var watchStamp=""
     var bookLocked=false
@@ -165,7 +181,7 @@ class Agent:ObservableObject {
     @Published var excerpt=""
     @Published var hint=""
     @Published var attachmentName=""
-    @Published var accessMessage="" {didSet{if !accessMessage.isEmpty && oldValue.isEmpty {accessShown=Date()}}}
+    @Published var accessMessage="" {didSet{if !accessMessage.isEmpty && oldValue.isEmpty {accessShown=Date()};if accessMessage.isEmpty && !accessLines.isEmpty {accessLines=[]}}}
     var accessShown=Date.distantPast
     var accessID:Any? {didSet{if accessID == nil {permissionKey=nil;pendingSend=false;consequenceKey=nil}}}
     var permissionKey:String?
@@ -215,6 +231,13 @@ class Agent:ObservableObject {
             ("spend",lead+#"(?:pay|buy|purchase|transfer|place (?:your |my )?(?:order|bid)|(?:complete|confirm) (?:your |my |the |this )?(?:purchase|order|payment|booking|bid|transfer)|confirm (?:and|&) (?:pay|buy)|agree (?:and|&) (?:pay|buy|subscribe))\b"#,false)]
         guard let kind=kinds.first(where:{matches(l,$0.1)}) else{return nil}
         return ("allow|"+kind.0+"|"+app,kind.2)
+    }
+    /// One question can cover several steps. It is remembered, and answered from memory, only when every one of them is of
+    /// the same kind, so an allowed “Send” never lets a “Delete” through with it.
+    static func groupMemory(labels:[String],app:String)->(key:String,lasting:Bool)? {
+        let all=labels.map{consequenceMemory(label:$0,app:app)}
+        guard let first=all.first ?? nil,all.allSatisfy({$0?.key==first.key}) else{return nil}
+        return first
     }
     /// The bridge's `foreground.sending`: did the request ask for something to go out?
     static func sendingAsked(_ words:String)->Bool {
@@ -271,6 +294,11 @@ class Agent:ObservableObject {
         }
         watchdog=check
         DispatchQueue.main.asyncAfter(deadline:.now()+delay,execute:check)
+    }
+    /// One line to the running task, behind anything still being sent.
+    func tellBridge(_ d:[String:Any]){
+        guard let input,let bytes=try? JSONSerialization.data(withJSONObject:d) else{return}
+        pipe.async {try? input.fileHandleForWriting.write(contentsOf:bytes+Data([10]))}
     }
     func answerAccess(_ allow:Bool,manual:Bool=true){
         guard let request=accessID,let input else{return}
@@ -358,12 +386,12 @@ class Agent:ObservableObject {
     /// Never the same for two Flicks, so sound can only ever reach the one it was recorded for.
     func newRecording(){Agent.recordings+=1;recording=Agent.recordings}
     func boot(connect:Bool=false){
-        sendConsent=nil
+        sendConsent=nil;Coach.shared.clear(for:self)
         pendingSpeech=nil;inkAllowed=false;cancelProgressCheck();accessID=nil;accessMessage="";generation+=1;steerable=false;pending=false
         let id=generation
         if let p=process,p.isRunning { kill(-p.processIdentifier,SIGTERM);p.terminate() }
         process=nil;input=nil
-        ready=true;busy=false;failed=false
+        ready=true;busy=false;failed=false;clearLine()
         guard connect else{return}
         let p=Process(),i=Pipe(),o=Pipe()
         process=p;input=i
@@ -376,8 +404,17 @@ class Agent:ObservableObject {
         p.executableURL=URL(fileURLWithPath:FileManager.default.isExecutableFile(atPath:python) ? python:"/usr/bin/python3")
         p.arguments=[Bundle.main.path(forResource:"bridge",ofType:"py")!]
         p.environment=["PATH":home+"/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin","HOME":home,"USER":NSUserName(),"LANG":"en_US.UTF-8","TMPDIR":NSTemporaryDirectory()]
+        // Whose private changes are whose.
+        p.environment?["FLICK_APP"]=Agent.app;p.environment?["FLICK_PILL"]=pillID
         // Nothing is written beside the signed programs.
         p.environment?["PYTHONDONTWRITEBYTECODE"]="1"
+        // The app uses the direct, speed-first lane. Set FLICK_SPEED_FIRST=0
+        // when diagnosing a result that needs the older independent check.
+        p.environment?["FLICK_SPEED_FIRST"]="1"
+        // The action reply already contains a fresh screen. Give genuinely
+        // asynchronous controls a short settling poll, then let the next
+        // read decide from evidence instead of paying a full quiet-period tax.
+        p.environment?["FLICK_SETTLE_SECONDS"]="0.15"
         p.environment?["CODEX_HOME"]=ProcessInfo.processInfo.environment["CODEX_HOME"]
         if let codex=Codex.find(),codex.arguments.isEmpty {p.environment?["FLICK_CODEX"]=codex.path}
         if claude {p.environment?["FLICK_CLAUDE"]=claudeModel;p.environment?["FLICK_EFFORT"]=levels[Int(effort)]}
@@ -435,9 +472,9 @@ class Agent:ObservableObject {
                             }
                             // An earlier Allow for this kind of step in this app. A send the request
                             // didn't ask for still asks, and private mode neither uses nor saves these.
-                            if d["confirm"] as? Bool == true,!self.privateMode,
+                            if d["confirm"] as? Bool == true,d["once"]==nil,!self.privateMode,
                                let label=d["actionLabel"] as? String,let app=d["actionApp"] as? String,
-                               let memory=Agent.consequenceMemory(label:label,app:app),
+                               let memory=Agent.groupMemory(labels:d["actionLabels"] as? [String] ?? [label],app:app),
                                !(matches(label,#"^(?:yes,? |ok,? |confirm,? )?(?:send|submit|publish|post|reply all|forward)\b"#) && !Agent.sendingAsked(self.question)) {
                                 if self.remembers(memory.key) || self.taskApprovals.contains(memory.key) {
                                     self.answerAccess(true,manual:false);return
@@ -448,6 +485,7 @@ class Agent:ObservableObject {
                             if d["confirm"] == nil && (defaults.bool(forKey:"allowComputerUseApps") || self.remembers(self.permissionKey)) {
                                 self.answerAccess(true,manual:false);return
                             }
+                            self.accessLines=d["accessLines"] as? [String] ?? []
                             self.accessMessage=message
                             controller.presentActivity()
                         }
@@ -468,6 +506,9 @@ class Agent:ObservableObject {
                             self.expectProgress()
                             Markup.shared.add(CGRect(x:box[0],y:box[1],width:box[2],height:box[3]),d["note"] as? String ?? "",for:self)
                         }
+                        if let next=d["coach"] as? [String:Any],self.busy {self.expectProgress();Markup.shared.clear(for:self);Coach.shared.show(next,for:self)}
+                        if let hint=d["coachHint"] as? String {Coach.shared.nudge(hint,for:self)}
+                        if d["coachEnd"] != nil {Coach.shared.clear(for:self)}
                         if let n=d["renote"] as? Int,self.busy,!self.parked {
                             self.expectProgress();Markup.shared.rewrite(n,d["note"] as? String ?? "",for:self)
                         }
@@ -478,15 +519,24 @@ class Agent:ObservableObject {
                             self.status=self.operationFailed ? "Checking a problem":"Checking the result"
                             self.expectProgress()
                         }
-                        if let s=d["status"] as? String {self.expectProgress(after:d["tool"] != nil ? 30:45);self.status=s;self.event(s);if d["tool"] != nil {self.hadTool=true;self.lastTool=Date()
+                        if let line=d["undoable"] as? String,self.busy {self.undoable=line;self.undo=d["undo"] as? String ?? ""}
+                        if let name=d["detail"] as? String,self.busy {
+                            // Later requests take the chat along, so what they told Flick to keep is not in it.
+                            let said="Save my "+name
+                            self.history=self.history.replacingOccurrences(of:"\nUser: "+self.question,with:"\nUser: "+said)
+                            self.question=said;self.activity.removeAll();self.saveRecent()
+                        }
+                        if let request=d["host"] as? [String:Any] {self.host(request)}
+                        if let s=d["status"] as? String {self.say(s);self.expectProgress(after:d["tool"] != nil ? 30:45);self.status=s;self.event(s);if d["tool"] != nil {self.hadTool=true;self.lastTool=Date()
                         }}
                         if let s=d["part"] as? String {self.expectProgress();self.answer=s}
                         if let s=(d["done"] ?? d["error"]) as? String {
-                            self.sendConsent=nil;self.cancelProgressCheck();self.accessID=nil;self.accessMessage="";self.answer=s; self.busy=false;self.steerable=false;self.cleanImages()
+                            Coach.shared.clear(for:self)
+                            self.sendConsent=nil;self.cancelProgressCheck();self.accessID=nil;self.accessMessage="";self.answer=s; self.busy=false;self.clearLine();self.steerable=false;self.cleanImages()
                             self.failed=d["error"] != nil || (d["failed"] as? Bool == true)
                             if self.failed,!self.claude,Codex.signedOut(s) {self.answer="Flick needs you to sign in again. Nothing was done.";controller.openGuide(at:.account)}
                             self.outcome=d["outcome"] as? String ?? "reply"
-                            if d["limit"] as? Bool == true {self.shelve();return}
+                            if d["limit"] as? Bool == true {self.offer=d["offer"] as? String ?? "";self.unusable=d["unusable"] as? Bool == true;self.shelve();return}
                             if self.outcome=="ignored" {self.overheard();return}
                             self.shelf=""
                             let previousSite=self.activity["siteHost"]
@@ -524,7 +574,7 @@ class Agent:ObservableObject {
         }
     }
     func reset(){
-        Markup.shared.clear(for:self)
+        Markup.shared.clear(for:self);Watch.shared.clear(for:self);Lookout.shared.clear(for:self)
         activity=[:];sentFacts=[];recentAppActions=[];clearCheckpoint();pinned="";queue=[];trail=[];held="";unread=false;outcome="";typedBacklog=[];stopVoice();detach();cleanImages();clearRecent();history="";answer="";question="";draft="";failed=false;folded=false;boot()
     }
     func send(modelOnly:Bool=false,spokenSend:Bool=false){
@@ -534,8 +584,10 @@ class Agent:ObservableObject {
         guard ready,!text.isEmpty || hasContext else{return}
         if !modelOnly {callLaunch=nil}
         let runBehind=Quick.backgroundRequested(text) || (backgroundNext && !spokenSend) || (modelOnly && backgroundTurn)
-        if !runBehind && !modelOnly && !hasContext && pinned.isEmpty && !reviewOnly && intercept(text) {return}
-        if !runBehind && !modelOnly && !text.isEmpty && runQuick(text) {draft="";return}
+        // What they say next is about what they just showed, so no shortcut may answer it.
+        let shown=Watch.shared.take(for:self)
+        if shown.isEmpty && !runBehind && !modelOnly && !hasContext && pinned.isEmpty && !reviewOnly && intercept(text) {return}
+        if shown.isEmpty && !runBehind && !modelOnly && !text.isEmpty && runQuick(text) {draft="";return}
         if input==nil {boot(connect:true)}
         guard process?.isRunning==true || (process==nil && input != nil) else {input=nil;answer="Couldn’t start the agent.";failed=true;return}
         Markup.shared.beginTurn(for:self)
@@ -544,7 +596,7 @@ class Agent:ObservableObject {
         operationCount=0;lastOperation="";operationFailed=false;taskApprovals=[];pickedUp=false
         lastTool = .distantPast;updates="";trail=[];hadTool=false;started=Date();firstApp=NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
         event("Thinking")
-        unread=false;outcome="";failed=false;folded=false;question=text.isEmpty ? attachmentName:text;draft="";answer="";busy=true;status="Thinking"
+        unread=false;outcome="";failed=false;folded=false;question=text.isEmpty ? attachmentName:text;draft="";answer="";undoable="";offer="";unusable=false;busy=true;status="Thinking";clearLine()
         expectProgress()
         backgroundTurn=runBehind;backgroundNext=false
         let foreground=visibleFront?.localizedName ?? focus
@@ -554,7 +606,7 @@ class Agent:ObservableObject {
         inkAllowed = foreground=="Freeform" && !backgroundTurn && !reviewOnly && !hasContext && pinned.isEmpty && AXIsProcessTrusted() && defaults.bool(forKey:"allowComputerUseApps")
         let facts=selectedFacts,chosen=Set(facts.map(\.id))
         defer {ownWords=""}
-        let obj:[String:Any]=["utterance":text,"authority":ownWords.isEmpty || modelOnly ? text:ownWords,"points":runBehind ? []:points,"applications":[String:String](),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":runBehind,"activity":activity,"candidates":candidates,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"canDraw":inkAllowed,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText(using:facts),"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history+(runBehind ? "":Markup.shared.reference(for:self))]
+        let obj:[String:Any]=["utterance":text,"authority":ownWords.isEmpty || modelOnly ? text:ownWords,"points":runBehind ? []:points,"applications":[String:String](),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":runBehind,"activity":activity,"candidates":candidates,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"canDraw":inkAllowed,"private":privateMode,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText(using:facts),"adaptive":adaptive,"review":reviewOnly,"claude":claude,"shown":shown,"history":history+(runBehind ? "":Markup.shared.reference(for:self))]
         do {
             func encode() throws -> Data {
                 var payload=obj
@@ -666,6 +718,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
     }
     @objc func stopAll(){
         for f in flock.all {
+            Watch.shared.clear(for:f);Lookout.shared.clear(for:f)
             if f.quickRunning {f.stopQuick()}
             if f.paused {f.clearCheckpoint()}
             f.stopVoice();f.clearCallContext();if f.busy {f.send()}
@@ -786,7 +839,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         pill.hidesOnDeactivate=false;pill.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.transient]
         pill.isMovableByWindowBackground=false;pill.becomesKeyOnlyIfNeeded=true
         let host=FirstClickHost(rootView:FlickRow(flock:flock))
-        host.sizingOptions=[];pill.contentView=host;pill.setContentSize(NSSize(width:Pill.window+ActivityPanel.plus,height:Pill.row+Pill.margin*2))
+        host.sizingOptions=[];pill.contentView=RowHost(host);pill.setContentSize(NSSize(width:Pill.window+ActivityPanel.plus*2,height:Pill.row+Pill.margin*2))
     }
     func pillKeyDown(_ e:NSEvent)->NSEvent? {
         let command=e.modifierFlags.contains(.command),letter=e.charactersIgnoringModifiers?.lowercased() ?? ""
@@ -881,7 +934,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         DispatchQueue.main.asyncAfter(deadline:.now()+(f.claude ? 180 : 900),execute:task)
     }
     func captureFocus(){
-        a.pointer=CGEvent(source:nil)?.location ?? .zero;a.pointerEnd = .zero
+        a.pointer=CGEvent(source:nil)?.location ?? .zero;a.pointerEnd = .zero;a.rests=Rests()
         let front=a.visibleFront
         a.icon=front?.icon;a.focus=front?.localizedName ?? "Mac"
     }

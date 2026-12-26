@@ -70,7 +70,9 @@ final class Setup:ObservableObject {
     }
     func close(){timer?.invalidate();timer=nil;account.stop();if !PermissionBar.shared.active {return};PermissionBar.shared.cancel();opening=false}
     /// Over for good. It opens by itself no more.
-    func finish(){defaults.set(true,forKey:"welcomed");defaults.removeObject(forKey:"setupSkipped");defaults.removeObject(forKey:"setupBegun")}
+    /// Allowing Flick to use this Mac is the yes to using its apps, and the step before it says what still asks. A choice made in Settings stays.
+    static func trust(_ allowed:Bool){if allowed,defaults.object(forKey:"allowComputerUseApps") == nil {defaults.set(true,forKey:"allowComputerUseApps")}}
+    func finish(){Self.trust(control);defaults.set(true,forKey:"welcomed");defaults.removeObject(forKey:"setupSkipped");defaults.removeObject(forKey:"setupBegun")}
 
     /// What the guide knows, for `test/mac` to compare with what is on the screen. Nothing is written otherwise.
     private static let notes=ProcessInfo.processInfo.environment["FLICK_SETUP_NOTES"]
@@ -215,12 +217,12 @@ struct Welcome:View {
         case .hello:"Flick turns what you say into clicks and typing. Try it on this practice Mac. Nothing on your real one is touched."
         case .control:
             s.left ? "Flick isn’t allowed yet. Open System Settings again, then drag the Flick icon into the list."
-                : "It clicks and types for you, so macOS asks you to allow it. System Settings opens, and you drag the Flick icon into the list."
+                : "It clicks and types in your apps, and asks before it sends, buys or deletes. System Settings opens, and you drag the Flick icon into the list."
         case .microphone:
             s.mic == .notDetermined ? "For talking hands-free. What you say is turned into words on this Mac, and the sound never leaves it."
                 : "The microphone is off for Flick. Open System Settings and click the switch beside Flick."
         case .account:s.claude ? "Flick will use the Claude you are signed in to on this Mac.":"Flick thinks with your ChatGPT account. You sign in on OpenAI’s own page, and Flick never sees your password."
-        case .ready:"Pick one and watch Flick do it. It asks before it uses an app, and before it sends or deletes anything."
+        case .ready:"Pick one and watch Flick do it. It asks before it sends, buys or deletes anything."
         }
     }
     @ViewBuilder private var buttons:some View {

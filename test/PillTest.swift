@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Vision
 
 /// Drives the real pill with real mouse and keyboard events, over a stand-in app.
 @main struct PillTest {
@@ -29,17 +30,29 @@ import AppKit
         let e=CGEvent(mouseEventSource:nil,mouseType:type,mouseCursorPosition:CGPoint(x:p.x,y:top-p.y),mouseButton:.left)!
         e.setIntegerValueField(.mouseEventClickState,value:clicks);e.post(tap:.cghidEventTap)
     }
+    /// A hand doesn't wait for the app. A text field holds everything up until the button is let go, so these come from the side.
+    @MainActor static func hand(_ way:[(CGEventType,NSPoint,Double)]){
+        let roof=top;nonisolated(unsafe) let way=way
+        DispatchQueue.global(qos:.userInteractive).async{for (type,p,rest) in way {
+            let e=CGEvent(mouseEventSource:nil,mouseType:type,mouseCursorPosition:CGPoint(x:p.x,y:roof-p.y),mouseButton:.left)!
+            e.setIntegerValueField(.mouseEventClickState,value:1);e.post(tap:.cghidEventTap);usleep(UInt32(rest*1e6))}}
+        pump(way.reduce(0){$0+$1.2}+0.02)
+    }
     @MainActor static func click(_ p:NSPoint,drift:CGFloat=0){
+        // macOS's own questions are the person's to answer. Never risk pressing one.
+        if let c=cover(p),c.hasPrefix("UserNotificationCenter") || c.hasPrefix("universalAccessAuthWarn") || c.hasPrefix("SecurityAgent") {print("STOPPED  a macOS question lies at that spot");exit(3)}
         mouse(.mouseMoved,p);pump(0.04)
         if NSRect(x:left,y:roof-pill.card,width:Pill.width,height:pill.card).contains(p) {noteCover(p)}
-        mouse(.leftMouseDown,p);pump(0.03)
-        if drift != 0 {for i in 1...3 {mouse(.leftMouseDragged,NSPoint(x:p.x+drift*CGFloat(i)/3,y:p.y));pump(0.012)}}
-        mouse(.leftMouseUp,NSPoint(x:p.x+drift,y:p.y));pump(0.07)
+        var way:[(CGEventType,NSPoint,Double)]=[(.leftMouseDown,p,0.03)]
+        if drift != 0 {for i in 1...3 {way.append((.leftMouseDragged,NSPoint(x:p.x+drift*CGFloat(i)/3,y:p.y),0.012))}}
+        way.append((.leftMouseUp,NSPoint(x:p.x+drift,y:p.y),0.07));hand(way)
     }
     @MainActor static func drag(_ from:NSPoint,_ by:NSPoint){
-        mouse(.mouseMoved,from);pump(0.04);mouse(.leftMouseDown,from);pump(0.03)
-        for i in 1...12 {mouse(.leftMouseDragged,NSPoint(x:from.x+by.x*CGFloat(i)/12,y:from.y+by.y*CGFloat(i)/12));pump(0.012)}
-        mouse(.leftMouseUp,NSPoint(x:from.x+by.x,y:from.y+by.y));pump(0.5)
+        mouse(.mouseMoved,from);pump(0.04)
+        func along(_ part:CGFloat)->NSPoint{NSPoint(x:from.x+by.x*part,y:from.y+by.y*part)}
+        var way:[(CGEventType,NSPoint,Double)]=[(.leftMouseDown,from,0.03)]
+        for n in 1...12{way.append((.leftMouseDragged,along(CGFloat(n)/12),0.012))}
+        way.append((.leftMouseUp,along(1),0.5));hand(way)
     }
     @MainActor static func key(_ code:CGKeyCode,_ flags:CGEventFlags=[]){
         for down in [true,false] {
@@ -59,6 +72,7 @@ import AppKit
         }
         return "nothing"
     }
+    nonisolated(unsafe) static var arrived=""
     nonisolated(unsafe) static var covers=Set<String>()
     @MainActor static func noteCover(_ p:NSPoint){
         if pill.isVisible,let c=cover(p),covers.insert(c).inserted {print("  (over the pill: \(c); front app \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "none"))")}
@@ -84,10 +98,18 @@ import AppKit
         let p=Process();p.executableURL=URL(fileURLWithPath:"/usr/sbin/screencapture")
         p.arguments=["-x","-R\(Int(r.minX)),\(Int(top-r.maxY)),\(Int(r.width)),\(Int(r.height))",out+"/"+name+".png"]
         try? p.run();p.waitUntilExit()
+        if name.hasSuffix("-attention") {
+            // An off-screen redraw can see the message even when only the border
+            // reached the screen. Read the actual capture after folding a long reply.
+            let read=VNRecognizeTextRequest()
+            try? VNImageRequestHandler(url:URL(fileURLWithPath:out+"/"+name+".png")).perform([read])
+            let words=(read.results ?? []).compactMap{$0.topCandidates(1).first?.string}.joined(separator:" ").lowercased()
+            check(words.contains("attention") && words.contains("rename") && words.contains("preview"),"the reason for a failure is visible",words)
+        }
     }
     @MainActor static func idle(){
         let a=controller.a
-        a.busy=false;a.quickRunning=false;a.conversation=false;a.paused=false;a.muted=false;a.listening=false;a.failed=false;a.accessMessage="";a.accessID=nil
+        a.busy=false;a.quickRunning=false;a.conversation=false;a.paused=false;a.muted=false;a.listening=false;a.failed=false;a.accessMessage="";a.accessLines=[];a.undoable="";a.clearLine();a.accessID=nil
         a.answer="";a.question="";a.outcome="";a.replyText="";a.draft="";a.inline=false;a.hint="";a.checkpoint="";a.pinned="";a.typedBacklog=[];a.folded=false;a.detach();a.showSteps=false
         a.backgroundNext=false;a.lastLearned=nil;a.mode="Talk";a.held="";a.caption="";a.added="";a.queue=[];a.input=Pipe()
         pump(0.6)
@@ -113,11 +135,15 @@ import AppKit
 
         defaults.removeObject(forKey:"pillPosition.1")
         controller.show();pump(0.7)
-        let screen=NSScreen.main!.visibleFrame
+        let screen=NSScreen.main!.visibleFrame,mid=screen.midX-(Double(ProcessInfo.processInfo.environment["PILL_ASIDE"] ?? "") ?? 0)
         // Away from the edges, so growth and dragging have room.
-        pill.setFrameOrigin(NSPoint(x:screen.midX-Pill.window/2,y:screen.midY+120));controller.placeActivity(save:true);pump(0.6)
+        pill.setFrameOrigin(NSPoint(x:mid-Pill.window/2,y:screen.midY+120));controller.placeActivity(save:true);pump(0.6)
 
-        if shots {gallery(dark ? "dark":"light");return}
+        if shots {
+            gallery(dark ? "dark":"light")
+            if !failures.isEmpty {helper.terminate();exit(1)}
+            return
+        }
 
         watch()
         print("Opening and typing")
@@ -137,7 +163,7 @@ import AppKit
         var focused=0
         for _ in 0..<30 {
             // Work somewhere else, then come back by clicking where you type.
-            click(NSPoint(x:screen.midX,y:roof-300));if pill.isKeyWindow {continue}
+            click(NSPoint(x:mid,y:roof-300));if pill.isKeyWindow {continue}
             click(centre);if pill.isKeyWindow && pill.firstResponder is NSTextView {focused+=1}
         }
         check(focused==30,"one click to type","\(focused)/30")
@@ -157,16 +183,26 @@ import AppKit
         check(moved==0,"forty progress updates leave it exactly as it was","\(moved)")
         a.waitingForProgress=false
         a.steerable=true
-        var opened=0,closed=0
-        for i in 0..<30 {
-            click(centre,drift:i%2==0 ? 0:4);pump(0.12)
-            if a.inline && pill.isKeyWindow && pill.firstResponder is NSTextView {opened+=1}
+        var opened=0,closed=0,waits:[Double]=[]
+        let tries=Int(ProcessInfo.processInfo.environment["PILL_CLICKS"] ?? "30")!
+        for i in 0..<tries {
+            let under=sink.clicks,seen=NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown,.leftMouseUp]){e in arrived+=(e.type == .leftMouseDown ? "down ":"up ")+(e.window===pill ? String(describing:type(of:pill.contentView!.hitTest(e.locationInWindow) ?? NSView())):"elsewhere")+" ";return e}
+            arrived="";click(centre,drift:i%2==0 ? 0:4)
+            let from=Date()
+            while Date().timeIntervalSince(from)<0.6 && !(a.inline && pill.isKeyWindow && pill.firstResponder is NSTextView) {pump(0.01)}
+            let took=Date().timeIntervalSince(from)
+            if a.inline && pill.isKeyWindow && pill.firstResponder is NSTextView {opened+=1;waits.append(took)} else {print("  (missed \(i): inline \(a.inline), key \(pill.isKeyWindow), \(type(of:pill.firstResponder)), shown \(a.pillVisible), events “\(arrived)”, app underneath got \(sink.clicks-under), over it \(cover(centre) ?? "nothing"))")}
             // The row's × sits below the header.
+            arrived=""
+            let beforeClose=sink.clicks
             click(NSPoint(x:right-24,y:roof-Pill.row-24.5));pump(0.3)
             if !a.inline && a.pillVisible && a.busy {closed+=1}
+            else {print("  (missed close \(i): inline \(a.inline), busy \(a.busy), shown \(a.pillVisible), events “\(arrived)”, app underneath got \(sink.clicks-beforeClose))")}
+            NSEvent.removeMonitor(seen as Any)
         }
-        check(opened==30,"click “Working…” to add something","\(opened)/30")
-        check(closed==30,"its × closes the row and leaves the task alone","\(closed)/30")
+        check(opened==tries,"click “Working…” to add something","\(opened)/\(tries)")
+        waits.sort();if let slow=waits.last {let middle=waits[waits.count/2];print(String(format:"  ready to type %.0f ms after the click, %.0f at worst",middle*1000,slow*1000));check(middle<0.15,"and it opens at once")}
+        check(closed==tries,"its × closes the row and leaves the task alone","\(closed)/\(tries)")
         key(11) // b
         check(sink.text.hasSuffix("b"),"the keyboard goes back while it works")
         click(centre);pump(0.3);key(37);key(31);key(53);pump(0.3)
@@ -184,6 +220,7 @@ import AppKit
         a.paused=true;a.checkpoint="Task";pump(0.4);click(control(0));pump(0.2)
         check(!a.paused && a.checkpoint.isEmpty,"stop discards a paused task")
 
+        if tries != 30 {print(failures.isEmpty ? "Clicks passed":"Clicks FAILED");exit(failures.isEmpty ? 0:1)}
         print("On a call")
         idle();a.conversation=true;a.listening=true;a.callStarted=Date();pump(0.7)
         let callFrame=pill.frame,callCard=pill.card
@@ -208,6 +245,7 @@ import AppKit
         click(centre);pump(0.4);check(a.inline && a.typing,"and you can type during it")
         key(53);pump(0.3);check(a.conversation && a.pillVisible && !a.inline,"Escape leaves the call on")
         click(control(0,call:true));pump(0.4)
+        if a.conversation {print("  (missed: over it \(cover(control(0,call:true)) ?? "nothing"))")}
         check(!a.conversation && a.pillVisible,"hang up ends the call and the pill stays")
 
         print("Results")
@@ -252,7 +290,7 @@ import AppKit
         check(abs(pill.frame.maxY-(screen.minY+150))<1,"and it goes back to where you put it","\(pill.frame.maxY-screen.minY)")
 
         print("Around it")
-        idle();pill.anchor=NSPoint(x:screen.midX-Pill.window/2,y:screen.midY+200);pill.keepOnScreen();pump(0.6)
+        idle();pill.anchor=NSPoint(x:mid-Pill.window/2,y:screen.midY+200);pill.keepOnScreen();pump(0.6)
         let clicks=sink.clicks
         a.answer="One.\nTwo.\nThree.\nFour.";a.outcome="answer";pump(0.05)
         // The window is at its tallest here, and clear below the card.
@@ -264,6 +302,19 @@ import AppKit
         idle();controller.openSettings(.memory);pump(0.8)
         check(controller.settings.isVisible && a.pillVisible,"Settings opens beside the pill")
         key(53);pump(0.4);check(!controller.settings.isVisible && a.pillVisible,"Escape closes Settings and leaves the pill")
+
+        print("Switching between pills")
+        idle();controller.beginInline();pump(0.6)
+        let plusX=controller.flock.plusLeads ? left-Pill.gap-AddFlick.size/2 : right+Pill.gap+AddFlick.size/2
+        click(NSPoint(x:plusX,y:roof-Pill.row/2));pump(0.8)
+        let other=controller.a
+        check(other !== a && controller.flock.all.count==2,"the plus opens another pill")
+        if other !== a {
+            click(NSPoint(x:pill.logical.minX+Pill.margin+24,y:roof-Pill.row/2));pump(0.8)
+            check(controller.a === a,"clicking the waiting pill opens it")
+            click(NSPoint(x:right-24,y:roof-Pill.row/2));pump(1.1)
+            check(controller.a === a && !controller.flock.several && pill.extra==0,"the waiting pill closes without closing the active one")
+        }
         if strangers>0 {print("Other input arrived during this run (\(strangers) events). Run it again with nobody at the Mac.")}
         print(failures.isEmpty ? "Pill test passed":"Pill test FAILED: "+failures.joined(separator:", "))
         helper.terminate();exit(failures.isEmpty ? 0:1)
@@ -294,6 +345,9 @@ import AppKit
         idle();a.question="Open Safari";a.outcome="verified";a.answer="Opened Safari.";save("19-brief")
         idle();a.question="Rename the file";a.outcome="blocked";a.answer="I couldn’t rename it. The file is open in Preview.";save("20-attention")
         idle();a.busy=true;a.accessID=1;a.accessMessage="Allow Flick to press Send in Mail? To Sarah, subject “December invoice”.";save("21-approval")
+        idle();a.busy=true;a.question="wheres that rental agreement i downloaded";a.say("Reading inside 14 files");save("24-live")
+        idle();a.question="my downloads folder is a mess";a.outcome="verified";a.answer="Sorted 21 files in Downloads into 6 folders.";a.undoable="Sorted 21 files";save("25-undo")
+        idle();a.busy=true;a.accessID=2;a.accessMessage="Move 2 extra copies (4 MB) to the Trash?";a.accessLines=["IMG_2041 copy.jpg, IMG_2041 (1).jpg","One of each stays where it is","They stay in the Trash until you empty it"];save("26-approval-lines")
         idle();a.excerpt="x";a.attachmentName="Invoice 2026-12 final (3).pdf";a.backgroundNext=true;a.draft="Summarise this";save("22-attached")
         idle();a.hint="Nothing is selected. Highlight some text first.";save("23-hint")
         idle();a.conversation=true;a.listening=true;a.mode="Listen only";a.held="So the first thing is the invoice, and then I need it renamed";save("24-collect")

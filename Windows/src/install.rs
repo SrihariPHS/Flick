@@ -48,6 +48,15 @@ pub fn message(text: &str) {
     }
 }
 
+/// A question that something else led to, such as Connect in Nook, opened behind it and only flashed on the taskbar.
+unsafe extern "system" fn on_top(h: HWND, what: TASKDIALOG_NOTIFICATIONS, _: WPARAM, _: LPARAM, _: isize) -> windows::core::HRESULT {
+    if what == TDN_CREATED {
+        unsafe { let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE); }
+        crate::desktop::bring(h);
+    }
+    S_OK
+}
+
 /// A task dialog with two named buttons. True for the first.
 pub fn ask(title: &str, body: &str, yes: &str, no: &str) -> bool {
     ask_with(title, body, yes, no, None).0
@@ -66,6 +75,7 @@ pub fn ask_with(title: &str, body: &str, yes: &str, no: &str, check: Option<&str
         cButtons: 2,
         pButtons: buttons.as_ptr(),
         nDefaultButton: 100,
+        pfCallback: Some(on_top),
         pszVerificationText: c.as_ref().map(|c| pcw(c)).unwrap_or(PCWSTR::null()),
         ..Default::default()
     };
@@ -269,8 +279,17 @@ pub fn close_running() {
 /// Stops every process whose program is inside `dir`, apart from this one: Beta 3 ran a
 /// launcher and a Python runtime from there, and neither has Flick's window to ask.
 fn stop_programs_in(dir: &Path) {
+    stop_programs(|path| path.starts_with(&format!("{}\\", dir.display().to_string().to_lowercase())), 0)
+}
+/// Flick's connection to an AI is a second Flick.exe without a window. It goes by itself once the first has, but a moment
+/// later, and until then it holds on to the program that is being replaced.
+fn helpers_gone() {
+    let exe = installed_exe().display().to_string().to_lowercase();
+    stop_programs(|path| path == exe, 3000)
+}
+/// `patience` is how long, in milliseconds, one may take to end by itself.
+fn stop_programs(ours: impl Fn(&str) -> bool, patience: u32) {
     use windows::Win32::System::ProcessStatus::EnumProcesses;
-    let root = dir.display().to_string().to_lowercase();
     let mut pids = vec![0u32; 4096];
     let mut got = 0u32;
     unsafe {
@@ -286,7 +305,7 @@ fn stop_programs_in(dir: &Path) {
             let mut n = buf.len() as u32;
             if QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut n).is_ok() {
                 let path = String::from_utf16_lossy(&buf[..n as usize]).to_lowercase();
-                if path.starts_with(&format!("{root}\\")) {
+                if ours(&path) && WaitForSingleObject(p, patience) != WAIT_OBJECT_0 {
                     log(&format!("stopping an earlier Flick process: {pid}"));
                     let _ = TerminateProcess(p, 0);
                     let _ = WaitForSingleObject(p, 3000);
@@ -317,6 +336,9 @@ fn launch(exe: &Path, quietly: bool) {
     }
 }
 
+/// The copy an update took the place of, for `Install.ps1 -Previous`.
+fn previous() -> PathBuf { util::local_dir().join("previous").join("Flick.exe") }
+
 /// Copies this exe into place, registers it and starts the installed copy. `nook` is when it came inside Nook, which shows
 /// Flick itself: Flick then starts quietly, and a newer Flick that is already here stays.
 pub fn install(quiet: bool, nook: bool) -> i32 {
@@ -343,6 +365,7 @@ pub fn install(quiet: bool, nook: bool) -> i32 {
         }
     }
     close_running();
+    helpers_gone();
     let dir = install_dir();
     if beta3 {
         stop_programs_in(&dir);
@@ -357,7 +380,7 @@ pub fn install(quiet: bool, nook: bool) -> i32 {
     let dest = installed_exe();
     // The new copy is checked before and after it takes the old one's place; the old one
     // stays as a backup until then and goes back if anything fails.
-    if let Err(f) = crate::swap::replace(&me, &dest, 20, |p| runs(p, if p == dest.as_path() { "placed" } else { "staged" })) {
+    if let Err(f) = crate::swap::replace(&me, &dest, Some(&previous()), 20, |p| runs(p, if p == dest.as_path() { "placed" } else { "staged" })) {
         use crate::swap::Failure;
         log(&format!("install failed: {f:?}"));
         if !updating {
@@ -438,6 +461,7 @@ pub fn uninstall(quiet: bool) -> i32 {
         wipe = check;
     }
     close_running();
+    helpers_gone();
     unregister();
     // Coming back puts it on the desktop again, as the first time did.
     let mut settings = crate::settings::Settings::load();
@@ -446,6 +470,8 @@ pub fn uninstall(quiet: bool) -> i32 {
     }
     // Large, and fetched again if Flick comes back. The sign-in is kept elsewhere.
     let _ = std::fs::remove_dir_all(crate::helper::dir());
+    let _ = std::fs::remove_dir_all(crate::helper::kit_dir());
+    let _ = std::fs::remove_file(previous());
     if wipe {
         let _ = std::fs::remove_dir_all(util::data_dir());
         let _ = std::fs::remove_dir_all(util::local_dir());
@@ -459,7 +485,8 @@ pub fn uninstall(quiet: bool) -> i32 {
     let aside = temp.join(format!("Flick-removed-{}.exe", std::process::id()));
     let moved = inside && std::fs::rename(util::exe_path(), &aside).is_ok();
     if !inside || moved {
-        for _ in 0..20 {
+        // Windows' virus check can hold a file that has only just arrived for several seconds.
+        for _ in 0..70 {
             if !dir.exists() || std::fs::remove_dir_all(&dir).is_ok() {
                 break;
             }

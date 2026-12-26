@@ -102,7 +102,21 @@ struct Main: View {
 }
 
 final class Delegate: NSObject, NSApplicationDelegate {
-    func applicationDidFinishLaunching(_ n: Notification) { model.save() }
+    func applicationDidFinishLaunching(_ n: Notification) {
+        model.save()
+        // While someone is using this Mac: the window is off the edge of the screen. It is read, pictured and worked as ever.
+        // Otherwise it is in the middle, wherever macOS remembers it from such a run.
+        guard ProcessInfo.processInfo.environment["FLICK_FIXTURE_UNSEEN"] == "1" else { 
+            // From the top left of the screen, for when something else is in the middle of it.
+            let at = (ProcessInfo.processInfo.environment["FLICK_FIXTURE_AT"] ?? "").split(separator: ",").compactMap { Double($0) }
+            return NSApp.windows.forEach { w in at.count == 2 ? w.setFrameTopLeftPoint(NSPoint(x: at[0], y: (NSScreen.screens.first?.frame.maxY ?? 0) - at[1])) : w.center() }
+        }
+        func away(_ w: NSWindow) { if w.sheetParent == nil, w.frame.minX > -9000 { w.setFrameOrigin(NSPoint(x: -10000, y: 200)) } }
+        for name in [NSWindow.didUpdateNotification, NSWindow.didMoveNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { if let w = $0.object as? NSWindow, w.styleMask.contains(.titled) { away(w) } }
+        }
+        NSApp.windows.forEach(away)
+    }
     func applicationDidBecomeActive(_ n: Notification) { model.activations += 1 }
 }
 @main struct FixtureApp: App {

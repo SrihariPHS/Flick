@@ -65,6 +65,8 @@ enum Intent:String {
         }
     }
 }
+/// A request as it is kept for later. When it is too long the middle goes: what they corrected stands at the end.
+func whole(_ s:String)->String {s.count<=5000 ? s:String(s.prefix(3400))+"\n...\n"+String(s.suffix(1500))}
 func sensitive(_ s:String)->Bool {
     s.range(of:#"(?i)https?://|@|/Users/|\b(password|passcode|secret|api.?key|token|pin|credential|otp|bank|card number|address|social security|private key|recovery code)\b|\d{4}|[A-Za-z0-9_-]{32,}"#,options:.regularExpression) != nil
 }
@@ -133,9 +135,9 @@ extension Agent {
     func switchPrivacy(){
         guard !busy,!conversation,!paused else{return}
         Markup.shared.clear(for:self)
-        activity=[:];sentFacts=[];memoryNotice="";recentAppActions=[];privateMode.toggle();draft="";question="";answer="";history="";outcome="";unread=false;detach();cleanImages()
+        activity=[:];sentFacts=[];memoryNotice="";recentAppActions=[];Watch.shared.clear(for:self);Lookout.shared.clear(for:self);privateMode.toggle();draft="";question="";answer="";history="";outcome="";unread=false;detach();cleanImages()
         pinned="";project="";paused=false;checkpoint="";queue=[];trail=[];lastLearned=nil;watchURL=nil;watchNotice=false;held="";cancelPhrase();mode="Talk";hint=""
-        if !privateMode {recall()}
+        if !privateMode {Desk.run(["private-over",Agent.app,pillID]);recall()}
         boot()
     }
     func record(_ state:String){
@@ -157,7 +159,7 @@ extension Agent {
     func pauseWork(){
         guard busy else{return}
         returnTyped()
-        voiceBacklog=[];shelf="";checkpoint=String((question+updates).prefix(5000));paused=true;hush()
+        voiceBacklog=[];shelf="";checkpoint=whole(question+updates);paused=true;hush()
         if remember && !privateMode && !sensitive(checkpoint) {
             book.checkpoint=checkpoint;book.target=focus;saveBook()
         }
@@ -180,12 +182,18 @@ extension Agent {
     /// keep the first one when more requests fail before the allowance is back.
     func shelve(){
         returnTyped()
-        let work=shelf.isEmpty ? String((question+updates).prefix(5000)):shelf
+        let work=whole(shelf.isEmpty ? question+updates:shelf+updates)
         failed=false;outcome="paused";paused=true;shelf=work;checkpoint=work;voiceBacklog=[]
         history=String((history+"\nStopped when the provider allowance ran out. Check current state before resuming.").suffix(8000))
         if remember && !privateMode && !sensitive(work) {book.checkpoint=work;book.target=focus;saveBook()}
         event("Out of allowance");record("paused");saveRecent()
         unread=true;controller.finished(self);showReply(answer)
+    }
+    /// Goes on with the other AI, from where the chosen one stopped.
+    func useOffer(){
+        guard !offer.isEmpty,!busy else{return}
+        claude=offer=="Claude";offer="";unusable=false
+        boot();resumeWork()
     }
     /// Words the model judged were said to someone else. Go back to listening without a reply.
     func overheard(){
@@ -197,7 +205,7 @@ extension Agent {
     func clearCheckpoint(){
         // Another Flick's paused task is not this one's to forget.
         let own=book.checkpoint==checkpoint || !controller.flock.several
-        paused=false;checkpoint="";shelf=""
+        paused=false;checkpoint="";shelf="";offer="";unusable=false
         if !privateMode && own {book.checkpoint="";book.target="";saveBook()}
     }
     func nextDraft(){
@@ -251,6 +259,8 @@ extension Agent {
         if Agent.rowCommand(normalized(text)) != nil {draft="";return rowCommand(text)}
         if rememberLocally(text) {draft="";return true}
         let cmd=normalized(text)
+        if !undoable.isEmpty,!busy,["undo","undo it","put it back"].contains(cmd) || Intent.read(cmd) == .undo {draft="";takeBack();return true}
+        if !offer.isEmpty,!busy,["use","switch to","try","change to","go with"].contains(where:{cmd==$0+" "+normalized(offer)}) {draft="";useOffer();return true}
         if ["resume task","resume","continue"].contains(cmd) && paused {
             draft="";resumeWork();return true
         }
@@ -370,6 +380,7 @@ extension Agent {
         case .commit,.resume:
             if mode=="Listen only" {let context=held;held="";mode="Talk";if !context.isEmpty {deliver(context)};return}
         case .undo:
+            if !undoable.isEmpty,!busy {takeBack();return}
             if busy {pauseWork()}
             draft="Review the last action and explain how to reverse it safely. Do not change anything yet.";controller.show();return
         default:break
@@ -443,7 +454,9 @@ extension Agent {
             holdForReview(text,"Review voice request · press Return to send");return
         }
         if paused {holdForReview(text,"Paused · review your follow-up");return}
-        if rememberLocally(text) || continueLaunch(text) {return}
+        let watching=Watch.shared.on(for:self)
+        if watching && Watch.shared.hears(text,for:self) {return}
+        if !watching && (rememberLocally(text) || continueLaunch(text)) {return}
         if (quickRunning || pending || (busy && !steerable)) && voiceBacklog.count<8 {
             voiceBacklog.append(text);return
         }

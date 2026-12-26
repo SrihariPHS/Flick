@@ -64,6 +64,8 @@ import SwiftUI
     // An Allow is remembered by kind of step and app: sends for good, deletes and payments for the task.
     precondition(Agent.consequenceMemory(label:"Send",app:"Messages")! == ("allow|send|messages",true))
     precondition(Agent.consequenceMemory(label:"Press Return to send",app:"Slack")! == ("allow|send|slack",true))
+    precondition(Agent.groupMemory(labels:["Send","Send to Alex"],app:"Mail")! == ("allow|send|mail",true))
+    precondition(Agent.groupMemory(labels:["Send","Delete"],app:"Mail")==nil && Agent.groupMemory(labels:["Send","Uninstall"],app:"Mail")==nil && Agent.groupMemory(labels:[],app:"Mail")==nil)
     precondition(Agent.consequenceMemory(label:"Post",app:"Safari")! == ("allow|post|safari",true))
     precondition(Agent.consequenceMemory(label:"Move to Trash",app:"Finder")! == ("allow|delete|finder",false))
     precondition(Agent.consequenceMemory(label:"Place order",app:"Safari")! == ("allow|spend|safari",false))
@@ -222,8 +224,9 @@ import SwiftUI
     a.operationCount=3;a.lastOperation="Using a menu";a.focus="Safari";a.hadTool=true
     precondition(a.phase=="Checking the result" && a.taskDetail=="Step 3 · Using a menu")
     a.replyText="Earlier result"
-    // The pill says it is working. The steps stay out of it.
-    precondition(a.pillTitle=="Working…" && a.pillNote.isEmpty)
+    // The pill says what is really going on, or that it is working while there is nothing better to say.
+    precondition(a.pillTitle==a.live && a.live=="Working…")
+    a.say("Opening Safari");precondition(a.pillTitle=="Opening Safari");a.clearLine();precondition(a.pillTitle=="Working…")
     a.muted=true;precondition(a.pillTitle=="Working · muted");a.muted=false
     a.waitingForProgress=true;precondition(a.pillTitle=="Working…");a.waitingForProgress=false
     a.busy=false;a.answer="The requested change is still unverified.";a.outcome="partial"
@@ -351,7 +354,7 @@ import SwiftUI
     let screen=NSScreen.screens.first{$0.frame.contains(NSEvent.mouseLocation)} ?? NSScreen.main!
     let b=screen.visibleFrame
     let pill=controller.pill
-    pill.setFrame(NSRect(x:b.midX-230,y:b.midY-40,width:Pill.window+ActivityPanel.plus,height:80),display:false)
+    pill.setFrame(NSRect(x:b.midX-230,y:b.midY-40,width:Pill.window+ActivityPanel.plus*2,height:80),display:false)
     // The visible capsule, not its transparent window, docks eight points in.
     for dx in [-1.0,1.0] {
         for dy in [-1.0,1.0] {
@@ -696,6 +699,9 @@ import SwiftUI
     x.shelve();precondition(x.paused && !x.failed && x.outcome=="paused" && x.checkpoint=="Plan the trip in Notes\nCorrection: leave earlier" && x.replyText==x.answer && x.phase=="Paused · usage limit")
     x.paused=false;x.checkpoint="";x.question="Open the map";x.updates="";x.shelve();precondition(x.checkpoint.hasPrefix("Plan the trip"))
     x.clearCheckpoint();x.question="Open the map";x.shelve();precondition(x.checkpoint=="Open the map");x.clearCheckpoint()
+    // An AI that can't be used at all isn't called a usage limit, and the offer goes once the task does.
+    x.offer="Claude";x.unusable=true;x.shelve();precondition(x.phase=="Paused · AI not available" && x.taskDetail=="This AI can’t be used")
+    x.clearCheckpoint();precondition(x.offer.isEmpty && !x.unusable)
     // Words said to someone else leave no reply, no result and no trace in the conversation.
     x.history="User: Earlier\nUser: Yeah, Ben";x.question="Yeah, Ben";x.hush();x.overheard()
     precondition(x.history=="User: Earlier" && x.replyText.isEmpty && x.answer.isEmpty && x.outcome.isEmpty && x.conversation)

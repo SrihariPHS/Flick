@@ -31,16 +31,16 @@ pub fn tint(hue: usize) -> Rgba {
     [Rgba(0.39, 0.90, 0.80, 1.0), Rgba(0.46, 0.77, 1.0, 1.0), Rgba(0.77, 0.68, 1.0, 1.0), Rgba(1.0, 0.63, 0.80, 1.0), Rgba(0.86, 0.89, 0.47, 1.0)][hue.min(4)]
 }
 
-struct Pane {
-    hwnd: HWND,
-    sheet: Sheet,
+pub(crate) struct Pane {
+    pub hwnd: HWND,
+    pub sheet: Sheet,
     /// What was drawn last, so nothing is drawn twice.
-    drawn: String,
+    pub drawn: String,
     faded: f32,
 }
 
 impl Pane {
-    fn new(gfx: &Gfx, through: bool) -> Option<Pane> {
+    pub fn new(gfx: &Gfx, through: bool) -> Option<Pane> {
         unsafe {
             let mut ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP;
             if through {
@@ -64,12 +64,12 @@ impl Pane {
             }
         }
     }
-    fn put(&self, a: &Area) {
+    pub fn put(&self, a: &Area) {
         unsafe {
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), a.x.round() as i32, a.y.round() as i32, a.w.ceil() as i32, a.h.ceil() as i32, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
     }
-    fn hide(&self) {
+    pub fn hide(&self) {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
@@ -148,7 +148,7 @@ pub enum Press {
     Clear,
 }
 
-fn monitor(a: &Area) -> (Area, f32) {
+pub(crate) fn monitor(a: &Area) -> (Area, f32) {
     unsafe {
         let (x, y) = a.middle();
         let m = MonitorFromPoint(POINT { x: x as i32, y: y as i32 }, MONITOR_DEFAULTTONEAREST);
@@ -284,12 +284,15 @@ impl Marks {
         true
     }
     fn arrange(&mut self) {
-        let Some(first) = self.notes.first() else { return };
-        let (area, s) = monitor(&first.area);
-        let seen: Vec<usize> = (0..self.notes.len()).filter(|i| self.notes[*i].spot != Spot::Away).collect();
-        let at = notes::place(&seen.iter().map(|i| self.notes[*i].area).collect::<Vec<_>>(), &area, s);
-        for (i, l) in seen.into_iter().zip(at) {
-            self.notes[i].label = l;
+        // Each display has its own edges and size of things.
+        let mut left: Vec<(usize, Area, f32)> = (0..self.notes.len()).filter(|i| self.notes[*i].spot != Spot::Away).map(|i| { let (a, s) = monitor(&self.notes[i].area); (i, a, s) }).collect();
+        while let Some(&(_, area, s)) = left.first() {
+            let (here, there): (Vec<_>, Vec<_>) = left.into_iter().partition(|n| n.1 == area);
+            let at = notes::place(&here.iter().map(|n| self.notes[n.0].area).collect::<Vec<_>>(), &area, s, &self.pill);
+            for (n, l) in here.into_iter().zip(at) {
+                self.notes[n.0].label = l;
+            }
+            left = there;
         }
     }
 
@@ -450,7 +453,7 @@ impl Marks {
 
 // ------------------------------------------------------------------------------- staying with things
 
-enum Ask {
+pub(crate) enum Ask {
     Serial(u64),
     Hold(u32, Area, isize),
     Stop,
@@ -644,7 +647,7 @@ fn dpi(h: HWND) -> f32 {
 }
 
 /// Runs only while notes are on screen, and waits for the next one otherwise.
-fn follow(rx: Receiver<Ask>) {
+pub(crate) fn follow(rx: Receiver<Ask>) {
     unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
     }

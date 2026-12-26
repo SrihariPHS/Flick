@@ -9,13 +9,17 @@ mod editor;
 mod fake;
 mod files;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod kit;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod handoff;
 #[cfg(test)]
 mod live;
+mod mend;
 mod notes;
 mod unpack;
 mod turn;
 mod outcome;
+mod sums;
 mod prompts;
 mod safety;
 mod settings;
@@ -44,7 +48,13 @@ mod gfx;
 #[cfg(windows)]
 mod icons;
 #[cfg(windows)]
+mod guide;
+#[cfg(windows)]
 mod helper;
+#[cfg(windows)]
+mod picture;
+#[cfg(windows)]
+mod watch;
 #[cfg(windows)]
 mod install;
 #[cfg(windows)]
@@ -79,10 +89,14 @@ mod paths {
         let _ = std::fs::create_dir_all(&d);
         d
     }
+    pub fn kept_dir() -> std::path::PathBuf { data_dir().join("kept") }
 }
 #[cfg(windows)]
 mod paths {
     pub use crate::util::data_dir;
+    /// What the person saved and taught, and the way back from changes to files. It is locked to this PC and account, so it
+    /// never roams. Another folder given for testing holds this too.
+    pub fn kept_dir() -> std::path::PathBuf { if std::env::var_os("FLICK_DATA").is_some() { data_dir() } else { crate::util::local_dir().join("data") } }
 }
 
 #[cfg(not(windows))]
@@ -101,6 +115,9 @@ fn main() {
     if has("--fake-codex") {
         fake::serve(std::io::BufReader::new(std::io::stdin()), std::io::stdout(), std::env::var_os("FLICK_FAKE_SIGNED_OUT").is_some());
         return;
+    }
+    if let Some(at) = std::env::args().position(|a| a == "--picture") {
+        std::process::exit(picture::serve(&std::env::args().skip(at + 1).collect::<Vec<_>>()));
     }
     if has("--local-speech-check") { std::process::exit(if offline::probe(){0}else{2}); }
     if has("--voice-pack-check") {

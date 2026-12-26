@@ -7,6 +7,11 @@ use crate::paths;
 pub const LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 pub const LEVEL_NAMES: [&str; 5] = ["Low", "Medium", "High", "Extra high", "Max"];
 
+/// An unknown choice must never silently run a different model.
+pub fn claude_model(id: &str) -> Option<&str> {
+    id.strip_prefix("claude-").filter(|name| matches!(*name, "sonnet" | "opus" | "haiku"))
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Settings {
@@ -49,7 +54,8 @@ impl Default for Settings {
             model: String::new(),
             fast: None,
             approved: vec![],
-            auto_access: false,
+            // Setup says what still asks. Someone who had it off keeps it off.
+            auto_access: true,
             nook_allowed: true,
             nook_peer: String::new(),
             start_with_windows: true,
@@ -147,6 +153,14 @@ pub fn offered() -> Vec<Model> {
 mod tests {
     use super::*;
     #[test]
+    fn claude_uses_only_the_selected_model() {
+        for name in ["sonnet", "opus", "haiku"] {
+            assert_eq!(claude_model(&format!("claude-{name}")), Some(name));
+        }
+        assert_eq!(claude_model("claude-unknown"), None);
+        assert_eq!(claude_model(""), None);
+    }
+    #[test]
     fn short_names_match_the_mac() {
         assert_eq!(short_name("gpt-6.1-terra"), "6.1 Terra");
         assert_eq!(short_name("gpt-6-luna"), "6 Luna");
@@ -158,5 +172,10 @@ mod tests {
         assert_eq!(s.effort, 4);
         assert_eq!(s.room, "normal");
         assert!(s.nook_allowed);
+    }
+    #[test]
+    fn someone_new_is_not_asked_about_every_app_and_a_no_is_kept() {
+        assert!(Settings::default().auto_access);
+        assert!(!serde_json::from_str::<Settings>(r#"{"auto_access":false}"#).unwrap().auto_access);
     }
 }

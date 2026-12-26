@@ -107,6 +107,7 @@ public static class In {
     [StructLayout(LayoutKind.Sequential)] struct GUI { public int cb; public uint flags; public IntPtr active, focus, capture, menu, move, caret; public int l, t, r, b; }
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint t, ref GUI g);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+    public static long FocusedWindow() { var g = new GUI(); g.cb = Marshal.SizeOf(g); return GetGUIThreadInfo(0, ref g) ? g.focus.ToInt64() : 0; }
     // The kind of control that has the keyboard.
     public static string Focus() { var g = new GUI(); g.cb = Marshal.SizeOf(g); GetGUIThreadInfo(0, ref g); var s = new System.Text.StringBuilder(64); GetClassName(g.focus, s, 64); return s.ToString(); }
     public static string Front() { var s = new System.Text.StringBuilder(256); GetWindowText(GetForegroundWindow(), s, 256); return s.ToString(); }
@@ -229,7 +230,9 @@ function Start-Flick([hashtable]$envs, [string[]]$extra = @()) {
     foreach ($k in $envs.Keys) { Set-Item -Path "Env:$k" -Value $envs[$k] }
     [In]::CloseStray() | Out-Null
     Strays 0
-    $p = Start-Process -FilePath $installed -ArgumentList $extra -PassThru
+    # Windows PowerShell 5.1 refuses an empty ArgumentList.
+    $p = if ($extra.Count) { Start-Process -FilePath $installed -ArgumentList $extra -PassThru }
+         else { Start-Process -FilePath $installed -PassThru }
     [In]::AppPid = $p.Id
     foreach ($k in $envs.Keys) { Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue }
     Start-Sleep -Seconds 3

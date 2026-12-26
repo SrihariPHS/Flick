@@ -71,6 +71,7 @@ Check ($code -eq 0 -and (Get-FileHash $installed).Hash -eq (Get-FileHash $Exe).H
 Check (-not (Test-Path "$installed.old")) 'a good update removes the backup'
 
 Set-Setting 'welcomed' $false
+Set-Setting 'auto_access' $false   # as someone who chose to be asked about each app
 
 # ------------------------------------------------------------------ text loop, dark
 $base = @{ FLICK_FAKE_AGENT = '1'; FLICK_TEST_HITS = '1' }
@@ -85,13 +86,32 @@ Check ($null -eq (Hit 'settings' 'SetupDone' 1)) 'the setup box has gone'
 Shot '01b-after-setup'
 
 # ------------------------------------------------------------------ only you dismiss it
-[In]::Type('half a thought')
-[In]::Click(60, 400)
-Start-Sleep -Seconds 6
-$s = Pill
-Check ($s.visible -and $s.draft -eq 'half a thought') 'looking elsewhere leaves the pill and the draft'
-Check ([In]::Front() -ne 'Flick pill') 'the other app has the keyboard'
-Check ((Focus-Composer) -and (Pill).draft -eq 'half a thought') 'one click goes back to typing'
+# A desktop icon doesn't necessarily take the keyboard. Click a real field in a second app.
+$position = Join-Path $Out 'focus.json'
+$other = Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', (Join-Path $PSScriptRoot 'form.ps1'), '-Position', $position -PassThru
+try {
+    $field = $null
+    $end = (Get-Date).AddSeconds(60)
+    while (-not $field -and (Get-Date) -lt $end) {
+        if ($other.HasExited) { throw "The form exited with code $($other.ExitCode)" }
+        if (Test-Path $position) {
+            try { $field = Get-Content $position -Raw | ConvertFrom-Json } catch {}
+        }
+        if (-not $field) { Start-Sleep -Milliseconds 200 }
+    }
+    if (-not $field -or -not [In]::Shown('Flick Form')) { throw 'The other app did not show its text field' }
+    Check (Focus-Composer) 'the pill takes the keyboard from the form'
+    [In]::Type('half a thought')
+    [In]::Click($field.x, $field.y)
+    Start-Sleep -Seconds 6
+    $s = Pill
+    Check ($s.visible -and $s.draft -eq 'half a thought') 'looking elsewhere leaves the pill and the draft'
+    Check ([In]::Front() -eq 'Flick Form' -and [In]::FocusedWindow() -eq $field.handle) 'the other app has the keyboard'
+    $hit = Hit 'pill' 'Field'
+    [In]::Click($hit.x, $hit.y)
+    Start-Sleep -Milliseconds 400
+    Check ([In]::Front() -eq 'Flick pill' -and (Pill).draft -eq 'half a thought') 'one click goes back to typing'
+} finally { if (-not $other.HasExited) { $other.Kill() } }
 [In]::Chord([uint16[]]@(0x1B))
 for ($i = 0; $i -lt 15 -and (Pill).visible; $i++) { Start-Sleep -Milliseconds 200 }
 Check (-not (Pill).visible) 'Escape hides the pill'
@@ -195,6 +215,16 @@ $results.Add("INFO after typing: front '$([In]::Front())', keyboard in '$([In]::
 $typed = Notepad-Text
 $results.Add("INFO Notepad holds: $typed")
 Check ($typed.Trim() -ceq $want) 'every character typed into Notepad is the right one'
+# Several lines, typed the moment everything was selected. Return used to arrive with Ctrl still down, and the lines ran together.
+Composer
+[In]::Type('typing fixture')
+Mark
+[In]::Chord([uint16[]]@(0x0D))
+$whole = LogHas 'task finished:' 60
+$typing = Get-Content (Join-Path $env:TEMP 'flick-typing.log') -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+$right = ([regex]::Matches("$typing", '== ok=true')).Count
+if ($right -ne 8) { $results.Add("INFO typing: $typing") }
+Check ($whole -and $right -eq 8) "lists typed over each other keep every line ($right of 8)"
 Kill-Notepad
 
 # ------------------------------------------------------------------ Send waits, Deny stops it
@@ -331,6 +361,17 @@ Check ($null -ne (Hit 'pill' 'Resume' 5)) 'the kept request can be resumed'
 Mark
 Check (Press 'pill' 'Resume') 'Resume can be pressed'
 Check (LogHas 'allowance spent; request kept' 20) 'resuming tries the kept request again'
+# The other AI is offered, and takes the kept request over. It has run out here too, so the first is offered back.
+foreach ($i in 1, 2) {
+    $other = @((Pill).words | Select-String 'press (Use \w+)' | ForEach-Object { $_.Matches[0].Groups[1].Value })[0]
+    Check ($other -eq $(if ($i -eq 1) { 'Use Claude' } else { 'Use ChatGPT' })) "the one that works is offered ($other)"
+    Shot "07e-other-$i"
+    Mark
+    Check (Press 'pill' 'UseOther') 'and one press takes it'
+    Check (LogHas 'allowance spent; request kept' 40) 'the kept request goes to it by itself'
+    Start-Sleep -Milliseconds 700
+}
+Press 'pill' 'Discard' | Out-Null
 
 # ------------------------------------------------------------------ Stop and pause
 Composer

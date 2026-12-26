@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -288,16 +288,74 @@ fn started(pid: u32) {
     }
 }
 
-/// The standard text box with the keyboard, if that is where the caret is.
-fn text_box() -> Option<HWND> {
+fn class_of(h: HWND) -> String {
+    let mut class = [0u16; 64];
+    let n = unsafe { GetClassNameW(h, &mut class) };
+    String::from_utf16_lossy(&class[..n.max(0) as usize]).to_lowercase()
+}
+
+/// The control with the keyboard, and its class.
+fn focused() -> Option<(HWND, String)> {
+    let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    unsafe { GetGUIThreadInfo(0, &mut info) }.ok()?;
+    Some((info.hwndFocus, class_of(info.hwndFocus)))
+}
+
+/// Whether this window has a document of the kind the new Notepad uses.
+fn has_page(window: HWND) -> bool {
+    unsafe extern "system" fn look(h: HWND, found: LPARAM) -> windows::core::BOOL {
+        let yes = class_of(h).starts_with("richedit");
+        if yes { unsafe { *(found.0 as *mut bool) = true }; }
+        (!yes).into()
+    }
+    let mut found = false;
+    let _ = unsafe { EnumChildWindows(Some(window), Some(look), LPARAM(&mut found as *mut bool as isize)) };
+    found
+}
+
+/// What a XAML window's class is. It looks up which character a key event carries only when it gets to it.
+const XAML: &str = "inputsitewindowclass";
+
+/// The standard text box with the keyboard, if that is where the caret is, and the class of what has it.
+fn text_box() -> (Option<HWND>, String) {
+    // A new tab in Notepad has the keyboard on its frame first and on the page a moment later.
+    let end = Instant::now() + Duration::from_millis(1500);
+    let (h, class) = loop {
+        let Some((h, class)) = focused() else { return (None, String::new()) };
+        if class != XAML || Instant::now() > end || !has_page(unsafe { GetForegroundWindow() }) { break (h, class) }
+        std::thread::sleep(Duration::from_millis(30));
+    };
+    util::log(&format!("typing into {class}"));
+    ((class == "edit" || class.starts_with("richedit") || class == "scintilla").then_some(h), class)
+}
+
+/// Waits until this window has seen Ctrl, Alt and Shift let go. Windows hands an app its posted messages before real
+/// keys, so a Return posted right after Ctrl+A was Ctrl+Return to it, and the line break was lost. Tells whether Caps Lock is on.
+fn let_go(window: HWND) -> bool {
     unsafe {
-        let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
-        GetGUIThreadInfo(0, &mut info).ok()?;
-        let mut class = [0u16; 64];
-        let n = GetClassNameW(info.hwndFocus, &mut class);
-        let class = String::from_utf16_lossy(&class[..n.max(0) as usize]).to_lowercase();
-        util::log(&format!("typing into {class}"));
-        (class == "edit" || class.starts_with("richedit") || class == "scintilla").then_some(info.hwndFocus)
+        let (me, them) = (GetCurrentThreadId(), GetWindowThreadProcessId(window, None));
+        let shared = them != 0 && them != me && AttachThreadInput(me, them, true).as_bool();
+        let end = Instant::now() + Duration::from_millis(500);
+        while shared && Instant::now() < end && [VK_CONTROL, VK_MENU, VK_SHIFT].iter().any(|k| GetKeyState(k.0 as i32) < 0) {
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        let caps = GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0;
+        if shared { let _ = AttachThreadInput(me, them, false); }
+        caps
+    }
+}
+
+/// The real key for a character on this keyboard, and whether it needs Shift. None where there isn't a plain one.
+fn plain_key(u: u16, caps: bool) -> Option<(VIRTUAL_KEY, bool)> {
+    unsafe {
+        let layout = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None));
+        let r = VkKeyScanExW(u, layout);
+        let (vk, with) = (VIRTUAL_KEY((r & 0xFF) as u16), (r >> 8) & 0xFF);
+        // Chinese, Japanese, Korean and Vietnamese keyboards turn letters into something else, and an accent key waits
+        // for the next letter.
+        if u < 32 || r == -1 || with > 1 || matches!(layout.0 as usize & 0x3FF, 0x04 | 0x11 | 0x12 | 0x2A) || MapVirtualKeyExW(vk.0 as u32, MAPVK_VK_TO_CHAR, Some(layout)) & 0x8000_0000 != 0 { return None; }
+        let flips = caps && char::from_u32(u as u32).is_some_and(|c| c.is_ascii_alphabetic());
+        Some((vk, (with == 1) != flips))
     }
 }
 
@@ -306,8 +364,18 @@ fn text_box() -> Option<HWND> {
 /// A text box therefore gets each character as a message of its own. Anything else gets paced key events.
 /// Stops if the person moves to another app: the rest must not land there.
 pub fn type_text(text: &str) -> Result<(), String> {
-    if let Some(to) = text_box() {
+    let (page, class) = text_box();
+    if let Some(to) = page {
+        let rich = class.starts_with("richedit");
+        let_go(to);
         for (i, u) in text.replace("\r\n", "\n").encode_utf16().enumerate() {
+            if u == b'\n' as u16 && rich {
+                // The new Notepad takes no line break as a character, only as the key.
+                for (what, l) in [(WM_KEYDOWN, 0x001C_0001isize), (WM_KEYUP, 0xC01C_0001u32 as i32 as isize)] {
+                    unsafe { PostMessageW(Some(to), what, WPARAM(VK_RETURN.0 as usize), LPARAM(l)) }.map_err(|e| format!("the text box stopped taking text after {i} characters: {e}"))?;
+                }
+                continue;
+            }
             let c = if u == b'\n' as u16 { b'\r' as u16 } else { u };
             unsafe { PostMessageW(Some(to), WM_CHAR, WPARAM(c as usize), LPARAM(1)) }.map_err(|e| format!("the text box stopped taking text after {i} characters: {e}"))?;
             // A window's queue holds 10,000 messages.
@@ -318,6 +386,7 @@ pub fn type_text(text: &str) -> Result<(), String> {
         return Ok(());
     }
     let app = pid_of(unsafe { GetForegroundWindow() });
+    let caps = let_go(focused().map_or(HWND::default(), |f| f.0));
     let mut done = 0;
     for (i, line) in text.split('\n').enumerate() {
         if i > 0 {
@@ -329,6 +398,11 @@ pub fn type_text(text: &str) -> Result<(), String> {
                 return Err(format!("the person switched to another app after {done} characters, so typing stopped there"));
             }
             done += 1;
+            if let Some((vk, shift)) = (class == XAML).then(|| plain_key(u, caps)).flatten() {
+                if shift { press(&[VK_SHIFT, vk]); } else { tap(vk); }
+                taken();
+                continue;
+            }
             send(&[false, true].map(|up| INPUT {
                 r#type: INPUT_KEYBOARD,
                 Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: u, dwFlags: KEYEVENTF_UNICODE | if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, time: 0, dwExtraInfo: 0 } },
@@ -516,9 +590,19 @@ fn clean(s: &str, n: usize) -> String {
     util::clip(s.trim(), n)
 }
 
+/// What a box holds, with its line ends as ⏎, as on the Mac. As spaces, a list that had lost its lines read the same as
+/// one that hadn't, and passed as done.
+fn body(s: &str) -> String {
+    let s = s.trim().replace("\r\n", "\n").replace(['\r', '\n', '\u{b}'], "⏎").replace('\t', " ").replace('"', "'");
+    util::clip(&s, 2000)
+}
+/// Models copy what they are shown.
+const IN_LINES: &str = "Enter sends in this box, so it can't take several lines this way. Write it as one line.";
+fn lines(s: &str) -> String { s.replace('⏎', "\n") }
+
 pub struct Uia {
     pub a: IUIAutomation,
-    cache: IUIAutomationCacheRequest,
+    pub cache: IUIAutomationCacheRequest,
     ids: std::cell::RefCell<Ids>,
 }
 
@@ -572,7 +656,7 @@ impl Uia {
         }
     }
 
-    fn node(&self, el: IUIAutomationElement) -> Option<Node> {
+    pub fn node(&self, el: IUIAutomationElement) -> Option<Node> {
         unsafe {
             let ct = el.CachedControlType().ok()?;
             let role = role(ct);
@@ -582,10 +666,10 @@ impl Uia {
             let value = if password {
                 Some("••• (password, never read)".to_string())
             } else if has_value {
-                el.GetCachedPropertyValue(UIA_ValueValuePropertyId).ok().and_then(|v| BSTR::try_from(&v).ok()).map(|b| clean(&b.to_string(), 2000))
+                el.GetCachedPropertyValue(UIA_ValueValuePropertyId).ok().and_then(|v| BSTR::try_from(&v).ok()).map(|b| body(&b.to_string()))
             } else if matches!(role, "Document" | "Edit") {
                 // Rich editors expose their text through the text pattern instead.
-                el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok().and_then(|p| p.DocumentRange().ok()).and_then(|r| r.GetText(2000).ok()).map(|b| clean(&b.to_string(), 2000))
+                el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok().and_then(|p| p.DocumentRange().ok()).and_then(|r| r.GetText(2000).ok()).map(|b| body(&b.to_string()))
             } else {
                 None
             };
@@ -606,13 +690,17 @@ impl Uia {
             if let Some(v) = el.GetCachedPropertyValue(UIA_ToggleToggleStatePropertyId).ok().filter(|_| switch) {
                 if let Ok(n) = i32::try_from(&v) {
                     if matches!(role, "CheckBox" | "Button" | "MenuItem" | "ListItem" | "TreeItem") {
-                        flags.push(if n == 1 { "on" } else if n == 0 { "off" } else { "mixed" });
+                        // “On” says little about a box on a to-do list. A box is ticked or it isn't.
+                        let says = if role == "CheckBox" { ["not ticked", "ticked", "partly ticked"] } else { ["off", "on", "partly on"] };
+                        flags.push(says[n.clamp(0, 2) as usize]);
                     }
                 }
             }
             if let Ok(v) = el.GetCachedPropertyValue(UIA_SelectionItemIsSelectedPropertyId) {
                 if bool::try_from(&v).unwrap_or(false) {
                     flags.push("selected");
+                } else if role == "RadioButton" {
+                    flags.push("not selected");
                 }
             }
             if let Ok(v) = el.GetCachedPropertyValue(UIA_ExpandCollapseExpandCollapseStatePropertyId) {
@@ -778,6 +866,15 @@ impl Tools for Desk {
     }
     fn background(&self) { self.moved.store(true, Ordering::Release); }
     fn run(&self, rpc: Value, native: String, args: Value, background: bool, done: Sender<Input>) {
+        if native == "check" {
+            // Off to the side: it needs no window, and takes seconds that reading the screen shouldn't wait for.
+            let (epoch, mine) = (self.epoch.clone(), self.epoch.load(Ordering::Acquire));
+            std::thread::spawn(move || {
+                let result = std::panic::catch_unwind(|| crate::mend::check(&args, || epoch.load(Ordering::Acquire) != mine)).unwrap_or_else(|_| fail("The check failed unexpectedly."));
+                let _ = done.send(Input::ToolDone { rpc, native, result, labels: vec![] });
+            });
+            return;
+        }
         let _ = self.tx.send(Work::Run(Job { desk: self.id, epoch: self.epoch.clone(), mine: self.epoch.load(Ordering::Acquire), moved: self.moved.clone(), rpc, native, args, background, done }));
     }
     fn point(&self, x: i64, y: i64) -> Option<(String, String)> {
@@ -840,6 +937,8 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
     let app = j.args["app"].as_str().unwrap_or("");
     let find_ = j.args["find"].as_str().unwrap_or("");
     let background = j.background || j.moved.load(Ordering::Acquire);
+    // Windows gives whatever is set or pressed the focus, which can pull its window in front of what they are doing.
+    if let Ok(two) = uia.a.cast::<IUIAutomation2>() { let _ = unsafe { two.SetAutoSetFocus(!background) }; }
     if background && (app.trim().is_empty() || app.trim().eq_ignore_ascii_case("front")) && j.native != "apps" {
         return Err("Name the original app for background work.".into());
     }
@@ -851,6 +950,20 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
         turn::take(j.desk, seen, front, || j.over(), || { let _ = j.done.send(Input::Waiting); })?;
     }
     match j.native.as_str() {
+        // For a guide, which waits while they do the step themselves. It looks and never brings anything forward.
+        "for_guide_read" => {
+            let w = find(app).ok_or("closed")?;
+            let v = uia.view(&w, "", 450).map_err(|e| e.to_string())?;
+            let text = v.text.clone();
+            views.insert(w.hwnd.0 as isize, v);
+            Ok(ok(text))
+        }
+        "for_guide_where" => {
+            let e = views.values().find_map(|v| element(v, &j.args["on"], false)).ok_or("gone")?;
+            let r = unsafe { e.el.CurrentBoundingRectangle() }.map_err(|e| e.to_string())?;
+            if r.right - r.left < 2 || r.bottom - r.top < 2 || unsafe { e.el.CurrentIsOffscreen() }.is_ok_and(|o| o.as_bool()) { return Err("out of sight".into()); }
+            Ok(json!({"success": true, "box": [r.left, r.top, r.right - r.left, r.bottom - r.top], "contentItems": []}))
+        }
         "mark" => mark(views, app, &j.args, background),
         "apps" => Ok(ok(apps_text())),
         "state" => {
@@ -915,8 +1028,15 @@ fn same_name<'a>(names: impl Iterator<Item = &'a str> + Clone, want: &str) -> Op
 /// first when something is to be set, and anything but plain text otherwise.
 fn named<'a>(nodes: &'a [Node], want: &str, setting: bool) -> Option<&'a Node> {
     let rank = |n: &Node| {
-        let fits = if setting { matches!(n.role, "Edit" | "ComboBox" | "Document" | "CheckBox" | "RadioButton" | "Slider" | "Spinner" | "ListItem") } else { n.role != "Text" };
-        (!fits, n.flags.contains(&"disabled"))
+        // A page called Print has a button called Print on it, and it is the button that is meant.
+        let tier = match n.role {
+            r if setting => u8::from(!matches!(r, "Edit" | "ComboBox" | "Document" | "CheckBox" | "RadioButton" | "Slider" | "Spinner" | "ListItem")),
+            "Button" | "SplitButton" | "MenuItem" | "Hyperlink" | "TabItem" | "CheckBox" | "RadioButton" | "ListItem" | "TreeItem" => 0,
+            "Text" => 3,
+            "Document" | "Group" | "Pane" | "Window" | "Heading" | "Header" | "Image" | "TitleBar" => 2,
+            _ => 1,
+        };
+        (tier, n.flags.contains(&"disabled"))
     };
     nodes.iter().filter(|n| n.name.to_lowercase() == want).min_by_key(|n| rank(n)).or_else(|| {
         let pressable: Vec<&Node> = nodes.iter().filter(|n| matches!(n.role, "Button" | "SplitButton" | "MenuItem" | "Hyperlink")).collect();
@@ -957,9 +1077,22 @@ impl Finder<'_> {
             if let Some(n) = element(self.ids, target, setting) { return Ok(n.clone()); }
             if let Some(n) = named(&self.start.nodes, &want, setting) { return self.late(n, &self.start.text); }
         }
-        let end = Instant::now() + Duration::from_millis(if self.ran == 0 { 500 } else { 6000 });
+        // A previous step may already have put a native modal in front. Check
+        // that window before waiting on the original window's tree.
+        if self.ran > 0 {
+            if let Some(result) = self.foreground(&want, setting) { return result; }
+        }
+        // The first Save box after a restart can take a slow PC longer than that. While things keep turning up it is
+        // still opening, so it gets more time, up to a limit.
+        let mut end = Instant::now() + Duration::from_millis(if self.ran == 0 { 500 } else { 6000 });
+        let limit = Instant::now() + Duration::from_secs(15);
+        let mut shown = usize::MAX;
         loop {
             if let Ok(v) = self.uia.view(self.window, "", 450) {
+                if self.ran > 0 && shown != usize::MAX && shown != v.nodes.len() {
+                    end = end.max(limit.min(Instant::now() + Duration::from_secs(4)));
+                }
+                shown = v.nodes.len();
                 if let Some(n) = named(&v.nodes, &want, setting) {
                     if !n.flags.contains(&"disabled") || Instant::now() > end { return self.late(n, &v.text); }
                 }
@@ -967,7 +1100,23 @@ impl Finder<'_> {
             if Instant::now() > end { break; }
             std::thread::sleep(Duration::from_millis(80));
         }
+        // A key such as Ctrl+S can open a native modal window in the same
+        // process. UI Automation exposes that dialog as a separate top-level
+        // window, while the original window still owns the app name the model
+        // supplied. Search only the foreground window in that same process so
+        // a late Save/Yes (or another dialog control) cannot be missed, and do
+        // not broaden this to unrelated applications.
+        if let Some(result) = self.foreground(&want, setting) { return result; }
         element(self.ids, target, setting).cloned().ok_or_else(missing)
+    }
+
+    fn foreground(&self, want: &str, setting: bool) -> Option<Result<Node, String>> {
+        let foreground = unsafe { GetForegroundWindow() };
+        let foreground_pid = pid_of(foreground);
+        if foreground_pid != self.window.pid || foreground == self.window.hwnd { return None; }
+        let dialog = windows().into_iter().find(|candidate| candidate.pid == self.window.pid && candidate.hwnd == foreground)?;
+        let view = self.uia.view(&dialog, "", 450).ok()?;
+        named(&view.nodes, want, setting).map(|n| self.late(n, &view.text))
     }
 
     fn late(&self, n: &Node, view: &str) -> Result<Node, String> {
@@ -980,6 +1129,50 @@ impl Finder<'_> {
 
 unsafe fn pattern<T: Interface>(el: &IUIAutomationElement, id: UIA_PATTERN_ID) -> Option<T> {
     el.GetCurrentPatternAs::<T>(id).ok()
+}
+
+/// Points of a control worth trying, the middle first and then the middle of the part inside `seen`.
+fn points(r: RECT, seen: RECT) -> Vec<(i32, i32)> {
+    let part = RECT { left: r.left.max(seen.left), top: r.top.max(seen.top), right: r.right.min(seen.right), bottom: r.bottom.min(seen.bottom) };
+    let mut out = vec![center(r)];
+    if part.right - part.left > 3 && part.bottom - part.top > 3 {
+        let (x, y) = center(part);
+        out.extend([(x, y), (x, part.top + ((part.bottom - part.top) / 4).clamp(2, 14)), (part.left + ((part.right - part.left) / 4).clamp(2, 24), y)]);
+    }
+    out
+}
+
+/// Where to click a control: a point that is showing and belongs to the app in front. The middle of a text box that runs on
+/// below its window is on the taskbar, and a click there would do something else entirely.
+unsafe fn spot(n: &Node) -> Result<(i32, i32), String> {
+    let front = GetForegroundWindow();
+    let owner = n.el.CurrentProcessId().unwrap_or(0) as u32;
+    let tray = |h: HWND| { let mut c = [0u16; 24]; let k = GetClassNameW(h, &mut c); String::from_utf16_lossy(&c[..k.max(0) as usize]).ends_with("TrayWnd") };
+    let hits = |(x, y): (i32, i32)| {
+        let root = GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT);
+        root == front || !tray(root) && !root.is_invalid() && (pid_of(root) == pid_of(front) || pid_of(root) == owner) || tray(root) && tray(front)
+    };
+    let look = || {
+        let r = n.el.CurrentBoundingRectangle().unwrap_or(n.rect);
+        let mut w = RECT::default();
+        let _ = GetWindowRect(front, &mut w);
+        if r.right <= r.left { None } else { points(r, w).into_iter().find(|p| hits(*p)) }
+    };
+    if let Some(p) = look() { return Ok(p); }
+    if let Some(p) = pattern::<IUIAutomationScrollItemPattern>(&n.el, UIA_ScrollItemPatternId) {
+        let _ = p.ScrollIntoView();
+        std::thread::sleep(Duration::from_millis(180));
+        if let Some(p) = look() { return Ok(p); }
+    }
+    Err(format!("{} \"{}\" is not on screen or is covered by something. Nothing was clicked. Scroll it into view first.", n.role, n.name))
+}
+#[test]
+fn a_box_that_runs_off_its_window_is_clicked_where_it_shows() {
+    let window = RECT { left: 0, top: 0, right: 800, bottom: 550 };
+    let p = points(RECT { left: 40, top: 400, right: 640, bottom: 760 }, window);
+    assert_eq!(p[0], (340, 580));
+    assert!(p[1..].iter().all(|&(x, y)| x < 640 && (400..550).contains(&y)));
+    assert_eq!(points(RECT { left: 40, top: 900, right: 640, bottom: 990 }, window).len(), 1);
 }
 
 /// Presses a control the way it wants to be pressed, falling back to the pointer.
@@ -1011,11 +1204,7 @@ fn press_node(n: &Node, background: bool) -> Result<String, String> {
         if background {
             return Err(format!("{} \"{}\" can only be clicked with the pointer, which needs the window in front", n.role, n.name));
         }
-        let r = n.el.CurrentBoundingRectangle().unwrap_or(n.rect);
-        if r.right <= r.left {
-            return Err(format!("{} \"{}\" is not on screen. Scroll it into view first.", n.role, n.name));
-        }
-        let (x, y) = center(r);
+        let (x, y) = spot(n)?;
         click_at(x, y);
         Ok(format!("clicked {} \"{}\"", n.role, n.name))
     }
@@ -1028,8 +1217,8 @@ fn as_text(v: &Value) -> String {
 /// On, off, or neither.
 fn as_switch(v: &Value) -> Option<bool> {
     match as_text(v).trim().to_lowercase().as_str() {
-        "true" | "on" | "yes" | "1" | "checked" => Some(true),
-        "false" | "off" | "no" | "0" | "unchecked" => Some(false),
+        "true" | "on" | "yes" | "1" | "checked" | "ticked" => Some(true),
+        "false" | "off" | "no" | "0" | "unchecked" | "not ticked" => Some(false),
         _ => None,
     }
 }
@@ -1066,16 +1255,34 @@ unsafe fn enter_text(e: &IUIAutomationElement, text: &str) -> bool {
 }
 
 /// Gives a control its value the way that kind of control takes one. None: it is a plain text field.
-unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value) -> Option<Result<String, String>> {
+unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value, checked: &mut Vec<(String, bool)>) -> Option<Result<String, String>> {
     let said = |v: &str| Ok(format!("set {} \"{}\" to {}", n.role, n.name, clean(v, 60)));
     if matches!(n.role, "CheckBox" | "RadioButton" | "Button") {
         if let Some(p) = pattern::<IUIAutomationTogglePattern>(&n.el, UIA_TogglePatternId) {
             let Some(on) = as_switch(value) else { return Some(Err(format!("{} \"{}\" takes true or false", n.role, n.name))) };
+            let right = |s: ToggleState| (s == ToggleState_On) == on && s != ToggleState_Indeterminate;
+            let mut confirmed = || {
+                checked.push((clean(&n.name, 100), on));
+                Some(said(if on { "on" } else { "off" }))
+            };
+            // A page can take a moment to say it changed. Pressing again meanwhile would only turn it back, so press again
+            // once it has gone somewhere else, as a box with three states does.
+            let mut was = p.CurrentToggleState().ok();
             for _ in 0..3 {
-                if p.CurrentToggleState().is_ok_and(|s| (s == ToggleState_On) == on && s != ToggleState_Indeterminate) { return Some(said(if on { "on" } else { "off" })); }
+                if was.is_some_and(right) { return confirmed(); }
                 if let Err(e) = p.Toggle() { return Some(Err(format!("couldn't switch \"{}\": {e}", n.name))); }
-                std::thread::sleep(Duration::from_millis(60));
+                let end = Instant::now() + Duration::from_millis(1500);
+                let mut now = was;
+                while now == was && Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(40));
+                    now = p.CurrentToggleState().ok();
+                }
+                // A page that built the box anew can't answer for the old one. What it shows now is in the read that follows.
+                if now.is_none() { return Some(Ok(format!("pressed {} \"{}\"", n.role, n.name))); }
+                if now == was { break; }
+                was = now;
             }
+            if was.is_some_and(right) { return confirmed(); }
             return Some(Err(format!("pressed \"{}\", but it did not change", n.name)));
         }
         if let Some(p) = pattern::<IUIAutomationSelectionItemPattern>(&n.el, UIA_SelectionItemPatternId) {
@@ -1153,7 +1360,16 @@ unsafe fn choose(uia: &Uia, w: &Window, n: &Node, title: &str) -> Option<Result<
             if let Some((name, e)) = hit {
                 let ok = pattern::<IUIAutomationSelectionItemPattern>(e, UIA_SelectionItemPatternId).is_some_and(|p| p.Select().is_ok())
                     || pattern::<IUIAutomationInvokePattern>(e, UIA_InvokePatternId).is_some_and(|p| p.Invoke().is_ok());
-                let _ = list.Collapse();
+                // A list that is still sliding open doesn't hear the first time, and one left open loses its choice to the next click.
+                for _ in 0..8 {
+                    let _ = list.Collapse();
+                    std::thread::sleep(Duration::from_millis(70));
+                    if list.CurrentExpandCollapseState().is_ok_and(|s| s == ExpandCollapseState_Collapsed) { break; }
+                }
+                let holds = pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId).and_then(|p| p.CurrentValue().ok()).map(|v| v.to_string());
+                if let Some(now) = holds.filter(|v| ok && v.trim().to_lowercase() != name.trim().to_lowercase()) {
+                    return Some(Err(format!("chose \"{}\", but \"{}\" shows \"{}\"", clean(name, 60), n.name, clean(&now, 60))));
+                }
                 return Some(if ok { Ok(format!("set ComboBox \"{}\" to {}", n.name, clean(name, 60))) } else { Err(format!("couldn't choose \"{}\"", clean(name, 60))) });
             }
             if names.is_empty() { names = all.into_iter().map(|(s, _)| clean(&s, 40)).collect(); }
@@ -1164,7 +1380,15 @@ unsafe fn choose(uia: &Uia, w: &Window, n: &Node, title: &str) -> Option<Result<
     }
     let _ = list.Collapse();
     // A box you can also type into takes other text.
-    if pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId).is_some_and(|p| p.CurrentIsReadOnly().is_ok_and(|r| !r.as_bool())) { return None; }
+    if let Some(p) = pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId).filter(|p| p.CurrentIsReadOnly().is_ok_and(|r| !r.as_bool())) {
+        if names.is_empty() { return None; }
+        // A browser says this of every list. Only one that keeps the words can really be typed into.
+        let _ = p.SetValue(&windows::core::BSTR::from(title));
+        for _ in 0..6 {
+            if p.CurrentValue().is_ok_and(|v| v.to_string().trim().to_lowercase() == want) { return Some(Ok(format!("set ComboBox \"{}\" to {}", n.name, clean(title, 60)))); }
+            std::thread::sleep(Duration::from_millis(60));
+        }
+    }
     names.truncate(40);
     Some(Err(if names.is_empty() { format!("\"{}\" shows no options to read", n.name) } else { format!("\"{}\" has no option \"{}\"; options: {}", n.name, clean(title, 60), names.join(", ")) }))
 }
@@ -1225,7 +1449,79 @@ fn window_list(pid: u32) -> Vec<(isize, String)> {
     windows().into_iter().filter(|w| w.pid == pid).map(|w| (w.hwnd.0 as isize, w.title)).collect()
 }
 
+/// What Flick itself wrote last, which it may write over.
+static WROTE: Mutex<Vec<String>> = Mutex::new(vec![]);
+/// Everything in a document is selected, so whatever comes next replaces it.
+static CHOSEN: AtomicBool = AtomicBool::new(false);
+fn letters(s: &str) -> String { s.chars().filter(|c| !c.is_whitespace()).collect() }
+fn wrote(text: &str) {
+    if let Ok(mut w) = WROTE.lock() { w.push(letters(text)); let extra = w.len().saturating_sub(12); w.drain(..extra); }
+}
+
+/// Waits until "select all" has really selected all. On a slow PC Notepad gets to it a second or more later, in the middle of
+/// whatever is typed next, and half of that is then typed over.
+unsafe fn until_chosen(uia: &Uia) {
+    let Some(e) = uia.a.GetFocusedElement().ok() else { return };
+    if page(&e).is_none_or(|t| t.trim().is_empty()) { return; }
+    let Some(p) = pattern::<IUIAutomationTextPattern>(&e, UIA_TextPatternId) else { return };
+    let end = Instant::now() + Duration::from_millis(3000);
+    while Instant::now() < end {
+        let all = p.DocumentRange().ok().and_then(|r| r.GetText(-1).ok()).map(|b| letters(&b.to_string()));
+        let picked = p.GetSelection().ok().and_then(|s| s.GetElement(0).ok()).and_then(|r| r.GetText(-1).ok()).map(|b| letters(&b.to_string()));
+        if all.is_none() || all == picked { return; }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+/// All the text of a document or a box of several lines. None for any other control.
+unsafe fn page(e: &IUIAutomationElement) -> Option<String> {
+    let many = e.CurrentControlType().is_ok_and(|t| t == UIA_DocumentControlTypeId)
+        || e.CurrentNativeWindowHandle().is_ok_and(|h| !h.is_invalid() && GetWindowLongW(h, GWL_STYLE) & 4 != 0 && { let mut c = [0u16; 16]; let n = GetClassNameW(h, &mut c); String::from_utf16_lossy(&c[..n.max(0) as usize]).eq_ignore_ascii_case("edit") });
+    if !many || e.CurrentIsKeyboardFocusable().is_ok_and(|b| !b.as_bool()) { return None; }
+    pattern::<IUIAutomationTextPattern>(e, UIA_TextPatternId).and_then(|p| p.DocumentRange().ok()).and_then(|r| r.GetText(4000).ok()).map(|b| b.to_string())
+        .or_else(|| pattern::<IUIAutomationValuePattern>(e, UIA_ValuePatternId).and_then(|p| p.CurrentValue().ok()).map(|b| b.to_string()))
+}
+
+/// Presses the keys for a new document or tab and waits until it is there. Notepad can take a second over it, and what
+/// was typed meanwhile went into the note that was already open.
+unsafe fn begin_new(uia: &Uia, keys: &[VIRTUAL_KEY], k: &str) -> Result<String, String> {
+    let place = || { let w = GetForegroundWindow(); (w.0 as isize, focused().map_or(0, |f| f.0.0 as isize), describe(w).title) };
+    let here = || uia.a.GetFocusedElement().ok().and_then(|e| page(&e)).map(|t| !t.trim().is_empty());
+    let (was, full) = (place(), here());
+    press(keys);
+    let begun = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(40));
+        let (now, holds) = (place(), here());
+        let moved = now != was;
+        match holds {
+            Some(false) if moved || full == Some(true) => break,
+            None if moved => break,
+            _ => {}
+        }
+        if begun.elapsed() > Duration::from_millis(if full == Some(true) { 4000 } else { 1000 }) {
+            if holds == Some(true) && now.0 == was.0 && now.1 == was.1 {
+                return Err(format!("{k} opened nothing new, and the document in front already has words in it. Nothing was typed. Look before going on."));
+            }
+            break;
+        }
+    }
+    Ok(format!("pressed {k}"))
+}
+
+/// The words in a document that Flick didn't put there. An app can bring back an old note when it opens.
+unsafe fn theirs(e: &IUIAutomationElement) -> Option<String> {
+    let text = page(e)?;
+    let mut left = letters(&text);
+    for w in WROTE.lock().ok()?.iter().rev().filter(|w| !w.is_empty()) { left = left.replace(w.as_str(), ""); }
+    (!left.is_empty()).then(|| clean(text.trim(), 60))
+}
+fn keep(words: &str) -> String {
+    format!("This document already has words the person didn't ask to change (\"{words}\"), so nothing was typed over them. For something new press ctrl+n and write there. To add to this one press ctrl+end first.")
+}
+
 fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, background: bool, j: &Job, labels: &mut Vec<(String, String)>) -> Result<Value, String> {
+    if std::env::var_os("FLICK_TEST_HITS").is_some() { util::log(&crate::kit::kept().mask(&format!("steps {}", args["steps"]))); }
     let w = find(app).ok_or_else(|| format!("No open window matches “{app}”. Use open first."))?;
     let steps = args["steps"].as_array().cloned().unwrap_or_default();
     if steps.is_empty() {
@@ -1255,6 +1551,8 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     let ids = last.as_ref().unwrap_or(&before_view);
     let before_windows = window_list(w.pid);
     let mut did = vec![];
+    let mut checked = vec![];
+    let rewrites = args["_rewrites"].as_bool() != Some(false);
     for (i, step) in steps.iter().enumerate() {
         if j.over() {
             did.push(format!("Stopped by the user before step {}.", i + 1));
@@ -1273,6 +1571,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
             }
         }
         let at = Finder { uia, window: &w, ids, start: &before_view, ran: i, agreed: args["_agreed"].as_bool() == Some(true) };
+        let chosen = CHOSEN.swap(false, Ordering::AcqRel) && !rewrites;
         let r: Result<String, String> = (|| unsafe {
             if let Some(t) = step.get("click") {
                 if let Value::Array(p) = t {
@@ -1285,6 +1584,10 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 }
                 let n = &at.find(t, false)?;
                 labels.push((n.role.to_string(), n.name.clone()));
+                // Pressing what an open drop-down is already set to takes the choice away again.
+                if n.role == "ListItem" && n.flags.contains(&"selected") && at.ids.nodes.iter().any(|c| c.role == "ComboBox" && c.flags.contains(&"expanded")) {
+                    return Ok(format!("left {} \"{}\" as it is: it was chosen already", n.role, n.name));
+                }
                 return press_node(n, background);
             }
             if let Some((t, right)) = step.get("double_click").map(|t| (t, false)).or_else(|| step.get("right_click").map(|t| (t, true))) {
@@ -1296,10 +1599,8 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 } else {
                     let n = &at.find(t, false)?;
                     if let Some(p) = pattern::<IUIAutomationScrollItemPattern>(&n.el, UIA_ScrollItemPatternId) { let _ = p.ScrollIntoView(); }
-                    let r = n.el.CurrentBoundingRectangle().unwrap_or(n.rect);
-                    if r.right <= r.left { return Err(format!("{} \"{}\" is not on screen. Scroll it into view first.", n.role, n.name)); }
                     if !right { labels.push((n.role.to_string(), n.name.clone())); }
-                    let (x, y) = center(r);
+                    let (x, y) = spot(n)?;
                     (x, y, format!("{} \"{}\"", n.role, n.name))
                 };
                 click_more(x, y, right);
@@ -1307,17 +1608,21 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
             }
             if let Some(t) = step.get("set") {
                 let n = &at.find(t, true)?;
+                if let Some(words) = if rewrites { None } else { theirs(&n.el) } { return Err(keep(&words)); }
+                if n.role == "Document" { wrote(&as_text(&step["value"])); }
                 if n.role == "ListItem" && stem(&w.exe).eq_ignore_ascii_case("explorer") {
                     // Its box would take the name but put the hidden ending after it.
                     let new = crate::files::rename(w.hwnd, &w.title, &n.name, &as_text(&step["value"]))?;
                     return Ok(format!("renamed \"{}\" to \"{new}\"", n.name));
                 }
-                if let Some(done) = set_value(uia, &w, n, &step["value"]) {
+                if let Some(done) = set_value(uia, &w, n, &step["value"], &mut checked) {
                     labels.push((n.role.to_string(), n.name.clone()));
                     return done;
                 }
-                let value = as_text(&step["value"]);
+                let value = lines(&as_text(&step["value"]));
                 let value = value.as_str();
+                // Typed there, each line end would send what is before it, and nobody was asked about that.
+                let sends = value.contains('\n') && crate::safety::sends_line(n.role, &n.name, &at.start.text);
                 // A box with a list that also takes other text is typed into, as a person would. The File name box of a
                 // Save dialog shows a text put there any other way, and saves under the old name in the old folder.
                 let inner = (n.role == "ComboBox").then(|| uia.a.CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::Win32::System::Variant::VARIANT::from(UIA_EditControlTypeId.0)).ok()
@@ -1334,6 +1639,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     if background {
                         return Err(format!("{} \"{}\" has to be typed into, which needs the window in front", n.role, n.name));
                     }
+                    if sends { return Err(IN_LINES.into()); }
                     press(&[VK_CONTROL, VIRTUAL_KEY('A' as u16)]);
                     if value.is_empty() { press(&[VK_DELETE]); } else { type_text(value)?; }
                     let end = Instant::now() + Duration::from_millis(800);
@@ -1343,22 +1649,30 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     }
                     return Ok(format!("typed into {} \"{}\"", n.role, n.name));
                 }
-                if let Some(p) = pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId) {
+                // Notepad drops the line breaks of a text put there whole, so what has several lines is typed.
+                let lines = !background && n.role == "Document" && value.contains('\n');
+                if let Some(p) = pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId).filter(|_| !lines) {
                     p.SetValue(&BSTR::from(value)).map_err(|e| format!("couldn't set {} \"{}\": {e}", n.role, n.name))?;
                     return Ok(format!("set {} \"{}\"", n.role, n.name));
                 }
                 if background {
                     return Err(format!("{} \"{}\" can't be set in the background", n.role, n.name));
                 }
+                if sends { return Err(IN_LINES.into()); }
                 let _ = n.el.SetFocus();
                 press(&[VK_CONTROL, VIRTUAL_KEY('A' as u16)]);
                 type_text(value)?;
                 return Ok(format!("replaced the text of {} \"{}\"", n.role, n.name));
             }
-            if let Some(t) = step.get("type").and_then(|v| v.as_str()) {
+            if let Some(t) = step.get("type").and_then(|v| v.as_str()).map(lines) {
+                let t = t.as_str();
                 if background {
                     return Err("Use set with a control ID in the background".into());
                 }
+                if chosen {
+                    if let Some(words) = uia.a.GetFocusedElement().ok().and_then(|e| theirs(&e)) { press(&[VK_END]); return Err(keep(&words)); }
+                }
+                wrote(t);
                 type_text(t)?;
                 return Ok(format!("typed {} characters", t.chars().count()));
             }
@@ -1367,7 +1681,13 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     return Err("keys need the window in front".into());
                 }
                 let keys = parse_keys(k)?;
+                if chosen && (keys == [VK_DELETE] || keys == [VK_BACK] || keys == [VK_CONTROL, VIRTUAL_KEY('X' as u16)] || keys == [VK_CONTROL, VIRTUAL_KEY('V' as u16)]) {
+                    if let Some(words) = uia.a.GetFocusedElement().ok().and_then(|e| theirs(&e)) { return Err(keep(&words)); }
+                }
+                if keys == [VK_CONTROL, VIRTUAL_KEY('N' as u16)] || keys == [VK_CONTROL, VIRTUAL_KEY('T' as u16)] { return begin_new(uia, &keys, k); }
+                CHOSEN.store(keys == [VK_CONTROL, VIRTUAL_KEY('A' as u16)], Ordering::Release);
                 press(&keys);
+                if CHOSEN.load(Ordering::Acquire) { until_chosen(uia); }
                 return Ok(format!("pressed {k}"));
             }
             for (name, pid, verb) in [("select", UIA_SelectionItemPatternId, "selected"), ("toggle", UIA_TogglePatternId, "toggled"), ("expand", UIA_ExpandCollapsePatternId, "opened")] {
@@ -1472,8 +1792,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     match uia.view(&target, "", 450) {
         Ok(v) => {
             whole = v.text.clone();
-            let diff = crate::outcome::new_lines(&before, &v.text);
-            let gone = crate::outcome::new_lines(&v.text, &before);
+            let (diff, gone, moved) = crate::outcome::changes(&before, &v.text);
             let mut shown = 0;
             for l in diff.iter().filter(|l| !l.starts_with("# other windows")) {
                 if shown < 60 {
@@ -1488,7 +1807,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 shown += 1;
             }
             if shown == 0 {
-                out.push_str("No visible change in the window.\n");
+                out.push_str(if moved { "Nothing changed except which part of the window is showing.\n" } else { "No visible change in the window.\n" });
             }
             if let Some(f) = v.text.lines().find(|l| l.starts_with("# focus:")) {
                 out.push_str(f);
@@ -1499,7 +1818,8 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         Err(_) => out.push_str("# change: the window can no longer be read\n"),
     }
     // The whole window goes to the safety check and no further: the reply only has what changed.
-    Ok(json!({"success": !failed, "contentItems": [{"type": "inputText", "text": out}], "_view": whole}))
+    if std::env::var_os("FLICK_TEST_HITS").is_some() { util::log(&crate::kit::kept().mask(&format!("steps gave {}", out.chars().take(400).collect::<String>().replace('\n', " | ")))); }
+    Ok(json!({"success": !failed, "contentItems": [{"type": "inputText", "text": out}], "_view": whole, "_checked": checked}))
 }
 
 /// Finds what each note is about. The drawing is the app's own work.
@@ -1605,6 +1925,8 @@ fn shell(target: &str, args: &str) -> bool {
 }
 
 fn open(app: &str, path: &str) -> Result<Window, String> {
+    let path = util::from_home(path);
+    let path = path.as_str();
     let want = alias(app);
     let before: Vec<isize> = windows().iter().map(|w| w.hwnd.0 as isize).collect();
     if path.is_empty() {
@@ -1614,7 +1936,7 @@ fn open(app: &str, path: &str) -> Result<Window, String> {
             return Ok(w);
         }
     }
-    let launched = if !path.is_empty() && (path.starts_with("https://") || path.starts_with("http://")) {
+    let launched = if !path.is_empty() && (path.starts_with("https://") || path.starts_with("http://") || crate::mend::is_page(path)) {
         shell(path, "")
     } else if !path.is_empty() {
         if crate::files::runs(path) {
@@ -1645,7 +1967,7 @@ fn open(app: &str, path: &str) -> Result<Window, String> {
         return Err(format!("No installed app is called “{app}”."));
     }
     // A document gives its window its name. One that opens as a tab brings no new window.
-    let named = std::path::Path::new(path).file_stem().filter(|_| !path.is_empty() && !path.starts_with("http")).map(|s| s.to_string_lossy().to_lowercase());
+    let named = std::path::Path::new(path).file_stem().filter(|_| !path.is_empty() && !path.starts_with("http") && !crate::mend::is_page(path)).map(|s| s.to_string_lossy().to_lowercase());
     let begun = Instant::now();
     let end = begun + Duration::from_secs(10);
     while Instant::now() < end {

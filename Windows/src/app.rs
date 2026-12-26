@@ -71,6 +71,12 @@ pub enum AppEvent {
     Nook(crate::nook::Event),
     /// Where the notes of one set are now. None when their window was closed.
     Marks(u64, Vec<(u32, Option<crate::notes::Spot>)>),
+    /// While a step is on show: where they clicked, or that they typed. Never what.
+    Tried { at: Option<(i32, i32)>, typed: bool, enter: bool },
+    /// What they did while Flick watched.
+    Shown(u64, Vec<serde_json::Value>),
+    /// Undo has run, for the Flick with this number: whether it worked, and what to say.
+    Undone(u64, bool, String),
 }
 
 static OUTBOX: OnceLock<Mutex<Option<Sender<AppEvent>>>> = OnceLock::new();
@@ -188,6 +194,13 @@ pub struct App {
     plus: Option<row::Side>,
     near: bool,
     marks: crate::marks::Marks,
+    guide: crate::guide::Guide,
+    /// Watching how something is done, and the words that ended it.
+    learn: Option<crate::watch::Eye>,
+    lesson: Option<String>,
+    shown: Vec<serde_json::Value>,
+    /// The request on its way is one that was paused.
+    resuming: bool,
     tray: NOTIFYICONDATAW,
 }
 
@@ -303,6 +316,11 @@ pub fn run() -> i32 {
             plus: None,
             near: false,
             marks: Default::default(),
+            guide: Default::default(),
+            learn: None,
+            resuming: false,
+            lesson: None,
+            shown: vec![],
             tray: NOTIFYICONDATAW::default(),
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
@@ -421,6 +439,13 @@ fn key_down(vk: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(vk.0 as i32) < 0 }
 }
 
+/// A request as it is kept for later. When it is too long the middle goes: what they corrected stands at the end.
+fn whole(text: &str) -> String {
+    let n = text.chars().count();
+    if n <= 5000 { return text.into(); }
+    format!("{}\n...\n{}", text.chars().take(3400).collect::<String>(), text.chars().skip(n - 1500).collect::<String>())
+}
+
 impl App {
     fn start(&mut self) {
         unsafe {
@@ -439,7 +464,6 @@ impl App {
         if self.settings.nook_allowed && self.settings.welcomed {
             self.nook.start(self.settings.nook_peer.clone());
         }
-        self.first_run.claude = crate::claude::find().is_some();
         if !self.settings.welcomed || self.agent.is_none() {
             self.st.setup = true;
             self.show_prefs();
@@ -516,6 +540,8 @@ impl App {
             let _ = a.tx.send(agent::Input::Ui(Command::Quit));
         }
         self.marks.clear();
+        self.guide.clear();
+        self.learn = None;
         for mut a in self.agent.take().into_iter().chain(self.kin.iter_mut().filter_map(|k| k.agent.take())) {
             if let Some(p) = a._process.as_mut() {
                 let _ = p.kill();
@@ -536,11 +562,7 @@ impl App {
         self.generations += 1;
         self.generation = self.generations;
         self.engine = self.st.model.clone();
-        if self.st.model.starts_with("claude-") && std::env::var_os("FLICK_FAKE_AGENT").is_none() && crate::claude::find().is_none() {
-            // It was taken off this PC.
-            self.st.model.clear();
-            self.engine.clear();
-        }
+        self.first_run.claude = crate::claude::find().is_some();
         match crate::codex::start(self.generation,self.st.model.clone(), self.st.fast, self.st.effort) {
             Ok((tx, process)) => {
                 self.agent = Some(AgentLink { tx, _process: process });
@@ -548,7 +570,11 @@ impl App {
             }
             Err(e) => {
                 log(&format!("no assistant: {e}"));
-                self.first_get();
+                // A missing provider isn't consent to use another one. Nor will a
+                // second download help if the helper we just installed can't start.
+                if !self.st.model.starts_with("claude-") && !crate::helper::exe().is_file() {
+                    self.first_get();
+                }
             }
         }
     }
@@ -565,6 +591,7 @@ impl App {
         let watching = self.pill_visible && !self.visiting;
         // A result, a question or a new task brings a hidden pill back. Progress never does.
         let mut show = false;
+        if matches!(e, Event::Done { .. } | Event::Failed(_) | Event::Spent { .. }) { self.end_guide(); self.card_gone(); }
         if matches!(e, Event::Done { .. }) && std::mem::take(&mut self.nook_later) {
             self.tell_nook();
         }
@@ -576,7 +603,32 @@ impl App {
             }
             Event::SignIn(url) => return self.sign_in_page(url),
             Event::SignInFailed(why) => return self.sign_in_failed(&why),
-            Event::Mark(list) => { self.put_marks(list); return; }
+            Event::Mark(list) => { self.put_marks(list); return self.refresh(); }
+            Event::Guide(q) => return self.put_guide(q),
+            Event::GuideGone => return self.end_guide(),
+            Event::Card { key, names } => {
+                let draft = self.ed.string();
+                self.ed.set("");
+                st.card = Some(crate::state::Card { key, names, draft, ..Default::default() });
+                self.present_pill();
+                if !self.visiting { self.take_keys(); }
+                return self.refresh();
+            }
+            Event::CardGone => return self.card_gone(),
+            Event::Watch => {
+                // One that waits has nothing on the screen to show that it is watching.
+                if self.visiting { return; }
+                st.learning = true;
+                self.learn = Some(crate::watch::Eye::learning());
+                return;
+            }
+            Event::Undoable(line, id) => { (st.undoable, st.undo) = (line, id); return; }
+            Event::Kept(name) => {
+                // Later requests take the chat along, so what they told Flick to keep is not in it.
+                st.question = format!("Save my {name}");
+                self.sent = st.question.clone();
+                return;
+            }
             Event::Point(x, y) => { crate::extras::ring(x, y, 4200); return; }
             Event::Ready => {
                 st.ready = true;
@@ -584,7 +636,9 @@ impl App {
                     st.setup = false;
                 }
                 st.hint.clear();
-                return self.signed_in();
+                self.signed_in();
+                if std::mem::take(&mut self.st.carry_on) { self.resume_work(); }
+                return;
             }
             Event::Unavailable(m) => {
                 self.lost(m);
@@ -620,7 +674,12 @@ impl App {
             Event::Reused(key) => log(&format!("approval remembered: {key}")),
             Event::Steered => {
                 st.hint.clear();
-                self.steering = None;
+                // What was kept for later has to be what they want by now, not what they first said.
+                if let Some((text, _, context)) = self.steering.take() {
+                    let update = if context.is_empty() { format!("\nUpdate: {text}") } else { format!("\nUpdate: {text}\n{}", crate::prompts::attached(&context)) };
+                    self.sent.push_str(&update);
+                    if !st.shelf.is_empty() { st.shelf.push_str(&update); }
+                }
             }
             // The task was already finishing. The words wait and go in next.
             Event::Rejected(r) => {
@@ -676,17 +735,19 @@ impl App {
                     }
                 }
             }
-            Event::Spent(m) => {
-                log("allowance spent; request kept");
+            Event::Spent { said: m, offer, unusable } => {
+                (st.offer, st.unusable) = (offer, unusable);
+                log(if unusable { "model unavailable; request kept" } else { "allowance spent; request kept" });
                 st.busy = false;
                 st.steerable = false;
                 st.access = None;
                 st.failed = false;
                 st.status.clear();
                 if st.shelf.is_empty() {
-                    st.shelf = util::clip(&self.sent, 5000);
+                    st.shelf = whole(&self.sent);
                 }
                 st.checkpoint = st.shelf.clone();
+                st.stay_behind = st.background;
                 st.paused = true;
                 st.outcome = "paused".into();
                 st.answer = m.clone();
@@ -722,6 +783,7 @@ impl App {
 
     /// Sends what is in the field, or keeps it safe until Flick can take it.
     pub fn submit(&mut self) {
+        if self.st.card.is_some() { return self.card_next(); }
         let mut text = self.ed.string().trim().to_string();
         if self.st.pending || (text.is_empty() && self.context.is_empty()) {
             return;
@@ -778,7 +840,7 @@ impl App {
 
     /// Sends the words that were waiting for the task, or hands them back as a draft.
     fn drain_held(&mut self) {
-        self.st.draft = self.ed.string();
+        self.keep_draft();
         let Some((text, voice, send)) = self.st.take_backlog() else { return };
         if send {
             self.dispatch(text, voice);
@@ -887,6 +949,9 @@ impl App {
         if lower.starts_with("remember that ") {
             if self.st.private { return Some("Private sessions don’t save notes.".into()); }
             let note = text[14..].trim().to_string();
+            // Notes are plain and go along with every request. A private detail has a place of its own, and a secret has none.
+            if crate::kit::detail(text) { return None; }
+            if crate::kit::secret(&note) { return Some("Flick never saves passwords, PINs, codes or card numbers. Your password manager is the right place for those.".into()); }
             if note.is_empty() || note.chars().count() > 300 || self.settings.memories.len() >= 20 {
                 return Some("Keep notes under 301 characters. The library holds 20 notes.".into());
             }
@@ -940,7 +1005,33 @@ impl App {
         }
     }
 
+    /// What is being written, for Nook and the next time. A private detail is never part of it.
+    fn keep_draft(&mut self) {
+        self.st.draft = if self.st.card.is_some() { String::new() } else { self.ed.string() };
+    }
+
     fn dispatch(&mut self, text: String, voice: bool) {
+        if self.st.learning && !self.st.busy {
+            let word = crate::text::normalized(&text);
+            if ["stop", "cancel", "never mind", "nevermind", "stop watching", "forget it", "cancel that"].contains(&word.as_str()) {
+                self.st.learning = false;
+                self.st.answer.clear();
+                self.learn = None;
+                self.st.hint = "Stopped watching. Nothing was kept.".into();
+                return self.refresh();
+            }
+            // The words go with what was seen, which arrives in a moment.
+            self.lesson = Some(text);
+            self.learn = None;
+            return;
+        }
+        if !self.st.busy && !self.st.offer.is_empty() {
+            let (word, other) = (crate::text::normalized(&text), self.st.offer.to_lowercase());
+            if ["use", "switch to", "try", "change to", "go with"].iter().any(|v| word == format!("{v} {other}")) { return self.use_other(); }
+        }
+        if !self.st.busy && !self.st.undoable.is_empty() && ["undo", "undo it", "undo that", "put it back", "put them back"].contains(&crate::text::normalized(&text).as_str()) {
+            return self.take_back();
+        }
         if !self.st.busy && self.st.access.is_none() && !self.st.paused {
             if let Some(result) = self.local_command(&text) {
                 let st = &mut self.st;
@@ -994,7 +1085,8 @@ impl App {
             self.refresh();
             return;
         }
-        if !self.st.call {
+        let behind = std::mem::take(&mut self.st.stay_behind) && std::mem::take(&mut self.resuming);
+        if !self.st.call && !behind {
             self.capture_focus();
         }
         let context = self.take_context();
@@ -1013,8 +1105,12 @@ impl App {
         st.operation_count = 0;
         st.last_operation.clear();
         st.hint.clear();
+        st.undoable.clear();
+        st.offer.clear();
+        st.unusable = false;
+        st.carry_on = false;
         st.started = now();
-        st.background = crate::shortcuts::background(&text);
+        st.background = behind || crate::shortcuts::background(&text);
         // The next notes are about something new. The ones on screen stay until then.
         let seen = if self.visiting { self.kept.renew = true; self.kept.reference() } else { self.marks.renew = true; self.marks.reference() };
         let st = &mut self.st;
@@ -1031,13 +1127,14 @@ impl App {
             before: String::new(),
             initial_window: self.front.0 as isize,
             context,
+            shown: std::mem::take(&mut self.shown),
         };
         self.send(Command::Submit(req));
         self.refresh();
     }
 
     fn ours(&self, h: HWND) -> bool {
-        h.is_invalid() || h == self.pill.hwnd || h == self.prefs.hwnd || h == self.host || self.kin.iter().any(|k| k.side.win.hwnd == h) || self.plus.as_ref().is_some_and(|p| p.win.hwnd == h) || self.marks.owns(h) || self.note.as_ref().is_some_and(|n| n.hwnd == h)
+        h.is_invalid() || h == self.pill.hwnd || h == self.prefs.hwnd || h == self.host || self.kin.iter().any(|k| k.side.win.hwnd == h) || self.plus.as_ref().is_some_and(|p| p.win.hwnd == h) || self.marks.owns(h) || self.guide.owns(h) || self.note.as_ref().is_some_and(|n| n.hwnd == h)
     }
 
     fn capture_focus(&mut self) {
@@ -1066,27 +1163,62 @@ impl App {
             return;
         }
         self.pausing = true;
-        self.st.checkpoint = util::clip(&self.sent, 5000);
+        self.st.checkpoint = whole(&self.sent);
+        self.st.stay_behind = self.st.background;
         self.send(Command::Stop);
     }
 
+    fn forget_work(&mut self) {
+        let st = &mut self.st;
+        st.shelf.clear();
+        st.checkpoint.clear();
+        st.offer.clear();
+        (st.unusable, st.carry_on, st.stay_behind) = (false, false, false);
+    }
+    /// Goes on with the other AI, from where the chosen one stopped. It carries on once that one is ready.
+    fn use_other(&mut self) {
+        if self.st.offer.is_empty() || self.st.busy { return; }
+        self.st.model = if std::mem::take(&mut self.st.offer) == "Claude" { "claude-sonnet".into() } else { String::new() };
+        self.st.unusable = false;
+        // A change of AI starts a new chat. The paused work goes with them to it.
+        let kept = (self.st.checkpoint.clone(), self.st.shelf.clone(), self.st.focus.clone(), self.ed.string());
+        self.save_engine();
+        (self.st.checkpoint, self.st.shelf, self.st.focus) = (kept.0, kept.1, kept.2);
+        self.st.paused = true;
+        if !kept.3.is_empty() { self.ed.set(&kept.3); }
+        // They may have chosen it in Settings already, and then nothing is still to come.
+        if self.agent.is_some() && self.st.ready { return self.resume_work(); }
+        self.st.carry_on = self.agent.is_some();
+        self.refresh();
+    }
     fn resume_work(&mut self) {
         if self.st.busy || !self.st.ready || self.st.checkpoint.is_empty() {
             return;
         }
         let text = format!("Resume this interrupted task in {}. Check the current state first. Never repeat a side effect. Ask if uncertain. Goal: {}", if self.st.focus.is_empty() { "the app in front" } else { &self.st.focus }, self.st.checkpoint);
         self.st.paused = false;
+        self.st.offer.clear();
+        self.st.unusable = false;
         self.st.checkpoint.clear();
         // A draft you haven't sent stays open under the task.
         self.st.inline = !self.ed.string().trim().is_empty();
         self.give_keys_back();
+        self.resuming = true;
         self.dispatch(text, false);
+        self.resuming = false;
     }
 
     fn answer_access(&mut self, allow: bool) {
         if let Some(a) = self.st.access.take() {
             log(&format!("approval answered: allow={allow}"));
             self.send(Command::Answer { key: a.key, allow });
+            // The approval belongs to the app the task will use. The pill may
+            // still own the keyboard because the person clicked Allow on it.
+            // Return focus before the next tool call brings that app forward,
+            // so the finished task leaves the person's window usable.
+            if allow {
+                self.give_keys_back();
+            }
             self.st.status = if allow { "Continuing".into() } else { "Stopping".into() };
         }
         self.refresh();
@@ -1389,6 +1521,7 @@ impl App {
             "front" => {}
             "hello" => self.nook.speaks(d["version"].as_u64().unwrap_or(1)),
             "opened" => self.connect(),
+            "draft" | "submit" if self.st.card.is_some() => {}
             "draft" => {
                 self.st.draft = util::clip(&text, 20000);
                 self.st.draft_number = number;
@@ -1412,8 +1545,7 @@ impl App {
             "resume" => self.resume_work(),
             "discard" => {
                 self.st.paused = false;
-                self.st.shelf.clear();
-                self.st.checkpoint.clear();
+                self.forget_work();
             }
             "dropped" => self.act(Act::Discard),
             "behind" => self.act(Act::MoveBehind),
@@ -1507,6 +1639,10 @@ impl App {
     }
 
     fn save_engine(&mut self) {
+        // An offer is about the AI that was chosen when it was made.
+        self.st.offer.clear();
+        self.st.unusable = false;
+        self.st.carry_on = false;
         let switching = self.st.model.starts_with("claude-") != self.engine.starts_with("claude-");
         if self.st.model.starts_with("claude-"){self.st.fast=false;}
         self.settings.model = self.st.model.clone();
@@ -1532,6 +1668,25 @@ impl App {
                     if id==self.generation {self.agent_event(e)}
                     else if let Some(k)=self.kin.iter().position(|k|k.generation==id) {self.visit(k,|a|a.agent_event(e))}
                 }
+                AppEvent::Tried { at, typed, enter } => {
+                    let ours = at.is_some_and(|(x, y)| self.ours(unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) }));
+                    if self.guide.on && !ours { self.send(Command::Touch { inside: at.is_some_and(|(x, y)| self.guide.inside(x, y)), typed, enter }); }
+                }
+                // From a watch that was given up since.
+                AppEvent::Shown(round, _) if round != crate::watch::round() => {}
+                AppEvent::Shown(_, rows) => {
+                    self.learn = None;
+                    match self.lesson.take() {
+                        Some(text) => { self.st.learning = false; self.shown = rows; self.dispatch(text, false); }
+                        None if self.st.learning => { self.st.learning = false; self.st.answer.clear(); self.st.hint = "Stopped watching. Nothing was kept.".into(); }
+                        None => {}
+                    }
+                }
+                AppEvent::Undone(id, ok, said) => {
+                    let done = |a: &mut App| { a.st.quick = false; a.st.status.clear(); a.st.outcome = if ok { "verified" } else { "blocked" }.into(); a.st.answer = said; a.present_pill(); };
+                    if id == self.generation { done(self) } else if let Some(k) = self.kin.iter().position(|k| k.generation == id) { self.visit(k, done) }
+                }
+                AppEvent::Marks(serial, spots) if serial >= crate::guide::FIRST => if self.guide.moved(serial, &spots) { self.draw_guide() },
                 AppEvent::Marks(serial,spots) => if self.marks.moved(serial,spots) {self.show_marks()},
                 AppEvent::Snap(id) => { if id == self.voice_session && self.st.call && !self.st.muted { crate::extras::highlight(); } }
                 AppEvent::Enrolled(ok) => { self.training = false; self.st.hint = if ok { "Voice filter enabled." } else { "Could not learn your voice. Check the voice pack and microphone, then try again." }.into(); self.refresh(); }
@@ -1685,7 +1840,7 @@ impl App {
         if self.visiting { return; }
         let at_work = std::iter::once(&self.st).chain(self.kin.iter().map(|k| &k.st)).any(|st| st.working() && !st.paused && st.access.is_none());
         self.edges.show(at_work && !self.theme.high_contrast, self.work_area(), self.pill.scale());
-        self.st.draft = self.ed.string();
+        self.keep_draft();
         if self.pill_visible {
             self.draw_pill();
         }
@@ -1738,7 +1893,8 @@ impl App {
             self.called = true;
             return;
         }
-        if self.nook_attached || self.handing.is_some() {
+        // Nook has no private card, so Flick shows its own.
+        if (self.nook_attached || self.handing.is_some()) && self.st.card.is_none() {
             return;
         }
         unsafe {
@@ -1963,9 +2119,11 @@ impl App {
 
     /// The ×, and Escape. Over a call or a task it closes the typing row and nothing else.
     fn close(&mut self) {
+        if self.st.card.is_some() { return self.card_done(None); }
         if self.st.underway() && self.st.inline && self.st.access.is_none() {
             self.close_row();
         } else {
+            self.marks.clear();
             self.hide_pill();
         }
     }
@@ -2069,7 +2227,11 @@ impl App {
                 let wa = self.work_area();
                 let _ = SetWindowPos(self.prefs.hwnd, Some(HWND_TOP), (wa.left + wa.right - w) / 2, (wa.top + wa.bottom - h) / 2, w, h, SWP_SHOWWINDOW);
             }
+            // Asked for from Nook or the Start menu, it can be behind everything and not allowed to come forward by itself.
             let _ = SetForegroundWindow(self.prefs.hwnd);
+            if GetForegroundWindow() != self.prefs.hwnd && !crate::desktop::bring(self.prefs.hwnd) {
+                for band in [HWND_TOPMOST, HWND_NOTOPMOST] { let _ = SetWindowPos(self.prefs.hwnd, Some(band), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+            }
             let _ = SetFocus(Some(self.prefs.hwnd));
         }
         if fresh {
@@ -2177,7 +2339,11 @@ impl App {
         let stage = self.stage();
         let words = if self.st.setup { crate::setup::words(&stage) } else { ("Flick settings".into(), String::new()) };
         let first = if self.st.setup { Some(crate::setup::Look { stage: &stage, th: &self.theme, at: self.demo_at(), t: self.st.transition, shortcut: if self.fallback { "Open it any time from your desktop, or with Ctrl+Alt+F" } else { "Open it any time from your desktop, or with Ctrl+Alt+→" },
-            claude: self.first_run.claude, hover: self.prefs.hover, pressed: self.prefs.pressed, focus: self.prefs.focused() }) } else { None };
+            alternative: if self.st.model.starts_with("claude-") {
+                matches!(stage, crate::setup::Stage::Trouble(_)).then_some((Act::SetupCodex, "Use ChatGPT instead"))
+            } else {
+                self.first_run.claude.then_some((Act::SetupClaude, "Use Claude instead"))
+            }, hover: self.prefs.hover, pressed: self.prefs.pressed, focus: self.prefs.focused() }) } else { None };
         let paint = |p: &Painter, x: f32, y: f32, hits: &mut Vec<ui::Hit>| match &first {
             Some(l) => crate::setup::draw(p, l, x, y, hits),
             None => panel::draw(p, &look, x, y, hits),
@@ -2220,7 +2386,7 @@ impl App {
         let size = self.pill.layer.as_ref().map_or((0, 0), |l| (l.w - 2 * l.margin, l.h - 2 * l.margin));
         let v = serde_json::json!({"pill": list(&self.pill, self.pill_visible), "settings": list(&self.prefs, self.prefs_shown), "phase": self.st.phase(), "stage": if self.prefs_shown && self.st.setup { format!("{:?}", self.stage()) } else { String::new() },
             "bar": self.first_run.guide.seen, "title": self.st.pill_title(), "words": self.st.words(), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1,
-            "row": self.row_hits(), "flicks": self.kin.len() + 1, "place": self.place + 1, "notes": self.marks.hits(), "note": self.marks.open()});
+            "row": self.row_hits(), "flicks": self.kin.len() + 1, "place": self.place + 1, "notes": self.marks.hits(), "guide": self.guide.hits(), "card": self.st.card.as_ref().map(|c| c.title()), "learning": self.st.learning, "undo": self.st.undoable, "note": self.marks.open()});
         let _ = std::fs::write(util::local_dir().join("hits.json"), v.to_string());
     }
 
@@ -2271,6 +2437,7 @@ impl App {
             return None;
         }
         if self.marks.owns(hwnd) { return self.mark_window(hwnd, msg, lp); }
+        if self.guide.owns(hwnd) { return self.guide_window(hwnd, msg, lp); }
         if self.beside_pill(hwnd).is_some() { return self.side_window(hwnd, msg, lp); }
         let is_prefs = hwnd == self.prefs.hwnd;
         if !is_prefs && hwnd != self.pill.hwnd {
@@ -2653,7 +2820,7 @@ impl App {
     }
 
     fn typed(&mut self) {
-        self.st.draft = self.ed.string();
+        self.keep_draft();
         if self.st.underway() && self.st.access.is_none() {
             self.st.inline = true;
         }
@@ -2686,12 +2853,15 @@ impl App {
             Act::Resume => self.resume_work(),
             Act::Discard => {
                 self.st.paused = false;
-                self.st.shelf.clear();
-                self.st.checkpoint.clear();
+                self.forget_work();
                 self.st.outcome.clear();
                 self.st.answer.clear();
             }
             Act::Stop => self.stop(),
+            Act::UndoIt => self.take_back(),
+            Act::UseOther => self.use_other(),
+            Act::ClearNotes => { self.marks.clear(); self.show_marks(); }
+            Act::Shown => self.dispatch("That’s how I do it. Learn it.".into(), false),
             Act::TypeMessage | Act::Composer | Act::Field => self.begin_typing(),
             Act::Close => self.close(),
             Act::Fold => {
@@ -2746,6 +2916,10 @@ impl App {
             Act::SetupSkip => self.skip_microphone(),
             Act::SetupClaude => {
                 self.st.model = "claude-sonnet".into();
+                self.save_engine();
+            }
+            Act::SetupCodex => {
+                self.st.model.clear();
                 self.save_engine();
             }
             Act::Try(i) => {
@@ -2858,6 +3032,7 @@ impl App {
         if crate::claude::find().is_some() {
             items.push((197,"Model/Claude Sonnet".into(),st.model=="claude-sonnet",free));
             items.push((198,"Model/Claude Opus".into(),st.model=="claude-opus",free));
+            items.push((202,"Model/Claude Haiku · use with care".into(),st.model=="claude-haiku",free));
         }
         if !st.model.starts_with("claude-") && !st.model.is_empty() && !st.offered.iter().any(|m| m.id == st.model) {
             items.push((199, format!("Model/{}", settings::short_name(&st.model)), true, free));
@@ -2875,6 +3050,7 @@ impl App {
             100 => self.st.model.clear(),
             197 => self.st.model="claude-sonnet".into(),
             198 => self.st.model="claude-opus".into(),
+            202 => self.st.model="claude-haiku".into(),
             101..=196 => {
                 if let Some(m) = self.st.offered.get((id - 101) as usize) {
                     self.st.model = m.id.clone();
@@ -2895,7 +3071,13 @@ impl App {
                 self.settings.approved.clear();
                 self.settings.save();
             }
-            403 => { self.new_chat(); self.st.hint.clear(); self.st.private = !self.st.private; }
+            403 => {
+                self.new_chat();
+                self.st.hint.clear();
+                self.st.private = !self.st.private;
+                // Until now its changes could still be undone. After this nothing of them is left.
+                if !self.st.private { util::spawn("private", || { if let Ok(k) = crate::kit::shared(&|_| {}) { k.call(serde_json::json!({"do": "desk", "args": ["private-over"]}), |_| {}, std::sync::Arc::new(|_| serde_json::json!({"ok": false}))); } }); }
+            }
             404 => {
                 self.settings.nook_allowed = !self.settings.nook_allowed;
                 if self.settings.nook_allowed {
@@ -3130,7 +3312,12 @@ fn surface(p: &Painter, th: &Theme, m: f32, w: f32, h: f32, radius: f32) {
     }
     let edge = if th.high_contrast { 1.4 } else { 0.65 } * p.s;
     let inset = crate::gfx::rect(m + edge / 2.0, m + edge / 2.0, w - edge, h - edge);
-    p.stroke_round(inset, radius - edge / 2.0, th.stroke, edge);
+    if th.high_contrast { return p.stroke_round(inset, radius - edge / 2.0, th.stroke, edge); }
+    // A thin edge, and just inside it the light that falls on glass from above.
+    p.stroke_round_fade(inset, radius - edge / 2.0, th.stroke.alpha(0.55), th.stroke, edge);
+    let lit = crate::theme::Rgba(1.0, 1.0, 1.0, if th.dark { 0.20 } else { 0.95 });
+    let inner = crate::gfx::rect(m + edge * 1.5, m + edge * 1.5, w - edge * 3.0, h - edge * 3.0);
+    p.stroke_round_fade(inner, radius - edge * 1.5, lit, lit.alpha(if th.dark { 0.15 } else { 0.4 }), edge);
 }
 
 /// Text in the encodings Windows apps save, or None for anything else.

@@ -59,8 +59,8 @@ import AppKit
         check(area.contains(whole[0]),"even a note about the whole screen fits")
         let quiet=Agent();quiet.privateMode=true;quiet.ready=true;quiet.busy=true;quiet.question="Draw a cat";quiet.status="Checking";quiet.expectProgress(after:0.01);pump(0.1)
         check(quiet.pickedUp && quiet.paused && !quiet.busy && quiet.checkpoint.hasPrefix("Draw a cat"),"a silent task is started again by itself, and kept if that fails","\(quiet.pickedUp) \(quiet.paused)")
-        let m=Markup.shared;m.preview(zip(made,places).enumerated().map{Markup.Note(id:$0.offset+1,text:$0.element.0.1,box:$0.element.0.0,label:$0.element.1)},controller.a.signal(.dark))
-        check(m.notes.allSatisfy{let c=m.card($0),l=$0.label;return m.bounds.contains(c) && !c.intersects(l)},"every open note is on the screen and leaves its number in reach")
+        let m=Markup.shared;m.preview(zip(made,places).enumerated().map{Markup.Note(id:$0.offset+1,text:$0.element.0.1,box:$0.element.0.0,label:$0.element.1)},controller.a.signal(.dark),on:area)
+        check(m.notes.allSatisfy{let c=m.card($0),l=$0.label;return m.bounds($0.box).contains(c) && !c.intersects(l)},"every open note is on the screen and leaves its number in reach")
         check(m.notes.allSatisfy{n in let k=Markup.keys(m.card(n),several:true);return [k.clear,k.back!,k.on!].allSatisfy{m.card(n).contains($0)} && !k.on!.intersects(k.clear)},"the keys fit inside")
         check(m.notes[3].parts.name=="Folders" && m.notes[3].parts.more.hasPrefix("The number") && m.notes[1].parts.more.isEmpty,"a note has a name and an explanation")
         m.hovered=2;check(m.expanded==2,"hover previews the note")
@@ -96,7 +96,54 @@ import AppKit
         m.beginTurn(for:owner)
         m.add(CGRect(x:240,y:230,width:100,height:32),"New label",for:owner)
         check(m.notes.count==1 && m.notes.first?.text=="New label" && m.expanded==nil,"new guidance replaces the previous set")
-        m.clear()
+        check(owner.marked,"the pill offers to clear them")
+        let words=owner.answer,done=owner.outcome;controller.pill.orderFrontRegardless();pump(0.5)
+        owner.answer="I’ve numbered the form. Start with your name (1), check the excess and medical cover (2 and 3), then press Get quote (4).";owner.outcome="answer";pump(0.8);save([picture()],"8-notes-pill")
+        owner.answer="Marked on your screen.";pump(0.8);save([picture()],"8-notes-brief");owner.answer=words;owner.outcome=done
+        // On another display, and back.
+        if let far=Markup.screens.dropFirst().first?.1 {
+            m.moved([1:.at(CGRect(x:far.midX,y:far.midY,width:100,height:32))]);pump(0.3)
+            check(m.bounds(m.notes[0].box).contains(m.notes[0].label),"a window dragged to another display takes its notes along")
+        }
+        m.clear();check(!owner.marked && m.notes.isEmpty,"cleared, the pill says no more about them")
+    }
+    nonisolated(unsafe) static var cuts=0
+    /// Whether anything is drawn against the window's own edge, where it would be cut off with a straight line.
+    @MainActor static func cut()->String? {
+        guard let rep=picture(),let data=rep.bitmapData else{return "the row could not be captured"}
+        let w=rep.pixelsWide,h=rep.pixelsHigh,row=rep.bytesPerRow,n=rep.samplesPerPixel
+        func seen(_ x:Int)->Int {(0..<h).reduce(0){$0+(data[$1*row+x*n+3]>12 ? 1:0)}}
+        for x in [0,1,w-2,w-1] {let c=seen(x);if c>3 {if let to=ProcessInfo.processInfo.environment["FLICK_CUT"] {cuts+=1;try? rep.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:to+"/cut-\(cuts).png"))};return "x \(x) of \(w), \(c) high, \(controller.flock.all.count) in the row, room \(Int(controller.pill.extra))"}}
+        return nil
+    }
+    /// Pills added, closed and switched at any moment, also while the last movement is still going.
+    /// Until the row has come to rest: a Mac that is held up gets there late, but it has to get there, and stay.
+    @MainActor static func rest(_ want:CGFloat){
+        pump(1.1);let end=Date()+4
+        while Date()<end && (abs(controller.pill.extra-want)>1 || cut() != nil) {pump(0.05)}
+        pump(0.1)
+    }
+    @MainActor static func stress(_ seed:UInt64,_ rounds:Int,slow:Bool=false)->[String] {
+        var x=seed;func roll(_ n:Int)->Int {x=x &* 6364136223846793005 &+ 1442695040888963407;return Int((x>>33)%UInt64(n))}
+        let flock=controller.flock;var told=[String](),bad=[String]()
+        for i in 0..<rounds {
+            let pick=roll(10)
+            if pick<4 && !flock.full {told.append("add");controller.addFlick()}
+            else if pick<7 && flock.several {let n=roll(flock.all.count);told.append("close \(n+1)");controller.closeFlick(flock.all[n])}
+            else if pick<9 && flock.several {let n=roll(flock.all.count);told.append("open \(n+1)");controller.turn(to:flock.all[n])}
+            else {told.append("words");controller.a.question=["Hi","Rename every invoice in my Downloads folder by date and who sent it, then sort them"][roll(2)]}
+            let gap=[0.0,0.02,0.05,0.12,0.3,0.79,0.85][roll(7)];told.append("\(gap)")
+            // A Mac that is busy with something else holds the row up in the middle of a movement.
+            if slow {let held=[0.0,0.0,0.3,0.9][roll(4)];if held>0 {told.append("held \(held)");pump(0.016);Thread.sleep(forTimeInterval:held)}}
+            let end=Date()+gap
+            repeat {pump(0.016);if let c=cut() {bad.append("round \(i) moving: \(c) after \(told.suffix(8).joined(separator:" "))")}} while Date()<end
+            if i%6==5 {
+                let want=CGFloat(flock.all.count-1)*(WaitingFlick.width+Pill.gap);rest(want)
+                if abs(controller.pill.extra-want)>1 || cut() != nil {bad.append("round \(i) at rest: room \(Int(controller.pill.extra)) for \(Int(want)), \(cut() ?? "nothing cut") after \(told.suffix(16).joined(separator:" "))")}
+            }
+        }
+        while flock.several {controller.closeFlick(controller.a)}
+        rest(0);return bad
     }
     @MainActor static func main(){
         let args=CommandLine.arguments
@@ -107,6 +154,46 @@ import AppKit
         let flock=controller.flock,pill=controller.pill,first=controller.a
         first.ready=true;first.input=Pipe();controller.follow(first)
         controller.placeActivity(reset:true);pill.orderFrontRegardless();first.pillVisible=true;pump(0.6)
+        if let n=args.firstIndex(of:"stress") {
+            // Nobody has to see this, and it must not take the keyboard: on a call, a new Flick listens instead.
+            pill.alphaValue=0;pill.ignoresMouseEvents=true;first.conversation=true
+            // Against the right edge the + stands at the other end of the row.
+            for (side,x) in [("middle",NSScreen.main!.visibleFrame.midX),("right",NSScreen.main!.visibleFrame.maxX),("left",NSScreen.main!.visibleFrame.minX)] {
+                controller.flock.near=true;pill.anchor=NSPoint(x:x-Pill.window/2,y:NSScreen.main!.visibleFrame.maxY);pill.keepOnScreen();pump(0.8)
+                if let out,let png=picture()?.representation(using:.png,properties:[:]) {try? png.write(to:URL(fileURLWithPath:out+"/edge-\(dark ? "dark-":"light-")\(side).png"))}
+                print(cut()==nil ? "  ok  ":"FAIL  ","one Flick at the \(side), with its +",cut() ?? "");if cut() != nil {failures.append(side)}
+            }
+            controller.flock.near=false;pill.anchor=NSPoint(x:NSScreen.main!.visibleFrame.maxX-Pill.window,y:NSScreen.main!.visibleFrame.maxY);pill.keepOnScreen();pump(0.6)
+            var bad=failures;for s in args[(n+1)...].compactMap({UInt64($0)}) {controller.a.conversation=true;bad+=stress(s,60,slow:args.contains("slow"))}
+            // Close the previous call before it has finished folding. Check both
+            // sides of the moment the window gives the extra width back.
+            for delay in [0.0,0.016,0.02,0.05,0.12] {
+                let old=controller.a
+                old.conversation=true;controller.addFlick();pump(delay);controller.closeFlick(old)
+                let end=Date()+1.1
+                repeat {
+                    pump(0.016)
+                    if let c=cut() {bad.append("closing during a fold at \(delay): \(c)")}
+                } while Date()<end
+                rest(0)
+                if pill.extra != 0 || flock.several {bad.append("after a fold at \(delay): \(flock.all.count) in the row, room \(pill.extra)")}
+            }
+            // A new call can take a closing call's place while the first is still
+            // on its way out. Reuse the same width, and change the words too.
+            for gap in [0.016,0.05,0.12] {
+                controller.a.conversation=true;controller.addFlick();pump(0.79)
+                controller.closeFlick(flock.all[0]);pump(gap)
+                controller.a.question="Is it ready?";controller.addFlick()
+                let end=Date()+0.8
+                repeat {
+                    pump(0.016)
+                    if let c=cut() {bad.append("replacing a call at \(gap): \(c)")}
+                } while Date()<end
+                controller.closeFlick(flock.all[0]);rest(0)
+                if pill.extra != 0 || flock.several || cut() != nil {bad.append("after replacing a call at \(gap) the row did not settle")}
+            }
+            for b in bad.prefix(12) {print("FAIL ",b)};print(bad.isEmpty ? "Row holds":"\(bad.count) cut");exit(bad.isEmpty ? 0:1)
+        }
         first.inline=true;flock.near=true;pump(0.5);save([picture()],"0-type")
         first.inline=false;flock.near=false;pump(0.3)
         let slot=pill.slot
@@ -143,7 +230,7 @@ import AppKit
         print("Switching")
         // Route a down/up pair through the real compact call's hit area without moving the system pointer.
         film("5-back"){
-            let point=NSPoint(x:Pill.margin+26,y:pill.frame.height-Pill.margin-Pill.row/2)
+            let point=NSPoint(x:ActivityPanel.plus+Pill.margin+26,y:pill.frame.height-Pill.margin-Pill.row/2)
             guard let view=pill.contentView,let handle=view.hitTest(view.convert(point,from:nil)) as? PillHandle.Handle else {
                 check(false,"the side call mark is clickable");controller.turn(to:first);return
             }
@@ -189,7 +276,7 @@ import AppKit
         first.busy=false;while flock.several {controller.closeFlick(controller.a);pump(0.2)}
         pump(1)
         check(flock.all.count==1 && !controller.a.parked && !controller.a.extra,"the last one is a full Flick again")
-        check(abs(pill.extra)<1 && abs(pill.frame.width-Pill.window-ActivityPanel.plus)<1,"and the window is its old size","\(pill.extra) \(pill.frame.width)")
+        check(abs(pill.extra)<1 && abs(pill.frame.width-Pill.window-ActivityPanel.plus*2)<1,"and the window is its old size","\(pill.extra) \(pill.frame.width)")
         controller.closeFlick(controller.a);check(flock.all.count==1,"it can be hidden but not removed")
         notes()
         print(failures.isEmpty ? "Row passed":"Row FAILED: "+failures.joined(separator:", "))

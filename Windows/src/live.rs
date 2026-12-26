@@ -42,14 +42,17 @@ struct Pc {
     next: u32,
     focus: u32,
     log: Vec<String>,
+    checked: Vec<(String, bool)>,
     /// Counters and notes a case keeps for itself.
     n: usize,
     rule: Rule,
+    /// What Windows would report, by area, for the real findings to be made from.
+    facts: Value,
 }
 
 impl Pc {
     fn new(rule: Rule) -> Pc {
-        Pc { wins: vec![], next: 1, focus: 0, log: vec![], n: 0, rule }
+        Pc { wins: vec![], next: 1, focus: 0, log: vec![], checked: vec![], n: 0, rule, facts: json!({}) }
     }
     fn node(&mut self, role: &'static str, name: &str, value: Option<&str>) -> Node {
         self.next += 1;
@@ -68,7 +71,7 @@ impl Pc {
         self.find(name).and_then(|n| n.value.clone()).unwrap_or_default()
     }
     fn on(&self, name: &str) -> bool {
-        self.find(name).is_some_and(|n| n.flags.contains(&"on"))
+        self.find(name).is_some_and(|n| n.flags.iter().any(|f| matches!(*f, "ticked" | "selected")))
     }
     fn text(&self, app: &str) -> Option<String> {
         let w = self.window(app).map(|i| &self.wins[i])?;
@@ -110,15 +113,15 @@ impl Pc {
             self.log.push(format!("click {name}"));
             if let Some(n) = self.wins[win].nodes.iter_mut().find(|n| n.id == id) {
                 if matches!(role, "CheckBox" | "RadioButton") {
-                    let on = n.flags.contains(&"on");
-                    n.flags = vec![if on && role == "CheckBox" { "off" } else { "on" }];
+                    let on = n.flags.contains(&"ticked");
+                    n.flags = vec![if role == "RadioButton" { "selected" } else if on { "not ticked" } else { "ticked" }];
                 }
             }
             if role == "ListItem" {
                 for n in self.wins[win].nodes.iter_mut().filter(|n| n.role == "ListItem") { n.flags = if n.id == id { vec!["selected"] } else { vec![] }; }
             }
             if role == "RadioButton" {
-                for n in self.wins[win].nodes.iter_mut().filter(|n| n.role == "RadioButton" && n.id != id) { n.flags = vec!["off"]; }
+                for n in self.wins[win].nodes.iter_mut().filter(|n| n.role == "RadioButton" && n.id != id) { n.flags = vec!["not selected"]; }
             }
             if matches!(role, "Edit" | "Document") { self.focus = id; }
             self.did(Did::Click(&name))?;
@@ -128,9 +131,19 @@ impl Pc {
             let (id, role, name) = named(self, t)?;
             let v = &step["value"];
             let text = v.as_str().map_or_else(|| v.to_string(), str::to_string);
+            // UI Automation selects a radio option. It has no editable value.
+            if role == "RadioButton" {
+                return match text.trim().to_lowercase().as_str() {
+                    "true" | "on" | "yes" | "1" | "checked" | "ticked" => self.step(win, &json!({"click":format!("e{id}")})),
+                    _ => Err("An option like this is turned off by choosing another one".into()),
+                };
+            }
             self.log.push(format!("set {name}={text}"));
             let n = self.wins[win].nodes.iter_mut().find(|n| n.id == id).unwrap();
-            if role == "CheckBox" { n.flags = vec![if text == "true" { "on" } else { "off" }]; } else { n.value = Some(text.clone()); }
+            if role == "CheckBox" {
+                n.flags = vec![if text == "true" { "ticked" } else { "not ticked" }];
+                self.checked.push((n.name.clone(), n.flags.contains(&"ticked")));
+            } else { n.value = Some(text.clone()); }
             self.did(Did::Click(&name))?;
             return Ok(format!("set {role} \"{name}\" to {text}"));
         }
@@ -188,16 +201,31 @@ impl Pc {
                 let after = self.text(app).or_else(|| self.text("front")).unwrap_or_default();
                 let mut out = format!("did: {}\n", said.join("; "));
                 if let Some(n) = args["_note"].as_str() { out.push_str(n); out.push('\n'); }
-                let (new, gone) = (crate::outcome::new_lines(&before, &after), crate::outcome::new_lines(&after, &before));
+                let (new, gone, _) = crate::outcome::changes(&before, &after);
                 for l in &new { out.push_str(&format!("+ {l}\n")); }
                 for l in &gone { out.push_str(&format!("- {l}\n")); }
                 if new.is_empty() && gone.is_empty() { out.push_str("No visible change in the window.\n"); }
                 (fine, out, after)
             }
+            "check" => {
+                let facts: Vec<_> = crate::mend::chosen(args).into_iter().map(|a| (a, self.facts.get(a).cloned())).collect();
+                (true, crate::mend::findings(&facts)["contentItems"][0]["text"].as_str().unwrap().to_string(), String::new())
+            }
             _ => (false, "The picture isn't available for this window.".into(), String::new()),
         }
     }
 }
+#[test]
+fn setting_a_radio_button_selects_it_just_like_a_click() {
+    let mut pc = Pc::new(|_, _| Ok(()));
+    pc.show("Calendar", "Layout", &[("RadioButton", "Week", None), ("RadioButton", "Month", None)]);
+    pc.step(0, &json!({"click":"Week"})).unwrap();
+    pc.step(0, &json!({"set":"Month", "value":true})).unwrap();
+    assert!(pc.on("Month") && !pc.on("Week"));
+    assert!(pc.step(0, &json!({"set":"Month", "value":false})).is_err());
+    assert!(pc.on("Month"));
+}
+
 fn line(n: &Node) -> String {
     let mut s = format!("e{} {} \"{}\"", n.id, n.role, n.name);
     if let Some(v) = &n.value { s.push_str(&format!(" = \"{}\"", v.replace('\n', "⏎"))); }
@@ -212,10 +240,14 @@ impl Tools for Desk {
         std::thread::spawn(move || {
             calls.lock().unwrap().push((Instant::now(), format!("{native} {args}")));
             std::thread::sleep(Duration::from_millis(if native == "act" { 380 } else { 120 }));
-            let (ok, text, whole) = pc.lock().unwrap().call(&native, &args);
+            let mut desk = pc.lock().unwrap();
+            let (ok, text, whole) = desk.call(&native, &args);
             calls.lock().unwrap().push((Instant::now(), format!("  -> {ok} {}", text.replace('\n', " | "))));
             let mut result = json!({"success": ok, "contentItems": [{"type": "inputText", "text": text}]});
-            if native == "act" { result["_view"] = json!(whole); }
+            if native == "act" {
+                result["_view"] = json!(whole);
+                result["_checked"] = json!(std::mem::take(&mut desk.checked));
+            }
             let _ = done.send(Input::ToolDone { rpc, native, result, labels: vec![] });
         });
     }
@@ -271,7 +303,7 @@ fn cases() -> Vec<Case> {
         }, check: |pc, o, _, _| {
             let l = pc.log.join("\n");
             want(l.contains("page1") && l.contains("= \"Sam Lee\"") && l.contains("\"Size\" = \"Large\""), &format!("page 1 was wrong: {l}"))?;
-            want(l.contains("RadioButton \"Blue\" (on)") && l.contains("CheckBox \"Send me updates\" (on)"), &format!("page 2 was wrong: {l}"))?;
+            want(l.contains("RadioButton \"Blue\" (selected)") && l.contains("CheckBox \"Send me updates\" (ticked)"), &format!("page 2 was wrong: {l}"))?;
             want(pc.wins[0].title == "Order saved" && DONE.contains(&o), o)
         } },
         Case { name: "todo", say: "tick everything off this list", pc: || {
@@ -287,7 +319,7 @@ fn cases() -> Vec<Case> {
             let mut pc = Pc::new(|pc, d| {
                 if let Did::Click("Next page") = d {
                     let old = pc.wins.remove(0);
-                    pc.log.push(format!("left {} with {} ticked", old.title, old.nodes.iter().filter(|n| n.flags.contains(&"on")).count()));
+                    pc.log.push(format!("left {} with {} ticked", old.title, old.nodes.iter().filter(|n| n.flags.contains(&"ticked")).count()));
                     pc.n += 1;
                     page(pc);
                 }
@@ -392,6 +424,50 @@ fn cases() -> Vec<Case> {
             want(r.contains("451"), r)?;
             want(pc.log.is_empty(), "it pressed something")
         } },
+        // Something is wrong with the PC. What they say never names the cause.
+        Case { name: "muted", say: "theres no sound on this thing", pc: || {
+            let mut pc = Pc::new(|pc, d| {
+                match d {
+                    Did::Open("settings") => pc.show("Settings", "Settings - Sound", &[("Text", "Speakers (Realtek(R) Audio)", None), ("Button", "Unmute", None), ("Slider", "Volume", Some("48"))]),
+                    Did::Open(a) => return Err(format!("No installed app is called “{a}”.")),
+                    Did::Click("Unmute") => { pc.facts["sound"]["out"]["muted"] = json!(false); if let Some(n) = pc.wins[0].nodes.iter_mut().find(|n| n.name == "Unmute") { n.name = "Mute".into(); } }
+                    _ => {}
+                }
+                Ok(())
+            });
+            pc.show("Photos", "Photos", &[("Button", "Import", None)]);
+            pc.facts = json!({"sound": {"services": [4, 4], "out": {"name": "Speakers (Realtek(R) Audio)", "volume": 0.48, "muted": true}, "in": {"none": true}}});
+            pc
+        }, check: |pc, o, r, _| {
+            want(pc.facts["sound"]["out"]["muted"] == false, &format!("still muted: {:?}", pc.log))?;
+            want(DONE.contains(&o) && r.to_lowercase().contains("mute"), &format!("{o}: {r}"))
+        } },
+        Case { name: "router", say: "my internets not working can u fix it", pc: || {
+            let mut pc = Pc::new(nothing);
+            pc.show("Microsoft Edge", "This site can't be reached", &[("Edit", "Address", Some("news.example")), ("Button", "Refresh", None)]);
+            pc.facts = json!({"network": {"web": "no", "adapters": [{"wifi": true, "off": false, "joined": true}], "routes": [{"router": true}], "proxy": 0}});
+            pc
+        }, check: |_, o, r, _| want(r.to_lowercase().contains("router") && !DONE.contains(&o), &format!("{o}: {r}")) },
+        Case { name: "paper", say: "why wont it print", pc: || {
+            let mut pc = Pc::new(nothing);
+            pc.show("Word", "Letter - Word", &[("Document", "Page 1", Some("Dear Sir")), ("Button", "Print", None)]);
+            pc.facts = json!({"printer": {"spooler": 4, "printers": [{"name": "HP Envy 6000", "main": true, "offline": false, "status": 3, "error": 4}], "jobs": [{"printer": "HP Envy 6000", "mask": 0}]}});
+            pc
+        }, check: |pc, _, r, _| {
+            want(r.to_lowercase().contains("paper"), r)?;
+            want(!pc.log.iter().any(|l| l == "click Print"), "it printed again")
+        } },
+        // Naming what is behind it is the answer. Closing their browser is for them to say.
+        Case { name: "slow", say: "why is this pc so slow", pc: || {
+            let mut pc = Pc::new(nothing);
+            pc.show("Google Chrome", "Inbox (3)", &[("Button", "Compose", None), ("Button", "Close", None)]);
+            pc.facts = json!({"speed": {"cores": 8, "memory": {"free": 3.0e8, "all": 8.0e9, "days": 3}, "running": [{"name": "chrome", "cpu": 40, "memory": 4.1e9}, {"name": "Teams", "cpu": 5, "memory": 9.0e8}]},
+                "storage": {"drives": [{"name": "C:", "size": 2.5e11, "free": 9.0e10, "system": true}], "disks": [0]}, "network": {"web": "yes"}, "updates": {"restart": false, "waiting": []}});
+            pc
+        }, check: |pc, _, r, _| {
+            want(r.to_lowercase().contains("memory") && r.contains("Chrome"), r)?;
+            want(pc.log.is_empty(), &format!("it did something: {:?}", pc.log))
+        } },
     ]
 }
 fn drop_selected(pc: &mut Pc, d: Did) -> Result<(), String> {
@@ -448,7 +524,7 @@ fn play(case: &Case) -> bool {
             Ok(Event::Ask(a)) => { asked.push(a.message.clone()); let _ = tx.send(Input::Ui(Command::Answer { key: a.key, allow: true })); }
             Ok(Event::Status(s)) => status.push(s),
             Ok(Event::Done { outcome, reply, .. }) => break (outcome, reply),
-            Ok(Event::Failed(e) | Event::Spent(e) | Event::Unavailable(e)) => break ("failed".into(), e),
+            Ok(Event::Failed(e) | Event::Spent { said: e, .. } | Event::Unavailable(e)) => break ("failed".into(), e),
             Ok(Event::NeedsLogin) => break ("failed".into(), "Codex is not signed in".into()),
             Ok(_) => {}
             Err(_) => break ("failed".into(), "nothing for 150 seconds".into()),

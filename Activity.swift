@@ -7,6 +7,22 @@ final class FirstClickHost<Content:View>:NSHostingView<Content> {
     override func acceptsFirstMouse(for event:NSEvent?)->Bool {true}
 }
 
+/// The row, as wide as it can ever get and held at the window's right end. The window shows more or less of it. If the row
+/// were laid out anew whenever the window changed size, whatever still moves in it would slide along with the edge.
+final class RowHost:NSView {
+    static let full=Pill.window+ActivityPanel.plus*2+CGFloat(Flock.most-1)*(Pill.gap+WaitingFlick.width)
+    private let row:NSView
+    init(_ row:NSView){self.row=row;super.init(frame:.zero);addSubview(row)}
+    required init?(coder:NSCoder){nil}
+    override func setFrameSize(_ size:NSSize){
+        super.setFrameSize(size)
+        let place=NSRect(x:size.width-Self.full,y:0,width:Self.full,height:size.height)
+        if row.frame != place {row.frame=place}
+    }
+    override func hitTest(_ point:NSPoint)->NSView? {let hit=super.hitTest(point);return hit===self ? nil:hit}
+    override func acceptsFirstMouse(for event:NSEvent?)->Bool {true}
+}
+
 final class ActivityPanel:NSPanel {
     var takesKeys=true
     override var canBecomeKey:Bool {takesKeys}
@@ -18,7 +34,8 @@ final class ActivityPanel:NSPanel {
     }
     // The window includes transparent padding for the shadow and for growth. Clear pixels
     // pass clicks through to whatever is underneath.
-    /// Room for the + past the end of the row. It is clear until you point at Flick.
+    /// Room for the + past either end of the row, because it changes ends beside the edge of the screen. It is clear until
+    /// you point at Flick.
     static let plus:CGFloat=AddFlick.size+Pill.gap
     /// What the row takes beyond the open pill, on its left.
     private(set) var extra:CGFloat=0
@@ -32,13 +49,13 @@ final class ActivityPanel:NSPanel {
 
     var logical:NSRect {
         let height=card+Pill.margin*2
-        return NSRect(x:frame.minX,y:frame.maxY-height,width:frame.width-Self.plus,height:height)
+        return NSRect(x:frame.minX+Self.plus,y:frame.maxY-height,width:frame.width-Self.plus*2,height:height)
     }
     /// The place of a single pill, at the right end of the row.
     var slot:NSRect {let l=logical;return NSRect(x:l.maxX-Pill.window,y:l.minY,width:Pill.window,height:l.height)}
     func row(_ slot:NSRect)->NSRect {NSRect(x:slot.minX-extra,y:slot.minY,width:slot.width+extra,height:slot.height)}
     func actual(_ logical:NSRect)->NSRect {
-        NSRect(x:logical.minX,y:logical.maxY-frame.height,width:frame.width,height:frame.height)
+        NSRect(x:logical.minX-Self.plus,y:logical.maxY-frame.height,width:frame.width,height:frame.height)
     }
     func resting(_ rect:NSRect,in area:NSRect,snap:Bool)->NSRect {
         let side=Pill.margin
@@ -71,18 +88,37 @@ final class ActivityPanel:NSPanel {
     func lineUp(_ width:CGFloat){
         let want=max(0,ceil(width)-Pill.width)
         guard want != lined else{return}
-        lined=want;narrow?.cancel()
+        lined=want;narrow?.cancel();rest=nil
         if want>extra {widen(want)}
         // The room a movement was given is not the row's true size until it is over.
         if want != extra {
-            let task=DispatchWorkItem{[weak self] in self?.widen(want);self?.keepOnScreen()}
+            let task=DispatchWorkItem{[weak self] in self?.rest=want;self?.takeIn()}
             narrow=task;DispatchQueue.main.asyncAfter(deadline:.now()+0.8,execute:task)
         }
         keepOnScreen(animate:isVisible)
     }
+    private var moves=0,rest:CGFloat?
+    /// Around a movement of the row. On a busy Mac one can take much longer than it should, and a window that got smaller
+    /// meanwhile would cut off whatever is still on its way out.
+    func moving(_ motion:Animation,_ change:()->Void){
+        moves+=1
+        // Spring tails can live on after another change. Wait for the actual
+        // movement and the settling interval in lineUp, not for every tail.
+        withAnimation(motion,completionCriteria:.logicallyComplete){change()} completion:{[weak self] in self?.moves-=1;self?.takeIn()}
+    }
+    private func takeIn(){
+        guard moves<=0,let want=rest else{return}
+        guard RowReach.shared.fits(Pill.width+want,controller.flock.shown) else {
+            // A pill is still on its way out. Look again shortly.
+            narrow?.cancel()
+            let task=DispatchWorkItem{[weak self] in self?.takeIn()}
+            narrow=task;DispatchQueue.main.asyncAfter(deadline:.now()+0.05,execute:task);return
+        }
+        rest=nil;widen(want);keepOnScreen()
+    }
     /// Before a movement begins. If the window changed size during it, the row would slide along with the window's edge.
     func makeRoom(for waiting:Int){
-        lined = -1
+        lined = -1;rest=nil
         let most=CGFloat(waiting)*(Pill.gap+WaitingFlick.width)
         if most>extra {widen(most);contentView?.layoutSubtreeIfNeeded()}
     }
@@ -145,13 +181,23 @@ final class ActivityPanel:NSPanel {
         controller.syncEscape()
     }
     override func resignKey(){super.resignKey();controller.a.pillKey=false;controller.syncEscape()}
+    private final class Runner:NSPanel {override var canBecomeKey:Bool {true}}
+    private static let runner:Runner={
+        let r=Runner(contentRect:NSRect(x:0,y:0,width:1,height:1),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+        r.isOpaque=false;r.backgroundColor = .clear;r.hasShadow=false;r.alphaValue=0;r.ignoresMouseEvents=true;r.hidesOnDeactivate=false;r.animationBehavior = .none
+        r.level = .statusBar;r.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.transient,.ignoresCycle];r.isReleasedWhenClosed=false;r.setAccessibilityElement(false)
+        return r
+    }()
     /// Typing goes back to the app you were in, and the pill stays where it is.
     func giveBackKeys(){
         guard isKeyWindow else{return}
         makeFirstResponder(nil)
         takesKeys=false
-        orderOut(nil)
-        if controller.a.pillVisible {orderFrontRegardless()}
+        // Only a window that leaves the screen gives the keys back. If the pill itself does, macOS can take it for
+        // see-through once it is back, and a click on it then lands in the app behind. So this one goes in its place.
+        Self.runner.setFrameOrigin(frame.origin);Self.runner.makeKeyAndOrderFront(nil);Self.runner.orderOut(nil)
+        // What was behind must not come over it.
+        if !controller.a.pillVisible {orderOut(nil)}
         takesKeys=true
     }
     override func sendEvent(_ event:NSEvent){

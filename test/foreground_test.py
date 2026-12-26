@@ -11,6 +11,12 @@ class FocusTests(unittest.TestCase):
         dispatch(self.action,self.call,held=lambda:True)
         actions=[c.args[0]["params"]["arguments"]["steps"] for c in self.call.call_args_list if c.args[0]["params"]["name"]=="act"]
         self.assertEqual(actions,[[{"wait":50}]])
+    def test_a_page_is_read_again_until_it_says_what_is_on_it(self):
+        import foreground
+        frame='e1 Button "Back"\ne2 Button "Reload"\n';blank=frame+foreground.BLANK+' (a canvas or picture?)';page=frame+'e6 WebArea "Mail"\ne7 Button "Settings"'
+        reads=iter([frame,page]);self.assertEqual(foreground.filled(blank,lambda:next(reads)),page)
+        self.assertEqual(foreground.filled(blank,lambda:frame,patience=.2),blank)      # a drawing stays one
+        self.assertEqual(foreground.filled(page,lambda:self.fail('read twice')),page)
     def test_background_handoff(self):
         from foreground import background_target
         scope=background_target(dict(focus="Safari"),"")
@@ -245,6 +251,51 @@ class FocusTests(unittest.TestCase):
             self.assertEqual(needs_agreement(dict(steps=[dict(double_click='e77')]),seen,'',flag),'unread')
             self.assertEqual(needs_agreement(dict(steps=[dict(right_click=[4,5])]),seen,'',flag),'A click on a bare screen point')
 
+    def test_a_key_is_the_same_key_however_it_is_written(self):
+        from foreground import consequence,portion,keys
+        box='# focus: e7 TextArea "Message Ana"'
+        for key in ('return','Enter','\n','\r','⏎','tab return'):
+            self.assertEqual(consequence(dict(steps=[dict(key=key)]),{},box),'Press Return to send',key)
+            self.assertEqual(portion([dict(click='Next'),dict(key=key)],lambda s:None),1,key)
+        for key in ('cmd+return','command+enter','Cmd + Return','super_l+return'):self.assertEqual(consequence(dict(steps=[dict(key=key)]),{},''),'Press Command-Return',key)
+        for key in ('cmd+delete','command+backspace','CMD + Delete'):self.assertEqual(consequence(dict(steps=[dict(key=key)]),{},''),'Delete the selection',key)
+        self.assertEqual(consequence(dict(app='Mail',steps=[dict(key='shift+command+d')]),{},''),'Send mail')
+        for key in ('cmd+a','shift+return','space','down down','cmd++'):self.assertIsNone(consequence(dict(steps=[dict(key=key)]),{},box),key)
+        self.assertEqual(keys(dict(key=' ')),['space']);self.assertEqual(keys({}),[])
+
+    def test_more_than_they_spoke_of_is_looked_at_first(self):
+        from foreground import closing,ending
+        look=lambda label,words,role='Button':ending(dict(click='e1'),{'e1':(role,label)},words,f'e1 {role} "{label}"')
+        for label,words in (('Everything off','kitchen speaker off and the fan'),('Pause all boxes','no veg on friday'),('Email everyone','joan is coming too'),('Reset','make it a bit bigger'),('Turn off step sounds','i think i left the oven on, turn it off'),('Stop recording','stop the music')):self.assertEqual(look(label,words),label,words)
+        for label,words in (('Everything off','turn everything off'),('Show all','find my letter'),('All photos','find my letter'),('Turn off step sounds','turn off the step sounds'),('Turn off notifications','stop the notification noises, turn them off'),('Open','open my letter'),('Pause','pause it')):self.assertIsNone(look(label,words),label)
+        # A question is answered by looking, and a switch they never named may be a guess.
+        for label,words,role in (('Put me down','am i down for the quiz, its Aiko','Button'),('Mark as taken','hav i had my white capsule','Button'),('Fish tank','turn off the porch light and the telly','Switch')):self.assertEqual(look(label,words,role),label,words)
+        for label,words,role in (('Page 2','am i down for the quiz','Button'),('Show more','who is coming','Button'),('Porch light','turn off the porch light and the telly','Switch'),('Dark theme','make it dark','Switch'),('Fish tank','turn them all off','Switch'),('Add','put jam on the list','Button'),('Add to basket','can you get me the blue one','Button')):self.assertIsNone(look(label,words,role),label)
+        self.assertEqual(ending(dict(set='e1',value='false'),{'e1':('Switch','Fish tank')},'the telly off'),'Fish tank')
+        self.assertTrue(closing(look('close window','dont let him in')));self.assertIsNone(look('close window','close this window'));self.assertFalse(closing('Stop'))
+    def test_a_typed_line_end_sends_as_return_does(self):
+        from foreground import CONTROL,consequence,portion
+        def ask(view,step):return consequence(dict(steps=[step]),{m[1]:(m[2],m[3]) for m in map(CONTROL.match,view.splitlines()) if m},view,'write hello to sam but dont send it')
+        chat='# window "Chat"\n# focus: e1 TextArea "{}"\ne1 TextArea "{}"\ne2 Button "{}"'
+        for box,button in (('Type a message','Send'),('Escribe algo','Enviar'),('Ask anything','Send'),('Nachricht','Mikrofon'),('Aa','发送')):
+            view=chat.format(box,box,button)
+            for step in (dict(type='hello\n'),dict(type='hello\r\nare you there'),dict(type='hello\n',into='e1'),dict(type='hello\n',into=box),dict(key='return')):self.assertEqual(ask(view,step),'Press Return to send',(box,step))
+            for step in (dict(type='hello'),dict(set='e1',value='hello\nyou'),dict(key='shift+return')):self.assertIsNone(ask(view,step),(box,step))
+        # A line end that only starts a new line is nobody's business: a document, a letter, a form, a search.
+        for view in ('# focus: e1 TextArea "Notes"\ne1 TextArea "Notes"\ne2 Button "Share"','# focus: e1 TextArea "Post"\ne1 TextArea "Post"\ne2 Button "Publish"',
+                     '# focus: e1 TextArea "Message body"\ne3 TextField "Subject"\ne1 TextArea "Message body"\ne2 Button "Send"',
+                     '# focus: e1 TextArea "Your message"\ne3 TextField "Your name"\ne1 TextArea "Your message"\ne2 Button "Send"',
+                     '# focus: e1 TextField "Search chats"\ne1 TextField "Search chats"\ne2 Button "Send"'):self.assertIsNone(ask(view,dict(type='one\ntwo\n')),view)
+        # Nothing before it or after it goes out on the same yes.
+        self.assertEqual(portion([dict(click='e1'),dict(type='hello\n'),dict(click='e3')],lambda s:None),1)
+        self.assertEqual(portion([dict(type='hello\n'),dict(type='more\n')],lambda s:None),1)
+        # Everything selected and a list typed over it is one go. Whatever could move the keys first, or sends, still stands apart.
+        list_=dict(type='one\ntwo')
+        self.assertEqual(portion([dict(key='cmd+a'),list_,dict(key='cmd+s')],lambda s:None),2)
+        self.assertEqual(portion([dict(key='cmd+down'),dict(type='- '),list_],lambda s:None),3)
+        self.assertEqual(portion([dict(key='cmd+a'),list_],lambda s:'\n' in s.get('type','')),1)
+        for first in (dict(click='e3'),dict(key='tab'),dict(key='cmd+n'),dict(key='cmd+a tab'),dict(type='a',into='e2'),dict(key='escape'),'odd'):self.assertEqual(portion([first,list_],lambda s:None),1,first)
+
     def test_sending_requires_final_approval_even_when_requested(self):
         from foreground import consequence
         for said,label,stops in [('tell sam im late','Send',True),('start a thread about trains','Send',True),
@@ -309,7 +360,7 @@ class FocusTests(unittest.TestCase):
     def test_timeout_does_not_replay_mutation(self):
         from foreground import Desktop
         import queue
-        desktop=Desktop.__new__(Desktop)
+        desktop=Desktop.__new__(Desktop);desktop.seen={}
         desktop.child=Mock()
         desktop.sequence=0
         desktop.replies=Mock()
@@ -366,6 +417,39 @@ class PointingTests(unittest.TestCase):
         self.assertIn('e40 StaticText = "far" (off-screen)',text)
         self.assertEqual(passages('e1 StaticText = "a"\ne2 StaticText = "b"'),'e1 StaticText = "a"\ne2 StaticText = "b"')
 
+    def test_words_already_there_are_not_written_over(self):
+        from foreground import Written,keep
+        w=Written();view='# window "Notes"\n# focus: e7 TextArea "Body" = "Call Dr Lee on Monday"\ne7 TextArea "Body" = "Call Dr Lee on Monday" *focused\ne3 TextField "Title" = "x"'
+        over=lambda words,*steps,view=view:w.over(dict(steps=list(steps)),view,words)
+        ask='write a shopping list in notes'
+        self.assertEqual(over(ask,dict(set='e7',value='Milk')),'Call Dr Lee on Monday')
+        self.assertEqual(over(ask,dict(set='Body',value='Milk')),'Call Dr Lee on Monday')
+        self.assertTrue(over(ask,dict(key='cmd+a'),dict(type='Milk')))
+        self.assertIsNone(over(ask,dict(key='cmd+a')));self.assertTrue(over(ask,dict(key='delete')))
+        self.assertIsNone(over(ask,dict(key='cmd+a')));self.assertIsNone(over(ask,dict(key='cmd+c')));self.assertIsNone(over(ask,dict(type='Milk')))
+        # Adding, other fields, a request to change it, and Flick's own words are all fine.
+        self.assertIsNone(over(ask,dict(set='e7',value='Call Dr Lee on Monday⏎Milk')));self.assertIsNone(over(ask,dict(set='e3',value='y')))
+        for yes in ('make it shorter','fix the spelling','replace that with a poem','fill in this form'):self.assertIsNone(over(yes,dict(set='e7',value='Milk')))
+        w.note([dict(type='Call Dr Lee'),dict(set='e7',value='on Monday')]);self.assertIsNone(over(ask,dict(set='e7',value='Milk')))
+        hint='e7 TextArea "Message Ana" = "Message Ana" *focused\ne8 TextArea "" = "Type a message"'
+        self.assertIsNone(over('tell ana hi',dict(set='e7',value='hi'),view=hint));self.assertIsNone(over('tell ana hi',dict(set='e8',value='hi'),view=hint))
+        self.assertIn('cmd+n',keep('x'))
+
+    def test_here_and_there_are_several_things(self):
+        from foreground import pointing
+        class Desk:
+            seen={}
+            def rpc(self,method,args):return dict(text='') if method=='flick/selection' else dict(text=f'app: A\ncontrol: e{args["x"]} Button "Thing {args["x"]}"')
+        spots=[[1,2],[5,2],[9,2]];text=pointing(Desk(),dict(points=spots,focus='A',utterance='move this in here and that there'))
+        self.assertLess(text.index('Thing 1'),text.index('Thing 5'));self.assertLess(text.index('Thing 5'),text.index('Thing 9'));self.assertIn('e5',Desk.seen)
+        # One “this” is about where they began and ended, and never what the pointer passed over.
+        self.assertNotIn('Thing 5',pointing(Desk(),dict(points=spots,focus='A',utterance='what does this do')))
+    def test_a_button_in_a_strip_is_a_choice_and_not_a_switch(self):
+        from foreground import ending,one_of_a_strip
+        view='e1 Toggle "Details" on\ne2 Toggle "Parts" off\ne3 Heading "Bike"\ne4 Toggle "Mute" off\ne5 Text "x"\ne6 Toggle "Bold" off\ne7 Toggle "Italic" off'
+        self.assertEqual([one_of_a_strip(view,f'e{i}') for i in range(1,8)],[False,True,False,False,False,False,False])
+        self.assertIsNone(ending(dict(click='e2'),{'e2':('Toggle','Parts')},'which bolt does the old bike need',view))
+        self.assertEqual(ending(dict(click='e4'),{'e4':('Toggle','Mute')},'which bolt does the old bike need',view),'Mute')
     def test_pointing_names_selection_and_control(self):
         from foreground import pointing,consequence
         class Desk:

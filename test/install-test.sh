@@ -7,7 +7,7 @@ work=$(cd "$(mktemp -d)" && pwd -P)
 app="$work/Applications/Flick.app" web="$work/web"
 trap 'pkill -f "^$app/Contents/MacOS/Flick" 2>/dev/null; rm -rf "${work:?}"' EXIT
 mkdir -p "$work/home" "$web/v1" "$web/v2" "$web/v3"
-export HOME="$work/home" FLICK_HOME="$work/home/.flick" FLICK_DEST="$app" FLICK_KEEP_ACCESS=1 FLICK_LATEST="file://$web/latest.txt" FLICK_DOWNLOADS="file://$web"
+export HOME="$work/home" FLICK_HOME="$work/home/.flick" FLICK_DEST="$app" FLICK_KEEP_ACCESS=1 FLICK_TEST_ID=local.flick.install-test FLICK_LATEST="file://$web/latest.txt" FLICK_DOWNLOADS="file://$web"
 failed=0
 check() { if eval "$2"; then echo "  ok   $1"; else echo "FAIL   $1"; failed=$((failed + 1)); fi; }
 cat >"$work/stub.swift" <<'S'
@@ -49,6 +49,10 @@ row 1.1.0 v2; run
 check "an update takes its place" '[[ $code == 0 && $(here) == "Flick 1.1.0" ]] && tidy'
 check "the old one was closed and the new one opened" '! kill -0 "$first" 2>/dev/null && second=$(running) && [[ $second != "$first" ]]'
 check "the last copy is kept" '[[ $("$FLICK_HOME/previous.app/Contents/MacOS/Flick" --version) == "Flick 1.0.0" ]]'
+run --previous --no-open
+check "there is a way back to it" '[[ $code == 0 && $(here) == "Flick 1.0.0" && $("$FLICK_HOME/previous.app/Contents/MacOS/Flick" --version) == "Flick 1.1.0" ]] && tidy'
+check "with settings and memory as they were" '[[ $(cat "$HOME/Library/Application Support/Flick/memory.json") == keep ]]'
+run --no-open; check "and the install line goes forward again" '[[ $code == 0 && $(here) == "Flick 1.1.0" ]] && tidy'
 rm -f "$FLICK_HOME/installed"; mv "$app" "$app.old"; run --no-open
 check "one that was cut off halfway recovers" '[[ $code == 0 && $(here) == "Flick 1.1.0" ]] && tidy'
 # A stand-in for tccutil, which like the real one can't reset an app that is gone. Nothing on this Mac is reset.
@@ -58,4 +62,15 @@ check "removing it takes the app and what it fetched" '[[ $code == 0 && ! -e "$a
 check "and keeps settings and memory" '[[ $(cat "$HOME/Library/Application Support/Flick/memory.json") == keep ]]'
 check "its permissions go before it does" '[[ "$(cat "$work/reset" 2>/dev/null)" == "reset All local.srihari.Flick" ]]'
 run --uninstall; check "removing it twice is fine" '[[ $code == 0 ]]'
+# Somebody else's app, by the same name and in the same place.
+other() { [[ -e "$app/Contents/theirs" ]]; }
+make_app 1.0.0 v1; mkdir -p "$(dirname "$app")"; ditto "$work/make/Flick.app" "$app"; touch "$app/Contents/theirs"
+plutil -replace CFBundleIdentifier -string com.example.flick "$app/Contents/Info.plist"
+row 1.1.0 v2; run --no-open; check "another app of that name is never replaced" '[[ $code != 0 && $said == *"another app called Flick"* ]] && other && tidy'
+run --uninstall; check "and never removed" '[[ $code != 0 ]] && other'
+mkdir -p "$FLICK_HOME"; mv "$app" "$FLICK_HOME/previous.app"; run --previous --no-open
+check "and never put back as Flick" '[[ $code != 0 && ! -e "$app" && -e "$FLICK_HOME/previous.app/Contents/theirs" ]]'
+rm -rf "$FLICK_HOME/previous.app"; mkdir -p "$app/Contents"; touch "$app/Contents/theirs"
+run --uninstall; check "nor is a folder of that name that says nothing about itself" '[[ $code != 0 ]] && other'
+run --no-open; check "which an install leaves alone too" '[[ $code != 0 ]] && other'
 if ((failed)); then echo "$failed failed"; exit 1; fi; echo "All passed"

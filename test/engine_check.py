@@ -2,7 +2,7 @@
 import ctypes, json, os, re, subprocess, sys, threading, time
 cu, app, sink = sys.argv[1:]
 LOG = os.environ['FLICK_FIXTURE_LOG']
-subprocess.run(['pkill', '-x', 'FlickFixture'])
+subprocess.run(['pkill', '-f', os.path.realpath(app) + '/'])
 subprocess.run(['open', '-g', '--env', 'FLICK_FIXTURE_LOG=' + LOG, app], check=True); time.sleep(1.5)
 engine = subprocess.Popen([cu, 'mcp'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 count = failed = 0

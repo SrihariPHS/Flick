@@ -1,5 +1,6 @@
 """Bounded Freeform observation. Only app-initiated drawing requests may use this."""
 from claude_lane import CLAUDE
+import person
 import json, os, re, shutil, subprocess, tempfile, time
 
 def cu(*args):
@@ -178,7 +179,7 @@ def claude_plan(frame,text,model):
     content=[dict(type='image',source=dict(type='base64',media_type='image/png',data=data)),
              dict(type='text',text=prompt(frame,text))]
     request=dict(type='user',message=dict(role='user',content=content))
-    result=subprocess.run([*CLAUDE,'--model',model,'--tools','','--strict-mcp-config','--no-session-persistence','--input-format','stream-json','--output-format','stream-json','--verbose'],input=json.dumps(request)+'\n',text=True,capture_output=True,timeout=55,check=True)
+    result=subprocess.run([*CLAUDE,'--model',model,'--tools','','--strict-mcp-config','--no-session-persistence','--input-format','stream-json','--output-format','stream-json','--verbose'],input=person.outgoing(json.dumps(request)+'\n'),text=True,capture_output=True,timeout=55,check=True)
     for line in reversed(result.stdout.splitlines()):
         item=json.loads(line)
         if item.get('type')=='result' and not item.get('is_error'):

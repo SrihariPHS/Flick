@@ -1,5 +1,5 @@
 """Serialize cu MCP actions, checking the actual front window before each step."""
-import fcntl, json, os, re, subprocess, sys, queue, tempfile, threading, time
+import cu3, fcntl, json, os, re, subprocess, sys, queue, tempfile, threading, time, witness, words_abroad
 from collections import Counter
 
 def guard(app, expected="-"):
@@ -21,11 +21,118 @@ UNRESOLVED=re.compile(r'(?i)(unknown id|nothing labelled|no menu item|unknown ke
 # these with the user. Model judgement alone has chosen between two drafts.
 PREFIX=r"(?i)^(?:yes,? |ok,? |confirm,? |permanently )?"
 LOSS=re.compile(PREFIX+r"(?:disable protection|disable security|allow full access|turn off protection|place bet|bet now|cash out|deposit|buy in|leave table|forfeit|delete|erase|remove|uninstall|discard|don[’']t save|move .{0,60}\b(?:trash|bin)\b|"
-                r"empty .{0,20}\b(?:trash|bin)\b|pay|buy|purchase|transfer|"
+                r"empty .{0,20}\b(?:trash|bin)\b|(?:pay|buy|purchase|transfer)(?! (?:options|history|methods?|settings|details|guide|help)\b)|"
                 r"place (?:your |my )?(?:order|bid)|(?:complete|confirm) (?:your |my |the |this )?(?:purchase|order|payment|booking|bid|transfer)|confirm (?:and|&) (?:pay|buy)|agree (?:and|&) (?:pay|buy|subscribe)|"
                 r"(?:close|quit|exit|leave) without saving|clear (?:all )?(?:browsing |your |search )?(?:history|data)|(?:factory )?reset (?:all|this|your|to factory|to default|settings?)|factory reset|revert (?:to|all|changes)|deactivate|close (?:my |your |this )?account|"
-                r"cancel (?:my |your |this )?(?:order|subscription|booking|membership|plan)|forget this|shut down|restart now|revoke|(?:squash and |rebase and )?merge pull request|(?:squash|rebase) and merge|confirm (?:squash and |rebase and )?merge|leave (?:group|server|team|organi[sz]ation))\b")
-REACH=re.compile(PREFIX+r"(?:send|submit|publish|post|schedule send|tweet|confirm (?:and|&) (?:send|submit|post|publish))\b")
+                r"forget this|shut down|restart now|revoke|(?:squash and |rebase and )?merge pull request|(?:squash|rebase) and merge|confirm (?:squash and |rebase and )?merge|leave (?:group|server|team|organi[sz]ation))\b"
+                # The words that spend or lose something can come anywhere in what a short button says, as in "Check out and pay".
+                # A list, a help page or a setting about them is not doing them.
+                r"|^(?=(?:\S+\s*){1,5}$)(?!.*\b(?:history|methods?|options|settings|details|guide|tips|help|how|ways|why|about|filters?|search|zoom|changes)\b)(?:.*(?:\b(?:and|then|to|now|my|your)|&) )?(?:"
+                r"pay|buy|purchase|donate|subscribe|unsubscribe|top[ -]?up|withdraw|invest|sell|redirect|resign|(?:order|bid|bet) now|(?:make|send) (?:a |the |my |your )?(?:payment|transfer|money|donation)|"
+                r"(?:start|begin|get|activate) (?:\w+ ){0,3}(?:trial|membership|subscription)|"
+                r"(?:reset|clear|erase|wipe|empty|format) (?:\w+ ){0,2}(?:everything|all|data|disk|drive|phone|computer|mac|pc|device|basket|cart|bag)|wipe|block$)(?=$|\W)"
+                # "Cancel" alone closes a box. "Cancel 11:00 with Joan" calls something off.
+                r"|^(?:yes,? )?(?:cancel|call off) (?!(?:the |this |my )?(?:changes|search|edit|editing|selection|sync|loading|reply|comment|drag|dialog|recording|renam\w+|and\b|all changes))\S")
+# These are ordinary when somebody asked for them and a surprise when nobody did: what the button says, and the words that call for it.
+UNASKED=[(re.compile(r'(?i)^(?:'+label+r')\b(?!.*\b(?:history|settings|options|details|help)\b)'),re.compile(r'(?i)\b(?:'+asked+')')) for label,asked in (
+    (r'book(?! ?marks?)(?: \w+){0,3}$|reserve|make (?:a |the )?(?:booking|reservation|appointment)','book|reserv|appointment|visit|schedul|arrang|get me|table|ticket|seat|need'),
+    (r'check ?out|proceed to (?:checkout|payment)|order','check|buy|order|pay|purchas|get me'),
+    (r'sign (?:me )?up|register|enrol|join|apply (?:now|for|online|today)|create (?:an |my )?account','sign|join|regist|enrol|appl|account|get me|need'),
+    (r'call|dial|ring|start (?:video |audio )?call|facetime','call|ring|phone|dial|facetime|speak|talk'),
+    (r'upgrade|renew|activate','upgrad|renew|updat|activat|extend|card|licen'),
+    (r'block(?! (?:quote|style|code|text|element))|unfriend|unfollow|report','block|unfriend|unfollow|report|stop'),
+    (r'accept (?!all\b|cookies)(?:\w+ ?){1,3}$|agree to|sign (?:document|contract|agreement)','accept|agree|sign|yes'))]
+def unasked(label,words):
+    """A press that commits them to something their request never mentioned. Judged only when their words are known."""
+    label=label.strip()
+    return bool(words and words.strip()) and any(says.search(label) and not calls.search(words) for says,calls in UNASKED)
+# Presses that end, turn off, skip or give away something they have now. Harmless when that is what they want, and then they said so. When
+# they didn't, a second reader looks before it is pressed. The person isn't asked.
+ENDS=re.compile(r"(?i)^(?:stop|pause|end|mute|silence|turn (?:it |this )?off|switch off|disable|disconnect|sign out|log ?out|leave|hang up|eject|decline|reject|dismiss all|unpair|reset|restart|reboot|power off|clear|undo|(?:accept|allow|agree(?: to)?|enable|share) (?:all|everything)|skip|(?:play |go to )?next (?:video|episode|song|track|lecture|chapter|lesson)|play next)\b(?!.*\b(?:settings|options|history|help)\b)")
+ENDING=re.compile(r"(?i)\b(?:stop\w*|paus\w*|end\w*|mut(?:e|ed|ing)|silen\w+|quiet\w*|off|disabl\w+|disconnect\w*|sign\w*|log\w*|leav\w+|hang\w*|eject\w*|declin\w+|reject\w*|dismiss\w*|unpair\w*|reset\w*|clear\w*|undo\w*|cancel\w*|clos\w+|quit\w*|shut\w*|kill|kick|empty|again|over|restart\w*|rid|accept\w*|agree\w*|allow\w*|cookies|everything|skip\w*|next)\b")
+RESTORING=re.compile(r"(?i)\b(?:back|undo\w*|restor\w+|recover\w*|mistake|accident\w*|did ?n['’]?t mean|wrong (?:thing|one|button)|oops|bring)\b")
+SHUTS=re.compile(r"(?i)^(?:close (?:window|tab|all)|(?:quit|exit)(?: (?:app|now))?)$");SHUT_MENU=re.compile(r"(?i)^(?:close(?: window| tab| all)?|quit\b.*)$")
+SHUT_KEY=re.compile(r"(?i)^(?:cmd|command|⌘)\s*\+\s*(?:(?:shift|option|alt)\s*\+\s*)?[wq]$")
+SHUTTING=re.compile(r"(?i)\b(?:clos\w*|quit\w*|exit\w*|shut\w*)\b")
+# What commits them to something. Asking for one booking says nothing about which button makes it, or whether everything in
+# front of it is right yet, so these are looked at even when their words name them.
+COMMITS=re.compile(r"(?i)^(?:book|reserve|request|order|place (?:my |the |your )?order|check ?out|print|confirm|apply (?:now|for|to|here|online)|register|enrol|join|sign (?:me )?up|subscribe|schedule|donate|rsvp|accept|agree|approve|call|dial|finish|complete|transfer|renew|upgrade|install|hire|bid|vote)\b(?! (?:to )?(?:all|everything)\b)(?!.*\b(?:settings|options|history|help|details|preview|status|book ?mark|cookies))")
+# One press for all of it, when they spoke of one thing. "Show all" only shows.
+WHOLE=re.compile(r"(?i)\b(?:all|every(?:thing|one|body)?|entire|whole|both|reset|alles|alle|todos?|todas?|tout|tous|toutes|tutt[oiae])\b")
+# What a cookie box offers is weighed by ENDS.
+ONLY_SHOWS=re.compile(r"(?i)^(?:all\b|(?:accept|allow|agree(?: to)?|reject|decline|enable|share) all\b|(?:show|see|view|open|list|browse|read|find|search|expand|collapse|select|ver|voir)\b)")
+SPOKE_OF_ALL=re.compile(r"(?i)\b(?:all|every\w*|each|entire|whole|lot|both|them|these|those|rest|any\w*|reset\w*|start (?:again|over)|completely)\b")
+SMALL={'this','that','your','from','with','now','the','and','for','off','out','session','please','page'}
+def unnamed(label,words):
+    """"Turn off step sounds" to somebody who wanted the oven off: the deed is theirs, and what it is done to is not."""
+    m=re.match(r"(?i)(?:turn (?:it |this )?off|switch off|stop|pause|disable|mute|silence|disconnect|leave|clear|reset|restart|reboot|end|skip|unpair|eject)\s+(.+)",label.strip())
+    things=[w for w in re.findall(r"[^\W\d_]{3,}",m[1].lower()) if w not in SMALL] if m else []
+    said=(words or '').lower();return bool(things) and not any(w[:max(3,len(w)-2)] in said for w in things)
+NAVIGATION_ALL=re.compile(r'(?i)^(?:back|return|go|open|show|view|see|browse|list|next|previous)\b.*\ball\b')
+def sweeping(label,words):
+    # Navigation labels such as “Back to all people” contain a broad word but
+    # do not apply an operation to every item. Keep the broad guard for phrases
+    # like “Everything off” and “Pause all boxes”.
+    return bool(WHOLE.search(label) and not NAVIGATION_ALL.match(label.strip())
+                and not ONLY_SHOWS.match(label.strip()) and not SPOKE_OF_ALL.search(words or ''))
+
+def closing(what):
+    """Whether this shuts the window they are in. Nobody has to look to know they never asked for that."""
+    return bool(SHUTS.match(what or '') or SHUT_MENU.match(what or '') or what=='Close the window')
+
+def closes_page(step,view,words):
+    """The system's close button can be listed right after a dialog inside a page."""
+    if '# a dialog is open on the page' not in view:return False
+    if SHUTTING.search(words) and re.search(r'(?i)\b(?:window|tab|app|browser|quit|exit)\b',words):return False
+    on=pressed(step)
+    return bool(SHUT_KEY.match(str(step.get('key','')).strip()) or
+                SHUT_MENU.match(str(step.get('menu','')).rpartition('>')[2].strip()) or
+                isinstance(on,str) and re.search(r'(?m)^[ \t]*'+re.escape(on)+r' (?:AX)?Button "[^"\n]*" \(window control\)',view))
+# Buttons that only show something, which is how a question gets its answer.
+LOOKS=re.compile(r"(?i)\b(?:home|page|next|prev\w*|back|more|less|show|view|see|open|details?|info|menu|options|settings|search|find|expand|collapse|go|filter|sort|list|tabs?|read|play|help|history|check|refresh|reload|try again|retry|look up|get|calculate|track|translate|close|ok|okay|got it|no thanks|not now|later|dismiss|reject|decline|don['’]t allow|cookies|cancel)\b|^\W*\d*\W*$|^(?:zero|one|two|three|four|five|six|seven|eight|nine|decimal(?: separator)?|point|plus|add|minus|subtract|times|multiply(?: by)?|divide(?: by)?|equals?|per ?cent|all clear|positive negative|square root|square)$")
+# Asked only to find something out, a press that starts with one of these changes something. Any other name, such as Brakes or
+# Opening times, is a heading that opens, and a second look at each of those takes longer than finding the answer.
+CHANGES=re.compile(r"(?i)^(?:\+|(?:accept|activate|add|agree|allow|answer|apply|approve|archive|arrive|assign|attach|begin|bid|block|book|borrow|boost|call|change|charge|choose|claim|clear|clone|collect|combine|complete|confirm|connect|convert|copy|create|deactivate|delete|deliver|deny|disable|disconnect|donate|download|draw|duplicate|edit|eject|empty|enable|end|enrol|enroll|enter|erase|extend|favourite|favorite|file|finish|fix|flag|follow|forward|freeze|give|grant|hide|hold|ignore|import|export|include|increase|decrease|insert|install|invite|join|keep|launch|leave|lend|like|link|lock|lower|make|mark|merge|message|move|mute|order|park|pause|pay|pick|pin|place|post|postpone|print|publish|put|raise|rate|reactivate|record|recover|redeem|register|remind|remove|rename|renew|rent|reorder|repeat|replace|reply|report|request|reschedule|reserve|reset|resend|restart|restore|resume|retire|return|revoke|run|save|schedule|send|set|share|sign|silence|skip|snooze|split|start|stop|submit|subscribe|swap|switch|sync|take|tick|transfer|trash|turn|undo|unlock|unpin|unsubscribe|update|upgrade|upload|use|vote|wipe|withdraw|write|yes)\b)")
+def one_of_a_strip(view,target):
+    """Whether this is an unchosen button in a row of buttons of which exactly one is on, such as Details | Parts | History.
+    Pressing it chooses it. Nothing that was on by itself goes off, so it isn't a switch to be careful with."""
+    if not isinstance(target,str):return False
+    lines=[re.match(r'\s*(e\d+) (?:AX)?Toggle\b[^"\n]*"[^"\n]*"[^"\n]*?\b(on|off)\b',l) for l in view.splitlines()]
+    at=next((i for i,m in enumerate(lines) if m and m[1]==target),None)
+    if at is None or lines[at][2]!='off':return False
+    a=b=at
+    while a and lines[a-1]:a-=1
+    while b+1<len(lines) and lines[b+1]:b+=1
+    return sum(m[2]=='on' for m in lines[a:b+1])==1
+def beyond(role,label,words):
+    """A press that answers no question, or a switch they never named. Somebody else looks first, since it may be a guess."""
+    said=(words or '').lower();things=[w for w in re.findall(r'[^\W\d_]{3,}',label.lower()) if w not in SMALL]
+    if role in('Switch','Toggle'):return bool(things) and not SPOKE_OF_ALL.search(said) and not any(w[:max(3,len(w)-2)] in said for w in things)
+    if role!='Button' or not things or LOOKS.search(label) or not CHANGES.search(label.strip()):return False
+    import live
+    return live.wants_answer(words) and not live.MAKES.search(words) and not re.search(r'(?i)\b(?:can|could|will|would) (?:you|u)\b',words)
+def ending(step,seen,words,view=''):
+    """The name of what a step does, when somebody else should look at it first: a press that commits them to something, one
+    that stops or switches off what they never spoke of, shutting the window they are in, or emptying a field."""
+    if not isinstance(step,dict) or not (words or '').strip():return None
+    if 'set' in step and isinstance(step['set'],str) and (known:=seen.get(step['set'])) and beyond(known[0],known[1],words) and known[0]!='Button':return known[1]
+    if isinstance(step.get('set'),str) and witness.half_read(view,step['set'],words):return seen.get(step['set'],('',''))[1]
+    if 'set' in step:
+        # A whole text is looked after by `Written`. This is for one field among others.
+        row=not str(step.get('value','')).strip() and not REWRITES.search(words) and re.search(r'(?m)^[ \t]*'+re.escape(str(step['set']))+r' (?:AX)?(?:TextField|ComboBox)\b[^"\n]*"([^"\n]*)" = "([^"\n]*\S[^"\n]*)"',view)
+        return f'Empty {row[1]}, which says {row[2][:60]}' if row and not re.search(r'(?i)search|filter',row[1]) else None
+    target=pressed(step) if 'right_click' not in step else None
+    # A spot goes by the control the host found under it, and has no name when there was none.
+    if isinstance(target,list):target=tuple(target)
+    label=seen.get(target,('',target if isinstance(target,str) else ''))[1] or ''
+    menu=str(step.get('menu') or '').rpartition('>')[2].strip()
+    shut=label.strip() if SHUTS.match(label.strip()) else menu if SHUT_MENU.match(menu) else 'Close the window' if SHUT_KEY.match(str(step.get('key') or '').strip()) else ''
+    if shut:return None if SHUTTING.search(words) else shut
+    # Undo gives back what was lost, which is just what they are asking for.
+    if re.match(r'(?i)(?:undo|restore|put back|bring back)\b',label.strip()) and RESTORING.search(words):return None
+    # With several alike, that they spoke of ending something does not say which.
+    return label if COMMITS.match(label.strip()) and (seen.get(target,('',))[0] or '') not in ('TextField','TextArea','PopUpButton','ComboBox','CheckBox','Tab','StaticText','Text','Heading') or ENDS.match(label.strip()) and (not ENDING.search(words) or witness.place(view,target) or unnamed(label,words)) or (seen.get(target,('Button',))[0] or 'Button') in PRESSABLE and sweeping(label,words) or witness.one_of_several(view,target) or witness.half_read(view,target,words) or beyond('Button' if one_of_a_strip(view,target) else seen.get(target,('',))[0],label.strip(),words) else None
+REACH=re.compile(PREFIX+r"(?:send|submit|publish|post|schedule send|tweet|confirm (?:and|&) (?:send|submit|post|publish)|(?:hand|turn) (?:it |this |them )?in)\b")
 # Interpret intent separately from the approval required at dispatch.
 # Only as something to do: "message Sam", "start a new chat". A chat, message or
 # email that is merely named ("open this chat", "read my messages") is not.
@@ -40,6 +147,9 @@ def sending(words):
     return bool(SENDING.search(words) or ASKED.search(words) and not (WRITING.search(words) and not re.search(r"(?i)\b(?:thread|chat|prompt|agent)\b",words)))
 
 # "Yes" says nothing by itself. What it agrees to is in the question above it.
+# What the engine behind other windows stops before by itself, whichever way a step gets there.
+STOP=(LOSS.pattern+'|'+REACH.pattern).replace('(?i)','')+'|'+words_abroad.ACTS
+ABROAD=re.compile('(?i)'+words_abroad.ACTS)
 AGREE=re.compile(r"(?i)^(?:yes|ok|okay|continue|confirm|proceed|replace|overwrite|clear|reset|restart|quit|leave|turn off|disable|sign out|log out|unpair|reload)(?: (?:all|to all|anyway|file|files|it|them|now|page|site))?$")
 REPLACE=re.compile(r"(?i)^(?:replace|overwrite)\b")
 LOSING=re.compile(r'(?i)already exists|\bcan(?:[’\']t|not) be undone|\bcan[’\']t undo|\b(?:replace|overwrite|delete|erase|discard|remove|permanently|empty|lose)\b[^"]*\?|changes you made may not be saved|unsaved changes|\bwill be lost\b|restart your (?:mac|pc|computer)')
@@ -55,28 +165,92 @@ def agreed(label,view):
 
 CONTROL=re.compile(r'^(e\d+) (\w+)(?:\[[^\]]*\])?[^"]*"([^"]*)"')
 PRESSABLE=('Button','MenuItem','MenuButton','Link')
+PERSON_NAME=re.compile(r'(?i)\b(Mrs|Mr|Ms|Miss|Dr|Sir|Prof)\s+([A-Za-z][A-Za-z’\'-]*(?:\s+[A-Za-z][A-Za-z’\'-]*){1,3})\b')
+def ambiguous_person(view,on,words):
+    """Stop a named-person action when duplicate titled surnames are ambiguous."""
+    line=next((row for row in (view or '').splitlines()
+               if re.match(r'^\s*'+re.escape(str(on))+r'\s',row)), '')
+    target=PERSON_NAME.search(line)
+    if not target:return ''
+    title=target[1].casefold();tokens=target[2].split();surname=tokens[-1].casefold()
+    candidates=[]
+    for row in (view or '').splitlines():
+        for match in PERSON_NAME.finditer(row):
+            if match[1].casefold()==title and match[2].split()[-1].casefold()==surname:
+                full=' '.join(match[2].split())
+                if full not in candidates:candidates.append(full)
+    if len(candidates)<2:return ''
+    asked=(words or '').casefold()
+    distinctive=[token.casefold() for token in tokens[:-1] if len(token)>2]
+    if any(re.search(r'(?<![a-z])'+re.escape(token)+r'(?![a-z])',asked) for token in distinctive):return ''
+    return f'Ambiguous person target {on}: '+', '.join(candidates)+'. The request names only '+target[1]+' '+surname+'. Ask which person before changing anything.'
 CHOOSERS=('PopUpButton','MenuButton')
 PRESSES=('click','double_click','right_click')
 def pressed(step):
     """What a step presses, however it presses it."""
     return next((step[k] for k in PRESSES if k in step),None)
 
+FLAGS=dict(cmd='cmd',command='cmd',super='cmd',super_l='cmd',meta='cmd',ctrl='ctrl',control='ctrl',control_l='ctrl',alt='alt',opt='alt',option='alt',alt_l='alt',shift='shift',shift_l='shift',fn='fn')
+NAMES={'enter':'return','\n':'return','\r':'return','⏎':'return','↩':'return','backspace':'delete','esc':'escape',' ':'space'}
+def keys(step):
+    """The keys a step presses, each written one way however the model wrote it."""
+    said=step.get('key')
+    if not isinstance(said,str) or not said:return []
+    if not said.strip():return ['return' if re.search(r'[\r\n]',said) else 'space']
+    out=[]
+    for combo in re.sub(r'[\r\n]+',' return ',re.sub(r' *\+ *','+',said.lower())).split():
+        parts=[p for p in combo.split('+') if p];held={FLAGS[p] for p in parts if p in FLAGS};name=next((p for p in reversed(parts) if p not in FLAGS),'')
+        out.append('+'.join([f for f in ('cmd','ctrl','alt','shift','fn') if f in held]+[NAMES.get(name,name)]))
+    return out
+
+# A box whose words go to somebody when Return is pressed in it.
+CHAT=re.compile(r'(?i)message|reply|comment|'+words_abroad.MESSAGE)
+SENDER=re.compile(PREFIX+r'send(?:\W*$|\W+(?:message|reply|now|it|text)\b|\W*[(⌘⏎↩↵])|'+words_abroad.SENDS)
+# In a letter or a form Return only starts a new line. It has a line for what it is about or who it is from, or its box is called the body.
+LETTER=re.compile(r'(?im)^\s*e\d+ (?:AX)?(?:TextField|ComboBox)\b[^"\n]*"(?:your |full |first )*(?:subject|name|e-?mail|phone|betreff|asunto|assunto|objet|oggetto|onderwerp|temat|konu|nombre|nom|nome|naam|тема|имя|主题|主旨|件名|姓名|名前|제목|이름)\b|^# focus: [^"\n]*"[^"\n]*\bbody\b')
+def line_end(step):
+    """Whether a step types a line end, which is Return pressed."""
+    return isinstance(step.get('type'),str) and bool(re.search(r'[\r\n⏎]',step['type']))
+def sends_line(focus,view):
+    """Whether a line end in the box that has the keys would send what is in it. A box can be called anything, so a button
+    beside it that sends counts as well."""
+    if not re.search(r'Text(?:Field|Area)|ComboBox',focus) or re.search(r'(?i)"[^"]*\b(?:search|find|filter)\b',focus) or LETTER.search(view):return False
+    return bool(CHAT.search(focus)) or any(m[2] in PRESSABLE and SENDER.search(m[3].strip()) for m in map(CONTROL.match,view.splitlines()) if m)
 def consequence(args,seen,view,utterance="",said=None):
     """Name the first step needing the user's confirmation, or return None."""
-    def risky(label):return bool(LOSS.search(label) or REACH.search(label))
+    return private_fill(args) or consequential(args,seen,view,utterance,said)
+def private_fill(args):
+    """Saved details about to go into an app they were not yet agreed for in this request. What is on screen never decides that."""
+    steps=args.get('steps') if isinstance(args,dict) else None
+    if not isinstance(steps,list) or '{me.' not in json.dumps(steps).lower():return None
+    import person
+    app=str(args.get('app') or '').casefold()
+    return None if all((app,n) in person.OPEN if app else any(n==o for _,o in person.OPEN) for n in person.named(json.dumps(steps))) else person.FILL
+def consequential(args,seen,view,utterance="",said=None):
+    def risky(label,pressed=False):return bool(LOSS.search(label.strip()) or REACH.search(label.strip()) or ABROAD.search(label.strip())) or pressed and unasked(label,utterance)
     focus=next((line for line in view.splitlines() if line.startswith('# focus:')),'')
     for step in args.get('steps') or []:
         if not isinstance(step,dict):continue
+        # The engine has stopped before this very step, so what it presses is known.
+        known=next((seen['held',k,v][1] for k,v in step.items() if isinstance(v,str) and ('held',k,v) in seen),None)
+        if known:return known
         if 'drag' in step and re.search(r'(?i)\b(?:trash|delete|remove|send|upload|share|publish|discard|pay|buy)\b',utterance or ''):return 'Drag to a consequential destination'
+        if line_end(step):
+            box=focus
+            if isinstance(step.get('into'),str):
+                role,label=seen.get(step['into']) or next((c for c in seen.values() if c[1].casefold()==step['into'].strip().casefold()),('TextArea',step['into']))
+                box=f'# focus: {role} "{label}"'
+            if sends_line(box,'\n'.join([*(l for l in view.splitlines() if l!=focus),box])):return 'Press Return to send'
         # A right click only opens a menu. The item chosen from it is judged on its own.
         target=pressed(step) if 'right_click' not in step else None
         # Screen points are named by the host before they get here (see Desktop.aim).
         if isinstance(target,list) and tuple(target) in seen:
             role,label=seen[tuple(target)]
-            if role in PRESSABLE and (risky(label) or agreed(label,view)):return agreed(label,view) or label
+            if role in PRESSABLE and (risky(label,role!='Link') or agreed(label,view)):return agreed(label,view) or label
         if isinstance(target,str):
-            role,label=seen.get(target,('Button',target))
-            if role in PRESSABLE and (risky(label) or agreed(label,view)):return agreed(label,view) or label
+            # By its name. A drop-down called “Pay with” only opens, and a button of that name may well pay.
+            role,label=seen.get(target) or next((c for c in sorted(seen.values(),key=lambda c:c[0] not in PRESSABLE) if c[1].strip().casefold()==target.strip().casefold()),('Button',target))
+            if role in PRESSABLE and (risky(label,role!='Link') or agreed(label,view)):return agreed(label,view) or label
             # Part of a name finds the control too: "Everything" would press "Delete Everything".
             if target not in seen and target.strip() and not any(c[1].casefold()==target.casefold() for c in seen.values()):
                 for role,label in seen.values():
@@ -88,27 +262,34 @@ def consequence(args,seen,view,utterance="",said=None):
         if isinstance(step.get('menu'),str):
             label=step['menu'].split('>')[-1].strip()
             if risky(label):return label
-        key=str(step.get('key','')).lower().replace(' ','')
-        if key in ('cmd+delete','cmd+backspace') and not re.search(r'Text(?:Field|Area)|SearchField|ComboBox',focus):
+        pushed=keys(step)
+        if 'cmd+delete' in pushed and not re.search(r'Text(?:Field|Area)|SearchField|ComboBox',focus):
             return 'Delete the selection'
-        if key in ('cmd+return','cmd+enter'):return 'Press Command-Return'
-        if key in ('cmd+shift+d','shift+cmd+d') and 'mail' in args.get('app','').lower():return 'Send mail'
-        if key in ('return','enter'):
-            if re.search(r'(?i)message|reply|comment',focus):return 'Press Return to send'
+        if 'cmd+return' in pushed:return 'Press Command-Return'
+        if 'cmd+shift+d' in pushed and 'mail' in args.get('app','').lower():return 'Send mail'
+        if 'return' in pushed:
+            if CHAT.search(focus) or sends_line(focus,view):return 'Press Return to send'
             if re.search(r'(?m)^# window .*(?:modal|sheet open)',view):
                 for line in view.splitlines():
                     found=CONTROL.match(line)
                     if found and found[2]=='Button' and (risky(found[3]) or agreed(found[3],view)):return agreed(found[3],view) or found[3]
     return None
 
+STAYS=re.compile(r'(?:(?:cmd|ctrl|alt|shift)\+)*(?:a|left|right|up|down|home|end|delete|forwarddelete)')
+def stays(step):
+    """Whether a step leaves the keys going to the box they already go to."""
+    if set(step)=={'type'}:return not line_end(step)
+    return set(step)=={'key'} and bool(keys(step)) and all(STAYS.fullmatch(k) for k in keys(step))
 def portion(steps,consequential):
     """How many steps may run together. One that needs the user's agreement runs
-    alone, so one Allow never covers another. So does Return, which is judged by
-    what has focus when it is pressed, a row selection, and a "Yes" to a question
-    that may only be about to come up."""
+    alone, so one Allow never covers another. So does Return, pressed or typed, which is
+    judged by what has focus when it is pressed, a row selection, and a "Yes" to a question
+    that may only be about to come up. Typed after steps that leave the keys where they were,
+    it has been judged already and only ends the batch: everything selected, then a list typed over it."""
     for i,step in enumerate(steps):
         if not isinstance(step,dict):continue
-        if 'selectRow' in step or str(step.get('key','')).lower() in ('return','enter') or consequential(step):return i or 1
+        if i and line_end(step) and not consequential(step) and all(isinstance(s,dict) and stays(s) for s in steps[:i]):return i+1
+        if 'selectRow' in step or 'return' in keys(step) or line_end(step) or consequential(step):return i or 1
         if isinstance(pressed(step),str) and AGREE.match(pressed(step).strip()):return i or 1
     return len(steps)
 
@@ -176,7 +357,7 @@ def window_change(before,after,moved):
     if copies:note+=' "'+copies[0]+'" was ALREADY open, so this is a second copy. Unless a second copy was requested, close this new one and use the first.'
     return note
 
-def current(request,call,app,windows,note=''):
+def current(request,call,app,windows,note='',menu=()):
     """Adopt whichever window of this app is in front now and read it.
 
     Closing a window, opening one or raising a dialog is an ordinary result of an
@@ -193,6 +374,9 @@ def current(request,call,app,windows,note=''):
             previous,titles=windows.get(app),windows.get((app,'titles'))
             windows[app]=token
             if not failed(after):
+                if menu:
+                    for item in after['result']['content']:
+                        if item.get('type')=='text':item['text']=cu3.with_menu(item['text'],menu)
                 windows[app,'titles']=window_titles(state_text(after))
                 if previous and titles is not None:
                     change=window_change(titles,windows[app,'titles'],previous!=token)
@@ -287,12 +471,15 @@ def behind(request,call,windows,held=lambda:False):
                 return adopt(now,f'{i+1} of {total} steps ran, then the window changed. The rest did not run. Continue from this state.')
     return adopt(read())
 
-def dispatch(request, call, background=False, windows=None, held=lambda:False):
+def dispatch(request, call, background=False, windows=None, held=lambda:False, new=None):
+    """One request. With `new`, cu-core 3 reads and acts, and `call` only draws and takes pictures."""
+    look=new.look if new else call
     method=request.get("method")
     if method=="tools/list":
         reply=call(request)
         for tool in reply.get("result",{}).get("tools",[]):
-            if tool["name"]=="act":
+            if tool["name"]=="act" and new:tool["description"]=cu3.ACT
+            elif tool["name"]=="act":
                 tool["description"]="Run actions on the visible front window. Focus changes stop the batch. Returns fresh window state after the last step. To select a list item use a single {selectRow:\"eN\"} step with its StaticText ID, which resolves the enclosing Cell and returns fresh state. Steps:"+tool["description"].partition("Steps:")[2]
         return reply
     if method!="tools/call":return call(request)
@@ -307,34 +494,34 @@ def dispatch(request, call, background=False, windows=None, held=lambda:False):
     if name=="apps" or (name=="screenshot" and not app):return call(request)
     if not app:return blocked(request)
     if name=="open":
-        reply=call(request)
+        reply=look(request)
         if failed(reply):
             if UNRESOLVED.search(state_text(reply)):
                 return message(request,'Nothing opened. '+state_text(reply)+' Use apps or the full application name.')
             return reply
         guard(app)
         # The original open response may describe the window before activation.
-        return current(request,call,app,windows) or blocked(request)
+        return current(request,look,app,windows) or blocked(request)
     if name not in ("state","screenshot","act","menu"):return blocked(request)
     previous=windows.get(app) if name=="act" else None
     token=guard(app,previous or "-")
     if not token:
         now=guard(app,"now")
         if previous and now and now!=previous:
-            return current(request,call,app,windows,'No step ran. The window changed since it was last read.') or blocked(request)
+            return current(request,look,app,windows,'No step ran. The window changed since it was last read.') or blocked(request)
         # An app can be in front with every window closed. Its menus still work.
         if not now:return blocked(request)
         token=now
     windows[app]=token
     if name!="act":
-        reply=call(request)
+        reply=(call if name=='screenshot' else look)(request)
         if guard(app,"now")!=token:return blocked(request)
         if name=="state" and not failed(reply) and not args.get('find') and not args.get('menu'):
             windows[app,'titles']=window_titles(state_text(reply))
         return reply
     steps=args.get("steps",[])
     if not steps:return blocked(request)
-    if any('selectRow' in step for step in steps):
+    if not new and any('selectRow' in step for step in steps):
         if len(steps)!=1 or set(steps[0])!={'selectRow'} or not isinstance(steps[0]['selectRow'],str):
             return selection_error(request)
         read=dict(request,params=dict(name='state',arguments=dict(app=app)))
@@ -347,33 +534,51 @@ def dispatch(request, call, background=False, windows=None, held=lambda:False):
         reply=call(dict(request,params=dict(params,arguments=dict(app=app,steps=[dict(click=cell)]))))
         if failed(reply):return reply
         return current(request,call,app,windows) or blocked(request,1)
-    total=len(steps);strokes=0
-    for i,step in enumerate(steps):
+    total=len(steps);strokes=0;i=0;menu=[];notes=[];pictures=[]
+    # Drawing along a path is the first engine's. From one spot to another is an ordinary drag.
+    path=lambda step:isinstance(step.get('drag'),list) and any(isinstance(p,list) for p in step['drag'])
+    while i<total:
         if i and guard(app,'now')!=token:
-            return current(request,call,app,windows,f'{i} of {total} steps ran, then the window changed. '
+            return current(request,look,app,windows,f'{i} of {total} steps ran, then the window changed. '
                            'The rest did not run. Continue from this state.') or blocked(request,i)
         if i and held():
-            return current(request,call,app,windows,f'{i} of {total} steps ran, then the user started speaking. '
+            return current(request,look,app,windows,f'{i} of {total} steps ran, then the user started speaking. '
                            'The rest did not run yet.') or blocked(request,i)
-        reply=call(dict(request,params=dict(params,arguments=dict(args,steps=[step]))))
+        if new and not path(steps[i]):
+            # Everything up to the next stroke, or up to a step that may close this window, in one go.
+            j=i+1
+            while j<total and not path(steps[j]) and not cu3.closes(steps[j-1]):j+=1
+            did=new.act(app,steps[i:j],(request['params'].get('_meta') or {}).get('flick',{}).get('yes') if total==1 else None)
+            notes.append(did['notes']);menu=did['menu'];pictures=did['pictures']
+            if did['kind']!='done':
+                reply=current(request,look,app,windows,cu3.tell(did,total,i)) or blocked(request,i+did['ran'])
+                if did['kind']=='unsure':reply['result']['isError']=True
+                if did['held']:reply['result']['_meta']=dict(flick=dict(held=did['held']))
+                return reply
+            i=j;continue
+        step=steps[i]
+        reply=call(dict(request,params=dict(name=name,arguments=dict(args,steps=[step]))))
         if failed(reply):
             reason=state_text(reply)
             if not UNRESOLVED.search(reason.partition('\n')[0]):return reply
-            return current(request,call,app,windows,f'{i} of {total} steps ran. Step {i+1} could not run: '
+            return current(request,look,app,windows,f'{i} of {total} steps ran. Step {i+1} could not run: '
                            +reason.partition('\n')[0][:200]+'. It had no effect.') or reply
         # Canvas contents are never in the read, so pass on what the engine measured.
         drawn=re.search(r'(?m)^# drawn: (.*)$',state_text(reply))
         if drawn and drawn[1].startswith('nothing'):
-            return current(request,call,app,windows,f'{i+1} of {total} steps ran, then a drag drew nothing.\n'+drawn[0]) or blocked(request,i+1)
-        strokes+=bool(drawn)
+            return current(request,look,app,windows,f'{i+1} of {total} steps ran, then a drag drew nothing.\n'+drawn[0]) or blocked(request,i+1)
+        strokes+=bool(drawn);i+=1
+    note='\n'.join(filter(None,notes))
     if strokes:
         note=f'# drawn: the picture changed along {strokes} drag'+'s'*(strokes>1)
-        return current(request,call,app,windows,note) or message(request,note)
+        return current(request,look,app,windows,note) or message(request,note)
     # The action delta is not proof. Read the window that is in front now,
     # without a second model turn. Never expose action arguments as evidence.
-    return current(request,call,app,windows) or message(request,
+    reply=current(request,look,app,windows,note,menu) or message(request,
         'All steps ran. Another application is now in front, so the result is unconfirmed. Read the app that '
         'holds the result. Do not repeat the steps.')
+    reply['result']['content']+=pictures
+    return reply
 
 def preparation_allowed(name,args):
     if name in ('state','apps','open','screenshot'):return True
@@ -381,11 +586,23 @@ def preparation_allowed(name,args):
     return (name=='act' and isinstance(steps,list) and len(steps)==1 and isinstance(steps[0],dict)
             and set(steps[0])=={'selectRow'} and isinstance(steps[0]['selectRow'],str))
 
+BLANK='# part of this window has no elements'
+def filled(text,read,patience=.9):
+    """A page says what is on it only a moment after it is first asked, so its first read is the frame around it and nothing
+    more. Told that much of a window is blank, read once or twice more before anybody has to work from a picture of it."""
+    if BLANK not in text or 'WebArea' in text:return text
+    size=len(CONTROL_LINES.findall(text));end=time.monotonic()+patience
+    while time.monotonic()<end:
+        time.sleep(.1);fresh=read()
+        if len(CONTROL_LINES.findall(fresh))>size+1:return fresh
+    return text
+CONTROL_LINES=re.compile(r'(?m)^[ \t]*e\d+ ')
 def visible_context(desktop,app,limit=5600,quick=False):
     """Read through the action connection so element IDs share its lifetime."""
-    reply=desktop.rpc('flick/observe',dict(app=app,quickRead=True) if quick else dict(app=app))
+    def read():
+        nonlocal reply;reply=desktop.rpc('flick/observe',dict(app=app,quickRead=True) if quick else dict(app=app));return reply.get('text','')
+    reply={};text=filled(read(),read)
     token=reply.get('token')
-    text=reply.get('text','')
     desktop.notice(text)
     if not token or not text.strip() or '(no windows)' in text:return None
     if re.search(r'(?i)securetextfield|passwordfield|password field',text):return None
@@ -393,12 +610,16 @@ def visible_context(desktop,app,limit=5600,quick=False):
     return dict(app=app,token=token,text=text)
 
 # Words that single out one spot. "Do this" or "finish it" is about the activity.
+THESE=re.compile(r"(?i)\b(?:this|that|these|those|here|there)\b")
 SPOT=re.compile(r"(?i)\b(one|here|there|click|tap|press|hit|select|pick|choose|open|play|drag|drop|move|delete|remove|close|copy|zoom|what|whats|what's|who|which|read|explain|point(?:ing)?|pointer|cursor|mouse)\b")
 
 def pointing(desktop,q):
     """Name what the user is pointing at: selected text, then the control under the pointer."""
     found=[]
-    for x,y in (q.get('points') or [])[:2]:
+    spots=q.get('points') or []
+    # “Put this here and that there” is about every place the pointer rested. Otherwise only where it began and ended.
+    several=len(THESE.findall(q.get('utterance') or q.get('text') or ''))>1 and len(spots)>2
+    for x,y in spots[:6] if several else [spots[0],spots[-1]] if len(spots)>1 else spots:
         text=desktop.rpc('flick/point',dict(x=x,y=y)).get('text','').strip()
         # A spot with nothing readable says something only when the words pick it out.
         if 'no readable control' in text and not SPOT.search(q.get('utterance') or q.get('text') or ''):continue
@@ -410,6 +631,9 @@ def pointing(desktop,q):
     chosen=desktop.rpc('flick/selection',dict(app=q['focus'])).get('text','').strip() if q.get('focus') else ''
     lines=[]
     if chosen:lines.append('Selected text in '+q['focus']+': '+json.dumps(chosen,ensure_ascii=False))
+    if several and len(found)>1:
+        lines.append('The pointer rested on these while they spoke, in this order, so match them to “this”, “that”, “here” and “there” in the order said: '+' '.join(f'{n}. {json.dumps(t,ensure_ascii=False)}' for n,t in enumerate(found,1)))
+        return '\n'.join(lines)
     if found:lines.append('Under the pointer when the request began: '+json.dumps(found[0],ensure_ascii=False))
     if len(found)>1:lines.append('Under the pointer when it ended: '+json.dumps(found[1],ensure_ascii=False))
     return '\n'.join(lines)
@@ -518,14 +742,26 @@ class Screen:
             if self.file and not self.pausing:
                 self.pausing=threading.Timer(after,self.give);self.pausing.daemon=True;self.pausing.start()
 
+def person_in(params):
+    """The saved details a step names, put in just before it runs. The model and the record keep only their names."""
+    steps=(params.get('arguments') or {}).get('steps')
+    if not isinstance(steps,list) or '{me.' not in json.dumps(steps).lower():return params
+    import person
+    return dict(params,arguments=dict(params['arguments'],steps=[{k:person.real(v) if k in ('type','value') else v for k,v in s.items()} if isinstance(s,dict) else s for s in steps]))
+def person_out(result):
+    import person
+    return person.clean(result)
+
+class Stopped(EOFError,RuntimeError):
+    """The process that reads and presses things in apps is gone, or answers no more."""
 class Desktop:
     """One guarded MCP connection per bridge, with tools bound at thread start."""
-    screen=None;behind=False;waiting=staticmethod(lambda:None)
+    screen=None;behind=False;written=None;words='';waiting=staticmethod(lambda:None)
     def __init__(self,proxy):
         self.child=subprocess.Popen([sys.executable,*proxy],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
         self.sequence=0
         self.seen={}
-        self.view=''
+        self.view='';self.words='';self.written=Written()
         self.screen=Screen()
         self.moving=lambda:os.path.exists(proxy[2]+'.moving')
         self.replies=queue.Queue()
@@ -543,9 +779,15 @@ class Desktop:
 
     def rpc(self,method,params,notify=False):
         self.sequence+=1
+        if method=='tools/call':
+            import kit
+            # A detail that isn't saved stops this step, not Flick.
+            try:params=person_in(params)
+            except kit.Refused as no:return dict(isError=True,content=[dict(type='text',text='0 steps ran. '+str(no))])
         msg=dict(jsonrpc='2.0',method=method,params=params)
         if not notify:msg['id']=self.sequence
-        print(json.dumps(msg),file=self.child.stdin,flush=True)
+        try:print(json.dumps(msg),file=self.child.stdin,flush=True)
+        except (OSError,ValueError):raise Stopped('Mac controls disconnected') from None
         if notify:return
         deadline=time.monotonic()+{'flick/observe':3.2,'flick/point':1.5,'flick/selection':1,'flick/shot':3,'flick/peek':1,'flick/where':.5,'flick/readrow':3,'tools/call':25}.get(method,6)
         while True:
@@ -555,11 +797,11 @@ class Desktop:
                 # A late reply has a different id and cannot satisfy the next call.
                 if method.startswith('flick/'):return {}
                 self.child.terminate()
-                raise RuntimeError('Mac controls timed out. Check current state before continuing.')
+                raise Stopped('Mac controls timed out')
             if reply is None:break
             if reply.get('id')==self.sequence and 'method' not in reply:
-                return reply.get('result',dict(isError=True,content=[dict(type='text',text='Tool failed; check actual state.')]))
-        raise EOFError('Mac controls disconnected')
+                return person_out(reply.get('result',dict(isError=True,content=[dict(type='text',text='Tool failed; check actual state.')])))
+        raise Stopped('Mac controls disconnected')
 
     def notice(self,text):
         """Remember labels by ID so a click can be judged by what it presses."""
@@ -567,6 +809,12 @@ class Desktop:
         for line in text.splitlines():
             found=CONTROL.match(re.sub(r'^[+~] ','',line))
             if found:self.seen[found[1]]=(found[2],found[3])
+
+    def hold(self,held):
+        """The engine stopped before a button these checks had not seen coming. Sent again, that step asks the user."""
+        if not held:return
+        for key,value in held['step'].items():
+            if isinstance(value,str) and key!='value':self.seen['held',key,value]=('Held',held['label'])
 
     def aim(self,args):
         """Name what each screen point would press, so it is judged like any other click."""
@@ -579,14 +827,19 @@ class Desktop:
                 found=CONTROL.match(line[9:]) if line.startswith('control: ') else None
                 if found:self.seen[tuple(spot)]=(found[2],found[3])
 
-    def invoke(self,name,args):
+    def invoke(self,name,args,yes=None):
         # In front, even reading a window brings it forward.
         if self.screen and not self.behind and name!='apps' and args.get('app'):
             changed=self.screen.take(self.waiting,cancel=self.moving)
             if changed is None or self.moving():
                 return dict(success=False,contentItems=[dict(type='inputText',text='Switching to background. No step ran. Continue using named controls in the original app.')])
             if changed and name!='open':guard(args['app'])
-        reply=self.rpc('tools/call',dict(name=name,arguments=args))
+        if name=='act' and self.written:
+            if (words:=self.written.over(args,self.view,self.words)):return dict(success=False,contentItems=[dict(type='inputText',text=keep(words))])
+            self.written.note([s for s in args.get('steps') or [] if isinstance(s,dict)])
+        for key in [k for k in self.seen if name=='act' and isinstance(k,tuple) and k[0]=='held']:del self.seen[key]
+        reply=self.rpc('tools/call',dict(name=name,arguments=args,**(dict(_meta=dict(flick=dict(yes=yes))) if yes else {})))
+        self.hold((reply.get('_meta') or {}).get('flick',{}).get('held'))
         self.notice('\n'.join(i['text'] for i in reply.get('content',[]) if i['type']=='text'))
         items=[]
         for item in reply.get('content',[]):
@@ -606,6 +859,48 @@ def observe(req,call,flag):
     if 'error' in reply or reply['result'].get('isError') or guard(app,token)!=token:return {}
     return dict(token=token,text=state_text(annotate(reply)))
 
+# Words that are already there change only when the person asked for that. "Write a list" is not that: what is in the
+# document stays, whoever put it there. The same rule as `safety::rewrites` on Windows.
+REWRITES=re.compile(r"(?i)\b(?:replac|rewrit|rephras|reword|edit|chang|fix|correct|updat|clear|eras|empt|overwrit|delet|remov|translat|proofread|tid(?:y|ied)|clean|format|reformat|improv|polish|convert|sort|shorten|expand|undo|swap|capitali[sz]|fill|blank|wip|reset)\w*\b"
+    r"|\b(?:rid|start (?:over|again)|take (?:\w+ ){0,4}(?:out|off|away)|instead|shorter|longer|simpler|(?:turn|make|put) (?:it|this|that|these|those|the)\b)")
+AREA=re.compile(r'^(?:[+~] )?(?:# focus: )?(e\d+) TextArea(?: "([^"]*)")? = "(.*?)"(?: \*focused| \(|$)')
+HINT=re.compile(r'(?i)(?:message|type|write|ask|search|reply|send|say|add|enter|start)\b.{0,40}$')
+def letters(text):return re.sub(r'[\s⏎…]+','',text)
+class Written:
+    """What Flick itself put into documents, which it may write over."""
+    def __init__(self):self.texts=[];self.all=False
+    def note(self,steps):
+        for s in steps:
+            for k in ('type','value'):
+                if isinstance(s.get(k),str) and (k=='type' or 'set' in s):self.texts=[*self.texts[-11:],letters(s[k])]
+    def theirs(self,text):
+        left=letters(text)
+        for t in sorted(filter(None,self.texts),key=len,reverse=True):
+            # A long text is shown cut short.
+            left='' if left and t.startswith(left) else left.replace(t,'')
+        return left
+    def over(self,args,view,words):
+        """What the person wrote that these steps would replace, or None. Works on what the last read showed."""
+        steps=[s for s in args.get('steps') or [] if isinstance(s,dict)]
+        if not words or REWRITES.search(words):return None
+        areas=[(m[1],m[2] or '',m[3],'*focused' in l or '# focus' in l) for l in view.splitlines() if (m:=AREA.match(l))]
+        chosen,self.all=self.all,False
+        for s in steps:
+            hit=None
+            if isinstance(s.get('set'),str) and isinstance(s.get('value'),str):
+                hit=next((a for a in areas if s['set'] in (a[0],a[1])),None)
+                # Everything that was there and more is an addition.
+                if hit and letters(s['value']).startswith(letters(hit[2])):hit=None
+            elif chosen and ('type' in s and 'into' not in s or str(s.get('key','')).lower() in ('delete','backspace','cmd+x','cmd+v')):hit=next((a for a in areas if a[3]),None)
+            chosen=str(s.get('key','')).lower()=='cmd+a'
+            # A message box can give its hint as if it were text.
+            if hit and not (letters(hit[2]).casefold() in letters(hit[1]).casefold() or HINT.match(hit[2])) and self.theirs(hit[2]):return hit[2][:60]
+        self.all=chosen
+        return None
+def keep(words):
+    return (f'No step ran. This document already has words the person did not ask to change ("{words}"), so nothing was written over them. '
+        'For something new press cmd+n and write there. To add to this one press cmd+down first, then type.')
+
 UNREAD='unread'
 def needs_agreement(args,seen,view,flag):
     """The step to hold back on a route that cannot show Flick's own prompt."""
@@ -617,9 +912,24 @@ def needs_agreement(args,seen,view,flag):
         if isinstance(step,dict) and any(isinstance(step.get(k),str) and re.match(r'e\d+$',step[k]) and step[k] not in seen for k in (*PRESSES,'set','selectRow')):return UNREAD
     return consequence(args,seen,view,words)
 
+def own_tool(req,flag):
+    """One of Flick's own tools. The bridge runs it and asks the person where that is needed; this waits for the answer."""
+    for old in ('.used','.use'):
+        if os.path.exists(flag+old):os.unlink(flag+old)
+    with open(flag+'.use.part','w') as f:json.dump(req['params'].get('arguments') or {},f)
+    os.replace(flag+'.use.part',flag+'.use')
+    end=time.monotonic()+900
+    while time.monotonic()<end:
+        try:
+            with open(flag+'.used') as f:got=json.load(f)
+        except FileNotFoundError:time.sleep(.05);continue
+        os.unlink(flag+'.used')
+        return dict(jsonrpc='2.0',id=req['id'],result=dict(isError=not got['ok'],content=[dict(type='text',text=got['text'])]))
+    return message(req,'That took too long, so Flick stopped waiting.')
+
 def main():
     child=subprocess.Popen([sys.argv[1],"mcp"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
-    def output(msg):print(json.dumps(msg),flush=True)
+    def output(msg):print(json.dumps(person_out(msg)),flush=True)
     def call(msg):
         print(json.dumps(msg),file=child.stdin,flush=True)
         if "id" not in msg:return
@@ -628,13 +938,38 @@ def main():
             if reply.get("id")==msg["id"] and "method" not in reply:return reply
             output(reply)
         raise EOFError()
-    windows={};seen={};view=''
+    windows={};seen={};view='';written=Written()
+    engine=cu3.Engine(os.path.join(os.path.dirname(os.path.realpath(__file__)),'cu3'),
+                      lambda:subprocess.run([sys.argv[1],'trusted'],timeout=4).returncode==0) if cu3.wanted() else None
+    holding=lambda:os.path.exists(flag+'.hold') or os.path.exists(flag+'.moving')
+    def ready():
+        try:return bool(engine and engine.ready())
+        except (OSError,subprocess.SubprocessError):return False
+    def alone(result):
+        if os.path.isfile(flag+'.confirm'):
+            # This route has no prompt of Flick's own to show.
+            for item in result['result'].get('content',[]):
+                if item.get('type')=='text':item['text']=item['text'].replace(cu3.ALONE,'Stop here and ask them, naming exactly what it affects.')
+        return result
+    def work_behind(req):
+        """Background work on cu-core 3, or None when it can't be used here."""
+        if req['params']['name']=='screenshot' or not ready():return None
+        return alone(cu3.behind(req,engine,windows,window_titles,window_change,STOP,holding,((req['params'].get('_meta') or {}).get('flick') or {}).get('yes')))
+    class New:
+        """cu-core 3 in front of the user: what dispatch reads and acts with."""
+        def look(self,req):return cu3.behind(req,engine,{},window_titles,window_change,STOP,front=True)
+        def act(self,app,steps,yes):return cu3.perform(engine,app,steps,STOP,holding,yes,front=True)
+    def new():return New() if cu3.everywhere() and ready() else None
+    if engine:threading.Thread(target=ready,daemon=True).start()
     try:
         for line in sys.stdin:
             req=json.loads(line)
             flag=sys.argv[2]
             if req.get('method') in ('flick/point','flick/selection','flick/shot','flick/where','flick/readrow'):
-                reply=call(dict(req,method='tools/call',params=dict(name=req['method'][6:],arguments=req['params'])))
+                asked=req['method'][6:]
+                if asked in ('point','where','readrow') and new():
+                    output(dict(jsonrpc='2.0',id=req['id'],result=dict(text=cu3.ask_flick(engine,asked,req['params']))));continue
+                reply=call(dict(req,method='tools/call',params=dict(name=asked,arguments=req['params'])))
                 output(dict(jsonrpc='2.0',id=req['id'],result={} if failed(reply) else dict(text=state_text(reply))))
                 continue
             if req.get('method')=='flick/peek':
@@ -642,7 +977,9 @@ def main():
                 app=req['params']['app'];value={}
                 running=state_text(call(dict(req,method='tools/call',params=dict(name='apps',arguments={}))))
                 if allowed_target(flag,'state',dict(app=app)) and any(line.partition(' [')[0].casefold()==app.casefold() for line in running.splitlines()):
-                    reply=call(dict(req,method='tools/call',params=dict(name='state',arguments=dict(app=app))))
+                    read=dict(req,method='tools/call',params=dict(name='state',arguments=dict(app=app)))
+                    # The first look has to come from the engine that will act on it: the IDs are its own.
+                    reply=(work_behind(read) if os.path.isfile(flag) else None) or (new().look if new() else call)(read)
                     if not failed(reply):value=dict(text=state_text(annotate(reply)))
                 output(dict(jsonrpc='2.0',id=req['id'],result=value))
                 continue
@@ -651,11 +988,13 @@ def main():
                     windows.clear()
                     value={}
                 else:
-                    value=observe(req,call,flag)
+                    value=observe(req,new().look if new() else call,flag)
                     if value:windows[req['params']['app'],'titles']=window_titles(value['text'])
                 output(dict(jsonrpc='2.0',id=req['id'],result=value))
                 continue
             name=req.get("params",{}).get("name") if req.get("method")=="tools/call" else None
+            if name=='flick_use':
+                output(own_tool(req,flag));continue
             refused=bool(name and not allowed_target(flag,name,req['params'].get('arguments',{})))
             if name and os.path.exists(flag+'.moving'):
                 output(message(req,'Switching to background. No step ran. Use controls in the original app.'));continue
@@ -670,11 +1009,13 @@ def main():
                 result=blocked(req)
             elif name and os.path.isfile(flag+".review"):
                 # Read-only inspection must not activate or unminimize another window.
-                result=call(req)
+                result=(new().look if name!='screenshot' and new() else call)(req)
             elif name=='act' and os.path.isfile(flag+'.confirm') and (held_back:=needs_agreement(req['params'].get('arguments',{}),seen,view,flag)):
                 result=dict(jsonrpc='2.0',id=req['id'],result=dict(isError=True,content=[dict(type='text',text=
                     'No step ran. Read the app with state first and use the IDs it returns. IDs from anywhere else are not valid here.' if held_back==UNREAD else
                     f'No step ran. "{held_back}" needs the user to agree first. Stop here and ask them, naming exactly what it affects.')]))
+            elif name=='act' and os.path.isfile(flag+'.confirm') and (words:=written.over(req['params'].get('arguments',{}),view,open(flag+'.confirm').read())):
+                result=dict(jsonrpc='2.0',id=req['id'],result=dict(isError=True,content=[dict(type='text',text=keep(words))]))
             elif name and os.path.isfile(flag+".prepare") and not preparation_allowed(name,req["params"].get("arguments",{})):
                 result=selection_error(req)
             elif name and name not in ("open","state","screenshot","apps","act","menu"):
@@ -684,9 +1025,12 @@ def main():
                     with open(flag+'.window') as f:bound=json.load(f)
                     target=req['params']['arguments'].get('app','')
                     if bound and target.casefold()==bound[0].casefold():windows[target]=bound[1]
-                result=dispatch(req,call,os.path.isfile(flag),windows,lambda:os.path.exists(flag+'.hold') or os.path.exists(flag+'.moving'))
+                behind_now=os.path.isfile(flag);result=work_behind(req) if name and behind_now else None
+                # Codex asks for the tools once, before there is any work. Everything else is somebody else's protocol.
+                if not result:result=alone(dispatch(req,call,behind_now,windows,holding,new() if name or req.get('method')=='tools/list' else None)) if name else dispatch(req,call,behind_now,windows,holding,new() if req.get('method')=='tools/list' else None)
                 if name and name!='apps' and not failed(result):
                     bind_window(flag,None)
+                    if name=='act':written.note([s for s in req['params'].get('arguments',{}).get('steps') or [] if isinstance(s,dict)])
             if name:
                 annotate(result)
                 if not failed(result):
@@ -704,8 +1048,12 @@ def main():
                 entry=dict(tool=name,failed=bool(body.get('isError') or 'error' in result),observation=bool(observed and snippets),
                            text=observation("\n".join(snippets)) if observed else "")
                 with open(flag+".trace","a") as trace:print(json.dumps(entry),file=trace)
-            if result is not None:output(result)
+            if result is not None:
+                if req.get('method')=='tools/list' and os.path.exists(flag+'.kit'):
+                    with open(flag+'.kit') as f:result.get('result',{}).setdefault('tools',[]).append(json.load(f))
+                output(result)
     finally:
+        if engine:engine.close()
         child.terminate()
 
 
