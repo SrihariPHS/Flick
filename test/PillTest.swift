@@ -48,7 +48,10 @@ import AppKit
     }
     @MainActor static func drag(_ from:NSPoint,_ by:NSPoint){
         mouse(.mouseMoved,from);pump(0.04)
-        hand([(.leftMouseDown,from,0.03)]+(1...12).map{(.leftMouseDragged,NSPoint(x:from.x+by.x*CGFloat($0)/12,y:from.y+by.y*CGFloat($0)/12),0.012)}+[(.leftMouseUp,NSPoint(x:from.x+by.x,y:from.y+by.y),0.5)])
+        func along(_ part:CGFloat)->NSPoint{NSPoint(x:from.x+by.x*part,y:from.y+by.y*part)}
+        var way:[(CGEventType,NSPoint,Double)]=[(.leftMouseDown,from,0.03)]
+        for n in 1...12{way.append((.leftMouseDragged,along(CGFloat(n)/12),0.012))}
+        way.append((.leftMouseUp,along(1),0.5));hand(way)
     }
     @MainActor static func key(_ code:CGKeyCode,_ flags:CGEventFlags=[]){
         for down in [true,false] {
