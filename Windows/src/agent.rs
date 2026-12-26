@@ -163,8 +163,6 @@ struct Vet {
 }
 /// How long the second reader may take. Without an answer the person is asked as before.
 const VET: Duration = Duration::from_secs(15);
-/// How long the AI service may say nothing at all while it is its turn.
-const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 60 });
 
 /// The name of what a step does, when that ends or loses something they never spoke of: a press that stops or switches
 /// off, shutting the window they are in, or emptying a field that had something in it.
@@ -324,6 +322,8 @@ pub struct Session<W: Write> {
     theirs: Vec<String>,
     /// When the AI service last said anything.
     heard: Instant,
+    /// Only the silent fake server uses a shorter deadline. Live tests use the real one.
+    patience: Duration,
     /// When it was asked how long a spent allowance lasts.
     limits_asked: Option<Instant>,
     pub kit: Starter,
@@ -382,7 +382,7 @@ impl<W: Write> Session<W> {
     pub fn new(out: W, emit: Box<dyn Fn(Event) + Send>, tools: Box<dyn Tools>, me: Sender<Input>, model: String, fast: bool, effort: usize) -> Self {
         Session { out, emit, tools, me, next_id: 10, waiting: HashMap::new(), model, fast, effort, job: None, ready: false, hearing: false,
             hearing_since: None, access_serial: 0, minimal: false, usual: None, spare: None, spare_judge: None, theirs: vec![], heard: Instant::now(), limits_asked: None,
-            kit: Arc::new(|tell| kit::shared(tell)), calls: 0, looks: HashMap::new() }
+            patience: Duration::from_secs(60), kit: Arc::new(|tell| kit::shared(tell)), calls: 0, looks: HashMap::new() }
     }
 
     /// The Claude adapter holds one conversation at a time, so only Codex keeps threads ready.
@@ -1035,7 +1035,7 @@ impl<W: Write> Session<W> {
         let Some(job) = &self.job else { return };
         if job.vet.as_ref().is_some_and(|v| v.since.elapsed() > VET) { return self.vetted(None); }
         let its_turn = job.turn.is_some() && job.pending.is_none() && job.vet.is_none() && job.held.is_empty() && !job.running_tool && !self.hearing;
-        if its_turn && self.heard.elapsed() > if self.is_claude() { PATIENCE * 2 } else { PATIENCE } {
+        if its_turn && self.heard.elapsed() > if self.is_claude() { self.patience * 2 } else { self.patience } {
             let did = job.mutated || !job.did.is_empty();
             if job.judging.is_some() { return self.finish_judged(None); }
             self.halt();
@@ -1762,6 +1762,7 @@ mod tests {
             let mut s = Session::new(to_fake_w, Box::new(move |e| {
                 let _ = ev_tx.send(e);
             }), Box::new(desk), me, String::new(), false, 1);
+            s.patience = Duration::from_secs(3);
             s.run(inbox_rx);
         });
         (inbox_tx, ev_rx, typed)

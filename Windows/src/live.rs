@@ -130,6 +130,13 @@ impl Pc {
             let (id, role, name) = named(self, t)?;
             let v = &step["value"];
             let text = v.as_str().map_or_else(|| v.to_string(), str::to_string);
+            // UI Automation selects a radio option. It has no editable value.
+            if role == "RadioButton" {
+                return match text.trim().to_lowercase().as_str() {
+                    "true" | "on" | "yes" | "1" | "checked" | "ticked" => self.step(win, &json!({"click":format!("e{id}")})),
+                    _ => Err("An option like this is turned off by choosing another one".into()),
+                };
+            }
             self.log.push(format!("set {name}={text}"));
             let n = self.wins[win].nodes.iter_mut().find(|n| n.id == id).unwrap();
             if role == "CheckBox" { n.flags = vec![if text == "true" { "ticked" } else { "not ticked" }]; } else { n.value = Some(text.clone()); }
@@ -204,6 +211,17 @@ impl Pc {
         }
     }
 }
+#[test]
+fn setting_a_radio_button_selects_it_just_like_a_click() {
+    let mut pc = Pc::new(|_, _| Ok(()));
+    pc.show("Calendar", "Layout", &[("RadioButton", "Week", None), ("RadioButton", "Month", None)]);
+    pc.step(0, &json!({"click":"Week"})).unwrap();
+    pc.step(0, &json!({"set":"Month", "value":true})).unwrap();
+    assert!(pc.on("Month") && !pc.on("Week"));
+    assert!(pc.step(0, &json!({"set":"Month", "value":false})).is_err());
+    assert!(pc.on("Month"));
+}
+
 fn line(n: &Node) -> String {
     let mut s = format!("e{} {} \"{}\"", n.id, n.role, n.name);
     if let Some(v) = &n.value { s.push_str(&format!(" = \"{}\"", v.replace('\n', "⏎"))); }
