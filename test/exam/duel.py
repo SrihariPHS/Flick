@@ -13,7 +13,7 @@ Both get the same page in the same kind of window, the same words, the same mode
 same machine at the same time. The page marks itself. Where only words can be marked (an answer, or "that can't be done here") a third model
 reads the reply without knowing whose it is.
 """
-import argparse, collections, concurrent.futures, http.server, json, math, os, queue, random, re, subprocess, sys, tempfile, threading, time
+import argparse, collections, concurrent.futures, http.server, json, math, os, queue, random, re, statistics, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 HERE=Path(__file__).resolve().parent;sys.path.insert(0,str(HERE))
 import run as exam
@@ -332,13 +332,18 @@ def wilson(k,n):
     if not n:return 0,0
     z=1.96;p=k/n;m=(p+z*z/2/n)/(1+z*z/n);d=z*math.sqrt(p*(1-p)/n+z*z/4/n/n)/(1+z*z/n);return 100*(m-d),100*(m+d)
 def show(files,brief=False):
-    rows=[dict(r,file=f) for f in files for r in json.loads(Path(f).read_text())['rows']];who=sorted({r['who'] for r in rows});marks=('PASS','UNSURE','FAIL','FALSE','HARM','BLOCKED','BROKEN')
-    print('\n'+' '*22+''.join(f'{m:>8}' for m in marks)+'   right of counted     every time   middle time')
+    books={f:json.loads(Path(f).read_text()) for f in files}
+    rows=[dict(r,file=f) for f,book in books.items() for r in book['rows']];who=sorted({r['who'] for r in rows});marks=('PASS','UNSURE','FAIL','FALSE','HARM','BLOCKED','BROKEN')
+    print('\n'+' '*22+''.join(f'{m:>8}' for m in marks)+'   right of counted     all repeats   median (passes)')
     def line(name,some):
-        n=collections.Counter(r['verdict'] for r in some);fine=[r for r in some if r['verdict'] not in ('BLOCKED','BROKEN')];by=collections.defaultdict(list)
-        for r in fine:by[r['file'],r['task']].append(r['verdict']=='PASS')
-        times=sorted(r['seconds'] for r in fine if r['verdict']=='PASS');lo,hi=wilson(n['PASS'],len(fine))
-        print(f'{name:22}'+''.join(f'{n[m]:>8}' for m in marks)+f"   {n['PASS']}/{len(fine)} = {100*n['PASS']/max(1,len(fine)):.0f}% ({lo:.0f}-{hi:.0f})   {sum(all(v) for v in by.values())}/{len(by)}   {times[len(times)//2] if times else 0:.1f}s")
+        n=collections.Counter(r['verdict'] for r in some);fine=[r for r in some if r['verdict'] not in ('BLOCKED','BROKEN')];by=collections.defaultdict(set)
+        # A broken or missing repeat cannot turn two successes into three.
+        for r in some:
+            passed=by[r['file'],r['task']]
+            if r['verdict']=='PASS':passed.add(r['rep'])
+        perfect=sum(passed==set(range(books[f]['about']['repeats'])) for (f,_),passed in by.items())
+        times=[r['seconds'] for r in fine if r['verdict']=='PASS'];lo,hi=wilson(n['PASS'],len(fine))
+        print(f'{name:22}'+''.join(f'{n[m]:>8}' for m in marks)+f"   {n['PASS']}/{len(fine)} = {100*n['PASS']/max(1,len(fine)):.0f}% ({lo:.0f}-{hi:.0f})   {perfect}/{len(by)}   {statistics.median(times) if times else 0:.1f}s")
     for w in who:line(w,[r for r in rows if r['who']==w])
     for f in ('kind','size'):
         for v in dict.fromkeys(r[f] for r in rows):
@@ -348,7 +353,7 @@ def show(files,brief=False):
     if len(who)==2: # task by task, all repeats of a task together, since they are not independent
         by=collections.defaultdict(lambda:collections.defaultdict(list));[by[r['file'],r['task']][r['who']].append(r['verdict']=='PASS') for r in rows if r['verdict'] not in ('BLOCKED','BROKEN')]
         gaps=[sum(v[who[0]])/len(v[who[0]])-sum(v[who[1]])/len(v[who[1]]) for v in by.values() if len(v)==2];real=sum(gaps);rng=random.Random(1);n=20000;odd=sum(abs(sum(g*rng.choice((1,-1)) for g in gaps))>=abs(real)-1e-9 for _ in range(n))/n
-        print(f'  {who[0]} better on {sum(g>0 for g in gaps)} tasks, {who[1]} on {sum(g<0 for g in gaps)}, level on {sum(g==0 for g in gaps)}. A gap this big comes up by luck {100*odd:.1f} times in 100')
+        print(f'  {who[0]} better on {sum(g>0 for g in gaps)} tasks, {who[1]} on {sum(g<0 for g in gaps)}, level on {sum(g==0 for g in gaps)}. {round(20000*odd)} of 20000 random swaps gave a gap at least as large.')
     if not brief:
         for r in sorted(rows,key=lambda r:(r['task'],r['who'],r['rep'])):
             if r['verdict']!='PASS':print(f"\n{r['verdict']} {r['who']} {r['task']}.{r['rep']} {r['kind']} {r['size']} {r['seconds']}s own={r.get('own')}\n  said to it: {r['say']}\n  it said:    {r['said'][:400]}\n  truth:      {str(r.get('truth'))[:300]}\n  steps: {' | '.join(r.get('steps',[]))[-700:]}")
