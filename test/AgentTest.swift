@@ -77,7 +77,7 @@ import SwiftUI
     for label in ["Shut Down","Reset All Settings","Close Without Saving","Place bet","Uninstall","Turn off protection","Drag to a consequential destination"] {precondition(Agent.consequenceMemory(label:label,app:"Safari")==nil)}
     precondition(Agent.consequenceMemory(label:"Send",app:"your Mac")==nil)
     for words in ["send it","don't forget to send it","reply to Sam","post this on the forum"] {precondition(Agent.sendingAsked(words))}
-    for words in ["draft a reply but don't send","do not under any circumstances send this","open my messages","write an email to Sam"] {precondition(!Agent.sendingAsked(words))}
+    for words in ["draft a reply but don't send","do not under any circumstances send this","don't worry about sending it","open my messages","write an email to Sam"] {precondition(!Agent.sendingAsked(words))}
     for text in ["send it","send","yes send it","send the message please"] {precondition(Agent.plainSend(text))}
     for text in ["send it to Sam","resend it","don't send it"] {precondition(!Agent.plainSend(text))}
     do {

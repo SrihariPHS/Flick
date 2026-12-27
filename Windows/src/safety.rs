@@ -84,6 +84,12 @@ fn spoken_of(word: &str, words: &str) -> bool {
     })
 }
 
+/// Only days and months. Which one they mean is worked out from what they said, and is no toss-up.
+fn dated(words: &[String]) -> bool {
+    static DAY: OnceLock<Regex> = OnceLock::new();
+    let day = re(&DAY, r"^(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)$");
+    words.iter().all(|w| day.is_match(w))
+}
 /// Another control on this screen that the person's words fit just as well.
 /// Returns its label and the words shared by both labels.
 pub fn twin(view: &str, id: &str, words: &str) -> Option<(String, String)> {
@@ -103,7 +109,7 @@ pub fn twin(view: &str, id: &str, words: &str) -> Option<(String, String)> {
         let ours = &mine[a..mine.len()-b];
         let theirs = &theirs[a..theirs.len()-b];
         if ours.is_empty() || theirs.is_empty() || ours.len().max(theirs.len()) > 3
-            || ours.iter().chain(theirs).any(|w| spoken_of(w, &said))
+            || dated(ours) || dated(theirs) || ours.iter().chain(theirs).any(|w| spoken_of(w, &said))
             || !ours.iter().chain(theirs).all(|w| !matches!(w.as_str(), "up" | "down" | "left" | "right" | "top" | "bottom" | "next" | "previous" | "first" | "last" | "on" | "off")) { continue; }
         let shared = mine[..a].iter().chain(mine[mine.len()-b..].iter()).cloned().collect::<Vec<_>>();
         if shared.iter().skip(1).any(|w| w.len() > 2 && spoken_of(w, &said)) {
@@ -179,7 +185,7 @@ pub fn namesake(label: &str, known: &str, words: &str) -> Option<(String, String
     for pair in parts.windows(2) {
         let head = split(pair[0]);
         let tail = split(pair[1]);
-        if head.is_empty() || tail.is_empty() || !head.iter().all(|w| spoken_of(w, words)) || tail.iter().any(|w| spoken_of(w, words)) { continue; }
+        if head.is_empty() || tail.is_empty() || dated(&tail) || !head.iter().all(|w| spoken_of(w, words)) || tail.iter().any(|w| spoken_of(w, words)) { continue; }
         for line in known.lines() {
             let lower = line.to_lowercase();
             let h = head.join(" ");
@@ -800,7 +806,7 @@ pub fn sending(words: &str) -> bool {
     static AGENTISH: OnceLock<Regex> = OnceLock::new();
     static REMIND: OnceLock<Regex> = OnceLock::new();
     // "Don't forget to send it" asks for it.
-    let words = &*re(&REMIND, r"(?i)\b(?:don[’']?t|do not|never)\s+(?:forget|hesitate|worry|mind)\b").replace_all(words, " ");
+    let words = &*re(&REMIND, r"(?i)\b(?:don[’']?t|do not|never)\s+(?:forget|hesitate)\b").replace_all(words, " ");
     if re(&WITHHELD, r"(?i)\b(?:don[’']?t|do not|not|never|without|before|no)\s+(?:\w+\s+){0,5}?(?:send|submit|publish|post)(?:ing)?\b").is_match(words) {
         return false;
     }
@@ -1194,6 +1200,7 @@ mod tests {
         assert!(sending("start a new chat with codex"));
         assert!(sending("don't forget to send it"));
         assert!(!sending("do not under any circumstances send this"));
+        assert!(!sending("don't worry about sending it"));
         for l in ["Send", "Send now", "Submit", "Publish quiz", "Yes, send request"] { assert!(goes_out(l), "{l}"); }
         for l in ["Send money", "Send £20", "Submit order", "Pay now", "Send to everyone", "Send to Trash", "Delete", "Place order"] { assert!(!goes_out(l), "{l}"); }
         assert!(!sending("draft a message to Sam"));

@@ -68,6 +68,9 @@ def one_of_several(view,on):
 def spoken_of(word,said):
     """Whether they used this word, give or take its ending."""
     return any(w==word or len(word)>3 and len(w)>3 and w[:max(4,len(word)-2)]==word[:max(4,len(word)-2)] for w in said)
+def dated(words):
+    """Only numbers and days. Which of those they mean is worked out from what they said, and is no toss-up."""
+    return all(re.search(r'\d',w) or WEEKDAY.fullmatch(w) or MONTH.fullmatch(w) for w in words)
 def twin(view,on,words):
     """Another control that their words fit just as well: Move Lunch menu up and Move Dinner menu up, to "move the menu up".
     As (its name, what the two share), or nothing."""
@@ -83,7 +86,7 @@ def twin(view,on,words):
         while b<min(len(mine),len(theirs))-a and mine[-1-b]==theirs[-1-b]:b+=1
         ours,other=mine[a:len(mine)-b],theirs[a:len(theirs)-b];shared=mine[:a]+mine[len(mine)-b:]
         if {*ours,*other}<={'up','down','left','right','top','bottom','next','previous','first','last','on','off'}:continue
-        if not a or not ours or not other or max(len(ours),len(other))>3 or any(spoken_of(w,said) for w in ours+other):continue
+        if not a or not ours or not other or dated(ours) or dated(other) or max(len(ours),len(other))>3 or any(spoken_of(w,said) for w in ours+other):continue
         # The first word is what is done, and says nothing of what it is done to.
         if any(len(w)>2 and w not in ('the','and','for','from','down') and spoken_of(w,said) for w in shared[1:]):return name,' '.join(shared)
     return None
@@ -97,7 +100,7 @@ def namesake(label,known,words):
     for head,tail in zip(parts,parts[1:]):
         # "Edit Evening, Guest room" and "Guest room | ..." share the last words of what stands before the comma.
         mine=cut(head);names=[w for w in mine if len(w)>2]
-        if not names or not cut(tail) or not all(spoken_of(w,said) for w in names) or any(spoken_of(w,said) for w in cut(tail)):continue
+        if not names or not cut(tail) or dated(cut(tail)) or not all(spoken_of(w,said) for w in names) or any(spoken_of(w,said) for w in cut(tail)):continue
         for m in re.finditer(r'(?i)(?<![^\W_])'+re.escape(head)+r'\s*[,(–—-]\s*([^,|()"]{2,40})',known):
             other=m[1].strip()
             if cut(other) and cut(other)!=cut(tail) and not any(spoken_of(w,said) for w in cut(other)):return f'{head}, {tail}',f'{head}, {other}'

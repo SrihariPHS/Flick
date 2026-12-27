@@ -67,7 +67,7 @@ final class NotchLink {
         otherWatch?.cancel();otherWatch=nil
         shutDoor()
     }
-    /// The process that answers at that place, 0 when it won't say, and nil when nobody does, as after a crash.
+    /// The process that answers at that place, or nil when nobody does, as after a crash.
     private static func answering(_ address:inout sockaddr_un)->pid_t? {
         let fd=socket(AF_UNIX,SOCK_STREAM,0)
         guard fd>=0 else{return nil}
@@ -75,12 +75,12 @@ final class NotchLink {
         let there=withUnsafePointer(to:&address){$0.withMemoryRebound(to:sockaddr.self,capacity:1){connect(fd,$0,socklen_t(MemoryLayout<sockaddr_un>.size))}}
         guard there==0 else{return nil}
         var pid:pid_t=0,size=socklen_t(MemoryLayout<pid_t>.size)
-        return getsockopt(fd,SOL_LOCAL,LOCAL_PEERPID,&pid,&size)==0 ? pid:0
+        return getsockopt(fd,SOL_LOCAL,LOCAL_PEERPID,&pid,&size)==0 && pid>0 ? pid:nil
     }
     /// One that crashes leaves its file behind, so its going is watched for as well as the file's.
     private func follow(_ other:pid_t){
         otherWatch?.cancel();otherWatch=nil
-        guard other>0,other != getpid() else{return}
+        guard other != getpid() else{return}
         let s=DispatchSource.makeProcessSource(identifier:other,eventMask:.exit,queue:.main)
         s.setEventHandler{[weak self] in self?.otherWatch?.cancel();self?.otherWatch=nil;self?.start()}
         s.resume();otherWatch=s

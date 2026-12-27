@@ -254,7 +254,7 @@ class Agent:ObservableObject {
     }
     /// The bridge's `foreground.sending`: did the request ask for something to go out?
     static func sendingAsked(_ words:String)->Bool {
-        if matches(words,#"\b(?:don[’']?t|do not|not|never|without|before|no)\s+(?!forget|hesitate|worry|mind)(?:\w+\s+){0,5}?(?:send|submit|publish|post)(?:ing)?\b"#) {return false}
+        if matches(words,#"\b(?:don[’']?t|do not|not|never|without|before|no)\s+(?!forget|hesitate)(?:\w+\s+){0,5}?(?:send|submit|publish|post)(?:ing)?\b"#) {return false}
         if matches(words,#"\b(?:send|submit|publish|post)(?:ing)?\b"#) {return true}
         let asked=matches(words,#"(?<!this )(?<!that )(?<!the )(?<!my )(?<!an )(?<!a )(?<!your )(?<!last )(?<!new )(?<!open )(?<!read )(?<!of )\b(?:message|text|e-?mail|tell|ask)\s+(?!chat|thread|app|from|window|list|box|field|on\b|in\b|is\b|and\b|that\b|it\b)\w|\b(?:reply|respond)\b|\b(?:start|begin|create|make|launch|kick off)\b.{0,30}\b(?:thread|chat|agent)\b|\bprompt\b"#)
         return asked && !(matches(words,#"\b(?:draft|compose|prepare|write)\b"#) && !matches(words,#"\b(?:thread|chat|prompt|agent)\b"#))

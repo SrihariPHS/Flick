@@ -350,6 +350,8 @@ class Decided(unittest.TestCase):
         self.assertEqual(witness.twin(view,'e1','move the menu to the top')[0],'Move Dinner menu up')
         for words in ('move the lunch menu to the top','move the dinner menu up','move the pool rules up'):self.assertIsNone(witness.twin(view,'e1',words),words)
         self.assertIsNone(witness.twin(view,'e3','move the menu to the top'))
+        days='e1 Button "Rate Statistics lecture, Saturday 26 December 2026"\ne2 Button "Rate Statistics lecture, Friday 25 December 2026"\ne3 Button "Change driver for duty 101"\ne4 Button "Change driver for duty 102"'
+        self.assertIsNone(witness.twin(days,'e1','rate yesterday’s statistics lecture'));self.assertIsNone(witness.twin(days,'e3','change the driver for the Wednesday duty'))
         read='Row "Guest room, garden side | Evening | Every day"'
         self.assertEqual(witness.namesake('Edit Saturday warm-up, Guest room, street side',read,'the Saturday warm-up in the guest room'),('Guest room, street side','Guest room, garden side'))
         self.assertIsNone(witness.namesake('Edit Saturday warm-up, Guest room, street side',read,'the Saturday warm-up in the street side guest room'))

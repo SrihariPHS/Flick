@@ -953,7 +953,7 @@ def run():
         # What the step did is on the screen already, so only what is still moving has to be waited for.
         calm=calm or (.8 if live.state(lane.view)==live.state(lane.plan_view) else .2 if SPEED_FIRST else .3)
         # Something that changed right at the end gets its moment too, and only one: a clock on the page never stops.
-        while (now:=time.monotonic())-began<most or now-since<calm and now-began<most+calm:
+        while (now:=time.monotonic())-began<most or since>began and now-since<calm and now-began<most+calm:
             if user_pending() or os.path.exists(flag+'.hold'):return False
             time.sleep(.08 if SPEED_FIRST else .12);fresh=live_read(lane.app)
             if not fresh:continue
