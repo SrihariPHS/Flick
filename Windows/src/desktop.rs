@@ -227,7 +227,29 @@ pub fn bring(h: HWND) -> bool {
 
 // ------------------------------------------------------------------------------- input
 
+/// The text box last typed in, where its caret should be, and when that was.
+static TYPED: Mutex<Option<(isize, u32, Instant)>> = Mutex::new(None);
+
+/// What is selected in a standard text box; the same place twice when nothing is.
+fn selection(h: HWND) -> Option<(u32, u32)> {
+    let (mut a, mut b) = (0u32, 0u32);
+    let asked = unsafe { SendMessageTimeoutW(h, windows::Win32::UI::Controls::EM_GETSEL, WPARAM(&mut a as *mut u32 as usize), LPARAM(&mut b as *mut u32 as isize), SMTO_ABORTIFHUNG, 300, None) };
+    (asked.0 != 0 || b != 0).then_some((a, b))
+}
+
+/// An app that is still starting can put the caret back where it was a moment ago, and the next words went into the middle
+/// of the last ones. What follows straight after typing starts where the typing ended.
+fn steady() {
+    let Some((h, end, at)) = TYPED.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+    let h = HWND(h as _);
+    if at.elapsed() < Duration::from_millis(1000) && selection(h).is_some_and(|now| now != (end, end)) {
+        util::log("the caret had moved, so it goes back to the end of what was typed");
+        unsafe { SendMessageTimeoutW(h, windows::Win32::UI::Controls::EM_SETSEL, WPARAM(end as usize), LPARAM(end as isize), SMTO_ABORTIFHUNG, 300, None) };
+    }
+}
+
 fn send(inputs: &[INPUT]) {
+    steady();
     unsafe {
         SendInput(inputs, std::mem::size_of::<INPUT>() as i32);
     }
@@ -368,7 +390,10 @@ pub fn type_text(text: &str) -> Result<(), String> {
     if let Some(to) = page {
         let rich = class.starts_with("richedit");
         let_go(to);
-        for (i, u) in text.replace("\r\n", "\n").encode_utf16().enumerate() {
+        steady();
+        let from = selection(to);
+        let text = text.replace("\r\n", "\n");
+        for (i, u) in text.encode_utf16().enumerate() {
             if u == b'\n' as u16 && rich {
                 // The new Notepad takes no line break as a character, only as the key.
                 for (what, l) in [(WM_KEYDOWN, 0x001C_0001isize), (WM_KEYUP, 0xC01C_0001u32 as i32 as isize)] {
@@ -381,6 +406,21 @@ pub fn type_text(text: &str) -> Result<(), String> {
             // A window's queue holds 10,000 messages.
             if i % 500 == 499 {
                 std::thread::sleep(Duration::from_millis(60));
+            }
+        }
+        // The new Notepad takes a word at a time, and is behind while it starts. The next step waits until it has them all,
+        // or takes no more.
+        if let (true, Some((from, _))) = (rich, from) {
+            let end = from + text.encode_utf16().count() as u32;
+            let (mut last, mut moved) = (None, Instant::now());
+            while moved.elapsed() < Duration::from_millis(300) {
+                let now = selection(to);
+                if now == Some((end, end)) {
+                    *TYPED.lock().unwrap_or_else(|e| e.into_inner()) = Some((to.0 as isize, end, Instant::now()));
+                    break;
+                }
+                if now != last { (last, moved) = (now, Instant::now()); }
+                std::thread::sleep(Duration::from_millis(4));
             }
         }
         return Ok(());
