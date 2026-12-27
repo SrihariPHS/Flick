@@ -440,8 +440,7 @@ def state_text(reply):
 
 def observation(text):
     # Detail panels and action buttons frequently follow long sidebars.
-    if len(text)<=12000:return text
-    return text[:6000]+'\n[... omitted ...]\n'+text[-6000:]
+    return shortened(text)
 
 def selection_error(request):
     return dict(jsonrpc='2.0',id=request['id'],result=dict(isError=True,content=[
@@ -626,6 +625,10 @@ def filled(text,read,patience=.9):
         if len(CONTROL_LINES.findall(fresh))>size+1:return fresh
     return text
 CONTROL_LINES=re.compile(r'(?m)^[ \t]*e\d+ ')
+# A page is sent whole. What is cut from its middle can't be acted on, and a long list is where people most want help.
+PAGE=40000
+def shortened(text,most=PAGE):return text if len(text)<=most else text[:most//2]+'\n[... omitted ...]\n'+text[-(most//2):]
+
 def visible_context(desktop,app,limit=5600,quick=False):
     """Read through the action connection so element IDs share its lifetime."""
     def read():
@@ -635,7 +638,7 @@ def visible_context(desktop,app,limit=5600,quick=False):
     desktop.notice(text)
     if not token or not text.strip() or '(no windows)' in text:return None
     if re.search(r'(?i)securetextfield|passwordfield|password field',text):return None
-    if len(text)>limit:text=text[:limit//2]+'\n[... omitted ...]\n'+text[-limit//2:]
+    text=shortened(text,limit)
     return dict(app=app,token=token,text=text)
 
 # Words that single out one spot. "Do this" or "finish it" is about the activity.

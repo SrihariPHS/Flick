@@ -24,6 +24,16 @@ class SpeedPath(unittest.TestCase):
         self.assertIn('Changed', delta)
         self.assertIn('Item 20', delta)
 
+    def test_a_long_page_is_not_cut_in_the_middle(self):
+        import foreground
+        page = '# window "Print queue"\n' + '\n'.join(f'e{i} CheckBox "Staple" is not ticked (beside "Job {i}")' for i in range(600))
+        self.assertGreater(len(page), 25000)
+        self.assertEqual(foreground.shortened(page), page)
+        self.assertEqual(foreground.observation(page), page)
+        endless = foreground.shortened(page * 9)
+        self.assertLess(len(endless), foreground.PAGE + 100)
+        self.assertIn('omitted', endless)
+
     def test_a_redrawn_control_is_still_the_same_control(self):
         plan = '# window "Shop"\ne7 Button "More copies"\ne8 PopUpButton "Pick up at" = "Any"\ne9 Button "Edit"\ne10 Button "Edit"'
         now = '# window "Shop"\ne21 Button "More copies"\ne22 PopUpButton "Pick up at" = "Fernhill"\ne23 Button "Edit"'

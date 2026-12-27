@@ -2,7 +2,7 @@
 // build.sh fetches it, and adds this file beside its own `terp-lab`. Everything is wired as in its app (Assistant.swift):
 // the same engine, rules, picture reader and question before what can't be taken back. What differs:
 //   it looks at one test window and no others, as terp-lab does, so nothing of the person's can be read or pressed;
-//   the model is the one named here, for the steps and for hard questions;
+//   the models are the ones named here, for the steps and for hard questions;
 //   its picture reader may also see a window that lies past the edge of the screen, or it would be blind in a hidden exam.
 // One JSON object a line. In: {"pid":1,"text":"..."}, then {"yes":true} to each {"may":"..."}. Out: {"done":"...","status":"done"}.
 import AppKit
@@ -10,7 +10,8 @@ import ScreenCaptureKit
 import TerpCore
 
 setvbuf(stdout, nil, _IOLBF, 0)
-let model = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "claude-haiku-5-5", folder = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : NSTemporaryDirectory() + "rival"
+// "steps" or "steps,hard questions". TerpPilot's own choice is claude-sonnet-5-6,claude-opus-5-6.
+let named = (CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "claude-haiku-5-5").split(separator: ",").map(String.init), model = named[0], hard = named.last!, folder = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : NSTemporaryDirectory() + "rival"
 let out = NSLock()
 func tell(_ d: [String: Any]) { let s = String(data: try! JSONSerialization.data(withJSONObject: d), encoding: .utf8)!; out.withLock { print(s) } }
 
@@ -60,7 +61,7 @@ AX.home = { f in
     CFRunLoopWakeUp(CFRunLoopGetMain()); done.wait()
 }
 MainActor.assumeIsolated { Keys.learn() }
-let plans = ClaudeBrain(model: model, rules: Prompts.planner), thinks = ClaudeBrain(model: model, rules: Prompts.thinker), webs = ClaudeBrain(model: model, rules: Prompts.thinker, web: true)
+let plans = ClaudeBrain(model: model, rules: Prompts.planner), thinks = ClaudeBrain(model: hard, rules: Prompts.thinker), webs = ClaudeBrain(model: hard, rules: Prompts.thinker, web: true)
 Task.detached { try? await plans.warm(); tell(["ready": true, "trusted": AXIsProcessTrusted(), "sees": CGPreflightScreenCaptureAccess()]) }
 Thread.detachNewThread {
     while let l = readLine() {

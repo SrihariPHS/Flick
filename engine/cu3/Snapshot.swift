@@ -410,7 +410,7 @@ private func regain(_ node: Node, _ options: ReadOptions, _ deadline: CFTimeInte
     }
 }
 
-let maxLines = 300
+let maxLines = 900   // Flick: 300 hid the end of a long list from it, and it gave up on what it could not see
 /// The switch works about 2 s after it is thrown, and throwing it again starts that over. An app that was still starting, or
 /// that another program switched back, needs it again; one that has no page to show is asked less and less often.
 struct WebSwitch { var at: CFTimeInterval, times = 1, shown: ElementKey? = nil }  // `shown`: the window that had a page last
