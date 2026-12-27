@@ -4,6 +4,7 @@
 #![recursion_limit = "512"]
 
 mod agent;
+mod burst;
 mod call;
 mod editor;
 mod fake;

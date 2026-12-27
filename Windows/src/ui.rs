@@ -33,6 +33,8 @@ pub enum Act {
     NewRoutine, NewNote, ViewNote(usize), ForgetNote(usize),
     // Setting up: the main button, the examples at the end, and going straight to the pill.
     SetupAgent, SetupClaude, SetupCodex, SetupSkip, SetupDone, Try(u8),
+    // The window.
+    Example(u8), NewChat, OpenSettings, Menu,
 }
 
 impl Act {
