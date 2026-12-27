@@ -1,0 +1,143 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [8 0 R 9 0 R 10 0 R 11 0 R 12 0 R 14 0 R 16 0 R 17 0 R 22 0 R 23 0 R] /DR << /Font << /Helv 3 0 R /ZaDb 4 0 R >> >> /DA (/Helv 0 Tf 0 g) /NeedAppearances true >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 1 /Kids [5 0 R] >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /ZapfDingbats >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 6 0 R /Annots [8 0 R 9 0 R 10 0 R 11 0 R 12 0 R 14 0 R 16 0 R 19 0 R 21 0 R 22 0 R 23 0 R] /Resources << /Font << /F0 3 0 R >> >> >>
+endobj
+6 0 obj
+<<  /Length 839 >>
+stream
+BT /F0 16 Tf 56 780 Td (Harbour Swimming Club: joining form) Tj ET
+BT /F0 11 Tf 56 735 Td (Name of swimmer) Tj ET
+200 730 240 20 re S
+BT /F0 11 Tf 56 705 Td (Contact phone) Tj ET
+200 700 240 20 re S
+BT /F0 11 Tf 56 675 Td (Anything we should know) Tj ET
+200 630 240 60 re S
+BT /F0 11 Tf 56 605 Td (Squad) Tj ET
+200 600 140 20 re S
+BT /F0 11 Tf 56 575 Td (Best day) Tj ET
+200 540 140 50 re S
+BT /F0 11 Tf 78 513 Td (Photos may be used in the newsletter) Tj ET
+56 510 14 14 re S
+BT /F0 11 Tf 78 483 Td (I agree to the club rules) Tj ET
+56 480 14 14 re S
+BT /F0 11 Tf 56 453 Td (How will you pay?) Tj ET
+BT /F0 11 Tf 220 453 Td (Card) Tj ET
+200 450 14 14 re S
+BT /F0 11 Tf 300 453 Td (Cash) Tj ET
+280 450 14 14 re S
+BT /F0 11 Tf 56 415 Td (Member number) Tj ET
+200 410 240 20 re S
+BT /F0 11 Tf 56 365 Td (Signature) Tj ET
+200 360 240 30 re S
+
+endstream
+endobj
+7 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 14 14] /Length 0 >>
+stream
+
+endstream
+endobj
+8 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Tx /T (swimmer) /Rect [200 730 440 750] /F 4 /P 5 0 R /DA (/Helv 11 Tf 0 g)  >>
+endobj
+9 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Tx /T (phone) /Rect [200 700 440 720] /F 4 /P 5 0 R /DA (/Helv 11 Tf 0 g) /MaxLen 12 >>
+endobj
+10 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Tx /T (notes) /Rect [200 630 440 690] /F 4 /P 5 0 R /DA (/Helv 11 Tf 0 g) /Ff 4096 >>
+endobj
+11 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Ch /T (squad) /Rect [200 600 340 620] /F 4 /P 5 0 R /DA (/Helv 11 Tf 0 g) /Ff 131072 /Opt [(Minnows) (Dolphins) (Masters)] >>
+endobj
+12 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Ch /T (days) /Rect [200 540 340 590] /F 4 /P 5 0 R /DA (/Helv 11 Tf 0 g) /Opt [(Monday) (Wednesday) (Saturday)] >>
+endobj
+13 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 14 14] /Resources << /Font << /ZaDb 4 0 R >> >> /Length 35 >>
+stream
+q BT /ZaDb 14 Tf 2 3 Td (4) Tj ET Q
+endstream
+endobj
+14 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Btn /T (photos) /Rect [56 510 70 524] /F 4 /P 5 0 R /DA (/Helv 11 Tf 0 g) /MK << /CA (4) >> /AS /Off /AP << /N << /Yes 13 0 R /Off 7 0 R >> >> >>
+endobj
+15 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 14 14] /Resources << /Font << /ZaDb 4 0 R >> >> /Length 35 >>
+stream
+q BT /ZaDb 14 Tf 2 3 Td (4) Tj ET Q
+endstream
+endobj
+16 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Btn /T (declare) /Rect [56 480 70 494] /F 4 /P 5 0 R /DA (/Helv 11 Tf 0 g) /MK << /CA (4) >> /AS /Off /AP << /N << /Yes 15 0 R /Off 7 0 R >> >> >>
+endobj
+17 0 obj
+<< /FT /Btn /Ff 49152 /T (pay) /V /Off /Kids [19 0 R 21 0 R] >>
+endobj
+18 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 14 14] /Resources << /Font << /ZaDb 4 0 R >> >> /Length 35 >>
+stream
+q BT /ZaDb 14 Tf 2 3 Td (l) Tj ET Q
+endstream
+endobj
+19 0 obj
+<< /Type /Annot /Subtype /Widget /Parent 17 0 R /Rect [200 450 214 464] /F 4 /P 5 0 R /MK << /CA (l) >> /AS /Off /AP << /N << /Card 18 0 R /Off 7 0 R >> >> >>
+endobj
+20 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 14 14] /Resources << /Font << /ZaDb 4 0 R >> >> /Length 35 >>
+stream
+q BT /ZaDb 14 Tf 2 3 Td (l) Tj ET Q
+endstream
+endobj
+21 0 obj
+<< /Type /Annot /Subtype /Widget /Parent 17 0 R /Rect [280 450 294 464] /F 4 /P 5 0 R /MK << /CA (l) >> /AS /Off /AP << /N << /Cash 20 0 R /Off 7 0 R >> >> >>
+endobj
+22 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Tx /T (number) /Rect [200 410 440 430] /F 4 /P 5 0 R /DA (/Helv 11 Tf 0 g) /Ff 1 /V (HSC-2041) >>
+endobj
+23 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Sig /T (signed) /Rect [200 360 440 390] /F 4 /P 5 0 R /DA (/Helv 11 Tf 0 g)  >>
+endobj
+xref
+0 24
+0000000000 65535 f 
+0000000009 00000 n 
+0000000241 00000 n 
+0000000298 00000 n 
+0000000395 00000 n 
+0000000468 00000 n 
+0000000679 00000 n 
+0000001570 00000 n 
+0000001667 00000 n 
+0000001800 00000 n 
+0000001941 00000 n 
+0000002081 00000 n 
+0000002261 00000 n 
+0000002430 00000 n 
+0000002605 00000 n 
+0000002805 00000 n 
+0000002980 00000 n 
+0000003181 00000 n 
+0000003261 00000 n 
+0000003436 00000 n 
+0000003611 00000 n 
+0000003786 00000 n 
+0000003961 00000 n 
+0000004113 00000 n 
+trailer
+<< /Size 24 /Root 1 0 R >>
+startxref
+4247
+%%EOF

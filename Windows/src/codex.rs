@@ -19,6 +19,25 @@ pub fn on_path(name: &str) -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join(name)).find(|f| f.is_file()))
 }
 
+/// The other AI, when it is on this PC and signed in: what to carry on with when the chosen one can't go on.
+pub fn works_too(claude: bool) -> &'static str {
+    if std::env::var_os("FLICK_FAKE_AGENT").is_some() { return if claude { "ChatGPT" } else { "Claude" }; }
+    if claude {
+        let home = std::env::var_os("CODEX_HOME").map(PathBuf::from).or_else(|| std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join(".codex")));
+        return if find().is_some() && home.is_some_and(|h| h.join("auth.json").is_file()) { "ChatGPT" } else { "" };
+    }
+    use std::os::windows::process::CommandExt;
+    let Some(exe) = crate::claude::find() else { return "" };
+    let Ok(mut c) = Command::new(exe).args(["auth", "status"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0).spawn() else { return "" };
+    // The person is waiting for what to do next, so this never holds them up for long.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while matches!(c.try_wait(), Ok(None)) {
+        if std::time::Instant::now() > end { let _ = c.kill(); }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    let known = c.wait_with_output().ok().and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()).is_some_and(|v| v["loggedIn"] == true);
+    if known { "Claude" } else { "" }
+}
 /// Codex on this PC: the helper Flick fetched, or one that was there already. The native codex.exe is also behind npm's `codex.cmd` shim.
 pub fn find() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("FLICK_CODEX") {
@@ -59,7 +78,7 @@ pub fn find() -> Option<PathBuf> {
 }
 
 /// Ties a child to Flick: when Flick ends, for any reason, so does the child.
-fn bind(child: &std::process::Child) {
+pub fn bind(child: &std::process::Child) {
     use std::os::windows::io::AsRawHandle;
     unsafe {
         let Ok(job) = CreateJobObjectW(None, None) else { return };
@@ -101,6 +120,7 @@ pub fn start(generation:u64, model: String, fast: bool, effort: usize) -> Result
         }
         (codex, args)
     };
+    let provider = if model.starts_with("claude-") { "Claude" } else { "Codex" };
     let mut child = Command::new(&program)
         .args(&args)
         .stdin(Stdio::piped())
@@ -109,11 +129,11 @@ pub fn start(generation:u64, model: String, fast: bool, effort: usize) -> Result
         .current_dir(util::local_dir())
         .creation_flags(CREATE_NO_WINDOW.0)
         .spawn()
-        .map_err(|e| format!("Codex didn't start: {e}"))?;
+        .map_err(|e| format!("{provider} didn't start: {e}"))?;
     bind(&child);
-    log(if fake { "started the fake agent" } else { "started codex app-server" });
-    let stdin = child.stdin.take().ok_or("Codex has no input")?;
-    let stdout = child.stdout.take().ok_or("Codex has no output")?;
+    log(if fake { "started the fake agent" } else if model.starts_with("claude-") { "started the Claude adapter" } else { "started codex app-server" });
+    let stdin = child.stdin.take().ok_or_else(|| format!("{provider} has no input"))?;
+    let stdout = child.stdout.take().ok_or_else(|| format!("{provider} has no output"))?;
     let stderr = child.stderr.take();
     let errors = std::thread::spawn(move || {
         // Read to the end, so it is never held up. Only what stopped it from starting is of interest.
@@ -155,7 +175,7 @@ pub fn start(generation:u64, model: String, fast: bool, effort: usize) -> Result
         let tell = {
             let epoch = epoch.clone();
             move |e: Event| {
-                let ended = matches!(e, Event::Done { .. } | Event::Failed(_) | Event::Spent(_) | Event::Unavailable(_));
+                let ended = matches!(e, Event::Done { .. } | Event::Failed(_) | Event::Spent { .. } | Event::Unavailable(_));
                 if ended { epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel); }
                 // Another Flick can have the screen while this one waits for the person.
                 if ended || matches!(e, Event::Ask(_)) { crate::turn::leave(id); }

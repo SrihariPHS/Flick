@@ -26,7 +26,7 @@ jobs:
           path: |
             runtime/build
             runtime/transcribe-cpp-sys-0.4.2
-          key: runtime-${{ runner.arch }}-${{ hashFiles('speech-runtime.sh', 'speaker-runtime.sh', 'python-runtime.sh', 'runtime/*.sh') }}
+          key: runtime-${{ runner.arch }}-${{ hashFiles('speech-runtime.sh', 'speaker-runtime.sh', 'python-runtime.sh', 'blood-runtime.sh', 'sizes/*.blood', 'runtime/*.sh') }}
       # Two versions signed with one key, made here and thrown away with the runner.
       - name: Build two versions the way a release is built
         run: |
@@ -64,8 +64,9 @@ jobs:
           path: |
             runtime/build
             runtime/transcribe-cpp-sys-0.4.2
-          key: runtime-${{ runner.arch }}-${{ hashFiles('speech-runtime.sh', 'speaker-runtime.sh', 'python-runtime.sh', 'runtime/*.sh') }}
+          key: runtime-${{ runner.arch }}-${{ hashFiles('speech-runtime.sh', 'speaker-runtime.sh', 'python-runtime.sh', 'blood-runtime.sh', 'sizes/*.blood', 'runtime/*.sh') }}
       - run: zsh speech-runtime.sh
+      - run: zsh blood-runtime.sh
       - name: Setting up, installing and the bridge
         run: |
           zsh test/setup-test.sh > setup.txt 2>&1 & one=$!

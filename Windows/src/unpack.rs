@@ -7,17 +7,8 @@ use sha2::{Digest, Sha256};
 
 /// The file has to be exactly the one that was tested. The result appears under its name only once it is whole.
 pub fn unpack(packed: &Path, sum: &str, to: &Path) -> Result<(), String> {
-    let mut file = std::fs::File::open(packed).map_err(|e| format!("open: {e}"))?;
-    let (mut hash, mut buf) = (Sha256::new(), vec![0u8; 1 << 20]);
-    loop {
-        let n = file.read(&mut buf).map_err(|e| format!("read: {e}"))?;
-        if n == 0 { break; }
-        hash.update(&buf[..n]);
-    }
-    let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    if got != sum {
-        return Err(format!("checksum: {got}"));
-    }
+    check(packed, sum)?;
+    let mut buf = vec![0u8; 1 << 20];
     let file = std::fs::File::open(packed).map_err(|e| format!("open: {e}"))?;
     let mut from = ruzstd::decoding::StreamingDecoder::new(std::io::BufReader::with_capacity(1 << 20, file)).map_err(|e| format!("unpack: {e}"))?;
     let part = to.with_extension("part");
@@ -34,6 +25,18 @@ pub fn unpack(packed: &Path, sum: &str, to: &Path) -> Result<(), String> {
     })();
     if done.is_err() { let _ = std::fs::remove_file(&part); }
     done.map_err(|e: std::io::Error| format!("write: {e}"))
+}
+
+pub fn check(packed: &Path, sum: &str) -> Result<(), String> {
+    let mut file = std::fs::File::open(packed).map_err(|e| format!("open: {e}"))?;
+    let (mut hash, mut buf) = (Sha256::new(), vec![0u8; 1 << 20]);
+    loop {
+        let n = file.read(&mut buf).map_err(|e| format!("read: {e}"))?;
+        if n == 0 { break; }
+        hash.update(&buf[..n]);
+    }
+    let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if got == sum { Ok(()) } else { Err(format!("checksum: {got}")) }
 }
 
 /// "About 2 minutes left", from what has come so far.

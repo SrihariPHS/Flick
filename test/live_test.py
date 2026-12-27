@@ -10,7 +10,25 @@ def lane(before='',**kw):
 def step(l,text='',ok=True,**kw):
     tool,args=l.next(**kw);l.record(tool,args,ok,text);return args
 
+class OwningUp(unittest.TestCase):
+    def test_nobody_is_asked_for_what_the_screen_says(self):
+        l=live.Live('Home','# window "My place"\ne1 StaticText = "Address: 68 Willow Lane, Dunmore"\ne2 TextField "Phone"\ne3 StaticText = "Give your phone: it helps"')
+        self.assertEqual(l.already_shown('{"names":["address"]}'),'“Address: 68 Willow Lane, Dunmore”')
+        for args in ('{"names":["email"]}','{"names":["date of birth"]}','','nonsense','{"names":"address"}'):self.assertEqual(l.already_shown(args),'',args)
+    def test_a_deed_nobody_did_is_not_believed(self):
+        for said in ("It's booked.",'Paid.','The photo has been deleted.','OK. Your table is booked for 7.'):
+            l=live.Live('Notes','# window "Notes"\ne1 Button "New"');l.typed='can you book me a table';l.end=('say',said);step,what=l.judge()
+            self.assertEqual(step,'continue',said);self.assertIn('nothing has been opened',what['note']);l.end=('say',said);step,what=l.judge();self.assertEqual(what['outcome'],'partial',said)
+        for said in ('It is already turned off.','Nothing was deleted.','Tell me the number and it will be booked.','Sent items are in the Sent folder.','Should it be deleted?'):self.assertFalse(live.happened(said),said)
+    def test_a_failure_is_not_filed_as_done(self):
+        for said,asked in (('Friday’s lesson is full, so I couldn’t book it. Tuesday has 6 places.','book friday'),('I still can’t start the scan. It shows Connection lost.','start the scan'),
+                           ("The scan hasn't started.",'start the scan'),('Your headphones are known to this Mac but not connected.','my headphones wont connect')):self.assertTrue(live.owns_up(said,asked),said)
+        for said,asked in (('Sent Joan: “Sorry, I can’t make it.”','tell joan i cant make it'),('The form is filled in and not sent yet.','fill it in but dont send it'),('Turned off notifications.','stop it pinging'),
+                           ('Prices are left off the slip. The order is not placed.','its a present, hide the price'),('Playing the video.','play it'),('Your headphones are not connected any more.','disconnect my headphones')):self.assertFalse(live.owns_up(said,asked),said)
+
 class StreamTests(unittest.TestCase):
+    def test_who_wants_a_lesson_and_who_wants_it_done(self):
+        for words,lesson in (("Nowhere on this page can I see how to give £15 every month. That's what I want set up, please.",False),("I can't work out how to export this. Can you show me?",True),("I don't know how to export this",True),("how do I export this",True)):self.assertEqual(live.wants_showing(words),lesson,words)
     def test_each_command_is_ready_when_its_brace_closes(self):
         whole=json.dumps(dict(do=[dict(verb='type',on='',text='a "q" } {\n'),dict(verb='click',on='e2',text='')]))
         l=lane();seen=[]
@@ -40,6 +58,24 @@ class StreamTests(unittest.TestCase):
         return l.effect()
 
 class SafetyTests(unittest.TestCase):
+    def test_a_longer_name_does_not_take_the_place_of_an_exact_one(self):
+        view='e14 Button "Edit, Green Park West"\ne15 Button "Edit, Green Park"\ne16 TextField "Seats, Green Park West"\ne17 TextField "Seats, Green Park"'
+        for verb,on in [('set','e16 Seats, Green Park West'),('click','e14'),('set','e16')]:
+            with self.subTest(verb=verb,on=on):
+                l=lane(view);l.typed='Change Green Park to 22 seats'
+                l.accept(dict(verb=verb,on=on,text='22' if verb=='set' else ''))
+                self.assertIsNone(l.next())
+                self.assertIn('Green Park West',l.halt)
+                self.assertIn('Green Park',l.halt)
+                self.assertFalse(l.acted)
+        for words,on in [('22 seats for Green Park West','e16'),('22 seats for Green Park','e17'),('make them both 22 seats','e16'),('set the west one in Green Park to 22 seats','e16')]:
+            l=lane(view);l.typed=words;l.accept(dict(verb='set',on=on,text='22'))
+            self.assertEqual(l.next()[1]['steps'][0]['set'],on)
+        # Told once and chosen again, it is what they meant.
+        l=lane(view);l.typed='Change Green Park to 22 seats'
+        for _ in range(2):l.halt='';l.accept(dict(verb='set',on='e16',text='22'));got=l.next()
+        self.assertEqual(got[1]['steps'][0]['set'],'e16')
+
     def test_one_agreement_covers_one_step(self):
         l=lane();risky=lambda s:s.get('click') in ('e2','e3')
         for i in (1,2,3,4):l.accept(dict(verb='click',on=f'e{i}',text=''))
@@ -121,6 +157,89 @@ class PushbackTests(unittest.TestCase):
             self.assertEqual(l.judge()[0],want,words)
             l.begin();l.accept(dict(verb='say',on='',text='Hello.'));l.writing=False;self.assertEqual(l.judge()[0],'finish')
 
+class LoadingTests(unittest.TestCase):
+    def test_only_what_just_started_loading(self):
+        view=lambda *l:'\n'.join(('# window "Shop"',*l));before=view('e1 StaticText = "Idle"','e2 Button "Load"')
+        for line in ('e1 StaticText = "Loading"','e70001 StaticText = "Loading data…"','e1 StaticText "Status" = "Please wait..."','e1 Heading "Fetching results…"','e9 ProgressIndicator','e9 BusyIndicator "x"'):
+            now=view(line,'e2 Button "Load"');self.assertTrue(live.loading(before,now),line);self.assertFalse(live.loading(now,now),line);self.assertFalse(live.loading(now,before),line)
+        for line in ('e1 StaticText = "Loaded 42 records"','e1 Button "Saving…"','e1 StaticText = "Opening hours"','e1 StaticText = "The loading dock"','e1 TextField "Notes" = "Loading"','e1 StaticText = "King"'):
+            self.assertFalse(live.loading(before,view(line)),line)
+        self.assertFalse(live.loading(view('e1 StaticText = "Loading 3"'),view('e4 StaticText = "Loading 7"')))
+
+class ToldTests(unittest.TestCase):
+    """What they asked to be told has to be read, never guessed along with the click that brings it up."""
+    def run_one(self,words,after):
+        before='# window "Shop"\ne1 StaticText = "Idle"\ne2 Button "Load Data"';l=live.Live('Shop',before,False,live.wants_answer(words));l.spoken=[words];l.begin()
+        l.feed('{"do":[{"verb":"click","on":"e2","text":""},{"verb":"done","on":"","text":"There are 2,000 records."}]}');l.finish()
+        tool,args=l.next();l.record(tool,args,True,after);self.assertIsNone(l.next());return l.judge(),l
+    def test_a_result_that_is_still_loading(self):
+        for words in ('Load the data and tell me how many records there are.','load the data'):
+            (verdict,data),_=self.run_one(words,'# window "Shop"\ne1 StaticText = "Loading"\ne2 Button "Load Data"');self.assertEqual(verdict,'continue',words);self.assertIn('still loading',data['note'])
+    def test_an_answer_written_before_the_read(self):
+        after='# window "Shop"\ne1 StaticText = "Found 42 records"\ne2 Button "Load Data"'
+        (verdict,data),l=self.run_one('Load the data and tell me how many records there are.',after);self.assertEqual(verdict,'continue');self.assertIn('Answer again',data['note'])
+        l.begin();l.feed('{"do":[{"verb":"done","on":"42 records","text":"There are 42 records."}]}');l.finish();self.assertEqual(l.judge()[1]['done'],'There are 42 records.')
+        self.assertEqual(self.run_one('load the data',after)[0][0],'continue') # 2,000 was invented
+
+class ChoiceTests(unittest.TestCase):
+    """An answer belongs to the choice that is showing."""
+    VIEW='# window "Maps"\ne1 RadioButton "Car" = "1" *selected\ne2 RadioButton "Bus" = "0"\ne3 RadioButton "Walking" = "0"\ne4 StaticText = "9 minutes"'
+    def test_the_choice_they_asked_about_is_the_one_answered_from(self):
+        self.assertEqual(live.unchosen(self.VIEW,'how long would it take me to walk it'),'Walking')
+        for words in ('how long by car','how long will it take','is walking or the bus quicker'):self.assertEqual(live.unchosen(self.VIEW,words),'',words)
+        self.assertEqual(live.unchosen(self.VIEW.replace('"1" *selected','"0"').replace('Walking" = "0"','Walking" = "1"'),'how long to walk'),'')
+    def test_an_answer_about_another_choice_is_not_given(self):
+        l=live.Live('Maps',self.VIEW,False,True);l.typed='how long would it take me to walk it'
+        l.begin();l.feed('{"do":[{"verb":"say","on":"","text":"Walking takes 9 minutes."}]}');l.finish()
+        verdict,data=l.judge();self.assertEqual(verdict,'continue');self.assertIn('“Walking”',data['note'])
+        l.begin();l.feed('{"do":[{"verb":"say","on":"","text":"Walking takes 9 minutes."}]}');l.finish();self.assertEqual(l.judge()[0],'finish')
+
+class FormTests(unittest.TestCase):
+    VIEW='# window "Cards"\ne1 TextField "To"\ne2 PopUpButton "Greeting" = "Thank you"\ne3 Button "No thanks"\ne4 Button "Make card"\ne5 CheckBox "Offers" = "1"'
+    def lane(self):
+        l=live.Live('Cards',self.VIEW,False,False);l.typed='make Joan a birthday card';l.begin();return l
+    def test_setting_a_button_presses_it(self):
+        l=self.lane();l.feed('{"do":[{"verb":"set","on":"e5","text":"false"},{"verb":"set","on":"e4","text":""},{"verb":"look","on":"","text":""}]}');l.finish()
+        steps=[]
+        while (c:=l.next()):steps+=c[1]['steps'];l.record(*c,True,self.VIEW)
+        self.assertEqual(steps,[dict(set='e5',value=False) if steps[0]['value'] is False else dict(set='e5',value='false'),dict(click='e4')])
+    def test_a_form_emptied_by_closing_a_box_is_not_sent(self):
+        l=self.lane();l.feed('{"do":[{"verb":"set","on":"e2","text":"Happy birthday"},{"verb":"click","on":"e3","text":""},{"verb":"click","on":"e4","text":""},{"verb":"look","on":"","text":""}]}');l.finish()
+        ran=[]
+        while (c:=l.next()):
+            ran+=c[1]['steps'];l.record(*c,True,self.VIEW if any('click' in s for s in c[1]['steps']) else self.VIEW.replace('Thank you','Happy birthday'))
+        self.assertNotIn(dict(click='e4'),ran);self.assertIn('no longer says “Happy birthday”',l.halt)
+        kept=self.VIEW.replace('Thank you','Happy birthday');l=self.lane();l.feed('{"do":[{"verb":"set","on":"e2","text":"Happy birthday"},{"verb":"click","on":"e3","text":""},{"verb":"click","on":"e4","text":""},{"verb":"look","on":"","text":""}]}');l.finish();ran=[]
+        while (c:=l.next()):ran+=c[1]['steps'];l.record(*c,True,kept)
+        self.assertIn(dict(click='e4'),ran)
+    def test_only_the_go_ahead_is_not_asked_for_in_words(self):
+        for words,again in (('Removing these deletes the tasks. Should I delete both?',True),('Which Joan should I remove, Joan Rao or Joan Lund?',False)):
+            l=self.lane();l.feed(json.dumps(dict(do=[dict(verb='ask',on='',text=words)])));l.finish();self.assertEqual('Do not ask that in words' in str(l.judge()[1]),again)
+
+class LooseQuotesTests(unittest.TestCase):
+    def test_quotation_marks_without_a_backslash_are_read_as_written(self):
+        whole='{"do":[{"verb":"click","on":"e1 Say "hi"","text":""},{"verb":"say","on":"","text":"RSVP comes from “répondez”, "please reply." It asks, \\"will you come?\\""}]}'
+        for size in (1,7,1000):
+            s=live.Stream();got=[]
+            for i in range(0,len(whole),size):got+=s.feed(whole[i:i+size])
+            self.assertEqual([g['verb'] for g in got],['click','say'],size);self.assertEqual(got[0]['on'],'e1 Say "hi"')
+            self.assertEqual(got[1]['text'],'RSVP comes from “répondez”, "please reply." It asks, "will you come?"')
+        self.assertEqual(live.Stream().feed('{"do":[{"verb":"say","on":"","text":"It is "half'),[])
+
+class GivingUpTests(unittest.TestCase):
+    VIEW='# window "Chat"\ne1 Button "Home"\ne2 Button "Group options"\ne3 StaticText = "214 new"'
+    def says(self,words,said,view=None):
+        l=live.Live('Chat',view or self.VIEW,False,live.wants_answer(words));l.typed=words;l.begin();l.feed(json.dumps(dict(do=[dict(verb='say',on='',text=said)])));l.finish();return str(l.judge()[1])
+    def test_a_way_in_is_tried_before_saying_no(self):
+        no='I can’t change the phone from here. On your phone, open Settings > Notifications.'
+        self.assertIn('open “Group options”',self.says('stop this lot making my phone ping',no))
+        self.assertNotIn('Before saying that',self.says('stop this lot making my phone ping',no,self.VIEW.replace('Group options','Send')))
+    def test_saying_what_comes_next_is_not_doing_it(self):
+        self.assertIn('Do it now',self.says('i cant read this, its not in english','I can translate that. Let me look at what’s on screen first.'))
+        self.assertNotIn('Do it now',self.says('what does this say','It says the shop opens at 9.'))
+    def test_a_sum_left_in_a_reply_is_worked_out(self):
+        self.assertIn('$20 each',self.says('split this 3 ways, how much each','Split 3 ways, it’s $60/3 each.','# window "Bill"\ne1 StaticText = "Total $60"'))
+
 class MarkTests(unittest.TestCase):
     """Notes drawn over the screen."""
     def lane(self,words='what does this do'):
@@ -137,6 +256,12 @@ class MarkTests(unittest.TestCase):
                 l=self.lane(words)
                 l.feed('{"do":[{"verb":"mark","on":"e4","text":"Brightness"},{"verb":"%s","on":"","text":"It brightens (1)."}]}'%end);l.finish()
                 self.assertEqual(l.judge(),('finish',dict(outcome='answer',done='It brightens (1).')),(words,end))
+    def test_a_spot_without_a_picture_takes_one(self):
+        l=self.lane('archive the thing in the canvas')
+        l.feed('{"do":[{"verb":"set","on":"e4","text":"5"},{"verb":"right","on":"p 500,140","text":""},{"verb":"click","on":"Archive","text":""}]}');l.finish()
+        self.assertEqual(l.next(),('act',dict(app='Photos',steps=[dict(set='e4',value='5')])));self.assertIsNone(l.next());self.assertEqual(l.end,('see',''))
+        for on,steps in (('p 10,20',[dict(right_click=[120,90])]),('p pages, 2 left',[dict(right_click='p pages, 2 left')])):
+            l=self.lane();l.picture('/tmp/x.png origin=100,50 size=3200x1000');l.feed('{"do":[{"verb":"right","on":"%s","text":""}]}'%on);self.assertEqual(l.next()[1]['steps'],steps)
     def test_boxes_come_from_the_picture(self):
         l=self.lane();l.picture('/tmp/x.png origin=100,50 size=3200x1000')
         self.assertEqual(l.box('p 10,20,30,40'),'120,90,60,80')
@@ -158,6 +283,22 @@ class MarkTests(unittest.TestCase):
         for words in ('provide overlays and show me','overlay','put overlays on this','label each part'):self.assertTrue(live.wants_answer(words),words)
     def test_showing_how_is_a_question(self):
         for words in ('show me how to crop this','walk me through this page','point out the mistakes','what is wrong with this chart'):self.assertTrue(live.wants_answer(words),words)
+
+class RepairTests(unittest.TestCase):
+    def test_a_thing_of_theirs_is_not_in_the_app_in_front(self):
+        for words,want in {'find the assignment i was working on last week':1,'wheres that rental agreement i downloaded':1,'find the letter i wrote to school':1,'find harbour':0,'where is the save button':0,'open the card i made':0}.items():
+            self.assertEqual(live.elsewhere(words,'# window "Index"\ne1 Button "Harbour"'),bool(want),words)
+        self.assertFalse(live.elsewhere('find the assignment i was working on','# window "Docs"\ne1 Link "History assignment"'))
+    def test_agreeing_to_watch_is_not_watching(self):
+        for words,watches,want in (('can you learn what im about to show you',True,'continue'),('watch how i do this',True,'continue'),('can you learn what im about to show you',False,'finish'),('how do whales learn',True,'finish')):
+            l=lane('# window "Index"\ne1 Button "Go"');l.question=True;l.watches=watches;l.hear(words);l.begin();l.accept(dict(verb='say',on='',text='I can learn by watching, so please start.'));l.finish()
+            got=l.judge();self.assertEqual(got[0],want,words)
+            if want=='continue':self.assertIn('taught.watch',json.dumps(got[1]))
+    def test_a_repair_written_as_a_button_is_still_the_repair(self):
+        for view,kind in (('# window "Finder"\ne1 Button "Go"','use'),('# window "Player"\ne1 Button "unmute"','act')):
+            l=lane(view);l.fixes={'unmute':'sound'};l.accept(dict(verb='click',on='unmute',text=''));got=l.next()
+            self.assertEqual(got[0],kind)
+            if kind=='use':self.assertIn('mend.fix',json.dumps(got[1]))
 
 class SavingTests(unittest.TestCase):
     PANEL='# window "Untitled"\ne7 TextField "Save As:" = "Untitled" *focused\ne8 PopUpButton "Where:" = "Documents"\ne9 Button "Save"'
@@ -205,7 +346,7 @@ class PictureTests(unittest.TestCase):
     def test_doubt_leads_to_a_picture_and_then_an_answer(self):
         l=lane('x');l.acted=True;l.view='y'
         self.assertEqual([self.claim(l)[1]['kind'] for _ in range(2)],['look','see'])
-        l.pictured=True;verdict,data=self.claim(l);self.assertEqual((verdict,data['outcome']),('finish','observed'))
+        l.pictured=True;self.assertEqual(self.claim(l)[0],'continue') # the claimed label is still absent
     def test_a_picture_never_settles_a_risky_request(self):
         l=lane('x',risky=True);l.acted=l.pictured=True;l.view='x';self.assertEqual(self.claim(l)[0],'continue');self.assertIsNone(l.settle_for())
 
@@ -269,7 +410,7 @@ class ProofTests(unittest.TestCase):
 class PlainDoneTests(unittest.TestCase):
     """A "done" written before its result could be read stands only on what the last step did."""
     FORM='App pid=1 front\n# window "New card"\ne11 TextField "Name" = ""\ne12 Button "Save"'
-    PLAYER='App pid=1 front\n# window "Player"\ne1 Button "Play"\ne2 StaticText "0:41 of 3:10"\ne3 CheckBox "Shuffle" = 0'
+    PLAYER='App pid=1 front\n# window "Player"\ne1 Button "Play"\ne2 StaticText "0:41 of 3:10"\ne3 Button "Shuffle" = 0'
     WINDOWS='App pid=1 front\n# other windows (state all:true to read): "Meadow"\n# window "Index"\ne10 Button "Close window"'
     def judge(self,before,commands,after,**kw):
         l=lane(before,**kw)
@@ -290,9 +431,16 @@ class PlainDoneTests(unittest.TestCase):
     def test_the_pressed_control_reading_differently_is_proof(self):
         verdict,data=self.judge(self.PLAYER,[('click','e3',''),('done','','Turned on shuffle.')],self.PLAYER.replace('= 0','= 1'))
         self.assertEqual((verdict,data['outcome']),('finish','verified'))
-    def test_a_new_line_after_the_press_is_observed(self):
-        verdict,data=self.judge(self.PLAYER,[('click','e1',''),('done','','Pressed play.')],self.PLAYER+'\ne4 Button "Pause"')
-        self.assertEqual((verdict,data['outcome']),('finish','observed'))
+    def test_only_the_requested_result_is_evidence(self):
+        for label in ('New message','Connected','Pause backup','Pause'):
+            after=self.PLAYER+f'\ne4 Button "{label}"'
+            for quote in ('','Pause'):
+                verdict,data=self.judge(self.PLAYER,[('click','e1',''),('done',quote,'Started it.')],after)
+                self.assertEqual(verdict,'finish' if quote and label=='Pause' else 'continue',(label,quote))
+    def test_partial_typing_is_not_success(self):
+        text='one two three four five six seven eight nine ten'
+        after=self.FORM.replace('= ""','= "one two three four five six seven eight"')
+        self.assertEqual(self.judge(self.FORM,[('type','',text),('done','','Typed.')],after)[0],'continue')
     def test_a_window_change_from_an_earlier_round_is_not_this_ones(self):
         l=lane('x');l.accept(dict(verb='click',on='e1',text=''));l.accept(dict(verb='look',on='',text=''))
         step(l,'# change since the last read: 1 window opened: "A". 2 open now.\ny');l.writing=False;l.judge()

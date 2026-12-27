@@ -18,6 +18,8 @@ done
 if ((publish)); then
   [[ $(git branch --show-current) == main && -z $(git status --porcelain -uno) ]] || fail "release from a clean main branch"
   git fetch -q origin main; [[ $(git rev-parse HEAD) == $(git rev-parse origin/main) ]] || fail "push main first, so GitHub checks this commit"
+  # Every Python file here goes into the app, so one that only this Mac has would be given to everybody.
+  loose=$(git ls-files --others -- ":(glob)*.py"); [[ -z $loose ]] || fail "these files aren’t in the repository, so they can’t go into a release: ${loose//$'\n'/, }"
   gh release view "v$version" >/dev/null 2>&1 && fail "v$version is already out"
 fi
 

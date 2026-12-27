@@ -87,6 +87,10 @@ fn blur_available() -> bool {
             return false;
         }
     }
+    // Without a graphics card (a cloud PC, a virtual one, a missing driver) the blur is black too.
+    if no_graphics_card() {
+        return false;
+    }
     // Windows 10 has no backdrop for an ordinary app's window, and draws black.
     if build() < 22000 {
         return false;
@@ -96,6 +100,16 @@ fn blur_available() -> bool {
     let mut size = (buf.len() * 2) as u32;
     let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, pcw(&k), pcw(&v), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as _), Some(&mut size)) };
     !(r == ERROR_SUCCESS && String::from_utf16_lossy(&buf).trim_end_matches('\0').starts_with("Server"))
+}
+
+/// Whether Windows draws with the processor, on its Basic Render Driver.
+fn no_graphics_card() -> bool {
+    use windows::Win32::Graphics::Dxgi::*;
+    static SOFT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SOFT.get_or_init(|| unsafe {
+        CreateDXGIFactory1::<IDXGIFactory1>().and_then(|f| f.EnumAdapters1(0)).and_then(|a| a.GetDesc1())
+            .map(|d| d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 || (d.VendorId, d.DeviceId) == (0x1414, 0x8c)).unwrap_or(true)
+    })
 }
 
 pub fn build() -> u32 {
@@ -143,7 +157,7 @@ impl Theme {
                 dark, reduced_motion: reduced_motion(), solid: !transparency || hc || !blur_available(), high_contrast: hc, accent, signal,
                 on_accent: Rgba::hex(0xFFFFFF, 1.0), blue: Rgba::hex(0x0072E8, 1.0), text: Rgba::hex(0x10151D, 1.0), secondary: Rgba::hex(0x434B56, 1.0),
                 // The Mac's light tint, rgb(0.94, 0.98, 1), with Liquid Glass's frosting.
-                tint: Rgba(0.97, 0.985, 1.0, 0.93), solid_fill: Rgba::hex(0xECF1F6, 1.0), stroke: Rgba::hex(0x000000, 0.10),
+                tint: Rgba(0.97, 0.985, 1.0, 0.93), solid_fill: Rgba::hex(0xF5F9FC, 1.0), stroke: Rgba::hex(0x000000, 0.10),
                 hover: Rgba::hex(0x000000, 0.07), field: Rgba::hex(0x000000, 0.045), warning: Rgba::hex(0xDE7212, 1.0),
                 danger: Rgba::hex(0xE31F20, 1.0), on_danger: Rgba::hex(0xFFFFFF, 1.0),
             }

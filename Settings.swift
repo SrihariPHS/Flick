@@ -162,7 +162,7 @@ struct ModelSettings:View {
                 if a.claude {
                     SettingRow(title:"Model",about:(Model.claude.first{$0.id==a.claudeModel}?.about ?? "")+" Uses your Claude plan."){
                         Picker("Model",selection:Binding(get:{a.claudeModel},set:{a.claudeModel=$0;a.boot()})){
-                            ForEach(Model.claude){Text($0.name).tag($0.id)}
+                            ForEach(Model.claude){Text($0.id=="haiku" ? "Haiku · use with care":$0.name).tag($0.id)}
                         }.labelsHidden().pickerStyle(.segmented).fixedSize()
                     }
                 } else {
@@ -212,7 +212,7 @@ struct ControlSettings:View {
         SettingScroll {
             SettingRow(title:"Control of your Mac",about:access ? "Flick can read and use windows.":"Needed to click, type and read windows."){allowed(access,.control){access=true}}
             SettingRow(title:"Seeing your screen",about:sees ? "Flick can take pictures of windows.":"Optional. For drawing, and for apps that can’t be read any other way."){allowed(sees,.screen){sees=true}}
-            SettingSwitch(title:"Use all apps without asking",about:"Deleting, paying and sending still ask, unless you chose Always allow for that app.",value:$allowApps)
+            SettingSwitch(title:"Use all apps without asking",about:"Deleting and paying still ask, and so does sending or removing something you didn’t name.",value:$allowApps)
             SettingRow(title:"Saved approvals",about:"What you chose Always allow for."){
                 Button("Forget all"){defaults.removeObject(forKey:"approvedAppOperations");a.taskApprovals=[];a.objectWillChange.send()}
                     .disabled((defaults.stringArray(forKey:"approvedAppOperations") ?? []).isEmpty)
@@ -352,6 +352,9 @@ struct MemorySettings:View {
             }.font(.system(size:12))
             if !note.isEmpty && !durable(note) {Text("Keep notes short, general and free of sensitive details.").font(.system(size:12)).foregroundStyle(.orange)}
             if !a.memoryError.isEmpty {Label(a.memoryError,systemImage:"exclamationmark.triangle").font(.system(size:12)).foregroundStyle(.orange)}
+            Divider().opacity(0.6)
+            DetailSettings()
+            TaughtSettings()
             Divider().opacity(0.6)
             if a.book.facts.isEmpty {
                 ContentUnavailableView("No saved memories",systemImage:"bookmark",description:Text("Say “remember that…”, or add one above. Flick also learns lasting preferences from corrections."))

@@ -22,9 +22,9 @@ pub fn from_wide(v: &[u16]) -> String {
     String::from_utf16_lossy(&v[..end])
 }
 
-pub use crate::text::{base64, clip, now};
+pub use crate::text::{base64, clip, now, unbase64};
 
-fn known(id: &windows::core::GUID) -> PathBuf {
+pub fn known(id: &windows::core::GUID) -> PathBuf {
     unsafe {
         match SHGetKnownFolderPath(id, KNOWN_FOLDER_FLAG(0), None) {
             Ok(p) => {
@@ -59,6 +59,24 @@ pub fn local_dir() -> PathBuf {
 
 pub fn local_app_data() -> PathBuf {
     known(&FOLDERID_LocalAppData)
+}
+
+/// A path that starts at one of the folders people name, such as Documents\Trip, wherever that folder really is: OneDrive
+/// often has it, and the assistant doesn't know the account's name. Any other path stays as it is.
+#[cfg(windows)]
+pub fn from_home(path: &str) -> String {
+    let rest = ["~\\", "~/", "%USERPROFILE%\\"].iter().find_map(|p| path.get(..p.len()).filter(|s| s.eq_ignore_ascii_case(p)).map(|_| &path[p.len()..])).unwrap_or(path);
+    let (first, more) = rest.split_once(['\\', '/']).unwrap_or((rest, ""));
+    let folder = match first.trim().to_lowercase().as_str() {
+        "documents" => known(&FOLDERID_Documents),
+        "downloads" => known(&FOLDERID_Downloads),
+        "desktop" => known(&FOLDERID_Desktop),
+        "pictures" => known(&FOLDERID_Pictures),
+        "music" => known(&FOLDERID_Music),
+        "videos" => known(&FOLDERID_Videos),
+        _ => return path.to_string(),
+    };
+    if more.is_empty() { folder } else { folder.join(more) }.to_string_lossy().into_owned()
 }
 pub fn roaming_app_data() -> PathBuf {
     known(&FOLDERID_RoamingAppData)

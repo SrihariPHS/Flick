@@ -50,13 +50,13 @@ def run():
     root=Path(__file__).resolve().parents[1]
     with tempfile.TemporaryDirectory() as name:
         work=Path(name)
-        for f in ['agent.py','live.py','claude_lane.py','foreground.py','bridge.py','ink.py','outcomes.py']:
+        for f in (p.name for p in root.glob('*.py')):
             shutil.copy(root/f,work/f)
         for file,source in [('cu','#!'+sys.executable+'\n'+Path(__file__).read_text()),
                             ('Foreground','#!/bin/sh\necho 1/2\n')]:
             (work/file).write_text(source)
             (work/file).chmod(0o700)
-        env=dict(os.environ,PATH=str(work)+os.pathsep+os.environ['PATH'])
+        env=dict(os.environ,TMPDIR=str(work),PATH=str(work)+os.pathsep+os.environ['PATH'])
         assert shutil.which('cu',path=env['PATH'])==str(work/'cu')
         p=subprocess.Popen([sys.executable,str(work/'bridge.py')],cwd=work,env=env,start_new_session=True,
                            stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)

@@ -22,6 +22,8 @@ final class NotchLink {
     private(set) var attached=false
     private var door:Int32 = -1,client:Int32 = -1
     private var doorSource:DispatchSourceRead?,source:DispatchSourceRead?
+    /// The file this copy put there, so it never removes another copy's, and the folder it is in.
+    private var mark:ino_t=0,folderWatch:DispatchSourceFileSystemObject?,otherWatch:DispatchSourceProcess?
     private var buffer=Data(),last=Data(),lastLevel = -1.0
     private var watching=false,front=false,peer:pid_t=0
     /// The question about a Nook it doesn't know is on screen, or was answered with no.
@@ -42,6 +44,8 @@ final class NotchLink {
         let path=Self.path,room=MemoryLayout.size(ofValue:address.sun_path)
         guard path.utf8.count<room else{return}
         withUnsafeMutableBytes(of:&address.sun_path){raw in for (i,b) in path.utf8.enumerated(){raw[i]=b}}
+        // Another Flick is open and answering there. It keeps its place, and this one takes it once that one has gone.
+        if let other=Self.answering(&address) {keepDoor();follow(other);return}
         let fd=socket(AF_UNIX,SOCK_STREAM,0)
         guard fd>=0 else{return}
         unlink(path)
@@ -50,17 +54,56 @@ final class NotchLink {
         umask(mask)
         guard bound==0,listen(fd,4)==0 else{close(fd);return}
         chmod(path,0o600)
-        door=fd
+        door=fd;mark=Self.node(path) ?? 0
         let s=DispatchSource.makeReadSource(fileDescriptor:fd,queue:.main)
         s.setEventHandler{[weak self] in self?.knock()}
         s.setCancelHandler{close(fd)}
         s.resume();doorSource=s
+        keepDoor()
     }
     func stop(){
         letGo()
+        folderWatch?.cancel();folderWatch=nil
+        otherWatch?.cancel();otherWatch=nil
+        shutDoor()
+    }
+    /// The process that answers at that place, or nil when nobody does, as after a crash.
+    private static func answering(_ address:inout sockaddr_un)->pid_t? {
+        let fd=socket(AF_UNIX,SOCK_STREAM,0)
+        guard fd>=0 else{return nil}
+        defer{close(fd)}
+        let there=withUnsafePointer(to:&address){$0.withMemoryRebound(to:sockaddr.self,capacity:1){connect(fd,$0,socklen_t(MemoryLayout<sockaddr_un>.size))}}
+        guard there==0 else{return nil}
+        var pid:pid_t=0,size=socklen_t(MemoryLayout<pid_t>.size)
+        return getsockopt(fd,SOL_LOCAL,LOCAL_PEERPID,&pid,&size)==0 && pid>0 ? pid:nil
+    }
+    /// One that crashes leaves its file behind, so its going is watched for as well as the file's.
+    private func follow(_ other:pid_t){
+        otherWatch?.cancel();otherWatch=nil
+        guard other != getpid() else{return}
+        let s=DispatchSource.makeProcessSource(identifier:other,eventMask:.exit,queue:.main)
+        s.setEventHandler{[weak self] in self?.otherWatch?.cancel();self?.otherWatch=nil;self?.start()}
+        s.resume();otherWatch=s
+    }
+    private func shutDoor(){
         guard door>=0 else{return}
         doorSource?.cancel();doorSource=nil;door = -1
-        unlink(Self.path)
+        if Self.node(Self.path)==mark {unlink(Self.path)}
+    }
+    private static func node(_ path:String)->ino_t? {var s=stat();return lstat(path,&s)==0 ? s.st_ino:nil}
+    /// Another copy that was open for a moment, or a tidy-up of the folder, takes the file away. This one would then wait
+    /// at a door nobody can find, and Nook would say Flick is too old. So when it goes, it is put back.
+    private func keepDoor(){
+        guard folderWatch==nil else{return}
+        let folder=open(URL(fileURLWithPath:Self.path).deletingLastPathComponent().path,O_EVTONLY)
+        guard folder>=0 else{return}
+        let s=DispatchSource.makeFileSystemObjectSource(fileDescriptor:folder,eventMask:.write,queue:.main)
+        s.setEventHandler{[weak self] in
+            guard let self,Self.node(Self.path)==nil else{return}
+            self.shutDoor();self.start()
+        }
+        s.setCancelHandler{close(folder)}
+        s.resume();folderWatch=s
     }
 
     // MARK: Who is it?
@@ -199,7 +242,7 @@ final class NotchLink {
             "hearing":a.hearing,"listening":a.listening,"preparing":a.preparing,"ready":a.ready,"pending":a.pending,"canSubmit":a.ready && !a.pending && !a.quickRunning && (!a.busy || a.steerable),
             "question":String(a.question.prefix(1000)),"answer":String(a.answer.prefix(20000)),"reply":a.replyText,"caption":a.muted || ((a.busy || a.quickRunning) && !a.hearing) ? a.taskDetail:a.caption,"hint":a.hint,"attachment":a.hasContext ? a.attachmentName:"","pinned":!a.pinned.isEmpty,
             "focus":a.privateMode ? "Private":a.focus,"private":a.privateMode,"draft":a.draft,"draftNumber":draftNumber,"outcome":a.outcome,"unread":a.unread,"queue":a.queue.count,
-            "started":a.started.timeIntervalSince1970,"callStarted":a.callStarted.timeIntervalSince1970,"access":a.accessMessage,"accessKey":a.accessID.map{String(describing:$0)} ?? "",
+            "started":a.started.timeIntervalSince1970,"callStarted":a.callStarted.timeIntervalSince1970,"access":a.accessMessage,"accessLines":a.accessMessage.isEmpty ? []:a.accessLines,"accessKey":a.accessID.map{String(describing:$0)} ?? "",
             "engine":a.engineName,"claude":a.claude,"model":a.claude ? a.claudeModel:a.runningModel,"fast":a.runningFast,"effort":Int(a.effort),
             "room":a.room.rawValue,"onlyNamed":a.onlyNamed,"videoMode":a.videoMode,"voiceUnmute":a.voiceUnmute,"tuck":true,"control":AXIsProcessTrusted()]
         if version>1 {for (k,v) in pill(a) {state[k]=v}}

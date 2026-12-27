@@ -27,11 +27,13 @@ extension Agent {
     /// “Opened Safari.” fits where you type, so it needs no box of its own.
     var brief:Bool {
         guard !underway,!needsHelp,outcome != "ask",!reply.isEmpty,!reply.contains("\n") else{return false}
-        return (reply as NSString).size(withAttributes:[.font:NSFont.systemFont(ofSize:15,weight:.medium)]).width<=Pill.width-152
+        return (reply as NSString).size(withAttributes:[.font:NSFont.systemFont(ofSize:15,weight:.medium)]).width<=Pill.width-152-(undoable.isEmpty ? 0:66)-(marked ? 102:0)
     }
+    /// What is happening right now, in the words of the step itself.
+    var live:String {doing.isEmpty || doing=="Thinking" ? "Working…":doing}
     var pillTitle:String {
         if !accessMessage.isEmpty {return "Needs approval"}
-        if paused {return spent ? "Paused · usage limit":"Paused"}
+        if paused {return spent ? "Paused · "+blocked:"Paused"}
         if busy && backgroundTurn && mode=="Talk" && micWarning.isEmpty {return conversation && muted ? "Background · muted":"Background"}
         if conversation {
             if preparing {return micWarning.isEmpty ? "Connecting…":micWarning}
@@ -40,13 +42,13 @@ extension Agent {
             if let field=liveField {return "Typing in "+field.name}
             if mode=="Dictating" {return "Dictating"}
             if mode=="Listen only" {return "Say “go” when ready"}
-            if working {return queued ? "Waiting its turn":muted ? "Working · muted":"Working…"}
+            if working {return queued ? "Waiting its turn":muted ? (live=="Working…" ? "Working":live)+" · muted":live}
             if muted {return "Muted"}
             if !replyText.isEmpty && outcome=="ask" {return "Your turn"}
             if !replyText.isEmpty && needsHelp {return "Needs attention"}
             return "Listening"
         }
-        if working {return queued ? "Waiting its turn":"Working…"}
+        if working {return queued ? "Waiting its turn":live}
         if failed || ["blocked","retry","error"].contains(outcome) {return "Needs attention"}
         switch outcome {
         case "ask":return "Your turn"
@@ -61,8 +63,9 @@ extension Agent {
         if !added.isEmpty {return added}
         if !accessMessage.isEmpty || paused || mode != "Talk" {return ""}
         if queued {return "Another Flick is using the screen"}
-        if conversation {return working || muted ? "":caption=="Listening" ? "":caption}
-        return working ? "":asked
+        // While it works, your own words stay in view, so you can see what it took them to mean.
+        if conversation {return working ? asked:muted || caption=="Listening" ? "":caption}
+        return asked
     }
     /// Your words. A resumed task is sent with instructions around them that aren't yours.
     var asked:String {
@@ -229,7 +232,7 @@ struct Activity:View {
     @FocusState private var writing:Bool
     @State private var over=false
     @State private var dropping=false
-    @State private var replyHeight:CGFloat=0
+    @State private var linesHeight:CGFloat=0
     private var signal:Color {a.signal(scheme)}
     var showsHeader:Bool {Self.header(a)}
     var showsReply:Bool {Self.reply(a)}
@@ -310,10 +313,22 @@ struct Activity:View {
         var parts=[CGFloat]()
         if a.underway && a.accessMessage.isEmpty {parts.append(32)}
         if !a.reply.isEmpty && !a.brief && a.accessMessage.isEmpty {parts.append(32)}
+        if undoes {parts.append(62)}
+        if clears {parts.append(98)}
+        if offers {parts.append(104)}
         if a.paused {parts+=[32,32]}
         if a.busy {parts+=[32,32,32]} else if a.quickRunning {parts.append(32)}
         if a.conversation {parts+=[32,40]}
         return parts.reduce(0,+)+CGFloat(max(0,parts.count-1))*4
+    }
+    private var undoes:Bool {!a.undoable.isEmpty && !a.working && !a.paused && a.accessMessage.isEmpty}
+    private var offers:Bool {!a.offer.isEmpty && a.paused && !a.working}
+    private var clears:Bool {a.marked && !a.working && a.accessMessage.isEmpty}
+    private var clear:some View {
+        Button("Clear notes"){Markup.shared.clear(for:a)}.buttonStyle(PillKey(fill:.primary.opacity(0.12),width:98)).help("Take the numbered notes off the screen").accessibilityLabel("Clear the notes on the screen")
+    }
+    private var undo:some View {
+        Button("Undo"){a.takeBack()}.buttonStyle(PillKey(fill:.primary.opacity(0.12),width:62)).help("Undo: "+a.undoable).accessibilityLabel("Undo. "+a.undoable)
     }
     private var controls:some View {
         HStack(spacing:4){
@@ -325,6 +340,9 @@ struct Activity:View {
                 Button {a.folded.toggle()} label:{Image(systemName:"chevron.up").rotationEffect(.degrees(a.folded ? 180:0)).animation(reduce ? nil:.spring(duration:0.28,bounce:0.15),value:a.folded)}
                     .buttonStyle(PillKey()).help(a.folded ? "Show reply":"Hide reply").accessibilityLabel(a.folded ? "Show reply":"Hide reply")
             }
+            if undoes {undo}
+            if clears {clear}
+            if offers {Button("Use "+a.offer){a.useOffer()}.buttonStyle(PillKey(fill:.primary.opacity(0.12),width:104)).help("Carry on with "+a.offer).accessibilityLabel("Carry on with "+a.offer)}
             if a.paused {
                 Button {controller.resume()} label:{Image(systemName:"play.fill")}.buttonStyle(PillKey()).help("Resume").accessibilityLabel("Resume task")
                 Button {a.clearCheckpoint();if a.answer==Agent.pausedNote {a.answer="";a.outcome=""}} label:{Image(systemName:"stop.fill")}.buttonStyle(PillKey()).help("Discard this task").accessibilityLabel("Discard task")
@@ -347,6 +365,14 @@ struct Activity:View {
         VStack(alignment:.leading,spacing:12){
             Text(a.accessMessage).font(.system(size:15,weight:.medium)).lineSpacing(2).lineLimit(6).textSelection(.enabled)
                 .fixedSize(horizontal:false,vertical:true).frame(maxWidth:.infinity,alignment:.leading)
+            if !a.accessLines.isEmpty {
+                ScrollView {
+                    VStack(alignment:.leading,spacing:5){
+                        ForEach(Array(a.accessLines.enumerated()),id:\.offset){Text($0.element).fixedSize(horizontal:false,vertical:true).frame(maxWidth:.infinity,alignment:.leading)}
+                    }.font(.system(size:13)).foregroundStyle(Pill.quiet).textSelection(.enabled)
+                    .onGeometryChange(for:CGFloat.self){$0.size.height} action:{linesHeight=$0}
+                }.scrollBounceBehavior(.basedOnSize).scrollIndicators(linesHeight>240 ? .visible:.automatic).frame(height:min(240,max(linesHeight,18)))
+            }
             HStack(spacing:8){
                 Spacer()
                 Button {a.answerAccess(false)} label:{Text("Deny").padding(.horizontal,16)}.buttonStyle(Choice())
@@ -363,20 +389,23 @@ struct Activity:View {
                     Button("Show"){a.replyText=a.hiddenText}.buttonStyle(Choice())
                 }.font(.system(size:14)).padding(.horizontal,16).padding(.bottom,12)
             } else {
-                ScrollView {
-                    Text(a.conversation ? AttributedString(a.replyText):a.formatted)
-                        .font(.system(size:a.conversation ? 17:15)).lineSpacing(3.5).textSelection(.enabled)
-                        .frame(maxWidth:.infinity,alignment:.leading).fixedSize(horizontal:false,vertical:true)
-                        .padding(.horizontal,16).padding(.top,2).padding(.bottom,13)
-                        .onGeometryChange(for:CGFloat.self){$0.size.height} action:{replyHeight=$0}
-                }.scrollBounceBehavior(.basedOnSize).frame(height:min(replyLimit,max(replyHeight,20)))
-                 .mask{
-                    // Text runs on under a soft edge only when there is more to scroll to.
-                    VStack(spacing:0){
-                        Rectangle()
-                        LinearGradient(colors:[.black,.black.opacity(replyHeight>replyLimit ? 0.15:1)],startPoint:.top,endPoint:.bottom).frame(height:16)
-                    }
-                 }
+                // Fit this reply in one layout pass. Reusing a long reply's height
+                // for a short one can animate the glass mask down past zero.
+                let message=Text(a.conversation ? AttributedString(a.replyText):a.formatted)
+                    .font(.system(size:a.conversation ? 17:15)).lineSpacing(3.5).textSelection(.enabled)
+                    .frame(maxWidth:.infinity,alignment:.leading).fixedSize(horizontal:false,vertical:true)
+                    .padding(.horizontal,16).padding(.top,2).padding(.bottom,13)
+                ViewThatFits(in:.vertical) {
+                    message
+                    ScrollView {message}
+                        .frame(height:replyLimit)
+                        .mask {
+                            VStack(spacing:0) {
+                                Rectangle()
+                                LinearGradient(colors:[.black,.black.opacity(0.15)],startPoint:.top,endPoint:.bottom).frame(height:16)
+                            }
+                        }
+                }.frame(maxHeight:replyLimit)
             }
         }
     }
@@ -441,13 +470,15 @@ struct Activity:View {
                 }
             }.buttonStyle(PillKey()).disabled(a.pending).help("Add a file, screenshot or selection").accessibilityLabel("Add to request")
             ZStack(alignment:.leading){
-                TextField("",text:$a.draft,prompt:Text(confirming ? "":prompt),axis:.vertical)
+                TextField("",text:$a.draft,prompt:Text(confirming ? "":"\u{2009}"+prompt),axis:.vertical) // a sliver of room, so the caret isn’t on the first letter
                     .textFieldStyle(.plain).font(.system(size:15)).lineLimit(1...8).focused($writing).disabled(a.pending)
                     .accessibilityLabel(prompt)
                 if confirming {
                     Text(a.reply).font(.system(size:15,weight:.medium)).lineLimit(1).allowsHitTesting(false)
                 }
             }.padding(.vertical,7).padding(.horizontal,4).frame(maxWidth:.infinity,minHeight:32)
+            if confirming && undoes {undo}
+            if !showsHeader && clears {clear}
             if sendable || a.underway {
                 Button {controller.sendInline()} label:{Image(systemName:"arrow.up").foregroundStyle(.white)}
                     .buttonStyle(PillKey(fill:.accentColor)).disabled(!sendable || a.pending).help("Send").accessibilityLabel("Send")
@@ -603,6 +634,7 @@ extension Controller {
     }
     /// The ×. With several Flicks it takes this one out of the row, and one you used before comes back.
     func dismiss(){
+        Markup.shared.clear(for:a)
         if flock.several && !a.underway && a.accessMessage.isEmpty {closeFlick(a)} else {close()}
     }
     /// Escape. Over a call or a task it closes the typing row and nothing else.

@@ -47,7 +47,7 @@ say(["do":"add"]);until("a second Flick, open"){($0["row"] as? [Any])?.count==2 
 let first=row()[0]["id"] as! String,second=row()[1]["id"] as! String
 until("the first works on beside it"){_ in row()[0]["working"] as? Bool==true && row()[0]["open"] as? Bool==false}
 say(["do":"close","id":"nobody"]);say(["do":"turn","id":first]);until("back to the first"){$0["busy"] as? Bool==true}
-say(["do":"draft","text":"ask","number":4]);until("a permission"){$0["title"] as? String=="Needs approval" && $0["access"] as? String=="Let Flick use Mail?"}
+say(["do":"draft","text":"ask","number":4]);until("a permission"){$0["title"] as? String=="Needs approval" && $0["access"] as? String=="Let Flick use Mail?" && $0["accessLines"] as? [String]==["To Sarah"]}
 if state["lasting"] as? Bool != false {print("FAIL  claims this answer is kept");bad+=1}
 say(["do":"answer","key":"6","allow":true]);usleep(300_000);say(["do":"behindNext","on":true]);until("an answer to another question does nothing"){$0["behindNext"] as? Bool==true && $0["access"] as? String != ""}
 say(["do":"close","id":second]);until("the other one closed"){($0["row"] as? [Any])?.count==1}

@@ -19,7 +19,33 @@ pub struct Access {
     /// An Allow on this consequential step is remembered for this kind of step in this app
     /// from now on, so the button reads "Always allow".
     pub lasting: bool,
+    /// What it is about, such as the files that would go. A few at most.
+    pub lines: Vec<String>,
 }
+
+/// The private card. One detail at a time, in the row where you type.
+#[derive(Clone, Debug, Default)]
+pub struct Card {
+    pub key: String,
+    pub names: Vec<String>,
+    pub values: std::collections::HashMap<String, String>,
+    pub at: usize,
+    /// What you were writing before it asked.
+    pub draft: String,
+}
+impl Card {
+    pub fn title(&self) -> String {
+        let name = self.names.get(self.at).map(String::as_str).unwrap_or("detail");
+        if self.names.len() > 1 { format!("Your {name} · {} of {}", self.at + 1, self.names.len()) } else { format!("Your {name}") }
+    }
+    /// Takes what was typed, or skips it when there is nothing. True while there is another to ask for.
+    pub fn next(&mut self, typed: &str) -> bool {
+        if let Some(n) = self.names.get(self.at).filter(|_| !typed.trim().is_empty()) { self.values.insert(n.clone(), typed.trim().into()); }
+        self.at += 1;
+        self.at < self.names.len()
+    }
+}
+
 
 #[derive(Clone, Debug, Default)]
 pub struct State {
@@ -67,10 +93,31 @@ pub struct State {
     pub background: bool,
     pub private: bool,
 
+    /// A private detail it asks for, one after another. The words go from here to the store and never to a model.
+    pub card: Option<Card>,
+    /// What Undo would take back.
+    pub undoable: String,
+    /// Which change that was. Another Flick may have made one since.
+    pub undo: String,
+    /// It has numbered notes on the screen.
+    pub marked: bool,
+    /// Seeing how you do something.
+    pub learning: bool,
+    /// The step you are being shown, to bring back when this Flick does.
+    pub guide: Option<Value>,
+
     pub access: Option<Access>,
     pub checkpoint: String,
     /// Work a spent allowance stopped. It outlives the attempts that fail after it.
     pub shelf: String,
+    /// The other AI, when the chosen one can’t go on and this one can.
+    pub offer: String,
+    /// The chosen AI can’t be used at all, so waiting won’t help.
+    pub unusable: bool,
+    /// It was chosen for the paused work, which starts when that one is ready.
+    pub carry_on: bool,
+    /// The paused work was going on behind, and goes on there.
+    pub stay_behind: bool,
     pub operation_count: u32,
     pub last_operation: String,
     pub trail: Vec<String>,
@@ -104,10 +151,10 @@ impl State {
     }
     /// Something is going on, so typing opens a row beneath it instead of being the pill itself.
     pub fn underway(&self) -> bool {
-        self.working() || self.call || self.paused || self.access.is_some()
+        self.working() || self.call || self.paused || self.access.is_some() || self.card.is_some()
     }
     pub fn typing(&self) -> bool {
-        self.access.is_none() && (!self.underway() || self.inline)
+        self.access.is_none() && (!self.underway() || self.inline || self.card.is_some())
     }
     /// The words worth showing. While a task runs, its steps stay out of the way.
     pub fn words(&self) -> &str {
@@ -119,19 +166,29 @@ impl State {
             &self.answer
         }
     }
+    /// What it just did can be taken back.
+    pub fn undoes(&self) -> bool {
+        !self.undoable.is_empty() && !self.working() && !self.paused && self.access.is_none()
+    }
     pub fn needs_help(&self) -> bool {
         self.failed || ["blocked", "retry", "error", "partial"].contains(&self.outcome.as_str())
     }
     /// A one-line result such as "Opened Notepad." can sit where you type, if it fits there.
     pub fn may_be_brief(&self) -> bool {
-        !self.underway() && !self.needs_help() && self.outcome != "ask" && !self.words().is_empty() && !self.words().trim().contains('\n')
+        !self.underway() && !self.learning && !self.needs_help() && self.outcome != "ask" && !self.words().is_empty() && !self.words().trim().contains('\n')
     }
     pub fn pill_title(&self) -> String {
         if self.access.is_some() {
             return "Needs approval".into();
         }
+        if let Some(c) = &self.card {
+            return c.title();
+        }
+        if self.learning && !self.working() {
+            return "Watching you".into();
+        }
         if self.paused {
-            return if self.spent() { "Paused · usage limit" } else { "Paused" }.into();
+            return self.pause_title().into();
         }
         if self.busy && self.background && self.mic_warning.is_empty() {
             return if self.call && self.muted { "Background · muted" } else { "Background" }.into();
@@ -180,6 +237,12 @@ impl State {
         }
         if let Some(a) = &self.access {
             return if a.unasked { "You didn’t ask for this step".into() } else { String::new() };
+        }
+        if self.card.is_some() {
+            return "Encrypted on this PC. The AI never sees it.".into();
+        }
+        if self.learning && !self.working() {
+            return "Do it once, then press Done".into();
         }
         if self.paused || self.working() {
             return String::new();
@@ -231,6 +294,10 @@ impl State {
         self.paused && !self.shelf.is_empty()
     }
 
+    fn pause_title(&self) -> &'static str {
+        if !self.spent() { "Paused" } else if self.unusable { "Paused · AI not available" } else { "Paused · usage limit" }
+    }
+
     pub fn task_phase(&self) -> String {
         if self.access.is_some() {
             return "Needs approval".into();
@@ -277,7 +344,7 @@ impl State {
             return if a.unasked { "You didn't ask for this step".into() } else { "Review the request".into() };
         }
         if self.paused {
-            return if self.spent() { "Usage limit reached" } else { "Resume when ready" }.into();
+            return if self.spent() && self.unusable { "This AI can’t be used" } else if self.spent() { "Usage limit reached" } else { "Resume when ready" }.into();
         }
         if self.busy || self.quick {
             if self.waiting_for_progress {
@@ -335,7 +402,7 @@ impl State {
             return "Hearing you…".into();
         }
         if self.paused {
-            return if !self.draft.is_empty() { "Paused · draft ready" } else if self.spent() { "Paused · usage limit" } else { "Paused" }.into();
+            return if !self.draft.is_empty() { "Paused · draft ready" } else { self.pause_title() }.into();
         }
         if self.call && !self.draft.is_empty() && !self.busy {
             return "Review draft".into();
@@ -516,7 +583,7 @@ mod tests {
         s.busy = true;
         s.status = "Opening app".into();
         assert_eq!(s.phase(), "Opening app");
-        s.access = Some(Access { key: "1".into(), message: "Send in Mail?".into(), confirm: true, scope: None, unasked: false, lasting: false });
+        s.access = Some(Access { key: "1".into(), message: "Send in Mail?".into(), confirm: true, scope: None, unasked: false, lasting: false, lines: vec![] });
         assert_eq!(s.task_phase(), "Needs approval");
         s.access = None;
         s.busy = false;
@@ -531,6 +598,10 @@ mod tests {
         s.shelf = "Plan the trip".into();
         assert_eq!(s.phase(), "Paused · usage limit");
         assert_eq!(s.task_detail(), "Usage limit reached");
+        s.unusable = true;
+        assert_eq!(s.phase(), "Paused · AI not available");
+        assert_eq!(s.pill_title(), s.phase());
+        assert_eq!(s.task_detail(), "This AI can’t be used");
     }
 
     #[test]
@@ -575,7 +646,7 @@ mod tests {
         assert!(v.get("accessKey").is_some(), "everything from version 1 is still there");
         s.outcome = "stopped".into();
         assert_eq!(s.nook2(vec![], false)["sign"], "stop.fill");
-        s.access = Some(Access { key: "1".into(), message: "Send in Mail?".into(), confirm: true, scope: None, unasked: false, lasting: true });
+        s.access = Some(Access { key: "1".into(), message: "Send in Mail?".into(), confirm: true, scope: None, unasked: false, lasting: true, lines: vec![] });
         let v = s.nook2(vec![], true);
         assert_eq!((v["title"].as_str(), v["sign"].as_str(), v["lasting"].as_bool(), v["full"].as_bool()), (Some("Needs approval"), Some("hand.raised.fill"), Some(true), Some(true)));
     }
@@ -647,7 +718,7 @@ mod tests {
         assert_eq!(s.pill_title(), "Working · muted");
         s.busy = false;
         assert_eq!(s.pill_title(), "Muted");
-        s.access = Some(Access { key: "1".into(), message: "Send in Mail?".into(), confirm: true, scope: None, unasked: false, lasting: false });
+        s.access = Some(Access { key: "1".into(), message: "Send in Mail?".into(), confirm: true, scope: None, unasked: false, lasting: false, lines: vec![] });
         s.inline = true;
         assert_eq!(s.pill_title(), "Needs approval");
         assert!(!s.typing(), "an approval takes the place of typing");

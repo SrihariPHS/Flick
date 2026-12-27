@@ -63,6 +63,8 @@ Shot '12b-ignored-dark'
 Press 'pill' 'EndCall' | Out-Null
 
 # A spoken "allow" that arrives after hang-up must not approve the waiting step.
+Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Set-Setting 'auto_access' $false   # what was asked to be sent waits for a yes only then
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark'; FLICK_TEST_TRANSCRIPT = 'send it'; FLICK_TEST_LATE = 'allow' })
 [In]::Chord([uint16[]]@(0x1B))
 Mark
@@ -128,6 +130,7 @@ Press 'pill' 'EndCall' | Out-Null
 
 # ------------------------------------------------------------------ light theme
 Set-Setting 'welcomed' $false
+Set-Setting 'auto_access' $false   # what was asked to be sent waits for a yes only then
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'light' })
 Shot '12b-welcome-light'
 Check (Press 'settings' 'SetupDone') 'finish light setup'

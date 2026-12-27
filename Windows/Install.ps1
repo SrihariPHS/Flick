@@ -3,13 +3,14 @@
 #   irm https://raw.githubusercontent.com/SrihariPHS/Flick/main/Windows/Install.ps1 | iex
 #
 # The same line again updates it. Your settings, sign-in and what you allowed are kept. To remove it, use
-# Settings > Apps > Installed apps, or run this file with -Uninstall.
+# Settings > Apps > Installed apps, or run this file with -Uninstall. To go back to the one you had before the last
+# update, run it with -Previous.
 #
 # Plain ASCII, and nothing newer than PowerShell 5.1, which is the one every PC has.
-param([switch]$NoLaunch, [switch]$Uninstall)
+param([switch]$NoLaunch, [switch]$Uninstall, [switch]$Previous)
 # In a block of its own, so pasting it leaves your PowerShell window as it was.
 & {
-    param($NoLaunch, $Uninstall, $AsFile)
+    param($NoLaunch, $Uninstall, $AsFile, $Previous)
     $ErrorActionPreference = 'Stop'
     # Its progress bar makes Windows PowerShell download many times slower.
     $ProgressPreference = 'SilentlyContinue'
@@ -56,6 +57,18 @@ param([switch]$NoLaunch, [switch]$Uninstall)
             if ($code -gt 1) { Stop-Flick "Couldn't remove Flick ($code). Quit it from the icons beside the clock, then try again." }
             return
         }
+        if ($Previous) {
+            $last = Join-Path $env:LOCALAPPDATA 'Flick\previous\Flick.exe'
+            if (-not (Test-Path -LiteralPath $last)) { Stop-Flick 'There is no earlier Flick on this PC to go back to.' }
+            # It is its own installer. It works from a copy, because the one it replaces is kept in its place.
+            $dir = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('flick-' + [guid]::NewGuid()))).FullName
+            $exe = Join-Path $dir 'Flick-Setup.exe'
+            Copy-Item -LiteralPath $last $exe
+            $code = Start-Program $exe '--quiet'
+            if ($code -ne 0 -or (Get-Sum $installed) -ne (Get-Sum $exe)) { Stop-Flick "The earlier Flick couldn't be put back ($code). The one you had is still there." }
+            Write-Host 'Done. The Flick you had before is back, with your settings. Paste the install line to return to the newest.'
+            return
+        }
         if (-not [Environment]::Is64BitOperatingSystem) { Stop-Flick 'Flick needs a 64-bit PC, and this one is 32-bit.' }
         if ([Environment]::OSVersion.Version.Build -lt 17763) { Stop-Flick 'Flick needs Windows 10 version 1809 or newer. Run Windows Update, then paste the line again.' }
 
@@ -98,4 +111,4 @@ param([switch]$NoLaunch, [switch]$Uninstall)
     } finally {
         if ($dir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
     }
-} $NoLaunch.IsPresent $Uninstall.IsPresent ([bool]$PSCommandPath)
+} $NoLaunch.IsPresent $Uninstall.IsPresent ([bool]$PSCommandPath) $Previous.IsPresent

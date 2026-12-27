@@ -14,7 +14,15 @@ final class Flock:ObservableObject {
     /// Someone is pointing at the row, or was a moment ago: long enough to cross the gap to the +.
     @Published var near=false
     private var leaving:DispatchWorkItem?
+    /// Closed, and on its way out at the place it had. SwiftUI can leave a view that is taken away in the middle of another
+    /// movement on screen for ever, so the row shows these itself for a moment and then drops them.
+    struct Departed {let agent:Agent,open:Bool,inset:CGFloat}
+    @Published private(set) var departed=[Departed]()
     var width:CGFloat {all.map{$0===active ? Pill.width:WaitingFlick.width}.reduce(0,+)+Pill.gap*CGFloat(all.count-1)}
+    /// Every one that is still drawn, whether it is staying or on its way out.
+    var shown:Set<UUID> {Set(all.map(\.ident)+departed.map(\.agent.ident))}
+    /// How far a Flick's right end is from the right end of the row.
+    func inset(of f:Agent)->CGFloat {all.dropFirst(number(f)).reduce(0){$0+FlickCell.room($1===active)+Pill.gap}}
     private var order=[UUID]()
     init(){let first=Agent();all=[first];active=first;order=[first.ident]}
     var several:Bool {all.count>1}
@@ -32,6 +40,11 @@ final class Flock:ObservableObject {
     func remove(_ f:Agent){
         guard several,let at=all.firstIndex(where:{$0===f}) else{return}
         order.removeAll{$0==f.ident}
+        departed.append(Departed(agent:f,open:f===active,inset:inset(of:f)))
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.3){[weak self] in
+            var still=Transaction();still.disablesAnimations=true
+            withTransaction(still){self?.departed.removeAll{$0.agent===f}}
+        }
         if f===active {
             // Back to whichever you used before this one.
             let next=order.last.flatMap{id in all.first{$0.ident==id}} ?? all[at==0 ? 1:at-1]
@@ -54,7 +67,8 @@ final class Flock:ObservableObject {
         }
         controller.hovering=inside;controller.syncEscape()
     }
-    static func motion(_ reduce:Bool)->Animation {reduce ? .easeOut(duration:0.16):.spring(duration:0.52,bounce:0.27)}
+    /// The same springs as the row in Nook’s notch, so both move alike.
+    static func motion(_ reduce:Bool)->Animation {reduce ? .easeOut(duration:0.16):.spring(duration:0.44,bounce:0.22)}
 }
 
 extension Agent {
@@ -90,7 +104,7 @@ extension Agent {
     func park(){
         guard !parked else{return}
         parked=true;inline=false;pillKey=false;showSteps=false
-        Markup.shared.fold(for:self)
+        Markup.shared.fold(for:self);Coach.shared.fold(for:self)
         guard conversation else{return}
         hushed = !muted
         if muted {disconnectMic()} else {toggleMute()}
@@ -99,7 +113,7 @@ extension Agent {
     func unpark(){
         guard parked else{return}
         parked=false;unread=false
-        Markup.shared.unfold(for:self)
+        Markup.shared.unfold(for:self);Coach.shared.unfold(for:self)
         guard conversation else{hushed=false;return}
         if hushed {hushed=false;if muted {toggleMute()}}
         else if voiceUnmute {startListening()}
@@ -144,7 +158,7 @@ extension Controller {
         follow(new)
         pill.makeRoom(for:flock.all.count)
         old.park()
-        withAnimation(motion){flock.insert(new)}
+        pill.moving(motion){flock.insert(new)}
         new.pillKey=typing
         settled()
         new.boot(connect:true)
@@ -159,7 +173,7 @@ extension Controller {
         f.match(old)
         old.park()
         f.pillVisible=old.pillVisible
-        withAnimation(motion){flock.turn(to:f)}
+        pill.moving(motion){flock.turn(to:f)}
         f.unpark();f.pillKey=typing
         settled()
         if typing {if f.typing {beginInline()} else {pill.giveBackKeys()}}
@@ -172,8 +186,10 @@ extension Controller {
         if f.quickRunning {f.stopQuick()}
         if f.paused {f.clearCheckpoint()}
         if f.busy {f.send()}
-        withAnimation(motion){flock.remove(f)}
-        forget(f);f.boot();f.detach();f.cleanImages()
+        pill.moving(motion){flock.remove(f)}
+        Watch.shared.clear(for:f);Lookout.shared.clear(for:f);forget(f);f.boot()
+        if f.privateMode {Desk.run(["private-over",Agent.app,f.pillID])}
+        f.detach();f.cleanImages()
         if was {let next=a;next.pillVisible=f.pillVisible;next.unpark();next.pillKey=pill.isKeyWindow;if pill.isKeyWindow && !next.typing {pill.giveBackKeys()}}
         settled()
     }
@@ -197,24 +213,31 @@ private struct FlickRowBody:View {
     @ObservedObject var flock:Flock
     @ObservedObject var a:Agent
     @Environment(\.accessibilityReduceMotion) private var reduce
+    private struct Cell:Identifiable {let agent:Agent,open:Bool,inset:CGFloat,gone:Bool;var id:UUID {agent.ident}}
+    private var cells:[Cell] {
+        flock.departed.map{Cell(agent:$0.agent,open:$0.open,inset:$0.inset,gone:true)}+flock.all.map{Cell(agent:$0,open:$0===a,inset:flock.inset(of:$0),gone:false)}
+    }
     private var offer:Bool {!flock.full && (flock.several || flock.near || a.underway || a.pillKey)}
     var body:some View {
-        FromTheRight {
-            ForEach(flock.all,id:\.ident){f in
-                FlickCell(a:f,flock:flock,open:f===a)
-                    .transition(reduce ? .opacity:.asymmetric(insertion:.scale(scale:0.3,anchor:.trailing).combined(with:.opacity.animation(.easeOut(duration:0.1))),
-                                                              removal:.scale(scale:0.4).combined(with:.opacity.animation(.easeOut(duration:0.16)))))
+        ZStack(alignment:.topTrailing) {
+            ForEach(cells){cell in
+                let middle=UnitPoint(x:1-FlickCell.room(cell.open)/2/Pill.width,y:0.5)
+                FlickCell(a:cell.agent,flock:flock,open:cell.open,inset:cell.inset,span:flock.width)
+                    .scaleEffect(cell.gone && !reduce ? 0.4:1,anchor:middle)
+                    .opacity(cell.gone ? 0:1).animation(.easeOut(duration:0.16),value:cell.gone)
+                    .allowsHitTesting(!cell.gone).accessibilityHidden(cell.gone)
+                    .transition(.asymmetric(insertion:reduce ? .opacity:.scale(scale:0.3,anchor:.trailing).combined(with:.opacity.animation(.easeOut(duration:0.1))),removal:.identity))
             }
         }
+        .frame(maxWidth:.infinity,alignment:.topTrailing)
         .padding(.trailing,Pill.margin+ActivityPanel.plus)
         .overlay(alignment:.topTrailing){
-            if offer {
-                AddFlick().padding(.top,(Pill.row-AddFlick.size)/2)
-                    .offset(x:flock.plusLeads ? -(ActivityPanel.plus+Pill.margin+flock.width+Pill.gap):-Pill.margin)
-                    .transition(reduce ? .opacity:.scale(scale:0.4,anchor:flock.plusLeads ? .trailing:.leading).combined(with:.opacity))
-            }
+            AddFlick().padding(.top,(Pill.row-AddFlick.size)/2)
+                .scaleEffect(offer || reduce ? 1:0.4,anchor:flock.plusLeads ? .trailing:.leading).opacity(offer ? 1:0)
+                .allowsHitTesting(offer).accessibilityHidden(!offer)
+                .modifier(PlusPlace(out:flock.plusLeads ? ActivityPanel.plus+Pill.margin+flock.width+Pill.gap:Pill.margin))
         }
-        .animation(reduce ? .easeOut(duration:0.12):.spring(duration:0.34,bounce:0.3),value:offer)
+        .animation(reduce ? .easeOut(duration:0.12):.spring(duration:0.34,bounce:0.24),value:offer)
         .scaleEffect(a.pillVisible || reduce ? 1:0.9,anchor:.top)
         .offset(y:a.pillVisible || reduce ? 0:-10).opacity(a.pillVisible ? 1:0)
         .animation(reduce ? .easeOut(duration:0.12):.spring(duration:0.3,bounce:0.1),value:a.pillVisible)
@@ -222,38 +245,22 @@ private struct FlickRowBody:View {
         .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topTrailing)
     }
 }
-/// Lines things up against the right edge. Each one's place is its own, so one that joins starts where it belongs
-/// instead of being carried there by the others moving over.
-private struct FromTheRight:Layout {
-    func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout ())->CGSize {
-        let sizes=subviews.map{$0.sizeThatFits(.unspecified)},least=sizes.map(\.width).reduce(0,+)+Pill.gap*CGFloat(max(0,sizes.count-1))
-        let given=proposal.width ?? least
-        return CGSize(width:given.isFinite ? max(given,least):least,height:sizes.map(\.height).max() ?? 0)
-    }
-    func placeSubviews(in bounds:CGRect,proposal:ProposedViewSize,subviews:Subviews,cache:inout ()){
-        var x=bounds.maxX
-        for v in subviews.reversed() {
-            let size=v.sizeThatFits(.unspecified)
-            v.place(at:CGPoint(x:x-size.width,y:bounds.minY),proposal:ProposedViewSize(size));x-=size.width+Pill.gap
-        }
-    }
-}
-
 /// One Flick, open or waiting. It is a single piece of glass throughout, so folding up is one movement: everything
 /// keeps its distance from the right edge, which is why the microphone and hang-up button never leave your sight.
 struct FlickCell:View {
     @ObservedObject var a:Agent
     @ObservedObject var flock:Flock
     let open:Bool
+    let inset,span:CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduce
     /// A new one starts as a drop the size of the + and pours itself out.
     @State private var grown:Bool
     @State private var over=false
-    init(a:Agent,flock:Flock,open:Bool){
-        self.a=a;self.flock=flock;self.open=open
+    init(a:Agent,flock:Flock,open:Bool,inset:CGFloat=0,span:CGFloat=Pill.width){
+        self.a=a;self.flock=flock;self.open=open;self.inset=inset;self.span=span
         _grown=State(initialValue:!a.extra)
     }
-    private var room:CGFloat {open ? Pill.width:WaitingFlick.width}
+    static func room(_ open:Bool)->CGFloat {open ? Pill.width:WaitingFlick.width}
     var body:some View {
         ZStack(alignment:.topTrailing){
             if open {
@@ -263,31 +270,70 @@ struct FlickCell:View {
             }
             if a.conversation {CallKeys(a:a,open:open).padding(.trailing,8).padding(.top,8).transition(.opacity.animation(.easeOut(duration:0.14)))}
         }
-        .modifier(Pour(amount:grown ? 1:0,room:room))
-        .frame(minHeight:Pill.row,alignment:.topTrailing)
-        .overlay(alignment:.topLeading){
+        .modifier(CellMotion(id:a.ident,amount:grown ? 1:0,room:Self.room(open),inset:inset,span:span,hover:{inside in
+            withAnimation(reduce ? .easeOut(duration:0.12):.spring(duration:0.3,bounce:0.4)){over=inside}
+            flock.hover(inside)
+        }){
             if !open || Activity.header(a) {
                 FlickMark(a:a,open:open).scaleEffect(over && !open && !reduce ? 1.14:1).padding(.leading,14).padding(.top,12)
                     .allowsHitTesting(false).transition(.opacity.animation(.easeOut(duration:0.14)))
             }
-        }
+        })
         .foregroundStyle(.primary)
-        .flickSurface(Pill.radius)
-        .shadow(color:.black.opacity(0.12),radius:7,y:3)
-        // Its place in the row is full size from the start, so it pours out to the left from beside the +.
-        .frame(width:room,alignment:.topTrailing)
-        .animation(reduce ? nil:.spring(duration:0.28,bounce:0.06),value:Activity.shape(a))
-        .onHover{inside in withAnimation(reduce ? .easeOut(duration:0.12):.spring(duration:0.3,bounce:0.4)){over=inside};flock.hover(inside)}
+        // What it says can change in the same moment as the row. Keep the row's own movement.
+        .transaction(value:Activity.shape(a)){if reduce {$0.animation=nil} else if $0.animation == nil {$0.animation = .spring(duration:0.28,bounce:0.06)}}
         .onAppear{if !grown {withAnimation(Flock.motion(reduce)){grown=true}}}
     }
 }
 
-/// From a drop to its full width, measured afresh on every frame so its right end never leaves its place.
-private struct Pour:ViewModifier,Animatable {
-    var amount:CGFloat
-    let room:CGFloat
-    var animatableData:CGFloat {get{amount} set{amount=newValue}}
-    func body(content:Content)->some View {content.frame(width:max(Pill.row,Pill.row+(room-Pill.row)*amount),alignment:.topTrailing)}
+/// How far left the row is really drawn, from the right end of the open pill. On a busy Mac a movement can end long after
+/// it was due, so the window goes by this, and not by the clock, before it takes back the room.
+final class RowReach {
+    static let shared=RowReach()
+    private var cells=[UUID:CGFloat](),plus:CGFloat=0
+    func drawn(_ id:UUID?,_ far:CGFloat){if let id {cells[id]=far} else {plus=far}}
+    /// Whether every one of these fits in a row this wide. The + may stand past its left end. One that has left can still be
+    /// worked out once more after it went, so only those in the row now count.
+    func fits(_ width:CGFloat,_ shown:Set<UUID>)->Bool {
+        cells=cells.filter{shown.contains($0.key)}
+        return (cells.values.max() ?? 0)<=width+1 && plus<=width+Pill.gap+AddFlick.size+1
+    }
+}
+private struct PlusPlace:ViewModifier,Animatable {
+    var out:CGFloat
+    var animatableData:CGFloat {get{out} set{out=newValue}}
+    func body(content:Content)->some View {
+        let _=RowReach.shared.drawn(nil,out-ActivityPanel.plus-Pill.margin+AddFlick.size)
+        content.offset(x:-out)
+    }
+}
+/// A fold and its slide have to be one animation. If they are interrupted,
+/// the outgoing call must never slide into a small slot while still wide.
+private struct CellMotion<Mark:View>:ViewModifier,Animatable {
+    let id:UUID
+    var amount,room,inset,span:CGFloat
+    let hover:(Bool)->Void
+    @ViewBuilder let mark:Mark
+    typealias Pair=AnimatablePair<CGFloat,CGFloat>
+    var animatableData:AnimatablePair<Pair,Pair> {
+        get{.init(.init(amount,room),.init(inset,span))}
+        set{amount=newValue.first.first;room=newValue.first.second;inset=newValue.second.first;span=newValue.second.second}
+    }
+    func body(content:Content)->some View {
+        let slot=min(Pill.width,max(WaitingFlick.width,room))
+        let width=Pill.row+(slot-Pill.row)*min(1,max(0,amount))
+        let row=min(RowHost.full-2*(ActivityPanel.plus+Pill.margin),max(Pill.width,span))
+        let away=min(max(0,inset),row-width)
+        let _=RowReach.shared.drawn(id,away+width)
+        content.frame(width:width,alignment:.topTrailing)
+            .frame(minHeight:Pill.row,alignment:.topTrailing)
+            .overlay(alignment:.topLeading){mark}
+            .flickSurface(Pill.radius)
+            .shadow(color:.black.opacity(0.12),radius:7,y:3)
+            .onHover(perform:hover)
+            .frame(width:Pill.width,alignment:.topTrailing)
+            .offset(x:-away)
+    }
 }
 
 /// Keep hang-up anchored at the right edge. Only the active call has a microphone.

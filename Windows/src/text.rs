@@ -41,6 +41,19 @@ pub fn base64(data: &[u8]) -> String {
     }
     out
 }
+/// Nothing when it isn't.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn unbase64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (mut n, mut bits) = (0u32, 0);
+    for c in text.bytes().filter(|c| *c != b'=' && !c.is_ascii_whitespace()) {
+        let v = match c { b'A'..=b'Z' => c - b'A', b'a'..=b'z' => c - b'a' + 26, b'0'..=b'9' => c - b'0' + 52, b'+' => 62, b'/' => 63, _ => return None };
+        n = n << 6 | v as u32;
+        bits += 6;
+        if bits >= 8 { bits -= 8; out.push((n >> bits) as u8); }
+    }
+    Some(out)
+}
 
 #[cfg(test)]
 mod tests {
@@ -52,6 +65,8 @@ mod tests {
         assert_eq!(base64(b"fo"), "Zm8=");
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+        for b in [&b""[..], b"f", b"fo", b"foo", b"\0\xff\x10\x80"] { assert_eq!(unbase64(&base64(b)).unwrap(), b); }
+        assert!(unbase64("Zm9v!").is_none());
     }
     #[test]
     fn normalizes_spoken_words() {
