@@ -20,7 +20,7 @@ def beside():
     return path if os.path.isfile(path) else os.environ.get('FLICK_CUA') or ''
 
 def environment():
-    data=os.environ.get('FLICK_DATA') or os.path.expanduser('~/Library/Application Support/Flick')
+    data=os.environ.get('FLICK_DATA') or os.path.expanduser('~/Library/Application Support/Flick Cua')
     # Nothing is sent home and nothing updates itself. What the driver keeps stays in Flick's own folder.
     return dict(os.environ,CUA_DRIVER_RS_TELEMETRY_ENABLED='false',CUA_DRIVER_RS_UPDATE_CHECK='false',CUA_DRIVER_RS_HOME=os.path.join(data,'driver'))
 
