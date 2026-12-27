@@ -134,7 +134,8 @@ Set-Setting 'auto_access' $false   # what was asked to be sent waits for a yes o
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'light' })
 Shot '12b-welcome-light'
 Check (Press 'settings' 'SetupDone') 'finish light setup'
-Check (Focus-Composer) 'focus after light setup'
+Check (Window-Ready) 'the window is ready after light setup'
+To-Pill
 [In]::Type('What is on my screen?')
 Shot '13-typing-light'
 # An earlier step docked the pill, so home is wherever the first double-click puts it.
