@@ -1,5 +1,5 @@
 """Serialize cu MCP actions, checking the actual front window before each step."""
-import cu3, fcntl, json, os, re, subprocess, sys, queue, tempfile, threading, time, witness, words_abroad
+import cu3, cua, fcntl, json, os, re, subprocess, sys, queue, tempfile, threading, time, witness, words_abroad
 from collections import Counter
 
 def guard(app, expected="-"):
@@ -971,8 +971,10 @@ def main():
             output(reply)
         raise EOFError()
     windows={};seen={};view='';written=Written()
-    engine=cu3.Engine(os.path.join(os.path.dirname(os.path.realpath(__file__)),'cu3'),
-                      lambda:subprocess.run([sys.argv[1],'trusted'],timeout=4).returncode==0) if cu3.wanted() else None
+    # The copy built with Cua Driver uses it for everything that reads and presses. The other stays cu-core 3.
+    trusted=lambda:subprocess.run([sys.argv[1],'trusted'],timeout=4).returncode==0
+    if cua.beside():engine=cua.Engine(cua.beside(),trusted)
+    else:engine=cu3.Engine(os.path.join(os.path.dirname(os.path.realpath(__file__)),'cu3'),trusted) if cu3.wanted() else None
     holding=lambda:os.path.exists(flag+'.hold') or os.path.exists(flag+'.moving')
     def ready():
         try:return bool(engine and engine.ready())
