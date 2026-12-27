@@ -12,7 +12,7 @@ class SpeedPath(unittest.TestCase):
         for phrase in ('Reply with JSON commands only', 'Deleting, sending, paying', 'Never repeat',
                        'use set with true or false', 'PopUpButton use set with the exact option',
                        'After a scene or window change', '"X, no wait, Y"',
-                       'current control marks as available or selectable', 'matches two or more of their items equally', 'use the corrected value everywhere'):
+                       'current control marks as available or selectable', 'matches two or more of their items equally', 'use the corrected value everywhere', 'cashed up, closed, locked'):
             self.assertIn(phrase, live.SPEED_RULES)
         self.assertNotIn('Web search is the only function you have.', live.SPEED_OFFLINE_RULES)
 
@@ -93,6 +93,12 @@ e2 Button "Place order"'''
         l=live.Live('Shop',view);l.begin()
         self.assertIn('club night',l.explicit_location_mismatch([dict(click='e2')],'place the order and collect at club night'))
         self.assertEqual(l.explicit_location_mismatch([dict(click='e2')],'place the order and collect at the library desk'),'')
+
+    def test_locked_record_is_not_replaced_by_a_copy(self):
+        view='# window "Orders"\ne1 StaticText = "Cashed up at 18:10."\ne2 Button "Copy to today"\ne3 Button "Reopen order"'
+        l=live.Live('Till',view);l.begin()
+        self.assertIn('must stay unchanged',l.locked_replacement([dict(click='e2')],"Fix yesterday's order and add a note"))
+        self.assertEqual(l.locked_replacement([dict(click='e2')],"Copy yesterday's order to today"),'')
 
     def test_a_field_that_belongs_to_somebody_they_never_named_is_looked_at(self):
         words='put my daughter’s mobile number down as 07700 900412'
