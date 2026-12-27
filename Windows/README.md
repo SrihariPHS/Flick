@@ -171,7 +171,7 @@ identity. Choosing online speech still sends call audio to Microsoft for transcr
 
 Flick reads windows through UI Automation, types and clicks with ordinary input, and can
 take a screenshot when asked. Setting it up lets it use your apps. It asks before a step
-that sends, posts, submits, deletes or buys something. It never reads password fields.
+that deletes or buys something, or that sends what you didn't ask it to send. It never reads password fields.
 Results say what Flick actually saw change. When it can't confirm something you still get
 its answer, followed by the part it couldn't confirm.
 
@@ -180,6 +180,8 @@ Flick remembers what you allow, so long tasks keep going:
 - **Using an app** asks nothing, unless you turn off **Settings → Agent → Allow access to all apps**. Then it is one question, which covers opening it, reading it and working in it. That, and **sending, posting or submitting** in an app: after you
   choose Always allow (or say "allow", or "send it" for a send), Flick does that in that
   app without asking again.
+- **What you asked to send** goes without a question while access to all apps is on, once a second check of the screen agrees it is
+  what you asked for. If that check couldn't be made, Flick asks.
 - **Deleting or buying**: an Allow covers the rest of that task only. The next task asks
   again.
 - A “Yes”, “OK” or “Replace” that answers a question about deleting or replacing something

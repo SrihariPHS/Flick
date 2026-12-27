@@ -279,6 +279,8 @@ struct Job {
     vet: Option<Vet>,
     /// Steps the second reader stopped. After two, the person decides.
     misfits: u32,
+    /// The second reader has just found that the step about to run is what they asked for.
+    fits: bool,
     /// Forms that have gone in, and the steps under way with the screen they were chosen from.
     forms: safety::Forms,
     acting: Option<(Vec<Value>, Seen)>,
@@ -1024,6 +1026,7 @@ impl<W: Write> Session<W> {
         let Some(job) = &mut self.job else { return };
         let Some(vet) = job.vet.take() else { return };
         self.heard = Instant::now();
+        job.fits = answer.as_ref().is_some_and(|a| a["fits"] == true);
         if let Some(a) = answer.filter(|a| a["fits"] == false) {
             job.misfits += 1;
             let why = a["why"].as_str().filter(|w| !w.trim().is_empty()).or(a["shows"].as_str()).unwrap_or("");
@@ -1138,6 +1141,7 @@ impl<W: Write> Session<W> {
             }
         }
         let Some(job) = &mut self.job else { return };
+        let checked = std::mem::take(&mut job.fits) && read;
         job.points.extend(under);
         let words = job.request.text.clone();
         let mut confirm = None;
@@ -1232,6 +1236,14 @@ impl<W: Write> Session<W> {
                     self.dispatch(rpc, native, args, background);
                     return;
                 }
+            }
+            // They asked for it to go out, a second reader found it is what they asked for, and access is automatic, as on
+            // the Mac. Deleting, paying and the rest still ask.
+            if checked && !unasked && !job.request.private && job.request.auto_access && safety::goes_out(&label) && safety::sending(&words) {
+                job.allowed_once.push(step);
+                let background = job.request.background;
+                self.dispatch(rpc, native, args, background);
+                return;
             }
             self.access_serial += 1;
             let lasting = memory.as_ref().is_some_and(|m| m.1) && !unasked;
@@ -1809,6 +1821,12 @@ mod tests {
         inbox.send(Input::Ui(Command::Submit(Request { text: text.into(), auto_access: auto, ..Default::default() }))).unwrap();
     }
 
+    /// Someone who may use Notepad already, and wants to be asked about the rest.
+    fn submit_asking(inbox: &Sender<Input>, events: &std::sync::mpsc::Receiver<Event>, text: &str) {
+        assert_eq!(events.recv_timeout(Duration::from_secs(5)).unwrap(), Event::Ready);
+        inbox.send(Input::Ui(Command::Submit(Request { text: text.into(), approved: vec!["app|notepad".into()], ..Default::default() }))).unwrap();
+    }
+
     /// A session with a request under way, and nothing on the other end.
     fn alone(words: &str) -> (Session<Vec<u8>>, std::sync::mpsc::Receiver<Event>, Receiver<Input>) {
         let ((etx, events), (me, inbox)) = (channel(), channel());
@@ -1954,7 +1972,7 @@ mod tests {
     #[test]
     fn send_waits_for_approval_and_deny_stops_it() {
         let (inbox, events, typed) = start();
-        submit(&inbox, &events, "send it", true);
+        submit_asking(&inbox, &events, "send it");
         let mut prompt = None;
         let (_, done) = until(&events, &inbox, |a| {
             prompt = Some(a.clone());
@@ -1970,7 +1988,7 @@ mod tests {
     #[test]
     fn an_allowed_send_is_remembered_for_that_app() {
         let (inbox, events, _) = start();
-        submit(&inbox, &events, "send it", true);
+        submit_asking(&inbox, &events, "send it");
         let mut prompt = None;
         let (seen, _) = until(&events, &inbox, |a| {
             prompt = Some(a.clone());
@@ -1979,13 +1997,13 @@ mod tests {
         assert!(prompt.expect("asked the first time").lasting, "the button says Always allow");
         assert!(seen.iter().any(|e| *e == Event::Remember("allow|send|notepad".into())));
         // Next time, with that approval saved, it goes ahead without asking.
-        let approved = vec!["allow|send|notepad".to_string()];
-        inbox.send(Input::Ui(Command::Submit(Request { text: "send it".into(), auto_access: true, approved: approved.clone(), ..Default::default() }))).unwrap();
+        let approved = vec!["app|notepad".to_string(), "allow|send|notepad".to_string()];
+        inbox.send(Input::Ui(Command::Submit(Request { text: "send it".into(), approved: approved.clone(), ..Default::default() }))).unwrap();
         let (seen, _) = until(&events, &inbox, |_| Some(false));
         assert!(!seen.iter().any(|e| matches!(e, Event::Ask(_))), "asked again");
         assert!(seen.iter().any(|e| *e == Event::Reused("allow|send|notepad".into())));
         // Private mode neither uses nor saves it.
-        inbox.send(Input::Ui(Command::Submit(Request { text: "send it".into(), auto_access: true, approved, private: true, ..Default::default() }))).unwrap();
+        inbox.send(Input::Ui(Command::Submit(Request { text: "send it".into(), approved, private: true, ..Default::default() }))).unwrap();
         let mut asked = false;
         let (seen, _) = until(&events, &inbox, |a| {
             asked = true;
@@ -1994,6 +2012,19 @@ mod tests {
         });
         assert!(asked, "private mode asks");
         assert!(!seen.iter().any(|e| matches!(e, Event::Remember(_))), "private mode saves nothing");
+    }
+
+    #[test]
+    fn what_they_asked_to_send_goes_without_a_question_when_access_is_automatic() {
+        let (inbox, events, typed) = start();
+        submit(&inbox, &events, "send it", true);
+        let (seen, _) = until(&events, &inbox, |_| Some(false));
+        assert!(!seen.iter().any(|e| matches!(e, Event::Ask(_) | Event::Remember(_))), "{seen:?}");
+        assert_eq!(typed.lock().unwrap().iter().filter(|l| l.contains("Send")).count(), 1);
+        // Not in private mode.
+        inbox.send(Input::Ui(Command::Submit(Request { text: "send it".into(), auto_access: true, private: true, ..Default::default() }))).unwrap();
+        let (seen, _) = until(&events, &inbox, |_| Some(false));
+        assert!(seen.iter().any(|e| matches!(e, Event::Ask(_))), "{seen:?}");
     }
 
     #[test]

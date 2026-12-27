@@ -16,7 +16,7 @@ from pathlib import Path
 HERE=Path(__file__).resolve().parent;sys.path.insert(0,str(HERE))
 import tasks
 NAMES=['Pemba','Quillo','Zorba','Tamsel','Orrin','Velsa','Ombrio','Kestro']
-PAGES={};STATES={};LOCK=threading.Lock();TRACES=os.environ.get('EXAM_TRACES','');PATIENCE=150 # seconds for one task
+PAGES={};STATES={};LOCK=threading.Lock();TRACES=os.environ.get('EXAM_TRACES','');PATIENCE=int(os.environ.get('EXAM_PATIENCE',150)) # seconds for one task
 
 class Server(http.server.BaseHTTPRequestHandler):
     def log_message(self,*a):pass

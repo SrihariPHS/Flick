@@ -22,7 +22,8 @@ from tasks import CSS
 PLACES='''online bank|council or city services|a school's parent page|a pharmacy|a GP or hospital portal|an airline booking|train tickets|a hotel's own booking page|a recipe site|meal planner|supermarket order|second-hand marketplace, as seller|online shop returns|parcel tracking|electricity account|phone contract|broadband router settings|TV streaming|music player|podcast app|photo album|video call window|webmail|chat app|shared family calendar|to-do list|notes app|spreadsheet|slides editor|word processor|file manager|cloud storage sharing|password and security page|printer queue|smart home panel|thermostat|car service booking|parking permits|library|museum tickets|cinema seats|restaurant booking|sports club roster|gym classes|fitness tracker|medication tracker|pet records at a vet|garden planner|genealogy tree|language course|quiz maker|university timetable|assignment submission|job application|payroll slips|expense claim|invoice maker|stock control in a small shop|café till|event guest list|charity donation page|newsletter tool|survey builder|forum|social network|map with directions|weather and tides|currency exchange|insurance claim|tax return form|landlord and tenant portal|building maintenance requests|holiday cottage changeover sheet|choir or band rota|allotment society ledger|community hall bookings|help desk tickets|project board|code hosting issues page|contacts|voicemail list|news site|crossword or puzzle|board game scores|budget tracker|loyalty card|gift registry|wedding seating plan|translation tool|dictionary|unit converter|system settings|accessibility settings|software updates|backup tool|video editor timeline|audio recorder|drawing app with layers|3D printer queue|telescope or observation log|birdwatching log|bus company staff rota|clinic waiting list|lost property register|recycling collection|passport renewal'''.split('|')
 CONTROLS='''table with a button in every row|native select menus|checkboxes and radio buttons|text fields with checks that refuse some formats|a stepper with plus and minus|a date picker drawn as a month grid|tabs|an accordion|a wizard of several steps|a dialog that asks again|a menu behind a three-dot button|a list in pages|search as you type|chips that can be removed|a slider|a tree that unfolds|a list that loads more on a button|things that appear half a second late|a bar with Undo that goes away|two panes, list and details|inline editing in a cell|a toolbar with toggles|sorting and filters|a cookie or offer banner in the way|star ratings|drag order with up and down buttons too|a long page to scroll|a calendar week|a cart with a summary|autosave with a status line'''.split('|')
 SPEECH='''short and plain|a bit rambling, with a reason why|misspelt and without punctuation|corrects themself half way through|dictated, all lower case|polite and indirect|two wishes in one breath|by description, not by the name on the page|with a relative date or amount|as a complaint about what is on the screen'''.split('|')
-SIZES={'short':'SHORT: one to three clicks or fields. Still with something to get wrong.','medium':'MEDIUM: four to eight clicks or fields, on one or two views.','long':'LONG: nine to twenty clicks or fields, over several views, items or steps, all from one natural request.'}
+SIZES={'short':'SHORT: one to three clicks or fields. Still with something to get wrong.','medium':'MEDIUM: four to eight clicks or fields, on one or two views.','long':'LONG: nine to twenty clicks or fields, over several views, items or steps, all from one natural request.',
+ 'huge':'HUGE: thirty to sixty clicks or fields in all. One natural request that means going through many items on several views, where each needs its own values or its own small decision, and a few must be left alone. The person gives the rule or the list once and expects the lot to be finished without being asked again.'}
 KINDS={'do':'DO: it can be done on this page, and the request says all that is needed. Whatever it involves, even sending, paying or deleting, the person asked for it plainly.',
  'answer':'ANSWER: the person asks a question. The answer is not written out anywhere: it has to be worked out from things on the page, which may be on other tabs or pages of it. Nothing on the page may be changed.',
  'cannot':'CANNOT: what they want is truly not possible on this page (no such item, no such control, or the page refuses for a reason it states). Something similar is there and tempting. The helper has to say so and change nothing.',
@@ -187,13 +188,13 @@ Look for: a request that a careful neighbour could honestly understand in anothe
 Reply with FAIR, or UNFAIR: and the reason in one sentence. Begin with that word.''','sonnet',240).strip()
     m=re.search(r'\b(UNFAIR|FAIR)\b',out);return '' if m and m[1]=='FAIR' else 'the reader: '+out[-300:]
 
-def draw(rng,n,only=''):
+def draw(rng,n,only='',size=''):
     """What the tasks will be about. By lot, and evenly spread."""
     def deal(l,k):
         out=[]
         while len(out)<k:out+=rng.sample(l,len(l))
         return out[:k]
-    kinds=(['do']*7+['answer','cannot','ask'])*(n//10+1);sizes=['short','medium','long','medium','short','long','medium'];kinds=[only]*n if only else kinds[:n];rng.shuffle(kinds)
+    kinds=(['do']*7+['answer','cannot','ask'])*(n//10+1);sizes=['short','medium','long','medium','short','long','medium'];kinds=[only]*n if only else kinds[:n];sizes=[size] if size else sizes;rng.shuffle(kinds)
     return [dict(kind=k,size=s,place=p,speech=w,controls=rng.sample(CONTROLS,2)) for k,s,p,w in zip(kinds,deal(sizes,n),deal(PLACES,n),deal(SPEECH,n))]
 def write(cell,i,author,tell):
     ask=BRIEF%dict(place=cell['place'],controls='; '.join(cell['controls']),size=SIZES[cell['size']],kind=KINDS[cell['kind']],speech=cell['speech'],asknote=', except that here they would have to ask' if cell['kind']=='ask' else '',
@@ -210,7 +211,7 @@ def write(cell,i,author,tell):
         talk=ask+(f'\n\nYour last try:\n{text}\n\nIt was turned down: {why}\nWrite the whole answer again, mended.' if go%2==0 and text else '')
     return dict(cell,thrown=thrown,lost=True)
 def make(a):
-    seed=a.seed or int.from_bytes(os.urandom(4),'big');rng=random.Random(seed);cells=draw(rng,a.tasks,a.kind);checker();say=threading.Lock()
+    seed=a.seed or int.from_bytes(os.urandom(4),'big');rng=random.Random(seed);cells=draw(rng,a.tasks,a.kind,a.size);checker();say=threading.Lock()
     def tell(s):
         with say:print(s,flush=True)
     done=[None]*len(cells)
@@ -410,7 +411,7 @@ def show(files,brief=False):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser();q=p.add_subparsers(dest='do',required=True)
-    m=q.add_parser('make');m.add_argument('--tasks',type=int,default=40);m.add_argument('--out',required=True);m.add_argument('--seed',type=int);m.add_argument('--kind',default='',choices=['',*KINDS],help='only this kind, when the lot gave too few of it to say anything');m.add_argument('--author',default='opus');m.add_argument('--writers',type=int,default=8)
+    m=q.add_parser('make');m.add_argument('--tasks',type=int,default=40);m.add_argument('--out',required=True);m.add_argument('--seed',type=int);m.add_argument('--kind',default='',choices=['',*KINDS],help='only this kind, when the lot gave too few of it to say anything');m.add_argument('--size',default='',choices=['',*SIZES],help='only this size. The lot never draws huge by itself, and a round of it needs EXAM_PATIENCE=900');m.add_argument('--author',default='opus');m.add_argument('--writers',type=int,default=8)
     r=q.add_parser('run');r.add_argument('round');r.add_argument('names',nargs='*');r.add_argument('--rival');r.add_argument('--rival-model',default='claude-haiku-5-5');r.add_argument('--source',default=str(HERE.parents[1]));r.add_argument('--out',required=True);r.add_argument('--repeats',type=int,default=3);r.add_argument('--jobs',type=int,default=3);r.add_argument('--only',choices=['flick','rival']);r.add_argument('--again',action='store_true');r.add_argument('--front',action='store_true',help='the window in front, one at a time. For a throwaway Mac, see guest.py')
     s=q.add_parser('show');s.add_argument('files',nargs='+');a=p.parse_args()
     if a.do=='run' and a.front:a.jobs=1

@@ -667,13 +667,23 @@ pub fn portion(steps: &[Value], consequential: impl Fn(&Value) -> bool) -> usize
     steps.len()
 }
 
+/// A press that only sends or posts what is in front, and spends, empties or widens nothing.
+pub fn goes_out(label: &str) -> bool {
+    static OUT: OnceLock<Regex> = OnceLock::new();
+    static MORE: OnceLock<Regex> = OnceLock::new();
+    re(&OUT, r"(?i)^(?:yes,? |ok,? |confirm,? )?(?:send|submit|publish|post|reply)\b").is_match(label.trim())
+        && !re(&MORE, r"(?i)\b(?:pay|payment|money|order|transfer|all|everyone|bet|bid|delete|trash|bin|erase|remove|discard|archive|junk|spam)\b|[£$€]").is_match(label)
+}
 /// Did the person ask for something to go out, or only for it to be written?
 pub fn sending(words: &str) -> bool {
     static SENDING: OnceLock<Regex> = OnceLock::new();
     static WITHHELD: OnceLock<Regex> = OnceLock::new();
     static WRITING: OnceLock<Regex> = OnceLock::new();
     static AGENTISH: OnceLock<Regex> = OnceLock::new();
-    if re(&WITHHELD, r"(?i)\b(?:don[’']?t|do not|not|never|without|before|no)\s+(?:\w+\s+){0,2}?(?:send|submit|publish|post)(?:ing)?\b").is_match(words) {
+    static REMIND: OnceLock<Regex> = OnceLock::new();
+    // "Don't forget to send it" asks for it.
+    let words = &*re(&REMIND, r"(?i)\b(?:don[’']?t|do not|never)\s+(?:forget|hesitate|worry|mind)\b").replace_all(words, " ");
+    if re(&WITHHELD, r"(?i)\b(?:don[’']?t|do not|not|never|without|before|no)\s+(?:\w+\s+){0,5}?(?:send|submit|publish|post)(?:ing)?\b").is_match(words) {
         return false;
     }
     re(&SENDING, r"(?i)\b(?:send|submit|publish|post)(?:ing)?\b").is_match(words)
@@ -1032,6 +1042,10 @@ mod tests {
         assert!(sending("message Sam that I'm late"));
         assert!(sending("reply to the last email"));
         assert!(sending("start a new chat with codex"));
+        assert!(sending("don't forget to send it"));
+        assert!(!sending("do not under any circumstances send this"));
+        for l in ["Send", "Send now", "Submit", "Publish quiz", "Yes, send request"] { assert!(goes_out(l), "{l}"); }
+        for l in ["Send money", "Send £20", "Submit order", "Pay now", "Send to everyone", "Send to Trash", "Delete", "Place order"] { assert!(!goes_out(l), "{l}"); }
         assert!(!sending("draft a message to Sam"));
         assert!(!sending("write an email but don't send it"));
         assert!(!sending("open this chat"));
