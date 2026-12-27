@@ -800,7 +800,9 @@ final class Act {
         // A choice in a list of commands on a page: pressing it does it. In an app's own list it only becomes the chosen one.
         if ["Row", "Cell", "ListItem"].contains(role), isWeb(e), actions(e).contains(kAXPressAction) { try ask(names(e)) }
         if textRoles.contains(role) || attrString(e, kAXFilenameAttribute) != nil { return }
-        if !["Row", "Cell", "Window", "Sheet", "WebArea", "Application", "ScrollArea", "Table", "Outline", "List", "Browser", "SplitGroup", "TabGroup"].contains(role) { try ask(names(e)) }
+        // Flick: an app behind others can answer with its whole menu bar, for a spot in its window. That holds every command
+        // there is, Edit > Delete too, and a click on it presses none of them. Its items are asked about by themselves.
+        if !["Row", "Cell", "Window", "Sheet", "WebArea", "Application", "MenuBar", "ScrollArea", "Table", "Outline", "List", "Browser", "SplitGroup", "TabGroup"].contains(role) { try ask(names(e)) }
     }
 
     private func askAboutAll(_ roles: Set<String>, in entries: [Entry]) throws {

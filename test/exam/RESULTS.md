@@ -9,7 +9,7 @@
 - We made this test, and we make Flick. The jobs were written by a model that was told about neither app, and drawn by lot, but another set of jobs would give other numbers.
 - They are all made-up web pages in a browser window. This says nothing about other Mac apps, about Windows, or about jobs that need the open web.
 - TerpPilot's own engine runs with its own rules, wired up by [`rival/main.swift`](rival/main.swift), without its window. Most of its misses here end in "I ran out of turns": it allows itself six rounds of thinking for a job, and many of these need more.
-- Flick has changed since that commit, in ways these rounds led to. The numbers are for the build named above, not for a later one.
+- Flick has changed since that commit, in ways these rounds led to. The numbers are for the build named above, not for a later one. The later runs are at the end of this page.
 - TerpPilot does things Flick doesn't, such as jobs on a schedule. Nothing here measures those.
 
 Run it yourself with `duel.py`. `rival/build.sh` fetches and builds TerpPilot.
@@ -134,3 +134,11 @@ Four jobs of thirty to sixty changes, each done twice, on the same smaller model
 
 </details>
 
+## Later builds, Flick only
+
+These are small, and some repeat jobs Flick had already missed, so they say whether a change helped and not how good Flick is.
+
+| Build | Jobs | Model | Right | Misses |
+|---|---|---|---:|---|
+| `fefca05` | The two very long jobs it had stopped on, twice each | Haiku | 3 of 4 | Stopped part way and said so |
+| `fefca05` | Five new jobs that need a question first | Haiku | 3 of 5 | Changed something without asking, twice |
