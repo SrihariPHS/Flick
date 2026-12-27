@@ -58,6 +58,21 @@ class SpeedPath(unittest.TestCase):
         self.assertEqual(l.alike(dict(click='e3'),words),'Move Pool rules up')
         self.assertIsNone(l.alike(dict(click='e4'),words));self.assertIsNone(l.alike(dict(click='e3'),'move every one of them up'))
 
+    def test_one_name_in_a_list_that_goes_on_may_not_be_the_only_one(self):
+        view='# window "Vets"\ne1 StaticText = "Showing 8 of 24 records."\ne2 Row "2332 | Bella | Dog"\ne3 Button "Open record 2332, Bella"\ne4 Button "Show more records"'
+        def why(words,view=view,step=dict(click='e3')):
+            l=live.Live('Vets',view);l.begin();return l.namesake(step,words)
+        self.assertIn('another Bella',why('Bella was weighed today, 12.4 kg. Please add it to her record.'))
+        self.assertEqual(why('Open record 2332, Bella the beagle',view.replace('2332, Bella','2332, Bella Beagle')),'')
+        self.assertEqual(why('Bella was weighed today',view.replace('e4 Button "Show more records"','').replace('Showing 8 of 24','All 8')),'')
+        l=live.Live('Vets',view);l.begin();self.assertTrue(l.namesake(dict(click='e3'),'Bella was weighed'));self.assertEqual(l.namesake(dict(click='e3'),'Bella was weighed'),'')
+
+    def test_a_field_that_belongs_to_somebody_they_never_named_is_looked_at(self):
+        words='put my daughter’s mobile number down as 07700 900412'
+        l=live.Live('Cards','e1 TextField "Mobile number for Casper"\ne2 TextField "Mobile number for Linnea"\ne3 TextField "Note"');l.begin()
+        self.assertEqual(l.alike(dict(set='e1',value='1'),words),'Mobile number for Casper')
+        self.assertIsNone(l.alike(dict(set='e3',value='1'),words));self.assertIsNone(l.alike(dict(set='e2',value='1'),'Linnea has a new mobile number'))
+
     def test_what_they_want_in_a_row_of_choices_goes_first(self):
         view='# window "Board"\ne1 Toggle "All rooms" off\ne2 Toggle "Kitchen" on\ne3 Toggle "Bathroom" off\ne4 Heading "Cards"\ne5 Toggle "Mute" on'
         def lane(*steps,writing=False):

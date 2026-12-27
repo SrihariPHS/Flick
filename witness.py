@@ -75,7 +75,7 @@ def twin(view,on,words):
     """Another control that their words fit just as well: Move Lunch menu up and Move Dinner menu up, to "move the menu up".
     As (its name, what the two share), or nothing."""
     all_=re.findall(r'(?m)^[ \t]*(e\d+)(?:c\d+)? (?:AX)?(\w+)(?:\[[^\]]*\])?[^"\n]*"([^"\n]*)"',view or '');me=next((c for c in all_ if c[0]==on),None)
-    if not me or me[1] not in ('Button','Link','MenuItem'):return None
+    if not me or me[1] not in ('Button','Link','MenuItem','TextField','PopUpButton','ComboBox','CheckBox','Switch','Toggle','Slider','Stepper','Incrementor'):return None
     cut=lambda t:re.findall(r'[^\W_]+',t.casefold());mine=cut(me[2]);said=cut(words or '')
     for i,role,name in all_:
         theirs=cut(name)
@@ -87,8 +87,8 @@ def twin(view,on,words):
         ours,other=mine[a:len(mine)-b],theirs[a:len(theirs)-b];shared=mine[:a]+mine[len(mine)-b:]
         if {*ours,*other}<={'up','down','left','right','top','bottom','next','previous','first','last','on','off'}:continue
         if not a or not ours or not other or dated(ours) or dated(other) or max(len(ours),len(other))>3 or any(spoken_of(w,said) for w in ours+other):continue
-        # The first word is what is done, and says nothing of what it is done to.
-        if any(len(w)>2 and w not in ('the','and','for','from','down') and spoken_of(w,said) for w in shared[1:]):return name,' '.join(shared)
+        # The first word of a button is what is done, and says nothing of what it is done to.
+        if any(len(w)>2 and w not in ('the','and','for','from','down') and spoken_of(w,said) for w in shared[1 if role in ('Button','Link','MenuItem') else 0:]):return name,' '.join(shared)
     return None
 def namesake(label,known,words):
     """Something seen on another page that their words fit as well: "Guest room, street side" for "the guest room", when
@@ -105,6 +105,14 @@ def namesake(label,known,words):
             other=m[1].strip()
             if cut(other) and cut(other)!=cut(tail) and not any(spoken_of(w,said) for w in cut(other)):return f'{head}, {tail}',f'{head}, {other}'
     return None
+def only_so_far(label,words):
+    """The one word of theirs in this name, such as Bella in "Open record 2332, Bella". One name fits many, and there may be
+    another further down. With two or more of their words in it, it is hardly somebody else's."""
+    cut=lambda t:re.findall(r'[^\W_]+',t);said=cut((words or '').casefold())
+    names=[w for w in cut(label)[1:] if len(w)>2 and not re.search(r'\d',w) and w.casefold() not in ('the','and','for','from','record','details','page','item','row','entry','order','account','profile','more','full')]
+    theirs=[w for w in names if spoken_of(w.casefold(),said)]
+    # A name as they wrote it, and something in the label that they never said.
+    return theirs[0] if len({w.casefold() for w in theirs})==1 and theirs[0][:1].isupper() and len(cut(label))>2 and re.search(r'\b'+re.escape(theirs[0][:max(3,len(theirs[0])-2)]),words or '',re.I) else ''
 def half_read(view,on,words):
     """Whether this sets one of several alike, such as the stars beside each message, while the list they stand in goes on.
     The one that was meant may be further down, and what is nearest then looks right."""

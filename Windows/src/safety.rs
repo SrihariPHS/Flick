@@ -94,7 +94,9 @@ fn dated(words: &[String]) -> bool {
 /// Returns its label and the words shared by both labels.
 pub fn twin(view: &str, id: &str, words: &str) -> Option<(String, String)> {
     let all: Vec<_> = view.lines().filter_map(|l| control(l.trim_start())).collect();
-    let me = all.iter().find(|c| c.0 == id).filter(|c| matches!(c.1.as_str(), "Button" | "Link" | "MenuItem"))?;
+    let me = all.iter().find(|c| c.0 == id).filter(|c| matches!(c.1.as_str(), "Button" | "Link" | "Hyperlink" | "MenuItem" | "Edit" | "ComboBox" | "CheckBox" | "Slider" | "Spinner"))?;
+    // The first word of a button is what is done, and says nothing of what it is done to.
+    let skip = usize::from(matches!(me.1.as_str(), "Button" | "Link" | "Hyperlink" | "MenuItem"));
     let split = |s: &str| s.to_lowercase().split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()).map(str::to_string).collect::<Vec<_>>();
     let mine = split(&me.2);
     let said = words.to_lowercase();
@@ -112,7 +114,7 @@ pub fn twin(view: &str, id: &str, words: &str) -> Option<(String, String)> {
             || dated(ours) || dated(theirs) || ours.iter().chain(theirs).any(|w| spoken_of(w, &said))
             || !ours.iter().chain(theirs).all(|w| !matches!(w.as_str(), "up" | "down" | "left" | "right" | "top" | "bottom" | "next" | "previous" | "first" | "last" | "on" | "off")) { continue; }
         let shared = mine[..a].iter().chain(mine[mine.len()-b..].iter()).cloned().collect::<Vec<_>>();
-        if shared.iter().skip(1).any(|w| w.len() > 2 && spoken_of(w, &said)) {
+        if shared.iter().skip(skip).any(|w| w.len() > 2 && spoken_of(w, &said)) {
             return Some((other.2.clone(), shared.join(" ")));
         }
     }
@@ -936,6 +938,9 @@ mod tests {
         let view = "e1 Button \"Move Lunch menu up\"\ne2 Button \"Move Dinner menu up\"\ne3 Button \"Move Pool rules up\"";
         assert_eq!(twin(view, "e1", "move the menu to the top").map(|x| x.0), Some("Move Dinner menu up".into()));
         assert!(twin(view, "e1", "move the lunch menu up").is_none());
+        let cards = "e1 Edit \"Mobile number for Casper\"\ne2 Edit \"Mobile number for Linnea\"";
+        assert!(twin(cards, "e1", "put my daughter's mobile number down").is_some());
+        assert!(twin(cards, "e2", "Linnea has a new mobile number").is_none());
         assert!(stranger("Move Luggage form up", "move the menu to the top"));
         assert!(!stranger("Move Lunch menu up", "move the menu to the top"));
         assert!(stranger("Start recording", "find the recording called choir and label it"));

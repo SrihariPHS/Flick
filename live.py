@@ -983,12 +983,12 @@ class Live:
     def alike(self,step,words,mark=False):
         """The name of what is about to be pressed, when their words fit another one here as well, or never spoke of it.
         Somebody looks at the first of a kind, and at three in all: a long job over many things isn't held up at each."""
-        aim=foreground.pressed(step) if isinstance(step,dict) else None
+        aim=(foreground.pressed(step) or step.get('set')) if isinstance(step,dict) else None
         if not isinstance(aim,str) or not TARGET.fullmatch(aim) or len(self.alike_seen)>2:return None
-        row=re.search(r'(?m)^[ \t]*'+re.escape(aim)+r'(?:c\d+)? (?:AX)?(?:Button|Link|MenuItem)\b[^"\n]*"([^"\n]+)"',state(self.view))
-        if not row or not foreground.CHANGES.search(row[1].strip()) or foreground.SPOKE_OF_ALL.search(words or ''):return None
+        row=re.search(r'(?m)^[ \t]*'+re.escape(aim)+r'(?:c\d+)? (?:AX)?\w+\b[^"\n]*"([^"\n]+)"',state(self.view))
+        if not row or 'set' not in step and not foreground.CHANGES.search(row[1].strip()) or foreground.SPOKE_OF_ALL.search(words or ''):return None
         twin=witness.twin(state(self.view),aim,words);kind=twin[1] if twin else ''
-        if not twin and foreground.stranger(row[1],words):kind=row[1].split()[0].casefold()
+        if not twin and 'set' not in step and foreground.stranger(row[1],words):kind=row[1].split()[0].casefold()
         if not kind or kind in self.alike_seen:return None
         if mark:self.alike_seen.add(kind)
         return row[1]
@@ -997,7 +997,13 @@ class Live:
         aim=foreground.pressed(step) if isinstance(step,dict) else None
         if 'namesake' in self.nudged or not isinstance(aim,str) or not TARGET.fullmatch(aim):return ''
         row=re.search(r'(?m)^[ \t]*'+re.escape(aim)+r'(?:c\d+)? (?:AX)?\w+\b[^"\n]*"([^"\n]+)"',state(self.view))
-        if not row or not foreground.CHANGES.search(row[1].strip()):return ''
+        if not row:return ''
+        if not self.question and not self.acted and re.match(r'(?i)(?:open|edit|view|select|choose|show|details|manage|change|update|rename|remove|delete|cancel)\b',row[1].strip()) and (one:=witness.only_so_far(row[1],words)) and not foreground.SPOKE_OF_ALL.search(words or ''):
+            more=witness.goes_on(state(self.view),words)
+            if more:
+                self.nudged.add('namesake')
+                return f'Nothing was pressed yet. They said only “{one}”, and not all of this list was read. {more} There may be another {one} in it: search for it or bring up the rest first. If this is the only one, go on with it. If two fit equally, change nothing and ask which'
+        if not foreground.CHANGES.search(row[1].strip()):return ''
         two=witness.namesake(row[1],'\n'.join(self.read_names),words);more=two and witness.goes_on(state(self.view),words)
         if not more:return ''
         self.nudged.add('namesake')
