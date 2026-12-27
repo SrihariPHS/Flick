@@ -131,6 +131,14 @@ def beyond(role,label,words):
     if role!='Button' or not things or LOOKS.search(label) or not CHANGES.search(label.strip()):return False
     import live
     return live.wants_answer(words) and not live.MAKES.search(words) and not re.search(r'(?i)\b(?:can|could|will|would) (?:you|u)\b',words)
+DOES=re.compile(r"(?i)^(?:move|remove|mark|assign|archive|pause|mute|cancel|complete|finish|approve|decline|book|reserve|renew|lend|return|pin|rename|copy|duplicate|swap|transfer|merge|promote|lock|freeze|snooze|skip)\b")
+BEGINS=re.compile(r"(?i)^(?:start|begin|record|call|dial|join)\b")
+def stranger(label,words):
+    """A press that does something to a thing they never spoke of, or starts something they never asked to be started."""
+    said=re.findall(r'[^\W_]+',(words or '').casefold());names=[w for w in re.findall(r'[^\W\d_]{3,}',label.casefold()) if w not in SMALL]
+    if BEGINS.match(label.strip()):return not any(witness.spoken_of(w,said) for w in names[:1]) and not re.search(r'(?i)\b(?:play|run|do|go|open|launch|record|phone|ring)\b',words or '')
+    things=[w for w in names[1:] if w not in ('down','left','right','item','items','selected','selection','changes','order','basket','cart','top','bottom','done','complete','completed','finished','read','unread','paid','sent','favourite','favorite','one')]
+    return bool(DOES.match(label.strip()) and things) and not any(witness.spoken_of(w,said) for w in things)
 def ending(step,seen,words,view=''):
     """The name of what a step does, when somebody else should look at it first: a press that commits them to something, one
     that stops or switches off what they never spoke of, shutting the window they are in, or emptying a field."""

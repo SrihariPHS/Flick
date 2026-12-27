@@ -764,7 +764,7 @@ def run():
                 if isinstance(on,str):on=[int(n) for n in desktop.rpc('flick/where',dict(app=lane.app,id=on)).get('text','').split() if re.fullmatch(r'-?\d+',n)]
                 if len(on)==4 and on[2]>1 and on[3]>1:emit(mark=on,note=text)
             call=lane.next(lambda step:desktop.aim(dict(steps=[step])) or foreground.consequence(dict(steps=[step]),desktop.seen,desktop.view,words,request.get('authority')) or foreground.ending(step,desktop.seen,words,lane.view)
-                or str(foreground.pressed(step)) in lane.doubtful or bool(lane.gone) and isinstance(step,dict) and 'click' in step and witness.told(step,live.state(lane.view))[8:] in lane.gone)
+                or lane.alike(step,words) or str(foreground.pressed(step)) in lane.doubtful or bool(lane.gone) and isinstance(step,dict) and 'click' in step and witness.told(step,live.state(lane.view))[8:] in lane.gone)
             if call:
                 native,args=call
                 if native=='use':return use(args['calls'])
@@ -789,7 +789,9 @@ def run():
                     if tab and lane.writing:return lane.put_back(native,args)
                     if tab:
                         lane.nudged.add('tab');lane.halt=f'Nothing was pressed. They named “{tab[0]}”, and the open tab is “{tab[1]}”. If what they want is under {tab[0]}, open that tab first and find it there. If it really is on this one, give the same steps again';continue
+                if native=='act' and args['app']==lane.app and (two:=lane.namesake(step,wanted_now())):lane.halt=two;continue
                 ends=foreground.ending(step,desktop.seen,words,lane.view) if native=='act' and not confirm else None
+                if native=='act' and not confirm and not ends:ends=lane.alike(step,words,mark=True)
                 if native=='act' and not confirm and not ends and isinstance(aim,str) and aim in lane.doubtful:
                     lane.doubtful.discard(aim);ends=desktop.seen.get(aim,('',''))[1] or 'That'
                 # Twice stopped and still wanting to: the person decides.
@@ -887,6 +889,10 @@ def run():
                 return live_report(data,lane.post_action_read(data['app']))
             if stuck and lane.settle_for():
                 data=second_look(lane.settle_for()['reply']);lane=None;active=None;finish(data);return
+            if stuck and verdict!='hard' and not lane.spent() and lane.acted and not lane.halt and 'finish' not in lane.nudged:
+                # It keeps looking at work that is finished. Starting over with the other agent costs far more than one word.
+                lane.nudged.add('finish')
+                return live_report(dict(data,kind='look',note='Nothing has changed since your last step, and looking again won’t show more. Go through what they asked for one part at a time. If every part is on this screen, finish now with done. If one is missing, do that one now.'),lane.view)
             if verdict=='hard' or lane.spent() or stuck:
                 return hand_over()
             return live_report(data,lane.post_action_read(data["app"]))
@@ -1013,7 +1019,7 @@ def run():
         if warning:lines.append(warning)
         if lane.rounds>=4 and lane.rounds%4==0:
             lines.append('Current user goal: '+(request.get('utterance') or request['text'])[:1200])
-            lines.append('Continue only the remaining parts. Use the latest correction. Verify the final state and do not repeat completed actions.')
+            lines.append('Continue only the remaining parts. Use the latest correction. Do not repeat completed actions. If the screen shows that all of it is done, finish now with done.')
         hint=row_hint(app,view)
         if hint:lines.append(hint)
         guidance=lane.context(view)

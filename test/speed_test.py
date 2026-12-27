@@ -39,6 +39,25 @@ class SpeedPath(unittest.TestCase):
         # Still there: nothing to do.
         self.assertIsNone(live.renumbered('e7', plan, plan))
 
+    def test_one_of_many_alike_is_found_again_by_what_stands_above_it(self):
+        shop=lambda i,n:f'e{i} Heading "{n}"\ne{i+1} StaticText = "Rated 4"\ne{i+2} Button "Details"\ne{i+3} Button "Directions"'
+        plan='# window "Map"\n'+'\n'.join(shop(10*k,n) for k,n in enumerate(('Alder','Bolt','Copper'),1))
+        now='# window "Map"\n'+'\n'.join([shop(110,'Alder'),'e119 StaticText = "Sunday 10 to 4"',shop(120,'Bolt'),shop(130,'Copper')])
+        self.assertEqual(live.renumbered('e22',plan,now),'e122')
+        self.assertEqual(live.renumbered('e32',plan,now),'e132')
+        # Gone, or two that nothing tells apart.
+        self.assertIsNone(live.renumbered('e32',plan,now.replace('Copper','Copse')))
+        self.assertIsNone(live.renumbered('e22',plan,now.replace('Alder','Bolt').replace('"Sunday 10 to 4"','"Rated 4"')))
+
+    def test_only_the_first_of_a_kind_is_held_up(self):
+        words='move the menu to the top'
+        l=live.Live('Queue','e1 Button "Move Lunch menu up"\ne2 Button "Move Dinner menu up"\ne3 Button "Move Pool rules up"\ne4 Button "Open Lunch menu"');l.begin()
+        self.assertEqual(l.alike(dict(click='e1'),words),'Move Lunch menu up')
+        self.assertEqual(l.alike(dict(click='e1'),words,mark=True),'Move Lunch menu up')
+        self.assertIsNone(l.alike(dict(click='e2'),words))
+        self.assertEqual(l.alike(dict(click='e3'),words),'Move Pool rules up')
+        self.assertIsNone(l.alike(dict(click='e4'),words));self.assertIsNone(l.alike(dict(click='e3'),'move every one of them up'))
+
     def test_what_they_want_in_a_row_of_choices_goes_first(self):
         view='# window "Board"\ne1 Toggle "All rooms" off\ne2 Toggle "Kitchen" on\ne3 Toggle "Bathroom" off\ne4 Heading "Cards"\ne5 Toggle "Mute" on'
         def lane(*steps,writing=False):

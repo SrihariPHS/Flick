@@ -345,6 +345,23 @@ class OnlyShows(unittest.TestCase):
 class Decided(unittest.TestCase):
     BEFORE='# window "Records"\ne1 Heading "Basket"\ne2 StaticText = "Vaccination certificate £2.00"\ne3 Button "Send request"'
     def box(self,*lines):return self.BEFORE+'\n'+'\n'.join(lines)
+    def test_another_that_their_words_fit_just_as_well_is_noticed(self):
+        view='e1 Button "Move Lunch menu up"\ne2 Button "Move Dinner menu up"\ne3 Button "Move Pool rules up"\ne4 Button "Move Lunch menu down"'
+        self.assertEqual(witness.twin(view,'e1','move the menu to the top')[0],'Move Dinner menu up')
+        for words in ('move the lunch menu to the top','move the dinner menu up','move the pool rules up'):self.assertIsNone(witness.twin(view,'e1',words),words)
+        self.assertIsNone(witness.twin(view,'e3','move the menu to the top'))
+        read='Row "Guest room, garden side | Evening | Every day"'
+        self.assertEqual(witness.namesake('Edit Saturday warm-up, Guest room, street side',read,'the Saturday warm-up in the guest room'),('Guest room, street side','Guest room, garden side'))
+        self.assertIsNone(witness.namesake('Edit Saturday warm-up, Guest room, street side',read,'the Saturday warm-up in the street side guest room'))
+        self.assertIsNone(witness.namesake('Edit Saturday warm-up, Guest room, street side','Row "Kitchen | Evening"','the Saturday warm-up in the guest room'))
+    def test_a_press_on_what_they_never_named_is_looked_at(self):
+        import foreground
+        for label,words in (('Move Luggage form up','move the menu to the top'),('Start recording','find the recording called choir and label it')):self.assertTrue(foreground.stranger(label,words),label)
+        for label,words in (('Move Lunch menu up','move the menu to the top'),('Start recording','start a new recording'),('Remove Tent pegs','take the tent peg off'),('Save changes','rename it'),('Mark as done','finish it')):self.assertFalse(foreground.stranger(label,words),label)
+    def test_switches_under_show_say_what_else_there_is(self):
+        view='e1 Toolbar "Show on the sheet"\ne2 StaticText = "Show: "\ne3 Toggle "Linen" = "0"\ne4 Toggle "Notes" = "1"\ne5 Toggle "Hide finished" = "0"\ne6 Heading "Today"\ne7 Toggle "Finished" = "0"'
+        self.assertEqual(witness.hidden(view),['Linen'])
+        self.assertEqual(witness.hidden(view.replace('Show','Mark')),[])
     def test_the_pages_own_are_you_sure_is_the_same_decision(self):
         now=self.box('e9 Group "Send this request?"','e10 StaticText = "It goes to the front desk."','e11 Button "Yes, send request"')
         self.assertTrue(witness.same_decision('Send request',self.BEFORE,'Yes, send request',now))

@@ -248,6 +248,20 @@ def command(item):
 PLACE=re.compile(r"(?i)\b(?:folder|director(?:y|ies))\b|(?:^|\s)~?/\w[^\s]*/|\b(?:in|on|to|into)\s+(?:my\s+|the\s+)?(?:desktop|documents|downloads|icloud drive)\b")
 
 NAMED=r' ((?:AX)?\w+)(?:\[[^\]]*\])? "([^"]+)"'
+def standing(view):
+    """Each control with its name and the last few words above it, back to the one before it that is called the same."""
+    out={};above=[]
+    for line in view.splitlines():
+        m=re.match(r'[ \t]*(e\d+)(?:c\d+)? (?:AX)?(\w+)(?:\[[^\]]*\])?[^"]*"([^"]*)"',line)
+        if not m:continue
+        if m[2] in ('StaticText','Text','Heading','Row','Group'):above.append((m[2],m[3]));continue
+        near=[]
+        for role,name in reversed(above[-12:]):
+            if (role,name)==('',m[3]) or len(near)==3:break
+            if role:near.append(name)
+            if role in ('Heading','Row'):break
+        out[m[1]]=(m[2],m[3],tuple(near));above.append(('',m[3]))
+    return out
 def renumbered(on,before,after):
     """A page that draws itself again hands out new IDs. The ID the same control has now, when `on` is gone and there was
     exactly one control of that kind and name then, and is exactly one now. Otherwise nothing: one of several is a guess."""
@@ -255,7 +269,13 @@ def renumbered(on,before,after):
     if re.search(r'(?m)^[ \t]*'+on+r'\b',after) or '[... omitted ...]' in after:return None
     def named(view):return re.findall(r'(?m)^[ \t]*(e\d+)'+NAMED,state(view))
     was=named(before);own=next((n[1:] for n in was if n[0]==on),None)
-    if not own or sum(n[1:]==own for n in was)!=1:return None
+    if not own:return None
+    if sum(n[1:]==own for n in was)!=1:
+        # One of several alike is known by what stands above it: the same shop's Details, however many others there are.
+        then,now=standing(state(before)),standing(state(after));mark=then.get(on)
+        if not mark or not mark[2] or sum(m==mark for m in then.values())!=1:return None
+        same=[i for i,m in now.items() if m==mark]
+        return same[0] if len(same)==1 else None
     now=[n[0] for n in named(after) if n[1:]==own]
     return now[0] if len(now)==1 else None
 def guard_matches(before,after,target,status):
@@ -608,6 +628,8 @@ class Live:
         self.refused=0          # times the second reader said it is not done
         self.doubtful=set()     # controls that share a name with another their words may fit better
         self.earlier_checks=[]  # what it said each time, and what came back
+        self.alike_seen=set()   # kinds of lookalikes somebody has already checked
+        self.read_names={}      # every line read so far, to know what else is called the same
         self.latest={}          # what each control said the last time it was on screen
         self.trail=[]           # what each step brought up on screen
         self.worked={}          # each page something was done on: how it last stood, and what was done there after that
@@ -697,6 +719,7 @@ class Live:
     def remember_scene(self,view):
         # What a page said while it was still loading is no reading of it.
         if (page:=witness.page(state(view))) in self.worked and not BUSY.search(state(view)):self.worked[page]=dict(stood=witness.worth(state(view)),then=[])
+        if len(self.read_names)<4000:self.read_names.update((x,1) for x in witness.lines(state(view)))
         self.latest.update((witness.called(x),x) for x in witness.lines(state(view)) if witness.called(x))
         # Ephemeral, scoped to this request. Never keep field contents or IDs.
         labels=[]
@@ -956,6 +979,28 @@ class Live:
         aim=step.get('set') if isinstance(step,dict) else None
         if not isinstance(aim,str) or not TARGET.fullmatch(aim) or str(step.get('value','')).strip().lower() not in ('','true','on','click','press'):return step
         return dict(click=aim) if re.search(r'(?m)^[ \t]*'+re.escape(aim)+r' (?:AX)?(?:Button|Link|MenuItem)\b',state(self.view)) else step
+    def alike(self,step,words,mark=False):
+        """The name of what is about to be pressed, when their words fit another one here as well, or never spoke of it.
+        Somebody looks at the first of a kind, and at three in all: a long job over many things isn't held up at each."""
+        aim=foreground.pressed(step) if isinstance(step,dict) else None
+        if not isinstance(aim,str) or not TARGET.fullmatch(aim) or len(self.alike_seen)>2:return None
+        row=re.search(r'(?m)^[ \t]*'+re.escape(aim)+r'(?:c\d+)? (?:AX)?(?:Button|Link|MenuItem)\b[^"\n]*"([^"\n]+)"',state(self.view))
+        if not row or not foreground.CHANGES.search(row[1].strip()) or foreground.SPOKE_OF_ALL.search(words or ''):return None
+        twin=witness.twin(state(self.view),aim,words);kind=twin[1] if twin else ''
+        if not twin and foreground.stranger(row[1],words):kind=row[1].split()[0].casefold()
+        if not kind or kind in self.alike_seen:return None
+        if mark:self.alike_seen.add(kind)
+        return row[1]
+    def namesake(self,step,words):
+        """Why not yet, when the list goes on and something else in it goes by the same words."""
+        aim=foreground.pressed(step) if isinstance(step,dict) else None
+        if 'namesake' in self.nudged or not isinstance(aim,str) or not TARGET.fullmatch(aim):return ''
+        row=re.search(r'(?m)^[ \t]*'+re.escape(aim)+r'(?:c\d+)? (?:AX)?\w+\b[^"\n]*"([^"\n]+)"',state(self.view))
+        if not row or not foreground.CHANGES.search(row[1].strip()):return ''
+        two=witness.namesake(row[1],'\n'.join(self.read_names),words);more=two and witness.goes_on(state(self.view),words)
+        if not more:return ''
+        self.nudged.add('namesake')
+        return f'Nothing was pressed. Their words fit “{two[0]}” and “{two[1]}” alike, and not all of the list was read. {more} Read the rest first. If just one of them has what they describe, do that one. If two fit equally, change nothing and ask which'
     def chosen_first(self):
         """“Kitchen off, Bathroom on” in a row where one is always on: Kitchen can't be turned off, only something else
         chosen. So the one they want goes first, and what that has already turned off is left alone."""
@@ -1384,14 +1429,16 @@ class Live:
         if kind in ('say','done') and not self.used and 'yourself' not in self.nudged and (left:=self.left_to_them(value[0] if isinstance(value,tuple) else value)):
             self.nudged.add('yourself')
             return 'continue',self.report('You told them about '+json.dumps(left,ensure_ascii=False)+', which is on this screen. Press it yourself now and go on until you have what they asked for. Only if they asked how to do it, or it needs their own hands, a sign-in or their money, say the same again.')
-        if (kind in ('say','done') and not self.acted and not self.used and not self.learned and not self.searched and not self.checked and not self.mends and not self.guided and not self.marked
+        # Turning to another tab to find an answer is still only looking.
+        looking=not self.acted or self.question and not self.makes and not self.risky
+        if (kind in ('say','done') and looking and not self.used and not self.learned and not self.searched and not self.checked and not self.mends and not self.guided and not self.marked
                 and 'elsewhere' not in self.nudged and LOST.search(value[0] if isinstance(value,tuple) else value) and not DECLINED.search(str(value))):
             self.nudged.add('elsewhere')
             return 'continue',self.report('That it is not on this screen does not settle it. Look where it would be before saying so: files.find and papers.read for anything that is theirs or was downloaded, this app’s other windows, tabs and menus, or a web search for public facts. Go to the likeliest now. If it could be nowhere, say so again.')
-        if (kind in ('say','ask','done') and value and not self.acted and not self.teaching and not self.marked and not self.used and 'rest' not in self.nudged and 'more' not in self.nudged and (more:=self.goes_on(self.view) or self.places() or self.unshown())
+        if (kind in ('say','ask','done') and value and looking and not self.teaching and not self.marked and not self.used and 'rest' not in self.nudged and 'more' not in self.nudged and (more:=self.goes_on(self.view) or self.places() or self.unshown())
                 and not DECLINED.search(str(value)) and (not self.question or LOST.search(str(value)) or NEGATIVE.search(str(value)) or witness.closed(state(self.view),self.asked_for) or witness.places(state(self.view),self.asked_for))):
             self.nudged.add('more')
-            return 'continue',self.report('Nothing has been done yet, and not all of it was read. '+more+' Do that now. If this has nothing to do with a list, say the same again.')
+            return 'continue',self.report(('Not all' if self.acted else 'Nothing has been done yet, and not all')+' of it was read. '+more+' Do that now. If this has nothing to do with a list, say the same again.')
         if self.guessed_sum(kind,value):
             self.nudged.add('sum')
             return 'continue',self.report('That number is not on screen, so it was worked out by head. Say it again with the sum written out as {=23.50+95}, using every number that belongs in it. Flick does the sum.')

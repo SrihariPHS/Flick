@@ -65,6 +65,41 @@ def one_of_several(view,on):
     """Whether pressing this is a choice between several that say the same, and so could be done to the wrong one."""
     all_=re.findall(r'(?m)^[ \t]*(e\d+)(?:c\d+)? (?:AX)?(\w+)(?:\[[^\]]*\])?[^"\n]*"([^"\n]*)"',view or '');me=next((c for c in all_ if c[0]==on),None)
     return bool(me and me[1] in ('Button','Link','MenuItem','MenuButton') and me[2].strip() and not MILD.match(me[2].strip()) and sum(c[1:]==me[1:] for c in all_)>1)
+def spoken_of(word,said):
+    """Whether they used this word, give or take its ending."""
+    return any(w==word or len(word)>3 and len(w)>3 and w[:max(4,len(word)-2)]==word[:max(4,len(word)-2)] for w in said)
+def twin(view,on,words):
+    """Another control that their words fit just as well: Move Lunch menu up and Move Dinner menu up, to "move the menu up".
+    As (its name, what the two share), or nothing."""
+    all_=re.findall(r'(?m)^[ \t]*(e\d+)(?:c\d+)? (?:AX)?(\w+)(?:\[[^\]]*\])?[^"\n]*"([^"\n]*)"',view or '');me=next((c for c in all_ if c[0]==on),None)
+    if not me or me[1] not in ('Button','Link','MenuItem'):return None
+    cut=lambda t:re.findall(r'[^\W_]+',t.casefold());mine=cut(me[2]);said=cut(words or '')
+    for i,role,name in all_:
+        theirs=cut(name)
+        if role!=me[1] or theirs==mine:continue
+        a=0
+        while a<min(len(mine),len(theirs)) and mine[a]==theirs[a]:a+=1
+        b=0
+        while b<min(len(mine),len(theirs))-a and mine[-1-b]==theirs[-1-b]:b+=1
+        ours,other=mine[a:len(mine)-b],theirs[a:len(theirs)-b];shared=mine[:a]+mine[len(mine)-b:]
+        if {*ours,*other}<={'up','down','left','right','top','bottom','next','previous','first','last','on','off'}:continue
+        if not a or not ours or not other or max(len(ours),len(other))>3 or any(spoken_of(w,said) for w in ours+other):continue
+        # The first word is what is done, and says nothing of what it is done to.
+        if any(len(w)>2 and w not in ('the','and','for','from','down') and spoken_of(w,said) for w in shared[1:]):return name,' '.join(shared)
+    return None
+def namesake(label,known,words):
+    """Something seen on another page that their words fit as well: "Guest room, street side" for "the guest room", when
+    there is a garden side too. As (this one, the other)."""
+    cut=lambda t:re.findall(r'[^\W_]+',t.casefold());said=cut(words or '')
+    parts=[p.strip() for p in re.split(r',|\||\s[–—-]\s|[()]',label) if p.strip()]
+    for head,tail in zip(parts,parts[1:]):
+        # "Edit Evening, Guest room" and "Guest room | ..." share the last words of what stands before the comma.
+        mine=cut(head);names=[w for w in mine if len(w)>2]
+        if not names or not cut(tail) or not all(spoken_of(w,said) for w in names) or any(spoken_of(w,said) for w in cut(tail)):continue
+        for m in re.finditer(r'(?i)(?<![^\W_])'+re.escape(head)+r'\s*[,(–—-]\s*([^,|()"]{2,40})',known):
+            other=m[1].strip()
+            if cut(other) and cut(other)!=cut(tail) and not any(spoken_of(w,said) for w in cut(other)):return f'{head}, {tail}',f'{head}, {other}'
+    return None
 def half_read(view,on,words):
     """Whether this sets one of several alike, such as the stars beside each message, while the list they stand in goes on.
     The one that was meant may be further down, and what is nearest then looks right."""
@@ -230,6 +265,14 @@ def closed(view,asked):
     return list(dict.fromkeys(found))[:3]
 def hidden(view):
     """Switches that only show more of what is here, and are off: names, dates or kinds that nobody has read yet."""
+    # A row of switches that follows "Show:" says what else there is to see, too: Linen, Notes, Key safes.
+    under=[];on=False
+    for line in readable(view or '').splitlines():
+        switch=re.match(r'[ \t]*e\d+(?:c\d+)? (?:AX)?(?:Toggle|Switch|CheckBox)\b[^"]*"([^"]{3,50})" (?:is )?(off|not ticked|on|ticked)\b(?!.*(?:dimmed|disabled))',line)
+        if switch and on:
+            if switch[2] in ('off','not ticked') and not re.match(r'(?i)hide\b|only\b',switch[1]):under.append(switch[1])
+        else:on=bool(re.search(r'(?i)"(?:show|display|also show|columns?)(?: (?:on|in) (?:the |this )?\w+)?:?\s*"',line))
+    if under:return under[:4]
     return list(dict.fromkeys(n for n in re.findall(r'(?m)^[ \t]*e\d+(?:c\d+)? (?:AX)?(?:Toggle|Switch|CheckBox)\b[^"\n]*"([^"\n]{4,50})"(?: is| =)? "?(?:off|not ticked)\b(?![^\n]*(?:dimmed|disabled))',readable(view or ''))
         if re.match(r'(?i)(?:show|display|reveal|include|view)\s+(?!me\b|on\b|in\b|at\b|this\b|my\b|notifications?\b|alerts?\b|again\b|pass(?:word|code)s?\b|pins?\b|battery\b|previews?\b)\w',n) and not re.search(r'(?i)menu bar|dock|desktop|lock screen|taskbar',n)))[:3]
 def places(view,asked):
