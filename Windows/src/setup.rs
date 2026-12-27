@@ -307,7 +307,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         hot(hits, act, area, 16.0, label);
         p.text(label, text_font(), 13.5, bold, area, th.blue, Align::Center);
     } else {
-        center("Flick sends only what you ask it to, and asks before it buys or deletes.", 462.0, 22.0, 13.0, med, muted);
+        center("Flick asks before it buys or deletes anything.", 462.0, 22.0, 13.0, med, muted);
     }
     (SIZE.0 * s, SIZE.1 * s)
 }

@@ -217,12 +217,12 @@ struct Welcome:View {
         case .hello:"Flick turns what you say into clicks and typing. Try it on this practice Mac. Nothing on your real one is touched."
         case .control:
             s.left ? "Flick isn’t allowed yet. Open System Settings again, then drag the Flick icon into the list."
-                : "It clicks and types in your apps, sends only what you ask it to, and stops to ask before it buys or deletes. System Settings opens, and you drag the Flick icon into the list."
+                : "It clicks and types in your apps, and asks before it buys or deletes. System Settings opens, and you drag the Flick icon into the list."
         case .microphone:
             s.mic == .notDetermined ? "For talking hands-free. What you say is turned into words on this Mac, and the sound never leaves it."
                 : "The microphone is off for Flick. Open System Settings and click the switch beside Flick."
         case .account:s.claude ? "Flick will use the Claude you are signed in to on this Mac.":"Flick thinks with your ChatGPT account. You sign in on OpenAI’s own page, and Flick never sees your password."
-        case .ready:"Pick one and watch Flick do it. It sends only what you ask it to, and stops to ask before it buys or deletes anything."
+        case .ready:"Pick one and watch Flick do it. It asks before it buys or deletes anything."
         }
     }
     @ViewBuilder private var buttons:some View {
