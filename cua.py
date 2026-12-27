@@ -13,6 +13,8 @@ TRAFFIC={'AXCloseButton','AXMinimizeButton','AXFullScreenButton','AXZoomButton'}
 TOGGLES={'CheckBox','RadioButton','Switch','Toggle'}
 FIELDS={'TextField','TextArea','ComboBox','SearchField'}
 SECRET='AXSecureTextField'
+# The driver would hold each of these up to a second in case a window opens. Flick looks for itself (settle), far sooner.
+QUICK={'click','type_text','press_key','set_value','scroll','drag'}
 
 def beside():
     """The driver, when this copy of Flick was built with it."""
@@ -38,7 +40,7 @@ class Held(Exception):pass
 class Window:
     """One read of one window: lines in Flick's words, and what each ID stands for now."""
     def __init__(self,pid,wid,title):
-        self.pid=pid;self.wid=wid;self.title=title;self.lines=[];self.items={};self.modal=False;self.focused=None
+        self.pid=pid;self.wid=wid;self.title=title;self.lines=[];self.items={};self.modal=False;self.focused=None;self.ids=set();self.others=[];self.stale=False
 
 def render(state,window,number):
     """The driver's elements as cu3 writes them. number(key) keeps one ID for one thing from read to read."""
@@ -114,7 +116,7 @@ class Engine:
         self.replies=queue.Queue()
         try:
             # --direct keeps it our own child, so it works under the permission Flick was given and ends when Flick does.
-            self.child=subprocess.Popen([self.program,'mcp','--direct','--legacy-mcp'],env=environment(),
+            self.child=subprocess.Popen([self.program,'mcp','--direct','--legacy-mcp','--cursor-reduced-motion','on'],env=environment(),
                                         stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
             def pump(child,replies):
                 for line in child.stdout:
@@ -146,6 +148,7 @@ class Engine:
         if 'error' in reply:raise Failed(str(reply['error'].get('message','failed'))[:200])
         return reply.get('result') or {}
     def tool(self,name,**args):
+        if name in QUICK:args.setdefault('post_action_wait','none')
         result=self.rpc('tools/call',dict(name=name,arguments=args))
         if result.get('isError'):raise Failed(words(result)[:240] or name+' failed')
         return result
@@ -158,7 +161,7 @@ class Engine:
         exact=[w for w in listed if w.get('app_name','').casefold()==app.casefold()]
         listed=exact or listed
         if not listed:raise Failed(f'no window "{app}". It has no open window: open it first')
-        listed.sort(key=lambda w:(not w.get('on_current_space',True),w.get('layer')!=8,w.get('z_index',0)*-1))
+        listed.sort(key=lambda w:(not w.get('on_current_space',True),w.get('layer')!=8,-(w.get('z_index') or 0)))
         if title is not None:
             chosen=[w for w in listed if title.casefold() in w.get('title','').casefold()]
             if not chosen:raise Failed(f'no window "{title}"')
@@ -177,9 +180,25 @@ class Engine:
             if not (attempt<5 and any(i.get('role')=='AXWebArea' and not any(x.get('parent_index')==i['element_index'] for x in window.items.values()) for i in window.items.values())):break
             time.sleep(.15)
         window.others=[w.get('title','') for w in listed if w['window_id']!=chosen['window_id'] and w.get('title')]
+        window.ids={w['window_id'] for w in listed}
         window.truncated=bool(state.get('truncated'))
         self.windows[app]=window
         return window
+    def settle(self,app,before,most=.3):
+        """After a press: look until something has changed, or until it is plain nothing will.
+
+        One changed look is enough: the reply to the whole action is read afresh, and a later step waits for what it names.
+        """
+        def shows(w):return (w.wid,w.ids,[l.replace(' *focused','') for l in w.lines])
+        end=time.monotonic()+most
+        while True:
+            try:window=self.read(app)
+            except Failed:return before  # the press closed the only window
+            opened=window.ids-before.ids
+            if opened and window.wid not in opened:
+                self.last[app]=max(opened);window=self.read(app)
+            if shows(window)!=shows(before) or time.monotonic()>end:return window
+            time.sleep(.01)
     def text(self,window,args={}):
         head=[f'# window "{quoted(window.title,80)}"'+(' (modal: answer it first)' if window.modal else '')]
         if window.others:head.append('# other windows ({window:"title"} step switches): '+', '.join(f'"{quoted(t,60)}"' for t in window.others))
@@ -286,6 +305,9 @@ class Engine:
             if verb=='hover':send('click',item,action='show_alternate_ui');return window
             if item.get('enabled') is False:raise Failed(f'"{item["label"]}" is disabled')
             permit(item['label'])
+            if window.stale:
+                window=self.read(app);item=window.items.get(next((k for k,v in window.items.items() if v['label']==item['label'] and v.get('role')==item.get('role') and (not str(target).startswith('e') or k==target)),''),item)
+            before=window
             if verb=='right_click':send('click',item,button='right')
             elif verb=='double_click':send('click',item,count=2)
             elif item.get('role')=='AXRow' and 'AXPress' not in (item.get('actions') or []):send('click',item,action='pick')
@@ -293,6 +315,7 @@ class Engine:
                 more=dict(modifier=str(step['mods']).split('+')) if step.get('mods') else {}
                 for _ in range(max(1,min(100,int(step.get('times',1))))):
                     check();send('click',item,**more)
+            return self.settle(app,before)
         elif verb=='set':
             window,item=self.locate(app,window,target,dirty,check,wants=None if str(target).startswith('e') else FIELDS|TOGGLES|{'PopUpButton','Slider','Incrementor','DateTimeArea','Row'})
             if item.get('subrole')==SECRET:raise Failed('value not settable: that is a password field, which Flick never types into')
@@ -300,17 +323,31 @@ class Engine:
             if role in TOGGLES:
                 wanted=str(value).lower() in ('true','1','on','yes')
                 if role=='RadioButton' and not wanted:raise Failed('value not settable: choose another of them instead')
-                if (str(item.get('value')) in ('1','True','true'))!=wanted:permit(item['label']);send('click',item)
+                if (str(item.get('value')) in ('1','True','true'))!=wanted:
+                    permit(item['label']);send('click',item);return self.settle(app,window)
             else:
+                ident=next(k for k,v in window.items.items() if v is item);web=item.get('in_web_content')
                 if role=='PopUpButton':permit(str(value))
-                if role in FIELDS and item.get('in_web_content'):
+                if role=='Slider' and web:return self.slide(app,window,ident,value,check)
+                if web and role in FIELDS:
                     # A page can show a value written straight into its field and never take it. Typed in, it does.
                     send('press_key',item,key='a',modifiers=['cmd'])
                     if str(value):self.tool('type_text',pid=window.pid,window_id=window.wid,text=str(value))
                     else:self.tool('press_key',pid=window.pid,window_id=window.wid,key='delete')
-                    return window
-                done=send('set_value',item,value=str(value)).get('structuredContent') or {}
-                if done.get('committed')=='not_committed':raise Failed('value not settable here: click it and type instead',False)
+                else:
+                    done=send('set_value',item,value=str(value)).get('structuredContent') or {}
+                    if done.get('committed')=='not_committed':raise Failed('value not settable here: click it and type instead',False)
+                if not (web or role=='PopUpButton'):window.stale=True;return window
+                # Only what the page itself now shows counts.
+                end=time.monotonic()+.6
+                while True:
+                    window=self.read(app);shown=str((window.items.get(ident) or {}).get('value') or '')
+                    if shown.strip().casefold()==str(value).strip().casefold() or ident not in window.items:return window
+                    if time.monotonic()>end:break
+                    check();time.sleep(.04)
+                if role=='PopUpButton' or not shown:raise Failed(f'it still shows "{quoted(shown,80)}"',False)
+                window.lines.append(f'# the field shows "{quoted(shown,80)}" after typing "{quoted(value,80)}"')
+                return window
         elif verb=='type':
             item=None
             if step.get('into'):
@@ -318,7 +355,7 @@ class Engine:
             focus=item or window.items.get(window.focused or '')
             if dirty and not item:window=self.read(app);focus=window.items.get(window.focused or '')
             if focus and focus.get('subrole')==SECRET:raise Failed('value not settable: that is a password field, which Flick never types into')
-            send('type_text',item,text=str(target))
+            send('type_text',item,text=str(target));window.stale=True
         elif verb=='key':
             parts=[p.strip().lower() for p in str(target).split('+') if p.strip()]
             if not parts:raise Failed('unknown key')
@@ -329,13 +366,18 @@ class Engine:
                 if window.modal:
                     for v in window.items.values():
                         if v.get('role')=='AXButton':permit(v['label'])
+            if window.stale:window=self.read(app)
             send('press_key',None,key=key,**(dict(modifiers=mods) if mods else {}))
+            # Only these are likely to bring something up.
+            if key in ('return','space','escape') or mods:return self.settle(app,window)
+            window.stale=True
         elif verb=='menu':
             parts=[p.strip() for p in str(target).split('>') if p.strip()]
             permit(parts[-1] if parts else '')
             chosen,listed=self.find(app)
             if len(parts)==2 and parts[0].casefold()=='window':return self.read(app,parts[1])
             self.tool('invoke_menu',pid=chosen['pid'],window_id=chosen['window_id'],path=parts)
+            return self.settle(app,window)
         elif verb in ('scroll','scroll_to'):
             if verb=='scroll_to':
                 window,item=self.locate(app,window,target,dirty,check)
@@ -366,6 +408,29 @@ class Engine:
         elif verb=='quit':self.tool('press_key',pid=window.pid,window_id=window.wid,key='q',modifiers=['cmd'])
         else:raise Failed('bad step: dragging is not supported here yet')
         return window
+
+    def slide(self,app,window,ident,value,check):
+        """A slider on a page takes the arrow keys, which the page hears as its own input. A value written to it, it does not."""
+        def at():
+            nonlocal window
+            window=self.read(app);item=window.items.get(ident)
+            if not item:raise Failed('unknown id. That slider has gone',False)
+            return item,float(item.get('value'))
+        try:wanted=float(value);item,now=at()
+        except (TypeError,ValueError):raise Failed('needs a number')
+        step=None
+        for round_ in range(4):
+            if abs(now-wanted)<1e-9:return window
+            count=1 if step is None else min(200,max(1,round(abs(wanted-now)/step)))
+            key='right' if wanted>now else 'left'
+            for _ in range(count):
+                check();self.tool('press_key',element_token=item['element_token'],key=key)
+            time.sleep(.03);item,after=at()
+            if after==now:break
+            step=abs(after-now)/count;now=after
+            if abs(now-wanted)<step/2:break
+        if abs(now-wanted)<1e-9:return window
+        raise Failed(f'the slider stops at {now:g}, not {wanted:g}',False)
 
     def call(self,name,args,host=None,held=lambda:False,limit=16):
         """cu3.Engine's call: (reply, how it ended)."""
