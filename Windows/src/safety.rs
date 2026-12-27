@@ -75,6 +75,119 @@ pub fn beyond(role: &str, label: &str, words: &str) -> bool {
         && !re(&YOU, r"(?i)\b(?:can|could|will|would) (?:you|u)\b").is_match(words)
         && !re(&LOOKS, r"(?i)\b(?:home|page|next|prev\w*|back|more|less|show|view|see|open|details?|info|menu|options|settings|search|find|expand|collapse|go|filter|sort|list|tabs?|read|play|help|history|check|refresh|reload|try again|retry|look up|get|calculate|track|translate|close|ok|okay|got it|no thanks|not now|later|dismiss|reject|decline|don['’]t allow|cookies|cancel|minimi[sz]e|maximi[sz]e|restore)\b|^(?:zero|one|two|three|four|five|six|seven|eight|nine|decimal(?: separator)?|point|plus|add|minus|subtract|times|multiply(?: by)?|divide(?: by)?|equals?|per ?cent|all clear|positive negative|square root|square)$").is_match(label)
 }
+
+fn spoken_of(word: &str, words: &str) -> bool {
+    let word = word.to_lowercase();
+    words.to_lowercase().split(|c: char| !c.is_alphabetic()).any(|said| {
+        !said.is_empty() && (said == word || word.chars().count() > 3 && said.chars().count() > 3
+            && said.chars().take((word.chars().count().saturating_sub(2)).max(4)).eq(word.chars().take((word.chars().count().saturating_sub(2)).max(4))))
+    })
+}
+
+/// Another control on this screen that the person's words fit just as well.
+/// Returns its label and the words shared by both labels.
+pub fn twin(view: &str, id: &str, words: &str) -> Option<(String, String)> {
+    let all: Vec<_> = view.lines().filter_map(|l| control(l.trim_start())).collect();
+    let me = all.iter().find(|c| c.0 == id).filter(|c| matches!(c.1.as_str(), "Button" | "Link" | "MenuItem"))?;
+    let split = |s: &str| s.to_lowercase().split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    let mine = split(&me.2);
+    let said = words.to_lowercase();
+    for other in all.iter().filter(|c| c.1 == me.1 && c.0 != me.0) {
+        let theirs = split(&other.2);
+        if theirs == mine { continue; }
+        let mut a = 0;
+        while a < mine.len().min(theirs.len()) && mine[a] == theirs[a] { a += 1; }
+        let mut b = 0;
+        while b < mine.len().min(theirs.len()).saturating_sub(a) && mine[mine.len()-1-b] == theirs[theirs.len()-1-b] { b += 1; }
+        if a == 0 || a >= mine.len() || a >= theirs.len() { continue; }
+        let ours = &mine[a..mine.len()-b];
+        let theirs = &theirs[a..theirs.len()-b];
+        if ours.is_empty() || theirs.is_empty() || ours.len().max(theirs.len()) > 3
+            || ours.iter().chain(theirs).any(|w| spoken_of(w, &said))
+            || !ours.iter().chain(theirs).all(|w| !matches!(w.as_str(), "up" | "down" | "left" | "right" | "top" | "bottom" | "next" | "previous" | "first" | "last" | "on" | "off")) { continue; }
+        let shared = mine[..a].iter().chain(mine[mine.len()-b..].iter()).cloned().collect::<Vec<_>>();
+        if shared.iter().skip(1).any(|w| w.len() > 2 && spoken_of(w, &said)) {
+            return Some((other.2.clone(), shared.join(" ")));
+        }
+    }
+    None
+}
+
+/// A mutating press whose object was never named, or a start the request never asked for.
+pub fn stranger(label: &str, words: &str) -> bool {
+    static DOES: OnceLock<Regex> = OnceLock::new();
+    static BEGINS: OnceLock<Regex> = OnceLock::new();
+    let label = label.trim();
+    let said = words.trim();
+    if said.is_empty() { return false; }
+    let names = label.to_lowercase().split(|c: char| !c.is_alphabetic()).filter(|w| w.chars().count() > 2).map(str::to_string).collect::<Vec<_>>();
+    if names.is_empty() { return false; }
+    if re(&BEGINS, r"(?i)^(?:start|begin|record|call|dial|join)\b").is_match(label) {
+        return !spoken_of(&names[0], said) && !re(&DOES, r"(?i)\b(?:play|run|do|go|open|launch|record|phone|ring)\b").is_match(said);
+    }
+    if !re(&DOES, r"(?i)^(?:move|remove|mark|assign|archive|pause|mute|cancel|complete|finish|approve|decline|book|reserve|renew|lend|return|pin|rename|copy|duplicate|swap|transfer|merge|promote|lock|freeze|snooze|skip)\b").is_match(label) { return false; }
+    let small = ["this", "that", "your", "from", "with", "now", "the", "and", "for", "off", "out", "down", "left", "right", "item", "items", "selected", "selection", "changes", "order", "basket", "cart", "top", "bottom", "done", "complete", "completed", "finished", "read", "unread", "paid", "sent", "favourite", "favorite", "one"];
+    names.iter().skip(1).filter(|w| !small.contains(&w.as_str())).any(|w| !spoken_of(w, said))
+        && names.iter().skip(1).filter(|w| !small.contains(&w.as_str())).all(|w| !spoken_of(w, said))
+}
+
+/// The contiguous row of toggles containing `id`, mapped to whether each is on.
+pub fn strip(view: &str, id: &str) -> HashMap<String, bool> {
+    static ROW: OnceLock<Regex> = OnceLock::new();
+    let row = re(&ROW, r#"(?i)^\s*(e\d+) (?:AX)?(?:Toggle|ToggleSwitch|Switch|CheckBox)\b[^"\n]*"[^"]*"([^\n]*)$"#);
+    static ON: OnceLock<Regex> = OnceLock::new();
+    static OFF: OnceLock<Regex> = OnceLock::new();
+    let lines: Vec<Option<(String, bool)>> = view.lines().map(|l| row.captures(l).and_then(|c| {
+        let rest = c.get(2)?.as_str();
+        let on = re(&ON, r#"(?i)(?:=\s*"?\s*(?:on|true|1|ticked)|\bon\b|\bchecked\b)"#).is_match(rest);
+        let off = re(&OFF, r#"(?i)(?:=\s*"?\s*(?:off|false|0|not ticked)|\boff\b|\bunchecked\b)"#).is_match(rest);
+        if !on && !off { return None; }
+        Some((c[1].to_string(), on))
+    })).collect();
+    let at = lines.iter().position(|x| x.as_ref().is_some_and(|x| x.0 == id));
+    let Some(at) = at else { return HashMap::new() };
+    let mut a = at;
+    let mut b = at;
+    while a > 0 && lines[a-1].is_some() { a -= 1; }
+    while b + 1 < lines.len() && lines[b+1].is_some() { b += 1; }
+    lines[a..=b].iter().flatten().cloned().collect()
+}
+
+/// Reorders a pair of toggle changes when turning the sole selected toggle off would violate the row.
+pub fn chosen_first(steps: &mut [Value], view: &str) {
+    let Some(first) = steps.first() else { return };
+    let Some(off) = first.get("set").and_then(Value::as_str) else { return };
+    if !matches!(first.get("value").and_then(Value::as_str).map(str::to_lowercase).as_deref(), Some("false") | Some("off")) { return; }
+    let row = strip(view, off);
+    if row.len() < 2 || row.get(off) != Some(&true) || row.values().filter(|on| **on).count() != 1 { return; }
+    let Some(second) = steps.get(1) else { return };
+    let Some(want) = second.get("set").and_then(Value::as_str) else { return };
+    if row.get(want) == Some(&false) && matches!(second.get("value").and_then(Value::as_str).map(str::to_lowercase).as_deref(), Some("true") | Some("on")) {
+        steps.swap(0, 1);
+    }
+}
+
+/// A name on another page fits this control too, while the visible list is known to continue.
+pub fn namesake(label: &str, known: &str, words: &str) -> Option<(String, String)> {
+    let split = |s: &str| s.to_lowercase().split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    let parts = label.split(|c| c == ',' || c == '|' || c == '(' || c == ')').map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>();
+    for pair in parts.windows(2) {
+        let head = split(pair[0]);
+        let tail = split(pair[1]);
+        if head.is_empty() || tail.is_empty() || !head.iter().all(|w| spoken_of(w, words)) || tail.iter().any(|w| spoken_of(w, words)) { continue; }
+        for line in known.lines() {
+            let lower = line.to_lowercase();
+            let h = head.join(" ");
+            let Some(pos) = lower.find(&h) else { continue };
+            let rest = line[pos + h.len()..].trim_start_matches(|c: char| c == ',' || c == '|' || c == '-' || c == '–' || c == '—' || c == '"' || c.is_whitespace()).split(|c| c == ',' || c == '|' || c == '(' || c == ')').next().unwrap_or("").trim();
+            let other = split(rest);
+            if !other.is_empty() && other != tail && other.iter().all(|w| !spoken_of(w, words)) {
+                return Some((format!("{}, {}", pair[0], pair[1]), format!("{}, {}", pair[0], rest)));
+            }
+        }
+    }
+    None
+}
 /// "Turn off step sounds" to somebody who wanted the oven off: the deed is theirs, and what it is done to is not.
 fn unnamed(label: &str, words: &str) -> bool {
     static DEED: OnceLock<Regex> = OnceLock::new();
@@ -805,6 +918,36 @@ mod tests {
     fn what_a_page_can_show_but_does_not_is_named() {
         let view = "e1 CheckBox \"Show relationship\" (not ticked)\ne2 Button \"Show prices\" (on)\ne3 Button \"Show owners\" (off-screen, off)\ne4 CheckBox \"Show notifications\" (not ticked)\ne5 CheckBox \"Show hidden notes\" (disabled, not ticked)\ne6 CheckBox \"Show password\" (not ticked)\ne7 Button \"Show details\" (off-screen)\ne8 CheckBox \"Show clock on the taskbar\" (not ticked)";
         assert_eq!(hidden(view), ["Show relationship", "Show owners"]);
+    }
+
+    #[test]
+    fn lookalikes_and_unasked_objects_are_checked_before_pressing() {
+        let view = "e1 Button \"Move Lunch menu up\"\ne2 Button \"Move Dinner menu up\"\ne3 Button \"Move Pool rules up\"";
+        assert_eq!(twin(view, "e1", "move the menu to the top").map(|x| x.0), Some("Move Dinner menu up".into()));
+        assert!(twin(view, "e1", "move the lunch menu up").is_none());
+        assert!(stranger("Move Luggage form up", "move the menu to the top"));
+        assert!(!stranger("Move Lunch menu up", "move the menu to the top"));
+        assert!(stranger("Start recording", "find the recording called choir and label it"));
+        assert!(!stranger("Start recording", "start a new recording"));
+    }
+
+    #[test]
+    fn one_chosen_toggle_is_kept_on_until_the_wanted_one_is_on() {
+        let view = "e1 Toggle \"All rooms\" off\ne2 Toggle \"Kitchen\" on\ne3 Toggle \"Bathroom\" off\ne4 Heading \"Cards\"\ne5 Toggle \"Mute\" on";
+        assert_eq!(strip(view, "e2").get("e2"), Some(&true));
+        assert_eq!(strip(view, "e2").len(), 3);
+        assert_eq!(strip(view, "e5").len(), 1);
+        let mut steps = vec![json!({"set":"e2", "value":"false"}), json!({"set":"e3", "value":"true"})];
+        chosen_first(&mut steps, view);
+        assert_eq!(steps[0]["set"], "e3");
+    }
+
+    #[test]
+    fn a_namesake_on_another_page_stops_a_press_until_the_list_is_read() {
+        let known = "Row \"Guest room, garden side | Evening | Every day\"";
+        assert_eq!(namesake("Edit Saturday warm-up, Guest room, street side", known, "the Saturday warm-up in the guest room"),
+            Some(("Guest room, street side".into(), "Guest room, garden side".into())));
+        assert!(namesake("Edit Saturday warm-up, Guest room, street side", known, "the Saturday warm-up in the street side guest room").is_none());
     }
 
     #[test]

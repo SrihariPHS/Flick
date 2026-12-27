@@ -7,7 +7,7 @@
 //! The session is plain message passing over a writer and a channel, so the same code runs
 //! against the real Codex, the fake server used on CI, and the unit tests on any OS.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -164,6 +164,10 @@ struct Vet {
 /// How long the second reader may take. Without an answer the person is asked as before.
 const VET: Duration = Duration::from_secs(15);
 
+fn re_all_words(words: &str) -> bool {
+    Regex::new(r"(?i)\b(?:all|every\w*|each)\b").expect("valid regex").is_match(words)
+}
+
 /// The name of what a step does, when that ends or loses something they never spoke of: a press that stops or switches
 /// off, shutting the window they are in, or emptying a field that had something in it.
 fn ends(step: &Value, seen: &Seen, words: &str) -> Option<String> {
@@ -279,6 +283,10 @@ struct Job {
     vet: Option<Vet>,
     /// Steps the second reader stopped. After two, the person decides.
     misfits: u32,
+    /// Lookalike kinds already sent to the second reader for this request.
+    alike_seen: HashSet<String>,
+    /// A namesake warning is returned only once per request.
+    namesake_seen: bool,
     /// The second reader has just found that the step about to run is what they asked for.
     fits: bool,
     /// Forms that have gone in, and the steps under way with the screen they were chosen from.
@@ -1052,7 +1060,7 @@ impl<W: Write> Session<W> {
     }
 
     fn tool_call_read(&mut self, rpc: Value, tool: String, mut args: Value, read: bool) {
-        let original = args.clone();
+        let mut original = args.clone();
         let Some(job) = &self.job else {
             self.reply_error(&rpc, "No request is running.");
             return;
@@ -1127,7 +1135,7 @@ impl<W: Write> Session<W> {
             return;
         }
         crate::sums::fill_steps(&mut args);
-        let steps = args.get("steps").and_then(|s| s.as_array()).cloned().unwrap_or_default();
+        let mut steps = args.get("steps").and_then(|s| s.as_array()).cloned().unwrap_or_default();
         // Name what each screen point would press, so it is judged like any other click.
         let mut under = Vec::new();
         for step in &steps {
@@ -1144,6 +1152,11 @@ impl<W: Write> Session<W> {
         let checked = std::mem::take(&mut job.fits) && read;
         job.points.extend(under);
         let words = job.request.text.clone();
+        if native == "act" && !read {
+            safety::chosen_first(&mut steps, &job.seen.view);
+            args["steps"] = json!(steps.clone());
+            original["steps"] = json!(steps.clone());
+        }
         let mut confirm = None;
         // Only the person's own Allow sets this, further down.
         if let Some(a) = args.as_object_mut() { a.remove("_agreed"); }
@@ -1158,6 +1171,22 @@ impl<W: Write> Session<W> {
             }
             confirm = safety::consequence(&app, &steps[..n], &job.seen, &job.points, &words);
             args["_rewrites"] = json!(safety::rewrites(&words));
+        }
+        if native == "act" && !read && !job.namesake_seen && safety::goes_on(&job.seen.view).is_some() {
+            let first = steps.first().cloned().unwrap_or(Value::Null);
+            let id = first["click"].as_str().or(first["set"].as_str()).or(first["toggle"].as_str());
+            let label = id.and_then(|id| job.seen.labels.get(id).map(|(_, label)| label.clone()))
+                .or_else(|| first["click"].as_str().map(str::to_string));
+            let known = job.observations.join("\n");
+            if let Some(label) = label {
+                if let Some((here, other)) = safety::namesake(&label, &known, &words) {
+                    job.namesake_seen = true;
+                    let more = safety::goes_on(&job.seen.view).unwrap_or_else(|| "The list here goes on.".into());
+                    let text = format!("Nothing was pressed. Their words fit “{here}” and “{other}” alike, and not all of the list was read. {more} Read the rest first. If just one of them has what they describe, do that one. If two fit equally, change nothing and ask which.");
+                    self.tool_text(&rpc, false, &text);
+                    return;
+                }
+            }
         }
         let target = if app.is_empty() { "your PC".to_string() } else { app.clone() };
         let wanted = if native == "act" { kit::named(&args["steps"]) } else { vec![] };
@@ -1189,6 +1218,22 @@ impl<W: Write> Session<W> {
         if let Some(why) = (native == "act").then(|| job.forms.again(&args["steps"][0], &job.seen)).flatten() {
             self.tool_text(&rpc, false, &why);
             return;
+        }
+        if native == "act" && !read {
+            let first = args["steps"].get(0).cloned().unwrap_or(Value::Null);
+            let id = first["click"].as_str().or(first["set"].as_str()).or(first["toggle"].as_str());
+            let lookalike = id.and_then(|id| job.seen.labels.get(id).map(|(_, label)| (id, label))).and_then(|(id, label)| {
+                if job.alike_seen.len() >= 3 || re_all_words(&words) { return None; }
+                safety::twin(&job.seen.view, id, &words).map(|(_, shared)| (format!("twin:{shared}"), label.clone()))
+                    .or_else(|| safety::stranger(label, &words).then(|| (format!("stranger:{}", label.split_whitespace().next().unwrap_or("step").to_lowercase()), label.clone())))
+            }).or_else(|| id.and_then(|id| {
+                if job.alike_seen.len() >= 3 || re_all_words(&words) { return None; }
+                safety::stranger(id, &words).then(|| (format!("stranger:{}", id.split_whitespace().next().unwrap_or("step").to_lowercase()), id.to_string()))
+            })).filter(|(kind, _)| !job.alike_seen.contains(kind));
+            if let Some((kind, what)) = lookalike {
+                job.alike_seen.insert(kind);
+                return self.vet(rpc, tool, original, what);
+            }
         }
         if native == "act" && !read && job.misfits < 2 {
             let first = args["steps"].get(0).cloned().unwrap_or(Value::Null);
