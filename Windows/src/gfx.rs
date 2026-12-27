@@ -187,6 +187,18 @@ impl Layer {
         }
     }
 
+    /// For an ordinary window, whose frame, shadow and corners Windows draws.
+    pub fn framed(&self, hwnd: HWND) {
+        unsafe {
+            let on = DWMNCRP_ENABLED;
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, &on as *const _ as _, 4);
+            let corner = DWMWCP_DEFAULT;
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as _, 4);
+        }
+        let _ = self.shadow.SetIsVisible(false);
+        let _ = self.backdrop.SetIsVisible(false);
+    }
+
     /// Sizes everything for a shape `sw`×`sh` with corner `radius`, inside `margin`.
     pub fn shape(&mut self, gfx: &Gfx, theme: &Theme, sw: i32, sh: i32, radius: f32, margin: i32, animate: bool) -> windows::core::Result<()> {
         let (w, h) = (sw + margin * 2, sh + margin * 2);
@@ -496,7 +508,23 @@ impl Painter<'_> {
             unsafe { self.dc.unwrap().FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &b) }
         }
     }
-    /// The same, going from one colour at the top left to another at the bottom right.
+    /// The same, in several colours along a line.
+    pub fn fill_round_stops(&self, r: D2D_RECT_F, radius: f32, a: windows_numerics::Vector2, b: windows_numerics::Vector2, stops: &[D2D1_GRADIENT_STOP]) {
+        let Some(dc) = self.dc else { return };
+        let target: &ID2D1RenderTarget = dc;
+        unsafe {
+            let brush = target.CreateGradientStopCollection(stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+                .and_then(|s| target.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: a, endPoint: b }, None, &s));
+            if let Ok(b) = brush { dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &b); }
+        }
+    }
+    /// From one colour at the top to another at the bottom.
+    pub fn fill_down(&self, r: D2D_RECT_F, from: Rgba, to: Rgba) {
+        if let Some(b) = self.fade((0.0, r.top), (0.0, r.bottom), from, to) {
+            unsafe { self.dc.unwrap().FillRectangle(&r, &b) }
+        }
+    }
+    /// A rounded rectangle, going from one colour at the top left to another at the bottom right.
     pub fn fill_round_fade(&self, r: D2D_RECT_F, radius: f32, from: Rgba, to: Rgba) {
         match self.fade((r.left, r.top), (r.right, r.bottom), from, to) {
             Some(b) => unsafe { self.dc.unwrap().FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &b) },

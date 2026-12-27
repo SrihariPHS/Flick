@@ -389,7 +389,7 @@ pub fn install(quiet: bool, nook: bool) -> i32 {
         if !quiet {
             message(match f {
             Failure::Copy => "Flick couldn't write its program file. Check there's free space, then run the installer again.",
-            Failure::Busy => "Flick couldn't replace its program file. Quit Flick from the notification area and run the installer again.",
+            Failure::Busy => "Flick couldn't replace its program file. Close Flick and run the installer again.",
             Failure::Check | Failure::Place => if updating { "This copy of Flick didn't start correctly, so your installed Flick was kept as it was." } else { "This copy of Flick didn't start correctly, so nothing was installed." },
         });
         }

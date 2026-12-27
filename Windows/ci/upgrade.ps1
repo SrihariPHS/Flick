@@ -49,6 +49,9 @@ function Now() { (Get-FileHash $installed -Algorithm SHA256).Hash.ToLower() }
 $said = Line ''
 Check ((Now) -eq $mine) 'the install line puts this version in its place, with the beta still open'
 if ((Now) -ne $mine) { $results.Add("INFO $said") }
+# Its helper leaves by itself just after it, which a busy PC can take a moment over.
+for ($i = 0; $i -lt 15 -and (Get-Process Flick -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 200 }
+foreach ($f in Get-CimInstance Win32_Process -Filter "Name = 'Flick.exe'") { $results.Add("INFO still running: $($f.ProcessId) from $($f.ParentProcessId): $($f.CommandLine)") }
 Check (@(Get-Process Flick -ErrorAction SilentlyContinue).Count -eq 0) 'the beta was closed for it'
 Check ((Kept) -eq $had) 'their settings, notes and approvals are untouched'
 $flick = Start-Flick $base

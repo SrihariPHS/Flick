@@ -134,7 +134,8 @@ Set-Setting 'auto_access' $false   # what was asked to be sent waits for a yes o
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'light' })
 Shot '12b-welcome-light'
 Check (Press 'settings' 'SetupDone') 'finish light setup'
-Check (Focus-Composer) 'focus after light setup'
+Check (Window-Ready) 'the window is ready after light setup'
+To-Pill
 [In]::Type('What is on my screen?')
 Shot '13-typing-light'
 # An earlier step docked the pill, so home is wherever the first double-click puts it.
@@ -216,22 +217,18 @@ Check ($said -match '"accessKey"' -and $said -match '"canSubmit"') 'Nook state c
 Check ($said -match '"title":"Flick 2' -and $said -match '"lacks"') 'Nook hears the pill''s own words, and a second Flick opens beside the first'
 
 # ------------------------------------------------------------------ opened with Nook on the PC
-# A Nook that shows Flick but never comes. Nook's own checks use the real one.
+# A Nook that shows Flick but never comes. Flick waits for nobody. Nook's own checks use the real one.
 $nookData = Join-Path $env:TEMP 'flick-nook'; New-Item $nookData -ItemType Directory -Force | Out-Null
 $nookExe = Join-Path $nookData 'Nook.exe'; Copy-Item "$env:SystemRoot\System32\where.exe" $nookExe
 $withNook = $base + @{ NOOK_DATA = $nookData; FLICK_NOOK = $nookExe; FLICK_NOOK_PIPE = $pipe }
 [System.IO.File]::WriteAllText("$nookData\settings.json", '{"flick.show": true}')
+$script:inWindow = $true
 $flick = Start-Flick $withNook
-Check (LogHas 'opening in Nook' 2) 'opening Flick asks Nook to show it'
-Check ($null -eq (Hit 'pill' 'Field' 1)) 'and its own pill waits meanwhile'
-Check (LogHas "Nook didn't come" 12) 'when Nook does not come'
-Check ($null -ne (Hit 'pill' 'Field' 5)) 'Flick shows itself'
-Shot '23-nook-did-not-come'
+Check ([In]::Home() -eq 'open' -and $null -eq (Hit 'pill' 'Field' 1)) 'opening Flick always shows its window, with Nook on the PC too'
+Shot '23-with-nook'
 $flick = Start-Flick $withNook @('--login')
-Check ((LogLacks 'opening in Nook') -and $null -eq (Hit 'pill' 'Field' 1)) 'at sign-in it neither opens Nook nor shows a second pill'
-[System.IO.File]::WriteAllText("$nookData\settings.json", '{"flick.show": false}')
-$flick = Start-Flick $withNook
-Check ((LogLacks 'opening in Nook') -and $null -ne (Hit 'pill' 'Field' 5)) 'with Nook not showing Flick, it opens as always'
+Check ([In]::Home() -eq 'down' -and $null -eq (Hit 'pill' 'Field' 1)) 'at sign-in it waits on the taskbar'
+$script:inWindow = $false
 Remove-Item $nookData -Recurse -Force -ErrorAction SilentlyContinue
 
 # ------------------------------------------------------------------ uninstall

@@ -23,6 +23,13 @@ public static class In {
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string c, string t);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int how);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    // Flick's window: gone, down on the taskbar, or open.
+    public static string Home() { var h = FindWindow("Flick.Window", null); return h == IntPtr.Zero || !IsWindowVisible(h) ? "gone" : IsIconic(h) ? "down" : "open"; }
+    public static void HomeDown() { var h = FindWindow("Flick.Window", null); if (h != IntPtr.Zero) ShowWindow(h, 7); }
+    public static void HomeSize(int w, int t) { SetWindowPos(FindWindow("Flick.Window", null), IntPtr.Zero, 40, 40, w, t, 0x14); }
     // Windows dialogs the runner itself raises (paging file, crash reports) take the foreground
     // and swallow clicks. Close them; they have nothing to do with Flick.
     public static int CloseStray() {
@@ -40,7 +47,7 @@ public static class In {
         uint pid;
         var h = GetForegroundWindow();
         GetWindowThreadProcessId(h, out pid);
-        if (pid != AppPid || Front() != "Flick pill" || h != GetForegroundWindow())
+        if (pid != AppPid || (Front() != "Flick pill" && Front() != "Flick") || h != GetForegroundWindow())
             throw new InvalidOperationException("Stopped test input because Flick lost focus to '" + Front() + "' (process " + pid + ").");
     }
     public static void Chord(ushort[] keys) {
@@ -217,6 +224,8 @@ function Set-Microphone([string]$device, [string]$apps, [string]$desktop) {
 function Start-Flick([hashtable]$envs, [string[]]$extra = @()) {
     Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 500
+    # A busy PC can take seconds to clear a stopped program away, and until then the next one would hand over to it.
+    for ($i = 0; $i -lt 50 -and (Get-Process Flick -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 200 }
     # Each run starts with no remembered sends or deletes, so its prompts are its own.
     if (Test-Path $settingsFile) {
         $j = Get-Content $settingsFile -Raw | ConvertFrom-Json
@@ -237,6 +246,8 @@ function Start-Flick([hashtable]$envs, [string[]]$extra = @()) {
     foreach ($k in $envs.Keys) { Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue }
     Start-Sleep -Seconds 3
     Strays $p.Id
+    # Its window goes down to the taskbar, so these checks use the pill. window.ps1 is about the window.
+    if (-not $script:inWindow) { [In]::HomeDown(); Start-Sleep -Milliseconds 500 }
     return $p
 }
 function Set-Setting([string]$name, $value) {
@@ -255,6 +266,12 @@ function Focus-Composer() {
     }
     return ([In]::Front() -eq 'Flick pill')
 }
+# After setting up, the window is there with the keyboard in it. It then goes down, so the checks after it use the pill.
+function Window-Ready() {
+    for ($i = 0; $i -lt 25 -and -not ([In]::Front() -eq 'Flick' -and (Pill).front); $i++) { Start-Sleep -Milliseconds 200 }
+    return ([In]::Home() -eq 'open' -and [In]::Front() -eq 'Flick' -and $null -ne (Hit 'home' 'Field' 2))
+}
+function To-Pill() { [In]::HomeDown(); Start-Sleep -Milliseconds 700; Composer }
 function Composer() {
     for ($i = 0; $i -lt 2; $i++) {
         if ([In]::Front() -eq 'Flick pill' -and (Hit 'pill' 'Field' 1)) { return }

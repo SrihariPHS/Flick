@@ -335,7 +335,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             (
                 Act::Option(405),
                 "Start at sign-in",
-                "Keep Flick in the notification area",
+                "Ready on the taskbar when you sign in",
                 Some(prefs.start_with_windows),
                 "",
                 true,
