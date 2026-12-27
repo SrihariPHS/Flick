@@ -3,7 +3,7 @@ import SwiftUI
 
 extension Agent {
     var cache:URL {
-        let folder=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Flick")
+        let folder=Home.folder
         return folder.appendingPathComponent(claude ? "sonnet-recent.json":"luna-recent.json")
     }
     func recall(){

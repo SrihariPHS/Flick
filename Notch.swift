@@ -12,7 +12,7 @@ import Security
 final class NotchLink {
     static let shared=NotchLink()
     static let key="notchLink",peerKey="notchPeer"
-    static var folder:URL {FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Flick")}
+    static var folder:URL {Home.folder}
     static var path:String {ProcessInfo.processInfo.environment["FLICK_NOTCH_SOCKET"] ?? folder.appendingPathComponent("notch.sock").path}
     /// On unless you turn it off. Nothing is shared until you also approve Nook.
     static var allowed:Bool {
@@ -405,4 +405,11 @@ enum Handoff {
             DispatchQueue.main.async {done(error==nil)}
         }
     }
+}
+
+/// Where this Flick keeps its settings and files. A copy built under another name keeps its own.
+enum Home {
+    static let name=Bundle.main.object(forInfoDictionaryKey:"CFBundleName") as? String ?? "Flick"
+    static let copy=name=="Flick Cua"
+    static let folder=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/"+(copy ? name:"Flick"))
 }

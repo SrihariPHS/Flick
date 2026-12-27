@@ -303,6 +303,12 @@ class Engine:
                 if (str(item.get('value')) in ('1','True','true'))!=wanted:permit(item['label']);send('click',item)
             else:
                 if role=='PopUpButton':permit(str(value))
+                if role in FIELDS and item.get('in_web_content'):
+                    # A page can show a value written straight into its field and never take it. Typed in, it does.
+                    send('press_key',item,key='a',modifiers=['cmd'])
+                    if str(value):self.tool('type_text',pid=window.pid,window_id=window.wid,text=str(value))
+                    else:self.tool('press_key',pid=window.pid,window_id=window.wid,key='delete')
+                    return window
                 done=send('set_value',item,value=str(value)).get('structuredContent') or {}
                 if done.get('committed')=='not_committed':raise Failed('value not settable here: click it and type instead',False)
         elif verb=='type':

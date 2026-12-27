@@ -10,7 +10,7 @@ zsh python-runtime.sh
 # FLICK_BLOOD=1 adds `sizes`, which measures folders faster. It needs a 122 MB compiler, so nobody gets it unasked.
 if [[ ${FLICK_BLOOD:-} == 1 ]]; then zsh blood-runtime.sh; fi
 # The oldest macOS it runs on, its version, and its identifier (another one keeps a test build apart from the real Flick).
-macos=${FLICK_MACOS:-26.0} version=${FLICK_VERSION:-1.0.0} id=${FLICK_ID:-local.srihari.Flick}
+macos=${FLICK_MACOS:-26.0} version=${FLICK_VERSION:-1.0.0} id=${FLICK_ID:-local.srihari.Flick} name=${FLICK_NAME:-Flick}
 target=(-target arm64-apple-macos$macos)
 # macOS ties Accessibility to the signature. An ad hoc signature changes with every
 # build, so use a "Flick Local Signing" certificate when this Mac has one.
@@ -50,6 +50,14 @@ mkdir -p "$dest/Resources/ThirdParty/Freefall/freefall/act"
 cp ThirdParty/Freefall/freefall/*.py "$dest/Resources/ThirdParty/Freefall/freefall/"
 cp ThirdParty/Freefall/freefall/act/*.py "$dest/Resources/ThirdParty/Freefall/freefall/act/"
 cp install.sh "$dest/Resources/"
+# The Cua copy carries the driver beside the scripts, which is what switches them over to it.
+if [[ $name == "Flick Cua" ]]; then
+  zsh cua-driver.sh "${FLICK_CUA_BUILD:?}/pinned"
+  cp "$FLICK_CUA_BUILD/pinned/cua-driver" "$dest/Resources/"
+  cp ThirdParty/CuaDriver/LICENSE "$dest/Resources/CuaDriver-LICENSE.txt"
+  cp ThirdParty/CuaDriver/THIRD_PARTY_NOTICES.md "$dest/Resources/CuaDriver-NOTICES.md"
+  codesign --force --sign "$sign" $chain "$dest/Resources/cua-driver"
+fi
 # Synced in place, so a rebuild over an older copy ends up the same as a fresh one.
 rsync -a --delete runtime/build/python/python/ "$dest/Resources/python/"
 cp "$dest/Resources/python/lib/python3.13/LICENSE.txt" "$dest/Resources/Python-LICENSE.txt"
@@ -64,7 +72,7 @@ cat > "$dest/Info.plist" <<EOF
 <key>CFBundleIdentifier</key><string>$id</string>
 <key>CFBundleExecutable</key><string>Flick</string>
 <key>CFBundleIconFile</key><string>Flick.icns</string>
-<key>CFBundleName</key><string>Flick</string>
+<key>CFBundleName</key><string>$name</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>CFBundleVersion</key><string>$version</string>

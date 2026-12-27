@@ -117,7 +117,7 @@ final class Parakeet {
     private var converter:AVAudioConverter?
     private let mono=AVAudioFormat(standardFormatWithSampleRate:16000,channels:1)!
     private var large=false,wanted=false
-    static let shelf=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Flick/models")
+    static let shelf=Home.folder.appendingPathComponent("models")
     /// The speech model on this Mac, from Flick's own folder or from Handy.
     static func find(_ large:Bool)->String? {
         let name=large ? "parakeet-unified-en-0.6b":"parakeet-tdt_ctc-110m"

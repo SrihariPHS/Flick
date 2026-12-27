@@ -118,7 +118,7 @@ final class Fetcher:NSObject,URLSessionDataDelegate {
 
 final class Supplies:ObservableObject {
     static let shared=Supplies()
-    static let folder=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Flick")
+    static let folder=Home.folder
     @Published private(set) var helper=Fetch.idle
     @Published private(set) var speech=Fetch.idle
     @Published private(set) var better=Fetch.idle
@@ -329,7 +329,7 @@ enum Release {
     }
     static func newer(_ a:String,than b:String)->Bool {a.compare(b,options:.numeric) == .orderedDescending}
     static func available() async->String? {
-        guard !nested(Bundle.main.bundlePath),!current.isEmpty else{return nil}
+        guard !Home.copy,!nested(Bundle.main.bundlePath),!current.isEmpty else{return nil}
         var request=URLRequest(url:list);request.cachePolicy = .reloadIgnoringLocalCacheData;request.timeoutInterval=15
         guard let (data,reply)=try? await URLSession.shared.data(for:request),(reply as? HTTPURLResponse)?.statusCode==200,
               let found=version(in:String(decoding:data,as:UTF8.self)),newer(found,than:current) else{return nil}
@@ -337,6 +337,8 @@ enum Release {
     }
     /// The installer Flick came with puts the new copy in place, then opens it. This one quits when asked to.
     static func install() throws {
+        // A copy under another name must never be replaced by the ordinary Flick.
+        guard !Home.copy else{throw Trouble.unsaved}
         guard let script=Bundle.main.url(forResource:"install",withExtension:"sh") else{throw Trouble.unsaved}
         let copy=FileManager.default.temporaryDirectory.appendingPathComponent("flick-update-\(UUID().uuidString).sh")
         try FileManager.default.copyItem(at:script,to:copy)

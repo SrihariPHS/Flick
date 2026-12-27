@@ -67,7 +67,7 @@ class Agent:ObservableObject {
     @Published var fast=defaults.object(forKey:"fast") as? Bool {didSet{defaults.set(fast,forKey:"fast")}}
     @Published var offered=Model.offered()
     var fileModel:[String:String] {
-        let url=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Flick/models.json")
+        let url=Home.folder.appendingPathComponent("models.json")
         return (try? Data(contentsOf:url)).flatMap{try? JSONDecoder().decode([String:String].self,from:$0)} ?? ["model":standardModel.id,"serviceTier":standardModel.fast ? "priority":""]
     }
     var runningModel:String {model.isEmpty ? fileModel["model"] ?? "":model}
@@ -409,7 +409,7 @@ class Agent:ObservableObject {
         let p=Process(),i=Pipe(),o=Pipe()
         process=p;input=i
         let home=NSHomeDirectory()
-        let work=URL(fileURLWithPath:home+"/Library/Application Support/Flick")
+        let work=Home.folder
         try? FileManager.default.createDirectory(at:work,withIntermediateDirectories:true)
         p.currentDirectoryURL=work
         // The Python on a new Mac only offers to install Apple's developer tools, so Flick carries its own.
@@ -964,7 +964,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         if !a.busy && !a.conversation && !a.paused {captureFocus()}
     }
     @objc func reportAccess(){
-        let url=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Flick/access-status")
+        let url=Home.folder.appendingPathComponent("access-status")
         try? (AXIsProcessTrusted() ? "enabled":"disabled").write(to:url,atomically:true,encoding:.utf8)
     }
     func applicationWillTerminate(_ n:Notification){NotchLink.shared.stop();for f in flock.all {f.stopVoice();f.detach();f.cleanImages();if let p=f.process,p.isRunning {kill(-p.processIdentifier,SIGTERM);p.terminate()}}}
@@ -972,5 +972,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
 let controller=Controller()
 @main struct FlickApp { static func main(){
     if CommandLine.arguments.contains("--version") {print("Flick "+Release.current);return}
+    // Everything Flick starts keeps to this copy's own folder.
+    if Home.copy {setenv("FLICK_DATA",Home.folder.path,1)}
     app.delegate=controller
 app.run()}}
