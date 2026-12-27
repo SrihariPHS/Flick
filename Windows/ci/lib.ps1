@@ -224,6 +224,8 @@ function Set-Microphone([string]$device, [string]$apps, [string]$desktop) {
 function Start-Flick([hashtable]$envs, [string[]]$extra = @()) {
     Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 500
+    # A busy PC can take seconds to clear a stopped program away, and until then the next one would hand over to it.
+    for ($i = 0; $i -lt 50 -and (Get-Process Flick -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 200 }
     # Each run starts with no remembered sends or deletes, so its prompts are its own.
     if (Test-Path $settingsFile) {
         $j = Get-Content $settingsFile -Raw | ConvertFrom-Json

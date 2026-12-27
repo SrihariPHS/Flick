@@ -39,6 +39,13 @@ Check ([In]::Home() -eq 'open') 'and opening Flick again brings it back'
 Start-Sleep -Seconds 1
 Check (@(Get-CimInstance Win32_Process -Filter "Name = 'Flick.exe'" | Where-Object ParentProcessId -ne $flick.Id).Count -eq 1) 'with one Flick running'
 
+# Windows starts what is on its sign-in list minutes late, when Flick may be open already.
+[In]::HomeDown(); Start-Sleep -Milliseconds 500
+Start-Process $installed -ArgumentList '--login' | Out-Null
+Start-Sleep -Seconds 3
+Check ([In]::Home() -eq 'down') 'a late start at sign-in does not bring it up'
+Start-Process $installed | Out-Null; Start-Sleep -Milliseconds 1500
+
 # Asked and answered in the window.
 To-Front
 [In]::Type('What can you do?')

@@ -144,7 +144,7 @@ fn main() {
     if let Some(home) = std::env::var_os("USERPROFILE") {
         let _ = std::env::set_current_dir(home);
     }
-    // One Flick per user session. A second launch opens the pill of the first.
+    // One Flick per user session. A second launch opens the window of the first.
     unsafe {
         use windows::core::w;
         use windows::Win32::Foundation::*;
@@ -156,7 +156,9 @@ fn main() {
             let mut mine = false;
             for _ in 0..50 {
                 if let Ok(h) = FindWindowW(w!("Flick.Host"), None) {
-                    // You opened this one, so the one already here may come forward, or Nook in its place.
+                    // Windows gets round to what starts at sign-in minutes later. Nobody asked for that one, so nothing comes up.
+                    if has("--login") { return; }
+                    // You opened this one, so the one already here may come forward.
                     let _ = AllowSetForegroundWindow(ASFW_ANY);
                     let _ = PostMessageW(Some(h), app::WM_SHOW_FLICK, WPARAM(0), LPARAM(0));
                     return;
