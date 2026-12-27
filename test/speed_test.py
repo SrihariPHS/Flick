@@ -7,6 +7,20 @@ import live
 
 
 class SpeedPath(unittest.TestCase):
+    def test_speed_first_skips_ordinary_bulk_check_but_keeps_risky_check(self):
+        ordinary = live.needs_bulk_check(
+            True, 'finish', 'verified', True, True, set(), False, False)
+        risky = live.needs_bulk_check(
+            True, 'finish', 'verified', True, True, set(), True, False)
+        uncertain = live.needs_bulk_check(
+            True, 'finish', 'reply', True, True, set(), False, True)
+        thorough = live.needs_bulk_check(
+            False, 'finish', 'verified', True, True, set(), False, False)
+        self.assertFalse(ordinary)
+        self.assertTrue(risky)
+        self.assertTrue(uncertain)
+        self.assertTrue(thorough)
+
     def test_compact_prompts_keep_the_command_contract(self):
         self.assertLess(len(live.SPEED_RULES), len(live.RULES) * .6)
         for phrase in ('Reply with JSON commands only', 'Deleting, sending, paying', 'Never repeat',

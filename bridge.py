@@ -875,7 +875,13 @@ def run():
                 if user_pending():
                     inbox.put(('kit',dict(again=lane)));return
                 if found:verdict,data=lane.heard(found,said)
-            if verdict=='finish' and data.get('outcome') in ('verified','observed','reply') and lane.acted and lane.many() and 'bulk' not in lane.nudged:
+            # The speed lane already gets a fresh action read and a bounded
+            # second reader for risky or uncertain claims. Running the whole
+            # task through another model after every multi-step job adds a
+            # full turn of latency to ordinary work. Keep the independent
+            # sweep where the lane has flagged risk or uncertainty.
+            if live.needs_bulk_check(SPEED_FIRST, verdict, data.get('outcome'), lane.acted,
+                                     lane.many(), lane.nudged, lane.risky, lane.uncertain_action):
                 lane.nudged.add('bulk');emit(status='Checking all of it',steerable=True)
                 slips=read_over(witness.bulk(wanted_now(),lane.bulk),shape=witness.SLIPS,read=witness.slips)
                 if user_pending():
