@@ -358,6 +358,18 @@ class Decided(unittest.TestCase):
         import foreground
         for label,words in (('Move Luggage form up','move the menu to the top'),('Start recording','find the recording called choir and label it')):self.assertTrue(foreground.stranger(label,words),label)
         for label,words in (('Move Lunch menu up','move the menu to the top'),('Start recording','start a new recording'),('Remove Tent pegs','take the tent peg off'),('Save changes','rename it'),('Mark as done','finish it')):self.assertFalse(foreground.stranger(label,words),label)
+    def test_a_job_of_many_parts_is_looked_over_once_as_a_whole(self):
+        import live
+        page=lambda n:f'# window "Beds"\ne1 TabGroup "Bed"\ne2 RadioButton "One" is ticked\ne3 RadioButton "Two" is not ticked\ne4 Heading "Bed {n}"\n'+'\n'.join(f'e{10+i} Toggle "Grow {n}{i}" is off' for i in range(9))
+        l=live.Live('Garden',page(1));l.begin()
+        for n in (1,2):
+            l.view=page(n);l.record('act',dict(app='Garden',steps=[dict(set=f'e{10+i}',value='true') for i in range(7)]),True,page(n).replace('is off','is on'))
+            self.assertEqual(l.many(),n==2)
+        l.view=page(2);l.record('act',dict(app='Garden',steps=[dict(click='e2')]),True,page(1))
+        self.assertEqual([len(v['did']) for v in l.bulk.values()],[7,7]);self.assertIn('Toggle "Grow 18" is off',list(l.bulk.values())[0]['stood'])
+        self.assertIn('Grow 16',witness.bulk('turn them on',l.bulk))
+        self.assertEqual(witness.slips('{"slips":[]}'),[]);self.assertIsNone(witness.slips('{"slips":[{}]}'));self.assertIsNone(witness.slips('fine'))
+        self.assertEqual(witness.slips('{"slips":[{"page":"Bed 1","item":"Pea","wrong":"on","right":"off"}]}'),['“Pea” on Bed 1: on. It has to be: off'])
     def test_switches_under_show_say_what_else_there_is(self):
         view='e1 Toolbar "Show on the sheet"\ne2 StaticText = "Show: "\ne3 Toggle "Linen" = "0"\ne4 Toggle "Notes" = "1"\ne5 Toggle "Hide finished" = "0"\ne6 Heading "Today"\ne7 Toggle "Finished" = "0"'
         self.assertEqual(witness.hidden(view),['Linen'])

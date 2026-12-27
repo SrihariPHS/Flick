@@ -869,6 +869,13 @@ def run():
                 # New words came in during the check. They go first, and this is looked at again after them.
                 inbox.put(('kit',dict(again=lane)));return
             verdict,data=lane.heard(found,said) if found else lane.judge()
+            if verdict=='finish' and data.get('outcome') in ('verified','observed','reply') and lane.acted and lane.many() and 'bulk' not in lane.nudged:
+                lane.nudged.add('bulk');emit(status='Checking all of it',steerable=True)
+                slips=read_over(witness.bulk(wanted_now(),lane.bulk),shape=witness.SLIPS,read=witness.slips)
+                if user_pending():
+                    inbox.put(('kit',dict(again=lane)));return
+                if slips:
+                    return live_report(dict(kind='look',app=lane.app,ran=[],note='Not finished yet. One look over everything you did found this: '+'; '.join(slips)+'. Whoever looked can be mistaken, so compare each with the request, go to its page and put right what is wrong. Leave the rest as it is, then finish.'))
             if verdict=='finish':
                 if data['outcome']=='reply' and lane.acted and (not SPEED_FIRST or lane.risky or lane.uncertain_action or lane.bare_word()):
                     data=second_look(data['done'])

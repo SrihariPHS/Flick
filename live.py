@@ -632,6 +632,7 @@ class Live:
         self.read_names={}      # every line read so far, to know what else is called the same
         self.latest={}          # what each control said the last time it was on screen
         self.trail=[]           # what each step brought up on screen
+        self.bulk={}            # each page, as it stood before anything was done there, and all that was
         self.worked={}          # each page something was done on: how it last stood, and what was done there after that
         self.prompt_view=''     # last full/delta view sent to the planner
         self.reports=False      # one of Flick's own tools will tell them when it is over
@@ -1200,6 +1201,9 @@ class Live:
             key=self.recovery_key(step,old)
             if key:self.recoveries[key]+=1
         if acting and old and (page:=witness.page(state(old))):
+            changes=[witness.told(s,old,state(text or '')) for s in acting if not foreground.a_tab(state(old),foreground.pressed(s))]
+            if changes:
+                self.bulk.setdefault(page,dict(stood=witness.trimmed('\n'.join(x for x in witness.lines(state(old)) if not re.match(r'(?:AX)?(?:Button|Link|Image|ListMarker|Toolbar)\b',x)),9000),did=[]))['did']+=changes
             # Several things on pages of their own can't all be on one screen at the end.
             there=[t for s,t in zip(acting,(witness.told(s,old,state(text or '')) for s in acting)) if 'set' in s and TARGET.match(str(s['set'])) and re.search(r'(?m)^[ \t]*'+re.escape(str(s['set']))+r' ',state(old))]
             if there and (page!=witness.page(state(text or '')) or BUSY.search(state(text or ''))):
@@ -1319,6 +1323,9 @@ class Live:
             if not self.acted and NEGATIVE.search(said) and not DECLINED.search(said) and ('elsewhere' in self.nudged or not LOST.search(said)):return said
         return None
 
+    def many(self):
+        """So much was done that a slip in the middle would go unseen. One look over all of it is worth its few seconds."""
+        return sum(len(v['did']) for v in self.bulk.values())>=12
     def bare_word(self):
         """It says something is so and names nothing on screen that shows it: "already", or work reported in a sentence."""
         kind=(self.end or ('',))[0]
