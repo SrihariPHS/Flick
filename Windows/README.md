@@ -19,8 +19,8 @@ It works in the PowerShell every PC comes with, picks the version for your proce
    on. Flick sees it change, closes Settings and carries on. You can choose **Not now, I'll type** instead.
 4. Pick an example and watch Flick do it.
 
-Close it halfway and it carries on from there the next time. You'll find Flick on your desktop, in the Start menu and in the
-notification area. It starts when you sign in to Windows, and you can turn that off in Settings.
+Close it halfway and it carries on from there the next time. You'll find Flick on your desktop and in the Start menu, and
+on the taskbar while it's open. It starts there when you sign in to Windows, and you can turn that off in Settings.
 
 **To update,** paste the same line again. Your settings and sign-in are kept, and so is your installed copy if anything goes
 wrong.
@@ -86,7 +86,7 @@ holds the settings.
 - **＋** adds the clipboard, a text file or the app in front, or runs the request in the background.
 - Right-click the pill for a new chat, call options, its position, **Settings** (Ctrl+,) and Hide.
 - Drag the pill by its words or its top edge. Double-click the top edge to put it back.
-- Flick also lives in the notification area, where you can quit it.
+- **×** on the window quits Flick. During a task or a call it goes down to the taskbar instead, and the work carries on.
 
 Calls use Windows' online speech when you have it turned on, which sends call audio to Microsoft. It is off on a new PC, and
 then Flick listens with the speech that is on the PC instead. It never switches from local to online by itself. Requests

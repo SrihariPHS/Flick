@@ -23,6 +23,14 @@ public static class In {
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string c, string t);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int how);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    // Flick's window: gone, down on the taskbar, or open.
+    public static string Home() { var h = FindWindow("Flick.Window", null); return h == IntPtr.Zero || !IsWindowVisible(h) ? "gone" : IsIconic(h) ? "down" : "open"; }
+    public static void HomeDown() { var h = FindWindow("Flick.Window", null); if (h != IntPtr.Zero) ShowWindow(h, 7); }
+    public static void HomeUp() { var h = FindWindow("Flick.Window", null); if (h != IntPtr.Zero) ShowWindow(h, 9); }
+    public static void HomeSize(int w, int t) { SetWindowPos(FindWindow("Flick.Window", null), IntPtr.Zero, 40, 40, w, t, 0x14); }
     // Windows dialogs the runner itself raises (paging file, crash reports) take the foreground
     // and swallow clicks. Close them; they have nothing to do with Flick.
     public static int CloseStray() {
@@ -40,7 +48,7 @@ public static class In {
         uint pid;
         var h = GetForegroundWindow();
         GetWindowThreadProcessId(h, out pid);
-        if (pid != AppPid || Front() != "Flick pill" || h != GetForegroundWindow())
+        if (pid != AppPid || (Front() != "Flick pill" && Front() != "Flick") || h != GetForegroundWindow())
             throw new InvalidOperationException("Stopped test input because Flick lost focus to '" + Front() + "' (process " + pid + ").");
     }
     public static void Chord(ushort[] keys) {
@@ -237,6 +245,8 @@ function Start-Flick([hashtable]$envs, [string[]]$extra = @()) {
     foreach ($k in $envs.Keys) { Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue }
     Start-Sleep -Seconds 3
     Strays $p.Id
+    # Its window goes down to the taskbar, so these checks use the pill. window.ps1 is about the window.
+    if (-not $script:inWindow) { [In]::HomeDown(); Start-Sleep -Milliseconds 500 }
     return $p
 }
 function Set-Setting([string]$name, $value) {

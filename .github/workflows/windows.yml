@@ -105,6 +105,10 @@ jobs:
         if: matrix.what == 'calls and leaving'
         timeout-minutes: 20
         run: ./ci/calls.ps1 -Exe "Flick-Windows-${{ matrix.arch }}.exe" -Out shots
+      - name: The window
+        if: ${{ !cancelled() && matrix.what == 'files and lessons' }}
+        timeout-minutes: 6
+        run: ./ci/window.ps1 -Exe "Flick-Windows-${{ matrix.arch }}.exe" -Out shots
       - name: Files, private details, showing and learning
         if: matrix.what == 'files and lessons'
         timeout-minutes: 15

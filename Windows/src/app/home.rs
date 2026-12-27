@@ -6,7 +6,6 @@ use super::*;
 use crate::gfx::{rect, Align};
 use crate::theme::{display_font, text_font, Rgba};
 use crate::ui::Hit;
-use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};

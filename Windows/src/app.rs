@@ -458,7 +458,7 @@ impl App {
         if !self.settings.welcomed || self.agent.is_none() {
             self.st.setup = true;
             self.show_prefs();
-        } else if quiet {
+        } else {
             self.tell_nook();
         }
     }
@@ -468,27 +468,6 @@ impl App {
         if self.settings.pill_open {
             self.present_pill();
         }
-    }
-
-    /// Has Nook show Flick, if Nook is here and does that. Flick's own pill waits meanwhile, so there is only ever one.
-    fn to_nook(&mut self, opened: bool) -> bool {
-        if !self.settings.nook_allowed || self.nook_attached || self.nook_absent {
-            return false;
-        }
-        if self.handing.is_some() {
-            return true;
-        }
-        let Some(exe) = crate::handoff::nook() else { return false };
-        if !opened {
-            self.tell_nook();
-        } else {
-            log("opening in Nook");
-            if !crate::handoff::tell(&exe, "nook://flick/open") {
-                return false;
-            }
-        }
-        self.wait_for_nook(opened);
-        true
     }
 
     fn wait_for_nook(&mut self, opened: bool) {
