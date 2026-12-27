@@ -234,7 +234,16 @@ class Agent:ObservableObject {
     }
     /// Every one of these only sends, submits or posts.
     static func goesOut(_ labels:[String])->Bool {
-        !labels.isEmpty && labels.allSatisfy{matches($0,#"^(?:yes,? |ok,? |confirm,? )?(?:send|submit|publish|post|reply)\b"#) && !matches($0,#"(?i)\b(?:pay|payment|money|order|transfer|all|everyone|bet|bid|delete)\b|[£$€]"#)}
+        !labels.isEmpty && labels.allSatisfy{matches($0,#"^(?:yes,? |ok,? |confirm,? )?(?:send|submit|publish|post|reply)\b"#) && !matches($0,#"(?i)\b(?:pay|payment|money|order|transfer|all|everyone|bet|bid|delete|trash|bin|erase|remove|discard|archive|junk|spam)\b|[£$€]"#)}
+    }
+    /// Every one of these takes one named thing off a list, such as "Remove Parking", and they named it.
+    static func comesOff(_ labels:[String],_ words:String)->Bool {
+        !labels.isEmpty && labels.allSatisfy{label in
+            guard let m=label.range(of:#"(?i)^remove (?=\S)"#,options:.regularExpression),!matches(label,#"(?i)\b(?:all|every\w*|account|access|permanent\w*|device|user|member)\b"#) else{return false}
+            let thing=label[m.upperBound...].lowercased().split{!$0.isLetter && !$0.isNumber}.filter{$0.count>2 && !["the","from","and","for"].contains($0)}
+            let said=Set(words.lowercased().split{!$0.isLetter && !$0.isNumber})
+            return !thing.isEmpty && said.contains(thing[0])
+        }
     }
     /// One question can cover several steps. It is remembered, and answered from memory, only when every one of them is of
     /// the same kind, so an allowed “Send” never lets a “Delete” through with it.
@@ -245,7 +254,7 @@ class Agent:ObservableObject {
     }
     /// The bridge's `foreground.sending`: did the request ask for something to go out?
     static func sendingAsked(_ words:String)->Bool {
-        if matches(words,#"\b(?:don[’']?t|do not|not|never|without|before|no)\s+(?:\w+\s+){0,2}?(?:send|submit|publish|post)(?:ing)?\b"#) {return false}
+        if matches(words,#"\b(?:don[’']?t|do not|not|never|without|before|no)\s+(?!forget|hesitate|worry|mind)(?:\w+\s+){0,5}?(?:send|submit|publish|post)(?:ing)?\b"#) {return false}
         if matches(words,#"\b(?:send|submit|publish|post)(?:ing)?\b"#) {return true}
         let asked=matches(words,#"(?<!this )(?<!that )(?<!the )(?<!my )(?<!an )(?<!a )(?<!your )(?<!last )(?<!new )(?<!open )(?<!read )(?<!of )\b(?:message|text|e-?mail|tell|ask)\s+(?!chat|thread|app|from|window|list|box|field|on\b|in\b|is\b|and\b|that\b|it\b)\w|\b(?:reply|respond)\b|\b(?:start|begin|create|make|launch|kick off)\b.{0,30}\b(?:thread|chat|agent)\b|\bprompt\b"#)
         return asked && !(matches(words,#"\b(?:draft|compose|prepare|write)\b"#) && !matches(words,#"\b(?:thread|chat|prompt|agent)\b"#))
@@ -477,7 +486,8 @@ class Agent:ObservableObject {
                             // They asked for it to go out, a second reader found it is what they asked for, and access is
                             // automatic. Deleting, paying and the rest still ask.
                             if d["confirm"] as? Bool == true,d["once"]==nil,d["checked"] as? Bool==true,!self.privateMode,defaults.bool(forKey:"allowComputerUseApps"),
-                               Agent.goesOut(d["actionLabels"] as? [String] ?? [d["actionLabel"] as? String ?? ""]),Agent.sendingAsked(self.question) {
+                               case let labels=d["actionLabels"] as? [String] ?? [d["actionLabel"] as? String ?? ""],
+                               Agent.goesOut(labels) && Agent.sendingAsked(self.question) || Agent.comesOff(labels,self.question) {
                                 self.answerAccess(true,manual:false);return
                             }
                             // An earlier Allow for this kind of step in this app. A send the request

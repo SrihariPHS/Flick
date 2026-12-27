@@ -104,10 +104,11 @@ def one_of_a_strip(view,target):
     while a and lines[a-1]:a-=1
     while b+1<len(lines) and lines[b+1]:b+=1
     return sum(m[2]=='on' for m in lines[a:b+1])==1
-DAY=re.compile(r"(?i)\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b")
 def a_day(label):
     """A day in a calendar, such as "Sunday 3 January 2027". Nobody who says "a week from today" speaks its name."""
-    return bool(DAY.search(label) and re.search(r'\d',label))
+    words=re.findall(r"[^\W\d_]+",label.casefold())
+    return (any(witness.MONTH.fullmatch(w) for w in words) and bool(re.search(r'\d',label))
+        and all(witness.MONTH.fullmatch(w) or witness.WEEKDAY.fullmatch(w) or w in ('st','nd','rd','th','of','the','today','selected','available','mon','tue','tues','wed','thu','thur','thurs','fri','sat','sun') for w in words))
 def a_tab(view,target):
     """One of a row of tabs. Pressing it only shows its page, whatever it is called: "Schedule", "Orders", "Send money"."""
     if not isinstance(target,str):return False
@@ -155,7 +156,7 @@ REACH=re.compile(PREFIX+r"(?:send|submit|publish|post|schedule send|tweet|confir
 ASKED=re.compile(r"(?i)(?<!this )(?<!that )(?<!the )(?<!my )(?<!an )(?<!a )(?<!your )(?<!last )(?<!new )(?<!open )(?<!read )(?<!of )\b(?:message|text|e-?mail|tell|ask)\s+(?!chat|thread|app|from|window|list|box|field|on\b|in\b|is\b|and\b|that\b|it\b)\w"
                  r"|\b(?:reply|respond)\b|\b(?:start|begin|create|make|launch|kick off)\b.{0,30}\b(?:thread|chat|agent)\b|\bprompt\b")
 SENDING=re.compile(r"(?i)\b(?:send|submit|publish|post)(?:ing)?\b")
-WITHHELD=re.compile(r"(?i)\b(?:don[’']?t|do not|not|never|without|before|no)\s+(?:\w+\s+){0,2}?(?:send|submit|publish|post)(?:ing)?\b")
+WITHHELD=re.compile(r"(?i)\b(?:don[’']?t|do not|not|never|without|before|no)\s+(?!forget|hesitate|worry|mind)(?:\w+\s+){0,5}?(?:send|submit|publish|post)(?:ing)?\b")
 WRITING=re.compile(r"(?i)\b(?:draft|compose|prepare|write)\b")
 def sending(words):
     """Did the user ask for something to go out, or only for it to be written?"""

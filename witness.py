@@ -333,16 +333,21 @@ def same_decision(said,then,label,now):
     if not words(label)<=words(said):return False
     before=lines(then);fresh=[l for l in lines(now) if l not in before]
     if not any(re.search(r'(?i)\b(?:dialog|sheet|alert|group|heading|statictext|text)\b',l) for l in fresh):return False
-    new=' '.join(fresh);old=' '.join(before)+' '+said
+    # Only what they agreed to counts as agreed: its own words, and the lines about it. "All" somewhere else on the page is not.
+    about={w for w in words(said) if len(w)>3};new=' '.join(fresh);old=' '.join([said]+[l for l in before if about&words(l)])
     if set(FIGURES.findall(new))-set(FIGURES.findall(old)):return False
-    return {w.casefold() for w in WIDER.findall(new)}<={w.casefold() for w in WIDER.findall(old)}
+    return {w.casefold() for w in WIDER.findall(new)}<={w.casefold() for w in WIDER.findall(said)}
 
+WEEKDAY=re.compile(r"(?i)(?:mon|tues|wednes|thurs|fri|satur|sun)day")
+MONTH=re.compile(r"(?i)(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
 def unopened(request,view,steps,ran=()):
     """The tab they named, when another one is open and nothing planned or done opens it: "seat F7 on Saturday" with
     Friday's seats in front, where the same seat is there too. As (theirs, open). Their spelling may be off."""
     said=re.findall(r"[^\W_]+",request.casefold())
     def named(label):
         parts=re.findall(r"[^\W\d_]+",label.casefold())
+        # "Saturday 3 January" is Saturday to whoever asks for it.
+        if any(WEEKDAY.fullmatch(p) for p in parts):parts=[p for p in parts if not MONTH.fullmatch(p) and p not in ('st','nd','rd','th')]
         return bool(parts) and len(''.join(parts))>3 and all(any(p==w or len(p)>4 and difflib.SequenceMatcher(None,p,w).ratio()>=.8 for w in said) for p in parts)
     rows=[l for l in readable(view).splitlines() if l.strip()]
     for at,row in enumerate(rows):

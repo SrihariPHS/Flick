@@ -1550,8 +1550,11 @@ final class Act {
             try ask(names(e))
             guard perform(e, kAXPressAction) else { throw CUError("could not press it") }
             // Flick: the day pressed in a calendar goes away with the calendar. That is the press having worked, not failed.
+            // Anything else that goes away may have been taken off by somebody else, so only a day counts.
             var since: Double?
+            let day = nameOf(e).range(of: #"(?i)^(?:\d{1,2}|(?=.*\d)(?=.*\b(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)(?:uary|ruary|ch|il|ust|ember|ober)?\b)(?:[\s,.]|\d|st\b|nd\b|rd\b|th\b|(?:mon|tue|tues|wed|wednes|thu|thur|thurs|fri|sat|satur|sun)(?:day)?\b|(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)(?:uary|ruary|ch|il|ust|ember|ober)?\b|today\b|selected\b)+)$"#, options: .regularExpression) != nil
             let gone = { () -> Bool in
+                if !day { return false }
                 if attached(e) { since = nil; return false }
                 since = since ?? CACurrentMediaTime()
                 return CACurrentMediaTime() - since! > 0.2

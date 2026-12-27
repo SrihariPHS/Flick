@@ -23,7 +23,7 @@ final class NotchLink {
     private var door:Int32 = -1,client:Int32 = -1
     private var doorSource:DispatchSourceRead?,source:DispatchSourceRead?
     /// The file this copy put there, so it never removes another copy's, and the folder it is in.
-    private var mark:ino_t=0,folderWatch:DispatchSourceFileSystemObject?
+    private var mark:ino_t=0,folderWatch:DispatchSourceFileSystemObject?,otherWatch:DispatchSourceProcess?
     private var buffer=Data(),last=Data(),lastLevel = -1.0
     private var watching=false,front=false,peer:pid_t=0
     /// The question about a Nook it doesn't know is on screen, or was answered with no.
@@ -44,6 +44,8 @@ final class NotchLink {
         let path=Self.path,room=MemoryLayout.size(ofValue:address.sun_path)
         guard path.utf8.count<room else{return}
         withUnsafeMutableBytes(of:&address.sun_path){raw in for (i,b) in path.utf8.enumerated(){raw[i]=b}}
+        // Another Flick is open and answering there. It keeps its place, and this one takes it once that one has gone.
+        if let other=Self.answering(&address) {keepDoor();follow(other);return}
         let fd=socket(AF_UNIX,SOCK_STREAM,0)
         guard fd>=0 else{return}
         unlink(path)
@@ -62,7 +64,26 @@ final class NotchLink {
     func stop(){
         letGo()
         folderWatch?.cancel();folderWatch=nil
+        otherWatch?.cancel();otherWatch=nil
         shutDoor()
+    }
+    /// The process that answers at that place, 0 when it won't say, and nil when nobody does, as after a crash.
+    private static func answering(_ address:inout sockaddr_un)->pid_t? {
+        let fd=socket(AF_UNIX,SOCK_STREAM,0)
+        guard fd>=0 else{return nil}
+        defer{close(fd)}
+        let there=withUnsafePointer(to:&address){$0.withMemoryRebound(to:sockaddr.self,capacity:1){connect(fd,$0,socklen_t(MemoryLayout<sockaddr_un>.size))}}
+        guard there==0 else{return nil}
+        var pid:pid_t=0,size=socklen_t(MemoryLayout<pid_t>.size)
+        return getsockopt(fd,SOL_LOCAL,LOCAL_PEERPID,&pid,&size)==0 ? pid:0
+    }
+    /// One that crashes leaves its file behind, so its going is watched for as well as the file's.
+    private func follow(_ other:pid_t){
+        otherWatch?.cancel();otherWatch=nil
+        guard other>0,other != getpid() else{return}
+        let s=DispatchSource.makeProcessSource(identifier:other,eventMask:.exit,queue:.main)
+        s.setEventHandler{[weak self] in self?.otherWatch?.cancel();self?.otherWatch=nil;self?.start()}
+        s.resume();otherWatch=s
     }
     private func shutDoor(){
         guard door>=0 else{return}
@@ -78,7 +99,7 @@ final class NotchLink {
         guard folder>=0 else{return}
         let s=DispatchSource.makeFileSystemObjectSource(fileDescriptor:folder,eventMask:.write,queue:.main)
         s.setEventHandler{[weak self] in
-            guard let self,self.door>=0,Self.node(Self.path)==nil else{return}
+            guard let self,Self.node(Self.path)==nil else{return}
             self.shutDoor();self.start()
         }
         s.setCancelHandler{close(folder)}

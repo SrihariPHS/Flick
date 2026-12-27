@@ -784,7 +784,7 @@ def run():
                 # They named a tab that isn't the open one. What is in front may look the same and be another day's or person's.
                 # Only at the start: once they have been through the tabs, the open one was chosen.
                 if native=='act' and foreground.a_tab(lane.view,aim):lane.nudged.add('tab')
-                if native=='act' and args['app']==lane.app and 'tab' not in lane.nudged and (aim or 'set' in step):
+                if native=='act' and args['app']==lane.app and 'tab' not in lane.nudged and (aim or 'set' in step or 'selectRow' in step):
                     tab=witness.unopened(wanted_now(),lane.view,args['steps']+[s for k,s in lane.lines if k=='step'],request.get('log',[]))
                     if tab and lane.writing:return lane.put_back(native,args)
                     if tab:
@@ -933,7 +933,8 @@ def run():
         began=since=time.monotonic();first=lane.view;seen=live.state(lane.view)
         # What the step did is on the screen already, so only what is still moving has to be waited for.
         calm=calm or (.8 if live.state(lane.view)==live.state(lane.plan_view) else .2 if SPEED_FIRST else .3)
-        while time.monotonic()-began<most:
+        # Something that changed right at the end gets its moment too, and only one: a clock on the page never stops.
+        while (now:=time.monotonic())-began<most or now-since<calm and now-began<most+calm:
             if user_pending() or os.path.exists(flag+'.hold'):return False
             time.sleep(.08 if SPEED_FIRST else .12);fresh=live_read(lane.app)
             if not fresh:continue

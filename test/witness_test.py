@@ -325,6 +325,8 @@ class WrongTab(unittest.TestCase):
         self.assertIsNone(witness.unopened('seat F7 on Saturday',self.VIEW,self.STEPS,['Pressing “Saturday” in Page']))
         self.assertIsNone(witness.unopened('seat F7 to child on friday, not the saturday one',self.VIEW,self.STEPS))
         self.assertIsNone(witness.unopened('seat F7 to child',self.VIEW,self.STEPS))
+        dated=self.VIEW.replace('"Saturday"','"Saturday 3 January"').replace('"Friday"','"Friday 2 January"')
+        self.assertEqual(witness.unopened('change seat F7 to a child ticket on Saturday',dated,self.STEPS),('Saturday 3 January','Friday 2 January'))
         self.assertIsNone(witness.unopened('once a week, not every day',self.VIEW.replace('TabGroup','Group'),self.STEPS))
 
 class OnlyShows(unittest.TestCase):
@@ -333,6 +335,8 @@ class OnlyShows(unittest.TestCase):
     SEEN={'e2':('RadioButton','Questions'),'e3':('RadioButton','Schedule'),'e5':('Button','Schedule'),'e6':('Toggle','Sunday 3 January 2027'),'e7':('Toggle','Send me offers')}
     def test_tabs_and_days_run_and_the_rest_is_looked_at(self):
         import foreground
+        for day in ('Sunday 3 January 2027','3 May','Jan 3, 2027, selected'):self.assertTrue(foreground.a_day(day),day)
+        for no in ('Delete 3 January 2027','Remind me on 3 May','Market 3','Sunday'):self.assertFalse(foreground.a_day(no),no)
         end=lambda s:foreground.ending(s,self.SEEN,'have it open a week from today, then publish it',self.VIEW)
         self.assertIsNone(end(dict(click='e3')));self.assertIsNone(end(dict(set='e6',value='true')))
         self.assertEqual(end(dict(click='e5')),'Schedule');self.assertEqual(end(dict(set='e7',value='true')),'Send me offers')
@@ -352,6 +356,8 @@ class Decided(unittest.TestCase):
         self.assertFalse(sent('e9 Group "Send this request?"','e10 StaticText = "All your other requests are sent too."'))
         # No box came up, another action, or money.
         self.assertFalse(sent())
+        everywhere=self.BEFORE+'\ne30 StaticText "All 12 rooms, charges and fees"'
+        for more in ('Send all requests?','Send 12 requests?'):self.assertFalse(witness.same_decision('Send request',everywhere,'Yes, send request',self.box('e9 Group "'+more+'"','e11 Button "Yes, send request"')))
         self.assertFalse(witness.same_decision('Send request',self.BEFORE,'Delete request',self.box('e9 Group "Sure?"','e11 Button "Delete request"')))
         self.assertFalse(witness.same_decision('Place order',self.BEFORE,'Yes, place order',self.box('e9 Group "Place this order?"','e11 Button "Yes, place order"')))
         self.assertFalse(witness.same_decision('',self.BEFORE,'Yes',self.box('e9 Group "Sure?"')))

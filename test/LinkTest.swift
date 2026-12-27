@@ -42,6 +42,14 @@ import AppKit
             link.stop();let kept=FileManager.default.fileExists(atPath:NotchLink.path)
             print(kept ? "  ok   and quitting leaves another copy's place alone":"FAIL  quitting took another copy's place away");if !kept {exit(1)}
             link.start()
+            // A second Flick opens while this one is answering: it leaves the place alone, and has it once this one quits.
+            let node={()->UInt64 in ((try? FileManager.default.attributesOfItem(atPath:NotchLink.path))?[.systemFileNumber] as? UInt64) ?? 0}
+            let mine=node(),second=NotchLink();second.start();pump(0.3)
+            let left=mine != 0 && node()==mine
+            print(left ? "  ok   a second copy leaves a place that is answered alone":"FAIL  a second copy took the place of one that is open");if !left {exit(1)}
+            link.stop();pump(0.4);let took=node() != 0
+            print(took ? "  ok   and takes it over once the first has gone":"FAIL  nobody answers once the first has gone");if !took {exit(1)}
+            second.stop();pump(0.1);link.start()
         }
         let nook=ProcessInfo.processInfo.environment["LINK_NOOK"]!,mode=ProcessInfo.processInfo.environment["LINK_MODE"]!
         if mode=="stranger" {

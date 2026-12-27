@@ -66,7 +66,9 @@ import SwiftUI
     precondition(Agent.consequenceMemory(label:"Press Return to send",app:"Slack")! == ("allow|send|slack",true))
     precondition(Agent.groupMemory(labels:["Send","Send to Alex"],app:"Mail")! == ("allow|send|mail",true))
     precondition(Agent.goesOut(["Send now"]) && Agent.goesOut(["Submit","Publish quiz"]))
-    for labels in [[],["Send","Delete"],["Send money"],["Send £20"],["Submit order"],["Pay now"],["Send to everyone"],["Place order"]] {precondition(!Agent.goesOut(labels))}
+    precondition(Agent.comesOff(["Remove Parking"],"take off Parking and send it") && Agent.comesOff(["Remove Swedish krona from rate alerts"],"take the swedish krona off my alerts"))
+    for (label,words) in [("Remove Parking","take off the paint"),("Remove all","remove all of it"),("Remove","remove it"),("Delete Parking","delete parking"),("Remove account","remove my account"),("Remove Parking permanently","remove parking")] {precondition(!Agent.comesOff([label],words))}
+    for labels in [[],["Send","Delete"],["Send money"],["Send £20"],["Submit order"],["Pay now"],["Send to everyone"],["Send to Trash"],["Send to Bin"],["Place order"]] {precondition(!Agent.goesOut(labels))}
     precondition(Agent.groupMemory(labels:["Send","Delete"],app:"Mail")==nil && Agent.groupMemory(labels:["Send","Uninstall"],app:"Mail")==nil && Agent.groupMemory(labels:[],app:"Mail")==nil)
     precondition(Agent.consequenceMemory(label:"Post",app:"Safari")! == ("allow|post|safari",true))
     precondition(Agent.consequenceMemory(label:"Move to Trash",app:"Finder")! == ("allow|delete|finder",false))
@@ -74,8 +76,8 @@ import SwiftUI
     precondition(Agent.consequenceMemory(label:"Confirm and Pay",app:"Safari")! == ("allow|spend|safari",false))
     for label in ["Shut Down","Reset All Settings","Close Without Saving","Place bet","Uninstall","Turn off protection","Drag to a consequential destination"] {precondition(Agent.consequenceMemory(label:label,app:"Safari")==nil)}
     precondition(Agent.consequenceMemory(label:"Send",app:"your Mac")==nil)
-    for words in ["send it","reply to Sam","post this on the forum"] {precondition(Agent.sendingAsked(words))}
-    for words in ["draft a reply but don't send","open my messages","write an email to Sam"] {precondition(!Agent.sendingAsked(words))}
+    for words in ["send it","don't forget to send it","reply to Sam","post this on the forum"] {precondition(Agent.sendingAsked(words))}
+    for words in ["draft a reply but don't send","do not under any circumstances send this","open my messages","write an email to Sam"] {precondition(!Agent.sendingAsked(words))}
     for text in ["send it","send","yes send it","send the message please"] {precondition(Agent.plainSend(text))}
     for text in ["send it to Sam","resend it","don't send it"] {precondition(!Agent.plainSend(text))}
     do {
