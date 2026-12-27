@@ -484,7 +484,7 @@ struct Activity:View {
                     .buttonStyle(PillKey(fill:.accentColor)).disabled(!sendable || a.pending).help("Send").accessibilityLabel("Send")
             } else {
                 Button {controller.talk()} label:{Image(systemName:"mic.fill")}.buttonStyle(PillKey()).disabled(!a.ready)
-                    .help("Talk hands-free · ⌘.").accessibilityLabel("Talk hands-free")
+                    .help("Talk hands-free · \(Home.talk)").accessibilityLabel("Talk hands-free")
             }
             Button {controller.dismiss()} label:{Image(systemName:"xmark")}.buttonStyle(PillKey())
                 .help(a.underway ? "Close typing · your draft is kept":controller.flock.several ? "Close this Flick":"Close · your draft is kept").accessibilityLabel(a.underway ? "Close typing":"Close Flick")

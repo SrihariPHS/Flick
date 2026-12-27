@@ -422,7 +422,7 @@ struct AddFlick:View {
     static let size:CGFloat=36
     var body:some View {
         Button {controller.addFlick()} label:{Image(systemName:"plus").font(.system(size:14,weight:.semibold))}
-            .buttonStyle(Drop()).help("New Flick · ⌥⌘.").accessibilityLabel("New Flick")
+            .buttonStyle(Drop()).help("New Flick · \(Home.add)").accessibilityLabel("New Flick")
     }
     struct Drop:ButtonStyle {
         func makeBody(configuration c:Configuration)->some View {Face(c:c)}

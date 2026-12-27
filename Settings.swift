@@ -122,7 +122,7 @@ struct GeneralSettings:View {
     @ObservedObject var a:Agent
     @State private var login=SMAppService.mainApp.status == .enabled
     @State private var trouble=""
-    private let keys=[("Ask Flick, or put it away","⌘ →"),("Start or end a call","⌘ ."),("Stop everything","⌃ ⌥ →"),("Send · new line","↩ · ⇧ ↩"),("Close","esc")]
+    private let keys=[("Ask Flick, or put it away",Home.spaced(Home.ask)),("Start or end a call",Home.spaced(Home.talk)),("Stop everything",Home.spaced(Home.stop)),("Send · new line","↩ · ⇧ ↩"),("Close","esc")]
     var body:some View {
         SettingScroll {
             // Inside Nook, Nook opens it.

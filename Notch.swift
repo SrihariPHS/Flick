@@ -1,3 +1,4 @@
+import Carbon
 import AppKit
 import Security
 
@@ -412,4 +413,8 @@ enum Home {
     static let name=Bundle.main.object(forInfoDictionaryKey:"CFBundleName") as? String ?? "Flick"
     static let copy=name=="Flick Cua"
     static let folder=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/"+(copy ? name:"Flick"))
+    /// The copy adds Control and Option, so that both can be open and each answers only its own keys.
+    static let ask=copy ? "⌃⌥⌘→":"⌘→",talk=copy ? "⌃⌥⌘.":"⌘.",stop=copy ? "⌃⌥⌘←":"⌃⌥→",add=copy ? "⌃⌥⌘,":"⌥⌘."
+    static func spaced(_ keys:String)->String {keys.map(String.init).joined(separator:" ")}
+    static func modifiers(_ usual:Int)->UInt32 {UInt32(copy ? controlKey|optionKey|cmdKey:usual)}
 }

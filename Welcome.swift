@@ -214,7 +214,7 @@ struct Welcome:View {
     }
     private var note:String {
         switch s.stop {
-        case .hello:"Flick turns what you say into clicks and typing. Try it on this practice Mac. Nothing on your real one is touched."
+        case .hello:Home.copy ? "This second copy needs its own Accessibility, Screen Recording and Microphone switches, in System Settings under Privacy & Security.":"Flick turns what you say into clicks and typing. Try it on this practice Mac. Nothing on your real one is touched."
         case .control:
             s.left ? "Flick isn’t allowed yet. Open System Settings again, then drag the Flick icon into the list."
                 : "It clicks and types in your apps, and asks before it buys or deletes. System Settings opens, and you drag the Flick icon into the list."
@@ -309,8 +309,8 @@ struct Welcome:View {
             }
             Spacer(minLength:0)
             HStack(spacing:18){
-                key("⌘ →","Type to Flick")
-                key("⌘ .","Start or end a call")
+                key(Home.spaced(Home.ask),"Type to Flick")
+                key(Home.spaced(Home.talk),"Start or end a call")
                 key("esc","Put it away")
             }.frame(maxWidth:.infinity).padding(.bottom,20)
         }

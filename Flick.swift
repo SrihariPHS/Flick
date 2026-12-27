@@ -724,7 +724,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         item.button?.title=idle ? "" : " "+phase
         item.button?.image=(idle ? menuIcon:nil) ?? NSImage(systemSymbolName:a.mark,accessibilityDescription:"Flick")
         item.button?.toolTip="Flick · "+phase+(a.muted ? " · Microphone muted":"")+(flock.several ? " · \(flock.all.count) Flicks":"")
-        item.menu?.item(at:1)?.title=a.conversation ? "End call   ⌘." : "Talk hands-free   ⌘."
+        item.menu?.item(at:1)?.title=a.conversation ? "End call   \(Home.talk)" : "Talk hands-free   \(Home.talk)"
         item.menu?.item(at:2)?.isHidden = !a.working
     }
     @objc func talk(){
@@ -796,7 +796,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         dressPill()
         item.button?.image=menuIcon ?? NSImage(systemSymbolName:"cursorarrow.rays",accessibilityDescription:"Flick")
         let menu=NSMenu()
-        for (name,action) in [("Ask Flick   ⌘→",#selector(ask)),("Talk hands-free   ⌘.",#selector(talk)),("Stop everything   ⌃⌥→",#selector(stopAll)),("Settings…",#selector(settingsAction)),("Welcome guide",#selector(welcomeGuide)),("New chat",#selector(newChat)),("New Flick   ⌥⌘.",#selector(newFlick)),("Quit Flick",#selector(quit))] {
+        for (name,action) in [("Ask Flick   \(Home.ask)",#selector(ask)),("Talk hands-free   \(Home.talk)",#selector(talk)),("Stop everything   \(Home.stop)",#selector(stopAll)),("Settings…",#selector(settingsAction)),("Welcome guide",#selector(welcomeGuide)),("New chat",#selector(newChat)),("New Flick   ⌥⌘.",#selector(newFlick)),("Quit Flick",#selector(quit))] {
             let entry=menu.addItem(withTitle:name,action:action,keyEquivalent:"");entry.target=self
         }
         item.menu=menu
@@ -806,16 +806,16 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
             GetEventParameter(event,EventParamName(kEventParamDirectObject),EventParamType(typeEventHotKeyID),nil,MemoryLayout<EventHotKeyID>.size,nil,&key)
             if key.id==5 {controller.newFlick()} else if key.id==4 {Markup.shared.clear();controller.close()} else if key.id==3 {controller.stopAll()} else if key.id==2 {controller.talk()} else {controller.toggle()}
             return noErr},1,&spec,nil,nil)
-        let code=RegisterEventHotKey(UInt32(kVK_RightArrow),UInt32(cmdKey),EventHotKeyID(signature:0x464c4943,id:1),GetApplicationEventTarget(),0,&hot)
-        let voiceCode=RegisterEventHotKey(UInt32(kVK_ANSI_Period),UInt32(cmdKey),EventHotKeyID(signature:0x464c4943,id:2),GetApplicationEventTarget(),0,&voiceHot)
-        let stopCode=RegisterEventHotKey(UInt32(kVK_RightArrow),UInt32(optionKey | controlKey),EventHotKeyID(signature:0x464c4943,id:3),GetApplicationEventTarget(),0,&stopHot)
-        RegisterEventHotKey(UInt32(kVK_ANSI_Period),UInt32(cmdKey | optionKey),EventHotKeyID(signature:0x464c4943,id:5),GetApplicationEventTarget(),0,&addHot)
+        let code=RegisterEventHotKey(UInt32(kVK_RightArrow),Home.modifiers(cmdKey),EventHotKeyID(signature:0x464c4943,id:1),GetApplicationEventTarget(),0,&hot)
+        let voiceCode=RegisterEventHotKey(UInt32(kVK_ANSI_Period),Home.modifiers(cmdKey),EventHotKeyID(signature:0x464c4943,id:2),GetApplicationEventTarget(),0,&voiceHot)
+        let stopCode=RegisterEventHotKey(UInt32(Home.copy ? kVK_LeftArrow:kVK_RightArrow),Home.modifiers(optionKey | controlKey),EventHotKeyID(signature:0x464c4943,id:3),GetApplicationEventTarget(),0,&stopHot)
+        RegisterEventHotKey(UInt32(Home.copy ? kVK_ANSI_Comma:kVK_ANSI_Period),Home.modifiers(cmdKey | optionKey),EventHotKeyID(signature:0x464c4943,id:5),GetApplicationEventTarget(),0,&addHot)
         if stopCode != noErr {a.answer="Stop shortcut unavailable. Use the stop button."}
         if voiceCode != noErr {a.answer="Voice shortcut unavailable. Use the microphone."}
         NotificationCenter.default.addObserver(forName:NSMenu.didBeginTrackingNotification,object:nil,queue:.main){_ in self.trackingMenu=true;self.syncEscape()}
         NotificationCenter.default.addObserver(forName:NSMenu.didEndTrackingNotification,object:nil,queue:.main){_ in self.trackingMenu=false;self.syncEscape()}
         follow(a)
-        if code != noErr {a.answer="Command–Right Arrow is in use. Open Flick from the menu bar."}
+        if code != noErr {a.answer="\(Home.ask) is in use. Open Flick from the menu bar."}
         NSEvent.addLocalMonitorForEvents(matching:.keyDown){self.pillKeyDown($0)}
         let conflict = !a.answer.isEmpty
         a.loadBook()
