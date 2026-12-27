@@ -869,6 +869,12 @@ def run():
                 # New words came in during the check. They go first, and this is looked at again after them.
                 inbox.put(('kit',dict(again=lane)));return
             verdict,data=lane.heard(found,said) if found else lane.judge()
+            if verdict=='finish' and data.get('outcome')=='partial' and not check_claim and said and lane.acted and not lane.halt and not user_pending():
+                # It says the job is done, and its own proof doesn't show it. Somebody looks, before the person is told to check it themselves.
+                found=second_reader(said)
+                if user_pending():
+                    inbox.put(('kit',dict(again=lane)));return
+                if found:verdict,data=lane.heard(found,said)
             if verdict=='finish' and data.get('outcome') in ('verified','observed','reply') and lane.acted and lane.many() and 'bulk' not in lane.nudged:
                 lane.nudged.add('bulk');emit(status='Checking all of it',steerable=True)
                 slips=read_over(witness.bulk(wanted_now(),lane.bulk),shape=witness.SLIPS,read=witness.slips)
