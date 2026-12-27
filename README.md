@@ -37,13 +37,17 @@ Flick opens, gets itself ready and asks you to **sign in with ChatGPT**. If Wind
 
 Needs 64-bit Windows 10 or 11 (Intel, AMD or ARM), 700 MB of free space and a ChatGPT account. More in the [Windows guide](Windows/README.md), with the download for anyone who would rather not use PowerShell.
 
+### Linux
+
+Flick also has a normal Linux app window with the same Mac-inspired pill. Run `python3 Linux/flick.py --self-test` to check the local adapter, then `python3 Linux/flick.py` to open it. `Linux/install.sh` installs a desktop entry for the current user. Claude Code is optional for direct open, type, key and window-list commands, and powers the broader action lane when it is installed.
+
 ### Update or remove
 
-|  | Mac | Windows |
-| --- | --- | --- |
-| **Update** | Paste the same line again, or **Settings → About → Update** | Paste the same line again |
-| **Go back** to the one you had before | Add ` -s -- --previous` to the end of the line | See the [Windows guide](Windows/README.md#going-back) |
-| **Remove** | Add ` -s -- --uninstall` to the end of the line | **Settings → Apps → Installed apps → Flick → Uninstall** |
+|  | Mac | Windows | Linux |
+| --- | --- | --- | --- |
+| **Update** | Paste the same line again, or **Settings → About → Update** | Paste the same line again | Run `Linux/install.sh` again |
+| **Go back** to the one you had before | Add ` -s -- --previous` to the end of the line | See the [Windows guide](Windows/README.md#going-back) | Keep the previous copy of `Linux/flick.py` |
+| **Remove** | Add ` -s -- --uninstall` to the end of the line | **Settings → Apps → Installed apps → Flick → Uninstall** | Remove `~/.local/share/flick-linux`, `~/.local/bin/flick` and the desktop entry |
 
 An update keeps your settings, your sign-in and what you allowed. If anything goes wrong, the copy you had stays. Both lines check the download against the SHA-256 in [latest.txt](latest.txt) before using it. That shows it is the file this project published. Flick isn’t notarized by Apple or signed for Microsoft, so they haven’t checked it.
 
