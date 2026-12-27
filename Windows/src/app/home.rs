@@ -395,7 +395,8 @@ impl App {
             let said = if t.flick.is_empty() { None } else { body(&t.flick, col - if t.help { 30.0 * s } else { 6.0 * s }) };
             let y1 = y;
             if let Some(l) = &said { y += Painter::text_size(l).1 + 28.0 * s; }
-            let steps: Vec<String> = if i == last && look.st.working() { look.st.trail.iter().rev().take(4).rev().cloned().collect() } else { vec![] };
+            let mut steps: Vec<String> = if i == last && look.st.working() { look.st.trail.iter().rev().take(4).rev().cloned().collect() } else { vec![] };
+            if steps.is_empty() && i == last && working { steps.push("On it…".into()); }
             if i == last && look.st.working() {
                 let tall = (steps.len().max(1) as f32 * 26.0).max(56.0) * s;
                 busy_at = Some(y1 + 28.0 * s);
