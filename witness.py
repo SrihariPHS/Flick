@@ -92,6 +92,8 @@ def namesake(label,known,words):
     there is a garden side too. As (this one, the other)."""
     cut=lambda t:re.findall(r'[^\W_]+',t.casefold());said=cut(words or '')
     parts=[p.strip() for p in re.split(r',|\||\s[–—-]\s|[()]',label) if p.strip()]
+    # "Edit Guest room": what is done to it is no part of its name.
+    if parts and ' ' in parts[0] and not spoken_of(cut(parts[0])[0] if cut(parts[0]) else '',said):parts[0]=parts[0].split(' ',1)[1].strip()
     for head,tail in zip(parts,parts[1:]):
         # "Edit Evening, Guest room" and "Guest room | ..." share the last words of what stands before the comma.
         mine=cut(head);names=[w for w in mine if len(w)>2]

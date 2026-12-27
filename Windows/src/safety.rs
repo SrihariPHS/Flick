@@ -171,6 +171,11 @@ pub fn chosen_first(steps: &mut [Value], view: &str) {
 pub fn namesake(label: &str, known: &str, words: &str) -> Option<(String, String)> {
     let split = |s: &str| s.to_lowercase().split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()).map(str::to_string).collect::<Vec<_>>();
     let parts = label.split(|c| c == ',' || c == '|' || c == '(' || c == ')').map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>();
+    let mut parts = parts;
+    // "Edit Guest room": what is done to it is no part of its name.
+    if let Some((verb, name)) = parts.first().and_then(|p| p.split_once(' ')) {
+        if !spoken_of(verb, words) { parts[0] = name.trim(); }
+    }
     for pair in parts.windows(2) {
         let head = split(pair[0]);
         let tail = split(pair[1]);

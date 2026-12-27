@@ -353,6 +353,7 @@ class Decided(unittest.TestCase):
         read='Row "Guest room, garden side | Evening | Every day"'
         self.assertEqual(witness.namesake('Edit Saturday warm-up, Guest room, street side',read,'the Saturday warm-up in the guest room'),('Guest room, street side','Guest room, garden side'))
         self.assertIsNone(witness.namesake('Edit Saturday warm-up, Guest room, street side',read,'the Saturday warm-up in the street side guest room'))
+        self.assertEqual(witness.namesake('Edit Guest room, street side',read,'the guest room'),('Guest room, street side','Guest room, garden side'))
         self.assertIsNone(witness.namesake('Edit Saturday warm-up, Guest room, street side','Row "Kitchen | Evening"','the Saturday warm-up in the guest room'))
     def test_a_press_on_what_they_never_named_is_looked_at(self):
         import foreground

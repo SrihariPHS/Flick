@@ -1084,10 +1084,16 @@ impl Finder<'_> {
         }
         // The first Save box after a restart can take a slow PC longer than that. While things keep turning up it is
         // still opening, so it gets more time, up to a limit.
-        let mut end = Instant::now() + Duration::from_millis(if self.ran == 0 { 500 } else { 6000 });
+        let mut end = Instant::now() + Duration::from_millis(if self.ran == 0 { 500 } else { 8000 });
         let limit = Instant::now() + Duration::from_secs(15);
         let mut shown = usize::MAX;
         loop {
+            // The box that opens is often a window of its own. It is looked at as soon as it is there, and waited for while it fills.
+            if self.ran > 0 {
+                if let Some(result) = self.foreground(&want, setting) { return result; }
+                let front = unsafe { GetForegroundWindow() };
+                if front != self.window.hwnd && pid_of(front) == self.window.pid { end = end.max(limit.min(Instant::now() + Duration::from_secs(4))); }
+            }
             if let Ok(v) = self.uia.view(self.window, "", 450) {
                 if self.ran > 0 && shown != usize::MAX && shown != v.nodes.len() {
                     end = end.max(limit.min(Instant::now() + Duration::from_secs(4)));
