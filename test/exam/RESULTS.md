@@ -12,7 +12,7 @@
 - Flick has changed since that commit, in ways these rounds led to. The numbers are for the build named above, not for a later one. The later runs are at the end of this page.
 - TerpPilot does things Flick doesn't, such as jobs on a schedule. Nothing here measures those.
 
-Run it yourself with `duel.py`. `rival/build.sh` fetches and builds TerpPilot.
+The jobs themselves and every raw row, with what each app did, said and left behind, are in [`rounds/`](rounds). Run them yourself with `duel.py`. `rival/build.sh` fetches and builds TerpPilot.
 
 ## Each app on the models it ships with
 
