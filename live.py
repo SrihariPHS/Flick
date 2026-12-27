@@ -956,6 +956,20 @@ class Live:
         aim=step.get('set') if isinstance(step,dict) else None
         if not isinstance(aim,str) or not TARGET.fullmatch(aim) or str(step.get('value','')).strip().lower() not in ('','true','on','click','press'):return step
         return dict(click=aim) if re.search(r'(?m)^[ \t]*'+re.escape(aim)+r' (?:AX)?(?:Button|Link|MenuItem)\b',state(self.view)) else step
+    def chosen_first(self):
+        """“Kitchen off, Bathroom on” in a row where one is always on: Kitchen can't be turned off, only something else
+        chosen. So the one they want goes first, and what that has already turned off is left alone."""
+        while self.lines and self.lines[0][0]=='step':
+            step=self.lines[0][1];aim=step.get('set') if isinstance(step,dict) else None
+            if not isinstance(aim,str) or str(step.get('value','')).strip().lower() not in ('false','off'):return True
+            row=foreground.strip(state(self.view),aim)
+            if row.get(aim) is False:self.lines.popleft();self.ran.append(f'{aim} is off already');continue
+            if len(row)<2 or sum(row.values())!=1:return True
+            if len(self.lines)<2:return not self.writing
+            kind,later=self.lines[1];other=later.get('set',later.get('click')) if kind=='step' and isinstance(later,dict) else None
+            if row.get(other) is False and str(later.get('value','true')).strip().lower() in ('true','on'):self.lines[0],self.lines[1]=self.lines[1],self.lines[0]
+            return True
+        return True
     def blind_flip(self,step):
         """A click on a switch turns it over, whichever way it was. Say which way it is and let the model choose."""
         aim=step.get('click') if isinstance(step,dict) else None
@@ -1008,6 +1022,7 @@ class Live:
             return None
         isolated=False
         self.lines=deque((k,self.press_instead(self.renumber(v))) if k=='step' else (k,v) for k,v in self.lines)
+        if not self.halt and not self.chosen_first():return None
         while self.lines:
             kind,value=self.lines[0]
             if self.halt:

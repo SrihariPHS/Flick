@@ -1559,7 +1559,7 @@ final class Act {
                 since = since ?? CACurrentMediaTime()
                 return CACurrentMediaTime() - since! > 0.2
             }
-            guard settledFor(1.5, { now() == on || gone() }) else { throw CUError("pressed, but it is still \(on ? "off" : "on")") }
+            guard settledFor(1.5, { now() == on || gone() }) else { throw CUError("pressed, but it is still \(on ? "off" : "on. If it is the one chosen in a row where one always is, set the one wanted instead")") }
             if gone(), now() != on { notes.append("\"\(nameOf(e))\" was pressed and went away with what it was in") }
         case "PopUpButton", "MenuButton": try choose(e, "\(value)")
         case "Row": try rename(e, "\(value)")

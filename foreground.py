@@ -93,17 +93,21 @@ LOOKS=re.compile(r"(?i)\b(?:home|page|next|prev\w*|back|more|less|show|view|see|
 # Asked only to find something out, a press that starts with one of these changes something. Any other name, such as Brakes or
 # Opening times, is a heading that opens, and a second look at each of those takes longer than finding the answer.
 CHANGES=re.compile(r"(?i)^(?:\+|(?:accept|activate|add|agree|allow|answer|apply|approve|archive|arrive|assign|attach|begin|bid|block|book|borrow|boost|call|change|charge|choose|claim|clear|clone|collect|combine|complete|confirm|connect|convert|copy|create|deactivate|delete|deliver|deny|disable|disconnect|donate|download|draw|duplicate|edit|eject|empty|enable|end|enrol|enroll|enter|erase|extend|favourite|favorite|file|finish|fix|flag|follow|forward|freeze|give|grant|hide|hold|ignore|import|export|include|increase|decrease|insert|install|invite|join|keep|launch|leave|lend|like|link|lock|lower|make|mark|merge|message|move|mute|order|park|pause|pay|pick|pin|place|post|postpone|print|publish|put|raise|rate|reactivate|record|recover|redeem|register|remind|remove|rename|renew|rent|reorder|repeat|replace|reply|report|request|reschedule|reserve|reset|resend|restart|restore|resume|retire|return|revoke|run|save|schedule|send|set|share|sign|silence|skip|snooze|split|start|stop|submit|subscribe|swap|switch|sync|take|tick|transfer|trash|turn|undo|unlock|unpin|unsubscribe|update|upgrade|upload|use|vote|wipe|withdraw|write|yes)\b)")
+def strip(view,target):
+    """The row of switches this one stands in, as {id: whether it is on}."""
+    lines=[re.match(r'\s*(e\d+) (?:AX)?Toggle\b[^"\n]*"[^"\n]*"[^"\n]*?\b(on|off)\b',l) for l in view.splitlines()]
+    at=next((i for i,m in enumerate(lines) if m and m[1]==target),None)
+    if at is None:return {}
+    a=b=at
+    while a and lines[a-1]:a-=1
+    while b+1<len(lines) and lines[b+1]:b+=1
+    return {m[1]:m[2]=='on' for m in lines[a:b+1]}
 def one_of_a_strip(view,target):
     """Whether this is an unchosen button in a row of buttons of which exactly one is on, such as Details | Parts | History.
     Pressing it chooses it. Nothing that was on by itself goes off, so it isn't a switch to be careful with."""
     if not isinstance(target,str):return False
-    lines=[re.match(r'\s*(e\d+) (?:AX)?Toggle\b[^"\n]*"[^"\n]*"[^"\n]*?\b(on|off)\b',l) for l in view.splitlines()]
-    at=next((i for i,m in enumerate(lines) if m and m[1]==target),None)
-    if at is None or lines[at][2]!='off':return False
-    a=b=at
-    while a and lines[a-1]:a-=1
-    while b+1<len(lines) and lines[b+1]:b+=1
-    return sum(m[2]=='on' for m in lines[a:b+1])==1
+    row=strip(view,target)
+    return row.get(target) is False and sum(row.values())==1
 def a_day(label):
     """A day in a calendar, such as "Sunday 3 January 2027". Nobody who says "a week from today" speaks its name."""
     words=re.findall(r"[^\W\d_]+",label.casefold())

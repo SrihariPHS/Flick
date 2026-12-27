@@ -39,6 +39,23 @@ class SpeedPath(unittest.TestCase):
         # Still there: nothing to do.
         self.assertIsNone(live.renumbered('e7', plan, plan))
 
+    def test_what_they_want_in_a_row_of_choices_goes_first(self):
+        view='# window "Board"\ne1 Toggle "All rooms" off\ne2 Toggle "Kitchen" on\ne3 Toggle "Bathroom" off\ne4 Heading "Cards"\ne5 Toggle "Mute" on'
+        def lane(*steps,writing=False):
+            l=live.Live('Shop',view);l.begin();l.lines.extend(('step',s) for s in steps);l.writing=writing;return l
+        off,on=dict(set='e2',value='false'),dict(set='e3',value='true')
+        first=lambda l:(c:=l.next()) and c[1]['steps'][0]
+        self.assertEqual(first(lane(off,on)),on)
+        self.assertEqual(first(lane(off,dict(click='e3'))),dict(click='e3'))
+        # More may follow. Alone it runs as written.
+        self.assertIsNone(first(lane(off,writing=True)))
+        self.assertEqual(first(lane(off)),off)
+        # Once something else is chosen it is off by itself.
+        l=lane(off,dict(click='e9'));l.view=view.replace('"Kitchen" on','"Kitchen" off').replace('"Bathroom" off','"Bathroom" on')
+        self.assertEqual(first(l),dict(click='e9'))
+        # A switch by itself is only a switch.
+        mute=dict(set='e5',value='false');self.assertEqual(first(lane(mute,on)),mute)
+
     def test_navigation_change_gets_a_full_read(self):
         before = '# window "Planner"\n' + '\n'.join(
             f'e{i} Button "Item {i}"' for i in range(400))
