@@ -29,7 +29,6 @@ public static class In {
     // Flick's window: gone, down on the taskbar, or open.
     public static string Home() { var h = FindWindow("Flick.Window", null); return h == IntPtr.Zero || !IsWindowVisible(h) ? "gone" : IsIconic(h) ? "down" : "open"; }
     public static void HomeDown() { var h = FindWindow("Flick.Window", null); if (h != IntPtr.Zero) ShowWindow(h, 7); }
-    public static void HomeUp() { var h = FindWindow("Flick.Window", null); if (h != IntPtr.Zero) ShowWindow(h, 9); }
     public static void HomeSize(int w, int t) { SetWindowPos(FindWindow("Flick.Window", null), IntPtr.Zero, 40, 40, w, t, 0x14); }
     // Windows dialogs the runner itself raises (paging file, crash reports) take the foreground
     // and swallow clicks. Close them; they have nothing to do with Flick.
@@ -265,6 +264,12 @@ function Focus-Composer() {
     }
     return ([In]::Front() -eq 'Flick pill')
 }
+# After setting up, the window is there with the keyboard in it. It then goes down, so the checks after it use the pill.
+function Window-Ready() {
+    for ($i = 0; $i -lt 25 -and -not ([In]::Front() -eq 'Flick' -and (Pill).front); $i++) { Start-Sleep -Milliseconds 200 }
+    return ([In]::Home() -eq 'open' -and [In]::Front() -eq 'Flick' -and $null -ne (Hit 'home' 'Field' 2))
+}
+function To-Pill() { [In]::HomeDown(); Start-Sleep -Milliseconds 700; Composer }
 function Composer() {
     for ($i = 0; $i -lt 2; $i++) {
         if ([In]::Front() -eq 'Flick pill' -and (Hit 'pill' 'Field' 1)) { return }

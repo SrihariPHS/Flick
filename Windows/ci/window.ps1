@@ -56,7 +56,7 @@ Mark; [In]::Chord([uint16[]]@(0x0D))
 Check (LogHas 'task finished: verified' 40) 'a job in another app is done'
 Check (Until { param($s) $s.visible -and -not $s.front }) 'and the pill is there over that app'
 Shot '64-pill-over-app'
-[In]::HomeUp(); Start-Sleep -Milliseconds 400; To-Front
+Start-Process $installed | Out-Null; Start-Sleep -Milliseconds 1500; To-Front
 Check (Until { param($s) $s.front -and -not $s.visible -and $s.talk -eq 2 }) 'back in the window, the pill is gone and both requests are there'
 Shot '65-window-both'
 Kill-Notepad

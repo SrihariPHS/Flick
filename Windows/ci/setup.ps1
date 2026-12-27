@@ -234,7 +234,8 @@ Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process -Force
 $flick = Start-Flick ($fake + @{ FLICK_THEME = 'light' })
 Check (Stage '^Ready' 10) 'and it does not ask again'
 Check (Invoke-Button 'Just open Flick') 'finish with a screen reader'
-Check (Focus-Composer) 'the pill is ready to type in'
+Check (Window-Ready) 'the window is ready to type in'
+To-Pill
 
 # Later: the microphone is off when Talk is pressed.
 Mark
