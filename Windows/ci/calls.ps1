@@ -128,6 +128,7 @@ Press 'pill' 'EndCall' | Out-Null
 
 # ------------------------------------------------------------------ light theme
 Set-Setting 'welcomed' $false
+Set-Setting 'auto_access' $false   # what was asked to be sent waits for a yes only then
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'light' })
 Shot '12b-welcome-light'
 Check (Press 'settings' 'SetupDone') 'finish light setup'
