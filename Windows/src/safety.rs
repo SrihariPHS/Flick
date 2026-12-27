@@ -179,7 +179,7 @@ pub fn namesake(label: &str, known: &str, words: &str) -> Option<(String, String
             let lower = line.to_lowercase();
             let h = head.join(" ");
             let Some(pos) = lower.find(&h) else { continue };
-            let rest = line[pos + h.len()..].trim_start_matches(|c: char| c == ',' || c == '|' || c == '-' || c == '–' || c == '—' || c == '"' || c.is_whitespace()).split(|c| c == ',' || c == '|' || c == '(' || c == ')').next().unwrap_or("").trim();
+            let rest = lower[pos + h.len()..].trim_start_matches(|c: char| c == ',' || c == '|' || c == '-' || c == '–' || c == '—' || c == '"' || c.is_whitespace()).split(|c| c == ',' || c == '|' || c == '(' || c == ')').next().unwrap_or("").trim();
             let other = split(rest);
             if !other.is_empty() && other != tail && other.iter().all(|w| !spoken_of(w, words)) {
                 return Some((format!("{}, {}", pair[0], pair[1]), format!("{}, {}", pair[0], rest)));
@@ -944,6 +944,8 @@ mod tests {
 
     #[test]
     fn a_namesake_on_another_page_stops_a_press_until_the_list_is_read() {
+        // Some letters grow when they are made small, so a place in one text is not a place in the other.
+        assert!(namesake("Edit Guest room, street side", "Row \"İİİ guest room, é\"", "the guest room").is_some());
         let known = "Row \"Guest room, garden side | Evening | Every day\"";
         assert_eq!(namesake("Edit Saturday warm-up, Guest room, street side", known, "the Saturday warm-up in the guest room"),
             Some(("Guest room, street side".into(), "Guest room, garden side".into())));
