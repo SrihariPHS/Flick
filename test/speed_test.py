@@ -86,6 +86,14 @@ e2 Button "Dairy & eggs" closed'''
         self.assertIn('not the item named',l.unrelated_item_group(dict(click='e1'),'give the yoghurt two stars'))
         self.assertEqual(l.unrelated_item_group(dict(click='e2'),'give the yoghurt two stars'),'')
 
+    def test_explicit_pickup_location_is_checked_before_submit(self):
+        view='''# window "Shop"
+e1 PopUpButton "How to get it" = "Collect at the library desk"
+e2 Button "Place order"'''
+        l=live.Live('Shop',view);l.begin()
+        self.assertIn('club night',l.explicit_location_mismatch([dict(click='e2')],'place the order and collect at club night'))
+        self.assertEqual(l.explicit_location_mismatch([dict(click='e2')],'place the order and collect at the library desk'),'')
+
     def test_a_field_that_belongs_to_somebody_they_never_named_is_looked_at(self):
         words='put my daughter’s mobile number down as 07700 900412'
         l=live.Live('Cards','e1 TextField "Mobile number for Casper"\ne2 TextField "Mobile number for Linnea"\ne3 TextField "Note"');l.begin()
