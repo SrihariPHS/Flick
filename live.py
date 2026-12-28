@@ -582,13 +582,19 @@ def unchosen(view,words):
     if any(named(label) for label,on in rows if on=='1'):return ''
     hits=[label for label,on in rows if on=='0' and named(label)]
     return hits[0] if len(hits)==1 else ''
+CHAT=re.compile(r"(?i)(?:lol|lmao|haha+|hehe+|wow|omg|damn|nice|cool|great|good|awesome|amazing|sick|perfect|sweet|love|like|sorry|oops|hm+|hu+h?|um+|uh+|yoo*|bro|mate|man|dude|bored|tired|hungry|sad|happy|flick)")
+SMALL=re.compile(r"(?i)(?:one|a|the|it|its|it['’]s|this|that|that['’]s|thats|is|are|am|was|i|i['’]m|im|you|u|you['’]re|so|really|very|too|job|work|stuff|my|feel|feeling)")
+def chatter(words):
+    """A few words that ask for nothing to be done, such as "nice one" or "lol". A reply is all there is to give."""
+    said=re.findall(r"[^\W\d_][\w'’]*",words)
+    return 0<len(said)<=6 and not any(w[:1].isupper() for w in said[1:]) and all(CHAT.fullmatch(w) or SMALL.fullmatch(w) for w in said) and any(CHAT.fullmatch(w) for w in said)
 def wants_answer(words):
     # Spoken requests often arrive as "Can you …?" or "You know what? Just …".
     # Keep information requests and explicit questions about capability as questions.
     if FIND.search(words):return not MAKES.search(words)
     if re.search(r"(?i)\b(?:can|could|would|will) you (?:please |just )*(?:do|finish|continue|resume|open|create|make|edit|update|check|verify|save|find|collect|download|add|change|simplify|complete|keep working)\b",words):
         return False
-    return bool(QUESTION.search(words))
+    return bool(QUESTION.search(words)) or chatter(words)
 
 # Not on this screen is not the same as not anywhere.
 LOST=re.compile(r"(?i)\b(?:can['’]?t|cannot|could ?n['’]?t|unable to|not able to) (?:\w+ )?(?:tell|see|find|determine|say|identify|work out|know|locate|check)\b|\b(?:do|does|did|is|are|was) ?n['’]?t (?:\w+ )?(?:know|see|show|shown|listed|visible|mention|mentioned|include|say|have (?:any|that|the|your))\b|\bno (?:information|mention|sign|record) (?:of|about)\b")
