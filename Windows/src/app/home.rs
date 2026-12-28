@@ -159,6 +159,17 @@ fn ease(since: f64, long: f64) -> f32 {
     1.0 - (1.0 - t).powi(4)
 }
 
+/// The taskbar-open affordance stays easy to find, then settles into the quiet
+/// header used by the Mac version. Hover, keyboard focus and reduced-motion
+/// users always get the full-strength control.
+fn settings_opacity(age: f64, hot: bool, reduced_motion: bool) -> f32 {
+    const FLOOR: f32 = 0.18;
+    if hot || reduced_motion || age <= 5.0 { return 1.0; }
+    let t = ((age - 5.0) / 0.8).clamp(0.0, 1.0) as f32;
+    let smooth = t * t * (3.0 - 2.0 * t);
+    1.0 - (1.0 - FLOOR) * smooth
+}
+
 pub(super) fn create(gfx: &Gfx, class: &[u16]) -> Home {
     let hwnd = unsafe {
         CreateWindowExW(WS_EX_APPWINDOW | WS_EX_NOREDIRECTIONBITMAP, pcw(class), w!("Flick"), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 10, 10, None, None, Some(hinstance()), None).unwrap_or_default()
@@ -190,6 +201,7 @@ impl App {
     pub(super) fn show_home(&mut self, forward: bool) {
         let h = self.home.win.hwnd;
         let fresh = !self.home.win.shown;
+        let reopening = fresh || unsafe { IsIconic(h).as_bool() || !IsWindowVisible(h).as_bool() };
         unsafe {
             if forward {
                 let fg = GetForegroundWindow();
@@ -201,6 +213,8 @@ impl App {
                 let wa = self.work_area();
                 let (w, hh) = (((880.0 * s) as i32).min(wa.right - wa.left - 40), ((660.0 * s) as i32).min(wa.bottom - wa.top - 40));
                 let _ = SetWindowPos(h, None, (wa.left + wa.right - w) / 2, (wa.top + wa.bottom - hh) / 2, w, hh, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            if reopening {
                 self.home.opened = now();
             }
             self.home.win.shown = true;
@@ -545,7 +559,10 @@ impl App {
                 let (over, down) = (hover == Some(act), pressed == Some(act));
                 if over || down { p.fill_round(r, 16.0 * s, theme.text.alpha(if down { 0.16 } else { 0.09 })); }
                 if focus == Some(act) { p.stroke_round(r, 16.0 * s, theme.signal, 2.0 * s); }
-                p.glyph(g, 15.0, r, theme.text);
+                let alpha = if act == Act::OpenSettings {
+                    settings_opacity(t0 - opened, over || down || focus == Some(act), still)
+                } else { 1.0 };
+                p.glyph(g, 15.0, r, theme.text.alpha(alpha));
                 hits.push(Hit { act, r, name: String::new(), tip: tip.into(), enabled: true });
             }
         });
@@ -723,5 +740,30 @@ impl App {
             let f = FLASHWINFO { cbSize: std::mem::size_of::<FLASHWINFO>() as u32, hwnd: self.home.win.hwnd, dwFlags: FLASHW_TRAY, uCount: 2, dwTimeout: 0 };
             unsafe { let _ = FlashWindowEx(&f); }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::settings_opacity;
+
+    #[test]
+    fn settings_stays_visible_for_the_first_five_seconds() {
+        assert_eq!(settings_opacity(0.0, false, false), 1.0);
+        assert_eq!(settings_opacity(4.9, false, false), 1.0);
+        assert_eq!(settings_opacity(5.0, false, false), 1.0);
+    }
+
+    #[test]
+    fn settings_fades_to_a_discoverable_floor() {
+        let halfway = settings_opacity(5.4, false, false);
+        assert!(halfway < 1.0 && halfway > 0.18);
+        assert!((settings_opacity(7.0, false, false) - 0.18).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn settings_returns_when_needed() {
+        assert_eq!(settings_opacity(30.0, true, false), 1.0);
+        assert_eq!(settings_opacity(30.0, false, true), 1.0);
     }
 }
