@@ -256,9 +256,9 @@ import SwiftUI
   precondition(chain("zoom out of YouTube","youtube.com.example.org")==nil)
   precondition(chain("open Notes and open Safari")==[.open("notes"),.open("safari")])
   for s in ["zoom out then open WhatsApp to this chat","don't zoom out and open Notes","open Notes and then delete this","zoom out of another window","zoom in and open Safari if I ask","open WhatsApp and send it","zoom out and don't open Notes"] {precondition(chain(s)==nil,s)}
-  // Old regression inputs may never trigger speculative or fuzzy local actions.
-  for phrase in ["Actually, go to Chrome.", "Add whiskers", "Draw me a cat", "For example open Safari", "Hey, do not open YouTube", "Oh Draw the flower", "Oh, please sketch a tree", "Open Safari, and then open YouTube and find the latest video", "Safari, open Safari, open it in Safari.", "Yo, um yeah, open YouTube", "actually go to chrome and search for trains", "actually go to chrome and then quit safari", "and split screen it on the left side", "can you not quit safari", "cool i m open safari", "do not minimize all apps", "do not open YouTube", "do not quit chrome", "do not spliit screen safari and chrome", "exit full screen", "exit full screen safari", "for example open safari and read", "full screen safari", "maximise safari", "minimize all apps", "minimize t3 code", "okay can you full screen safari and full screen t3 code", "okay can you split screen safari nt3 code", "okay um can you um minimize uh t3 code", "okay um how about this let s see uh can you open clocks", "okay you know what open the t3 um open the t3 app", "open app store", "open calculator and open textedit", "open calculator and then quit calculator", "open chrode", "open chrome and send a message", "open docs and open x", "open docs and share it", "open example dot org", "open safari", "open safari and read the page", "open t3 code", "open um freeform", "opent3 code", "please splitt screeen chrome and safari", "quit chrode", "quit chrome and open safari", "quit chrome and then open safari and open a new tab", "quit chrome open safari", "quit t3", "spliit screen safari and chrome", "split screen safari and chrome", "split screen safari n chrome", "split screen safari notes", "uh can you like um quit safari", "your open safari"] {
-    if case .open(let name)?=Quick.exactLaunch(phrase) {precondition(phrase=="open "+name || phrase=="launch "+name)}
+  // Requests with a second task, a negation, or a non-command preface stay on the model lane.
+  for phrase in ["Actually, go to Chrome.", "Add whiskers", "Draw me a cat", "For example open Safari", "Hey, do not open YouTube", "Open Safari, and then open YouTube and find the latest video", "actually go to chrome and search for trains", "actually go to chrome and then quit safari", "can you not quit safari", "do not open YouTube", "open chrome and send a message", "open docs and share it", "open safari and read the page", "open um freeform", "quit chrome and open safari", "quit chrome and then open safari and open a new tab", "split screen safari and chrome", "your open safari", "cool i m open safari"] {
+    precondition(Quick.exactLaunch(phrase)==nil,phrase)
   }
   for (text,want) in [("umm scroll down please","scroll:500"),("scroll up a bit","scroll:-200"),("Page down","scroll:900"),("can you go back","key:cmd+["),("scroll to the bottom","key:end"),("zoom in a bit","key:cmd+="),("refresh this page","key:cmd+r")] {
     guard case .gesture(_,let step)?=Quick.gesture(text),step==want else{preconditionFailure(text)}
@@ -270,6 +270,9 @@ import SwiftUI
   precondition(Agent.voiceLaunchCandidate("to open youtube")=="open youtube")
   precondition(Agent.voiceLaunchCandidate("okay, go to youtube")=="go to youtube")
   for phrase in ["don’t open safari","why open safari?","how to open youtube","to open youtube?","actually, don’t open safari"] {precondition(Agent.voiceLaunchCandidate(phrase)==phrase)}
+  let launchCases:[(String,Quick)]=[("open chrome",.open("chrome")),("open chrome ofr me",.open("chrome")),("can you open up chrome pls",.open("chrome")),("opne chrome",.open("chrome")),("launch the notes app",.open("notes")),("start notes please",.open("notes")),("open apple maps",.open("maps")),("open app store",.open("app store")),("open safari",.open("safari"))]
+  for (phrase,want) in launchCases { precondition(Quick.exactLaunch(phrase)==want, phrase) }
+  for phrase in ["open chrome and go to bbc", "open an invoice from Sam", "open a new note about cats", "open chrome's settings", "don't open chrome", "open chrome?", "open this window", "cool i m open safari", "your open safari"] { precondition(Quick.exactLaunch(phrase)==nil, phrase) }
   precondition(Quick.exactLaunch("open settings")==Quick.open("system settings"))
   precondition(Quick.exactLaunch("open monitor")==Quick.open("activity monitor"))
   for text in ["open ings","open the settings page","open settings and turn on wifi","open this","open a new window"] {precondition(Quick.exactLaunch(text)==nil,text)}
@@ -465,7 +468,7 @@ import SwiftUI
     probe.finishPhrase("Open Safari and open YouTube and find the latest video")
     precondition(probe.busy && probe.question=="Open Safari and open YouTube and find the latest video")
     precondition(Quick.exactLaunch("open calculator")==Quick.open("calculator"))
-    precondition(Quick.exactLaunch("Open chrode")==nil && Quick.exactLaunch("Open Calculator unless it is busy")==nil)
+    precondition(Quick.exactLaunch("Open chrode")==Quick.open("chrome") && Quick.exactLaunch("Open Calculator unless it is busy")==nil)
     let plan=["route":"windows","risk":"reversible","first":"Dictionary","second":"Font Book","placement":"right"]
     precondition(Quick.capabilities(plan)==[.open("dictionary"),.tile("right"),.open("font book"),.tile("left")])
     precondition(Quick.capabilities(plan.merging(["second":"Dictionary"]){_,b in b}).isEmpty)
@@ -638,6 +641,26 @@ import SwiftUI
     guard app?.bundleIdentifier==id else{exit(1)}
     app?.terminate();previous?.activate(options:[])
     guard a.outcome=="verified" && a.process==nil else{exit(1)}
+    return
+  }
+  if CommandLine.arguments.contains("--launch-messy") {
+    _=NSApplication.shared
+    let id="com.apple.Chess"
+    let phrases=["open chess","opne chess","can you open up chess pls","launch the chess app","start chess please"]
+    guard NSRunningApplication.runningApplications(withBundleIdentifier:id).isEmpty else { print("Skipped messy launch: Chess already running"); return }
+    for phrase in phrases {
+      let start=Date();a.ready=true;a.privateMode=true;a.draft=phrase;a.submit()
+      while a.quickRunning && Date().timeIntervalSince(start)<8 {RunLoop.current.run(until:Date().addingTimeInterval(0.01))}
+      let app=NSRunningApplication.runningApplications(withBundleIdentifier:id).first
+      let ms=Date().timeIntervalSince(start)*1000
+      print("Messy launch",phrase,String(format:"%.1f ms",ms),a.outcome,app == nil ? "no process":"process")
+      guard a.outcome=="verified",app != nil else { exit(1) }
+      app?.terminate()
+      let gone=Date().addingTimeInterval(3)
+      while !NSRunningApplication.runningApplications(withBundleIdentifier:id).isEmpty && Date()<gone {RunLoop.current.run(until:Date().addingTimeInterval(0.02))}
+      guard NSRunningApplication.runningApplications(withBundleIdentifier:id).isEmpty else { exit(1) }
+      a.quickRunning=false;a.busy=false
+    }
     return
   }
   a.conversation=true;a.handleVoice("I was thinking um");precondition(a.replyText.isEmpty && !a.waitingPhrase.isEmpty && a.mode=="Talk" && a.held.isEmpty);a.cancelPhrase();a.conversation=false
