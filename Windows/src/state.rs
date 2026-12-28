@@ -598,6 +598,8 @@ mod tests {
         let ends = |question: &str, outcome: &str, answer: &str| State { question: question.into(), outcome: outcome.into(), answer: answer.into(), ..Default::default() }.says_nothing();
         assert!(ends("open notepad", "verified", "Opened Notepad."));
         assert!(!ends("book option 2", "observed", "Filled in, total $758. Only paying is left."), "something is left for them");
+        assert!(!ends("make a folder called trip", "verified", "There is already a folder called “trip” in Documents."), "it was there before");
+        assert!(!ends("save it", "verified", "It was saved last time, so nothing was changed."));
         assert!(!ends("what time is it", "verified", "3 pm"), "a question is answered");
         assert!(!ends("open notepad and tell me the time", "verified", "3 pm"), "a question inside a job");
         for outcome in ["partial", "blocked", "ask", "error", "stopped", "answer"] {
