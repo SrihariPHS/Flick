@@ -868,7 +868,11 @@ pub fn portion(steps: &[Value], consequential: impl Fn(&Value) -> bool) -> usize
 /// Typing into a document, where a line break is only a new line: nothing here sends, submits or presses a button, so
 /// the lines can go together instead of one turn for each.
 pub fn only_writing(steps: &[Value], seen: &Seen) -> bool {
-    let Some((_, role, name)) = control(seen.focus().trim_start_matches("# focus: ")) else { return false };
+    // Focus can briefly report a host pane while a document has just opened.
+    // The explicit Document target still makes this a safe writing batch.
+    let Some((_, role, name)) = control(seen.focus().trim_start_matches("# focus: "))
+        .filter(|(_, role, _)| *role == "Document")
+        .or_else(|| seen.labels.values().find(|(r, _)| r == "Document").map(|(r, n)| (String::new(), r.clone(), n.clone()))) else { return false };
     let document = |t: &str| seen.labels.get(t).is_some_and(|l| l.0 == "Document");
     role == "Document" && !sends_line(&role, &name, &seen.view) && steps.iter().all(|s| {
         s["type"].is_string()
@@ -947,6 +951,13 @@ mod tests {
         assert!(only_writing(&steps, &seen));
         seen.notice("# window \"Chat\" (app)\n# focus: e2 Edit \"Message\"\ne2 Edit \"Message\" = \"\"\ne3 Button \"Send\"");
         assert!(!only_writing(&steps, &seen));
+    }
+
+    #[test]
+    fn a_transient_host_focus_does_not_split_a_document_write() {
+        let steps = [json!({"click": "e1"}), json!({"key": "ctrl+end"}), json!({"type": "\nbananas"})];
+        let seen = seen("# window \"a - Notepad\" (Notepad)\n# focus: e9 Pane \"\" (disabled)\ne1 Document \"Text editor\" = \"apples\"\ne9 Pane \"\" (disabled)");
+        assert!(only_writing(&steps, &seen));
     }
 
     #[test]

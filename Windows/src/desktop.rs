@@ -35,7 +35,9 @@ use crate::util::{self, pcw, wide};
 /// read for long lists while retaining a finite bound for a broken provider.
 const VIEW_LIMIT: usize = 900;
 /// What a read sends the model unprompted. All of a long page would cost seconds on every turn after it.
-const SHOWN_LIMIT: usize = 450;
+// A normal read must include the tail of a 600-row list. 450 made item 540
+// unreachable unless the model already knew to ask for a filtered read.
+const SHOWN_LIMIT: usize = 700;
 fn read_limit(find: &str) -> usize { if find.is_empty() { SHOWN_LIMIT } else { VIEW_LIMIT } }
 
 /// The last window the person was using before Flick came forward.
@@ -648,8 +650,11 @@ fn loaded(uia: &Uia, w: &Window, mut v: View, limit: usize) -> View {
         std::thread::sleep(Duration::from_millis(150));
         let Ok(next) = uia.view(w, "", limit) else { break };
         let same = next.text == v.text;
+        // Browser chrome alone is stable before the document has arrived. Do
+        // not hand that read to a background task as if it were the page.
+        let pageish = next.nodes.iter().any(|n| matches!(n.role, "Document" | "CheckBox" | "ComboBox" | "RadioButton"));
         v = next;
-        if same && v.nodes.len() >= 12 { break; }
+        if same && pageish && v.nodes.len() >= 12 { break; }
     }
     v
 }
@@ -1038,7 +1043,8 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
         "state" => {
             let w = find(app).ok_or_else(|| format!("No open window matches “{app}”. Use apps to list them, or open to start the app."))?;
             let limit = if j.args["all"].as_bool() == Some(true) { VIEW_LIMIT } else { read_limit(find_) };
-            let v = uia.view(&w, find_, limit).map_err(|e| format!("Couldn't read {}: {e}", w.app))?;
+            let mut v = uia.view(&w, find_, limit).map_err(|e| format!("Couldn't read {}: {e}", w.app))?;
+            if find_.is_empty() { v = loaded(uia, &w, v, limit); }
             let text = v.text.clone();
             views.insert(w.hwnd.0 as isize, v);
             Ok(ok(text))
@@ -1436,7 +1442,22 @@ unsafe fn choose(uia: &Uia, w: &Window, n: &Node, title: &str) -> Option<Result<
         }
         return None;
     }
-    let list = pattern::<IUIAutomationExpandCollapsePattern>(&n.el, UIA_ExpandCollapsePatternId)?;
+    // Chromium may omit ExpandCollapsePattern while the window is behind
+    // another app. Its ValuePattern still dispatches the select's change event
+    // and gives us a read-back check, so use that path instead of rejecting a
+    // safe named drop-down update outright.
+    let Some(list) = pattern::<IUIAutomationExpandCollapsePattern>(&n.el, UIA_ExpandCollapsePatternId) else {
+        if let Some(p) = pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId) {
+            let _ = p.SetValue(&windows::core::BSTR::from(title));
+            for _ in 0..8 {
+                if p.CurrentValue().is_ok_and(|v| v.to_string().trim().eq_ignore_ascii_case(title.trim())) {
+                    return Some(Ok(format!("set ComboBox \"{}\" to {}", n.name, clean(title, 60))));
+                }
+                std::thread::sleep(Duration::from_millis(60));
+            }
+        }
+        return Some(Err(format!("ComboBox \"{}\" could not be changed", n.name)));
+    };
     let _ = list.Expand();
     let items = uia.a.CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::Win32::System::Variant::VARIANT::from(UIA_ListItemControlTypeId.0)).ok()?;
     let mut names: Vec<String> = vec![];
@@ -1768,6 +1789,18 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     }
                 }
                 if background {
+                    if n.role == "ComboBox" {
+                        if let Some(p) = pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId) {
+                            p.SetValue(&BSTR::from(value)).map_err(|e| format!("couldn't set ComboBox \"{}\": {e}", n.name))?;
+                            let end = Instant::now() + Duration::from_millis(800);
+                            while Instant::now() < end {
+                                if p.CurrentValue().is_ok_and(|v| v.to_string().trim().eq_ignore_ascii_case(value.trim())) {
+                                    return Ok(format!("set ComboBox \"{}\" to {}", n.name, clean(value, 60)));
+                                }
+                                std::thread::sleep(Duration::from_millis(40));
+                            }
+                        }
+                    }
                     return Err(format!("{} \"{}\" can't be set in the background", n.role, n.name));
                 }
                 if sends { return Err(IN_LINES.into()); }
@@ -2333,7 +2366,7 @@ mod tests {
 
     #[test]
     fn long_lists_keep_item_540_in_the_read() {
-        assert!(VIEW_LIMIT > 540);
+        assert!(SHOWN_LIMIT > 540);
     }
 
     #[test]
