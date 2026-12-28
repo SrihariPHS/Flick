@@ -17,6 +17,13 @@ import AppKit
         check(done.saysNothing,"a confirmed action gets no words")
         let question=Agent();question.outcome="verified";question.question="what time is it";question.answer="3 pm"
         check(!question.saysNothing,"an answer to a real question stays")
+        for said in ["Saturday 16 January for 2 people, $758 in all. Only paying is left.","There is already a folder called “Tax”, so nothing was changed.","It is open. Sign in and I’ll carry on."] {
+            let left=Agent();left.outcome="verified";left.question="book it";left.answer=said
+            check(!left.saysNothing,"what is left to them is said: "+said)
+            left.conversation=true;left.presentCallResult();check(left.replyText==said,"and on a call too")
+        }
+        let call=Agent();call.conversation=true;call.outcome="verified";call.question="open Safari";call.answer="Opened Safari.";call.presentCallResult()
+        check(call.replyText.isEmpty,"a confirmed action stays quiet on a call")
         let ask=Agent();ask.outcome="ask";ask.question="choose one";ask.answer="Which one?";ask.options=Options(["items":[["name":"One","url":"https://one.example"]]])
         check(!ask.saysNothing,"options stay open")
         let undo=Agent();undo.outcome="verified";undo.question="rename it";undo.answer="Renamed it.";undo.undoable="the old name"

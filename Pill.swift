@@ -24,11 +24,16 @@ extension Agent {
     /// Allowing this is remembered, so it says so.
     var lasting:Bool {!privateMode && (permissionKey != nil && !pendingSend || consequenceKey?.lasting == true)}
     var needsHelp:Bool {failed || ["blocked","retry","error","partial"].contains(outcome)}
+    /// Something is still theirs to do or to know about, such as the paying, or that it was so already. A tick would drop it.
+    var leftToThem:Bool {
+        let said=answer.lowercased()
+        return said.contains("$") || ["pay","card number","sign in","log in","password","you’ll need","you'll need","is left","not saved","already","nothing was changed"].contains{said.contains($0)}
+    }
     /// A confirmed job has done what it was asked to do. Questions, uncertainty and Undo need words.
     var saysNothing:Bool {
         ["verified","observed"].contains(outcome) && !conversation && !failed && draft.isEmpty && undoable.isEmpty
             && options == nil && !needsHelp && !["ask","partial","reported","stopped"].contains(outcome)
-            && !wantsAnswer(question+" "+updates) && !answer.trimmingCharacters(in:.whitespacesAndNewlines).hasSuffix("?")
+            && !leftToThem && !wantsAnswer(question+" "+updates) && !answer.trimmingCharacters(in:.whitespacesAndNewlines).hasSuffix("?")
     }
     /// “Opened Safari.” fits where you type, so it needs no box of its own.
     var brief:Bool {

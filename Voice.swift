@@ -109,7 +109,7 @@ extension Agent {
     func presentCallResult(){
         guard conversation else{return}
         let needsHelp=failed || ["ask","blocked","partial","error","retry"].contains(outcome)
-        if muted || needsHelp || outcome=="answer" || reviewOnly || wantsAnswer(question+" "+updates) {
+        if muted || needsHelp || outcome=="answer" || reviewOnly || leftToThem || wantsAnswer(question+" "+updates) {
             showReply(answer)
         } else {
             unread=false

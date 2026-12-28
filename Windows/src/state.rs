@@ -582,7 +582,7 @@ pub fn glyph(mark: &str) -> char {
 /// Something is still theirs to do or to know about, such as the paying. A tick would drop it.
 fn left_to_them(answer: &str) -> bool {
     let said = answer.to_lowercase();
-    said.contains('$') || ["pay", "card number", "sign in", "log in", "password", "you’ll need", "you'll need", "is left", "not saved"].iter().any(|w| said.contains(w))
+    said.contains('$') || ["pay", "card number", "sign in", "log in", "password", "you’ll need", "you'll need", "is left", "not saved", "already", "nothing was changed"].iter().any(|w| said.contains(w))
 }
 
 #[cfg(test)]
