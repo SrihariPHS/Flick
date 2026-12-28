@@ -863,7 +863,7 @@ def run():
             if request.get('navigation'):
                 return finish_navigation()
             deadline=time.monotonic()+(SPEED_SETTLE if SPEED_FIRST else 1.6)
-            if lane.page_coming():deadline=time.monotonic()+3
+            if lane.page_coming():deadline=time.monotonic()+(3 if lane.page else 1.6)
             while time.monotonic()<deadline and (lane.page_coming() and not user_pending() or not lane.settled() and inbox.empty()):
                 # A page or window can take a moment to show the predicted result.
                 time.sleep(.10 if SPEED_FIRST else .15);lane.view=live_read(lane.app) or lane.view

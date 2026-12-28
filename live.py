@@ -197,6 +197,7 @@ Flick's own tools, for use. `?` marks an optional argument. `*` marks a tool tha
 - When several there would do and the choice is really theirs, web.show with 3 to 5 of them from the page in front, prices as written there, and what is still missing in needs. It ends your turn: they pick with a tap or a word. When they left the choice to you ("just get", "cheapest", "any"), choose it yourself.
 - web.find only when they want it looked for in the background, or the page in front refuses to load or asks whether you are human.
 - Plan a walk, a day out, a trip, a party or a project: web.plan with everything they said, and nothing after it: it shows them the plan. Asked to put it somewhere too, such as Notes or their calendar, use show false, then look, then do that.
+- A moment in a video ("skip to where he…"): never guess the place from its length. On YouTube press “...more” under the video, then “Show transcript”, find the line that says it and press that line. Chapters do too. With neither, set the seek slider to one place after another and see what shows. An advert has its own short length and a Skip button: get past it first. Say plainly if you could not find it.
 - They pick one of the options shown before ("the second one", its name): open its own address with web, or press it on the page when that is where it came from. Then choose the day, the number and the rest there from their words and saved details, page after page. Their day costing more than a “from” price is normal: carry on, and say the total at the end. Only when the day is full or a fixed price went up, ask, naming the nearest that are free with their prices. Stop on the page that asks for a card or the final payment: leave it open and in front, and end with done, saying what is chosen, the total it shows, and that only paying is left. Never pay.
 "take me to the opera house", with anything in front:
 {"do":[{"verb":"web","on":"","text":"https://www.google.com/maps/dir/?api=1&destination=Sydney+Opera+House"},{"verb":"done","on":"","text":"Here’s the way to the Opera House."}]}
@@ -1766,8 +1767,19 @@ class Live:
         shown=state(self.view);title=re.search(r'(?m)^# window "([^"\n]*)"',shown)
         return bool(self.page and title and not BAD_PAGE.search(title[1]) and len(re.findall(r'(?m)^[ \t]*e\d+ ',shown))>=12
                     and sum((shapes(shown)-shapes(state(self.prior))).values())>=6 and not (len(shown)<4000 and BAD_PAGE.search(shown)))
+    def link(self):
+        """The words on the link the last step pressed."""
+        aim=(self.last or {}).get('click')
+        found=re.search(r'(?m)^[ \t]*'+re.escape(aim)+r' (?:AX)?Link\b[^"\n]*"([^"\n]{8,})"',state(self.prior)) if isinstance(aim,str) and TARGET.match(aim) else None
+        return ' '.join(flat(found[1]).split()[:6]) if found else ''
+    def arrived(self):
+        """The title of the page a pressed link led to, when it says the same as the link did."""
+        words=self.link();title=lambda v:(re.findall(r'(?m)^# window "([^"\n]*)"',state(v)) or [''])[0]
+        now=title(self.view)
+        return now if len(words)>7 and words in flat(now) and words not in flat(title(self.prior)) and not BAD_PAGE.search(now) else ''
     def page_coming(self):
         """Everything is said and only the page itself is still to come up. Waiting a moment is cheaper than another turn."""
+        if self.link() and self.end and self.end[0]=='done' and not self.halt and not self.risky and not self.arrived():return True
         return bool(self.page and self.end and self.end[0]=='done' and not self.halt and not ON_PAGE.search(self.asked_for) and not self.page_up())
 
     def effect(self):
@@ -1802,6 +1814,7 @@ class Live:
             if front and count(front[1],title):return 'verified',title+' is in front'
             # Naming a window that is open but still behind: it did not come forward.
             if count(was,title):return None
+        if self.arrived():return 'verified',self.arrived()
         if self.moved:return 'verified',self.moved[-1].partition(': ')[2][:160]
         # The pressed control itself now reads differently, as a switch, checkbox or stepper does.
         aim=step.get('click',step.get('selectRow'))

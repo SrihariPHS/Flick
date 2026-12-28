@@ -163,6 +163,8 @@ def ending(step,seen,words,view=''):
     menu=str(step.get('menu') or '').rpartition('>')[2].strip()
     shut=label.strip() if SHUTS.match(label.strip()) else menu if SHUT_MENU.match(menu) else 'Close the window' if SHUT_KEY.match(str(step.get('key') or '').strip()) else ''
     if shut:return None if shutting(words) else shut
+    # Past an advert is on the way to whatever they want.
+    if re.fullmatch(r'(?i)skip(?: (?:the )?(?:ads?|adverts?|advertisement))?',label.strip()) and re.search(r'(?i)\b(?:sponsored|advert\w*|my ad cent(?:re|er)|why this ad|ad \d+ of \d+)\b',view):return None
     # Undo gives back what was lost, which is just what they are asking for.
     if re.match(r'(?i)(?:undo|restore|put back|bring back)\b',label.strip()) and RESTORING.search(words):return None
     # With several alike, that they spoke of ending something does not say which.
