@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import AVFAudio
 
 /// The cards to pick from: what is read, what is said for them, and how they look. Needs no screen, mouse or model.
 ///   OptionsTest [DIR]     also saves pictures in both themes
@@ -17,6 +18,13 @@ import AppKit
         ["name":"Bad address","price":"$1","note":"","url":"javascript:alert(1)"]]]}
     @MainActor static func main(){
         _=NSApplication.shared;NSApp.setActivationPolicy(.accessory)
+        // A microphone that refuses to open must never end the app: this raises for real, twice tapped.
+        do {
+            let sound=AVAudioEngine(),player=AVAudioPlayerNode();sound.attach(player)
+            let first=FlickRefusal {player.installTap(onBus:0,bufferSize:768,format:nil){_,_ in}}
+            let second=FlickRefusal {player.installTap(onBus:0,bufferSize:768,format:nil){_,_ in}}
+            check(first==nil && second != nil,"a refused microphone is caught, not a crash",second ?? "nothing raised")
+        }
         let all=Options(rows(["day","people"]))!,plain=Options(rows([]))!
         check(all.items.count==3,"an address that isn’t a web page is left out","\(all.items.count)")
         check(all.day && all.people && !plain.day && !plain.people,"it asks only for what is missing")
