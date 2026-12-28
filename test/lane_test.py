@@ -122,8 +122,15 @@ class Requests(unittest.TestCase):
     def test_what_stood_above_it_going_does_not_ask_again(self):
         above=self.REMOVES.replace("'# window \"Planner\"\\n'+","'# window \"Planner\"\\n'+('' if 'e1' in gone else 'e9 StaticText \"Monday\"\\n')+")
         self.assertIn('Monday',above)
-        self.ask('take the done ones off',[dict(do=[('click','e1 Remove Ferns',''),('click','e2 Remove Parcel',''),('done','','Removed both.')])],COMPLETE,controls=above)
-        self.assertEqual(self.questions(),['Remove Ferns and Parcel in Planner?'])
+        self.ask('take the done ones off',[dict(do=[('click','e1 Remove Ferns',''),('click','e2 Remove Parcel',''),('done','','Removed both.')])]*2,COMPLETE,controls=above)
+        self.assertEqual(self.questions(),['Remove Ferns and Parcel in Planner?'],json.dumps(self.seen)[-3000:])
+    def test_a_button_that_could_not_be_read_is_never_pressed(self):
+        # The first look at the screen takes too long on a busy computer. What the numbers are called is then unknown.
+        slow=self.REMOVES.replace("if name=='act'","import time;blind=globals().get('blind',0)+1\n        if blind==1:time.sleep(2.3)\n        if name=='act'",1)
+        self.assertIn('sleep(2.3)',slow)
+        self.ask('take the done ones off',[dict(do=[('click','e1 Remove Ferns',''),('done','','Removed it.')])]*2,COMPLETE,controls=slow)
+        kinds=['asked' if e.get('confirm') else 'changed' for e in self.seen if e.get('confirm') or e.get('mutating')]
+        self.assertEqual(kinds[:1],['asked'],json.dumps(self.seen)[-3000:])
     def test_nobody_is_asked_to_agree_to_the_wrong_one(self):
         end=self.ask('take the done ones off',[dict(do=[('click','e1 Remove Ferns',''),('click','e2 Remove Parcel',''),('done','','Removed both.')]),dict(do=[('click','e2 Remove Parcel',''),('done','','Removed Parcel.')])],COMPLETE,controls=self.REMOVES,keep=['Ferns'])
         self.assertEqual(self.questions(),['Remove Parcel in Planner?']);self.assertEqual(sum(bool(e.get('mutating')) for e in self.seen),1);self.assertEqual(end['done'],'Removed Parcel.')

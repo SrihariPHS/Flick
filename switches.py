@@ -44,7 +44,7 @@ def meant(what,value,was):
     raise Refused(f'{what} is on or off.')
 def told(what,value):return f'{NAMES[what]} is '+(f'at {value}%' if what in LEVELS else 'on' if value else 'off')+'.'
 
-@tool(NAME,'change a switch of this computer at once, instead of going through Settings. what: dark mode|volume|sound|brightness'+('' if WINDOWS else '|wifi')+'. value: on, off, 0 to 100, up or down. sound off is mute',effect=kit.CHANGE,says=lambda a:'Changing '+NAMES.get(str(a.get('what','')).lower(),'that').lower())
+@tool(NAME,'change a switch of this computer at once, instead of going through Settings. what: dark mode|volume|sound|brightness'+('' if WINDOWS else '|wifi')+'. value: on, off, 0 to 100, up or down. sound off is mute. Only for a change they asked for: something that does not work is found with mend.check first',effect=kit.CHANGE,says=lambda a:'Changing '+NAMES.get(str(a.get('what','')).lower(),'that').lower())
 def change(job,what,value):
     what=' '.join(str(what).lower().split());what=ALIAS.get(what,what)
     if what=='mute':what,value='sound','off' if str(value).lower() in ('on','true','yes','1') else 'on'

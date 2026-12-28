@@ -480,9 +480,12 @@ def another(words):
 ON_PAGES={'storage','network','updates','heat','sync'}
 # “Book a full day tour” complains of nothing.
 SHOPS=re.compile(r"(?i)^\W*(?:(?:hey|ok|please|can you|could you|flick|i (?:want|need) (?:you )?to|help me|go)\W+)*(?:book|reserve|buy|order|find me|get me (?:an?|some|tickets?))\b")
+TOLD=re.compile(r"(?i)^\s*(?:please\s+)?(?:don['’]?t|do not|never)\s+(?=[a-z])|(?:(?<=[.,;:!?\n])|\b(?:and|but|then|so|please|just|also))\s*(?:please\s+)?(?:don['’]?t|do not|never)\s+(?=[a-z])(?!work|connect|print|charge|turn on|show|open|load|play|respond|hear)")
 def areas(words,page=''):
     """Which checks a complaint calls for, or none when it is not about something going wrong."""
     if another(words) or SHOPS.search(words) and not HERE.search(words):return []
+    # "Don't make it full screen" tells Flick how to do it. Nothing is wrong, and no disk is full.
+    words=TOLD.sub(' ',re.sub(r'(?i)\bfull[- ]?(?:screen|size|width|page)\b',' ',words))
     if SERVICE.search(words) and not any(p.search(words) for a,p in SIGNS if a!='health'):return ['speed','storage','network','health','apps']
     if not (TROUBLE.search(words) or SERVICE.search(words)):return []
     # The trouble and what it is with stand in one sentence. "How much disk space do these take? Don't install them" has none.

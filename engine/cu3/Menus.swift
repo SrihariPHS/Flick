@@ -126,7 +126,8 @@ private let glyphs = ["return": [0x0B, 0x0C, 0x0D, 0x04], "enter": [0x0B, 0x0C, 
 
 /// Every menu command this shortcut can give, whatever key it uses: cmd+return, F5, plain delete.
 func menuItems(for combo: String, _ pid: pid_t, first: Bool = false) -> [AXUIElement] {
-    let (flags, key) = parseCombo(combo)
+    let (flags, asked) = parseCombo(combo)
+    var key = asked
     let code = keyCodes[key].map(Int.init), signs = glyphs[key] ?? [], written = namedCharacters[key]
     func uses(_ item: AXUIElement) -> Bool {
         if let c = attrString(item, "AXMenuItemCmdChar"), !c.isEmpty, isLetter(c) || key.count == 1 || c == written || c == "\u{3}" { return key.count == 1 ? c.lowercased() == key : c == written || c == "\u{3}" && written == "\r" }
@@ -150,6 +151,8 @@ func menuItems(for combo: String, _ pid: pid_t, first: Bool = false) -> [AXUIEle
         }
     }
     scan(bar as! AXUIElement, 0)
+    // Plus is typed with the = key, and apps differ on which of the two their menu names: Zoom In is cmd and "+", without shift.
+    if found.isEmpty, key == "=" { key = "+"; want &= ~1; scan(bar as! AXUIElement, 0) }
     return found
 }
 
