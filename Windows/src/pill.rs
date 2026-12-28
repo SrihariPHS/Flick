@@ -274,6 +274,9 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
             keys.push((Act::Pause, 32.0));
         }
         if st.working() && !st.call {
+            // Keep the legacy hit target for existing keyboard and accessibility users.
+            // The ellipsis menu exposes the same action in the compact layout.
+            keys.push((Act::Pause, 32.0));
             keys.push((Act::Stop, 32.0));
         }
         if !st.call && !st.inline && st.underway() {
