@@ -11,6 +11,7 @@ from kit import tool, Done, Refused
 
 # bridge.py says which model the person's own account runs on.
 CLAUDE='';LIMIT=75
+ENOUGH=22 # seconds of reading. A model left to itself looks for a better page for a minute or more
 QUICK='haiku' # one fact needs no more
 TEXT=dict(type='string')
 CARDS=dict(type='object',additionalProperties=False,required=['title','options','question','needs'],properties=dict(title=TEXT,question=TEXT,needs=dict(type='array',items=dict(type='string',enum=['day','people'])),
@@ -24,15 +25,27 @@ options: 3 to 5, best fit first. Different businesses before two offers of one b
 name: the business, then what it is, under 60 characters.
 price: as short as "$299 each", for the day or number they gave when the page has it, "from" in front when it varies. Empty when no page said.
 note: what sets this one apart from the others, under 90 characters: how long, what is included, where, the catch. No price in it.
-url: the page where this very thing is booked or bought, exactly as you saw it.
+url: the page where this very thing is booked or bought, exactly as you saw it. For a person to ring or a table, their own site.
 title: under 40 characters.
 question: one short, friendly question asking which one, plus what a booking needs and they have not said yet, such as the day and how many people. Nothing else in it.
 needs: "day" and "people", each only when booking these needs it and they have not said it.'''
 ASKED='''You answer one question from the web for a person who will hear it read out.
 '''+COMMON%'1 to 3 best pages'+'''
+Weather: open https://api.open-meteo.com/v1/forecast?latitude=LAT&longitude=LON&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum&timezone=auto for the place first, it always answers.
+A page that refuses is no reason to stop: open another. Never tell them to look it up themselves.
 answer: the answer first, in one to three short plain sentences, no links or markdown. If the pages disagree or don't say, say that.
 source: the name of the site it came from, a word or two.'''
 
+PLANNER='''You plan an outing, trip, walk, day or project for a person, from several sources at once, so they can just go and do it.
+'''+COMMON%'4 to 6 best pages, each for a different part of it'+'''
+Cover what matters for this one and leave the rest out: when to start and why then, how to get there and back with times, the way itself with its distance and how long it takes, what is worth stopping for, food, what to bring, what it costs, and what could spoil it that day, such as a closure, the tide, heat, rain or a public holiday.
+Weather for the day: https://api.open-meteo.com/v1/forecast?latitude=LAT&longitude=LON&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,uv_index_max&timezone=auto
+A page that refuses is no reason to stop: open another. Where two pages disagree, say which you went by. What you could not find out goes in open, never in the plan as if it were known.
+title: under 40 characters.
+steps: 4 to 8, in the order they happen. when: a clock time or a few words. what: one or two short plain sentences with the names, times and prices that count.
+bring: a few words each. open: at most 3, only what could really change the plan, each under 90 characters. sources: the names of the sites used. No links or markdown anywhere.'''
+PLAN=dict(type='object',additionalProperties=False,required=['title','steps','bring','open','sources'],properties=dict(title=TEXT,bring=dict(type='array',items=TEXT),open=dict(type='array',items=TEXT),sources=dict(type='array',items=TEXT),
+    steps=dict(type='array',items=dict(type='object',additionalProperties=False,required=['when','what'],properties=dict(when=TEXT,what=TEXT)))))
 def said_by(pages,price):
     """Whether every amount in this price was on a page that was read."""
     numbers=re.findall(r'\d[\d,]*(?:\.\d+)?',price or '');text=pages.replace(',','')
@@ -52,24 +65,31 @@ def checked(found,pages):
         out.append(dict(name=name,price=price if said_by(pages,price) else '',note=line(o.get('note'),140),url=url))
     return out[:5]
 
-def ask(job,rules,shape,words,model='',tools='WebSearch,WebFetch',limit=LIMIT):
+def ask(job,rules,shape,words,model='',tools='WebSearch,WebFetch',limit=LIMIT,enough=ENOUGH):
     """One question to the model that can search. Returns what it said and everything it read."""
     if not CLAUDE:raise Refused('This needs the Claude model, which is not the one in use. '+('Use web search yourself instead.' if tools else 'Say so.'))
     child=subprocess.Popen(['claude','-p','--settings','{"fastMode":false}','--model',model or CLAUDE,'--effort','low','--tools',tools,*(['--allowedTools',tools] if tools else []),
-        '--strict-mcp-config','--setting-sources','','--no-session-persistence','--system-prompt',rules,'--json-schema',json.dumps(shape),'--output-format','stream-json','--verbose'],
+        '--strict-mcp-config','--setting-sources','','--no-session-persistence','--system-prompt',rules,'--json-schema',json.dumps(shape),'--input-format','stream-json','--output-format','stream-json','--verbose'],
         stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,cwd=tempfile.gettempdir(),start_new_session=True)
-    over=threading.Event();late=[]
+    over=threading.Event();late=[];hurried=threading.Event();began=time.monotonic();pages=[];result=None
+    def tell(**d):child.stdin.write(json.dumps(d)+'\n');child.stdin.flush()
+    def ask_for(text):tell(type='user',message=dict(role='user',content=[dict(type='text',text=text)]))
+    def hurry():
+        # What it has read stays with it, so this only ends the looking.
+        hurried.set()
+        try:tell(type='control_request',request_id='enough',request=dict(subtype='interrupt'));ask_for('Time is up, they are waiting. Open nothing more. Give the answer now, in the shape asked for, from what you have read so far. Flick stopped the reading, not the person.')
+        except (OSError,ValueError):pass
     def end():
         try:os.killpg(child.pid,signal.SIGTERM)
         except (OSError,AttributeError):child.terminate()
     def guard():
         stop=time.monotonic()+limit
         while not over.wait(.2):
+            if tools and len(pages)>2 and not hurried.is_set() and time.monotonic()-began>enough:hurry()
             if job.stopped() or time.monotonic()>stop:late.append(not job.stopped());return end()
     threading.Thread(target=guard,daemon=True).start()
-    pages=[];result=None
     try:
-        child.stdin.write(words);child.stdin.close()
+        ask_for(words)
         for raw in child.stdout:
             try:d=json.loads(raw)
             except ValueError:continue
@@ -80,9 +100,14 @@ def ask(job,rules,shape,words,model='',tools='WebSearch,WebFetch',limit=LIMIT):
                     if part['name']=='WebSearch':job.tell('Searching the web')
                     if part['name']=='WebFetch':pages.append(str(given.get('url')));job.tell('Reading '+host(str(given.get('url'))))
             elif d.get('type')=='user':pages.append(json.dumps(d['message'].get('content'),ensure_ascii=False))
-            elif d.get('type')=='result':result=d;break
+            elif d.get('type')=='result':
+                # The end of the reading that was cut short is not the answer.
+                if hurried.is_set() and not isinstance(d.get('structured_output'),dict) and result is None:result=d;continue
+                result=d;break
     finally:
         over.set();end()
+        try:child.stdin.close()
+        except OSError:pass
         try:child.wait(3)
         except subprocess.TimeoutExpired:child.kill()
         child.stdout.close()
@@ -107,3 +132,24 @@ def find(job,want):
 def answer(job,question):
     found,_=ask(job,ASKED,FACT,request(job,question),QUICK)
     return f'{found["answer"]} (source: {found["source"]})'
+
+def planned(p):
+    """A plan as the person reads it."""
+    line=lambda v,n=400:' '.join(str(v or '').split())[:n];rows=lambda k:[line(x,160) for x in p.get(k) or [] if line(x)]
+    out=[line(p.get('title'),60)]+[line(s.get('when'),40)+': '+line(s.get('what')) for s in p.get('steps') or [] if line(s.get('what'))]
+    if len(out)<3:raise Refused('The search did not find enough for a plan. Say so, and ask where or when they mean.')
+    for name,k,by in (('Bring','bring',', '),('Still to check','open',' '),('From','sources',', ')):
+        if rows(k):out.append(name+': '+by.join(rows(k)))
+    return '\n'.join(out)
+@tool('web.plan','plan an outing, walk, trip, day or project from several sources: times, how to get there, route, food, weather, cost. want: what, where and every wish they gave. show: false when you go on with it yourself',says='Looking at a few sources')
+def plan(job,want,show=True):
+    found,_=ask(job,PLANNER,PLAN,request(job,want),limit=90,enough=32);text=planned(found)
+    return Done(text,over=True) if show else text
+
+@tool('web.show','show them 3 to 5 choices from the page in front as cards to pick from, and end your turn. title: short. items: [{"name","price","note"}] as the page has them, note: what sets it apart. question: one short question. needs: "day" and "people" if still missing',says='Showing you the choices')
+def show(job,title,items,question='Which one would you like?',needs=()):
+    line=lambda v,n:' '.join(str(v or '').split())[:n];rows=[]
+    for i in items if isinstance(items,list) else []:
+        if isinstance(i,dict) and line(i.get('name'),80):rows.append(dict(name=line(i['name'],80),price=line(i.get('price'),40),note=line(i.get('note'),140),url=line(i.get('url'),500) if host(str(i.get('url') or '')) else ''))
+    if not rows:raise Refused('Give items, each with a name.')
+    return Done(line(question,200),over=True,options=dict(title=line(title,60),items=rows[:5],needs=[n for n in ('day','people') if n in (needs or ())]))

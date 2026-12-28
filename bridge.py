@@ -1,4 +1,4 @@
-import re,sys,json,subprocess,os,threading,shutil,time
+import re,sys,json,subprocess,os,threading,shutil,time, plistlib
 if os.getpgrp()!=os.getpid():os.setpgrp()
 # Speed-first mode mirrors TerpPilot's direct loop. Routine completions use the
 # fresh action read instead of starting a second model turn. Risky or uncertain
@@ -131,6 +131,14 @@ def without(cmd,error):
         if cmd[i]=='-c' and i+1<len(cmd) and cmd[i+1].split('=')[0].startswith(found[1]):i+=2;continue
         out.append(cmd[i]);i+=1
     return out if len(out)<len(cmd) else None
+BROWSERS={'com.google.chrome':'Google Chrome','com.apple.safari':'Safari','company.thebrowser.browser':'Arc','company.thebrowser.dia':'Dia','org.mozilla.firefox':'Firefox','com.microsoft.edgemac':'Microsoft Edge','com.brave.browser':'Brave Browser','com.vivaldi.vivaldi':'Vivaldi','com.operasoftware.opera':'Opera','app.zen-browser.zen':'Zen'}
+def browser():
+    """The browser web links open in on this Mac."""
+    if os.environ.get('FLICK_BROWSER'):return os.environ['FLICK_BROWSER']
+    try:
+        with open(os.path.expanduser('~/Library/Preferences/com.apple.LaunchServices/com.apple.launchservices.secure.plist'),'rb') as f:rows=plistlib.load(f).get('LSHandlers') or []
+        return next((BROWSERS[r['LSHandlerRoleAll'].lower()] for r in rows if r.get('LSHandlerURLScheme')=='https' and r.get('LSHandlerRoleAll','').lower() in BROWSERS),'Safari')
+    except (OSError,ValueError,AttributeError,KeyError):return 'Safari'
 def run():
     global p
     own_engine()
@@ -389,6 +397,7 @@ def run():
                 if recent['calls']:lines.append('Flick’s tools that worked just before this, exact enough for taught.save steps: '+json.dumps(recent['calls'],ensure_ascii=False)[:1500])
                 elif recent['how']:lines.append('How the last request was done on screen, for taught.save: '+' > '.join(recent['how'])[:900])
         return lines
+    live.BROWSER=browser()
     emit(ready=True)
     quiet=False; background=False
     access=None;review=False;recovery=agent.Recovery()
