@@ -6,6 +6,7 @@
 mod agent;
 mod call;
 mod choices;
+mod quick;
 mod editor;
 mod fake;
 mod files;

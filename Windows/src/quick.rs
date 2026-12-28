@@ -1,0 +1,67 @@
+//! Ending a job as soon as the last step is seen to have worked. The model says with that step what the person is to
+//! read; this decides whether what the PC shows is proof enough, so that no further turn has to be waited for.
+//! When it can't tell, it says no, and the job goes on as it always did.
+
+use serde_json::Value;
+
+/// Words that mean there is still something to do or find out on a page once it is up.
+fn more_to_do(request: &str) -> bool {
+    static ON: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    ON.get_or_init(|| regex::Regex::new(r"(?i)\b(?:book(?:\s+(?:me|us|a|an|the|it|that|this))?\b|buy|order|reserve|purchase|sign (?:up|in)|log ?in|fill|apply|pay|compare|cheap\w*|post|send|reply|tell me|let me know|read (?:me|out)|summari[sz]e|check (?:if|whether)|find out|how (?:much|many|long|far|old)|and then|then)\b").unwrap()).is_match(request)
+}
+
+fn bad_page(text: &str) -> bool {
+    static BAD: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    BAD.get_or_init(|| regex::Regex::new(r"(?i)\b(?:404|403|50[0-4])\b|not found|access denied|can['’]?t (?:be reached|reach|open|find|connect)|cannot (?:be reached|open|find)|no internet|(?:are|not) (?:you )?(?:a )?(?:human|robot)|unusual traffic|just a moment|privacy error|failed to open|problem (?:loading|repeatedly)|took too long").unwrap()).is_match(text)
+}
+
+/// Whether the words may be said at all on the strength of one step: it was no question, and nothing asks them anything.
+pub fn may(request: &str, words: &str) -> bool {
+    !words.trim().is_empty() && !words.trim_end().ends_with('?') && !crate::prompts::wants_answer(request)
+}
+
+/// An app, file, folder or page was opened. `seen` is what Windows reports of it now.
+pub fn opened(request: &str, path: &str, seen: &str) -> bool {
+    let rows = seen.lines().filter(|l| l.trim_start().starts_with('e')).count();
+    if ["http://", "https://", "www."].iter().any(|p| path.to_lowercase().starts_with(p)) {
+        let title = seen.lines().find(|l| l.starts_with("# window ")).unwrap_or("");
+        return rows >= 12 && !more_to_do(request) && !bad_page(title) && !(seen.len() < 4000 && bad_page(seen));
+    }
+    // Settings is where a change is made, seldom what was asked for.
+    !path.starts_with("ms-settings:") && rows >= 1 && !more_to_do(request)
+}
+
+/// Steps ran in a window. Only what can be read back counts: everything typed or put in a field is on the screen.
+pub fn done_steps(steps: &[Value], said: &str, seen: &str) -> bool {
+    if said.contains("NOT DONE YET") { return false; }
+    // A line break is shown as ⏎ inside a value, and a typed tab may have moved on to the next field.
+    let flat = |t: &str| t.to_lowercase().split(|c: char| c.is_whitespace() || c == '⏎').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    let shown = flat(seen);
+    let put: Vec<String> = steps.iter().filter_map(|s| s["type"].as_str().or_else(|| s["value"].as_str())).flat_map(|t| t.split(['\n', '\t'])).map(flat).filter(|t| !t.is_empty()).collect();
+    !put.is_empty() && put.iter().all(|t| shown.contains(t.as_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_page_that_is_all_they_asked_for_ends_the_job_and_one_with_work_on_it_does_not() {
+        let page = format!("# window \"Sydney Opera House - Maps\" (Edge)\n{}", (1..40).map(|i| format!("e{i} Button \"b{i}\"\n")).collect::<String>());
+        assert!(may("take me to the opera house", "Here’s the way."));
+        assert!(opened("take me to the opera house", "https://maps.example/x", &page));
+        assert!(!opened("find the cheapest flight and book it", "https://a.example", &page));
+        assert!(!opened("take me to the opera house", "https://a.example", &page.replace("Sydney Opera House - Maps", "404 Not Found")));
+        assert!(!may("what is on at the opera house", "Here.") && !may("open maps", "Which one?"));
+    }
+
+    #[test]
+    fn typing_is_proved_by_what_the_window_holds() {
+        let steps = [json!({"key": "ctrl+n"}), json!({"type": "apples\nbananas"})];
+        assert!(done_steps(&steps, "did: typed", "e1 Document \"Text editor\" = \"apples⏎bananas\""));
+        assert!(!done_steps(&steps, "did: typed", "e1 Document \"Text editor\" = \"apples\""));
+        assert!(!done_steps(&[json!({"click": "e1"})], "did: clicked", "anything"));
+        assert!(!done_steps(&steps, "NOT DONE YET: 1 of 2", "apples bananas"));
+    }
+}
