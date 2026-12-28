@@ -532,7 +532,14 @@ impl App {
             p.text("Flick", text_font(), 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(18.0 * s, 0.0, 54.0 * s, 36.0 * s), theme.text.alpha(if front { 0.9 } else { 0.55 }), Align::Left);
             // A small menu-bar vocabulary makes the Windows window read like
             // the Mac app while retaining Windows' normal taskbar frame.
-            for (label, offset) in [("File", 82.0), ("Edit", 124.0), ("View", 168.0), ("Window", 214.0), ("Help", 282.0)] {
+            let menu_labels: &[(&str, f32)] = if fw / s < 500.0 {
+                &[("File", 82.0), ("Edit", 124.0), ("View", 168.0)]
+            } else if fw / s < 560.0 {
+                &[("File", 82.0), ("Edit", 124.0), ("View", 168.0), ("Window", 214.0)]
+            } else {
+                &[("File", 82.0), ("Edit", 124.0), ("View", 168.0), ("Window", 214.0), ("Help", 282.0)]
+            };
+            for &(label, offset) in menu_labels {
                 p.text(label, text_font(), 12.0, DWRITE_FONT_WEIGHT_NORMAL, rect(offset * s, 0.0, 58.0 * s, 36.0 * s), theme.text.alpha(if front { 0.72 } else { 0.45 }), Align::Left);
             }
             let mut x = fw - (3.0 * KEY + 8.0) * s;
