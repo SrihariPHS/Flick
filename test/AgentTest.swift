@@ -162,6 +162,8 @@ import SwiftUI
   precondition(Quick.navigationEvents("cmd+return")==nil)
   precondition(Quick.gesture("find on this page") == .gesture("Find on page","key:cmd+f"))
   precondition(!Quick.gestureFits(Quick.gesture("reset zoom")!,"com.apple.mail"))
+  precondition(Quick.gesture("please close this tab") == .gesture("Closed the tab","key:cmd+w") && Quick.gesture("close the tab about cats")==nil && Quick.gesture("close all tabs")==nil)
+  precondition(Quick.gestureFits(Quick.gesture("close tab")!,"com.google.Chrome") && !Quick.gestureFits(Quick.gesture("close tab")!,"com.apple.finder"))
   let startClock=ProcessInfo.processInfo.systemUptime
   for _ in 0..<1000 {precondition(Quick.navigationEvents("ctrl+tab") != nil)}
   print("Native event pair preparation mean ms:",(ProcessInfo.processInfo.systemUptime-startClock))
