@@ -90,11 +90,12 @@ def ask(job,rules,shape,words,model='',tools='WebSearch,WebFetch',limit=LIMIT,en
             schema=os.path.join(folder,'schema.json');result_path=os.path.join(folder,'result.json')
             with open(schema,'w') as f:json.dump(shape,f)
             cmd=['codex','exec','--output-last-message',result_path,'--ignore-user-config','--ephemeral','--skip-git-repo-check','--sandbox','read-only','--output-schema',schema,
-                 '-c','model='+json.dumps(model or CODEX_MODEL),'-c','service_tier='+json.dumps(SERVICE_TIER or 'priority'),'-c','model_reasoning_effort="low"','-c','web_search='+json.dumps('live' if tools else 'disabled'),'--json','-']
+                 '--model',model or CODEX_MODEL,'--service-tier',SERVICE_TIER or 'priority','--effort','low','--web-search','live' if tools else 'disabled','--json','-']
             try:
                 proc=subprocess.run(cmd,input=person.outgoing(rules+'\n'+words),text=True,capture_output=True,cwd=folder,timeout=limit,check=True)
                 with open(result_path) as f:value=json.load(f)
-            except (OSError,subprocess.SubprocessError,ValueError) as e:raise Refused('That did not work: '+str(e)[:160])
+            except (OSError,subprocess.SubprocessError,ValueError) as e:
+                detail=getattr(e,'stderr','') or str(e);raise Refused('That did not work: '+detail[-500:])
         if not isinstance(value,dict):raise Refused('That did not work: no answer')
         urls=sorted(set(re.findall(r'https?://[^\s"\\]+',proc.stdout if 'proc' in locals() else '')))
         return value,'\n'.join('RESULT '+u+'\n' for u in urls)
