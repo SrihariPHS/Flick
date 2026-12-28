@@ -288,7 +288,10 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         Stage::Switch(_) => {}
         Stage::Ready => {
             main(hits, Act::SetupDone, "Open Flick and try it", 302.0 + dy);
-            center("You can use the examples after this.", 372.0 + dy, 22.0, 13.5, med, muted);
+            let area = r(82.0, 374.0 + dy, 336.0, 42.0);
+            p.fill_round(area, 21.0 * s, ink.alpha(0.055));
+            hot(hits, Act::Try(0), area, 21.0, TRY[0]);
+            p.text("Try an example", text_font(), 13.5, bold, area, ink, Align::Center);
         }
     }
     if ready {

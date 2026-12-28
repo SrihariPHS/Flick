@@ -403,7 +403,7 @@ Check ($s.visible -and -not $s.typing -and $s.title -match 'Working') 'closing t
 Mark
 $ellipsis = Hit 'pill' 'Add' 3
 if ($ellipsis) { [In]::Drift($ellipsis.x,$ellipsis.y,6,3) }
-Check ($ellipsis) 'the ellipsis opens the task menu'
+Check ($null -ne $ellipsis) 'the ellipsis opens the task menu'
 Shot '08e-task-menu'
 [In]::Chord([uint16[]]@(0x50))
 [In]::Chord([uint16[]]@(0x0D))
