@@ -43,7 +43,7 @@ def line():
     return 'They taught you to do these when asked (taught.use): '+'; '.join(names[-30:])+'.' if names else ''
 
 # “Every Friday” and “at 8 tonight”. Flick has no clock of its own, and must not say that it has.
-LATER=re.compile(r"(?i)\bremind me\b|\bin (?:\d+|an?|half an?|a few|two|five|ten) (?:min(?:ute)?s?|hours?|days?)\b|\b(?:every|each) (?:day|week|month|morning|evening|night|weekday|weekend|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b|\b(?:daily|weekly|monthly)\b|\bwhen(?:ever)? (?:a|an|any) new\b|\bon a schedule\b")
+LATER=re.compile(r"(?i)\bremind me\b|\bin (?:\d+|an?|half an?|a few|two|five|ten) (?:min(?:ute)?s?|hours?|days?)\b|\b(?:every|each) (?:\d+\s+)?(?:day|days|week|weeks|month|months|hour|hours|morning|afternoon|evening|night|weekday|weekdays|weekend|weekends|(?:mon|tues|wednes|thurs|fri|satur|sun)day)s?\b|\b(?:daily|weekly|monthly|hourly)\b|\bwhen(?:ever)? (?:a|an|any) new\b|\bon a schedule\b")
 def later(words):
     if 'later.add' in kit.TOOLS:return 'For a reminder, or something to do at a set time or again and again, use later.add, once for each. Flick then starts it by itself while it is open and the Mac is awake.' if LATER.search(words or '') else ''
     return ('Flick does nothing by itself at a later time. Never say it will. For a reminder or something at a set time, put it in their Reminders or Calendar app if they want that. '

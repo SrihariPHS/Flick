@@ -50,4 +50,16 @@ class Web(unittest.TestCase):
     def test_a_sold_out_day_is_theirs_to_decide(self):
         self.assertTrue(live.TAKEN.search('Saturday is sold out. Friday or Sunday?'));self.assertFalse(live.TAKEN.search('Shall I carry on?'))
 
+    def test_only_fetched_or_search_result_urls_are_cards(self):
+        found=dict(options=[option(url='https://evil.example/buy')])
+        self.assertEqual(web.checked(found,'PAGE https://good.example/page\nThe page mentions https://evil.example/buy'),[])
+        self.assertEqual(web.checked(found,'The page text mentions https://evil.example/buy'),[])
+        self.assertEqual(web.checked(found,'RESULT https://evil.example/buy\nSearch result snippet'),[dict(name='Aloft, sunrise',price='',note='An hour',url='https://evil.example/buy')])
+
+    def test_card_price_is_from_that_card_page(self):
+        found=dict(options=[option(price='$319 each'),option(name='Other',url='https://other.example/buy',price='$319')])
+        pages='PAGE https://www.aloft.example/book\nAdults $319.\nPAGE https://other.example/buy\nAdults $99.'
+        cards=web.checked(found,pages)
+        self.assertEqual([x['price'] for x in cards],['$319 each',''])
+
 if __name__=='__main__':unittest.main()

@@ -4,6 +4,7 @@ this reads what was meant. A job is carried out as an ordinary request, so anyth
 import re, time
 from datetime import datetime, timedelta
 import kit
+import person
 from kit import tool, Done, Refused
 
 DAYS=['mon','tue','wed','thu','fri','sat','sun']
@@ -12,8 +13,8 @@ def rule(every):
     """How often, as the app keeps it: dict(days=[0..6]), dict(seconds=n), dict(monthly=True), or {} for once."""
     said=' '.join(str(every or '').lower().split())
     if said in ('','once','no','none','never'):return {}
-    if re.fullmatch(r'(?:every ?)?(?:day|daily)',said):return dict(days=list(range(7)))
-    if re.fullmatch(r'(?:every )?(?:month|monthly)',said):return dict(monthly=True)
+    if re.fullmatch(r'(?:every ?)?(?:day|daily|week|weekly|morning|afternoon|evening|night)',said):return dict(days=list(range(7)))
+    if re.fullmatch(r'(?:every )?(?:month|months|monthly)',said):return dict(monthly=True)
     m=re.fullmatch(r'(?:every )?(\d+)? ?(m|mins?|minutes?|h|hrs?|hours?)',said)
     if m:
         n=int(m[1] or 1)*(3600 if m[2][0]=='h' else 60)
@@ -61,7 +62,9 @@ def add(job,say,at,do='',every=''):
     if job.private:raise Refused('Private mode is on, so nothing is saved.')
     if (job.words or '').startswith(FIRED):raise Refused('This job was started by the clock and is planned already. Just do it.')
     now=datetime.now();how=rule(every);when=first(at,how,now);say=' '.join(say.split())[:120]
-    got=job.app('later',op='add',say=say,job=' '.join(do.split())[:1500],words=' '.join((job.words or '').split())[:600],at=when.timestamp(),**how)
+    words=person.mask(' '.join((job.words or '').split())[:600])
+    action=person.mask(' '.join(do.split())[:1500])
+    got=job.app('later',op='add',say=say,job=action,words=words,at=when.timestamp(),**how)
     if not got.get('ok'):raise Refused(got.get('said') or 'Flick couldn’t set that up.')
     return Done(('I’ll do it ' if do.strip() else 'I’ll remind you ')+spoken(when,how,now)+f': {say}.')
 @tool('later.list','what is planned for later: reminders and jobs that start by themselves')
