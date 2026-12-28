@@ -34,6 +34,9 @@ use crate::util::{self, pcw, wide};
 /// UI Automation trees can be much larger than a browser page. Keep enough of a
 /// read for long lists while retaining a finite bound for a broken provider.
 const VIEW_LIMIT: usize = 900;
+/// What a read sends the model unprompted. All of a long page would cost seconds on every turn after it.
+const SHOWN_LIMIT: usize = 450;
+fn read_limit(find: &str) -> usize { if find.is_empty() { SHOWN_LIMIT } else { VIEW_LIMIT } }
 
 /// The last window the person was using before Flick came forward.
 pub static FRONT: AtomicIsize = AtomicIsize::new(0);
@@ -397,17 +400,6 @@ pub fn type_text(text: &str) -> Result<(), String> {
         steady();
         let from = selection(to);
         let text = text.replace("\r\n", "\n");
-        // Ctrl+A in the new Notepad selects the visible text but can leave the
-        // document's terminal line break outside the selection. Posting Return
-        // messages after that selection therefore leaves an extra blank line.
-        // When the whole document is selected, replace it as one exact value.
-        if rich && from.is_some_and(|(a, b)| a == 0 && unsafe { SendMessageW(to, WM_GETTEXTLENGTH, Some(WPARAM(0)), Some(LPARAM(0))).0 as u32 } <= b) {
-            let exact = wide(&text.replace('\n', "\r\n"));
-            unsafe { SendMessageW(to, WM_SETTEXT, Some(WPARAM(0)), Some(LPARAM(exact.as_ptr() as isize))); }
-            let end = text.encode_utf16().count() as u32;
-            *TYPED.lock().unwrap_or_else(|e| e.into_inner()) = Some((to.0 as isize, end, Instant::now()));
-            return Ok(());
-        }
         for (i, u) in text.encode_utf16().enumerate() {
             if u == b'\n' as u16 && rich {
                 // The new Notepad takes no line break as a character, only as the key.
@@ -648,13 +640,13 @@ pub struct View {
 
 /// A web page goes on filling after its window is up or a button on it is pressed. Two reads alike say it has finished,
 /// which costs a moment here and would cost a whole turn of the model's to find out by looking again.
-fn loaded(uia: &Uia, w: &Window, mut v: View) -> View {
+fn loaded(uia: &Uia, w: &Window, mut v: View, limit: usize) -> View {
     let exe = w.exe.to_lowercase();
     if !["msedge", "chrome", "firefox", "brave", "opera", "vivaldi"].iter().any(|b| exe.contains(b)) { return v; }
     let end = Instant::now() + Duration::from_millis(2600);
     while Instant::now() < end {
         std::thread::sleep(Duration::from_millis(150));
-        let Ok(next) = uia.view(w, "", VIEW_LIMIT) else { break };
+        let Ok(next) = uia.view(w, "", limit) else { break };
         let same = next.text == v.text;
         v = next;
         if same && v.nodes.len() >= 12 { break; }
@@ -1045,7 +1037,7 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
         "apps" => Ok(ok(apps_text())),
         "state" => {
             let w = find(app).ok_or_else(|| format!("No open window matches “{app}”. Use apps to list them, or open to start the app."))?;
-            let limit = if j.args["all"].as_bool() == Some(true) { 900 } else { 450 };
+            let limit = if j.args["all"].as_bool() == Some(true) { VIEW_LIMIT } else { read_limit(find_) };
             let v = uia.view(&w, find_, limit).map_err(|e| format!("Couldn't read {}: {e}", w.app))?;
             let text = v.text.clone();
             views.insert(w.hwnd.0 as isize, v);
@@ -1055,8 +1047,8 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
         "open" => {
             let w = open(app, j.args["path"].as_str().unwrap_or(""))?;
             std::thread::sleep(Duration::from_millis(250));
-            let mut v = uia.view(&w, find_, VIEW_LIMIT).map_err(|e| format!("Opened {}, but couldn't read it: {e}", w.app))?;
-            if find_.is_empty() { v = loaded(uia, &w, v); }
+            let mut v = uia.view(&w, find_, read_limit(find_)).map_err(|e| format!("Opened {}, but couldn't read it: {e}", w.app))?;
+            if find_.is_empty() { v = loaded(uia, &w, v, SHOWN_LIMIT); }
             let text = v.text.clone();
             views.insert(w.hwnd.0 as isize, v);
             Ok(ok(text))
@@ -1317,7 +1309,9 @@ fn as_switch(v: &Value) -> Option<bool> {
 }
 
 fn value_took(expected: &str, got: &str) -> bool {
-    got.trim() == expected.trim()
+    // A box hands its line breaks back as Windows writes them.
+    let lines = |t: &str| t.replace("\r\n", "\n").replace('\r', "\n").trim().to_string();
+    lines(got) == lines(expected)
 }
 
 /// The older Windows control behind an element, when it is of this kind. Those are asked and told directly: through
@@ -1402,7 +1396,8 @@ unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value, checked: &mu
         return Some(said(&tell(h, POSITION, 0, 0)?.to_string()));
     }
     if matches!(n.role, "Slider" | "Spinner") {
-        if let Some(p) = pattern::<IUIAutomationRangeValuePattern>(&n.el, UIA_RangeValuePatternId) {
+        // A web number box with no limits reports a range from 0 to 0. It is a box to put text in, not a slider.
+        if let Some(p) = pattern::<IUIAutomationRangeValuePattern>(&n.el, UIA_RangeValuePatternId).filter(|p| p.CurrentMaximum().unwrap_or(f64::MAX) > p.CurrentMinimum().unwrap_or(f64::MIN)) {
             let Ok(want) = as_text(value).trim().trim_end_matches('%').trim().parse::<f64>() else { return Some(Err(format!("{} \"{}\" takes a number", n.role, n.name))) };
             let (lo, hi) = (p.CurrentMinimum().unwrap_or(f64::MIN), p.CurrentMaximum().unwrap_or(f64::MAX));
             if want < lo || want > hi { return Some(Err(format!("\"{}\" goes from {lo} to {hi}", n.name))); }
@@ -1919,7 +1914,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     let target = find(&format!("{}", w.pid)).unwrap_or(w.clone());
     let mut whole = String::new();
     // After a press, what it led to may still be on its way.
-    match uia.view(&target, "", VIEW_LIMIT).map(|v| if pressed { loaded(uia, &target, v) } else { v }) {
+    match uia.view(&target, "", VIEW_LIMIT).map(|v| if pressed { loaded(uia, &target, v, VIEW_LIMIT) } else { v }) {
         Ok(v) => {
             whole = v.text.clone();
             let (diff, gone, moved) = crate::outcome::changes(&before, &v.text);
@@ -2345,6 +2340,7 @@ mod tests {
     fn a_set_is_only_confirmed_by_the_value_read_back() {
         assert!(value_took("2027-03-14", " 2027-03-14 "));
         assert!(!value_took("7", "0"));
+        assert!(value_took("one\ntwo", "one\r\ntwo\r"));
         assert!(!value_took("Brazil", "Australia"));
     }
 }
