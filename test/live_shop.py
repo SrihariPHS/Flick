@@ -41,13 +41,13 @@ def hands(work):
     for name in ('cu','Foreground','cu3'):
         if not REMOTE:shutil.copy(ENGINE+name,work/name);continue
         if name=='cu3':body=f'import os\nn=int(os.environ["CU_FD"]);os.dup2(n,0);os.dup2(n,1)\nos.execvp({REMOTE[0]!r},{[*REMOTE,shlex.join(["python3","-c",RELAY,ENGINE+name])]!r})\n'
-        else:body=f'import os,shlex,sys\nos.execvp({REMOTE[0]!r},{REMOTE!r}+[shlex.join([{ENGINE+name!r},*sys.argv[1:]])])\n'
+        else:body=f'import os,shlex,sys\nif sys.argv[1:]!=["mcp"]:os.dup2(os.open(os.devnull,os.O_RDONLY),0) # or it would swallow what is meant for Flick\nos.execvp({REMOTE[0]!r},{REMOTE!r}+[shlex.join([{ENGINE+name!r},*sys.argv[1:]])])\n'
         (work/name).write_text('#!'+sys.executable+'\n'+body);(work/name).chmod(0o700)
 
 def run(name,job):
     shop('reset');began=time.time();prompts=[];tools=[]
     with tempfile.TemporaryDirectory() as folder:
-        work=Path(folder);[shutil.copy(p,work/p.name) for p in ROOT.glob('*.py')];hands(work)
+        work=Path(folder);[shutil.copy(p,work/p.name) for p in ROOT.glob('*.py')];(work/'ThirdParty').symlink_to(ROOT/'ThirdParty');hands(work)
         (work/'data').mkdir();(work/'data'/'details').write_text(json.dumps(DETAILS))
         env=dict(os.environ,TMPDIR=folder,FLICK_DATA=str(work/'data'),FLICK_PLAIN='1',FLICK_CLAUDE=os.environ.get('FLICK_CLAUDE','sonnet'),PATH=folder+os.pathsep+os.environ['PATH'])
         p=subprocess.Popen([sys.executable,str(work/'bridge.py')],cwd=folder,env=env,start_new_session=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
