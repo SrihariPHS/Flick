@@ -208,7 +208,7 @@ Check (LogHas 'task finished: verified' 30) 'Notepad task is verified from what 
 Shot '05-done-dark'
 Check ([In]::Front() -ne 'Flick pill') 'the pill leaves the keyboard with your app'
 Start-Sleep -Seconds 6
-Check ((Pill).visible -and (Pill).words -ne '') 'the result stays until you dismiss it'
+Check (-not (Pill).visible) 'a finished job leaves nothing on the screen'
 Check ($null -ne (Get-Process notepad -ErrorAction SilentlyContinue)) 'Notepad really opened'
 # What really landed in the document, not what anyone says did.
 $want = 'Hello from Flick: "100% (caf' + [char]0xE9 + ')" ' + [char]0x2713 + ' ' + [char]::ConvertFromUtf32(0x1F600)
