@@ -215,7 +215,7 @@ impl App {
                 // becoming an app window, rather than a second full-screen
                 // welcome page. Keep the normal app frame and taskbar entry,
                 // but give the compact composer the room it actually needs.
-                let (w, hh) = (((620.0 * s) as i32).min(wa.right - wa.left - 40), ((300.0 * s) as i32).min(wa.bottom - wa.top - 40));
+                let (w, hh) = (((620.0 * s) as i32).min(wa.right - wa.left - 40), ((220.0 * s) as i32).min(wa.bottom - wa.top - 40));
                 let _ = SetWindowPos(h, None, (wa.left + wa.right - w) / 2, (wa.top + wa.bottom - hh) / 2, w, hh, SWP_NOZORDER | SWP_NOACTIVATE);
             }
             if reopening {
@@ -342,7 +342,8 @@ impl App {
         let t0 = now();
         let dw = self.gfx.dwrite.clone();
         let measure = Painter { dc: None, dw: &dw, s };
-        let col = (COLUMN * s).min(fw - 2.0 * SIDE * s).max(200.0 * s);
+        let empty_state = self.home.said.is_empty() && !self.st.underway();
+        let col = ((if empty_state { 460.0 } else { COLUMN }) * s).min(fw - 2.0 * SIDE * s).max(200.0 * s);
         let left = ((fw - col) / 2.0).round();
         let reg = DWRITE_FONT_WEIGHT_NORMAL;
         let med = DWRITE_FONT_WEIGHT_MEDIUM;
@@ -363,21 +364,12 @@ impl App {
         let home = &mut self.home;
         let first = home.bar == 0.0;
         home.bar = if first { bar } else { near(home.bar + (bar - home.bar) * toward(0.26), bar, 0.5) };
-        let empty = home.said.is_empty() && !look.st.underway();
+        let empty = empty_state;
         let goal = if empty { 0.0 } else { 1.0 };
         home.drop = if first { goal } else { near(home.drop + (goal - home.drop) * toward(0.15), goal, 0.002) };
 
-        // Before the first request: the burst, a question, the bar, and three things to press.
-        let mut chips: Vec<Vec<(usize, f32)>> = vec![vec![]];
-        let mut used = 0.0;
-        for (i, (_, words)) in EXAMPLES.iter().enumerate() {
-            let cw = measure.measure(words, text_font(), 14.0, med) + 52.0 * s;
-            if used > 0.0 && used + cw > col { chips.push(vec![]); used = 0.0; }
-            chips.last_mut().unwrap().push((i, cw));
-            used += cw + 8.0 * s;
-        }
         let title = if col < 420.0 * s { 25.0 } else { 32.0 };
-        let below = 18.0 * s + chips.len() as f32 * 46.0 * s;
+        let below = 18.0 * s;
         let rest = title * 1.4 * s + 22.0 * s + home.bar + below;
         let room = fh - head - FOOT * s;
         let sun = ((room - rest - 26.0 * s) / 2.0).min(124.0 * s);
@@ -396,7 +388,6 @@ impl App {
             (mid + (foot - mid) * home.drop).round()
         };
         let dock = rect(left, dock_y, col, home.bar);
-        let gone = 1.0 - (home.drop * 3.0).min(1.0);
 
         // The talk.
         let view = rect(0.0, head, fw, (foot - 14.0 * s - head).max(1.0));
@@ -513,30 +504,8 @@ impl App {
                 p.fill_down(rect(0.0, view.bottom - 20.0 * s, fw, 20.0 * s), at(view.bottom).alpha(0.0), at(view.bottom));
             }
 
-            if gone > 0.0 && home.said.is_empty() || empty {
-                let come = |n: f64| gone * if still { 1.0 } else { ease(opened + 0.16 + 0.06 * n, 0.55) };
-                // The Mac version opens directly into its compact pill. Keep
-                // the shortcut chips, but do not introduce a separate hero
-                // canvas or an unrelated illustration here.
-                let mut y = dock.bottom + 18.0 * s;
-                for line in &chips {
-                    let wide: f32 = line.iter().map(|c| c.1).sum::<f32>() + (line.len() - 1) as f32 * 8.0 * s;
-                    let mut x = left + (col - wide) / 2.0;
-                    for &(i, cw) in line {
-                        let k = come(1.0 + i as f64);
-                        let act = Act::Example(i as u8);
-                        let (over, down) = (hover == Some(act), pressed == Some(act));
-                        let r = rect(x, y + (1.0 - k) * 14.0 * s, cw, 38.0 * s);
-                        p.fill_round(r, 19.0 * s, if hc { theme.field } else { theme.text.alpha(k * if down { 0.22 } else if over { 0.15 } else { 0.08 }) });
-                        if focus == Some(act) || hc { p.stroke_round(r, 19.0 * s, theme.signal, if focus == Some(act) { 2.0 } else { 1.0 } * s); }
-                        p.glyph(EXAMPLES[i].0, 14.0, rect(r.left + 12.0 * s, r.top, 22.0 * s, 38.0 * s), theme.signal.alpha(k));
-                        p.text(EXAMPLES[i].1, text_font(), 14.0, med, rect(r.left + 38.0 * s, r.top, cw - 46.0 * s, 38.0 * s), theme.text.alpha(k), Align::Left);
-                        if empty { hits.push(Hit { act, r, name: EXAMPLES[i].1.into(), tip: String::new(), enabled: true }); }
-                        x += cw + 8.0 * s;
-                    }
-                    y += 46.0 * s;
-                }
-            }
+            // Empty Flick is intentionally just the pill. The Mac build has
+            // no large welcome artwork or shortcut grid in this state.
 
             // The bar.
             let card = if hc { theme.solid_fill } else if theme.dark { Rgba::hex(0x1C2C55, 1.0) } else { Rgba::hex(0xFFFFFF, 1.0) };

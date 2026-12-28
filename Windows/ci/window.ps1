@@ -27,7 +27,7 @@ foreach ($open in $false, $true) {
     $flick.Refresh()
     Check ($flick.MainWindowTitle -eq 'Flick') 'and it is on the taskbar by its name'
 }
-Check (Until { param($s) @($s.home | Where-Object act -like 'Example*').Count -eq 3 }) 'three things to start with'
+Check (Until { param($s) @($s.home | Where-Object act -eq 'Field').Count -eq 1 }) 'the Mac-style pill is ready to type into'
 Shot '60-window-light'
 
 # Opened a second time, it is the same one that comes.
