@@ -336,6 +336,8 @@ pub struct Session<W: Write> {
     heard: Instant,
     /// Only the silent fake server uses a shorter deadline. Live tests use the real one.
     patience: Duration,
+    /// The choices last shown, with their addresses, for the turn that picks one.
+    options: String,
     /// When it was asked how long a spent allowance lasts.
     limits_asked: Option<Instant>,
     pub kit: Starter,
@@ -394,7 +396,7 @@ impl<W: Write> Session<W> {
     pub fn new(out: W, emit: Box<dyn Fn(Event) + Send>, tools: Box<dyn Tools>, me: Sender<Input>, model: String, fast: bool, effort: usize) -> Self {
         Session { out, emit, tools, me, next_id: 10, waiting: HashMap::new(), model, fast, effort, job: None, ready: false, hearing: false,
             hearing_since: None, access_serial: 0, minimal: false, usual: None, spare: None, spare_judge: None, theirs: vec![], heard: Instant::now(), limits_asked: None,
-            patience: Duration::from_secs(60), kit: Arc::new(|tell| kit::shared(tell)), calls: 0, looks: HashMap::new() }
+            patience: Duration::from_secs(60), options: String::new(), kit: Arc::new(|tell| kit::shared(tell)), calls: 0, looks: HashMap::new() }
     }
 
     /// The Claude adapter holds one conversation at a time, so only Codex keeps threads ready.
@@ -794,7 +796,11 @@ impl<W: Write> Session<W> {
             // It said all there is to say, and now it is their turn.
             self.reply(&rpc, result);
             self.halt();
-            (self.emit)(Event::Done { outcome: "answer".into(), reply: done, goal: String::new() });
+            let (outcome, reply) = match kit::choices(&done, &more["options"]) {
+                Some((shown, told)) => { self.options = told; ("ask", shown) }
+                None => ("answer", done),
+            };
+            (self.emit)(Event::Done { outcome: outcome.into(), reply, goal: String::new() });
             return;
         }
         if !text.is_empty() {
@@ -822,7 +828,7 @@ impl<W: Write> Session<W> {
         let kept = kit::kept();
         let mut text = prompts::customs() + "\n";
         for line in [&kept.line, &kept.taught] { if !line.is_empty() && !r.private { text += &format!("{line}\n"); } }
-        text += &prompts::request_prompt(&r.text, &r.focus, r.background, r.voice, &r.history, &r.context);
+        text += &prompts::request_prompt(&r.text, &r.focus, r.background, r.voice, &if self.options.is_empty() { r.history.clone() } else { format!("{}\n{}", r.history, self.options) }, &r.context);
         self.start_turn(text, prompts::turn_schema(), "turn");
     }
 
@@ -1115,7 +1121,7 @@ impl<W: Write> Session<W> {
         if native == "use" {
             let name = args["name"].as_str().unwrap_or("").to_string();
             if job.recovery.inspecting && kit::changes(&name) { return self.tool_text(&rpc, false, "Final check is read-only. Do not repeat an action."); }
-            let q = json!({"do": "use", "name": name, "args": args["args"], "words": job.request.text, "request": job.serial, "private": job.request.private});
+            let q = json!({"do": "use", "name": name, "args": args["args"], "words": job.request.text, "request": job.serial, "private": job.request.private, "model": self.model.strip_prefix("claude-").unwrap_or("")});
             (self.emit)(Event::Status(prompts::action_label(&native, &args).into()));
             return self.call_kit(rpc, native, q);
         }
