@@ -10,6 +10,8 @@ mod fake;
 mod files;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod kit;
+mod later;
+mod made;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod handoff;
 #[cfg(test)]

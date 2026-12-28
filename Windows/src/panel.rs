@@ -21,6 +21,7 @@ pub struct Look<'a> {
     pub hover: Option<Act>,
     pub pressed: Option<Act>,
     pub focus: Option<Act>,
+    pub later: &'a [crate::later::Item],
 }
 
 pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f32, f32) {
@@ -70,8 +71,9 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
     hot(Act::Back, "Close settings", 438., 20., 36., 36., 18., true);
     p.glyph(G_CLOSE, 14., r(438., 20., 36., 36.), ink);
     p.fill_round(r(24., 70., 452., 40.), 20. * s, ink.alpha(0.06));
+    let tab_width = 90.4;
     let index = (page - 1) as f32;
-    let old = if (1..=4).contains(&st.old_page) && st.changed.is_none() {
+    let old = if (1..=5).contains(&st.old_page) && st.changed.is_none() {
         (st.old_page - 1) as f32
     } else {
         index
@@ -79,7 +81,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
     // A single sliding indicator, as in EasyUI Animated Tabs. Stretch in transit.
     let stretch = 7. * (index - old).abs() * (4. * t * (1. - t));
     p.fill_round(
-        r(27. + 111.5 * (old + (index - old) * t) - stretch, 73., 111.5 + 2. * stretch, 34.),
+        r(27. + tab_width * (old + (index - old) * t) - stretch, 73., tab_width + 2. * stretch, 34.),
         17. * s,
         if th.dark {
             ink.alpha(0.13)
@@ -87,10 +89,10 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             white.alpha(0.92)
         },
     );
-    for (i, title) in ["General", "Voice", "Agent", "Memory"].iter().enumerate() {
-        let x = 27. + i as f32 * 111.5;
+    for (i, title) in ["General", "Voice", "Agent", "Memory", "Later"].iter().enumerate() {
+        let x = 27. + i as f32 * tab_width;
         let selected = page == i as u8 + 1;
-        hot(Act::Page(i as u8 + 1), title, x, 73., 111.5, 34., 17., true);
+        hot(Act::Page(i as u8 + 1), title, x, 73., tab_width, 34., 17., true);
         label(
             title,
             x,
@@ -102,6 +104,22 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             if selected { ink } else { muted },
             center,
         );
+    }
+    if page == 5 {
+        label("Reminders and jobs planned for later", 31., 117. + dy, 440., 20., 12.5, med, muted, left);
+        if l.later.is_empty() {
+            label("Nothing is planned.", 20., 239., 460., 31., 18., bold, ink, center);
+            label("Say “remind me in 20 minutes” to add one.", 20., 273., 460., 25., 14., med, muted, center);
+        }
+        for (row, item) in l.later.iter().take(6).enumerate() {
+            let y = 145. + row as f32 * 47. + dy;
+            hot(Act::ViewNote(10_000 + row), "Planned item", 19., y, 408., 44., 13., true);
+            label(&item.say, 31., y + 5., 390., 18., 13., med, ink, left);
+            label(if item.job.is_empty() { "Reminder" } else { "Job" }, 31., y + 23., 390., 16., 11., med, muted, left);
+            hot(Act::ForgetLater(row), "Remove planned item", 431., y + 3., 38., 38., 19., true);
+            p.glyph('\u{E74D}', 14., r(431., y + 3., 38., 38.), muted);
+        }
+        return (500. * s, 474. * s);
     }
     if page == 4 {
         label(

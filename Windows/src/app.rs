@@ -59,6 +59,7 @@ const T_DEMO: usize = 17;
 const T_NOOK: usize = 18;
 /// Looks at which window is in front, and moves the talk while something in it moves.
 const T_GEAR: usize = 21;
+const T_LATER: usize = 23;
 
 pub enum AppEvent {
     Agent(u64,Event),
@@ -80,6 +81,8 @@ pub enum AppEvent {
     Shown(u64, Vec<serde_json::Value>),
     /// Undo has run, for the Flick with this number: whether it worked, and what to say.
     Undone(u64, bool, String),
+    /// A made app was requested by the Python ability thread and must be opened on the UI thread.
+    Made(serde_json::Value, Sender<serde_json::Value>),
 }
 
 static OUTBOX: OnceLock<Mutex<Option<Sender<AppEvent>>>> = OnceLock::new();
@@ -205,6 +208,7 @@ pub struct App {
     /// The request on its way is one that was paused.
     resuming: bool,
     home: home::Home,
+    later_ask: Option<crate::later::Due>,
 }
 
 fn hinstance() -> HINSTANCE {
@@ -327,6 +331,7 @@ pub fn run() -> i32 {
             lesson: None,
             shown: vec![],
             home,
+            later_ask: None,
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
         with(|a| a.start());
@@ -385,6 +390,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED | WM_SYSCOLORCHANGE | WM_POWERBROADCAST => {
             with(|a| {
+                if msg == WM_POWERBROADCAST { crate::later::tick(now() as i64); }
                 a.theme = Theme::current();
                 a.refresh();
                 a.show_marks();
@@ -432,6 +438,9 @@ fn whole(text: &str) -> String {
 
 impl App {
     fn start(&mut self) {
+        crate::later::start();
+        crate::later::tick(now() as i64);
+        unsafe { SetTimer(Some(self.host), T_LATER, 5_000, None); }
         unsafe {
             self.hotkeys.0 = RegisterHotKey(Some(self.host), HK_TYPE, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_RIGHT.0 as u32).is_ok()
 ;
@@ -974,6 +983,13 @@ impl App {
     }
 
     fn dispatch(&mut self, text: String, voice: bool) {
+        if let Some(due) = self.later_ask.take() {
+            let answer = crate::text::normalized(&text);
+            if ["yes", "do it", "now", "go ahead", "sure"].iter().any(|x| answer == *x) {
+                let fired = format!("{}{} . Do this now, once, and plan nothing: {}", crate::later::FIRED, if due.item.words.is_empty() { String::new() } else { format!(" ({})", due.item.words) }, due.item.job);
+                return self.dispatch(fired, voice);
+            }
+        }
         if self.st.learning && !self.st.busy {
             let word = crate::text::normalized(&text);
             if ["stop", "cancel", "never mind", "nevermind", "stop watching", "forget it", "cancel that"].contains(&word.as_str()) {
@@ -1664,6 +1680,7 @@ impl App {
                 }
                 AppEvent::Voice(session, e) => self.voice_event(session, e),
                 AppEvent::Nook(e) => self.nook_event(e),
+                AppEvent::Made(q, answer) => { let _ = answer.send(crate::made::host(&q)); }
             }
         }
         self.drain_held();
@@ -1705,6 +1722,7 @@ impl App {
                     if self.handing.is_some_and(|(until, _)| now() > until) { self.done_waiting(false); }
                 }
                 T_CLOCK => self.refresh(),
+                T_LATER => self.run_later(),
                 T_LEVEL => {
                     if let Some(v) = &self.voice {
                         let l = v.level();
@@ -1792,6 +1810,36 @@ impl App {
                 _ => {}
             }
         }
+    }
+
+    fn run_later(&mut self) {
+        crate::later::tick(now() as i64);
+        let free = !self.st.busy && !self.st.call && self.st.access.is_none() && self.st.card.is_none() && self.st.draft.is_empty() && !self.writing();
+        let Some(due) = crate::later::take_ready(free) else { return; };
+        if due.item.job.is_empty() {
+            self.st.question = "Reminder".into();
+            let mut words = due.item.say.trim_end_matches('.').to_string();
+            if let Some(first) = words.get(..1).and_then(|s| s.chars().next()) {
+                let upper = first.to_uppercase().collect::<String>();
+                words.replace_range(..first.len_utf8(), &upper);
+            }
+            self.st.answer = words;
+            if due.late { self.st.answer.push_str(". It was missed while Flick was asleep or closed."); } else { self.st.answer.push('.'); }
+            self.st.outcome = "answer".into();
+        } else if due.late {
+            self.later_ask = Some(due);
+            self.st.question = "Planned job".into();
+            self.st.answer = format!("I missed the planned job “{}”. Shall I do it now?", self.later_ask.as_ref().map(|d| d.item.job.as_str()).unwrap_or(""));
+            self.st.outcome = "ask".into();
+        } else {
+            let fired = format!("{}{} . Do this now, once, and plan nothing: {}", crate::later::FIRED, if due.item.words.is_empty() { String::new() } else { format!(" ({})", due.item.words) }, due.item.job);
+            self.dispatch(fired, false);
+            return;
+        }
+        self.st.failed = false;
+        self.st.unread = true;
+        self.present_pill();
+        self.refresh();
     }
 
     /// Notices a task or call beginning. Progress inside one never brings a hidden pill back,
@@ -2307,8 +2355,9 @@ impl App {
             else if crate::speaker::profile().exists() { (908,"Forget") }
             else if crate::speaker::installed() { (907,"Learn voice") } else { (909,"Get pack") };
         let shortcut=format!("{}    ·    {}",if !self.hotkeys.0 {"Click the pill to type"} else if self.fallback {"Ctrl+Alt+F to type"} else {"Ctrl+Alt+→ to type"},if self.hotkeys.1 {"Ctrl+Alt+. to talk"} else {"Start calls from the pill"});
+        let later_items = crate::later::items();
         let look = panel::Look { st: &self.st, settings:&self.settings, training:self.training, voice_action,voice_title,shortcut:&shortcut, th: &self.theme,
-            hover: self.prefs.hover, pressed: self.prefs.pressed, focus: self.prefs.focused() };
+            hover: self.prefs.hover, pressed: self.prefs.pressed, focus: self.prefs.focused(), later: &later_items };
         let measure = Painter { dc: None, dw: &dw, s };
         let stage = self.stage();
         let words = if self.st.setup { crate::setup::words(&stage) } else { ("Flick settings".into(), String::new()) };
@@ -2884,6 +2933,12 @@ impl App {
                     if i<self.settings.memories.len(){self.settings.memories.remove(i);}else{self.settings.routines.remove(i-self.settings.memories.len());}
                     self.st.library_page=self.st.library_page.min(entries.len().saturating_sub(2)/5);
                     self.settings.save();
+                    self.st.hint.clear();
+                }
+            }
+            Act::ForgetLater(i) => {
+                if let Some(item) = crate::later::items().get(i) {
+                    let _ = crate::later::remove_id(item.id);
                     self.st.hint.clear();
                 }
             }
