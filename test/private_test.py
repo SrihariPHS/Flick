@@ -114,6 +114,14 @@ class Told(Uses):
     def test_history_and_later_words_are_masked(self):
         self.run_([dict(do=[('say','','Noted.')])]*4,words='is +61 412 345 678 a good number for a shop sign',details={'phone':'0412345678'})
         self.assertIn('{me.phone}',self.told);self.assertNotIn('412 345',self.told)
+
+    def test_scheduled_request_is_masked_before_it_is_saved(self):
+        import later
+        got=[];person.keep({'phone':'0412 345 678'})
+        job=kit.Job(words='every morning remind me to call 0412 345 678',app=lambda q:(got.append(q),dict(ok=True))[1])
+        at=(__import__('datetime').datetime.now()+__import__('datetime').timedelta(hours=1)).strftime('%Y-%m-%d %H:%M')
+        self.assertTrue(kit.call('later.add',dict(say='call',at=at,do='call 0412 345 678',every='every morning'),job).ok)
+        self.assertNotIn('0412',str(got));self.assertIn('{me.phone}',str(got))
 for name in [n for n in dir(Uses) if n.startswith('test_')]:setattr(Told,name,None)
 del Uses,Home
 if __name__=='__main__':unittest.main()

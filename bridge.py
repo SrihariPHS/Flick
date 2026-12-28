@@ -380,7 +380,7 @@ def run():
     crew=kit.Crew(lambda message:inbox.put(('kit',message)),lambda:bool(request.get('private')),ask_app)
     def said_to_tools():
         """Their words, for a tool that has to know whether they asked for what it does."""
-        return (request.get('utterance') or request['text'])+(' They just showed you.' if request.get('shown') else '')
+        return person.mask(request.get('utterance') or request['text'])+(' They just showed you.' if request.get('shown') else '')
     request={};using=None;recent=dict(calls=[],how=[])
     def standing():
         """What every request may need to know, in a few words."""
@@ -417,6 +417,9 @@ def run():
         settings['claude']=os.environ['FLICK_CLAUDE']
         if 'web' in sys.modules:sys.modules['web'].CLAUDE=settings['claude']
         sonnet=claude_lane.Lane(settings['claude'],os.environ.get('FLICK_EFFORT','low'),(live.SPEED_OFFLINE_RULES if SPEED_FIRST else live.OFFLINE)+live.abilities(),lambda d:(TRACE and d.get('method')=='item/completed' and traced('said',d['params'].get('threadId'),d['params']['item'].get('text')),inbox.put(('server',d))))
+    if 'web' in sys.modules:
+        sys.modules['web'].CODEX_MODEL='' if settings.get('claude') else settings.get('model','')
+        sys.modules['web'].SERVICE_TIER=settings.get('serviceTier','priority')
     if desktop:send('thread/start',quick,40)
     send('thread/start',options,50);send('thread/start',judging,51)
     def live_turn(inputs):
