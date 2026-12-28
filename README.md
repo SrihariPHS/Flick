@@ -39,7 +39,7 @@ Needs 64-bit Windows 10 or 11 (Intel, AMD or ARM), 700 MB of free space and a Ch
 
 ### Linux
 
-Flick also has a normal Linux app window with the same Mac-inspired pill. Run `python3 Linux/flick.py --self-test` to check the local adapter, then `python3 Linux/flick.py` to open it. `Linux/install.sh` installs a desktop entry for the current user. Claude Code is optional for direct open, type, key and window-list commands, and powers the broader action lane when it is installed.
+Flick for Linux is the same pill: run `Linux/install.sh`, then open Flick. It needs Claude Code, GTK 3, AT-SPI and xdotool, and works on X11 so far. See [Flick for Linux](Linux/README.md).
 
 ### Update or remove
 

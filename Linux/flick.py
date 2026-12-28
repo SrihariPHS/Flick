@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Flick for Linux: an app window holding the same pill as on the Mac and Windows.
+"""Flick for Linux: the same pill as on the Mac and Windows, and nothing around it.
 
-It opens short, with only the bar in it, and makes room once there is a talk.
+It is a button on the taskbar. Pressing that, or opening Flick again, brings the pill. The talk opens inside it.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from pathlib import Path
 
 VERSION = "1.0.0"
 APP_ID = "io.github.srihariphs.Flick"
-SHORT, TALL, WIDE = 220, 560, 620
+WIDE, TALK, RADIUS = 520, 360, 26
 
 
 def log(words: str) -> None:
@@ -29,29 +29,22 @@ MODELS = (("sonnet", "Claude Sonnet"), ("haiku", "Claude Haiku"), ("opus", "Clau
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
 
 COLOURS = {
-    "light": dict(top="#d6ddff", bottom="#c3e6ff", text="#101828", quiet="#5b6478", card="#ffffff", you="#2457f5", on_you="#ffffff", shade="rgba(6,24,58,0.16)"),
-    "dark": dict(top="#131c3a", bottom="#0e2a44", text="#f4f7ff", quiet="#a9b8d5", card="#1c2c55", you="#3566ff", on_you="#ffffff", shade="rgba(0,0,0,0.45)"),
+    "light": dict(text="#101828", quiet="#5b6478", card="#f7f9fc", line="#d5dbe8", you="#2457f5", on_you="#ffffff"),
+    "dark": dict(text="#f4f7ff", quiet="#a9b8d5", card="#1c2130", line="#343c52", you="#3566ff", on_you="#ffffff"),
 }
 
 CSS = """
-window.flick {{ background-image: linear-gradient(to bottom, {top}, {bottom}); }}
-window.flick label {{ color: {text}; }}
-.name {{ font-weight: bold; font-size: 10.5pt; }}
-.flick menubar {{ background: transparent; border: none; box-shadow: none; padding: 0; }}
-.flick menubar > menuitem {{ padding: 3px 9px; border-radius: 6px; color: {quiet}; }}
-.flick menubar > menuitem label {{ color: {quiet}; font-size: 9.5pt; }}
-.flick menubar > menuitem:hover {{ background: alpha({text}, 0.09); }}
-.tool {{ background: transparent; border: none; box-shadow: none; border-radius: 16px; min-width: 30px; min-height: 30px; padding: 0; color: {text}; }}
+window.flick {{ background: transparent; }}
+.card {{ background: {card}; border: 1px solid {line}; border-radius: 26px; padding: 6px 8px; }}
+.flick label {{ color: {text}; }}
+.tool {{ background: transparent; background-image: none; border: none; box-shadow: none; border-radius: 17px; min-width: 34px; min-height: 34px; padding: 0; color: {text}; }}
+.tool label {{ font-size: 13pt; }}
 .tool:hover {{ background: alpha({text}, 0.09); }}
-.pill {{ background: {card}; border-radius: 26px; padding: 5px 6px 5px 18px; box-shadow: 0 4px 18px {shade}; }}
-.pill entry {{ background: transparent; border: none; box-shadow: none; color: {text}; caret-color: {text}; font-size: 11.5pt; min-height: 40px; }}
-.go {{ background: {you}; background-image: none; border: none; box-shadow: none; border-radius: 20px; min-width: 40px; min-height: 40px; padding: 0; }}
-.go label, .go image {{ color: {on_you}; }}
-.go:disabled {{ opacity: 0.35; }}
-.you {{ background: {you}; border-radius: 18px; padding: 9px 15px; }}
-.flick .you {{ color: {on_you}; }}
+.flick entry {{ background: transparent; border: none; box-shadow: none; color: {text}; caret-color: {text}; font-size: 11.5pt; min-height: 40px; }}
+.go {{ background: {you}; background-image: none; border: none; box-shadow: none; border-radius: 17px; min-width: 34px; min-height: 34px; padding: 0; }}
+.go image {{ color: {on_you}; }}
+.flick .you {{ background: {you}; color: {on_you}; border-radius: 16px; padding: 7px 13px; }}
 .quiet, .flick .quiet {{ color: {quiet}; }}
-.ask {{ background: {card}; border-radius: 16px; padding: 10px 14px; }}
 .ask button {{ border-radius: 14px; padding: 4px 16px; }}
 scrolledwindow, viewport {{ background: transparent; border: none; }}
 """
@@ -93,22 +86,28 @@ def window_class():
         def __init__(self, app) -> None:
             super().__init__(application=app, title="Flick")
             self.get_style_context().add_class("flick")
-            self.set_default_size(WIDE, SHORT)
-            self.set_size_request(440, SHORT)
-            self.set_position(Gtk.WindowPosition.CENTER)
+            self.set_decorated(False)
+            self.set_resizable(False)
+            self.set_keep_above(True)
+            self.set_size_request(WIDE, -1)
+            # See-through round the pill where the desktop can do that; cut to its shape where it cannot.
+            visual = self.get_screen().get_rgba_visual()
+            if visual is not None and self.get_screen().is_composited():
+                self.set_visual(visual)
+                self.set_app_paintable(True)
+            else:
+                self.connect("size-allocate", lambda _, box: self._cut(box.width, box.height))
             self.settings = load_settings()
             self.desktop = None
             self.model = None
             self.task = None
             self.reply = ""
-            self.grown = False
             self.fade = 0
-            self.keys = Gtk.AccelGroup()
-            self.add_accel_group(self.keys)
             self._style()
             self._build()
             self.connect("delete-event", self._closing)
             self.connect("focus-in-event", lambda *_: self.entry.grab_focus())
+            self.connect("window-state-event", self._state)
             GLib.timeout_add(400, self._notice)
 
         # -- looks
@@ -120,38 +119,45 @@ def window_class():
             provider.load_from_data(CSS.format(**COLOURS["dark" if dark else "light"]).encode())
             Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
-        def _item(self, menu, label, run, key=""):
-            item = Gtk.MenuItem(label=label)
-            item.connect("activate", lambda _: run())
-            if key:
-                value, mods = Gtk.accelerator_parse(key)
-                item.add_accelerator("activate", self.keys, value, mods, Gtk.AccelFlags.VISIBLE)
-            menu.append(item)
-            return item
+        def _cut(self, width: int, height: int) -> None:
+            try:
+                import cairo
+            except ImportError:
+                return  # square corners, and everything else works
+            radius = min(RADIUS, height // 2)
+            region = cairo.Region()
+            for y in range(height):
+                edge = radius - y - 0.5 if y < radius else y + 0.5 - (height - radius) if y >= height - radius else 0
+                inset = round(radius - (radius * radius - edge * edge) ** 0.5) if edge > 0 else 0
+                region.union(cairo.RectangleInt(inset, y, width - 2 * inset, 1))
+            self.shape_combine_region(region)
 
-        def _menus(self) -> Gtk.MenuBar:
-            bar = Gtk.MenuBar()
-            for title, items in (
-                ("File", (("New chat", self.new_chat, "<Control>n"), ("Settings…", self.show_settings, "<Control>comma"), None,
-                          ("Quit Flick", self.quit, "<Control>q"))),
-                ("Edit", (("Copy reply", self.copy_reply, ""), ("Paste into the bar", lambda: self.entry.paste_clipboard(), ""),
-                          ("Clear the bar", lambda: self.entry.set_text(""), ""))),
-                ("View", (("Stop", self.stop, ""), ("New chat", self.new_chat, ""))),
-                ("Window", (("Minimise", self.iconify, "<Control>m"), ("Close window", self.close, "<Control>w"))),
-                ("Help", (("What Flick can do", lambda: self.note(ABOUT), ""),)),
-            ):
-                top, menu = Gtk.MenuItem(label=title), Gtk.Menu()
-                for entry in items:
-                    if entry is None:
-                        menu.append(Gtk.SeparatorMenuItem())
-                    else:
-                        self._item(menu, *entry)
-                top.set_submenu(menu)
-                bar.append(top)
-            return bar
+        def _menu(self, event) -> bool:
+            """Everything used less often, one right-click away."""
+            menu = Gtk.Menu()
+            for entry in (("New chat", self.new_chat), ("Copy reply", self.copy_reply), ("Paste", lambda: self.entry.paste_clipboard()), ("Settings…", self.show_settings),
+                          ("What Flick can do", lambda: self.note(ABOUT)), None, ("Hide Flick", self.iconify), ("Quit Flick", self.quit)):
+                if entry is None:
+                    menu.append(Gtk.SeparatorMenuItem())
+                    continue
+                item = Gtk.MenuItem(label=entry[0])
+                item.connect("activate", lambda _, run=entry[1]: run())
+                menu.append(item)
+            menu.attach_to_widget(self, None)
+            menu.show_all()
+            menu.popup_at_pointer(event)
+            return True
+
+        def _clicked(self, _, event) -> bool:
+            if event.button == 3:
+                return self._menu(event)
+            if event.button == 1:  # the pill is moved by taking hold of it
+                self.begin_move_drag(event.button, int(event.x_root), int(event.y_root), event.time)
+            return False
 
         def _tool(self, icon, tip, run) -> Gtk.Button:
             button = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.MENU)
+            button.set_valign(Gtk.Align.CENTER)
             button.get_style_context().add_class("tool")
             button.set_tooltip_text(tip)
             button.get_accessible().set_name(tip)
@@ -159,31 +165,22 @@ def window_class():
             return button
 
         def _build(self) -> None:
-            page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            self.add(page)
-            head = Gtk.Box(spacing=6, margin_start=16, margin_end=10, margin_top=6)
-            name = Gtk.Label(label="Flick", margin_end=8)
-            name.get_style_context().add_class("name")
-            head.pack_start(name, False, False, 0)
-            head.pack_start(self._menus(), False, False, 0)
-            self.gear = self._tool("preferences-system-symbolic", "Settings", self.show_settings)
-            self.gear.connect("enter-notify-event", lambda *_: self.gear.set_opacity(1))
-            self.gear.connect("leave-notify-event", lambda *_: self._quiet_later(1500))
-            head.pack_end(self.gear, False, False, 0)
-            self.fresh = self._tool("document-edit-symbolic", "New chat", self.new_chat)
-            self.fresh.set_no_show_all(True)
-            head.pack_end(self.fresh, False, False, 0)
-            page.pack_start(head, False, False, 0)
+            hold = Gtk.EventBox(visible_window=False)
+            hold.connect("button-press-event", self._clicked)
+            self.add(hold)
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            card.get_style_context().add_class("card")
+            hold.add(card)
 
-            self.scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
-            self.talk = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=20, margin_bottom=8)
+            self.scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True, max_content_height=TALK)
+            self.talk = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=10, margin_bottom=4)
             self.scroll.add(self.talk)
             self.scroll.set_no_show_all(True)
-            page.pack_start(self.scroll, True, True, 0)
+            card.pack_start(self.scroll, False, False, 0)
 
-            self.question = Gtk.Box(spacing=10, margin_start=26, margin_end=26, margin_bottom=8)
+            self.question = Gtk.Box(spacing=8, margin_start=10, margin_end=6, margin_top=4, margin_bottom=6)
             self.question.get_style_context().add_class("ask")
-            self.asked = Gtk.Label(xalign=0, wrap=True)
+            self.asked = Gtk.Label(xalign=0, wrap=True, max_width_chars=34)
             self.question.pack_start(self.asked, True, True, 0)
             for label, yes in (("Don’t", False), ("Allow", True)):
                 button = Gtk.Button(label=label)
@@ -192,14 +189,14 @@ def window_class():
                 self.question.pack_start(button, False, False, 0)
             self.asked.show()
             self.question.set_no_show_all(True)
-            page.pack_start(self.question, False, False, 0)
+            card.pack_start(self.question, False, False, 0)
 
-            pill = Gtk.Box(spacing=8, margin_start=22, margin_end=22, margin_top=4, margin_bottom=22)
-            pill.get_style_context().add_class("pill")
+            row = Gtk.Box(spacing=4, margin_start=12)
             self.entry = Gtk.Entry()
             self.entry.get_accessible().set_name("Ask Flick")
             self.entry.connect("activate", lambda _: self.send())
             self.entry.connect("changed", lambda _: self._go_state())
+            self.entry.connect("button-press-event", lambda _, event: event.button == 3 and self._menu(event))
             # GTK drops its own hint as soon as the box has the cursor, so the hint is laid over it.
             self.hint = Gtk.Label(label="Ask Flick…", xalign=0, halign=Gtk.Align.START, margin_start=3)
             self.hint.get_style_context().add_class("quiet")
@@ -207,16 +204,23 @@ def window_class():
             holder.add(self.entry)
             holder.add_overlay(self.hint)
             holder.set_overlay_pass_through(self.hint, True)
-            pill.pack_start(holder, True, True, 0)
-            self.go = Gtk.Button()
+            row.pack_start(holder, True, True, 0)
+            row.pack_end(self._tool("window-close-symbolic", "Hide Flick", self.iconify), False, False, 0)
+            self.go = Gtk.Button(valign=Gtk.Align.CENTER)
             self.go.get_style_context().add_class("go")
             self.go.connect("clicked", lambda _: self.stop() if self.task else self.send())
-            pill.pack_end(self.go, False, False, 0)
-            # The bar sits in the middle of the short window and at the foot of the tall one.
-            self.bottom = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
-            self.bottom.pack_start(pill, False, False, 0)
-            page.pack_start(self.bottom, True, True, 0)
-            self.page = page
+            self.go.set_no_show_all(True)
+            row.pack_end(self.go, False, False, 0)
+            self.gear = self._tool("preferences-system-symbolic", "Settings", self.show_settings)
+            # The same plain gear as on Windows; icon themes disagree about what Settings looks like.
+            self.gear.get_child().destroy()
+            wheel = Gtk.Label(label="\u2699")
+            wheel.show()
+            self.gear.add(wheel)
+            self.gear.connect("enter-notify-event", lambda *_: self.gear.set_opacity(1))
+            self.gear.connect("leave-notify-event", lambda *_: self._quiet_later(1500))
+            row.pack_end(self.gear, False, False, 0)
+            card.pack_start(row, False, False, 0)
             self.connect("key-press-event", self._pressed)
             self._go_state()
 
@@ -225,13 +229,26 @@ def window_class():
             self.go.set_image(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.BUTTON))
             self.go.get_accessible().set_name("Stop" if self.task else "Send")
             self.go.set_tooltip_text("Stop" if self.task else "Send")
-            self.go.set_sensitive(bool(self.task or self.entry.get_text().strip()))
+            self.go.set_visible(bool(self.task or self.entry.get_text().strip()))
             self.hint.set_opacity(0 if self.entry.get_text() else 1)
 
         def _pressed(self, _, event) -> bool:
-            if event.keyval == Gdk.KEY_Escape and self.task:
-                self.stop()
+            if event.keyval == Gdk.KEY_Escape:
+                self.stop() if self.task else self.iconify()
                 return True
+            if event.state & Gdk.ModifierType.CONTROL_MASK:
+                run = {Gdk.KEY_n: self.new_chat, Gdk.KEY_comma: self.show_settings, Gdk.KEY_q: self.quit, Gdk.KEY_w: self.iconify}.get(event.keyval)
+                if run:
+                    run()
+                    return True
+            return False
+
+        def _state(self, _, event) -> bool:
+            """Brought back from the taskbar, Settings stands out again for a few seconds."""
+            if event.changed_mask & Gdk.WindowState.ICONIFIED and not event.new_window_state & Gdk.WindowState.ICONIFIED:
+                self.gear.set_opacity(1)
+                self.entry.grab_focus()
+                self._quiet_later()
             return False
 
         # -- settings, quiet a few seconds after opening
@@ -247,7 +264,13 @@ def window_class():
 
         def bring(self) -> None:
             self.gear.set_opacity(1)
+            first = not self.get_visible()
             self.show_all()
+            if first:  # near the top of the screen, in the middle, where the pill sits everywhere else
+                display = self.get_display()
+                area = (display.get_primary_monitor() or display.get_monitor(0)).get_workarea()
+                self.move(area.x + (area.width - WIDE) // 2, area.y + 16)
+            self.deiconify()
             self.present()
             self.entry.grab_focus()
             self._quiet_later()
@@ -280,7 +303,7 @@ def window_class():
         # -- the talk
 
         def _add(self, text: str, mine: bool = False, quiet: bool = False) -> Gtk.Label:
-            label = Gtk.Label(label=text, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, xalign=0, selectable=True, max_width_chars=58)
+            label = Gtk.Label(label=text, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, xalign=0, selectable=True, max_width_chars=48)
             label.set_can_focus(False)
             label.set_halign(Gtk.Align.END if mine else Gtk.Align.START)
             if mine or quiet:
@@ -300,18 +323,9 @@ def window_class():
             talking = bool(self.talk.get_children())
             self.scroll.set_visible(talking)
             self.talk.set_visible(talking)
-            self.fresh.set_visible(talking and not self.task)
-            self.page.child_set_property(self.bottom, "expand", not talking)
-            self.bottom.set_valign(Gtk.Align.END if talking else Gtk.Align.CENTER)
             self.hint.set_text("Ask a follow-up…" if talking else "Ask Flick…")
-            if talking != self.grown and not self.is_maximized():
-                width, height = self.get_size()
-                if talking and height < TALL:
-                    self.grown = True
-                    self.resize(width, TALL)
-                elif not talking:
-                    self.grown = False
-                    self.resize(width, SHORT)
+            if not talking:
+                self.resize(WIDE, 1)  # back to just the bar
 
         def note(self, text: str) -> None:
             self._add(text)
@@ -357,7 +371,6 @@ def window_class():
             stop = threading.Event()
             self.task = stop
             self._go_state()
-            self.fresh.hide()
             threading.Thread(target=self._work, args=(text, status, stop), daemon=True).start()
 
         def _work(self, text: str, status: Gtk.Label, stop: threading.Event) -> None:
