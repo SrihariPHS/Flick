@@ -14,6 +14,9 @@ mod kit;
 mod handoff;
 #[cfg(test)]
 mod live;
+// test-engines only: not part of the app.
+#[cfg(all(test, windows))]
+mod engine_stdio;
 mod mend;
 mod notes;
 mod unpack;
