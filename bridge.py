@@ -27,7 +27,7 @@ import ink as drawing
 import foreground
 import coach
 import claude_lane
-import kit, person
+import kit, person, video
 import tempfile
 def named(label):
     """A control's name, when it is short, ordinary and nobody's private business."""
@@ -679,7 +679,7 @@ def run():
         """Someone says something is wrong, so look before the model says anything. It then starts from facts."""
         if not broken(words):return ''
         reply=kit.call('mend.check',dict(problem=words[:400],soon=True),kit.Job(lambda line:emit(status=line,tool=True),private=bool(original.get('private')),words=words))
-        return reply.text+'\nThese are fresh. Go by them, and use mend.check again only for something they leave out.' if reply.ok else ''
+        return reply.text+'\nThese are fresh, and checking again shows the same: answer from them now with say, or put right what they found. mend.check only for something they leave out.' if reply.ok else ''
     def drop_use():
         nonlocal using
         if using:crew.cancel();using=None
@@ -808,6 +808,7 @@ def run():
                 if native=='act' and not confirm and not ends:ends=lane.alike(step,words,mark=True)
                 if native=='act' and not confirm and not ends and isinstance(aim,str) and aim in lane.doubtful:
                     lane.doubtful.discard(aim);ends=desktop.seen.get(aim,('',''))[1] or 'That'
+                if ends and step.get('set') in lane.taken_off and str(step.get('value')).lower()=='false':ends=None
                 # Twice stopped and still wanting to: the person decides.
                 if ends and lane.misfit>1:confirm,ends=ends,None
                 if ends:
@@ -863,7 +864,7 @@ def run():
             if request.get('navigation'):
                 return finish_navigation()
             deadline=time.monotonic()+(SPEED_SETTLE if SPEED_FIRST else 1.6)
-            if lane.page_coming():deadline=time.monotonic()+3
+            if lane.page_coming():deadline=time.monotonic()+(3 if lane.page else 1.6)
             while time.monotonic()<deadline and (lane.page_coming() and not user_pending() or not lane.settled() and inbox.empty()):
                 # A page or window can take a moment to show the predicted result.
                 time.sleep(.10 if SPEED_FIRST else .15);lane.view=live_read(lane.app) or lane.view
@@ -873,6 +874,9 @@ def run():
                     lane=None;active=None
                     return finish(dict(outcome='answer',done=tabs))
             if lane.tongue:data,_=lane.in_their_words({});lane=None;active=None;finish(data);return
+            till=lane.at_till()
+            if till and not user_pending():
+                lane=None;active=None;return finish(dict(outcome='verified',done=till,evidence='The page asks for the card.'))
             said=lane.claim()
             # The action read is already fresh for ordinary work. Starting a
             # second model here doubled latency in the duel. Keep the extra
@@ -987,6 +991,15 @@ def run():
         still=lambda v:live.state(v)==live.state(lane.plan_view)
         if data['kind']!='look' or not data['app'] or not view:return view
         busy=live.loading(lane.plan_view,view)
+        if (data['app']==live.BROWSER or data['app'] in BROWSERS.values()) and data['ran'] and re.match(r'pressed|double|open |key',data['ran'][-1]):
+            # A page goes on filling after a press. Two reads alike say it has finished, and cost a tenth of a turn spent on "wait".
+            end=time.monotonic()+2.6
+            while time.monotonic()<end and not user_pending() and not os.path.exists(flag+'.hold'):
+                time.sleep(.12);fresh=live_read(data['app'])
+                if not fresh:break
+                same=live.state(fresh)==live.state(view);view=fresh
+                if same and not lane.filling(view) and not live.loading(lane.plan_view,view):break
+            return view
         if not busy and (data['ran'] or data['note'] or not still(view)):return view
         # TerpPilot trusts the action's returned surface for ordinary pages.
         # Keep enough time for a genuinely loading page, but avoid the old
@@ -999,6 +1012,11 @@ def run():
             view=fresh
             if not (live.loading(lane.plan_view,view) if busy else still(view)):break
         return view
+    def moment(app,view):
+        """The named parts of the video in front, once, when they ask for a moment in it."""
+        if not app or not view or lane.parts or request.get('review'):return ''
+        lane.parts=video.hint(request.get('utterance') or request['text'],view)
+        return lane.parts
     def row_hint(app,view):
         if not app or not view or request.get('background') or request.get('review'):return ''
         target=live.missing_row(request.get('utterance') or request['text'],view)
@@ -1057,7 +1075,7 @@ def run():
         if lane.rounds>=4 and lane.rounds%4==0:
             lines.append('Current user goal: '+(request.get('utterance') or request['text'])[:1200])
             lines.append('Continue only the remaining parts. Use the latest correction. Do not repeat completed actions. If the screen shows that all of it is done, finish now with done.')
-        hint=row_hint(app,view)
+        hint=row_hint(app,view) or moment(app,view)
         if hint:lines.append(hint)
         guidance=lane.context(view)
         if guidance:lines.append(guidance)
@@ -1697,7 +1715,7 @@ def run():
                     emit(status='Navigating',steerable=True)
                     if lane.thread:send('thread/start',quick,40)
                     live_next();continue
-            hint=row_hint(lane.app,lane.view) if not background else ""
+            hint=(row_hint(lane.app,lane.view) or moment(lane.app,lane.view)) if not background else ""
             if hint:lines.append(hint)
             help_text=agent.mac_help(q.get('utterance') or q['text'],lane.app,lane.view)
             if help_text:lines.append(help_text)

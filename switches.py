@@ -2,12 +2,15 @@
 read and set them. Doing it here takes a moment, where Settings takes a dozen presses.
 """
 import re
-import kit, mend
+import kit
+if not kit.WINDOWS:import mend
 from kit import tool, Done, Refused
 
 NAMES={'dark mode':'Dark mode','volume':'Volume','sound':'Sound','brightness':'Brightness','wifi':'Wi-Fi'}
 ALIAS={'dark':'dark mode','dark theme':'dark mode','appearance':'dark mode','light mode':'light','night mode':'dark mode','mute':'mute','audio':'sound','wi-fi':'wifi','wireless':'wifi','screen brightness':'brightness'}
 LEVELS=('volume','brightness')
+WINDOWS=kit.WINDOWS
+NAME='pc.set' if WINDOWS else 'mac.set'
 def now(mac,what):
     """How it is set: True or False, or 0 to 100. None when this Mac doesn't say."""
     mac.forget()
@@ -41,22 +44,27 @@ def meant(what,value,was):
     raise Refused(f'{what} is on or off.')
 def told(what,value):return f'{NAMES[what]} is '+(f'at {value}%' if what in LEVELS else 'on' if value else 'off')+'.'
 
-@tool('mac.set','change a switch of this Mac at once, instead of going through Settings. what: dark mode|volume|sound|brightness|wifi. value: on, off, 0 to 100, up or down. sound off is mute',effect=kit.CHANGE,says=lambda a:'Changing '+NAMES.get(str(a.get('what','')).lower(),'that').lower())
+@tool(NAME,'change a switch of this computer at once, instead of going through Settings. what: dark mode|volume|sound|brightness'+('' if WINDOWS else '|wifi')+'. value: on, off, 0 to 100, up or down. sound off is mute',effect=kit.CHANGE,says=lambda a:'Changing '+NAMES.get(str(a.get('what','')).lower(),'that').lower())
 def change(job,what,value):
     what=' '.join(str(what).lower().split());what=ALIAS.get(what,what)
     if what=='mute':what,value='sound','off' if str(value).lower() in ('on','true','yes','1') else 'on'
     if what=='light':what,value='dark mode','off' if str(value).lower() in ('on','true','yes','1') else 'on'
     if what not in NAMES:raise Refused('what is one of: '+', '.join(NAMES)+'. For anything else use the ordinary controls.')
-    mac=mend.Mac();was=now(mac,what)
-    if was is None:raise Refused(f'This Mac does not let Flick change {what} directly. Use its own Settings page.')
+    if WINDOWS:
+        import winswitches as here
+        mac=None;read,write,muted=here.now,here.put,lambda:here.now('sound') is False
+    else:
+        mac=mend.Mac();read,write,muted=(lambda w:now(mac,w)),(lambda w,v:put(mac,w,v)),(lambda:mend._muted(mac))
+    was=read(what)
+    if was is None:raise Refused(f'This computer does not let Flick change {what} directly. Use its own Settings page.')
     new=meant(what,value,was)
-    if what=='volume' and new and mend._muted(mac):put(mac,'sound',True)
+    if what=='volume' and new and muted():write('sound',True)
     if new==was:return Done(told(what,was))
-    if not job.private:job.undo(told(what,new).rstrip('.'),'mac.set',dict(what=what,value=str(was) if what in LEVELS else 'on' if was else 'off'))
-    put(mac,what,new)
+    if not job.private:job.undo(told(what,new).rstrip('.'),NAME,dict(what=what,value=str(was) if what in LEVELS else 'on' if was else 'off'))
+    write(what,new)
     import time
     for _ in range(12):
-        got=now(mac,what)
+        got=read(what)
         if got==new or what in LEVELS and got is not None and abs(got-new)<=4:return Done(told(what,new))
         time.sleep(.1)
     raise Refused(f'{NAMES[what]} did not change. Use its own Settings page.')

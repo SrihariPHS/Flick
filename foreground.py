@@ -163,8 +163,12 @@ def ending(step,seen,words,view=''):
     menu=str(step.get('menu') or '').rpartition('>')[2].strip()
     shut=label.strip() if SHUTS.match(label.strip()) else menu if SHUT_MENU.match(menu) else 'Close the window' if SHUT_KEY.match(str(step.get('key') or '').strip()) else ''
     if shut:return None if shutting(words) else shut
+    # Past an advert is on the way to whatever they want.
+    if re.fullmatch(r'(?i)skip(?: (?:the )?(?:ads?|adverts?|advertisement))?',label.strip()) and re.search(r'(?i)\b(?:sponsored|advert\w*|my ad cent(?:re|er)|why this ad|ad \d+ of \d+)\b',view):return None
     # Undo gives back what was lost, which is just what they are asking for.
     if re.match(r'(?i)(?:undo|restore|put back|bring back)\b',label.strip()) and RESTORING.search(words):return None
+    # A link called "Book now" only leads to where booking starts. Once something is filled in, it may be what makes it.
+    if (seen.get(target,('',))[0] or '')=='Link' and re.match(r'(?i)(?:book|reserve|order|apply|register|enrol|join|sign (?:me )?up|subscribe|donate|schedule|rsvp|hire|bid)\b',label.strip()) and not re.search(r'(?m)^[ \t]*e\d+ (?:AX)?(?:TextField|TextArea)\b(?![^\n]*(?:[Aa]ddress and search|smart search|[Ss]earch))[^"\n]*"[^"\n]*" = "[^"\n]+"',view):return None
     # With several alike, that they spoke of ending something does not say which.
     return label if COMMITS.match(label.strip()) and (seen.get(target,('',))[0] or '') not in ('TextField','TextArea','PopUpButton','ComboBox','CheckBox','Tab','StaticText','Text','Heading') or ENDS.match(label.strip()) and (not ENDING.search(words) or witness.place(view,target) or unnamed(label,words)) or (seen.get(target,('Button',))[0] or 'Button') in PRESSABLE and sweeping(label,words) or witness.one_of_several(view,target) or witness.half_read(view,target,words) or beyond('Button' if one_of_a_strip(view,target) else seen.get(target,('',))[0],label.strip(),words) else None
 REACH=re.compile(PREFIX+r"(?:send|submit|publish|post|schedule send|tweet|confirm (?:and|&) (?:send|submit|post|publish)|(?:hand|turn) (?:it |this |them )?in)\b")

@@ -40,4 +40,5 @@ class Switches(unittest.TestCase):
     def test_a_percentage_inside_a_sum(self):
         for q,a in (('whats 15% of 240 plus 12','48'),('100 minus 20% of 50','90'),('15% of 240','36'),('20% off 80','64')):self.assertEqual(arithmetic.answer(q),a)
         self.assertIsNone(arithmetic.fill('You owe {=A+B}'))
+        self.assertEqual(arithmetic.fill('{=60+75} = {=135}, so {=135/5} each'),'135, so 27 each');self.assertEqual(arithmetic.fill('5 = 5.5, {=2+3}'),'5 = 5.5, 5')
 if __name__=='__main__':unittest.main()

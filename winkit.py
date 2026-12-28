@@ -9,7 +9,7 @@ import kit
 from kit import Refused
 
 # Repairs and what to remember are the Windows app's own. screen.tell needs a lookout it does not have yet.
-MINE=('files','papers','person','taught','coach','watch','web','later','make')
+MINE=('files','papers','person','taught','coach','watch','web','later','make','weather','switches')
 NOT_HERE=('screen.tell',)
 out=threading.Lock()
 def send(message):
@@ -21,6 +21,7 @@ def load():
     for name in NOT_HERE:kit.TOOLS.pop(name,None)
     return kit.TOOLS
 def menu():
+    kit.WINDOWS=True # it is written for the Windows app, wherever it is written from
     load();return kit.menu()+'\n'
 
 class App:

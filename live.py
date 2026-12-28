@@ -193,11 +193,15 @@ Flick's own tools, for use. `?` marks an optional argument. `*` marks a tool tha
   a shop or site they name: its own search, such as https://www.woolworths.com.au/shop/search/products?searchTerm=milk or https://www.bunnings.com.au/search/products?q=cordless drill
   anything else to book, buy or find: https://www.google.com/search?q=WHAT PLACE
   When having that page in front of them is all they asked, such as a route, a place, a site or a search: write done straight after web, with on "". Flick itself checks that it opened. A look first only makes them wait.
-  When something on it still has to be chosen, filled in, played or answered: look, clear what covers the page and carry on by yourself: take the best fit, open the business's own page, choose the day and the number, and go on to the next page.
+  When something on it still has to be chosen, filled in, played or answered: look, clear what covers the page and carry on by yourself: take the best fit, open the business's own page, choose the day and the number they gave, and go on to the next page. They gave no day or no number: go as far as the page that needs it, then ask once for all that is missing, naming the free days and prices it shows. Never pick a day, a time or a number of people for them.
+- A name on this screen, or of an item, tab or window of the app in front, is that thing here, not a place or a search: "open harbour" with a Harbour in the list opens it.
 - When several there would do and the choice is really theirs, web.show with 3 to 5 of them from the page in front, prices as written there, and what is still missing in needs. It ends your turn: they pick with a tap or a word. When they left the choice to you ("just get", "cheapest", "any"), choose it yourself.
 - web.find only when they want it looked for in the background, or the page in front refuses to load or asks whether you are human.
 - Plan a walk, a day out, a trip, a party or a project: web.plan with everything they said, and nothing after it: it shows them the plan. Asked to put it somewhere too, such as Notes or their calendar, use show false, then look, then do that.
-- They pick one of the options shown before ("the second one", its name): open its own address with web, or press it on the page when that is where it came from. Then choose the day, the number and the rest there from their words and saved details, page after page. Their day costing more than a “from” price is normal: carry on, and say the total at the end. Only when the day is full or a fixed price went up, ask, naming the nearest that are free with their prices. Stop on the page that asks for a card or the final payment: leave it open and in front, and end with done, saying what is chosen, the total it shows, and that only paying is left. Never pay.
+- "Make me a tip calculator" and any other calculator, timer, quiz, tracker, chart or game to be made: make.app at once, whatever is in front. A note, list or document in an app they named or have in front is made there.
+- "What's on my screen", "read this", "what does it say": answer with say from this read, at once, and press nothing.
+- A moment in a video ("skip to where he…"): never guess the place from its length. When the parts of the video are listed for you, set the seek slider to the one that fits. Otherwise on YouTube press “...more” under the video, then “Show transcript”, find the line that says it and press that line. Chapters do too. With neither, take a picture at one place after another to see what shows. An advert has its own short length and a Skip button: get past it first. Say plainly if you could not find it.
+- They pick one of the options shown before ("the second one", its name): open its own address with web, or press it on the page when that is where it came from. Then choose the day, the number and the rest there from their words and saved details, page after page. Their day costing more than a “from” price is normal: carry on, and say the total at the end. Only when the day is full or a fixed price went up, ask, naming the nearest that are free with their prices. Stop on the page that asks for a card or the final payment: leave it open and in front, and end with done in this form, with the real ones from the page: "DAY for NUMBER, TOTAL in all. Only paying is left." Never leave out the total. Never pay.
 "take me to the opera house", with anything in front:
 {"do":[{"verb":"web","on":"","text":"https://www.google.com/maps/dir/?api=1&destination=Sydney+Opera+House"},{"verb":"done","on":"","text":"Here’s the way to the Opera House."}]}
 "book me a kayak tour in Byron", with anything in front:
@@ -282,6 +286,8 @@ def command(item):
 
 # What opening a page does not finish: there is something to do or to find out on it.
 ON_PAGE=re.compile(r"(?i)\b(?:book(?!mark|ing\.com)|buy|order|reserve|purchase|get me|add|sign (?:up|in)|log ?in|fill|apply|pay|compare|cheap\w*|best|play|watch|listen|download|post|send|reply|tell me|let me know|read (?:me|out)|summari[sz]e|check (?:if|whether)|find out|how (?:much|many|long|far|old)|when|which|what\w*|who|why|videos?|songs?|music|is there|are there|and then|then)\b")
+ONWARD=re.compile(r"(?i)^(?:continue|next|proceed|check ?out|go to (?:checkout|payment)|review|book|reserve|add to (?:cart|basket|bag|trolley)|place|confirm|complete|submit|pay|sign up|create|register|join|donate|subscribe)\b")
+EXTRA=re.compile(r"(?i)[$£€]\s?\d|\b(?:insurance|protection|warranty|donat\w*|round up|newsletters?|marketing|promotion\w*|special offers?|offers and|news and|updates (?:and|from|about)|email me|send me|gift ?wrap\w*|upgrade|add-?ons?|free trial|auto-?renew\w*)\b")
 BUBBLE=re.compile(r'(?m)^# window "[\w.-]+(?::\d+)? wants to\b')
 BAD_PAGE=re.compile(r"(?i)\b(?:404|403|50[0-4])\b|not found|access denied|can['’]?t (?:be reached|open|find|connect)|cannot (?:be reached|open|find)|no internet|(?:are|not) (?:you )?(?:a )?(?:human|robot)|unusual traffic|just a moment|privacy error|failed to open|problem (?:loading|repeatedly)|took too long")
 
@@ -692,7 +698,7 @@ class Live:
         self.shut=False         # a window closed, so steps written for it are void
         self.doubts=0           # claims the read could not back up
         self.visual_checks=set()
-        self.read_rows=set()
+        self.read_rows=set();self.parts=""
         self.pictured=False     # the model has just seen a picture of the screen
         self.pages=witness.pages('') # which pages of a list have been read
         self.changes=[]         # what the host measured happening to the windows
@@ -710,6 +716,7 @@ class Live:
         self.mends=False        # it looked, and a cause it found can be put right from here
         self.learned=False      # one of them told the model something it can answer from
         self.settled_by=''      # a tool finished the work and checked it itself
+        self.taken_off={}       # extras that came ticked and that nobody asked for
         self.page=''            # the web page just opened, while nothing has been done on it
         self.over=''            # a tool said all there is to say, and now it is the person's turn
         self.options=None       # what it found for them to pick from
@@ -1022,6 +1029,8 @@ class Live:
 
     def press_instead(self,step):
         """A button holds no value, so setting one can only mean pressing it."""
+        # A link on a page is pressed once. Twice opens it and then presses whatever came up in its place.
+        if isinstance(step,dict) and set(step)=={'double_click'} and isinstance(step['double_click'],str) and re.search(r'(?m)^[ \t]*'+re.escape(step['double_click'])+r' (?:AX)?Link\b',state(self.view)):return dict(click=step['double_click'])
         aim=step.get('set') if isinstance(step,dict) else None
         if not isinstance(aim,str) or not TARGET.fullmatch(aim) or str(step.get('value','')).strip().lower() not in ('','true','on','click','press'):return step
         return dict(click=aim) if re.search(r'(?m)^[ \t]*'+re.escape(aim)+r' (?:AX)?(?:Button|Link|MenuItem)\b',state(self.view)) else step
@@ -1032,6 +1041,8 @@ class Live:
         if not isinstance(aim,str) or not TARGET.fullmatch(aim) or len(self.alike_seen)>2:return None
         row=re.search(r'(?m)^[ \t]*'+re.escape(aim)+r'(?:c\d+)? (?:AX)?\w+\b[^"\n]*"([^"\n]+)"',state(self.view))
         if not row or 'set' not in step and not foreground.CHANGES.search(row[1].strip()) or foreground.SPOKE_OF_ALL.search(words or ''):return None
+        # “Check availability” on a page is a link to look at something, however many of them there are.
+        if re.match(r'(?i)(?:check|view|see|find|browse|explore|learn|compare|show|discover)\b',row[1]) and re.search(r'(?m)^[ \t]*'+re.escape(aim)+r' (?:AX)?Link\b',state(self.view)):return None
         twin=witness.twin(state(self.view),aim,words);kind=twin[1] if twin else ''
         if not twin and 'set' not in step and foreground.stranger(row[1],words):kind=row[1].split()[0].casefold()
         if not kind or kind in self.alike_seen:return None
@@ -1209,6 +1220,11 @@ class Live:
                     self.halt='They asked to be shown, so do not do it for them. Give the same steps with guide, starting from what is on screen now.';continue
                 if not self.app:
                     self.halt='No app chosen. Use app "Name" first.';continue
+                # An extra that was ticked for them comes off before the page is left.
+                if (off:=self.slipped_in(steps)):
+                    k,key,label=off;self.lines.extendleft(('step',x) for x in reversed(steps[k:]))
+                    if k:steps=steps[:k]
+                    else:self.taken_off[key]=label;steps=[dict(set=key,value='false')]
                 # Open already: that window comes forward, and what was meant for the new one waits for a look at it.
                 if there:=foreground.already_open(steps[0],self.view,self.asked_for):
                     self.lines.extendleft(('step',x) for x in reversed(steps[1:]));steps=[there]
@@ -1424,9 +1440,14 @@ class Live:
         self.nudged.add('unfinished')
         return 'continue',self.report('Check the current state. Finish the remaining safe parts of the latest request. Leave blocked parts alone. Never repeat an uncertain action. Ask for required permission or missing information.')
 
+    def told_not_done(self):
+        """An answer from a look or a check that came as "done": nothing was changed, so there is nothing to prove on the screen."""
+        if self.end and self.end[0]=='done' and not self.acted and not self.halt and not self.used and (self.learned or self.checked) and isinstance(self.end[1],tuple) and self.end[1][0] and not CLAIMED.search(self.end[1][0]):
+            self.end=('say',self.end[1][0])
     def claim(self):
         """What the model says is finished, for someone else to check against the screen. None when there is nothing on
         screen it rests on, or Flick's own tools and measurements already settle it."""
+        self.told_not_done()
         kind,value=self.end or ('','')
         said=((value[0] if isinstance(value,tuple) else value) or '').strip()
         if self.refused:said=witness.unargued(said)
@@ -1514,6 +1535,7 @@ class Live:
     def insist(self):return self.MENDS if self.mends else self.TIMED if self.later else self.INSIST
     def judge(self):
         """After the last line has run: (verdict, data). Verdicts: finish, hard or continue."""
+        self.told_not_done()
         kind,value=self.end or ('look','')
         if self.exhausted:
             return 'finish',dict(outcome='partial',done='I tried twice and the same screen came back. I stopped to avoid repeating the step.')
@@ -1570,7 +1592,7 @@ class Live:
             return 'continue',self.report(('Not all' if self.acted else 'Nothing has been done yet, and not all')+' of it was read. '+more+' Do that now. If this has nothing to do with a list, say the same again.')
         if self.guessed_sum(kind,value):
             self.nudged.add('sum')
-            return 'continue',self.report('That number is not on screen, so it was worked out by head. Say it again with the sum written out as {=A+B}, the real numbers in place of the letters, using every number that belongs in it. Flick does the sum.')
+            return 'continue',self.report('That number is not on screen, so it was worked out by head. Say it again with the whole sum inside {= }, such as {=A+B-C} or {=A/B}, the real numbers in place of the letters. Use every number that belongs in it. Flick does the sum.')
         if self.broke_off and kind in ('say','done') and 'back' not in self.nudged:
             self.nudged.add('back')
             return 'continue',self.report('You answered: '+json.dumps((value[0] if isinstance(value,tuple) else value)[:300],ensure_ascii=False)+' They were still being shown something. Unless they turned away from it, go on now: give the steps that are left with guide, with that answer in a few words at the start of the first one. If they did turn away, say the answer again.')
@@ -1732,6 +1754,31 @@ class Live:
         if kind in ('look','see'):return 'continue',self.report('',kind,value)
         return 'continue',self.report('No usable command arrived, so nothing ran. Functions are off here: the reply itself is the command list, such as {"do":[{"verb":"click","on":"e12","text":""}]}. Write the next step now.')
 
+    def slipped_in(self,steps):
+        """A paid extra or a mailing list that came ticked and that they never spoke of, with a press here that would go on with it:
+        (which step, its box, its words)."""
+        shown=state(self.view);said=' '.join([self.asked_for,*self.spoken]).casefold()
+        labels=dict(re.findall(r'(?m)^[ \t]*(e\d+) (?:AX)?(?:Button|Link)\b[^"\n]*"([^"\n]*)"',shown))
+        k=next((k for k,s in enumerate(steps) if isinstance(s,dict) and ONWARD.match(labels.get(str(s.get('click')),str(s.get('click') or '')))),None)
+        if k is None:return None
+        for key,label,rest in re.findall(r'(?m)^[ \t]*(e\d+) (?:AX)?(?:CheckBox|Switch)\b[^"\n]*"([^"\n]*)"([^\n]*)',shown):
+            if key in self.taken_off or not re.search(r'(?<!not )\bticked\b| = "1"',rest) or not EXTRA.search(label) or re.search(r'(?i)\b(?:terms|conditions|agree|privacy|consent)\b',label):continue
+            if any(isinstance(s,dict) and s.get('set') in (key,label) for s in steps):continue
+            if not any(w[:6] in said for w in re.findall(r'[a-z]{5,}',label.casefold()) if w not in ('flight','ticket','person','people','please')):return k,key,label
+        return None
+    def at_till(self):
+        """All that is left is the card, which is theirs to enter: the end of the work, whoever thinks there is more to do.
+        Returns what they are told, or None."""
+        kind,value=self.end or ('','');shown=state(self.view)
+        if not self.acted or self.halt or kind not in ('done','say','ask') or not re.search(r'(?im)^[ \t]*e\d+ (?:AX)?(?:TextField|ComboBox)\b[^\n]*\b(?:card number|credit card|debit card)\b',shown):return None
+        said=((value[0] if isinstance(value,tuple) else value) or '').strip()
+        # Asking them for the card's numbers is the one thing it must not do.
+        if not said or re.search(r'(?i)\b(?:card|security code|cvv|cvc|expiry)\b',said):said='It is all filled in. Only paying is left, and that part is yours.'
+        lines=[m[1] or m[2] for m in re.finditer(r'(?im)^[ \t]*e\d+ (?:AX)?(?:StaticText|Text|Heading)\b[^"\n]*(?:"([^"\n]*)"|= "([^"\n]*)")',shown)]
+        total=next((l for l in reversed(lines) if re.search(r'(?i)\b(?:total|amount due|to pay)\b',l) and re.search(r'[$£€]\s?\d',l)),'')
+        amount=re.findall(r'[$£€]\s?[\d,]+(?:\.\d+)?',total)
+        left=[l for l in self.taken_off.values() if not any(w in said.casefold() for w in re.findall(r'[a-z]{6,}',l.casefold()))]
+        return said+('' if not amount or amount[-1] in said else f' It comes to {amount[-1]} in all.')+(' I left out “'+'” and “'.join(left)+'”.' if left else '')
     def reply_in_kind(self,value):
         """The tool's own words, or the model's when the person writes in a language the tool doesn't have. The tool did check it."""
         said=value[0] if isinstance(value,tuple) else value
@@ -1759,6 +1806,10 @@ class Live:
             if FAILURE.search(line) and not was[re.sub(r'\d+','#',line).strip()]:return line.strip()
         return ''
 
+    def filling(self,fresh):
+        """The page a press led to has so little on it yet that more must be on its way."""
+        rows=lambda v:len(re.findall(r'(?m)^[ \t]*e\d+ ',state(v)))
+        return rows(fresh)<30 and rows(fresh)<.6*rows(self.plan_view)
     def bubble(self):return bool(BUBBLE.search(state(self.view)))
     def page_up(self):
         """The page they were taken to is in front with something on it, and it is no error page."""
@@ -1766,8 +1817,19 @@ class Live:
         shown=state(self.view);title=re.search(r'(?m)^# window "([^"\n]*)"',shown)
         return bool(self.page and title and not BAD_PAGE.search(title[1]) and len(re.findall(r'(?m)^[ \t]*e\d+ ',shown))>=12
                     and sum((shapes(shown)-shapes(state(self.prior))).values())>=6 and not (len(shown)<4000 and BAD_PAGE.search(shown)))
+    def link(self):
+        """The words on the link the last step pressed."""
+        aim=(self.last or {}).get('click')
+        found=re.search(r'(?m)^[ \t]*'+re.escape(aim)+r' (?:AX)?Link\b[^"\n]*"([^"\n]{8,})"',state(self.prior)) if isinstance(aim,str) and TARGET.match(aim) else None
+        return ' '.join(flat(found[1]).split()[:6]) if found else ''
+    def arrived(self):
+        """The title of the page a pressed link led to, when it says the same as the link did."""
+        words=self.link();title=lambda v:(re.findall(r'(?m)^# window "([^"\n]*)"',state(v)) or [''])[0]
+        now=title(self.view)
+        return now if len(words)>7 and words in flat(now) and words not in flat(title(self.prior)) and not BAD_PAGE.search(now) else ''
     def page_coming(self):
         """Everything is said and only the page itself is still to come up. Waiting a moment is cheaper than another turn."""
+        if self.link() and self.end and self.end[0]=='done' and not self.halt and not self.risky and not self.arrived():return True
         return bool(self.page and self.end and self.end[0]=='done' and not self.halt and not ON_PAGE.search(self.asked_for) and not self.page_up())
 
     def effect(self):
@@ -1802,6 +1864,7 @@ class Live:
             if front and count(front[1],title):return 'verified',title+' is in front'
             # Naming a window that is open but still behind: it did not come forward.
             if count(was,title):return None
+        if self.arrived():return 'verified',self.arrived()
         if self.moved:return 'verified',self.moved[-1].partition(': ')[2][:160]
         # The pressed control itself now reads differently, as a switch, checkbox or stepper does.
         aim=step.get('click',step.get('selectRow'))

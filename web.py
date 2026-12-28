@@ -177,7 +177,7 @@ def find(job,want):
     question=' '.join(str(found.get('question') or 'Which one would you like?').split()).strip('"“” ')[:200]
     return Done(question,over=True,options=dict(title=' '.join(str(found.get('title') or 'Options').split())[:60],items=options,needs=[n for n in ('day','people') if n in (found.get('needs') or [])]))
 
-@tool('web.answer','answer a question about the world from the web: news, prices, opening times, weather, transport, facts that change',says='Searching the web')
+@tool('web.answer','answer a question about the world from the web: news, prices, opening times, transport, facts that change. Weather is web.weather',says='Searching the web')
 def answer(job,question):
     found,_=ask(job,ASKED,FACT,request(job,question),QUICK)
     return f'{found["answer"]} (source: {found["source"]})'

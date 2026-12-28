@@ -21,7 +21,7 @@ taught.use(name) do something they taught you, by its name
 taught.forget*(name) forget something they taught you
 taught.watch() watch them do something once, to learn it. Only when they offer to show you or ask you to learn by watching
 web.find(want) look for real things to book, buy or visit and show them as cards with prices to pick from. want: what, where, and every wish they gave, such as the day, how many people and the budget
-web.answer(question) answer a question about the world from the web: news, prices, opening times, weather, transport, facts that change
+web.answer(question) answer a question about the world from the web: news, prices, opening times, transport, facts that change. Weather is web.weather
 web.plan(want, show?) plan an outing, walk, trip, day or project from several sources: times, how to get there, route, food, weather, cost. want: what, where and every wish they gave. show: false when you go on with it yourself
 web.show(title, items, question?, needs?) show them 3 to 5 choices from the page in front as cards to pick from, and end your turn. title: short. items: [{"name","price","note"}] as the page has them, note: what sets it apart. question: one short question. needs: "day" and "people" if still missing
 later.add*(say, at, do?, every?) remind them, or do something by yourself, at a set time or again and again. Not when they name the app it goes in, such as Reminders or Calendar: use that app. Never make up a time: ask. do: the job as they would ask for it then, or "" for only a reminder. say: a few words that name it. at: first date and time, as 2027-01-16 09:00. every: "" for once, day, weekdays, weekends, month, "mon,thu" or "2 hours"
@@ -29,3 +29,5 @@ later.list() what is planned for later: reminders and jobs that start by themsel
 later.remove*(which) take a reminder or planned job off the list. which: words from its name
 make.app*(what, change?) make a small app of their own and open it: a calculator, timer, quiz, chart, list, game. what: everything they said they want in it. change: the name of one made before, to change that one
 make.open(name) open a small app Flick made for them before, by its name
+web.weather(place?) the weather for the next 7 days at once, without opening anything: now, each day, and rain by the hour for today and tomorrow. place: a town or city, with the state or country if they said it, or "" for where they are
+pc.set*(what, value) change a switch of this computer at once, instead of going through Settings. what: dark mode|volume|sound|brightness. value: on, off, 0 to 100, up or down. sound off is mute
