@@ -235,7 +235,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
 
     let ready = *l.stage == Stage::Ready;
     let (title, under) = match l.stage {
-        Stage::Ready => ("You’re ready. Try one.", "Pick one and watch Flick do it."),
+        Stage::Ready => ("Try it yourself", "Open Flick, type a line, and see it done."),
         Stage::Microphone(_) => ("Let Flick hear you", "Windows has the microphone off. This is the switch to turn on."),
         _ => ("Tell your PC what to do", "Type it or say it. Flick does the clicking and typing."),
     };
@@ -244,7 +244,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
     // A quiet progress cue keeps the short setup easy to place in memory.
     for i in 0..3 {
         let c = if (ready && i == 2) || (!ready && i == 0) { th.blue } else { ink.alpha(0.18) };
-        p.fill_circle(236.0 * s + i as f32 * 14.0 * s, 282.0 * s, 3.0 * s, c);
+        p.fill_circle(ox + 236.0 * s + i as f32 * 14.0 * s, oy + 180.0 * s, 3.0 * s, c);
     }
 
     // Each stage comes up into its place.
@@ -287,24 +287,14 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         }
         Stage::Switch(_) => {}
         Stage::Ready => {
-            center("Try it yourself", 278.0 + dy, 20.0, 13.5, med, muted);
-            for (i, words) in TRY.iter().enumerate() {
-                let y = 290.0 + i as f32 * 56.0 + dy;
-                let area = r(30.0, y, 440.0, 50.0);
-                p.fill_round(area, 16.0 * s, ink.alpha(0.055));
-                hot(hits, Act::Try(i as u8), area, 16.0, words);
-                p.glyph(['\u{E70F}', '\u{E7F4}', G_MIC][i], 17.0, r(38.0, y, 40.0, 50.0), th.blue);
-                p.text(words, text_font(), 15.5, bold, r(84.0, y, 340.0, 50.0), ink, Align::Left);
-                p.glyph('\u{E76C}', 11.0, r(432.0, y, 28.0, 50.0), muted);
-            }
+            main(hits, Act::SetupDone, "Open Flick and try it", 302.0 + dy);
+            center("You can use the examples after this.", 372.0 + dy, 22.0, 13.5, med, muted);
         }
     }
     if ready {
-        let area = r(170.0, 458.0, 160.0, 30.0);
-        hot(hits, Act::SetupDone, area, 15.0, "Just open Flick");
-        p.text("Just open Flick", text_font(), 13.5, bold, area, th.blue, Align::Center);
-        center(l.shortcut, 488.0, 20.0, 12.5, med, muted);
-        center("Press × to close Flick", 506.0, 18.0, 12.0, med, muted);
+        center("Open it again with", 438.0, 18.0, 12.5, med, muted);
+        center(l.shortcut, 458.0, 20.0, 13.0, bold, th.blue);
+        center("Press × to close Flick", 492.0, 20.0, 12.5, med, muted);
     } else if matches!(l.stage, Stage::Microphone(_)) {
         let area = r(150.0, 446.0, 200.0, 32.0);
         hot(hits, Act::SetupSkip, area, 16.0, "Not now, I’ll type");

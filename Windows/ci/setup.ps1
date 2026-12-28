@@ -199,8 +199,12 @@ Start-Sleep -Seconds 1
 Check ($null -eq (Get-Process SystemSettings -ErrorAction SilentlyContinue | Where-Object MainWindowHandle) -or -not [In]::Shown('Settings')) 'the Settings window it opened is closed again'
 Shot '07-ready-dark'
 Mark
-Check (Press 'settings' 'Try(0)') 'an example can be picked'
-Check (LogHas 'typing into' 20) 'the example starts at once'
+Check (Press 'settings' 'SetupDone') 'the person can open Flick to practise'
+Check (Pill-Ready) 'the practice opens Flick'
+Composer
+[In]::Type('Open Notepad and type Hello from Flick')
+[In]::Chord([uint16[]]@(0x0D))
+Check (LogHas 'typing into' 20) 'the person can type a line and see it done'
 Shot '08-first-request-dark'
 Check (LogHas 'task finished: verified' 40) 'the first task is done, and checked'
 Shot '08b-first-task-done-dark'
@@ -233,7 +237,7 @@ Shot '11-ready-light'
 Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process -Force
 $flick = Start-Flick ($fake + @{ FLICK_THEME = 'light' })
 Check (Stage '^Ready' 10) 'and it does not ask again'
-Check (Invoke-Button 'Just open Flick') 'finish with a screen reader'
+Check (Invoke-Button 'Open Flick and try it') 'finish with a screen reader'
 Check (Pill-Ready) 'the pill is ready to type in'
 Composer
 

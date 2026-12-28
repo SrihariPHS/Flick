@@ -401,8 +401,12 @@ Check (Press 'pill' 'Close') 'close the typing row'
 $s = Pill
 Check ($s.visible -and -not $s.typing -and $s.title -match 'Working') 'closing the row leaves the task and its pill'
 Mark
-$pause = Hit 'pill' 'Pause' 3
-if ($pause) { [In]::Drift($pause.x,$pause.y,6,3) }
+$ellipsis = Hit 'pill' 'Add' 3
+if ($ellipsis) { [In]::Drift($ellipsis.x,$ellipsis.y,6,3) }
+Check ($ellipsis) 'the ellipsis opens the task menu'
+Shot '08e-task-menu'
+[In]::Chord([uint16[]]@(0x50))
+[In]::Chord([uint16[]]@(0x0D))
 Check (LogHas 'task finished: stopped' 15) 'Pause works first time, even when the hand moves'
 Start-Sleep -Milliseconds 500
 $s = Pill
