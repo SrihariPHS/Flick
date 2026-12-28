@@ -837,6 +837,8 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         else if CommandLine.arguments.contains("--compose") {show()}
         else if conflict || a.paused || (defaults.bool(forKey:"welcomed") && defaults.object(forKey:"pillOpen") as? Bool ?? true) {presentActivity()}
         NotchLink.shared.start()
+        // The first start of all draws and compiles far more than any later one. What it no longer uses goes back to macOS.
+        DispatchQueue.main.asyncAfter(deadline:.now()+20){malloc_zone_pressure_relief(nil,0)}
         if !defaults.bool(forKey:"welcomed") {welcomeGuide()}
         else {checkSetup()}
     }
