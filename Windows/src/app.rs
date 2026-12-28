@@ -912,6 +912,11 @@ impl App {
     fn local_command(&mut self, text: &str) -> Option<String> {
         let lower = text.to_ascii_lowercase();
         let cmd = lower.trim_end_matches(['.', '?', '!']);
+        if !self.st.call {
+            if let Some(reply) = crate::shortcuts::hello(text, !self.st.call) {
+                return Some(reply.into());
+            }
+        }
         if cmd.starts_with("save shortcut ") {
             if self.st.private {return Some("Private sessions don’t save shortcuts.".into())}
             let Some(r)=crate::shortcuts::Routine::parse(text) else {return Some("Use up to six launches. Try “Save shortcut called Morning to open Notepad and open YouTube”.".into())};
@@ -948,6 +953,9 @@ impl App {
             return Some("Saved to your memory library.".into());
         }
         if let Some(keys) = crate::shortcuts::navigation(text) {
+            if keys == "ctrl+w" && !matches!(self.st.focus.to_ascii_lowercase().as_str(), "edge" | "microsoft edge" | "chrome" | "google chrome" | "firefox" | "brave" | "opera") {
+                return None;
+            }
             self.capture_focus();
             self.give_keys_back();
             if !self.front.is_invalid() && unsafe { GetForegroundWindow() } == self.front {
@@ -3293,14 +3301,18 @@ impl App {
     /// The ＋ button: what else goes with this request.
     fn add_menu(&mut self) {
         let app = self.st.focus.replace('/', "∕");
-        let items = vec![
+        let mut items = vec![
+            (5, "Add something…".to_string(), false, true),
             (1, "Paste from clipboard".to_string(), false, true),
             (2, "Text file…".to_string(), false, true),
             (3, if app.is_empty() { "Include current app".to_string() } else { format!("Include {app}") }, false, !app.is_empty() && !self.st.private),
             (0, "-".to_string(), false, true),
             (4, "Run in the background".to_string(), self.st.background_next, !self.st.working()),
         ];
+        if self.st.working() { items.insert(1, (6, "Pause".into(), false, true)); }
         match self.popup(self.host, &items) {
+            5 => self.add_menu(),
+            6 => self.pause_work(),
             1 => self.add_clipboard(),
             2 => {
                 if let Some(path) = pick_file(self.host) {

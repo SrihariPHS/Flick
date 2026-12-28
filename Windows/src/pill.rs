@@ -244,7 +244,11 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
 
         // The controls keep to the right edge, so the words never move them.
         let mut keys: Vec<(Act, f32)> = vec![];
-        if st.underway() && st.access.is_none() && st.card.is_none() {
+        // While work is visible, keep the row to the three plain controls people need.
+        // Opening the typing row restores the composer controls below it.
+        if st.underway() && st.access.is_none() && st.card.is_none() && !st.inline && !st.call {
+            keys.push((Act::Add, 32.0));
+        } else if st.underway() && st.access.is_none() && st.card.is_none() && !st.call {
             keys.push((Act::TypeMessage, 32.0));
         }
         if reads {
@@ -265,12 +269,15 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
         if st.paused {
             keys.extend([(Act::Resume, 32.0), (Act::Discard, 32.0)]);
         }
-        if st.busy && st.card.is_none() {
+        if st.busy && st.card.is_none() && !st.working() {
             keys.push((Act::MoveBehind, 32.0));
             keys.push((Act::Pause, 32.0));
         }
-        if st.working() {
+        if st.working() && !st.call {
             keys.push((Act::Stop, 32.0));
+        }
+        if !st.call && !st.inline && st.underway() {
+            keys.push((Act::Close, 32.0));
         }
         if st.call {
             keys.extend([(Act::Mute, 32.0), (Act::EndCall, 40.0)]);
@@ -285,7 +292,9 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
                 Act::Shown | Act::UndoIt | Act::ClearNotes | Act::UseOther => word(hits, r, act),
                 Act::Resume => key(hits, r, act, "Resume", st.ready, None, th.text, &|cx, cy, c| icons::play(p, cx, cy, c)),
                 Act::Discard => key(hits, r, act, "Discard this task", true, None, th.text, &|cx, cy, c| icons::stop(p, cx, cy, 10.0, c)),
+                Act::Add => key(hits, r, act, "Add something…", true, None, th.text, &|cx, cy, c| p.text("…", text_font(), 20.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(cx - 16.0 * s, cy - 16.0 * s, 32.0 * s, 32.0 * s), c, Align::Center)),
                 Act::TypeMessage => key(hits, r, act, "Type to Flick", true, None, if st.inline { th.signal } else { th.text }, &icon('\u{E765}', 16.0)),
+                Act::Close => key(hits, r, act, if st.working() || st.card.is_some() { "Hide · Flick carries on" } else { "Hide Flick" }, true, None, th.text, &icon(G_CLOSE, 11.0)),
                 Act::MoveBehind => key(hits, r, act, if st.background { "Working in the background" } else { "Move task to background" }, !st.background, None, if st.background { th.warning } else { th.text }, &icon('\u{E8C8}', 15.0)),
                 Act::Pause => key(hits, r, act, "Pause", true, None, th.text, &|cx, cy, c| icons::pause(p, cx, cy, c)),
                 Act::Stop => key(hits, r, act, if st.call { "Stop the task and stay on the call" } else { "Stop" }, true, None, th.text, &|cx, cy, c| icons::stop(p, cx, cy, 10.0, c)),
