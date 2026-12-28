@@ -193,7 +193,7 @@ Flick's own tools, for use. `?` marks an optional argument. `*` marks a tool tha
   a shop or site they name: its own search, such as https://www.woolworths.com.au/shop/search/products?searchTerm=milk or https://www.bunnings.com.au/search/products?q=cordless drill
   anything else to book, buy or find: https://www.google.com/search?q=WHAT PLACE
   When having that page in front of them is all they asked, such as a route, a place, a site or a search: write done straight after web, with on "". Flick itself checks that it opened. A look first only makes them wait.
-  When something on it still has to be chosen, filled in, played or answered: look, clear what covers the page and carry on by yourself: take the best fit, open the business's own page, choose the day and the number, and go on to the next page.
+  When something on it still has to be chosen, filled in, played or answered: look, clear what covers the page and carry on by yourself: take the best fit, open the business's own page, choose the day and the number they gave, and go on to the next page. They gave no day or no number: go as far as the page that needs it, then ask once for all that is missing, naming the free days and prices it shows. Never pick a day, a time or a number of people for them.
 - A name on this screen, or of an item, tab or window of the app in front, is that thing here, not a place or a search: "open harbour" with a Harbour in the list opens it.
 - When several there would do and the choice is really theirs, web.show with 3 to 5 of them from the page in front, prices as written there, and what is still missing in needs. It ends your turn: they pick with a tap or a word. When they left the choice to you ("just get", "cheapest", "any"), choose it yourself.
 - web.find only when they want it looked for in the background, or the page in front refuses to load or asks whether you are human.
@@ -1028,6 +1028,8 @@ class Live:
 
     def press_instead(self,step):
         """A button holds no value, so setting one can only mean pressing it."""
+        # A link on a page is pressed once. Twice opens it and then presses whatever came up in its place.
+        if isinstance(step,dict) and set(step)=={'double_click'} and isinstance(step['double_click'],str) and re.search(r'(?m)^[ \t]*'+re.escape(step['double_click'])+r' (?:AX)?Link\b',state(self.view)):return dict(click=step['double_click'])
         aim=step.get('set') if isinstance(step,dict) else None
         if not isinstance(aim,str) or not TARGET.fullmatch(aim) or str(step.get('value','')).strip().lower() not in ('','true','on','click','press'):return step
         return dict(click=aim) if re.search(r'(?m)^[ \t]*'+re.escape(aim)+r' (?:AX)?(?:Button|Link|MenuItem)\b',state(self.view)) else step
@@ -1038,6 +1040,8 @@ class Live:
         if not isinstance(aim,str) or not TARGET.fullmatch(aim) or len(self.alike_seen)>2:return None
         row=re.search(r'(?m)^[ \t]*'+re.escape(aim)+r'(?:c\d+)? (?:AX)?\w+\b[^"\n]*"([^"\n]+)"',state(self.view))
         if not row or 'set' not in step and not foreground.CHANGES.search(row[1].strip()) or foreground.SPOKE_OF_ALL.search(words or ''):return None
+        # “Check availability” on a page is a link to look at something, however many of them there are.
+        if re.match(r'(?i)(?:check|view|see|find|browse|explore|learn|compare|show|discover)\b',row[1]) and re.search(r'(?m)^[ \t]*'+re.escape(aim)+r' (?:AX)?Link\b',state(self.view)):return None
         twin=witness.twin(state(self.view),aim,words);kind=twin[1] if twin else ''
         if not twin and 'set' not in step and foreground.stranger(row[1],words):kind=row[1].split()[0].casefold()
         if not kind or kind in self.alike_seen:return None
@@ -1801,6 +1805,10 @@ class Live:
             if FAILURE.search(line) and not was[re.sub(r'\d+','#',line).strip()]:return line.strip()
         return ''
 
+    def filling(self,fresh):
+        """The page a press led to has so little on it yet that more must be on its way."""
+        rows=lambda v:len(re.findall(r'(?m)^[ \t]*e\d+ ',state(v)))
+        return rows(fresh)<30 and rows(fresh)<.6*rows(self.plan_view)
     def bubble(self):return bool(BUBBLE.search(state(self.view)))
     def page_up(self):
         """The page they were taken to is in front with something on it, and it is no error page."""

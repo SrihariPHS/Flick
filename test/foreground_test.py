@@ -123,6 +123,9 @@ class FocusTests(unittest.TestCase):
     def test_an_advert_may_be_skipped_and_a_step_may_not(self):
         go=lambda view:foreground.ending(dict(click='e1'),{'e1':('Button','Skip')},'find where he ties the knot',view)
         self.assertIsNone(go('e1 Button "Skip"\ne2 Group "Sponsored"'));self.assertEqual(go('e1 Button "Skip"\ne2 Heading "Add a passkey"'),'Skip')
+    def test_a_link_to_the_booking_page_is_only_the_way_in(self):
+        go=lambda role,view:foreground.ending(dict(click='e1'),{'e1':(role,'BOOK NOW')},'book me a balloon ride','e1 '+role+' "BOOK NOW"\n'+view)
+        self.assertIsNone(go('Link','e2 TextField "Address and search bar" = "balloon.example"'));self.assertEqual(go('Button',''),'BOOK NOW');self.assertEqual(go('Link','e2 TextField "Full name" = "Sam Lee"'),'BOOK NOW')
     def test_shutting_is_read_with_its_whole_clause(self):
         for words,want in (('get rid of that',True),("I really don't want you to get rid of that",False),("I don't need this, get rid of it",True)):self.assertEqual(foreground.shutting(words),want,words)
         view='# window "Home"\n# other windows (1): "New York Times"\ne5 Button "Open New York Times"'

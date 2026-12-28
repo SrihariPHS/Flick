@@ -991,6 +991,15 @@ def run():
         still=lambda v:live.state(v)==live.state(lane.plan_view)
         if data['kind']!='look' or not data['app'] or not view:return view
         busy=live.loading(lane.plan_view,view)
+        if (data['app']==live.BROWSER or data['app'] in BROWSERS.values()) and data['ran'] and re.match(r'pressed|double|open |key',data['ran'][-1]):
+            # A page goes on filling after a press. Two reads alike say it has finished, and cost a tenth of a turn spent on "wait".
+            end=time.monotonic()+2.6
+            while time.monotonic()<end and not user_pending() and not os.path.exists(flag+'.hold'):
+                time.sleep(.12);fresh=live_read(data['app'])
+                if not fresh:break
+                same=live.state(fresh)==live.state(view);view=fresh
+                if same and not lane.filling(view) and not live.loading(lane.plan_view,view):break
+            return view
         if not busy and (data['ran'] or data['note'] or not still(view)):return view
         # TerpPilot trusts the action's returned surface for ordinary pages.
         # Keep enough time for a genuinely loading page, but avoid the old
