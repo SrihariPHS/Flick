@@ -1167,7 +1167,9 @@ impl<W: Write> Session<W> {
             };
             if n < steps.len() {
                 args["steps"] = json!(steps[..n]);
-                args["_note"] = json!(format!("Only the first {n} of {} steps ran, because a step that needs the user's say-so, Enter or a selection runs alone. Send the rest again if they are still needed.", steps.len()));
+                // Said in so many words. Told only that such a step "runs alone", a model took the typing for done, found the
+                // page empty and went round until it gave up.
+                args["_note"] = json!(format!("NOT DONE YET: only the first {n} of {} steps ran, so the screen does not show the rest. Nothing failed. A line break, a selection or a step that needs an Allow goes on its own: give these now: {}", steps.len(), crate::text::clip(&json!(steps[n..]).to_string(), 4000)));
             }
             confirm = safety::consequence(&app, &steps[..n], &job.seen, &job.points, &words);
             args["_rewrites"] = json!(safety::rewrites(&words));

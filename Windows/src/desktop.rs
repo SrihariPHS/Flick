@@ -2154,6 +2154,31 @@ mod tests {
     use super::*;
     /// Needs a desktop and a Notepad in front: `--ignored replaces_all`.
     #[test]
+    #[ignore = "needs a desktop and Notepad"]
+    fn types_into_each_new_tab() {
+        std::process::Command::new("notepad.exe").spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(2500));
+        let note = unsafe { FindWindowW(windows::core::w!("Notepad"), None) }.unwrap();
+        let mut wrong = vec![];
+        for i in 0..15 {
+            assert!(bring(note), "Notepad came forward");
+            press(&[VK_CONTROL, VIRTUAL_KEY('N' as u16)]);
+            std::thread::sleep(Duration::from_millis(500));
+            let want = format!("Passport {i}\nCharger\nSocks");
+            type_text(&want).unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+            let (page, class) = text_box();
+            let got = page.map(|h| unsafe {
+                let mut b = [0u16; 200];
+                let n = SendMessageW(h, WM_GETTEXT, Some(WPARAM(200)), Some(LPARAM(b.as_mut_ptr() as isize))).0 as usize;
+                String::from_utf16_lossy(&b[..n])
+            });
+            if got.as_deref().map(|g| g.replace("\r\n", "\n").replace('\r', "\n")) != Some(want) { wrong.push((i, class, got)); }
+        }
+        assert!(wrong.is_empty(), "{} of 15 wrong: {wrong:?}", wrong.len());
+    }
+
+    #[test]
     #[ignore]
     fn replaces_all_of_a_note_every_time() {
         let mut app = std::process::Command::new("notepad.exe").spawn().unwrap();
