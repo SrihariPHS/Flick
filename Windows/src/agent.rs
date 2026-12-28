@@ -859,6 +859,8 @@ impl<W: Write> Session<W> {
         let Some(job) = &self.job else { return };
         let thread = if purpose == "judge" { job.judge_thread.clone() } else { job.thread.clone() };
         let Some(thread) = thread else { return };
+        // With the time on it, this is where the seconds of a job can be read off.
+        crate::util::log(&format!("turn: {purpose}"));
         let params = json!({"threadId": thread, "input": [{"type": "text", "text": text, "text_elements": []}],
                              "effort": LEVELS[if purpose == "judge" { 0 } else { self.effort }], "outputSchema": schema});
         if let Some(j) = &mut self.job {

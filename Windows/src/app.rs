@@ -996,6 +996,7 @@ impl App {
     }
 
     fn dispatch(&mut self, text: String, voice: bool) {
+        crate::util::log("request"); // never the words, only when
         if let Some(due) = self.later_ask.take() {
             let answer = crate::text::normalized(&text);
             if ["yes", "do it", "now", "go ahead", "sure"].iter().any(|x| answer == *x) {
