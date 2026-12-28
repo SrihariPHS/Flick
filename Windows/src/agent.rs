@@ -714,7 +714,7 @@ impl<W: Write> Session<W> {
             "later" => { let _ = answer.send(crate::later::host(&q)); }
             "made" => {
                 #[cfg(windows)] {
-                    crate::app::post(crate::app::AppEvent::Made(q, answer));
+                    crate::app::post(crate::app::AppEvent::Made(q, answer.clone()));
                 }
                 #[cfg(not(windows))] {
                     let _ = answer.send(crate::made::host(&q));

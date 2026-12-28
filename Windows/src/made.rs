@@ -6,6 +6,17 @@
 
 use serde_json::{json, Value};
 
+#[cfg(windows)]
+use std::cell::RefCell;
+
+#[cfg(windows)]
+type MadeWindow = (windows062::Win32::Foundation::HWND,
+    webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller,
+    webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2);
+
+#[cfg(windows)]
+thread_local! { static WINDOWS: RefCell<Vec<MadeWindow>> = const { RefCell::new(vec![]) }; }
+
 pub const POLICY: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'; frame-src 'none'; connect-src 'none'; webrtc 'block'";
 
 pub fn host_for(name: &str) -> String { name.as_bytes().iter().map(|b| format!("{b:02x}")).collect() }
@@ -19,23 +30,57 @@ pub fn decision(url: &str, host: &str, main_frame: bool, download: bool, new_win
 pub fn csp() -> &'static str { POLICY }
 
 #[cfg(windows)]
+unsafe extern "system" fn made_window_proc(hwnd: windows062::Win32::Foundation::HWND, msg: u32, _wp: windows062::Win32::Foundation::WPARAM, _lp: windows062::Win32::Foundation::LPARAM) -> windows062::Win32::Foundation::LRESULT {
+    use windows062::Win32::Foundation::RECT;
+    use windows062::Win32::UI::WindowsAndMessaging::{DefWindowProcW, DestroyWindow, GetClientRect, WM_CLOSE, WM_SIZE};
+    if msg == WM_SIZE {
+        WINDOWS.with(|windows| {
+            if let Some((_, controller, _)) = windows.borrow().iter().find(|(h, _, _)| *h == hwnd) {
+                let mut rect = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rect);
+                let _ = controller.SetBounds(rect);
+            }
+        });
+    } else if msg == WM_CLOSE {
+        WINDOWS.with(|windows| windows.borrow_mut().retain(|(h, _, _)| *h != hwnd));
+        let _ = DestroyWindow(hwnd);
+        return windows062::Win32::Foundation::LRESULT(0);
+    }
+    DefWindowProcW(hwnd, msg, _wp, _lp)
+}
+
+fn seal_page(page: &str) -> String {
+    let tag = format!("<meta http-equiv=\"Content-Security-Policy\" content=\"{}\">", POLICY);
+    let lower = page.to_ascii_lowercase();
+    if let Some(head) = lower.find("<head") {
+        if let Some(end) = lower[head..].find('>') {
+            let at = head + end + 1;
+            return format!("{}{}{}", &page[..at], tag, &page[at..]);
+        }
+    }
+    format!("{}{}", tag, page)
+}
+
+#[cfg(windows)]
 pub fn open(name: &str, path: &str) -> Value {
     let Some(html) = std::fs::read(path).ok().filter(|b| b.len() <= 600_000) else { return json!({"ok":false,"said":"That app is not there."}); };
-    if !runtime_present() { return json!({"ok":false,"said":"This PC does not have the Microsoft WebView2 runtime, so Flick cannot open that app."}); }
-    use std::sync::{Mutex, OnceLock};
     use webview2_com::{CoreWebView2EnvironmentOptions, Microsoft::Web::WebView2::Win32::*, *};
-    use windows062::{core::{w, HSTRING, PCWSTR, PWSTR}, Win32::{Foundation::{HWND, RECT}, System::LibraryLoader::GetModuleHandleW, UI::WindowsAndMessaging::*}};
-    static WINDOWS: OnceLock<Mutex<Vec<(HWND, ICoreWebView2Controller, ICoreWebView2)>>> = OnceLock::new();
+    use windows062::{core::{w, HSTRING, PCWSTR, PWSTR, Interface}, Win32::{Foundation::{HINSTANCE, RECT}, System::LibraryLoader::GetModuleHandleW, UI::WindowsAndMessaging::*}};
     let host = host_for(name);
     let title = HSTRING::from(name);
     let page = String::from_utf8_lossy(&html).into_owned();
-    let page = if page.to_ascii_lowercase().contains("content-security-policy") { page } else { page.replacen("<head>", &format!("<head><meta http-equiv=\"Content-Security-Policy\" content=\"{}\">", POLICY), 1) };
-    let hwnd = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), &title, WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 420, 620, None, None, GetModuleHandleW(None).unwrap_or_default(), None) };
+    let page = seal_page(&page);
+    let instance = unsafe { GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0)) };
+    let hwnd = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), &title, WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 420, 620, None, None, instance, None) };
     let Ok(hwnd) = hwnd else { return json!({"ok":false,"said":"Flick could not make a window for that app."}); };
+    unsafe {
+        use windows062::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_WNDPROC};
+        let _ = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, made_window_proc as usize as isize);
+    }
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     let data = crate::util::local_dir().join("made-webview").join(&host);
     let _ = std::fs::create_dir_all(&data);
-    let data = HSTRING::from(data);
+    let data = HSTRING::from(data.to_string_lossy().as_ref());
     let options = CoreWebView2EnvironmentOptions::default();
     let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |error, env| {
         error?;
@@ -51,11 +96,15 @@ pub fn open(name: &str, path: &str) -> Value {
                 settings.SetIsStatusBarEnabled(false)?;
                 settings.SetAreDevToolsEnabled(false)?;
                 let mut token = 0;
+                let data_navigation = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+                let data_navigation_once = data_navigation.clone();
                 web.add_NavigationStarting(&NavigationStartingEventHandler::create(Box::new(move |_, args| {
                     if let Some(args) = args {
                         let mut uri = PWSTR::null(); args.Uri(&mut uri)?;
-                        // NavigateToString starts at about:blank. Every later route is refused.
-                        let allowed = uri.to_string().map(|u| u == "about:blank").unwrap_or(false);
+                        // NavigateToString reports a data URI on WebView2, while some versions
+                        // report about:blank. The data URI is accepted once, so a page cannot
+                        // use a later data navigation to escape the sealed document.
+                        let allowed = uri.to_string().map(|u| u == "about:blank" || (u.starts_with("data:") && data_navigation_once.swap(false, std::sync::atomic::Ordering::Relaxed))).unwrap_or(false);
                         args.SetCancel(!allowed)?;
                     }
                     Ok(())
@@ -68,8 +117,8 @@ pub fn open(name: &str, path: &str) -> Value {
                     let mut download = 0;
                     web4.add_DownloadStarting(&DownloadStartingEventHandler::create(Box::new(move |_, args| { if let Some(args) = args { args.SetCancel(true)?; } Ok(()) })), &mut download)?;
                 }
-                web.NavigateToString(HSTRING::from(page))?;
-                WINDOWS.get_or_init(|| Mutex::new(vec![])).lock().unwrap().push((hwnd, controller, web));
+                web.NavigateToString(&HSTRING::from(page))?;
+                WINDOWS.with(|windows| windows.borrow_mut().push((hwnd, controller, web)));
             }
             Ok(())
         }));
@@ -83,14 +132,6 @@ pub fn open(name: &str, path: &str) -> Value {
 
 #[cfg(not(windows))]
 pub fn open(_: &str, _: &str) -> Value { json!({"ok":false,"said":"Made apps only run in the Windows app."}) }
-
-#[cfg(windows)]
-fn runtime_present() -> bool {
-    use windows::core::PCWSTR;
-    use windows::Win32::System::LibraryLoader::{FreeLibrary, LoadLibraryW};
-    let name: Vec<u16> = "WebView2Loader.dll".encode_utf16().chain(Some(0)).collect();
-    unsafe { let h = LoadLibraryW(PCWSTR(name.as_ptr())); if let Ok(h) = h { let _ = FreeLibrary(h); true } else { false } }
-}
 
 pub fn host(q: &Value) -> Value {
     let name = q["name"].as_str().unwrap_or("").trim();
@@ -109,6 +150,11 @@ pub fn host(q: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn policy_is_first_even_when_page_mentions_csp() {
+        let p = seal_page("<HTML><HEAD><meta name=content-security-policy content=\"bad\"></HEAD><body>x</body>");
+        assert!(p.find(POLICY).unwrap() < p.to_ascii_lowercase().find("content-security-policy content=\"bad\"").unwrap());
+        assert!(seal_page("<body>x</body>").starts_with("<meta http-equiv=\"Content-Security-Policy\""));
+    }
     #[test] fn each_name_has_a_distinct_origin() { assert_ne!(host_for("Tip calculator"), host_for("Chore chart")); }
     #[test] fn seal_allows_only_the_app_root() {
         let h = host_for("Tip calculator");
