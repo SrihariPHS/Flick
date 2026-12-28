@@ -2950,6 +2950,7 @@ impl App {
             Act::NewChat => self.new_chat(),
             Act::OpenSettings => return self.show_prefs(),
             Act::Menu => return self.app_menu(),
+            Act::Bar(n) => return self.bar_menu(n),
             Act::Grip | Act::Body => {}
             Act::NewFlick | Act::Turn(_) | Act::HangUp(_) | Act::StopFlick(_) | Act::CloseFlick(_) => return self.row_act(a),
         }
@@ -3149,6 +3150,57 @@ impl App {
         items.push((903, "Quit Flick".into(), false, true));
         let id = self.popup(self.home.win.hwnd, &items);
         self.engine_choice(id);
+    }
+
+    /// The menu under one of the words along the top of the window.
+    fn bar_menu(&mut self, which: u8) {
+        let free = !self.st.busy && !self.st.call;
+        let item = |id: u32, label: &str, on: bool| (id, label.to_string(), false, on);
+        let line = || (0, "-".to_string(), false, true);
+        let items = match which {
+            0 => vec![
+                item(22, "New chat\tCtrl+N", !self.st.busy),
+                item(913, "New Flick\tCtrl+T", !self.st.setup && self.kin.len() + 1 < row::MOST),
+                line(),
+                item(911, "Settings…\tCtrl+,", true),
+                line(),
+                item(903, "Quit Flick", true),
+            ],
+            1 => vec![
+                item(21, "Copy reply", !self.st.words().is_empty()),
+                item(40, "Paste into the bar\tCtrl+V", true),
+                item(41, "Clear the bar", !self.ed.text.is_empty()),
+            ],
+            2 => vec![
+                item(905, "Memory…", true),
+                item(914, "Clear notes from the screen", self.marks.shown()),
+            ],
+            3 => vec![item(42, "Minimise", true), item(43, "Close window", true)],
+            _ => vec![
+                item(901, if self.st.call { "End call\tCtrl+Alt+." } else { "Talk to Flick\tCtrl+Alt+." }, true),
+                line(),
+                item(904, "Set up Flick…", free),
+            ],
+        };
+        let home = self.home.win.hwnd;
+        match self.popup(home, &items) {
+            21 => set_clipboard(self.st.words()),
+            22 => self.new_chat(),
+            40 => {
+                if let Some(t) = clipboard_text() {
+                    self.ed.insert(&t);
+                    self.st.draft = self.ed.string();
+                }
+            }
+            41 => {
+                self.ed.set("");
+                self.st.draft.clear();
+            }
+            42 => unsafe { let _ = ShowWindow(home, SW_MINIMIZE); },
+            43 => unsafe { let _ = PostMessageW(Some(home), WM_CLOSE, WPARAM(0), LPARAM(0)); },
+            id => self.engine_choice(id),
+        }
+        self.refresh();
     }
 
     /// Everything used less often, one right-click away.

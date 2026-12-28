@@ -29,6 +29,8 @@ foreach ($open in $false, $true) {
 }
 Check (Until { param($s) @($s.home | Where-Object act -eq 'Field').Count -eq 1 }) 'the Mac-style pill is ready to type into'
 Shot '60-window-light'
+$short = [In]::HomeTall()
+Check (@(0..4 | Where-Object { $null -ne (Hit 'home' "Bar($_)" 4) }).Count -eq 5) 'File, Edit, View, Window and Help can all be pressed'
 
 # Opened a second time, it is the same one that comes.
 [In]::HomeDown(); Start-Sleep -Milliseconds 500
@@ -55,6 +57,7 @@ Mark; [In]::Chord([uint16[]]@(0x0D)); Shot '62-window-sent' 150
 Check (LogHas 'task finished: answer' 30) 'it answers'
 Check (Until { param($s) $s.talk -eq 1 -and $s.words }) 'and the answer is in the window'
 Shot '63-window-answer'
+Check ([In]::HomeTall() -gt $short) 'the window makes room for the talk'
 
 # A job in another app: the pill goes along, and the window has it all afterwards.
 To-Front
@@ -75,6 +78,8 @@ Shot '66-window-settings'
 Check (Press 'settings' 'Back') 'and close'
 Check ((Until { param($s) -not $s.settings.Count }) -and [In]::Home() -eq 'open') 'back to the window'
 Check ((Press 'home' 'NewChat') -and (Until { param($s) $s.talk -eq 0 })) 'a new chat starts empty'
+Start-Sleep -Milliseconds 500
+Check ([In]::HomeTall() -eq $short) 'and the window is short again'
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark' })
 Shot '67-window-dark' 1200
 [In]::HomeSize(440, 420); Start-Sleep -Seconds 1

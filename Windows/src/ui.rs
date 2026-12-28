@@ -34,7 +34,7 @@ pub enum Act {
     // Setting up: the main button, the examples at the end, and going straight to the pill.
     SetupAgent, SetupClaude, SetupCodex, SetupSkip, SetupDone, Try(u8),
     // The window.
-    Example(u8), NewChat, OpenSettings, Menu,
+    Example(u8), NewChat, OpenSettings, Menu, Bar(u8),
 }
 
 impl Act {
