@@ -793,6 +793,10 @@ def run():
                 if native=='act' and isinstance(aim,str) and live.TARGET.fullmatch(aim) and '[... omitted ...]' not in lane.view and lane.view.strip() and args['app']==lane.app and not re.search(r'(?m)^[ \t]*'+re.escape(aim)+r'\b',lane.view):
                     # Its number was read before the screen changed. What it was called then says nothing about now.
                     lane.halt=f'{aim} has gone since the screen changed, so nothing was pressed. Choose from the fresh read';continue
+                if native=='act':
+                    # A number whose name was never read, because the look at the screen timed out: it may be Delete, and nobody would be asked.
+                    blind=next((n for s in args['steps'] if isinstance(s,dict) for n in [foreground.pressed(s)] if isinstance(n,str) and live.TARGET.fullmatch(n) and n not in desktop.seen and not re.search(r'(?m)^[ \t]*'+re.escape(n)+r'\b',lane.view)),None)
+                    if blind:lane.halt=f'Nothing was pressed: {blind} was not read first. Choose from the fresh read';continue
                 twice=witness.sent_already(request.get('log',[]),step,live.state(lane.view),lane.gone) if native=='act' and lane.gone and 'twice' not in lane.nudged else ''
                 if twice:lane.nudged.add('twice');lane.halt=twice;continue
                 # They named a tab that isn't the open one. What is in front may look the same and be another day's or person's.
