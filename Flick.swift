@@ -48,6 +48,8 @@ class Agent:ObservableObject {
     var nextDoing="",doingSince=Date.distantPast,doingWaits=false
     /// What Undo would take back, until something else is asked for.
     @Published var undoable=""
+    /// What was found for them to pick from, for as long as that is the question.
+    @Published var options:Options?
     /// Which change that was. Another Flick may have made one since.
     var undo=""
     /// The other AI, when the chosen one can’t go on and this one can. The pill offers it.
@@ -560,6 +562,7 @@ class Agent:ObservableObject {
                             self.failed=d["error"] != nil || (d["failed"] as? Bool == true)
                             if self.failed,!self.claude,Codex.signedOut(s) {self.answer="Flick needs you to sign in again. Nothing was done.";controller.openGuide(at:.account)}
                             self.outcome=d["outcome"] as? String ?? "reply"
+                            self.options=self.outcome=="ask" ? Options(d["options"]):nil
                             if d["limit"] as? Bool == true {self.offer=d["offer"] as? String ?? "";self.unusable=d["unusable"] as? Bool == true;self.shelve();return}
                             if self.outcome=="ignored" {self.overheard();return}
                             self.shelf=""
@@ -588,7 +591,7 @@ class Agent:ObservableObject {
                             self.unread=true
                             controller.finished(self)
                             self.presentCallResult()
-                            self.history=String((self.history+"\nAssistant ("+self.outcome+"): "+self.answer).suffix(8000))
+                            self.history=String((self.history+"\nAssistant ("+self.outcome+"): "+self.answer+(self.options?.spoken ?? "")).suffix(8000))
                             self.saveRecent();self.drainSpeech()
                         }
                     }
@@ -599,7 +602,7 @@ class Agent:ObservableObject {
     }
     func reset(){
         Markup.shared.clear(for:self);Watch.shared.clear(for:self);Lookout.shared.clear(for:self)
-        activity=[:];sentFacts=[];recentAppActions=[];clearCheckpoint();pinned="";queue=[];trail=[];held="";unread=false;outcome="";typedBacklog=[];stopVoice();detach();cleanImages();clearRecent();history="";answer="";question="";draft="";failed=false;folded=false;boot()
+        activity=[:];sentFacts=[];recentAppActions=[];clearCheckpoint();pinned="";queue=[];trail=[];held="";unread=false;outcome="";options=nil;typedBacklog=[];stopVoice();detach();cleanImages();clearRecent();history="";answer="";question="";draft="";failed=false;folded=false;boot()
     }
     func send(modelOnly:Bool=false,spokenSend:Bool=false){
         sendConsent=nil
@@ -620,7 +623,7 @@ class Agent:ObservableObject {
         operationCount=0;lastOperation="";operationFailed=false;taskApprovals=[];pickedUp=false
         lastTool = .distantPast;updates="";trail=[];hadTool=false;started=Date();firstApp=NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
         event("Thinking")
-        unread=false;outcome="";failed=false;folded=false;question=text.isEmpty ? attachmentName:text;draft="";answer="";undoable="";offer="";unusable=false;busy=true;status="Thinking";clearLine()
+        unread=false;outcome="";failed=false;folded=false;question=text.isEmpty ? attachmentName:text;draft="";answer="";undoable="";options=nil;offer="";unusable=false;busy=true;status="Thinking";clearLine()
         expectProgress()
         backgroundTurn=runBehind;backgroundNext=false
         let foreground=visibleFront?.localizedName ?? focus

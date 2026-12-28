@@ -452,13 +452,15 @@ CHECKS=dict(speed=(check_speed,'Checking what is slowing the Mac down'),heat=(ch
             display=(check_display,'Checking displays'),printer=(check_printer,'Checking the printer'),apps=(check_apps,'Reading recent crash reports'),startup=(check_startup,'Checking what starts by itself'),
             updates=(check_updates,'Checking for updates'),health=(check_health,'Checking macOS itself'),sync=(check_sync,'Checking syncing'),settings=(check_settings,'Checking settings that change by accident'),usb=(check_usb,'Checking what is plugged in'))
 
+# “My laptop is so hot”, and never a hot air balloon or a hot chocolate.
+HOT=r"(?:(?:too|so|very|really|getting|gets?|got|running|runs?|is|feels?|burning|red|super|pretty|quite|this) hot(?! (?:air|dogs?|choc\w*|tubs?|springs?|pot|water|day|wheels))|it['’]?s hot(?= *(?:$|[.,!?]|and\b|when\b|now\b))|hot (?:mac\w*|laptop|computer|pc|imac))"
 # What people say, not what engineers call it. Only complaints: “open the camera” is not one.
-TROUBLE=re.compile(r"(?i)\b(?:not (?:\w+ )?(?:work|connect|print|charg|turn|show|open|load|sync|respond|detect|recogni[sz]|play|hear)\w*|(?:won|don|doesn|isn|can|couldn|didn|wasn|aren)['’]?t\b|cannot|stopp?(?:ed|s|ing) (?:work|respond|connect|print|sync)\w*|broken|problem|trouble|issues?|wrong|fix|repair|slow(?:ly|er)?|sluggish|lag(?:gy|ging|s)?|frozen?|freez(?:es|ing)|stuck|crash\w*|keeps?\b|quits? (?:by itself|unexpectedly)|overheat\w*|heat(?:s|ing|ed)? up|hot|loud fan|drain\w*|dies|die fast|full|no (?:storage|space|sound|audio|internet|signal|picture|wi-?fi)|(?:out of|low on|running out of) (?:storage|space|memory|battery)|disconnect\w*|dropp?(?:s|ing|ed)?|cut(?:s|ting) out|error|accidentally|by accident|undetected|missing|nothing happens|what['’]?s up with)\b")
+TROUBLE=re.compile(r"(?i)\b(?:not (?:\w+ )?(?:work|connect|print|charg|turn|show|open|load|sync|respond|detect|recogni[sz]|play|hear)\w*|(?:won|don|doesn|isn|can|couldn|didn|wasn|aren)['’]?t\b|cannot|stopp?(?:ed|s|ing) (?:work|respond|connect|print|sync)\w*|broken|problem|trouble|issues?|wrong|fix|repair|slow(?:ly|er)?|sluggish|lag(?:gy|ging|s)?|frozen?|freez(?:es|ing)|stuck|crash\w*|keeps?\b|quits? (?:by itself|unexpectedly)|overheat\w*|heat(?:s|ing|ed)? up|"+HOT+r"|loud fan|drain\w*|dies|die fast|full|no (?:storage|space|sound|audio|internet|signal|picture|wi-?fi)|(?:out of|low on|running out of) (?:storage|space|memory|battery)|disconnect\w*|dropp?(?:s|ing|ed)?|cut(?:s|ting) out|error|accidentally|by accident|undetected|missing|nothing happens|what['’]?s up with)\b")
 SIGNS=[('sound',r"\b(?:sound|audio|speakers?|headphones?|headset|earphones?|earbuds|airpods?|mic|microphone|mute[d]?|volume|(?:can['’]?t|cannot|couldn['’]?t|don['’]?t) hear|hear me)\b"),
        ('bluetooth',r"\b(?:bluetooth|airdrop|airpods?|headphones?|headset|earbuds|wireless (?:mouse|keyboard)|magic (?:mouse|keyboard|trackpad)|controller|pair(?:ed|ing)?)\b"),
        ('camera',r"\b(?:camera|webcam|see me)\b"),('printer',r"\b(?:print(?:er|ing|s)?|scanner)\b"),('display',r"\b(?:monitor|(?:second|external|other) (?:screen|display)|displays?|projector|hdmi|resolution)\b"),
        ('network',r"\b(?:wi-?fi|airdrop|hotspot|internet|network|online|offline|router|web ?sites?|pages? (?:won|don|not)\w*|vpn|connection)\b"),('battery',r"\b(?:battery|charg(?:e|es|er|ing))\b"),
-       ('heat',r"\b(?:overheat\w*|heat(?:s|ing|ed)? up|hot|fans?)\b"),('storage',r"\b(?:storage|disk(?: space)?|(?:no|out of|free|free up|more) space|full)\b"),
+       ('heat',r"\b(?:overheat\w*|heat(?:s|ing|ed)? up|"+HOT+r"|fans?)\b"),('storage',r"\b(?:storage|disk(?: space)?|(?:no|out of|free|free up|more) space|full)\b"),
        ('apps',r"\b(?:crash\w*|quits?|closes? (?:by itself|on its own)|freez\w*|frozen?|not responding|beach ?ball|spinning)\b"),('startup',r"\b(?:start ?up|log ?in items?|opens? (?:by itself|on its own|automatically))\b"),
        ('updates',r"\b(?:update[sd]?|upgrade|updating)\b"),('sync',r"\b(?:sync\w*|icloud|dropbox|onedrive|google drive)\b"),('usb',r"\b(?:usb|cable|(?:i?phone|ipad|android|tablet)\b.{0,40}\b(?:connect|transfer|show|detect|computer|mac)\w*|external (?:drive|disk))\b"),
        ('settings',r"\b(?:accident\w*|changed something|upside down|backwards?|colou?rs?|zoomed|black and white|keys? (?:stuck|sticky)|typing|keyboard|scroll\w*|talking|reads? everything)\b"),
@@ -476,9 +478,11 @@ def another(words):
     if not GADGET.search(words):words=SWALLOWED.sub('medicine',words)
     return bool(PHONE.search(words) and not HERE.search(words) and (TROUBLE.search(words) or any(p.search(words) for _,p in SIGNS)))
 ON_PAGES={'storage','network','updates','heat','sync'}
+# “Book a full day tour” complains of nothing.
+SHOPS=re.compile(r"(?i)^\W*(?:(?:hey|ok|please|can you|could you|flick|i (?:want|need) (?:you )?to|help me|go)\W+)*(?:book|reserve|buy|order|find me|get me (?:an?|some|tickets?))\b")
 def areas(words,page=''):
     """Which checks a complaint calls for, or none when it is not about something going wrong."""
-    if another(words):return []
+    if another(words) or SHOPS.search(words) and not HERE.search(words):return []
     if SERVICE.search(words) and not any(p.search(words) for a,p in SIGNS if a!='health'):return ['speed','storage','network','health','apps']
     if not (TROUBLE.search(words) or SERVICE.search(words)):return []
     # The trouble and what it is with stand in one sentence. "How much disk space do these take? Don't install them" has none.
