@@ -679,7 +679,7 @@ def run():
         """Someone says something is wrong, so look before the model says anything. It then starts from facts."""
         if not broken(words):return ''
         reply=kit.call('mend.check',dict(problem=words[:400],soon=True),kit.Job(lambda line:emit(status=line,tool=True),private=bool(original.get('private')),words=words))
-        return reply.text+'\nThese are fresh, and checking again shows the same: answer from them now with say, or put right what they found. mend.check only for something they leave out.' if reply.ok else ''
+        return reply.text+'\nThese are fresh, and checking again shows the same: answer from them now with say, or put right what they found. mend.check only for something they leave out. To have it written down or sent to somebody, use help.summary, not an app on the screen.' if reply.ok else ''
     def drop_use():
         nonlocal using
         if using:crew.cancel();using=None
