@@ -7,10 +7,11 @@ none of them is not shown. Nothing from their screen or files is ever sent along
 import json, os, re, shutil, signal, subprocess, tempfile, threading, time
 from urllib.parse import urlsplit
 import kit
+import person
 from kit import tool, Done, Refused
 
 # bridge.py says which model the person's own account runs on.
-CLAUDE='';LIMIT=75
+CLAUDE='';CODEX_MODEL='';SERVICE_TIER='';LIMIT=75
 ENOUGH=22 # seconds of reading. A model left to itself looks for a better page for a minute or more
 QUICK='haiku' # one fact needs no more
 TEXT=dict(type='string')
@@ -46,9 +47,15 @@ steps: 4 to 8, in the order they happen. when: a clock time or a few words. what
 bring: a few words each. open: at most 3, only what could really change the plan, each under 90 characters. sources: the names of the sites used. No links or markdown anywhere.'''
 PLAN=dict(type='object',additionalProperties=False,required=['title','steps','bring','open','sources'],properties=dict(title=TEXT,bring=dict(type='array',items=TEXT),open=dict(type='array',items=TEXT),sources=dict(type='array',items=TEXT),
     steps=dict(type='array',items=dict(type='object',additionalProperties=False,required=['when','what'],properties=dict(when=TEXT,what=TEXT)))))
-def said_by(pages,price):
+def _page_text(pages,url=''):
+    records=re.findall(r'(?ms)^(?:PAGE|RESULT)\s+(\S+)\n(.*?)(?=^(?:PAGE|RESULT)\s+\S+\n|\Z)',pages or '')
+    if url:
+        for got,text in records:
+            if got.rstrip('/')==url.rstrip('/') or host(got)==host(url):return text
+    return pages if not records else ''
+def said_by(pages,price,url=''):
     """Whether every amount in this price was on a page that was read."""
-    numbers=re.findall(r'\d[\d,]*(?:\.\d+)?',price or '');text=pages.replace(',','')
+    numbers=re.findall(r'\d[\d,]*(?:\.\d+)?',price or '');text=_page_text(pages,url).replace(',','')
     return all(re.search(r'(?<![\d.])'+re.escape(n.replace(',','').removesuffix('.00'))+r'(?!\d)',text) for n in numbers)
 def host(url):
     try:
@@ -60,20 +67,38 @@ def checked(found,pages):
     out=[];seen=set();line=lambda v,n:' '.join(str(v or '').split())[:n]
     for o in found.get('options') or []:
         url=line(o.get('url'),500);name=line(o.get('name'),80)
-        if not name or not host(url) or host(url) not in pages or (name.casefold(),url) in seen:continue
+        if not name or not host(url) or not _url_seen(pages,url) or (name.casefold(),url) in seen:continue
         seen.add((name.casefold(),url));price=line(o.get('price'),40)
-        out.append(dict(name=name,price=price if said_by(pages,price) else '',note=line(o.get('note'),140),url=url))
+        out.append(dict(name=name,price=price if said_by(pages,price,url) else '',note=line(o.get('note'),140),url=url))
     return out[:5]
+
+def _url_seen(pages,url):
+    records=re.findall(r'(?m)^(?:PAGE|RESULT)\s+(\S+)',pages or '')
+    if records:return any(u.rstrip('/')==url.rstrip('/') or host(u)==host(url) for u in records)
+    return bool(re.search(r'(?<![\w-])(?:www\.)?'+re.escape(host(url))+r'(?![\w-])',pages or ''))
 
 def ask(job,rules,shape,words,model='',tools='WebSearch,WebFetch',limit=LIMIT,enough=ENOUGH):
     """One question to the model that can search. Returns what it said and everything it read."""
-    if not CLAUDE:raise Refused('This needs the Claude model, which is not the one in use. '+('Use web search yourself instead.' if tools else 'Say so.'))
+    if not CLAUDE and not CODEX_MODEL:raise Refused('This needs a model with web access. Say so.')
+    if not CLAUDE:
+        with tempfile.TemporaryDirectory(prefix='flick-web-') as folder:
+            schema=os.path.join(folder,'schema.json');result_path=os.path.join(folder,'result.json')
+            with open(schema,'w') as f:json.dump(shape,f)
+            cmd=['codex','exec','--output-last-message',result_path,'--ignore-user-config','--ephemeral','--skip-git-repo-check','--sandbox','read-only','--output-schema',schema,
+                 '-c','model='+json.dumps(model or CODEX_MODEL),'-c','service_tier='+json.dumps(SERVICE_TIER or 'priority'),'-c','model_reasoning_effort="low"','-c','web_search='+json.dumps('live' if tools else 'disabled'),'--json','-']
+            try:
+                proc=subprocess.run(cmd,input=person.outgoing(rules+'\n'+words),text=True,capture_output=True,cwd=folder,timeout=limit,check=True)
+                with open(result_path) as f:value=json.load(f)
+            except (OSError,subprocess.SubprocessError,ValueError) as e:raise Refused('That did not work: '+str(e)[:160])
+        if not isinstance(value,dict):raise Refused('That did not work: no answer')
+        urls=sorted(set(re.findall(r'https?://[^\s"\\]+',proc.stdout if 'proc' in locals() else '')))
+        return value,'\n'.join('RESULT '+u+'\n' for u in urls)
     child=subprocess.Popen(['claude','-p','--settings','{"fastMode":false}','--model',model or CLAUDE,'--effort','low','--tools',tools,*(['--allowedTools',tools] if tools else []),
         '--strict-mcp-config','--setting-sources','','--no-session-persistence','--system-prompt',rules,'--json-schema',json.dumps(shape),'--input-format','stream-json','--output-format','stream-json','--verbose'],
         stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,cwd=tempfile.gettempdir(),start_new_session=True)
     over=threading.Event();late=[];hurried=threading.Event();began=time.monotonic();pages=[];result=None
     def tell(**d):child.stdin.write(json.dumps(d)+'\n');child.stdin.flush()
-    def ask_for(text):tell(type='user',message=dict(role='user',content=[dict(type='text',text=text)]))
+    def ask_for(text):tell(type='user',message=dict(role='user',content=[dict(type='text',text=person.mask(text))]))
     def hurry():
         # What it has read stays with it, so this only ends the looking.
         hurried.set()
@@ -119,6 +144,7 @@ def ask(job,rules,shape,words,model='',tools='WebSearch,WebFetch',limit=LIMIT,en
 
 def request(job,want):
     said=' '.join((job.words or '').split())[:600]
+    said=person.mask(said);want=person.mask(want)
     return time.strftime('Today is %A %d %B %Y, %Z.')+'\nLooking for: '+want[:600]+(f'\nTheir own words: “{said}”' if said and said!=want else '')
 
 @tool('web.find','look for real things to book, buy or visit and show them as cards with prices to pick from. want: what, where, and every wish they gave, such as the day, how many people and the budget',says='Searching the web')
