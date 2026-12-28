@@ -194,6 +194,7 @@ Flick's own tools, for use. `?` marks an optional argument. `*` marks a tool tha
   anything else to book, buy or find: https://www.google.com/search?q=WHAT PLACE
   When having that page in front of them is all they asked, such as a route, a place, a site or a search: write done straight after web, with on "". Flick itself checks that it opened. A look first only makes them wait.
   When something on it still has to be chosen, filled in, played or answered: look, clear what covers the page and carry on by yourself: take the best fit, open the business's own page, choose the day and the number, and go on to the next page.
+- A name on this screen, or of an item, tab or window of the app in front, is that thing here, not a place or a search: "open harbour" with a Harbour in the list opens it.
 - When several there would do and the choice is really theirs, web.show with 3 to 5 of them from the page in front, prices as written there, and what is still missing in needs. It ends your turn: they pick with a tap or a word. When they left the choice to you ("just get", "cheapest", "any"), choose it yourself.
 - web.find only when they want it looked for in the background, or the page in front refuses to load or asks whether you are human.
 - Plan a walk, a day out, a trip, a party or a project: web.plan with everything they said, and nothing after it: it shows them the plan. Asked to put it somewhere too, such as Notes or their calendar, use show false, then look, then do that.
@@ -284,6 +285,8 @@ def command(item):
 
 # What opening a page does not finish: there is something to do or to find out on it.
 ON_PAGE=re.compile(r"(?i)\b(?:book(?!mark|ing\.com)|buy|order|reserve|purchase|get me|add|sign (?:up|in)|log ?in|fill|apply|pay|compare|cheap\w*|best|play|watch|listen|download|post|send|reply|tell me|let me know|read (?:me|out)|summari[sz]e|check (?:if|whether)|find out|how (?:much|many|long|far|old)|when|which|what\w*|who|why|videos?|songs?|music|is there|are there|and then|then)\b")
+ONWARD=re.compile(r"(?i)^(?:continue|next|proceed|check ?out|go to (?:checkout|payment)|review|book|reserve|add to (?:cart|basket|bag|trolley)|place|confirm|complete|submit|pay|sign up|create|register|join|donate|subscribe)\b")
+EXTRA=re.compile(r"(?i)[$£€]\s?\d|\b(?:insurance|protection|warranty|donat\w*|round up|newsletters?|marketing|promotion\w*|special offers?|offers and|news and|updates (?:and|from|about)|email me|send me|gift ?wrap\w*|upgrade|add-?ons?|free trial|auto-?renew\w*)\b")
 BUBBLE=re.compile(r'(?m)^# window "[\w.-]+(?::\d+)? wants to\b')
 BAD_PAGE=re.compile(r"(?i)\b(?:404|403|50[0-4])\b|not found|access denied|can['’]?t (?:be reached|open|find|connect)|cannot (?:be reached|open|find)|no internet|(?:are|not) (?:you )?(?:a )?(?:human|robot)|unusual traffic|just a moment|privacy error|failed to open|problem (?:loading|repeatedly)|took too long")
 
@@ -712,6 +715,7 @@ class Live:
         self.mends=False        # it looked, and a cause it found can be put right from here
         self.learned=False      # one of them told the model something it can answer from
         self.settled_by=''      # a tool finished the work and checked it itself
+        self.taken_off={}       # extras that came ticked and that nobody asked for
         self.page=''            # the web page just opened, while nothing has been done on it
         self.over=''            # a tool said all there is to say, and now it is the person's turn
         self.options=None       # what it found for them to pick from
@@ -1211,6 +1215,11 @@ class Live:
                     self.halt='They asked to be shown, so do not do it for them. Give the same steps with guide, starting from what is on screen now.';continue
                 if not self.app:
                     self.halt='No app chosen. Use app "Name" first.';continue
+                # An extra that was ticked for them comes off before the page is left.
+                if (off:=self.slipped_in(steps)):
+                    k,key,label=off;self.lines.extendleft(('step',x) for x in reversed(steps[k:]))
+                    if k:steps=steps[:k]
+                    else:self.taken_off[key]=label;steps=[dict(set=key,value='false')]
                 # Open already: that window comes forward, and what was meant for the new one waits for a look at it.
                 if there:=foreground.already_open(steps[0],self.view,self.asked_for):
                     self.lines.extendleft(('step',x) for x in reversed(steps[1:]));steps=[there]
@@ -1426,9 +1435,14 @@ class Live:
         self.nudged.add('unfinished')
         return 'continue',self.report('Check the current state. Finish the remaining safe parts of the latest request. Leave blocked parts alone. Never repeat an uncertain action. Ask for required permission or missing information.')
 
+    def told_not_done(self):
+        """An answer from a look or a check that came as "done": nothing was changed, so there is nothing to prove on the screen."""
+        if self.end and self.end[0]=='done' and not self.acted and not self.halt and not self.used and (self.learned or self.checked) and isinstance(self.end[1],tuple) and self.end[1][0] and not CLAIMED.search(self.end[1][0]):
+            self.end=('say',self.end[1][0])
     def claim(self):
         """What the model says is finished, for someone else to check against the screen. None when there is nothing on
         screen it rests on, or Flick's own tools and measurements already settle it."""
+        self.told_not_done()
         kind,value=self.end or ('','')
         said=((value[0] if isinstance(value,tuple) else value) or '').strip()
         if self.refused:said=witness.unargued(said)
@@ -1516,6 +1530,7 @@ class Live:
     def insist(self):return self.MENDS if self.mends else self.TIMED if self.later else self.INSIST
     def judge(self):
         """After the last line has run: (verdict, data). Verdicts: finish, hard or continue."""
+        self.told_not_done()
         kind,value=self.end or ('look','')
         if self.exhausted:
             return 'finish',dict(outcome='partial',done='I tried twice and the same screen came back. I stopped to avoid repeating the step.')
@@ -1572,7 +1587,7 @@ class Live:
             return 'continue',self.report(('Not all' if self.acted else 'Nothing has been done yet, and not all')+' of it was read. '+more+' Do that now. If this has nothing to do with a list, say the same again.')
         if self.guessed_sum(kind,value):
             self.nudged.add('sum')
-            return 'continue',self.report('That number is not on screen, so it was worked out by head. Say it again with the sum written out as {=A+B}, the real numbers in place of the letters, using every number that belongs in it. Flick does the sum.')
+            return 'continue',self.report('That number is not on screen, so it was worked out by head. Say it again with the whole sum inside {= }, such as {=A+B-C} or {=A/B}, the real numbers in place of the letters. Use every number that belongs in it. Flick does the sum.')
         if self.broke_off and kind in ('say','done') and 'back' not in self.nudged:
             self.nudged.add('back')
             return 'continue',self.report('You answered: '+json.dumps((value[0] if isinstance(value,tuple) else value)[:300],ensure_ascii=False)+' They were still being shown something. Unless they turned away from it, go on now: give the steps that are left with guide, with that answer in a few words at the start of the first one. If they did turn away, say the answer again.')
@@ -1734,6 +1749,31 @@ class Live:
         if kind in ('look','see'):return 'continue',self.report('',kind,value)
         return 'continue',self.report('No usable command arrived, so nothing ran. Functions are off here: the reply itself is the command list, such as {"do":[{"verb":"click","on":"e12","text":""}]}. Write the next step now.')
 
+    def slipped_in(self,steps):
+        """A paid extra or a mailing list that came ticked and that they never spoke of, with a press here that would go on with it:
+        (which step, its box, its words)."""
+        shown=state(self.view);said=' '.join([self.asked_for,*self.spoken]).casefold()
+        labels=dict(re.findall(r'(?m)^[ \t]*(e\d+) (?:AX)?(?:Button|Link)\b[^"\n]*"([^"\n]*)"',shown))
+        k=next((k for k,s in enumerate(steps) if isinstance(s,dict) and ONWARD.match(labels.get(str(s.get('click')),str(s.get('click') or '')))),None)
+        if k is None:return None
+        for key,label,rest in re.findall(r'(?m)^[ \t]*(e\d+) (?:AX)?(?:CheckBox|Switch)\b[^"\n]*"([^"\n]*)"([^\n]*)',shown):
+            if key in self.taken_off or not re.search(r'(?<!not )\bticked\b| = "1"',rest) or not EXTRA.search(label) or re.search(r'(?i)\b(?:terms|conditions|agree|privacy|consent)\b',label):continue
+            if any(isinstance(s,dict) and s.get('set') in (key,label) for s in steps):continue
+            if not any(w[:6] in said for w in re.findall(r'[a-z]{5,}',label.casefold()) if w not in ('flight','ticket','person','people','please')):return k,key,label
+        return None
+    def at_till(self):
+        """All that is left is the card, which is theirs to enter: the end of the work, whoever thinks there is more to do.
+        Returns what they are told, or None."""
+        kind,value=self.end or ('','');shown=state(self.view)
+        if not self.acted or self.halt or kind not in ('done','say','ask') or not re.search(r'(?im)^[ \t]*e\d+ (?:AX)?(?:TextField|ComboBox)\b[^\n]*\b(?:card number|credit card|debit card)\b',shown):return None
+        said=((value[0] if isinstance(value,tuple) else value) or '').strip()
+        # Asking them for the card's numbers is the one thing it must not do.
+        if not said or re.search(r'(?i)\b(?:card|security code|cvv|cvc|expiry)\b',said):said='It is all filled in. Only paying is left, and that part is yours.'
+        lines=[m[1] or m[2] for m in re.finditer(r'(?im)^[ \t]*e\d+ (?:AX)?(?:StaticText|Text|Heading)\b[^"\n]*(?:"([^"\n]*)"|= "([^"\n]*)")',shown)]
+        total=next((l for l in reversed(lines) if re.search(r'(?i)\b(?:total|amount due|to pay)\b',l) and re.search(r'[$£€]\s?\d',l)),'')
+        amount=re.findall(r'[$£€]\s?[\d,]+(?:\.\d+)?',total)
+        left=[l for l in self.taken_off.values() if not any(w in said.casefold() for w in re.findall(r'[a-z]{6,}',l.casefold()))]
+        return said+('' if not amount or amount[-1] in said else f' It comes to {amount[-1]} in all.')+(' I left out “'+'” and “'.join(left)+'”.' if left else '')
     def reply_in_kind(self,value):
         """The tool's own words, or the model's when the person writes in a language the tool doesn't have. The tool did check it."""
         said=value[0] if isinstance(value,tuple) else value

@@ -23,6 +23,20 @@ class OwningUp(unittest.TestCase):
         asks='# window "maps.example wants to: Know your location"\ne5 Button "Close"\ne6 Button "Allow this time"'
         self.assertEqual(lane('take me to the opera house',asks).effect()[0],'verified')
         self.assertEqual(lane('book me a table at Rosa',asks).lines[0],('step',dict(click='e5')))
+    def test_the_payment_page_is_the_end(self):
+        page='# window "Payment"\ne41 StaticText "Saturday, 2 adults, total $758"\ne42 TextField "Card number"\ne44 Button "Pay $758"'
+        l=live.Live('Safari','# window "Rides"\ne1 Button "Continue"');l.acted=True;l.view=page
+        for end,want in ((('done',('Saturday for 2, $758 in all.','')),'Saturday for 2, $758 in all.'),(('done',('Ready.','')),'Ready. It comes to $758 in all.'),(('ask','Please give me the card number and security code'),'It is all filled in. Only paying is left, and that part is yours. It comes to $758 in all.')):
+            l.end=end;self.assertEqual(l.at_till(),want)
+        l.end=('look','');self.assertIsNone(l.at_till());l.end=('done',('Ready.',''));l.acted=False;self.assertIsNone(l.at_till())
+    def test_an_extra_that_came_ticked_comes_off_first(self):
+        def runs(words,box,steps):
+            view='# window "Trip"\n'+box+'\ne10 Button "Continue"\ne7 Button "More adults"'
+            l=live.Live('Safari',view);l.typed=words;l.spoken=[words];l.app='Safari';l.view=l.plan_view=view;l.acted=True
+            l.lines.extend(('step',s) for s in steps);return l.next()[1]['steps'][0]
+        ticked='e8 CheckBox "Add flight insurance, $25 each" is ticked';go=[dict(click='e10')]
+        self.assertEqual(runs('book two seats on saturday',ticked,go),dict(set='e8',value='false'))
+        for words,box,steps in (('book two seats with insurance',ticked,go),('book two seats',ticked.replace('is ticked','is not ticked'),go),('book two seats','e8 CheckBox "I agree to the terms, $5 fee" is ticked',go),('book two seats',ticked,[dict(click='e7')])):self.assertEqual(runs(words,box,steps),steps[0],box)
     def test_a_video_about_how_to_is_not_a_lesson(self):
         for words,lesson in (('open a youtube video about how to tie a tie',False),('find me a recipe on how to make bread',False),('show me how to print',True),('how do i print',True),("I'm on the page, how to save it?",True)):self.assertEqual(live.wants_showing(words),lesson,words)
     def test_nobody_is_asked_for_what_the_screen_says(self):

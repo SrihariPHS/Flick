@@ -679,7 +679,7 @@ def run():
         """Someone says something is wrong, so look before the model says anything. It then starts from facts."""
         if not broken(words):return ''
         reply=kit.call('mend.check',dict(problem=words[:400],soon=True),kit.Job(lambda line:emit(status=line,tool=True),private=bool(original.get('private')),words=words))
-        return reply.text+'\nThese are fresh. Go by them, and use mend.check again only for something they leave out.' if reply.ok else ''
+        return reply.text+'\nThese are fresh, and checking again shows the same: answer from them now with say, or put right what they found. mend.check only for something they leave out.' if reply.ok else ''
     def drop_use():
         nonlocal using
         if using:crew.cancel();using=None
@@ -808,6 +808,7 @@ def run():
                 if native=='act' and not confirm and not ends:ends=lane.alike(step,words,mark=True)
                 if native=='act' and not confirm and not ends and isinstance(aim,str) and aim in lane.doubtful:
                     lane.doubtful.discard(aim);ends=desktop.seen.get(aim,('',''))[1] or 'That'
+                if ends and step.get('set') in lane.taken_off and str(step.get('value')).lower()=='false':ends=None
                 # Twice stopped and still wanting to: the person decides.
                 if ends and lane.misfit>1:confirm,ends=ends,None
                 if ends:
@@ -873,6 +874,9 @@ def run():
                     lane=None;active=None
                     return finish(dict(outcome='answer',done=tabs))
             if lane.tongue:data,_=lane.in_their_words({});lane=None;active=None;finish(data);return
+            till=lane.at_till()
+            if till and not user_pending():
+                lane=None;active=None;return finish(dict(outcome='verified',done=till,evidence='The page asks for the card.'))
             said=lane.claim()
             # The action read is already fresh for ordinary work. Starting a
             # second model here doubled latency in the duel. Keep the extra
