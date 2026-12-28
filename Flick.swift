@@ -167,6 +167,8 @@ class Agent:ObservableObject {
     @Published var replyText=""
     var hiddenText=""
     @Published var folded=false
+    /// A confirmed action can acknowledge itself with a tick before the pill gets out of the way.
+    @Published var tick=false
     @Published var showSteps=false
     @Published var added=""
     @Published var pillKey=false
@@ -267,6 +269,7 @@ class Agent:ObservableObject {
     }
     @Published var backgroundNext=false
     @Published var backgroundTurn=false
+    @Published var backgroundApp=""
     private var inkAllowed=false
     private var watchdog:DispatchWorkItem?
     private var progressSequence=0
@@ -469,6 +472,7 @@ class Agent:ObservableObject {
                         }
                         if d["backgroundChanged"] as? Bool == true {
                             self.backgroundTurn=true;self.inkAllowed=false;Markup.shared.clear(for:self)
+                            self.backgroundApp=d["backgroundApp"] as? String ?? self.backgroundApp
                         }
                         if let note=d["backgroundError"] as? String {self.hint=note}
                         if d["clearAccess"] as? Bool == true {self.accessID=nil;self.accessMessage="";self.expectProgress(after:30)}
@@ -602,7 +606,7 @@ class Agent:ObservableObject {
     }
     func reset(){
         Markup.shared.clear(for:self);Watch.shared.clear(for:self);Lookout.shared.clear(for:self)
-        activity=[:];sentFacts=[];recentAppActions=[];clearCheckpoint();pinned="";queue=[];trail=[];held="";unread=false;outcome="";options=nil;typedBacklog=[];stopVoice();detach();cleanImages();clearRecent();history="";answer="";question="";draft="";failed=false;folded=false;boot()
+        activity=[:];sentFacts=[];recentAppActions=[];clearCheckpoint();pinned="";queue=[];trail=[];held="";unread=false;outcome="";options=nil;typedBacklog=[];stopVoice();detach();cleanImages();clearRecent();history="";answer="";question="";draft="";failed=false;folded=false;tick=false;boot()
     }
     func send(modelOnly:Bool=false,spokenSend:Bool=false){
         sendConsent=nil
@@ -623,9 +627,9 @@ class Agent:ObservableObject {
         operationCount=0;lastOperation="";operationFailed=false;taskApprovals=[];pickedUp=false
         lastTool = .distantPast;updates="";trail=[];hadTool=false;started=Date();firstApp=NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
         event("Thinking")
-        unread=false;outcome="";failed=false;folded=false;question=text.isEmpty ? attachmentName:text;draft="";answer="";undoable="";options=nil;offer="";unusable=false;busy=true;status="Thinking";clearLine()
+        unread=false;outcome="";failed=false;folded=false;tick=false;question=text.isEmpty ? attachmentName:text;draft="";answer="";undoable="";options=nil;offer="";unusable=false;busy=true;status="Thinking";clearLine()
         expectProgress()
-        backgroundTurn=runBehind;backgroundNext=false
+        backgroundTurn=runBehind;backgroundApp=runBehind ? (focus.isEmpty ? "":focus):"";backgroundNext=false
         let foreground=visibleFront?.localizedName ?? focus
         if spokenSend && !modelOnly && !hasContext && pinned.isEmpty && !backgroundTurn && !reviewOnly && conversation && !muted {
             sendConsent=(foreground,Date()+45)
@@ -707,13 +711,22 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         }
         resultID+=1
         let id=resultID
-        lastPhase="";a.folded=false
+        lastPhase="";a.folded=false;a.tick=a.saysNothing
         presentActivity()
         if pill.isKeyWindow {a.unread=false}
-        if !a.conversation && !a.failed && ["answer","reply","reported","verified"].contains(a.outcome) {NSSound(named:"Pop")?.play()}
+        if !a.tick && !a.conversation && !a.failed && ["answer","reply","reported","verified"].contains(a.outcome) {NSSound(named:"Pop")?.play()}
+        if a.tick {quietFold(id)}
         // On a call the menu bar goes back to “Listening”. The reply itself stays in the pill.
         DispatchQueue.main.asyncAfter(deadline:.now()+8){
             if self.resultID==id,self.a.conversation,!self.a.working {self.a.unread=false}
+        }
+    }
+    /// Folds a quiet result once it has been visible long enough, while leaving it for a hand that is using the pill.
+    private func quietFold(_ id:Int){
+        DispatchQueue.main.asyncAfter(deadline:.now()+1.4){
+            guard self.resultID==id,self.a.tick else{return}
+            guard !self.hovering,!self.pill.isKeyWindow,!self.a.typing,!self.a.pillKey else {self.quietFold(id);return}
+            self.a.tick=false;self.hide()
         }
     }
     private lazy var menuIcon:NSImage? = {
@@ -946,6 +959,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
             fileTimer=Timer.scheduledTimer(withTimeInterval:2,repeats:true){[weak self] _ in self?.flock.all.forEach{$0.pollWatch()}}
         } else if !watching {fileTimer?.invalidate();fileTimer=nil}
         for f in all {release(f)}
+        BackgroundView.shared.sync(all)
         pill.lineUp(flock.width)
         track();updateIndicator();NotchLink.shared.push()
     }
@@ -977,7 +991,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         let url=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Flick/access-status")
         try? (AXIsProcessTrusted() ? "enabled":"disabled").write(to:url,atomically:true,encoding:.utf8)
     }
-    func applicationWillTerminate(_ n:Notification){NotchLink.shared.stop();for f in flock.all {f.stopVoice();f.detach();f.cleanImages();if let p=f.process,p.isRunning {kill(-p.processIdentifier,SIGTERM);p.terminate()}}}
+    func applicationWillTerminate(_ n:Notification){NotchLink.shared.stop();BackgroundView.shared.sync([]);for f in flock.all {f.stopVoice();f.detach();f.cleanImages();if let p=f.process,p.isRunning {kill(-p.processIdentifier,SIGTERM);p.terminate()}}}
 }
 let controller=Controller()
 @main struct FlickApp { static func main(){

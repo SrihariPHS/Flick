@@ -1364,7 +1364,7 @@ def run():
                 if desktop:desktop.behind=True
                 if screen:screen.give()
                 if lane:lane.app=target['targetNames'][0]
-            emit(backgroundChanged=True)
+            emit(backgroundChanged=True,backgroundApp=(target.get('targetNames') or [''])[0])
             if q.get('backgroundNow'):continue
         if q.get('steer') and background:
             q.update(focus='',points=[],background=True)
@@ -1547,6 +1547,7 @@ def run():
         background=q.get('background') is True
         if desktop:desktop.behind=background;desktop.words=' '.join([q.get('authority') or q.get('utterance') or q.get('text',''),*updates])
         if background:
+            emit(backgroundChanged=True,backgroundApp=(q.get('targetNames') or [q.get('focus','')])[0])
             open(flag,'x').close()
             q['points']=[]
             q['focus']=''
