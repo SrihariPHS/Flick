@@ -5,12 +5,13 @@
 It uses the screen of the Mac it runs on. To use another Mac instead, such as a hidden one, with a built Flick.app there:
     FLICK_REMOTE="ssh -F config vm" FLICK_REMOTE_APP="/path/Flick.app" python3 test/live_shop.py
 """
-import json, os, shlex, shutil, signal, subprocess, sys, tempfile, time
+import json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, time
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1];PORT=8871
 REMOTE=shlex.split(os.environ.get('FLICK_REMOTE',''));APP=os.environ.get('FLICK_REMOTE_APP') or str(ROOT/'dist/Flick.app')
 ENGINE=APP+'/Contents/Resources/'
+CODEX=bool(os.environ.get('FLICK_MODEL')) # a Codex model instead of Claude
 BROWSER=os.environ.get('SHOP_BROWSER','Google Chrome')
 DETAILS={'full name':'Sam Lee','email':'sam.lee@example.com','phone':'0400 000 000'}
 SHOWN=('User: book me a hot air balloon ride in the hunter valley\nAssistant (ask): Which one would you like, what day, and how many people?\nOptions shown:\n'
@@ -45,11 +46,18 @@ def hands(work):
         (work/name).write_text('#!'+sys.executable+'\n'+body);(work/name).chmod(0o700)
 
 def run(name,job):
+    if REMOTE and not os.environ.get('KEEP'):
+        # A booking page left open would rightly be carried on with. Only on another Mac: here the browser is somebody's own.
+        there('pkill','-x',BROWSER);time.sleep(1.5);there('open','-a',BROWSER,'about:blank');time.sleep(2.5)
     shop('reset');began=time.time();prompts=[];tools=[]
     with tempfile.TemporaryDirectory() as folder:
         work=Path(folder);[shutil.copy(p,work/p.name) for p in ROOT.glob('*.py')];(work/'ThirdParty').symlink_to(ROOT/'ThirdParty');hands(work)
-        (work/'data').mkdir();(work/'data'/'details').write_text(json.dumps(DETAILS))
-        env=dict(os.environ,TMPDIR=folder,FLICK_DATA=str(work/'data'),FLICK_PLAIN='1',FLICK_CLAUDE=os.environ.get('FLICK_CLAUDE','sonnet'),PATH=folder+os.pathsep+os.environ['PATH'])
+        (work/'data').mkdir()
+        if os.environ.get('TIMES'):
+            # How long the desktop takes over each thing it is asked.
+            f=work/'foreground.py';f.write_text(f.read_text().replace('    def rpc(self,method,params,notify=False):','    def rpc(self,method,params,notify=False):\n        began=time.time();r=self.rpc_(method,params,notify)\n        if not notify and time.time()-began>.15:print("      desktop",round(time.time()-began,2),params.get("name") or method,json.dumps(params.get("arguments") or params)[:140],file=sys.stderr,flush=True)\n        return r\n    def rpc_(self,method,params,notify=False):'))
+        (work/'data'/'details').write_text(json.dumps(DETAILS))
+        env=dict(os.environ,TMPDIR=folder,FLICK_DATA=str(work/'data'),FLICK_PLAIN='1',**({} if CODEX else dict(FLICK_CLAUDE=os.environ.get('FLICK_CLAUDE','sonnet'))),PATH=folder+os.pathsep+os.environ['PATH'])
         p=subprocess.Popen([sys.executable,str(work/'bridge.py')],cwd=folder,env=env,start_new_session=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
         def send(**d):print(json.dumps(d),file=p.stdin,flush=True)
         try:
@@ -57,11 +65,11 @@ def run(name,job):
                 e=json.loads(line)
                 if e.get('ready') and not tools:
                     tools.append('sent');began=time.time()
-                    send(text=job['text'],utterance=job['text'],focus=BROWSER,direct=True,claude=True,effort='low',notes='',voice=False,history=SHOWN%(PORT,job['page']),points=[],activity={})
+                    send(text=job['text'],utterance=job['text'],focus=os.environ.get('FOCUS',BROWSER),direct=True,claude=not CODEX,effort='low',notes='',voice=False,history=SHOWN%(PORT,job['page']),points=[],activity={})
                 if os.environ.get('VERBOSE') and 'status' in e:print('   ',round(time.time()-began,1),e['status'],flush=True)
                 if 'accessID' in e:
                     # They agree to their details going in, and never to a payment.
-                    yes='pay' not in e['accessMessage'].casefold();prompts.append(e['accessMessage']);send(accessID=e['accessID'],allow=yes)
+                    yes=not re.search(r'(?i)\bpay|order|check ?out|purchase|buy|send|delete|trash|unsubscribe|post|reply',e['accessMessage']);prompts.append(e['accessMessage']);send(accessID=e['accessID'],allow=yes)
                 if 'host' in e:send(hosted=e['host']['id'],result=dict(ok=True,said=''))
                 if 'done' in e or 'error' in e:
                     took=time.time()-began;said=str(e.get('done') or e.get('error'));time.sleep(.5);seen=shop('state')
@@ -76,6 +84,9 @@ def run(name,job):
             p.wait(timeout=5)
 
 if __name__=='__main__':
+    if sys.argv[1:2]==['try']:
+        # Any request at all, on a real site, to look at. Nothing is judged, and paying or ordering is refused as always.
+        JOBS['try']=dict(text=sys.argv[2],page='',good=lambda s,o,said:True);SHOWN='%.0d%s';os.environ['VERBOSE']='1';run('try',JOBS['try']);sys.exit()
     args=sys.argv[1:];rounds=int(args.pop(0)) if args and args[0].isdigit() else 1;names=args or list(JOBS)
     if 'state' not in shop('state') and there('curl','-s','-m','3',f'http://127.0.0.1:{PORT}/state').returncode:sys.exit(f'Start the shop on that Mac first: python3 test/shop/serve.py {PORT}')
     results=[run(n,JOBS[n]) for _ in range(rounds) for n in names]

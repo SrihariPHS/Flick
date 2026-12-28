@@ -37,6 +37,7 @@ final class Made:NSObject,WKURLSchemeHandler,WKNavigationDelegate,WKUIDelegate,N
     func windowWillClose(_ n:Notification){
         guard let w=n.object as? NSWindow else{return}
         (w.contentView as? WKWebView)?.stopLoading();windows=windows.filter{$0.value !== w}
+        pages.removeValue(forKey:Self.host(w.title))
     }
     func webView(_ v:WKWebView,start t:WKURLSchemeTask){
         guard let url=t.request.url,url.path=="/" || url.path.isEmpty,let page=pages[url.host() ?? ""],

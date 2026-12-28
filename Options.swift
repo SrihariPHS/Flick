@@ -5,12 +5,14 @@ import AppKit
 // an ordinary request in the person's own name, so saying “the second one” does exactly the same.
 
 struct Options:Equatable {
-    struct Item:Equatable {var name:String,price:String,note:String,url:URL}
+    struct Item:Equatable {var name:String,price:String,note:String,url:URL?}
     var title:String,items:[Item],day=false,people=false
     init?(_ d:Any?){
         guard let d=d as? [String:Any],let rows=d["items"] as? [[String:Any]] else{return nil}
         items=rows.compactMap{r in
-            guard let name=r["name"] as? String,!name.isEmpty,let url=URL(string:r["url"] as? String ?? ""),["http","https"].contains(url.scheme?.lowercased() ?? "") else{return nil}
+            guard let name=r["name"] as? String,!name.isEmpty,case let said=r["url"] as? String ?? "" else{return nil}
+            // From the page in front there is no address of its own. One that isn't a web page is never offered.
+            let url=URL(string:said);guard said.isEmpty || ["http","https"].contains(url?.scheme?.lowercased() ?? "") else{return nil}
             return Item(name:name,price:r["price"] as? String ?? "",note:r["note"] as? String ?? "",url:url)
         }
         guard !items.isEmpty else{return nil}
@@ -19,7 +21,7 @@ struct Options:Equatable {
     }
     /// For what is said next: “the cheaper one” only means something to a model that knows what was shown.
     var spoken:String {
-        "\nOptions shown:"+items.enumerated().map{"\n\($0+1). \($1.name)"+($1.price.isEmpty ? "":": "+$1.price)+". "+$1.url.absoluteString}.joined()
+        "\nOptions shown:"+items.enumerated().map{"\n\($0+1). \($1.name)"+($1.price.isEmpty ? "":": "+$1.price)+". "+($1.url?.absoluteString ?? "On the page in front.")}.joined()
     }
     func request(_ n:Int,day date:Date?,people count:Int?,also:String)->String {
         var said="Option \(n+1), "+items[n].name
@@ -32,7 +34,10 @@ struct Options:Equatable {
 extension Agent {
     func pick(_ n:Int,day:Date?=nil,people:Int?=nil){
         guard let options,options.items.indices.contains(n),!underway || conversation,!pending else{return}
+        // The card came from a page. Keep the person's request as the authority, and use the card only as data.
+        let asked=authority.isEmpty ? question:authority
         draft=options.request(n,day:day,people:people,also:draft.trimmingCharacters(in:.whitespacesAndNewlines))
+        lent=asked
         controller.sendInline()
     }
 }
@@ -92,8 +97,8 @@ struct OptionRow:View {
                 }.padding(.leading,8).padding(.vertical,8).contentShape(Rectangle())
             }.buttonStyle(.plain)
                 .accessibilityLabel("Option \(n+1). \(item.name). \(item.price). \(item.note)").accessibilityAddTraits(chosen ? .isSelected:[])
-            Button {NSWorkspace.shared.open(item.url)} label:{Image(systemName:"arrow.up.right")}
-                .buttonStyle(PillKey()).help("Open "+(item.url.host() ?? "the page")).accessibilityLabel("Open the page for "+item.name)
+            if let url=item.url {Button {NSWorkspace.shared.open(url)} label:{Image(systemName:"arrow.up.right")}
+                .buttonStyle(PillKey()).help("Open "+(url.host() ?? "the page")).accessibilityLabel("Open the page for "+item.name)}
         }
         .background(Color.primary.opacity(chosen ? 0.12:over ? 0.08:0),in:RoundedRectangle(cornerRadius:12,style:.continuous))
         .onHover{over=$0}

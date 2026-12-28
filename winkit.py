@@ -82,7 +82,7 @@ class Host:
             if q.get('watching') and kit.TOOLS.get(name) and kit.TOOLS[name].effect!=kit.READ:return self.reply(q,kit.Reply('Observe only is on, so nothing was changed.',ok=False))
             # The search runs on whichever Claude model they use. With another provider there is none to run it.
             if name.startswith('web.'):
-                import web;web.CLAUDE=str(q.get('model') or '')
+                import web;named=str(q.get('model') or '');web.CODEX_MODEL=named if named.startswith('gpt') else '';web.CLAUDE='' if web.CODEX_MODEL else named
             return self.reply(q,kit.call(name,q.get('args'),self.job(q,stop)))
         if do=='go':
             ask=self.waiting.pop(q.get('of'),None);job=self.job(q,stop)

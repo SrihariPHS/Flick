@@ -251,10 +251,12 @@ func launch(_ name: String, _ document: String?) throws -> NSRunningApplication 
         if answer == .cannotComplete || !orMain((windows as? [AXUIElement]) ?? [], appElement(running.processIdentifier)).isEmpty || running.activationPolicy != .regular { return running }
     }
     guard let url = running?.bundleURL ?? findApp(name) else { throw CUError("no installed app matching \"\(name)\" (see apps for running ones)") }
-    frontGuard.keepBehind(url, 20, start: true)
-    defer { frontGuard.keepBehind(url, 4, start: false) }
+    // Flick: when the user is watching, it is meant to come to the front, and nothing may hold it back.
+    let front = Session.current.host?.front == true
+    if front { if let running { frontGuard.allow(running.processIdentifier) } } else { frontGuard.keepBehind(url, 20, start: true) }
+    defer { if !front { frontGuard.keepBehind(url, 4, start: false) } }
     let config = NSWorkspace.OpenConfiguration()
-    config.activates = false
+    config.activates = front
     let done = DispatchSemaphore(value: 0)
     var app: NSRunningApplication?, failure: Error?
     let finish = { (a: NSRunningApplication?, e: Error?) in app = a; failure = e; done.signal() }
@@ -315,11 +317,12 @@ private func open(_ name: String, _ document: String?, _ before: [AXUIElement]) 
     let asked = name, app = try launch(name, document), pid = app.processIdentifier
     if let document {
         // The document's own window becomes this agent's, even if the app was busy with others.
-        waitQuiet(pid, atMost: 1)
+        // No browser says which window shows an address, and a page never goes quiet: there is nothing to wait for but the tab.
+        waitQuiet(pid, atMost: document.contains("://") ? 0.2 : 1)
         let name = URL(fileURLWithPath: document).lastPathComponent.lowercased(), bare = (name as NSString).deletingPathExtension
         // An app that is only starting first brings back every window it had when it was last closed.
         let starting = app.launchDate.map { Date().timeIntervalSince($0) < 10 } ?? false, local = !document.contains("://") && !document.hasPrefix("data:")
-        let stop = Date().addingTimeInterval(starting ? 8 : 1.5)
+        let stop = Date().addingTimeInterval(starting ? 8 : local ? 1.5 : 0.25)
         var found: AXUIElement?, note = ""
         // Not every app says which document a window shows: stop looking once it has a window and nothing happens any more.
         var opened = CACurrentMediaTime()

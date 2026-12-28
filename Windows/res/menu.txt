@@ -22,3 +22,5 @@ taught.forget*(name) forget something they taught you
 taught.watch() watch them do something once, to learn it. Only when they offer to show you or ask you to learn by watching
 web.find(want) look for real things to book, buy or visit and show them as cards with prices to pick from. want: what, where, and every wish they gave, such as the day, how many people and the budget
 web.answer(question) answer a question about the world from the web: news, prices, opening times, weather, transport, facts that change
+web.plan(want, show?) plan an outing, walk, trip, day or project from several sources: times, how to get there, route, food, weather, cost. want: what, where and every wish they gave. show: false when you go on with it yourself
+web.show(title, items, question?, needs?) show them 3 to 5 choices from the page in front as cards to pick from, and end your turn. title: short. items: [{"name","price","note"}] as the page has them, note: what sets it apart. question: one short question. needs: "day" and "people" if still missing

@@ -127,6 +127,12 @@ class Agent:ObservableObject {
     var addressedUntil=Date.distantPast
     /// The request as the person put it, before any saved meaning was applied.
     var ownWords=""
+    /// Whose words count when what is sent was not written by the person: a card from a page, or a job the clock started.
+    var lent:String?
+    /// What they really asked for in this request. Only this can let something go out.
+    var authority=""
+    /// The clock started this one. Nobody is there to have asked for it to go out, so whatever leaves the Mac waits for a yes.
+    var planned=false
     var firstApp=""
     var lastTool=Date.distantPast
     var permissionID:Int?
@@ -167,6 +173,8 @@ class Agent:ObservableObject {
     @Published var replyText=""
     var hiddenText=""
     @Published var folded=false
+    /// A confirmed action can acknowledge itself with a tick before the pill gets out of the way.
+    @Published var tick=false
     @Published var showSteps=false
     @Published var added=""
     @Published var pillKey=false
@@ -267,6 +275,7 @@ class Agent:ObservableObject {
     }
     @Published var backgroundNext=false
     @Published var backgroundTurn=false
+    @Published var backgroundApp=""
     private var inkAllowed=false
     private var watchdog:DispatchWorkItem?
     private var progressSequence=0
@@ -469,6 +478,7 @@ class Agent:ObservableObject {
                         }
                         if d["backgroundChanged"] as? Bool == true {
                             self.backgroundTurn=true;self.inkAllowed=false;Markup.shared.clear(for:self)
+                            self.backgroundApp=d["backgroundApp"] as? String ?? self.backgroundApp
                         }
                         if let note=d["backgroundError"] as? String {self.hint=note}
                         if d["clearAccess"] as? Bool == true {self.accessID=nil;self.accessMessage="";self.expectProgress(after:30)}
@@ -487,13 +497,13 @@ class Agent:ObservableObject {
                             }
                             // They asked for it to go out, a second reader found it is what they asked for, and access is
                             // automatic. Deleting, paying and the rest still ask.
-                            if d["confirm"] as? Bool == true,d["once"]==nil,d["checked"] as? Bool==true,!self.privateMode,defaults.bool(forKey:"allowComputerUseApps"),
+                            if d["confirm"] as? Bool == true,d["once"]==nil,d["checked"] as? Bool==true,!self.privateMode,!self.planned,defaults.bool(forKey:"allowComputerUseApps"),
                                case let labels=d["actionLabels"] as? [String] ?? [d["actionLabel"] as? String ?? ""],
-                               Agent.goesOut(labels) && Agent.sendingAsked(self.question) || Agent.comesOff(labels,self.question) {
+                               Agent.goesOut(labels) && Agent.sendingAsked(self.authority) || Agent.comesOff(labels,self.authority) {
                                 self.answerAccess(true,manual:false);return
                             }
                             // Automatic access asks only about what can't be taken back.
-                            if d["confirm"] as? Bool == true,d["once"]==nil,d["undoable"] as? Bool==true,defaults.bool(forKey:"allowComputerUseApps") {
+                            if d["confirm"] as? Bool == true,d["once"]==nil,d["undoable"] as? Bool==true,defaults.bool(forKey:"allowComputerUseApps"),!self.planned {
                                 self.answerAccess(true,manual:false);return
                             }
                             // An earlier Allow for this kind of step in this app. A send the request
@@ -501,7 +511,7 @@ class Agent:ObservableObject {
                             if d["confirm"] as? Bool == true,d["once"]==nil,!self.privateMode,
                                let label=d["actionLabel"] as? String,let app=d["actionApp"] as? String,
                                let memory=Agent.groupMemory(labels:d["actionLabels"] as? [String] ?? [label],app:app),
-                               !(matches(label,#"^(?:yes,? |ok,? |confirm,? )?(?:send|submit|publish|post|reply all|forward)\b"#) && !Agent.sendingAsked(self.question)) {
+                               !(matches(label,#"^(?:yes,? |ok,? |confirm,? )?(?:send|submit|publish|post|reply all|forward)\b"#) && (self.planned || !Agent.sendingAsked(self.authority))) {
                                 if self.remembers(memory.key) || self.taskApprovals.contains(memory.key) {
                                     self.answerAccess(true,manual:false);return
                                 }
@@ -602,7 +612,7 @@ class Agent:ObservableObject {
     }
     func reset(){
         Markup.shared.clear(for:self);Watch.shared.clear(for:self);Lookout.shared.clear(for:self)
-        activity=[:];sentFacts=[];recentAppActions=[];clearCheckpoint();pinned="";queue=[];trail=[];held="";unread=false;outcome="";options=nil;typedBacklog=[];stopVoice();detach();cleanImages();clearRecent();history="";answer="";question="";draft="";failed=false;folded=false;boot()
+        activity=[:];sentFacts=[];recentAppActions=[];clearCheckpoint();pinned="";queue=[];trail=[];held="";unread=false;outcome="";options=nil;typedBacklog=[];stopVoice();detach();cleanImages();clearRecent();history="";answer="";question="";draft="";failed=false;folded=false;tick=false;boot()
     }
     func send(modelOnly:Bool=false,spokenSend:Bool=false){
         sendConsent=nil
@@ -623,17 +633,19 @@ class Agent:ObservableObject {
         operationCount=0;lastOperation="";operationFailed=false;taskApprovals=[];pickedUp=false
         lastTool = .distantPast;updates="";trail=[];hadTool=false;started=Date();firstApp=NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
         event("Thinking")
-        unread=false;outcome="";failed=false;folded=false;question=text.isEmpty ? attachmentName:text;draft="";answer="";undoable="";options=nil;offer="";unusable=false;busy=true;status="Thinking";clearLine()
+        unread=false;outcome="";failed=false;folded=false;tick=false;question=text.isEmpty ? attachmentName:text;draft="";answer="";undoable="";options=nil;offer="";unusable=false;busy=true;status="Thinking";clearLine()
         expectProgress()
-        backgroundTurn=runBehind;backgroundNext=false
+        backgroundTurn=runBehind;backgroundApp=runBehind ? (focus.isEmpty ? "":focus):"";backgroundNext=false
         let foreground=visibleFront?.localizedName ?? focus
         if spokenSend && !modelOnly && !hasContext && pinned.isEmpty && !backgroundTurn && !reviewOnly && conversation && !muted {
             sendConsent=(foreground,Date()+45)
         }
         inkAllowed = foreground=="Freeform" && !backgroundTurn && !reviewOnly && !hasContext && pinned.isEmpty && AXIsProcessTrusted() && defaults.bool(forKey:"allowComputerUseApps")
         let facts=selectedFacts,chosen=Set(facts.map(\.id))
+        authority=ownWords.isEmpty || modelOnly ? text:ownWords
         defer {ownWords=""}
-        let obj:[String:Any]=["utterance":text,"authority":ownWords.isEmpty || modelOnly ? text:ownWords,"points":runBehind ? []:points,"applications":[String:String](),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":runBehind,"activity":activity,"candidates":candidates,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"canDraw":inkAllowed,"private":privateMode,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText(using:facts),"adaptive":adaptive,"review":reviewOnly,"claude":claude,"shown":shown,"history":history+(runBehind ? "":Markup.shared.reference(for:self))]
+        planned=false
+        let obj:[String:Any]=["utterance":text,"authority":authority,"points":runBehind ? []:points,"applications":[String:String](),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":runBehind,"activity":activity,"candidates":candidates,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"canDraw":inkAllowed,"private":privateMode,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText(using:facts),"adaptive":adaptive,"review":reviewOnly,"claude":claude,"shown":shown,"history":history+(runBehind ? "":Markup.shared.reference(for:self))]
         do {
             func encode() throws -> Data {
                 var payload=obj
@@ -707,13 +719,22 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         }
         resultID+=1
         let id=resultID
-        lastPhase="";a.folded=false
+        lastPhase="";a.folded=false;a.tick=a.saysNothing
         presentActivity()
         if pill.isKeyWindow {a.unread=false}
-        if !a.conversation && !a.failed && ["answer","reply","reported","verified"].contains(a.outcome) {NSSound(named:"Pop")?.play()}
+        if !a.tick && !a.conversation && !a.failed && ["answer","reply","reported","verified"].contains(a.outcome) {NSSound(named:"Pop")?.play()}
+        if a.tick {quietFold(id)}
         // On a call the menu bar goes back to “Listening”. The reply itself stays in the pill.
         DispatchQueue.main.asyncAfter(deadline:.now()+8){
             if self.resultID==id,self.a.conversation,!self.a.working {self.a.unread=false}
+        }
+    }
+    /// Folds a quiet result once it has been visible long enough, while leaving it for a hand that is using the pill.
+    private func quietFold(_ id:Int){
+        DispatchQueue.main.asyncAfter(deadline:.now()+1.4){
+            guard self.resultID==id,self.a.tick else{return}
+            guard !self.hovering,!self.pill.isKeyWindow,!self.a.typing,!self.a.pillKey else {self.quietFold(id);return}
+            self.a.tick=false;self.hide()
         }
     }
     private lazy var menuIcon:NSImage? = {
@@ -946,6 +967,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
             fileTimer=Timer.scheduledTimer(withTimeInterval:2,repeats:true){[weak self] _ in self?.flock.all.forEach{$0.pollWatch()}}
         } else if !watching {fileTimer?.invalidate();fileTimer=nil}
         for f in all {release(f)}
+        BackgroundView.shared.sync(all)
         pill.lineUp(flock.width)
         track();updateIndicator();NotchLink.shared.push()
     }
@@ -977,7 +999,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         let url=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Flick/access-status")
         try? (AXIsProcessTrusted() ? "enabled":"disabled").write(to:url,atomically:true,encoding:.utf8)
     }
-    func applicationWillTerminate(_ n:Notification){NotchLink.shared.stop();for f in flock.all {f.stopVoice();f.detach();f.cleanImages();if let p=f.process,p.isRunning {kill(-p.processIdentifier,SIGTERM);p.terminate()}}}
+    func applicationWillTerminate(_ n:Notification){NotchLink.shared.stop();BackgroundView.shared.sync([]);for f in flock.all {f.stopVoice();f.detach();f.cleanImages();if let p=f.process,p.isRunning {kill(-p.processIdentifier,SIGTERM);p.terminate()}}}
 }
 let controller=Controller()
 @main struct FlickApp { static func main(){
