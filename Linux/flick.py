@@ -257,8 +257,10 @@ class FlickApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title("Flick")
-        self.root.geometry("760x560")
-        self.root.minsize(620, 430)
+        # Linux is a normal taskbar app, but its first view follows the Mac
+        # version's compact pill instead of opening as a generic chat canvas.
+        self.root.geometry("620x190")
+        self.root.minsize(520, 180)
         self.root.configure(bg=BG)
         self.planner = Planner(DesktopAdapter())
         self.queue: queue.Queue[tuple[str, bool]] = queue.Queue()
@@ -272,25 +274,27 @@ class FlickApp:
         style.theme_use("clam")
         style.configure("Flick.TButton", background=PANEL_2, foreground=TEXT, borderwidth=0, padding=(12, 8), font=("TkDefaultFont", 10))
         style.map("Flick.TButton", background=[("active", "#29456f")])
-        header = tk.Frame(self.root, bg=BG)
-        header.pack(fill="x", padx=28, pady=(24, 12))
-        tk.Label(header, text="Flick", bg=BG, fg=TEXT, font=("TkDefaultFont", 20, "bold")).pack(side="left")
+        header = tk.Frame(self.root, bg=BG, height=44)
+        header.pack(fill="x", padx=16, pady=(10, 6))
+        tk.Label(header, text="Flick", bg=BG, fg=TEXT, font=("TkDefaultFont", 13, "bold")).pack(side="left", padx=(0, 22))
+        for label in ("File", "Edit", "View", "Window", "Help"):
+            tk.Label(header, text=label, bg=BG, fg=MUTED, font=("TkDefaultFont", 10)).pack(side="left", padx=(0, 18))
         self.status = tk.Label(header, text="Ready", bg=BG, fg=MUTED, font=("TkDefaultFont", 10))
+        self.settings_button = tk.Button(header, text="⚙", command=self._settings, bg=BG, fg=TEXT, activebackground=PANEL_2, activeforeground=TEXT, relief="flat", borderwidth=0, font=("TkDefaultFont", 12), padx=5)
+        self.settings_button.pack(side="right", padx=(10, 0))
         self.status.pack(side="right", pady=5)
+        self.root.after(5000, self._quiet_settings)
         body = tk.Frame(self.root, bg=PANEL, highlightthickness=1, highlightbackground="#203457")
-        body.pack(fill="both", expand=True, padx=22, pady=(0, 18))
-        intro = tk.Frame(body, bg=PANEL)
-        intro.pack(fill="x", padx=24, pady=(22, 8))
-        tk.Label(intro, text="What can I help with?", bg=PANEL, fg=TEXT, font=("TkDefaultFont", 15, "bold")).pack(anchor="w")
-        tk.Label(intro, text="Flick stays in this window on Linux, with the same direct pill as the Mac and Windows builds.", bg=PANEL, fg=MUTED, wraplength=650, justify="left").pack(anchor="w", pady=(5, 0))
-        self.transcript = tk.Text(body, bg=PANEL, fg=TEXT, insertbackground=TEXT, relief="flat", wrap="word", state="disabled", height=14, padx=24, pady=12, font=("TkDefaultFont", 11))
-        self.transcript.pack(fill="both", expand=True)
+        body.pack(fill="x", padx=16, pady=(0, 16))
+        self.transcript = tk.Text(body, bg=PANEL, fg=TEXT, insertbackground=TEXT, relief="flat", wrap="word", state="disabled", height=3, padx=18, pady=9, font=("TkDefaultFont", 10))
+        # The Mac pill has no empty transcript panel. Show history only once
+        # the person has actually asked for something.
         examples = tk.Frame(body, bg=PANEL)
-        examples.pack(fill="x", padx=24, pady=(0, 12))
+        examples.pack(fill="x", padx=18, pady=(0, 10))
         for label in ("Open Firefox", "What windows are open?", "Turn the sound down"):
             ttk.Button(examples, text=label, style="Flick.TButton", command=lambda value=label: self._fill(value)).pack(side="left", padx=(0, 8))
         pill = tk.Frame(body, bg=PANEL, highlightthickness=2, highlightbackground=ACCENT_2)
-        pill.pack(fill="x", padx=24, pady=(0, 24), ipady=5)
+        pill.pack(fill="x", padx=18, pady=(0, 16), ipady=5)
         self.entry = tk.Entry(pill, bg=PANEL, fg=TEXT, insertbackground=TEXT, relief="flat", font=("TkDefaultFont", 12))
         self.entry.pack(side="left", fill="x", expand=True, padx=(14, 8))
         self.entry.bind("<Return>", lambda _event: self.send())
@@ -298,12 +302,28 @@ class FlickApp:
         self.send_button.pack(side="right", padx=6)
         self.entry.focus_set()
 
+    def _quiet_settings(self) -> None:
+        """Leave Settings discoverable after the taskbar-open moment."""
+        self.settings_button.configure(fg="#586783")
+        self.settings_button.bind("<Enter>", lambda _event: self.settings_button.configure(fg=TEXT))
+        self.settings_button.bind("<Leave>", lambda _event: self.settings_button.configure(fg="#586783"))
+
+    def _settings(self) -> None:
+        message = tk.Toplevel(self.root)
+        message.title("Flick Settings")
+        message.configure(bg=PANEL)
+        message.geometry("360x180")
+        tk.Label(message, text="Flick Settings", bg=PANEL, fg=TEXT, font=("TkDefaultFont", 15, "bold")).pack(anchor="w", padx=22, pady=(20, 8))
+        tk.Label(message, text="The Linux app keeps the same compact pill and taskbar workflow as Mac and Windows.", bg=PANEL, fg=MUTED, wraplength=310, justify="left").pack(anchor="w", padx=22)
+
     def _fill(self, value: str) -> None:
         self.entry.delete(0, "end")
         self.entry.insert(0, value)
         self.entry.focus_set()
 
     def _write(self, who: str, text: str) -> None:
+        if not self.transcript.winfo_ismapped():
+            self.transcript.pack(fill="x", padx=18, pady=(12, 4), before=self.transcript.master.winfo_children()[1])
         self.transcript.configure(state="normal")
         self.transcript.insert("end", f"{who}  {text}\n\n")
         self.transcript.see("end")
