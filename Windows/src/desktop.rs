@@ -628,6 +628,22 @@ pub struct View {
     pub text: String,
 }
 
+/// A web page goes on filling after its window is up or a button on it is pressed. Two reads alike say it has finished,
+/// which costs a moment here and would cost a whole turn of the model's to find out by looking again.
+fn loaded(uia: &Uia, w: &Window, mut v: View) -> View {
+    let exe = w.exe.to_lowercase();
+    if !["msedge", "chrome", "firefox", "brave", "opera", "vivaldi"].iter().any(|b| exe.contains(b)) { return v; }
+    let end = Instant::now() + Duration::from_millis(2600);
+    while Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(150));
+        let Ok(next) = uia.view(w, "", 450) else { break };
+        let same = next.text == v.text;
+        v = next;
+        if same && v.nodes.len() >= 12 { break; }
+    }
+    v
+}
+
 fn clean(s: &str, n: usize) -> String {
     let s = s.replace(['\r', '\n', '\t'], " ").replace('"', "'");
     util::clip(s.trim(), n)
@@ -1021,7 +1037,8 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
         "open" => {
             let w = open(app, j.args["path"].as_str().unwrap_or(""))?;
             std::thread::sleep(Duration::from_millis(250));
-            let v = uia.view(&w, find_, 450).map_err(|e| format!("Opened {}, but couldn't read it: {e}", w.app))?;
+            let mut v = uia.view(&w, find_, 450).map_err(|e| format!("Opened {}, but couldn't read it: {e}", w.app))?;
+            if find_.is_empty() { v = loaded(uia, &w, v); }
             let text = v.text.clone();
             views.insert(w.hwnd.0 as isize, v);
             Ok(ok(text))
@@ -1836,9 +1853,11 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
             out.push_str(&format!("# change: window \"{}\" closed\n", clean(t, 80)));
         }
     }
+    let pressed = args["steps"].as_array().is_some_and(|steps| steps.iter().any(|s| s.get("click").or_else(|| s.get("double_click")).or_else(|| s.get("menu")).is_some() || matches!(s["key"].as_str().map(str::to_lowercase).as_deref(), Some("enter" | "return"))));
     let target = find(&format!("{}", w.pid)).unwrap_or(w.clone());
     let mut whole = String::new();
-    match uia.view(&target, "", 450) {
+    // After a press, what it led to may still be on its way.
+    match uia.view(&target, "", 450).map(|v| if pressed { loaded(uia, &target, v) } else { v }) {
         Ok(v) => {
             whole = v.text.clone();
             let (diff, gone, moved) = crate::outcome::changes(&before, &v.text);

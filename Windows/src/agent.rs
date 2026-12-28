@@ -1198,10 +1198,20 @@ impl<W: Write> Session<W> {
         let mut confirm = None;
         // Only the person's own Allow sets this, further down.
         if let Some(a) = args.as_object_mut() { a.remove("_agreed"); }
+        // A number whose name was never read, say because the look at the screen timed out, may be Delete, and nobody would
+        // be asked. It is never pressed: it means "read again", never "harmless".
+        if native == "act" {
+            let unread = steps.iter().find_map(|s| ["click", "double_click", "set", "toggle", "select", "expand"].iter().filter_map(|k| s[*k].as_str())
+                .find(|t| t.strip_prefix('e').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) && !job.seen.labels.contains_key(*t)));
+            if let Some(id) = unread {
+                let why = format!("Nothing was pressed: {id} was not in anything read. Read the window again and choose from that.");
+                return self.tool_text(&rpc, false, &why);
+            }
+        }
         if native == "act" {
             let n = {
                 let consequential = |s: &Value| safety::consequence(&app, std::slice::from_ref(s), &job.seen, &job.points, &words).is_some() || ends(s, &job.seen, &words).is_some() || job.forms.sent(s, &job.seen);
-                safety::portion(&steps, consequential).min(steps.len())
+                if safety::only_writing(&steps, &job.seen) && !steps.iter().any(&consequential) { steps.len() } else { safety::portion(&steps, consequential).min(steps.len()) }
             };
             if n < steps.len() {
                 args["steps"] = json!(steps[..n]);
@@ -2009,6 +2019,16 @@ mod tests {
         use_(&mut s, "files.gather", copied);
         finish(&mut s);
         assert!(matches!(last(&events), Event::Done { outcome, .. } if outcome == "verified"));
+    }
+
+    #[test]
+    fn a_control_that_was_never_read_is_never_pressed() {
+        // The first look at a slow computer came back with nothing, and a number was pressed all the same.
+        let (mut s, events, _) = alone("tidy this up");
+        s.tool_call(json!(5), format!("{TOOL_PREFIX}act"), json!({"app": "Files", "steps": [{"click": "e57"}]}));
+        let said = String::from_utf8_lossy(&s.out).to_string();
+        assert!(said.contains("Nothing was pressed: e57"), "{said}");
+        assert!(events.try_recv().is_err(), "nobody is asked to allow what has no name");
     }
 
     #[test]

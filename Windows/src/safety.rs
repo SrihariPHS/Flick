@@ -865,6 +865,18 @@ pub fn portion(steps: &[Value], consequential: impl Fn(&Value) -> bool) -> usize
     steps.len()
 }
 
+/// Typing into a document, where a line break is only a new line: nothing here sends, submits or presses a button, so
+/// the lines can go together instead of one turn for each.
+pub fn only_writing(steps: &[Value], seen: &Seen) -> bool {
+    let Some((_, role, name)) = control(seen.focus().trim_start_matches("# focus: ")) else { return false };
+    let document = |t: &str| seen.labels.get(t).is_some_and(|l| l.0 == "Document");
+    role == "Document" && !sends_line(&role, &name, &seen.view) && steps.iter().all(|s| {
+        s["type"].is_string()
+            || s["click"].as_str().is_some_and(document)
+            || matches!(key_of(s).as_str(), "enter" | "return" | "shift+enter" | "end" | "home" | "ctrl+end" | "ctrl+home")
+    })
+}
+
 /// A press that only sends or posts what is in front, and spends, empties or widens nothing.
 pub fn goes_out(label: &str) -> bool {
     static OUT: OnceLock<Regex> = OnceLock::new();
@@ -925,6 +937,16 @@ mod tests {
         let mut s = Seen::default();
         s.notice(view);
         s
+    }
+
+    #[test]
+    fn lines_go_into_a_document_together_and_into_a_chat_one_at_a_time() {
+        let steps = [serde_json::json!({"key": "end"}), serde_json::json!({"key": "enter"}), serde_json::json!({"type": "bananas"})];
+        let mut seen = Seen { labels: Default::default(), view: String::new() };
+        seen.notice("# window \"a - Notepad\" (Notepad)\n# focus: e1 Document \"Text editor\"\ne1 Document \"Text editor\" = \"apples\"");
+        assert!(only_writing(&steps, &seen));
+        seen.notice("# window \"Chat\" (app)\n# focus: e2 Edit \"Message\"\ne2 Edit \"Message\" = \"\"\ne3 Button \"Send\"");
+        assert!(!only_writing(&steps, &seen));
     }
 
     #[test]
