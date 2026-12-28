@@ -57,8 +57,7 @@ const T_CARD: usize = 16;
 const T_DEMO: usize = 17;
 const T_NOOK: usize = 18;
 /// Looks at which window is in front, and moves the talk while something in it moves.
-const T_FACE: usize = 21;
-const T_HOME: usize = 22;
+const T_GEAR: usize = 21;
 
 pub enum AppEvent {
     Agent(u64,Event),
@@ -205,8 +204,6 @@ pub struct App {
     /// The request on its way is one that was paused.
     resuming: bool,
     home: home::Home,
-    /// Settings were opened from the window, and go back to it.
-    from_home: bool,
 }
 
 fn hinstance() -> HINSTANCE {
@@ -241,7 +238,7 @@ pub fn run() -> i32 {
         let ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP;
         let pill_hwnd = CreateWindowExW(ex | WS_EX_NOACTIVATE, pcw(&pill_class), w!("Flick pill"), WS_POPUP, 0, 0, 10, 10, None, None, Some(hinstance()), None).unwrap_or_default();
         let prefs_hwnd = CreateWindowExW(WS_EX_APPWINDOW | WS_EX_NOREDIRECTIONBITMAP, pcw(&prefs_class), w!("Flick settings"), WS_POPUP, 0, 0, 10, 10, None, None, Some(hinstance()), None).unwrap_or_default();
-        let home = home::create(&gfx, &home_class);
+        let home = home::create(&home_class);
         let settings = Settings::load();
         let mut st = State { effort: settings.effort, model: settings.model.clone(), fast: settings.fast.unwrap_or(false), offered: settings::offered(),
             room: settings.room.clone(), only_named: settings.only_named, video_mode: settings.video_mode, voice_unmute: settings.voice_unmute,
@@ -329,7 +326,6 @@ pub fn run() -> i32 {
             lesson: None,
             shown: vec![],
             home,
-            from_home: false,
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
         with(|a| a.start());
@@ -389,7 +385,6 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED | WM_SYSCOLORCHANGE | WM_POWERBROADCAST => {
             with(|a| {
                 a.theme = Theme::current();
-                a.home_frame();
                 a.refresh();
                 a.show_marks();
             });
@@ -416,7 +411,6 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         // Asked for at any moment, even while something is being drawn.
         return crate::reader::answer(hwnd, wp, lp).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp));
     }
-    if let Some(r) = home::frame(hwnd, msg, wp, lp) { return r; }
     let handled = with(|a| a.window(hwnd, msg, wp, lp)).flatten();
     match handled {
         Some(r) => r,
@@ -454,12 +448,13 @@ impl App {
         }
         // Opening Flick always shows Flick. At sign-in nobody asked for it, so it only waits on the taskbar.
         let quiet = std::env::args().any(|a| a == "--login");
-        self.show_home(!quiet);
+        self.show_home();
         if !self.settings.welcomed || self.agent.is_none() {
             self.st.setup = true;
             self.show_prefs();
         } else {
             self.tell_nook();
+            if !quiet { self.summon(); }
         }
     }
 
@@ -1098,7 +1093,7 @@ impl App {
     }
 
     fn ours(&self, h: HWND) -> bool {
-        h.is_invalid() || h == self.pill.hwnd || h == self.prefs.hwnd || h == self.home.win.hwnd || h == self.host || self.kin.iter().any(|k| k.side.win.hwnd == h) || self.plus.as_ref().is_some_and(|p| p.win.hwnd == h) || self.marks.owns(h) || self.guide.owns(h) || self.note.as_ref().is_some_and(|n| n.hwnd == h)
+        h.is_invalid() || h == self.pill.hwnd || h == self.prefs.hwnd || h == self.home.hwnd || h == self.host || self.kin.iter().any(|k| k.side.win.hwnd == h) || self.plus.as_ref().is_some_and(|p| p.win.hwnd == h) || self.marks.owns(h) || self.guide.owns(h) || self.note.as_ref().is_some_and(|n| n.hwnd == h)
     }
 
     fn capture_focus(&mut self) {
@@ -1699,8 +1694,7 @@ impl App {
                     if t >= 1. || !self.prefs_shown { let _ = KillTimer(Some(self.host),T_PANEL); self.st.transition=1.; }
                     self.draw_prefs();
                 }
-                T_FACE => self.face(),
-                T_HOME => self.home_step(),
+                T_GEAR => self.gear_step(),
                 T_NOOK => {
                     if self.handing.is_some_and(|(until, _)| now() > until) { self.done_waiting(false); }
                 }
@@ -1813,8 +1807,7 @@ impl App {
         if self.prefs_shown {
             self.draw_prefs();
         }
-        self.draw_home();
-        let seen = self.pill_visible || self.homed();
+        let seen = self.pill_visible;
         let clock = seen && self.st.call;
         unsafe {
             if clock {
@@ -1860,8 +1853,6 @@ impl App {
             self.called = true;
             return;
         }
-        // The window shows all of it already.
-        if self.home_near() { return self.draw_home(); }
         // Nook has no private card, so Flick shows its own.
         if (self.nook_attached || self.handing.is_some()) && self.st.card.is_none() {
             return;
@@ -1955,14 +1946,15 @@ impl App {
 
     fn draw_pill(&mut self) {
         if self.visiting { return; }
-        if self.homed() { return self.draw_home(); }
-        if !self.pill_visible && self.home.win.shown { return; }
+        if !self.pill_visible && unsafe { IsWindowVisible(self.home.hwnd).as_bool() } { return; }
         let s = self.pill.scale();
         let theme = pill::own(&self.theme, self.hue);
         let wa = self.pill_area();
         let reply_limit = ((wa.bottom - wa.top) as f32 * 0.4).max(160.0 * s).min(420.0 * s);
+        let gear_hot = self.pill.hover == Some(Act::OpenSettings) || self.pill.focused() == Some(Act::OpenSettings);
+        let gear = home::settings_opacity(now() - self.home.opened, gear_hot, theme.reduced_motion);
         let mut look = pill::Look { st: &self.st, th: &theme, ed: &self.ed, hover: self.pill.hover, pressed: self.pill.pressed, focus: self.pill.focused(),
-            writing: self.writing(), caret_on: self.caret_on, scroll: self.scroll, reply_scroll: self.reply_scroll, reply_limit, now: now(), width: pill::WIDTH, home: false };
+            writing: self.writing(), caret_on: self.caret_on, scroll: self.scroll, reply_scroll: self.reply_scroll, reply_limit, now: now(), width: pill::WIDTH, gear };
         let dw = self.gfx.dwrite.clone();
         let measure = Painter { dc: None, dw: &dw, s };
         let mut hits = vec![];
@@ -2027,8 +2019,7 @@ impl App {
 
     fn place_ime(&self) {
         let at = POINT { x: self.field.caret.0 as i32, y: self.field.caret.1 as i32 };
-        let homed = self.homed();
-        let own = if homed { self.home.win.hwnd } else { self.pill.hwnd };
+        let own = self.pill.hwnd;
         unsafe {
             let ime = ImmGetContext(own);
             if !ime.is_invalid() {
@@ -2036,7 +2027,7 @@ impl App {
                 let _ = ImmSetCompositionWindow(ime, &cf);
                 let _ = ImmReleaseContext(own, ime);
             }
-            if homed || self.writing() {
+            if self.writing() {
                 let _ = SetCaretPos(at.x, at.y);
             }
         }
@@ -2058,18 +2049,12 @@ impl App {
 
     pub fn open(&mut self) {
         self.connect();
-        self.show_home(true);
-        if self.st.setup { self.show_prefs(); }
+        if self.st.setup { self.show_home(); self.show_prefs(); } else { self.summon(); }
     }
 
     /// Opens the typing row, ready for the keyboard, wherever the pill already is.
     fn begin_typing(&mut self) {
         if self.visiting { return; }
-        if self.home_near() {
-            unsafe { if !self.homed() { let _ = SetForegroundWindow(self.home.win.hwnd); SetTimer(Some(self.host), T_FACE, 40, None); } }
-            self.blink();
-            return self.refresh();
-        }
         // The shortcut never waits.
         self.done_waiting(true);
         if self.nook_attached {
@@ -2093,7 +2078,6 @@ impl App {
     /// The ×, and Escape. Over a call or a task it closes the typing row and nothing else.
     fn close(&mut self) {
         if self.st.card.is_some() { return self.card_done(None); }
-        if self.homed() { return self.draw_home(); }
         if self.st.underway() && self.st.inline && self.st.access.is_none() {
             self.close_row();
         } else {
@@ -2121,7 +2105,7 @@ impl App {
     }
 
     fn take_keys(&mut self) {
-        if self.visiting || self.home_near() { return; }
+        if self.visiting { return; }
         let fg = unsafe { GetForegroundWindow() };
         if !self.ours(fg) {
             self.back = fg;
@@ -2180,7 +2164,6 @@ impl App {
         let fresh = !self.prefs_shown;
         if fresh {
             let fg = unsafe { GetForegroundWindow() };
-            self.from_home = self.home_near();
             if !self.ours(fg) {
                 self.back = fg;
             }
@@ -2199,7 +2182,7 @@ impl App {
                         let _ = l.hidden_pose(&self.theme, self.prefs.scale());
                     }
                 }
-                let wa = if self.from_home { self.home.win.rect() } else { self.work_area() };
+                let wa = self.work_area();
                 let _ = SetWindowPos(self.prefs.hwnd, Some(HWND_TOP), (wa.left + wa.right - w) / 2, (wa.top + wa.bottom - h) / 2, w, h, SWP_SHOWWINDOW);
             }
             // Asked for from Nook or the Start menu, it can be behind everything and not allowed to come forward by itself.
@@ -2232,11 +2215,10 @@ impl App {
         }
         unsafe {
             SetTimer(Some(self.host), T_HIDE_PREFS, if self.theme.reduced_motion { 1 } else { self.prefs.layer.as_ref().map_or(1, |l| l.hide_ms()) }, None);
-            let back = if self.from_home { self.home.win.hwnd } else { self.back };
+            let back = self.back;
             if GetForegroundWindow() == self.prefs.hwnd && IsWindow(Some(back)).as_bool() {
                 let _ = SetForegroundWindow(back);
             }
-            SetTimer(Some(self.host), T_FACE, 60, None);
         }
         if std::mem::take(&mut self.st.setup) {
             // Setup can wait. The pill says what is missing when it matters.
@@ -2362,13 +2344,12 @@ impl App {
         };
         let size = self.pill.layer.as_ref().map_or((0, 0), |l| (l.w - 2 * l.margin, l.h - 2 * l.margin));
         let v = serde_json::json!({"pill": list(&self.pill, self.pill_visible), "settings": list(&self.prefs, self.prefs_shown), "phase": self.st.phase(), "stage": if self.prefs_shown && self.st.setup { format!("{:?}", self.stage()) } else { String::new() },
-            "bar": self.first_run.guide.seen, "title": self.st.pill_title(), "words": self.st.words(), "draft": self.ed.string(), "visible": self.pill_visible, "home": list(&self.home.win, self.home_open()), "talk": self.home.lines(), "front": self.homed(), "typing": self.st.typing(), "width": size.0, "height": size.1,
+            "bar": self.first_run.guide.seen, "title": self.st.pill_title(), "words": self.st.words(), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1,
             "row": self.row_hits(), "flicks": self.kin.len() + 1, "place": self.place + 1, "notes": self.marks.hits(), "guide": self.guide.hits(), "card": self.st.card.as_ref().map(|c| c.title()), "learning": self.st.learning, "undo": self.st.undoable, "note": self.marks.open()});
         let _ = std::fs::write(util::local_dir().join("hits.json"), v.to_string());
     }
 
     fn new_chat(&mut self) {
-        self.clear_talk();
         self.history.clear();
         self.st.answer.clear();
         self.st.question.clear();
@@ -2417,13 +2398,9 @@ impl App {
         if self.marks.owns(hwnd) { return self.mark_window(hwnd, msg, lp); }
         if self.guide.owns(hwnd) { return self.guide_window(hwnd, msg, lp); }
         if self.beside_pill(hwnd).is_some() { return self.side_window(hwnd, msg, lp); }
-        let is_home = hwnd == self.home.win.hwnd;
-        if is_home {
-            let r = self.home_window(msg, wp, lp);
-            if r.is_some() || !matches!(msg, WM_KEYDOWN | WM_CHAR | WM_IME_STARTCOMPOSITION) { return r; }
-        }
+        if hwnd == self.home.hwnd { return self.home_window(msg, wp); }
         let is_prefs = hwnd == self.prefs.hwnd;
-        if !is_prefs && !is_home && hwnd != self.pill.hwnd {
+        if !is_prefs && hwnd != self.pill.hwnd {
             return None;
         }
         match msg {
@@ -2803,7 +2780,7 @@ impl App {
     }
 
     /// The one the keys go to.
-    fn at_keys(&mut self) -> &mut Win { if self.homed() { &mut self.home.win } else { &mut self.pill } }
+    fn at_keys(&mut self) -> &mut Win { &mut self.pill }
 
     fn typed(&mut self) {
         self.keep_draft();
@@ -2946,10 +2923,7 @@ impl App {
                     self.ed.set(&n);
                 }
             }
-            Act::Example(i) => return self.example(i),
-            Act::NewChat => self.new_chat(),
             Act::OpenSettings => return self.show_prefs(),
-            Act::Menu => return self.app_menu(),
             Act::Grip | Act::Body => {}
             Act::NewFlick | Act::Turn(_) | Act::HangUp(_) | Act::StopFlick(_) | Act::CloseFlick(_) => return self.row_act(a),
         }
@@ -3121,36 +3095,6 @@ impl App {
         self.refresh();
     }
 
-    /// What the window has no button for.
-    fn app_menu(&mut self) {
-        let hot = |ok: bool, k: &str| if ok { format!("\t{k}") } else { String::new() };
-        let mut items = vec![
-            (900, format!("Type from any app{}", hot(self.hotkeys.0, if self.fallback { "Ctrl+Alt+F" } else { "Ctrl+Alt+→" })), false, false),
-            (901, format!("{}{}", if self.st.call { "End call" } else { "Start a call" }, hot(self.hotkeys.1, "Ctrl+Alt+.")), false, true),
-            (0, "-".into(), false, true),
-        ];
-        if !self.st.setup && self.kin.len() + 1 < row::MOST { items.push((913, "New Flick".into(), false, true)); }
-        if self.marks.shown() { items.push((914, "Clear notes from the screen".into(), false, true)); }
-        items.push((911,"Settings…".into(),false,true));
-        items.push((0, "-".into(), false, true));
-        if self.note.is_some() { items.push((910, "Dismiss popup".into(), false, true)); }
-        if cfg!(target_arch = "x86_64") {
-            if crate::speaker::installed() {
-                items.push((907, "Learn my voice (7 seconds)…".into(), false, !self.st.call && !self.training && !self.st.private));
-            } else { items.push((909, "Get voice filter…".into(), false, true)); }
-            if crate::speaker::profile().exists() {
-                items.push((908, "Forget my voice".into(), false, !self.st.call && !self.training));
-            }
-        }
-        items.push((904, "Set up Flick…".into(), false, !self.st.busy && !self.st.call));
-        items.push((905, "Memory…".into(), false, true));
-        if !self.st.ready { items.push((906, "Reconnect".into(), false, true)); }
-        items.push((902, "Uninstall Flick…".into(), false, true));
-        items.push((903, "Quit Flick".into(), false, true));
-        let id = self.popup(self.home.win.hwnd, &items);
-        self.engine_choice(id);
-    }
-
     /// Everything used less often, one right-click away.
     fn more_menu(&mut self) {
         let st = &self.st;
@@ -3179,10 +3123,22 @@ impl App {
             (26, "Settings…\tCtrl+,".into(), false, true),
             (25, "Reset position".into(), false, true),
             (27, if st.call { "Hide · call continues" } else if st.working() { "Hide · task continues" } else { "Hide Flick" }.into(), false, true),
+            (0, "-".into(), false, true),
         ]);
-        if self.homed() { items.retain(|i| ![25, 27, 28, 29].contains(&i.0)); }
-        let owner = if self.homed() { self.home.win.hwnd } else { self.host };
-        match self.popup(owner, &items) {
+        if cfg!(target_arch = "x86_64") {
+            if crate::speaker::installed() {
+                items.push((907, "Learn my voice (7 seconds)…".into(), false, !st.call && !self.training && !st.private));
+            } else { items.push((909, "Get voice filter…".into(), false, true)); }
+            if crate::speaker::profile().exists() {
+                items.push((908, "Forget my voice".into(), false, !st.call && !self.training));
+            }
+        }
+        items.push((904, "Set up Flick…".into(), false, !st.busy && !st.call));
+        items.push((905, "Memory…".into(), false, true));
+        if !st.ready { items.push((906, "Reconnect".into(), false, true)); }
+        items.push((902, "Uninstall Flick…".into(), false, true));
+        items.push((903, "Quit Flick".into(), false, true));
+        match self.popup(self.host, &items) {
             21 => set_clipboard(self.st.words()),
             22 => self.new_chat(),
             23 => {
@@ -3197,6 +3153,7 @@ impl App {
             28 => return self.add_flick(),
             29 => return self.close_flick(self.place),
             30 => { self.marks.clear(); self.show_marks(); }
+            id if id >= 900 => return self.engine_choice(id),
             id => self.call_choice(id),
         }
         self.refresh();

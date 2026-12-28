@@ -76,6 +76,8 @@ Their licences are in those folders.
 Flick is one pill. You ask, watch, talk, read, approve and follow up in it. A separate box
 holds the settings.
 
+- Opening Flick (Start, the desktop, or its taskbar button) brings the pill, ready to type. **Settings** (the gear beside
+  the microphone) stands out for five seconds and then goes quiet. There is no other window.
 - **Ctrl+Alt+→** opens the pill ready to type (Ctrl+Alt+F if another app owns that shortcut).
   Press Enter to send. The keyboard then goes back to the app you were in.
 - **Ctrl+Alt+.** starts or ends a call.
@@ -84,9 +86,10 @@ holds the settings.
 - The pill stays until you dismiss it. **Esc** or **×** closes the typing row over a task or a
   call, and hides the pill at rest. Your draft is kept.
 - **＋** adds the clipboard, a text file or the app in front, or runs the request in the background.
-- Right-click the pill for a new chat, call options, its position, **Settings** (Ctrl+,) and Hide.
+- Right-click the pill for a new chat, call options, its position, **Settings** (Ctrl+,), Hide, setting up, uninstalling and Quit.
 - Drag the pill by its words or its top edge. Double-click the top edge to put it back.
-- **×** on the window quits Flick. During a task or a call it goes down to the taskbar instead, and the work carries on.
+- To quit, choose **Quit Flick** in that menu, or **Close window** on the taskbar button. During a task or a call, closing from
+  the taskbar is ignored, and the work carries on.
 
 Calls use Windows' online speech when you have it turned on, which sends call audio to Microsoft. It is off on a new PC, and
 then Flick listens with the speech that is on the PC instead. It never switches from local to online by itself. Requests

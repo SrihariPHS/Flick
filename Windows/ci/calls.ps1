@@ -134,8 +134,8 @@ Set-Setting 'auto_access' $false   # what was asked to be sent waits for a yes o
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'light' })
 Shot '12b-welcome-light'
 Check (Press 'settings' 'SetupDone') 'finish light setup'
-Check (Window-Ready) 'the window is ready after light setup'
-To-Pill
+Check (Pill-Ready) 'the pill is ready after light setup'
+Composer
 [In]::Type('What is on my screen?')
 Shot '13-typing-light'
 # An earlier step docked the pill, so home is wherever the first double-click puts it.
@@ -222,13 +222,13 @@ $nookData = Join-Path $env:TEMP 'flick-nook'; New-Item $nookData -ItemType Direc
 $nookExe = Join-Path $nookData 'Nook.exe'; Copy-Item "$env:SystemRoot\System32\where.exe" $nookExe
 $withNook = $base + @{ NOOK_DATA = $nookData; FLICK_NOOK = $nookExe; FLICK_NOOK_PIPE = $pipe }
 [System.IO.File]::WriteAllText("$nookData\settings.json", '{"flick.show": true}')
-$script:inWindow = $true
+$script:opening = $true
 $flick = Start-Flick $withNook
-Check ([In]::Home() -eq 'open' -and $null -eq (Hit 'pill' 'Field' 1)) 'opening Flick always shows its window, with Nook on the PC too'
+Check ($null -ne (Hit 'pill' 'Field' 4) -and [In]::Home() -eq 'down') 'opening Flick always brings the pill, with Nook on the PC too'
 Shot '23-with-nook'
 $flick = Start-Flick $withNook @('--login')
 Check ([In]::Home() -eq 'down' -and $null -eq (Hit 'pill' 'Field' 1)) 'at sign-in it waits on the taskbar'
-$script:inWindow = $false
+$script:opening = $false
 Remove-Item $nookData -Recurse -Force -ErrorAction SilentlyContinue
 
 # ------------------------------------------------------------------ uninstall

@@ -49,7 +49,8 @@ pub struct Look<'a> {
     pub now: f64,
     /// How wide it is. In the window it is the bar along the bottom, where the reply is above it and nothing closes it.
     pub width: f32,
-    pub home: bool,
+    /// How strongly Settings shows.
+    pub gear: f32,
 }
 
 /// Where the text field sits, for hit testing and the IME, and how far things can scroll.
@@ -194,8 +195,8 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
     let th = l.th;
     let w = l.width * s;
     let quiet = if th.high_contrast { th.text } else { th.text.alpha(if th.dark { 0.70 } else { 0.66 }) };
-    let brief = !l.home && brief(p, st);
-    let reads = !l.home && !st.words().is_empty() && !brief && st.access.is_none();
+    let brief = brief(p, st);
+    let reads = !st.words().is_empty() && !brief && st.access.is_none();
     let mut y = oy;
 
     // Every control is the same 32-point target, lit where it can be pressed.
@@ -225,7 +226,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
     let icon = |g: char, size: f32| move |cx: f32, cy: f32, ink: Rgba| p.glyph(g, size, rect(cx - 16.0 * s, cy - 16.0 * s, 32.0 * s, 32.0 * s), ink);
 
     // ---------------------------------------------------------------- what Flick is doing
-    let header = st.underway() || reads || st.learning || l.home && (st.undoes() || st.marked);
+    let header = st.underway() || reads || st.learning;
     if header {
         let row = ROW * s;
         let cy = y + row / 2.0;
@@ -236,7 +237,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
 
         // The controls keep to the right edge, so the words never move them.
         let mut keys: Vec<(Act, f32)> = vec![];
-        if !l.home && st.underway() && st.access.is_none() && st.card.is_none() {
+        if st.underway() && st.access.is_none() && st.card.is_none() {
             keys.push((Act::TypeMessage, 32.0));
         }
         if reads {
@@ -377,7 +378,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
     }
 
     // ---------------------------------------------------------------- where you type
-    if st.typing() || l.home && st.access.is_none() {
+    if st.typing() {
         if header {
             p.line(ox + 14.0 * s, y, ox + w - 14.0 * s, y, th.stroke, s);
         }
@@ -385,7 +386,6 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
         y = typing(p, l, ox, y, hits, field, quiet, brief, !header, &key, &word);
     }
 
-    if l.home { return (w, y - oy); }
     // The grip along the top edge moves the pill. Double-click puts it back.
     p.fill_round(rect(ox + w / 2.0 - 14.0 * s, oy + 3.0 * s, 28.0 * s, 3.0 * s), 1.5 * s, th.text.alpha(if l.hover.is_some() { 0.34 } else { 0.16 }));
     hits.push(Hit { act: Act::Grip, r: rect(ox + w / 2.0 - 60.0 * s, oy, 120.0 * s, 8.0 * s), name: String::new(), tip: "Drag to move · Double-click to reset".into(), enabled: true });
@@ -477,8 +477,10 @@ fn typing(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, field: &m
     let line = LINE * s;
     let fx = ox + 48.0 * s;
     let close_x = ox + w - 40.0 * s;
-    let send_x = if l.home && st.card.is_none() { close_x } else { close_x - 36.0 * s };
-    let mut fw = send_x - 8.0 * s - fx;
+    let send_x = close_x - 36.0 * s;
+    // Settings sits beside the microphone, except while the pill is asking something.
+    let gear_x = send_x - 36.0 * s;
+    let mut fw = if st.card.is_none() { gear_x } else { send_x } - 8.0 * s - fx;
     // “Sorted 12 files.” has its Undo beside it.
     let beside: Vec<(Act, f32)> = [(confirming && alone && st.undoes(), Act::UndoIt, 62.0), (alone && st.marked && text.is_empty(), Act::ClearNotes, 100.0)].into_iter().filter(|b| b.0).map(|b| (b.1, b.2)).collect();
     for b in &beside { fw -= (b.1 + 4.0) * s; }
@@ -562,7 +564,9 @@ fn typing(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, field: &m
     } else {
         key(hits, at(send_x), Act::Talk, "Talk hands-free · Ctrl+Alt+.", st.ready, None, th.text, &|cx, cy, c| icons::mic(p, cx, cy, c, None));
     }
-    if l.home { return y + row_h; }
+    key(hits, at(gear_x), Act::OpenSettings, "Settings · Ctrl+,", true, None, th.text.alpha(l.gear), &|cx, cy, c| {
+        p.glyph('\u{E713}', 15.0, rect(cx - 16.0 * s, cy - 16.0 * s, 32.0 * s, 32.0 * s), c)
+    });
     key(hits, at(close_x), Act::Close, if st.underway() { "Close typing · your draft is kept" } else { "Close · your draft is kept" }, true, None, th.text, &|cx, cy, c| {
         p.glyph(G_CLOSE, 12.0, rect(cx - 16.0 * s, cy - 16.0 * s, 32.0 * s, 32.0 * s), c)
     });

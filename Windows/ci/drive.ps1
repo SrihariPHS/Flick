@@ -81,10 +81,10 @@ Check (LogHas 'starting') 'Flick logs its start'
 Check ($null -ne (Hit 'settings' 'SetupDone' 5)) 'first run opens setup'
 Shot '01-first-run-setup-dark'
 Check (Press 'settings' 'SetupDone') 'finish setup'
-Check (Window-Ready) 'the window is ready to type in after setup'
+Check (Pill-Ready) 'the pill is ready to type in after setup'
 Check ($null -eq (Hit 'settings' 'SetupDone' 1)) 'the setup box has gone'
 Shot '01b-after-setup'
-To-Pill
+Composer
 
 # ------------------------------------------------------------------ only you dismiss it
 # A desktop icon doesn't necessarily take the keyboard. Click a real field in a second app.
