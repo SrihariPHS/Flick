@@ -55,8 +55,11 @@ SHUTS=re.compile(r"(?i)^(?:close (?:window|tab|all)|(?:quit|exit)(?: (?:app|now)
 SHUT_KEY=re.compile(r"(?i)^(?:cmd|command|⌘)\s*\+\s*(?:(?:shift|option|alt)\s*\+\s*)?[wq]$")
 SHUTTING=re.compile(r"(?i)\b(?:clos\w*|quit\w*|exit\w*|shut\w*)\b")
 # "Get rid of that" names nothing in the window, so it is the window. "Get rid of this box" is something in it.
-AWAY=re.compile(r"(?i)(?<!not )(?<!n't )(?<!n’t )(?<!dont )(?<!never )\b(?:(?:get rid of|dismiss|kill) (?:this|that|it)(?: (?:window|app|thing))?|make (?:this|that|it)(?: (?:window|app|thing))? go away)(?= *(?:$|[.,!?]|please\b|now\b|for me\b|thanks\b|thank you\b))")
-def shutting(words):return bool(SHUTTING.search(words or '') or AWAY.search(words or ''))
+AWAY=re.compile(r"(?i)\b(?:(?:get rid of|dismiss|kill) (?:this|that|it)(?: (?:window|app|thing))?|make (?:this|that|it)(?: (?:window|app|thing))? go away)(?= *(?:$|[.,!?]|please\b|now\b|for me\b|thanks\b|thank you\b))")
+NEVER=re.compile(r"(?i)(?:\b(?:not|never|dont|without|instead of)\b|n['’]t\b)[^.,;:!?]*$")
+def shutting(words):
+    words=words or ''
+    return bool(SHUTTING.search(words) or any(not NEVER.search(words[:m.start()]) for m in AWAY.finditer(words)))
 # What commits them to something. Asking for one booking says nothing about which button makes it, or whether everything in
 # front of it is right yet, so these are looked at even when their words name them.
 COMMITS=re.compile(r"(?i)^(?:book|reserve|request|order|place (?:my |the |your )?order|check ?out|print|confirm|apply (?:now|for|to|here|online)|register|enrol|join|sign (?:me )?up|subscribe|schedule|donate|rsvp|accept|agree|approve|call|dial|finish|complete|transfer|renew|upgrade|install|hire|bid|vote)\b(?! (?:to )?(?:all|everything)\b)(?!.*\b(?:settings|options|history|help|details|preview|status|book ?mark|cookies))")
@@ -414,12 +417,14 @@ def already_open(step,view,words):
     """The step that brings forward the window a press would only open a second time, or None. Only when one other
     window goes by exactly the name on the button, and they did not ask for one more."""
     aim=pressed(step) if isinstance(step,dict) and 'right_click' not in step else None
-    if not isinstance(aim,str) or ANOTHER.search(words or ''):return None
+    if not isinstance(aim,str):return None
     row=re.search(r'(?m)^[ \t]*'+re.escape(aim)+r' (?:AX)?(?:Button|Link)\b[^"\n]*"(?:open|show|view) ([^"\n]+)"(?![^\n]*\bdisabled\b)',view,re.I)
     if not row:return None
     others=[t for line in view.splitlines() if line.startswith('# other windows') for t in re.findall(r'"([^"]*)"',line.partition('): ')[2])]
     same=[t for t in others if t.strip().casefold()==row[1].strip().casefold()]
-    return dict(menu='Window > '+same[0]) if len(same)==1 else None
+    # "New York Times" is a name, not a wish for a new one.
+    if len(same)!=1 or ANOTHER.search(re.sub(re.escape(same[0].strip()),' ',words or '',flags=re.I)):return None
+    return dict(menu='Window > '+same[0])
 
 def window_change(before,after,moved):
     """State what happened to the windows. Two windows can look identical, so a
@@ -874,7 +879,7 @@ class Desktop:
         try:print(json.dumps(msg),file=self.child.stdin,flush=True)
         except (OSError,ValueError):raise Stopped('Mac controls disconnected') from None
         if notify:return
-        deadline=time.monotonic()+{'flick/observe':3.2,'flick/point':1.5,'flick/selection':1,'flick/shot':3,'flick/peek':1,'flick/where':.5,'flick/readrow':3,'tools/call':25}.get(method,6)
+        deadline=time.monotonic()+{'flick/observe':1.8,'flick/point':1.5,'flick/selection':1,'flick/shot':3,'flick/peek':1,'flick/where':.5,'flick/readrow':3,'tools/call':25}.get(method,6)
         while True:
             try:reply=self.replies.get(timeout=max(0,deadline-time.monotonic()))
             except queue.Empty:

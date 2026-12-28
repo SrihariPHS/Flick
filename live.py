@@ -192,13 +192,14 @@ Flick's own tools, for use. `?` marks an optional argument. `*` marks a tool tha
   hotels: https://www.google.com/travel/search?q=hotels in PLACE
   a shop or site they name: its own search, such as https://www.woolworths.com.au/shop/search/products?searchTerm=milk or https://www.bunnings.com.au/search/products?q=cordless drill
   anything else to book, buy or find: https://www.google.com/search?q=WHAT PLACE
-  Then clear what covers the page and carry on by yourself: take the best fit, open the business's own page, choose the day and the number, and go on to the next page.
+  When having that page in front of them is all they asked, such as a route, a place, a site or a search: write done straight after web, with on "". Flick itself checks that it opened. A look first only makes them wait.
+  When something on it still has to be chosen, filled in, played or answered: look, clear what covers the page and carry on by yourself: take the best fit, open the business's own page, choose the day and the number, and go on to the next page.
 - When several there would do and the choice is really theirs, web.show with 3 to 5 of them from the page in front, prices as written there, and what is still missing in needs. It ends your turn: they pick with a tap or a word. When they left the choice to you ("just get", "cheapest", "any"), choose it yourself.
 - web.find only when they want it looked for in the background, or the page in front refuses to load or asks whether you are human.
 - Plan a walk, a day out, a trip, a party or a project: web.plan with everything they said, and nothing after it: it shows them the plan. Asked to put it somewhere too, such as Notes or their calendar, use show false, then look, then do that.
 - They pick one of the options shown before ("the second one", its name): open its own address with web, or press it on the page when that is where it came from. Then choose the day, the number and the rest there from their words and saved details, page after page. Their day costing more than a “from” price is normal: carry on, and say the total at the end. Only when the day is full or a fixed price went up, ask, naming the nearest that are free with their prices. Stop on the page that asks for a card or the final payment: leave it open and in front, and end with done, saying what is chosen, the total it shows, and that only paying is left. Never pay.
 "take me to the opera house", with anything in front:
-{"do":[{"verb":"web","on":"","text":"https://www.google.com/maps/dir/?api=1&destination=Sydney+Opera+House"},{"verb":"look","on":"","text":""}]}
+{"do":[{"verb":"web","on":"","text":"https://www.google.com/maps/dir/?api=1&destination=Sydney+Opera+House"},{"verb":"done","on":"","text":"Here’s the way to the Opera House."}]}
 "book me a kayak tour in Byron", with anything in front:
 {"do":[{"verb":"web","on":"","text":"https://www.google.com/search?q=guided+kayak+tour+Byron+Bay+book"},{"verb":"look","on":"","text":""}]}
 "put my downloads into folders":
@@ -278,6 +279,11 @@ def command(item):
         if verb=='wait':return 'step',dict(wait=max(0,min(5000,int(float(text or on)))))
         if verb=='scroll':return 'step',dict(scroll=target_of(on),dy=int(float(text)) if text.strip() else 500,points=True)
     except ValueError:return None
+
+# What opening a page does not finish: there is something to do or to find out on it.
+ON_PAGE=re.compile(r"(?i)\b(?:book(?!mark|ing\.com)|buy|order|reserve|purchase|get me|add|sign (?:up|in)|log ?in|fill|apply|pay|compare|cheap\w*|best|play|watch|listen|download|post|send|reply|tell me|let me know|read (?:me|out)|summari[sz]e|check (?:if|whether)|find out|how (?:much|many|long|far|old)|when|which|what\w*|who|why|videos?|songs?|music|is there|are there|and then|then)\b")
+BUBBLE=re.compile(r'(?m)^# window "[\w.-]+(?::\d+)? wants to\b')
+BAD_PAGE=re.compile(r"(?i)\b(?:404|403|50[0-4])\b|not found|access denied|can['’]?t (?:be reached|open|find|connect)|cannot (?:be reached|open|find)|no internet|(?:are|not) (?:you )?(?:a )?(?:human|robot)|unusual traffic|just a moment|privacy error|failed to open|problem (?:loading|repeatedly)|took too long")
 
 PLACE=re.compile(r"(?i)\b(?:folder|director(?:y|ies))\b|(?:^|\s)~?/\w[^\s]*/|\b(?:in|on|to|into)\s+(?:my\s+|the\s+)?(?:desktop|documents|downloads|icloud drive)\b")
 
@@ -517,6 +523,8 @@ ERRAND=re.compile(r"(?i)^\W*(?:(?:please|hey|ok|okay|um+|uh+|so|now|and|then|als
                   r"\b(?:and|then|also|like|please|to)\s+(?:research|search|google|look up|write|draft|send|ask|tell|remind|summari[sz]e)\b(?!\s+me\b)[^.;?!]*$")
 BAFFLED=re.compile(r"(?i)\b(?:nowhere|no idea|(?:can|could|do|did|does)(?: ?n['’]?t|not| not)|cannot|never|unable)\b[^,]*$")
 ASKS=re.compile(r"(?i)\b(?:please|i(?:['’]d| would)? (?:want|need|like)|can you|could you|would you|will you|set (?:it|that|this|one) up|do (?:it|that|this))\b")
+# "Open a video about how to tie a tie": what the thing is about, not a lesson from Flick.
+TOPIC=re.compile(r"(?i)\b(?:videos?|clips?|tutorials?|articles?|posts?|pages?|(?:web)?sites?|books?|recipes?|podcasts?|courses?|songs?|films?|movies?|documentar(?:y|ies)|results?|youtube)\b[^.,;:?!…\n]{0,40}$")
 def wants_showing(words):
     if HAND.search(words):return False
     for m in SHOW.finditer(words):
@@ -524,6 +532,7 @@ def wants_showing(words):
         clause=re.split(r"[.;:?!…\n]",words[:m.start()])[-1];rest=words[:m.start()-len(clause)]+' '+' '.join(re.split(r"(?<=[.;:?!…\n])",words[m.start():])[1:])
         if BAFFLED.search(clause) and ASKS.search(rest):continue
         if re.match(r"(?i)show|teach|walk|guide|help",m[0]):return True
+        if m[0].lower()=='how to' and TOPIC.search(clause):continue
         if not ERRAND.search(re.split(r"[.,;:?!…\n]",words[:m.start()])[-1]):return True
     return False
 
@@ -701,6 +710,7 @@ class Live:
         self.mends=False        # it looked, and a cause it found can be put right from here
         self.learned=False      # one of them told the model something it can answer from
         self.settled_by=''      # a tool finished the work and checked it itself
+        self.page=''            # the web page just opened, while nothing has been done on it
         self.over=''            # a tool said all there is to say, and now it is the person's turn
         self.options=None       # what it found for them to pick from
         self.strokes=0          # drags measured to have changed the picture
@@ -1280,8 +1290,15 @@ class Live:
                     # Nothing ran, and what they named is most likely a thing inside the app they were using.
                     self.app,self.view,self.uncertain_action=self.previous,old,False
                     self.halt=f'There is no app called “{args["app"]}”. It is probably an item, tab or window in {self.app}: look in this window, then its other windows with menu Window > Title.'
-            else:self.acted=True;self.last,self.prior,self.earlier,self.moved=dict(app=args['app']),old,[],moved;self.keep([self.last])
+            else:
+                self.acted=True;self.last,self.prior,self.earlier,self.moved=dict(app=args['app']),old,[],moved;self.keep([self.last])
+                self.page=args['path'] if re.match(r'(?i)https?:',args.get('path') or '') else ''
+                # The browser's own question about location or notifications lies over the page. With work to do there, it is put
+                # away, which decides nothing. Otherwise it is theirs to answer.
+                if self.page and self.bubble() and (self.question or ON_PAGE.search(self.asked_for)) and (shut:=re.search(r'(?m)^[ \t]*(e\d+) (?:AX)?Button "Close"',state(self.view))):
+                    self.lines.appendleft(('step',dict(click=shut[1])))
             return
+        self.page=''
         failed=not ok or re.match(r'\d+ of \d+ steps ran\. Step|No step ran|No selection made|All steps ran\. Another',text)
         counted=re.match(r'(\d+) of \d+ steps ran\. Step',text)
         if counted:done=int(counted[1])
@@ -1742,6 +1759,17 @@ class Live:
             if FAILURE.search(line) and not was[re.sub(r'\d+','#',line).strip()]:return line.strip()
         return ''
 
+    def bubble(self):return bool(BUBBLE.search(state(self.view)))
+    def page_up(self):
+        """The page they were taken to is in front with something on it, and it is no error page."""
+        if self.page and self.bubble():return True
+        shown=state(self.view);title=re.search(r'(?m)^# window "([^"\n]*)"',shown)
+        return bool(self.page and title and not BAD_PAGE.search(title[1]) and len(re.findall(r'(?m)^[ \t]*e\d+ ',shown))>=12
+                    and sum((shapes(shown)-shapes(state(self.prior))).values())>=6 and not (len(shown)<4000 and BAD_PAGE.search(shown)))
+    def page_coming(self):
+        """Everything is said and only the page itself is still to come up. Waiting a moment is cheaper than another turn."""
+        return bool(self.page and self.end and self.end[0]=='done' and not self.halt and not ON_PAGE.search(self.asked_for) and not self.page_up())
+
     def effect(self):
         """What the last step that could change anything visibly did, as (outcome, evidence), or None.
 
@@ -1754,6 +1782,7 @@ class Live:
         if 'app' in step:
             # A launch receipt proves nothing about additional work inside the app.
             app=flat(step['app'])
+            if self.page_up() and not ON_PAGE.search(self.asked_for):return 'verified',self.page
             if app and re.fullmatch(r'(?:(?:please|can you|could you|just) )*(?:open|launch|switch to|bring up) '+re.escape(app),flat(self.asked_for)):
                 return 'verified',step['app']+' is open'
             return None

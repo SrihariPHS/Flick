@@ -46,13 +46,17 @@ def hands(work):
         (work/name).write_text('#!'+sys.executable+'\n'+body);(work/name).chmod(0o700)
 
 def run(name,job):
-    if REMOTE:
+    if REMOTE and not os.environ.get('KEEP'):
         # A booking page left open would rightly be carried on with. Only on another Mac: here the browser is somebody's own.
         there('pkill','-x',BROWSER);time.sleep(1.5);there('open','-a',BROWSER,'about:blank');time.sleep(2.5)
     shop('reset');began=time.time();prompts=[];tools=[]
     with tempfile.TemporaryDirectory() as folder:
         work=Path(folder);[shutil.copy(p,work/p.name) for p in ROOT.glob('*.py')];(work/'ThirdParty').symlink_to(ROOT/'ThirdParty');hands(work)
-        (work/'data').mkdir();(work/'data'/'details').write_text(json.dumps(DETAILS))
+        (work/'data').mkdir()
+        if os.environ.get('TIMES'):
+            # How long the desktop takes over each thing it is asked.
+            f=work/'foreground.py';f.write_text(f.read_text().replace('    def rpc(self,method,params,notify=False):','    def rpc(self,method,params,notify=False):\n        began=time.time();r=self.rpc_(method,params,notify)\n        if not notify and time.time()-began>.15:print("      desktop",round(time.time()-began,2),params.get("name") or method,json.dumps(params.get("arguments") or params)[:140],file=sys.stderr,flush=True)\n        return r\n    def rpc_(self,method,params,notify=False):'))
+        (work/'data'/'details').write_text(json.dumps(DETAILS))
         env=dict(os.environ,TMPDIR=folder,FLICK_DATA=str(work/'data'),FLICK_PLAIN='1',**({} if CODEX else dict(FLICK_CLAUDE=os.environ.get('FLICK_CLAUDE','sonnet'))),PATH=folder+os.pathsep+os.environ['PATH'])
         p=subprocess.Popen([sys.executable,str(work/'bridge.py')],cwd=folder,env=env,start_new_session=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
         def send(**d):print(json.dumps(d),file=p.stdin,flush=True)
@@ -61,7 +65,7 @@ def run(name,job):
                 e=json.loads(line)
                 if e.get('ready') and not tools:
                     tools.append('sent');began=time.time()
-                    send(text=job['text'],utterance=job['text'],focus=BROWSER,direct=True,claude=not CODEX,effort='low',notes='',voice=False,history=SHOWN%(PORT,job['page']),points=[],activity={})
+                    send(text=job['text'],utterance=job['text'],focus=os.environ.get('FOCUS',BROWSER),direct=True,claude=not CODEX,effort='low',notes='',voice=False,history=SHOWN%(PORT,job['page']),points=[],activity={})
                 if os.environ.get('VERBOSE') and 'status' in e:print('   ',round(time.time()-began,1),e['status'],flush=True)
                 if 'accessID' in e:
                     # They agree to their details going in, and never to a payment.
