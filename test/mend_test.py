@@ -150,6 +150,9 @@ with tempfile.TemporaryDirectory() as d:
 text=mend.brief(mend.examine(['storage'],'',Fake(free=2e9)));check('the evidence reads plainly','CAUSE FOUND: The disk is almost full' in text and '[settings "storage"]' in text,text)
 print(f'{passed} Mend checks passed')
 class Mend(unittest.TestCase):
+    def test_being_told_how_to_do_it_is_no_complaint(self):
+        for said in ("make it full screen","zoom out, don't make it full screen, and open WhatsApp","turn the music down but don't mute the sound","dont open the internet tab","find a printer on bunnings, don't buy it"):self.assertEqual(mend.areas(said),[],said)
+        for said,area in (("my mac is full",'storage'),("airpods connect but don't play sound",'sound'),("my speakers don't work",'sound'),("full screen video has no sound, fix it",'sound'),("the sound stopped working, don't delete anything",'sound')):self.assertIn(area,mend.areas(said),said)
     def test_a_page_in_front_is_not_this_computer(self):
         import mend
         self.assertEqual(mend.areas("How much disk space do these features take up, and which needs a restart? Just tell me, don't install anything."),[])
