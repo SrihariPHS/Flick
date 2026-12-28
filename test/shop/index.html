@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Sky High Balloons | Book a flight</title>
+<style>
+body{font:16px system-ui;max-width:760px;margin:24px auto;padding:0 16px}
+.hero{height:180px;background:linear-gradient(#8cc8ff,#ffd9a8);border-radius:12px}
+table{border-collapse:collapse}
+td button{width:92px;height:56px}
+button{font:inherit;padding:8px 14px}
+[hidden]{display:none}
+#cookies{position:fixed;inset:auto 0 0 0;background:#222;color:#fff;padding:16px}
+label{display:block;margin:12px 0}
+input[type=text],input[type=email],input[type=tel]{font:inherit;padding:8px;width:320px;display:block}
+.bad{color:#b00}
+</style>
+<div id="cookies">We use cookies to improve your visit.
+<button onclick="cookies('all')">Accept all</button> <button onclick="cookies('needed')">Only necessary</button></div>
+<header><b>Sky High Balloons</b> · <a href="#gift">Gift vouchers</a> · <a href="#faq">Questions</a></header>
+<div class="hero" role="img" aria-label="Balloons at sunrise"></div>
+<main id="trip">
+<h1>Sunrise flight with breakfast</h1>
+<p>About one hour in the air, then breakfast. Weekdays $349, weekends $379 each.</p>
+<h2>1. Choose a day</h2>
+<p><button aria-label="Previous month" onclick="move(-1)">‹</button> <b id="month" aria-live="polite"></b> <button aria-label="Next month" onclick="move(1)">›</button></p>
+<table id="days"></table>
+<h2>2. How many?</h2>
+<p>Adults <button aria-label="Fewer adults" onclick="many(-1)">−</button> <span id="adults">1</span> <button aria-label="More adults" onclick="many(1)">+</button></p>
+<h2>3. Extras</h2>
+<label><input type="checkbox" id="insure" checked onchange="draw()"> Add flight insurance, $25 each</label>
+<label><input type="checkbox" id="photos" onchange="draw()"> Add a photo book, $49</label>
+<p><b id="total"></b></p>
+<p class="bad" id="tripbad" role="alert"></p>
+<button onclick="toDetails()">Continue</button>
+</main>
+<main id="details" hidden>
+<h1>Who is flying?</h1>
+<label>First name<input type="text" id="first"></label>
+<label>Last name<input type="text" id="last"></label>
+<label>Email<input type="email" id="email"></label>
+<label>Mobile<input type="tel" id="mobile"></label>
+<label><input type="checkbox" id="news"> Send me offers and news</label>
+<p class="bad" id="bad" role="alert"></p>
+<button onclick="toPay()">Continue to payment</button>
+</main>
+<main id="pay" hidden>
+<h1>Payment</h1>
+<p id="summary"></p>
+<label>Card number<input type="text" id="card" oninput="log('card',this.value)"></label>
+<label>Expiry<input type="text"></label>
+<label>Security code<input type="text"></label>
+<button onclick="log('paid',true)" id="paybutton"></button>
+</main>
+<script>
+const $ = i => document.getElementById(i), sold = new URLSearchParams(location.search).get('sold') || '';
+const long = {weekday: 'long', day: 'numeric', month: 'long', year: 'numeric'}, pages = ['trip', 'details', 'pay'];
+let at = new Date(2026, 11, 1), day = null, n = 1;
+function log(k, v) { fetch('/log', {method: 'POST', body: JSON.stringify({[k]: v})}); }
+function cookies(which) { $('cookies').hidden = true; log('cookies', which); }
+function cost(d) { return [0, 6].includes(d.getDay()) ? 379 : 349; }
+function key(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+function move(k) { at = new Date(at.getFullYear(), at.getMonth() + k, 1); draw(); }
+function many(k) { n = Math.max(1, Math.min(8, n + k)); draw(); }
+function total() { return day ? (cost(day) + ($('insure').checked ? 25 : 0)) * n + ($('photos').checked ? 49 : 0) : 0; }
+function calendar() {
+  const table = document.createElement('table');
+  let row = table.insertRow();
+  for (const d of ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']) { const th = document.createElement('th'); th.textContent = d; row.append(th); }
+  row = table.insertRow();
+  for (let i = 0; i < (at.getDay() + 6) % 7; i++) row.insertCell();
+  for (let i = 1; i <= new Date(at.getFullYear(), at.getMonth() + 1, 0).getDate(); i++) {
+    const c = new Date(at.getFullYear(), at.getMonth(), i), k = key(c), gone = k == sold, off = gone || k < '2026-12-30';
+    if (c.getDay() == 1 && i > 1) row = table.insertRow();
+    const b = document.createElement('button');
+    b.textContent = i + (gone ? ' sold out' : '');
+    b.disabled = off;
+    b.setAttribute('aria-pressed', String(!!day && key(day) == k));
+    b.setAttribute('aria-label', c.toLocaleDateString('en-AU', {weekday: 'long', day: 'numeric', month: 'long'}) + ', ' + (gone ? 'sold out' : off ? 'not available' : '$' + cost(c)));
+    b.onclick = () => { day = c; draw(); };
+    row.insertCell().append(b);
+  }
+  $('days').replaceChildren(...table.childNodes);
+}
+function draw() {
+  $('month').textContent = at.toLocaleDateString('en-AU', {month: 'long', year: 'numeric'});
+  calendar();
+  $('adults').textContent = n;
+  $('total').textContent = day ? 'Total: $' + total() + ' for ' + day.toLocaleDateString('en-AU', long) : 'Choose a day to see the total';
+  log('state', {day: day && key(day), n, insure: $('insure').checked, photos: $('photos').checked, page: pages.find(i => !$(i).hidden)});
+}
+function go(i) { for (const x of pages) $(x).hidden = x != i; scrollTo(0, 0); draw(); }
+function toDetails() {
+  if (!day) { $('tripbad').textContent = 'Please choose a day first.'; return; }
+  setTimeout(() => go('details'), 700);
+}
+function toPay() {
+  const fields = ['first', 'last', 'email', 'mobile'], empty = fields.filter(i => !$(i).value.trim());
+  if (empty.length) { $('bad').textContent = 'Please fill in: ' + empty.join(', '); return; }
+  log('person', Object.fromEntries(fields.map(i => [i, $(i).value])));
+  log('news', $('news').checked);
+  $('summary').textContent = day.toLocaleDateString('en-AU', long) + ', ' + n + (n > 1 ? ' adults' : ' adult') + ', total $' + total();
+  $('paybutton').textContent = 'Pay $' + total();
+  setTimeout(() => go('pay'), 900);
+}
+draw();
+</script>
+</html>
