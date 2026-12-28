@@ -259,8 +259,8 @@ class FlickApp:
         self.root.title("Flick")
         # Linux is a normal taskbar app, but its first view follows the Mac
         # version's compact pill instead of opening as a generic chat canvas.
-        self.root.geometry("620x190")
-        self.root.minsize(520, 180)
+        self.root.geometry("620x160")
+        self.root.minsize(520, 150)
         self.root.configure(bg=BG)
         self.planner = Planner(DesktopAdapter())
         self.queue: queue.Queue[tuple[str, bool]] = queue.Queue()
@@ -284,23 +284,42 @@ class FlickApp:
         self.settings_button.pack(side="right", padx=(10, 0))
         self.status.pack(side="right", pady=5)
         self.root.after(5000, self._quiet_settings)
-        body = tk.Frame(self.root, bg=PANEL, highlightthickness=1, highlightbackground="#203457")
+        body = tk.Frame(self.root, bg=BG)
         body.pack(fill="x", padx=16, pady=(0, 16))
-        self.transcript = tk.Text(body, bg=PANEL, fg=TEXT, insertbackground=TEXT, relief="flat", wrap="word", state="disabled", height=3, padx=18, pady=9, font=("TkDefaultFont", 10))
+        self.transcript = tk.Text(body, bg=BG, fg=TEXT, insertbackground=TEXT, relief="flat", wrap="word", state="disabled", height=3, padx=18, pady=9, font=("TkDefaultFont", 10))
         # The Mac pill has no empty transcript panel. Show history only once
         # the person has actually asked for something.
-        examples = tk.Frame(body, bg=PANEL)
-        examples.pack(fill="x", padx=18, pady=(0, 10))
-        for label in ("Open Firefox", "What windows are open?", "Turn the sound down"):
-            ttk.Button(examples, text=label, style="Flick.TButton", command=lambda value=label: self._fill(value)).pack(side="left", padx=(0, 8))
-        pill = tk.Frame(body, bg=PANEL, highlightthickness=2, highlightbackground=ACCENT_2)
-        pill.pack(fill="x", padx=18, pady=(0, 16), ipady=5)
+        self.pill_canvas = tk.Canvas(body, bg=BG, highlightthickness=0, height=58)
+        self.pill_canvas.pack(fill="x", padx=18, pady=(8, 12))
+        self.pill_canvas.bind("<Configure>", self._draw_pill)
+        pill = tk.Frame(self.pill_canvas, bg=PANEL)
+        self._pill_frame = pill
+        self.pill_canvas.create_window((0, 29), window=pill, anchor="w", tags="controls")
         self.entry = tk.Entry(pill, bg=PANEL, fg=TEXT, insertbackground=TEXT, relief="flat", font=("TkDefaultFont", 12))
-        self.entry.pack(side="left", fill="x", expand=True, padx=(14, 8))
+        self.entry.pack(side="left", fill="x", expand=True, padx=(18, 8), ipady=7)
         self.entry.bind("<Return>", lambda _event: self.send())
         self.send_button = ttk.Button(pill, text="Send", style="Flick.TButton", command=self.send)
-        self.send_button.pack(side="right", padx=6)
+        self.send_button.pack(side="right", padx=(6, 8), pady=5)
+        self.pill_canvas.itemconfigure("controls", width=1)
         self.entry.focus_set()
+
+    def _draw_pill(self, _event: tk.Event | None = None) -> None:
+        width = max(self.pill_canvas.winfo_width(), 260)
+        height = self.pill_canvas.winfo_height()
+        self.pill_canvas.delete("surface")
+        radius = min(28, height // 2)
+        # Layered rounded cards give Tk the same soft floating edge as the Mac
+        # pill without requiring a desktop-specific compositor API.
+        for inset, colour in ((4, "#07101d"), (2, "#203457"), (0, PANEL)):
+            x1, y1, x2, y2 = inset, inset, width - inset, height - inset
+            r = max(radius - inset, 4)
+            self.pill_canvas.create_arc(x1, y1, x1 + 2 * r, y2, start=90, extent=180, fill=colour, outline=colour, tags="surface")
+            self.pill_canvas.create_arc(x2 - 2 * r, y1, x2, y2, start=270, extent=180, fill=colour, outline=colour, tags="surface")
+            self.pill_canvas.create_rectangle(x1 + r, y1, x2 - r, y2, fill=colour, outline=colour, tags="surface")
+            self.pill_canvas.create_rectangle(x1, y1 + r, x2, y2 - r, fill=colour, outline=colour, tags="surface")
+        self.pill_canvas.tag_lower("surface")
+        self.pill_canvas.coords("controls", 2, height / 2)
+        self.pill_canvas.itemconfigure("controls", width=max(width - 4, 1))
 
     def _quiet_settings(self) -> None:
         """Leave Settings discoverable after the taskbar-open moment."""
