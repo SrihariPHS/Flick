@@ -65,6 +65,15 @@ class Files(Home):
         self.assertTrue(self.use('files.sort',folder='Downloads').ok);after=tree(self.home)
         self.assertIn('Downloads/Pictures/a.jpg',after);self.assertIn('Downloads/film.mov.crdownload',after);self.assertIn('Downloads/Kept/inside.pdf',after)
         self.assertTrue(self.use('undo').ok);self.assertEqual(tree(self.home),before);self.assertFalse((self.down/'Pictures').exists())
+    def test_a_new_folder_lands_where_they_said_and_can_be_undone(self):
+        before=tree(self.home);made=self.use('files.folder',name='Holiday photos');self.assertTrue(made.ok);self.assertTrue((self.home/'Desktop/Holiday photos').is_dir())
+        again=self.use('files.folder',name='Holiday photos',inside='Desktop');self.assertTrue(again.ok);self.assertIn('already',again.text);self.assertFalse(again.undoable)
+        self.assertTrue(self.use('undo').ok);self.assertFalse((self.home/'Desktop/Holiday photos').exists())
+        self.assertTrue(self.use('files.folder',name='Tax 2026',inside='documents').ok);self.assertTrue((self.home/'Documents/Tax 2026').is_dir())
+        # Something was put in it since, so it is theirs.
+        self.make('Documents/Tax 2026/bill.pdf','x');self.use('undo');self.assertTrue((self.home/'Documents/Tax 2026/bill.pdf').exists())
+        for bad in ('','a/b','../up','.hidden'):self.assertFalse(self.use('files.folder',name=bad).ok,bad)
+        self.assertFalse(self.use('files.folder',name='x',inside='/System').ok)
     def test_a_move_never_lands_on_another_file(self):
         self.make('Downloads/a.txt','new');self.make('Documents/a.txt','old')
         self.assertTrue(self.use('files.move',paths=['Downloads/a.txt'],to='Documents').ok)

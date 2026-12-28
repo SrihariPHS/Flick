@@ -796,6 +796,10 @@ def run():
                 if native=='act':
                     # A number whose name was never read, because the look at the screen timed out: it may be Delete, and nobody would be asked.
                     blind=next((n for s in args['steps'] if isinstance(s,dict) for n in [foreground.pressed(s)] if isinstance(n,str) and live.TARGET.fullmatch(n) and n not in desktop.seen and not re.search(r'(?m)^[ \t]*'+re.escape(n)+r'\b',lane.view)),None)
+                    named=re.search(r'(?i)\b(?:on|in|to|inside|into) (?:my |the )?(desktop|documents|downloads)\b',words) if args['app']=='Finder' and str(step.get('key','')).lower()=='cmd+shift+n' else None
+                    shown=re.search(r'(?m)^# window "([^"]*)"',lane.view) if named else None
+                    if shown and shown[1].casefold()!=named[1].casefold() and 'folder' not in lane.nudged:
+                        lane.nudged.add('folder');lane.halt=f'Nothing was made: the open folder is “{shown[1]}”, not {named[1]}. Use files.folder with inside “{named[1]}”';continue
                     if blind:lane.halt=f'Nothing was pressed: {blind} was not read first. Choose from the fresh read';continue
                 twice=witness.sent_already(request.get('log',[]),step,live.state(lane.view),lane.gone) if native=='act' and lane.gone and 'twice' not in lane.nudged else ''
                 if twice:lane.nudged.add('twice');lane.halt=twice;continue

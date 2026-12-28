@@ -2,7 +2,7 @@
 import json, sys, unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-import live
+import live,person
 import foreground
 
 def lane(before='',**kw):
@@ -375,6 +375,23 @@ class PictureTests(unittest.TestCase):
         l=lane('x');l.acted=True;l.view='y'
         self.assertEqual([self.claim(l)[1]['kind'] for _ in range(2)],['look','see'])
         l.pictured=True;self.assertEqual(self.claim(l)[0],'continue') # the claimed label is still absent
+    def test_an_answer_that_stands_on_the_page_opened_for_it_is_enough(self):
+        for asked,page,view,ends in (('what time does the zoo close','https://x.com','e1 text run (2 parts) = "closes at 5:00 PM"','answer'),
+                                     ('what time does the zoo close','https://x.com','e1 StaticText = "closes late"',None),('what time does the zoo close','','e1 StaticText = "5:00 PM"',None),
+                                     ('book the zoo','https://x.com','e1 StaticText = "5:00 PM"',None)):
+            l=lane('e1 StaticText = "5:00 PM"');l.acted=True;l.question=bool(live.QUESTION.search(asked));l.page=page;l.view=view
+            l.begin();l.accept(dict(verb='done',on='5:00 PM',text='It closes at 5 pm.'));l.writing=False;kind,data=l.judge()
+            self.assertEqual(data.get('outcome') if kind=='finish' else None,ends,(asked,page,view))
+    def test_scrolling_and_zooming_need_no_proof_and_nothing_else_gets_away_with_it(self):
+        view='e1 WebArea "News"'
+        for steps,ends in (([dict(key='cmd++'),dict(scroll='e1',dy=400)],'finish'),([dict(key='pagedown')],'finish'),([dict(menu='View > Zoom In')],'finish'),
+                           ([dict(scroll='e1',dy=400),dict(click='e1')],'continue'),([dict(key='cmd+w')],'continue'),([dict(key='cmd+s')],'continue')):
+            l=lane(view);l.begin();l.accept(dict(verb='done',on='',text='Done.'));l.writing=False;l.acted=True;l.view=view;l.ran=['x'];l.keep(steps);l.last=steps[-1]
+            self.assertEqual(l.judge()[0],ends,steps)
+        l=lane(view);l.begin();l.accept(dict(verb='done',on='',text='Scrolled.'));l.writing=False;l.view=view;l.ran=['scroll e1'];l.scrolled=True;self.assertEqual(l.judge()[0],'finish')
+    def test_flicks_own_note_about_a_picture_is_no_error_on_the_screen(self):
+        l=lane('e1 Button "A"');l.last=dict(click='e1');l.prior='e1 Button "A"';l.view=person.LEFT_OUT+'\ne1 Button "B"';self.assertEqual(l.alarm(),'')
+        l.view='e1 StaticText "Could not save"';self.assertIn('Could not save',l.alarm())
     def test_a_picture_never_settles_a_risky_request(self):
         l=lane('x',risky=True);l.acted=l.pictured=True;l.view='x';self.assertEqual(self.claim(l)[0],'continue');self.assertIsNone(l.settle_for())
 
