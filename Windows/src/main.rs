@@ -4,13 +4,16 @@
 #![recursion_limit = "512"]
 
 mod agent;
-mod burst;
 mod call;
+mod choices;
+mod quick;
 mod editor;
 mod fake;
 mod files;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod kit;
+mod later;
+mod made;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod handoff;
 #[cfg(test)]

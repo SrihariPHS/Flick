@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 
 use crate::kit::{self, Kit};
 use crate::outcome;
+use crate::quick;
 use crate::prompts::{self, TOOL_PREFIX};
 use crate::safety::{self, Seen};
 use crate::settings::LEVELS;
@@ -36,6 +37,8 @@ pub enum Event {
     SignInFailed(String),
     Unavailable(String),
     Status(String),
+    /// Things to pick from, sent just ahead of the Done that asks which.
+    Choices(Value),
     Steerable(bool),
     Operation { label: String, ok: bool, mutating: bool },
     Ask(Access),
@@ -275,6 +278,8 @@ struct Job {
     running_tool: bool,
     held: Vec<(Value, String, Value)>,
     nudged: bool,
+    /// What to tell them if the call under way is seen to finish the request, and the steps and path it was given.
+    closing: Option<(String, Vec<Value>, String)>,
     recovery: outcome::Recovery,
     fresh_read: bool,
     reconnects: u32,
@@ -336,6 +341,8 @@ pub struct Session<W: Write> {
     heard: Instant,
     /// Only the silent fake server uses a shorter deadline. Live tests use the real one.
     patience: Duration,
+    /// The choices last shown, with their addresses, for the turn that picks one.
+    options: String,
     /// When it was asked how long a spent allowance lasts.
     limits_asked: Option<Instant>,
     pub kit: Starter,
@@ -394,7 +401,7 @@ impl<W: Write> Session<W> {
     pub fn new(out: W, emit: Box<dyn Fn(Event) + Send>, tools: Box<dyn Tools>, me: Sender<Input>, model: String, fast: bool, effort: usize) -> Self {
         Session { out, emit, tools, me, next_id: 10, waiting: HashMap::new(), model, fast, effort, job: None, ready: false, hearing: false,
             hearing_since: None, access_serial: 0, minimal: false, usual: None, spare: None, spare_judge: None, theirs: vec![], heard: Instant::now(), limits_asked: None,
-            patience: Duration::from_secs(60), kit: Arc::new(|tell| kit::shared(tell)), calls: 0, looks: HashMap::new() }
+            patience: Duration::from_secs(60), options: String::new(), kit: Arc::new(|tell| kit::shared(tell)), calls: 0, looks: HashMap::new() }
     }
 
     /// The Claude adapter holds one conversation at a time, so only Codex keeps threads ready.
@@ -707,6 +714,15 @@ impl<W: Write> Session<W> {
             return;
         };
         match q["do"].as_str().unwrap_or("") {
+            "later" => { let _ = answer.send(crate::later::host(&q)); }
+            "made" => {
+                #[cfg(windows)] {
+                    crate::app::post(crate::app::AppEvent::Made(q, answer.clone()));
+                }
+                #[cfg(not(windows))] {
+                    let _ = answer.send(crate::made::host(&q));
+                }
+            }
             "details" => {
                 self.access_serial += 1;
                 let key = format!("c{}", self.access_serial);
@@ -794,7 +810,11 @@ impl<W: Write> Session<W> {
             // It said all there is to say, and now it is their turn.
             self.reply(&rpc, result);
             self.halt();
-            (self.emit)(Event::Done { outcome: "answer".into(), reply: done, goal: String::new() });
+            let outcome = match kit::told(&more["options"]) {
+                Some(told) => { self.options = told; (self.emit)(Event::Choices(more["options"].clone())); "ask" }
+                None => "answer",
+            };
+            (self.emit)(Event::Done { outcome: outcome.into(), reply: done, goal: String::new() });
             return;
         }
         if !text.is_empty() {
@@ -812,6 +832,13 @@ impl<W: Write> Session<W> {
         // One that failed and wasn't made good by a later one keeps the whole from counting as done.
         if native == "use" && (more["changed"] == true || kit::changes(&job.using)) { job.missed = if ok { String::new() } else { text.clone() }; }
         if ok && !done.is_empty() { job.did.push(done); }
+        // Flick's own tools say what they really did, so when this was the last thing asked for, their words are the reply.
+        if let Some((words, ..)) = job.closing.take().filter(|_| ok && job.missed.is_empty() && !job.mutated && !job.request.background) {
+            let own = job.did.join(" ");
+            self.reply(&rpc, result);
+            self.close("verified", if own.is_empty() { &words } else { &own });
+            return;
+        }
         (self.emit)(Event::Status("Thinking".into()));
         self.reply(&rpc, result);
     }
@@ -822,7 +849,7 @@ impl<W: Write> Session<W> {
         let kept = kit::kept();
         let mut text = prompts::customs() + "\n";
         for line in [&kept.line, &kept.taught] { if !line.is_empty() && !r.private { text += &format!("{line}\n"); } }
-        text += &prompts::request_prompt(&r.text, &r.focus, r.background, r.voice, &r.history, &r.context);
+        text += &prompts::request_prompt(&r.text, &r.focus, r.background, r.voice, &if self.options.is_empty() { r.history.clone() } else { format!("{}\n{}", r.history, self.options) }, &r.context);
         self.start_turn(text, prompts::turn_schema(), "turn");
     }
 
@@ -842,6 +869,8 @@ impl<W: Write> Session<W> {
         let Some(job) = &self.job else { return };
         let thread = if purpose == "judge" { job.judge_thread.clone() } else { job.thread.clone() };
         let Some(thread) = thread else { return };
+        // With the time on it, this is where the seconds of a job can be read off.
+        crate::util::log(&format!("turn: {purpose}"));
         let params = json!({"threadId": thread, "input": [{"type": "text", "text": text, "text_elements": []}],
                              "effort": LEVELS[if purpose == "judge" { 0 } else { self.effort }], "outputSchema": schema});
         if let Some(j) = &mut self.job {
@@ -1060,6 +1089,7 @@ impl<W: Write> Session<W> {
     }
 
     fn tool_call_read(&mut self, rpc: Value, tool: String, mut args: Value, read: bool) {
+        if !read { crate::util::log(&format!("tool: {}", tool.trim_start_matches(TOOL_PREFIX))); }
         let mut original = args.clone();
         let Some(job) = &self.job else {
             self.reply_error(&rpc, "No request is running.");
@@ -1106,6 +1136,14 @@ impl<W: Write> Session<W> {
             self.dispatch(rpc, native, args, background);
             return;
         }
+        // The words for them, when the model means this call to be the last. It is no part of the call itself.
+        let words = args.as_object_mut().and_then(|a| a.remove("done")).and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+        if let Some(o) = original.as_object_mut() { o.remove("done"); }
+        if let Some(job) = &mut self.job {
+            job.closing = (matches!(native.as_str(), "open" | "act" | "use") && quick::may(&job.request.text, &words)).then(|| (words,
+                args["steps"].as_array().cloned().unwrap_or_default(), args["path"].as_str().filter(|p| !p.is_empty()).or(args["app"].as_str()).unwrap_or("").into()));
+        }
+        let Some(job) = &self.job else { return };
         // It reads what Windows reports, shows nothing and changes nothing, so it asks nothing and works behind too.
         if native == "check" {
             let background = job.request.background;
@@ -1115,7 +1153,7 @@ impl<W: Write> Session<W> {
         if native == "use" {
             let name = args["name"].as_str().unwrap_or("").to_string();
             if job.recovery.inspecting && kit::changes(&name) { return self.tool_text(&rpc, false, "Final check is read-only. Do not repeat an action."); }
-            let q = json!({"do": "use", "name": name, "args": args["args"], "words": job.request.text, "request": job.serial, "private": job.request.private});
+            let q = json!({"do": "use", "name": name, "args": args["args"], "words": job.request.text, "request": job.serial, "private": job.request.private, "model": self.model.strip_prefix("claude-").unwrap_or("")});
             (self.emit)(Event::Status(prompts::action_label(&native, &args).into()));
             return self.call_kit(rpc, native, q);
         }
@@ -1160,14 +1198,26 @@ impl<W: Write> Session<W> {
         let mut confirm = None;
         // Only the person's own Allow sets this, further down.
         if let Some(a) = args.as_object_mut() { a.remove("_agreed"); }
+        // A number whose name was never read, say because the look at the screen timed out, may be Delete, and nobody would
+        // be asked. It is never pressed: it means "read again", never "harmless".
+        if native == "act" {
+            let unread = steps.iter().find_map(|s| ["click", "double_click", "set", "toggle", "select", "expand"].iter().filter_map(|k| s[*k].as_str())
+                .find(|t| t.strip_prefix('e').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) && !job.seen.labels.contains_key(*t)));
+            if let Some(id) = unread {
+                let why = format!("Nothing was pressed: {id} was not in anything read. Read the window again and choose from that.");
+                return self.tool_text(&rpc, false, &why);
+            }
+        }
         if native == "act" {
             let n = {
                 let consequential = |s: &Value| safety::consequence(&app, std::slice::from_ref(s), &job.seen, &job.points, &words).is_some() || ends(s, &job.seen, &words).is_some() || job.forms.sent(s, &job.seen);
-                safety::portion(&steps, consequential).min(steps.len())
+                if safety::only_writing(&steps, &job.seen) && !steps.iter().any(&consequential) { steps.len() } else { safety::portion(&steps, consequential).min(steps.len()) }
             };
             if n < steps.len() {
                 args["steps"] = json!(steps[..n]);
-                args["_note"] = json!(format!("Only the first {n} of {} steps ran, because a step that needs the user's say-so, Enter or a selection runs alone. Send the rest again if they are still needed.", steps.len()));
+                // Said in so many words. Told only that such a step "runs alone", a model took the typing for done, found the
+                // page empty and went round until it gave up.
+                args["_note"] = json!(format!("NOT DONE YET: only the first {n} of {} steps ran, so the screen does not show the rest. Nothing failed. A line break, a selection or a step that needs an Allow goes on its own: give these now: {}", steps.len(), crate::text::clip(&json!(steps[n..]).to_string(), 4000)));
             }
             confirm = safety::consequence(&app, &steps[..n], &job.seen, &job.points, &words);
             args["_rewrites"] = json!(safety::rewrites(&words));
@@ -1218,6 +1268,14 @@ impl<W: Write> Session<W> {
         if let Some(why) = (native == "act").then(|| job.forms.again(&args["steps"][0], &job.seen)).flatten() {
             self.tool_text(&rpc, false, &why);
             return;
+        }
+        // Open already: say which window, in place of opening it twice. Said once.
+        if native == "act" && !read {
+            let there = args["steps"][0]["click"].as_str().and_then(|id| job.seen.labels.get(id)).and_then(|(_, label)| safety::already_open(label, &job.seen.view, &words));
+            if let Some((title, of)) = there.filter(|t| job.alike_seen.insert(format!("open:{}", t.0))) {
+                self.tool_text(&rpc, false, &format!("Not pressed. “{title}” is already open in {of}. Bring that window forward with open, then carry on there."));
+                return;
+            }
         }
         if native == "act" && !read {
             let first = args["steps"].get(0).cloned().unwrap_or(Value::Null);
@@ -1283,8 +1341,15 @@ impl<W: Write> Session<W> {
                 }
             }
             // They asked for it to go out, a second reader found it is what they asked for, and access is automatic, as on
-            // the Mac. Deleting, paying and the rest still ask.
+            // the Mac. Paying and the rest still ask.
             if checked && !unasked && !job.request.private && job.request.auto_access && safety::goes_out(&label) && safety::sending(&words) {
+                job.allowed_once.push(step);
+                let background = job.request.background;
+                self.dispatch(rpc, native, args, background);
+                return;
+            }
+            // Automatic access asks only about what can't be taken back.
+            if !unasked && job.request.auto_access && safety::undoable(&label, &job.seen.view, &words, &app) {
                 job.allowed_once.push(step);
                 let background = job.request.background;
                 self.dispatch(rpc, native, args, background);
@@ -1324,6 +1389,7 @@ impl<W: Write> Session<W> {
 
     fn tool_done(&mut self, rpc: Value, native: String, mut result: Value, labels: Vec<(String, String)>) {
         if native.starts_with("for_guide_") { return self.looked(rpc, &native, result); }
+        crate::util::log(&format!("tool done: {native}"));
         let whole = result.as_object_mut().and_then(|r| r.remove("_view")).and_then(|v| v.as_str().map(str::to_string)).filter(|v| !v.is_empty());
         let checked = result.as_object_mut().and_then(|r| r.remove("_checked"));
         let Some(job) = &mut self.job else {
@@ -1398,8 +1464,23 @@ impl<W: Write> Session<W> {
                 items.push(json!({"type": "inputText", "text": if ok { "done" } else { "failed" }}));
             }
         }
+        let closing = job.closing.take().filter(|_| ok && !job.request.background && job.allowed_once.is_empty() && !job.recovery.blocked && job.missed.is_empty());
+        let proved = closing.filter(|(_, steps, path)| match native.as_str() {
+            "open" => quick::opened(&job.request.text, path, &job.seen.view),
+            "act" => quick::done_steps(steps, &text, &job.seen.view) || !text.contains("NOT DONE YET") && (quick::at_till(&job.seen.view) || quick::arrived(steps, &job.seen.labels, &job.seen.view)),
+            _ => false,
+        });
         (self.emit)(Event::Status("Thinking".into()));
         self.reply(&rpc, result);
+        if let Some((words, ..)) = proved { self.close("verified", &words); }
+    }
+
+    /// The last step did it: they are told at once, and the turn that would only have said so is ended.
+    fn close(&mut self, outcome: &str, words: &str) {
+        crate::util::log("closed on the last step");
+        let reply = kit::spoken(&outcome::kept_promises(&crate::sums::fill(words, false)));
+        self.halt();
+        (self.emit)(Event::Done { outcome: outcome.into(), reply, goal: String::new() });
     }
 
     fn server(&mut self, v: Value) {
@@ -1709,6 +1790,19 @@ impl<W: Write> Session<W> {
             (self.emit)(Event::Done { outcome: "answer".into(), reply: turn.reply, goal: turn.goal });
             return;
         }
+        // All that is left is the card, which is theirs: nothing needs a second look.
+        if turn.result == "done" && job.mutated && job.fresh_read && job.missed.is_empty() && job.allowed_once.is_empty() && !job.recovery.inspecting && !turn.reply.trim().is_empty() && quick::at_till(&job.seen.view) {
+            self.job = None;
+            (self.emit)(Event::Done { outcome: "observed".into(), reply: turn.reply, goal: turn.goal });
+            return;
+        }
+        // They asked something, a page was opened for it and read, and nothing on it was pressed: there is no change to prove.
+        if turn.result == "done" && job.fresh_read && job.pressed.is_empty() && job.missed.is_empty() && job.allowed_once.is_empty() && !job.recovery.inspecting
+            && !turn.reply.trim().is_empty() && prompts::wants_answer(&job.request.text) && !prompts::makes_something(&job.request.text) {
+            self.job = None;
+            (self.emit)(Event::Done { outcome: "answer".into(), reply: turn.reply, goal: turn.goal });
+            return;
+        }
         let settled = outcome::settle(&turn, job.mutated, job.used_tools, &job.request.before, &job.observations);
         if job.recovery.inspecting && !job.fresh_read {
             self.job=None;
@@ -1938,6 +2032,16 @@ mod tests {
         use_(&mut s, "files.gather", copied);
         finish(&mut s);
         assert!(matches!(last(&events), Event::Done { outcome, .. } if outcome == "verified"));
+    }
+
+    #[test]
+    fn a_control_that_was_never_read_is_never_pressed() {
+        // The first look at a slow computer came back with nothing, and a number was pressed all the same.
+        let (mut s, events, _) = alone("tidy this up");
+        s.tool_call(json!(5), format!("{TOOL_PREFIX}act"), json!({"app": "Files", "steps": [{"click": "e57"}]}));
+        let said = String::from_utf8_lossy(&s.out).to_string();
+        assert!(said.contains("Nothing was pressed: e57"), "{said}");
+        assert!(events.try_recv().is_err(), "nobody is asked to allow what has no name");
     }
 
     #[test]
@@ -2175,7 +2279,9 @@ mod tests {
         let (inbox, events, _) = start();
         submit(&inbox, &events, "use up the allowance", true);
         let kept = loop {
-            match events.recv_timeout(Duration::from_secs(5)).unwrap() {
+            // Only a guard against hanging. The first request starts Flick's own tools, which takes several seconds on a
+            // busy test PC.
+            match events.recv_timeout(Duration::from_secs(30)).unwrap() {
                 Event::Spent { said, unusable: false, .. } => break said,
                 Event::Failed(m) => panic!("{m}"),
                 _ => {}

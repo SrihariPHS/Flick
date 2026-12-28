@@ -158,7 +158,7 @@ func pressKey(_ combo: String, _ pid: pid_t, keys: Bool, command: ((AXUIElement)
        let focused = focusedElement(pid), actions(focused).contains(action), perform(focused, action) { return nil }
     // 3. Otherwise a key event addressed to the app's process.
     guard let code = keyCodes[keyName] else { throw CUError("unknown key \"\(keyName)\"") }
-    postKey(code, flags, to, chars: namedCharacters[keyName] ?? (keyName.count == 1 ? (flags.contains(.maskShift) ? keyName.uppercased() : keyName) : nil))
+    postKey(code, flags, to, chars: namedCharacters[keyName] ?? (keyName.count == 1 ? (flags.contains(.maskShift) ? keyName == "=" ? "+" : keyName.uppercased() : keyName) : nil))
     return greyed
 }
 

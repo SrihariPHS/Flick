@@ -37,13 +37,17 @@ Flick opens, gets itself ready and asks you to **sign in with ChatGPT**. If Wind
 
 Needs 64-bit Windows 10 or 11 (Intel, AMD or ARM), 700 MB of free space and a ChatGPT account. More in the [Windows guide](Windows/README.md), with the download for anyone who would rather not use PowerShell.
 
+### Linux
+
+Flick for Linux is the same pill: run `Linux/install.sh`, then open Flick. It needs Claude Code, GTK 3, AT-SPI and xdotool, and works on X11 so far. See [Flick for Linux](Linux/README.md).
+
 ### Update or remove
 
-|  | Mac | Windows |
-| --- | --- | --- |
-| **Update** | Paste the same line again, or **Settings → About → Update** | Paste the same line again |
-| **Go back** to the one you had before | Add ` -s -- --previous` to the end of the line | See the [Windows guide](Windows/README.md#going-back) |
-| **Remove** | Add ` -s -- --uninstall` to the end of the line | **Settings → Apps → Installed apps → Flick → Uninstall** |
+|  | Mac | Windows | Linux |
+| --- | --- | --- | --- |
+| **Update** | Paste the same line again, or **Settings → About → Update** | Paste the same line again | Run `Linux/install.sh` again |
+| **Go back** to the one you had before | Add ` -s -- --previous` to the end of the line | See the [Windows guide](Windows/README.md#going-back) | Keep the previous copy of `Linux/flick.py` |
+| **Remove** | Add ` -s -- --uninstall` to the end of the line | **Settings → Apps → Installed apps → Flick → Uninstall** | Remove `~/.local/share/flick-linux`, `~/.local/bin/flick` and the desktop entry |
 
 An update keeps your settings, your sign-in and what you allowed. If anything goes wrong, the copy you had stays. Both lines check the download against the SHA-256 in [latest.txt](latest.txt) before using it. That shows it is the file this project published. Flick isn’t notarized by Apple or signed for Microsoft, so they haven’t checked it.
 
@@ -211,7 +215,7 @@ Requests start in a fast lane (`live.py`, with `claude_lane.py` for Claude). The
 
 Each new model request starts with fresh provider context. When a request names an installed application, Flick filters prior turns by application, uses the matching context for both execution and verification, and checks tool targets against the named apps and their aliases. Changing the named apps mid-turn interrupts the old worker. A request without an app name can still use conversational context. Matching uses whole names, so ordinary words that are also app names can be ambiguous. Name all required apps for cross-app work.
 
-Flick acts by default. If a reply asks a question, or claims an action when no tool ran, the host sends one continuation to look, act or decide. Deleting, discarding and paying pause for Allow or Deny in the pill, even with automatic access on. So does a “Yes”, “OK” or “Replace” that answers a question about deleting or replacing something, every time. A Send, Publish, Post or Submit you asked for goes ahead without a question when **Use all apps without asking** is on and a second reader agrees it is what you asked for, and so does taking one thing you named off a list (Remove). Otherwise a send needs your approval, and so does a line end typed into a box that sends on Return. Asking for a draft is not asking to send. Flick remembers what you allow so long tasks keep going: Always allow on a send, post or submit covers that kind of step in that app from then on, and an Allow on a delete or payment covers the rest of the task. Bets, uninstalling, resetting, shutting down, closing without saving, cancelling a plan and turning off protection ask every time, and so does a send the request didn’t ask for. Private mode neither uses nor saves approvals. During a call you can say “allow”, “send it” for a send, or “deny” once the prompt is showing. If Claude falls back to the thorough lane, that lane has no prompt, so it stops and asks in text instead. The check works on common keys and on what a control is called, in English and in the languages listed in `words_abroad.py`, so it can miss a control with no name or one in another language.
+Flick acts by default. If a reply asks a question, or claims an action when no tool ran, the host sends one continuation to look, act or decide. With **Use all apps without asking** on, a removal just happens if you asked for it and one thing fits, it is text you can undo, it goes to the Trash, or the screen offers Undo. Paying, discarding, deleting for good or for everyone, and account changes pause for Allow or Deny in the pill. So does a “Yes”, “OK” or “Replace” that answers a question about deleting or replacing something, every time. A Send, Publish, Post or Submit you asked for goes ahead without a question when **Use all apps without asking** is on and a second reader agrees it is what you asked for, and so does taking one thing you named off a list (Remove). Otherwise a send needs your approval, and so does a line end typed into a box that sends on Return. Asking for a draft is not asking to send. Flick remembers what you allow so long tasks keep going: Always allow on a send, post or submit covers that kind of step in that app from then on, and an Allow on a delete or payment covers the rest of the task. Bets, uninstalling, resetting, shutting down, closing without saving, cancelling a plan and turning off protection ask every time, and so does a send the request didn’t ask for. Private mode neither uses nor saves approvals. During a call you can say “allow”, “send it” for a send, or “deny” once the prompt is showing. If Claude falls back to the thorough lane, that lane has no prompt, so it stops and asks in text instead. The check works on common keys and on what a control is called, in English and in the languages listed in `words_abroad.py`, so it can miss a control with no name or one in another language.
 
 Flick’s own tools are Python functions in one registry (`kit.py`), such as `files.find` and `mend.check`. The model asks for one by name and Flick runs it beside the main loop, so you can keep talking, and new words stop it. Every tool shares one way to ask you first and one undo journal, written before the change starts so a crash half way can still be undone. `Hands.swift` reads and fills documents, `Mend.swift` reads and repairs settings, and `sizes/` measures folders.
 

@@ -23,6 +23,8 @@ pub enum Act {
     Composer,
     Field, Send, Add, Detach, Background, MoveBehind, TypeMessage, Next, ClearHint, Setup,
     Fold,
+    /// The cards: one of them, its page, the day, the number, and on with it.
+    Pick(u8), OpenPage(u8), DayBack, DayOn, Fewer, More, Continue,
     Close,
     // The row. Each number is a place in it, from 0.
     NewFlick, Turn(u8), HangUp(u8), StopFlick(u8), CloseFlick(u8),
@@ -30,11 +32,11 @@ pub enum Act {
     Body,
     // The Settings box.
     Back, Page(u8), Option(u32), Model, Effort, Room,
-    NewRoutine, NewNote, ViewNote(usize), ForgetNote(usize),
+    NewRoutine, NewNote, ViewNote(usize), ForgetNote(usize), ForgetLater(usize),
     // Setting up: the main button, the examples at the end, and going straight to the pill.
     SetupAgent, SetupClaude, SetupCodex, SetupSkip, SetupDone, Try(u8),
-    // The window.
-    Example(u8), NewChat, OpenSettings, Menu,
+    /// Settings, in the pill.
+    OpenSettings,
 }
 
 impl Act {

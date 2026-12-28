@@ -298,6 +298,29 @@ pub fn shuts(key: &str, words: &str) -> bool {
     static ASKED: OnceLock<Regex> = OnceLock::new();
     !words.trim().is_empty() && re(&KEYS, r"(?i)^(?:alt\s*\+\s*f4|(?:ctrl|cmd)\s*\+\s*(?:shift\s*\+\s*)?(?:w|f4))$").is_match(key.trim())
         && !re(&ASKED, r"(?i)\b(?:clos\w*|quit\w*|exit\w*|shut\w*)\b").is_match(words)
+        && !away(words)
+}
+/// "Get rid of that" names nothing in the window, so it is the window. "Get rid of this box" is something in it.
+/// The Mac's twin is AWAY in foreground.py.
+fn away(words: &str) -> bool {
+    static AWAY: OnceLock<Regex> = OnceLock::new();
+    static NOT: OnceLock<Regex> = OnceLock::new();
+    re(&AWAY, r"(?i)\b(?:(?:get rid of|dismiss|kill) (?:this|that|it)(?: (?:window|app|thing))?|make (?:this|that|it)(?: (?:window|app|thing))? go away) *(?:$|[.,!?]|please\b|now\b|for me\b|thanks\b|thank you\b)")
+        .find(words).is_some_and(|m| !re(&NOT, r"(?i)\b(?:not|never|dont|\w+n[’']t) $").is_match(&words[..m.start()]))
+}
+/// The window a press would only open a second time, as (title, app). Only when one other window goes by the name on the
+/// button, and they did not ask for one more. The Mac's twin is `already_open` in foreground.py.
+pub fn already_open(label: &str, view: &str, words: &str) -> Option<(String, String)> {
+    static MORE: OnceLock<Regex> = OnceLock::new();
+    static OPENS: OnceLock<Regex> = OnceLock::new();
+    static OTHER: OnceLock<Regex> = OnceLock::new();
+    if re(&MORE, r"(?i)\b(?:another|second|2nd|new|cop(?:y|ies)|duplicate\w*|twice|two|both|again|extra|side by side|separate\w*)\b").is_match(words) { return None; }
+    let name = re(&OPENS, r"(?i)^(?:open|show|view) (.+)$").captures(label.trim())?[1].trim().to_lowercase();
+    let line = view.lines().find(|l| l.starts_with("# other windows"))?;
+    let same: Vec<_> = re(&OTHER, r#""([^"]*)" \(([^()]*)\)"#).captures_iter(line)
+        .filter(|c| { let t = c[1].to_lowercase(); t == name || t.starts_with(&format!("{name} - ")) })
+        .map(|c| (c[1].to_string(), c[2].to_string())).collect();
+    match <[_; 1]>::try_from(same) { Ok([one]) => Some(one), Err(_) => None }
 }
 /// What a field says that is about to be emptied, when they never asked for that. A whole document is looked after elsewhere.
 pub fn empties(field: &str, view: &str, words: &str) -> Option<String> {
@@ -655,6 +678,54 @@ pub fn sends_line(role: &str, name: &str, view: &str) -> bool {
             && (re(&SENDER, &format!(r"{PREFIX}send(?:\W*$|\W+(?:message|reply|now|it|text)\b|\W*[(⏎↩↵])")).is_match(l.trim()) || sends_abroad(l.trim())))
 }
 
+/// Whether they asked for this very removal: a removal verb aimed at something, and everything they named stands in the
+/// control's own label or in the words just before it. Two alike, or nothing to tell it by, is no consent.
+fn consented(label: &str, view: &str, words: &str) -> bool {
+    static QUOTED: OnceLock<Regex> = OnceLock::new();
+    static ASKED: OnceLock<Regex> = OnceLock::new();
+    let words = re(&QUOTED, r#""[^"]*"|“[^”]*”"#).replace_all(words, " ").to_lowercase();
+    let Some(said) = re(&ASKED, r"(?:^|[.,;!?]\s*|\b(?:and|then|please|to|you|just|also)\s+)(?:delete|remove|erase|trash|get rid of|throw (?:away|out)|clear(?: out)?)\s+([^.,;!?]+)").captures(&words) else { return false };
+    let mut named = vec![];
+    let mut all = said[1].split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).peekable();
+    while let Some(w) = all.next() {
+        if ["in", "on", "and", "then", "so", "because", "but"].contains(&w) || w == "from" && all.peek().is_some_and(|n| ["the", "my", "this", "that"].contains(n)) { break; }
+        if !["the", "a", "an", "my", "this", "that", "it", "these", "those", "from", "to", "of", "for", "please", "one", "out", "away"].contains(&w) { named.push(w.trim_end_matches('s').to_string()); }
+    }
+    let found: Vec<_> = view.lines().filter_map(control).collect();
+    let mine: Vec<usize> = (0..found.len()).filter(|i| PRESSABLE.contains(&found[*i].1.as_str()) && found[*i].2.trim().eq_ignore_ascii_case(label)).collect();
+    if named.is_empty() || mine.len() > 1 { return false; }
+    let mut near = label.to_lowercase();
+    if let Some(&at) = mine.first() {
+        for c in found[..at].iter().rev().take_while(|c| !PRESSABLE.contains(&c.1.as_str())).take(3) { near = format!("{near} {}", c.2.to_lowercase()); }
+    }
+    let near: Vec<&str> = near.split(|c: char| !c.is_alphanumeric()).map(|w| w.trim_end_matches('s')).collect();
+    named.iter().all(|w| near.contains(&w.as_str()))
+}
+
+/// A removal that needs no question under automatic access. It takes a reason: they asked for it and one control fits, it is
+/// text where undo works, it goes to the Recycle Bin, or the screen offers to undo it. What is gone for good, holds everything,
+/// takes something from other people or comes with a warning still asks. The Mac's twin is `undoable` in foreground.py.
+pub fn undoable(label: &str, view: &str, words: &str, app: &str) -> bool {
+    static TAKEN: OnceLock<Regex> = OnceLock::new();
+    static FOREVER: OnceLock<Regex> = OnceLock::new();
+    static WARNS: OnceLock<Regex> = OnceLock::new();
+    static TEXT: OnceLock<Regex> = OnceLock::new();
+    static BINNED: OnceLock<Regex> = OnceLock::new();
+    let label = label.trim();
+    if !re(&TAKEN, r"(?i)^(?:yes,? |ok,? |confirm,? )?(?:(?:delete|remove|erase|clear)\b|move .{0,60}\b(?:trash|recycle bin|bin)\b)").is_match(label)
+        || re(&FOREVER, r"(?i)\b(?:permanent\w*|forever|all|everything|empty|account|history|data|members?|users?|access|friends?|contacts?|repositor\w+|project|server|database|backups?|events?|meetings?|subscription|order|booking)\b").is_match(label)
+        || view.lines().filter_map(control).any(|(_, role, text)| role == "Text"
+            && re(&WARNS, r"(?i)permanently|\bcan(?:[’']t|not) be undone|\bcan[’']t undo|\bfor everyone\b").is_match(&text))
+    {
+        return false;
+    }
+    consented(label, view, words)
+        || re(&TEXT, r"(?i)^(?:notepad|wordpad|microsoft word|word|visual studio code|code|sublime text|textedit|notes)\b").is_match(app)
+        || re(&BINNED, r"(?i)^(?:file )?explorer$|^finder$").is_match(app)
+        || label.to_lowercase().contains("recycle bin") || label.to_lowercase().contains("to trash")
+        || view.lines().filter_map(control).any(|(_, role, text)| role == "Button" && (text.trim().eq_ignore_ascii_case("undo") || text.trim().eq_ignore_ascii_case("restore")))
+}
+
 /// Names the first step that needs the person's confirmation, or None.
 /// `points` maps a screen point "x,y" to what is under it.
 pub fn consequence(app: &str, steps: &[Value], seen: &Seen, points: &HashMap<String, (String, String)>, utterance: &str) -> Option<String> {
@@ -734,7 +805,8 @@ pub fn consequence(app: &str, steps: &[Value], seen: &Seen, points: &HashMap<Str
         }
         let key = key_of(step);
         match key.as_str() {
-            "delete" | "shift+delete" | "ctrl+d" | "del" if !texty => return Some("Delete the selection".into()),
+            "shift+delete" if !texty => return Some("Permanently delete the selection".into()),
+            "delete" | "ctrl+d" | "del" if !texty => return Some("Delete the selection".into()),
             "ctrl+enter" | "ctrl+return" => return Some("Press Ctrl+Enter".into()),
             "alt+s" if re(&MESSAGE, r"(?i)outlook|mail|thunderbird").is_match(app) => return Some("Send mail".into()),
             "return" | "enter" => {
@@ -791,6 +863,24 @@ pub fn portion(steps: &[Value], consequential: impl Fn(&Value) -> bool) -> usize
         }
     }
     steps.len()
+}
+
+/// Typing into a document, where a line break is only a new line: nothing here sends, submits or presses a button, so
+/// the lines can go together instead of one turn for each.
+pub fn only_writing(steps: &[Value], seen: &Seen) -> bool {
+    let Some((_, mut role, mut name)) = control(seen.focus().trim_start_matches("# focus: ")) else { return false };
+    // Just after a document opens, an unnamed pane can report the focus for a moment. The steps must then start by clicking the
+    // document that is on this screen: one seen earlier, in another window, proves nothing about where Enter will go.
+    if role == "Pane" && name.is_empty() {
+        let here = steps.first().and_then(|s| s["click"].as_str()).and_then(|t| seen.view.lines().filter_map(control).find(|c| c.0 == t && c.1 == "Document"));
+        if let Some(c) = here { (role, name) = (c.1, c.2); }
+    }
+    let document = |t: &str| seen.labels.get(t).is_some_and(|l| l.0 == "Document");
+    role == "Document" && !sends_line(&role, &name, &seen.view) && steps.iter().all(|s| {
+        s["type"].is_string()
+            || s["click"].as_str().is_some_and(document)
+            || matches!(key_of(s).as_str(), "enter" | "return" | "shift+enter" | "end" | "home" | "ctrl+end" | "ctrl+home")
+    })
 }
 
 /// A press that only sends or posts what is in front, and spends, empties or widens nothing.
@@ -853,6 +943,51 @@ mod tests {
         let mut s = Seen::default();
         s.notice(view);
         s
+    }
+
+    #[test]
+    fn lines_go_into_a_document_together_and_into_a_chat_one_at_a_time() {
+        let steps = [serde_json::json!({"key": "end"}), serde_json::json!({"key": "enter"}), serde_json::json!({"type": "bananas"})];
+        let mut seen = Seen { labels: Default::default(), view: String::new() };
+        seen.notice("# window \"a - Notepad\" (Notepad)\n# focus: e1 Document \"Text editor\"\ne1 Document \"Text editor\" = \"apples\"");
+        assert!(only_writing(&steps, &seen));
+        seen.notice("# window \"Chat\" (app)\n# focus: e2 Edit \"Message\"\ne2 Edit \"Message\" = \"\"\ne3 Button \"Send\"");
+        assert!(!only_writing(&steps, &seen));
+    }
+
+    #[test]
+    fn a_transient_host_focus_does_not_split_a_document_write() {
+        let steps = [json!({"click": "e1"}), json!({"key": "ctrl+end"}), json!({"type": "\nbananas"})];
+        let seen = seen("# window \"a - Notepad\" (Notepad)\n# focus: e9 Pane \"\" (disabled)\ne1 Document \"Text editor\" = \"apples\"\ne9 Pane \"\" (disabled)");
+        assert!(only_writing(&steps, &seen));
+        // Written before that click, it would go wherever the keyboard is, and Enter there may send it.
+        assert!(!only_writing(&[json!({"type": "hi\n"}), json!({"click": "e1"})], &seen));
+        // A document read earlier says nothing about a chat box that has the focus now.
+        let mut chat = seen;
+        chat.notice("# window \"Chat\" (app)\n# focus: e3 Edit \"Message\"\ne3 Edit \"Message\" = \"\"");
+        assert!(!only_writing(&[json!({"key": "enter"}), json!({"type": "hi"})], &chat));
+    }
+
+    #[test]
+    fn a_removal_needs_a_reason_to_skip_the_question() {
+        let beside = |text: &str| format!("e1 Text \"{text}\"\ne2 Button \"Delete\"");
+        assert!(!undoable("Delete", &beside("Reply"), "write a clear reply to Sam", "Edge"));
+        assert!(!undoable("Delete", &beside("Draft"), "remove the typo in my draft", "Edge"));
+        assert!(undoable("Delete", &beside("Old address"), "delete the old address", "Edge"));
+        assert!(!undoable("Delete", &beside("Home address"), "delete the old address", "Edge"));
+        let page = "e1 Text \"Old address\"\ne2 Button \"Delete\"";
+        let two = "e1 Button \"Delete\"\ne2 Button \"Delete\"";
+        assert!(!undoable("Delete", page, "check my addresses", "Edge"), "nobody asked");
+        assert!(undoable("Delete", page, "delete the old address", "Edge"));
+        assert!(!undoable("Delete", two, "delete the old address", "Edge"), "two fit");
+        assert!(!undoable("Delete", page, "don't delete anything", "Edge"));
+        assert!(undoable("Delete the selection", "", "tidy this note", "Notepad"));
+        assert!(undoable("Delete the selection", "", "tidy this", "File Explorer"));
+        assert!(undoable("Delete", "e1 Button \"Delete\"\ne2 Button \"Undo\"", "tidy up", "Edge"));
+        assert!(!undoable("Delete", "e1 Button \"Delete\"\ne2 Text \"This can’t be undone.\"", "delete the old address", "Edge"), "warned after the press");
+        for label in ["Permanently delete the selection", "Delete account", "Delete all", "Empty Recycle Bin", "Remove member", "Delete event", "Send", "Pay now", "Discard", "Don't save", "Uninstall", "Yes: Delete this file?"] {
+            assert!(!undoable(label, "", "delete it", "Notepad"), "{label}");
+        }
     }
 
     #[test]
@@ -1011,6 +1146,17 @@ mod tests {
     fn nothing_of_theirs_is_shut_or_emptied_unasked() {
         assert!(shuts("alt+f4", "make that warning go away") && shuts("ctrl+w", "save it"));
         assert!(!shuts("alt+f4", "close this") && !shuts("ctrl+s", "save it"));
+        for words in ["ugh get rid of that", "get rid of this please", "dismiss it", "kill that window", "make it go away"] {
+            assert!(!shuts("alt+f4", words), "{words}");
+        }
+        for words in ["don't get rid of that", "dont dismiss it", "get rid of that box", "get rid of the advert", "dismiss this message", "get rid of it in the letter", "what is this", "kill that process"] {
+            assert!(shuts("alt+f4", words), "{words}");
+        }
+        let view = "# other windows ALREADY OPEN (switch with open, do not open another copy): \"Meadow - Folio\" (Folio), \"Plan\" (Folio), \"Plan\" (Folio)";
+        assert_eq!(already_open("Open Meadow", view, "get meadw up for me"), Some(("Meadow - Folio".into(), "Folio".into())));
+        for (label, words) in [("Open Harbour", "harbour"), ("Delete Meadow", "meadow"), ("Open Plan", "plan"), ("Open Meadow", "open a second meadow window")] {
+            assert_eq!(already_open(label, view, words), None, "{label}");
+        }
         let view = "e1 Edit \"Phone\" = \"0491\"\ne2 Edit \"Town\" = \"\"\ne3 Edit \"Search\" = \"ham\"";
         assert_eq!(empties("e1", view, "ive moved to 4 Elm Road"), Some("Empty Phone, which says 0491".into()));
         for (field, words) in [("e1", "take my phone number off"), ("e2", "ive moved"), ("e3", "show me everything")] { assert_eq!(empties(field, view, words), None); }

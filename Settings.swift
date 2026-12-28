@@ -212,7 +212,7 @@ struct ControlSettings:View {
         SettingScroll {
             SettingRow(title:"Control of your Mac",about:access ? "Flick can read and use windows.":"Needed to click, type and read windows."){allowed(access,.control){access=true}}
             SettingRow(title:"Seeing your screen",about:sees ? "Flick can take pictures of windows.":"Optional. For drawing, and for apps that can’t be read any other way."){allowed(sees,.screen){sees=true}}
-            SettingSwitch(title:"Use all apps without asking",about:"Deleting and paying still ask, and so does sending or removing something you didn’t name.",value:$allowApps)
+            SettingSwitch(title:"Use all apps without asking",about:"Flick only asks before what can’t be undone: paying, permanent deletes, and sending something you didn’t ask it to.",value:$allowApps)
             SettingRow(title:"Saved approvals",about:"What you chose Always allow for."){
                 Button("Forget all"){defaults.removeObject(forKey:"approvedAppOperations");a.taskApprovals=[];a.objectWillChange.send()}
                     .disabled((defaults.stringArray(forKey:"approvedAppOperations") ?? []).isEmpty)
@@ -355,6 +355,7 @@ struct MemorySettings:View {
             Divider().opacity(0.6)
             DetailSettings()
             TaughtSettings()
+            LaterSettings()
             Divider().opacity(0.6)
             if a.book.facts.isEmpty {
                 ContentUnavailableView("No saved memories",systemImage:"bookmark",description:Text("Say “remember that…”, or add one above. Flick also learns lasting preferences from corrections."))

@@ -54,6 +54,12 @@ RESTORING=re.compile(r"(?i)\b(?:back|undo\w*|restor\w+|recover\w*|mistake|accide
 SHUTS=re.compile(r"(?i)^(?:close (?:window|tab|all)|(?:quit|exit)(?: (?:app|now))?)$");SHUT_MENU=re.compile(r"(?i)^(?:close(?: window| tab| all)?|quit\b.*)$")
 SHUT_KEY=re.compile(r"(?i)^(?:cmd|command|⌘)\s*\+\s*(?:(?:shift|option|alt)\s*\+\s*)?[wq]$")
 SHUTTING=re.compile(r"(?i)\b(?:clos\w*|quit\w*|exit\w*|shut\w*)\b")
+# "Get rid of that" names nothing in the window, so it is the window. "Get rid of this box" is something in it.
+AWAY=re.compile(r"(?i)\b(?:(?:get rid of|dismiss|kill) (?:this|that|it)(?: (?:window|app|thing))?|make (?:this|that|it)(?: (?:window|app|thing))? go away)(?= *(?:$|[.,!?]|please\b|now\b|for me\b|thanks\b|thank you\b))")
+NEVER=re.compile(r"(?i)(?:\b(?:not|never|dont|without|instead of)\b|n['’]t\b)[^.,;:!?]*$")
+def shutting(words):
+    words=words or ''
+    return bool(SHUTTING.search(words) or any(not NEVER.search(words[:m.start()]) for m in AWAY.finditer(words)))
 # What commits them to something. Asking for one booking says nothing about which button makes it, or whether everything in
 # front of it is right yet, so these are looked at even when their words name them.
 COMMITS=re.compile(r"(?i)^(?:book|reserve|request|order|place (?:my |the |your )?order|check ?out|print|confirm|apply (?:now|for|to|here|online)|register|enrol|join|sign (?:me )?up|subscribe|schedule|donate|rsvp|accept|agree|approve|call|dial|finish|complete|transfer|renew|upgrade|install|hire|bid|vote)\b(?! (?:to )?(?:all|everything)\b)(?!.*\b(?:settings|options|history|help|details|preview|status|book ?mark|cookies))")
@@ -156,9 +162,13 @@ def ending(step,seen,words,view=''):
     label=seen.get(target,('',target if isinstance(target,str) else ''))[1] or ''
     menu=str(step.get('menu') or '').rpartition('>')[2].strip()
     shut=label.strip() if SHUTS.match(label.strip()) else menu if SHUT_MENU.match(menu) else 'Close the window' if SHUT_KEY.match(str(step.get('key') or '').strip()) else ''
-    if shut:return None if SHUTTING.search(words) else shut
+    if shut:return None if shutting(words) else shut
+    # Past an advert is on the way to whatever they want.
+    if re.fullmatch(r'(?i)skip(?: (?:the )?(?:ads?|adverts?|advertisement))?',label.strip()) and re.search(r'(?i)\b(?:sponsored|advert\w*|my ad cent(?:re|er)|why this ad|ad \d+ of \d+)\b',view):return None
     # Undo gives back what was lost, which is just what they are asking for.
     if re.match(r'(?i)(?:undo|restore|put back|bring back)\b',label.strip()) and RESTORING.search(words):return None
+    # A link called "Book now" only leads to where booking starts. Once something is filled in, it may be what makes it.
+    if (seen.get(target,('',))[0] or '')=='Link' and re.match(r'(?i)(?:book|reserve|order|apply|register|enrol|join|sign (?:me )?up|subscribe|donate|schedule|rsvp|hire|bid)\b',label.strip()) and not re.search(r'(?m)^[ \t]*e\d+ (?:AX)?(?:TextField|TextArea)\b(?![^\n]*(?:[Aa]ddress and search|smart search|[Ss]earch))[^"\n]*"[^"\n]*" = "[^"\n]+"',view):return None
     # With several alike, that they spoke of ending something does not say which.
     return label if COMMITS.match(label.strip()) and (seen.get(target,('',))[0] or '') not in ('TextField','TextArea','PopUpButton','ComboBox','CheckBox','Tab','StaticText','Text','Heading') or ENDS.match(label.strip()) and (not ENDING.search(words) or witness.place(view,target) or unnamed(label,words)) or (seen.get(target,('Button',))[0] or 'Button') in PRESSABLE and sweeping(label,words) or witness.one_of_several(view,target) or witness.half_read(view,target,words) or beyond('Button' if one_of_a_strip(view,target) else seen.get(target,('',))[0],label.strip(),words) else None
 REACH=re.compile(PREFIX+r"(?:send|submit|publish|post|schedule send|tweet|confirm (?:and|&) (?:send|submit|post|publish)|(?:hand|turn) (?:it |this |them )?in)\b")
@@ -191,6 +201,44 @@ def agreed(label,view):
         found=re.match(r'^\s*[et]\d+ (?:AX)?(?:StaticText|Text|Heading)\b[^"]*"(.*)"',line)
         if found and LOSING.search(found[1]) and (boxed or REPLACE.match(label.strip())):return f'{label.strip()}: {found[1][:80]}'
     return None
+
+TAKEN=re.compile(r'(?i)^(?:yes,? |ok,? |confirm,? )?(?:(?:delete|remove|erase|clear)\b|move .{0,60}\b(?:trash|bin)\b)')
+FOREVER=re.compile(r'(?i)\b(?:permanent\w*|immediately|forever|all|everything|empty|account|history|data|members?|users?|access|friends?|contacts?|repositor\w+|project|server|database|backups?|events?|meetings?|subscription|order|booking)\b')
+WARNS=re.compile(r'(?i)permanently|immediately|\bcan(?:[’\']t|not) be undone|\bcan[’\']t undo|\bfor everyone\b')
+CONSENT=re.compile(r'(?:^|[.,;!?]\s*|\b(?:and|then|please|to|you|just|also)\s+)(?:delete|remove|erase|trash|get rid of|throw (?:away|out)|clear(?: out)?)\s+([^.,;!?]+)')
+FILLER={'the','a','an','my','this','that','it','these','those','from','to','of','for','please','one','out','away'}
+def consented(label,controls,words):
+    """Whether they asked for this very removal: a removal verb aimed at something, and everything they named stands in the
+    control's own label or in the words just before it. Two alike, or nothing to tell it by, is no consent."""
+    said=CONSENT.search(re.sub(r'"[^"]*"|“[^”]*”',' ',words).lower())
+    if not said:return False
+    named=[];each=re.findall(r'[^\W_]+',said[1])
+    for i,w in enumerate(each):
+        if w in ('in','on','and','then','so','because','but') or w=='from' and each[i+1:i+2] and each[i+1] in ('the','my','this','that'):break
+        if w not in FILLER:named.append(w.rstrip('s'))
+    mine=[i for i,(role,name) in enumerate(controls) if role in PRESSABLE and name==label.casefold()]
+    if not named or len(mine)>1:return False
+    near=[label]
+    if mine:
+        for role,name in reversed(controls[:mine[0]][-3:]):
+            if role in PRESSABLE:break
+            near.append(name)
+    have={w.rstrip('s') for w in re.findall(r'[^\W_]+',' '.join(near).lower())}
+    return all(w in have for w in named)
+REFUSED=re.compile(r'(?i)\b(?:don[’\']?t|do not|never|without)\s+(?:\w+\s+){0,3}(?:delet|remov|eras|clear|trash)')
+TEXT_APPS=re.compile(r'(?i)^(?:textedit|notes|microsoft word|visual studio code|code|sublime text)\b')
+def undoable(label,view,words='',app=''):
+    """A removal that needs no question under automatic access. It takes a reason: they asked for it and one control fits,
+    it is text where undo works, it goes to the Trash, or the screen offers to undo it. What is gone for good, holds
+    everything, takes something from other people or comes with a warning still asks. Windows has a twin in safety.rs."""
+    label=label.strip()
+    if not TAKEN.match(label) or FOREVER.search(label):return False
+    if any(WARNS.search(found[1]) for line in view.splitlines()
+           for found in [re.match(r'^\s*[et]\d+ (?:AX)?(?:StaticText|Text|Heading)\b[^"]*"(.*)"',line)] if found):return False
+    controls=[(found[2],found[3].strip().casefold()) for line in view.splitlines() for found in [CONTROL.match(line.strip())] if found]
+    if consented(label,controls,words) and not REFUSED.search(words):return True
+    return bool(TEXT_APPS.match(app) or app.casefold() in ('finder','file explorer','explorer') or 'trash' in label.casefold()
+                or any(role=='Button' and name in ('undo','restore') for role,name in controls))
 
 CONTROL=re.compile(r'^(e\d+) (\w+)(?:\[[^\]]*\])?[^"]*"([^"]*)"')
 PRESSABLE=('Button','MenuItem','MenuButton','Link')
@@ -367,6 +415,20 @@ def window_titles(text):
         if line.startswith('# window "'):shown.append(line[10:].partition('"')[0])
         elif line.startswith('# other windows'):others+=re.findall(r'"([^"]*)"',line.partition('): ')[2])
     return shown+others
+
+ANOTHER=re.compile(r"(?i)\b(?:another|second|2nd|new|cop(?:y|ies)|duplicate\w*|twice|two|both|again|extra|side by side|separate\w*)\b")
+def already_open(step,view,words):
+    """The step that brings forward the window a press would only open a second time, or None. Only when one other
+    window goes by exactly the name on the button, and they did not ask for one more."""
+    aim=pressed(step) if isinstance(step,dict) and 'right_click' not in step else None
+    if not isinstance(aim,str):return None
+    row=re.search(r'(?m)^[ \t]*'+re.escape(aim)+r' (?:AX)?(?:Button|Link)\b[^"\n]*"(?:open|show|view) ([^"\n]+)"(?![^\n]*\bdisabled\b)',view,re.I)
+    if not row:return None
+    others=[t for line in view.splitlines() if line.startswith('# other windows') for t in re.findall(r'"([^"]*)"',line.partition('): ')[2])]
+    same=[t for t in others if t.strip().casefold()==row[1].strip().casefold()]
+    # "New York Times" is a name, not a wish for a new one.
+    if len(same)!=1 or ANOTHER.search(re.sub(re.escape(same[0].strip()),' ',words or '',flags=re.I)):return None
+    return dict(menu='Window > '+same[0])
 
 def window_change(before,after,moved):
     """State what happened to the windows. Two windows can look identical, so a
@@ -821,7 +883,7 @@ class Desktop:
         try:print(json.dumps(msg),file=self.child.stdin,flush=True)
         except (OSError,ValueError):raise Stopped('Mac controls disconnected') from None
         if notify:return
-        deadline=time.monotonic()+{'flick/observe':3.2,'flick/point':1.5,'flick/selection':1,'flick/shot':3,'flick/peek':1,'flick/where':.5,'flick/readrow':3,'tools/call':25}.get(method,6)
+        deadline=time.monotonic()+{'flick/observe':1.8,'flick/point':1.5,'flick/selection':1,'flick/shot':3,'flick/peek':1,'flick/where':.5,'flick/readrow':3,'tools/call':25}.get(method,6)
         while True:
             try:reply=self.replies.get(timeout=max(0,deadline-time.monotonic()))
             except queue.Empty:

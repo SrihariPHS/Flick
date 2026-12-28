@@ -109,7 +109,7 @@ extension Agent {
     func presentCallResult(){
         guard conversation else{return}
         let needsHelp=failed || ["ask","blocked","partial","error","retry"].contains(outcome)
-        if muted || needsHelp || outcome=="verified" || outcome=="observed" || outcome=="answer" || reviewOnly || wantsAnswer(question+" "+updates) {
+        if muted || needsHelp || outcome=="answer" || reviewOnly || leftToThem || wantsAnswer(question+" "+updates) {
             showReply(answer)
         } else {
             unread=false
@@ -158,7 +158,7 @@ extension Agent {
         tapInstalled=false
         Agent.audioHardware.async {
             if let previous=self.hardwareEngine {
-                previous.stop();previous.inputNode.removeTap(onBus:0)
+                _=FlickRefusal {previous.stop();previous.inputNode.removeTap(onBus:0)}
                 self.hardwareEngine=nil
             }
         }
@@ -313,10 +313,10 @@ extension Agent {
             let output=node.outputFormat(forBus:0)
             let format=cleaned ? output:MicStreamer.tapFormat(hardware:node.inputFormat(forBus:0),node:output)
             guard format.sampleRate>0,format.channelCount>0 else {DispatchQueue.main.async {self.recoverAudio(id,"No microphone available")};return}
-            node.installTap(onBus:0,bufferSize:768,format:format){[weak self] audio,_ in
+            let hear:AVAudioNodeTapBlock={[weak self] audio,_ in
                 guard let self,let source=audio.floatChannelData, audio.frameLength>0,
                       // Cleaned audio can arrive with extra channels. The first one holds the voice.
-                      let shape=cleaned ? AVAudioFormat(standardFormatWithSampleRate:format.sampleRate,channels:1):format,
+                      let shape=cleaned ? AVAudioFormat(standardFormatWithSampleRate:audio.format.sampleRate,channels:1):audio.format,
                       let copy=AVAudioPCMBuffer(pcmFormat:shape,frameCapacity:audio.frameLength),
                       let target=copy.floatChannelData else{return}
                 copy.frameLength=audio.frameLength
@@ -359,9 +359,18 @@ extension Agent {
                     }}
                 }
             }
-            do {try device.start()} catch {
-                node.removeTap(onBus:0)
-                DispatchQueue.main.async {self.recoverAudio(id,error.localizedDescription)}
+            // A microphone that is just changing refuses a format it had a moment ago, by raising rather than returning.
+            var refused=FlickRefusal {node.installTap(onBus:0,bufferSize:768,format:format,block:hear)}
+            if refused != nil,output.sampleRate>0,output.channelCount>0,output != format {
+                refused=FlickRefusal {node.removeTap(onBus:0);node.installTap(onBus:0,bufferSize:768,format:output,block:hear)}
+            }
+            if refused==nil {
+                refused=FlickRefusal {do {try device.start()} catch {refused=error.localizedDescription}} ?? refused
+            }
+            if let refused {
+                NSLog("Microphone refused: %@",refused)
+                _=FlickRefusal {node.removeTap(onBus:0)}
+                DispatchQueue.main.async {self.recoverAudio(id,"Couldn’t open the microphone. Try again.")}
                 return
             }
             self.hardwareEngine=device

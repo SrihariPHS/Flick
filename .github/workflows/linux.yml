@@ -1,0 +1,26 @@
+name: Linux
+
+on:
+  push:
+    paths: ['Linux/**', '.github/workflows/linux.yml']
+  pull_request:
+    paths: ['Linux/**', '.github/workflows/linux.yml']
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Compile
+        run: python -m py_compile Linux/flick.py Linux/agent.py Linux/test_flick.py
+      - name: Unit tests
+        run: python -m unittest discover -s Linux -p 'test_*.py' -v
+      - name: Installs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-gi gir1.2-gtk-3.0 gir1.2-atspi-2.0 xdotool
+          XDG_DATA_HOME=$PWD/out/share XDG_BIN_HOME=$PWD/out/bin Linux/install.sh
+          /usr/bin/python3 out/share/flick-linux/flick.py --check

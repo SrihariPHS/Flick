@@ -65,6 +65,8 @@ fn spawn(exe: &std::path::Path, model: &str, opts: &Value, params: &Value) -> st
     {
         prompt.push_str("\nTo use a control, return exactly one JSON object with keys tool (full flick_pc_ name) and arguments (object), in place of a final answer. Wait for an observation. Never invent the result. Available controls: ");
         prompt.push_str(&opts["dynamicTools"].to_string());
+        // Said last, because it is what Haiku otherwise gets wrong first: it writes a tag, is asked again, and only then starts.
+        prompt.push_str("\nEvery reply of yours is raw JSON and nothing else: it starts with { and ends with }. There is no XML here, so never write <invoke>, <parameter> or any tag, no words before or after, no code fence. A control is called exactly like this: {\"tool\":\"flick_pc_open\",\"arguments\":{\"app\":\"Notepad\"}}");
     }
     Command::new(exe)
         .env("CLAUDE_CODE_DISABLE_FAST_MODE", "1")
@@ -162,7 +164,7 @@ pub fn serve() {
     let mut worker: Option<(String, Value, u64, Option<Child>)> = None;
     let mut pending = None;
     let mut correction = String::new();
-    let mut repaired = false;
+    let mut repaired = 0;
     // What the judge was asked, so that another model can be asked the same.
     let mut asked_judge: Option<(Value, Value)> = None;
     while let Ok(event) = rx.recv() {
@@ -190,7 +192,7 @@ pub fn serve() {
                         config = params.clone();
                         pending = None;
                         correction.clear();
-                        repaired = false;
+                        repaired = 0;
                         send(json!({"id":id,"result":{"thread":{"id":thread}}}));
                     }
                     Some("turn/start") => {
@@ -359,8 +361,9 @@ pub fn serve() {
                 let body = data["result"].as_str().unwrap_or("").trim();
                 let Some(response) = crate::reply::response_json(body) else {
                     // Asked again once. Nothing has run, so nothing is done twice.
-                    if !repaired {
-                        repaired = true;
+                    crate::util::log(&format!("reply not understood ({} characters)", body.len()));
+                    if repaired < 3 {
+                        repaired += 1;
                         if write(&mut child, json!("Return exactly one JSON object now. Use the requested tool and its arguments, with no prose, XML, or Markdown.")) {
                             continue;
                         }
@@ -369,12 +372,12 @@ pub fn serve() {
                         &thread,
                         &turn,
                         "failed",
-                        "Claude returned an unreadable response.",
+                        "I lost Claude’s reply partway through, so I stopped. Say “carry on” and I’ll check what is done and finish the rest.",
                     );
                     turn.clear();
                     continue;
                 };
-                repaired = false;
+                repaired = 0;
                 if let Some(tool) = response["tool"].as_str() {
                     if !config["dynamicTools"]
                         .as_array()

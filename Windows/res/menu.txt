@@ -4,6 +4,7 @@ files.look(folder) what is in a folder: how many of each kind, sizes, dates and 
 files.copies(folder?, kind?) find files that are exact copies of each other
 files.space(folder?) what is taking up room: free space, biggest folders and files, old downloads, the Trash
 files.sort*(folder, by?, groups?) tidy the loose files of one folder into folders. by: kind, year or month. Or groups: {"Folder name": ["file", ...]} for any other arrangement
+files.folder*(name?, inside?) make a new empty folder. name: what to call it. inside: Desktop, Documents, Downloads or a path, Desktop when they said nowhere
 files.move*(paths?, to?) move files to a folder, making it if needed
 files.gather*(paths?, to?) copy files into one folder and leave the originals where they are
 files.rename*(paths?, pattern?, replace?, with_?, folder?, kind?, start?) rename files. pattern may use {name} {n} {date}, and the ending is kept. Or replace: "old" with: "new" in names
@@ -20,3 +21,15 @@ taught.save*(name, steps?, request?) keep how to do something, so they can ask f
 taught.use(name) do something they taught you, by its name
 taught.forget*(name) forget something they taught you
 taught.watch() watch them do something once, to learn it. Only when they offer to show you or ask you to learn by watching
+web.find(want) look for real things to book, buy or visit and show them as cards with prices to pick from. want: what, where, and every wish they gave, such as the day, how many people and the budget
+web.answer(question) answer a question about the world from the web: news, prices, opening times, transport, facts that change. Weather is web.weather
+web.plan(want, show?) plan an outing, walk, trip, day or project from several sources: times, how to get there, route, food, weather, cost. want: what, where and every wish they gave. show: false when you go on with it yourself
+web.show(title, items, question?, needs?) show them 3 to 5 choices from the page in front as cards to pick from, and end your turn. title: short. items: [{"name","price","note"}] as the page has them, note: what sets it apart. question: one short question. needs: "day" and "people" if still missing
+later.add*(say, at, do?, every?) remind them, or do something by yourself, at a set time or again and again. Not when they name the app it goes in, such as Reminders or Calendar: use that app. Never make up a time: ask. do: the job as they would ask for it then, or "" for only a reminder. say: a few words that name it. at: first date and time, as 2027-01-16 09:00. every: "" for once, day, weekdays, weekends, month, "mon,thu" or "2 hours"
+later.list() what is planned for later: reminders and jobs that start by themselves
+later.remove*(which) take a reminder or planned job off the list. which: words from its name
+make.app*(what, change?) make a small app of their own and open it: a calculator, timer, quiz, chart, list, game. what: everything they said they want in it. change: the name of one made before, to change that one
+make.open(name) open a small app Flick made for them before, by its name
+web.weather(place?) the weather for the next 7 days at once, without opening anything: now, each day, and rain by the hour for today and tomorrow. place: a town or city, with the state or country if they said it, or "" for where they are
+pc.set*(what, value) change a switch of this computer at once, instead of going through Settings. what: dark mode|volume|sound|brightness. value: on, off, 0 to 100, up or down. sound off is mute. Only for a change they asked for: something that does not work is found with mend.check first
+video.parts(video) the named parts of a YouTube video with their times, from YouTube itself, for going to a moment in it. video: its exact title as the window shows it, or its address

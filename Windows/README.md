@@ -76,17 +76,24 @@ Their licences are in those folders.
 Flick is one pill. You ask, watch, talk, read, approve and follow up in it. A separate box
 holds the settings.
 
+A job ends without words: once Flick has confirmed it, the pill becomes a tick for a moment and
+goes. A question is answered in the pill. Anything that failed, could not be confirmed or can be
+undone stays on screen.
+
+- Opening Flick (Start, the desktop, or its taskbar button) brings the pill, ready to type. **Settings** (the gear beside
+  the microphone) stands out for five seconds and then goes quiet. There is no other window.
 - **Ctrl+Alt+→** opens the pill ready to type (Ctrl+Alt+F if another app owns that shortcut).
   Press Enter to send. The keyboard then goes back to the app you were in.
 - **Ctrl+Alt+.** starts or ends a call.
 - During a call or task, click the **keyboard** or the status text to type to Flick. Press Enter to send. You can type while muted.
 - While a task runs the pill says **Working…** and keeps its size. Pause and Stop stay within reach.
-- The pill stays until you dismiss it. **Esc** or **×** closes the typing row over a task or a
+- The pill stays until you dismiss it, except after a job it has confirmed, when it goes by itself. **Esc** or **×** closes the typing row over a task or a
   call, and hides the pill at rest. Your draft is kept.
 - **＋** adds the clipboard, a text file or the app in front, or runs the request in the background.
-- Right-click the pill for a new chat, call options, its position, **Settings** (Ctrl+,) and Hide.
+- Right-click the pill for a new chat, call options, its position, **Settings** (Ctrl+,), Hide, setting up, uninstalling and Quit.
 - Drag the pill by its words or its top edge. Double-click the top edge to put it back.
-- **×** on the window quits Flick. During a task or a call it goes down to the taskbar instead, and the work carries on.
+- To quit, choose **Quit Flick** in that menu, or **Close window** on the taskbar button. During a task or a call, closing from
+  the taskbar is ignored, and the work carries on.
 
 Calls use Windows' online speech when you have it turned on, which sends call audio to Microsoft. It is off on a new PC, and
 then Flick listens with the speech that is on the PC instead. It never switches from local to online by itself. Requests
@@ -182,7 +189,9 @@ Flick remembers what you allow, so long tasks keep going:
   app without asking again.
 - **What you asked to send** goes without a question while access to all apps is on, once a second check of the screen agrees it is
   what you asked for. If that check couldn't be made, Flick asks.
-- **Deleting or buying**: an Allow covers the rest of that task only. The next task asks
+- **Removing** asks nothing while access to all apps is on if you asked for it and one thing fits,
+  it is text you can undo, it goes to the Recycle Bin, or the screen offers Undo.
+- **Buying, or deleting for good**: an Allow covers the rest of that task only. The next task asks
   again.
 - A “Yes”, “OK” or “Replace” that answers a question about deleting or replacing something
   asks every time.

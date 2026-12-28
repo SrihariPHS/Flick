@@ -2,7 +2,7 @@
 import json, sys, unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-import live
+import live,person
 import foreground
 
 def lane(before='',**kw):
@@ -11,6 +11,34 @@ def step(l,text='',ok=True,**kw):
     tool,args=l.next(**kw);l.record(tool,args,ok,text);return args
 
 class OwningUp(unittest.TestCase):
+    def test_a_page_that_came_up_needs_no_second_look(self):
+        rows=lambda n:'\n'.join(f'e{k} Link "Thing {k}"' for k in range(20,20+n))
+        def lane(words,after,address='https://maps.example/x'):
+            l=live.Live('Chrome','# window "New tab"\ne1 TextField "Address"',question=live.wants_answer(words));l.typed=words;l.spoken=[words]
+            l.record('open',dict(app='Chrome',path=address),True,after);l.end=('done',('Here it is.',''));return l
+        up=lane('take me to the opera house','# window "Opera House - Maps"\n'+rows(30));self.assertTrue(up.page_up());self.assertFalse(up.page_coming());self.assertEqual(up.effect()[0],'verified')
+        blank=lane('take me to the opera house','# window "Untitled"\ne1 TextField "Address"');self.assertTrue(blank.page_coming());self.assertIsNone(blank.effect())
+        self.assertIsNone(lane('take me to the opera house','# window "404 not found"\n'+rows(30)).effect())
+        self.assertIsNone(lane('book me a table at Rosa','# window "Rosa"\n'+rows(30)).effect())
+        asks='# window "maps.example wants to: Know your location"\ne5 Button "Close"\ne6 Button "Allow this time"'
+        self.assertEqual(lane('take me to the opera house',asks).effect()[0],'verified')
+        self.assertEqual(lane('book me a table at Rosa',asks).lines[0],('step',dict(click='e5')))
+    def test_the_payment_page_is_the_end(self):
+        page='# window "Payment"\ne41 StaticText "Saturday, 2 adults, total $758"\ne42 TextField "Card number"\ne44 Button "Pay $758"'
+        l=live.Live('Safari','# window "Rides"\ne1 Button "Continue"');l.acted=True;l.view=page
+        for end,want in ((('done',('Saturday for 2, $758 in all.','')),'Saturday for 2, $758 in all.'),(('done',('Ready.','')),'Ready. It comes to $758 in all.'),(('ask','Please give me the card number and security code'),'It is all filled in. Only paying is left, and that part is yours. It comes to $758 in all.')):
+            l.end=end;self.assertEqual(l.at_till(),want)
+        l.end=('look','');self.assertIsNone(l.at_till());l.end=('done',('Ready.',''));l.acted=False;self.assertIsNone(l.at_till())
+    def test_an_extra_that_came_ticked_comes_off_first(self):
+        def runs(words,box,steps):
+            view='# window "Trip"\n'+box+'\ne10 Button "Continue"\ne7 Button "More adults"'
+            l=live.Live('Safari',view);l.typed=words;l.spoken=[words];l.app='Safari';l.view=l.plan_view=view;l.acted=True
+            l.lines.extend(('step',s) for s in steps);return l.next()[1]['steps'][0]
+        ticked='e8 CheckBox "Add flight insurance, $25 each" is ticked';go=[dict(click='e10')]
+        self.assertEqual(runs('book two seats on saturday',ticked,go),dict(set='e8',value='false'))
+        for words,box,steps in (('book two seats with insurance',ticked,go),('book two seats',ticked.replace('is ticked','is not ticked'),go),('book two seats','e8 CheckBox "I agree to the terms, $5 fee" is ticked',go),('book two seats',ticked,[dict(click='e7')])):self.assertEqual(runs(words,box,steps),steps[0],box)
+    def test_a_video_about_how_to_is_not_a_lesson(self):
+        for words,lesson in (('open a youtube video about how to tie a tie',False),('find me a recipe on how to make bread',False),('show me how to print',True),('how do i print',True),("I'm on the page, how to save it?",True)):self.assertEqual(live.wants_showing(words),lesson,words)
     def test_nobody_is_asked_for_what_the_screen_says(self):
         l=live.Live('Home','# window "My place"\ne1 StaticText = "Address: 68 Willow Lane, Dunmore"\ne2 TextField "Phone"\ne3 StaticText = "Give your phone: it helps"')
         self.assertEqual(l.already_shown('{"names":["address"]}'),'“Address: 68 Willow Lane, Dunmore”')
@@ -347,6 +375,23 @@ class PictureTests(unittest.TestCase):
         l=lane('x');l.acted=True;l.view='y'
         self.assertEqual([self.claim(l)[1]['kind'] for _ in range(2)],['look','see'])
         l.pictured=True;self.assertEqual(self.claim(l)[0],'continue') # the claimed label is still absent
+    def test_an_answer_that_stands_on_the_page_opened_for_it_is_enough(self):
+        for asked,page,view,ends in (('what time does the zoo close','https://x.com','e1 text run (2 parts) = "closes at 5:00 PM"','answer'),
+                                     ('what time does the zoo close','https://x.com','e1 StaticText = "closes late"',None),('what time does the zoo close','','e1 StaticText = "5:00 PM"',None),
+                                     ('book the zoo','https://x.com','e1 StaticText = "5:00 PM"',None)):
+            l=lane('e1 StaticText = "5:00 PM"');l.acted=True;l.question=bool(live.QUESTION.search(asked));l.page=page;l.view=view
+            l.begin();l.accept(dict(verb='done',on='5:00 PM',text='It closes at 5 pm.'));l.writing=False;kind,data=l.judge()
+            self.assertEqual(data.get('outcome') if kind=='finish' else None,ends,(asked,page,view))
+    def test_scrolling_and_zooming_need_no_proof_and_nothing_else_gets_away_with_it(self):
+        view='e1 WebArea "News"'
+        for steps,ends in (([dict(key='cmd++'),dict(scroll='e1',dy=400)],'finish'),([dict(key='pagedown')],'finish'),([dict(menu='View > Zoom In')],'finish'),
+                           ([dict(scroll='e1',dy=400),dict(click='e1')],'continue'),([dict(key='cmd+w')],'continue'),([dict(key='cmd+s')],'continue')):
+            l=lane(view);l.begin();l.accept(dict(verb='done',on='',text='Done.'));l.writing=False;l.acted=True;l.view=view;l.ran=['x'];l.keep(steps);l.last=steps[-1]
+            self.assertEqual(l.judge()[0],ends,steps)
+        l=lane(view);l.begin();l.accept(dict(verb='done',on='',text='Scrolled.'));l.writing=False;l.view=view;l.ran=['scroll e1'];l.scrolled=True;self.assertEqual(l.judge()[0],'finish')
+    def test_flicks_own_note_about_a_picture_is_no_error_on_the_screen(self):
+        l=lane('e1 Button "A"');l.last=dict(click='e1');l.prior='e1 Button "A"';l.view=person.LEFT_OUT+'\ne1 Button "B"';self.assertEqual(l.alarm(),'')
+        l.view='e1 StaticText "Could not save"';self.assertIn('Could not save',l.alarm())
     def test_a_picture_never_settles_a_risky_request(self):
         l=lane('x',risky=True);l.acted=l.pictured=True;l.view='x';self.assertEqual(self.claim(l)[0],'continue');self.assertIsNone(l.settle_for())
 

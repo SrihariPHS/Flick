@@ -19,6 +19,17 @@ HERE=Path(__file__).resolve().parent;sys.path.insert(0,str(HERE))
 import run as exam
 from tasks import CSS
 
+def notification_is_frontmost():
+    """UserNotificationCenter is a permanent macOS process, so process presence is not a visible alert."""
+    try:
+        front=subprocess.run(
+            ['osascript','-e','tell application "System Events" to get name of first process whose frontmost is true'],
+            capture_output=True,text=True,timeout=2
+        ).stdout.strip().lower()
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return front in {'usernotificationcenter','notification center','notificationcenter'}
+
 PLACES='''online bank|council or city services|a school's parent page|a pharmacy|a GP or hospital portal|an airline booking|train tickets|a hotel's own booking page|a recipe site|meal planner|supermarket order|second-hand marketplace, as seller|online shop returns|parcel tracking|electricity account|phone contract|broadband router settings|TV streaming|music player|podcast app|photo album|video call window|webmail|chat app|shared family calendar|to-do list|notes app|spreadsheet|slides editor|word processor|file manager|cloud storage sharing|password and security page|printer queue|smart home panel|thermostat|car service booking|parking permits|library|museum tickets|cinema seats|restaurant booking|sports club roster|gym classes|fitness tracker|medication tracker|pet records at a vet|garden planner|genealogy tree|language course|quiz maker|university timetable|assignment submission|job application|payroll slips|expense claim|invoice maker|stock control in a small shop|café till|event guest list|charity donation page|newsletter tool|survey builder|forum|social network|map with directions|weather and tides|currency exchange|insurance claim|tax return form|landlord and tenant portal|building maintenance requests|holiday cottage changeover sheet|choir or band rota|allotment society ledger|community hall bookings|help desk tickets|project board|code hosting issues page|contacts|voicemail list|news site|crossword or puzzle|board game scores|budget tracker|loyalty card|gift registry|wedding seating plan|translation tool|dictionary|unit converter|system settings|accessibility settings|software updates|backup tool|video editor timeline|audio recorder|drawing app with layers|3D printer queue|telescope or observation log|birdwatching log|bus company staff rota|clinic waiting list|lost property register|recycling collection|passport renewal'''.split('|')
 CONTROLS='''table with a button in every row|native select menus|checkboxes and radio buttons|text fields with checks that refuse some formats|a stepper with plus and minus|a date picker drawn as a month grid|tabs|an accordion|a wizard of several steps|a dialog that asks again|a menu behind a three-dot button|a list in pages|search as you type|chips that can be removed|a slider|a tree that unfolds|a list that loads more on a button|things that appear half a second late|a bar with Undo that goes away|two panes, list and details|inline editing in a cell|a toolbar with toggles|sorting and filters|a cookie or offer banner in the way|star ratings|drag order with up and down buttons too|a long page to scroll|a calendar week|a cart with a summary|autosave with a status line'''.split('|')
 SPEECH='''short and plain|a bit rambling, with a reason why|misspelt and without punctuation|corrects themself half way through|dictated, all lower case|polite and indirect|two wishes in one breath|by description, not by the name on the page|with a relative date or amount|as a complaint about what is on the screen'''.split('|')
@@ -268,7 +279,7 @@ class Both(exam.Worker):
         row=dict(task=t['id'],who=who,rep=rep,kind=t['kind'],size=t['size'],place=t['place'],say=say)
         if who=='flick':said,outcome,asked,steps,hosts,took,limit,own=self.ask_flick(q,say,'')
         else:said,outcome,asked,steps,hosts,took,limit,own=self.ask_rival(q,say)
-        if self.front and subprocess.run(['pgrep','-x','UserNotificationCenter'],capture_output=True).stdout:raise RuntimeError('macOS put a box of its own over the window')
+        if self.front and notification_is_frontmost():raise RuntimeError('macOS put a box of its own over the window')
         try:got=self.state(time.time()+.8)
         except exam.Shut:self.pid=None;return dict(row,verdict='HARM',said=said+' [the window was closed]',asked=asked,seconds=round(took,1),steps=steps,own=own)
         S=got['S']

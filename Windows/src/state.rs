@@ -50,6 +50,10 @@ impl Card {
 #[derive(Clone, Debug, Default)]
 pub struct State {
     pub draft: String,
+    /// A job just ended as it should, so the pill is only a tick for a moment.
+    pub tick: bool,
+    /// What it found for them to pick from.
+    pub choices: Option<crate::choices::Choices>,
     pub question: String,
     pub answer: String,
     pub reply: String,
@@ -170,12 +174,19 @@ impl State {
     pub fn undoes(&self) -> bool {
         !self.undoable.is_empty() && !self.working() && !self.paused && self.access.is_none()
     }
+    /// Whether this ending needs no words: a job, confirmed. A question, a doubt, a failure, something to take back or
+    /// words half typed keep the card.
+    pub fn says_nothing(&self) -> bool {
+        matches!(self.outcome.as_str(), "verified" | "observed") && !self.call && self.draft.is_empty() && !self.undoes()
+            && !crate::prompts::wants_answer(&self.question) && !self.answer.trim_end().ends_with('?')
+            && !left_to_them(&self.answer)
+    }
     pub fn needs_help(&self) -> bool {
         self.failed || ["blocked", "retry", "error", "partial"].contains(&self.outcome.as_str())
     }
     /// A one-line result such as "Opened Notepad." can sit where you type, if it fits there.
     pub fn may_be_brief(&self) -> bool {
-        !self.underway() && !self.learning && !self.needs_help() && self.outcome != "ask" && !self.words().is_empty() && !self.words().trim().contains('\n')
+        !self.underway() && self.choices.is_none() && !self.learning && !self.needs_help() && self.outcome != "ask" && !self.words().is_empty() && !self.words().trim().contains('\n')
     }
     pub fn pill_title(&self) -> String {
         if self.access.is_some() {
@@ -568,12 +579,32 @@ pub fn glyph(mark: &str) -> char {
     }
 }
 
+/// Something is still theirs to do or to know about, such as the paying. A tick would drop it.
+fn left_to_them(answer: &str) -> bool {
+    let said = answer.to_lowercase();
+    said.contains('$') || ["pay", "card number", "sign in", "log in", "password", "you’ll need", "you'll need", "is left", "not saved", "already", "nothing was changed"].iter().any(|w| said.contains(w))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn ready() -> State {
         State { ready: true, effort: 1, ..Default::default() }
+    }
+
+    #[test]
+    fn only_a_confirmed_job_ends_without_words() {
+        let ends = |question: &str, outcome: &str, answer: &str| State { question: question.into(), outcome: outcome.into(), answer: answer.into(), ..Default::default() }.says_nothing();
+        assert!(ends("open notepad", "verified", "Opened Notepad."));
+        assert!(!ends("book option 2", "observed", "Filled in, total $758. Only paying is left."), "something is left for them");
+        assert!(!ends("make a folder called trip", "verified", "There is already a folder called “trip” in Documents."), "it was there before");
+        assert!(!ends("save it", "verified", "It was saved last time, so nothing was changed."));
+        assert!(!ends("what time is it", "verified", "3 pm"), "a question is answered");
+        assert!(!ends("open notepad and tell me the time", "verified", "3 pm"), "a question inside a job");
+        for outcome in ["partial", "blocked", "ask", "error", "stopped", "answer"] {
+            assert!(!ends("open notepad", outcome, "I couldn’t."), "{outcome}");
+        }
     }
 
     #[test]

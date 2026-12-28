@@ -43,8 +43,9 @@ def line():
     return 'They taught you to do these when asked (taught.use): '+'; '.join(names[-30:])+'.' if names else ''
 
 # “Every Friday” and “at 8 tonight”. Flick has no clock of its own, and must not say that it has.
-LATER=re.compile(r"(?i)\bremind me\b|\b(?:every|each) (?:day|week|month|morning|evening|night|weekday|weekend|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b|\b(?:daily|weekly|monthly)\b|\bwhen(?:ever)? (?:a|an|any) new\b|\bon a schedule\b")
+LATER=re.compile(r"(?i)\bremind me\b|\bin (?:\d+|an?|half an?|a few|two|five|ten) (?:min(?:ute)?s?|hours?|days?)\b|\b(?:every|each) (?:\d+\s+)?(?:day|days|week|weeks|month|months|hour|hours|morning|afternoon|evening|night|weekday|weekdays|weekend|weekends|(?:mon|tues|wednes|thurs|fri|satur|sun)day)s?\b|\b(?:daily|weekly|monthly|hourly)\b|\bwhen(?:ever)? (?:a|an|any) new\b|\bon a schedule\b")
 def later(words):
+    if 'later.add' in kit.TOOLS:return 'For a reminder, or something to do at a set time or again and again, use later.add, once for each. Flick then starts it by itself while it is open and the Mac is awake.' if LATER.search(words or '') else ''
     return ('Flick does nothing by itself at a later time. Never say it will. For a reminder or something at a set time, put it in their Reminders or Calendar app if they want that. '
             'For work they repeat, do it now if they asked for it now, or keep the way with taught.save, and say they can ask for it by name.') if LATER.search(words or '') else ''
 
@@ -62,7 +63,7 @@ def save(job,name,steps=(),request=''):
         rows=everything();old=any(r['name'].casefold()==name.casefold() for r in rows);rows=[r for r in rows if r['name'].casefold()!=name.casefold()]
         if len(rows)>=MOST:raise Refused('That is as much as Flick can keep. Forget something in Settings, Memory first.')
         store(rows+[row])
-    return Done(f'{"Learned the new way to do" if old else "Learned"} “{name}”. '+('Flick can’t start it by itself at a set time, so ask for it by that name.' if LATER.search(job.words or '') else 'Ask for it by that name any time.')+' You can see it or forget it in Settings, Memory.')
+    return Done(f'{"Learned the new way to do" if old else "Learned"} “{name}”. '+('Flick can’t start it by itself at a set time, so ask for it by that name.' if LATER.search(job.words or '') and 'later.add' not in kit.TOOLS else 'Ask for it by that name any time.')+' You can see it or forget it in Settings, Memory.')
 @tool('taught.use','do something they taught you, by its name',says='Remembering how you do it')
 def use(job,name):
     r=find(name)

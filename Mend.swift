@@ -68,6 +68,7 @@ func apps(_ wanted:String)->[NSRunningApplication] {
         a.activationPolicy != .prohibited && [a.localizedName,a.bundleIdentifier,a.bundleURL?.deletingPathExtension().lastPathComponent].compactMap{$0?.lowercased()}.contains(wanted.lowercased())
     }
 }
+func symbol(_ library:String,_ name:String)->UnsafeMutableRawPointer? {dlopen(library,RTLD_NOW).flatMap{dlsym($0,name)}}
 let args=Array(CommandLine.arguments.dropFirst()),what=args.count>1 ? args[1]:""
 switch args.first {
 case "audio":
@@ -101,5 +102,18 @@ case "quit":
     while Date()<end,!apps(what).isEmpty {RunLoop.current.run(until:Date().addingTimeInterval(0.1))}
     let left = !apps(what).isEmpty
     say(left ? ["error":"still open, it may be asking about unsaved work"]:["quit":true],left ? 1:0)
+case "dark":
+    // The switch behind Settings → Appearance. There is no public one.
+    guard let get=symbol("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight","SLSGetAppearanceThemeLegacy"),
+          let set=symbol("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight","SLSSetAppearanceThemeLegacy") else{say(["error":"unknown"],2)}
+    if what=="on" || what=="off" {unsafeBitCast(set,to:(@convention(c)(Bool)->Void).self)(what=="on");say(["set":true])}
+    say(["is":unsafeBitCast(get,to:(@convention(c)()->Bool).self)()])
+case "brightness":
+    let place="/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices"
+    guard let get=symbol(place,"DisplayServicesGetBrightness"),let set=symbol(place,"DisplayServicesSetBrightness") else{say(["error":"unknown"],2)}
+    let screen=CGMainDisplayID();var level:Float = -1
+    if let n=Int(what),(0...100).contains(n) {let ok=unsafeBitCast(set,to:(@convention(c)(UInt32,Float)->Int32).self)(screen,Float(n)/100)==0;say(["set":ok],ok ? 0:1)}
+    let ok=unsafeBitCast(get,to:(@convention(c)(UInt32,UnsafeMutablePointer<Float>)->Int32).self)(screen,&level)==0 && level>=0
+    say(ok ? ["is":Int((level*100).rounded())]:["error":"this screen has its own buttons"],ok ? 0:1)
 default:say(["error":"unknown"],2)
 }

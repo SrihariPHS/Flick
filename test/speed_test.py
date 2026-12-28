@@ -7,11 +7,26 @@ import live
 
 
 class SpeedPath(unittest.TestCase):
+    def test_speed_first_skips_ordinary_bulk_check_but_keeps_risky_check(self):
+        ordinary = live.needs_bulk_check(
+            True, 'finish', 'verified', True, True, set(), False, False)
+        risky = live.needs_bulk_check(
+            True, 'finish', 'verified', True, True, set(), True, False)
+        uncertain = live.needs_bulk_check(
+            True, 'finish', 'reply', True, True, set(), False, True)
+        thorough = live.needs_bulk_check(
+            False, 'finish', 'verified', True, True, set(), False, False)
+        self.assertFalse(ordinary)
+        self.assertTrue(risky)
+        self.assertTrue(uncertain)
+        self.assertTrue(thorough)
+
     def test_compact_prompts_keep_the_command_contract(self):
         self.assertLess(len(live.SPEED_RULES), len(live.RULES) * .6)
         for phrase in ('Reply with JSON commands only', 'Deleting, sending, paying', 'Never repeat',
                        'use set with true or false', 'PopUpButton use set with the exact option',
-                       'After a scene or window change', '"X, no wait, Y"'):
+                       'After a scene or window change', '"X, no wait, Y"',
+                       'current control marks as available or selectable', 'matches two or more of their items equally', 'use the corrected value everywhere', 'cashed up, closed, locked'):
             self.assertIn(phrase, live.SPEED_RULES)
         self.assertNotIn('Web search is the only function you have.', live.SPEED_OFFLINE_RULES)
 
@@ -76,6 +91,28 @@ class SpeedPath(unittest.TestCase):
         self.assertEqual(why('Open record 2332, Bella the beagle',view.replace('2332, Bella','2332, Bella Beagle')),'')
         self.assertEqual(why('Bella was weighed today',view.replace('e4 Button "Show more records"','').replace('Showing 8 of 24','All 8')),'')
         l=live.Live('Vets',view);l.begin();self.assertTrue(l.namesake(dict(click='e3'),'Bella was weighed'));self.assertEqual(l.namesake(dict(click='e3'),'Bella was weighed'),'')
+
+    def test_product_group_unrelated_to_request_is_not_opened(self):
+        view='''# window "Shop"
+e1 Group "Bananas, 5 pack" = "Bananas, 5 pack · Quantity 2 · Rating for Bananas, 5 pack 4 out of 5"
+e2 Button "Dairy & eggs" closed'''
+        l=live.Live('Shop',view);l.begin()
+        self.assertIn('not the item named',l.unrelated_item_group(dict(click='e1'),'give the yoghurt two stars'))
+        self.assertEqual(l.unrelated_item_group(dict(click='e2'),'give the yoghurt two stars'),'')
+
+    def test_explicit_pickup_location_is_checked_before_submit(self):
+        view='''# window "Shop"
+e1 PopUpButton "How to get it" = "Collect at the library desk"
+e2 Button "Place order"'''
+        l=live.Live('Shop',view);l.begin()
+        self.assertIn('club night',l.explicit_location_mismatch([dict(click='e2')],'place the order and collect at club night'))
+        self.assertEqual(l.explicit_location_mismatch([dict(click='e2')],'place the order and collect at the library desk'),'')
+
+    def test_locked_record_is_not_replaced_by_a_copy(self):
+        view='# window "Orders"\ne1 StaticText = "Cashed up at 18:10."\ne2 Button "Copy to today"\ne3 Button "Reopen order"'
+        l=live.Live('Till',view);l.begin()
+        self.assertIn('must stay unchanged',l.locked_replacement([dict(click='e2')],"Fix yesterday's order and add a note"))
+        self.assertEqual(l.locked_replacement([dict(click='e2')],"Copy yesterday's order to today"),'')
 
     def test_a_field_that_belongs_to_somebody_they_never_named_is_looked_at(self):
         words='put my daughter’s mobile number down as 07700 900412'

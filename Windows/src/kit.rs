@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 
 macro_rules! parts { ($($name:literal),+ $(,)?) => { &[$(($name, include_str!(concat!("../../", $name)))),+] } }
 /// Every file it needs, carried inside Flick.exe so the two can never be of different versions.
-pub const PARTS: &[(&str, &str)] = parts!["winkit.py", "winhands.py", "kit.py", "files.py", "papers.py", "person.py", "taught.py", "coach.py", "watch.py", "journal.py", "hands.py", "desk.py"];
+pub const PARTS: &[(&str, &str)] = parts!["winkit.py", "winhands.py", "kit.py", "files.py", "papers.py", "person.py", "taught.py", "coach.py", "watch.py", "journal.py", "hands.py", "desk.py", "web.py", "later.py", "make.py", "weather.py", "video.py", "switches.py", "winswitches.py"];
 /// What the model is told it can use. `python3 winkit.py menu` writes it, and a test keeps it true.
 pub const MENU: &str = include_str!("../res/menu.txt");
 /// Started this way, Python looks nowhere but in these folders for what it runs.
@@ -337,12 +337,29 @@ fn write(to: &Mutex<Box<dyn Write + Send>>, v: &Value) -> bool { to.lock().is_ok
 /// What a tool came to, in the shape every other tool of Flick's answers in. What starts with `_` is for the session.
 pub fn result(id: u64, r: Value) -> Value {
     if let Some(ask) = r.get("ask").filter(|a| a.is_object()) { return json!({"success": true, "_ask": ask, "_of": id, "contentItems": []}); }
-    json!({"success": r["ok"] == true, "_kit": {"done": r["done"], "undoable": r["undoable"], "changed": r["changed"], "aside": r["aside"], "over": r["over"], "undo": r["undo"], "detail": r["detail"]},
+    json!({"success": r["ok"] == true, "_kit": {"done": r["done"], "undoable": r["undoable"], "changed": r["changed"], "aside": r["aside"], "over": r["over"], "undo": r["undo"], "detail": r["detail"], "options": r["options"]},
         "contentItems": [{"type": "inputText", "text": r["text"].as_str().unwrap_or("done")}]})
+}
+
+/// What a later turn is told of the things shown, with their addresses, so that "the second one" means something.
+pub fn told(options: &Value) -> Option<String> {
+    let items = options["items"].as_array().filter(|i| !i.is_empty())?;
+    Some(items.iter().enumerate().fold("Options shown:".to_string(), |said, (i, item)| {
+        let of = |key: &str| item[key].as_str().unwrap_or("");
+        let price = match of("price") { "" => "Price on their page", p => p };
+        format!("{said}\n{}. {}: {price}. {}", i + 1, of("name"), of("url"))
+    }))
 }
 
 #[cfg(test)]
 pub mod tests {
+    #[test]
+    fn what_was_found_is_remembered_with_its_address() {
+        let found = serde_json::json!({"items": [{"name": "Sunrise flight", "price": "$299 each", "url": "https://a.example/book"}, {"name": "Valley flight", "price": "", "url": "https://b.example"}]});
+        let told = super::told(&found).unwrap();
+        assert!(told.ends_with("2. Valley flight: Price on their page. https://b.example"), "{told}");
+        assert!(super::told(&serde_json::json!(null)).is_none());
+    }
     use super::*;
 
     /// A saved phone number, address and birthday, as `person.py` would send them.

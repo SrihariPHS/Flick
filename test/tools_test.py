@@ -65,6 +65,15 @@ class Files(Home):
         self.assertTrue(self.use('files.sort',folder='Downloads').ok);after=tree(self.home)
         self.assertIn('Downloads/Pictures/a.jpg',after);self.assertIn('Downloads/film.mov.crdownload',after);self.assertIn('Downloads/Kept/inside.pdf',after)
         self.assertTrue(self.use('undo').ok);self.assertEqual(tree(self.home),before);self.assertFalse((self.down/'Pictures').exists())
+    def test_a_new_folder_lands_where_they_said_and_can_be_undone(self):
+        before=tree(self.home);made=self.use('files.folder',name='Holiday photos');self.assertTrue(made.ok);self.assertTrue((self.home/'Desktop/Holiday photos').is_dir())
+        again=self.use('files.folder',name='Holiday photos',inside='Desktop');self.assertTrue(again.ok);self.assertIn('already',again.text);self.assertFalse(again.undoable)
+        self.assertTrue(self.use('undo').ok);self.assertFalse((self.home/'Desktop/Holiday photos').exists())
+        self.assertTrue(self.use('files.folder',name='Tax 2026',inside='documents').ok);self.assertTrue((self.home/'Documents/Tax 2026').is_dir())
+        # Something was put in it since, so it is theirs.
+        self.make('Documents/Tax 2026/bill.pdf','x');self.use('undo');self.assertTrue((self.home/'Documents/Tax 2026/bill.pdf').exists())
+        for bad in ('','a/b','../up','.hidden'):self.assertFalse(self.use('files.folder',name=bad).ok,bad)
+        self.assertFalse(self.use('files.folder',name='x',inside='/System').ok)
     def test_a_move_never_lands_on_another_file(self):
         self.make('Downloads/a.txt','new');self.make('Documents/a.txt','old')
         self.assertTrue(self.use('files.move',paths=['Downloads/a.txt'],to='Documents').ok)
@@ -316,8 +325,15 @@ class Taught(Home):
         r=self.save();self.assertEqual(taught.main(['forget',r['id']])['taught'],[])
     def test_a_damaged_list_is_kept_aside(self):
         Path(taught.path()).write_text('[{"id":');self.assertEqual(taught.everything(),[]);self.save();self.assertTrue(Path(taught.path()+'.damaged').exists())
-    def test_nothing_is_promised_for_later(self):
-        for words in ('remind me at 8 to take my tablets','do that every friday at 5','sort new files daily','back this up weekly'):self.assertIn('Never say it will',taught.later(words),words)
+    def test_when_a_job_comes_round(self):
+        import later
+        from datetime import datetime
+        now=datetime(2027,3,1)
+        for at,every,first,days in (('2027-01-31 08:00','monthly',datetime(2027,3,31,8),None),('2027-01-31 08:00','every month',datetime(2027,3,31,8),None),('2027-03-02 08:00','every week',datetime(2027,3,2,8),[1]),('2027-03-02 08:00','every morning',datetime(2027,3,2,8),list(range(7)))):
+            how=later.rule(every);self.assertEqual(later.first(at,how,now),first,every);self.assertEqual(how.get('days'),days,every)
+    def test_later_goes_to_the_clock_or_is_never_promised(self):
+        for words in ('remind me at 8 to take my tablets','do that every friday at 5','sort new files daily','back this up weekly','do it every morning','do it every afternoon','do it every evening','do it every night','do it every month','do it every hour','do it every 2 hours','do it every weekend','do it every weekday'):self.assertIn('later.add' if 'later.add' in kit.TOOLS else 'Never say it will',taught.later(words),words)
+        for words in ("every week","every morning",'every afternoon','every evening','every night','every month','every hour','every 2 hours','every weekend','every weekday'):self.assertTrue(__import__('later').rule(words),words)
         for words in ('sort my downloads','open Friday’s notes','what is every one of these buttons','put my reminders in order'):self.assertEqual(taught.later(words),'',words)
 
 class Lane(unittest.TestCase):

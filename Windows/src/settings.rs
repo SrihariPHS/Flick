@@ -22,7 +22,7 @@ pub struct Settings {
     pub fast: Option<bool>,
     /// Every (tool, app) the person chose "Always allow" for, as `tool|app`.
     pub approved: Vec<String>,
-    /// Skip the per-app "Allow computer use" prompt. What they asked to send goes too, once checked. Other consequential steps still ask.
+    /// Skip the per-app "Allow computer use" prompt. What they asked to send goes too, once checked. So do removals that can be undone. What can't be taken back still asks.
     pub auto_access: bool,
     pub nook_allowed: bool,
     /// Full image path of the Nook.exe the person approved.

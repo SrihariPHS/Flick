@@ -31,6 +31,15 @@ use crate::agent::{Input, Tools};
 use crate::turn;
 use crate::util::{self, pcw, wide};
 
+/// UI Automation trees can be much larger than a browser page. Keep enough of a
+/// read for long lists while retaining a finite bound for a broken provider.
+const VIEW_LIMIT: usize = 900;
+/// What a read sends the model unprompted. All of a long page would cost seconds on every turn after it.
+// A normal read must include the tail of a 600-row list. 450 made item 540
+// unreachable unless the model already knew to ask for a filtered read.
+const SHOWN_LIMIT: usize = 700;
+fn read_limit(find: &str) -> usize { if find.is_empty() { SHOWN_LIMIT } else { VIEW_LIMIT } }
+
 /// The last window the person was using before Flick came forward.
 pub static FRONT: AtomicIsize = AtomicIsize::new(0);
 
@@ -456,7 +465,10 @@ pub fn type_text(text: &str) -> Result<(), String> {
 /// "ctrl+shift+s", "enter", "alt+f4", "win+d". On Windows cmd means ctrl.
 pub fn parse_keys(combo: &str) -> Result<Vec<VIRTUAL_KEY>, String> {
     let mut out = vec![];
-    for part in combo.to_lowercase().split('+').map(str::trim).filter(|p| !p.is_empty()) {
+    // "ctrl++" zooms in: the last plus is the key, not another join. Split on plus alone it was only Ctrl.
+    let mut combo = combo.trim().to_lowercase();
+    if combo == "+" { combo = "plus".into(); } else if let Some(held) = combo.strip_suffix("++") { combo = format!("{held}+plus"); }
+    for part in combo.split('+').map(str::trim).filter(|p| !p.is_empty()) {
         let vk = match part {
             "ctrl" | "control" | "cmd" | "command" => VK_CONTROL,
             "alt" | "option" | "opt" => VK_MENU,
@@ -506,6 +518,9 @@ pub fn press(keys: &[VIRTUAL_KEY]) {
     let mut v: Vec<INPUT> = keys.iter().map(|k| key(*k, false)).collect();
     v.extend(keys.iter().rev().map(|k| key(*k, true)));
     send(&v);
+    // A shortcut is given time to be taken. Typing begins by attaching to the app's keyboard, which forgets what is held,
+    // so an A still on its way from Ctrl+A arrived as the letter, and the new words went after the old ones.
+    if keys.len() > 1 { std::thread::sleep(Duration::from_millis(80)); }
 }
 
 fn mouse_to(x: i32, y: i32) -> INPUT {
@@ -623,6 +638,29 @@ pub struct View {
     pub window: Window,
     pub nodes: Vec<Node>,
     pub text: String,
+}
+
+fn browser(exe: &str) -> bool {
+    let exe = exe.to_lowercase();
+    ["msedge", "chrome", "firefox", "brave", "opera", "vivaldi"].iter().any(|b| exe.contains(b))
+}
+
+/// A web page goes on filling after its window is up or a button on it is pressed. Two reads alike say it has finished,
+/// which costs a moment here and would cost a whole turn of the model's to find out by looking again.
+fn loaded(uia: &Uia, w: &Window, mut v: View, limit: usize) -> View {
+    if !browser(&w.exe) { return v; }
+    let end = Instant::now() + Duration::from_millis(2600);
+    while Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(150));
+        let Ok(next) = uia.view(w, "", limit) else { break };
+        let same = next.text == v.text;
+        // Browser chrome alone is stable before the document has arrived. Do
+        // not hand that read to a background task as if it were the page.
+        let pageish = next.nodes.iter().any(|n| matches!(n.role, "Document" | "CheckBox" | "ComboBox" | "RadioButton"));
+        v = next;
+        if same && pageish && v.nodes.len() >= 12 { break; }
+    }
+    v
 }
 
 fn clean(s: &str, n: usize) -> String {
@@ -993,7 +1031,7 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
         // For a guide, which waits while they do the step themselves. It looks and never brings anything forward.
         "for_guide_read" => {
             let w = find(app).ok_or("closed")?;
-            let v = uia.view(&w, "", 450).map_err(|e| e.to_string())?;
+            let v = uia.view(&w, "", VIEW_LIMIT).map_err(|e| e.to_string())?;
             let text = v.text.clone();
             views.insert(w.hwnd.0 as isize, v);
             Ok(ok(text))
@@ -1008,8 +1046,9 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
         "apps" => Ok(ok(apps_text())),
         "state" => {
             let w = find(app).ok_or_else(|| format!("No open window matches “{app}”. Use apps to list them, or open to start the app."))?;
-            let limit = if j.args["all"].as_bool() == Some(true) { 900 } else { 450 };
-            let v = uia.view(&w, find_, limit).map_err(|e| format!("Couldn't read {}: {e}", w.app))?;
+            let limit = if j.args["all"].as_bool() == Some(true) { VIEW_LIMIT } else { read_limit(find_) };
+            let mut v = uia.view(&w, find_, limit).map_err(|e| format!("Couldn't read {}: {e}", w.app))?;
+            if find_.is_empty() { v = loaded(uia, &w, v, limit); }
             let text = v.text.clone();
             views.insert(w.hwnd.0 as isize, v);
             Ok(ok(text))
@@ -1018,7 +1057,8 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
         "open" => {
             let w = open(app, j.args["path"].as_str().unwrap_or(""))?;
             std::thread::sleep(Duration::from_millis(250));
-            let v = uia.view(&w, find_, 450).map_err(|e| format!("Opened {}, but couldn't read it: {e}", w.app))?;
+            let mut v = uia.view(&w, find_, read_limit(find_)).map_err(|e| format!("Opened {}, but couldn't read it: {e}", w.app))?;
+            if find_.is_empty() { v = loaded(uia, &w, v, SHOWN_LIMIT); }
             let text = v.text.clone();
             views.insert(w.hwnd.0 as isize, v);
             Ok(ok(text))
@@ -1134,7 +1174,7 @@ impl Finder<'_> {
                 let front = unsafe { GetForegroundWindow() };
                 if front != self.window.hwnd && pid_of(front) == self.window.pid { end = end.max(limit.min(Instant::now() + Duration::from_secs(4))); }
             }
-            if let Ok(v) = self.uia.view(self.window, "", 450) {
+            if let Ok(v) = self.uia.view(self.window, "", VIEW_LIMIT) {
                 if self.ran > 0 && shown != usize::MAX && shown != v.nodes.len() {
                     end = end.max(limit.min(Instant::now() + Duration::from_secs(4)));
                 }
@@ -1161,7 +1201,7 @@ impl Finder<'_> {
         let foreground_pid = pid_of(foreground);
         if foreground_pid != self.window.pid || foreground == self.window.hwnd { return None; }
         let dialog = windows().into_iter().find(|candidate| candidate.pid == self.window.pid && candidate.hwnd == foreground)?;
-        let view = self.uia.view(&dialog, "", 450).ok()?;
+        let view = self.uia.view(&dialog, "", VIEW_LIMIT).ok()?;
         named(&view.nodes, want, setting).map(|n| self.late(n, &view.text))
     }
 
@@ -1227,6 +1267,11 @@ fn press_node(n: &Node, background: bool) -> Result<String, String> {
         if n.flags.contains(&"disabled") {
             return Err(format!("{} \"{}\" is disabled", n.role, n.name));
         }
+        // A menu item can open a native dialog. UI Automation may invoke it
+        // without the caller noticing that it took the person's window.
+        if background && !background_press_allowed(n.role) {
+            return Err(format!("{} \"{}\" can open a dialog, so it needs the window in front", n.role, n.name));
+        }
         if let Some(p) = pattern::<IUIAutomationInvokePattern>(&n.el, UIA_InvokePatternId) {
             if p.Invoke().is_ok() {
                 return Ok(format!("pressed {} \"{}\"", n.role, n.name));
@@ -1256,6 +1301,10 @@ fn press_node(n: &Node, background: bool) -> Result<String, String> {
     }
 }
 
+fn background_press_allowed(role: &str) -> bool {
+    role != "MenuItem"
+}
+
 fn as_text(v: &Value) -> String {
     v.as_str().map(str::to_string).unwrap_or_else(|| if v.is_null() { String::new() } else { v.to_string() })
 }
@@ -1267,6 +1316,12 @@ fn as_switch(v: &Value) -> Option<bool> {
         "false" | "off" | "no" | "0" | "unchecked" | "not ticked" => Some(false),
         _ => None,
     }
+}
+
+fn value_took(expected: &str, got: &str) -> bool {
+    // A box hands its line breaks back as Windows writes them.
+    let lines = |t: &str| t.replace("\r\n", "\n").replace('\r', "\n").trim().to_string();
+    lines(got) == lines(expected)
 }
 
 /// The older Windows control behind an element, when it is of this kind. Those are asked and told directly: through
@@ -1351,7 +1406,8 @@ unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value, checked: &mu
         return Some(said(&tell(h, POSITION, 0, 0)?.to_string()));
     }
     if matches!(n.role, "Slider" | "Spinner") {
-        if let Some(p) = pattern::<IUIAutomationRangeValuePattern>(&n.el, UIA_RangeValuePatternId) {
+        // A web number box with no limits reports a range from 0 to 0. It is a box to put text in, not a slider.
+        if let Some(p) = pattern::<IUIAutomationRangeValuePattern>(&n.el, UIA_RangeValuePatternId).filter(|p| p.CurrentMaximum().unwrap_or(f64::MAX) > p.CurrentMinimum().unwrap_or(f64::MIN)) {
             let Ok(want) = as_text(value).trim().trim_end_matches('%').trim().parse::<f64>() else { return Some(Err(format!("{} \"{}\" takes a number", n.role, n.name))) };
             let (lo, hi) = (p.CurrentMinimum().unwrap_or(f64::MIN), p.CurrentMaximum().unwrap_or(f64::MAX));
             if want < lo || want > hi { return Some(Err(format!("\"{}\" goes from {lo} to {hi}", n.name))); }
@@ -1404,8 +1460,11 @@ unsafe fn choose(uia: &Uia, w: &Window, n: &Node, title: &str) -> Option<Result<
                 .map(|e| (e.CurrentName().map(|b| b.to_string()).unwrap_or_default(), e)).filter(|(s, _)| !s.is_empty()).collect();
             let hit = all.iter().find(|(s, _)| s.to_lowercase() == want).or_else(|| all.iter().find(|(s, _)| !want.is_empty() && s.to_lowercase().starts_with(&want)));
             if let Some((name, e)) = hit {
-                let ok = pattern::<IUIAutomationSelectionItemPattern>(e, UIA_SelectionItemPatternId).is_some_and(|p| p.Select().is_ok())
-                    || pattern::<IUIAutomationInvokePattern>(e, UIA_InvokePatternId).is_some_and(|p| p.Invoke().is_ok());
+                // Browser list items need the invoke action to dispatch the DOM
+                // change event. Selection alone can update UI Automation while
+                // leaving the page's value unchanged.
+                let ok = pattern::<IUIAutomationInvokePattern>(e, UIA_InvokePatternId).is_some_and(|p| p.Invoke().is_ok())
+                    || pattern::<IUIAutomationSelectionItemPattern>(e, UIA_SelectionItemPatternId).is_some_and(|p| p.Select().is_ok());
                 // A list that is still sliding open doesn't hear the first time, and one left open loses its choice to the next click.
                 for _ in 0..8 {
                     let _ = list.Collapse();
@@ -1590,7 +1649,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         return Err(format!("Couldn't bring {} to the front. Ask the person to click it, then try again.", w.app));
     }
     started(w.pid);
-    let before_view = uia.view(&w, "", 450).map_err(|e| format!("Couldn't read {}: {e}", w.app))?;
+    let before_view = uia.view(&w, "", VIEW_LIMIT).map_err(|e| format!("Couldn't read {}: {e}", w.app))?;
     let before = before_view.text.clone();
     // Ids refer to the last read the model saw, when there was one.
     let last = views.remove(&(w.hwnd.0 as isize));
@@ -1696,10 +1755,32 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     return Ok(format!("typed into {} \"{}\"", n.role, n.name));
                 }
                 // Notepad drops the line breaks of a text put there whole, so what has several lines is typed.
+                // Behind another window a web drop-down may offer no list to open. Its box then takes the words while the
+                // page hears nothing, so reading the box back would prove nothing: it is not claimed.
+                if background && n.role == "ComboBox" && browser(&w.exe) {
+                    return Err(format!("{} \"{}\" can't be set in the background", n.role, n.name));
+                }
                 let lines = !background && n.role == "Document" && value.contains('\n');
                 if let Some(p) = pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId).filter(|_| !lines) {
                     p.SetValue(&BSTR::from(value)).map_err(|e| format!("couldn't set {} \"{}\": {e}", n.role, n.name))?;
-                    return Ok(format!("set {} \"{}\"", n.role, n.name));
+                    // Chromium exposes number and date inputs as ValuePattern
+                    // controls, but accepting SetValue does not mean the page saw
+                    // an input event. Read it back before claiming success. Text
+                    // edits fall through to the normal typing path when the value
+                    // did not take, which is what these controls require.
+                    let expected = value.trim();
+                    let end = Instant::now() + Duration::from_millis(800);
+                    let mut got = p.CurrentValue().ok().map(|v| v.to_string()).unwrap_or_default();
+                    while got.trim() != expected && Instant::now() < end {
+                        std::thread::sleep(Duration::from_millis(40));
+                        got = p.CurrentValue().ok().map(|v| v.to_string()).unwrap_or_default();
+                    }
+                    if value_took(expected, &got) {
+                        return Ok(format!("set {} \"{}\"", n.role, n.name));
+                    }
+                    if !matches!(n.role, "Edit" | "ComboBox") {
+                        return Err(format!("set {} \"{}\", but it still says \"{}\"", n.role, n.name, clean(&got, 80)));
+                    }
                 }
                 if background {
                     return Err(format!("{} \"{}\" can't be set in the background", n.role, n.name));
@@ -1708,6 +1789,17 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 let _ = n.el.SetFocus();
                 press(&[VK_CONTROL, VIRTUAL_KEY('A' as u16)]);
                 type_text(value)?;
+                if let Some(p) = pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId) {
+                    let end = Instant::now() + Duration::from_millis(800);
+                    let mut got = p.CurrentValue().ok().map(|v| v.to_string()).unwrap_or_default();
+                    while !value_took(value, &got) && Instant::now() < end {
+                        std::thread::sleep(Duration::from_millis(40));
+                        got = p.CurrentValue().ok().map(|v| v.to_string()).unwrap_or_default();
+                    }
+                    if !value_took(value, &got) {
+                        return Err(format!("set {} \"{}\", but it still says \"{}\"", n.role, n.name, clean(&got, 80)));
+                    }
+                }
                 return Ok(format!("replaced the text of {} \"{}\"", n.role, n.name));
             }
             if let Some(t) = step.get("type").and_then(|v| v.as_str()).map(lines) {
@@ -1833,9 +1925,11 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
             out.push_str(&format!("# change: window \"{}\" closed\n", clean(t, 80)));
         }
     }
+    let pressed = args["steps"].as_array().is_some_and(|steps| steps.iter().any(|s| s.get("click").or_else(|| s.get("double_click")).or_else(|| s.get("menu")).is_some() || matches!(s["key"].as_str().map(str::to_lowercase).as_deref(), Some("enter" | "return"))));
     let target = find(&format!("{}", w.pid)).unwrap_or(w.clone());
     let mut whole = String::new();
-    match uia.view(&target, "", 450) {
+    // After a press, what it led to may still be on its way.
+    match uia.view(&target, "", VIEW_LIMIT).map(|v| if pressed { loaded(uia, &target, v, VIEW_LIMIT) } else { v }) {
         Ok(v) => {
             whole = v.text.clone();
             let (diff, gone, moved) = crate::outcome::changes(&before, &v.text);
@@ -1970,8 +2064,17 @@ fn shell(target: &str, args: &str) -> bool {
     .unwrap_or(false)
 }
 
+/// A web address given where an app's name goes is opened as the address it is. Taken for a program it had ".exe" put
+/// after it, which changed the last thing it asked the site for.
+fn address<'a>(app: &'a str, path: &'a str) -> (&'a str, &'a str) {
+    let named = app.trim();
+    if path.is_empty() && ["https://", "http://", "www."].iter().any(|p| named.to_lowercase().starts_with(p)) { ("", named) } else { (app, path) }
+}
+
 fn open(app: &str, path: &str) -> Result<Window, String> {
-    let path = util::from_home(path);
+    let (app, path) = address(app, path);
+    let full = if path.to_lowercase().starts_with("www.") { format!("https://{path}") } else { path.to_string() };
+    let path = util::from_home(&full);
     let path = path.as_str();
     let want = alias(app);
     let before: Vec<isize> = windows().iter().map(|w| w.hwnd.0 as isize).collect();
@@ -2026,7 +2129,9 @@ fn open(app: &str, path: &str) -> Result<Window, String> {
             }
         }
         let fresh = all.iter().find(|w| !before.contains(&(w.hwnd.0 as isize)) && (path.is_empty() && score(w, &want) > 0 || !path.is_empty()));
-        if let Some(w) = fresh.or_else(|| all.iter().find(|w| score(w, &want) >= 2)) {
+        // With no browser named, it is whichever came to the front.
+        let front = all.first().filter(|_| want.is_empty() && begun.elapsed() > Duration::from_secs(2));
+        if let Some(w) = fresh.or_else(|| all.iter().find(|w| !want.is_empty() && score(w, &want) >= 2)).or(front) {
             let w = w.clone();
             bring(w.hwnd);
             return Ok(w);
@@ -2149,6 +2254,73 @@ fn screenshot(app: &str) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Needs a desktop and a Notepad in front: `--ignored replaces_all`.
+    #[test]
+    fn zooming_in_presses_the_plus_key_and_not_only_control() {
+        assert_eq!(parse_keys("ctrl++").unwrap(), [VK_CONTROL, VK_OEM_PLUS]);
+        assert_eq!(parse_keys("ctrl+shift++").unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_web_address_is_never_taken_for_a_program() {
+        assert_eq!(address("http://10.0.2.2/?day=2027-01-16", ""), ("", "http://10.0.2.2/?day=2027-01-16"));
+        assert_eq!(address("Microsoft Edge", "http://a.example"), ("Microsoft Edge", "http://a.example"));
+        assert_eq!(address("notepad", ""), ("notepad", ""));
+    }
+
+    #[test]
+    #[ignore = "needs a desktop and Notepad"]
+    fn types_into_each_new_tab() {
+        std::process::Command::new("notepad.exe").spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(2500));
+        let note = unsafe { FindWindowW(windows::core::w!("Notepad"), None) }.unwrap();
+        let mut wrong = vec![];
+        for i in 0..15 {
+            assert!(bring(note), "Notepad came forward");
+            press(&[VK_CONTROL, VIRTUAL_KEY('N' as u16)]);
+            std::thread::sleep(Duration::from_millis(500));
+            let want = format!("Passport {i}\nCharger\nSocks");
+            type_text(&want).unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+            let (page, class) = text_box();
+            let got = page.map(|h| unsafe {
+                let mut b = [0u16; 200];
+                let n = SendMessageW(h, WM_GETTEXT, Some(WPARAM(200)), Some(LPARAM(b.as_mut_ptr() as isize))).0 as usize;
+                String::from_utf16_lossy(&b[..n])
+            });
+            if got.as_deref().map(|g| g.replace("\r\n", "\n").replace('\r', "\n")) != Some(want) { wrong.push((i, class, got)); }
+        }
+        assert!(wrong.is_empty(), "{} of 15 wrong: {wrong:?}", wrong.len());
+    }
+
+    #[test]
+    #[ignore]
+    fn replaces_all_of_a_note_every_time() {
+        let mut app = std::process::Command::new("notepad.exe").spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(2500));
+        let note = unsafe { FindWindowW(windows::core::w!("Notepad"), None) }.expect("Notepad's window");
+        assert!(bring(note), "Notepad would not come forward");
+        std::thread::sleep(Duration::from_millis(500));
+        press(&[VK_CONTROL, VIRTUAL_KEY('N' as u16)]);
+        std::thread::sleep(Duration::from_millis(800));
+        type_text("first words").unwrap();
+        let mut wrong = vec![];
+        for i in 0..30 {
+            let want = format!("Passport {i}");
+            std::thread::sleep(Duration::from_millis(150));
+            press(&[VK_CONTROL, VIRTUAL_KEY('A' as u16)]);
+            type_text(&want).unwrap();
+            std::thread::sleep(Duration::from_millis(150));
+            let (Some(h), _) = text_box() else { panic!("no text box") };
+            let mut buf = [0u16; 400];
+            unsafe { SendMessageTimeoutW(h, WM_GETTEXT, WPARAM(buf.len()), LPARAM(buf.as_mut_ptr() as isize), SMTO_ABORTIFHUNG, 1000, None) };
+            let now = String::from_utf16_lossy(&buf).trim_end_matches('\0').to_string();
+            if now != want { wrong.push((i, now)); }
+        }
+        let _ = app.kill();
+        assert!(wrong.is_empty(), "{} of 30 wrong: {:?}", wrong.len(), &wrong[..wrong.len().min(4)]);
+    }
+
     #[test]
     fn keys_parse() {
         assert_eq!(parse_keys("ctrl+s").unwrap(), vec![VK_CONTROL, VIRTUAL_KEY('S' as u16)]);
@@ -2165,6 +2337,26 @@ mod tests {
         let mut speck = blank.clone();
         speck[..4 * 5].fill(0);
         assert!(marked(&blank, &inked) && !marked(&blank, &speck) && !marked(&blank, &blank));
+    }
+
+    #[test]
+    fn background_refuses_menu_items_that_can_open_dialogs() {
+        assert!(!background_press_allowed("MenuItem"));
+        assert!(background_press_allowed("Button"));
+        assert!(background_press_allowed("ComboBox"));
+    }
+
+    #[test]
+    fn long_lists_keep_item_540_in_the_read() {
+        assert!(SHOWN_LIMIT > 540);
+    }
+
+    #[test]
+    fn a_set_is_only_confirmed_by_the_value_read_back() {
+        assert!(value_took("2027-03-14", " 2027-03-14 "));
+        assert!(!value_took("7", "0"));
+        assert!(value_took("one\ntwo", "one\r\ntwo\r"));
+        assert!(!value_took("Brazil", "Australia"));
     }
 }
 

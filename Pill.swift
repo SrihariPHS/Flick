@@ -24,6 +24,17 @@ extension Agent {
     /// Allowing this is remembered, so it says so.
     var lasting:Bool {!privateMode && (permissionKey != nil && !pendingSend || consequenceKey?.lasting == true)}
     var needsHelp:Bool {failed || ["blocked","retry","error","partial"].contains(outcome)}
+    /// Something is still theirs to do or to know about, such as the paying, or that it was so already. A tick would drop it.
+    var leftToThem:Bool {
+        let said=answer.lowercased()
+        return said.contains("$") || ["pay","card number","sign in","log in","password","you’ll need","you'll need","is left","not saved","already","nothing was changed"].contains{said.contains($0)}
+    }
+    /// A confirmed job has done what it was asked to do. Questions, uncertainty and Undo need words.
+    var saysNothing:Bool {
+        ["verified","observed"].contains(outcome) && !conversation && !failed && draft.isEmpty && undoable.isEmpty
+            && options == nil && !needsHelp && !["ask","partial","reported","stopped"].contains(outcome)
+            && !leftToThem && !wantsAnswer(question+" "+updates) && !answer.trimmingCharacters(in:.whitespacesAndNewlines).hasSuffix("?")
+    }
     /// “Opened Safari.” fits where you type, so it needs no box of its own.
     var brief:Bool {
         guard !underway,!needsHelp,outcome != "ask",!reply.isEmpty,!reply.contains("\n") else{return false}
@@ -100,7 +111,7 @@ extension Agent {
     /// Shows a finished request again. It changes what is on screen, never what Flick remembers.
     func review(_ entry:Entry){
         guard !underway else{return}
-        question=entry.title;answer=entry.detail;outcome=entry.state=="error" ? "blocked":entry.state;failed=false;folded=false
+        options=nil;question=entry.title;answer=entry.detail;outcome=entry.state=="error" ? "blocked":entry.state;failed=false;folded=false;tick=false
     }
 }
 
@@ -244,19 +255,27 @@ struct Activity:View {
     private var replyLimit:CGFloat {min(420,max(160,((controller.pill.screen ?? NSScreen.main)?.visibleFrame.height ?? 900)*0.4))}
     private var chips:Bool {Self.chips(a)}
     /// Only these change the pill's shape. Progress isn't one of them.
-    static func shape(_ a:Agent)->[Bool] {[header(a),reply(a),!a.accessMessage.isEmpty,a.typing,chips(a),a.showSteps && a.working,a.mode=="Listen only"]}
+    static func shape(_ a:Agent)->[Bool] {[a.tick,header(a),reply(a),a.options != nil,!a.accessMessage.isEmpty,a.typing,chips(a),a.showSteps && a.working,a.mode=="Listen only"]}
 
     var body:some View {
         VStack(alignment:.leading,spacing:0){
-            if showsHeader {header.transition(.opacity)}
-            if !a.accessMessage.isEmpty {approval.transition(.opacity)}
-            else if a.mode=="Listen only" && a.conversation {collecting.transition(.opacity)}
-            else if showsReply {answer.transition(.opacity)}
-            if a.showSteps && a.working {steps.transition(.opacity)}
-            if a.typing {
-                if showsHeader {Divider().opacity(0.6).padding(.horizontal,14)}
-                if chips {extras.transition(.opacity)}
-                field.transition(.opacity)
+            if a.tick {
+                Button {controller.beginInline()} label:{Image(systemName:"checkmark.circle.fill").font(.system(size:22,weight:.semibold)).foregroundStyle(signal).frame(width:Pill.row,height:Pill.row)}
+                    .buttonStyle(.plain).help("Done · open Flick to read the reply").accessibilityLabel("Done. Open Flick to read the reply")
+            } else {
+                if showsHeader {header.transition(.opacity)}
+                if !a.accessMessage.isEmpty {approval.transition(.opacity)}
+                else if a.mode=="Listen only" && a.conversation {collecting.transition(.opacity)}
+                else if showsReply {
+                    answer.transition(.opacity)
+                    if let options=a.options,a.replyText != Agent.hiddenReply || !a.conversation {OptionCards(a:a,options:options).transition(.opacity)}
+                }
+                if a.showSteps && a.working {steps.transition(.opacity)}
+                if a.typing {
+                    if showsHeader {Divider().opacity(0.6).padding(.horizontal,14)}
+                    if chips {extras.transition(.opacity)}
+                    field.transition(.opacity)
+                }
             }
         }
         .frame(width:Pill.width,alignment:.topLeading)
@@ -619,6 +638,7 @@ extension Controller {
     /// Opens the typing row, ready for the keyboard, wherever the pill already is.
     func beginInline(){
         if NotchLink.shared.attached {show();return}
+        a.tick=false
         guard a.accessMessage.isEmpty else{presentActivity();return}
         if a.underway {a.inline=true}
         presentActivity();pill.takesKeys=true;pill.makeKeyAndOrderFront(nil);a.ticket+=1
@@ -704,7 +724,7 @@ extension Controller {
     }
     /// Only you get here: the ×, Escape, the shortcut, the menu, or “hide Flick”.
     func hide(){
-        a.unread=false;a.watchNotice=false;a.inline=false;a.backgroundNext=false;hovering=false;lastPhase=""
+        a.unread=false;a.watchNotice=false;a.inline=false;a.backgroundNext=false;a.tick=false;hovering=false;lastPhase=""
         defaults.set(false,forKey:"pillOpen")
         a.pillVisible=false;pill.giveBackKeys();syncEscape()
         DispatchQueue.main.asyncAfter(deadline:.now()+0.3){

@@ -28,8 +28,9 @@ public static class In {
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     // Flick's window: gone, down on the taskbar, or open.
     public static string Home() { var h = FindWindow("Flick.Window", null); return h == IntPtr.Zero || !IsWindowVisible(h) ? "gone" : IsIconic(h) ? "down" : "open"; }
-    public static void HomeDown() { var h = FindWindow("Flick.Window", null); if (h != IntPtr.Zero) ShowWindow(h, 7); }
-    public static void HomeSize(int w, int t) { SetWindowPos(FindWindow("Flick.Window", null), IntPtr.Zero, 40, 40, w, t, 0x14); }
+    // What pressing its taskbar button does, and what "Close window" there does.
+    public static void Taskbar() { var h = FindWindow("Flick.Window", null); if (h != IntPtr.Zero) PostMessage(h, 0x0112, (IntPtr)0xF120, IntPtr.Zero); }
+    public static void TaskbarClose() { var h = FindWindow("Flick.Window", null); if (h != IntPtr.Zero) PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero); }
     // Windows dialogs the runner itself raises (paging file, crash reports) take the foreground
     // and swallow clicks. Close them; they have nothing to do with Flick.
     public static int CloseStray() {
@@ -246,8 +247,8 @@ function Start-Flick([hashtable]$envs, [string[]]$extra = @()) {
     foreach ($k in $envs.Keys) { Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue }
     Start-Sleep -Seconds 3
     Strays $p.Id
-    # Its window goes down to the taskbar, so these checks use the pill. window.ps1 is about the window.
-    if (-not $script:inWindow) { [In]::HomeDown(); Start-Sleep -Milliseconds 500 }
+    # Opening Flick brings the pill. These checks start with it put away; window.ps1 is about opening.
+    if (-not $script:opening -and (Hit 'pill' 'Field' 4)) { [In]::Chord([uint16[]]@(0x1B)); Start-Sleep -Milliseconds 500 }
     return $p
 }
 function Set-Setting([string]$name, $value) {
@@ -266,12 +267,11 @@ function Focus-Composer() {
     }
     return ([In]::Front() -eq 'Flick pill')
 }
-# After setting up, the window is there with the keyboard in it. It then goes down, so the checks after it use the pill.
-function Window-Ready() {
-    for ($i = 0; $i -lt 25 -and -not ([In]::Front() -eq 'Flick' -and (Pill).front); $i++) { Start-Sleep -Milliseconds 200 }
-    return ([In]::Home() -eq 'open' -and [In]::Front() -eq 'Flick' -and $null -ne (Hit 'home' 'Field' 2))
+# After setting up, the pill is there with the keyboard in it, and Flick is a button on the taskbar.
+function Pill-Ready() {
+    for ($i = 0; $i -lt 25 -and [In]::Front() -ne 'Flick pill'; $i++) { Start-Sleep -Milliseconds 200 }
+    return ([In]::Home() -eq 'down' -and [In]::Front() -eq 'Flick pill' -and $null -ne (Hit 'pill' 'Field' 2))
 }
-function To-Pill() { [In]::HomeDown(); Start-Sleep -Milliseconds 700; Composer }
 function Composer() {
     for ($i = 0; $i -lt 2; $i++) {
         if ([In]::Front() -eq 'Flick pill' -and (Hit 'pill' 'Field' 1)) { return }

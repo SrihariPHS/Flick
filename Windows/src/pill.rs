@@ -49,7 +49,8 @@ pub struct Look<'a> {
     pub now: f64,
     /// How wide it is. In the window it is the bar along the bottom, where the reply is above it and nothing closes it.
     pub width: f32,
-    pub home: bool,
+    /// How strongly Settings shows.
+    pub gear: f32,
 }
 
 /// Where the text field sits, for hit testing and the IME, and how far things can scroll.
@@ -194,8 +195,15 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
     let th = l.th;
     let w = l.width * s;
     let quiet = if th.high_contrast { th.text } else { th.text.alpha(if th.dark { 0.70 } else { 0.66 }) };
-    let brief = !l.home && brief(p, st);
-    let reads = !l.home && !st.words().is_empty() && !brief && st.access.is_none();
+    // Done as asked: what changed on the screen is the answer, so this is all there is to see.
+    if st.tick && !st.working() && st.access.is_none() {
+        let side = ROW * s;
+        hits.push(Hit { act: Act::Composer, r: rect(ox, oy, side, side), name: "Done".into(), tip: String::new(), enabled: true });
+        p.glyph(glyph("checkmark.circle.fill"), 24.0, rect(ox, oy, side, side), th.signal);
+        return (side, side);
+    }
+    let brief = brief(p, st);
+    let reads = !st.words().is_empty() && !brief && st.access.is_none();
     let mut y = oy;
 
     // Every control is the same 32-point target, lit where it can be pressed.
@@ -225,7 +233,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
     let icon = |g: char, size: f32| move |cx: f32, cy: f32, ink: Rgba| p.glyph(g, size, rect(cx - 16.0 * s, cy - 16.0 * s, 32.0 * s, 32.0 * s), ink);
 
     // ---------------------------------------------------------------- what Flick is doing
-    let header = st.underway() || reads || st.learning || l.home && (st.undoes() || st.marked);
+    let header = st.underway() || reads || st.learning;
     if header {
         let row = ROW * s;
         let cy = y + row / 2.0;
@@ -236,7 +244,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
 
         // The controls keep to the right edge, so the words never move them.
         let mut keys: Vec<(Act, f32)> = vec![];
-        if !l.home && st.underway() && st.access.is_none() && st.card.is_none() {
+        if st.underway() && st.access.is_none() && st.card.is_none() {
             keys.push((Act::TypeMessage, 32.0));
         }
         if reads {
@@ -374,10 +382,13 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
             }
             y += h;
         }
+        if let Some(c) = st.choices.as_ref().filter(|_| !st.working()) {
+            y = cards(p, l, c, ox, y, hits, quiet, &key);
+        }
     }
 
     // ---------------------------------------------------------------- where you type
-    if st.typing() || l.home && st.access.is_none() {
+    if st.typing() {
         if header {
             p.line(ox + 14.0 * s, y, ox + w - 14.0 * s, y, th.stroke, s);
         }
@@ -385,11 +396,67 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
         y = typing(p, l, ox, y, hits, field, quiet, brief, !header, &key, &word);
     }
 
-    if l.home { return (w, y - oy); }
     // The grip along the top edge moves the pill. Double-click puts it back.
     p.fill_round(rect(ox + w / 2.0 - 14.0 * s, oy + 3.0 * s, 28.0 * s, 3.0 * s), 1.5 * s, th.text.alpha(if l.hover.is_some() { 0.34 } else { 0.16 }));
     hits.push(Hit { act: Act::Grip, r: rect(ox + w / 2.0 - 60.0 * s, oy, 120.0 * s, 8.0 * s), name: String::new(), tip: "Drag to move · Double-click to reset".into(), enabled: true });
     (w, y - oy)
+}
+
+/// The things to pick from: number, name, what sets it apart, price and its page. Then the day and the number, if a
+/// booking still needs them.
+#[allow(clippy::too_many_arguments)]
+fn cards(p: &Painter, l: &Look, c: &crate::choices::Choices, ox: f32, mut y: f32, hits: &mut Vec<Hit>, quiet: Rgba, key: &Key) -> f32 {
+    let (s, th, w) = (p.s, l.th, l.width * p.s);
+    let words = w - 100.0 * s;
+    for (i, item) in c.items.iter().enumerate() {
+        let n = i as u8;
+        let price = if item.price.is_empty() { "Price on their page" } else { &item.price };
+        let parts: Vec<_> = [(item.name.as_str(), 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, th.text), (item.note.as_str(), 12.0, DWRITE_FONT_WEIGHT_NORMAL, quiet), (price, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, if item.price.is_empty() { quiet } else { th.text })]
+            .into_iter().filter(|x| !x.0.is_empty()).filter_map(|(text, size, weight, ink)| p.layout(text, text_font(), size, weight, words, 2, false).map(|t| (t, ink))).collect();
+        let h = parts.iter().map(|x| Painter::text_size(&x.0).1 + 2.0 * s).sum::<f32>() + 14.0 * s;
+        let row = rect(ox + 8.0 * s, y, w - 16.0 * s, h);
+        let chosen = c.chosen == Some(n);
+        if chosen || l.hover == Some(Act::Pick(n)) { p.fill_round(row, 12.0 * s, th.text.alpha(if chosen { 0.12 } else { 0.08 })); }
+        hits.push(Hit { act: Act::Pick(n), r: rect(row.left, y, w - 56.0 * s, h), name: format!("Option {}. {}. {price}. {}", i + 1, item.name, item.note), tip: String::new(), enabled: true });
+        let (cx, cy) = (ox + 28.0 * s, y + 17.0 * s);
+        p.fill_circle(cx, cy, 10.0 * s, if chosen { th.accent } else { th.text.alpha(0.1) });
+        let mark = if chosen { "✓".to_string() } else { (i + 1).to_string() };
+        p.text(&mark, text_font(), 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(cx - 10.0 * s, cy - 9.0 * s, 20.0 * s, 18.0 * s), if chosen { th.on_accent } else { quiet }, Align::Center);
+        let mut at = y + 7.0 * s;
+        for (t, ink) in &parts {
+            p.draw_layout(t, ox + 48.0 * s, at, *ink);
+            at += Painter::text_size(t).1 + 2.0 * s;
+        }
+        key(hits, rect(ox + w - 48.0 * s, y + 4.0 * s, 32.0 * s, 32.0 * s), Act::OpenPage(n), "Open the page", true, None, th.text, &|cx, cy, ink| {
+            p.text("↗", text_font(), 15.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(cx - 12.0 * s, cy - 11.0 * s, 24.0 * s, 22.0 * s), ink, Align::Center);
+        });
+        y += h + 4.0 * s;
+    }
+    if c.asks() {
+        let cy = y + 4.0 * s;
+        let mut x = ox + 14.0 * s;
+        let step = |hits: &mut Vec<Hit>, x: f32, act: Act, mark: &str, tip: &str, on: bool| key(hits, rect(x, cy, 28.0 * s, 32.0 * s), act, tip, on, None, th.text, &|cx, cy, ink| {
+            p.text(mark, text_font(), 16.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(cx - 12.0 * s, cy - 12.0 * s, 24.0 * s, 22.0 * s), ink, Align::Center);
+        });
+        let shown = |x: f32, width: f32, text: &str| { p.text(text, text_font(), 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(x, cy + 6.0 * s, width, 20.0 * s), th.text, Align::Center); };
+        if c.day {
+            step(hits, x, Act::DayBack, "‹", "The day before", c.when > c.today);
+            shown(x + 28.0 * s, 80.0 * s, &c.day_short());
+            step(hits, x + 108.0 * s, Act::DayOn, "›", "The day after", true);
+            x += 148.0 * s;
+        }
+        if c.people {
+            step(hits, x, Act::Fewer, "−", "Fewer people", c.count > 1);
+            shown(x + 28.0 * s, 58.0 * s, &format!("{} {}", c.count, if c.count == 1 { "person" } else { "people" }));
+            step(hits, x + 86.0 * s, Act::More, "+", "More people", c.count < 20);
+        }
+        let go = rect(ox + w - 104.0 * s, cy, 90.0 * s, 32.0 * s);
+        key(hits, go, Act::Continue, if c.chosen.is_some() { "Flick fills in the booking. You do the paying." } else { "Pick one first" }, c.chosen.is_some(), Some(th.accent), th.on_accent, &|_, _, ink| {
+            p.text("Continue", text_font(), 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, go, ink, Align::Center);
+        });
+        y = cy + 40.0 * s;
+    }
+    y + 4.0 * s
 }
 
 type Word<'k> = dyn Fn(&mut Vec<Hit>, D2D_RECT_F, Act) + 'k;
@@ -477,8 +544,10 @@ fn typing(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, field: &m
     let line = LINE * s;
     let fx = ox + 48.0 * s;
     let close_x = ox + w - 40.0 * s;
-    let send_x = if l.home && st.card.is_none() { close_x } else { close_x - 36.0 * s };
-    let mut fw = send_x - 8.0 * s - fx;
+    let send_x = close_x - 36.0 * s;
+    // Settings sits beside the microphone, except while the pill is asking something.
+    let gear_x = send_x - 36.0 * s;
+    let mut fw = if st.card.is_none() { gear_x } else { send_x } - 8.0 * s - fx;
     // “Sorted 12 files.” has its Undo beside it.
     let beside: Vec<(Act, f32)> = [(confirming && alone && st.undoes(), Act::UndoIt, 62.0), (alone && st.marked && text.is_empty(), Act::ClearNotes, 100.0)].into_iter().filter(|b| b.0).map(|b| (b.1, b.2)).collect();
     for b in &beside { fw -= (b.1 + 4.0) * s; }
@@ -562,7 +631,9 @@ fn typing(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, field: &m
     } else {
         key(hits, at(send_x), Act::Talk, "Talk hands-free · Ctrl+Alt+.", st.ready, None, th.text, &|cx, cy, c| icons::mic(p, cx, cy, c, None));
     }
-    if l.home { return y + row_h; }
+    key(hits, at(gear_x), Act::OpenSettings, "Settings · Ctrl+,", true, None, th.text.alpha(l.gear), &|cx, cy, c| {
+        p.glyph('\u{E713}', 15.0, rect(cx - 16.0 * s, cy - 16.0 * s, 32.0 * s, 32.0 * s), c)
+    });
     key(hits, at(close_x), Act::Close, if st.underway() { "Close typing · your draft is kept" } else { "Close · your draft is kept" }, true, None, th.text, &|cx, cy, c| {
         p.glyph(G_CLOSE, 12.0, rect(cx - 16.0 * s, cy - 16.0 * s, 32.0 * s, 32.0 * s), c)
     });

@@ -1,5 +1,6 @@
 import unittest
 from unittest.mock import Mock, patch
+import foreground
 from foreground import dispatch
 
 def request(name,**args):
@@ -115,6 +116,26 @@ class FocusTests(unittest.TestCase):
             self.assertEqual(text,'window '+after)
             self.assertEqual(windows['Clock'],after)
 
+    def test_get_rid_of_that_shuts_the_window_and_get_rid_of_a_thing_does_not(self):
+        shuts=lambda words:foreground.ending(dict(click='e1'),{'e1':('Button','Close window')},words,'e1 Button "Close window"')
+        for words in ('ugh get rid of that','get rid of this please','dismiss it','kill that window','make it go away','close it'):self.assertIsNone(shuts(words),words)
+        for words in ("don't get rid of that",'dont dismiss it','get rid of that box','get rid of the advert','dismiss this message','get rid of it in the letter','what is this','kill that process'):self.assertTrue(foreground.closing(shuts(words)),words)
+    def test_an_advert_may_be_skipped_and_a_step_may_not(self):
+        go=lambda view:foreground.ending(dict(click='e1'),{'e1':('Button','Skip')},'find where he ties the knot',view)
+        self.assertIsNone(go('e1 Button "Skip"\ne2 Group "Sponsored"'));self.assertEqual(go('e1 Button "Skip"\ne2 Heading "Add a passkey"'),'Skip')
+    def test_a_link_to_the_booking_page_is_only_the_way_in(self):
+        go=lambda role,view:foreground.ending(dict(click='e1'),{'e1':(role,'BOOK NOW')},'book me a balloon ride','e1 '+role+' "BOOK NOW"\n'+view)
+        self.assertIsNone(go('Link','e2 TextField "Address and search bar" = "balloon.example"'));self.assertEqual(go('Button',''),'BOOK NOW');self.assertEqual(go('Link','e2 TextField "Full name" = "Sam Lee"'),'BOOK NOW')
+    def test_shutting_is_read_with_its_whole_clause(self):
+        for words,want in (('get rid of that',True),("I really don't want you to get rid of that",False),("I don't need this, get rid of it",True)):self.assertEqual(foreground.shutting(words),want,words)
+        view='# window "Home"\n# other windows (1): "New York Times"\ne5 Button "Open New York Times"'
+        self.assertTrue(foreground.already_open(dict(click='e5'),view,'open new york times'));self.assertIsNone(foreground.already_open(dict(click='e5'),view,'open a new window of new york times'))
+    def test_a_window_that_is_open_comes_forward_instead_of_opening_twice(self):
+        view='Folio pid=1 front\n# other windows ALREADY OPEN (switch with {menu:"Window > title"}, do not open another copy; state all:true reads them): "Meadow", "Plan", "Plan"\n# window "Index"\ne13 Button "Open Meadow"\ne14 Button "Open Harbour"\ne15 Button "Delete Meadow"\ne16 Button "Open Plan"'
+        go=lambda aim,words='get meadw up for me':foreground.already_open(dict(click=aim),view,words)
+        self.assertEqual(go('e13'),dict(menu='Window > Meadow'))
+        for aim in ('e14','e15','e16'):self.assertIsNone(go(aim),aim)
+        self.assertIsNone(go('e13','open a second meadow window'));self.assertIsNone(foreground.already_open(dict(menu='File > Open'),view,'open meadow'))
     def test_closing_one_of_two_identical_windows_is_reported(self):
         from foreground import window_change,window_titles
         before=window_titles('# other windows ALREADY OPEN (x): "Same", "Index"\n# window "Same"\ne1 Button "A"')
@@ -464,3 +485,21 @@ class PointingTests(unittest.TestCase):
         # A control found by pointing is still guarded by its real label.
         self.assertEqual(consequence(dict(steps=[dict(click='e9')]),desk.seen,''),'Delete')
 
+
+class Removing(unittest.TestCase):
+    """The same cases as safety.rs, so the Mac and Windows agree."""
+    def test_a_removal_needs_a_reason_to_skip_the_question(self):
+        import foreground
+        def beside(text):return f'e1 StaticText "{text}"\ne2 Button "Delete"'
+        for text,words in (('Reply','write a clear reply to Sam'),('Draft','remove the typo in my draft'),('Home address','delete the old address')):
+            self.assertFalse(foreground.undoable('Delete',beside(text),words,'Safari'),words)
+        self.assertTrue(foreground.undoable('Delete',beside('Old address'),'delete the old address','Safari'))
+        # The removal rule once took the name of the pattern that reads this.
+        self.assertTrue(foreground.sending('message Sam that I am late'))
+        page=beside('Old address');two=page+'\ne2 Button "Delete"';no=self.assertFalse;yes=self.assertTrue;f=foreground.undoable
+        no(f('Delete',page,'check my addresses','Safari'));yes(f('Delete',page,'delete the old address','Safari'))
+        no(f('Delete',two,'delete the old address','Safari'));no(f('Delete',page,"don't delete anything",'Safari'))
+        yes(f('Delete the selection','','tidy this note','TextEdit'));yes(f('Delete the selection','','tidy this','Finder'))
+        yes(f('Delete',page+'\ne2 Button "Undo"','tidy up','Safari'))
+        no(f('Delete',page+'\ne2 StaticText "This can’t be undone."','delete the old address','Safari'))
+        for label in ('Delete account','Delete all','Empty Trash','Remove member','Send','Discard','Uninstall'):no(f(label,'','delete it','TextEdit'),label)
