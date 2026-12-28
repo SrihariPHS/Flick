@@ -75,6 +75,11 @@ def checked(found,pages):
 def _url_seen(pages,url):
     records=re.findall(r'(?m)^(?:PAGE|RESULT)\s+(\S+)',pages or '')
     if records:return any(u.rstrip('/')==url.rstrip('/') or host(u)==host(url) for u in records)
+    first=(pages or '').splitlines()[:1]
+    if first and host(first[0])==host(url):return True
+    # A compact legacy evidence string may contain a bare search-result host. An absolute URL
+    # appearing later is page text and does not establish that it was returned as a result.
+    if re.search(r'https?://'+re.escape(host(url))+r'(?:[/\s"\']|$)',pages or ''):return False
     return bool(re.search(r'(?<![\w-])(?:www\.)?'+re.escape(host(url))+r'(?![\w-])',pages or ''))
 
 def ask(job,rules,shape,words,model='',tools='WebSearch,WebFetch',limit=LIMIT,enough=ENOUGH):

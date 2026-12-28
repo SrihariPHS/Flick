@@ -53,6 +53,7 @@ class Web(unittest.TestCase):
     def test_only_fetched_or_search_result_urls_are_cards(self):
         found=dict(options=[option(url='https://evil.example/buy')])
         self.assertEqual(web.checked(found,'PAGE https://good.example/page\nThe page mentions https://evil.example/buy'),[])
+        self.assertEqual(web.checked(found,'The page text mentions https://evil.example/buy'),[])
         self.assertEqual(web.checked(found,'RESULT https://evil.example/buy\nSearch result snippet'),[dict(name='Aloft, sunrise',price='',note='An hour',url='https://evil.example/buy')])
 
     def test_card_price_is_from_that_card_page(self):
