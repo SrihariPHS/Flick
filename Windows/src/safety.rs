@@ -868,11 +868,13 @@ pub fn portion(steps: &[Value], consequential: impl Fn(&Value) -> bool) -> usize
 /// Typing into a document, where a line break is only a new line: nothing here sends, submits or presses a button, so
 /// the lines can go together instead of one turn for each.
 pub fn only_writing(steps: &[Value], seen: &Seen) -> bool {
-    // Focus can briefly report a host pane while a document has just opened.
-    // The explicit Document target still makes this a safe writing batch.
-    let Some((_, role, name)) = control(seen.focus().trim_start_matches("# focus: "))
-        .filter(|(_, role, _)| *role == "Document")
-        .or_else(|| seen.labels.values().find(|(r, _)| r == "Document").map(|(r, n)| (String::new(), r.clone(), n.clone()))) else { return false };
+    let Some((_, mut role, mut name)) = control(seen.focus().trim_start_matches("# focus: ")) else { return false };
+    // Just after a document opens, an unnamed pane can report the focus for a moment. The steps must then click the
+    // document that is on this screen: one seen earlier, in another window, proves nothing about where Enter will go.
+    if role == "Pane" && name.is_empty() {
+        let here = steps.iter().find_map(|s| s["click"].as_str()).and_then(|t| seen.view.lines().filter_map(control).find(|c| c.0 == t && c.1 == "Document"));
+        if let Some(c) = here { (role, name) = (c.1, c.2); }
+    }
     let document = |t: &str| seen.labels.get(t).is_some_and(|l| l.0 == "Document");
     role == "Document" && !sends_line(&role, &name, &seen.view) && steps.iter().all(|s| {
         s["type"].is_string()
@@ -958,6 +960,10 @@ mod tests {
         let steps = [json!({"click": "e1"}), json!({"key": "ctrl+end"}), json!({"type": "\nbananas"})];
         let seen = seen("# window \"a - Notepad\" (Notepad)\n# focus: e9 Pane \"\" (disabled)\ne1 Document \"Text editor\" = \"apples\"\ne9 Pane \"\" (disabled)");
         assert!(only_writing(&steps, &seen));
+        // A document read earlier says nothing about a chat box that has the focus now.
+        let mut chat = seen;
+        chat.notice("# window \"Chat\" (app)\n# focus: e3 Edit \"Message\"\ne3 Edit \"Message\" = \"\"");
+        assert!(!only_writing(&[json!({"key": "enter"}), json!({"type": "hi"})], &chat));
     }
 
     #[test]

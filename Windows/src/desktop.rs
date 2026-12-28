@@ -640,11 +640,15 @@ pub struct View {
     pub text: String,
 }
 
+fn browser(exe: &str) -> bool {
+    let exe = exe.to_lowercase();
+    ["msedge", "chrome", "firefox", "brave", "opera", "vivaldi"].iter().any(|b| exe.contains(b))
+}
+
 /// A web page goes on filling after its window is up or a button on it is pressed. Two reads alike say it has finished,
 /// which costs a moment here and would cost a whole turn of the model's to find out by looking again.
 fn loaded(uia: &Uia, w: &Window, mut v: View, limit: usize) -> View {
-    let exe = w.exe.to_lowercase();
-    if !["msedge", "chrome", "firefox", "brave", "opera", "vivaldi"].iter().any(|b| exe.contains(b)) { return v; }
+    if !browser(&w.exe) { return v; }
     let end = Instant::now() + Duration::from_millis(2600);
     while Instant::now() < end {
         std::thread::sleep(Duration::from_millis(150));
@@ -1442,22 +1446,7 @@ unsafe fn choose(uia: &Uia, w: &Window, n: &Node, title: &str) -> Option<Result<
         }
         return None;
     }
-    // Chromium may omit ExpandCollapsePattern while the window is behind
-    // another app. Its ValuePattern still dispatches the select's change event
-    // and gives us a read-back check, so use that path instead of rejecting a
-    // safe named drop-down update outright.
-    let Some(list) = pattern::<IUIAutomationExpandCollapsePattern>(&n.el, UIA_ExpandCollapsePatternId) else {
-        if let Some(p) = pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId) {
-            let _ = p.SetValue(&windows::core::BSTR::from(title));
-            for _ in 0..8 {
-                if p.CurrentValue().is_ok_and(|v| v.to_string().trim().eq_ignore_ascii_case(title.trim())) {
-                    return Some(Ok(format!("set ComboBox \"{}\" to {}", n.name, clean(title, 60))));
-                }
-                std::thread::sleep(Duration::from_millis(60));
-            }
-        }
-        return Some(Err(format!("ComboBox \"{}\" could not be changed", n.name)));
-    };
+    let list = pattern::<IUIAutomationExpandCollapsePattern>(&n.el, UIA_ExpandCollapsePatternId)?;
     let _ = list.Expand();
     let items = uia.a.CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::Win32::System::Variant::VARIANT::from(UIA_ListItemControlTypeId.0)).ok()?;
     let mut names: Vec<String> = vec![];
@@ -1766,6 +1755,11 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     return Ok(format!("typed into {} \"{}\"", n.role, n.name));
                 }
                 // Notepad drops the line breaks of a text put there whole, so what has several lines is typed.
+                // Behind another window a web drop-down may offer no list to open. Its box then takes the words while the
+                // page hears nothing, so reading the box back would prove nothing: it is not claimed.
+                if background && n.role == "ComboBox" && browser(&w.exe) {
+                    return Err(format!("{} \"{}\" can't be set in the background", n.role, n.name));
+                }
                 let lines = !background && n.role == "Document" && value.contains('\n');
                 if let Some(p) = pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId).filter(|_| !lines) {
                     p.SetValue(&BSTR::from(value)).map_err(|e| format!("couldn't set {} \"{}\": {e}", n.role, n.name))?;
@@ -1789,18 +1783,6 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     }
                 }
                 if background {
-                    if n.role == "ComboBox" {
-                        if let Some(p) = pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId) {
-                            p.SetValue(&BSTR::from(value)).map_err(|e| format!("couldn't set ComboBox \"{}\": {e}", n.name))?;
-                            let end = Instant::now() + Duration::from_millis(800);
-                            while Instant::now() < end {
-                                if p.CurrentValue().is_ok_and(|v| v.to_string().trim().eq_ignore_ascii_case(value.trim())) {
-                                    return Ok(format!("set ComboBox \"{}\" to {}", n.name, clean(value, 60)));
-                                }
-                                std::thread::sleep(Duration::from_millis(40));
-                            }
-                        }
-                    }
                     return Err(format!("{} \"{}\" can't be set in the background", n.role, n.name));
                 }
                 if sends { return Err(IN_LINES.into()); }
