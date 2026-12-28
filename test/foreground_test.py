@@ -125,7 +125,7 @@ class FocusTests(unittest.TestCase):
         self.assertIsNone(go('e1 Button "Skip"\ne2 Group "Sponsored"'));self.assertEqual(go('e1 Button "Skip"\ne2 Heading "Add a passkey"'),'Skip')
     def test_shutting_is_read_with_its_whole_clause(self):
         for words,want in (('get rid of that',True),("I really don't want you to get rid of that",False),("I don't need this, get rid of it",True)):self.assertEqual(foreground.shutting(words),want,words)
-        view='# window "Home"\n# other windows ALREADY OPEN: "New York Times"\ne5 Button "Open New York Times"'
+        view='# window "Home"\n# other windows (1): "New York Times"\ne5 Button "Open New York Times"'
         self.assertTrue(foreground.already_open(dict(click='e5'),view,'open new york times'));self.assertIsNone(foreground.already_open(dict(click='e5'),view,'open a new window of new york times'))
     def test_a_window_that_is_open_comes_forward_instead_of_opening_twice(self):
         view='Folio pid=1 front\n# other windows ALREADY OPEN (switch with {menu:"Window > title"}, do not open another copy; state all:true reads them): "Meadow", "Plan", "Plan"\n# window "Index"\ne13 Button "Open Meadow"\ne14 Button "Open Harbour"\ne15 Button "Delete Meadow"\ne16 Button "Open Plan"'

@@ -22,6 +22,7 @@ def fill(text,plain=False):
         shown=shown.replace(',','') if plain else shown
         return shown if abs(value)<10**15 else m[0]
     done=SUM.sub(work,text)
+    done=re.sub(r'(?<![\w.,])([$£€]?\d[\d,.]*\d|\d) = \1(?!\w|[.,]\d)',r'\1',done) # both sides of it were worked out
     return None if broken else done
 def loose(text):
     """“$60/3 each” is a sum nobody worked out. Only an amount of money: 24/7 and 1/2 are what they look like."""
