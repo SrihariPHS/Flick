@@ -711,6 +711,15 @@ impl<W: Write> Session<W> {
             return;
         };
         match q["do"].as_str().unwrap_or("") {
+            "later" => { let _ = answer.send(crate::later::host(&q)); }
+            "made" => {
+                #[cfg(windows)] {
+                    crate::app::post(crate::app::AppEvent::Made(q, answer));
+                }
+                #[cfg(not(windows))] {
+                    let _ = answer.send(crate::made::host(&q));
+                }
+            }
             "details" => {
                 self.access_serial += 1;
                 let key = format!("c{}", self.access_serial);

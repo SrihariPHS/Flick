@@ -39,6 +39,15 @@ features = [
 [target.'cfg(windows)'.dependencies.windows-core]
 version = "0.61"
 
+# WebView2 is optional on Windows. The app reports a plain explanation when its runtime is absent.
+[target.'cfg(windows)'.dependencies.webview2-com]
+version = "0.39"
+
+[target.'cfg(windows)'.dependencies.windows062]
+package = "windows"
+version = "0.62"
+features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Com", "Win32_System_LibraryLoader"]
+
 [target.'cfg(windows)'.dependencies.windows-numerics]
 version = "0.2"
 

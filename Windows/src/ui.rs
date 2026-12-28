@@ -32,7 +32,7 @@ pub enum Act {
     Body,
     // The Settings box.
     Back, Page(u8), Option(u32), Model, Effort, Room,
-    NewRoutine, NewNote, ViewNote(usize), ForgetNote(usize),
+    NewRoutine, NewNote, ViewNote(usize), ForgetNote(usize), ForgetLater(usize),
     // Setting up: the main button, the examples at the end, and going straight to the pill.
     SetupAgent, SetupClaude, SetupCodex, SetupSkip, SetupDone, Try(u8),
     /// Settings, in the pill.
