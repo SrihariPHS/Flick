@@ -205,7 +205,7 @@ extension Agent {
     func clearCheckpoint(){
         // Another Flick's paused task is not this one's to forget.
         let own=book.checkpoint==checkpoint || !controller.flock.several
-        paused=false;checkpoint="";shelf="";offer="";unusable=false
+        paused=false;checkpoint="";shelf="";offer="";unusable=false;pausedActivity=nil
         if !privateMode && own {book.checkpoint="";book.target="";saveBook()}
     }
     func nextDraft(){
