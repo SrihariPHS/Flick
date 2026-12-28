@@ -292,7 +292,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
                 Act::Shown | Act::UndoIt | Act::ClearNotes | Act::UseOther => word(hits, r, act),
                 Act::Resume => key(hits, r, act, "Resume", st.ready, None, th.text, &|cx, cy, c| icons::play(p, cx, cy, c)),
                 Act::Discard => key(hits, r, act, "Discard this task", true, None, th.text, &|cx, cy, c| icons::stop(p, cx, cy, 10.0, c)),
-                Act::Add => key(hits, r, act, "Add something…", true, None, th.text, &|cx, cy, c| p.text("…", text_font(), 20.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(cx - 16.0 * s, cy - 16.0 * s, 32.0 * s, 32.0 * s), c, Align::Center)),
+                Act::Add => key(hits, r, act, "Add something…", true, None, th.text, &|cx, cy, c| { p.text("…", text_font(), 20.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(cx - 16.0 * s, cy - 16.0 * s, 32.0 * s, 32.0 * s), c, Align::Center); }),
                 Act::TypeMessage => key(hits, r, act, "Type to Flick", true, None, if st.inline { th.signal } else { th.text }, &icon('\u{E765}', 16.0)),
                 Act::Close => key(hits, r, act, if st.working() || st.card.is_some() { "Hide · Flick carries on" } else { "Hide Flick" }, true, None, th.text, &icon(G_CLOSE, 11.0)),
                 Act::MoveBehind => key(hits, r, act, if st.background { "Working in the background" } else { "Move task to background" }, !st.background, None, if st.background { th.warning } else { th.text }, &icon('\u{E8C8}', 15.0)),
