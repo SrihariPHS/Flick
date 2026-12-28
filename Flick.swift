@@ -490,6 +490,10 @@ class Agent:ObservableObject {
                                Agent.goesOut(labels) && Agent.sendingAsked(self.question) || Agent.comesOff(labels,self.question) {
                                 self.answerAccess(true,manual:false);return
                             }
+                            // Automatic access asks only about what can't be taken back.
+                            if d["confirm"] as? Bool == true,d["once"]==nil,d["undoable"] as? Bool==true,defaults.bool(forKey:"allowComputerUseApps") {
+                                self.answerAccess(true,manual:false);return
+                            }
                             // An earlier Allow for this kind of step in this app. A send the request
                             // didn't ask for still asks, and private mode neither uses nor saves these.
                             if d["confirm"] as? Bool == true,d["once"]==nil,!self.privateMode,

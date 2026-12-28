@@ -65,6 +65,8 @@ fn spawn(exe: &std::path::Path, model: &str, opts: &Value, params: &Value) -> st
     {
         prompt.push_str("\nTo use a control, return exactly one JSON object with keys tool (full flick_pc_ name) and arguments (object), in place of a final answer. Wait for an observation. Never invent the result. Available controls: ");
         prompt.push_str(&opts["dynamicTools"].to_string());
+        // Said last, because it is what Haiku otherwise gets wrong first: it writes a tag, is asked again, and only then starts.
+        prompt.push_str("\nEvery reply of yours is raw JSON and nothing else: it starts with { and ends with }. There is no XML here, so never write <invoke>, <parameter> or any tag, no words before or after, no code fence. A control is called exactly like this: {\"tool\":\"flick_pc_open\",\"arguments\":{\"app\":\"Notepad\"}}");
     }
     Command::new(exe)
         .env("CLAUDE_CODE_DISABLE_FAST_MODE", "1")

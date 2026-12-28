@@ -655,6 +655,19 @@ pub fn sends_line(role: &str, name: &str, view: &str) -> bool {
             && (re(&SENDER, &format!(r"{PREFIX}send(?:\W*$|\W+(?:message|reply|now|it|text)\b|\W*[(⏎↩↵])")).is_match(l.trim()) || sends_abroad(l.trim())))
 }
 
+/// A removal that can be taken back: undo, the Recycle Bin, or adding it again. With automatic access these just run.
+/// What is gone for good, holds everything, or takes something from other people still asks. The Mac's twin is `undoable` in foreground.py.
+pub fn undoable(label: &str, view: &str) -> bool {
+    static TAKEN: OnceLock<Regex> = OnceLock::new();
+    static FOREVER: OnceLock<Regex> = OnceLock::new();
+    static WARNS: OnceLock<Regex> = OnceLock::new();
+    let label = label.trim();
+    re(&TAKEN, r"(?i)^(?:yes,? |ok,? |confirm,? )?(?:(?:delete|remove|erase|clear)\b|move .{0,60}\b(?:trash|recycle bin|bin)\b)").is_match(label)
+        && !re(&FOREVER, r"(?i)\b(?:permanent\w*|forever|all|everything|empty|account|history|data|members?|users?|access|friends?|contacts?|repositor\w+|project|server|database|backups?|events?|meetings?|subscription|order|booking)\b").is_match(label)
+        && !view.lines().filter_map(control).any(|(_, role, text)| role == "Text"
+            && re(&WARNS, r"(?i)permanently|\bcan(?:[’']t|not) be undone|\bcan[’']t undo|\bfor everyone\b").is_match(&text))
+}
+
 /// Names the first step that needs the person's confirmation, or None.
 /// `points` maps a screen point "x,y" to what is under it.
 pub fn consequence(app: &str, steps: &[Value], seen: &Seen, points: &HashMap<String, (String, String)>, utterance: &str) -> Option<String> {
@@ -734,7 +747,8 @@ pub fn consequence(app: &str, steps: &[Value], seen: &Seen, points: &HashMap<Str
         }
         let key = key_of(step);
         match key.as_str() {
-            "delete" | "shift+delete" | "ctrl+d" | "del" if !texty => return Some("Delete the selection".into()),
+            "shift+delete" if !texty => return Some("Permanently delete the selection".into()),
+            "delete" | "ctrl+d" | "del" if !texty => return Some("Delete the selection".into()),
             "ctrl+enter" | "ctrl+return" => return Some("Press Ctrl+Enter".into()),
             "alt+s" if re(&MESSAGE, r"(?i)outlook|mail|thunderbird").is_match(app) => return Some("Send mail".into()),
             "return" | "enter" => {
@@ -853,6 +867,17 @@ mod tests {
         let mut s = Seen::default();
         s.notice(view);
         s
+    }
+
+    #[test]
+    fn what_can_be_taken_back_is_told_from_what_cannot() {
+        for label in ["Delete the selection", "Delete", "Remove", "Erase", "Move to Recycle Bin"] {
+            assert!(undoable(label, ""), "{label}");
+        }
+        for label in ["Permanently delete the selection", "Delete account", "Delete all", "Empty Recycle Bin", "Remove member", "Delete event", "Send", "Pay now", "Discard", "Don't save", "Uninstall", "Yes: Delete this file?"] {
+            assert!(!undoable(label, ""), "{label}");
+        }
+        assert!(!undoable("Delete", "e1 Text \"This can’t be undone.\""));
     }
 
     #[test]

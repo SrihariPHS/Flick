@@ -506,6 +506,9 @@ pub fn press(keys: &[VIRTUAL_KEY]) {
     let mut v: Vec<INPUT> = keys.iter().map(|k| key(*k, false)).collect();
     v.extend(keys.iter().rev().map(|k| key(*k, true)));
     send(&v);
+    // A shortcut is given time to be taken. Typing begins by attaching to the app's keyboard, which forgets what is held,
+    // so an A still on its way from Ctrl+A arrived as the letter, and the new words went after the old ones.
+    if keys.len() > 1 { std::thread::sleep(Duration::from_millis(80)); }
 }
 
 fn mouse_to(x: i32, y: i32) -> INPUT {
@@ -2149,6 +2152,35 @@ fn screenshot(app: &str) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Needs a desktop and a Notepad in front: `--ignored replaces_all`.
+    #[test]
+    #[ignore]
+    fn replaces_all_of_a_note_every_time() {
+        let mut app = std::process::Command::new("notepad.exe").spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(2500));
+        let note = unsafe { FindWindowW(windows::core::w!("Notepad"), None) }.expect("Notepad's window");
+        assert!(bring(note), "Notepad would not come forward");
+        std::thread::sleep(Duration::from_millis(500));
+        press(&[VK_CONTROL, VIRTUAL_KEY('N' as u16)]);
+        std::thread::sleep(Duration::from_millis(800));
+        type_text("first words").unwrap();
+        let mut wrong = vec![];
+        for i in 0..30 {
+            let want = format!("Passport {i}");
+            std::thread::sleep(Duration::from_millis(150));
+            press(&[VK_CONTROL, VIRTUAL_KEY('A' as u16)]);
+            type_text(&want).unwrap();
+            std::thread::sleep(Duration::from_millis(150));
+            let (Some(h), _) = text_box() else { panic!("no text box") };
+            let mut buf = [0u16; 400];
+            unsafe { SendMessageTimeoutW(h, WM_GETTEXT, WPARAM(buf.len()), LPARAM(buf.as_mut_ptr() as isize), SMTO_ABORTIFHUNG, 1000, None) };
+            let now = String::from_utf16_lossy(&buf).trim_end_matches('\0').to_string();
+            if now != want { wrong.push((i, now)); }
+        }
+        let _ = app.kill();
+        assert!(wrong.is_empty(), "{} of 30 wrong: {:?}", wrong.len(), &wrong[..wrong.len().min(4)]);
+    }
+
     #[test]
     fn keys_parse() {
         assert_eq!(parse_keys("ctrl+s").unwrap(), vec![VK_CONTROL, VIRTUAL_KEY('S' as u16)]);

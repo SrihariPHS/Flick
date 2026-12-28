@@ -192,6 +192,17 @@ def agreed(label,view):
         if found and LOSING.search(found[1]) and (boxed or REPLACE.match(label.strip())):return f'{label.strip()}: {found[1][:80]}'
     return None
 
+TAKEN=re.compile(r'(?i)^(?:yes,? |ok,? |confirm,? )?(?:(?:delete|remove|erase|clear)\b|move .{0,60}\b(?:trash|bin)\b)')
+FOREVER=re.compile(r'(?i)\b(?:permanent\w*|immediately|forever|all|everything|empty|account|history|data|members?|users?|access|friends?|contacts?|repositor\w+|project|server|database|backups?|events?|meetings?|subscription|order|booking)\b')
+WARNS=re.compile(r'(?i)permanently|immediately|\bcan(?:[’\']t|not) be undone|\bcan[’\']t undo|\bfor everyone\b')
+def undoable(label,view):
+    """A removal that can be taken back: undo, the Trash, or adding it again. With automatic access these just run.
+    What is gone for good, holds everything, or takes something from other people still asks. Windows has a twin in safety.rs."""
+    label=label.strip()
+    if not TAKEN.match(label) or FOREVER.search(label):return False
+    return not any(WARNS.search(found[1]) for line in view.splitlines()
+                   for found in [re.match(r'^\s*[et]\d+ (?:AX)?(?:StaticText|Text|Heading)\b[^"]*"(.*)"',line)] if found)
+
 CONTROL=re.compile(r'^(e\d+) (\w+)(?:\[[^\]]*\])?[^"]*"([^"]*)"')
 PRESSABLE=('Button','MenuItem','MenuButton','Link')
 PERSON_NAME=re.compile(r'(?i)\b(Mrs|Mr|Ms|Miss|Dr|Sir|Prof)\s+([A-Za-z][A-Za-z’\'-]*(?:\s+[A-Za-z][A-Za-z’\'-]*){1,3})\b')

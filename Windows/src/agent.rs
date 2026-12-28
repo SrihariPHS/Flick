@@ -1283,8 +1283,15 @@ impl<W: Write> Session<W> {
                 }
             }
             // They asked for it to go out, a second reader found it is what they asked for, and access is automatic, as on
-            // the Mac. Deleting, paying and the rest still ask.
+            // the Mac. Paying and the rest still ask.
             if checked && !unasked && !job.request.private && job.request.auto_access && safety::goes_out(&label) && safety::sending(&words) {
+                job.allowed_once.push(step);
+                let background = job.request.background;
+                self.dispatch(rpc, native, args, background);
+                return;
+            }
+            // Automatic access asks only about what can't be taken back.
+            if !unasked && job.request.auto_access && safety::undoable(&label, &job.seen.view) {
                 job.allowed_once.push(step);
                 let background = job.request.background;
                 self.dispatch(rpc, native, args, background);
