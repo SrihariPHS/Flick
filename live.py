@@ -1174,6 +1174,9 @@ class Live:
                     self.halt='They asked to be shown, so do not do it for them. Give the same steps with guide, starting from what is on screen now.';continue
                 if not self.app:
                     self.halt='No app chosen. Use app "Name" first.';continue
+                # Open already: that window comes forward, and what was meant for the new one waits for a look at it.
+                if there:=foreground.already_open(steps[0],self.view,self.asked_for):
+                    self.lines.extendleft(('step',x) for x in reversed(steps[1:]));steps=[there]
                 if any(foreground.closes_page(s,self.view,self.asked_for) for s in steps):
                     self.halt='Nothing pressed. That shuts the whole window. The box is on the page: use a button inside it, such as its own Not now, No thanks, Skip or ×. That only sends it away';continue
                 if conflict:=self.longer_name(steps):

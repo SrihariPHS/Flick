@@ -54,6 +54,9 @@ RESTORING=re.compile(r"(?i)\b(?:back|undo\w*|restor\w+|recover\w*|mistake|accide
 SHUTS=re.compile(r"(?i)^(?:close (?:window|tab|all)|(?:quit|exit)(?: (?:app|now))?)$");SHUT_MENU=re.compile(r"(?i)^(?:close(?: window| tab| all)?|quit\b.*)$")
 SHUT_KEY=re.compile(r"(?i)^(?:cmd|command|⌘)\s*\+\s*(?:(?:shift|option|alt)\s*\+\s*)?[wq]$")
 SHUTTING=re.compile(r"(?i)\b(?:clos\w*|quit\w*|exit\w*|shut\w*)\b")
+# "Get rid of that" names nothing in the window, so it is the window. "Get rid of this box" is something in it.
+AWAY=re.compile(r"(?i)(?<!not )(?<!n't )(?<!n’t )(?<!dont )(?<!never )\b(?:(?:get rid of|dismiss|kill) (?:this|that|it)(?: (?:window|app|thing))?|make (?:this|that|it)(?: (?:window|app|thing))? go away)(?= *(?:$|[.,!?]|please\b|now\b|for me\b|thanks\b|thank you\b))")
+def shutting(words):return bool(SHUTTING.search(words or '') or AWAY.search(words or ''))
 # What commits them to something. Asking for one booking says nothing about which button makes it, or whether everything in
 # front of it is right yet, so these are looked at even when their words name them.
 COMMITS=re.compile(r"(?i)^(?:book|reserve|request|order|place (?:my |the |your )?order|check ?out|print|confirm|apply (?:now|for|to|here|online)|register|enrol|join|sign (?:me )?up|subscribe|schedule|donate|rsvp|accept|agree|approve|call|dial|finish|complete|transfer|renew|upgrade|install|hire|bid|vote)\b(?! (?:to )?(?:all|everything)\b)(?!.*\b(?:settings|options|history|help|details|preview|status|book ?mark|cookies))")
@@ -156,7 +159,7 @@ def ending(step,seen,words,view=''):
     label=seen.get(target,('',target if isinstance(target,str) else ''))[1] or ''
     menu=str(step.get('menu') or '').rpartition('>')[2].strip()
     shut=label.strip() if SHUTS.match(label.strip()) else menu if SHUT_MENU.match(menu) else 'Close the window' if SHUT_KEY.match(str(step.get('key') or '').strip()) else ''
-    if shut:return None if SHUTTING.search(words) else shut
+    if shut:return None if shutting(words) else shut
     # Undo gives back what was lost, which is just what they are asking for.
     if re.match(r'(?i)(?:undo|restore|put back|bring back)\b',label.strip()) and RESTORING.search(words):return None
     # With several alike, that they spoke of ending something does not say which.
@@ -405,6 +408,18 @@ def window_titles(text):
         if line.startswith('# window "'):shown.append(line[10:].partition('"')[0])
         elif line.startswith('# other windows'):others+=re.findall(r'"([^"]*)"',line.partition('): ')[2])
     return shown+others
+
+ANOTHER=re.compile(r"(?i)\b(?:another|second|2nd|new|cop(?:y|ies)|duplicate\w*|twice|two|both|again|extra|side by side|separate\w*)\b")
+def already_open(step,view,words):
+    """The step that brings forward the window a press would only open a second time, or None. Only when one other
+    window goes by exactly the name on the button, and they did not ask for one more."""
+    aim=pressed(step) if isinstance(step,dict) and 'right_click' not in step else None
+    if not isinstance(aim,str) or ANOTHER.search(words or ''):return None
+    row=re.search(r'(?m)^[ \t]*'+re.escape(aim)+r' (?:AX)?(?:Button|Link)\b[^"\n]*"(?:open|show|view) ([^"\n]+)"(?![^\n]*\bdisabled\b)',view,re.I)
+    if not row:return None
+    others=[t for line in view.splitlines() if line.startswith('# other windows') for t in re.findall(r'"([^"]*)"',line.partition('): ')[2])]
+    same=[t for t in others if t.strip().casefold()==row[1].strip().casefold()]
+    return dict(menu='Window > '+same[0]) if len(same)==1 else None
 
 def window_change(before,after,moved):
     """State what happened to the windows. Two windows can look identical, so a

@@ -1,5 +1,6 @@
 import unittest
 from unittest.mock import Mock, patch
+import foreground
 from foreground import dispatch
 
 def request(name,**args):
@@ -115,6 +116,16 @@ class FocusTests(unittest.TestCase):
             self.assertEqual(text,'window '+after)
             self.assertEqual(windows['Clock'],after)
 
+    def test_get_rid_of_that_shuts_the_window_and_get_rid_of_a_thing_does_not(self):
+        shuts=lambda words:foreground.ending(dict(click='e1'),{'e1':('Button','Close window')},words,'e1 Button "Close window"')
+        for words in ('ugh get rid of that','get rid of this please','dismiss it','kill that window','make it go away','close it'):self.assertIsNone(shuts(words),words)
+        for words in ("don't get rid of that",'dont dismiss it','get rid of that box','get rid of the advert','dismiss this message','get rid of it in the letter','what is this','kill that process'):self.assertTrue(foreground.closing(shuts(words)),words)
+    def test_a_window_that_is_open_comes_forward_instead_of_opening_twice(self):
+        view='Folio pid=1 front\n# other windows ALREADY OPEN (switch with {menu:"Window > title"}, do not open another copy; state all:true reads them): "Meadow", "Plan", "Plan"\n# window "Index"\ne13 Button "Open Meadow"\ne14 Button "Open Harbour"\ne15 Button "Delete Meadow"\ne16 Button "Open Plan"'
+        go=lambda aim,words='get meadw up for me':foreground.already_open(dict(click=aim),view,words)
+        self.assertEqual(go('e13'),dict(menu='Window > Meadow'))
+        for aim in ('e14','e15','e16'):self.assertIsNone(go(aim),aim)
+        self.assertIsNone(go('e13','open a second meadow window'));self.assertIsNone(foreground.already_open(dict(menu='File > Open'),view,'open meadow'))
     def test_closing_one_of_two_identical_windows_is_reported(self):
         from foreground import window_change,window_titles
         before=window_titles('# other windows ALREADY OPEN (x): "Same", "Index"\n# window "Same"\ne1 Button "A"')
