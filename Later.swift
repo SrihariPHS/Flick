@@ -56,7 +56,7 @@ final class Later:ObservableObject {
     private var store:UserDefaults {defaults}
     var clock:()->Date={Date()}
     private init(){load()}
-    func load(){if let d=store.data(forKey:"later"),let all=try? JSONDecoder().decode([Item].self,from:d) {items=all.map{var i=$0;if i.monthly && i.monthDay==nil {i.monthDay=Calendar.current.component(.day,from:i.at)};if !i.words.isEmpty && !i.words.contains("{me.") {i.words=""};return i};save()}}
+    func load(){if let d=store.data(forKey:"later"),let all=try? JSONDecoder().decode([Item].self,from:d) {items=all.map{var i=$0;if i.monthly && i.monthDay==nil {i.monthDay=Calendar.current.component(.day,from:i.at)};if !i.words.isEmpty && !i.words.contains("{me.") {i.words=""};if i.inFlight && i.started {i.inFlight=false};return i};save()}}
     private func save(){items.sort{$0.at<$1.at};store.set(try? JSONEncoder().encode(items),forKey:"later")}
 
     func begin(){
