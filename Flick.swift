@@ -783,6 +783,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         Handoff.start{self.begin()}
     }
     func begin(){
+        Later.shared.begin()
         DistributedNotificationCenter.default().addObserver(self,selector:#selector(reportAccess),name:Notification.Name("local.srihari.Flick.checkAccess"),object:nil)
         if CommandLine.arguments.contains("--request-access") {
             let key=kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String

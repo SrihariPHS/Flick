@@ -355,6 +355,7 @@ struct MemorySettings:View {
             Divider().opacity(0.6)
             DetailSettings()
             TaughtSettings()
+            LaterSettings()
             Divider().opacity(0.6)
             if a.book.facts.isEmpty {
                 ContentUnavailableView("No saved memories",systemImage:"bookmark",description:Text("Say “remember that…”, or add one above. Flick also learns lasting preferences from corrections."))

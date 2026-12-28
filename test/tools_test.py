@@ -316,8 +316,8 @@ class Taught(Home):
         r=self.save();self.assertEqual(taught.main(['forget',r['id']])['taught'],[])
     def test_a_damaged_list_is_kept_aside(self):
         Path(taught.path()).write_text('[{"id":');self.assertEqual(taught.everything(),[]);self.save();self.assertTrue(Path(taught.path()+'.damaged').exists())
-    def test_nothing_is_promised_for_later(self):
-        for words in ('remind me at 8 to take my tablets','do that every friday at 5','sort new files daily','back this up weekly'):self.assertIn('Never say it will',taught.later(words),words)
+    def test_later_goes_to_the_clock_or_is_never_promised(self):
+        for words in ('remind me at 8 to take my tablets','do that every friday at 5','sort new files daily','back this up weekly'):self.assertIn('later.add' if 'later.add' in kit.TOOLS else 'Never say it will',taught.later(words),words)
         for words in ('sort my downloads','open Friday’s notes','what is every one of these buttons','put my reminders in order'):self.assertEqual(taught.later(words),'',words)
 
 class Lane(unittest.TestCase):

@@ -1,0 +1,13 @@
+#!/bin/zsh
+# The clock and the little apps. Needs no screen, mouse, microphone or model.
+#   test/later-test.sh
+set -eu
+cd "${0:A:h:h}"
+source test/app.sh
+work=$(mktemp -d)
+offline=1 app_test later test/LaterTest.swift "$work/Later" 2> >(grep -v 'was built for newer' >&2)
+status_=0
+"$work/Later" "$@" || status_=$?
+defaults delete "$FLICK_TEST_SUITE" 2>/dev/null || true
+rm -rf "$work"
+exit $status_

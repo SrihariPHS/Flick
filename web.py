@@ -52,10 +52,10 @@ def checked(found,pages):
         out.append(dict(name=name,price=price if said_by(pages,price) else '',note=line(o.get('note'),140),url=url))
     return out[:5]
 
-def ask(job,rules,shape,words,model=''):
+def ask(job,rules,shape,words,model='',tools='WebSearch,WebFetch',limit=LIMIT):
     """One question to the model that can search. Returns what it said and everything it read."""
-    if not CLAUDE:raise Refused('Web research needs the Claude model here. Use web search yourself instead.')
-    child=subprocess.Popen(['claude','-p','--settings','{"fastMode":false}','--model',model or CLAUDE,'--effort','low','--tools','WebSearch,WebFetch','--allowedTools','WebSearch,WebFetch',
+    if not CLAUDE:raise Refused('This needs the Claude model, which is not the one in use. '+('Use web search yourself instead.' if tools else 'Say so.'))
+    child=subprocess.Popen(['claude','-p','--settings','{"fastMode":false}','--model',model or CLAUDE,'--effort','low','--tools',tools,*(['--allowedTools',tools] if tools else []),
         '--strict-mcp-config','--setting-sources','','--no-session-persistence','--system-prompt',rules,'--json-schema',json.dumps(shape),'--output-format','stream-json','--verbose'],
         stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,cwd=tempfile.gettempdir(),start_new_session=True)
     over=threading.Event();late=[]
@@ -63,7 +63,7 @@ def ask(job,rules,shape,words,model=''):
         try:os.killpg(child.pid,signal.SIGTERM)
         except (OSError,AttributeError):child.terminate()
     def guard():
-        stop=time.monotonic()+LIMIT
+        stop=time.monotonic()+limit
         while not over.wait(.2):
             if job.stopped() or time.monotonic()>stop:late.append(not job.stopped());return end()
     threading.Thread(target=guard,daemon=True).start()
@@ -87,9 +87,9 @@ def ask(job,rules,shape,words,model=''):
         except subprocess.TimeoutExpired:child.kill()
         child.stdout.close()
     job.check()
-    if late:raise Refused('The search took too long, so it was stopped. Nothing was booked.')
+    if late:raise Refused('It took too long, so it was stopped.')
     if not result or result.get('is_error') or not isinstance(result.get('structured_output'),dict):
-        raise Refused('The web search did not work: '+str((result or {}).get('result') or 'no answer')[:200])
+        raise Refused('That did not work: '+str((result or {}).get('result') or 'no answer')[:200])
     return result['structured_output'],'\n'.join(pages)
 
 def request(job,want):

@@ -89,6 +89,11 @@ extension Agent {
             Lookout.shared.start(for:self,.init(app:q("app"),words:q("words"),say:q("say"),next:q("next"),gone:request["gone"] as? Bool ?? false)){no in reply(["ok":no==nil,"said":no ?? ""])}
             return
         }
+        if request["do"] as? String=="later" {reply(privateMode ? ["ok":false,"said":"Private mode is on, so nothing is saved."]:Later.shared.host(request));return}
+        if request["do"] as? String=="made" {
+            Made.shared.open(request["name"] as? String ?? "",request["path"] as? String ?? ""){no in reply(["ok":no==nil,"said":no ?? ""])}
+            return
+        }
         if request["do"] as? String=="details" {
             let names=(request["names"] as? [String] ?? []).prefix(6).map{String($0.prefix(40))}
             if names.isEmpty {PrivateCard.shared.close()} else {PrivateCard.shared.ask(names){reply(["ok":$0,"said":""])}}
