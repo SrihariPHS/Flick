@@ -9,7 +9,7 @@ import kit
 from kit import Refused
 
 # Repairs and what to remember are the Windows app's own. screen.tell needs a lookout it does not have yet.
-MINE=('files','papers','person','taught','coach','watch','web','later','make','weather','switches')
+MINE=('files','papers','person','taught','coach','watch','web','later','make','weather','switches','video')
 NOT_HERE=('screen.tell',)
 out=threading.Lock()
 def send(message):

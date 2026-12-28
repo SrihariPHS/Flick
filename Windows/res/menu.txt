@@ -4,6 +4,7 @@ files.look(folder) what is in a folder: how many of each kind, sizes, dates and 
 files.copies(folder?, kind?) find files that are exact copies of each other
 files.space(folder?) what is taking up room: free space, biggest folders and files, old downloads, the Trash
 files.sort*(folder, by?, groups?) tidy the loose files of one folder into folders. by: kind, year or month. Or groups: {"Folder name": ["file", ...]} for any other arrangement
+files.folder*(name?, inside?) make a new empty folder. name: what to call it. inside: Desktop, Documents, Downloads or a path, Desktop when they said nowhere
 files.move*(paths?, to?) move files to a folder, making it if needed
 files.gather*(paths?, to?) copy files into one folder and leave the originals where they are
 files.rename*(paths?, pattern?, replace?, with_?, folder?, kind?, start?) rename files. pattern may use {name} {n} {date}, and the ending is kept. Or replace: "old" with: "new" in names
@@ -30,4 +31,5 @@ later.remove*(which) take a reminder or planned job off the list. which: words f
 make.app*(what, change?) make a small app of their own and open it: a calculator, timer, quiz, chart, list, game. what: everything they said they want in it. change: the name of one made before, to change that one
 make.open(name) open a small app Flick made for them before, by its name
 web.weather(place?) the weather for the next 7 days at once, without opening anything: now, each day, and rain by the hour for today and tomorrow. place: a town or city, with the state or country if they said it, or "" for where they are
-pc.set*(what, value) change a switch of this computer at once, instead of going through Settings. what: dark mode|volume|sound|brightness. value: on, off, 0 to 100, up or down. sound off is mute
+pc.set*(what, value) change a switch of this computer at once, instead of going through Settings. what: dark mode|volume|sound|brightness. value: on, off, 0 to 100, up or down. sound off is mute. Only for a change they asked for: something that does not work is found with mend.check first
+video.parts(video) the named parts of a YouTube video with their times, from YouTube itself, for going to a moment in it. video: its exact title as the window shows it, or its address

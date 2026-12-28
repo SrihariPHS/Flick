@@ -7,7 +7,7 @@ use serde_json::Value;
 /// Words that mean there is still something to do or find out on a page once it is up.
 fn more_to_do(request: &str) -> bool {
     static ON: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    ON.get_or_init(|| regex::Regex::new(r"(?i)\b(?:book(?:\s+(?:me|us|a|an|the|it|that|this))?\b|buy|order|reserve|purchase|sign (?:up|in)|log ?in|fill|apply|pay|compare|cheap\w*|post|send|reply|tell me|let me know|read (?:me|out)|summari[sz]e|check (?:if|whether)|find out|how (?:much|many|long|far|old)|and then|then)\b").unwrap()).is_match(request)
+    ON.get_or_init(|| regex::Regex::new(r"(?i)\b(?:book(?:\s+(?:me|us|a|an|the|it|that|this))?\b|buy|order|reserve|purchase|sign (?:up|in)|log ?in|fill|apply|pay|play|watch|listen|download|compare|cheap\w*|post|send|reply|tell me|let me know|read (?:me|out)|summari[sz]e|check (?:if|whether)|find out|how (?:much|many|long|far|old)|and then|then)\b").unwrap()).is_match(request)
 }
 
 fn bad_page(text: &str) -> bool {
@@ -31,9 +31,20 @@ pub fn opened(request: &str, path: &str, seen: &str) -> bool {
     !path.starts_with("ms-settings:") && rows >= 1 && !more_to_do(request)
 }
 
+/// A step that only changes how much, or which part, of a page is seen.
+pub fn moves_view(step: &Value) -> bool {
+    static KEYS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let keys = KEYS.get_or_init(|| regex::Regex::new(r"(?i)^(?:(?:ctrl\+(?:shift\+)?(?:\+|=|-|0|plus|minus))|page ?(?:up|down)|pgup|pgdn|home|end)$").unwrap());
+    step.as_object().is_some_and(|o| o.len() == 1 || o.len() == 2 && o.contains_key("scroll"))
+        && (step["scroll"].is_string() && step["dy"].is_number() || step["key"].as_str().is_some_and(|k| keys.is_match(k))
+            || step["menu"].as_str().is_some_and(|m| m.to_lowercase().starts_with("view >") && m.to_lowercase().contains("zoom")))
+}
+
 /// Steps ran in a window. Only what can be read back counts: everything typed or put in a field is on the screen.
 pub fn done_steps(steps: &[Value], said: &str, seen: &str) -> bool {
     if said.contains("NOT DONE YET") { return false; }
+    // The app took the keys. Looking for proof of a scroll or a zoom in the words of a page takes a minute and finds none.
+    if !steps.is_empty() && steps.iter().all(moves_view) { return true; }
     // A line break is shown as ⏎ inside a value, and a typed tab may have moved on to the next field.
     let flat = |t: &str| t.to_lowercase().split(|c: char| c.is_whitespace() || c == '⏎').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
     let shown = flat(seen);
@@ -51,6 +62,7 @@ mod tests {
         let page = format!("# window \"Sydney Opera House - Maps\" (Edge)\n{}", (1..40).map(|i| format!("e{i} Button \"b{i}\"\n")).collect::<String>());
         assert!(may("take me to the opera house", "Here’s the way."));
         assert!(opened("take me to the opera house", "https://maps.example/x", &page));
+        assert!(!opened("play a video about ties", "https://a.example", &page), "results are not the video playing");
         assert!(!opened("find the cheapest flight and book it", "https://a.example", &page));
         assert!(!opened("take me to the opera house", "https://a.example", &page.replace("Sydney Opera House - Maps", "404 Not Found")));
         assert!(!may("what is on at the opera house", "Here.") && !may("open maps", "Which one?"));
@@ -62,6 +74,7 @@ mod tests {
         assert!(done_steps(&steps, "did: typed", "e1 Document \"Text editor\" = \"apples⏎bananas\""));
         assert!(!done_steps(&steps, "did: typed", "e1 Document \"Text editor\" = \"apples\""));
         assert!(!done_steps(&[json!({"click": "e1"})], "did: clicked", "anything"));
+        assert!(done_steps(&[json!({"key": "ctrl++"}), json!({"scroll": "e4", "dy": 600})], "did: pressed", ""));
         assert!(!done_steps(&steps, "NOT DONE YET: 1 of 2", "apples bananas"));
     }
 }

@@ -456,7 +456,10 @@ pub fn type_text(text: &str) -> Result<(), String> {
 /// "ctrl+shift+s", "enter", "alt+f4", "win+d". On Windows cmd means ctrl.
 pub fn parse_keys(combo: &str) -> Result<Vec<VIRTUAL_KEY>, String> {
     let mut out = vec![];
-    for part in combo.to_lowercase().split('+').map(str::trim).filter(|p| !p.is_empty()) {
+    // "ctrl++" zooms in: the last plus is the key, not another join. Split on plus alone it was only Ctrl.
+    let mut combo = combo.trim().to_lowercase();
+    if combo == "+" { combo = "plus".into(); } else if let Some(held) = combo.strip_suffix("++") { combo = format!("{held}+plus"); }
+    for part in combo.split('+').map(str::trim).filter(|p| !p.is_empty()) {
         let vk = match part {
             "ctrl" | "control" | "cmd" | "command" => VK_CONTROL,
             "alt" | "option" | "opt" => VK_MENU,
@@ -2183,6 +2186,12 @@ fn screenshot(app: &str) -> Result<Value, String> {
 mod tests {
     use super::*;
     /// Needs a desktop and a Notepad in front: `--ignored replaces_all`.
+    #[test]
+    fn zooming_in_presses_the_plus_key_and_not_only_control() {
+        assert_eq!(parse_keys("ctrl++").unwrap(), [VK_CONTROL, VK_OEM_PLUS]);
+        assert_eq!(parse_keys("ctrl+shift++").unwrap().len(), 3);
+    }
+
     #[test]
     fn a_web_address_is_never_taken_for_a_program() {
         assert_eq!(address("http://10.0.2.2/?day=2027-01-16", ""), ("", "http://10.0.2.2/?day=2027-01-16"));

@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 
 macro_rules! parts { ($($name:literal),+ $(,)?) => { &[$(($name, include_str!(concat!("../../", $name)))),+] } }
 /// Every file it needs, carried inside Flick.exe so the two can never be of different versions.
-pub const PARTS: &[(&str, &str)] = parts!["winkit.py", "winhands.py", "kit.py", "files.py", "papers.py", "person.py", "taught.py", "coach.py", "watch.py", "journal.py", "hands.py", "desk.py", "web.py", "later.py", "make.py", "weather.py", "switches.py", "winswitches.py"];
+pub const PARTS: &[(&str, &str)] = parts!["winkit.py", "winhands.py", "kit.py", "files.py", "papers.py", "person.py", "taught.py", "coach.py", "watch.py", "journal.py", "hands.py", "desk.py", "web.py", "later.py", "make.py", "weather.py", "video.py", "switches.py", "winswitches.py"];
 /// What the model is told it can use. `python3 winkit.py menu` writes it, and a test keeps it true.
 pub const MENU: &str = include_str!("../res/menu.txt");
 /// Started this way, Python looks nowhere but in these folders for what it runs.

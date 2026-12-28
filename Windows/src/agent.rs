@@ -1790,6 +1790,13 @@ impl<W: Write> Session<W> {
             (self.emit)(Event::Done { outcome: "answer".into(), reply: turn.reply, goal: turn.goal });
             return;
         }
+        // They asked something, a page was opened for it and read, and nothing on it was pressed: there is no change to prove.
+        if turn.result == "done" && job.fresh_read && job.pressed.is_empty() && job.missed.is_empty() && job.allowed_once.is_empty() && !job.recovery.inspecting
+            && !turn.reply.trim().is_empty() && prompts::wants_answer(&job.request.text) && !prompts::makes_something(&job.request.text) {
+            self.job = None;
+            (self.emit)(Event::Done { outcome: "answer".into(), reply: turn.reply, goal: turn.goal });
+            return;
+        }
         let settled = outcome::settle(&turn, job.mutated, job.used_tools, &job.request.before, &job.observations);
         if job.recovery.inspecting && !job.fresh_read {
             self.job=None;
