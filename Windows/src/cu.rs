@@ -176,32 +176,84 @@ impl Client {
             Ok(mapped) => mapped,
             Err(why) => return fail(why),
         };
-        if native == "act" {
-            let steps = mapped["steps"].as_array().cloned().unwrap_or_default();
-            if let Err(why) = self.was_read(&app, &steps) {
-                return fail(why);
-            }
-        }
         let before = if native == "act" {
             self.states.get(&key(&app)).cloned()
         } else {
             None
         };
-        let result = match self
-            .process
-            .as_mut()
-            .expect("started above")
-            .call("tools/call", json!({"name": native, "arguments": mapped}))
-        {
-            Ok(result) => result,
-            Err(why) => {
-                return fail(format!(
+        let (result, text) = if native == "act" {
+            // Controls opened by an earlier step are not present in the first
+            // state. Run one step at a time so cu reads that new screen before
+            // the next step is checked or pressed.
+            let steps = mapped["steps"].as_array().cloned().unwrap_or_default();
+            let mut replies = Vec::new();
+            let mut final_result = json!({"isError": false});
+            for step in steps {
+                if let Err(why) = self.was_read(&app, std::slice::from_ref(&step)) {
+                    return fail(why);
+                }
+                let one = json!({"app": app, "steps": [step]});
+                let reply = match self.process.as_mut().expect("started above").call(
+                    "tools/call",
+                    json!({"name": "act", "arguments": one}),
+                ) {
+                    Ok(reply) => reply,
+                    Err(why) => {
+                        return fail(format!(
+                            "{why} Background work was refused. Flick did not fall back to its own engine."
+                        ))
+                    }
+                };
+                let reply_text = content_text(&reply);
+                if !reply_text.is_empty() {
+                    replies.push(reply_text);
+                }
+                if reply["isError"] == true {
+                    final_result = reply;
+                    break;
+                }
+                // This read is part of the step boundary. It both proves the
+                // step's current screen and makes newly revealed controls
+                // eligible for the next step.
+                let state = match self.process.as_mut().expect("started above").call(
+                    "tools/call",
+                    json!({"name": "state", "arguments": {"app": app}}),
+                ) {
+                    Ok(state) if state["isError"] != true => content_text(&state),
+                    Ok(state) => {
+                        final_result = state;
+                        break;
+                    }
+                    Err(why) => {
+                        return fail(format!(
+                            "cu.exe acted, but its read-back failed: {why}. Nothing is reported as successful."
+                        ))
+                    }
+                };
+                if state.trim().is_empty() {
+                    return fail("cu.exe acted, but returned no read-back. Nothing is reported as successful.".into());
+                }
+                self.remember(&app, &state);
+            }
+            (final_result, replies.join("\n"))
+        } else {
+            let result = match self
+                .process
+                .as_mut()
+                .expect("started above")
+                .call("tools/call", json!({"name": native, "arguments": mapped}))
+            {
+                Ok(result) => result,
+                Err(why) => {
+                    return fail(format!(
                     "{why} Background work was refused. Flick did not fall back to its own engine."
                 ))
-            }
+                }
+            };
+            let text = content_text(&result);
+            (result, text)
         };
         let ok = result["isError"] != true;
-        let mut text = content_text(&result);
         if !ok {
             return fail(if text.is_empty() {
                 format!("cu.exe reported that {native} failed.")
@@ -218,8 +270,8 @@ impl Client {
             return success_with_view(text.clone(), normalize_roles(&text));
         }
         if native == "act" {
-            // cu's action reply is useful evidence, but the action is not a
-            // success for Flick until a fresh cu read comes back.
+            // Each step already had a fresh cu read. Keep a final read-back in
+            // the response as the proof Flick uses for completion.
             let state_args = json!({"app": app});
             let state = match self.process.as_mut().expect("started above").call(
                 "tools/call",
@@ -274,10 +326,11 @@ impl Client {
                     continue;
                 }
                 if step.get("type").is_some() {
-                    if view
-                        .lines()
-                        .any(|line| line.contains(" Edit ") || line.contains(" Document "))
-                    {
+                    if view.lines().any(|line| {
+                        line.contains(" Edit ")
+                            || line.contains(" Document ")
+                            || line.contains(" TextArea ")
+                    }) {
                         continue;
                     }
                 }
@@ -380,6 +433,7 @@ fn content_text(result: &Value) -> String {
 
 fn normalize_roles(text: &str) -> String {
     text.replace("TextField", "Edit")
+        .replace("TextArea", "Document")
         .replace("PopUpButton", "ComboBox")
 }
 
@@ -451,9 +505,31 @@ mod tests {
     #[test]
     fn role_names_are_kept_in_cu_text_for_flick_safety() {
         assert_eq!(
-            normalize_roles("e1 TextField \"Name\"\ne2 PopUpButton \"Country\""),
-            "e1 Edit \"Name\"\ne2 ComboBox \"Country\""
+            normalize_roles(
+                "e1 TextField \"Name\"\ne2 TextArea \"Body\"\ne3 PopUpButton \"Country\""
+            ),
+            "e1 Edit \"Name\"\ne2 Document \"Body\"\ne3 ComboBox \"Country\""
         );
+    }
+
+    #[test]
+    fn background_hidden_follow_up_controls_are_checked_after_each_read() {
+        let mut client = Client::default();
+        client
+            .states
+            .insert("notepad".into(), "e1 Document \"Text editor\"".into());
+        assert!(client
+            .was_read("Notepad", &[json!({"set": "Text editor", "value": "x"})])
+            .is_ok());
+        assert!(client
+            .was_read("Notepad", &[json!({"click": "Save as"})])
+            .is_err());
+        client
+            .states
+            .insert("notepad".into(), "e1 MenuItem \"Save as\"".into());
+        assert!(client
+            .was_read("Notepad", &[json!({"click": "Save as"})])
+            .is_ok());
     }
 
     #[test]
