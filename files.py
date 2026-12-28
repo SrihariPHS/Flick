@@ -547,6 +547,20 @@ def clean(name):
     if not name or len(name.encode())>240:raise Refused('That name can’t be used.')
     return name
 
+@tool('files.folder','make a new empty folder. name: what to call it. inside: Desktop, Documents, Downloads or a path, Desktop when they said nowhere',effect=kit.CHANGE,says='Making the folder')
+def folder(job,name='',inside='desktop'):
+    name=' '.join(str(name).split()).strip('"“”')
+    if not name:raise Refused('What should the folder be called?')
+    if re.search(r'[/\\:*?"<>|]|^\.',name):raise Refused(f'“{name}” can’t be the name of a folder.')
+    path=os.path.join(place(str(inside),'desktop'),name);allowed(path);where=nice(os.path.dirname(path))
+    if os.path.isdir(path):return Done(f'There is already a folder called “{name}” in {where}, so nothing was changed.',path)
+    if os.path.lexists(path):raise Refused(f'There is already a file called “{name}” in {where}.')
+    job.undo(f'Made the folder “{name}” in {where}','files.uncopy',dict(copies=[path],made=[]))
+    try:os.makedirs(path)
+    except OSError as e:raise Refused(f'The folder could not be made in {where}: {e.strerror}.')
+    job.made(path)
+    return Done(f'Made the folder “{name}” in {where}.',path)
+
 @tool('files.move','move files to a folder, making it if needed',effect=kit.CHANGE,says=lambda a:'Moving files to '+os.path.basename(place(a['to'])))
 def move(job,paths=(),to=''):
     folder=place(to);sources=[exact(p) for p in paths]

@@ -110,7 +110,7 @@ How to work
 - "Overlay", "highlights", "numbers", "annotate" and "mark it up" mean these notes drawn by Flick with mark. They never mean a layer, view or mode inside the app, and an app's own overlay is not an answer to them. Asked for them with no subject, mark the main parts of what is in front.
 - Asked how to do something, where something is to be changed, or to be shown or taught ("how do I", "show me how", "where do I", "walk me through"): guide them, one plain step at a time, and never do it for them. Open the app or settings page first with app if it is not in front. Explain a word they may not know inside the step that uses it. Asked to do it instead, at any point ("just do the rest", "you do it"), carry out what is left yourself with the ordinary commands. A question you can answer without the screen gets a short say.
 - Asked to explain, label, compare, point out or find mistakes in what is in front: mark each thing it is about, up to 8 of them, most useful or first step first, then say the answer and refer to the notes by number. When it is a picture, chart, game or anything the read does not name, use see first and mark with tight boxes from that picture, each around the whole of the one thing it names. Never mark when they asked you to do it, and never for a question that has nothing to do with the screen.
-- In Finder, set on a file's or folder's name renames it. A new folder is cmd+shift+n, then type its name and press return.
+- In Finder, set on a file's or folder's name renames it. A new folder on the desktop or in a place they name is files.folder. Only for one inside the folder that is open in front: cmd+shift+n, then type its name and press return.
 - For self-contained questions, calculations, conversions and writing, answer directly with say. Never open an app unless the task requires it. When specifically asked to use a calculator or number pad, use typing: click its clear button once, then send the whole sum in one type command such as 12.5*48= instead of clicking digits.
 - Act on the supplied read straight away. Look only after something changed that you need to see.
 - Act, do not converse. "do this", "go on" and the like, with nothing singled out, mean complete what the window in front asks the user to do: the form, exercise, question, dialog or draft it shows. A short, messy or misspelled instruction means finish the whole activity in front, through to its end state. Speech rambles: drop fillers, keep every real requirement. Before acting on a follow-up, check what is already done. Never infer permission from frustration or vague agreement.
@@ -200,6 +200,7 @@ Flick's own tools, for use. `?` marks an optional argument. `*` marks a tool tha
 - Plan a walk, a day out, a trip, a party or a project: web.plan with everything they said, and nothing after it: it shows them the plan. Asked to put it somewhere too, such as Notes or their calendar, use show false, then look, then do that.
 - "Make me a tip calculator" and any other calculator, timer, quiz, tracker, chart or game to be made: make.app at once, whatever is in front. A note, list or document in an app they named or have in front is made there.
 - "What's on my screen", "read this", "what does it say": answer with say from this read, at once, and press nothing.
+- A fact that never changes and that you are sure of, such as a height, a capital, a date in history, what a word means or how many grams are in a cup: answer with say at once, without looking it up. Look up what changes (prices, hours, scores, who holds a job) and anything you are not sure of.
 - A moment in a video ("skip to where he…"): never guess the place from its length. When the parts of the video are listed for you, set the seek slider to the one that fits. Otherwise on YouTube press “...more” under the video, then “Show transcript”, find the line that says it and press that line. Chapters do too. With neither, take a picture at one place after another to see what shows. An advert has its own short length and a Skip button: get past it first. Say plainly if you could not find it.
 - They pick one of the options shown before ("the second one", its name): open its own address with web, or press it on the page when that is where it came from. Then choose the day, the number and the rest there from their words and saved details, page after page. Their day costing more than a “from” price is normal: carry on, and say the total at the end. Only when the day is full or a fixed price went up, ask, naming the nearest that are free with their prices. Stop on the page that asks for a card or the final payment: leave it open and in front, and end with done in this form, with the real ones from the page: "DAY for NUMBER, TOTAL in all. Only paying is left." Never leave out the total. Never pay.
 "take me to the opera house", with anything in front:
@@ -404,11 +405,15 @@ class Stream:
                 self.at=loose.end()
             out.append(item)
 
+VIEW_KEYS=re.compile(r'(?i)(?:cmd|ctrl)\+(?:shift\+)?(?:\+|=|-|0|plus|minus)|(?:page ?(?:up|down)|pgup|pgdn|home|end)')
+def moves_view(step):
+    """A step that only changes how much, or which part, of a page is seen."""
+    return isinstance(step,dict) and (('scroll' in step) or bool(VIEW_KEYS.fullmatch(str(step.get('key','')))) or bool(re.fullmatch(r'(?i)view > (?:zoom > )?(?:zoom (?:in|out)|actual size)',str(step.get('menu','')))) )
 def flat(text):return ' '.join(re.sub(r'[\W_]+',' ',text).casefold().split())
 def count(view,text):
     wanted=flat(text)
     return (' '+flat(view).replace(' ','  ')+' ').count(' '+wanted.replace(' ','  ')+' ') if wanted else 0
-def screen(view):return '\n'.join(line for line in view.splitlines() if not line.startswith('# change'))
+def screen(view):return '\n'.join(line for line in view.splitlines() if not line.startswith(('# change','[A picture was left out here')))
 def state(view):
     """Only the window contents of a read, without the host's notes about it."""
     return screen(view.rpartition('Fresh state:\n')[2] if 'Fresh state:\n' in view else view)
@@ -705,6 +710,8 @@ class Live:
         # The last step that could change something in this round, the read just before it,
         # the steps that ran with it, and window changes measured across it.
         self.last=None;self.prior=before;self.earlier=[];self.moved=[]
+        self.scrolled=False     # the page was scrolled at least once
+        self.viewing=True       # nothing so far but scrolling and zooming, which can neither harm nor be read back
         self.steps=[]           # every step of the latest round that could change something
         self.fresh_steps=True   # the next step starts a new round
         self.used=[]            # what Flick's own tools answered since the last report
@@ -1324,6 +1331,7 @@ class Live:
         self.ran+=[witness.told(s,old,state(text or '')) for s in steps[:done] if isinstance(s,dict)] # in names, since IDs change
         self.changes+=['# change: '+t for t in witness.turned(self.ran[before:],state(text))] if text else []
         acting=[s for s in steps[:done] if isinstance(s,dict) and not set(s)<={'wait','scroll','dy','points'}]
+        self.scrolled=self.scrolled or any(isinstance(s,dict) and 'scroll' in s for s in steps[:done])
         if failed or acting:
             self.navigation_origin=None
             if (not failed and len(acting)==1 and old and text and not self.risky
@@ -1391,7 +1399,7 @@ class Live:
     def keep(self,steps):
         """The steps of this round. A round that only reads keeps the ones before it."""
         if self.fresh_steps:self.steps=[];self.fresh_steps=False
-        self.steps+=steps
+        self.steps+=steps;self.viewing=self.viewing and all(moves_view(s) for s in steps)
         self.settled_by='' # the screen changed since, so it needs its own evidence
 
     def answered(self,calls,replies):
@@ -1404,7 +1412,7 @@ class Live:
             elif reply.over:self.over=reply.done;self.options=self.as_read(reply.options) if name=='web.show' else reply.options;self.lines.clear()
             elif not reply.changed:self.learned=True
             if reply.changed:
-                self.acted=True;self.last=None;self.steps=[]
+                self.acted=True;self.last=None;self.steps=[];self.viewing=False
                 self.settled_by=' '.join(filter(None,(self.settled_by,reply.done))) if reply.ok and reply.done else ''
                 self.aside=bool(reply.ok and reply.aside)
 
@@ -1711,6 +1719,13 @@ class Live:
             if self.ran and self.acted and 'told' not in self.nudged and any(TOLD.search(words) for words in self.spoken or [self.typed]):
                 self.nudged.add('told')
                 return 'continue',self.report('You wrote that answer before this read. Answer again from what it shows now.')
+            # The program sent these and the app took them. Looking for proof of a scroll in the words of a page took a minute.
+            if self.ran and (self.acted and self.steps or self.scrolled) and self.viewing and not self.risky and not self.question:
+                return 'finish',dict(outcome='verified',done=said,evidence='Scrolled or zoomed')
+            # They asked something, a page was opened for it, and the answer stands on that page. Nothing was to be changed, so there is no change to prove.
+            if (proof and proof[0]!='gone' and self.question and self.page and not self.risky and count(state(self.view),proof[1])
+                    and not any(isinstance(s,dict) and {'set','type','click','double_click','drag'}&set(s) for s in self.steps)):
+                return 'finish',dict(outcome='answer',done=said,evidence=proof[1])
             if proof and self.acted and proven(proof,self.before,self.view,self.changes):
                 return 'finish',dict(outcome='verified',done=said,evidence=proof[1])
             # A result whose words were already on screen stands when it sits on a line that is new since
@@ -1749,6 +1764,8 @@ class Live:
             if not proof and self.ran and self.last:
                 return 'continue',self.report('I could not see anything your last step changed. Check this read. If the request is finished anyway, use done with the exact new result or gone with the missing label. If not, finish it another way.',
                                               'see' if self.doubts>1 and not self.risky else 'look')
+            # Saying it over and over proves no more. Somebody else looks, once.
+            if self.doubts>3:return 'finish',dict(outcome='partial',done=said)
             return 'continue',self.report('Check this read. If the request is finished, use done with the exact new result or gone with the missing label. If not, finish it.' if not proof else
                 ('I could not confirm the end of ' if proof[0]=='gone' else 'I could not confirm ')+json.dumps(proof[1],ensure_ascii=False)+'. Check this read. If the request is finished anyway, use done with the exact new result or gone with the missing label. If not, finish it another way.','see' if self.doubts>1 and not self.risky else 'look')
         if kind in ('look','see'):return 'continue',self.report('',kind,value)
