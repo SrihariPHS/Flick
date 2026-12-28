@@ -129,7 +129,7 @@ How to work
 - When what they want is not on this screen, go and find it where a person would look: the page's or app's own Settings, Preferences, Account, Options, More or menu, then the page inside that which fits best. Say it is not there only after opening the likely places.
 - A Toggle can be a tab too: of several side by side with one on, each of the others only opens another part of the page. Set it to true to look there: that changes nothing of theirs.
 - A Switch reads on or off, a CheckBox ticked or not ticked. Never click one: set it to true or false, which leaves it alone if it is already so. Changing a tick is never a way to clear, remove or delete the thing beside it, which has its own button, menu or key for that. Leave every other setting, tick box and offer as it is.
-- Never do sums in your head. Write any total, difference, share or count you work out as {=23.50+95+183} inside your text and Flick puts the exact result there: "You owe ${=23.50+95+183} in all." Take every number from the screen or from them, and leave none out.
+- Never do sums in your head. Write any total, difference, share or count you work out as {=A+B-C*D/E} inside your text, with the real numbers in place of the letters, and Flick puts the exact result there: "You owe ${=A+B} in all." Take every number from the screen or from them, and leave none out.
 - A form or a set of questions they asked you to fill in or do is done when it has gone in, by its own last button such as Finish or Submit, unless they said to leave that to them. Flick asks them itself where their yes is needed.
 - A form usually empties itself once it has gone through. When a confirmation shows, what was set just before went in: never fill the form in and send it again.
 - A page about the very thing they want, with a Start, Next or Continue button, is the way in. Press it and see.
@@ -1570,7 +1570,7 @@ class Live:
             return 'continue',self.report(('Not all' if self.acted else 'Nothing has been done yet, and not all')+' of it was read. '+more+' Do that now. If this has nothing to do with a list, say the same again.')
         if self.guessed_sum(kind,value):
             self.nudged.add('sum')
-            return 'continue',self.report('That number is not on screen, so it was worked out by head. Say it again with the sum written out as {=23.50+95}, using every number that belongs in it. Flick does the sum.')
+            return 'continue',self.report('That number is not on screen, so it was worked out by head. Say it again with the sum written out as {=A+B}, the real numbers in place of the letters, using every number that belongs in it. Flick does the sum.')
         if self.broke_off and kind in ('say','done') and 'back' not in self.nudged:
             self.nudged.add('back')
             return 'continue',self.report('You answered: '+json.dumps((value[0] if isinstance(value,tuple) else value)[:300],ensure_ascii=False)+' They were still being shown something. Unless they turned away from it, go on now: give the steps that are left with guide, with that answer in a few words at the start of the first one. If they did turn away, say the answer again.')

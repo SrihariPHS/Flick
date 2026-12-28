@@ -1,5 +1,6 @@
 """Exact answers to self-contained arithmetic. Anything else stays with the assistant."""
 from fractions import Fraction
+from decimal import Decimal
 import re
 
 NUMBER = r'[0-9]{1,12}(?:\.[0-9]{1,8})?'
@@ -72,6 +73,11 @@ def answer(words):
         result=Fraction(percent[3])*(rate if percent[2]=='of' else 1-rate)
     else:
         text=re.sub(r'^(?:a )?half of ', '0.5*', text)
+        # "15% of 240 plus 12": the percentage is one number of the sum.
+        def part(m):
+            share=Fraction(m[1])/100;value=Fraction(m[3])*(share if m[2]=='of' else 1-share)
+            return format(Decimal(value.numerator)/Decimal(value.denominator),'f')
+        text=re.sub(f'({NUMBER}) *(?:%|percent|per cent) (of|off) ({NUMBER})(?![0-9.])',part,text)
         for word,op in OPERATORS.items():
             text=text.replace(word,op)
         # Parse a flat expression, accumulating products before sums. No code execution.

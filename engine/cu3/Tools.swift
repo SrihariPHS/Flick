@@ -251,10 +251,12 @@ func launch(_ name: String, _ document: String?) throws -> NSRunningApplication 
         if answer == .cannotComplete || !orMain((windows as? [AXUIElement]) ?? [], appElement(running.processIdentifier)).isEmpty || running.activationPolicy != .regular { return running }
     }
     guard let url = running?.bundleURL ?? findApp(name) else { throw CUError("no installed app matching \"\(name)\" (see apps for running ones)") }
-    frontGuard.keepBehind(url, 20, start: true)
-    defer { frontGuard.keepBehind(url, 4, start: false) }
+    // Flick: when the user is watching, it is meant to come to the front, and nothing may hold it back.
+    let front = Session.current.host?.front == true
+    if front { if let running { frontGuard.allow(running.processIdentifier) } } else { frontGuard.keepBehind(url, 20, start: true) }
+    defer { if !front { frontGuard.keepBehind(url, 4, start: false) } }
     let config = NSWorkspace.OpenConfiguration()
-    config.activates = false
+    config.activates = front
     let done = DispatchSemaphore(value: 0)
     var app: NSRunningApplication?, failure: Error?
     let finish = { (a: NSRunningApplication?, e: Error?) in app = a; failure = e; done.signal() }
