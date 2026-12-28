@@ -260,7 +260,7 @@ $flick = Start-Flick ($fake + @{ FLICK_THEME = 'dark'; FLICK_FAKE_SIGNED_OUT = '
 Check (Stage '^SignIn' 10) 'keyboard: asked to sign in'
 [In]::Setup(0x0D)
 Check (Stage '^Ready' 15) 'keyboard: Return signs in, and it goes on to the end'
-[In]::Setup(0x09); [In]::Setup(0x09)
+[In]::Setup(0x09); [In]::Setup(0x09); [In]::Setup(0x09)   # past close and the practice button, to the example
 Shot '13-keyboard-dark'
 Mark
 [In]::Setup(0x0D)

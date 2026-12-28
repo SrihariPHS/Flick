@@ -3307,12 +3307,15 @@ impl App {
             (2, "Text file…".to_string(), false, true),
             (3, if app.is_empty() { "Include current app".to_string() } else { format!("Include {app}") }, false, !app.is_empty() && !self.st.private),
             (0, "-".to_string(), false, true),
-            (4, "Run in the background".to_string(), self.st.background_next, !self.st.working()),
+            // While it works, this moves the job under way behind.
+            if self.st.working() { (7, "Work in the background".to_string(), self.st.background, self.st.busy && !self.st.background) }
+            else { (4, "Run in the background".to_string(), self.st.background_next, true) },
         ];
         if self.st.working() { items.insert(1, (6, "Pause".into(), false, true)); }
         match self.popup(self.host, &items) {
             5 => self.add_menu(),
-            6 => self.pause_work(),
+            6 => return self.pause_work(),
+            7 => return self.act(Act::MoveBehind),
             1 => self.add_clipboard(),
             2 => {
                 if let Some(path) = pick_file(self.host) {

@@ -244,7 +244,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
     // A quiet progress cue keeps the short setup easy to place in memory.
     for i in 0..3 {
         let c = if (ready && i == 2) || (!ready && i == 0) { th.blue } else { ink.alpha(0.18) };
-        p.fill_circle(ox + 236.0 * s + i as f32 * 14.0 * s, oy + 180.0 * s, 3.0 * s, c);
+        p.fill_circle(ox + 236.0 * s + i as f32 * 14.0 * s, oy + 201.0 * s, 3.0 * s, c);
     }
 
     // Each stage comes up into its place.
@@ -295,8 +295,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         }
     }
     if ready {
-        center("Open it again with", 438.0, 18.0, 12.5, med, muted);
-        center(l.shortcut, 458.0, 20.0, 13.0, bold, th.blue);
+        center(l.shortcut, 448.0, 20.0, 13.0, med, muted);
         center("Press × to close Flick", 492.0, 20.0, 12.5, med, muted);
     } else if matches!(l.stage, Stage::Microphone(_)) {
         let area = r(150.0, 446.0, 200.0, 32.0);
