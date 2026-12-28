@@ -343,11 +343,11 @@ fn map_args(native: &str, args: &Value) -> Result<Value, String> {
 
 fn map_step(step: &Value) -> Result<Value, String> {
     let mut out = step.clone();
-    if let Some(value) = out["select"].take().filter(|v| v.is_string()) {
-        out["click"] = value;
+    if out["select"].is_string() {
+        out["click"] = out["select"].take();
     }
-    if let Some(value) = out["expand"].take().filter(|v| v.is_string()) {
-        out["click"] = value;
+    if out["expand"].is_string() {
+        out["click"] = out["expand"].take();
     }
     // cu.exe uses the same named scroll target and takes its distance in
     // notches, with negative values meaning down.
@@ -394,19 +394,20 @@ fn success_with_view(text: String, view: String) -> Value {
 }
 
 fn action_readback(action: String, state: Result<String, String>) -> Value {
-    let state =
-        match state {
-            Ok(state) if !state.trim().is_empty() => state,
-            Ok(_) => {
-                return fail(
-                    "cu.exe acted, but returned no read-back. Nothing is reported as successful."
-                        .into(),
-                )
-            }
-            Err(why) => return fail(format!(
+    let state = match state {
+        Ok(state) if !state.trim().is_empty() => state,
+        Ok(_) => {
+            return fail(
+                "cu.exe acted, but returned no read-back. Nothing is reported as successful."
+                    .into(),
+            )
+        }
+        Err(why) => {
+            return fail(format!(
                 "cu.exe acted, but its read-back failed: {why}. Nothing is reported as successful."
-            )),
-        };
+            ))
+        }
+    };
     success_with_view(
         format!("{action}\nRead back by cu.exe:\n{state}"),
         normalize_roles(&state),
