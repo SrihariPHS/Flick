@@ -708,13 +708,15 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
     var lastPhase=""
     var trackingMenu=false
     var resultID=0
+    /// A sound is for work long enough that you will have looked away. Anything quicker is read as it arrives.
+    static func chimes(after seconds:TimeInterval)->Bool {seconds>=20}
     /// A result stays until you dismiss it or ask for something else.
     func finished(_ f:Agent){
         guard f===a else {
             // One that is waiting says so in its place in the row. It opens by itself only if you aren't using the one that is.
             f.folded=false;presentActivity()
             if !a.underway && a.draft.isEmpty && a.reply.isEmpty && !pill.isKeyWindow {turn(to:f)}
-            NSSound(named:f.failed ? "Tink":"Pop")?.play()
+            if Self.chimes(after:Date().timeIntervalSince(f.started)) {NSSound(named:f.failed ? "Tink":"Pop")?.play()}
             return
         }
         resultID+=1
@@ -722,7 +724,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         lastPhase="";a.folded=false;a.tick=a.saysNothing
         presentActivity()
         if pill.isKeyWindow {a.unread=false}
-        if !a.tick && !a.conversation && !a.failed && ["answer","reply","reported","verified"].contains(a.outcome) {NSSound(named:"Pop")?.play()}
+        if !a.tick && !a.conversation && !a.failed && ["answer","reply","reported","verified"].contains(a.outcome),Self.chimes(after:Date().timeIntervalSince(a.started)) {NSSound(named:"Pop")?.play()}
         if a.tick {quietFold(id)}
         // On a call the menu bar goes back to “Listening”. The reply itself stays in the pill.
         DispatchQueue.main.asyncAfter(deadline:.now()+8){

@@ -27,6 +27,7 @@ import AppKit
         check(["huu","lol nice","you are awesome"].allSatisfy{Quick.hello($0,typed:true) != nil && Quick.hello($0)==nil},"noise and praise only when typed")
         check(["nice restaurant near me","great wall of china","ok"].allSatisfy{Quick.hello($0,typed:true)==nil},"and never a real request")
         let yo=Agent();check(yo.runQuick("yo") && yo.answer=="Hey! What do you need?" && yo.outcome=="answer" && !yo.busy,"yo needs no model")
+        check(!Controller.chimes(after:0.1) && !Controller.chimes(after:12) && Controller.chimes(after:45),"only a long job ends with a sound")
         let call=Agent();call.conversation=true;call.outcome="verified";call.question="open Safari";call.answer="Opened Safari.";call.presentCallResult()
         check(call.replyText.isEmpty,"a confirmed action stays quiet on a call")
         let ask=Agent();ask.outcome="ask";ask.question="choose one";ask.answer="Which one?";ask.options=Options(["items":[["name":"One","url":"https://one.example"]]])
