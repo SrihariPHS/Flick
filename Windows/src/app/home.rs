@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::gfx::{rect, Align};
-use crate::theme::{display_font, text_font, Rgba};
+use crate::theme::{text_font, Rgba};
 use crate::ui::Hit;
 use windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
 use windows::Win32::Graphics::Dwm::*;
@@ -211,7 +211,11 @@ impl App {
             if fresh {
                 let s = self.home.win.scale();
                 let wa = self.work_area();
-                let (w, hh) = (((880.0 * s) as i32).min(wa.right - wa.left - 40), ((660.0 * s) as i32).min(wa.bottom - wa.top - 40));
+                // Opening Flick from the taskbar should feel like the Mac pill
+                // becoming an app window, rather than a second full-screen
+                // welcome page. Keep the normal app frame and taskbar entry,
+                // but give the compact composer the room it actually needs.
+                let (w, hh) = (((620.0 * s) as i32).min(wa.right - wa.left - 40), ((300.0 * s) as i32).min(wa.bottom - wa.top - 40));
                 let _ = SetWindowPos(h, None, (wa.left + wa.right - w) / 2, (wa.top + wa.bottom - hh) / 2, w, hh, SWP_NOZORDER | SWP_NOACTIVATE);
             }
             if reopening {
@@ -383,7 +387,14 @@ impl App {
         let title_y = top + tall - rest;
         let mid = title_y + title * 1.4 * s + 22.0 * s;
         let foot = fh - FOOT * s - home.bar;
-        let dock_y = (mid + (foot - mid) * home.drop).round();
+        let dock_y = if empty {
+            // The empty state is the Mac-style pill, centred in the app window.
+            // The shortcuts remain below it so the app is useful on first open
+            // without turning into a large hero screen.
+            ((head + foot - home.bar) * 0.5).round()
+        } else {
+            (mid + (foot - mid) * home.drop).round()
+        };
         let dock = rect(left, dock_y, col, home.bar);
         let gone = 1.0 - (home.drop * 3.0).min(1.0);
 
@@ -504,9 +515,9 @@ impl App {
 
             if gone > 0.0 && home.said.is_empty() || empty {
                 let come = |n: f64| gone * if still { 1.0 } else { ease(opened + 0.16 + 0.06 * n, 0.55) };
-                if !hc { burst.draw(&p, Rgba::hex(0x06183A, 1.0)); }
-                let k = come(0.0);
-                p.text("What do you need done?", display_font(), title, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(left, title_y + (1.0 - k) * 16.0 * s, col, title * 1.4 * s), theme.text.alpha(k), Align::Center);
+                // The Mac version opens directly into its compact pill. Keep
+                // the shortcut chips, but do not introduce a separate hero
+                // canvas or an unrelated illustration here.
                 let mut y = dock.bottom + 18.0 * s;
                 for line in &chips {
                     let wide: f32 = line.iter().map(|c| c.1).sum::<f32>() + (line.len() - 1) as f32 * 8.0 * s;
@@ -549,7 +560,12 @@ impl App {
                 else if over { p.fill_round(r, 0.0, theme.text.alpha(if down { 0.14 } else { 0.08 })); }
                 p.glyph(g, 10.0, r, if red { Rgba::hex(0xFFFFFF, 1.0) } else { theme.text.alpha(if front { 1.0 } else { 0.6 }) });
             }
-            p.text("Flick", text_font(), 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(18.0 * s, 0.0, 120.0 * s, 36.0 * s), theme.text.alpha(if front { 0.9 } else { 0.55 }), Align::Left);
+            p.text("Flick", text_font(), 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(18.0 * s, 0.0, 54.0 * s, 36.0 * s), theme.text.alpha(if front { 0.9 } else { 0.55 }), Align::Left);
+            // A small menu-bar vocabulary makes the Windows window read like
+            // the Mac app while retaining Windows' normal taskbar frame.
+            for (label, offset) in [("File", 82.0), ("Edit", 124.0), ("View", 168.0), ("Window", 214.0), ("Help", 282.0)] {
+                p.text(label, text_font(), 12.0, DWRITE_FONT_WEIGHT_NORMAL, rect(offset * s, 0.0, 58.0 * s, 36.0 * s), theme.text.alpha(if front { 0.72 } else { 0.45 }), Align::Left);
+            }
             let mut x = fw - (3.0 * KEY + 8.0) * s;
             let fresh = !rows.is_empty() && !self.st.busy;
             for (act, g, tip, on) in [(Act::Menu, '\u{E712}', "More", true), (Act::OpenSettings, '\u{E713}', "Settings · Ctrl+,", true), (Act::NewChat, '\u{E70F}', "New chat · Ctrl+N", fresh)] {
