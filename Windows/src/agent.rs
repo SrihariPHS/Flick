@@ -2273,7 +2273,9 @@ mod tests {
         let (inbox, events, _) = start();
         submit(&inbox, &events, "use up the allowance", true);
         let kept = loop {
-            match events.recv_timeout(Duration::from_secs(5)).unwrap() {
+            // Only a guard against hanging. The first request starts Flick's own tools, which takes several seconds on a
+            // busy test PC.
+            match events.recv_timeout(Duration::from_secs(30)).unwrap() {
                 Event::Spent { said, unusable: false, .. } => break said,
                 Event::Failed(m) => panic!("{m}"),
                 _ => {}
