@@ -195,6 +195,13 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
     let th = l.th;
     let w = l.width * s;
     let quiet = if th.high_contrast { th.text } else { th.text.alpha(if th.dark { 0.70 } else { 0.66 }) };
+    // Done as asked: what changed on the screen is the answer, so this is all there is to see.
+    if st.tick && !st.working() && st.access.is_none() {
+        let side = ROW * s;
+        hits.push(Hit { act: Act::Composer, r: rect(ox, oy, side, side), name: "Done".into(), tip: String::new(), enabled: true });
+        p.glyph(glyph("checkmark.circle.fill"), 24.0, rect(ox, oy, side, side), th.signal);
+        return (side, side);
+    }
     let brief = brief(p, st);
     let reads = !st.words().is_empty() && !brief && st.access.is_none();
     let mut y = oy;

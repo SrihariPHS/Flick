@@ -41,6 +41,7 @@ impl App {
 
     /// Somebody opened Flick: the app they were in is remembered, and the pill comes ready to type into.
     pub(super) fn summon(&mut self) {
+        self.st.tick = false;
         self.show_home();
         self.home.opened = now();
         if !self.theme.reduced_motion {

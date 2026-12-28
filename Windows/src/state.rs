@@ -50,6 +50,8 @@ impl Card {
 #[derive(Clone, Debug, Default)]
 pub struct State {
     pub draft: String,
+    /// A job just ended as it should, so the pill is only a tick for a moment.
+    pub tick: bool,
     pub question: String,
     pub answer: String,
     pub reply: String,
@@ -169,6 +171,12 @@ impl State {
     /// What it just did can be taken back.
     pub fn undoes(&self) -> bool {
         !self.undoable.is_empty() && !self.working() && !self.paused && self.access.is_none()
+    }
+    /// Whether this ending needs no words: a job, confirmed. A question, a doubt, a failure, something to take back or
+    /// words half typed keep the card.
+    pub fn says_nothing(&self) -> bool {
+        matches!(self.outcome.as_str(), "verified" | "observed") && !self.call && self.draft.is_empty() && !self.undoes()
+            && !crate::prompts::wants_answer(&self.question) && !self.answer.trim_end().ends_with('?')
     }
     pub fn needs_help(&self) -> bool {
         self.failed || ["blocked", "retry", "error", "partial"].contains(&self.outcome.as_str())
@@ -574,6 +582,17 @@ mod tests {
 
     fn ready() -> State {
         State { ready: true, effort: 1, ..Default::default() }
+    }
+
+    #[test]
+    fn only_a_confirmed_job_ends_without_words() {
+        let ends = |question: &str, outcome: &str, answer: &str| State { question: question.into(), outcome: outcome.into(), answer: answer.into(), ..Default::default() }.says_nothing();
+        assert!(ends("open notepad", "verified", "Opened Notepad."));
+        assert!(!ends("what time is it", "verified", "3 pm"), "a question is answered");
+        assert!(!ends("open notepad and tell me the time", "verified", "3 pm"), "a question inside a job");
+        for outcome in ["partial", "blocked", "ask", "error", "stopped", "answer"] {
+            assert!(!ends("open notepad", outcome, "I couldn’t."), "{outcome}");
+        }
     }
 
     #[test]
