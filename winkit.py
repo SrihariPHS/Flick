@@ -9,7 +9,7 @@ import kit
 from kit import Refused
 
 # Repairs and what to remember are the Windows app's own. screen.tell needs a lookout it does not have yet.
-MINE=('files','papers','person','taught','coach','watch')
+MINE=('files','papers','person','taught','coach','watch','web')
 NOT_HERE=('screen.tell',)
 out=threading.Lock()
 def send(message):
@@ -74,12 +74,15 @@ class Host:
             send(dict(id=ident,reply=dict(ask=dict(question=reply.ask.question,lines=[str(l) for l in reply.ask.lines][:6]))));return
         import person
         if reply.changed:self.tell_kept()
-        send(dict(id=ident,reply=dict(text=person.mask(reply.text),ok=reply.ok,done=person.mask(reply.done),undoable=reply.undoable,undo=reply.undo_id,changed=reply.changed,aside=reply.aside,over=reply.over,detail=reply.detail)))
+        send(dict(id=ident,reply=dict(text=person.mask(reply.text),ok=reply.ok,done=person.mask(reply.done),undoable=reply.undoable,undo=reply.undo_id,changed=reply.changed,aside=reply.aside,over=reply.over,detail=reply.detail,options=reply.options)))
     def handle(self,q,stop):
         do=q.get('do')
         if do=='use':
             name=str(q.get('name') or '')
             if q.get('watching') and kit.TOOLS.get(name) and kit.TOOLS[name].effect!=kit.READ:return self.reply(q,kit.Reply('Observe only is on, so nothing was changed.',ok=False))
+            # The search runs on whichever Claude model they use. With another provider there is none to run it.
+            if name.startswith('web.'):
+                import web;web.CLAUDE=str(q.get('model') or '')
             return self.reply(q,kit.call(name,q.get('args'),self.job(q,stop)))
         if do=='go':
             ask=self.waiting.pop(q.get('of'),None);job=self.job(q,stop)

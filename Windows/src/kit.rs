@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 
 macro_rules! parts { ($($name:literal),+ $(,)?) => { &[$(($name, include_str!(concat!("../../", $name)))),+] } }
 /// Every file it needs, carried inside Flick.exe so the two can never be of different versions.
-pub const PARTS: &[(&str, &str)] = parts!["winkit.py", "winhands.py", "kit.py", "files.py", "papers.py", "person.py", "taught.py", "coach.py", "watch.py", "journal.py", "hands.py", "desk.py"];
+pub const PARTS: &[(&str, &str)] = parts!["winkit.py", "winhands.py", "kit.py", "files.py", "papers.py", "person.py", "taught.py", "coach.py", "watch.py", "journal.py", "hands.py", "desk.py", "web.py"];
 /// What the model is told it can use. `python3 winkit.py menu` writes it, and a test keeps it true.
 pub const MENU: &str = include_str!("../res/menu.txt");
 /// Started this way, Python looks nowhere but in these folders for what it runs.
@@ -337,12 +337,34 @@ fn write(to: &Mutex<Box<dyn Write + Send>>, v: &Value) -> bool { to.lock().is_ok
 /// What a tool came to, in the shape every other tool of Flick's answers in. What starts with `_` is for the session.
 pub fn result(id: u64, r: Value) -> Value {
     if let Some(ask) = r.get("ask").filter(|a| a.is_object()) { return json!({"success": true, "_ask": ask, "_of": id, "contentItems": []}); }
-    json!({"success": r["ok"] == true, "_kit": {"done": r["done"], "undoable": r["undoable"], "changed": r["changed"], "aside": r["aside"], "over": r["over"], "undo": r["undo"], "detail": r["detail"]},
+    json!({"success": r["ok"] == true, "_kit": {"done": r["done"], "undoable": r["undoable"], "changed": r["changed"], "aside": r["aside"], "over": r["over"], "undo": r["undo"], "detail": r["detail"], "options": r["options"]},
         "contentItems": [{"type": "inputText", "text": r["text"].as_str().unwrap_or("done")}]})
+}
+
+/// Things found for them to pick from: what the pill lists, and what a later turn is told so that "the second one" means
+/// something. None when the tool found nothing to pick from.
+pub fn choices(question: &str, options: &Value) -> Option<(String, String)> {
+    let items = options["items"].as_array().filter(|i| !i.is_empty())?;
+    let (mut shown, mut told) = (question.to_string(), String::from("Options shown:"));
+    for (i, item) in items.iter().enumerate() {
+        let of = |key: &str| item[key].as_str().unwrap_or("");
+        let price = match of("price") { "" => "Price on their page", p => p };
+        shown += &format!("\n{}. {} · {price}", i + 1, of("name"));
+        told += &format!("\n{}. {}: {price}. {}", i + 1, of("name"), of("url"));
+    }
+    Some((shown, told))
 }
 
 #[cfg(test)]
 pub mod tests {
+    #[test]
+    fn what_was_found_is_listed_and_remembered_with_its_address() {
+        let found = serde_json::json!({"items": [{"name": "Sunrise flight", "price": "$299 each", "url": "https://a.example/book"}, {"name": "Valley flight", "price": "", "url": "https://b.example"}]});
+        let (shown, told) = super::choices("Which one?", &found).unwrap();
+        assert_eq!(shown, "Which one?\n1. Sunrise flight · $299 each\n2. Valley flight · Price on their page");
+        assert!(told.ends_with("2. Valley flight: Price on their page. https://b.example"));
+        assert!(super::choices("Which one?", &serde_json::json!(null)).is_none());
+    }
     use super::*;
 
     /// A saved phone number, address and birthday, as `person.py` would send them.

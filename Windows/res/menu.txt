@@ -20,3 +20,5 @@ taught.save*(name, steps?, request?) keep how to do something, so they can ask f
 taught.use(name) do something they taught you, by its name
 taught.forget*(name) forget something they taught you
 taught.watch() watch them do something once, to learn it. Only when they offer to show you or ask you to learn by watching
+web.find(want) look for real things to book, buy or visit and show them as cards with prices to pick from. want: what, where, and every wish they gave, such as the day, how many people and the budget
+web.answer(question) answer a question about the world from the web: news, prices, opening times, weather, transport, facts that change

@@ -55,11 +55,15 @@ def checked(found,pages):
 def ask(job,rules,shape,words,model=''):
     """One question to the model that can search. Returns what it said and everything it read."""
     if not CLAUDE:raise Refused('Web research needs the Claude model here. Use web search yourself instead.')
-    child=subprocess.Popen(['claude','-p','--settings','{"fastMode":false}','--model',model or CLAUDE,'--effort','low','--tools','WebSearch,WebFetch','--allowedTools','WebSearch,WebFetch',
+    # Windows installs it where a program's PATH may not look, and needs no window for it.
+    exe=shutil.which('claude') or (os.path.expanduser('~/.local/bin/claude.exe') if os.name=='nt' else 'claude')
+    child=subprocess.Popen([exe,'-p','--settings','{"fastMode":false}','--model',model or CLAUDE,'--effort','low','--tools','WebSearch,WebFetch','--allowedTools','WebSearch,WebFetch',
         '--strict-mcp-config','--setting-sources','','--no-session-persistence','--system-prompt',rules,'--json-schema',json.dumps(shape),'--output-format','stream-json','--verbose'],
-        stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,cwd=tempfile.gettempdir(),start_new_session=True)
+        stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,encoding='utf-8',errors='replace',cwd=tempfile.gettempdir(),start_new_session=True,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     over=threading.Event();late=[]
     def end():
+        # What it started goes with it. Windows has no process groups to signal.
+        if os.name=='nt':return subprocess.run(['taskkill','/T','/F','/PID',str(child.pid)],capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW)
         try:os.killpg(child.pid,signal.SIGTERM)
         except (OSError,AttributeError):child.terminate()
     def guard():
