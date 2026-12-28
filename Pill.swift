@@ -100,7 +100,7 @@ extension Agent {
     /// Shows a finished request again. It changes what is on screen, never what Flick remembers.
     func review(_ entry:Entry){
         guard !underway else{return}
-        question=entry.title;answer=entry.detail;outcome=entry.state=="error" ? "blocked":entry.state;failed=false;folded=false
+        options=nil;question=entry.title;answer=entry.detail;outcome=entry.state=="error" ? "blocked":entry.state;failed=false;folded=false
     }
 }
 
@@ -244,14 +244,17 @@ struct Activity:View {
     private var replyLimit:CGFloat {min(420,max(160,((controller.pill.screen ?? NSScreen.main)?.visibleFrame.height ?? 900)*0.4))}
     private var chips:Bool {Self.chips(a)}
     /// Only these change the pill's shape. Progress isn't one of them.
-    static func shape(_ a:Agent)->[Bool] {[header(a),reply(a),!a.accessMessage.isEmpty,a.typing,chips(a),a.showSteps && a.working,a.mode=="Listen only"]}
+    static func shape(_ a:Agent)->[Bool] {[header(a),reply(a),a.options != nil,!a.accessMessage.isEmpty,a.typing,chips(a),a.showSteps && a.working,a.mode=="Listen only"]}
 
     var body:some View {
         VStack(alignment:.leading,spacing:0){
             if showsHeader {header.transition(.opacity)}
             if !a.accessMessage.isEmpty {approval.transition(.opacity)}
             else if a.mode=="Listen only" && a.conversation {collecting.transition(.opacity)}
-            else if showsReply {answer.transition(.opacity)}
+            else if showsReply {
+                answer.transition(.opacity)
+                if let options=a.options,a.replyText != Agent.hiddenReply || !a.conversation {OptionCards(a:a,options:options).transition(.opacity)}
+            }
             if a.showSteps && a.working {steps.transition(.opacity)}
             if a.typing {
                 if showsHeader {Divider().opacity(0.6).padding(.horizontal,14)}
