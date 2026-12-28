@@ -2133,6 +2133,8 @@ impl App {
     /// Opens the typing row, ready for the keyboard, wherever the pill already is.
     fn begin_typing(&mut self) {
         if self.visiting { return; }
+        // Opened again inside the moment a tick shows, it must not be put away by the tick's own timer.
+        self.st.tick = false;
         // The shortcut never waits.
         self.done_waiting(true);
         if self.nook_attached {

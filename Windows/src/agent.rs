@@ -1467,7 +1467,7 @@ impl<W: Write> Session<W> {
         let closing = job.closing.take().filter(|_| ok && !job.request.background && job.allowed_once.is_empty() && !job.recovery.blocked && job.missed.is_empty());
         let proved = closing.filter(|(_, steps, path)| match native.as_str() {
             "open" => quick::opened(&job.request.text, path, &job.seen.view),
-            "act" => quick::done_steps(steps, &text, &job.seen.view),
+            "act" => quick::done_steps(steps, &text, &job.seen.view) || !text.contains("NOT DONE YET") && (quick::at_till(&job.seen.view) || quick::arrived(steps, &job.seen.labels, &job.seen.view)),
             _ => false,
         });
         (self.emit)(Event::Status("Thinking".into()));
@@ -1788,6 +1788,12 @@ impl<W: Write> Session<W> {
         if job.guided && !job.mutated && turn.result == "done" {
             self.job = None;
             (self.emit)(Event::Done { outcome: "answer".into(), reply: turn.reply, goal: turn.goal });
+            return;
+        }
+        // All that is left is the card, which is theirs: nothing needs a second look.
+        if turn.result == "done" && job.mutated && job.fresh_read && job.missed.is_empty() && job.allowed_once.is_empty() && !job.recovery.inspecting && !turn.reply.trim().is_empty() && quick::at_till(&job.seen.view) {
+            self.job = None;
+            (self.emit)(Event::Done { outcome: "observed".into(), reply: turn.reply, goal: turn.goal });
             return;
         }
         // They asked something, a page was opened for it and read, and nothing on it was pressed: there is no change to prove.

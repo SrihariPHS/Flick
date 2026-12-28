@@ -40,6 +40,23 @@ pub fn moves_view(step: &Value) -> bool {
             || step["menu"].as_str().is_some_and(|m| m.to_lowercase().starts_with("view >") && m.to_lowercase().contains("zoom")))
 }
 
+/// The payment page is the end of a booking: the card is theirs to enter, so there is nothing left to do or to check.
+pub fn at_till(seen: &str) -> bool {
+    static CARD: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    CARD.get_or_init(|| regex::Regex::new(r#"(?im)^\s*e\d+ (?:Edit|ComboBox) "[^"]*\b(?:card number|credit card|debit card)\b"#).unwrap()).is_match(seen)
+}
+
+/// A link was pressed and the window is now called what the link was: it led where it said.
+pub fn arrived(steps: &[Value], labels: &std::collections::HashMap<String, (String, String)>, seen: &str) -> bool {
+    let Some(aim) = steps.last().and_then(|s| s["click"].as_str()) else { return false };
+    let link = labels.get(aim).map(|l| (l.0.as_str(), l.1.as_str())).or_else(|| labels.values().find(|l| l.1 == aim).map(|l| (l.0.as_str(), l.1.as_str())));
+    let Some(("Hyperlink", label)) = link else { return false };
+    let flat = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    let words = flat(label).split(' ').take(5).collect::<Vec<_>>().join(" ");
+    let title = seen.lines().find(|l| l.starts_with("# window ")).unwrap_or("");
+    words.len() > 7 && flat(title).contains(&words) && !bad_page(title)
+}
+
 /// Steps ran in a window. Only what can be read back counts: everything typed or put in a field is on the screen.
 pub fn done_steps(steps: &[Value], said: &str, seen: &str) -> bool {
     if said.contains("NOT DONE YET") { return false; }
@@ -66,6 +83,15 @@ mod tests {
         assert!(!opened("find the cheapest flight and book it", "https://a.example", &page));
         assert!(!opened("take me to the opera house", "https://a.example", &page.replace("Sydney Opera House - Maps", "404 Not Found")));
         assert!(!may("what is on at the opera house", "Here.") && !may("open maps", "Which one?"));
+    }
+
+    #[test]
+    fn a_link_that_opened_its_page_and_a_payment_page_are_both_the_end() {
+        let labels = std::collections::HashMap::from([("e4".to_string(), ("Hyperlink".to_string(), "How to tie a tie 3 minutes".to_string()))]);
+        assert!(arrived(&[json!({"click": "e4"})], &labels, "# window \"How to tie a tie - YouTube\" (Edge)"));
+        assert!(!arrived(&[json!({"click": "e4"})], &labels, "# window \"how to tie a bow - YouTube\" (Edge)"));
+        assert!(at_till("e9 Edit \"Card number\" = \"\""));
+        assert!(!at_till("e9 Text \"We accept credit card payments\""));
     }
 
     #[test]
