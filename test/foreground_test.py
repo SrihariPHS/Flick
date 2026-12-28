@@ -464,3 +464,15 @@ class PointingTests(unittest.TestCase):
         # A control found by pointing is still guarded by its real label.
         self.assertEqual(consequence(dict(steps=[dict(click='e9')]),desk.seen,''),'Delete')
 
+
+class Removing(unittest.TestCase):
+    """The same cases as safety.rs, so the Mac and Windows agree."""
+    def test_a_removal_needs_a_reason_to_skip_the_question(self):
+        import foreground
+        page='e1 Button "Delete"';two=page+'\ne2 Button "Delete"';no=self.assertFalse;yes=self.assertTrue;f=foreground.undoable
+        no(f('Delete',page,'check my addresses','Safari'));yes(f('Delete',page,'delete the old address','Safari'))
+        no(f('Delete',two,'delete the old address','Safari'));no(f('Delete',page,"don't delete anything",'Safari'))
+        yes(f('Delete the selection','','tidy this note','TextEdit'));yes(f('Delete the selection','','tidy this','Finder'))
+        yes(f('Delete',page+'\ne2 Button "Undo"','tidy up','Safari'))
+        no(f('Delete',page+'\ne2 StaticText "This can’t be undone."','delete the old address','Safari'))
+        for label in ('Delete account','Delete all','Empty Trash','Remove member','Send','Discard','Uninstall'):no(f(label,'','delete it','TextEdit'),label)

@@ -841,7 +841,7 @@ def run():
                 if confirm:
                     named=[(c,witness.place(lane.view,foreground.pressed(s))) for s,c in together] or [(confirm,'')]
                     label=in_one([c+(f' “{where}”' if where else '') for c,where in named])
-                    emit(accessID=access,confirm=True,actionLabel=label,actionLabels=[c for c,_ in named],actionApp=args["app"],checked=checked,undoable=not doubt and all(foreground.undoable(c,lane.view) for c,_ in named),accessMessage=f'{label[:90 if len(together)<2 else 260]} in {args["app"]}?',**(dict(accessLines=['This may not be what you asked for: '+doubt]) if doubt else {}))
+                    emit(accessID=access,confirm=True,actionLabel=label,actionLabels=[c for c,_ in named],actionApp=args["app"],checked=checked,undoable=not doubt and all(foreground.undoable(c,lane.view,words,args["app"]) for c,_ in named),accessMessage=f'{label[:90 if len(together)<2 else 260]} in {args["app"]}?',**(dict(accessLines=['This may not be what you asked for: '+doubt]) if doubt else {}))
                 else:emit(accessID=access,permissionApp=args["app"],permissionTool=native,accessMessage=f'Allow computer use ({native}) on {args["app"]}?')
                 return
             if not lane.idle():return
@@ -1217,7 +1217,7 @@ def run():
                                 request['misfit']=request.get('misfit',0)+1;access=None;pending_tool=None
                                 p.stdin.write(json.dumps(dict(id=d['id'],result=dict(success=False,contentItems=[dict(type='inputText',text=f'Not pressed. The screen shows this is not what they asked for: “{confirm or ends}”: {wrong[0][1]}. Read it again and do only what they asked.')])))+'\n');p.stdin.flush();continue
                         request['confirming']=confirm
-                        if confirm:emit(accessID=access,confirm=True,actionLabel=confirm,actionApp=target,undoable=foreground.undoable(confirm,desktop.view),accessMessage=f'{confirm[:90]} in {target}?')
+                        if confirm:emit(accessID=access,confirm=True,actionLabel=confirm,actionApp=target,undoable=foreground.undoable(confirm,desktop.view,request.get('utterance') or request['text'],target),accessMessage=f'{confirm[:90]} in {target}?')
                         else:emit(accessID=access,permissionApp=target,permissionTool=native,accessMessage=f'Allow computer use ({native}) on {target}?')
                         continue
                 p.stdin.write(json.dumps(dict(id=d['id'],error=dict(code=-32601,message='Functions are off here. Write the command list as your reply instead, and it runs at once.' if lane else 'Tool unavailable in this context'))) + '\n');p.stdin.flush()
@@ -1431,7 +1431,7 @@ def run():
                                 request['inspectOnly']=True
                                 result['contentItems'].insert(0,dict(type='inputText',text='That step was already attempted. Inspect its result without repeating it.'))
                             else:
-                                if confirm:emit(accessID=access,confirm=True,actionLabel=confirm,actionApp=target,undoable=foreground.undoable(confirm,desktop.view),accessMessage=f'{confirm[:90]} in {target}?')
+                                if confirm:emit(accessID=access,confirm=True,actionLabel=confirm,actionApp=target,undoable=foreground.undoable(confirm,desktop.view,request.get('utterance') or request['text'],target),accessMessage=f'{confirm[:90]} in {target}?')
                                 else:emit(accessID=access,permissionApp=target,permissionTool='act',accessMessage=f'Allow computer use (act) on {target}?')
                                 continue
                 else:

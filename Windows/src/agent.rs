@@ -1293,7 +1293,7 @@ impl<W: Write> Session<W> {
                 return;
             }
             // Automatic access asks only about what can't be taken back.
-            if !unasked && job.request.auto_access && safety::undoable(&label, &job.seen.view) {
+            if !unasked && job.request.auto_access && safety::undoable(&label, &job.seen.view, &words, &app) {
                 job.allowed_once.push(step);
                 let background = job.request.background;
                 self.dispatch(rpc, native, args, background);

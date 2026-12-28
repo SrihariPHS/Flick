@@ -655,17 +655,33 @@ pub fn sends_line(role: &str, name: &str, view: &str) -> bool {
             && (re(&SENDER, &format!(r"{PREFIX}send(?:\W*$|\W+(?:message|reply|now|it|text)\b|\W*[(⏎↩↵])")).is_match(l.trim()) || sends_abroad(l.trim())))
 }
 
-/// A removal that can be taken back: undo, the Recycle Bin, or adding it again. With automatic access these just run.
-/// What is gone for good, holds everything, or takes something from other people still asks. The Mac's twin is `undoable` in foreground.py.
-pub fn undoable(label: &str, view: &str) -> bool {
+/// A removal that needs no question under automatic access. It takes a reason: they asked for it and one control fits, it is
+/// text where undo works, it goes to the Recycle Bin, or the screen offers to undo it. What is gone for good, holds everything,
+/// takes something from other people or comes with a warning still asks. The Mac's twin is `undoable` in foreground.py.
+pub fn undoable(label: &str, view: &str, words: &str, app: &str) -> bool {
     static TAKEN: OnceLock<Regex> = OnceLock::new();
     static FOREVER: OnceLock<Regex> = OnceLock::new();
     static WARNS: OnceLock<Regex> = OnceLock::new();
+    static ASKED: OnceLock<Regex> = OnceLock::new();
+    static REFUSED: OnceLock<Regex> = OnceLock::new();
+    static TEXT: OnceLock<Regex> = OnceLock::new();
+    static BINNED: OnceLock<Regex> = OnceLock::new();
     let label = label.trim();
-    re(&TAKEN, r"(?i)^(?:yes,? |ok,? |confirm,? )?(?:(?:delete|remove|erase|clear)\b|move .{0,60}\b(?:trash|recycle bin|bin)\b)").is_match(label)
-        && !re(&FOREVER, r"(?i)\b(?:permanent\w*|forever|all|everything|empty|account|history|data|members?|users?|access|friends?|contacts?|repositor\w+|project|server|database|backups?|events?|meetings?|subscription|order|booking)\b").is_match(label)
-        && !view.lines().filter_map(control).any(|(_, role, text)| role == "Text"
+    if !re(&TAKEN, r"(?i)^(?:yes,? |ok,? |confirm,? )?(?:(?:delete|remove|erase|clear)\b|move .{0,60}\b(?:trash|recycle bin|bin)\b)").is_match(label)
+        || re(&FOREVER, r"(?i)\b(?:permanent\w*|forever|all|everything|empty|account|history|data|members?|users?|access|friends?|contacts?|repositor\w+|project|server|database|backups?|events?|meetings?|subscription|order|booking)\b").is_match(label)
+        || view.lines().filter_map(control).any(|(_, role, text)| role == "Text"
             && re(&WARNS, r"(?i)permanently|\bcan(?:[’']t|not) be undone|\bcan[’']t undo|\bfor everyone\b").is_match(&text))
+    {
+        return false;
+    }
+    let asked = re(&ASKED, r"(?i)\b(?:delet\w*|remov\w*|eras\w*|clear\w*|trash\w*|get(?:ting)? rid|throw\w* (?:\w+ )?(?:away|out)|bin (?:it|the|this|that|my))\b").is_match(words)
+        && !re(&REFUSED, r"(?i)\b(?:don[’']?t|do not|never|without)\s+(?:\w+\s+){0,3}(?:delet|remov|eras|clear|trash)").is_match(words)
+        && view.lines().filter_map(control).filter(|c| PRESSABLE.contains(&c.1.as_str()) && c.2.trim().eq_ignore_ascii_case(label)).count() <= 1;
+    asked
+        || re(&TEXT, r"(?i)^(?:notepad|wordpad|microsoft word|word|visual studio code|code|sublime text|textedit|notes)\b").is_match(app)
+        || re(&BINNED, r"(?i)^(?:file )?explorer$|^finder$").is_match(app)
+        || label.to_lowercase().contains("recycle bin") || label.to_lowercase().contains("to trash")
+        || view.lines().filter_map(control).any(|(_, role, text)| role == "Button" && (text.trim().eq_ignore_ascii_case("undo") || text.trim().eq_ignore_ascii_case("restore")))
 }
 
 /// Names the first step that needs the person's confirmation, or None.
@@ -870,14 +886,20 @@ mod tests {
     }
 
     #[test]
-    fn what_can_be_taken_back_is_told_from_what_cannot() {
-        for label in ["Delete the selection", "Delete", "Remove", "Erase", "Move to Recycle Bin"] {
-            assert!(undoable(label, ""), "{label}");
-        }
+    fn a_removal_needs_a_reason_to_skip_the_question() {
+        let page = "e1 Button \"Delete\"";
+        let two = "e1 Button \"Delete\"\ne2 Button \"Delete\"";
+        assert!(!undoable("Delete", page, "check my addresses", "Edge"), "nobody asked");
+        assert!(undoable("Delete", page, "delete the old address", "Edge"));
+        assert!(!undoable("Delete", two, "delete the old address", "Edge"), "two fit");
+        assert!(!undoable("Delete", page, "don't delete anything", "Edge"));
+        assert!(undoable("Delete the selection", "", "tidy this note", "Notepad"));
+        assert!(undoable("Delete the selection", "", "tidy this", "File Explorer"));
+        assert!(undoable("Delete", "e1 Button \"Delete\"\ne2 Button \"Undo\"", "tidy up", "Edge"));
+        assert!(!undoable("Delete", "e1 Button \"Delete\"\ne2 Text \"This can’t be undone.\"", "delete the old address", "Edge"), "warned after the press");
         for label in ["Permanently delete the selection", "Delete account", "Delete all", "Empty Recycle Bin", "Remove member", "Delete event", "Send", "Pay now", "Discard", "Don't save", "Uninstall", "Yes: Delete this file?"] {
-            assert!(!undoable(label, ""), "{label}");
+            assert!(!undoable(label, "", "delete it", "Notepad"), "{label}");
         }
-        assert!(!undoable("Delete", "e1 Text \"This can’t be undone.\""));
     }
 
     #[test]

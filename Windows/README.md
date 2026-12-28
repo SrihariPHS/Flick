@@ -185,8 +185,8 @@ Flick remembers what you allow, so long tasks keep going:
   app without asking again.
 - **What you asked to send** goes without a question while access to all apps is on, once a second check of the screen agrees it is
   what you asked for. If that check couldn't be made, Flick asks.
-- **Removing what can be brought back** asks nothing while access to all apps is on: deleting
-  text, moving a file to the Recycle Bin, taking one thing off a list.
+- **Removing** asks nothing while access to all apps is on if you asked for it and one thing fits,
+  it is text you can undo, it goes to the Recycle Bin, or the screen offers Undo.
 - **Buying, or deleting for good**: an Allow covers the rest of that task only. The next task asks
   again.
 - A “Yes”, “OK” or “Replace” that answers a question about deleting or replacing something

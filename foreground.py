@@ -195,13 +195,21 @@ def agreed(label,view):
 TAKEN=re.compile(r'(?i)^(?:yes,? |ok,? |confirm,? )?(?:(?:delete|remove|erase|clear)\b|move .{0,60}\b(?:trash|bin)\b)')
 FOREVER=re.compile(r'(?i)\b(?:permanent\w*|immediately|forever|all|everything|empty|account|history|data|members?|users?|access|friends?|contacts?|repositor\w+|project|server|database|backups?|events?|meetings?|subscription|order|booking)\b')
 WARNS=re.compile(r'(?i)permanently|immediately|\bcan(?:[’\']t|not) be undone|\bcan[’\']t undo|\bfor everyone\b')
-def undoable(label,view):
-    """A removal that can be taken back: undo, the Trash, or adding it again. With automatic access these just run.
-    What is gone for good, holds everything, or takes something from other people still asks. Windows has a twin in safety.rs."""
+ASKED=re.compile(r'(?i)\b(?:delet\w*|remov\w*|eras\w*|clear\w*|trash\w*|get(?:ting)? rid|throw\w* (?:\w+ )?(?:away|out)|bin (?:it|the|this|that|my))\b')
+REFUSED=re.compile(r'(?i)\b(?:don[’\']?t|do not|never|without)\s+(?:\w+\s+){0,3}(?:delet|remov|eras|clear|trash)')
+TEXT_APPS=re.compile(r'(?i)^(?:textedit|notes|microsoft word|visual studio code|code|sublime text)\b')
+def undoable(label,view,words='',app=''):
+    """A removal that needs no question under automatic access. It takes a reason: they asked for it and one control fits,
+    it is text where undo works, it goes to the Trash, or the screen offers to undo it. What is gone for good, holds
+    everything, takes something from other people or comes with a warning still asks. Windows has a twin in safety.rs."""
     label=label.strip()
     if not TAKEN.match(label) or FOREVER.search(label):return False
-    return not any(WARNS.search(found[1]) for line in view.splitlines()
-                   for found in [re.match(r'^\s*[et]\d+ (?:AX)?(?:StaticText|Text|Heading)\b[^"]*"(.*)"',line)] if found)
+    if any(WARNS.search(found[1]) for line in view.splitlines()
+           for found in [re.match(r'^\s*[et]\d+ (?:AX)?(?:StaticText|Text|Heading)\b[^"]*"(.*)"',line)] if found):return False
+    controls=[(found[2],found[3].strip().casefold()) for line in view.splitlines() for found in [CONTROL.match(line.strip())] if found]
+    if ASKED.search(words) and not REFUSED.search(words) and sum(role in PRESSABLE and name==label.casefold() for role,name in controls)<=1:return True
+    return bool(TEXT_APPS.match(app) or app.casefold() in ('finder','file explorer','explorer') or 'trash' in label.casefold()
+                or any(role=='Button' and name in ('undo','restore') for role,name in controls))
 
 CONTROL=re.compile(r'^(e\d+) (\w+)(?:\[[^\]]*\])?[^"]*"([^"]*)"')
 PRESSABLE=('Button','MenuItem','MenuButton','Link')
