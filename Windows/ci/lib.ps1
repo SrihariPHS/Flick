@@ -28,9 +28,6 @@ public static class In {
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     // Flick's window: gone, down on the taskbar, or open.
     public static string Home() { var h = FindWindow("Flick.Window", null); return h == IntPtr.Zero || !IsWindowVisible(h) ? "gone" : IsIconic(h) ? "down" : "open"; }
-    [StructLayout(LayoutKind.Sequential)] struct RECT { public int l, t, r, b; }
-    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
-    public static int HomeTall() { RECT r; var h = FindWindow("Flick.Window", null); return h != IntPtr.Zero && GetWindowRect(h, out r) ? r.b - r.t : 0; }
     public static void HomeDown() { var h = FindWindow("Flick.Window", null); if (h != IntPtr.Zero) ShowWindow(h, 7); }
     public static void HomeSize(int w, int t) { SetWindowPos(FindWindow("Flick.Window", null), IntPtr.Zero, 40, 40, w, t, 0x14); }
     // Windows dialogs the runner itself raises (paging file, crash reports) take the foreground

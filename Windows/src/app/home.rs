@@ -20,16 +20,6 @@ const FOOT: f32 = 20.0;
 const HEAD: f32 = 44.0;
 const KEY: f32 = 46.0;
 const DOCK: f32 = 24.0;
-/// The window's height with only the bar in it, and with a talk above the bar.
-const SHORT: f32 = 220.0;
-const TALL: f32 = 560.0;
-
-/// The menu words, where each starts and how wide it is to the pointer. They stop short of the buttons on the right.
-const BAR: [(&str, f32, f32); 5] = [("File", 74.0, 36.0), ("Edit", 116.0, 38.0), ("View", 160.0, 43.0), ("Window", 208.0, 62.0), ("Help", 276.0, 42.0)];
-fn words_shown(width: f32) -> &'static [(&'static str, f32, f32)] {
-    let room = width - (3.0 * KEY + 8.0 + 3.0 * 38.0);
-    &BAR[..BAR.iter().take_while(|(_, x, w)| x + w <= room).count()]
-}
 
 /// Things to start with. Each one works on any PC, and none of them changes anything that matters.
 pub(super) const EXAMPLES: [(char, &str); 3] = [
@@ -79,7 +69,6 @@ pub(super) unsafe fn frame(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Opti
                 else if right <= KEY && y < 34.0 { HTCLOSE }
                 else if right <= 2.0 * KEY && y < 34.0 { HTMAXBUTTON }
                 else if right <= 3.0 * KEY && y < 34.0 { HTMINBUTTON }
-                else if y < 34.0 && words_shown(r.right as f32 / s).iter().any(|&(_, at, w)| x >= at && x < at + w) { HTCLIENT }
                 else if right > 3.0 * KEY + 8.0 && right <= 3.0 * KEY + 8.0 + 3.0 * 38.0 { HTCLIENT }
                 else { HTCAPTION } as isize))
         }
@@ -121,9 +110,6 @@ struct Said {
 pub(super) struct Home {
     pub win: Win,
     said: Vec<Said>,
-    /// Whether the window was made tall for the talk, and if so: the height and top it was given, and the top it had.
-    tall: bool,
-    grown: Option<(i32, i32, i32)>,
     /// How far the talk is scrolled, and where to.
     scroll: f32,
     goal: f32,
@@ -193,7 +179,7 @@ pub(super) fn create(gfx: &Gfx, class: &[u16]) -> Home {
     if let Some(l) = &win.layer { l.framed(hwnd); }
     WINDOW.store(hwnd.0 as isize, Relaxed);
     unsafe { let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); }
-    Home { win, said: vec![], tall: false, grown: None, scroll: 0.0, goal: 0.0, most: 0.0, stuck: true, bar: 0.0, opened: 0.0, step: Default::default(), ticking: 0, stepped: 0.0, drop: 0.0, sun: (0.0, 0.0, 0.0, 0.0), beat: 0.0, typed: 0, looks: 0 }
+    Home { win, said: vec![], scroll: 0.0, goal: 0.0, most: 0.0, stuck: true, bar: 0.0, opened: 0.0, step: Default::default(), ticking: 0, stepped: 0.0, drop: 0.0, sun: (0.0, 0.0, 0.0, 0.0), beat: 0.0, typed: 0, looks: 0 }
 }
 
 impl App {
@@ -229,7 +215,7 @@ impl App {
                 // becoming an app window, rather than a second full-screen
                 // welcome page. Keep the normal app frame and taskbar entry,
                 // but give the compact composer the room it actually needs.
-                let (w, hh) = (((620.0 * s) as i32).min(wa.right - wa.left - 40), ((SHORT * s) as i32).min(wa.bottom - wa.top - 40));
+                let (w, hh) = (((620.0 * s) as i32).min(wa.right - wa.left - 40), ((220.0 * s) as i32).min(wa.bottom - wa.top - 40));
                 let _ = SetWindowPos(h, None, (wa.left + wa.right - w) / 2, (wa.top + wa.bottom - hh) / 2, w, hh, SWP_NOZORDER | SWP_NOACTIVATE);
             }
             if reopening {
@@ -337,38 +323,7 @@ impl App {
         self.paint_home(true);
     }
     pub(super) fn draw_home(&mut self) {
-        if !self.visiting && self.home_open() {
-            self.note_talk();
-            self.fit_home();
-            self.paint_home(false);
-        }
-    }
-
-    /// Short while there is only the bar, and tall enough to read once something has been said.
-    /// A height the person chose themselves is left alone.
-    fn fit_home(&mut self) {
-        let talking = !self.home.said.is_empty();
-        if talking == self.home.tall { return; }
-        let h = self.home.win.hwnd;
-        unsafe {
-            if IsZoomed(h).as_bool() || IsIconic(h).as_bool() { return; }
-            let mut r = RECT::default();
-            if GetWindowRect(h, &mut r).is_err() { return; }
-            self.home.tall = talking;
-            let (s, wa, now) = (self.home.win.scale(), self.work_area(), r.bottom - r.top);
-            let (want, y) = if talking {
-                let want = ((TALL * s) as i32).min(wa.bottom - wa.top - 40);
-                if now >= want { return; }
-                let y = r.top.min(wa.bottom - want - 20).max(wa.top);
-                self.home.grown = Some((want, y, r.top));
-                (want, y)
-            } else {
-                let Some((height, top, was)) = self.home.grown.take() else { return };
-                if height != now { return; }
-                (((SHORT * s) as i32).min(wa.bottom - wa.top - 40), if r.top == top { was } else { r.top })
-            };
-            let _ = SetWindowPos(h, None, r.left, y, r.right - r.left, want, SWP_NOZORDER | SWP_NOACTIVATE);
-        }
+        if !self.visiting && self.home_open() { self.paint_home(false); }
     }
 
     fn paint_home(&mut self, step: bool) {
@@ -575,15 +530,17 @@ impl App {
                 p.glyph(g, 10.0, r, if red { Rgba::hex(0xFFFFFF, 1.0) } else { theme.text.alpha(if front { 1.0 } else { 0.6 }) });
             }
             p.text("Flick", text_font(), 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(18.0 * s, 0.0, 54.0 * s, 36.0 * s), theme.text.alpha(if front { 0.9 } else { 0.55 }), Align::Left);
-            // The words along the top, as a Mac has them. Each opens its menu.
-            for (n, &(label, at, wide)) in words_shown(fw / s).iter().enumerate() {
-                let act = Act::Bar(n as u8);
-                let r = rect(at * s, 4.0 * s, wide * s, 28.0 * s);
-                let (over, down) = (hover == Some(act), pressed == Some(act));
-                if over || down { p.fill_round(r, 6.0 * s, theme.text.alpha(if down { 0.16 } else { 0.09 })); }
-                if focus == Some(act) { p.stroke_round(r, 6.0 * s, theme.signal, 2.0 * s); }
-                p.text(label, text_font(), 12.0, DWRITE_FONT_WEIGHT_NORMAL, r, theme.text.alpha(if front { 0.72 } else { 0.45 }), Align::Center);
-                hits.push(Hit { act, r, name: label.into(), tip: String::new(), enabled: true });
+            // A small menu-bar vocabulary makes the Windows window read like
+            // the Mac app while retaining Windows' normal taskbar frame.
+            let menu_labels: &[(&str, f32)] = if fw / s < 500.0 {
+                &[("File", 82.0), ("Edit", 124.0), ("View", 168.0)]
+            } else if fw / s < 560.0 {
+                &[("File", 82.0), ("Edit", 124.0), ("View", 168.0), ("Window", 214.0)]
+            } else {
+                &[("File", 82.0), ("Edit", 124.0), ("View", 168.0), ("Window", 214.0), ("Help", 282.0)]
+            };
+            for &(label, offset) in menu_labels {
+                p.text(label, text_font(), 12.0, DWRITE_FONT_WEIGHT_NORMAL, rect(offset * s, 0.0, 58.0 * s, 36.0 * s), theme.text.alpha(if front { 0.72 } else { 0.45 }), Align::Left);
             }
             let mut x = fw - (3.0 * KEY + 8.0) * s;
             let fresh = !rows.is_empty() && !self.st.busy;
@@ -629,7 +586,7 @@ impl App {
             WM_ERASEBKGND => Some(LRESULT(1)),
             WM_GETMINMAXINFO => {
                 let s = self.home.win.scale();
-                unsafe { (*(lp.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: (440.0 * s) as i32, y: (SHORT * s) as i32 }; }
+                unsafe { (*(lp.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: (440.0 * s) as i32, y: (420.0 * s) as i32 }; }
                 done
             }
             WM_SIZE => {
