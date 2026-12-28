@@ -27,7 +27,7 @@ import ink as drawing
 import foreground
 import coach
 import claude_lane
-import kit, person
+import kit, person, video
 import tempfile
 def named(label):
     """A control's name, when it is short, ordinary and nobody's private business."""
@@ -1012,6 +1012,11 @@ def run():
             view=fresh
             if not (live.loading(lane.plan_view,view) if busy else still(view)):break
         return view
+    def moment(app,view):
+        """The named parts of the video in front, once, when they ask for a moment in it."""
+        if not app or not view or lane.parts or request.get('review'):return ''
+        lane.parts=video.hint(request.get('utterance') or request['text'],view)
+        return lane.parts
     def row_hint(app,view):
         if not app or not view or request.get('background') or request.get('review'):return ''
         target=live.missing_row(request.get('utterance') or request['text'],view)
@@ -1070,7 +1075,7 @@ def run():
         if lane.rounds>=4 and lane.rounds%4==0:
             lines.append('Current user goal: '+(request.get('utterance') or request['text'])[:1200])
             lines.append('Continue only the remaining parts. Use the latest correction. Do not repeat completed actions. If the screen shows that all of it is done, finish now with done.')
-        hint=row_hint(app,view)
+        hint=row_hint(app,view) or moment(app,view)
         if hint:lines.append(hint)
         guidance=lane.context(view)
         if guidance:lines.append(guidance)
@@ -1710,7 +1715,7 @@ def run():
                     emit(status='Navigating',steerable=True)
                     if lane.thread:send('thread/start',quick,40)
                     live_next();continue
-            hint=row_hint(lane.app,lane.view) if not background else ""
+            hint=(row_hint(lane.app,lane.view) or moment(lane.app,lane.view)) if not background else ""
             if hint:lines.append(hint)
             help_text=agent.mac_help(q.get('utterance') or q['text'],lane.app,lane.view)
             if help_text:lines.append(help_text)

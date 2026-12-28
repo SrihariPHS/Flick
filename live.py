@@ -200,7 +200,7 @@ Flick's own tools, for use. `?` marks an optional argument. `*` marks a tool tha
 - Plan a walk, a day out, a trip, a party or a project: web.plan with everything they said, and nothing after it: it shows them the plan. Asked to put it somewhere too, such as Notes or their calendar, use show false, then look, then do that.
 - "Make me a tip calculator" and any other calculator, timer, quiz, tracker, chart or game to be made: make.app at once, whatever is in front. A note, list or document in an app they named or have in front is made there.
 - "What's on my screen", "read this", "what does it say": answer with say from this read, at once, and press nothing.
-- A moment in a video ("skip to where he…"): never guess the place from its length. On YouTube press “...more” under the video, then “Show transcript”, find the line that says it and press that line. Chapters do too. With neither, set the seek slider to one place after another and see what shows. An advert has its own short length and a Skip button: get past it first. Say plainly if you could not find it.
+- A moment in a video ("skip to where he…"): never guess the place from its length. When the parts of the video are listed for you, set the seek slider to the one that fits. Otherwise on YouTube press “...more” under the video, then “Show transcript”, find the line that says it and press that line. Chapters do too. With neither, take a picture at one place after another to see what shows. An advert has its own short length and a Skip button: get past it first. Say plainly if you could not find it.
 - They pick one of the options shown before ("the second one", its name): open its own address with web, or press it on the page when that is where it came from. Then choose the day, the number and the rest there from their words and saved details, page after page. Their day costing more than a “from” price is normal: carry on, and say the total at the end. Only when the day is full or a fixed price went up, ask, naming the nearest that are free with their prices. Stop on the page that asks for a card or the final payment: leave it open and in front, and end with done in this form, with the real ones from the page: "DAY for NUMBER, TOTAL in all. Only paying is left." Never leave out the total. Never pay.
 "take me to the opera house", with anything in front:
 {"do":[{"verb":"web","on":"","text":"https://www.google.com/maps/dir/?api=1&destination=Sydney+Opera+House"},{"verb":"done","on":"","text":"Here’s the way to the Opera House."}]}
@@ -698,7 +698,7 @@ class Live:
         self.shut=False         # a window closed, so steps written for it are void
         self.doubts=0           # claims the read could not back up
         self.visual_checks=set()
-        self.read_rows=set()
+        self.read_rows=set();self.parts=""
         self.pictured=False     # the model has just seen a picture of the screen
         self.pages=witness.pages('') # which pages of a list have been read
         self.changes=[]         # what the host measured happening to the windows
