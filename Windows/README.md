@@ -87,7 +87,7 @@ undone stays on screen.
 - **Ctrl+Alt+.** starts or ends a call.
 - During a call or task, click the **keyboard** or the status text to type to Flick. Press Enter to send. You can type while muted.
 - While a task runs the pill says **Working…** and keeps its size. Pause and Stop stay within reach.
-- The pill stays until you dismiss it. **Esc** or **×** closes the typing row over a task or a
+- The pill stays until you dismiss it, except after a job it has confirmed, when it goes by itself. **Esc** or **×** closes the typing row over a task or a
   call, and hides the pill at rest. Your draft is kept.
 - **＋** adds the clipboard, a text file or the app in front, or runs the request in the background.
 - Right-click the pill for a new chat, call options, its position, **Settings** (Ctrl+,), Hide, setting up, uninstalling and Quit.
