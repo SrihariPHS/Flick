@@ -1,7 +1,7 @@
 """Reminders, and jobs that start by themselves at a time or again and again. The app keeps the list and the clock (Later.swift);
 this reads what was meant. A job is carried out as an ordinary request, so anything that can't be undone is still asked about.
 """
-import re, time
+import calendar, re, time
 from datetime import datetime, timedelta
 import kit
 import person
@@ -13,7 +13,8 @@ def rule(every):
     """How often, as the app keeps it: dict(days=[0..6]), dict(seconds=n), dict(monthly=True), or {} for once."""
     said=' '.join(str(every or '').lower().split())
     if said in ('','once','no','none','never'):return {}
-    if re.fullmatch(r'(?:every ?)?(?:day|daily|week|weekly|morning|afternoon|evening|night)',said):return dict(days=list(range(7)))
+    if re.fullmatch(r'(?:every ?)?(?:day|daily|days|morning|afternoon|evening|night)s?',said):return dict(days=list(range(7)))
+    if re.fullmatch(r'(?:every ?|once a ?)?(?:week|weekly)',said):return dict(weekly=True) # on the day it starts
     if re.fullmatch(r'(?:every )?(?:month|months|monthly)',said):return dict(monthly=True)
     m=re.fullmatch(r'(?:every )?(\d+)? ?(m|mins?|minutes?|h|hrs?|hours?)',said)
     if m:
@@ -36,6 +37,8 @@ def first(at,how,now):
         except ValueError:when=None
     if not when:raise Refused('at is the date and time as 2027-01-16 09:00, worked out from the time now.')
     if when>now+timedelta(days=800):raise Refused('That is too far ahead to keep.')
+    if how.pop('weekly',None):how['days']=[when.weekday()]
+    if how.get('monthly'):how['monthday']=when.day # the 31st stays the 31st after a short month
     if how.get('days'):
         while when<=now or when.weekday() not in how['days']:when+=timedelta(days=1)
     elif how.get('seconds'):
@@ -44,20 +47,19 @@ def first(at,how,now):
         if not how:raise Refused('That time has already gone. Take the next one they can mean, or ask.')
         while when<=now:
             y,m=when.year+when.month//12,when.month%12+1
-            try:when=when.replace(year=y,month=m)
-            except ValueError:when=datetime(y,m,28,when.hour,when.minute)
+            when=when.replace(year=y,month=m,day=min(how['monthday'],calendar.monthrange(y,m)[1]))
     return when
 def spoken(when,how,now):
     clock=(when.strftime('%I:%M').lstrip('0').removesuffix(':00'))+when.strftime(' %p').lower()
     if how.get('seconds'):
         n=how['seconds'];return 'every '+('hour' if n==3600 else f'{n//3600} hours' if n%3600==0 else f'{n//60} minutes')+f', from {clock}'
-    if how.get('monthly'):return f'on day {when.day} of every month at {clock}'
+    if how.get('monthly'):return f'on day {how.get("monthday",when.day)} of every month at {clock}'
     if how.get('days'):
         d=how['days'];return ('every day' if len(d)==7 else 'every weekday' if d==[0,1,2,3,4] else 'every weekend day' if d==[5,6] else 'every '+' and '.join(['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'][x] for x in d))+f' at {clock}'
     away=(when.date()-now.date()).days
     return f'{"today" if away==0 else "tomorrow" if away==1 else when.strftime("%A")+" "+str(when.day)+when.strftime(" %B")} at {clock}'
 
-@tool('later.add','remind them, or do something by yourself, at a set time or again and again. do: the job as they would ask for it then, or "" for only a reminder. say: a few words that name it. at: first date and time, as 2027-01-16 09:00. every: "" for once, day, weekdays, weekends, month, "mon,thu" or "2 hours"',effect=kit.CHANGE,says='Setting that up')
+@tool('later.add','remind them, or do something by yourself, at a set time or again and again. Not when they name the app it goes in, such as Reminders or Calendar: use that app. Never make up a time: ask. do: the job as they would ask for it then, or "" for only a reminder. say: a few words that name it. at: first date and time, as 2027-01-16 09:00. every: "" for once, day, weekdays, weekends, month, "mon,thu" or "2 hours"',effect=kit.CHANGE,says='Setting that up')
 def add(job,say,at,do='',every=''):
     if job.private:raise Refused('Private mode is on, so nothing is saved.')
     if (job.words or '').startswith(FIRED):raise Refused('This job was started by the clock and is planned already. Just do it.')

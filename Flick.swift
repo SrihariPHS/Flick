@@ -127,6 +127,12 @@ class Agent:ObservableObject {
     var addressedUntil=Date.distantPast
     /// The request as the person put it, before any saved meaning was applied.
     var ownWords=""
+    /// Whose words count when what is sent was not written by the person: a card from a page, or a job the clock started.
+    var lent:String?
+    /// What they really asked for in this request. Only this can let something go out.
+    var authority=""
+    /// The clock started this one. Nobody is there to have asked for it to go out, so whatever leaves the Mac waits for a yes.
+    var planned=false
     var firstApp=""
     var lastTool=Date.distantPast
     var permissionID:Int?
@@ -491,13 +497,13 @@ class Agent:ObservableObject {
                             }
                             // They asked for it to go out, a second reader found it is what they asked for, and access is
                             // automatic. Deleting, paying and the rest still ask.
-                            if d["confirm"] as? Bool == true,d["once"]==nil,d["checked"] as? Bool==true,!self.privateMode,defaults.bool(forKey:"allowComputerUseApps"),
+                            if d["confirm"] as? Bool == true,d["once"]==nil,d["checked"] as? Bool==true,!self.privateMode,!self.planned,defaults.bool(forKey:"allowComputerUseApps"),
                                case let labels=d["actionLabels"] as? [String] ?? [d["actionLabel"] as? String ?? ""],
-                               Agent.goesOut(labels) && Agent.sendingAsked(self.question) || Agent.comesOff(labels,self.question) {
+                               Agent.goesOut(labels) && Agent.sendingAsked(self.authority) || Agent.comesOff(labels,self.authority) {
                                 self.answerAccess(true,manual:false);return
                             }
                             // Automatic access asks only about what can't be taken back.
-                            if d["confirm"] as? Bool == true,d["once"]==nil,d["undoable"] as? Bool==true,defaults.bool(forKey:"allowComputerUseApps"),self.question != "Scheduled job" {
+                            if d["confirm"] as? Bool == true,d["once"]==nil,d["undoable"] as? Bool==true,defaults.bool(forKey:"allowComputerUseApps"),!self.planned {
                                 self.answerAccess(true,manual:false);return
                             }
                             // An earlier Allow for this kind of step in this app. A send the request
@@ -505,7 +511,7 @@ class Agent:ObservableObject {
                             if d["confirm"] as? Bool == true,d["once"]==nil,!self.privateMode,
                                let label=d["actionLabel"] as? String,let app=d["actionApp"] as? String,
                                let memory=Agent.groupMemory(labels:d["actionLabels"] as? [String] ?? [label],app:app),
-                               !(matches(label,#"^(?:yes,? |ok,? |confirm,? )?(?:send|submit|publish|post|reply all|forward)\b"#) && !Agent.sendingAsked(self.question)) {
+                               !(matches(label,#"^(?:yes,? |ok,? |confirm,? )?(?:send|submit|publish|post|reply all|forward)\b"#) && (self.planned || !Agent.sendingAsked(self.authority))) {
                                 if self.remembers(memory.key) || self.taskApprovals.contains(memory.key) {
                                     self.answerAccess(true,manual:false);return
                                 }
@@ -636,8 +642,10 @@ class Agent:ObservableObject {
         }
         inkAllowed = foreground=="Freeform" && !backgroundTurn && !reviewOnly && !hasContext && pinned.isEmpty && AXIsProcessTrusted() && defaults.bool(forKey:"allowComputerUseApps")
         let facts=selectedFacts,chosen=Set(facts.map(\.id))
+        authority=ownWords.isEmpty || modelOnly ? text:ownWords
         defer {ownWords=""}
-        let obj:[String:Any]=["utterance":text,"authority":ownWords.isEmpty || modelOnly ? text:ownWords,"points":runBehind ? []:points,"applications":[String:String](),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":runBehind,"activity":activity,"candidates":candidates,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"canDraw":inkAllowed,"private":privateMode,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText(using:facts),"adaptive":adaptive,"review":reviewOnly,"claude":claude,"shown":shown,"history":history+(runBehind ? "":Markup.shared.reference(for:self))]
+        planned=false
+        let obj:[String:Any]=["utterance":text,"authority":authority,"points":runBehind ? []:points,"applications":[String:String](),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":runBehind,"activity":activity,"candidates":candidates,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"canDraw":inkAllowed,"private":privateMode,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText(using:facts),"adaptive":adaptive,"review":reviewOnly,"claude":claude,"shown":shown,"history":history+(runBehind ? "":Markup.shared.reference(for:self))]
         do {
             func encode() throws -> Data {
                 var payload=obj

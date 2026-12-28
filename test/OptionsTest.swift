@@ -28,7 +28,7 @@ import AppKit
         check(all.spoken.contains("2. Beyond Ballooning, sunrise flight: $329 each. https://beyond.example/booking"),"“the second one” can be understood later")
         // The app's own shortcuts answer some words before any model does. A pick must get past all of them.
         do {
-            let a=controller.a,sent=Pipe();a.ready=true;a.input=sent;a.process=nil;a.options=all;a.outcome="ask";a.answer="Which one?"
+            let a=controller.a,sent=Pipe();a.ready=true;a.input=sent;a.process=nil;a.options=all;a.outcome="ask";a.answer="Which one?";a.question="book me a hot air balloon ride in the hunter valley"
             a.pick(1,day:date,people:2);pump(0.4)
             check(a.busy && a.options==nil && a.question.hasPrefix("Option 2, Beyond Ballooning"),"a pick is sent as their own request, and the cards go",a.question+" | "+a.answer)
             check(a.history.contains("User: Option 2"),"and it is remembered")

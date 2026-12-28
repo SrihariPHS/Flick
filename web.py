@@ -72,6 +72,19 @@ def checked(found,pages):
         out.append(dict(name=name,price=price if said_by(pages,price,url) else '',note=line(o.get('note'),140),url=url))
     return out[:5]
 
+def fetched(urls):
+    """The words of each page, read by Flick itself, side by side."""
+    import html,urllib.request
+    from concurrent.futures import ThreadPoolExecutor
+    def one(url):
+        if not re.match(r'https://[^/@\s]+\.[a-z]{2,}(?:[/?#]|$)',str(url)):return ''
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 Safari/605.1.15','Accept-Language':'en'}),timeout=5) as r:
+                raw=r.read(1_500_000).decode('utf-8','replace')
+        except (OSError,ValueError):return ''
+        # Prices often sit in the page's own data, so scripts are kept.
+        return f'PAGE {url}\n'+' '.join(html.unescape(re.sub(r'<[^>]{0,2000}>',' ',raw)).split())+'\n'
+    with ThreadPoolExecutor(5) as pool:return ''.join(pool.map(one,urls[:5]))
 def _url_seen(pages,url):
     records=re.findall(r'(?m)^(?:PAGE|RESULT)\s+(\S+)',pages or '')
     if records:return any(u.rstrip('/')==url.rstrip('/') or host(u)==host(url) for u in records)
@@ -90,15 +103,15 @@ def ask(job,rules,shape,words,model='',tools='WebSearch,WebFetch',limit=LIMIT,en
             schema=os.path.join(folder,'schema.json');result_path=os.path.join(folder,'result.json')
             with open(schema,'w') as f:json.dump(shape,f)
             cmd=['codex','exec','--output-last-message',result_path,'--ignore-user-config','--ephemeral','--skip-git-repo-check','--sandbox','read-only','--output-schema',schema,
-                 '--model',model or CODEX_MODEL,'--service-tier',SERVICE_TIER or 'priority','--effort','low','--web-search','live' if tools else 'disabled','--json','-']
+                 '--model',CODEX_MODEL,'--service-tier',SERVICE_TIER or 'priority','--effort','low','--web-search','live' if tools else 'disabled','--json','-']
             try:
                 proc=subprocess.run(cmd,input=person.outgoing(rules+'\n'+words),text=True,capture_output=True,cwd=folder,timeout=limit,check=True)
                 with open(result_path) as f:value=json.load(f)
             except (OSError,subprocess.SubprocessError,ValueError) as e:
                 detail=getattr(e,'stderr','') or str(e);raise Refused('That did not work: '+detail[-500:])
         if not isinstance(value,dict):raise Refused('That did not work: no answer')
-        urls=sorted(set(re.findall(r'https?://[^\s"\\]+',proc.stdout if 'proc' in locals() else '')))
-        return value,'\n'.join('RESULT '+u+'\n' for u in urls)
+        # It doesn't show what it read, so every address it names is read here. What isn't there is not shown.
+        return value,fetched([o.get('url') for o in value.get('options') or [] if isinstance(o,dict)])
     child=subprocess.Popen(['claude','-p','--settings','{"fastMode":false}','--model',model or CLAUDE,'--effort','low','--tools',tools,*(['--allowedTools',tools] if tools else []),
         '--strict-mcp-config','--setting-sources','','--no-session-persistence','--system-prompt',rules,'--json-schema',json.dumps(shape),'--input-format','stream-json','--output-format','stream-json','--verbose'],
         stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,cwd=tempfile.gettempdir(),start_new_session=True)

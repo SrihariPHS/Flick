@@ -26,7 +26,7 @@ import WebKit
         var now=day("2026-12-28 10:00");l.clock={now};a.ready=true;a.input=Pipe()
         check(l.host(["op":"add","say":"take the bins out","at":day("2026-12-28 10:20").timeIntervalSince1970])["ok"] as? Bool==true && l.items.count==1,"a reminder is kept")
         l.tick();check(a.answer.isEmpty && l.items.count==1,"nothing happens before its time")
-        a.draft="half a sentence";now=day("2026-12-28 10:20");l.tick();check(a.answer.isEmpty && l.items.isEmpty && l.due.count==1,"it waits while they are typing")
+        a.draft="half a sentence";now=day("2026-12-28 10:20");l.tick();check(a.answer.isEmpty && l.items.count==1 && l.due.count==1,"it waits while they are typing");l.tick();check(l.due.count==1,"and is taken only once");l.load();check(l.due.count==1 && l.items.count==1,"a crash before it starts loses nothing")
         a.draft="";l.tick();check(a.answer=="Take the bins out." && l.due.isEmpty,"then it is said, once",a.answer);a.answer="";l.tick();check(a.answer.isEmpty,"and never again")
         _=l.host(["op":"add","say":"open mail","job":"Open Mail and say what is new","words":"every weekday at 9 open my mail","at":day("2026-12-29 09:00").timeIntervalSince1970,"days":[0,1,2,3,4]])
         now=day("2026-12-29 09:00");l.tick();pump(0.3)
