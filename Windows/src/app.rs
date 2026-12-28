@@ -41,6 +41,7 @@ const HK_ESCAPE: i32 = 3;
 const T_CLOCK: usize = 1;
 const T_CARET: usize = 2;
 const T_HIDE_PILL: usize = 3;
+const T_TICK: usize = 22;
 const T_NOTE: usize = 4;
 const T_HIDE_PREFS: usize = 5;
 const T_LEVEL: usize = 6;
@@ -732,6 +733,10 @@ impl App {
             }
         }
         if show {
+            self.st.tick = self.st.says_nothing();
+            if self.st.tick {
+                unsafe { SetTimer(Some(self.host), T_TICK, 1400, None); }
+            }
             self.st.folded = false;
             self.reply_scroll = 0.0;
             self.present_pill();
@@ -1059,6 +1064,7 @@ impl App {
         st.paused = false;
         st.checkpoint.clear();
         st.busy = true;
+        st.tick = false;
         st.status = "Thinking".into();
         st.trail.clear();
         st.operation_count = 0;
@@ -1718,6 +1724,15 @@ impl App {
                         self.caret_on = !self.caret_on;
                     }
                     self.draw_pill();
+                }
+                T_TICK => {
+                    let _ = KillTimer(Some(self.host), T_TICK);
+                    if std::mem::take(&mut self.st.tick) {
+                        // Still the tick as it fades. Opened again, it shows what was said.
+                        self.st.tick = true;
+                        self.hide_pill();
+                        self.st.tick = false;
+                    }
                 }
                 T_HIDE_PILL => {
                     let _ = KillTimer(Some(self.host), T_HIDE_PILL);
@@ -2825,7 +2840,7 @@ impl App {
             Act::UseOther => self.use_other(),
             Act::ClearNotes => { self.marks.clear(); self.show_marks(); }
             Act::Shown => self.dispatch("That’s how I do it. Learn it.".into(), false),
-            Act::TypeMessage | Act::Composer | Act::Field => self.begin_typing(),
+            Act::TypeMessage | Act::Composer | Act::Field => { self.st.tick = false; self.begin_typing() }
             Act::Close => self.close(),
             Act::Fold => {
                 self.st.folded = !self.st.folded;

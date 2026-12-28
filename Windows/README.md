@@ -76,6 +76,10 @@ Their licences are in those folders.
 Flick is one pill. You ask, watch, talk, read, approve and follow up in it. A separate box
 holds the settings.
 
+A job ends without words: once Flick has confirmed it, the pill becomes a tick for a moment and
+goes. A question is answered in the pill. Anything that failed, could not be confirmed or can be
+undone stays on screen.
+
 - Opening Flick (Start, the desktop, or its taskbar button) brings the pill, ready to type. **Settings** (the gear beside
   the microphone) stands out for five seconds and then goes quiet. There is no other window.
 - **Ctrl+Alt+→** opens the pill ready to type (Ctrl+Alt+F if another app owns that shortcut).
