@@ -195,7 +195,7 @@ import SwiftUI
   do {
     let a=Agent();a.conversation=true;a.ready=true;a.listening=true;a.voiceUnmute=true
     a.outcome="verified";a.answer="Opened Clock.";a.presentCallResult()
-    precondition(a.replyText=="Opened Clock." && a.listening && !a.muted)
+    precondition(a.replyText.isEmpty && !a.unread && a.listening && !a.muted) // a confirmed job says nothing
     a.outcome="answer";a.answer="Stopwatch is selected.";a.presentCallResult()
     precondition(a.replyText==a.answer && a.listening)
     a.outcome="";a.hush()
@@ -438,11 +438,11 @@ import SwiftUI
   do {
     let probe=Agent()
     probe.conversation=true;probe.listening=true;probe.answer="Finished.";probe.question="Can you open Safari?"
-    for state in ["reported","reply"] {
+    for state in ["reported","reply","verified"] {
       probe.outcome=state;probe.unread=true;probe.presentCallResult()
       precondition(probe.replyText.isEmpty && !probe.unread && probe.listening)
     }
-    for state in ["verified","ask","partial","blocked","error"] {
+    for state in ["ask","partial","blocked","error"] {
       probe.outcome=state;probe.presentCallResult();precondition(probe.replyText==probe.answer);probe.hush()
     }
     probe.outcome="reply"
