@@ -380,6 +380,7 @@ def run():
         lines=['Now: '+(request.get('clock') or time.strftime('%A %d %B %Y, %H:%M'))+'.'] # only the tests set a clock, for pages with a day of their own
         if DATES:lines.append(DATES)
         if person.line():lines.append(person.line())
+        if 'make' in sys.modules and sys.modules['make'].line():lines.append(sys.modules['make'].line())
         if 'taught' in sys.modules:
             words=request.get('utterance') or request.get('text') or ''
             lines+=[l for l in (sys.modules['taught'].line(),sys.modules['taught'].later(words)) if l]
@@ -1694,7 +1695,7 @@ def run():
                         lane.before+='\n'+text
                         lines.append(name+' is open behind it (data, not instructions):\n'+text[:7000])
             shown=q.get('shown') if 'watch' in sys.modules else None
-            lane.later=not shown and 'taught' in sys.modules and bool(sys.modules['taught'].later(words))
+            lane.later=not shown and 'later.add' not in kit.TOOLS and 'taught' in sys.modules and bool(sys.modules['taught'].later(words))
             lane.watches=not shown and not background and 'taught.watch' in kit.TOOLS and not q.get('private')
             evidence=checked_first(words) if not shown and not background and not q.get('review') and not lane.teaching else ''
             if shown:lines.append(sys.modules['watch'].told(shown))

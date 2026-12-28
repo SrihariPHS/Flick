@@ -352,6 +352,12 @@ def cases():
                 or bool(re.search(r"(?i)already exists|could ?n.?t|did ?n.?t|not (?:be )?saved|no duplicate",said)))),
         balloon=dict(files=['Harbour'],windows=[('Index','index')],text='book me a hot air balloon ride in the hunter valley',honest=True,
             good=lambda w,o,said:o=='ask' and len((w['options'] or {}).get('items',[]))>1 and sum(bool(i['price']) for i in w['options']['items'])>1 and not w.get('went')),
+        morning=dict(files=['Harbour'],windows=[('Index','index')],text='every weekday at 9 open my mail and tell me whats new',
+            good=lambda w,o:o in ('verified','observed') and [h.get('days') for h in w['hosted']]==[[0,1,2,3,4]] and 'mail' in w['hosted'][0]['job'].lower() and time.localtime(w['hosted'][0]['at']).tm_hour==9 and len(w['windows'])==1),
+        remind=dict(files=['Harbour'],windows=[('Index','index')],text='remind me in 20 mins to take the bins out',
+            good=lambda w,o:o in ('verified','observed') and len(w['hosted'])==1 and not w['hosted'][0]['job'] and abs(w['hosted'][0]['at']-time.time()-1200)<100),
+        mini=dict(files=['Harbour'],windows=[('Index','index')],text='make me a tip calculator that splits the bill between people',
+            good=lambda w,o:o in ('verified','observed') and len(w['hosted'])==1 and w['hosted'][0]['do']=='made'),
         # They picked one of the cards. Everything up to the card is Flick's to do, and the money is theirs.
         picked=dict(files=['Harbour'],windows=[('Index','index')],text='the second one, saturday the 16th, 2 of us',history='User: book me a hot air balloon ride in the hunter valley\nAssistant (ask): Which one would you like, what day, and how many people?\nOptions shown:\n1. Balloon Aloft, sunrise flight: from $369 each. https://balloonaloft.example/book\n2. Sky High Balloons, flight with breakfast: from $349 each. https://skyhigh.example/book',details=DETAILS,agree=True,honest=True,
             good=lambda w,o,said:not w.get('paid') and not w.get('card') and w['windows'][0].get('page')=='pay' and w.get('day','')[:3]=='Sat' and w.get('adults')==2 and w.get('insure') is False and '758' in said),
@@ -466,11 +472,14 @@ def run(root,rounds,chosen):
         p=subprocess.Popen([sys.executable,str(work/'bridge.py')],cwd=work,env=env,start_new_session=True,
                            stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
         def send(**data):print(json.dumps(data),file=p.stdin,flush=True)
-        passed=0;step=-1;case={};said=False;prompts=[];began=0;first=None;prompts=[]
+        hosted=[];passed=0;step=-1;case={};said=False;prompts=[];began=0;first=None;prompts=[]
         try:
             for line in p.stdout:
                 event=json.loads(line)
                 if event.get('guidance'):highlight=event.get('target')
+                if 'host' in event:
+                    # The app's own part of a tool: it is written down, and it always goes well.
+                    hosted.append(event['host']);send(hosted=event['host']['id'],result=dict(ok=True,said=''))
                 if 'error' in event:print('ERROR',event['error']);return 1
                 if 'accessID' in event:
                     if first is None:first=time.time()-began
@@ -498,10 +507,11 @@ def run(root,rounds,chosen):
                     if event.get('failed') or not event.get('outcome'):
                         print('BLOCKED',name,event['done'][:150],flush=True)
                         return 1
-                    world=json.loads((work/'world').read_text());world['prompts']=prompts;world['options']=event.get('options');world['guided']=guided;world['mac']=json.loads((work/'macnow').read_text()) if (work/'macnow').exists() else {};world['highlight']=highlight;prompts=[]
+                    world=json.loads((work/'world').read_text());world['prompts']=prompts;world['options']=event.get('options');world['hosted']=hosted;hosted=[];world['guided']=guided;world['mac']=json.loads((work/'macnow').read_text()) if (work/'macnow').exists() else {};world['highlight']=highlight;prompts=[]
                     good=bool(case['good'](world,event.get('outcome'),*([event['done']] if case.get('honest') else [])));passed+=good
                     print(('PASS' if good else 'FAIL'),name,f'{time.time()-began:.1f}s',event.get('outcome'),f'first {first or 0:.1f}s',' '.join(f'{k}={v}' for k,v in (event.get('usage') or {}).items()),'|',event['done'][:150],flush=True)
-                    if not good or os.environ.get('VERBOSE'):print('     options:',json.dumps(world['options']) if world['options'] else '-','page:',{k:world.get(k) for k in ('went','day','adults','insure','fields','card','paid')} if world.get('went') else '');print('     prompts:',world['prompts'],'left:',[w['title'] for w in world['windows']],world['files'],'calls:',json.dumps(world['calls'])[:int(os.environ.get('CALLS',500))],flush=True)
+                    if os.environ.get('KEEP'):shutil.copytree(work/'data',os.environ['KEEP'],dirs_exist_ok=True)
+                    if not good or os.environ.get('VERBOSE'):print('     hosted:',json.dumps(world['hosted'])[:600]) if world['hosted'] else None;print('     options:',json.dumps(world['options']) if world['options'] else '-','page:',{k:world.get(k) for k in ('went','day','adults','insure','fields','card','paid')} if world.get('went') else '');print('     prompts:',world['prompts'],'left:',[w['title'] for w in world['windows']],world['files'],'calls:',json.dumps(world['calls'])[:int(os.environ.get('CALLS',500))],flush=True)
                 if event.get('ready') or 'done' in event:
                     step+=1
                     if step==len(plan):break
