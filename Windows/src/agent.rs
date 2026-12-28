@@ -1221,6 +1221,14 @@ impl<W: Write> Session<W> {
             self.tool_text(&rpc, false, &why);
             return;
         }
+        // Open already: say which window, in place of opening it twice. Said once.
+        if native == "act" && !read {
+            let there = args["steps"][0]["click"].as_str().and_then(|id| job.seen.labels.get(id)).and_then(|(_, label)| safety::already_open(label, &job.seen.view, &words));
+            if let Some((title, of)) = there.filter(|t| job.alike_seen.insert(format!("open:{}", t.0))) {
+                self.tool_text(&rpc, false, &format!("Not pressed. “{title}” is already open in {of}. Bring that window forward with open, then carry on there."));
+                return;
+            }
+        }
         if native == "act" && !read {
             let first = args["steps"].get(0).cloned().unwrap_or(Value::Null);
             let id = first["click"].as_str().or(first["set"].as_str()).or(first["toggle"].as_str());

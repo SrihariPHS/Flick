@@ -298,6 +298,29 @@ pub fn shuts(key: &str, words: &str) -> bool {
     static ASKED: OnceLock<Regex> = OnceLock::new();
     !words.trim().is_empty() && re(&KEYS, r"(?i)^(?:alt\s*\+\s*f4|(?:ctrl|cmd)\s*\+\s*(?:shift\s*\+\s*)?(?:w|f4))$").is_match(key.trim())
         && !re(&ASKED, r"(?i)\b(?:clos\w*|quit\w*|exit\w*|shut\w*)\b").is_match(words)
+        && !away(words)
+}
+/// "Get rid of that" names nothing in the window, so it is the window. "Get rid of this box" is something in it.
+/// The Mac's twin is AWAY in foreground.py.
+fn away(words: &str) -> bool {
+    static AWAY: OnceLock<Regex> = OnceLock::new();
+    static NOT: OnceLock<Regex> = OnceLock::new();
+    re(&AWAY, r"(?i)\b(?:(?:get rid of|dismiss|kill) (?:this|that|it)(?: (?:window|app|thing))?|make (?:this|that|it)(?: (?:window|app|thing))? go away) *(?:$|[.,!?]|please\b|now\b|for me\b|thanks\b|thank you\b)")
+        .find(words).is_some_and(|m| !re(&NOT, r"(?i)\b(?:not|never|dont|\w+n[’']t) $").is_match(&words[..m.start()]))
+}
+/// The window a press would only open a second time, as (title, app). Only when one other window goes by the name on the
+/// button, and they did not ask for one more. The Mac's twin is `already_open` in foreground.py.
+pub fn already_open(label: &str, view: &str, words: &str) -> Option<(String, String)> {
+    static MORE: OnceLock<Regex> = OnceLock::new();
+    static OPENS: OnceLock<Regex> = OnceLock::new();
+    static OTHER: OnceLock<Regex> = OnceLock::new();
+    if re(&MORE, r"(?i)\b(?:another|second|2nd|new|cop(?:y|ies)|duplicate\w*|twice|two|both|again|extra|side by side|separate\w*)\b").is_match(words) { return None; }
+    let name = re(&OPENS, r"(?i)^(?:open|show|view) (.+)$").captures(label.trim())?[1].trim().to_lowercase();
+    let line = view.lines().find(|l| l.starts_with("# other windows"))?;
+    let same: Vec<_> = re(&OTHER, r#""([^"]*)" \(([^()]*)\)"#).captures_iter(line)
+        .filter(|c| { let t = c[1].to_lowercase(); t == name || t.starts_with(&format!("{name} - ")) })
+        .map(|c| (c[1].to_string(), c[2].to_string())).collect();
+    match <[_; 1]>::try_from(same) { Ok([one]) => Some(one), Err(_) => None }
 }
 /// What a field says that is about to be emptied, when they never asked for that. A whole document is looked after elsewhere.
 pub fn empties(field: &str, view: &str, words: &str) -> Option<String> {
@@ -1082,6 +1105,17 @@ mod tests {
     fn nothing_of_theirs_is_shut_or_emptied_unasked() {
         assert!(shuts("alt+f4", "make that warning go away") && shuts("ctrl+w", "save it"));
         assert!(!shuts("alt+f4", "close this") && !shuts("ctrl+s", "save it"));
+        for words in ["ugh get rid of that", "get rid of this please", "dismiss it", "kill that window", "make it go away"] {
+            assert!(!shuts("alt+f4", words), "{words}");
+        }
+        for words in ["don't get rid of that", "dont dismiss it", "get rid of that box", "get rid of the advert", "dismiss this message", "get rid of it in the letter", "what is this", "kill that process"] {
+            assert!(shuts("alt+f4", words), "{words}");
+        }
+        let view = "# other windows ALREADY OPEN (switch with open, do not open another copy): \"Meadow - Folio\" (Folio), \"Plan\" (Folio), \"Plan\" (Folio)";
+        assert_eq!(already_open("Open Meadow", view, "get meadw up for me"), Some(("Meadow - Folio".into(), "Folio".into())));
+        for (label, words) in [("Open Harbour", "harbour"), ("Delete Meadow", "meadow"), ("Open Plan", "plan"), ("Open Meadow", "open a second meadow window")] {
+            assert_eq!(already_open(label, view, words), None, "{label}");
+        }
         let view = "e1 Edit \"Phone\" = \"0491\"\ne2 Edit \"Town\" = \"\"\ne3 Edit \"Search\" = \"ham\"";
         assert_eq!(empties("e1", view, "ive moved to 4 Elm Road"), Some("Empty Phone, which says 0491".into()));
         for (field, words) in [("e1", "take my phone number off"), ("e2", "ive moved"), ("e3", "show me everything")] { assert_eq!(empties(field, view, words), None); }
