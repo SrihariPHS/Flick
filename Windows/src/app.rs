@@ -580,6 +580,11 @@ impl App {
                 self.learn = Some(crate::watch::Eye::learning());
                 return;
             }
+            Event::Choices(found) => {
+                let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+                st.choices = crate::choices::Choices::of(&found, crate::choices::days(now.wYear as i64, now.wMonth as i64, now.wDay as i64));
+                return;
+            }
             Event::Undoable(line, id) => { (st.undoable, st.undo) = (line, id); return; }
             Event::Kept(name) => {
                 // Later requests take the chat along, so what they told Flick to keep is not in it.
@@ -742,6 +747,14 @@ impl App {
             self.present_pill();
             self.call_over();
         }
+    }
+
+    /// A pick is sent as though they had typed it, with anything they had typed after it.
+    fn pick(&mut self, n: u8) {
+        if self.st.working() { return; }
+        let Some(said) = self.st.choices.as_ref().and_then(|c| c.request(n as usize, &self.ed.string())) else { return };
+        self.ed.set(&said);
+        self.submit();
     }
 
     /// Sends what is in the field, or keeps it safe until Flick can take it.
@@ -1065,6 +1078,7 @@ impl App {
         st.checkpoint.clear();
         st.busy = true;
         st.tick = false;
+        st.choices = None;
         st.status = "Thinking".into();
         st.trail.clear();
         st.operation_count = 0;
@@ -2842,6 +2856,23 @@ impl App {
             Act::Shown => self.dispatch("That’s how I do it. Learn it.".into(), false),
             Act::TypeMessage | Act::Composer | Act::Field => { self.st.tick = false; self.begin_typing() }
             Act::Close => self.close(),
+            Act::Pick(n) => match &mut self.st.choices {
+                Some(c) if c.asks() => { c.chosen = (c.chosen != Some(n)).then_some(n); self.refresh(); }
+                _ => self.pick(n),
+            },
+            Act::Continue => if let Some(n) = self.st.choices.as_ref().and_then(|c| c.chosen) { self.pick(n) },
+            Act::OpenPage(n) => if let Some(item) = self.st.choices.as_ref().and_then(|c| c.items.get(n as usize)) { crate::util::shell_open(&item.url) },
+            Act::DayBack | Act::DayOn | Act::Fewer | Act::More => {
+                if let Some(c) = &mut self.st.choices {
+                    match a {
+                        Act::DayBack => c.when = (c.when - 1).max(c.today),
+                        Act::DayOn => c.when += 1,
+                        Act::Fewer => c.count = c.count.saturating_sub(1).max(1),
+                        _ => c.count = (c.count + 1).min(20),
+                    }
+                }
+                self.refresh();
+            }
             Act::Fold => {
                 self.st.folded = !self.st.folded;
                 self.reply_scroll = 0.0;

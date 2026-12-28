@@ -1973,8 +1973,17 @@ fn shell(target: &str, args: &str) -> bool {
     .unwrap_or(false)
 }
 
+/// A web address given where an app's name goes is opened as the address it is. Taken for a program it had ".exe" put
+/// after it, which changed the last thing it asked the site for.
+fn address<'a>(app: &'a str, path: &'a str) -> (&'a str, &'a str) {
+    let named = app.trim();
+    if path.is_empty() && ["https://", "http://", "www."].iter().any(|p| named.to_lowercase().starts_with(p)) { ("", named) } else { (app, path) }
+}
+
 fn open(app: &str, path: &str) -> Result<Window, String> {
-    let path = util::from_home(path);
+    let (app, path) = address(app, path);
+    let full = if path.to_lowercase().starts_with("www.") { format!("https://{path}") } else { path.to_string() };
+    let path = util::from_home(&full);
     let path = path.as_str();
     let want = alias(app);
     let before: Vec<isize> = windows().iter().map(|w| w.hwnd.0 as isize).collect();
@@ -2029,7 +2038,9 @@ fn open(app: &str, path: &str) -> Result<Window, String> {
             }
         }
         let fresh = all.iter().find(|w| !before.contains(&(w.hwnd.0 as isize)) && (path.is_empty() && score(w, &want) > 0 || !path.is_empty()));
-        if let Some(w) = fresh.or_else(|| all.iter().find(|w| score(w, &want) >= 2)) {
+        // With no browser named, it is whichever came to the front.
+        let front = all.first().filter(|_| want.is_empty() && begun.elapsed() > Duration::from_secs(2));
+        if let Some(w) = fresh.or_else(|| all.iter().find(|w| !want.is_empty() && score(w, &want) >= 2)).or(front) {
             let w = w.clone();
             bring(w.hwnd);
             return Ok(w);
@@ -2153,6 +2164,13 @@ fn screenshot(app: &str) -> Result<Value, String> {
 mod tests {
     use super::*;
     /// Needs a desktop and a Notepad in front: `--ignored replaces_all`.
+    #[test]
+    fn a_web_address_is_never_taken_for_a_program() {
+        assert_eq!(address("http://10.0.2.2/?day=2027-01-16", ""), ("", "http://10.0.2.2/?day=2027-01-16"));
+        assert_eq!(address("Microsoft Edge", "http://a.example"), ("Microsoft Edge", "http://a.example"));
+        assert_eq!(address("notepad", ""), ("notepad", ""));
+    }
+
     #[test]
     #[ignore = "needs a desktop and Notepad"]
     fn types_into_each_new_tab() {

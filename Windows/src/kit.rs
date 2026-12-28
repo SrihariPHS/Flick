@@ -341,29 +341,24 @@ pub fn result(id: u64, r: Value) -> Value {
         "contentItems": [{"type": "inputText", "text": r["text"].as_str().unwrap_or("done")}]})
 }
 
-/// Things found for them to pick from: what the pill lists, and what a later turn is told so that "the second one" means
-/// something. None when the tool found nothing to pick from.
-pub fn choices(question: &str, options: &Value) -> Option<(String, String)> {
+/// What a later turn is told of the things shown, with their addresses, so that "the second one" means something.
+pub fn told(options: &Value) -> Option<String> {
     let items = options["items"].as_array().filter(|i| !i.is_empty())?;
-    let (mut shown, mut told) = (question.to_string(), String::from("Options shown:"));
-    for (i, item) in items.iter().enumerate() {
+    Some(items.iter().enumerate().fold("Options shown:".to_string(), |said, (i, item)| {
         let of = |key: &str| item[key].as_str().unwrap_or("");
         let price = match of("price") { "" => "Price on their page", p => p };
-        shown += &format!("\n{}. {} · {price}", i + 1, of("name"));
-        told += &format!("\n{}. {}: {price}. {}", i + 1, of("name"), of("url"));
-    }
-    Some((shown, told))
+        format!("{said}\n{}. {}: {price}. {}", i + 1, of("name"), of("url"))
+    }))
 }
 
 #[cfg(test)]
 pub mod tests {
     #[test]
-    fn what_was_found_is_listed_and_remembered_with_its_address() {
+    fn what_was_found_is_remembered_with_its_address() {
         let found = serde_json::json!({"items": [{"name": "Sunrise flight", "price": "$299 each", "url": "https://a.example/book"}, {"name": "Valley flight", "price": "", "url": "https://b.example"}]});
-        let (shown, told) = super::choices("Which one?", &found).unwrap();
-        assert_eq!(shown, "Which one?\n1. Sunrise flight · $299 each\n2. Valley flight · Price on their page");
-        assert!(told.ends_with("2. Valley flight: Price on their page. https://b.example"));
-        assert!(super::choices("Which one?", &serde_json::json!(null)).is_none());
+        let told = super::told(&found).unwrap();
+        assert!(told.ends_with("2. Valley flight: Price on their page. https://b.example"), "{told}");
+        assert!(super::told(&serde_json::json!(null)).is_none());
     }
     use super::*;
 

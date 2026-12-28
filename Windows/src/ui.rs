@@ -23,6 +23,8 @@ pub enum Act {
     Composer,
     Field, Send, Add, Detach, Background, MoveBehind, TypeMessage, Next, ClearHint, Setup,
     Fold,
+    /// The cards: one of them, its page, the day, the number, and on with it.
+    Pick(u8), OpenPage(u8), DayBack, DayOn, Fewer, More, Continue,
     Close,
     // The row. Each number is a place in it, from 0.
     NewFlick, Turn(u8), HangUp(u8), StopFlick(u8), CloseFlick(u8),

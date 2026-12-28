@@ -36,6 +36,8 @@ pub enum Event {
     SignInFailed(String),
     Unavailable(String),
     Status(String),
+    /// Things to pick from, sent just ahead of the Done that asks which.
+    Choices(Value),
     Steerable(bool),
     Operation { label: String, ok: bool, mutating: bool },
     Ask(Access),
@@ -796,11 +798,11 @@ impl<W: Write> Session<W> {
             // It said all there is to say, and now it is their turn.
             self.reply(&rpc, result);
             self.halt();
-            let (outcome, reply) = match kit::choices(&done, &more["options"]) {
-                Some((shown, told)) => { self.options = told; ("ask", shown) }
-                None => ("answer", done),
+            let outcome = match kit::told(&more["options"]) {
+                Some(told) => { self.options = told; (self.emit)(Event::Choices(more["options"].clone())); "ask" }
+                None => "answer",
             };
-            (self.emit)(Event::Done { outcome: outcome.into(), reply, goal: String::new() });
+            (self.emit)(Event::Done { outcome: outcome.into(), reply: done, goal: String::new() });
             return;
         }
         if !text.is_empty() {
