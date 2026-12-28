@@ -655,6 +655,30 @@ pub fn sends_line(role: &str, name: &str, view: &str) -> bool {
             && (re(&SENDER, &format!(r"{PREFIX}send(?:\W*$|\W+(?:message|reply|now|it|text)\b|\W*[(⏎↩↵])")).is_match(l.trim()) || sends_abroad(l.trim())))
 }
 
+/// Whether they asked for this very removal: a removal verb aimed at something, and everything they named stands in the
+/// control's own label or in the words just before it. Two alike, or nothing to tell it by, is no consent.
+fn consented(label: &str, view: &str, words: &str) -> bool {
+    static QUOTED: OnceLock<Regex> = OnceLock::new();
+    static ASKED: OnceLock<Regex> = OnceLock::new();
+    let words = re(&QUOTED, r#""[^"]*"|“[^”]*”"#).replace_all(words, " ").to_lowercase();
+    let Some(said) = re(&ASKED, r"(?:^|[.,;!?]\s*|\b(?:and|then|please|to|you|just|also)\s+)(?:delete|remove|erase|trash|get rid of|throw (?:away|out)|clear(?: out)?)\s+([^.,;!?]+)").captures(&words) else { return false };
+    let mut named = vec![];
+    let mut all = said[1].split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).peekable();
+    while let Some(w) = all.next() {
+        if ["in", "on", "and", "then", "so", "because", "but"].contains(&w) || w == "from" && all.peek().is_some_and(|n| ["the", "my", "this", "that"].contains(n)) { break; }
+        if !["the", "a", "an", "my", "this", "that", "it", "these", "those", "from", "to", "of", "for", "please", "one", "out", "away"].contains(&w) { named.push(w.trim_end_matches('s').to_string()); }
+    }
+    let found: Vec<_> = view.lines().filter_map(control).collect();
+    let mine: Vec<usize> = (0..found.len()).filter(|i| PRESSABLE.contains(&found[*i].1.as_str()) && found[*i].2.trim().eq_ignore_ascii_case(label)).collect();
+    if named.is_empty() || mine.len() > 1 { return false; }
+    let mut near = label.to_lowercase();
+    if let Some(&at) = mine.first() {
+        for c in found[..at].iter().rev().take_while(|c| !PRESSABLE.contains(&c.1.as_str())).take(3) { near = format!("{near} {}", c.2.to_lowercase()); }
+    }
+    let near: Vec<&str> = near.split(|c: char| !c.is_alphanumeric()).map(|w| w.trim_end_matches('s')).collect();
+    named.iter().all(|w| near.contains(&w.as_str()))
+}
+
 /// A removal that needs no question under automatic access. It takes a reason: they asked for it and one control fits, it is
 /// text where undo works, it goes to the Recycle Bin, or the screen offers to undo it. What is gone for good, holds everything,
 /// takes something from other people or comes with a warning still asks. The Mac's twin is `undoable` in foreground.py.
@@ -662,8 +686,6 @@ pub fn undoable(label: &str, view: &str, words: &str, app: &str) -> bool {
     static TAKEN: OnceLock<Regex> = OnceLock::new();
     static FOREVER: OnceLock<Regex> = OnceLock::new();
     static WARNS: OnceLock<Regex> = OnceLock::new();
-    static ASKED: OnceLock<Regex> = OnceLock::new();
-    static REFUSED: OnceLock<Regex> = OnceLock::new();
     static TEXT: OnceLock<Regex> = OnceLock::new();
     static BINNED: OnceLock<Regex> = OnceLock::new();
     let label = label.trim();
@@ -674,10 +696,7 @@ pub fn undoable(label: &str, view: &str, words: &str, app: &str) -> bool {
     {
         return false;
     }
-    let asked = re(&ASKED, r"(?i)\b(?:delet\w*|remov\w*|eras\w*|clear\w*|trash\w*|get(?:ting)? rid|throw\w* (?:\w+ )?(?:away|out)|bin (?:it|the|this|that|my))\b").is_match(words)
-        && !re(&REFUSED, r"(?i)\b(?:don[’']?t|do not|never|without)\s+(?:\w+\s+){0,3}(?:delet|remov|eras|clear|trash)").is_match(words)
-        && view.lines().filter_map(control).filter(|c| PRESSABLE.contains(&c.1.as_str()) && c.2.trim().eq_ignore_ascii_case(label)).count() <= 1;
-    asked
+    consented(label, view, words)
         || re(&TEXT, r"(?i)^(?:notepad|wordpad|microsoft word|word|visual studio code|code|sublime text|textedit|notes)\b").is_match(app)
         || re(&BINNED, r"(?i)^(?:file )?explorer$|^finder$").is_match(app)
         || label.to_lowercase().contains("recycle bin") || label.to_lowercase().contains("to trash")
@@ -887,7 +906,12 @@ mod tests {
 
     #[test]
     fn a_removal_needs_a_reason_to_skip_the_question() {
-        let page = "e1 Button \"Delete\"";
+        let beside = |text: &str| format!("e1 Text \"{text}\"\ne2 Button \"Delete\"");
+        assert!(!undoable("Delete", &beside("Reply"), "write a clear reply to Sam", "Edge"));
+        assert!(!undoable("Delete", &beside("Draft"), "remove the typo in my draft", "Edge"));
+        assert!(undoable("Delete", &beside("Old address"), "delete the old address", "Edge"));
+        assert!(!undoable("Delete", &beside("Home address"), "delete the old address", "Edge"));
+        let page = "e1 Text \"Old address\"\ne2 Button \"Delete\"";
         let two = "e1 Button \"Delete\"\ne2 Button \"Delete\"";
         assert!(!undoable("Delete", page, "check my addresses", "Edge"), "nobody asked");
         assert!(undoable("Delete", page, "delete the old address", "Edge"));

@@ -195,7 +195,26 @@ def agreed(label,view):
 TAKEN=re.compile(r'(?i)^(?:yes,? |ok,? |confirm,? )?(?:(?:delete|remove|erase|clear)\b|move .{0,60}\b(?:trash|bin)\b)')
 FOREVER=re.compile(r'(?i)\b(?:permanent\w*|immediately|forever|all|everything|empty|account|history|data|members?|users?|access|friends?|contacts?|repositor\w+|project|server|database|backups?|events?|meetings?|subscription|order|booking)\b')
 WARNS=re.compile(r'(?i)permanently|immediately|\bcan(?:[’\']t|not) be undone|\bcan[’\']t undo|\bfor everyone\b')
-ASKED=re.compile(r'(?i)\b(?:delet\w*|remov\w*|eras\w*|clear\w*|trash\w*|get(?:ting)? rid|throw\w* (?:\w+ )?(?:away|out)|bin (?:it|the|this|that|my))\b')
+CONSENT=re.compile(r'(?:^|[.,;!?]\s*|\b(?:and|then|please|to|you|just|also)\s+)(?:delete|remove|erase|trash|get rid of|throw (?:away|out)|clear(?: out)?)\s+([^.,;!?]+)')
+FILLER={'the','a','an','my','this','that','it','these','those','from','to','of','for','please','one','out','away'}
+def consented(label,controls,words):
+    """Whether they asked for this very removal: a removal verb aimed at something, and everything they named stands in the
+    control's own label or in the words just before it. Two alike, or nothing to tell it by, is no consent."""
+    said=CONSENT.search(re.sub(r'"[^"]*"|“[^”]*”',' ',words).lower())
+    if not said:return False
+    named=[];each=re.findall(r'[^\W_]+',said[1])
+    for i,w in enumerate(each):
+        if w in ('in','on','and','then','so','because','but') or w=='from' and each[i+1:i+2] and each[i+1] in ('the','my','this','that'):break
+        if w not in FILLER:named.append(w.rstrip('s'))
+    mine=[i for i,(role,name) in enumerate(controls) if role in PRESSABLE and name==label.casefold()]
+    if not named or len(mine)>1:return False
+    near=[label]
+    if mine:
+        for role,name in reversed(controls[:mine[0]][-3:]):
+            if role in PRESSABLE:break
+            near.append(name)
+    have={w.rstrip('s') for w in re.findall(r'[^\W_]+',' '.join(near).lower())}
+    return all(w in have for w in named)
 REFUSED=re.compile(r'(?i)\b(?:don[’\']?t|do not|never|without)\s+(?:\w+\s+){0,3}(?:delet|remov|eras|clear|trash)')
 TEXT_APPS=re.compile(r'(?i)^(?:textedit|notes|microsoft word|visual studio code|code|sublime text)\b')
 def undoable(label,view,words='',app=''):
@@ -207,7 +226,7 @@ def undoable(label,view,words='',app=''):
     if any(WARNS.search(found[1]) for line in view.splitlines()
            for found in [re.match(r'^\s*[et]\d+ (?:AX)?(?:StaticText|Text|Heading)\b[^"]*"(.*)"',line)] if found):return False
     controls=[(found[2],found[3].strip().casefold()) for line in view.splitlines() for found in [CONTROL.match(line.strip())] if found]
-    if ASKED.search(words) and not REFUSED.search(words) and sum(role in PRESSABLE and name==label.casefold() for role,name in controls)<=1:return True
+    if consented(label,controls,words) and not REFUSED.search(words):return True
     return bool(TEXT_APPS.match(app) or app.casefold() in ('finder','file explorer','explorer') or 'trash' in label.casefold()
                 or any(role=='Button' and name in ('undo','restore') for role,name in controls))
 

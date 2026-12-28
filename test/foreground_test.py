@@ -469,7 +469,13 @@ class Removing(unittest.TestCase):
     """The same cases as safety.rs, so the Mac and Windows agree."""
     def test_a_removal_needs_a_reason_to_skip_the_question(self):
         import foreground
-        page='e1 Button "Delete"';two=page+'\ne2 Button "Delete"';no=self.assertFalse;yes=self.assertTrue;f=foreground.undoable
+        def beside(text):return f'e1 StaticText "{text}"\ne2 Button "Delete"'
+        for text,words in (('Reply','write a clear reply to Sam'),('Draft','remove the typo in my draft'),('Home address','delete the old address')):
+            self.assertFalse(foreground.undoable('Delete',beside(text),words,'Safari'),words)
+        self.assertTrue(foreground.undoable('Delete',beside('Old address'),'delete the old address','Safari'))
+        # The removal rule once took the name of the pattern that reads this.
+        self.assertTrue(foreground.sending('message Sam that I am late'))
+        page=beside('Old address');two=page+'\ne2 Button "Delete"';no=self.assertFalse;yes=self.assertTrue;f=foreground.undoable
         no(f('Delete',page,'check my addresses','Safari'));yes(f('Delete',page,'delete the old address','Safari'))
         no(f('Delete',two,'delete the old address','Safari'));no(f('Delete',page,"don't delete anything",'Safari'))
         yes(f('Delete the selection','','tidy this note','TextEdit'));yes(f('Delete the selection','','tidy this','Finder'))
