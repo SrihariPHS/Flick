@@ -1,18 +1,22 @@
 # Flick for Linux
 
-Flick for Linux is a normal app window with the same direct pill treatment as the Mac and Windows versions. It keeps the interaction surface small and uses the tools already present in the desktop session.
+An app window holding the same pill as Flick on the Mac and Windows, with File, Edit, View, Window and Help along the top. It opens short, grows once there is a talk, and its Settings gear goes quiet five seconds after opening.
 
-## Run
+Ask in your own words. Flick reads the window you were in through the accessibility tree, acts on it, and reads it again before it says it is done. It asks before pressing Send, Delete, Pay and the like, never types passwords, never runs shell commands, and Escape stops it.
+
+## Install
+
+Needs Claude Code (signed in once), GTK 3 and AT-SPI for Python, xdotool, and ImageMagick (for looking at apps that publish nothing to read):
 
 ```sh
-python3 Linux/flick.py --self-test
-python3 Linux/flick.py
+sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-atspi-2.0 at-spi2-core xdotool imagemagick   # Debian, Ubuntu
+Linux/install.sh
 ```
 
-Install it for the current user with `Linux/install.sh`. Claude Code is optional for the direct `open`, `type`, `press` and window-list commands. General requests use Claude Code when it is installed.
+`python3 Linux/flick.py --check` says what is missing.
 
-For pointer and keyboard control, install `xdotool` on X11. On Wayland, `wtype` handles typing and the compositor's own tools should be used for pointer control. Flick never runs arbitrary shell text from a model response. It accepts only the small JSON action vocabulary in `flick.py`.
+## Limits
 
-## What is verified
-
-The parser, direct commands and action allow-list run in the repository's Python test suite. Linux runtime visual testing needs a Linux desktop session, so the repository also has a Linux CI job for the headless checks.
+- **X11 only so far.** On Wayland, typing into other apps does not work reliably and this has not been tested.
+- Apps that publish no accessibility tree (some games and custom-drawn apps) cannot be read. Chromium and Electron apps need `--force-renderer-accessibility`.
+- No voice, no drawing on the screen, and no background work yet: those are Mac and Windows only.
