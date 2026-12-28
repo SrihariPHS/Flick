@@ -34,7 +34,10 @@ struct Options:Equatable {
 extension Agent {
     func pick(_ n:Int,day:Date?=nil,people:Int?=nil){
         guard let options,options.items.indices.contains(n),!underway || conversation,!pending else{return}
+        // The card came from a page. Keep the person's request as the authority, and use the card only as data.
+        let authority=question
         draft=options.request(n,day:day,people:people,also:draft.trimmingCharacters(in:.whitespacesAndNewlines))
+        ownWords=authority
         controller.sendInline()
     }
 }

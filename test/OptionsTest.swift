@@ -32,6 +32,8 @@ import AppKit
             a.pick(1,day:date,people:2);pump(0.4)
             check(a.busy && a.options==nil && a.question.hasPrefix("Option 2, Beyond Ballooning"),"a pick is sent as their own request, and the cards go",a.question+" | "+a.answer)
             check(a.history.contains("User: Option 2"),"and it is remembered")
+            let wire=(try? JSONSerialization.jsonObject(with:sent.fileHandleForReading.availableData)) as? [String:Any]
+            check(wire?["authority"] as? String=="book me a hot air balloon ride in the hunter valley","the page card cannot become send authority")
             a.busy=false;a.input=nil
         }
         let out=CommandLine.arguments.dropFirst().first
