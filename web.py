@@ -11,7 +11,7 @@ import person
 from kit import tool, Done, Refused
 
 # bridge.py says which model the person's own account runs on.
-CLAUDE='';CODEX_MODEL='';SERVICE_TIER='';LIMIT=75
+CLAUDE=os.environ.get('FLICK_CLAUDE','');CODEX_MODEL=os.environ.get('FLICK_MODEL','');SERVICE_TIER=os.environ.get('FLICK_TIER','priority');LIMIT=75
 ENOUGH=22 # seconds of reading. A model left to itself looks for a better page for a minute or more
 QUICK='haiku' # one fact needs no more
 TEXT=dict(type='string')
