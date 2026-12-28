@@ -979,10 +979,14 @@ fn worker(rx: Receiver<Work>) {
         }
     };
     let mut views: HashMap<isize, View> = HashMap::new();
+    let mut cu = crate::cu::Client::default();
     let mut seen = 0;
     for w in rx {
         match w {
-            Work::Fresh(n) => seen = n,
+            Work::Fresh(n) => {
+                seen = n;
+                cu.reset();
+            }
             Work::Glance(hwnd, tx) => {
                 let _ = tx.send(glance(&uia, HWND(hwnd as _)));
             }
@@ -991,6 +995,17 @@ fn worker(rx: Receiver<Work>) {
             }
             Work::Run(j) => {
                 let mut labels = vec![];
+                let background = j.background || j.moved.load(Ordering::Acquire);
+                if background && crate::cu::supports(&j.native) {
+                    let result = cu.run(&j.native, &j.args);
+                    let _ = j.done.send(Input::ToolDone { rpc: j.rpc, native: j.native, result, labels });
+                    continue;
+                }
+                if background && j.native == "screenshot" {
+                    let result = fail("Background screenshots are unavailable through cu.exe. Nothing was captured or changed.");
+                    let _ = j.done.send(Input::ToolDone { rpc: j.rpc, native: j.native, result, labels });
+                    continue;
+                }
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&uia, &mut views, &j, &mut seen, &mut labels)));
                 let result = match r {
                     Ok(Ok(v)) => v,

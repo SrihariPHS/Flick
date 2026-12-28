@@ -50,6 +50,8 @@ mod claude;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
+mod cu;
+#[cfg(windows)]
 mod gfx;
 #[cfg(windows)]
 mod icons;

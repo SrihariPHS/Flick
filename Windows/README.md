@@ -71,6 +71,16 @@ For files, papers, saved details and things you teach it, Flick also fetches Pyt
 `%LOCALAPPDATA%\Flick`, each checked against a fixed SHA-256. It happens quietly once setup is done, and only Flick uses them.
 Their licences are in those folders.
 
+Background desktop work uses cu-core's `cu.exe` and refuses to run when it is
+missing or stops. The current test build is Windows ARM64 from cu-core commit
+`288f7e4`, SHA-256
+`a42b40c2a6301c1e86e992df95070f4d79f5bc9a18e3bd4d37253095747da28d`. There is
+no release of cu-core yet, so this repository does not carry the binary. For a
+local test, set `FLICK_CU_EXE` to the executable. A release must publish pinned
+x64 and ARM64 `cu.exe` files, verify each file before installation, place the
+matching one beside `Flick.exe`, and update the installer, uninstall path and
+release checks together.
+
 ## Use
 
 Flick is one pill. You ask, watch, talk, read, approve and follow up in it. A separate box
