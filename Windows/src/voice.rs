@@ -171,6 +171,10 @@ fn explain(e: &windows::core::Error) -> (String, Option<&'static str>) {
         PRIVACY => ("Turn on Online speech recognition in Settings → Privacy & security → Speech, then start the call again.".into(), Some("ms-settings:privacy-speech")),
         x if x == 0x80070005u32 as i32 => ("Flick can't use the microphone. Allow microphone access for desktop apps in Settings → Privacy & security → Microphone.".into(), Some("ms-settings:privacy-microphone")),
         x if x == 0x800455A0u32 as i32 => ("No speech language is installed. Add English speech in Settings → Time & language → Speech.".into(), Some("ms-settings:speech")),
+        // These are the errors Windows returns when the capture endpoint is
+        // absent, unplugged, or exclusively owned by another application.
+        x if [0x80070490u32 as i32, 0x88890004u32 as i32, 0x8889000Au32 as i32].contains(&x) =>
+            ("Flick can't use the microphone. Check that it is plugged in and not being used by another app, then start the call again.".into(), Some("ms-settings:privacy-microphone")),
         _ => (format!("Speech recognition didn't start: {}", e.message()), None),
     }
 }
@@ -305,4 +309,18 @@ fn listen(session: u64, rx: Receiver<Msg>, ended: Sender<Msg>) {
     }
     let _ = rs.CancelAsync().map(|a| a.get());
     let _ = recognizer.Close();
+}
+
+#[cfg(test)]
+mod microphone_tests {
+    use super::*;
+
+    #[test]
+    fn capture_endpoint_failures_are_plain_and_actionable() {
+        for code in [0x80070490u32 as i32, 0x88890004u32 as i32, 0x8889000Au32 as i32] {
+            let (message, page) = explain(&windows::core::Error::from(windows::core::HRESULT(code)));
+            assert!(message.contains("microphone"));
+            assert_eq!(page, Some("ms-settings:privacy-microphone"));
+        }
+    }
 }

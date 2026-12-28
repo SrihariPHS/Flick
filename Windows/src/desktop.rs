@@ -31,6 +31,10 @@ use crate::agent::{Input, Tools};
 use crate::turn;
 use crate::util::{self, pcw, wide};
 
+/// UI Automation trees can be much larger than a browser page. Keep enough of a
+/// read for long lists while retaining a finite bound for a broken provider.
+const VIEW_LIMIT: usize = 900;
+
 /// The last window the person was using before Flick came forward.
 pub static FRONT: AtomicIsize = AtomicIsize::new(0);
 
@@ -393,6 +397,17 @@ pub fn type_text(text: &str) -> Result<(), String> {
         steady();
         let from = selection(to);
         let text = text.replace("\r\n", "\n");
+        // Ctrl+A in the new Notepad selects the visible text but can leave the
+        // document's terminal line break outside the selection. Posting Return
+        // messages after that selection therefore leaves an extra blank line.
+        // When the whole document is selected, replace it as one exact value.
+        if rich && from.is_some_and(|(a, b)| a == 0 && unsafe { SendMessageW(to, WM_GETTEXTLENGTH, Some(WPARAM(0)), Some(LPARAM(0))).0 as u32 } <= b) {
+            let exact = wide(&text.replace('\n', "\r\n"));
+            unsafe { SendMessageW(to, WM_SETTEXT, Some(WPARAM(0)), Some(LPARAM(exact.as_ptr() as isize))); }
+            let end = text.encode_utf16().count() as u32;
+            *TYPED.lock().unwrap_or_else(|e| e.into_inner()) = Some((to.0 as isize, end, Instant::now()));
+            return Ok(());
+        }
         for (i, u) in text.encode_utf16().enumerate() {
             if u == b'\n' as u16 && rich {
                 // The new Notepad takes no line break as a character, only as the key.
@@ -639,7 +654,7 @@ fn loaded(uia: &Uia, w: &Window, mut v: View) -> View {
     let end = Instant::now() + Duration::from_millis(2600);
     while Instant::now() < end {
         std::thread::sleep(Duration::from_millis(150));
-        let Ok(next) = uia.view(w, "", 450) else { break };
+        let Ok(next) = uia.view(w, "", VIEW_LIMIT) else { break };
         let same = next.text == v.text;
         v = next;
         if same && v.nodes.len() >= 12 { break; }
@@ -1015,7 +1030,7 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
         // For a guide, which waits while they do the step themselves. It looks and never brings anything forward.
         "for_guide_read" => {
             let w = find(app).ok_or("closed")?;
-            let v = uia.view(&w, "", 450).map_err(|e| e.to_string())?;
+            let v = uia.view(&w, "", VIEW_LIMIT).map_err(|e| e.to_string())?;
             let text = v.text.clone();
             views.insert(w.hwnd.0 as isize, v);
             Ok(ok(text))
@@ -1040,7 +1055,7 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
         "open" => {
             let w = open(app, j.args["path"].as_str().unwrap_or(""))?;
             std::thread::sleep(Duration::from_millis(250));
-            let mut v = uia.view(&w, find_, 450).map_err(|e| format!("Opened {}, but couldn't read it: {e}", w.app))?;
+            let mut v = uia.view(&w, find_, VIEW_LIMIT).map_err(|e| format!("Opened {}, but couldn't read it: {e}", w.app))?;
             if find_.is_empty() { v = loaded(uia, &w, v); }
             let text = v.text.clone();
             views.insert(w.hwnd.0 as isize, v);
@@ -1157,7 +1172,7 @@ impl Finder<'_> {
                 let front = unsafe { GetForegroundWindow() };
                 if front != self.window.hwnd && pid_of(front) == self.window.pid { end = end.max(limit.min(Instant::now() + Duration::from_secs(4))); }
             }
-            if let Ok(v) = self.uia.view(self.window, "", 450) {
+            if let Ok(v) = self.uia.view(self.window, "", VIEW_LIMIT) {
                 if self.ran > 0 && shown != usize::MAX && shown != v.nodes.len() {
                     end = end.max(limit.min(Instant::now() + Duration::from_secs(4)));
                 }
@@ -1184,7 +1199,7 @@ impl Finder<'_> {
         let foreground_pid = pid_of(foreground);
         if foreground_pid != self.window.pid || foreground == self.window.hwnd { return None; }
         let dialog = windows().into_iter().find(|candidate| candidate.pid == self.window.pid && candidate.hwnd == foreground)?;
-        let view = self.uia.view(&dialog, "", 450).ok()?;
+        let view = self.uia.view(&dialog, "", VIEW_LIMIT).ok()?;
         named(&view.nodes, want, setting).map(|n| self.late(n, &view.text))
     }
 
@@ -1250,6 +1265,11 @@ fn press_node(n: &Node, background: bool) -> Result<String, String> {
         if n.flags.contains(&"disabled") {
             return Err(format!("{} \"{}\" is disabled", n.role, n.name));
         }
+        // A menu item can open a native dialog. UI Automation may invoke it
+        // without the caller noticing that it took the person's window.
+        if background && !background_press_allowed(n.role) {
+            return Err(format!("{} \"{}\" can open a dialog, so it needs the window in front", n.role, n.name));
+        }
         if let Some(p) = pattern::<IUIAutomationInvokePattern>(&n.el, UIA_InvokePatternId) {
             if p.Invoke().is_ok() {
                 return Ok(format!("pressed {} \"{}\"", n.role, n.name));
@@ -1279,6 +1299,10 @@ fn press_node(n: &Node, background: bool) -> Result<String, String> {
     }
 }
 
+fn background_press_allowed(role: &str) -> bool {
+    role != "MenuItem"
+}
+
 fn as_text(v: &Value) -> String {
     v.as_str().map(str::to_string).unwrap_or_else(|| if v.is_null() { String::new() } else { v.to_string() })
 }
@@ -1290,6 +1314,10 @@ fn as_switch(v: &Value) -> Option<bool> {
         "false" | "off" | "no" | "0" | "unchecked" | "not ticked" => Some(false),
         _ => None,
     }
+}
+
+fn value_took(expected: &str, got: &str) -> bool {
+    got.trim() == expected.trim()
 }
 
 /// The older Windows control behind an element, when it is of this kind. Those are asked and told directly: through
@@ -1427,8 +1455,11 @@ unsafe fn choose(uia: &Uia, w: &Window, n: &Node, title: &str) -> Option<Result<
                 .map(|e| (e.CurrentName().map(|b| b.to_string()).unwrap_or_default(), e)).filter(|(s, _)| !s.is_empty()).collect();
             let hit = all.iter().find(|(s, _)| s.to_lowercase() == want).or_else(|| all.iter().find(|(s, _)| !want.is_empty() && s.to_lowercase().starts_with(&want)));
             if let Some((name, e)) = hit {
-                let ok = pattern::<IUIAutomationSelectionItemPattern>(e, UIA_SelectionItemPatternId).is_some_and(|p| p.Select().is_ok())
-                    || pattern::<IUIAutomationInvokePattern>(e, UIA_InvokePatternId).is_some_and(|p| p.Invoke().is_ok());
+                // Browser list items need the invoke action to dispatch the DOM
+                // change event. Selection alone can update UI Automation while
+                // leaving the page's value unchanged.
+                let ok = pattern::<IUIAutomationInvokePattern>(e, UIA_InvokePatternId).is_some_and(|p| p.Invoke().is_ok())
+                    || pattern::<IUIAutomationSelectionItemPattern>(e, UIA_SelectionItemPatternId).is_some_and(|p| p.Select().is_ok());
                 // A list that is still sliding open doesn't hear the first time, and one left open loses its choice to the next click.
                 for _ in 0..8 {
                     let _ = list.Collapse();
@@ -1613,7 +1644,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         return Err(format!("Couldn't bring {} to the front. Ask the person to click it, then try again.", w.app));
     }
     started(w.pid);
-    let before_view = uia.view(&w, "", 450).map_err(|e| format!("Couldn't read {}: {e}", w.app))?;
+    let before_view = uia.view(&w, "", VIEW_LIMIT).map_err(|e| format!("Couldn't read {}: {e}", w.app))?;
     let before = before_view.text.clone();
     // Ids refer to the last read the model saw, when there was one.
     let last = views.remove(&(w.hwnd.0 as isize));
@@ -1722,7 +1753,24 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 let lines = !background && n.role == "Document" && value.contains('\n');
                 if let Some(p) = pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId).filter(|_| !lines) {
                     p.SetValue(&BSTR::from(value)).map_err(|e| format!("couldn't set {} \"{}\": {e}", n.role, n.name))?;
-                    return Ok(format!("set {} \"{}\"", n.role, n.name));
+                    // Chromium exposes number and date inputs as ValuePattern
+                    // controls, but accepting SetValue does not mean the page saw
+                    // an input event. Read it back before claiming success. Text
+                    // edits fall through to the normal typing path when the value
+                    // did not take, which is what these controls require.
+                    let expected = value.trim();
+                    let end = Instant::now() + Duration::from_millis(800);
+                    let mut got = p.CurrentValue().ok().map(|v| v.to_string()).unwrap_or_default();
+                    while got.trim() != expected && Instant::now() < end {
+                        std::thread::sleep(Duration::from_millis(40));
+                        got = p.CurrentValue().ok().map(|v| v.to_string()).unwrap_or_default();
+                    }
+                    if value_took(expected, &got) {
+                        return Ok(format!("set {} \"{}\"", n.role, n.name));
+                    }
+                    if !matches!(n.role, "Edit" | "ComboBox") {
+                        return Err(format!("set {} \"{}\", but it still says \"{}\"", n.role, n.name, clean(&got, 80)));
+                    }
                 }
                 if background {
                     return Err(format!("{} \"{}\" can't be set in the background", n.role, n.name));
@@ -1731,6 +1779,17 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 let _ = n.el.SetFocus();
                 press(&[VK_CONTROL, VIRTUAL_KEY('A' as u16)]);
                 type_text(value)?;
+                if let Some(p) = pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId) {
+                    let end = Instant::now() + Duration::from_millis(800);
+                    let mut got = p.CurrentValue().ok().map(|v| v.to_string()).unwrap_or_default();
+                    while !value_took(value, &got) && Instant::now() < end {
+                        std::thread::sleep(Duration::from_millis(40));
+                        got = p.CurrentValue().ok().map(|v| v.to_string()).unwrap_or_default();
+                    }
+                    if !value_took(value, &got) {
+                        return Err(format!("set {} \"{}\", but it still says \"{}\"", n.role, n.name, clean(&got, 80)));
+                    }
+                }
                 return Ok(format!("replaced the text of {} \"{}\"", n.role, n.name));
             }
             if let Some(t) = step.get("type").and_then(|v| v.as_str()).map(lines) {
@@ -1860,7 +1919,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     let target = find(&format!("{}", w.pid)).unwrap_or(w.clone());
     let mut whole = String::new();
     // After a press, what it led to may still be on its way.
-    match uia.view(&target, "", 450).map(|v| if pressed { loaded(uia, &target, v) } else { v }) {
+    match uia.view(&target, "", VIEW_LIMIT).map(|v| if pressed { loaded(uia, &target, v) } else { v }) {
         Ok(v) => {
             whole = v.text.clone();
             let (diff, gone, moved) = crate::outcome::changes(&before, &v.text);
@@ -2268,6 +2327,25 @@ mod tests {
         let mut speck = blank.clone();
         speck[..4 * 5].fill(0);
         assert!(marked(&blank, &inked) && !marked(&blank, &speck) && !marked(&blank, &blank));
+    }
+
+    #[test]
+    fn background_refuses_menu_items_that_can_open_dialogs() {
+        assert!(!background_press_allowed("MenuItem"));
+        assert!(background_press_allowed("Button"));
+        assert!(background_press_allowed("ComboBox"));
+    }
+
+    #[test]
+    fn long_lists_keep_item_540_in_the_read() {
+        assert!(VIEW_LIMIT > 540);
+    }
+
+    #[test]
+    fn a_set_is_only_confirmed_by_the_value_read_back() {
+        assert!(value_took("2027-03-14", " 2027-03-14 "));
+        assert!(!value_took("7", "0"));
+        assert!(!value_took("Brazil", "Australia"));
     }
 }
 
