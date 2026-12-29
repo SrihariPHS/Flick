@@ -347,6 +347,11 @@ class Agent:ObservableObject {
     var captureStarted=false
     var speechReady=false
     var signalSeen=false
+    // The engine can deliver a short pre-roll while Parakeet is loading. Keep
+    // it for this call so the first syllables are decoded instead of silently
+    // disappearing between the hotkey and decoder readiness.
+    var speechWarmup=[AVAudioPCMBuffer]()
+    var speechWarmupFrames=0
     var recording=0
     private static var recordings=0
     /// Never the same for two Flicks, so sound can only ever reach the one it was recorded for.

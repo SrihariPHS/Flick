@@ -33,6 +33,8 @@ import SwiftUI
   precondition(OutputVolume.parse("Set my Mac’s output volume to 50 percent.") == .set(50))
   precondition(OutputVolume.parse("Turn the volume down by 5%") == .move(-5))
   precondition(OutputVolume.parse("What's the volume?") == .read)
+  precondition(VideoAudioPolicy.needsVoiceProcessing(videoMode:true,fallbackInput:true,conversation:true,training:false))
+  precondition(!VideoAudioPolicy.needsVoiceProcessing(videoMode:false,fallbackInput:true,conversation:true,training:false))
   for phrase in ["don’t increase the volume","set volume to 150%","set volume to -1","raise YouTube volume","increase the volume and open Notes"] {precondition(OutputVolume.parse(phrase)==nil,phrase)}
   do {
     let key="approvedAppOperations",saved=defaults.object(forKey:key)

@@ -34,7 +34,7 @@ extension Agent {
             if conversation && muted && !parked {if newValue {startListening()} else {disconnectMic()}}
         }
     }
-    /// Beta. macOS removes this Mac's own sound from the microphone and lowers it while you talk.
+    /// macOS removes this Mac's own sound from the microphone and lowers it while you talk.
     var videoMode:Bool {
         get {defaults.bool(forKey:"videoMode")}
         set {

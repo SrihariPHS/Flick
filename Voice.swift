@@ -1,6 +1,14 @@
 import AppKit
 import AVFoundation
 
+enum VideoAudioPolicy {
+    /// Video mode never permits a raw-input fallback. Playback could otherwise
+    /// be transcribed after a route change or a stalled audio engine.
+    static func needsVoiceProcessing(videoMode:Bool,fallbackInput:Bool,conversation:Bool,training:Bool)->Bool {
+        videoMode || (!fallbackInput && (conversation || training))
+    }
+}
+
 extension Agent {
     static let noSignal="No audio yet · check input"
     /// Paused by the provider, not by the person.
@@ -165,6 +173,7 @@ extension Agent {
         if hearing {hearing=false;tellHearing(false)}
         let session=recording
         speechQueue.async {
+            self.speechWarmup.removeAll(keepingCapacity:true);self.speechWarmupFrames=0
             if self.recognizer.training==nil && self.recognizer.voice>0 {defaults.set(self.recognizer.voice,forKey:Agent.levelKey)}
             if keepDraft,let text=self.recognizer.finishPending() {
                 DispatchQueue.main.async {
@@ -276,6 +285,12 @@ extension Agent {
                         if let self,self.recording==id {self.recoverAudio(id,message)}
                     }}
                     self.decoderSession=id
+                    // Replay only audio captured for this recording. This is
+                    // bounded to roughly two seconds and runs before new tap
+                    // buffers, preserving the opening words in order.
+                    let warmup=self.speechWarmup
+                    self.speechWarmup.removeAll(keepingCapacity:true);self.speechWarmupFrames=0
+                    for buffered in warmup { self.recognizer.accept(buffered) }
                     DispatchQueue.main.async {if self.recording==id {
                         self.speechReady=true;self.updateMicReadiness()
                     }}
@@ -292,21 +307,30 @@ extension Agent {
         }
     }
     func openMic(_ id:Int){
-        let echoCancellation = !fallbackInput && (videoMode || conversation || training != nil)
+        // Video mode is a safety promise. Never switch that call to raw input
+        // during a reconnect, because the playback would become speech again.
+        let echoCancellation = VideoAudioPolicy.needsVoiceProcessing(videoMode:videoMode,fallbackInput:fallbackInput,conversation:conversation,training:training != nil)
         let video=videoMode
         let work=DispatchWorkItem { [weak self] in
             guard let self else{return}
             let device=AVAudioEngine()
             let node=device.inputNode
-            // Beta. The system's own voice processing takes this Mac's sound out of the microphone.
+            // The system's own voice processing takes this Mac's sound out of the microphone.
             if node.isVoiceProcessingEnabled != echoCancellation {
                 do {try node.setVoiceProcessingEnabled(echoCancellation)}
-                catch {if video {DispatchQueue.main.async {if self.recording==id {self.hint="Couldn’t ignore videos with this microphone. The call still works."}}}}
+                catch {if video {DispatchQueue.main.async {if self.recording==id {self.voiceFailure("This microphone cannot remove the Mac’s playback audio.")}}}}
             }
             let cleaned=node.isVoiceProcessingEnabled
+            if video && !cleaned {
+                DispatchQueue.main.async {
+                    guard self.recording==id else{return}
+                    self.voiceFailure("This microphone cannot remove the Mac’s playback audio.")
+                }
+                return
+            }
             if cleaned {
                 node.isVoiceProcessingAGCEnabled=false
-                node.voiceProcessingOtherAudioDuckingConfiguration=AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking:false,duckingLevel:.min)
+                node.voiceProcessingOtherAudioDuckingConfiguration=AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking:true,duckingLevel:.min)
             }
             let output=node.outputFormat(forBus:0)
             let format=cleaned ? output:MicStreamer.tapFormat(hardware:node.inputFormat(forBus:0),node:output)
@@ -337,6 +361,15 @@ extension Agent {
                     if self.decoderSession==id {
                         self.recognizer.behind=ProcessInfo.processInfo.systemUptime-arrived>0.32
                         self.recognizer.accept(copy)
+                    } else if self.conversation && !self.muted {
+                        // Model setup and the audio tap run concurrently. Keep
+                        // a small pre-roll rather than losing the first words.
+                        self.speechWarmup.append(copy)
+                        self.speechWarmupFrames += Int(copy.frameLength)
+                        while self.speechWarmupFrames > Int(copy.format.sampleRate * 2.0),
+                              let old=self.speechWarmup.first {
+                            self.speechWarmup.removeFirst();self.speechWarmupFrames -= Int(old.frameLength)
+                        }
                     }
                     var peak:Float=0
                     for n in stride(from:0,to:Int(copy.frameLength),by:8){peak=max(peak,abs(copy.floatChannelData![0][n]))}
