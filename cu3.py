@@ -295,7 +295,7 @@ def behind(request,engine,windows,titles_of,change_of,stop,held=lambda:False,yes
     if not app:return answer('No step ran. Name the app.',True)
     if name=='open':
         file=args.get('file') or args.get('path')
-        result,_=engine.call('open',dict(app=app,**(dict(file=file) if file else {})))
+        result,_=engine.call('open',dict(app=app,**(dict(file=file) if file else {})),dict(front=front))
         text=translate(words(result),result.get('structuredContent'))
         if result.get('isError'):
             return answer('Nothing opened. '+text+' Use apps or the full application name.') if re.search(r'no installed app|no running app|which app|no file at',text) else answer(text,True)

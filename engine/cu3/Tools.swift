@@ -218,10 +218,12 @@ func launch(_ name: String, _ document: String?) throws -> NSRunningApplication 
         if answer == .cannotComplete || !orMain((windows as? [AXUIElement]) ?? [], appElement(running.processIdentifier)).isEmpty || running.activationPolicy != .regular { return running }
     }
     guard let url = running?.bundleURL ?? findApp(name) else { throw CUError("no installed app matching \"\(name)\" (see apps for running ones)") }
-    frontGuard.keepBehind(url, 20, start: true)
-    defer { frontGuard.keepBehind(url, 4, start: false) }
+    // Flick working in front wants the app in front: holding it behind made its own front check refuse the open.
+    let forFront = Session.current.host?.front == true
+    if !forFront { frontGuard.keepBehind(url, 20, start: true) }
+    defer { if !forFront { frontGuard.keepBehind(url, 4, start: false) } }
     let config = NSWorkspace.OpenConfiguration()
-    config.activates = false
+    config.activates = forFront
     let done = DispatchSemaphore(value: 0)
     var app: NSRunningApplication?, failure: Error?
     let finish = { (a: NSRunningApplication?, e: Error?) in app = a; failure = e; done.signal() }

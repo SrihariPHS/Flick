@@ -453,7 +453,9 @@ final class Act {
         for b in lit { try ask(names(b)) }
         guard lit.isEmpty, role != "TextArea" else { return }
         // Many dialogs do not say which button Return presses, and a form on a page sends itself off.
-        let search = role == "SearchField" || focused.flatMap { attrString($0, kAXSubroleAttribute) } == "AXSearchField"
+        // Return in a browser's own address bar only goes there. A page cannot set this identifier on its own fields.
+        let address = focused.flatMap { attrString($0, kAXIdentifierAttribute) } == "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD"
+        let search = address || role == "SearchField" || focused.flatMap { attrString($0, kAXSubroleAttribute) } == "AXSearchField"
         if dialog || !naming && !search && !["Outline", "Table", "List", "Row", "Cell", "Browser", "Image"].contains(role) { try askAboutAll(["Button"], in: entries) }
     }
 
