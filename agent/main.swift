@@ -576,9 +576,11 @@ func facts() -> String {
     let now = DateFormatter(); now.dateFormat = "EEEE d MMMM yyyy, h:mm a zzz (xxx)"
     let utc = DateFormatter(); utc.dateFormat = "HH:mm"; utc.timeZone = TimeZone(identifier: "UTC")
     var said = ["Now: \(now.string(from: Date())), which is \(utc.string(from: Date())) UTC", "macOS \(ProcessInfo.processInfo.operatingSystemVersion.majorVersion).\(ProcessInfo.processInfo.operatingSystemVersion.minorVersion).\(ProcessInfo.processInfo.operatingSystemVersion.patchVersion)"]
-    if let disk = try? URL(fileURLWithPath: home).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey]),
+    if let disk = try? URL(fileURLWithPath: home).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey, .volumeTotalCapacityKey]),
        let free = disk.volumeAvailableCapacityForImportantUsage, let total = disk.volumeTotalCapacity {
-        said.append("Disk: \(free / 1_000_000_000) GB available of \(total / 1_000_000_000) GB")
+        // Finder's number counts what macOS would clear first. Say so when that is most of it.
+        let now = disk.volumeAvailableCapacity ?? Int(free), gap = Int(free) - now > 10_000_000_000
+        said.append("Disk: \(free / 1_000_000_000) GB available of \(total / 1_000_000_000) GB" + (gap ? " as Finder counts it; only \(now / 1_000_000_000) GB of that is empty right now, macOS clears the rest when it is needed (say both)" : ""))
     }
     if let web = URL(string: "https://example.com"), let browser = NSWorkspace.shared.urlForApplication(toOpen: web) { said.append("Browser: " + browser.deletingPathExtension().lastPathComponent) }
     let p = Process(), pipe = Pipe()

@@ -139,7 +139,7 @@ extension Agent {
         boot()
     }
     /// Its answer can be read under Recent as well.
-    var answerKept:Bool {remember && !privateMode && !sensitive(question) && !Agent.unsaved(answer)}
+    var answerKept:Bool {remember && !privateMode && !bookLocked && !sensitive(question) && !Agent.unsaved(answer)}
     func record(_ state:String){
         guard remember,!privateMode else{return}
         let title=sensitive(question) ? "Private request":String(question.prefix(140))
