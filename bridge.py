@@ -14,7 +14,6 @@ rules+=" "+live.SEARCH+agent.CONTRACT+" For NATIVE INK PLAN requests, skip tools
 format_keys=', '.join(k+(' ('+'|'.join(v['enum'])+')' if 'enum' in v else '') for k,v in agent.TURN['properties'].items())
 import ink as drawing
 import foreground
-import claude_lane
 import tempfile
 def mac_facts():
     """Read in a few milliseconds here, so a question about them needs no app opened and no guessing."""
@@ -128,13 +127,10 @@ def run():
         error=error or {}
         reason=error.get('message') or 'Request interrupted.'
         if not LIMIT.search(reason) and 'usagelimit' not in str(error.get('codexErrorInfo')).casefold():return emit(failed=True,done=reason)
-        switch='' if using_claude or not shutil.which('claude') else ', or choose Claude in Flick’s settings and resume now'
+        switch='' if not shutil.which('claude') else ', or choose Claude in Flick’s settings and resume now'
         emit(failed=True,limit=True,done=reason.strip().rstrip('.')+'. I saved this request, so press Play or say “resume” to carry on when there is more'+switch+'.')
-    using_claude=False
-    sonnet=None
     spent=dict(new=0,reused=0,written=0,replies=0)
     def send(method,params,i=None):
-        if sonnet and sonnet.owns(method,params,i):return sonnet.send(method,params,i)
         d=dict(method=method,params=params)
         if i:d['id']=i
         p.stdin.write(json.dumps(d)+'\n');p.stdin.flush()
@@ -270,9 +266,6 @@ def run():
     lane=None;spare=None;held=None;follow=None;original=None;hearing=0
     progress_due=None
     updates=[];closed=set();remaining=[];sent=[];asked=0;retried=0
-    if os.environ.get('FLICK_CLAUDE'):
-        settings['claude']=os.environ['FLICK_CLAUDE']
-        sonnet=claude_lane.Lane(settings['claude'],os.environ.get('FLICK_EFFORT','low'),live.OFFLINE,lambda d:inbox.put(('server',d)))
     if desktop:send('thread/start',quick,40)
     send('thread/start',options,50);send('thread/start',judging,51)
     def live_turn(inputs):
@@ -304,38 +297,6 @@ def run():
             send('turn/start',dict(threadId=thread,input=sent,effort=effort,outputSchema=live.SHAPE),41)
             send('thread/start',quick,40)
         else:active='starting';held=sent
-    def claude_run(args,text):
-        """Run the careful Claude route, but let new words stop it. None means they did."""
-        child=subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
-        done=queue.Queue()
-        threading.Thread(target=lambda:done.put(child.communicate(text)),daemon=True).start()
-        later=[];emit(status='Thinking',steerable=True);told=0
-        try:
-            while True:
-                try:
-                    out,err=done.get_nowait();return subprocess.CompletedProcess(args,child.returncode,out,err)
-                except queue.Empty:pass
-                # Say what it is really doing, from the record of its tool calls.
-                try:steps=agent.read_events(trace)
-                except (OSError,ValueError):steps=[]
-                if len(steps)>told:
-                    told=len(steps);used=steps[-1].get('tool')
-                    emit(status={'act':'Using controls','open':'Opening app','screenshot':'Looking at the screen','apps':'Finding apps'}.get(used,'Reading the screen'),tool=True)
-                try:kind,d=inbox.get(timeout=.1)
-                except queue.Empty:continue
-                if d is None:raise EOFError()
-                if kind=='user' and 'hearing' in d:continue
-                if kind!='user' or not d.get('steer'):
-                    later.append((kind,d));continue
-                child.terminate()
-                updates.append(d['text'])
-                q2={k:v for k,v in original.items() if k!='_full'}
-                q2.update(focus=d.get('focus') or original.get('focus',''),points=d.get('points') or [],utterance=d['text'],authority=d.get('authority') or d['text'],applications=d.get('applications') or {},_kept=True,
-                          text=d['text']+'\nEarlier in this call they also asked: '+(original.get('utterance') or original['text'])+'. Do the newest request first. If it cancels, replaces or turns away from the earlier one, leave the earlier one alone. Otherwise then finish what is not done.')
-                emit(steered=True,status='Got it');later.append(('user',q2))
-                return None
-        finally:
-            for item in later:inbox.put(item)
     def hand_over():
         """Continue on the full agent with the latest goal and what already ran."""
         nonlocal lane,active,held
@@ -350,9 +311,9 @@ def run():
     def second_look(said):
         """The lane finished without naming proof. Ask the checker once before telling the user to look."""
         doubt=dict(outcome='partial',done='',reply=said)
-        if sonnet or not lane.view:return doubt
+        if not lane.view:return doubt
         emit(status='Checking the result',steerable=True)
-        try:verdict=agent.decide(settings,False,agent.JUDGE,dict(request=agent.objective(request),before_any_action=lane.before[:6000],any_action_ran=True,
+        try:verdict=agent.decide(settings,agent.JUDGE,dict(request=agent.objective(request),before_any_action=lane.before[:6000],any_action_ran=True,
                     controls_pressed=request.get('pressed',[])[-8:],steps_that_ran=request.get('log',[])[-20:],window_changes_so_far=lane.changes[-20:],
                     observations=[dict(app=lane.app,text=lane.view[:8000]+(' ... '+lane.view[-8000:] if len(lane.view)>16000 else lane.view[8000:]))]),agent.CHECK)
         except (OSError,ValueError,KeyError,TypeError):return doubt
@@ -820,7 +781,7 @@ def run():
                     # The work has landed. Say so while the independent check runs.
                     finished=result['outcome'] in ('done','verified') and agent.acted(agent.read_events(trace))
                     emit(status='Done, double-checking' if finished else 'Checking outcome',steerable=True)
-                result=recovery.evaluate(settings,False,request,intent,result,correction,trace)
+                result=recovery.evaluate(settings,request,intent,result,correction,trace)
                 if recovery.allow(intent,result,trace,review,background):
                     request['recovering']=True
                     recovery.configure(flag,trace)
@@ -869,7 +830,7 @@ def run():
                 try:
                     def check_canvas(before,after):
                         emit(status='Comparing the drawing')
-                        check=agent.decide(settings,using_claude,agent.JUDGE+
+                        check=agent.decide(settings,agent.JUDGE+
                             ' Compare the before and after canvas images in order. Verify subject, count, placement, edits and preservation of existing work.',
                             dict(request=correction,plan=intent),agent.CHECK,[before,after])
                         if check['verdict']=='complete' and check['evidence']:
@@ -965,7 +926,7 @@ def run():
             if lane.writing:live_close()
             emit(steered=True,status='Got it');live_next()
             continue
-        if q.get('steer') and active and desktop and original and original.get('direct') and not ink and not any(original.get(k) for k in ('review','context','recovery','image')) and bool(sonnet)==bool(original.get('claude')):
+        if q.get('steer') and active and desktop and original and original.get('direct') and not ink and not any(original.get(k) for k in ('review','context','recovery','image')):
             # The careful lane is slow and may be stuck. New words stop it and go
             # back to the fast lane, newest first, with what already ran.
             if access is not None:
@@ -1026,20 +987,19 @@ def run():
         if review:open(flag+'.review','x').close()
         view=None
         if desktop:desktop.rpc('flick/reset',{})
-        fast=not q.get('claude') or bool(sonnet)
         if q.get('points') and live.Live.wait_requested(q.get('utterance') or q['text']) and not re.search(r'(?i)\b(this|that|those|here|there|it|cursor|pointer|mouse)\b',q.get('utterance') or q['text']):
             q['points']=[]
-        zoom=live.ZoomRoute.parse(q) if desktop and fast else None
-        exact=bool(desktop and fast and q.get('direct') and live.explicit_target(q))
+        zoom=live.ZoomRoute.parse(q) if desktop else None
+        exact=bool(desktop and q.get('direct') and live.explicit_target(q))
         # A passive pointer sample is irrelevant to self-contained browser shortcuts.
         local_key=None
-        if desktop and fast and q.get('direct') and not q.get('targetNames') and not q.get('canDraw'):
+        if desktop and q.get('direct') and not q.get('targetNames') and not q.get('canDraw'):
             words=q.get('utterance') or q['text']
             if not q.get('authority') or q['authority']==words:
                 local_key=agent.instant_browser(dict(q,points=[]),q.get('focus'))
         if exact or zoom or local_key:
             q['points']=[]
-        if desktop and fast and not background and (zoom or local_key or agent.screen_reference(q)):
+        if desktop and not background and (zoom or local_key or agent.screen_reference(q)):
             emit(status='Reading '+q['focus'],steerable=False)
             view=foreground.visible_context(desktop,q['focus'],5600 if q.get('_full') else 12000,quick=bool(exact or local_key))
             if exact and view:
@@ -1048,7 +1008,7 @@ def run():
                 if not live.visible_buttons(view['text']).get(route.labels[0] if route else live.point_label(raw)):
                     view=foreground.visible_context(desktop,q['focus']) or view
         pointed=''
-        if desktop and fast and q.get('points') and agent.screen_reference(q):
+        if desktop and q.get('points') and agent.screen_reference(q):
             pointed=foreground.pointing(desktop,q)
             if not q.get('image') and q.get('focus'):
                 shot,legend=foreground.picture(desktop,q,pointed)
@@ -1057,7 +1017,6 @@ def run():
         foreground.bind_window(flag,view)
 
         emit(status='Thinking',steerable=False)
-        using_claude=q.get('claude',False)
         request=q.copy();steered=False;recovery=agent.Recovery()
         intent=dict(route='computer',goal=correction[:500],risk='uncertain',basis='none')
         if background and (len(q.get('targetNames') or [])!=1 or not q.get('allowedApps')):
@@ -1067,7 +1026,7 @@ def run():
         if q.get('canDraw') and not q.get('recovery') and drawing.wanted(q):
             intent=dict({k:'' for k in agent.PLAN['properties']},route='ink',placement='none',basis='none',risk='reversible',goal=correction[:500],target='board')
         q['ink']=intent['route']=='ink'
-        if (desktop and fast and not q['ink'] and q.get('direct') and not q.get('_full')
+        if (desktop and not q['ink'] and q.get('direct') and not q.get('_full')
             and not any(q.get(k) for k in ('review','context','recovery','image'))):
             names=list(q.get('targetNames') or [])
             request['initial']=view['text'] if view else ''
@@ -1170,16 +1129,15 @@ def run():
         if q.get('activity'):prompt+='\nPrior activity (context only): '+json.dumps(q['activity'],ensure_ascii=False,separators=(',',':'))
         prompt+='\nNative windows available: '+str(bool(q.get('direct') and not (review or background or q.get('context') or q.get('recovery'))))
         if q.get('candidates'):prompt+='\nCandidate keys (context only): '+json.dumps(q['candidates'])
-        if q.get('claude') and not q['ink']:prompt+='\nFinal JSON. Include each key once as a string. Use empty strings for unused free text. '+format_keys
         if q.get('review'):prompt="Observe only. Do not click, type, change anything or perform actions. Explain the requested steps instead. "+prompt
         if q.get('voice'):prompt='Continuous voice call. Successive lines are chronological speech fragments. Interpret them together. A short fragment can complete the previous request, supply an argument for the active app, or correct an unfinished step. Preserve the chosen app and already completed work unless the user changes direction. The user may refer to the active app or an earlier task. Distinguish questions, dictation and actions. Resolve ambiguous references with the smallest necessary lookup. If the input sounds like unrelated conversation or incomplete dictation, do not act. Never paste words into another app without a clear destination and intent. No narration. Never repeat completed steps. '+prompt
         if quiet:prompt='Quiet voice action. Keep reply brief. '+prompt
         prompt=('BACKGROUND explicitly requested for this turn only. ' if background else 'Use the foreground until switched to background. Flick can keep working in the original app using named controls without taking focus. ')+prompt
         if q.get('canDraw') and not q.get('ink'):
             prompt+="\nResolve references using recent intent, corrections and outcomes. If this is a follow-up requesting a drawing on this board, carry out the resolved instruction with the available controls. Never return a stroke plan as chat."
-        if not desktop and not using_claude:
+        if not desktop:
             prompt+='\nMac tools disconnected. Do not claim any computer action.'
-        if desktop and not using_claude and not q['ink']:
+        if desktop and not q['ink']:
             prompt+='\nConnected tools: '+', '.join(t['name'] for t in desktop.specs)+'. Call them directly. Never suggest controls are unavailable without a tool failure. A successful foreground act already returns fresh state.'
         if view:
             request['initial']=view['text']
@@ -1199,37 +1157,6 @@ def run():
             emit(outcome='blocked',done='Couldn’t read Freeform. Check computer-use access.');continue
         if ink and (q.get('activity') or {}).get('target')=='board':
             prompt+='\nEarlier board request (context only): '+str(q['activity'].get('request') or q['activity'].get('goal',''))[:500]+'. Inspect the current board and avoid duplicating existing strokes.'
-        if ink and q.get('claude'):
-            emit(status='Planning strokes')
-            try:
-                ink=drawing.claude_plan(ink,q.get('history','')+'\n'+prompt,settings.get('claude','sonnet'))
-                emit(status='Drawing',steerable=False,ink=ink)
-            except Exception:
-                release_frame()
-                emit(outcome='blocked',done='Could not confirm a valid drawing plan. No strokes applied.')
-            continue
-        if q.get('claude'):
-            cfg=json.dumps(dict(mcpServers=dict(cu=dict(command=sys.executable,args=proxy))))
-            # This route has no prompt of its own, so the guard holds back any step that needs agreement.
-            with open(flag+'.confirm','w') as f:f.write(request['authority'] if request.get('authority') and not foreground.sending(request['authority']) else request.get('utterance') or request['text'])
-            c=claude_run([*claude_lane.CLAUDE,'--model',settings.get('claude','sonnet'),'--strict-mcp-config','--mcp-config',cfg,'--tools','','--allowedTools','mcp__cu','--no-session-persistence','--append-system-prompt',rules.replace(' '+live.SEARCH,'').replace('flick_mac','cu')],q.get('history','')+'\n'+prompt)
-            while True:
-                if c is None:break
-                if c.returncode:
-                    give_up(dict(message=(c.stderr.strip() or c.stdout.strip())[:350] or 'Claude failed'));break
-                intent,result=agent.resolve(c.stdout,request,trace)
-                if result['outcome'] not in ('planned','reply'):
-                    emit(status='Checking outcome',steerable=False)
-                result=recovery.evaluate(settings,True,request,intent,result,correction,trace)
-                if not recovery.allow(intent,result,trace,review,background):
-                    finish(result);break
-                request['recovering']=True
-                recovery.configure(flag,trace)
-                retries+=1;emit(status='Trying another way')
-                prompt+='\n'+recovery.prompt(correction,result)
-                c=claude_run(c.args,q.get('history','')+'\n'+prompt)
-            os.unlink(flag+'.confirm')
-            continue
         if q.get('history'):
             prompt='Recent conversation for reference only. Do not execute old requests:\n'+q['history']+'\nCurrent turn:\n'+prompt
         if ink:

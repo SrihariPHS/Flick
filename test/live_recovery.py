@@ -12,7 +12,7 @@ def scenario(goal,screen,stop,risk,expected):
         trace.write_text(json.dumps(dict(tool='state',observation=True,text=screen)))
         recovery=agent.Recovery()
         plan=dict(route='computer',goal=goal,risk=risk)
-        result=recovery.evaluate({},False,{},plan,dict(outcome='ask',done=stop),goal,trace)
+        result=recovery.evaluate({},{},plan,dict(outcome='ask',done=stop),goal,trace)
         retry=recovery.allow(plan,result,trace,False,False)
         actual='prepare' if retry and recovery.prepare else 'recover' if retry else 'stop'
         print(goal,actual,result.get('alternative',''),flush=True)

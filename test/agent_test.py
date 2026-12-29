@@ -12,7 +12,7 @@ class EvidenceTests(unittest.TestCase):
         self.trace=Path(folder.name)/'trace'
         self.plan=dict(route='computer',risk='reversible',goal='Sort descending')
     def assess(self):
-        return agent.assess({},False,self.plan,'Reverse the order',dict(outcome='done',done='All sorted.'),self.trace)
+        return agent.assess({},self.plan,'Reverse the order',dict(outcome='done',done='All sorted.'),self.trace)
     @patch("agent.decide",return_value=dict(verdict="boundary",method="",remaining=""))
     def test_claim_or_stale_observation_cannot_verify(self,judge):
         self.assertEqual(self.assess()['outcome'],'partial')
@@ -71,7 +71,7 @@ class EvidenceTests(unittest.TestCase):
         for i in range(101):
             self.trace.write_text(json.dumps(dict(tool='act',observation=True,text=f'# change section {i} visible')))
             judge.return_value=dict(verdict='incomplete',remaining=f'Check section {i+1}')
-            result=r.evaluate({},False,{},self.plan,dict(outcome='done',done='Checked'),'Check sections',self.trace)
+            result=r.evaluate({},{},self.plan,dict(outcome='done',done='Checked'),'Check sections',self.trace)
             self.assertTrue(r.allow(self.plan,result,self.trace,False,False))
             r.configure(flag,self.trace)
             self.assertFalse(Path(flag+'.review').exists())
@@ -84,7 +84,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertFalse(r.allow(self.plan,result,self.trace,False,False))
         judge.return_value=dict(verdict='complete',evidence='All visible',method='')
         def check():
-            return r.evaluate({},False,{},self.plan,dict(outcome='done',done='Checked'),'Check sections',self.trace)
+            return r.evaluate({},{},self.plan,dict(outcome='done',done='Checked'),'Check sections',self.trace)
         self.assertEqual(check()['outcome'],'partial')
         with self.trace.open('a') as f:
             f.write('\n'+json.dumps(dict(tool='state',observation=True,text='All visible')))
@@ -137,7 +137,7 @@ class EvidenceTests(unittest.TestCase):
         plan,result=agent.resolve(json.dumps(data),q,self.trace)
         self.assertNotEqual(result['outcome'],'planned')
         result.update(quote='Garden diary',done='Garden diary is visible.')
-        self.assertEqual(agent.assess({},False,plan,'What title?',result,self.trace)['outcome'],'observed')
+        self.assertEqual(agent.assess({},plan,'What title?',result,self.trace)['outcome'],'observed')
 
     def test_invalid_metadata_cannot_dispatch(self):
         for raw in ['{}','null','{"route":"windows"}','No structured response']:
@@ -167,7 +167,7 @@ class EvidenceTests(unittest.TestCase):
         judge.return_value=dict(verdict='recover',remaining='Sort not changed',method='Inspect the View menu')
         recovery=agent.Recovery()
         for state in ('ask','blocked','partial','done'):
-            result=agent.assess({},False,self.plan,'Sort descending',dict(outcome=state,done='Please sort it yourself'),self.trace)
+            result=agent.assess({},self.plan,'Sort descending',dict(outcome=state,done='Please sort it yourself'),self.trace)
             self.assertEqual(result['outcome'],'retry')
             self.assertEqual(recovery.allow(self.plan,result,self.trace,False,False),state=='ask')
         self.assertEqual(judge.call_count,4)
@@ -178,7 +178,7 @@ class EvidenceTests(unittest.TestCase):
         self.trace.write_text(json.dumps(dict(tool='state',observation=True,text='Invoice list')))
         judge.return_value=dict(verdict='prepare',remaining='Select invoice',method='Inspect its row')
         answer=dict(outcome='ask',done='Select it for me')
-        result=agent.assess({},False,plan,'Prepare invoice for sending',answer,self.trace)
+        result=agent.assess({},plan,'Prepare invoice for sending',answer,self.trace)
         recovery=agent.Recovery()
         self.assertTrue(recovery.allow(plan,result,self.trace,False,False))
         self.assertTrue(recovery.prepare)
@@ -186,10 +186,10 @@ class EvidenceTests(unittest.TestCase):
         recovery.configure(flag,self.trace)
         self.assertTrue(Path(flag+'.prepare').is_file())
         judge.return_value=dict(verdict='boundary',remaining='Confirm sending',method='')
-        self.assertEqual(agent.assess({},False,plan,'Prepare invoice',answer,self.trace),answer)
+        self.assertEqual(agent.assess({},plan,'Prepare invoice',answer,self.trace),answer)
         plan['noRecovery']='true'
         judge.reset_mock()
-        self.assertEqual(agent.assess({},False,plan,'Prepare invoice',answer,self.trace),answer)
+        self.assertEqual(agent.assess({},plan,'Prepare invoice',answer,self.trace),answer)
         judge.assert_not_called()
 
     @patch('agent.decide')
@@ -200,7 +200,7 @@ class EvidenceTests(unittest.TestCase):
         flag=str(self.trace)+'.flag'
         self.trace.write_text(json.dumps(dict(tool='act',observation=False)))
         plan=dict(self.plan,goal=goal)
-        result=r.evaluate({},False,request,plan,dict(outcome='done',done='Opened mixer'),goal,self.trace)
+        result=r.evaluate({},request,plan,dict(outcome='done',done='Opened mixer'),goal,self.trace)
         self.assertTrue(r.allow(plan,result,self.trace,False,False))
         r.configure(flag,self.trace)
         self.assertTrue(Path(flag+'.review').exists())
@@ -209,7 +209,7 @@ class EvidenceTests(unittest.TestCase):
         judge.return_value=dict(verdict='incomplete',remaining='Meters are off')
         request['recovering']=True
         plan=dict(self.plan,goal='Open mixer')
-        result=r.evaluate({},False,request,plan,dict(outcome='done',done='Mixer visible'),goal,self.trace)
+        result=r.evaluate({},request,plan,dict(outcome='done',done='Mixer visible'),goal,self.trace)
         self.assertTrue(r.allow(plan,result,self.trace,False,False))
         r.configure(flag,self.trace)
         self.assertFalse(Path(flag+'.review').exists())
@@ -217,7 +217,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertIn(goal,r.prompt(goal,result))
         self.trace.write_text(json.dumps(dict(tool='state',observation=True,text='Mixer visible. Input meters on.')))
         judge.return_value=dict(verdict='complete',evidence='Mixer and meters visible',method='')
-        result=r.evaluate({},False,request,plan,dict(outcome='done',done='Done'),goal,self.trace)
+        result=r.evaluate({},request,plan,dict(outcome='done',done='Done'),goal,self.trace)
         self.assertEqual(result['outcome'],'verified')
         self.assertFalse(r.allow(plan,result,self.trace,False,False))
 
@@ -226,7 +226,7 @@ class EvidenceTests(unittest.TestCase):
         for key in ('review','denied','background'):
             plan=self.plan.copy()
             r=agent.Recovery()
-            result=r.evaluate({},False,{key:True},plan,dict(outcome='blocked',done='Permission required'),'Show mixer',self.trace)
+            result=r.evaluate({},{key:True},plan,dict(outcome='blocked',done='Permission required'),'Show mixer',self.trace)
             self.assertEqual(result['outcome'],'blocked')
             self.assertFalse(r.allow(plan,result,self.trace,False,False))
 
@@ -366,13 +366,13 @@ class ContextBudgetTests(unittest.TestCase):
             trace=Path(folder)/'trace'
             trace.write_text(json.dumps(dict(tool='act',observation=True,text='# change since the last read: 1 window closed\n# window "B"')))
             r=agent.Recovery();plan=dict(route='computer',risk='reversible',goal='Close it',remaining='')
-            result=r.evaluate({},False,dict(text='close it'),plan,dict(outcome='done',done='Closed it.',quote='window "B"'),'close it',trace)
+            result=r.evaluate({},dict(text='close it'),plan,dict(outcome='done',done='Closed it.',quote='window "B"'),'close it',trace)
             judge.assert_called_once()
             self.assertIn('1 window closed',str(judge.call_args))
             self.assertIn('1 window closed',r.prompt('close it',result))
             r.configure(str(trace)+'.flag',trace)
             trace.write_text(json.dumps(dict(tool='state',observation=True,text='# window "B"')))
-            r.evaluate({},False,dict(text='close it',recovering=True),plan,dict(outcome='done',done='Closed it.'),'close it',trace)
+            r.evaluate({},dict(text='close it',recovering=True),plan,dict(outcome='done',done='Closed it.'),'close it',trace)
             self.assertEqual(len(r.changes),1)
             self.assertIn("'any_action_ran': True",str(judge.call_args))
 

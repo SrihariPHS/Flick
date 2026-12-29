@@ -59,5 +59,5 @@ class CallContext(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             trace=Path(root)/'trace'
             trace.write_text(json.dumps(dict(tool='state',text='Blue',observation=True)))
-            result=agent.Recovery().evaluate({},False,{},dict(risk='reversible'),dict(outcome='reply',done='Blue'),'Which colour?',trace)
+            result=agent.Recovery().evaluate({},{},dict(risk='reversible'),dict(outcome='reply',done='Blue'),'Which colour?',trace)
             self.assertEqual(result['outcome'],'answer')

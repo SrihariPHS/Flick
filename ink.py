@@ -1,5 +1,4 @@
 """Bounded Freeform observation. Only app-initiated drawing requests may use this."""
-from claude_lane import CLAUDE
 import json, os, re, shutil, subprocess, tempfile, time
 
 def cu(*args):
@@ -170,17 +169,3 @@ def verify(ink,completed,review=None):
         if seen==len(lines):return dict(outcome='verified',done='Drew on the board. '+('Confirmed the pen marks.' if seen==1 else f'Confirmed marks along all {seen} paths.'))
         return dict(outcome='partial',done=f'Confirmed marks along {seen} of {len(lines)} paths. Kept the drawing intact.')
     finally:os.unlink(after)
-
-def claude_plan(frame,text,model):
-    import base64
-    with open(frame['path'],'rb') as src:
-        data=base64.b64encode(src.read()).decode('ascii')
-    content=[dict(type='image',source=dict(type='base64',media_type='image/png',data=data)),
-             dict(type='text',text=prompt(frame,text))]
-    request=dict(type='user',message=dict(role='user',content=content))
-    result=subprocess.run([*CLAUDE,'--model',model,'--tools','','--strict-mcp-config','--no-session-persistence','--input-format','stream-json','--output-format','stream-json','--verbose'],input=json.dumps(request)+'\n',text=True,capture_output=True,timeout=55,check=True)
-    for line in reversed(result.stdout.splitlines()):
-        item=json.loads(line)
-        if item.get('type')=='result' and not item.get('is_error'):
-            return plan(frame,item['result'].strip().removeprefix('```json').removesuffix('```').strip())['ink']
-    raise ValueError('No drawing plan returned.')

@@ -30,7 +30,7 @@ cp ThirdParty/Freefall/freefall/*.py "$dest/Resources/ThirdParty/Freefall/freefa
 cp ThirdParty/Freefall/freefall/act/*.py "$dest/Resources/ThirdParty/Freefall/freefall/act/"
 cp install.sh "$dest/Resources/"
 cp Flick.icns "$dest/Resources/"
-cp agent.py live.py claude_lane.py bridge.py outcomes.py ink.py foreground.py files.py cu3.py "$dest/Resources/"
+cp agent.py live.py bridge.py outcomes.py ink.py foreground.py files.py cu3.py "$dest/Resources/"
 cat > "$dest/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
