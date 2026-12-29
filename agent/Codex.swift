@@ -106,7 +106,7 @@ final class Codex: Agent {
             cards.async { [self] in
                 let (ok, text) = run(name, input, look: look)
                 trace("→ \(name) \(String(decoding: json(input), as: UTF8.self))"); trace("← \(text.prefix(300))")
-                turn.withLock { worked = ok }
+                turn.withLock { worked = ok || name == "mark" }  // without a note the words are still an answer
                 if name == "mark" { passOn() }
                 emit(["activity": label(name, input), "mutating": name != "mark", "ok": ok])
                 reply(["contentItems": [["type": "inputText", "text": text]], "success": ok])

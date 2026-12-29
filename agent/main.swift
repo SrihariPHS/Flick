@@ -297,7 +297,8 @@ func olderThanItsFile(_ fd: Int32, _ engine: String) -> Bool {
           let written = (try? FileManager.default.attributesOfItem(atPath: engine))?[.modificationDate] as? Date,
           Double(info.pbi_start_tvsec) < written.timeIntervalSince1970 - 1 else { return false }
     kill(pid, SIGTERM)
-    for _ in 0..<40 where kill(pid, 0) == 0 { usleep(25_000) }
+    for _ in 0..<20 where kill(pid, 0) == 0 { usleep(25_000) }
+    if kill(pid, 0) == 0 { kill(pid, SIGKILL); for _ in 0..<20 where kill(pid, 0) == 0 { usleep(25_000) } }  // it hangs, or does not hear
     return true
 }
 
@@ -310,7 +311,10 @@ func startEngine(_ socketPath: String) {
     }
     var attributes: posix_spawnattr_t?
     posix_spawnattr_init(&attributes)
-    posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP))
+    // Started from a queue it would inherit blocked signals, never hear Stop, and outlive every update.
+    posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF))
+    var none = sigset_t(), every = sigset_t(); sigemptyset(&none); sigfillset(&every)
+    posix_spawnattr_setsigmask(&attributes, &none); posix_spawnattr_setsigdefault(&attributes, &every)
     posix_spawnattr_setpgroup(&attributes, 0)
     var actions: posix_spawn_file_actions_t?
     posix_spawn_file_actions_init(&actions)

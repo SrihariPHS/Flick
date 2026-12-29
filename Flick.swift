@@ -659,7 +659,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
     /// The engine outlives the app, and a process only has the permissions it was started with. After "Quit & Reopen" the old one would stay blind.
     private func freshEngine(){
         guard let path=Bundle.main.resourceURL?.appendingPathComponent("cu3").path else{return}
-        let p=Process();p.executableURL=URL(fileURLWithPath:"/usr/bin/pkill");p.arguments=["-f","^"+NSRegularExpression.escapedPattern(for:path)+"$"]
+        let p=Process();p.executableURL=URL(fileURLWithPath:"/usr/bin/pkill");p.arguments=["-KILL","-f","^"+NSRegularExpression.escapedPattern(for:path)+"$"]
         if (try? p.run()) != nil {p.waitUntilExit()}
     }
     var stopped=Date.distantPast  // helpers still waiting for a place then are not started
