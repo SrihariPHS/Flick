@@ -22,6 +22,11 @@ extension Agent {
         return working || answer==Agent.pausedNote ? "":answer
     }
     var needsHelp:Bool {failed || ["blocked","retry","error","partial"].contains(outcome)}
+    /// Nothing to read, answer or finish typing, so the pill can be a drop until you go to it. Quiet work counts.
+    var atRest:Bool {
+        !pillKey && !inline && !conversation && !paused && !failed && !backgroundNext && !hasContext
+            && accessMessage.isEmpty && draft.isEmpty && reply.isEmpty && pinned.isEmpty && hint.isEmpty && added.isEmpty && lastLearned==nil
+    }
     /// “Opened Safari.” fits where you type, so it needs no box of its own.
     var brief:Bool {
         guard !underway,!needsHelp,outcome != "ask",!reply.isEmpty,!reply.contains("\n") else{return false}
@@ -100,11 +105,13 @@ extension Agent {
 }
 
 enum Pill {
-    static let width:CGFloat=408
-    static let row:CGFloat=48
-    static let margin:CGFloat=16
-    static let radius:CGFloat=24
-    static let gap:CGFloat=8
+    // Keep the resting surface close to the compact notch-style agents. The previous
+    // 408-point card left a wide empty bar when a finished task had only its mark to show.
+    static let width:CGFloat=344
+    static let row:CGFloat=42
+    static let margin:CGFloat=10
+    static let radius:CGFloat=21
+    static let gap:CGFloat=6
     static let window:CGFloat=width+margin*2
     /// Secondary words. The system's own secondary is too faint to read on dark glass.
     static let quiet=Color.primary.opacity(0.66)
@@ -456,7 +463,7 @@ struct Activity:View {
             }
             Button {controller.dismiss()} label:{Image(systemName:"xmark")}.buttonStyle(PillKey())
                 .help(a.underway ? "Close typing · your draft is kept":controller.flock.several ? "Close this Flick":"Close · your draft is kept").accessibilityLabel(a.underway ? "Close typing":"Close Flick")
-        }.padding(8).frame(minHeight:Pill.row)
+        }.padding(.horizontal,8).padding(.vertical,(Pill.row-32)/2).frame(minHeight:Pill.row)
         .background(PillHandle(){controller.beginInline()})
     }
 }

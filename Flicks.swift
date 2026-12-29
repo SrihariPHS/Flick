@@ -197,7 +197,7 @@ private struct FlickRowBody:View {
     @ObservedObject var flock:Flock
     @ObservedObject var a:Agent
     @Environment(\.accessibilityReduceMotion) private var reduce
-    private var offer:Bool {!flock.full && (flock.several || flock.near || a.underway || a.pillKey)}
+    private var offer:Bool {!flock.full && (flock.several || flock.near || a.pillKey)}
     var body:some View {
         FromTheRight {
             ForEach(flock.all,id:\.ident){f in
@@ -253,24 +253,27 @@ struct FlickCell:View {
         self.a=a;self.flock=flock;self.open=open
         _grown=State(initialValue:!a.extra)
     }
-    private var room:CGFloat {open ? Pill.width:WaitingFlick.width}
+    private var drop:Bool {open && !flock.several && !over && !flock.near && a.atRest}
+    private var room:CGFloat {open ? (drop ? Pill.row:Pill.width):WaitingFlick.width}
     var body:some View {
         ZStack(alignment:.topTrailing){
             if open {
-                Activity(a:a).transition(.asymmetric(insertion:.opacity.animation(.easeOut(duration:0.22).delay(reduce ? 0:0.17)),removal:.opacity.animation(.easeOut(duration:0.09))))
+                Activity(a:a).opacity(drop ? 0:1).allowsHitTesting(!drop).accessibilityHidden(drop).transition(.asymmetric(insertion:.opacity.animation(.easeOut(duration:0.22).delay(reduce ? 0:0.17)),removal:.opacity.animation(.easeOut(duration:0.09))))
             } else {
                 WaitingFlick(a:a,over:over).transition(.asymmetric(insertion:.opacity.animation(.easeOut(duration:0.2)),removal:.opacity.animation(.easeOut(duration:0.12))))
             }
-            if a.conversation {CallKeys(a:a,open:open).padding(.trailing,8).padding(.top,8).transition(.opacity.animation(.easeOut(duration:0.14)))}
+            if a.conversation {CallKeys(a:a,open:open).padding(.trailing,8).padding(.top,(Pill.row-32)/2).transition(.opacity.animation(.easeOut(duration:0.14)))}
         }
         .modifier(Pour(amount:grown ? 1:0,room:room))
+        .frame(height:drop ? Pill.row:nil,alignment:.topTrailing)
         .frame(minHeight:Pill.row,alignment:.topTrailing)
         .overlay(alignment:.topLeading){
-            if !open || Activity.header(a) {
-                FlickMark(a:a,open:open).scaleEffect(over && !open && !reduce ? 1.14:1).padding(.leading,14).padding(.top,12)
+            if !open || drop || Activity.header(a) {
+                FlickMark(a:a,open:open && !drop).scaleEffect(over && !open && !reduce ? 1.14:1).padding(.leading,drop ? (Pill.row-24)/2:14).padding(.top,(Pill.row-24)/2)
                     .allowsHitTesting(false).transition(.opacity.animation(.easeOut(duration:0.14)))
             }
         }
+        .overlay{if drop {PillHandle(label:"Open Flick"){controller.beginInline()}}}
         .foregroundStyle(.primary)
         .flickSurface(Pill.radius)
         .shadow(color:.black.opacity(0.12),radius:7,y:3)
@@ -278,6 +281,9 @@ struct FlickCell:View {
         .frame(width:room,alignment:.topTrailing)
         .animation(reduce ? nil:.spring(duration:0.28,bounce:0.06),value:Activity.shape(a))
         .onHover{inside in withAnimation(reduce ? .easeOut(duration:0.12):.spring(duration:0.3,bounce:0.4)){over=inside};flock.hover(inside)}
+        // The drop sits in the middle of the pill's place, and grows out to both sides.
+        .offset(x:drop ? -(Pill.width-Pill.row)/2:0)
+        .animation(reduce ? .easeOut(duration:0.12):.spring(duration:0.42,bounce:0.34),value:drop)
         .onAppear{if !grown {withAnimation(Flock.motion(reduce)){grown=true}}}
     }
 }

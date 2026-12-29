@@ -351,14 +351,17 @@ import SwiftUI
     let screen=NSScreen.screens.first{$0.frame.contains(NSEvent.mouseLocation)} ?? NSScreen.main!
     let b=screen.visibleFrame
     let pill=controller.pill
-    pill.setFrame(NSRect(x:b.midX-230,y:b.midY-40,width:Pill.window+ActivityPanel.plus,height:80),display:false)
+    pill.setFrame(NSRect(x:b.midX-Pill.window/2-ActivityPanel.plus/2,y:b.midY-(Pill.row+Pill.margin*2)/2,width:Pill.window+ActivityPanel.plus,height:Pill.row+Pill.margin*2),display:false)
     // The visible capsule, not its transparent window, docks eight points in.
     for dx in [-1.0,1.0] {
         for dy in [-1.0,1.0] {
-            let edge=NSRect(x:b.midX+dx*(b.width/2-224)-220,y:b.midY+dy*(b.height/2-42)-40,width:Pill.window,height:80)
+            let edge=NSRect(x:b.midX+dx*(b.width/2-(Pill.window/2+Pill.margin/2+8))-Pill.window/2,
+                            y:b.midY+dy*(b.height/2-(Pill.row/2+Pill.margin+8))-(Pill.row+Pill.margin*2)/2,
+                            width:Pill.window,height:Pill.row+Pill.margin*2)
             let dock=pill.resting(edge,in:b,snap:true)
-            precondition(abs(dock.midX-b.midX)==b.width/2-212)
-            precondition(abs(dock.midY-b.midY)==b.height/2-32)
+            let limits=b.insetBy(dx:8-Pill.margin,dy:-8)
+            precondition(abs((dx < 0 ? dock.minX: dock.maxX)-(dx < 0 ? limits.minX: limits.maxX))<1)
+            precondition(abs((dy < 0 ? dock.minY: dock.maxY)-(dy < 0 ? limits.minY: limits.maxY))<1)
         }
     }
     precondition(pill.resting(pill.logical,in:b,snap:true)==pill.logical)

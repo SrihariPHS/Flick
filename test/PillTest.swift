@@ -74,10 +74,10 @@ import AppKit
     /// The nth control from the right of the first row. `wide` is the hang-up button.
     @MainActor static func control(_ n:Int,call:Bool=false)->NSPoint {
         var x=right-8
-        if call {if n==0 {return NSPoint(x:x-20,y:roof-24)};x-=44;return NSPoint(x:x-16-CGFloat(n-1)*36,y:roof-24)}
-        x-=16+CGFloat(n)*36;return NSPoint(x:x,y:roof-24)
+        if call {if n==0 {return NSPoint(x:x-20,y:roof-Pill.row/2)};x-=44;return NSPoint(x:x-16-CGFloat(n-1)*36,y:roof-Pill.row/2)}
+        x-=16+CGFloat(n)*36;return NSPoint(x:x,y:roof-Pill.row/2)
     }
-    @MainActor static var centre:NSPoint {NSPoint(x:left+130,y:roof-24)}
+    @MainActor static var centre:NSPoint {NSPoint(x:left+130,y:roof-Pill.row/2)}
     @MainActor static func shot(_ name:String){
         pump(0.5)
         let r=NSRect(x:pill.frame.minX-20,y:roof-pill.card-30,width:pill.frame.width+40,height:pill.card+54)
