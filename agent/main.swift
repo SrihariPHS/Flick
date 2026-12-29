@@ -69,7 +69,7 @@ enum Files {
     struct No: Error { let why: String }
     static let tool: [String: Any] = [
         "name": "files",
-        "description": "Work with files in Desktop, Documents and Downloads directly, far quicker than Finder or an editor. do: find (files by part of the name; path is ~ or a folder; needs text), list (also how big the whole folder is), read (also PDF, Word and RTF), folder (make it), move (also renames; needs to), add (new lines at the end of a text file, or a new text file; needs text). Never deletes or overwrites: use an app for that.",
+        "description": "Work with files in Desktop, Documents and Downloads directly, far quicker than Finder or an editor. do: find (files by part of the name; path is ~ or a folder; needs text), list (also how big the whole folder is), read (also PDF, Word and RTF), folder (make it), move (also renames; needs to; several at once with a pattern such as ~/Desktop/x/*.{png,jpg} and a folder in to, which is made if it is missing), add (new lines at the end of a text file, or a new text file; needs text). Never deletes or overwrites: use an app for that.",
         "inputSchema": ["type": "object", "required": ["do", "path"], "properties": [
             "do": ["type": "string", "enum": ["find", "list", "read", "folder", "move", "add"]],
             "path": ["type": "string", "description": "~/Desktop/… or a full path"],
@@ -136,7 +136,13 @@ enum Files {
         }
         let shown = hits.sorted { $0.1 > $1.1 }.prefix(30).map(\.0).joined(separator: "\n")
         let far = all ? "" : " (stopped after 4 seconds: name a folder to look in all of it)"
-        return hits.isEmpty ? "No file or folder in \(whole ? "Desktop, Documents or Downloads" : roots[0]) has \"\(name)\" in its name\(far)." : "\(hits.count) found, newest first\(far):\n\(shown)"
+        // A folder is mostly looked for because of what is in it.
+        var inside = "", isFolder: ObjCBool = false
+        if let top = hits.max(by: { $0.1 < $1.1 })?.0, FileManager.default.fileExists(atPath: top, isDirectory: &isFolder), isFolder.boolValue,
+           let names = try? FileManager.default.contentsOfDirectory(atPath: top).filter({ !$0.hasPrefix(".") }).sorted() {
+            inside = "\nIn \(top): " + (names.isEmpty ? "nothing" : names.prefix(40).joined(separator: ", ") + (names.count > 40 ? " and \(names.count - 40) more" : ""))
+        }
+        return hits.isEmpty ? "No file or folder in \(whole ? "Desktop, Documents or Downloads" : roots[0]) has \"\(name)\" in its name\(far)." : "\(hits.count) found, newest first\(far):\n\(shown)\(inside)"
     }
 
     static func run(_ a: [String: Any]) -> (Bool, String) {
@@ -171,6 +177,28 @@ enum Files {
             case "move":
                 var to = try within(a["to"] as? String ?? "")
                 var folder: ObjCBool = false
+                let pattern = (path as NSString).lastPathComponent
+                if pattern.contains(where: { "*?".contains($0) }), !fm.fileExists(atPath: path) {
+                    let from = (path as NSString).deletingLastPathComponent
+                    // "*.{png,jpg}" is "*.png" and "*.jpg".
+                    var patterns = [pattern]
+                    if let open = pattern.firstIndex(of: "{"), let close = pattern[open...].firstIndex(of: "}") {
+                        patterns = pattern[pattern.index(after: open)..<close].split(separator: ",").map { pattern[..<open] + $0.trimmingCharacters(in: .whitespaces) + pattern[pattern.index(after: close)...] }
+                    }
+                    let names = try fm.contentsOfDirectory(atPath: from).sorted().filter { name in
+                        !name.hasPrefix(".") && !(to + "/").hasPrefix(from + "/" + name + "/") && patterns.contains { fnmatch($0, name, FNM_CASEFOLD) == 0 }
+                    }
+                    if names.isEmpty { throw No(why: "Nothing in \(from) fits \(pattern).") }
+                    if fm.fileExists(atPath: to, isDirectory: &folder), !folder.boolValue { throw No(why: "\(to) is a file, not a folder. Nothing was moved.") }
+                    if let taken = names.first(where: { fm.fileExists(atPath: to + "/" + $0) }) { throw No(why: "\(to) already has \(taken), so nothing was moved.") }
+                    try fm.createDirectory(atPath: to, withIntermediateDirectories: true)
+                    var moved: [String] = []
+                    for name in names {
+                        do { try fm.moveItem(atPath: from + "/" + name, toPath: to + "/" + name); moved.append(name) }
+                        catch { throw No(why: "Moved \(moved.isEmpty ? "nothing" : moved.joined(separator: ", ")); \(name) could not be moved: \(error.localizedDescription)") }
+                    }
+                    return (true, "Moved \(moved.count) to \(to): \(moved.joined(separator: ", "))")
+                }
                 if fm.fileExists(atPath: to, isDirectory: &folder), folder.boolValue { to += "/" + (path as NSString).lastPathComponent }
                 if fm.fileExists(atPath: to) { throw No(why: "\(to) already exists, so nothing was moved.") }
                 try fm.moveItem(atPath: path, toPath: to)
@@ -674,7 +702,7 @@ class Agent {
         if tool.hasSuffix("open") {
             // An app, a file, or a page to be shown: its reply has the address it ended at.
             let to = input["file"] as? String ?? input["url"] as? String ?? ""
-            wanted = URL(string: to)?.host.map { $0.replacingOccurrences(of: "www.", with: "") }
+            wanted = URL(string: to)?.host.map { $0 == "youtu.be" ? "youtube.com" : $0.replacingOccurrences(of: "www.", with: "") }
             return !to.contains(":") || input["show"] as? Bool == true && to.hasPrefix("http") && wanted != nil
         }
         guard tool.hasSuffix("act"), input["return_state"] as? Bool != false, input["screenshot"] as? Bool != true else { return false }
@@ -688,8 +716,9 @@ class Agent {
         let lines = reply.split(separator: "\n")
         if let site = wanted {
             wanted = nil
-            guard lines.contains(where: { $0.contains("TextField \"") && $0.contains("ddress") && $0.contains(site) }),
-                  !lines.prefix(60).contains(where: { $0.range(of: #"(?i)can.t (?:be reached|open)|not found|\b404\b|\b50[023]\b|unavailable|not available|no internet|not private|refused|denied|robot|captcha|try again|log ?in to|sign in to"#, options: .regularExpression) != nil }) else { return false }
+            // What a page says of itself, not a button that has nothing to offer just now ("Flights not available").
+            guard lines.contains(where: { ($0.hasPrefix("# page ") || $0.contains("TextField \"") && $0.contains("ddress")) && $0.contains(site) }),
+                  !lines.prefix(60).filter({ $0.range(of: #"^e\d+\S* (Text|StaticText|Heading|WebArea|Group|Image)\b|^# window"#, options: .regularExpression) != nil }).contains(where: { $0.range(of: #"(?i)can.t (?:be reached|open)|not found|\b404\b|\b50[023]\b|unavailable|not available|no internet|not private|refused|denied|robot|captcha|try again|log ?in to|sign in to"#, options: .regularExpression) != nil }) else { return false }
         }
         if lines.contains(where: { $0.range(of: #"^e\d+ (Sheet|Dialog)|\(modal|(?i)\balert\b"#, options: .regularExpression) != nil }) { return false }
         if lines.first?.hasPrefix("did: ") == true, !lines.dropFirst().contains(where: { $0.hasPrefix("~ ") || $0.hasPrefix("+ ") || $0.hasPrefix("- ") || $0.hasSuffix(" has quit") }) { return false }

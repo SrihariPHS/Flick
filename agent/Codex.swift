@@ -105,6 +105,7 @@ final class Codex: Agent {
             emit(["status": name == "quit_app" ? "Closing \(input["app"] as? String ?? "it")" : label(name == "open_item" ? "open" : name, input), "tool": true])
             cards.async { [self] in
                 let (ok, text) = run(name, input, look: look)
+                trace("→ \(name) \(String(decoding: json(input), as: UTF8.self))"); trace("← \(text.prefix(300))")
                 turn.withLock { worked = ok }
                 emit(["activity": label(name, input), "mutating": true, "ok": ok])
                 reply(["contentItems": [["type": "inputText", "text": text]], "success": ok])
@@ -215,8 +216,7 @@ final class Codex: Agent {
             guard let n = Int(press.trimmingCharacters(in: .whitespaces)) else { continue }
             guard let line = names[n], seen.range(of: #"\(\s*\#(n)\s*[,)]"#, options: .regularExpression) != nil else { hold("Press something it cannot name"); continue }
             // "button Description: Delete, Help: …", "menu item Move to Bin", "button Send"
-            let part = line.components(separatedBy: #", (Help|ID|Value|Secondary Actions|Description):"#).first ?? line
-            if let name = Codex.candidates(part).first(where: minds) { hold(name) }
+            if let name = Codex.candidates(line).first(where: minds) { hold(name) }
         }
         // A number it works out itself, or a spot on a picture: then the words it looks for have to do.
         let words = all(#"["'`/]([^"'`/\n]{3,60})["'`/]"#)
@@ -229,6 +229,14 @@ final class Codex: Agent {
         let chats = app.range(of: #"(?i)messages|whatsapp|slack|discord|telegram|signal|teams|messenger"#, options: .regularExpression) != nil
         let mails = app.range(of: #"(?i)mail|outlook|spark"#, options: .regularExpression) != nil
         if chats || mails, keys.contains(where: { ["super+return", "cmd+return", "command+return", "super+shift+d", "cmd+shift+d", "ctrl+return"].contains($0) || chats && ["return", "kp_enter", "enter"].contains($0) }) { hold("Send") }
+        // On a web page Return presses the form's button.
+        let browses = app.range(of: #"(?i)chrome|safari|firefox|edge|brave|arc|opera|vivaldi|dia"#, options: .regularExpression) != nil
+        if browses, keys.contains(where: { ["return", "enter", "kp_enter"].contains($0) }), !keys.contains(where: { $0.hasSuffix("+l") }),
+           let button = names.values.compactMap({ line -> String? in
+               guard line.hasPrefix("button ") else { return nil }
+               let name = Codex.candidates(line)[0].replacingOccurrences(of: "button ", with: "")
+               return name.range(of: #"(?i)^(send|submit|post|publish|pay|place (your )?order|buy|purchase|book|confirm|donate|transfer)\b"#, options: .regularExpression) != nil ? name : nil
+           }).min() { hold(button) }
         // Typed text goes through the same rules as for Claude.
         if let line = risky("act", ["app": app, "steps": (words + all(#"["'`]([^"'`]+)["'`]"#)).map { ["type": $0] }]) { hold(line) }
         return held.isEmpty ? nil : held.joined(separator: ", then ")

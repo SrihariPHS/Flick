@@ -295,6 +295,8 @@ func openApp(_ args: [String: Any]) throws -> Reply {
     if show { guard bringToFront(app) else { throw CUError("it is open, but macOS did not bring it to the front") } }
     var reply = try web ? loadedPage(pid, document!, page, tabs, quiet: args["quiet"] as? Bool ?? false || !isWaiting(since: args["asked"] as? Double)) : state(["app": "\(pid)", "patience": args["patience"] as? Double ?? 2.0])
     memory(pid).nameRead(title)  // a page that goes elsewhere later has another title, and stays
+    // Not every browser shows the address where it can be read.
+    if web, let at = webArea(pid).flatMap({ attr($0, "AXURL") as? URL })?.absoluteString { reply.text = "# page \(at.prefix(120))\n" + reply.text }
     reply.text = note + reply.text
     return reply
 }
@@ -406,7 +408,7 @@ private func keepIfUsed(_ pid: pid_t, _ before: UInt64) {
 }
 
 /// The page in this agent's window, once there is one. It lies deep, but there are few elements on the way to it.
-private func webArea(_ pid: pid_t) -> AXUIElement? {
+func webArea(_ pid: pid_t) -> AXUIElement? {
     guard let window = browserWindow(pid) else { return nil }
     var level = [window], seen = 0
     while !level.isEmpty, seen < 400 {

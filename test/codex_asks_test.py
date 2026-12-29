@@ -27,8 +27,12 @@ class Asks(unittest.TestCase):
             self.assertNotEqual(self.asks(code, app), '-', code)
     def test_names_every_step(self):
         self.assertEqual(self.asks('await app.click(2); await app.click(1)', 'Mail'), 'Delete, then Send')
+    def test_return_on_a_page(self):
+        self.assertEqual(self.asks('await app.typeText("hello"); await app.pressKey("Return")', 'Google Chrome'), 'Send')
+        page = 'Window: "Search", App: Google Chrome.\n0 standard window Search\n\t1 text field Search\n\t2 button Google Search\n\t3 button Share\n---\nawait app.pressKey("Return")'
+        self.assertEqual(subprocess.run([self.tool, 'asks', 'Google Chrome'], input=page, capture_output=True, text=True).stdout.strip(), '-')
     def test_leaves_alone(self):
         for code, app in (('await app.click(4); await app.typeText("88*12")', 'Calculator'), ('await app.click(5); await app.typeText("please send me the notes")', 'Notes'), ('await app.click(6)', 'Mail'),
-                          ('await app.pressKey("Return")', 'Google Chrome'), ('let app = await cua.getApp("Calculator")', 'Calculator'), ('await app.pressKey("BackSpace")', 'Notes'), ('await app.typeText("Dear all"); await app.pressKey("Return")', 'Mail'), ('await app.typeText("ls")', 'Terminal')):
+                          ('await app.pressKey("super+l"); await app.typeText("weather"); await app.pressKey("Return")', 'Google Chrome'), ('let app = await cua.getApp("Calculator")', 'Calculator'), ('await app.pressKey("BackSpace")', 'Notes'), ('await app.typeText("Dear all"); await app.pressKey("Return")', 'Mail'), ('await app.typeText("ls")', 'Terminal')):
             self.assertEqual(self.asks(code, app), '-', code)
 if __name__ == '__main__': unittest.main()
