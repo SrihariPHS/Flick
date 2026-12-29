@@ -283,6 +283,7 @@ struct FlickCell:View {
             }
         }
         .overlay{if drop {PillHandle(label:"Open Flick"){controller.beginInline()}}}
+        .onChange(of:drop,initial:true){_,now in if open {ActivityPanel.dropUntil=now ? .distantFuture:Date()+0.35}}
         .foregroundStyle(.primary)
         .flickSurface(Pill.radius)
         .shadow(color:.black.opacity(0.12),radius:7,y:3)

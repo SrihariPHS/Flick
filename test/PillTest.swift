@@ -77,7 +77,7 @@ import AppKit
         if call {if n==0 {return NSPoint(x:x-20,y:roof-Pill.row/2)};x-=44;return NSPoint(x:x-16-CGFloat(n-1)*36,y:roof-Pill.row/2)}
         x-=16+CGFloat(n)*36;return NSPoint(x:x,y:roof-Pill.row/2)
     }
-    @MainActor static var centre:NSPoint {NSPoint(x:left+130,y:roof-Pill.row/2)}
+    @MainActor static var centre:NSPoint {NSPoint(x:left+Pill.width/2,y:roof-Pill.row/2)}
     @MainActor static func shot(_ name:String){
         pump(0.5)
         let r=NSRect(x:pill.frame.minX-20,y:roof-pill.card-30,width:pill.frame.width+40,height:pill.card+54)
@@ -159,7 +159,7 @@ import AppKit
         a.steerable=true
         var opened=0,closed=0
         for i in 0..<30 {
-            click(centre,drift:i%2==0 ? 0:4);pump(0.12)
+            click(centre,drift:i%2==0 ? 0:4);pump(0.3) // the drop has grown
             if a.inline && pill.isKeyWindow && pill.firstResponder is NSTextView {opened+=1}
             // The row's × sits below the header.
             click(NSPoint(x:right-24,y:roof-Pill.row-24.5));pump(0.3)
@@ -173,7 +173,7 @@ import AppKit
         check(!a.inline && a.pillVisible && a.busy && a.draft=="lo","Escape closes the row and keeps the words",a.draft)
         a.draft="";a.steerable=false
         click(centre);pump(0.3);a.draft="also check my email";key(36);pump(0.3)
-        check(a.typedBacklog==["also check my email"] && a.draft.isEmpty && !a.inline,"words typed too early are held, not dropped")
+        check(a.typedBacklog==["also check my email"] && a.draft.isEmpty && !a.inline,"words typed too early are held, not dropped","\(a.typedBacklog) draft=\(a.draft) inline=\(a.inline) busy=\(a.busy) key=\(pill.isKeyWindow)")
         a.typedBacklog=[]
         var paused=0
         for i in 0..<20 {

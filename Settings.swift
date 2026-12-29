@@ -188,7 +188,7 @@ struct ModelSettings:View {
                 }
             }.disabled(locked)
             if locked {Text("Finish the current task or call to change the model.").font(.system(size:12)).foregroundStyle(Pill.quiet)}
-            SettingSwitch(title:"Think harder on retries",value:$a.adaptive)
+            if !a.claude {SettingSwitch(title:"Think harder on retries",value:$a.adaptive)}
             Divider()
             VStack(alignment:.leading,spacing:8){
                 Text("Standing instructions").font(.system(size:14,weight:.medium))
@@ -223,7 +223,7 @@ struct ControlSettings:View {
             SettingSwitch(title:"Prepare apps while you finish speaking",value:$a.earlyOpen)
             SettingSwitch(title:"Pause when you take over",about:"Moving to the mouse or keyboard mid-task pauses it.",value:$a.yieldControl)
             SettingSwitch(title:"Use the pointer for “this” and “here”",value:$a.pointing)
-            SettingSwitch(title:"Ask the model to only look",about:"An instruction to the model. It doesn’t restrict macOS permissions.",value:$a.reviewOnly).disabled(a.working)
+            SettingSwitch(title:"Only look",about:"Flick explains the steps instead of doing them. With Claude, clicking and typing are blocked. With Codex, it is only asked not to.",value:$a.reviewOnly).disabled(a.working)
         }.task{while !Task.isCancelled {access=AXIsProcessTrusted();try? await Task.sleep(for:.seconds(1))}}
     }
 }

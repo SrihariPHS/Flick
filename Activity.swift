@@ -154,7 +154,31 @@ final class ActivityPanel:NSPanel {
         if controller.a.pillVisible {orderFrontRegardless()}
         takesKeys=true
     }
+    /// The drop grows as the pointer arrives, and what was pressed is replaced under your finger. So a press that began
+    /// on the drop belongs to the window until you let go: a drag moves it, anything else opens it.
+    static var dropUntil=Date.distantPast
+    private var grab:(at:NSPoint,from:NSPoint,moving:Bool)?
+    private func dropped(_ event:NSEvent)->Bool {
+        let at=NSEvent.mouseLocation
+        switch event.type {
+        case .leftMouseDown where !event.modifierFlags.contains(.control) && Date()<Self.dropUntil:
+            let middle=NSPoint(x:slot.midX,y:slot.maxY-Pill.margin-Pill.row/2)
+            guard hypot(at.x-middle.x,at.y-middle.y)<=Pill.row/2+2 else{return false}
+            hold();grab=(at,frame.origin,false);return true
+        case .leftMouseDragged:
+            guard var g=grab else{return false}
+            if !g.moving {guard hypot(at.x-g.at.x,at.y-g.at.y)>=6 else{return true};g.moving=true;NSCursor.closedHand.push()}
+            grab=g;setFrameOrigin(NSPoint(x:g.from.x+at.x-g.at.x,y:g.from.y+at.y-g.at.y));return true
+        case .leftMouseUp:
+            guard let g=grab else{return false}
+            grab=nil
+            if g.moving {NSCursor.pop();controller.placeActivity(save:true)} else {controller.beginInline()}
+            return true
+        default:return false
+        }
+    }
     override func sendEvent(_ event:NSEvent){
+        if dropped(event) {return}
         // Right-click anywhere for the rest of what Flick can do. Text you're editing keeps its own menu.
         if event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) {
             if !(contentView?.hitTest(event.locationInWindow) is NSTextView) {

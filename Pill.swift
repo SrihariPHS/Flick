@@ -101,6 +101,8 @@ extension Agent {
         guard plain || ["verified","answer","reply"].contains(outcome) else{return}
         DispatchQueue.main.asyncAfter(deadline:.now()+(plain ? 1.8:60)){[weak self] in
             guard let self,self.resultStamp==was,!self.underway,self.draft.isEmpty,!self.pillKey else{return}
+            // Not while you are reading it.
+            if !plain,controller.flock.near || controller.pill.logical.contains(NSEvent.mouseLocation) {self.clearDone();return}
             if plain {self.answer=""}
             self.outcome="";self.unread=false
         }

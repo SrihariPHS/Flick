@@ -2,6 +2,7 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import IOKit.pwr_mgt
 import QuartzCore
 
 struct Reply {
@@ -268,16 +269,23 @@ func openApp(_ args: [String: Any]) throws -> Reply {
     let (app, note) = if document != nil, let app = runningApp(name) { try withTurn(app.processIdentifier) { try open(name, document, windowList(appElement(app.processIdentifier)), show) } } else { try open(name, document, [], show) }
     let pid = app.processIdentifier
     if show { guard bringToFront(app) else { throw CUError("it is open, but macOS did not bring it to the front") } }
-    var reply = try web ? loadedPage(pid, document!, page, tabs) : state(["app": "\(pid)"])
+    var reply = try web ? loadedPage(pid, document!, page, tabs, quiet: args["quiet"] as? Bool ?? false) : state(["app": "\(pid)"])
     // A link can also start a download or another app: then the tab in front is still the user's.
-    if web { memory(pid).read = show ? nil : frontTab(pid).flatMap { tab in tabs.contains { same($0, tab) } ? nil : (tab, title(tab), CACurrentMediaTime()) }; if show { memory(pid).usersTab = nil } }
+    if web { memory(pid).read = show ? nil : frontTab(pid).flatMap { tab in tabs.contains { same($0, tab) } ? nil : (tab, title(tab)) }; if memory(pid).read != nil { keepIfUsed(pid) }; if show { memory(pid).usersTab = nil } }
     reply.text = note + reply.text
     return reply
 }
 
+/// A link opens in the window that was used last, which need not be the first one listed.
+private func browserWindow(_ pid: pid_t) -> AXUIElement? {
+    let mem = memory(pid)
+    if let mine = mem.window, windowList(appElement(pid)).contains(where: { same($0, mine) }) { return mine }
+    return topWindow(attrElement(appElement(pid), kAXFocusedWindowAttribute)) ?? windowList(appElement(pid)).first
+}
+
 /// The tabs of the browser window this agent works in. They lie deeper than a document window's, and beside the page.
 private func browserTabs(_ pid: pid_t) -> [AXUIElement] {
-    guard let window = memory(pid).window ?? windowList(appElement(pid)).first else { return [] }
+    guard let window = browserWindow(pid) else { return [] }
     var level = [window], seen = 0
     while !level.isEmpty, seen < 400 {
         if let group = level.first(where: { roleOf($0) == "TabGroup" }) { return attrList(group, kAXChildrenAttribute).filter { roleOf($0) == "RadioButton" } }
@@ -295,20 +303,29 @@ func closeRead(_ pid: pid_t, last: Bool) {
     let mem = memory(pid)
     defer { mem.read = nil; if last { mem.usersTab = nil } }
     guard let read = mem.read, let tab = frontTab(pid), same(tab, read.tab), title(tab) == read.title else { return }
-    // The user may have gone to it and be reading or typing there.
-    if isFront(pid), CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) < CACurrentMediaTime() - read.at { return }
     let all = browserTabs(pid)
     // The menu command closes the tab in front of the window that has the keys: only when that is this one.
-    guard last || all.count > 1, same(attrElement(appElement(pid), kAXFocusedWindowAttribute), mem.window ?? windowList(appElement(pid)).first),
+    guard last || all.count > 1, same(attrElement(appElement(pid), kAXFocusedWindowAttribute), browserWindow(pid)),
           (try? pressKey("cmd+w", pid, keys: false)) != nil else { return }
     guard last, let back = mem.usersTab, all.contains(where: { same($0, back) }), !same(back, tab) else { return }
     waitQuiet(pid, atMost: 0.3)
     _ = perform(back, kAXPressAction)
 }
 
+/// As soon as the user does something in the browser while such a page is open, it is theirs and stays.
+private func keepIfUsed(_ pid: pid_t) {
+    let mem = memory(pid), page = mem.read
+    Thread.detachNewThread {
+        while let now = mem.read, let page, same(now.tab, page.tab) {
+            if isFront(pid), sinceInput() < 0.25 { mem.read = nil; mem.usersTab = nil; return }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+    }
+}
+
 /// The page in this agent's window, once there is one. It lies deep, but there are few elements on the way to it.
 private func webArea(_ pid: pid_t) -> AXUIElement? {
-    guard let window = memory(pid).window ?? windowList(appElement(pid)).first else { return nil }
+    guard let window = browserWindow(pid) else { return nil }
     var level = [window], seen = 0
     while !level.isEmpty, seen < 400 {
         if let hit = level.first(where: { roleOf($0) == "WebArea" }) { return hit }
@@ -318,9 +335,27 @@ private func webArea(_ pid: pid_t) -> AXUIElement? {
     return nil
 }
 
+/// Seconds since the user last touched the keyboard, mouse or trackpad.
+func sinceInput() -> Double {
+    [CGEventType.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .scrollWheel, .mouseMoved, .leftMouseDragged]
+        .map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min() ?? 0
+}
+
+/// Nothing may come in front of a film, a call or a presentation: the front app fills the screen, or keeps it awake.
+private func watching() -> Bool {
+    guard let front = frontPid() else { return true }
+    if windowList(appElement(front)).contains(where: { attrBool($0, "AXFullScreen") }) { return true }
+    var held: Unmanaged<CFDictionary>?
+    guard IOPMCopyAssertionsByProcess(&held) == kIOReturnSuccess, let all = held?.takeRetainedValue() as? [Int: [[String: Any]]] else { return false }
+    return all.contains { pid, list in
+        list.contains { ["PreventUserIdleDisplaySleep", "NoDisplaySleepAssertion"].contains($0["AssertType"] as? String ?? $0["AssertionType"] as? String ?? "") }
+            && NSRunningApplication(processIdentifier: pid_t(pid))?.activationPolicy == .regular
+    }
+}
+
 /// A new tab is empty at first, and answering then costs the model another turn or two of waiting. So the answer is
 /// read once the page says it has loaded and has come to rest, and again while there is hardly anything in it.
-private func loadedPage(_ pid: pid_t, _ asked: String, _ before: String?, _ tabs: [AXUIElement]) throws -> Reply {
+private func loadedPage(_ pid: pid_t, _ asked: String, _ before: String?, _ tabs: [AXUIElement], quiet: Bool) throws -> Reply {
     _ = watch(pid)
     let start = CACurrentMediaTime()
     func address(_ page: AXUIElement) -> String { (attr(page, "AXURL") as? URL)?.absoluteString ?? "" }
@@ -338,11 +373,12 @@ private func loadedPage(_ pid: pid_t, _ asked: String, _ before: String?, _ tabs
     }
     var reply = try state(["app": "\(pid)"])
     func bare() -> Bool { reply.text.components(separatedBy: " WebArea ").dropFirst().joined().split(separator: "\n").count < 25 }
-    func fill(_ seconds: Double) throws {
+    func fill(_ seconds: Double, unless: () -> Bool = { false }) throws {
         let stop = CACurrentMediaTime() + seconds
-        while bare(), CACurrentMediaTime() < stop { Thread.sleep(forTimeInterval: 0.2); reply = try state(["app": "\(pid)"]) }
+        while bare(), !unless(), CACurrentMediaTime() < stop { Thread.sleep(forTimeInterval: 0.2); reply = try state(["app": "\(pid)"]) }
     }
     guard loaded != nil else { return reply }
+    if memory(pid).window == nil { memory(pid).window = browserWindow(pid) }
     try fill(1.2)
     guard bare(), !isFront(pid), let app = NSRunningApplication(processIdentifier: pid) else { return reply }
     // Some pages (Google Flights, Amazon) load nothing while their window is covered. If the user is only waiting, it is
@@ -350,8 +386,10 @@ private func loadedPage(_ pid: pid_t, _ asked: String, _ before: String?, _ tabs
     // A page with next to no buttons or links is simply a short one.
     let controls = reply.text.components(separatedBy: " WebArea ").dropFirst().joined().components(separatedBy: "\n").filter { $0.contains(" Link ") || $0.contains(" Button ") || $0.contains("Button \"") }.count
     guard controls > 3 else { return reply }
-    if CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) > 1.5 {
-        try? inFront(app, within: 1) { try fill(3); Thread.sleep(forTimeInterval: 0.3); reply = try state(["app": "\(pid)"]) }
+    if !quiet, sinceInput() > 1.5, !watching() {
+        let shown = CACurrentMediaTime()
+        // The moment the user does something, they get their screen back.
+        try? inFront(app, within: 0.5) { try fill(3) { sinceInput() < CACurrentMediaTime() - shown }; Thread.sleep(forTimeInterval: 0.2); reply = try state(["app": "\(pid)"]) }
     }
     if bare() { reply.text += "\n(hardly anything is on this page yet. Some pages load only while they can be seen: act with foreground:true shows it for a moment)" }
     return reply
