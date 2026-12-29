@@ -7,11 +7,19 @@ enum Quick:Equatable {
     static func gesture(_ text:String,last:Quick?=nil)->Quick? {
         var t=clean(text.lowercased()).split(whereSeparator:{!$0.isLetter && !$0.isNumber}).joined(separator:" ")
         t=t.replacingOccurrences(of:#"^(?:(?:can|could) you|please|just|now) | (?:please|now|for me|thanks?)$"#,with:"",options:.regularExpression)
+        // Said in a call: “no, I mean go up”, “nice, go down”, “go like down”.
+        t=t.replacingOccurrences(of:#"\b(?:i mean|like|um+|uh+)\b"#,with:" ",options:.regularExpression)
+            .split(separator:" ").joined(separator:" ")
+            .replacingOccurrences(of:#"^(?:(?:no|nice|great|perfect|actually|now|please|okay|ok|so|yeah) )+"#,with:"",options:.regularExpression)
         if let last,matches(t,#"^(?:again|more|(?:a (?:little |bit )?|some )?more|keep going|once more|do (?:that|it) again)$"#) {return last}
-        if let m=t.wholeMatch(of:#/(?:scroll|page) (up|down)(?: (?:a (?:little|bit|little bit|page|lot)|more|further|again))?|scroll/#) {
+        if let m=t.wholeMatch(of:#/(?:scroll|page|go|move)(?: (?:it|this|the page))? (up|down)(?: (?:a (?:little|bit|little bit|page|lot)|more|further|again))?|scroll/#) {
             let up=m.1=="up",small=t.contains("little") || t.contains("bit"),large=t.contains("lot") || t.hasPrefix("page") || t.contains(" page")
             let amount=(small ? 200:large ? 900:500)*(up ? -1:1)
             return .gesture("Scrolled "+(up ? "up":"down"),"scroll:"+String(amount))
+        }
+        if let m=t.wholeMatch(of:#/(?:(?:go|switch|move) )?(?:to )?(?:the )?(next|previous|last|right|left) (?:space|desktop)|(?:go|switch|move) (?:one )?(?:space|desktop) (?:to the )?(right|left)/#) {
+            let right=["next","right"].contains(String(m.1 ?? m.2 ?? ""))
+            return .gesture(right ? "Next desktop":"Previous desktop","desktop:"+(right ? "right":"left"))
         }
         let keys:[(String,String,String)]=[
             (#"(?:scroll|go) (?:all the way )?(?:to the )?(?:very )?(?:top|up to the top)(?: of (?:the|this) page)?"#,"Went to the top","home"),
@@ -60,8 +68,17 @@ enum Quick:Equatable {
     /// Page navigation keys mean something else outside browsers.
     static func gestureFits(_ action:Quick,_ bundle:String?)->Bool {
         guard case .gesture(_,let step)=action else{return false}
+        if step.hasPrefix("desktop:") {return desktopKeys(step=="desktop:right")}
         let browser=["com.apple.Safari","com.google.Chrome","company.thebrowser.Browser","com.microsoft.edgemac","com.brave.Browser","org.mozilla.firefox"].contains(bundle ?? "")
         return browser || !["key:cmd+f","key:cmd+0","key:cmd+[","key:cmd+]","key:cmd+r","key:ctrl+tab","key:ctrl+shift+tab","key:cmd+shift+t"].contains(step)
+    }
+    /// Whether Control and an arrow still change desktops, as they do unless switched off in Keyboard settings.
+    static func desktopKeys(_ right:Bool)->Bool {
+        let all=UserDefaults(suiteName:"com.apple.symbolichotkeys")?.dictionary(forKey:"AppleSymbolicHotKeys")
+        guard let mine=all?[right ? "81":"79"] as? [String:Any] else{return true}
+        guard (mine["enabled"] as? NSNumber)?.boolValue != false else{return false}
+        guard let keys=(mine["value"] as? [String:Any])?["parameters"] as? [Any],keys.count>1 else{return true}
+        return (keys[1] as? NSNumber)?.intValue==(right ? 124:123)
     }
     // Fixed navigation keys only. No arbitrary keystrokes, Return or Send.
     static func navigationEvents(_ key:String)->(CGEvent,CGEvent)? {
@@ -692,6 +709,13 @@ extension Agent {
             if step.hasPrefix("key:"),let (down,up)=Quick.navigationEvents(String(step.dropFirst(4))) {
                 guard ws.frontmostApplication?.processIdentifier==pid else {block("The active app changed");return}
                 down.postToPid(pid);up.postToPid(pid)
+                proceed("Sent shortcut · "+label);return
+            }
+            if step.hasPrefix("desktop:") {
+                // The window server changes desktops, so these keys go to it and not to the app.
+                let key:CGKeyCode=step=="desktop:right" ? 124:123
+                guard let down=CGEvent(keyboardEventSource:nil,virtualKey:key,keyDown:true),let up=CGEvent(keyboardEventSource:nil,virtualKey:key,keyDown:false) else{block("Couldn’t prepare that");return}
+                for event in [down,up] {event.flags=[.maskControl,.maskSecondaryFn,.maskNumericPad];event.post(tap:.cghidEventTap)}
                 proceed("Sent shortcut · "+label);return
             }
             if step.hasPrefix("scroll:") {

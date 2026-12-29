@@ -1,19 +1,17 @@
 //! Local commands are matched only against the user's complete request.
 pub fn navigation(s: &str) -> Option<&'static str> {
     Some(
-        match s
-            .trim_end_matches(['.', '!', '?'])
-            .to_ascii_lowercase()
-            .as_str()
-        {
+        match spoken(s).as_str() {
             "go back" | "previous page" => "alt+left",
             "go forward" | "next page" => "alt+right",
             "refresh this page" | "reload this page" => "ctrl+r",
             "reopen last tab" | "reopen the last tab" => "ctrl+shift+t",
-            "scroll down" | "page down" => "pagedown",
-            "scroll up" | "page up" => "pageup",
+            "scroll down" | "page down" | "go down" | "scroll down a bit" | "go down a bit" | "scroll down more" | "scroll" => "pagedown",
+            "scroll up" | "page up" | "go up" | "scroll up a bit" | "go up a bit" | "scroll up more" => "pageup",
             "go to the top" | "scroll to the top" => "ctrl+home",
             "go to the bottom" | "scroll to the bottom" => "ctrl+end",
+            "go to the next desktop" | "go to next desktop" | "next desktop" | "go to the next space" | "go to next space" | "next space" => "ctrl+win+right",
+            "go to the previous desktop" | "previous desktop" | "go to the previous space" | "previous space" => "ctrl+win+left",
             "zoom in" => "ctrl+plus",
             "zoom out" => "ctrl+minus",
             "actual size" | "reset zoom" => "ctrl+0",
@@ -23,6 +21,19 @@ pub fn navigation(s: &str) -> Option<&'static str> {
             _ => return None,
         },
     )
+}
+
+/// The request without the small words around it: “No, I mean go up”, “okay, go down please”.
+fn spoken(s: &str) -> String {
+    let lower = s.to_lowercase();
+    let mut words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty() && !matches!(*w, "um" | "umm" | "uh" | "like")).collect();
+    loop {
+        if words.starts_with(&["i", "mean"]) || words.starts_with(&["can", "you"]) || words.starts_with(&["could", "you"]) { words.drain(..2); }
+        else if words.len() > 1 && matches!(words[0], "no" | "nice" | "great" | "perfect" | "actually" | "now" | "please" | "okay" | "ok" | "so" | "yeah" | "yo" | "hey") { words.remove(0); }
+        else if words.ends_with(&["i", "mean"]) || words.ends_with(&["for", "me"]) { words.truncate(words.len() - 2); }
+        else if words.len() > 1 && matches!(words[words.len() - 1], "please" | "now" | "thanks") { words.pop(); }
+        else { return words.join(" "); }
+    }
 }
 
 pub fn dictation(s: &str) -> String {
@@ -89,6 +100,12 @@ mod tests {
     fn explicit_only() {
         assert_eq!(navigation("Next tab."), Some("ctrl+tab"));
         assert_eq!(navigation("type next tab"), None);
+        for (said, keys) in [("Go down", "pagedown"), ("Okay, go down.", "pagedown"), ("No, I mean go up. I mean", "pageup"), ("Can you scroll down please?", "pagedown"), ("Go to like the next space", "ctrl+win+right")] {
+            assert_eq!(navigation(said), Some(keys), "{said}");
+            #[cfg(windows)]
+            assert!(crate::desktop::parse_keys(keys).is_ok(), "{keys}");
+        }
+        for said in ["go down to the shops", "no", "please", "", "I mean", "scroll down and press buy"] { assert_eq!(navigation(said), None, "{said}"); }
         assert_eq!(
             dictation("type Hey comma Jo full stop new line Thanks"),
             "type Hey, Jo.\nThanks"

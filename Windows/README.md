@@ -5,7 +5,7 @@ Acrylic-style backdrop blur. One self-installing exe of a few MB, with no runtim
 
 ## Install
 
-1. Download [Flick for Windows](https://github.com/SrihariPHS/Flick/releases/download/windows-native-7/Flick-Windows-x64.exe).
+1. Download [Flick for Windows](https://github.com/SrihariPHS/Flick/releases/download/windows-native-8/Flick-Windows-x64.exe).
 2. Open it and choose **Install**. It goes in your own user folder, so it needs no administrator. If Windows says it
    protected your PC, choose **More info**, then **Run anyway**. The app isn't signed, and Windows warns about every
    app that isn't.
@@ -19,7 +19,7 @@ installed copy if anything goes wrong.
 From PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-7/Windows/Install.ps1 | iex
+irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-8/Windows/Install.ps1 | iex
 ```
 
 The script checks the download against the release's SHA-256 before running it, and the installed copy after. To check
@@ -59,7 +59,7 @@ Optional on x64. Run this in PowerShell, then open **Settings → Voice → Lear
 and speak for seven seconds. Use **Forget** there to delete your profile.
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-7/Windows/VoicePack.ps1)))
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-8/Windows/VoicePack.ps1)))
 ```
 
 This downloads a pinned sherpa-onnx runtime and CAMPPlus model. The speaker profile

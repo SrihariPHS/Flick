@@ -8,7 +8,7 @@ Extract the ZIP, quit the previous copy and move Flick.app to Applications. This
 
 ## Windows
 
-[**Download Flick for Windows**](https://github.com/SrihariPHS/Flick/releases/download/windows-native-7/Flick-Windows-x64.exe) · [Windows guide](Windows/README.md)
+[**Download Flick for Windows**](https://github.com/SrihariPHS/Flick/releases/download/windows-native-8/Flick-Windows-x64.exe) · [Windows guide](Windows/README.md)
 
 1. Open the file you downloaded and choose **Install**. If Windows says it protected your PC, choose **More info**, then **Run anyway**. Windows says this about any app whose maker hasn’t bought a signing certificate.
 2. Flick opens and gets itself ready. Press **Sign in with ChatGPT** and sign in using your browser.
@@ -19,7 +19,7 @@ After that, open **Flick** from your desktop, or press **Ctrl+Alt+→** to type 
 To install from PowerShell instead, paste this. It checks the download before running it.
 
 ```powershell
-irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-7/Windows/Install.ps1 | iex
+irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-8/Windows/Install.ps1 | iex
 ```
 
 Needs 64-bit Windows 10 or 11, 700 MB of free space and a ChatGPT account. Remove it in **Settings → Apps → Installed apps**.
