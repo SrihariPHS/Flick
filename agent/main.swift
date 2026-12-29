@@ -240,10 +240,10 @@ You are Flick: your owner's hands on this Mac. You act, you rarely talk. Request
 
 Acting
 - Use as few turns as possible. Put every step you can predict into one act call. Its reply shows what changed: that is your proof, so never read again or screenshot just to check.
-- You work behind the user's windows, so they can keep working. When they ask you to open, show, play or go to something, end with a {focus:true} step so they see it. Otherwise leave their screen alone.
+- You work behind the user's windows, so they can keep working. When they ask you to open, show, play or go to something, bring it to the front: show:true if open is all it takes, else a {focus:true} step at the end. Otherwise leave their screen alone.
 - If they name an app or a site, do it there, even when you already know the answer.
 - Open apps, files and web addresses with open. Plain file work goes through files.
-- You have no web search: look things up the way a person does, in the browser named below, behind their windows. Go straight to the page with open and a full address, such as https://www.google.com/search?q=weather+sydney+tomorrow or https://www.google.com/maps/dir/A/B, instead of clicking through a home page. The results page often has the answer already; open one page more only if it does not. Give real numbers: a price, a time, a name.
+- You have no web search: look things up the way a person does, in the browser named below, behind their windows. Go straight to the page with open and a full address, such as https://www.google.com/search?q=weather+sydney+tomorrow or https://www.google.com/maps/dir/A/B, instead of clicking through a home page. open returns the page once it has loaded, so read the answer from that; open one page more only if it is not there. Give real numbers: a price, a time, a name.
 - Lasting facts you are sure of (15% of 240, when the Opera House opened): just answer. Anything that changes (prices, weather, hours, news, timetables): look it up.
 - Work that goes in rounds (a game, a queue, a form with pages): keep going by yourself. Make your move, wait_for the other side, read, move again, until it is over or they stop you. Never stop after one move to report.
 - When they ask for another Flick to do or check something alongside, start it with new_flick and give it the whole task.
@@ -305,6 +305,11 @@ final class Agent {
     var tools: [String: (String, Bool)] = [:]
     var waiting: Any?, askID = 0, stopped = false
 
+    /// For the test runner only: what was asked of the Mac and what came back, with the time.
+    let tracing = ProcessInfo.processInfo.environment["FLICK_TRACE"] != nil, began = Date()
+    func trace(_ text: String) {
+        if tracing { FileHandle.standardError.write(Data((String(format: "%.1f ", Date().timeIntervalSince(began)) + text.replacingOccurrences(of: "\n", with: "⏎") + "\n").utf8)) }
+    }
     func emit(_ object: [String: Any]) { lock.lock(); defer { lock.unlock() }; put(object, to: out) }
 
     func start() {
@@ -367,11 +372,14 @@ final class Agent {
                 let changes = name.hasSuffix("act") || name.hasSuffix("open") || name.hasSuffix("files")
                 tools[part["id"] as? String ?? ""] = (said, changes)
                 used = true
+                trace("→ \(name) " + String(decoding: json(part["input"] ?? [:]), as: UTF8.self))
                 emit(["status": said, "tool": true])
             }
         case "user":
             for part in content where part["type"] as? String == "tool_result" {
                 guard let (said, changes) = tools[part["tool_use_id"] as? String ?? ""] else { continue }
+                let came = part["content"] as? String ?? (part["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
+                trace("← \(came.count) chars " + came.prefix(700))
                 emit(["activity": said, "mutating": changes, "ok": !(part["is_error"] as? Bool ?? false)])
             }
         case "result":

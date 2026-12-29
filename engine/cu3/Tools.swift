@@ -208,7 +208,7 @@ func findApp(_ name: String) -> URL? {
 }
 
 /// The running app, started first if needed. `document` is a file path or URL to open in it. Never takes the front.
-func launch(_ name: String, _ document: String?) throws -> NSRunningApplication {
+func launch(_ name: String, _ document: String?, show: Bool = false) throws -> NSRunningApplication {
     guard !name.isEmpty else { throw CUError("which app? pass app (name, bundle id or pid)") }
     let running = runningApp(name)
     if let running, document == nil {
@@ -219,7 +219,7 @@ func launch(_ name: String, _ document: String?) throws -> NSRunningApplication 
     }
     guard let url = running?.bundleURL ?? findApp(name) else { throw CUError("no installed app matching \"\(name)\" (see apps for running ones)") }
     // Flick working in front wants the app in front: holding it behind made its own front check refuse the open.
-    let forFront = Session.current.host?.front == true
+    let forFront = show || Session.current.host?.front == true
     if !forFront { frontGuard.keepBehind(url, 20, start: true) }
     defer { if !forFront { frontGuard.keepBehind(url, 4, start: false) } }
     let config = NSWorkspace.OpenConfiguration()
@@ -250,12 +250,48 @@ func launch(_ name: String, _ document: String?) throws -> NSRunningApplication 
 
 func openApp(_ args: [String: Any]) throws -> Reply {
     let document = (args["file"] as? String) ?? (args["url"] as? String)
-    let name = args["app"] as? String ?? ""
+    let name = args["app"] as? String ?? "", show = args["show"] as? Bool ?? false
     // It is this agent's turn in the app until its document is there: another one waiting for a window of its own would
     // take this one for it, and type there.
-    let (app, note) = if document != nil, let app = runningApp(name) { try withTurn(app.processIdentifier) { try open(name, document, windowList(appElement(app.processIdentifier))) } } else { try open(name, document, []) }
-    var reply = try state(["app": "\(app.processIdentifier)"])
+    let (app, note) = if document != nil, let app = runningApp(name) { try withTurn(app.processIdentifier) { try open(name, document, windowList(appElement(app.processIdentifier)), show) } } else { try open(name, document, [], show) }
+    let pid = app.processIdentifier
+    if show { guard bringToFront(app) else { throw CUError("it is open, but macOS did not bring it to the front") } }
+    var reply = try document?.hasPrefix("http") == true ? loadedPage(pid) : state(["app": "\(pid)"])
     reply.text = note + reply.text
+    return reply
+}
+
+/// The page in this agent's window, once there is one. It lies deep, but there are few elements on the way to it.
+private func webArea(_ pid: pid_t) -> AXUIElement? {
+    guard let window = memory(pid).window ?? windowList(appElement(pid)).first else { return nil }
+    var level = [window], seen = 0
+    while !level.isEmpty, seen < 400 {
+        if let hit = level.first(where: { roleOf($0) == "WebArea" }) { return hit }
+        seen += level.count
+        level = level.flatMap { attrList($0, kAXChildrenAttribute) }
+    }
+    return nil
+}
+
+/// A new tab is empty at first, and answering then costs the model another turn or two of waiting. So the answer is
+/// read once the page says it has loaded and has come to rest, and again while there is hardly anything in it.
+private func loadedPage(_ pid: pid_t) throws -> Reply {
+    _ = watch(pid)
+    let start = CACurrentMediaTime()
+    var loaded: CFTimeInterval?
+    while CACurrentMediaTime() - start < 6 {
+        let now = CACurrentMediaTime()
+        if let page = webArea(pid), !attrList(page, kAXChildrenAttribute).isEmpty {
+            // Adverts and players can go on loading long after everything worth reading is there.
+            if attr(page, "AXLoaded") as? Bool != false || now - start > 3 { loaded = loaded ?? now }
+        }
+        if let loaded, now - max(loaded, lastChange(pid)) > 0.25 || now - loaded > 1 { break }
+        Thread.sleep(forTimeInterval: 0.05)
+    }
+    var reply = try state(["app": "\(pid)"])
+    func bare() -> Bool { reply.text.components(separatedBy: " WebArea ").dropFirst().joined().split(separator: "\n").count < 25 }
+    let stop = (loaded ?? CACurrentMediaTime()) + 2
+    while bare(), CACurrentMediaTime() < stop { Thread.sleep(forTimeInterval: 0.25); reply = try state(["app": "\(pid)"]) }
     return reply
 }
 
@@ -268,8 +304,8 @@ private func shows(_ w: AXUIElement, _ document: String, local: Bool) -> Bool? {
     return path(url.path) == path((document as NSString).expandingTildeInPath)
 }
 
-private func open(_ app: String, _ document: String?, _ before: [AXUIElement]) throws -> (NSRunningApplication, note: String) {
-    let app = try launch(app, document), pid = app.processIdentifier
+private func open(_ app: String, _ document: String?, _ before: [AXUIElement], _ show: Bool) throws -> (NSRunningApplication, note: String) {
+    let app = try launch(app, document, show: show), pid = app.processIdentifier
     if let document {
         // The document's own window becomes this agent's, even if the app was busy with others.
         waitQuiet(pid, atMost: 1)
