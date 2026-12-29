@@ -54,7 +54,9 @@ extension Agent {
         reconnects+=1;connectionAttempts+=1
         // A single route change or stalled tap does not imply broken voice processing.
         // Try raw input only when a fresh processed engine also failed to start.
-        fallbackInput=connectionAttempts.isMultiple(of:2)
+        // Raw input is acceptable for an ordinary call, but it would let
+        // playback back into a video-mode call after a route change.
+        fallbackInput=!videoMode && connectionAttempts.isMultiple(of:2)
         preparing=true;micWarning="Reconnecting microphone…"
         let session=recording
         let delay=min(8.0,0.4*pow(2.0,Double(min(connectionAttempts-1,5))))

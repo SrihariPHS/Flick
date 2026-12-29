@@ -261,8 +261,8 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             ),
             (
                 Act::Option(5),
-                "Video mode",
-                "Filter background voices more strictly",
+                "Ignore videos on this PC",
+                "Follow your voice over quieter playback and ignore this PC’s own sound",
                 Some(st.video_mode),
                 "",
                 true,
