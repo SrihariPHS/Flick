@@ -52,6 +52,8 @@ final class AppMemory {
     var nextId = 0
     var examined = Set<ElementKey>()     // windows already checked for parts that are only a picture
     var list: (of: AXUIElement, options: [String])?  // the drop-down of a web page that was opened last, and what it offers
+    var read: (tab: AXUIElement, title: String, at: CFTimeInterval)?  // the page in front was only opened to read it
+    var usersTab: AXUIElement?          // what was in front before the first of those
     var window: AXUIElement?             // the window this agent works in, whatever the app or the user focuses
     var shotScale: (window: CGWindowID, origin: CGPoint, perPixel: CGFloat)?  // how pixels of the last picture map to the screen
 }

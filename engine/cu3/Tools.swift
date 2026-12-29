@@ -125,6 +125,9 @@ func describe(_ step: Step, _ mem: AppMemory) -> String {
 func act(_ args: [String: Any]) throws -> Reply {
     let steps = try Step.parse(args["steps"])
     let app = try launch(args["app"] as? String ?? "", nil)
+    for case .app(let name) in steps { if let other = runningApp(name) { memory(other.processIdentifier).read = nil; memory(other.processIdentifier).usersTab = nil } }
+    let looks = steps.allSatisfy { switch $0 { case .wait, .waitFor, .expect, .scroll, .scrollTo, .window: true; default: false } }
+    if !looks { memory(app.processIdentifier).read = nil; memory(app.processIdentifier).usersTab = nil }  // it is being worked in or shown now
     return (args["foreground"] as? Bool) == true ? try inFront(app) { try act(app, steps, args) } : try act(app, steps, args)
 }
 
@@ -253,14 +256,54 @@ func openApp(_ args: [String: Any]) throws -> Reply {
     let name = args["app"] as? String ?? "", show = args["show"] as? Bool ?? false
     let web = document?.hasPrefix("http") == true
     let page = web ? runningApp(name).flatMap { webArea($0.processIdentifier) }.flatMap { (attr($0, "AXURL") as? URL)?.absoluteString } : nil
+    var tabs: [AXUIElement] = []
+    if web, let app = runningApp(name) {
+        let pid = app.processIdentifier, mem = memory(pid)
+        if mem.read == nil, mem.usersTab == nil { mem.usersTab = frontTab(pid) }
+        closeRead(pid, last: false)
+        tabs = browserTabs(pid)
+    }
     // It is this agent's turn in the app until its document is there: another one waiting for a window of its own would
     // take this one for it, and type there.
     let (app, note) = if document != nil, let app = runningApp(name) { try withTurn(app.processIdentifier) { try open(name, document, windowList(appElement(app.processIdentifier)), show) } } else { try open(name, document, [], show) }
     let pid = app.processIdentifier
     if show { guard bringToFront(app) else { throw CUError("it is open, but macOS did not bring it to the front") } }
-    var reply = try web ? loadedPage(pid, document!, page) : state(["app": "\(pid)"])
+    var reply = try web ? loadedPage(pid, document!, page, tabs) : state(["app": "\(pid)"])
+    // A link can also start a download or another app: then the tab in front is still the user's.
+    if web { memory(pid).read = show ? nil : frontTab(pid).flatMap { tab in tabs.contains { same($0, tab) } ? nil : (tab, title(tab), CACurrentMediaTime()) }; if show { memory(pid).usersTab = nil } }
     reply.text = note + reply.text
     return reply
+}
+
+/// The tabs of the browser window this agent works in. They lie deeper than a document window's, and beside the page.
+private func browserTabs(_ pid: pid_t) -> [AXUIElement] {
+    guard let window = memory(pid).window ?? windowList(appElement(pid)).first else { return [] }
+    var level = [window], seen = 0
+    while !level.isEmpty, seen < 400 {
+        if let group = level.first(where: { roleOf($0) == "TabGroup" }) { return attrList(group, kAXChildrenAttribute).filter { roleOf($0) == "RadioButton" } }
+        seen += level.count
+        level = level.flatMap { roleOf($0) == "WebArea" ? [] : attrList($0, kAXChildrenAttribute) }
+    }
+    return []
+}
+private func frontTab(_ pid: pid_t) -> AXUIElement? { browserTabs(pid).first { (attr($0, kAXValueAttribute) as? NSNumber)?.intValue == 1 } }
+
+/// Looking ten things up would leave ten tabs, and the last one in front of the user's own. So a page that was only read
+/// is closed before the next one opens, and at the end of the request, when the user's tab comes back too. One that was
+/// shown, was worked in or went elsewhere stays.
+func closeRead(_ pid: pid_t, last: Bool) {
+    let mem = memory(pid)
+    defer { mem.read = nil; if last { mem.usersTab = nil } }
+    guard let read = mem.read, let tab = frontTab(pid), same(tab, read.tab), title(tab) == read.title else { return }
+    // The user may have gone to it and be reading or typing there.
+    if isFront(pid), CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) < CACurrentMediaTime() - read.at { return }
+    let all = browserTabs(pid)
+    // The menu command closes the tab in front of the window that has the keys: only when that is this one.
+    guard last || all.count > 1, same(attrElement(appElement(pid), kAXFocusedWindowAttribute), mem.window ?? windowList(appElement(pid)).first),
+          (try? pressKey("cmd+w", pid, keys: false)) != nil else { return }
+    guard last, let back = mem.usersTab, all.contains(where: { same($0, back) }), !same(back, tab) else { return }
+    waitQuiet(pid, atMost: 0.3)
+    _ = perform(back, kAXPressAction)
 }
 
 /// The page in this agent's window, once there is one. It lies deep, but there are few elements on the way to it.
@@ -277,7 +320,7 @@ private func webArea(_ pid: pid_t) -> AXUIElement? {
 
 /// A new tab is empty at first, and answering then costs the model another turn or two of waiting. So the answer is
 /// read once the page says it has loaded and has come to rest, and again while there is hardly anything in it.
-private func loadedPage(_ pid: pid_t, _ asked: String, _ before: String?) throws -> Reply {
+private func loadedPage(_ pid: pid_t, _ asked: String, _ before: String?, _ tabs: [AXUIElement]) throws -> Reply {
     _ = watch(pid)
     let start = CACurrentMediaTime()
     func address(_ page: AXUIElement) -> String { (attr(page, "AXURL") as? URL)?.absoluteString ?? "" }
@@ -285,7 +328,7 @@ private func loadedPage(_ pid: pid_t, _ asked: String, _ before: String?) throws
     while CACurrentMediaTime() - start < 6 {
         let now = CACurrentMediaTime()
         // Until the new tab is there, the page that was in front before still answers.
-        if let page = webArea(pid), !attrList(page, kAXChildrenAttribute).isEmpty, address(page) != before || before == asked || now - start > 2 {
+        if let page = webArea(pid), !attrList(page, kAXChildrenAttribute).isEmpty, address(page) != before || now - start > 5 || frontTab(pid).map({ tab in !tabs.contains { same($0, tab) } }) == true {
             // Adverts and players can go on loading long after everything worth reading is there.
             if attr(page, "AXLoaded") as? Bool != false || now - start > 3 { loaded = loaded ?? now }
         }

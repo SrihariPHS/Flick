@@ -12,6 +12,9 @@ func flickTool(_ tool: String, _ args: [String: Any]) throws -> Reply? {
     case "where":
         guard let e = element(args), let f = frame(e.e) else { return Reply(text: "") }
         return Reply(text: "\(Int(f.minX)) \(Int(f.minY)) \(Int(f.width)) \(Int(f.height))")
+    case "tidy":  // the request is over
+        for pid in Session.current.memories.filter({ $0.value.read != nil }).keys { try withTurn(pid) { closeRead(pid, last: true) } }
+        return Reply(text: "")
     case "readrow": return Reply(text: try readRow(args))
     default: return nil
     }

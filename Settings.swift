@@ -204,6 +204,7 @@ struct ControlSettings:View {
     @ObservedObject var a:Agent
     @AppStorage("allowComputerUseApps") private var allowApps=false
     @AppStorage(Habit.behind) private var behind=true
+    @AppStorage(Habit.tidy) private var tidy=true
     @State private var access=AXIsProcessTrusted()
     var body:some View {
         SettingScroll {
@@ -212,6 +213,7 @@ struct ControlSettings:View {
                 else {Button("Allow…"){NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)}}
             }
             SettingSwitch(title:"Work behind my windows",about:"Keep using your Mac while Flick works. Turn this off to watch it. Claude only.",value:$behind)
+            SettingSwitch(title:"Close pages it only looked up",about:"Once Flick has your answer, your own tab comes back. Pages you asked to see stay. Claude only.",value:$tidy)
             SettingSwitch(title:"Use all apps without asking",about:"Deleting, paying and sending still ask, unless you chose Always allow for that app.",value:$allowApps)
             SettingRow(title:"Saved approvals",about:"What you chose Always allow for."){
                 Button("Forget all"){defaults.removeObject(forKey:"approvedAppOperations");a.taskApprovals=[];a.objectWillChange.send()}

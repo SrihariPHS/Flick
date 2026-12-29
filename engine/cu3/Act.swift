@@ -485,7 +485,7 @@ final class Act {
             let at = holder()
             typeKeys(String(ch), pid)
             calm()
-            cleared = key == "space" ? at : nil
+            cleared = key == "space" && inGoogleText(at.0) ? at : nil
             place = inText(); asked = false
         }
         if !run.isEmpty { typeText(run, pid, keys: keys) }
@@ -658,9 +658,14 @@ final class Act {
         if holdsFocus(e) { return }
         let was = focusedElement(pid)
         // Google Docs takes its typing in a field one pixel high above the page it draws: the page is what to click.
-        if let f = frame(e), f.height < 4, isWeb(e), let page = pageFrame(e) {
-            clickAt(CGPoint(x: page.midX, y: page.midY), pid)
-            if settledFor(0.6, { !same(focusedElement(pid), was) }) || was.map({ (attrString($0, "AXDOMIdentifier") ?? "").contains("texteventtarget") }) == true { return }
+        // Only there: the middle of any other page could be a button.
+        if let f = frame(e), f.height < 4, roleOf(e) == "TextArea", isWeb(e), let page = googlePage(e) {
+            if inGoogleText(was) { return }
+            let middle = CGPoint(x: page.midX, y: page.midY)
+            var under: AXUIElement?
+            if AXUIElementCopyElementAtPosition(appElement(pid), Float(middle.x), Float(middle.y), &under) == .success, let under { try askAbout(under) }
+            clickAt(middle, pid)
+            if settledFor(0.6, { inGoogleText(focusedElement(pid)) }) { return }
             throw CUError("the page did not take the caret; nothing was typed. Click a spot in the text with [x,y] from a screenshot")
         }
         clickAt(try point(.element(e)), pid)
@@ -691,11 +696,16 @@ final class Act {
         return AXUIElementIsAttributeSettable(e, kAXValueAttribute as CFString, &settable) == .success && settable.boolValue
     }
 
-    /// Where the outermost page around this element is.
-    private func pageFrame(_ e: AXUIElement) -> CGRect? {
-        var node: AXUIElement? = e, page: CGRect?
-        for _ in 0..<60 { guard let n = node, roleOf(n) != "Window" else { break }; if roleOf(n) == "WebArea" { page = frame(n) }; node = attrElement(n, kAXParentAttribute) }
-        return page
+    /// Where the page around this element is, if it is one of Google's editors.
+    private func googlePage(_ e: AXUIElement) -> CGRect? {
+        var node: AXUIElement? = e, page: AXUIElement?
+        for _ in 0..<60 { guard let n = node, roleOf(n) != "Window" else { break }; if roleOf(n) == "WebArea" { page = n }; node = attrElement(n, kAXParentAttribute) }
+        return page.flatMap { (attr($0, "AXURL") as? URL)?.host == "docs.google.com" ? frame($0) : nil }
+    }
+    /// The caret is in the text of a Google document, where a space is only a space.
+    private func inGoogleText(_ e: AXUIElement?) -> Bool {
+        guard let e, (attrString(e, "AXDOMIdentifier") ?? "").hasPrefix("docs-texteventtarget") else { return false }
+        return googlePage(e) != nil
     }
 
     private func holdsFocus(_ e: AXUIElement) -> Bool {
