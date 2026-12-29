@@ -171,7 +171,7 @@ import AppKit
         check(sink.text.hasSuffix("b"),"the keyboard goes back while it works")
         click(centre);pump(0.3);key(37);key(31);key(53);pump(0.3)
         check(!a.inline && a.pillVisible && a.busy && a.draft=="lo","Escape closes the row and keeps the words",a.draft)
-        a.draft="";a.steerable=false
+        a.draft="";a.steerable=false;pump(0.6)
         click(centre);pump(0.3);a.draft="also check my email";key(36);pump(0.3)
         check(a.typedBacklog==["also check my email"] && a.draft.isEmpty && !a.inline,"words typed too early are held, not dropped","\(a.typedBacklog) draft=\(a.draft) inline=\(a.inline) busy=\(a.busy) key=\(pill.isKeyWindow)")
         a.typedBacklog=[]
