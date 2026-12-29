@@ -338,8 +338,22 @@ private func loadedPage(_ pid: pid_t, _ asked: String, _ before: String?, _ tabs
     }
     var reply = try state(["app": "\(pid)"])
     func bare() -> Bool { reply.text.components(separatedBy: " WebArea ").dropFirst().joined().split(separator: "\n").count < 25 }
-    let stop = (loaded ?? CACurrentMediaTime()) + 2
-    while loaded != nil, bare(), CACurrentMediaTime() < stop { Thread.sleep(forTimeInterval: 0.25); reply = try state(["app": "\(pid)"]) }
+    func fill(_ seconds: Double) throws {
+        let stop = CACurrentMediaTime() + seconds
+        while bare(), CACurrentMediaTime() < stop { Thread.sleep(forTimeInterval: 0.2); reply = try state(["app": "\(pid)"]) }
+    }
+    guard loaded != nil else { return reply }
+    try fill(1.2)
+    guard bare(), !isFront(pid), let app = NSRunningApplication(processIdentifier: pid) else { return reply }
+    // Some pages (Google Flights, Amazon) load nothing while their window is covered. If the user is only waiting, it is
+    // shown for the moment that takes, and the screen given back.
+    // A page with next to no buttons or links is simply a short one.
+    let controls = reply.text.components(separatedBy: " WebArea ").dropFirst().joined().components(separatedBy: "\n").filter { $0.contains(" Link ") || $0.contains(" Button ") || $0.contains("Button \"") }.count
+    guard controls > 3 else { return reply }
+    if CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) > 1.5 {
+        try? inFront(app, within: 1) { try fill(3); Thread.sleep(forTimeInterval: 0.3); reply = try state(["app": "\(pid)"]) }
+    }
+    if bare() { reply.text += "\n(hardly anything is on this page yet. Some pages load only while they can be seen: act with foreground:true shows it for a moment)" }
     return reply
 }
 
