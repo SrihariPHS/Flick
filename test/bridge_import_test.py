@@ -2,7 +2,8 @@
 
 ``run`` also imports the ``outcomes.escalate`` function at module scope. A
 plain local ``import escalate`` shadows that function for the entire Python
-function, so a later adaptive retry raises ``AttributeError``. Keep the module
+function, so a later adaptive retry raises ``'module' object is not callable``.
+Keep the module
 import explicitly aliased and leave the function name available.
 """
 import ast
