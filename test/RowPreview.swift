@@ -173,7 +173,7 @@ import AppKit
         print("Switching")
         // Route a down/up pair through the real compact call's hit area without moving the system pointer.
         film("5-back"){
-            let point=NSPoint(x:Pill.margin+26,y:pill.frame.height-Pill.margin-Pill.row/2)
+            let point=NSPoint(x:ActivityPanel.plus+Pill.margin+26,y:pill.frame.height-Pill.margin-Pill.row/2)
             guard let view=pill.contentView,let handle=view.hitTest(view.convert(point,from:nil)) as? PillHandle.Handle else {
                 check(false,"the side call mark is clickable");controller.turn(to:first);return
             }
@@ -208,6 +208,11 @@ import AppKit
         pump(0.9);save([picture()],"6-five")
         let area=NSScreen.main!.visibleFrame
         check(pill.logical.minX+Pill.margin>=area.minX && pill.logical.maxX-Pill.margin<=area.maxX,"the whole row is on screen")
+        let home=pill.anchor
+        pill.anchor=NSPoint(x:area.maxX+Pill.margin-8-Pill.window,y:pill.logical.maxY);pill.keepOnScreen();pump(0.5)
+        check(flock.plusLeads && pill.logical.minX+Pill.margin-ActivityPanel.plus>=pill.frame.minX,"at the right edge the + stands on the left, inside the window","\(flock.plusLeads) \(pill.frame.minX) \(pill.logical.minX)")
+        flock.near=true;pump(0.5);save([picture()],"6-edge");flock.near=false
+        pill.anchor=home;pill.keepOnScreen();pump(0.5)
         print("Closing")
         let last=controller.a
         film("7-close"){controller.closeFlick(last)}
@@ -219,7 +224,7 @@ import AppKit
         first.busy=false;while flock.several {controller.closeFlick(controller.a);pump(0.2)}
         pump(1)
         check(flock.all.count==1 && !controller.a.parked && !controller.a.extra,"the last one is a full Flick again")
-        check(abs(pill.extra)<1 && abs(pill.frame.width-Pill.window-ActivityPanel.plus)<1,"and the window is its old size","\(pill.extra) \(pill.frame.width)")
+        check(abs(pill.extra)<1 && abs(pill.frame.width-Pill.window-ActivityPanel.plus*2)<1,"and the window is its old size","\(pill.extra) \(pill.frame.width)")
         controller.closeFlick(controller.a);check(flock.all.count==1,"it can be hidden but not removed")
         notes()
         print(failures.isEmpty ? "Row passed":"Row FAILED: "+failures.joined(separator:", "))

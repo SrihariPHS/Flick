@@ -9,7 +9,7 @@ let names = ["Low","Medium","High","Extra high","Max"]
 let defaults = UserDefaults.standard
 /// Choices that are on until someone turns them off.
 enum Habit {
-    static let drop="pillDrop",quiet="quietDone",behind="workBehind",tidy="closeLookups",notes="screenNotes",words="noteWords"
+    static let drop="pillDrop",quiet="quietDone",behind="workBehind",tidy="closeLookups",notes="screenNotes",words="noteWords",hands="codexUsesFlickHands"
     static func on(_ key:String)->Bool {defaults.object(forKey:key) as? Bool ?? true}
 }
 /// What runs when nothing is chosen here: Terra where this sign-in offers it, otherwise the CLI's own default.
@@ -371,6 +371,7 @@ class Agent:ObservableObject {
         p.environment=["PATH":home+"/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin","HOME":home,"USER":NSUserName(),"LANG":"en_US.UTF-8","TMPDIR":NSTemporaryDirectory()]
         if claude {p.environment?["FLICK_CLAUDE"]=claudeModel;p.environment?["FLICK_EFFORT"]=levels[Int(effort)]}
         if !runningModel.isEmpty {p.environment?["FLICK_MODEL"]=runningModel}
+        if !claude,defaults.bool(forKey:Habit.hands) {p.environment?["FLICK_HANDS"]="flick"}
         if fast != nil || runningFast {p.environment?["FLICK_TIER"]=runningFast ? "priority":"default"}
         p.standardInput=i;p.standardOutput=o;p.standardError=FileHandle.nullDevice
         // For finding slow steps: `defaults write local.srihari.Flick trace -bool true`, then read ~/.flick/trace.log.
@@ -771,7 +772,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         pill.hidesOnDeactivate=false;pill.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.transient]
         pill.isMovableByWindowBackground=false;pill.becomesKeyOnlyIfNeeded=true
         let host=FirstClickHost(rootView:FlickRow(flock:flock))
-        host.sizingOptions=[];pill.contentView=host;pill.setContentSize(NSSize(width:Pill.window+ActivityPanel.plus,height:Pill.row+Pill.margin*2))
+        host.sizingOptions=[];pill.contentView=host;pill.setContentSize(NSSize(width:Pill.window+ActivityPanel.plus*2,height:Pill.row+Pill.margin*2))
     }
     func pillKeyDown(_ e:NSEvent)->NSEvent? {
         let command=e.modifierFlags.contains(.command),letter=e.charactersIgnoringModifiers?.lowercased() ?? ""

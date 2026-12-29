@@ -2,7 +2,9 @@ import AppKit
 
 /// Codex, with Codex's own computer use. Flick starts `codex app-server`, hands it the request and answers its questions.
 /// Codex stops before every step on the Mac and waits for Flick's yes, so the ask-first rule holds here too.
+/// With FLICK_HANDS=flick it gets Flick's own engine instead, through the same relay as Claude, which does the asking itself.
 final class Codex: Agent {
+    private let own = ProcessInfo.processInfo.environment["FLICK_HANDS"] == "flick"
     private var starting = false, unmarked = false, thread = "", running = "", said = "", id = 10
     private var early: [[String: Any]] = []  // asked before the thread was there
     private var code: [String: String] = [:], agreed: [String: Bool] = [:], apps = Set<String>(), at = ""
@@ -15,7 +17,15 @@ final class Codex: Agent {
         let environment = ProcessInfo.processInfo.environment, p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         let off = ["shell_tool", "apps", "memories", "image_generation", "multi_agent", "hooks", "goals"].flatMap { ["-c", "features.\($0)=false"] }
-        p.arguments = ["codex"] + off + ["-c", "web_search=\"disabled\"", "-c", "skills.include_instructions=false", "-c", "include_apps_instructions=false", "-c", "project_doc_max_bytes=0", "app-server"]
+        var hands: [String] = []
+        if own {
+            startEngine(socketPath)
+            func quoted(_ s: String) -> String { String(decoding: (try? JSONSerialization.data(withJSONObject: s, options: [.fragmentsAllowed, .withoutEscapingSlashes])) ?? Data(), as: UTF8.self) }
+            let relay = here.appendingPathComponent("flick-agent").path
+            hands = ["features.computer_use=false", "features.browser_use=false", "features.plugins=false", "mcp_servers.cu.command=" + quoted(relay), "mcp_servers.cu.args=[" + ["mcp", socketPath, dir, "\(getpid())"].map(quoted).joined(separator: ",") + "]",
+                     "mcp_servers.cu.tool_timeout_sec=7500", "mcp_servers.cu.default_tools_approval_mode=\"approve\""].flatMap { ["-c", $0] }
+        }
+        p.arguments = ["codex"] + off + hands + ["-c", "web_search=\"disabled\"", "-c", "skills.include_instructions=false", "-c", "include_apps_instructions=false", "-c", "project_doc_max_bytes=0", "app-server"]
         p.environment = environment
         return p
     }
@@ -30,7 +40,7 @@ final class Codex: Agent {
         let quit: [String: Any] = ["type": "function", "name": "quit_app", "description": "Close an app, as its own Quit command does. It keeps unsaved work: then it stays open and says so.",
                                    "inputSchema": ["type": "object", "required": ["app"], "properties": ["app": ["type": "string"]]] as [String: Any]]
         var start: [String: Any] = ["model": environment["FLICK_MODEL"] ?? "gpt-6-luna", "ephemeral": true, "sandbox": "read-only", "approvalPolicy": "on-request", "cwd": dir,
-                                    "developerInstructions": Codex.rules, "dynamicTools": [Files.tool.merging(["type": "function"]) { $1 }, open, quit, more, Notes.tool.merging(["type": "function"]) { $1 }]]
+                                    "developerInstructions": own ? prompt : Codex.rules, "dynamicTools": own ? [] : [Files.tool.merging(["type": "function"]) { $1 }, open, quit, more, Notes.tool.merging(["type": "function"]) { $1 }]]
         if let tier = environment["FLICK_TIER"], tier != "default" { start["serviceTier"] = tier }
         send("thread/start", start, 2)
     }
@@ -52,7 +62,7 @@ final class Codex: Agent {
             if let result = e["result"] as? [String: Any], let t = (result["thread"] as? [String: Any])?["id"] as? String, thread.isEmpty {
                 thread = t
                 // Its controls take seconds to start: that need not wait for a request.
-                send("mcpServer/tool/call", ["threadId": t, "server": "cua_repl", "tool": "js", "arguments": ["code": "await cua.listApps({ emit: false })", "title": "Getting ready"]], 3)
+                if !own { send("mcpServer/tool/call", ["threadId": t, "server": "cua_repl", "tool": "js", "arguments": ["code": "await cua.listApps({ emit: false })", "title": "Getting ready"]], 3) }
                 if !early.isEmpty { id += 1; starting = true; send("turn/start", ["threadId": thread, "effort": effort, "input": early], id); early = [] }
             } else if e["id"] as? Int == 3 {
                 trace("ready")  // its manual came with that; what matters of it is in our own rules
@@ -64,6 +74,32 @@ final class Codex: Agent {
         case "turn/started":
             running = (a["turn"] as? [String: Any])?["id"] as? String ?? ""; starting = false
             if !early.isEmpty, !running.isEmpty { id += 1; send("turn/steer", ["threadId": thread, "expectedTurnId": running, "input": early], id); early = [] }
+        case "item/started" where own && item["type"] as? String == "mcpToolCall":
+            let name = item["tool"] as? String ?? "", input = item["arguments"] as? [String: Any] ?? [:], said = label(name, input)
+            let changes = ["act", "open", "files"].contains(name)
+            // Several calls in one go: none of them alone completes the request.
+            for key in tools.keys { tools[key]!.last = false }
+            tools[item["id"] as? String ?? ""] = (said, changes, tools.isEmpty && provesItself(name, input))
+            watching = name == "watch" ? input["app"] as? String ?? "it" : nil
+            used = true
+            trace("→ \(name) " + String(decoding: json(input), as: UTF8.self))
+            emit(["status": said, "tool": true])
+        case "item/completed" where own && item["type"] as? String == "mcpToolCall":
+            guard let (label, changes, last) = tools.removeValue(forKey: item["id"] as? String ?? "") else { return }
+            let result = item["result"] as? [String: Any], came = (result?["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
+            worked = item["status"] as? String != "failed" && result?["isError"] as? Bool != true
+            trace("← \(came.count) chars " + came.prefix(700))
+            if changes, worked { changed = true }
+            if !worked { stumbled = true }
+            watching = nil
+            emit(["activity": label, "mutating": changes, "ok": worked])
+            if last, worked, busy, !steered, !stumbled, tools.isEmpty, plainlyWorked(came) {
+                FileManager.default.createFile(atPath: dir + "/over", contents: nil)
+                tail = true
+                finish("Done.", failed: false)
+                id += 1
+                if !running.isEmpty { send("turn/interrupt", ["threadId": thread, "turnId": running], id) }
+            }
         case "item/started" where item["type"] as? String == "mcpToolCall":
             let input = item["arguments"] as? [String: Any] ?? [:]
             code[item["id"] as? String ?? ""] = input["code"] as? String ?? ""
@@ -87,7 +123,13 @@ final class Codex: Agent {
             if waiting != nil {  // nobody needs that answer any more
                 waiting = nil; try? FileManager.default.removeItem(atPath: dir + "/ask"); try? Data("no".utf8).write(to: URL(fileURLWithPath: dir + "/answer"), options: .atomic)
             }
+            if tail {  // it was told "Done." already; what was asked meanwhile starts now
+                tail = false; tools = [:]
+                if let q = next { next = nil; take(q) }
+                return
+            }
             guard busy else { return }
+            tools = [:]
             if unmarked, said.isEmpty || said == "Done." { worked = false }
             unmarked = false
             if t["status"] as? String == "completed" { finish(said.isEmpty ? "Done." : said, failed: false) }
@@ -115,6 +157,8 @@ final class Codex: Agent {
             }
             return
         }
+        // Its relay has asked the user already where that is needed.
+        if own, method == "mcpServer/elicitation/request", a["serverName"] as? String == "cu" { return reply(["action": "accept", "content": [:] as [String: Any]]) }
         guard method == "mcpServer/elicitation/request" else { put(["id": id, "error": ["code": -32601, "message": "Not available. Ask in your reply."]], to: input!); return }
         let meta = a["_meta"] as? [String: Any] ?? [:], params = meta["tool_params"] as? [String: Any] ?? [:]
         let app = ((meta["tool_params_display"] as? [[String: Any]])?.first { $0["name"] as? String == "app" })?["value"] as? String ?? params["app"] as? String ?? "this app"

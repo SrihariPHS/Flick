@@ -154,6 +154,7 @@ struct GeneralSettings:View {
 
 struct ModelSettings:View {
     @ObservedObject var a:Agent
+    @AppStorage(Habit.hands) private var hands=false
     private var locked:Bool {a.working || a.conversation}
     var body:some View {
         SettingScroll {
@@ -178,6 +179,10 @@ struct ModelSettings:View {
                     SettingRow(title:"Speed",about:a.runningFast && a.offered.first{$0.id==a.runningModel}?.costly != false ? "Fast uses more of your allowance.":""){
                         Picker("Speed",selection:Binding(get:{a.runningFast},set:{a.fast=$0;a.boot()})){Text("Normal").tag(false);Text("Fast").tag(true)}
                             .labelsHidden().pickerStyle(.segmented).fixedSize()
+                    }
+                    SettingRow(title:"Computer use",about:hands ? "Flick’s own hands, the same as with Claude: works behind your windows.":"The one that comes with Codex."){
+                        Picker("Computer use",selection:$hands){Text("Codex").tag(false);Text("CU Core").tag(true)}
+                            .labelsHidden().pickerStyle(.segmented).fixedSize().onChange(of:hands){_,_ in for f in controller.flock.all where !f.working && !f.conversation {f.boot()}}
                     }
                 }
                 SettingRow(title:"Thinking"){
