@@ -24,7 +24,7 @@ extension Agent {
     var needsHelp:Bool {failed || ["blocked","retry","error","partial"].contains(outcome)}
     /// Nothing to read, answer or finish typing, so the pill can be a drop until you go to it. Quiet work counts.
     var atRest:Bool {
-        !pillKey && !inline && !conversation && !paused && !failed && !backgroundNext && !hasContext
+        Habit.on(Habit.drop) && !pillKey && !inline && !conversation && !paused && !failed && !backgroundNext && !hasContext
             && accessMessage.isEmpty && draft.isEmpty && reply.isEmpty && pinned.isEmpty && hint.isEmpty && added.isEmpty && lastLearned==nil
     }
     /// “Opened Safari.” fits where you type, so it needs no box of its own.
@@ -93,6 +93,16 @@ extension Agent {
         if !busy && (paused || failed || outcome=="stopped") {hint="Not sent yet · press Return";return}
         submit()
     }
+    /// A command that simply worked needs no reading: the tick shows for a moment, then the pill is a drop again.
+    func clearDone(){
+        guard Habit.on(Habit.quiet),!conversation,answer=="Done.",outcome=="verified" else{return}
+        let was=resultStamp
+        DispatchQueue.main.asyncAfter(deadline:.now()+1.8){[weak self] in
+            guard let self,self.resultStamp==was,!self.underway,self.answer=="Done.",self.draft.isEmpty,!self.pillKey else{return}
+            self.answer="";self.outcome="";self.unread=false
+        }
+    }
+    private var resultStamp:Date {started}
     func note(_ text:String){
         added=text
         DispatchQueue.main.asyncAfter(deadline:.now()+2.4){[weak self] in if self?.added==text {self?.added=""}}

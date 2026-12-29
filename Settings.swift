@@ -5,7 +5,7 @@ import ServiceManagement
 // The small box. It holds preferences and what Flick remembers, never a request.
 
 enum SettingsTab:String,CaseIterable,Identifiable {
-    case general="General",model="Intelligence",voice="Voice",control="Computer use",memory="Memory",activity="Activity",privacy="Privacy",about="About"
+    case general="General",model="Model",voice="Voice",control="Working",memory="Memory",activity="Activity",privacy="Privacy",about="About"
     var id:String {rawValue}
     var symbol:String {
         switch self {
@@ -120,6 +120,8 @@ struct SettingScroll<Content:View>:View {
 
 struct GeneralSettings:View {
     @ObservedObject var a:Agent
+    @AppStorage(Habit.drop) private var drop=true
+    @AppStorage(Habit.quiet) private var quiet=true
     @State private var login=SMAppService.mainApp.status == .enabled
     @State private var trouble=""
     private let keys=[("Ask Flick, or put it away","⌘ →"),("Start or end a call","⌘ ."),("Stop everything","⌃ ⌥ →"),("Send · new line","↩ · ⇧ ↩"),("Close","esc")]
@@ -132,6 +134,8 @@ struct GeneralSettings:View {
                 } catch {trouble="macOS didn’t allow that. Add Flick under System Settings, General, Login Items."}
                 login=SMAppService.mainApp.status == .enabled
             }))
+            SettingSwitch(title:"Shrink to a drop",about:"Small when there is nothing to read. Point at it or press ⌘ → to open it.",value:$drop).onChange(of:drop){_,_ in a.objectWillChange.send()}
+            SettingSwitch(title:"Stay quiet after simple commands",about:"“Open my downloads” just opens it. Questions still get an answer.",value:$quiet)
             SettingSwitch(title:"Show Flick in Nook’s notch",about:"Used when Nook is open and you have allowed it.",value:Binding(get:{NotchLink.allowed},set:{a.objectWillChange.send();NotchLink.allowed=$0}))
             SettingRow(title:"Position",about:"Drag the pill anywhere. It remembers its place on each display."){Button("Reset"){controller.placeActivity(reset:true)}}
             Divider()
@@ -199,6 +203,7 @@ struct ModelSettings:View {
 struct ControlSettings:View {
     @ObservedObject var a:Agent
     @AppStorage("allowComputerUseApps") private var allowApps=false
+    @AppStorage(Habit.behind) private var behind=true
     @State private var access=AXIsProcessTrusted()
     var body:some View {
         SettingScroll {
@@ -206,6 +211,7 @@ struct ControlSettings:View {
                 if access {Label("Allowed",systemImage:"checkmark.circle.fill").font(.system(size:13,weight:.medium)).foregroundStyle(.green)}
                 else {Button("Allow…"){NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)}}
             }
+            SettingSwitch(title:"Work behind my windows",about:"Keep using your Mac while Flick works. Turn this off to watch it. Claude only.",value:$behind)
             SettingSwitch(title:"Use all apps without asking",about:"Deleting, paying and sending still ask, unless you chose Always allow for that app.",value:$allowApps)
             SettingRow(title:"Saved approvals",about:"What you chose Always allow for."){
                 Button("Forget all"){defaults.removeObject(forKey:"approvedAppOperations");a.taskApprovals=[];a.objectWillChange.send()}

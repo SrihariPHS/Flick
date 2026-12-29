@@ -423,6 +423,7 @@ final class Agent {
         if let notes = q["notes"] as? String, !notes.isEmpty { lines.append("The user's saved preferences:\n" + notes) }
         lines.append(facts())
         if q["background"] as? Bool == true { lines.append("Stay behind the user's windows for all of this. No focus steps.") }
+        if q["watch"] as? Bool == true { lines.append("The user wants to watch: use foreground:true on every act call.") }
         if q["review"] as? Bool == true { lines.append("Look only: do not click, type or change anything. Explain the steps instead.") }
         if q["voice"] as? Bool == true { lines.append("This was spoken on a call. Fillers and self-corrections are normal. If the words clearly were not meant for you, reply with just: (ignored)") }
         if let focus = q["focus"] as? String, !focus.isEmpty { lines.append("The app in front of the user: \(focus). Words like this, here or it mean what is in that app.") }
