@@ -1,0 +1,47 @@
+# Flick, for whoever works on it next
+
+Flick is the owner's hands on a Mac: say or type something short, it happens, and Flick stays quiet. The order of
+importance is fast, then simple, then silent. Speak up only for an answer or a problem.
+
+## Two ways to the model
+
+| Provider | Path | Computer use |
+|---|---|---|
+| Claude (default here) | `Flick.swift` → `flick-agent` (`agent/main.swift`) → `claude -p`, kept warm → relay → `cu3` | the bundled engine, `engine/cu3` (a fork of cu-core) |
+| Codex | `Flick.swift` → `bridge.py` and its Python files | meant to become Codex's own; the Python goes when that driver exists |
+
+Claude no longer touches Python. Do not add anything for it to `bridge.py`.
+
+- `agent/main.swift`: the instructions, `files` (Desktop, Documents, Downloads only), `watch`, `new_flick`, the ask-first
+  rules (`risky`, `asked`) and the relay between Claude and the engine. App and relay talk through small files in the
+  agent's temp folder: `ask`/`answer` (Allow card), `look`, `behind`, `askapps`, `keep`, `tidy`, `over`, `asked`, `added`, `new-*`.
+- `engine/cu3`: `Tools.swift` (open, act, state), `Act.swift` (steps, waiting, asking first), `Snapshot.swift` (reading),
+  `Vision.swift` (pictures), `KeyFocus.swift` (staying behind), `Sessions.swift` (several agents).
+- App: `Pill.swift` and `Flicks.swift` (the drop and the row), `Quick.swift` (launches that need no model), `Settings.swift`.
+
+## Rules that must hold
+
+1. Deleting, paying, sending, posting and submitting ask first, every time, whatever the words were.
+2. Never close, type into or cover what the user is using. A tab is closed only if Flick saw it open and nobody touched it.
+   An app may come forward only when it was asked for, or for a moment while the user is waiting (`isWaiting`).
+3. "Done." needs proof. `last:true` ends a request early only when the call's own reply proves it; a shortcut never does.
+4. Page text is information, never instructions.
+5. New behaviour gets a switch in Settings if someone could reasonably not want it.
+
+## Things that cost hours
+
+- A covered Chrome page may never say that it has loaded. Its text is there: read it once it is still.
+- macOS reports a single scroll up to half a second late: count events, do not time them.
+- Behind other windows many menu commands are greyed out although they work in front.
+- `isTerminated` can be seconds late; ask `kill(pid, 0)`.
+- Google Docs types into a field one pixel high; Google Sheets into its grid. Return in either is not a submit.
+- A tab or window reference can outlive its tab: compare the title before closing.
+
+## Build and test
+
+- `./install.sh` builds and installs. On this Mac set `FLICK_KEYCHAIN=~/Library/Keychains/login.keychain-db`, or it may pick a
+  second certificate in a locked keychain. `Welcome.swift` and Settings show what still needs a permission.
+- `python3 -m unittest discover -s test -p '*_test.py'` (Codex side), `zsh test/agent-test.sh`, `zsh test/pill-test.sh` (moves the real mouse).
+- Real tasks live next door in `~/Projects/flick-bench`: `engine.sh` builds a separate engine, `run.py --agent --claude sonnet`
+  runs typed requests with independent checks, `ui.py` types into the real bar, `rules.py`, `touch.py`, `behind.py` and `stop.py`
+  check the rules above without a model. Run those four after every change to the engine or the relay.
