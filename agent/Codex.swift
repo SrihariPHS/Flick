@@ -107,7 +107,8 @@ final class Codex: Agent {
                 let (ok, text) = run(name, input, look: look)
                 trace("→ \(name) \(String(decoding: json(input), as: UTF8.self))"); trace("← \(text.prefix(300))")
                 turn.withLock { worked = ok }
-                emit(["activity": label(name, input), "mutating": true, "ok": ok])
+                if name == "mark" { passOn() }
+                emit(["activity": label(name, input), "mutating": name != "mark", "ok": ok])
                 reply(["contentItems": [["type": "inputText", "text": text]], "success": ok])
             }
             return
@@ -143,13 +144,33 @@ final class Codex: Agent {
         switch name {
         case "files": return Files.run(a)
         case "mark":
+            let app = a["app"] as? String ?? "", names = turn.withLock { labels.first { $0.key.lowercased() == app.lowercased() }?.value ?? [:] }
             return Notes.draw(a, in: dir) { ask in
+                // It may give the number it read. Those are its own, so the engine gets every name that number can stand for.
+                let tries = (ask["on"] as? [Any] ?? []).map { on -> [String] in
+                    let said = "\(on)".trimmingCharacters(in: CharacterSet(charactersIn: "[]# "))
+                    guard let n = Int(said) else {  // "Preview", or as it read it: "button Preview"
+                        let words = said.split(separator: " ", maxSplits: 1).map(String.init)
+                        return words.count == 2 && words[0] == words[0].lowercased() ? [said, words[1]] : [said]
+                    }
+                    guard let line = names[n] else { return ["-"] }
+                    let plain = line.components(separatedBy: ", Secondary Actions: ")[0].components(separatedBy: " Help: ")[0]
+                    var all: [String] = []
+                    for name in Codex.candidates(plain).prefix(4).dropFirst(plain.contains("Description: ") ? 0 : 2) + Codex.candidates(plain).prefix(1) where !name.isEmpty && !all.contains(name) { all.append(name) }
+                    return all.isEmpty ? ["-"] : all
+                }
+                var ask = ask; ask["on"] = tries.flatMap { $0 }
                 startEngine(socketPath)
                 guard let fd = connectEngine(socketPath) else { return nil }
                 defer { close(fd) }
                 put(["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "spots", "arguments": ask]], to: FileHandle(fileDescriptor: fd))
                 let result = Lines(fd).next().flatMap(parse)?["result"] as? [String: Any]
-                return result?["isError"] as? Bool == true ? nil : (result?["content"] as? [[String: Any]])?.first?["text"] as? String
+                guard result?["isError"] as? Bool != true, let text = (result?["content"] as? [[String: Any]])?.first?["text"] as? String, !text.isEmpty else { return nil }
+                var places = text.components(separatedBy: "\n")[...]
+                return tries.map { names in
+                    let mine = places.prefix(names.count); places = places.dropFirst(names.count)
+                    return mine.first { $0 != "-" } ?? "-"
+                }.joined(separator: "\n")
             }
         case "new_flick": emit(["newFlick": a["task"] as? String ?? ""]); return (true, "Started. You will not hear back from it.")
         case "quit_app":
@@ -267,10 +288,12 @@ final class Codex: Agent {
         - Then use the computer. You already know the API, so the tool's advice to begin with a single lookup does not apply. When keys are enough, one call does it all, the first one too: `let calc = await cua.getApp("Calculator"); await calc.pressKey("Escape"); await calc.typeText("88*12"); await calc.pressKey("Return"); await calc.getAXState();`. getApp prints the numbered controls by itself: read again only after you did something.
         - Else press by the literal number you read: `await app.click(15); await app.setValue(4, "text"); await app.scroll(12, "down", 1);`. Numbers belong to the last reading you saw: press none after a getAXState() in the same call. Use keys (Return, Tab, Escape, BackSpace, Up, space, super+n, super+l) wherever they do. Never let the code work out what to press. Declare each app once with its own name; later calls reuse it.
         - Browser: never type an address into a tab that is already there, it is the user's. open_item opens a new tab by itself; read it with one `let chrome = await cua.getApp("Google Chrome")`.
+        - What is only drawn (a game board, a canvas) has no numbers, or one for all of it. That is no reason to stop: `await app.getScreenshot();`, then in one call `await app.click([x, y]); await app.click([x2, y2]); await app.getScreenshot();` with places in that picture.
         - If they name an app or a site, do it there, even when you already know the answer.
         - You have no web search: look things up the way a person does, in the browser named below. open_item with a full address such as https://www.google.com/search?q=weather+sydney+tomorrow, then getApp of the browser once.
         - Lasting facts you are sure of: just answer. Anything that changes (prices, weather, hours, news): look it up.
-        - Work that goes in rounds (a game, a queue): keep going by yourself until it is over.
+        - Where is, show me, how do I, what does this do, about something on their screen: read the app, then one call to the tool mark, with the name of each thing as you read it, in the order to use them. Press none of them. The notes are the explanation, so then answer in one short sentence without repeating them. Asked to do it: do it, and mark nothing.
+        - Work that goes in rounds (a game, a queue): make your move, look, move again, until it is over or they stop you. "Play" and "keep playing" mean the whole game. Never stop after one move to report.
 
         """ + rest + "\n- Leave these to the user and say so: passwords and codes, payments, security warnings of the browser, captchas, accepting terms, giving anyone access."
     }()

@@ -363,11 +363,11 @@ enum Notes {
         "inputSchema": ["type": "object", "required": ["app", "notes"], "properties": ["app": ["type": "string"],
             "notes": ["type": "array", "description": "1 to 8, in the order to follow", "items": ["type": "object", "required": ["text"], "properties": [
                 "on": ["type": "string", "description": "id or label of the control, or x,y,w,h in the last picture"], "text": ["type": "string", "description": "Name: what it does or what to do. Under 15 words"],
-                "number": ["type": "integer", "description": "instead of on: rewrite this note that is already there"]]]]]]]
+                "number": ["type": "integer", "description": "only without on: rewrite this note that is already there. New notes are numbered by themselves"]]]]]]]
     /// Finds the places and leaves them for the app. `spots` asks the engine.
     static func draw(_ a: [String: Any], in dir: String, spots: ([String: Any]) -> String?) -> (Bool, String) {
-        let notes = (a["notes"] as? [[String: Any]] ?? []).prefix(12), new = notes.filter { $0["number"] == nil && $0["on"] != nil }
-        var out = notes.compactMap { n in (n["number"] as? Int).map { ["renote": $0, "note": n["text"] as? String ?? ""] as [String: Any] } }, lost: [String] = []
+        let notes = (a["notes"] as? [[String: Any]] ?? []).prefix(12), new = notes.filter { $0["on"] != nil }  // with a place it is a new note, whatever number came along
+        var out = notes.filter { $0["on"] == nil }.compactMap { n in (n["number"] as? Int).map { ["renote": $0, "note": n["text"] as? String ?? ""] as [String: Any] } }, lost: [String] = []
         if !new.isEmpty {
             let show = !FileManager.default.fileExists(atPath: dir + "/behind")
             guard let found = spots(["app": a["app"] ?? "", "on": new.map { $0["on"]! }, "show": show]), !found.isEmpty else {
@@ -643,6 +643,7 @@ func label(_ tool: String, _ input: [String: Any]) -> String {
     }
     if tool.hasSuffix("open") { return "Opening" }
     if tool.hasSuffix("screenshot") { return "Looking at the screen" }
+    if tool.hasSuffix("mark") { return "Pointing it out" }
     return "Reading the screen"
 }
 
