@@ -1733,7 +1733,14 @@ impl App {
 
     /// The pill is only a drop just now.
     fn small(&self) -> bool {
-        self.settings.pill_drop && !self.pill_over && !self.writing() && self.drag.is_none() && self.pill_press.is_none() && !self.several() && self.ed.text.is_empty() && self.st.at_rest()
+        self.left_alone() && self.st.at_rest()
+    }
+    /// It is only an answer to be read.
+    fn glancing(&self) -> bool {
+        self.left_alone() && self.st.glance()
+    }
+    fn left_alone(&self) -> bool {
+        self.settings.pill_drop && !self.pill_over && !self.writing() && self.drag.is_none() && self.pill_press.is_none() && !self.several() && self.ed.text.is_empty()
     }
     /// An answer was there long enough. Not while you are at it, and not before someone is back to read it.
     fn rest(&mut self) {
@@ -1764,8 +1771,8 @@ impl App {
         let measure = Painter { dc: None, dw: &dw, s };
         let mut hits = vec![];
         let mut field = Field::default();
-        let drop = self.small();
-        let (sw, sh) = if drop { pill::drop(&measure, &look, 0.0, 0.0, &mut hits, &mut field) } else { pill::pill(&measure, &look, 0.0, 0.0, &mut hits, &mut field) };
+        let (drop, glance) = (self.small(), self.glancing());
+        let (sw, sh) = if drop { pill::drop(&measure, &look, 0.0, 0.0, &mut hits, &mut field) } else if glance { pill::glance(&measure, &look, 0.0, 0.0, &mut hits) } else { pill::pill(&measure, &look, 0.0, 0.0, &mut hits, &mut field) };
         // Keep the caret in view when there are more lines than fit, before drawing them.
         let caret_top = field.caret.1 - field.y;
         if caret_top + field.line > field.h + 0.5 {
@@ -1790,7 +1797,7 @@ impl App {
         let r = layer.draw(|dc| {
             let p = Painter { dc: Some(dc), dw: &dw, s };
             surface(&p, &theme, margin as f32, sw, sh, radius);
-            if drop { pill::drop(&p, &look, margin as f32, margin as f32, &mut hits, &mut field); } else { pill::pill(&p, &look, margin as f32, margin as f32, &mut hits, &mut field); }
+            if drop { pill::drop(&p, &look, margin as f32, margin as f32, &mut hits, &mut field); } else if glance { pill::glance(&p, &look, margin as f32, margin as f32, &mut hits); } else { pill::pill(&p, &look, margin as f32, margin as f32, &mut hits, &mut field); }
         });
         if let Err(e) = r {
             log(&format!("draw pill: {e}"));
@@ -2237,7 +2244,7 @@ impl App {
                     let _ = TrackMouseEvent(&mut tme);
                 }
                 if !is_prefs && !self.pill_over {
-                    let was = self.small();
+                    let was = self.small() || self.glancing();
                     self.pill_over = true;
                     self.sync_escape();
                     self.point_at_row(true);
@@ -2293,7 +2300,7 @@ impl App {
                     self.pill_over = false;
                     self.sync_escape();
                     self.point_at_row(false);
-                    if self.pill.hover.take().is_some() || self.small() {
+                    if self.pill.hover.take().is_some() || self.small() || self.glancing() {
                         self.draw_pill();
                     }
                 }

@@ -955,7 +955,7 @@ foreach ($look in 'dark', 'light') {
     Check (LogHas 'task finished' 30) "the task ends ($look)"
     Start-Sleep -Milliseconds 700
     $results.Add("INFO its answer ($look): $((Pill).words) at $((Pill).width) wide")
-    Check ((Pill).width -gt 300) "an answer opens to be read ($look)"
+    Check ((Pill).width -gt 120 -and (Pill).width -lt 400) "a short answer opens a bubble that fits it ($look)"
     Shot "53-drop-answer-$look"
     $end = (Get-Date).AddSeconds(25)
     while ((Get-Date) -lt $end -and (Pill).width -gt 60) { [In]::Move(10 + (Get-Random 5), 700); [In]::Nudge(); Start-Sleep -Milliseconds 400 }

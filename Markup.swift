@@ -307,7 +307,7 @@ final class Markup:ObservableObject {
                    CGPoint(x:b.maxX+gap,y:l.minY),CGPoint(x:b.minX-gap-s.width,y:l.minY),CGPoint(x:b.minX,y:b.maxY+gap),CGPoint(x:b.minX,y:b.minY-gap-s.height),CGPoint(x:l.maxX+gap,y:l.maxY+gap)]
         // Clear of the thing it explains first, then of the other numbers.
         return Self.best(spots,s,in:area){r in
-            Self.shared(r,b)*2+(Self.shared(r,l)>0 ? 1e7:0)+self.notes.filter{$0.id != n.id && !$0.out}.map{Self.shared(r,$0.label)*14+Self.shared(r,$0.box)}.reduce(0,+)
+            Self.shared(r,b)*20+(Self.shared(r,l)>0 ? 1e7:0)+self.notes.filter{$0.id != n.id && !$0.out}.map{Self.shared(r,$0.label)*14+Self.shared(r,$0.box)}.reduce(0,+)
         }
     }
     static func keys(_ card:CGRect,several:Bool)->(clear:CGRect,back:CGRect?,on:CGRect?) {

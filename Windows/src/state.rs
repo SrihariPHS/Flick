@@ -130,6 +130,12 @@ impl State {
         !self.setup && !self.call && !self.paused && self.access.is_none() && !self.inline && !self.background_next && !self.needs_help() && self.outcome != "ask"
             && self.draft.trim().is_empty() && self.attachment.is_empty() && self.added.is_empty() && (self.working() || self.words().is_empty() || self.seen || self.simply_done())
     }
+    /// An answer nobody has gone to yet: only its words, in a bubble that fits them. Pointing at it opens the whole pill.
+    pub fn glance(&self) -> bool {
+        !self.at_rest() && !self.setup && !self.underway() && !self.inline && !self.background_next && !self.needs_help() && !self.words().trim().is_empty()
+            && ["answer", "observed", "verified", "reported"].contains(&self.outcome.as_str())
+            && self.draft.trim().is_empty() && self.attachment.is_empty() && self.added.is_empty() && self.hint.is_empty()
+    }
     /// Seconds: long enough to read it, then the pill is a drop again and keeps the answer.
     pub fn reading_time(&self) -> f64 {
         if self.simply_done() { 1.8 } else { (5.0 + self.words().chars().count() as f64 / 13.0).clamp(8.0, 60.0) }
@@ -490,6 +496,7 @@ mod tests {
         assert!(State { busy: true, ..ready() }.at_rest(), "quiet work goes on in the drop");
         assert!(State { answer: "Done.".into(), outcome: "verified".into(), ..ready() }.at_rest(), "Done stays a drop");
         let told = State { answer: "Reykjavik.".into(), outcome: "answer".into(), ..ready() };
+        assert!(told.glance() && !State { seen: true, ..told.clone() }.glance() && !State { outcome: "ask".into(), ..told.clone() }.glance() && !State { busy: true, ..told.clone() }.glance(), "an unread answer is a bubble, a question opens the pill");
         assert!(!told.at_rest() && State { seen: true, ..told.clone() }.at_rest(), "an answer opens, and rests once read");
         for s in [State { call: true, ..ready() }, State { paused: true, ..ready() }, State { failed: true, answer: "Done.".into(), ..ready() }, State { draft: "hi".into(), ..ready() },
             State { answer: "Which one?".into(), outcome: "ask".into(), seen: true, ..ready() }, State { answer: "I could not.".into(), outcome: "blocked".into(), seen: true, ..ready() }, State { setup: true, ..ready() }] {

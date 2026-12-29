@@ -189,7 +189,7 @@ pub fn card(notes: &[Note], id: u32, w: f32, h: f32, area: &Area, s: f32, pill: 
     let spots = [(l.x, l.bottom() + gap), (l.x, l.y - gap - h), (l.right() + gap, l.y), (l.x - gap - w, l.y), (l.right() - w, l.bottom() + gap), (l.right() - w, l.y - gap - h),
         (b.right() + gap, l.y), (b.x - gap - w, l.y), (b.x, b.bottom() + gap), (b.x, b.y - gap - h), (l.right() + gap, l.bottom() + gap)];
     best(&spots, w, h, area, |r| {
-        r.shared(&b) * 2.0 + r.shared(pill) * 40.0 + if r.shared(&l) > 0.0 { 1e7 } else { 0.0 } + notes.iter().filter(|o| o.id != id && !o.spot.out()).map(|o| r.shared(&o.label) * 14.0 + r.shared(&o.area)).sum::<f32>()
+        r.shared(&b) * 20.0 + r.shared(pill) * 40.0 + if r.shared(&l) > 0.0 { 1e7 } else { 0.0 } + notes.iter().filter(|o| o.id != id && !o.spot.out()).map(|o| r.shared(&o.label) * 14.0 + r.shared(&o.area)).sum::<f32>()
     })
 }
 

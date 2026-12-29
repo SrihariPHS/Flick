@@ -143,6 +143,22 @@ pub fn drop(p: &Painter, l: &Look, x: f32, y: f32, hits: &mut Vec<Hit>, field: &
     (d, d)
 }
 
+/// The words of an answer and nothing else, beside the mark. At most four lines: the whole pill has the rest.
+pub fn glance(p: &Painter, l: &Look, x: f32, y: f32, hits: &mut Vec<Hit>) -> (f32, f32) {
+    let s = p.s;
+    let (left, right, most) = (50.0 * s, 20.0 * s, WIDTH * s);
+    let words = l.st.words().trim();
+    let layout = p.layout(words, text_font(), TEXT, DWRITE_FONT_WEIGHT_NORMAL, most - left - right, 4, false);
+    let (tw, th) = layout.as_ref().map(Painter::text_size).unwrap_or_default();
+    let (w, h) = ((left + tw.ceil() + right + 1.0).min(most), (th + 26.0 * s).max(ROW * s).ceil());
+    if p.dc.is_some() {
+        status(p, l.st, l.th, x + ROW * s / 2.0, y + ROW * s / 2.0, l.th.text, true);
+        if let Some(t) = &layout { p.draw_layout(t, x + left, y + (h - th) / 2.0, l.th.text); }
+    }
+    hits.push(Hit { act: Act::Composer, r: rect(x, y, w, h), tip: words.into(), enabled: true });
+    (w, h)
+}
+
 /// How a waiting Flick is described when you point at it.
 pub fn parked_title(st: &State, n: usize) -> String {
     let state = if st.call && !st.working() && st.access.is_none() && !st.paused { "Muted".into() } else { st.pill_title() };
