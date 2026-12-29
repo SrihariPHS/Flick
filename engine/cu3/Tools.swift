@@ -332,11 +332,13 @@ private func windowOfItsOwn(_ pid: pid_t) -> Bool {
     let app = appElement(pid), mem = memory(pid)
     if isFront(pid), sinceInput() < 3 { return false }  // the user is in it: no window under their hands
     guard let front = topWindow(attrElement(app, kAXFocusedWindowAttribute)) ?? windowList(app).first else { return false }
-    if let mine = mem.window, !isTaken(mine, pid), windowList(app).contains(where: { same($0, mine) }) {
+    // Chrome lists only the tabs that fit on its bar. With more than that a page could be neither found nor closed again.
+    let full = browserTabs(pid).count > 20 && frontTab(pid) == nil
+    if !full, let mine = mem.window, !isTaken(mine, pid), windowList(app).contains(where: { same($0, mine) }) {
         if !same(mine, front) { AXUIElementSetAttributeValue(mine, kAXMainAttribute as CFString, kCFBooleanTrue) }  // links go to the last used one
         return false
     }
-    guard isTaken(front, pid) else { return false }
+    guard full || isTaken(front, pid) else { return false }
     let before = windowList(app)
     guard (try? pressKey("cmd+n", pid, keys: false)) != nil else { return false }
     let stop = CACurrentMediaTime() + 1.5
@@ -475,7 +477,7 @@ private func loadedPage(_ pid: pid_t, _ asked: String, _ before: String?, _ tabs
     while CACurrentMediaTime() - start < 6 {
         let now = CACurrentMediaTime()
         // Until the new tab is there, the page that was in front before still answers.
-        if let page = webArea(pid), !attrList(page, kAXChildrenAttribute).isEmpty, address(page) != before || now - start > 5 || frontTab(pid).map({ tab in !tabs.contains { same($0, tab) } }) == true {
+        if let page = webArea(pid), !attrList(page, kAXChildrenAttribute).isEmpty, now - start > 5 || !["", "about:blank"].contains(address(page)), address(page) != before || now - start > 5 || frontTab(pid).map({ tab in !tabs.contains { same($0, tab) } }) == true {
             came = true
             // Adverts and players can go on loading long after everything worth reading is there.
             if attr(page, "AXLoaded") as? Bool != false || now - start > 3 { loaded = loaded ?? now }
@@ -531,11 +533,13 @@ private func open(_ app: String, _ document: String?, _ before: [AXUIElement], _
     let app = try launch(app, document, show: show), pid = app.processIdentifier
     if let document {
         // The document's own window becomes this agent's, even if the app was busy with others.
-        waitQuiet(pid, atMost: 1)
+        // A web page is waited for where it is read, and not every browser says which address a window shows.
+        let page = document.hasPrefix("http") && !before.isEmpty
+        waitQuiet(pid, atMost: page ? 0.1 : 1)
         let name = URL(fileURLWithPath: document).lastPathComponent.lowercased(), bare = (name as NSString).deletingPathExtension
         // An app that is only starting first brings back every window it had when it was last closed.
         let starting = app.launchDate.map { Date().timeIntervalSince($0) < 10 } ?? false, local = !document.contains("://") && !document.hasPrefix("data:") && !document.hasPrefix("x-apple.")
-        let stop = Date().addingTimeInterval(starting ? 8 : 1.5)
+        let stop = Date().addingTimeInterval(starting ? 8 : page ? 0.15 : 1.5)
         var found: AXUIElement?, note = ""
         // Not every app says which document a window shows: stop looking once it has a window and nothing happens any more.
         var opened = CACurrentMediaTime()
