@@ -151,6 +151,10 @@ enum Files {
         p.executableURL = URL(fileURLWithPath: tool); p.arguments = arguments
         p.standardOutput = said; p.standardError = said; p.standardInput = FileHandle.nullDevice
         try p.run()
+        // A disk that does not answer must not hold Flick up for good.
+        let late = DispatchWorkItem { if p.isRunning { p.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 120, execute: late)
+        defer { late.cancel() }
         let text = String(decoding: said.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self); p.waitUntilExit()
         return (p.terminationStatus == 0, text)
     }
@@ -193,13 +197,15 @@ enum Files {
                 if fm.fileExists(atPath: to) { throw No(why: "\(to) already exists, so nothing was made.") }
                 if to.hasPrefix(path + "/") { throw No(why: "The zip cannot be inside what it holds.") }
                 let (ok, why) = try tell("/usr/bin/ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", path, to])
-                guard ok else { throw No(why: "It could not be zipped: \(why.prefix(200))") }
+                guard ok else { try? fm.removeItem(atPath: to); throw No(why: "It could not be zipped: \(why.prefix(200))") }  // half a zip is of no use
                 return (true, "Made \(to).")
             case "unzip":
                 guard path.lowercased().hasSuffix(".zip"), fm.fileExists(atPath: path) else { throw No(why: "There is no zip file at \(path). Open other archives with open.") }
                 let (listed, list) = try tell("/usr/bin/zipinfo", ["-1", path])
                 guard listed else { throw No(why: "It is not a zip that can be read.") }
                 if list.split(separator: "\n").contains(where: { $0.hasPrefix("/") || $0.split(separator: "/").contains("..") }) { throw No(why: "This zip would write outside its folder, so it was left alone.") }
+                // A link in it could lead anywhere, also for the files after it.
+                if try tell("/usr/bin/zipinfo", ["-l", path]).1.split(separator: "\n").contains(where: { $0.hasPrefix("l") }) { throw No(why: "This zip has links in it, so it was left alone here. Open it with open instead: the Mac unpacks it.") }
                 // Into a folder of its own first, so nothing that is already there can be replaced.
                 let place = try a["to"].flatMap { $0 as? String }.map(within) ?? (path as NSString).deletingLastPathComponent
                 let own = (path as NSString).deletingLastPathComponent + "/.unzip-" + UUID().uuidString
