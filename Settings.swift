@@ -65,7 +65,7 @@ struct SettingsView:View {
                     Spacer()
                     Button {controller.settings.close()} label:{Image(systemName:"xmark")}.buttonStyle(PillKey()).help("Close").accessibilityLabel("Close settings")
                 }
-                page.id(a.settingsTab).transition(.opacity).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+                page.id(a.settingsTab).transition(.asymmetric(insertion:.opacity,removal:.identity)).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
             }.padding(.leading,22).padding(.trailing,18).padding(.top,14).padding(.bottom,16)
         }
         .frame(width:SettingsPanel.size.width,height:SettingsPanel.size.height)
@@ -227,7 +227,7 @@ struct ControlSettings:View {
             SettingSwitch(title:"Prepare apps while you finish speaking",value:$a.earlyOpen)
             SettingSwitch(title:"Pause when you take over",about:"Moving to the mouse or keyboard mid-task pauses it.",value:$a.yieldControl)
             SettingSwitch(title:"Use the pointer for “this” and “here”",value:$a.pointing)
-            SettingSwitch(title:"Only look",about:"Flick explains the steps instead of doing them. With Claude, clicking and typing are blocked. With Codex, it is only asked not to.",value:$a.reviewOnly).disabled(a.working)
+            SettingSwitch(title:"Only look",about:"Flick explains the steps instead of doing them. Clicking and typing are blocked.",value:$a.reviewOnly).disabled(a.working)
         }.task{while !Task.isCancelled {access=AXIsProcessTrusted();try? await Task.sleep(for:.seconds(1))}}
     }
 }
