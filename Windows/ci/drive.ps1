@@ -97,6 +97,8 @@ public static class In {
         System.Threading.Thread.Sleep(450);
     }
     public static void Move(int x, int y) { SetCursorPos(x, y); }
+    // Windows counts only real input as someone being there.
+    public static void Nudge() { var i = new INPUT(); i.u.m.dwFlags = 1; i.u.m.dx = 1; SendInput(1, new[] { i }, Marshal.SizeOf(typeof(INPUT))); }
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags);
     public static void Shift(string title, int dx, int dy) { RECT r; var h = FindWindow(null, title); if (GetWindowRect(h, out r)) SetWindowPos(h, IntPtr.Zero, r.L + dx, r.T + dy, 0, 0, 0x15); }
     public static bool Shown(string title) { return FindWindow(null, title) != IntPtr.Zero; }
@@ -190,6 +192,7 @@ $menuLink = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Flick.
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Flick'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 function RunValue() { (Get-ItemProperty $runKey -Name Flick -ErrorAction SilentlyContinue).Flick }
+$script:drop = $false
 function Start-Flick([hashtable]$envs, [string[]]$extra = @()) {
     Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 500
@@ -201,6 +204,8 @@ function Start-Flick([hashtable]$envs, [string[]]$extra = @()) {
             [System.IO.File]::WriteAllText($settingsFile, ($j | ConvertTo-Json -Depth 6))
         }
     }
+    # The other checks press buttons on the open pill. The drop has checks of its own.
+    if (Test-Path $settingsFile) { Set-Setting 'pill_drop' $script:drop }
     if (Test-Path $hits) { Remove-Item $hits -Force }
     Mark
     foreach ($k in $envs.Keys) { Set-Item -Path "Env:$k" -Value $envs[$k] }
@@ -831,7 +836,8 @@ $end = (Get-Date).AddSeconds(60)
 while ((Get-Date) -lt $end -and -not [In]::Shown('Flick Controls')) { Start-Sleep -Milliseconds 250 }
 Start-Sleep -Seconds 1
 foreach ($look in 'dark', 'light') {
-    if ($look -eq 'light') { $flick = Start-Flick ($base + @{ FLICK_THEME = 'light' }) }
+    # Dark: every note always says its words, and only a click opens one. Light: that is switched off, so there are only numbers and pointing opens one.
+    if ($look -eq 'light') { Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 500; Set-Setting 'note_words' $false; $flick = Start-Flick ($base + @{ FLICK_THEME = 'light' }) }
     Composer
     [In]::Type('notes fixture, explain the controls')
     Mark
@@ -843,7 +849,8 @@ foreach ($look in 'dark', 'light') {
     [In]::Move(10, 700)
     Shot "36-notes-$look"
     if ($one) { [In]::Move($one.x, $one.y); Start-Sleep -Milliseconds 400 }
-    Check ((Pill).note -eq 1) "pointing at a number opens it ($look)"
+    if ($look -eq 'dark') { Check ((Pill).note -ne 1) "pointing at a note with words changes nothing ($look)" }
+    else { Check ((Pill).note -eq 1) "pointing at a number opens it ($look)" }
     Shot "37-note-hover-$look"
     if ($one) { [In]::Click($one.x, $one.y); Start-Sleep -Milliseconds 300; [In]::Move(10, 700); Start-Sleep -Milliseconds 500 }
     Check ((Pill).note -eq 1) "a click keeps it open ($look)"
@@ -859,12 +866,102 @@ foreach ($look in 'dark', 'light') {
     Check ($one -and $moved -and [Math]::Abs($moved.x - $one.x - 140) -lt 6 -and [Math]::Abs($moved.y - $one.y - 60) -lt 6) "the notes stay on their things when the window moves ($look)"
     Shot "39-notes-moved-$look"
     [In]::Shift('Flick Controls', -140, -60)
+    if ($look -eq 'dark') {
+        $over = Start-Process notepad -WindowStyle Maximized -PassThru
+        $tag = Hit 'notes' 'Tag' 10
+        Check ([bool]$tag) 'with another window over them the notes wait as one tag'
+        Shot '40-notes-behind-dark'
+        if ($tag) { [In]::Click($tag.x, $tag.y) }
+        Check ([bool](Hit 'notes' 'Note(1)' 5)) 'a click on the tag brings their window and the notes back'
+        [In]::Move(10, 700)
+        Shot '41-notes-back-dark'
+        Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
+    }
     Composer
     [In]::Type('clear the numbers')
     [In]::Chord([uint16[]]@(0x0D)); Start-Sleep -Milliseconds 500
     Check (@((Pill).notes).Count -eq 0) "and they can be cleared ($look)"
 }
+
+# ------------------------------------------------------------------ files, waiting, closing, and ending at once
+Remove-Item (Join-Path $env:TEMP 'flick-filing.log') -Force -ErrorAction SilentlyContinue
+Start-Process notepad; Start-Sleep -Seconds 2
+Composer
+[In]::Type('filing fixture')
+Mark
+[In]::Chord([uint16[]]@(0x0D))
+$end = (Get-Date).AddSeconds(30)
+while ((Get-Date) -lt $end -and (LogLacks 'task finished')) { if (Hit 'pill' 'Allow' 1) { Press 'pill' 'Allow' | Out-Null } }
+$filing = Get-Content (Join-Path $env:TEMP 'flick-filing.log') -Raw -ErrorAction SilentlyContinue
+$results.Add("INFO filing:`n$filing")
+$docs = [Environment]::GetFolderPath('MyDocuments'); $desk = [Environment]::GetFolderPath('Desktop')
+Check ((Test-Path "$docs\Flick test\list.txt") -and (Get-Content "$docs\Flick test\list.txt") -eq 'milk') 'a folder and a text file are made in Documents'
+Check ((Test-Path "$desk\Flick test.zip") -and (Test-Path "$desk\Flick test\LIST two.txt")) 'it is zipped, unzipped and renamed on the Desktop'
+Check ($filing -match 'already has list.txt, so nothing was done') 'nothing that is there is replaced'
+Check ($filing -match 'Only files in Desktop, Documents and Downloads') 'a file elsewhere is refused'
+Check ($filing -match 'No change for 2 s') 'it can wait for a window to come to rest'
+Check ($filing -match '(?i)notepad has closed|notepad is still open') 'an app is closed, or says why not'
+Remove-Item "$docs\Flick test", "$desk\Flick test", "$desk\Flick test.zip" -Recurse -Force -ErrorAction SilentlyContinue
+Composer
+[In]::Type('quick fixture in the controls')
+Mark
+[In]::Chord([uint16[]]@(0x0D))
+Check (LogHas 'task finished: verified' 10) 'a step that shows it worked ends the request'
+Start-Sleep -Milliseconds 500
+Check ((Pill).words -eq 'Done.') "without waiting for the model, it says '$((Pill).words)'"
+Composer
+[In]::Type('have another flick count')
+[In]::Chord([uint16[]]@(0x0D)); Start-Sleep -Seconds 3
+Check ((Pill).flicks -eq 2) 'another Flick starts for a task of its own'
+Shot '42-another-flick'
+
 Stop-Process -Id $panel.Id -Force -ErrorAction SilentlyContinue
+Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 500; Set-Setting 'note_words' $true
+$flick = Start-Flick ($base + @{ FLICK_THEME = 'dark' })
+
+# ------------------------------------------------------------------ the pill as a drop
+$script:drop = $true
+foreach ($look in 'dark', 'light') {
+    [In]::Move(10, 700)
+    $flick = Start-Flick ($base + @{ FLICK_THEME = $look })
+    Start-Sleep -Seconds 1
+    Check ((Pill).width -le 60) "with nothing going on the pill is a drop ($look), $((Pill).width) wide"
+    Shot "50-drop-$look"
+    $h = Hit 'pill' 'Composer' 3
+    if ($h) { [In]::Move($h.x, $h.y); Start-Sleep -Milliseconds 700 }
+    Check ((Pill).width -gt 300) "pointing at it opens the whole pill ($look)"
+    Shot "51-drop-open-$look"
+    [In]::Move(10, 700); Start-Sleep -Milliseconds 700
+    Check ((Pill).width -le 60) "and it closes again when you leave ($look)"
+    if ($look -eq 'light') {
+        $h = Hit 'pill' 'Composer' 3
+        [In]::Move($h.x, $h.y); Start-Sleep -Milliseconds 600
+        $h = Hit 'pill' 'Composer' 3
+        [In]::Drag($h.x, $h.y, -900, 0); Start-Sleep -Milliseconds 500
+        [In]::Move(10, 700); Start-Sleep -Milliseconds 900
+        $h = Hit 'pill' 'Composer' 3
+        Check ($h.x -lt 60) "in the left corner the drop stays in the corner, at $($h.x)"
+        Shot '54-drop-left-light'
+    }
+    Composer
+    Check ((Pill).width -gt 300) "the shortcut opens it to type ($look)"
+    [In]::Type('slowly count')
+    Mark
+    [In]::Chord([uint16[]]@(0x0D)); Start-Sleep -Milliseconds 900
+    $small = (Pill).width; $phase = Phase
+    $results.Add("INFO while working ($look): $small wide, $phase")
+    Shot "52-drop-working-$look"
+    Check ($small -le 60) "work goes on in the drop ($look)"
+    Check (LogHas 'task finished' 30) "the task ends ($look)"
+    Start-Sleep -Milliseconds 700
+    $results.Add("INFO its answer ($look): $((Pill).words) at $((Pill).width) wide")
+    Check ((Pill).width -gt 120 -and (Pill).width -lt 400) "a short answer opens a bubble that fits it ($look)"
+    Shot "53-drop-answer-$look"
+    $end = (Get-Date).AddSeconds(25)
+    while ((Get-Date) -lt $end -and (Pill).width -gt 60) { [In]::Move(10 + (Get-Random 5), 700); [In]::Nudge(); Start-Sleep -Milliseconds 400 }
+    Check ((Pill).width -le 60 -and (Pill).words) "then it is a drop again and keeps the answer ($look)"
+}
+$script:drop = $false
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark' })
 
 # ------------------------------------------------------------------ idle

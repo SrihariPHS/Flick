@@ -27,6 +27,8 @@ pub enum Event {
     Point(i32, i32),
     /// Numbered notes to put on the screen.
     Mark(Vec<Mark>),
+    /// Another Flick for a task of its own.
+    NewFlick(String),
     Ready,
     NeedsLogin,
     /// The provider's own sign-in page, for the browser.
@@ -103,6 +105,8 @@ pub enum Input {
 pub trait Tools: Send {
     fn prepare(&mut self, _window: isize) -> Option<Receiver<String>> { None }
     fn background(&self) {}
+    /// The person added something, so a wait ends early.
+    fn nudge(&self) {}
     fn run(&self, rpc: Value, native: String, args: Value, background: bool, done: Sender<Input>);
     /// What is under a screen point, for judging a click by where it lands.
     fn point(&self, x: i64, y: i64) -> Option<(String, String)>;
@@ -135,7 +139,7 @@ fn place_notes(picture: Option<(i32, i32, i32, i32, f64)>, args: &mut Value) -> 
         let text = crate::text::clip(n["text"].as_str().unwrap_or("").trim(), most);
         if text.is_empty() { return Err("Every note needs its text."); }
         n["text"] = json!(text);
-        if n["note"].is_u64() || n["on"].is_string() { continue; }
+        if n["on"].is_string() || n["note"].is_u64() && !n["box"].is_array() { continue; }
         let Some((left, top, w, h, scale)) = picture else { return Err("A box needs a fresh screenshot. Take one, then mark with boxes from it.") };
         let b: Vec<f64> = n["box"].as_array().map(|b| b.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
         if b.len() != 4 || b[2] < 2.0 || b[3] < 2.0 || b[0] >= w as f64 || b[1] >= h as f64 || b[0] + b[2] <= 0.0 || b[1] + b[3] <= 0.0 {
@@ -203,6 +207,12 @@ struct Job {
     recovery: outcome::Recovery,
     fresh_read: bool,
     reconnects: u32,
+    /// The call that is running completes the request if it works.
+    last: bool,
+    /// Something went wrong or was added on the way, so the end is for the model to judge.
+    unsure: bool,
+    /// The latest change to the PC showed in its own reply that it worked.
+    proved: bool,
     judging: Option<(outcome::Turn, &'static str)>,
     judge_thread: Option<String>,
     stopped: bool,
@@ -477,6 +487,8 @@ impl<W: Write> Session<W> {
             self.tool_text(&id, false, "Cancelled by a user update. Reassess before acting.");
         }
         let Some(job) = &mut self.job else { return };
+        job.unsure = true;
+        self.tools.nudge();
         job.request.text.push_str("\nUpdate: ");
         job.request.text.push_str(&text);
         let (Some(thread), Some(turn)) = (job.thread.clone(), job.turn.clone()) else {
@@ -553,6 +565,7 @@ impl<W: Write> Session<W> {
     fn dispatch(&mut self, rpc: Value, native: String, args: Value, background: bool) {
         if let Some(j) = &mut self.job {
             j.running_tool = true;
+            j.last = args["last"] == true && outcome::proves_itself(&native, &args);
         }
         (self.emit)(Event::Status(prompts::action_label(&native, &args).into()));
         self.tools.run(rpc, native, args, background, self.me.clone());
@@ -583,11 +596,11 @@ impl<W: Write> Session<W> {
             self.reply_error(&rpc, "Tool unavailable in this context");
             return;
         };
-        if !["apps", "state", "act", "screenshot", "open", "point", "mark"].contains(&native.as_str()) {
+        if !["apps", "state", "act", "screenshot", "open", "point", "mark", "files", "watch", "quit_app", "new_flick"].contains(&native.as_str()) {
             self.reply_error(&rpc, "Tool unavailable in this context");
             return;
         }
-        if job.recovery.inspecting && matches!(native.as_str(),"act"|"open") {
+        if job.recovery.inspecting && (matches!(native.as_str(),"act"|"open"|"quit_app"|"new_flick") || native == "files" && !crate::filing::LOOKS.contains(&args["do"].as_str().unwrap_or(""))) {
             self.tool_text(&rpc,false,"Final check is read-only. Do not repeat an action.");
             return;
         }
@@ -605,6 +618,19 @@ impl<W: Write> Session<W> {
             } else {
                 self.tool_text(&rpc, false, "Use a point inside a fresh foreground screenshot.");
             }
+            return;
+        }
+        if native == "new_flick" {
+            // Its words count as the person's own request, so only they can ask for one.
+            let asked = Regex::new(r"(?i)flick|another|meanwhile|same time|parallel|alongside|side by side|at once|separate").unwrap().is_match(&job.request.text);
+            let task = args["task"].as_str().unwrap_or("").trim().to_string();
+            if !asked || task.is_empty() {
+                self.tool_text(&rpc, false, "The user did not ask for another Flick. Do it yourself.");
+                return;
+            }
+            if let Some(j) = &mut self.job { j.used_tools = true; }
+            (self.emit)(Event::NewFlick(crate::text::clip(&task, 4000)));
+            self.tool_text(&rpc, true, "Asked for another Flick to do it by itself (five at most run at once). You will not hear back from it.");
             return;
         }
         if native == "mark" {
@@ -686,7 +712,7 @@ impl<W: Write> Session<W> {
             (self.emit)(Event::Ask(access));
             return;
         }
-        let scope = format!("{native}|{}", app.to_lowercase());
+        let scope = format!("{}|{}", match native.as_str() { "watch" => "state", "quit_app" => "act", n => n }, app.to_lowercase());
         let needs = native != "apps" && !job.request.auto_access && !job.approved.iter().any(|s| *s == scope);
         if needs {
             self.access_serial += 1;
@@ -695,6 +721,9 @@ impl<W: Write> Session<W> {
                 "screenshot" if app.is_empty() => "see your screen".to_string(),
                 "screenshot" => format!("see {target}"),
                 "open" => format!("open {target}"),
+                "files" => "work with files in Desktop, Documents and Downloads".into(),
+                "watch" => format!("read {target}"),
+                "quit_app" => format!("close {target}"),
                 _ => format!("use {target}"),
             };
             let access = Access { key: format!("a{}", self.access_serial), message: format!("Let Flick {verb}?"), confirm: false, scope: Some(scope), unasked: false, lasting: false };
@@ -720,6 +749,10 @@ impl<W: Write> Session<W> {
             let ok = result["success"] == true;
             if !marks.is_empty() { (self.emit)(Event::Mark(marks)); }
             (self.emit)(Event::Operation { label: prompts::action_label(&native, &Value::Null).into(), ok, mutating: false });
+            if std::mem::take(&mut job.last) && ok && !job.unsure && !job.stopped && job.held.is_empty() && !self.hearing {
+                self.reply(&rpc, result);
+                return self.done_already();
+            }
             (self.emit)(Event::Status("Thinking".into()));
             self.reply(&rpc, result);
             return;
@@ -730,6 +763,7 @@ impl<W: Write> Session<W> {
             .and_then(|v| serde_json::from_value(v).ok());
         job.running_tool = false;
         job.used_tools = true;
+        let changes = result.as_object_mut().and_then(|r| r.remove("_changed")).is_some_and(|c| c == true);
         let ok = result["success"].as_bool().unwrap_or(false);
         let text: String = result["contentItems"].as_array().map(|a| a.iter().filter_map(|i| i["text"].as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
         // After an action that may have half happened, nothing more is tried. One that never began leaves things as they were.
@@ -744,7 +778,11 @@ impl<W: Write> Session<W> {
                 job.observations.remove(0);
             }
         }
-        let mutating = ok && (native == "act" || native == "open");
+        let mutating = ok && (native == "act" || native == "open" || changes);
+        let plain = ok && outcome::plainly_worked(&native, &text);
+        if !ok { job.unsure = true; }
+        let over = std::mem::take(&mut job.last) && plain && !job.unsure && !job.stopped && job.held.is_empty() && !self.hearing && !prompts::wants_answer(&job.request.text);
+        if native == "act" || changes { job.proved = plain; }
         if mutating {
             job.mutated = true;
             job.pressed.extend(labels.iter().map(|(r, l)| format!("{r} \"{l}\"")));
@@ -759,8 +797,21 @@ impl<W: Write> Session<W> {
                 items.push(json!({"type": "inputText", "text": if ok { "done" } else { "failed" }}));
             }
         }
+        if over {
+            self.reply(&rpc, result);
+            return self.done_already();
+        }
         (self.emit)(Event::Status("Thinking".into()));
         self.reply(&rpc, result);
+    }
+
+    /// The step that completes the request has shown that it worked, so nobody waits for the model to say so.
+    fn done_already(&mut self) {
+        let Some(job) = self.job.take() else { return };
+        if let (Some(thread), Some(turn)) = (job.thread, job.turn.filter(|t| t != "starting")) {
+            self.send("turn/interrupt", json!({"threadId": thread, "turnId": turn}), Some("interrupt"));
+        }
+        (self.emit)(Event::Done { outcome: "verified".into(), reply: "Done.".into(), goal: crate::text::clip(&job.request.text, 120) });
     }
 
     fn server(&mut self, v: Value) {
@@ -823,7 +874,7 @@ impl<W: Write> Session<W> {
             },
             Some("models") => {
                 // Codex's own default is a larger model that takes about half as long again over each step.
-                self.usual = v["result"]["data"].as_array().and_then(|m| m.iter().find(|m| m["id"] == prompts::MODEL)).map(|_| prompts::MODEL.into());
+                self.usual = v["result"]["data"].as_array().and_then(|m| prompts::MODELS.iter().find(|id| m.iter().any(|m| m["id"] == **id))).map(|id| id.to_string());
                 self.warm(false);
                 self.warm(true);
             }
@@ -995,7 +1046,11 @@ impl<W: Write> Session<W> {
             self.start_turn("No PC tool ran in this request, so nothing on the PC has changed. Use the tools now to do it, or say what blocks you. Keep the final JSON format.".into(), prompts::turn_schema(), "turn");
             return;
         }
-        let settled = outcome::settle(&turn, job.mutated, job.used_tools, &job.request.before, &job.observations);
+        let settled = match outcome::settle(&turn, job.mutated, job.used_tools, &job.request.before, &job.observations) {
+            // The last change showed by itself that it worked and nothing went wrong before it. No second opinion for that.
+            "reported" if turn.result == "done" && job.proved && !job.unsure => "verified",
+            s => s,
+        };
         if job.recovery.inspecting && !job.fresh_read {
             self.job=None;
             (self.emit)(Event::Done { outcome:"partial".into(), reply:"I couldn’t get a fresh view to verify the result.".into(), goal:turn.goal });
@@ -1146,6 +1201,14 @@ mod tests {
     }
 
     #[test]
+    fn a_number_along_with_a_place_is_still_scaled() {
+        let mut args = json!({"notes": [{"note": 1, "box": [10, 20, 30, 40], "text": "Send"}, {"note": 2, "text": "More about it"}]});
+        place_notes(Some((100, 200, 800, 600, 2.0)), &mut args).unwrap();
+        assert_eq!(args["notes"][0]["box"], json!([120, 240, 60, 80]));
+        assert!(args["notes"][1].get("box").is_none());
+    }
+
+    #[test]
     fn partial_resumes_on_the_original_thread() {
         let (inbox,events,typed)=start();
         submit(&inbox,&events,"resume fixture",true);
@@ -1153,6 +1216,31 @@ mod tests {
         assert!(seen.contains(&Event::Status("Continuing".into())));
         assert!(matches!(done,Event::Done{ref outcome,..} if outcome=="verified"));
         assert_eq!(typed.lock().unwrap().len(),4);
+    }
+
+    #[test]
+    fn a_last_step_that_shows_it_worked_ends_the_request() {
+        let (inbox, events, typed) = start();
+        submit(&inbox, &events, "quick fixture", true);
+        let (_, done) = until(&events, &inbox, |_| None);
+        assert!(matches!(done, Event::Done { ref outcome, ref reply, .. } if outcome == "verified" && reply == "Done."), "{done:?}");
+        assert_eq!(typed.lock().unwrap().len(), 1);
+        // What the model still says is dropped, and the next request starts as usual.
+        inbox.send(Input::Ui(Command::Submit(Request { text: "What can you do?".into(), auto_access: true, ..Default::default() }))).unwrap();
+        let (_, done) = until(&events, &inbox, |_| None);
+        assert!(matches!(done, Event::Done { ref reply, .. } if reply.contains("test agent")), "{done:?}");
+        // A question is always answered.
+        inbox.send(Input::Ui(Command::Submit(Request { text: "What does the quick fixture say?".into(), auto_access: true, ..Default::default() }))).unwrap();
+        let (_, done) = until(&events, &inbox, |_| None);
+        assert!(matches!(done, Event::Done { ref reply, .. } if reply.contains("too late")), "{done:?}");
+    }
+
+    #[test]
+    fn only_the_person_can_ask_for_another_flick() {
+        let (inbox, events, _) = start();
+        submit(&inbox, &events, "have another flick count slowly", true);
+        let (seen, _) = until(&events, &inbox, |_| None);
+        assert!(seen.contains(&Event::NewFlick("count slowly".into())));
     }
 
     #[test]

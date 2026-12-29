@@ -55,6 +55,7 @@ const T_ROW_GONE: usize = 14;
 const T_NEAR: usize = 15;
 const T_CARD: usize = 16;
 const T_DEMO: usize = 17;
+const T_REST: usize = 18;
 
 pub enum AppEvent {
     Agent(u64,Event),
@@ -68,6 +69,8 @@ pub enum AppEvent {
     Nook(crate::nook::Event),
     /// Where the notes of one set are now. None when their window was closed.
     Marks(u64, Vec<(u32, Option<crate::notes::Spot>)>),
+    /// A Flick was asked to have another one do something alongside.
+    Another(String),
 }
 
 static OUTBOX: OnceLock<Mutex<Option<Sender<AppEvent>>>> = OnceLock::new();
@@ -215,7 +218,9 @@ pub fn run() -> i32 {
         let pill_hwnd = CreateWindowExW(ex | WS_EX_NOACTIVATE, pcw(&pill_class), w!("Flick pill"), WS_POPUP, 0, 0, 10, 10, None, None, Some(hinstance()), None).unwrap_or_default();
         let prefs_hwnd = CreateWindowExW(WS_EX_APPWINDOW | WS_EX_NOREDIRECTIONBITMAP, pcw(&prefs_class), w!("Flick settings"), WS_POPUP, 0, 0, 10, 10, None, None, Some(hinstance()), None).unwrap_or_default();
         let settings = Settings::load();
-        let mut st = State { effort: settings.effort, model: settings.model.clone(), fast: settings.fast.unwrap_or(false), offered: settings::offered(),
+        crate::marks::ON.store(settings.notes, std::sync::atomic::Ordering::Relaxed);
+        crate::marks::WORDS.store(settings.note_words, std::sync::atomic::Ordering::Relaxed);
+        let mut st = State { effort: settings.effort, model: settings.model.clone(), fast: settings.fast.unwrap_or_else(|| settings.model.is_empty() && settings::offered().iter().any(|m| m.id == crate::prompts::MODELS[0])), offered: settings::offered(),
             room: settings.room.clone(), only_named: settings.only_named, video_mode: settings.video_mode, voice_unmute: settings.voice_unmute,
             ..Default::default() };
         st.status = String::new();
@@ -493,6 +498,7 @@ impl App {
             }
             Event::SignIn(url) => return self.sign_in_page(url),
             Event::SignInFailed(why) => return self.sign_in_failed(&why),
+            Event::NewFlick(task) => { post(AppEvent::Another(task)); return; }
             Event::Mark(list) => { self.put_marks(list); return; }
             Event::Point(x, y) => { crate::extras::ring(x, y, 4200); return; }
             Event::Ready => {
@@ -862,7 +868,9 @@ impl App {
                 st.outcome = "reply".into();
                 st.failed = false;
                 st.folded = false;
+                st.seen = false;
                 self.reply_scroll = 0.0;
+                unsafe { SetTimer(Some(self.host), T_REST, (self.st.reading_time() * 1000.0) as u32, None); }
                 self.present_pill();
                 self.refresh();
                 return;
@@ -1413,6 +1421,7 @@ impl App {
                     if id==self.generation {self.agent_event(e)}
                     else if let Some(k)=self.kin.iter().position(|k|k.generation==id) {self.visit(k,|a|a.agent_event(e))}
                 }
+                AppEvent::Another(task) => self.start_flick(task),
                 AppEvent::Marks(serial,spots) => if self.marks.moved(serial,spots) {self.show_marks()},
                 AppEvent::Snap(id) => { if id == self.voice_session && self.st.call && !self.st.muted { crate::extras::highlight(); } }
                 AppEvent::Enrolled(ok) => { self.training = false; self.st.hint = if ok { "Voice filter enabled." } else { "Could not learn your voice. Check the voice pack and microphone, then try again." }.into(); self.refresh(); }
@@ -1532,6 +1541,7 @@ impl App {
                     let _ = KillTimer(Some(self.host), T_CARD);
                     if self.marks.hovered.take().is_some() { self.show_marks(); }
                 }
+                T_REST => self.rest(),
                 T_SHRINK => {
                     let _ = KillTimer(Some(self.host), T_SHRINK);
                     self.draw_pill();
@@ -1547,6 +1557,10 @@ impl App {
         let active = self.st.working() || self.st.call;
         if self.st.busy && !self.was_busy {
             self.st.started = now();
+        }
+        if active { self.st.seen = false; }
+        if self.was_active && !active {
+            unsafe { SetTimer(Some(self.host), T_REST, (self.st.reading_time() * 1000.0) as u32, None); }
         }
         if active && !self.was_active {
             self.present_pill();
@@ -1599,7 +1613,13 @@ impl App {
         }
     }
 
+    /// Where the pill goes. Its place is as wide as the open pill, and a drop keeps to the end that is by the screen's edge.
     fn pill_origin(&self,w:i32,h:i32,wa:RECT)->(i32,i32){
+        let full=(pill::WIDTH*self.pill.scale()).ceil() as i32+(16.*self.pill.scale()) as i32*2;
+        if w<full {
+            let (x,y)=self.pill_origin(full,h,wa);
+            return (x+match self.lean(x,full,wa) {n if n<0=>0,0=>(full-w)/2,_=>full-w},y);
+        }
         let key=format!("pill.{},{},{},{}",wa.left,wa.top,wa.right,wa.bottom);
         let (dx,dy)=self.settings.composer_at.iter().find(|e|e.0==key).map(|e|(e.1,e.2)).unwrap_or_default();
         let m=(16.*self.pill.scale()) as i32;
@@ -1608,6 +1628,12 @@ impl App {
         let low=wa.left-m+before;
         (((wa.left+wa.right-w)/2+dx).clamp(low,(wa.right-w+m-after).max(low)),
          (wa.top+dy).clamp(wa.top-m,(wa.bottom-h+m).max(wa.top-m)))
+    }
+
+    /// -1 by the left edge of the screen, 1 by the right one, 0 between them.
+    fn lean(&self,x:i32,full:i32,wa:RECT)->i32{
+        let m=(16.*self.pill.scale()) as i32;
+        crate::notes::lean((x+m) as f32,(x+full-m) as f32,wa.left as f32,wa.right as f32,60.*self.pill.scale())
     }
 
     pub fn present_pill(&mut self) {
@@ -1705,6 +1731,34 @@ impl App {
         unsafe { GetForegroundWindow() == self.pill.hwnd }
     }
 
+    /// The pill is only a drop just now.
+    fn small(&self) -> bool {
+        self.left_alone() && self.st.at_rest()
+    }
+    /// It is only an answer to be read.
+    fn glancing(&self) -> bool {
+        self.left_alone() && self.st.glance()
+    }
+    fn left_alone(&self) -> bool {
+        self.settings.pill_drop && !self.pill_over && !self.writing() && self.drag.is_none() && self.pill_press.is_none() && !self.several() && self.ed.text.is_empty()
+    }
+    /// An answer was there long enough. Not while you are at it, and not before someone is back to read it.
+    fn rest(&mut self) {
+        unsafe { let _ = KillTimer(Some(self.host), T_REST); }
+        if self.st.underway() || self.st.words().is_empty() { return; }
+        let idle = unsafe {
+            let mut l = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+            let _ = GetLastInputInfo(&mut l);
+            windows::Win32::System::SystemInformation::GetTickCount().wrapping_sub(l.dwTime) as f64 / 1000.0
+        };
+        if !self.st.simply_done() && (self.pill_over || self.writing() || idle > self.st.reading_time()) {
+            unsafe { SetTimer(Some(self.host), T_REST, 2000, None); }
+            return;
+        }
+        self.st.seen = true;
+        self.refresh();
+    }
+
     fn draw_pill(&mut self) {
         if self.visiting { return; }
         let s = self.pill.scale();
@@ -1717,7 +1771,8 @@ impl App {
         let measure = Painter { dc: None, dw: &dw, s };
         let mut hits = vec![];
         let mut field = Field::default();
-        let (sw, sh) = pill::pill(&measure, &look, 0.0, 0.0, &mut hits, &mut field);
+        let (drop, glance) = (self.small(), self.glancing());
+        let (sw, sh) = if drop { pill::drop(&measure, &look, 0.0, 0.0, &mut hits, &mut field) } else if glance { pill::glance(&measure, &look, 0.0, 0.0, &mut hits) } else { pill::pill(&measure, &look, 0.0, 0.0, &mut hits, &mut field) };
         // Keep the caret in view when there are more lines than fit, before drawing them.
         let caret_top = field.caret.1 - field.y;
         if caret_top + field.line > field.h + 0.5 {
@@ -1730,8 +1785,11 @@ impl App {
         let (scroll, reply_scroll) = (look.scroll, look.reply_scroll);
         let radius = pill::RADIUS * s;
         let margin = (16.0 * s) as i32;
+        let full = (pill::WIDTH * s).ceil() as i32 + margin * 2;
+        let lean = self.lean(self.pill_origin(full, sh as i32, wa).0, full, wa);
         let Some(layer) = self.pill.layer.as_mut() else { return };
         let old = (layer.w, layer.h);
+        layer.lean = lean;
         let _ = layer.shape(&self.gfx, &self.theme, sw.ceil() as i32, sh.ceil() as i32, radius, margin, self.pill.shown);
         let (w, h) = (layer.w, layer.h);
         let mut hits = vec![];
@@ -1739,7 +1797,7 @@ impl App {
         let r = layer.draw(|dc| {
             let p = Painter { dc: Some(dc), dw: &dw, s };
             surface(&p, &theme, margin as f32, sw, sh, radius);
-            pill::pill(&p, &look, margin as f32, margin as f32, &mut hits, &mut field);
+            if drop { pill::drop(&p, &look, margin as f32, margin as f32, &mut hits, &mut field); } else if glance { pill::glance(&p, &look, margin as f32, margin as f32, &mut hits); } else { pill::pill(&p, &look, margin as f32, margin as f32, &mut hits, &mut field); }
         });
         if let Err(e) = r {
             log(&format!("draw pill: {e}"));
@@ -1755,7 +1813,8 @@ impl App {
             let rr = self.pill.rect();
             if (w, h) != old {
                 // Grow at once; shrink after the clip has animated in.
-                let (gw, gh) = (w.max(old.0), h.max(old.1));
+                // A change of width happens around the middle, so the window takes its new size at once.
+                let (gw, gh) = if w != old.0 { (w, h) } else { (w, h.max(old.1)) };
                 let cx = (rr.left + rr.right) / 2;
                 let (x, y) = if self.drag.is_some() { (cx - gw / 2, rr.top) } else { self.pill_origin(gw, gh, wa) };
                 self.pill.place(x, y, gw, gh, false);
@@ -2185,9 +2244,11 @@ impl App {
                     let _ = TrackMouseEvent(&mut tme);
                 }
                 if !is_prefs && !self.pill_over {
+                    let was = self.small() || self.glancing();
                     self.pill_over = true;
                     self.sync_escape();
                     self.point_at_row(true);
+                    if was { self.draw_pill(); return Some(LRESULT(0)); }
                 }
                 if let Some((ox, oy)) = self.pill_press {
                     // Only the parts that aren't controls get here, and only a real drag moves them.
@@ -2239,7 +2300,7 @@ impl App {
                     self.pill_over = false;
                     self.sync_escape();
                     self.point_at_row(false);
-                    if self.pill.hover.take().is_some() {
+                    if self.pill.hover.take().is_some() || self.small() || self.glancing() {
                         self.draw_pill();
                     }
                 }
@@ -2870,6 +2931,9 @@ impl App {
             (4, "Call options/Only answer to “Flick”".into(), st.only_named, true),
             (5, "Call options/Ignore videos on this PC".into(), st.video_mode, true),
             (6, "Call options/Say “unmute” to unmute".into(), st.voice_unmute, true),
+            (31, "Notes on the screen/Show notes".into(), self.settings.notes, true),
+            (33, "Small while there is nothing to read".into(), self.settings.pill_drop, true),
+            (32, "Notes on the screen/Always show what they say".into(), self.settings.note_words, self.settings.notes),
             (0, "-".into(), false, true),
             (25, "Reset position".into(), false, true),
             (26, "Settings…\tCtrl+,".into(), false, true),
@@ -2890,6 +2954,16 @@ impl App {
             28 => return self.add_flick(),
             29 => return self.close_flick(self.place),
             30 => { self.marks.clear(); self.show_marks(); }
+            33 => { self.settings.pill_drop = !self.settings.pill_drop; self.settings.save(); }
+            id @ (31 | 32) => {
+                if id == 31 { self.settings.notes = !self.settings.notes } else { self.settings.note_words = !self.settings.note_words }
+                crate::marks::ON.store(self.settings.notes, std::sync::atomic::Ordering::Relaxed);
+                crate::marks::WORDS.store(self.settings.note_words, std::sync::atomic::Ordering::Relaxed);
+                self.settings.save();
+                if !self.settings.notes { self.marks.clear(); }
+                self.marks.hovered = None;
+                self.show_marks();
+            }
             id => self.call_choice(id),
         }
         self.refresh();

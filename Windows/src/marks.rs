@@ -1,6 +1,7 @@
 //! Numbered notes drawn over the screen, and the thread that keeps each one on the thing it explains.
 //! The drawing is click-through. Only the numbers and the open note take clicks, and never the keyboard.
 
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,11 @@ use crate::util::{self, log};
 const DARK: Rgba = Rgba(0.1, 0.1, 0.105, 0.97);
 const INK: Rgba = Rgba(0.07, 0.07, 0.07, 1.0);
 const WHITE: Rgba = Rgba(1.0, 1.0, 1.0, 1.0);
+/// Notes may be drawn at all, and every one says what it is about all the time. Both are the person's choice.
+pub static ON: AtomicBool = AtomicBool::new(true);
+pub static WORDS: AtomicBool = AtomicBool::new(true);
+/// The most a label takes, in points, before its words are cut short.
+const LONGEST: f32 = 200.0;
 /// Room around a drawing for its outline, shadow and overshoot, in points.
 const ROOM: f32 = 12.0;
 const FOOT: f32 = 30.0;
@@ -131,6 +137,10 @@ pub struct Marks {
     pub renew: bool,
     outlines: Vec<Option<Pane>>,
     numbers: Vec<Option<Pane>>,
+    /// The lines from words to things further away.
+    leads: Vec<Option<Pane>>,
+    /// How wide the words of each note are, in points.
+    widths: Vec<(String, f32)>,
     card: Option<Pane>,
     card_id: Option<u32>,
     follower: Option<Sender<Ask>>,
@@ -138,6 +148,11 @@ pub struct Marks {
     tint: Option<Rgba>,
     /// Where the pill is, to keep an open note off it.
     pub pill: Area,
+    /// A set that arrives together is laid out as a whole. After that every label keeps its place.
+    began: Option<Instant>,
+    /// While the window they are in is covered they wait as one small tag, and which app that is.
+    parked: Option<(String, isize)>,
+    tag: Option<Pane>,
 }
 
 /// What a click on the notes asks for.
@@ -146,6 +161,8 @@ pub enum Press {
     Back,
     On,
     Clear,
+    /// Back to the window they are in.
+    Return(isize),
 }
 
 fn monitor(a: &Area) -> (Area, f32) {
@@ -181,6 +198,7 @@ impl Marks {
         if self.notes.len() >= MOST || area.w < 2.0 || area.h < 2.0 {
             return;
         }
+        if self.notes.is_empty() { self.began = Some(Instant::now()); }
         let id = self.notes.last().map_or(1, |n| n.id + 1);
         self.tint = Some(tint(hue));
         self.notes.push(Note { id, text: text.into(), area: area.grow(4.0), label: Area::default(), spot: Spot::At(area), window });
@@ -222,7 +240,7 @@ impl Marks {
         self.pinned = if self.pinned == Some(id) { None } else { Some(id) };
     }
     pub fn step(&mut self, by: i32) {
-        let seen: Vec<u32> = self.notes.iter().filter(|n| n.spot != Spot::Away).map(|n| n.id).collect();
+        let seen: Vec<u32> = self.notes.iter().filter(|n| !n.spot.out()).map(|n| n.id).collect();
         let all = if seen.is_empty() { self.ids() } else { seen };
         if all.is_empty() {
             return;
@@ -264,13 +282,17 @@ impl Marks {
                 self.notes.remove(at);
                 self.outlines.clear();
                 self.numbers.clear();
+                self.leads.clear();
                 if self.pinned == Some(id) { self.pinned = None; }
                 if self.hovered == Some(id) { self.hovered = None; }
                 continue;
             };
             let n = &mut self.notes[at];
             if let Spot::At(a) = spot {
-                n.area = a.grow(4.0);
+                let to = a.grow(4.0);
+                n.label.x += to.x - n.area.x;
+                n.label.y += to.y - n.area.y;
+                n.area = to;
             } else if self.hovered == Some(id) {
                 self.hovered = None;
             }
@@ -286,15 +308,23 @@ impl Marks {
     fn arrange(&mut self) {
         let Some(first) = self.notes.first() else { return };
         let (area, s) = monitor(&first.area);
-        let seen: Vec<usize> = (0..self.notes.len()).filter(|i| self.notes[*i].spot != Spot::Away).collect();
-        let at = notes::place(&seen.iter().map(|i| self.notes[*i].area).collect::<Vec<_>>(), &area, s);
+        let seen: Vec<usize> = (0..self.notes.len()).filter(|i| !self.notes[*i].spot.out()).collect();
+        let boxes: Vec<Area> = seen.iter().map(|i| self.notes[*i].area).collect();
+        let sizes: Vec<(f32, f32)> = seen.iter().map(|i| {
+            let title = notes::title(&self.notes[*i].text);
+            let words = self.widths.iter().find(|w| w.0 == title).map_or(0.0, |w| w.1);
+            (if words > 0.0 { BADGE + words + 15.0 } else { BADGE } * s, BADGE * s)
+        }).collect();
+        // Laid out once. Then a label only moves with its thing, or when there is no room for it any more.
+        let keep = if self.began.is_some_and(|t| t.elapsed() < Duration::from_millis(700)) { vec![] } else { notes::keep(&seen.iter().map(|i| self.notes[*i].label).collect::<Vec<_>>(), &sizes, &area) };
+        let at = if WORDS.load(Relaxed) && sizes.iter().any(|z| z.0 > BADGE * s) { notes::place_words(&boxes, &sizes, &area, s, &keep) } else { notes::place(&boxes, &area, s, &keep) };
         for (i, l) in seen.into_iter().zip(at) {
             self.notes[i].label = l;
         }
     }
 
     pub fn owns(&self, h: HWND) -> bool {
-        self.numbers.iter().chain(&self.outlines).flatten().any(|p| p.hwnd == h) || self.card.as_ref().is_some_and(|c| c.hwnd == h)
+        self.numbers.iter().chain(&self.outlines).chain(&self.leads).flatten().any(|p| p.hwnd == h) || self.tag.as_ref().is_some_and(|t| t.hwnd == h) || self.card.as_ref().is_some_and(|c| c.hwnd == h)
     }
     pub fn number_at(&self, h: HWND) -> Option<u32> {
         self.numbers.iter().position(|p| p.as_ref().is_some_and(|p| p.hwnd == h)).and_then(|i| self.notes.get(i)).map(|n| n.id)
@@ -303,6 +333,10 @@ impl Marks {
     pub fn at(&self, h: HWND, x: f32, y: f32) -> Option<Press> {
         if let Some(id) = self.number_at(h) {
             return Some(Press::Number(id));
+        }
+        if let (Some(t), Some((_, window))) = (self.tag.as_ref().filter(|t| t.hwnd == h), &self.parked) {
+            let s = self.notes.first().map_or(1.0, |n| monitor(&n.area).1);
+            return Some(if x > t.sheet.w as f32 - (ROOM + 32.0) * s { Press::Clear } else { Press::Return(*window) });
         }
         let c = self.card.as_ref().filter(|c| c.hwnd == h)?;
         self.pinned?;
@@ -321,7 +355,50 @@ impl Marks {
     }
     /// For the test: where each number is.
     pub fn hits(&self) -> Vec<serde_json::Value> {
+        if let (Some(t), Some(_)) = (&self.tag, &self.parked) {
+            let mut r = RECT::default();
+            unsafe { let _ = GetWindowRect(t.hwnd, &mut r); }
+            return vec![serde_json::json!({"act": "Tag", "x": r.left + (r.bottom - r.top), "y": (r.top + r.bottom) / 2})];
+        }
         self.notes.iter().filter(|n| matches!(n.spot, Spot::At(_))).map(|n| { let (x, y) = n.label.middle(); serde_json::json!({"act": format!("Note({})", n.id), "x": x as i32, "y": y as i32}) }).collect()
+    }
+
+    /// All of them are out of sight behind another window: one small tag says where they are, takes you back or clears them.
+    fn draw_tag(&mut self, gfx: &Gfx, theme: &Theme, tint: Rgba) {
+        let behind = self.notes.iter().find(|n| n.spot == Spot::Behind).filter(|_| self.notes.iter().all(|n| n.spot.out()));
+        let Some(n) = behind else {
+            self.parked = None;
+            self.tag = None;
+            return;
+        };
+        let (area, s) = monitor(&n.area);
+        if self.parked.as_ref().is_none_or(|p| p.1 != n.window) {
+            self.parked = Some((crate::desktop::describe(HWND(n.window as _)).app, n.window));
+        }
+        let app = self.parked.as_ref().map_or("", |p| &p.0);
+        let words = format!("{} {} in {}", self.notes.len(), if self.notes.len() == 1 { "note" } else { "notes" }, if app.is_empty() { "another window" } else { app });
+        let dw = gfx.dwrite.clone();
+        let wide = Painter { dc: None, dw: &dw, s: 1.0 }.layout(&words, text_font(), 12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, 4000.0, 1, false).map_or(120.0, |l| Painter::text_size(&l).0.ceil() + 2.0).min(230.0);
+        let (w, h, room) = ((29.0 + wide + 36.0) * s, 32.0 * s, ROOM * s);
+        let fresh = self.tag.is_none();
+        if fresh { self.tag = Pane::new(gfx, false); }
+        let Some(p) = &mut self.tag else { return };
+        let key = format!("{words} {s}");
+        if p.drawn != key {
+            let _ = p.sheet.draw((w + room * 2.0).ceil() as i32, (h + room * 2.0).ceil() as i32, |dc| {
+                let d = Painter { dc: Some(dc), dw: &dw, s };
+                d.fill_round(rect(room, room + 1.2 * s, w, h), h / 2.0, Rgba(0.0, 0.0, 0.0, 0.22));
+                d.fill_round(rect(room, room, w, h), h / 2.0, DARK);
+                d.stroke_round(rect(room, room, w, h), h / 2.0, WHITE.alpha(0.18), 0.75 * s);
+                d.fill_circle(room + 16.5 * s, room + h / 2.0, 4.5 * s, tint);
+                d.text(&words, text_font(), 12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(room + 29.0 * s, room, wide * s, h), WHITE, Align::Left);
+                d.glyph(crate::pill::G_CLOSE, 9.0, rect(room + w - 32.0 * s, room, 28.0 * s, h), WHITE.alpha(0.7));
+            });
+            p.drawn = key;
+        }
+        let at = Area::new(area.right() - w - 18.0 * s, area.bottom() - h - 18.0 * s, w, h).grow(room);
+        p.put(&at);
+        if fresh { let _ = p.sheet.pop(gfx, theme, 0.9, at.w, at.h); }
     }
 
     pub fn draw(&mut self, gfx: &Gfx, theme: &Theme) {
@@ -330,6 +407,16 @@ impl Marks {
         }
         let tint = self.tint.unwrap_or(tint(0));
         let dw = gfx.dwrite.clone();
+        // The words are measured here, where there is something to measure with, and then everything finds its place.
+        let ruler = Painter { dc: None, dw: &dw, s: 1.0 };
+        let said = WORDS.load(Relaxed);
+        self.widths = self.notes.iter().map(|n| notes::title(&n.text)).map(|t| {
+            let w = if t.is_empty() { 0.0 } else { ruler.layout(&t, text_font(), 12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, 4000.0, 1, false).map_or(0.0, |l| Painter::text_size(&l).0.ceil() + 2.0) };
+            (t, w.min(LONGEST))
+        }).collect();
+        self.arrange();
+        self.draw_tag(gfx, theme, tint);
+        self.leads.resize_with(self.notes.len(), || None);
         self.outlines.resize_with(self.notes.len(), || None);
         self.numbers.resize_with(self.notes.len(), || None);
         let open = self.open().filter(|id| self.notes.iter().any(|n| n.id == *id && matches!(n.spot, Spot::At(_))));
@@ -337,52 +424,71 @@ impl Marks {
             let s = monitor(&n.area).1;
             let room = ROOM * s;
             let chosen = open == Some(n.id);
-            let fade = match n.spot { Spot::At(_) => 1.0, Spot::Moving => 0.35, Spot::Away => 0.0 };
+            let fade = if n.spot.out() { 0.0 } else { 1.0 };  // shown or not shown, nothing in between
 
             // The outline: bright, with a dark edge on both sides, so it shows on any page.
             let fresh = self.outlines[i].is_none();
             if fresh { self.outlines[i] = Pane::new(gfx, true); }
             if let Some(p) = &mut self.outlines[i] {
                 let a = n.area.grow(room);
-                let key = format!("{:?} {chosen} {}", ((a.w * 2.0) as i32, (a.h * 2.0) as i32), open.is_some());
+                let key = format!("{:?} {chosen}", ((a.w * 2.0) as i32, (a.h * 2.0) as i32));
                 if p.drawn != key {
                     let r = rect(room, room, n.area.w, n.area.h);
                     let radius = (10.0 * s).min(n.area.h / 2.0).min(n.area.w / 2.0);
                     let line = if chosen { 3.0 } else { 2.0 } * s;
-                    let quiet = if open.is_some() && !chosen { 0.5 } else { 1.0 };
                     let _ = p.sheet.draw(a.w.ceil() as i32, a.h.ceil() as i32, |dc| {
                         let d = Painter { dc: Some(dc), dw: &dw, s };
                         if chosen { d.fill_round(r, radius, tint.alpha(0.16)); }
-                        d.stroke_round(r, radius, Rgba(0.0, 0.0, 0.0, 0.5 * quiet), line + 2.2 * s);
-                        d.stroke_round(r, radius, tint.alpha(quiet), line);
+                        d.stroke_round(r, radius, Rgba(0.0, 0.0, 0.0, 0.5), line + 2.2 * s);
+                        d.stroke_round(r, radius, tint, line);
                     });
                     p.drawn = key;
                 }
                 p.put(&a);
-                if fresh { let _ = p.sheet.pop(gfx, theme, 0.86, a.w / 2.0, a.h / 2.0); }
-                if p.faded != fade { let _ = p.sheet.fade(gfx, theme, fade); p.faded = fade; }
+                if fresh { let _ = p.sheet.pop(gfx, theme, 0.96, a.w / 2.0, a.h / 2.0); }
+                if p.faded != fade { let _ = p.sheet.set_opacity(fade); p.faded = fade; }
             }
 
             let fresh = self.numbers[i].is_none();
             if fresh { self.numbers[i] = Pane::new(gfx, false); }
             if let Some(p) = &mut self.numbers[i] {
                 let a = n.label.grow(4.0 * s);
-                let key = format!("{chosen} {s}");
+                let words = if said { self.widths[i].clone() } else { Default::default() };
+                let key = format!("{chosen} {s} {}", words.0);
                 if p.drawn != key {
                     let (m, d) = (4.0 * s, BADGE * s);
                     let _ = p.sheet.draw(a.w.ceil() as i32, a.h.ceil() as i32, |dc| {
                         let q = Painter { dc: Some(dc), dw: &dw, s };
+                        if words.1 > 0.0 {
+                            let r = rect(m, m, n.label.w, d);
+                            q.fill_round(rect(m, m + 1.2 * s, n.label.w, d), d / 2.0, Rgba(0.0, 0.0, 0.0, 0.22));
+                            q.fill_round(r, d / 2.0, DARK);
+                            q.stroke_round(r, d / 2.0, if chosen { tint } else { WHITE.alpha(0.18) }, if chosen { 1.5 } else { 0.75 } * s);
+                            q.text(&words.0, text_font(), 12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(m + d + 6.0 * s, m, words.1 * s, d), WHITE, Align::Left);
+                        }
                         let (c, e) = (m + d / 2.0, if chosen { d / 2.0 + 1.5 * s } else { d / 2.0 });
                         q.fill_circle(c, c + 1.2 * s, e + 1.0 * s, Rgba(0.0, 0.0, 0.0, 0.22));
                         q.fill_circle(c, c, e, if chosen { tint } else { INK });
                         q.fill_circle(c, c, e - if chosen { 2.0 } else { 1.5 } * s, if chosen { INK } else { tint });
                         q.text(&n.id.to_string(), text_font(), 13.0, DWRITE_FONT_WEIGHT_BOLD, rect(m, m, d, d), if chosen { tint } else { INK }, Align::Center);
                     });
-                    if !fresh { let _ = p.sheet.pop(gfx, theme, 0.86, a.w / 2.0, a.h / 2.0); }
                     p.drawn = key;
                 }
-                if matches!(n.spot, Spot::At(_)) { p.put(&a); } else { p.hide(); }
-                if fresh { let _ = p.sheet.pop(gfx, theme, 0.3, a.w / 2.0, a.h / 2.0); }
+                if !n.spot.out() { p.put(&a); } else { p.hide(); }
+                if fresh { let _ = p.sheet.pop(gfx, theme, 0.85, a.w / 2.0, a.h / 2.0); }
+            }
+
+            let line = if said && !n.spot.out() { notes::lead(&n.label, &n.area, s) } else { None };
+            let Some((from, to)) = line else { self.leads[i] = None; continue };
+            if self.leads[i].is_none() { self.leads[i] = Pane::new(gfx, true); }
+            if let Some(p) = &mut self.leads[i] {
+                let a = Area::new(from.0.min(to.0), from.1.min(to.1), (from.0 - to.0).abs(), (from.1 - to.1).abs()).grow(2.0 * s);
+                let key = format!("{:?} {}", (a.w as i32, a.h as i32), from.0 < to.0);
+                if p.drawn != key {
+                    let _ = p.sheet.draw(a.w.ceil() as i32, a.h.ceil() as i32, |dc| Painter { dc: Some(dc), dw: &dw, s }.line(from.0 - a.x, from.1 - a.y, to.0 - a.x, to.1 - a.y, tint, 1.5 * s));
+                    p.drawn = key;
+                }
+                p.put(&a);
             }
         }
 
@@ -442,7 +548,7 @@ impl Marks {
         p.put(&at.grow(room));
         if fresh || self.card_id != Some(n.id) {
             let (cx, cy) = n.label.middle();
-            let _ = p.sheet.pop(gfx, theme, if fresh { 0.5 } else { 0.94 }, (cx - at.x + room).clamp(0.0, w + room * 2.0), if cy < at.middle().1 { room } else { h + room });
+            let _ = p.sheet.pop(gfx, theme, if fresh { 0.88 } else { 0.97 }, (cx - at.x + room).clamp(0.0, w + room * 2.0), if cy < at.middle().1 { room } else { h + room });
             self.card_id = Some(n.id);
         }
     }
@@ -472,6 +578,17 @@ struct Hold {
     misses: u32,
     name: String,
     told: Option<Spot>,
+    /// Since when it could not be read, or something has been lying over it. A moment of either is no reason to go.
+    unread: Option<Instant>,
+    covered: Option<Instant>,
+    asked: Option<Instant>,
+    shown: bool,
+}
+
+impl Hold {
+    fn new(id: u32, area: Area, window: HWND, home: Area) -> Hold {
+        Hold { id, area, window, home, element: None, start: Area::default(), exact: false, drawn: false, last: area, misses: 0, name: String::new(), told: None, unread: None, covered: None, asked: None, shown: false }
+    }
 }
 
 struct Picture {
@@ -586,6 +703,12 @@ impl Eyes {
         false
     }
     unsafe fn spot(&self, h: &mut Hold, pictures: &std::collections::HashMap<isize, Picture>, busy: bool) -> Spot {
+        let spot = self.look(h, pictures, busy);
+        h.shown = !spot.out();
+        spot
+    }
+    unsafe fn look(&self, h: &mut Hold, pictures: &std::collections::HashMap<isize, Picture>, busy: bool) -> Spot {
+        if IsIconic(h.window).as_bool() { return Spot::Behind; }
         let home = window_area(h.window);
         let (dx, dy) = (home.x - h.home.x, home.y - h.home.y);
         let mut at = Area { x: h.area.x + dx, y: h.area.y + dy, ..h.area };
@@ -599,33 +722,47 @@ impl Eyes {
         } else if let Some(e) = h.element.clone() {
             match frame(&e) {
                 Some(f) => {
+                    h.unread = None;
                     at = Area::new(f.x + h.area.x - h.start.x, f.y + h.area.y - h.start.y, if h.exact { f.w + h.area.w - h.start.w } else { h.area.w }, if h.exact { f.h + h.area.h - h.start.h } else { h.area.h });
                 }
                 None => {
-                    if !busy { self.again(h); }
-                    return Spot::Away;
+                    // A page that is busy scrolling, or being drawn again, doesn't answer for a moment. The note waits where it is.
+                    let since = *h.unread.get_or_insert_with(Instant::now);
+                    if h.asked.is_none_or(|t| t.elapsed() > Duration::from_millis(200)) {
+                        h.asked = Some(Instant::now());
+                        self.again(h);
+                    }
+                    return if h.shown && since.elapsed().as_secs_f32() < notes::PATIENCE { Spot::At(h.last) } else { Spot::Away };
                 }
             }
             if e.CurrentIsOffscreen().is_ok_and(|o| o.as_bool()) { h.last = at; return Spot::Away; }
         }
         h.last = at;
         let (x, y) = at.middle();
-        if at.w < 2.0 || at.h < 2.0 || !home.has(x, y) || seen_at(x, y) != Some(h.window) { return Spot::Away; }
+        // Wider to leave than to come back, so a note at the edge doesn't blink.
+        if at.w < 2.0 || at.h < 2.0 || !home.grow(if h.shown { 8.0 } else { -1.0 }).has(x, y) { return Spot::Away; }
+        let (cx, cy) = (x.clamp(home.x + 1.0, home.right() - 2.0), y.clamp(home.y + 1.0, home.bottom() - 2.0));
+        if seen_at(cx, cy) != Some(h.window) {
+            let since = *h.covered.get_or_insert_with(Instant::now);
+            if !h.shown || since.elapsed().as_secs_f32() > notes::PASSING { return Spot::Behind; }
+        } else {
+            h.covered = None;
+        }
         if !busy && !h.drawn {
             if let Some(e) = &h.element {
                 // Another tab or a box over it, inside the same window.
                 h.misses = if self.shows(e, x, y) { 0 } else { h.misses + 1 };
                 if h.misses > 1 {
                     self.again(h);
-                    if h.misses > 1 { return Spot::Away; }
                 }
+                if h.misses > 2 || h.misses > 0 && !h.shown { return Spot::Away; }
             }
         }
         Spot::At(at)
     }
     /// The page was drawn again, or you came back to it: the same thing under a new name.
     unsafe fn again(&self, h: &mut Hold) {
-        let mut fresh = Hold { id: h.id, area: h.last, window: h.window, home: h.home, element: None, start: Area::default(), exact: false, drawn: false, last: h.last, misses: 0, name: String::new(), told: None };
+        let mut fresh = Hold::new(h.id, h.last, h.window, h.home);
         self.find(&mut fresh);
         if fresh.element.is_none() || fresh.exact != h.exact || fresh.drawn || fresh.name != h.name || (h.name.is_empty() && fresh.start.alike(&h.last) < 0.9) { return; }
         if !h.exact {
@@ -634,6 +771,7 @@ impl Eyes {
         }
         h.element = fresh.element;
         h.misses = 0;
+        h.unread = None;
     }
 }
 fn dpi(h: HWND) -> f32 {
@@ -665,7 +803,7 @@ fn follow(rx: Receiver<Ask>) {
             Ok(Ask::Hold(id, a, w)) => {
                 let (x, y) = a.middle();
                 let window = if w != 0 { HWND(w as _) } else { match seen_at(x, y) { Some(h) => h, None => continue } };
-                let mut h = Hold { id, area: a, window, home: window_area(window), element: None, start: Area::default(), exact: false, drawn: false, last: a, misses: 0, name: String::new(), told: None };
+                let mut h = Hold::new(id, a, window, window_area(window));
                 unsafe { eyes.find(&mut h); }
                 if h.drawn && !pictures.contains_key(&(window.0 as isize)) {
                     let k = dpi(window);
@@ -707,7 +845,8 @@ fn follow(rx: Receiver<Ask>) {
                 changed.push((h.id, None));
                 continue;
             }
-            let spot = unsafe { eyes.spot(h, &pictures, busy) };
+            let mut spot = unsafe { eyes.spot(h, &pictures, busy) };
+            if let (Spot::At(to), Some(Spot::At(from))) = (spot, h.told) { spot = Spot::At(notes::glide(&from, &to)); }
             if h.told != Some(spot) {
                 let first = h.told.is_none();
                 h.told = Some(spot);

@@ -70,6 +70,12 @@ pub fn programs_menu() -> PathBuf {
 pub fn desktop() -> PathBuf {
     known(&FOLDERID_Desktop)
 }
+pub fn documents() -> PathBuf {
+    known(&FOLDERID_Documents)
+}
+pub fn downloads() -> PathBuf {
+    known(&FOLDERID_Downloads)
+}
 pub fn exe_path() -> PathBuf {
     std::env::current_exe().unwrap_or_else(|_| PathBuf::from("Flick.exe"))
 }

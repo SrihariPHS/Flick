@@ -33,7 +33,7 @@ pub fn new_lines<'a>(before: &str, after: &'a str) -> Vec<&'a str> {
 }
 
 /// Element ids change between reads, so lines are compared without them.
-fn strip_id(line: &str) -> &str {
+pub fn strip_id(line: &str) -> &str {
     let t = line.trim_start_matches(['+', '-', ' ']);
     if t.starts_with('e') {
         if let Some(sp) = t.find(' ') {
@@ -79,6 +79,46 @@ pub fn quote_proves(quote: &str, before: &str, observations: &[String]) -> bool 
         }
     }
     false
+}
+
+/// The model says that this call completes the request. Taken at its word only for calls whose reply shows whether they worked.
+pub fn proves_itself(native: &str, args: &Value) -> bool {
+    match native {
+        "mark" => true,
+        "files" => !crate::filing::LOOKS.contains(&args["do"].as_str().unwrap_or("")),
+        // An app or a file. A page can still say that it isn't there.
+        "open" => !args["path"].as_str().unwrap_or("").contains("://"),
+        "quit_app" => true,
+        // Something else may change just then, so a shortcut or a bare place proves nothing. A named control does.
+        "act" => args["steps"].as_array().and_then(|s| s.iter().rev().find(|s| s.get("focus").is_none() && s.get("wait").is_none()))
+            .is_some_and(|s| s.get("key").is_none() && !s["click"].is_array() && s.get("drag").is_none()),
+        _ => false,
+    }
+}
+/// A failure, "no visible change" or a new dialog is for the model to judge.
+pub fn plainly_worked(native: &str, reply: &str) -> bool {
+    static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let bad = R.get_or_init(|| regex::Regex::new(r"(?i)dialog|alert|warning|error|can.?t\b|cannot|could ?n.?t|failed|unable|denied|\bnot\b|new window opened").unwrap());
+    if native != "act" { return true; }
+    let mut lines = reply.lines();
+    let did = lines.next().unwrap_or("");
+    let news: Vec<&str> = lines.filter(|l| l.starts_with(['+', '-', '~']) || l.starts_with("# change")).collect();
+    did.starts_with("did: ") && !did.contains(" failed") && !did.contains("Stopped") && !reply.contains("steps ran, because") && !news.is_empty()
+        && !news.iter().any(|l| !l.starts_with('-') && bad.is_match(l))
+}
+
+#[test]
+fn a_last_step_is_believed_only_when_its_reply_shows_it() {
+    use serde_json::json;
+    let click = json!({"steps": [{"set": "Name", "value": "x"}, {"click": "Save"}, {"wait": 200}]});
+    assert!(proves_itself("act", &click) && proves_itself("files", &json!({"do": "move"})) && proves_itself("open", &json!({"app": "Notepad"})));
+    for (n, a) in [("act", json!({"steps": [{"key": "ctrl+s"}]})), ("act", json!({"steps": [{"click": [1, 2]}]})), ("act", json!({})), ("files", json!({"do": "read"})), ("state", json!({})), ("open", json!({"app": "Edge", "path": "https://x.com"}))] {
+        assert!(!proves_itself(n, &a), "{n} {a}");
+    }
+    assert!(plainly_worked("act", "did: pressed Button \"Save\"\n- e4 Text \"Unsaved\"\n+ e5 Text \"Saved\""));
+    for bad in ["did: pressed Button \"Save\"\nNo visible change", "did: step 1 failed: Button \"Save\" is disabled.\n+ e1 x", "did: pressed Button \"Save\"\n# change: a new window opened: \"Save as\"", "did: pressed Button \"Go\"\n+ e5 Text \"Could not connect\""] {
+        assert!(!plainly_worked("act", bad), "{bad}");
+    }
 }
 
 /// A failed step that did nothing at all, so what is on screen is still known. The Mac's `foreground.UNRESOLVED`.

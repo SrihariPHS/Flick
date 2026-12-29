@@ -8,12 +8,14 @@ mod call;
 mod editor;
 mod fake;
 mod files;
+mod filing;
 #[cfg(test)]
 mod live;
 mod notes;
 mod unpack;
 mod turn;
 mod outcome;
+mod watching;
 mod prompts;
 mod safety;
 mod settings;

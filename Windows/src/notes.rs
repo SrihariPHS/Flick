@@ -48,6 +48,38 @@ pub enum Spot {
     At(Area),
     Moving,
     Away,
+    /// Its whole window is out of sight, under another app or minimised.
+    Behind,
+}
+impl Spot {
+    pub fn out(&self) -> bool {
+        matches!(self, Spot::Away | Spot::Behind)
+    }
+}
+
+/// Which end of the pill's place a drop keeps: -1 left, 1 right, 0 the middle. By a screen edge it stays in that corner.
+pub fn lean(left: f32, right: f32, from: f32, to: f32, near: f32) -> i32 {
+    if left - from < near { -1 } else if to - right < near { 1 } else { 0 }
+}
+
+/// One step of a note towards where its thing is now. Some apps say that only a few times a second, and it glides over the gaps.
+pub fn glide(from: &Area, to: &Area) -> Area {
+    let step = |a: f32, b: f32| if (b - a).abs() < 1.5 { b } else { a + (b - a) * 0.55 };
+    Area { x: step(from.x, to.x), y: step(from.y, to.y), ..*to }
+}
+
+/// How long a note stays through a page that doesn't answer, and under something that is only passing, in seconds.
+pub const PATIENCE: f32 = 1.2;
+pub const PASSING: f32 = 0.2;
+
+/// The labels that can stay where they are beside their things: on the screen, still the right size and off each other.
+pub fn keep(labels: &[Area], sizes: &[(f32, f32)], area: &Area) -> Vec<Option<Area>> {
+    let mut fixed: Vec<Area> = vec![];
+    labels.iter().zip(sizes).map(|(l, z)| {
+        let on = l.x >= area.x - 8.0 && l.y >= area.y - 8.0 && l.right() <= area.right() + 8.0 && l.bottom() <= area.bottom() + 8.0;
+        let ok = l.w > 0.0 && (l.w - z.0).abs() < 0.5 && (l.h - z.1).abs() < 0.5 && on && !fixed.iter().any(|f| f.shared(l) > 0.0);
+        ok.then(|| { fixed.push(*l); *l })
+    }).collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -89,19 +121,65 @@ fn best(spots: &[(f32, f32)], w: f32, h: f32, area: &Area, cost: impl Fn(&Area) 
 }
 
 /// Each number sits on a corner of its box, clear of the other boxes and numbers. A small thing isn't covered at all.
-pub fn place(boxes: &[Area], area: &Area, s: f32) -> Vec<Area> {
+pub fn place(boxes: &[Area], area: &Area, s: f32, keep: &[Option<Area>]) -> Vec<Area> {
     let mut out: Vec<Area> = vec![];
+    let fixed: Vec<Area> = keep.iter().flatten().copied().collect();
     let d = BADGE * s;
     for (i, b) in boxes.iter().enumerate() {
+        if let Some(Some(k)) = keep.get(i) { out.push(*k); continue; }
         let over = if b.w > 64.0 * s && b.h > 40.0 * s { 9.0 } else { 3.0 } * s;
         let spots = [(b.x + over - d, b.y + over - d), (b.right() - over, b.y + over - d), (b.x + over - d, b.bottom() - over), (b.right() - over, b.bottom() - over),
             (b.x - d - 4.0 * s, b.y + (b.h - d) / 2.0), (b.right() + 4.0 * s, b.y + (b.h - d) / 2.0), (b.x, b.y - d - 4.0 * s), (b.x, b.bottom() + 4.0 * s), (b.x + 7.0 * s, b.y + 7.0 * s)];
         let next = best(&spots, d, d, area, |r| {
-            out.iter().map(|o| r.grow(3.0 * s).shared(o) * 8.0).sum::<f32>() + boxes.iter().enumerate().map(|(n, o)| r.shared(o) * if n == i { 0.15 } else { 2.0 }).sum::<f32>()
+            out.iter().chain(&fixed).map(|o| r.grow(3.0 * s).shared(o) * 8.0).sum::<f32>() + boxes.iter().enumerate().map(|(n, o)| r.shared(o) * if n == i { 0.15 } else { 2.0 }).sum::<f32>()
         });
         out.push(next);
     }
     out
+}
+
+/// What a note says on the screen all the time: its name, or the start of its explanation.
+pub fn title(text: &str) -> String {
+    let (name, more) = parts(text);
+    if name.is_empty() { more } else { name }
+}
+
+/// Where labels with words go, each `sizes[i]` wide and high: above or below the thing, further out while others are in the way.
+pub fn place_words(boxes: &[Area], sizes: &[(f32, f32)], area: &Area, s: f32, keep: &[Option<Area>]) -> Vec<Area> {
+    let mut out: Vec<Area> = vec![];
+    let fixed: Vec<Area> = keep.iter().flatten().copied().collect();
+    for (i, b) in boxes.iter().enumerate() {
+        if let Some(Some(k)) = keep.get(i) { out.push(*k); continue; }
+        let (w, h) = sizes[i];
+        let big = b.w > w + 24.0 * s && b.h > h * 3.0;
+        let mut spots = vec![];
+        for k in 0..7 {
+            let out = 6.0 * s + k as f32 * (h + 5.0 * s);
+            for y in [b.y - out - h, b.bottom() + out] {
+                spots.extend([(b.x, y), (b.right() - w, y), (b.x + (b.w - w) / 2.0, y)]);
+            }
+            if k == 0 {
+                spots.extend([(b.right() + 6.0 * s, b.y + (b.h - h) / 2.0), (b.x - 6.0 * s - w, b.y + (b.h - h) / 2.0)]);
+            }
+        }
+        if big { spots.insert(2, (b.x + 7.0 * s, b.y + 7.0 * s)); }
+        let next = best(&spots, w, h, area, |r| {
+            out.iter().chain(&fixed).map(|o| r.grow(3.0 * s).shared(o) * 9.0).sum::<f32>()
+                + boxes.iter().enumerate().map(|(n, o)| r.shared(o) * if n == i { if big { 0.0 } else { 4.0 } } else if o.w * o.h > 60_000.0 * s * s { 0.2 } else { 3.0 }).sum::<f32>()
+        });
+        out.push(next);
+    }
+    out
+}
+
+/// The line from the words to the thing, when they had to go further away.
+pub fn lead(label: &Area, b: &Area, s: f32) -> Option<((f32, f32), (f32, f32))> {
+    let above = label.bottom() < b.y;
+    let gap = if above { b.y - label.bottom() } else { label.y - b.bottom() };
+    if gap <= 12.0 * s { return None; }
+    let x = b.middle().0.max(label.x + 13.0 * s).min(label.right() - 13.0 * s);
+    let to = x.max(b.x + 3.0 * s).min(b.right() - 3.0 * s);
+    Some(if above { ((x, label.bottom()), (to, b.y)) } else { ((x, label.y), (to, b.bottom())) })
 }
 
 /// Where the open note goes: beside its number, clear of the pill and of the thing it explains, then of the other numbers.
@@ -111,7 +189,7 @@ pub fn card(notes: &[Note], id: u32, w: f32, h: f32, area: &Area, s: f32, pill: 
     let spots = [(l.x, l.bottom() + gap), (l.x, l.y - gap - h), (l.right() + gap, l.y), (l.x - gap - w, l.y), (l.right() - w, l.bottom() + gap), (l.right() - w, l.y - gap - h),
         (b.right() + gap, l.y), (b.x - gap - w, l.y), (b.x, b.bottom() + gap), (b.x, b.y - gap - h), (l.right() + gap, l.bottom() + gap)];
     best(&spots, w, h, area, |r| {
-        r.shared(&b) * 2.0 + r.shared(pill) * 3.0 + if r.shared(&l) > 0.0 { 1e7 } else { 0.0 } + notes.iter().filter(|o| o.id != id && o.spot != Spot::Away).map(|o| r.shared(&o.label) * 14.0 + r.shared(&o.area)).sum::<f32>()
+        r.shared(&b) * 20.0 + r.shared(pill) * 40.0 + if r.shared(&l) > 0.0 { 1e7 } else { 0.0 } + notes.iter().filter(|o| o.id != id && !o.spot.out()).map(|o| r.shared(&o.label) * 14.0 + r.shared(&o.area)).sum::<f32>()
     })
 }
 
@@ -512,7 +590,7 @@ mod tests {
     fn numbers_stay_on_screen_and_apart() {
         let area = Area::new(0.0, 0.0, 900.0, 560.0);
         for s in [1.0f32, 1.5] {
-            let at = place(&made(), &area, s);
+            let at = place(&made(), &area, s, &[]);
             assert!(at.iter().all(|r| inside(&area, r)));
             for i in 0..at.len() {
                 for j in 0..i {
@@ -520,13 +598,37 @@ mod tests {
                 }
             }
         }
-        assert!(inside(&area, &place(&[area], &area, 1.0)[0]), "even a note about the whole screen fits");
+        assert!(inside(&area, &place(&[area], &area, 1.0, &[])[0]), "even a note about the whole screen fits");
+    }
+
+    #[test]
+    fn words_never_cover_each_other_even_in_a_tight_row() {
+        let area = Area::new(0.0, 0.0, 900.0, 560.0);
+        let row: Vec<Area> = (0..10).map(|i| Area::new(250.0 + i as f32 * 62.0, 200.0, 44.0, 44.0)).collect();
+        let wide = [80.0, 100.0, 125.0, 130.0, 140.0, 130.0, 100.0, 120.0, 130.0, 160.0];
+        for (boxes, sizes) in [(row, wide.iter().map(|w| (*w, 26.0)).collect::<Vec<_>>()), (made(), vec![(160.0, 26.0); made().len()])] {
+            let at = place_words(&boxes, &sizes, &area, 1.0, &[]);
+            for i in 0..at.len() {
+                assert!(inside(&area, &at[i]), "{i}");
+                for j in 0..i { assert_eq!(at[i].shared(&at[j]), 0.0, "{i} and {j}"); }
+                if let Some((from, to)) = lead(&at[i], &boxes[i], 1.0) {
+                    assert!(from.0 >= at[i].x && from.0 <= at[i].right() && to.0 >= boxes[i].x && to.0 <= boxes[i].right(), "{i}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_label_says_the_name_or_the_explanation() {
+        assert_eq!(title("Exposure: how bright it is."), "Exposure");
+        assert_eq!(title("Send"), "Send");
+        assert!(title(&"a long note without any stop in it ".repeat(3)).starts_with("a long note"));
     }
 
     #[test]
     fn an_open_note_leaves_its_number_in_reach() {
         let area = Area::new(0.0, 0.0, 900.0, 560.0);
-        let at = place(&made(), &area, 1.0);
+        let at = place(&made(), &area, 1.0, &[]);
         let notes: Vec<Note> = made().iter().zip(&at).enumerate().map(|(i, (a, l))| Note { id: i as u32 + 1, text: "x".into(), area: *a, label: *l, spot: Spot::At(*a), window: 0 }).collect();
         for n in &notes {
             let c = card(&notes, n.id, 280.0, 120.0, &area, 1.0, &Area::default());
@@ -602,4 +704,40 @@ mod tests {
         }
         assert_eq!(follow(&old, &scene(0.0, 0.0, 1.0, 99), size, &spots, Shift::default()), None, "a different page is not mistaken for it");
     }
+}
+
+#[test]
+fn a_label_stays_beside_its_thing_until_it_cannot() {
+    let screen = Area::new(0.0, 0.0, 1000.0, 700.0);
+    let size = (100.0, 26.0);
+    let at = |x: f32, y: f32| Area::new(x, y, 100.0, 26.0);
+    // On the screen and clear of each other, they stay. Off it, on another one, or with other words, they find a new place.
+    assert_eq!(keep(&[at(50.0, 50.0), at(50.0, 90.0)], &[size; 2], &screen), vec![Some(at(50.0, 50.0)), Some(at(50.0, 90.0))]);
+    assert_eq!(keep(&[at(50.0, 50.0), at(60.0, 60.0), at(50.0, -40.0)], &[size; 3], &screen), vec![Some(at(50.0, 50.0)), None, None]);
+    assert_eq!(keep(&[at(50.0, 50.0)], &[(140.0, 26.0)], &screen), vec![None]);
+    let boxes = [Area::new(50.0, 90.0, 200.0, 30.0), Area::new(50.0, 140.0, 200.0, 30.0)];
+    let kept = Some(at(300.0, 10.0));
+    let placed = place_words(&boxes, &[size; 2], &screen, 1.0, &[kept, None]);
+    assert_eq!(Some(placed[0]), kept);
+    assert_eq!(placed[1].shared(&placed[0]), 0.0);
+}
+
+#[test]
+fn a_note_glides_to_its_thing_and_arrives() {
+    let (mut a, to) = (Area::new(0.0, 0.0, 50.0, 20.0), Area::new(0.0, -120.0, 50.0, 20.0));
+    let mut before = a.y;
+    let mut steps = 0;
+    while a != to {
+        a = glide(&a, &to);
+        assert!(a.y < before && a.y >= to.y, "never past it and never back");
+        before = a.y;
+        steps += 1;
+    }
+    assert!(steps < 9, "{steps}");
+}
+
+#[test]
+fn a_drop_keeps_to_the_corner_it_is_in() {
+    let lean = |left: f32| lean(left, left + 408.0, 0.0, 1920.0, 60.0);
+    assert_eq!([lean(8.0), lean(300.0), lean(756.0), lean(1500.0)], [-1, 0, 0, 1]);
 }
