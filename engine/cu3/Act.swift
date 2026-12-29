@@ -29,6 +29,7 @@ final class Act {
     private var turn: Turn?           // this app's input, while we have it
     private var focusedBefore: AXUIElement?  // to notice that our own steps moved the app to another window
     private let start: [String: String]      // what was on screen before the first step: id and line
+    private var stepped = CFTimeInterval(0)  // when the last step that is not a wait began
     private var acted = false                // a step that can change the screen has run
     private var wereAway = false             // the app does not list its windows, because they are on another desktop
     private var known: Set<ElementKey>?      // the app's windows so far, to notice the ones our steps open
@@ -505,6 +506,7 @@ final class Act {
         // {click:"File > Export…"} is a menu command, unless something on screen is called that.
         if case .click(.name(let name), false, 1, _, let mods) = step, mods.isEmpty, name.contains(">"), mem.targets[name] == nil,
            hasMenu(pid, String(name.split(separator: ">").first ?? "")), case .none = Act.match(name, in: current().entries) { return try run(.menu(name)) }
+        if !step.isWait { stepped = CACurrentMediaTime() }
         if step.isWait { leave() } else { try enter(key: step.needsKeyWindow) }
         var onText = false  // aimed at a text, which opens nothing
         defer { syncEvents(); if step.changesUI { stale = true }; if !step.isWait { acted = true }; if !onText && !step.staysInWindow { mayOpen = true } }
@@ -620,7 +622,14 @@ final class Act {
             if !perform(e, "AXScrollToVisible") { throw CUError("this element cannot scroll into view by itself: use scroll") }
         case .waitFor(let text, let gone, let timeout): try waitFor(text, gone: gone, timeout: timeout, new: acted)
         case .expect(let ref, let value, let gone, let timeout): try expect(ref, value, gone: gone, timeout: timeout)
-        case .wait(let s): pause(min(s, max(0, deadline - CACurrentMediaTime())))
+        case .wait(let s):
+            // A few seconds after a click mean "until it has reacted": over once it has, and has come to rest.
+            let began = CACurrentMediaTime(), stop = min(began + s, deadline)
+            while CACurrentMediaTime() < stop, !session.isCancelled {
+                Thread.sleep(forTimeInterval: min(0.05, max(0.001, stop - CACurrentMediaTime())))
+                let now = CACurrentMediaTime()
+                if acted, s <= 5, now - began > 0.4, lastChange(pid) > stepped, now - lastChange(pid) > 0.5 { break }
+            }
         case .window(let title):
             let w = try window(titled: title, pid)
             focus.release()

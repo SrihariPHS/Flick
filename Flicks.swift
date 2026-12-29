@@ -159,11 +159,12 @@ extension Controller {
         let asker=a
         addFlick()
         guard a !== asker else{return}
-        a.draft=task;a.backgroundNext=true;a.submit()
+        a.helper=true;a.draft=task;a.backgroundNext=true;a.submit()
         turn(to:asker)
     }
     func turn(to f:Agent){
         guard f !== a else{return}
+        f.helper=false
         let old=a,typing=pill.isKeyWindow
         f.match(old)
         old.park()

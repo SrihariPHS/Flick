@@ -43,6 +43,8 @@ class Agent:ObservableObject {
     @Published var hue=0
     @Published var parked=false
     var hushed=false,extra=false,wasBusy=false,wasActive=false
+    /// Started by another Flick for one task, and not opened since.
+    var helper=false
     var idleRelease:DispatchWorkItem?
     @Published var draft=""; @Published var answer=""; @Published var question=""; @Published var status=""; @Published var focus=""
     @Published var busy=false; @Published var listening=false; @Published var ready=false
