@@ -250,8 +250,11 @@ def run():
     except RuntimeError:theirs=[] # an older Codex can't say
     alone=dict(mcp_servers={name:dict(enabled=False) for name in theirs},notify=[])
     kit.load()
-    import escalate,journal;journal.forget_private() # of an app that is gone
-    escalate.case()
+    # Keep the outcomes.escalate function above distinct from the escalation
+    # record module. A local ``import escalate`` shadows the function for the
+    # whole bridge turn and crashes recovery before it can retry a failed task.
+    import escalate as escalation_record, journal;journal.forget_private() # of an app that is gone
+    escalation_record.case()
     kit_spec=dict(type='function',name='flick_use',description="Use one of Flick's own abilities. Prefer it to driving an app for anything it covers.\n"+kit.menu(),deferLoading=False,
                   inputSchema=dict(type='object',properties=dict(tool=dict(type='string'),arguments=dict(type='object')),required=['tool']))
     # Claude's careful lane reaches them through the same proxy as the Mac controls.
