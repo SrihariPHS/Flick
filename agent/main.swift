@@ -5,6 +5,7 @@
 //
 // The middle step is what keeps the ask-first rule: every act is told to stop before a button that sends,
 // deletes or pays, and only the user's yes in the app lets that one press by. It also serves `files`.
+import AppKit
 import Foundation
 
 // MARK: - Small helpers
@@ -242,7 +243,8 @@ Acting
 - You work behind the user's windows, so they can keep working. When they ask you to open, show, play or go to something, end with a {focus:true} step so they see it. Otherwise leave their screen alone.
 - If they name an app or a site, do it there, even when you already know the answer.
 - Open apps, files and web addresses with open. Plain file work goes through files.
-- Public facts (prices, flights, weather, news, hours): WebSearch, not a browser, unless they ask to see a site, you need a map, or it needs their account. Give real numbers: a price, a time, a name.
+- You have no web search: look things up the way a person does, in the browser named below, behind their windows. Go straight to the page with open and a full address, such as https://www.google.com/search?q=weather+sydney+tomorrow or https://www.google.com/maps/dir/A/B, instead of clicking through a home page. The results page often has the answer already; open one page more only if it does not. Give real numbers: a price, a time, a name.
+- Lasting facts you are sure of (15% of 240, when the Opera House opened): just answer. Anything that changes (prices, weather, hours, news, timetables): look it up.
 - Work that goes in rounds (a game, a queue, a form with pages): keep going by yourself. Make your move, wait_for the other side, read, move again, until it is over or they stop you. Never stop after one move to report.
 - When they ask for another Flick to do or check something alongside, start it with new_flick and give it the whole task.
 
@@ -252,7 +254,7 @@ Planning with them
 
 What to say
 - A command that worked (open, close, move, set, play): reply exactly "Done." and nothing else.
-- A question: just the answer, one to three short sentences of plain text, no markdown.
+- A question: just the answer, one to three short sentences of plain text, no markdown, no links and no list of sources unless they ask.
 - Speak up when something failed, is missing or is unsafe, in one sentence. Never claim what you did not see.
 
 Limits
@@ -269,6 +271,7 @@ func facts() -> String {
        let free = disk.volumeAvailableCapacityForImportantUsage, let total = disk.volumeTotalCapacity {
         said.append("Disk: \(free / 1_000_000_000) GB available of \(total / 1_000_000_000) GB")
     }
+    if let web = URL(string: "https://example.com"), let browser = NSWorkspace.shared.urlForApplication(toOpen: web) { said.append("Browser: " + browser.deletingPathExtension().lastPathComponent) }
     let p = Process(), pipe = Pipe()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/pmset"); p.arguments = ["-g", "batt"]; p.standardOutput = pipe
     if (try? p.run()) != nil {
@@ -281,7 +284,7 @@ func facts() -> String {
 }
 
 func label(_ tool: String, _ input: [String: Any]) -> String {
-    if tool == "WebSearch" { return "Searching the web" }
+    if tool.hasSuffix("open"), let to = (input["url"] ?? input["file"]) as? String, to.hasPrefix("http") { return "Looking it up" }
     if tool.hasSuffix("files") { return "Working with files" }
     if tool.hasSuffix("act") {
         let step = (input["steps"] as? [[String: Any]])?.first ?? [:]
@@ -318,7 +321,7 @@ final class Agent {
                        "--model", environment["FLICK_CLAUDE"] ?? "sonnet", "--effort", environment["FLICK_EFFORT"] ?? "low",
                        "--settings", #"{"fastMode":false}"#, "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence",
                        "--strict-mcp-config", "--mcp-config", String(decoding: json(servers), as: UTF8.self),
-                       "--tools", "WebSearch", "--allowedTools", "mcp__cu,WebSearch", "--system-prompt", prompt]
+                       "--tools", "", "--allowedTools", "mcp__cu", "--system-prompt", prompt]
         var env = environment
         env["ENABLE_TOOL_SEARCH"] = "false"; env["MCP_TOOL_TIMEOUT"] = "600000"
         p.environment = env
