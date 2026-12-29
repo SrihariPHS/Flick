@@ -144,6 +144,7 @@ pub struct Layer {
     pub margin: i32,
     pub radius: f32,
     pub shape_h: f32,
+    shape_w: f32,
     solid: Option<bool>,
     beats: Vec<SpriteVisual>,
     beating: Option<(i32, i32, [u8; 3], bool)>,
@@ -183,7 +184,7 @@ impl Layer {
             children.InsertAtTop(&shadow)?;
             children.InsertAtTop(&backdrop)?;
             children.InsertAtTop(&content)?;
-            Ok(Layer { _target: target, root, shadow, drop, motion: Motion::PILL, mask, backdrop, geometry, content, surface, w: 0, h: 0, margin: 0, radius: 0.0, shape_h: 0.0, solid: None, beats: vec![], beating: None })
+            Ok(Layer { _target: target, root, shadow, drop, motion: Motion::PILL, mask, backdrop, geometry, content, surface, w: 0, h: 0, margin: 0, radius: 0.0, shape_h: 0.0, shape_w: 0.0, solid: None, beats: vec![], beating: None })
         }
     }
 
@@ -191,7 +192,8 @@ impl Layer {
     pub fn shape(&mut self, gfx: &Gfx, theme: &Theme, sw: i32, sh: i32, radius: f32, margin: i32, animate: bool) -> windows::core::Result<()> {
         let (w, h) = (sw + margin * 2, sh + margin * 2);
         let resized = w != self.w || h != self.h;
-        let moved_shape = (sh as f32 - self.shape_h).abs() > 0.5 || (radius - self.radius).abs() > 0.1;
+        let moved_shape = (sh as f32 - self.shape_h).abs() > 0.5 || (radius - self.radius).abs() > 0.1 || (sw as f32 - self.shape_w).abs() > 0.5;
+        let wider = sw as f32 - self.shape_w;
         let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
         unsafe {
             if resized {
@@ -219,6 +221,23 @@ impl Layer {
         if animate && !theme.reduced_motion && self.shape_h > 0.0 && moved_shape {
             let a = gfx.vec2(380.0, 0.04, body)?;
             self.geometry.StartAnimation(&HSTRING::from("Size"), &a)?;
+            // It grows out of its middle. A drop is there at once and settles.
+            self.geometry.StopAnimation(&HSTRING::from("Offset"))?;
+            if wider > 0.5 {
+                let o = gfx.vec2(380.0, 0.04, Vector2 { X: 0.0, Y: 0.0 })?;
+                o.InsertKeyFrame(0.0, Vector2 { X: wider / 2.0, Y: 0.0 })?;
+                self.geometry.StartAnimation(&HSTRING::from("Offset"), &o)?;
+            } else {
+                self.geometry.SetOffset(Vector2 { X: 0.0, Y: 0.0 })?;
+            }
+            if wider < -0.5 {
+                self.geometry.StopAnimation(&HSTRING::from("Size"))?;
+                self.geometry.SetSize(body)?;
+                self.root.SetCenterPoint(Vector3 { X: w as f32 / 2.0, Y: h as f32 / 2.0, Z: 0.0 })?;
+                let k = gfx.vec3(260.0, 0.08, Vector3 { X: 1.0, Y: 1.0, Z: 1.0 })?;
+                k.InsertKeyFrame(0.0, Vector3 { X: 1.4, Y: 1.12, Z: 1.0 })?;
+                self.root.StartAnimation(&HSTRING::from("Scale"), &k)?;
+            }
         } else {
             self.geometry.SetSize(body)?;
         }
@@ -239,6 +258,7 @@ impl Layer {
         self.margin = margin;
         self.radius = radius;
         self.shape_h = sh as f32;
+        self.shape_w = sw as f32;
         Ok(())
     }
 

@@ -35,6 +35,8 @@ pub struct Settings {
     pub video_mode: bool,
     /// Numbered notes may be drawn on the screen, and always show their words.
     pub notes: bool,
+    /// The pill is a small drop until there is something to read or you go to it.
+    pub pill_drop: bool,
     pub note_words: bool,
     pub voice_unmute: bool,
     /// The pill was on screen when Flick last ran. Only the person hides it.
@@ -63,6 +65,7 @@ impl Default for Settings {
             only_named: false,
             video_mode: false,
             notes: true,
+            pill_drop: true,
             note_words: true,
             voice_unmute: true,
             pill_open: true,

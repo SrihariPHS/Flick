@@ -132,6 +132,17 @@ fn status(p: &Painter, st: &State, th: &Theme, ix: f32, cy: f32, quiet: Rgba, op
     None
 }
 
+/// The pill while nobody needs it: one mark in a circle.
+pub fn drop(p: &Painter, l: &Look, x: f32, y: f32, hits: &mut Vec<Hit>, field: &mut Field) -> (f32, f32) {
+    let d = ROW * p.s;
+    let (cx, cy) = (x + d / 2.0, y + d / 2.0);
+    if p.dc.is_some() {
+        if l.st.seen && !l.st.working() { p.fill_circle(cx, cy, 4.0 * p.s, l.th.signal); } else { field.dots = status(p, l.st, l.th, cx, cy, l.th.text, false); }
+    }
+    hits.push(Hit { act: Act::Composer, r: rect(x, y, d, d), tip: l.st.pill_title(), enabled: true });
+    (d, d)
+}
+
 /// How a waiting Flick is described when you point at it.
 pub fn parked_title(st: &State, n: usize) -> String {
     let state = if st.call && !st.working() && st.access.is_none() && !st.paused { "Muted".into() } else { st.pill_title() };

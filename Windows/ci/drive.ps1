@@ -190,6 +190,7 @@ $menuLink = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Flick.
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Flick'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 function RunValue() { (Get-ItemProperty $runKey -Name Flick -ErrorAction SilentlyContinue).Flick }
+$script:drop = $false
 function Start-Flick([hashtable]$envs, [string[]]$extra = @()) {
     Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 500
@@ -201,6 +202,8 @@ function Start-Flick([hashtable]$envs, [string[]]$extra = @()) {
             [System.IO.File]::WriteAllText($settingsFile, ($j | ConvertTo-Json -Depth 6))
         }
     }
+    # The other checks press buttons on the open pill. The drop has checks of its own.
+    if (Test-Path $settingsFile) { Set-Setting 'pill_drop' $script:drop }
     if (Test-Path $hits) { Remove-Item $hits -Force }
     Mark
     foreach ($k in $envs.Keys) { Set-Item -Path "Env:$k" -Value $envs[$k] }
@@ -868,6 +871,41 @@ foreach ($look in 'dark', 'light') {
 }
 Stop-Process -Id $panel.Id -Force -ErrorAction SilentlyContinue
 Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 500; Set-Setting 'note_words' $true
+$flick = Start-Flick ($base + @{ FLICK_THEME = 'dark' })
+
+# ------------------------------------------------------------------ the pill as a drop
+$script:drop = $true
+foreach ($look in 'dark', 'light') {
+    [In]::Move(10, 700)
+    $flick = Start-Flick ($base + @{ FLICK_THEME = $look })
+    Start-Sleep -Seconds 1
+    Check ((Pill).width -le 60) "with nothing going on the pill is a drop ($look), $((Pill).width) wide"
+    Shot "50-drop-$look"
+    $h = Hit 'pill' 'Composer' 3
+    if ($h) { [In]::Move($h.x, $h.y); Start-Sleep -Milliseconds 700 }
+    Check ((Pill).width -gt 300) "pointing at it opens the whole pill ($look)"
+    Shot "51-drop-open-$look"
+    [In]::Move(10, 700); Start-Sleep -Milliseconds 700
+    Check ((Pill).width -le 60) "and it closes again when you leave ($look)"
+    Composer
+    Check ((Pill).width -gt 300) "the shortcut opens it to type ($look)"
+    [In]::Type('slowly count')
+    Mark
+    [In]::Chord([uint16[]]@(0x0D)); Start-Sleep -Milliseconds 900
+    $small = (Pill).width; $phase = Phase
+    $results.Add("INFO while working ($look): $small wide, $phase")
+    Shot "52-drop-working-$look"
+    Check ($small -le 60) "work goes on in the drop ($look)"
+    Check (LogHas 'task finished' 30) "the task ends ($look)"
+    Start-Sleep -Milliseconds 700
+    $results.Add("INFO its answer ($look): $((Pill).words) at $((Pill).width) wide")
+    Check ((Pill).width -gt 300) "an answer opens to be read ($look)"
+    Shot "53-drop-answer-$look"
+    $end = (Get-Date).AddSeconds(25)
+    while ((Get-Date) -lt $end -and (Pill).width -gt 60) { [In]::Move(10 + (Get-Random 5), 700); Start-Sleep -Milliseconds 400 }
+    Check ((Pill).width -le 60 -and (Pill).words) "then it is a drop again and keeps the answer ($look)"
+}
+$script:drop = $false
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark' })
 
 # ------------------------------------------------------------------ idle

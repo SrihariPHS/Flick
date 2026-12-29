@@ -55,6 +55,7 @@ const T_ROW_GONE: usize = 14;
 const T_NEAR: usize = 15;
 const T_CARD: usize = 16;
 const T_DEMO: usize = 17;
+const T_REST: usize = 18;
 
 pub enum AppEvent {
     Agent(u64,Event),
@@ -864,7 +865,9 @@ impl App {
                 st.outcome = "reply".into();
                 st.failed = false;
                 st.folded = false;
+                st.seen = false;
                 self.reply_scroll = 0.0;
+                unsafe { SetTimer(Some(self.host), T_REST, (self.st.reading_time() * 1000.0) as u32, None); }
                 self.present_pill();
                 self.refresh();
                 return;
@@ -1534,6 +1537,7 @@ impl App {
                     let _ = KillTimer(Some(self.host), T_CARD);
                     if self.marks.hovered.take().is_some() { self.show_marks(); }
                 }
+                T_REST => self.rest(),
                 T_SHRINK => {
                     let _ = KillTimer(Some(self.host), T_SHRINK);
                     self.draw_pill();
@@ -1549,6 +1553,10 @@ impl App {
         let active = self.st.working() || self.st.call;
         if self.st.busy && !self.was_busy {
             self.st.started = now();
+        }
+        if active { self.st.seen = false; }
+        if self.was_active && !active {
+            unsafe { SetTimer(Some(self.host), T_REST, (self.st.reading_time() * 1000.0) as u32, None); }
         }
         if active && !self.was_active {
             self.present_pill();
@@ -1707,6 +1715,27 @@ impl App {
         unsafe { GetForegroundWindow() == self.pill.hwnd }
     }
 
+    /// The pill is only a drop just now.
+    fn small(&self) -> bool {
+        self.settings.pill_drop && !self.pill_over && !self.writing() && self.drag.is_none() && self.pill_press.is_none() && !self.several() && self.ed.text.is_empty() && self.st.at_rest()
+    }
+    /// An answer was there long enough. Not while you are at it, and not before someone is back to read it.
+    fn rest(&mut self) {
+        unsafe { let _ = KillTimer(Some(self.host), T_REST); }
+        if self.st.underway() || self.st.words().is_empty() { return; }
+        let idle = unsafe {
+            let mut l = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+            let _ = GetLastInputInfo(&mut l);
+            windows::Win32::System::SystemInformation::GetTickCount().wrapping_sub(l.dwTime) as f64 / 1000.0
+        };
+        if !self.st.simply_done() && (self.pill_over || self.writing() || idle > self.st.reading_time()) {
+            unsafe { SetTimer(Some(self.host), T_REST, 2000, None); }
+            return;
+        }
+        self.st.seen = true;
+        self.refresh();
+    }
+
     fn draw_pill(&mut self) {
         if self.visiting { return; }
         let s = self.pill.scale();
@@ -1719,7 +1748,8 @@ impl App {
         let measure = Painter { dc: None, dw: &dw, s };
         let mut hits = vec![];
         let mut field = Field::default();
-        let (sw, sh) = pill::pill(&measure, &look, 0.0, 0.0, &mut hits, &mut field);
+        let drop = self.small();
+        let (sw, sh) = if drop { pill::drop(&measure, &look, 0.0, 0.0, &mut hits, &mut field) } else { pill::pill(&measure, &look, 0.0, 0.0, &mut hits, &mut field) };
         // Keep the caret in view when there are more lines than fit, before drawing them.
         let caret_top = field.caret.1 - field.y;
         if caret_top + field.line > field.h + 0.5 {
@@ -1741,7 +1771,7 @@ impl App {
         let r = layer.draw(|dc| {
             let p = Painter { dc: Some(dc), dw: &dw, s };
             surface(&p, &theme, margin as f32, sw, sh, radius);
-            pill::pill(&p, &look, margin as f32, margin as f32, &mut hits, &mut field);
+            if drop { pill::drop(&p, &look, margin as f32, margin as f32, &mut hits, &mut field); } else { pill::pill(&p, &look, margin as f32, margin as f32, &mut hits, &mut field); }
         });
         if let Err(e) = r {
             log(&format!("draw pill: {e}"));
@@ -1757,7 +1787,8 @@ impl App {
             let rr = self.pill.rect();
             if (w, h) != old {
                 // Grow at once; shrink after the clip has animated in.
-                let (gw, gh) = (w.max(old.0), h.max(old.1));
+                // A change of width happens around the middle, so the window takes its new size at once.
+                let (gw, gh) = if w != old.0 { (w, h) } else { (w, h.max(old.1)) };
                 let cx = (rr.left + rr.right) / 2;
                 let (x, y) = if self.drag.is_some() { (cx - gw / 2, rr.top) } else { self.pill_origin(gw, gh, wa) };
                 self.pill.place(x, y, gw, gh, false);
@@ -2187,9 +2218,11 @@ impl App {
                     let _ = TrackMouseEvent(&mut tme);
                 }
                 if !is_prefs && !self.pill_over {
+                    let was = self.small();
                     self.pill_over = true;
                     self.sync_escape();
                     self.point_at_row(true);
+                    if was { self.draw_pill(); return Some(LRESULT(0)); }
                 }
                 if let Some((ox, oy)) = self.pill_press {
                     // Only the parts that aren't controls get here, and only a real drag moves them.
@@ -2241,7 +2274,7 @@ impl App {
                     self.pill_over = false;
                     self.sync_escape();
                     self.point_at_row(false);
-                    if self.pill.hover.take().is_some() {
+                    if self.pill.hover.take().is_some() || self.small() {
                         self.draw_pill();
                     }
                 }
@@ -2873,6 +2906,7 @@ impl App {
             (5, "Call options/Ignore videos on this PC".into(), st.video_mode, true),
             (6, "Call options/Say “unmute” to unmute".into(), st.voice_unmute, true),
             (31, "Notes on the screen/Show notes".into(), self.settings.notes, true),
+            (33, "Small while there is nothing to read".into(), self.settings.pill_drop, true),
             (32, "Notes on the screen/Always show what they say".into(), self.settings.note_words, self.settings.notes),
             (0, "-".into(), false, true),
             (25, "Reset position".into(), false, true),
@@ -2894,6 +2928,7 @@ impl App {
             28 => return self.add_flick(),
             29 => return self.close_flick(self.place),
             30 => { self.marks.clear(); self.show_marks(); }
+            33 => { self.settings.pill_drop = !self.settings.pill_drop; self.settings.save(); }
             id @ (31 | 32) => {
                 if id == 31 { self.settings.notes = !self.settings.notes } else { self.settings.note_words = !self.settings.note_words }
                 crate::marks::ON.store(self.settings.notes, std::sync::atomic::Ordering::Relaxed);
