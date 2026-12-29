@@ -66,7 +66,7 @@ final class AppMemory {
     func keepPages() { pageLock.withLock { _read = nil; _older = nil; _usersTab = nil } }
     func nameRead(_ name: (AXUIElement) -> String) { if let tab = read?.tab { let title = name(tab); pageLock.withLock { if _read != nil { _read!.title = title } } } }
     var window: AXUIElement?             // the window this agent works in, whatever the app or the user focuses
-    var shotScale: (window: CGWindowID, origin: CGPoint, perPixel: CGFloat)?  // how pixels of the last picture map to the screen
+    var shotScale: (window: CGWindowID, origin: CGPoint, perPixel: CGFloat)?, shotSize = CGSize.zero  // how pixels of the last picture map to the screen
 }
 
 let skipRoles: Set<String> = ["ScrollBar", "ValueIndicator", "MenuBar", "Splitter", "GrowArea", "Ruler", "RulerMarker"]

@@ -204,6 +204,8 @@ struct ControlSettings:View {
     @AppStorage("allowComputerUseApps") private var allowApps=false
     @AppStorage(Habit.behind) private var behind=true
     @AppStorage(Habit.tidy) private var tidy=true
+    @AppStorage(Habit.notes) private var notes=true
+    @AppStorage(Habit.words) private var words=true
     @State private var access=AXIsProcessTrusted()
     @State private var sees=CGPreflightScreenCaptureAccess()
     var body:some View {
@@ -218,6 +220,10 @@ struct ControlSettings:View {
             }
             SettingSwitch(title:"Work behind my windows",about:"Keep using your Mac while Flick works. Turn this off to watch it. Claude only.",value:$behind)
             SettingSwitch(title:"Close pages it only looked up",about:"Once Flick has your answer, your own tab comes back. Pages you asked to see stay. Claude only.",value:$tidy)
+            SettingSwitch(title:"Notes on the screen",about:"Ask where something is or how to do it, and Flick marks it. Off: it tells you in words.",value:$notes)
+                .onChange(of:notes){if !notes {Markup.shared.clear()}}
+            SettingSwitch(title:"Always show what the notes say",about:"Off: only numbers, and a note opens when you point at it.",value:$words).disabled(!notes)
+                .onChange(of:words){Markup.shared.again()}
             SettingSwitch(title:"Use all apps without asking",about:"Deleting, paying and sending still ask, unless you chose Always allow for that app.",value:$allowApps)
             SettingRow(title:"Saved approvals",about:"What you chose Always allow for."){
                 Button("Forget all"){defaults.removeObject(forKey:"approvedAppOperations");a.taskApprovals=[];a.objectWillChange.send()}

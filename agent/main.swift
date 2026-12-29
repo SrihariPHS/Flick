@@ -370,6 +370,7 @@ enum Notes {
                 "number": ["type": "integer", "description": "only without on: rewrite this note that is already there. New notes are numbered by themselves"]]]]]]]
     /// Finds the places and leaves them for the app. `spots` asks the engine.
     static func draw(_ a: [String: Any], in dir: String, spots: ([String: Any]) -> String?) -> (Bool, String) {
+        if FileManager.default.fileExists(atPath: dir + "/nonotes") { return (false, "The user has notes on the screen switched off. Say it in words.") }
         let notes = (a["notes"] as? [[String: Any]] ?? []).prefix(12), new = notes.filter { $0["on"] != nil }  // with a place it is a new note, whatever number came along
         var out = notes.filter { $0["on"] == nil }.compactMap { n in (n["number"] as? Int).map { ["renote": $0, "note": n["text"] as? String ?? ""] as [String: Any] } }, lost: [String] = []
         if !new.isEmpty {
@@ -916,7 +917,7 @@ class Agent {
         lines.append(facts())
         if q["background"] as? Bool == true { lines.append("Stay behind the user's windows for all of this. No focus steps.") }
         if q["watch"] as? Bool == true { lines.append("The user wants to watch: use foreground:true on every act call.") }
-        for (note, on) in [("look", q["review"]), ("askapps", q["askApps"]), ("behind", q["background"]), ("keep", q["keepPages"])] {
+        for (note, on) in [("look", q["review"]), ("askapps", q["askApps"]), ("behind", q["background"]), ("keep", q["keepPages"]), ("nonotes", q["noNotes"])] {
             if on as? Bool == true { FileManager.default.createFile(atPath: dir + "/" + note, contents: nil) } else { try? FileManager.default.removeItem(atPath: dir + "/" + note) }
         }
         if q["review"] as? Bool == true { lines.append("Look only: do not click, type or change anything. Explain the steps instead.") }

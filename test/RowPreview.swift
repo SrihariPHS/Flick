@@ -49,7 +49,15 @@ import AppKit
         let area=CGRect(x:0,y:0,width:900,height:560)
         let made:[(CGRect,String)]=[(CGRect(x:40,y:60,width:180,height:34),"Search every folder"),(CGRect(x:240,y:60,width:90,height:34),"New message"),(CGRect(x:760,y:60,width:120,height:34),"Who you are signed in as"),
             (CGRect(x:40,y:130,width:200,height:300),"Folders: the number beside each one is what you haven’t read yet. Drag a message onto a folder to file it."),(CGRect(x:300,y:180,width:540,height:60),"This one needs an answer today"),(CGRect(x:300,y:250,width:540,height:60),""),(CGRect(x:700,y:500,width:180,height:44),"Send")]
-        let places=Markup.place(made.map{$0.0},in:area)
+        let sample=made.enumerated().map{Markup.Note(id:$0.offset+1,text:$0.element.1,box:$0.element.0)},places=Markup.place(made.map{$0.0},in:area)
+        let tags=Markup.place(made.map{$0.0},sample.map(Markup.tag),in:area)
+        // A real window's row of buttons, the hardest case: ten close together.
+        let row=(0..<10).map{CGRect(x:250+CGFloat($0)*62,y:200,width:44,height:44)},names=["Back","Forward","Preview pane","View as a list","Group the files","Share this file","Add tags","More actions","Eject the disk","Search this folder"]
+        let rowTags=Markup.place(row,names.enumerated().map{Markup.tag(Markup.Note(id:$0.offset+1,text:$0.element,box:row[$0.offset]))},in:area)
+        for (what,list) in [("words",tags),("ten in a row",rowTags)] {
+            var hit=0;for i in list.indices {for j in list.indices where j>i && list[i].intersects(list[j]) {hit+=1}}
+            check(hit==0 && list.allSatisfy{area.contains($0)},"\(what): nothing covers anything and all is on the screen","\(hit)")
+        }
         check(places.allSatisfy{area.contains($0)},"every number is on the screen")
         var clash=0
         for i in places.indices {for j in places.indices where j>i && places[i].intersects(places[j]) {clash+=1}}
@@ -59,7 +67,7 @@ import AppKit
         check(area.contains(whole[0]),"even a note about the whole screen fits")
         let quiet=Agent();quiet.privateMode=true;quiet.ready=true;quiet.busy=true;quiet.question="Draw a cat";quiet.status="Checking";quiet.expectProgress(after:0.01);pump(0.1)
         check(quiet.pickedUp && quiet.paused && !quiet.busy && quiet.checkpoint.hasPrefix("Draw a cat"),"a silent task is started again by itself, and kept if that fails","\(quiet.pickedUp) \(quiet.paused)")
-        let m=Markup.shared;m.preview(zip(made,places).enumerated().map{Markup.Note(id:$0.offset+1,text:$0.element.0.1,box:$0.element.0.0,label:$0.element.1)},controller.a.signal(.dark))
+        let m=Markup.shared;m.preview(zip(made,tags).enumerated().map{Markup.Note(id:$0.offset+1,text:$0.element.0.1,box:$0.element.0.0,label:$0.element.1)},controller.a.signal(.dark))
         check(m.notes.allSatisfy{let c=m.card($0),l=$0.label;return m.bounds.contains(c) && !c.intersects(l)},"every open note is on the screen and leaves its number in reach")
         check(m.notes.allSatisfy{n in let k=Markup.keys(m.card(n),several:true);return [k.clear,k.back!,k.on!].allSatisfy{m.card(n).contains($0)} && !k.on!.intersects(k.clear)},"the keys fit inside")
         check(m.notes[3].parts.name=="Folders" && m.notes[3].parts.more.hasPrefix("The number") && m.notes[1].parts.more.isEmpty,"a note has a name and an explanation")
@@ -120,6 +128,7 @@ import AppKit
         check(first.glance && Glance.size(first).width<Pill.width && Glance.size(first).height==Pill.row,"a short answer is a bubble that fits it")
         film("a-back"){first.outcome=""}
         check(first.atRest,"then it is a drop again")
+        first.pillKey=true;check(Activity.reply(first) && first.answer.hasPrefix("Capybaras"),"the short answer is still readable when you type a follow-up");first.pillKey=false
         first.answer="";first.busy=true;pump(0.5)
         film("a-long"){first.busy=false;first.answer="The Australian Museum opens at 10 am tomorrow and is normally open until 5 pm, though Google warns New Year’s Eve might affect those hours. Entry is free, and the last special exhibition session is at 3 pm. Book the **dinosaurs** early.";first.outcome="reply"}
         check(first.glance && Glance.size(first).height<=120,"a long one shows its first lines")

@@ -30,6 +30,14 @@ final class Markup:ObservableObject {
     @Published var pinned:Int? {didSet {if pinned != oldValue {aim()}}}
     var expanded:Int? {hovered ?? pinned}
     static let most=12,badge:CGFloat=26
+    /// Every note says what it is about, all the time. Off: only its number, and the words when you point at it.
+    static var words:Bool {Habit.on(Habit.words)}
+    static let tagFont=NSFont.systemFont(ofSize:12.5,weight:.semibold),longest:CGFloat=200
+    static func title(_ n:Note)->String {n.parts.name.isEmpty ? n.parts.more:n.parts.name}
+    static func tag(_ n:Note)->CGSize {
+        guard words,!title(n).isEmpty else{return CGSize(width:badge,height:badge)}
+        return CGSize(width:badge+min(longest,ceil((title(n) as NSString).size(withAttributes:[.font:tagFont]).width)+2)+15,height:badge)
+    }
 
     private var panel:NSPanel?,screen:NSScreen?,watch=[Any](),notices=[NSObjectProtocol](),owner:UUID?
     private var pads=[String:NSPanel]()
@@ -124,7 +132,7 @@ final class Markup:ObservableObject {
     func stir(){if panel != nil {follow.stir()}}
     /// For drawing without a screen.
     func preview(_ n:[Note],_ t:Color){notes=n;tint=t}
-    static var motion:Animation {NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? .easeOut(duration:0.14):.spring(duration:0.42,bounce:0.34)}
+    static var motion:Animation {NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? .easeOut(duration:0.14):.spring(duration:0.3,bounce:0.14)}
 
     // MARK: Staying with things
 
@@ -134,32 +142,34 @@ final class Markup:ObservableObject {
     }
     private func local(_ r:CGRect)->CGRect {r.offsetBy(dx:-corner.x,dy:-corner.y).insetBy(dx:-4,dy:-4)}
     func moved(_ spots:[Int:Follow.Spot]){
-        var next=notes,returned=false
+        var next=notes
         for i in next.indices {
             guard let spot=spots[next[i].id] else{continue}
             switch spot {
             case .at(let r):
                 let box=local(r)
                 next[i].label=next[i].label.offsetBy(dx:box.minX-next[i].box.minX,dy:box.minY-next[i].box.minY);next[i].box=box
-                if next[i].state != .here {returned=true};next[i].state = .here
-            case .moving:returned=true;next[i].state = .moving
-            case .away:returned=true;next[i].state = .away
+                next[i].state = .here
+            case .moving:next[i].state = .moving
+            case .away:next[i].state = .away
             }
         }
         guard next != notes else{return}
         if let h=hovered,next.first(where:{$0.id==h})?.state != .here {hovered=nil}
-        // Under a scrolling page it has to keep up. Coming back, it can land softly.
-        if returned {withAnimation(Self.motion){notes=next}} else {notes=next}
+        // Shown or not shown, nothing in between: no fading while things move.
+        notes=next
         for pad in pads.values {pad.ignoresMouseEvents=true}
         settling?.cancel()
         let task=DispatchWorkItem{[weak self] in
             guard let self else{return}
             var tidy=self.notes;self.arrange(&tidy)
-            if tidy != self.notes {withAnimation(Self.motion){self.notes=tidy}}
+            if tidy != self.notes {withAnimation(.easeOut(duration:0.14)){self.notes=tidy}}
             self.aim()
         }
         settling=task;DispatchQueue.main.asyncAfter(deadline:.now()+0.18,execute:task)
     }
+    /// The setting for their words was changed.
+    func again(){guard !notes.isEmpty else{return};hovered=nil;var next=notes;arrange(&next);notes=next;aim()}
     /// Its window was closed.
     private func gone(_ ids:[Int]){
         if ids.count>=notes.count {clear();return}
@@ -169,7 +179,7 @@ final class Markup:ObservableObject {
     }
     private func arrange(_ list:inout [Note]){
         let seen=list.indices.filter{list[$0].state != .away}
-        let places=Self.place(seen.map{list[$0].box},in:bounds)
+        let places=Self.place(seen.map{list[$0].box},seen.map{Self.tag(list[$0])},in:bounds)
         for (i,p) in zip(seen,places) {list[i].label=p}
     }
 
@@ -217,7 +227,7 @@ final class Markup:ObservableObject {
                 pad.level=panel.level;pad.collectionBehavior=panel.collectionBehavior;pad.sharingType=Self.inPictures
                 let host=FirstClickHost(rootView:Button(action:act){Color.black.opacity(0.01).contentShape(Rectangle())}.buttonStyle(.plain)
                     .accessibilityLabel(name).onHover{[weak self] inside in
-                        guard let self,let note else{return}
+                        guard let self,let note,!Self.words else{return}
                         withAnimation(Self.motion){if inside {self.hovered=note} else if self.hovered==note {self.hovered=nil}}
                     })
                 host.sizingOptions=[];pad.contentView=host;pads[key]=pad
@@ -269,6 +279,26 @@ final class Markup:ObservableObject {
         }.min{$0.1<$1.1}!.0
     }
     /// Each number sits on a corner of its box, clear of the other boxes and numbers. A small thing isn't covered at all.
+    static func place(_ boxes:[CGRect],_ sizes:[CGSize],in area:CGRect)->[CGRect] {
+        guard sizes.contains(where:{$0.width>badge}) else{return place(boxes,in:area)}
+        var out=[CGRect]()
+        for (i,b) in boxes.enumerated() {
+            let s=sizes[i],big=b.width>s.width+24 && b.height>s.height*3
+            var spots=[CGPoint]()
+            // Above or below it, further out while others are in the way, as over a row of buttons.
+            for k in 0..<7 {
+                let up=b.minY-6-s.height-CGFloat(k)*(s.height+5),down=b.maxY+6+CGFloat(k)*(s.height+5)
+                for y in [up,down] {for x in [b.minX,b.maxX-s.width,b.midX-s.width/2] {spots.append(CGPoint(x:x,y:y))}}
+                if k==0 {spots+=[CGPoint(x:b.maxX+6,y:b.midY-s.height/2),CGPoint(x:b.minX-6-s.width,y:b.midY-s.height/2)]}
+            }
+            if big {spots.insert(CGPoint(x:b.minX+7,y:b.minY+7),at:2)}
+            let done=out
+            out.append(best(spots,s,in:area){r in
+                done.map{shared(r.insetBy(dx:-4,dy:-3),$0)*9}.reduce(0,+)+boxes.enumerated().map{$0.offset==i ? shared(r,$0.element)*(big ? 0:4):shared(r,$0.element)*(($0.element.width*$0.element.height)>60000 ? 0.2:3)}.reduce(0,+)
+            })
+        }
+        return out
+    }
     static func place(_ boxes:[CGRect],in area:CGRect)->[CGRect] {
         var out=[CGRect]()
         for (i,b) in boxes.enumerated() {
@@ -293,23 +323,24 @@ struct MarkupView:View {
             Color.clear
             ForEach(m.notes){n in
                 outline(n,chosen:open?.id==n.id,quiet:open != nil && open?.id != n.id)
-                    .transition(reduce ? .opacity:.scale(scale:0.82).combined(with:.opacity))
+                    .transition(reduce ? .opacity:.scale(scale:0.96).combined(with:.opacity))
             }
+            ForEach(m.notes){n in lead(n).transition(.opacity)}
             ForEach(m.notes){n in
                 number(n,chosen:open?.id==n.id)
-                    .transition(reduce ? .opacity:.scale(scale:0.2).combined(with:.opacity))
+                    .transition(reduce ? .opacity:.scale(scale:0.85).combined(with:.opacity))
             }
             if let open {
                 // One card for all of them: it glides from number to number.
                 let r=m.card(open)
                 NoteCard(note:open,place:(m.notes.firstIndex{$0.id==open.id} ?? 0)+1,count:m.notes.count,keys:m.pinned==open.id,tint:m.tint)
                     .frame(width:r.width,height:r.height)
-                    .transition(reduce ? .opacity:.scale(scale:0.5,anchor:UnitPoint(x:min(1,max(0,(open.label.midX-r.minX)/r.width)),y:open.label.midY<r.midY ? 0:1)).combined(with:.opacity))
+                    .transition(reduce ? .opacity:.scale(scale:0.88,anchor:UnitPoint(x:min(1,max(0,(open.label.midX-r.minX)/r.width)),y:open.label.midY<r.midY ? 0:1)).combined(with:.opacity))
                     .offset(x:r.minX,y:r.minY).zIndex(4)
             }
         }.ignoresSafeArea().accessibilityHidden(true)
     }
-    private func fade(_ n:Markup.Note)->Double {n.state == .here ? 1:n.state == .moving ? 0.35:0}
+    private func fade(_ n:Markup.Note)->Double {n.state == .away ? 0:1}
     /// Bright, with a dark edge on both sides, so it shows on any page in either theme.
     private func outline(_ n:Markup.Note,chosen:Bool,quiet:Bool)->some View {
         let shape=RoundedRectangle(cornerRadius:min(10,n.box.height/2,n.box.width/2),style:.continuous)
@@ -317,20 +348,40 @@ struct MarkupView:View {
             .overlay{shape.inset(by:-1).strokeBorder(.black.opacity(0.5),lineWidth:chosen ? 5:4)}
             .overlay{shape.strokeBorder(m.tint,lineWidth:chosen ? 3:2)}
             .frame(width:n.box.width,height:n.box.height)
-            .scaleEffect(n.state == .away && !reduce ? 0.94:1)
-            .opacity(fade(n)*(quiet ? 0.45:1))
+            .opacity(fade(n))
             .offset(x:n.box.minX,y:n.box.minY)
     }
     private func number(_ n:Markup.Note,chosen:Bool)->some View {
+        let said=Markup.words && !Markup.title(n).isEmpty,shape=RoundedRectangle(cornerRadius:Markup.badge/2-0.5,style:.circular)
+        return HStack(spacing:0){
+            badge(n,chosen:chosen)
+            if said {
+                Text(Markup.title(n)).font(.system(size:12.5,weight:.semibold)).foregroundStyle(.white).lineLimit(1).truncationMode(.tail)
+                    .padding(.leading,6).padding(.trailing,9).frame(maxWidth:.infinity,alignment:.leading)
+            }
+        }
+        .frame(width:n.label.width>0 ? n.label.width:Markup.tag(n).width,height:Markup.badge)
+        .background(Color(white:0.1).opacity(said ? 0.96:0),in:shape)
+        .overlay{if said {shape.strokeBorder(chosen ? m.tint:.white.opacity(0.18),lineWidth:chosen ? 1.5:0.75)}}
+        .shadow(color:.black.opacity(0.3),radius:4,y:2)
+        .opacity(fade(n))
+        .offset(x:n.label.minX,y:n.label.minY)
+    }
+    /// From the words to the thing, when they had to go further away.
+    private func lead(_ n:Markup.Note)->some View {
+        let l=n.label,b=n.box,above=l.maxY<b.minY,gap=above ? b.minY-l.maxY:l.minY-b.maxY
+        let x=min(max(b.midX,l.minX+13),l.maxX-13)
+        return Path{p in
+            guard Markup.words,gap>12 else{return}
+            p.move(to:CGPoint(x:x,y:above ? l.maxY:l.minY));p.addLine(to:CGPoint(x:min(max(x,b.minX+3),b.maxX-3),y:above ? b.minY:b.maxY))
+        }.stroke(m.tint,style:StrokeStyle(lineWidth:1.5,lineCap:.round)).opacity(fade(n))
+    }
+    private func badge(_ n:Markup.Note,chosen:Bool)->some View {
         Text("\(n.id)").font(.system(size:13,weight:.bold,design:.rounded)).monospacedDigit()
             .foregroundStyle(chosen ? m.tint:Color(white:0.07))
             .frame(width:Markup.badge,height:Markup.badge)
             .background(chosen ? Color(white:0.1):m.tint,in:Circle())
             .overlay{Circle().strokeBorder(chosen ? m.tint:Color(white:0.1),lineWidth:chosen ? 2:1.5)}
-            .shadow(color:.black.opacity(0.3),radius:4,y:2)
-            .scaleEffect(reduce ? 1:n.state == .away ? 0.4:chosen ? 1.14:1)
-            .opacity(fade(n))
-            .offset(x:n.label.minX,y:n.label.minY)
     }
 }
 

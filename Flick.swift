@@ -9,7 +9,7 @@ let names = ["Low","Medium","High","Extra high","Max"]
 let defaults = UserDefaults.standard
 /// Choices that are on until someone turns them off.
 enum Habit {
-    static let drop="pillDrop",quiet="quietDone",behind="workBehind",tidy="closeLookups"
+    static let drop="pillDrop",quiet="quietDone",behind="workBehind",tidy="closeLookups",notes="screenNotes",words="noteWords"
     static func on(_ key:String)->Bool {defaults.object(forKey:key) as? Bool ?? true}
 }
 /// What runs when nothing is chosen here: Terra where this sign-in offers it, otherwise the CLI's own default.
@@ -536,7 +536,7 @@ class Agent:ObservableObject {
         }
         let facts=selectedFacts,chosen=Set(facts.map(\.id))
         defer {ownWords=""}
-        let obj:[String:Any]=["utterance":text,"authority":ownWords.isEmpty || modelOnly ? text:ownWords,"points":runBehind ? []:points,"applications":[String:String](),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":runBehind,"watch":!runBehind && !Habit.on(Habit.behind),"keepPages":!Habit.on(Habit.tidy),"askApps":!defaults.bool(forKey:"allowComputerUseApps"),"activity":activity,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText(using:facts),"review":reviewOnly,"history":history+(runBehind ? "":Markup.shared.reference(for:self))]
+        let obj:[String:Any]=["utterance":text,"authority":ownWords.isEmpty || modelOnly ? text:ownWords,"points":runBehind ? []:points,"applications":[String:String](),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":runBehind,"watch":!runBehind && !Habit.on(Habit.behind),"keepPages":!Habit.on(Habit.tidy),"noNotes":!Habit.on(Habit.notes),"askApps":!defaults.bool(forKey:"allowComputerUseApps"),"activity":activity,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText(using:facts),"review":reviewOnly,"history":history+(runBehind ? "":Markup.shared.reference(for:self))]
         do {
             func encode() throws -> Data {
                 var payload=obj
@@ -571,7 +571,7 @@ struct Tap:ButtonStyle {
             .background{if lit {RoundedRectangle(cornerRadius:8,style:.continuous).fill(.primary.opacity(over && enabled ? 0.13:0))}}
             .brightness(!lit && over && enabled ? 0.06:0)
             .onHover{over=$0}.animation(.easeOut(duration:0.12),value:over)
-           .scaleEffect(c.isPressed && !reduce ? 0.9 : 1).opacity(c.isPressed ? 0.68 : 1).animation(reduce ? nil : .spring(duration:0.23,bounce:0.23),value:c.isPressed)
+           .scaleEffect(c.isPressed && !reduce ? 0.9 : 1).opacity(c.isPressed ? 0.68 : 1).animation(reduce ? nil : .spring(duration:0.2,bounce:0.12),value:c.isPressed)
         }
     }
 }

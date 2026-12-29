@@ -54,7 +54,7 @@ final class Flock:ObservableObject {
         }
         controller.hovering=inside;controller.syncEscape()
     }
-    static func motion(_ reduce:Bool)->Animation {reduce ? .easeOut(duration:0.16):.spring(duration:0.52,bounce:0.27)}
+    static func motion(_ reduce:Bool)->Animation {reduce ? .easeOut(duration:0.16):.spring(duration:0.42,bounce:0.15)}
 }
 
 extension Agent {
@@ -219,8 +219,8 @@ private struct FlickRowBody:View {
         FromTheRight {
             ForEach(flock.all,id:\.ident){f in
                 FlickCell(a:f,flock:flock,open:f===a)
-                    .transition(reduce ? .opacity:.asymmetric(insertion:.scale(scale:0.3,anchor:.trailing).combined(with:.opacity.animation(.easeOut(duration:0.1))),
-                                                              removal:.scale(scale:0.4).combined(with:.opacity.animation(.easeOut(duration:0.16)))))
+                    .transition(reduce ? .opacity:.asymmetric(insertion:.scale(scale:0.6,anchor:.trailing).combined(with:.opacity.animation(.easeOut(duration:0.1))),
+                                                              removal:.scale(scale:0.7).combined(with:.opacity.animation(.easeOut(duration:0.16)))))
             }
         }
         .padding(.trailing,Pill.margin+ActivityPanel.plus)
@@ -231,7 +231,7 @@ private struct FlickRowBody:View {
                     .transition(reduce ? .opacity:.scale(scale:0.4,anchor:flock.plusLeads ? .trailing:.leading).combined(with:.opacity))
             }
         }
-        .animation(reduce ? .easeOut(duration:0.12):.spring(duration:0.34,bounce:0.3),value:offer)
+        .animation(reduce ? .easeOut(duration:0.12):.spring(duration:0.3,bounce:0.15),value:offer)
         .scaleEffect(a.pillVisible || reduce ? 1:0.9,anchor:.top)
         .offset(y:a.pillVisible || reduce ? 0:-10).opacity(a.pillVisible ? 1:0)
         .animation(reduce ? .easeOut(duration:0.12):.spring(duration:0.3,bounce:0.1),value:a.pillVisible)
@@ -302,9 +302,9 @@ struct FlickCell:View {
         .shadow(color:.black.opacity(0.12),radius:7,y:3)
         // Its place in the row is full size from the start, so it pours out to the left from beside the +.
         .frame(width:room,alignment:.topTrailing)
-        .animation(reduce ? .easeOut(duration:0.12):.spring(duration:0.4,bounce:0.24),value:form)
+        .animation(reduce ? .easeOut(duration:0.12):.spring(duration:0.34,bounce:0.12),value:form)
         .animation(reduce ? nil:.spring(duration:0.28,bounce:0.06),value:Activity.shape(a))
-        .onHover{inside in withAnimation(reduce ? .easeOut(duration:0.12):.spring(duration:0.3,bounce:0.4)){over=inside};flock.hover(inside)}
+        .onHover{inside in withAnimation(reduce ? .easeOut(duration:0.12):.spring(duration:0.25,bounce:0.18)){over=inside};flock.hover(inside)}
         // The drop and the bubble sit in the middle of the pill's place, which stays as wide as the pill. The row puts a cell
         // where its new width belongs at once, so a place that changed with it would make it lurch to one side.
         .frame(width:open ? Pill.width:WaitingFlick.width,alignment:.top)
@@ -442,8 +442,8 @@ struct AddFlick:View {
                     .flickSurface(AddFlick.size/2)
                     .shadow(color:.black.opacity(0.1),radius:5,y:2)
                     .scaleEffect(reduce ? 1:c.isPressed ? 0.84:over ? 1.06:1)
-                    .animation(reduce ? nil:.spring(duration:0.34,bounce:0.42),value:c.isPressed)
-                    .animation(reduce ? .easeOut(duration:0.12):.spring(duration:0.34,bounce:0.35),value:over)
+                    .animation(reduce ? nil:.spring(duration:0.28,bounce:0.2),value:c.isPressed)
+                    .animation(reduce ? .easeOut(duration:0.12):.spring(duration:0.28,bounce:0.17),value:over)
                     .onHover{over=$0;controller.flock.hover($0)}
             }
         }

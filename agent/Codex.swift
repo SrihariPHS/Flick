@@ -3,7 +3,7 @@ import AppKit
 /// Codex, with Codex's own computer use. Flick starts `codex app-server`, hands it the request and answers its questions.
 /// Codex stops before every step on the Mac and waits for Flick's yes, so the ask-first rule holds here too.
 final class Codex: Agent {
-    private var starting = false, thread = "", running = "", said = "", id = 10
+    private var starting = false, unmarked = false, thread = "", running = "", said = "", id = 10
     private var early: [[String: Any]] = []  // asked before the thread was there
     private var code: [String: String] = [:], agreed: [String: Bool] = [:], apps = Set<String>(), at = ""
     private var labels: [String: [Int: String]] = [:]  // what each number on screen is called, by app
@@ -88,6 +88,8 @@ final class Codex: Agent {
                 waiting = nil; try? FileManager.default.removeItem(atPath: dir + "/ask"); try? Data("no".utf8).write(to: URL(fileURLWithPath: dir + "/answer"), options: .atomic)
             }
             guard busy else { return }
+            if unmarked, said.isEmpty || said == "Done." { worked = false }
+            unmarked = false
             if t["status"] as? String == "completed" { finish(said.isEmpty ? "Done." : said, failed: false) }
             else { finish((t["error"] as? [String: Any])?["message"] as? String ?? "That did not work.", failed: true) }
         default: break
@@ -106,7 +108,7 @@ final class Codex: Agent {
             cards.async { [self] in
                 let (ok, text) = run(name, input, look: look)
                 trace("→ \(name) \(String(decoding: json(input), as: UTF8.self))"); trace("← \(text.prefix(300))")
-                turn.withLock { worked = ok || name == "mark" }  // without a note the words are still an answer
+                turn.withLock { worked = ok || name == "mark"; unmarked = name == "mark" && !ok }  // without a note, words are still an answer. A bare "Done." is not
                 if name == "mark" { passOn() }
                 emit(["activity": label(name, input), "mutating": name != "mark", "ok": ok])
                 reply(["contentItems": [["type": "inputText", "text": text]], "success": ok])

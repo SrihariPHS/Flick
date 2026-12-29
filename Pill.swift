@@ -39,6 +39,8 @@ extension Agent {
     /// “Opened Safari.” fits where you type, so it needs no box of its own.
     var brief:Bool {
         guard !underway,!needsHelp,outcome != "ask",!reply.isEmpty,!reply.contains("\n") else{return false}
+        // While you type a follow-up, an answer stays readable above the field.
+        if pillKey && ["","answer","reply"].contains(outcome) {return false}
         return (reply as NSString).size(withAttributes:[.font:NSFont.systemFont(ofSize:15,weight:.medium)]).width<=Pill.width-152
     }
     var pillTitle:String {
@@ -170,7 +172,7 @@ struct PillKey:ButtonStyle {
                 .contentShape(Capsule())
                 .scaleEffect(c.isPressed && !reduce ? 0.88:1).opacity(enabled ? 1:0.38)
                 .animation(.easeOut(duration:0.12),value:over)
-                .animation(reduce ? nil:.spring(duration:0.25,bounce:0.3),value:c.isPressed)
+                .animation(reduce ? nil:.spring(duration:0.22,bounce:0.15),value:c.isPressed)
                 .onHover{over=$0}
         }
     }
@@ -517,7 +519,7 @@ struct Choice:ButtonStyle {
                 .background(main ? Color.accentColor:Color.primary.opacity(over ? 0.17:0.11),in:Capsule())
                 .brightness(main && over ? 0.06:0).contentShape(Capsule())
                 .scaleEffect(c.isPressed && !reduce ? 0.95:1).opacity(enabled ? 1:0.4)
-                .animation(.easeOut(duration:0.12),value:over).animation(reduce ? nil:.spring(duration:0.25,bounce:0.3),value:c.isPressed)
+                .animation(.easeOut(duration:0.12),value:over).animation(reduce ? nil:.spring(duration:0.22,bounce:0.15),value:c.isPressed)
                 .onHover{over=$0}
         }
     }
