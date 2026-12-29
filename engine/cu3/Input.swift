@@ -44,6 +44,11 @@ func postMouse(_ event: CGEvent?, _ p: CGPoint, _ pid: pid_t, _ window: AppWindo
     post(event, pid)
 }
 
+/// What shift makes of a key: menus call centring "|", and a person (or a model) says shift+\.
+let shiftedSigns = ["~": "`", "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0", "_": "-", "+": "=",
+                    "{": "[", "}": "]", "|": "\\", ":": ";", "\"": "'", "<": ",", ">": ".", "?": "/"]
+private let withShift = Dictionary(uniqueKeysWithValues: shiftedSigns.map { ($1, $0) })
+
 func parseCombo(_ combo: String) -> (flags: CGEventFlags, key: String) {
     var flags: CGEventFlags = []
     var keyName = ""
@@ -58,6 +63,8 @@ func parseCombo(_ combo: String) -> (flags: CGEventFlags, key: String) {
         default: keyName = part.count == 1 ? keyOf(part.first!) ?? part : part
         }
     }
+    if combo.count > 2, combo.hasSuffix("++") { keyName = "+" }
+    if !flags.isEmpty, let plain = shiftedSigns[keyName] { return (flags.union(.maskShift), plain) }
     return (flags, keyName)
 }
 
@@ -129,7 +136,7 @@ func pressKey(_ combo: String, _ pid: pid_t, keys: Bool) throws -> String? {
        let focused = focusedElement(pid), actions(focused).contains(action), perform(focused, action) { return nil }
     // 3. Otherwise a key event addressed to the app's process.
     guard let code = keyCodes[keyName] else { throw CUError("unknown key \"\(keyName)\"") }
-    postKey(code, flags, to, chars: namedCharacters[keyName] ?? (keyName.count == 1 ? (flags.contains(.maskShift) ? keyName.uppercased() : keyName) : nil))
+    postKey(code, flags, to, chars: namedCharacters[keyName] ?? (keyName.count == 1 ? (flags.contains(.maskShift) ? withShift[keyName] ?? keyName.uppercased() : keyName) : nil))
     return greyed
 }
 

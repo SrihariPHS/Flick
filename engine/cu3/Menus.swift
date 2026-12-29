@@ -124,7 +124,7 @@ func menuItems(for combo: String, _ pid: pid_t, first: Bool = false) -> [AXUIEle
     let (flags, key) = parseCombo(combo)
     let code = keyCodes[key].map(Int.init), signs = glyphs[key] ?? [], written = namedCharacters[key]
     func uses(_ item: AXUIElement) -> Bool {
-        if let c = attrString(item, "AXMenuItemCmdChar"), !c.isEmpty, isLetter(c) || key.count == 1 || c == written || c == "\u{3}" { return key.count == 1 ? c.lowercased() == key : c == written || c == "\u{3}" && written == "\r" }
+        if let c = attrString(item, "AXMenuItemCmdChar"), !c.isEmpty, isLetter(c) || key.count == 1 || c == written || c == "\u{3}" { return key.count == 1 ? c.lowercased() == key || shiftedSigns[c] == key : c == written || c == "\u{3}" && written == "\r" }
         guard key.count > 1 else { return false }
         if let v = (attr(item, "AXMenuItemCmdVirtualKey") as? NSNumber)?.intValue, v != 0, v == code { return true }
         return (attr(item, "AXMenuItemCmdGlyph") as? NSNumber).map { signs.contains($0.intValue) } ?? false
@@ -140,7 +140,11 @@ func menuItems(for combo: String, _ pid: pid_t, first: Bool = false) -> [AXUIEle
         if depth > 4 { return }
         for item in menuChildren(node) {
             if first, !found.isEmpty { return }
-            if uses(item), ((attr(item, "AXMenuItemCmdModifiers") as? Int) ?? 0) == want { found.append(item) }
+            if uses(item) {
+                let mods = (attr(item, "AXMenuItemCmdModifiers") as? Int) ?? 0, sign = attrString(item, "AXMenuItemCmdChar").map { shiftedSigns[$0] != nil } ?? false
+                // A sign such as "|" has its shift in it. And cmd+= zooms in although the menu says cmd++.
+                if (sign ? mods | 1 : mods) == want || sign && key == "=" && mods == want { found.append(item) }
+            }
             scan(item, depth + 1)
         }
     }
