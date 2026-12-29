@@ -400,7 +400,9 @@ class Agent:ObservableObject {
                         guard self.generation==id else{return}
                         var d=d
                         // "Done." was said as soon as the last step had worked, and the agent saw something wrong after all.
-                        if let late=d["late"] as? String {guard !self.busy else{return};d=["done":late,"outcome":"reported"]}
+                        if let late=d["late"] as? String {
+                            guard !self.busy else{self.event("Before this: "+late);self.history=String((self.history+"\nAssistant (correction to the task before): "+late).suffix(8000));return}
+                            d=["done":late,"outcome":"reported"]}
                         if let start=d["inkStart"] as? [String:Any],self.busy,self.inkAllowed,let pid=start["pid"] as? Int32,let title=start["title"] as? String,let rect=start["rect"] as? [Double] {
                             self.inkAllowed=false;self.steerable=false;self.status="Drawing";self.hadTool=true;self.expectProgress()
                             self.pen=InkStream(pid:pid,title:title,rect:rect)

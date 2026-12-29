@@ -42,6 +42,7 @@ final class Act {
     private var opener: (step: String, focus: AXUIElement?, sure: Bool)?  // the step just before this one, if it may open a place to type
     private(set) var notes: [String] = []
     var behind = false  // stay behind whatever happens
+    var asked: Double?  // when the user asked
     private(set) var lookBefore: [UInt8]?  // the window's picture before the first step that may only show in pixels
 
     init(_ app: NSRunningApplication, before: Snapshot? = nil) {
@@ -612,7 +613,7 @@ final class Act {
             opener = (path, focusedElement(pid), true)
             let press = { try pressMenuItem({ let item = try resolveMenu(self.pid, path); try self.ask(self.names(item)); return item }) }
             // Some apps only offer it while they are in front.
-            guard try press() || mayShow && inFront(app, within: 0.5, { focus.release(); return try press() }) else { throw CUError("that menu item is disabled now") }
+            guard try press() || mayShow && inFront(app, within: 0.5, { focus.release(); let shown = CACurrentMediaTime(); Thread.sleep(forTimeInterval: 0.05); return sinceInput() < CACurrentMediaTime() - shown ? false : try press() }) else { throw CUError("that menu item is disabled now") }
         case .scroll(let ref, let move): try scroll(ref, move)
         case .scrollTo(let ref):
             let e = try element(ref)
@@ -649,7 +650,7 @@ final class Act {
 
 
     /// The app may come forward for a moment: the user is only waiting, and did not ask for this to stay behind.
-    private var mayShow: Bool { !isFront(pid) && !behind && sinceInput() > 1.5 && !watching() }
+    private var mayShow: Bool { !isFront(pid) && !behind && isWaiting(since: asked) && !watching() }
 
     /// An element of another document window was named: that window is where this agent works now, and where keys go.
     private func workIn(_ e: AXUIElement) {

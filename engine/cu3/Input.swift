@@ -117,9 +117,9 @@ func pressKey(_ combo: String, _ pid: pid_t, keys: Bool) throws -> String? {
     if to.pid == pid, let item = menuItemFor(combo, pid) {
         if try pressMenuItem({ menuItemFor(combo, pid) }) { return nil }
         // Behind other windows Select All is greyed out in some apps, and the text can still be selected.
-        if combo.lowercased() == "cmd+a", let f = focusedElement(pid), textRoles.contains(roleOf(f)), let text = attrString(f, kAXValueAttribute) {
+        if combo.lowercased() == "cmd+a", let f = focusedElement(pid), textRoles.contains(roleOf(f)), let text = attrString(f, kAXValueAttribute), !text.isEmpty {
             var all = CFRange(location: 0, length: text.utf16.count)
-            if let range = AXValueCreate(.cfRange, &all), setAttr(f, kAXSelectedTextRangeAttribute, range), text.isEmpty || attrString(f, kAXSelectedTextAttribute) == text { return nil }
+            if let range = AXValueCreate(.cfRange, &all), setAttr(f, kAXSelectedTextRangeAttribute, range), attrString(f, kAXSelectedTextAttribute) == text { return nil }
         }
         if (attr(item, kAXEnabledAttribute) as? Bool) == false { greyed = attrString(item, kAXTitleAttribute) }
     }

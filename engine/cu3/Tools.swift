@@ -138,6 +138,7 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
     let before = memory(first).latest.flatMap { $0.narrowed ? nil : $0 } ?? snapshot(first)
     let run = Act(app, before: before)
     run.behind = args["quiet"] as? Bool ?? false
+    run.asked = args["asked"] as? Double
     var done: [String] = []
     var failure = ""
     let host = Session.current.host
@@ -291,7 +292,7 @@ func openApp(_ args: [String: Any]) throws -> Reply {
     } } else { try open(name, document, [], show) }
     let pid = app.processIdentifier
     if show { guard bringToFront(app) else { throw CUError("it is open, but macOS did not bring it to the front") } }
-    var reply = try web ? loadedPage(pid, document!, page, tabs, quiet: args["quiet"] as? Bool ?? false) : state(["app": "\(pid)", "patience": args["patience"] as? Double ?? 2.0])
+    var reply = try web ? loadedPage(pid, document!, page, tabs, quiet: args["quiet"] as? Bool ?? false || !isWaiting(since: args["asked"] as? Double)) : state(["app": "\(pid)", "patience": args["patience"] as? Double ?? 2.0])
     memory(pid).nameRead(title)  // a page that goes elsewhere later has another title, and stays
     reply.text = note + reply.text
     return reply
@@ -418,6 +419,9 @@ private func webArea(_ pid: pid_t) -> AXUIElement? {
 private let inputKinds: [CGEventType] = [.keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel, .leftMouseDragged, .flagsChanged, .mouseMoved]
 /// Seconds since the user last touched the keyboard, mouse or trackpad.
 func sinceInput() -> Double { inputKinds.map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min() ?? 0 }
+/// The user asked and has not touched anything since: they are waiting for this, and something may be shown for a moment.
+/// After ten seconds without a touch they may be reading, but then a moment does no harm either.
+func isWaiting(since asked: Double?) -> Bool { sinceInput() > max(1.5, min(10, Date().timeIntervalSince1970 - (asked ?? 0) - 1)) }
 /// How often they have so far. Moving the mouse across a page is not using it.
 private func inputs() -> UInt64 { inputKinds.dropLast(2).reduce(0) { $0 + UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: $1)) } }
 
@@ -473,7 +477,7 @@ private func loadedPage(_ pid: pid_t, _ asked: String, _ before: String?, _ tabs
     // A page with next to no buttons or links is simply a short one.
     let controls = reply.text.components(separatedBy: " WebArea ").dropFirst().joined().components(separatedBy: "\n").filter { $0.contains(" Link ") || $0.contains(" Button ") || $0.contains("Button \"") }.count
     guard stalled || controls > 3 else { return reply }
-    if !quiet, sinceInput() > 1.5, !watching() {
+    if !quiet, !watching() {
         let shown = CACurrentMediaTime()
         // The moment the user does something, they get their screen back.
         try? inFront(app, within: 0.5) { try fill(3) {
