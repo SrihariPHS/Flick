@@ -647,6 +647,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         presentActivity();if !a.inline {pill.giveBackKeys()}
     }
     @objc func stopAll(){
+        stopped=Date()
         for f in flock.all {
             if f.quickRunning {f.stopQuick()}
             if f.paused {f.clearCheckpoint()}
@@ -655,6 +656,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
     }
     @objc func stop(){a.clearCallContext();a.voiceBacklog=[];if a.quickRunning {a.stopQuick();return};if a.busy {a.send()}}
 
+    var stopped=Date.distantPast  // helpers still waiting for a place then are not started
     var hot:EventHotKeyRef?
     func applicationDidFinishLaunching(_ n:Notification){
         DispatchQueue.global(qos:.userInitiated).async { _=Quick.appNames }

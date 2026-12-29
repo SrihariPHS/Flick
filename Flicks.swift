@@ -154,8 +154,15 @@ extension Controller {
         if calling {new.voice();pill.giveBackKeys()} else {beginInline()}
     }
     /// One Flick asked for another: it takes the task and works beside the one you are using.
-    func startFlick(_ task:String){
-        guard !flock.full else{a.hint="Five Flicks is the most at once.";return}
+    /// With five open it takes the place of one that is finished, or waits for that. It is never dropped without a word.
+    func startFlick(_ task:String,since:Date=Date()){
+        if flock.full,let done=flock.all.last(where:{$0 !== a && $0.helper && !$0.underway && !$0.quickRunning && $0.draft.isEmpty && (!$0.unread || $0.answerKept)}) {closeFlick(done)}
+        guard !flock.full else{
+            guard since>stopped,Date().timeIntervalSince(since)<600 else{if since>stopped {a.hint="Five Flicks are open, so this didn’t start: "+String(task.prefix(60))};return}
+            if Date().timeIntervalSince(since)<1 {a.hint="Five Flicks are open. The next starts when one is free."}
+            DispatchQueue.main.asyncAfter(deadline:.now()+2){[weak self] in self?.startFlick(task,since:since)}
+            return
+        }
         let asker=a
         addFlick()
         guard a !== asker else{return}
