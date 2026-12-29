@@ -1,5 +1,5 @@
 """Serialize cu MCP actions, checking the actual front window before each step."""
-import cu3, fcntl, json, os, re, subprocess, sys, queue, tempfile, threading, time
+import cu3, files, fcntl, json, os, re, subprocess, sys, queue, tempfile, threading, time
 from collections import Counter
 
 def guard(app, expected="-"):
@@ -628,6 +628,10 @@ class Desktop:
                 if found:self.seen[tuple(spot)]=(found[2],found[3])
 
     def invoke(self,name,args,yes=None):
+        # Files are read and moved directly: no window, so no turn on the screen.
+        if name=='files':
+            ok,text=files.run(args['path'],args['do'])
+            return dict(success=ok,contentItems=[dict(type='inputText',text=text)])
         # In front, even reading a window brings it forward.
         if self.screen and not self.behind and name!='apps' and args.get('app'):
             changed=self.screen.take(self.waiting,cancel=self.moving)

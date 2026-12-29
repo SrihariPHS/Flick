@@ -10,7 +10,7 @@ from collections import Counter, deque
 from foreground import portion
 import outcomes
 
-VERBS='app open click double right drag when set type key menu row scroll wait look see mark say done gone ask hard skip'.split()
+VERBS='app open click double right drag when set type key menu row scroll wait look see mark say done gone ask hard skip file'.split()
 SHAPE=dict(type='object',additionalProperties=False,required=['do'],properties=dict(do=dict(type='array',items=dict(
     type='object',additionalProperties=False,required=['verb','on','text'],
     properties=dict(verb=dict(type='string',enum=VERBS),on=dict(type='string'),text=dict(type='string'))))))
@@ -24,6 +24,7 @@ RULES='''You are Flick, an autonomous Mac agent on a live call. You already cont
 
 verb    on / text
 app     text: open or switch to this app. Needed only to change app
+file    works on Desktop, Documents and Downloads directly, no app needed. on: a full or ~/ path. text: list, read, folder (make it), "move NEW PATH" (also renames) or "add TEXT" (a new line at the end)
 open    on: the app. text: the full path of a file to open in it. Never use an Open dialog for a path you know
 click   on: a control ID such as e12, or its label, or words you can only see in a picture, or a spot in the last picture as "p 120,80", counted in its own pixels from the top left, or screen points "430,620"
 double  on: same as click. Opens a file, row or item that a single click only selects
@@ -76,6 +77,7 @@ How to work
 - Preserve every distinct goal and negative constraint. Collapse repeated launch words. Zoom out of a page or browser window means cmd+-, never full screen. Finish actions on the source window before switching apps.
 - For "open this chat", identify the contact from the original selection or pointed row before switching. Match one conversation, verify its header, and stop without typing a message. If the identity is missing or ambiguous, open the requested app and ask which chat. Never guess a contact or reuse an old control ID after switching apps.
 - '''+SEARCH+'''
+- Listing, reading, renaming, moving, sorting, making folders and adding a line in Desktop, Documents or Downloads: use file, never Finder or a text editor. One line per file, all in one reply. After list or read, end with look and answer from the result. After a change that worked, done with on "".
 - Files: a path they give is ready to use. Open it with open, one file after another when there are several. Save a new document with cmd+s and the full path as "Save As:", which picks the folder too. In most Mac apps cmd+shift+s makes a duplicate instead. To add to the end of a document press cmd+down first, and check in the read that each line landed where it belongs.
 - "Overlay", "highlights", "numbers", "annotate" and "mark it up" mean these notes drawn by Flick with mark. They never mean a layer, view or mode inside the app, and an app's own overlay is not an answer to them. Asked for them with no subject, mark the main parts of what is in front.
 - Asked to explain, label, compare, point out, find mistakes in, or show how to do something with what is in front: mark each thing it is about, up to 8 of them, most useful or first step first, then say the answer and refer to the notes by number. When it is a picture, chart, game or anything the read does not name, use see first and mark with tight boxes from that picture, each on the exact feature it names and never two on one spot. For "how do I", mark only controls that are visible now and leave the doing to them. Never mark when they asked you to do it, and never for a question that has nothing to do with the screen.
@@ -131,6 +133,7 @@ def command(item):
         if box and any(len(n)>16 for n in box.groups()):return None
         return ('mark',([round(float(n)) for n in box.groups()] if box else on,' '.join(text.split())[:400 if on[:1]=='#' else 220])) if box or TARGET.match(on) or re.fullmatch(r'#\d{1,2}',on) else None
     if verb in ('done','gone'):return 'done',(text.strip(),('gone' if verb=='gone' else 'if',on) if on else '')
+    if verb=='file':return ('file',(on,text.strip())) if on and text.strip() else None
     if verb=='app':return ('app',(text or on).strip()) if (text or on).strip() else None
     if verb=='open':
         path=text.strip()
@@ -539,7 +542,7 @@ class Live:
             self.guide=item['on']
         if not found:
             self.odd+=1;self.lines.append(('bad',json.dumps(item)[:200]))
-        elif found[0] in ('step','app','when'):self.lines.append(found)
+        elif found[0] in ('step','app','when','file'):self.lines.append(found)
         else:self.end=found
 
     def misplaced(self,step):
@@ -588,6 +591,9 @@ class Live:
                     self.halt=('Not saved yet. A name alone saves into whatever folder the panel happens to show, and they said where it belongs. '
                                'Set "Save As:" to the full path, folder and name, then click Save.');continue
                 return 'act',dict(app=self.app,steps=steps)
+            if kind=='file':
+                self.lines.popleft()
+                return 'files',dict(app='Files',path=value[0],do=value[1])
             if kind=='bad':
                 self.lines.popleft();self.halt='This command was not usable: '+value;continue
             if kind=='app':
@@ -600,10 +606,17 @@ class Live:
 
     def put_back(self,tool,args):
         """A step that was about to run waits while the user speaks."""
+        if tool=='files':return self.lines.appendleft(('file',(args['path'],args['do'])))
         self.lines.extendleft([('app',(args['app'],args['path']) if args.get('path') else args['app'])] if tool=='open' else [('step',s) for s in reversed(args['steps'])])
 
     def record(self,tool,args,ok,text):
         """Note what a call did and decide whether the rest of the batch still fits."""
+        if tool=='files':
+            # No screen changed: what came back is the evidence, and what was read is what gets answered from.
+            self.ran.append('file '+args['path']+' '+args['do'].split(' ')[0]+('' if ok else ' FAILED')+': '+text)
+            if not ok:self.halt=text
+            elif args['do'].split(' ')[0] not in ('list','read'):self.acted=True
+            return
         if not ok and tool in ("open","act"):self.uncertain_action=True
         rest=re.match(r'(\d+) of (\d+) steps ran, then (?:the |a )(window changed|user started speaking|drag drew nothing)',text)
         drawn=re.search(r'(?m)^# drawn: the picture changed along (\d+)',text)

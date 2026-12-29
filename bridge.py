@@ -36,7 +36,7 @@ def action_update(native,args):
             ('scroll','Scrolling'),('key','Using a shortcut'),('menu','Using a menu'),
             ('selectRow','Selecting a row'),('wait','Waiting for the app'),
             ('move','Moving a window'),('size','Resizing a window')) if key in step),'Using controls')
-    return {'state':'Reading controls','open':'Opening app','menu':'Reading menu',
+    return {'files':'Working with files','state':'Reading controls','open':'Opening app','menu':'Reading menu',
             'screenshot':'Checking the screen','apps':'Finding apps'}.get(native,'Checking the app')
 
 def release_frame():
@@ -892,7 +892,7 @@ def run():
                         request.setdefault('approvedSteps',[]).append((*pending_tool,desktop.view))
                     result=desktop.invoke(*pending_tool,yes=request.get('confirming'))
                     operation,parameters=pending_tool
-                    emit(activity=action_update(operation,parameters),mutating=operation in ('act','open'),ok=bool(result['success']))
+                    emit(activity=action_update(operation,parameters),mutating=operation in ('act','open') or operation=='files' and parameters['do'].split(' ')[0] not in ('list','read'),ok=bool(result['success']))
                     if result['success']:request.setdefault('pressed',[]).extend(f'{role} "{label}"' for role,label in filter(None,labels))
                     if lane:
                         native,args=pending_tool
