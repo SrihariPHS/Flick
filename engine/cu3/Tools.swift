@@ -377,10 +377,14 @@ private enum Closed { case yes, no, alone }
 /// As soon as the user does something in the browser while such a page is open, it is theirs and stays.
 private func keepIfUsed(_ pid: pid_t) {
     let mem = memory(pid), page = mem.read
+    var seen = inputs()
     Thread.detachNewThread {
         while let now = mem.read, let page, same(now.tab, page.tab) {
-            if isFront(pid), sinceInput() < 0.25 { mem.read = nil; mem.older = nil; mem.usersTab = nil; return }
-            Thread.sleep(forTimeInterval: 0.2)
+            // Counted, not timed: macOS tells of a single scroll or click up to half a second late.
+            let count = inputs()
+            if count != seen, isFront(pid) { mem.read = nil; mem.older = nil; mem.usersTab = nil; return }
+            seen = count
+            Thread.sleep(forTimeInterval: 0.1)
         }
     }
 }
@@ -397,11 +401,11 @@ private func webArea(_ pid: pid_t) -> AXUIElement? {
     return nil
 }
 
+private let inputKinds: [CGEventType] = [.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .scrollWheel, .mouseMoved, .leftMouseDragged]
 /// Seconds since the user last touched the keyboard, mouse or trackpad.
-func sinceInput() -> Double {
-    [CGEventType.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .scrollWheel, .mouseMoved, .leftMouseDragged]
-        .map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min() ?? 0
-}
+func sinceInput() -> Double { inputKinds.map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min() ?? 0 }
+/// How often they have so far.
+private func inputs() -> UInt64 { inputKinds.reduce(0) { $0 + UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: $1)) } }
 
 /// Nothing may come in front of a film, a call or a presentation: the front app fills the screen, or keeps it awake.
 private func watching() -> Bool {
