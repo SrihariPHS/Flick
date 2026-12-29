@@ -157,12 +157,17 @@ final class ActivityPanel:NSPanel {
     /// The drop grows as the pointer arrives, and what was pressed is replaced under your finger. So a press that began
     /// on the drop belongs to the window until you let go: a drag moves it, anything else opens it.
     static var dropUntil=Date.distantPast
+    var dropMiddle:NSPoint {dropMiddle(leaning:controller.flock.lean)}
+    func dropMiddle(leaning lean:Int)->NSPoint {
+        let s=slot,in_=Pill.margin+Pill.row/2
+        return NSPoint(x:lean<0 ? s.minX+in_:lean>0 ? s.maxX-in_:s.midX,y:s.maxY-in_)
+    }
     private var grab:(at:NSPoint,from:NSPoint,moving:Bool)?
     private func dropped(_ event:NSEvent)->Bool {
         let at=NSEvent.mouseLocation
         switch event.type {
         case .leftMouseDown where !event.modifierFlags.contains(.control) && Date()<Self.dropUntil:
-            let middle=NSPoint(x:slot.midX,y:slot.maxY-Pill.margin-Pill.row/2)
+            let middle=dropMiddle
             guard hypot(at.x-middle.x,at.y-middle.y)<=Pill.row/2+2 else{return false}
             hold();grab=(at,frame.origin,false);return true
         case .leftMouseDragged:

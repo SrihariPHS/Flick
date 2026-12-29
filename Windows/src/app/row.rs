@@ -389,6 +389,7 @@ impl App {
                     Some(Press::Back) => self.marks.step(-1),
                     Some(Press::On) => self.marks.step(1),
                     Some(Press::Clear) => self.marks.clear(),
+                    Some(Press::Return(w)) => { crate::desktop::bring(HWND(w as _)); return Some(LRESULT(0)); }
                     None => return Some(LRESULT(0)),
                 }
             }

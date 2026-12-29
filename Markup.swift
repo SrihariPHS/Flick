@@ -12,7 +12,8 @@ final class Markup:ObservableObject {
         var box:CGRect
         var label=CGRect.zero
         var state=State.here
-        enum State {case here,moving,away}
+        enum State {case here,moving,away,behind}
+        var out:Bool {state == .away || state == .behind}
         /// “Exposure: how bright the picture is” has a name and an explanation. Anything else is one or the other.
         var parts:(name:String,more:String) {
             for (mark,most) in [(": ",44),(". ",52),(" – ",44)] {
@@ -29,6 +30,16 @@ final class Markup:ObservableObject {
     @Published var hovered:Int? {didSet {if hovered != oldValue {aim()}}}
     @Published var pinned:Int? {didSet {if pinned != oldValue {aim()}}}
     var expanded:Int? {hovered ?? pinned}
+    /// The app they are in, while all of them are behind another one. They wait as one small tag instead of vanishing.
+    @Published fileprivate(set) var parked:String?
+    static let tagHeight:CGFloat=32
+    func waiting()->String {"\(notes.count) \(notes.count==1 ? "note":"notes") in \(parked ?? "")"}
+    /// Where that tag is, and the ✕ in it.
+    func tagPlace()->(all:CGRect,clear:CGRect) {
+        let w=min(320,ceil((waiting() as NSString).size(withAttributes:[.font:Self.tagFont]).width)+72),area=bounds
+        let all=CGRect(x:area.maxX-w-8,y:area.maxY-Self.tagHeight-8,width:w,height:Self.tagHeight)
+        return (all,CGRect(x:all.maxX-30,y:all.minY,width:30,height:Self.tagHeight))
+    }
     static let most=12,badge:CGFloat=26
     /// Every note says what it is about, all the time. Off: only its number, and the words when you point at it.
     static var words:Bool {Habit.on(Habit.words)}
@@ -42,7 +53,7 @@ final class Markup:ObservableObject {
     private var panel:NSPanel?,screen:NSScreen?,watch=[Any](),notices=[NSObjectProtocol](),owner:UUID?
     private var pads=[String:NSPanel]()
     private let follow=Follow()
-    private var replaceOnMark=false,settling:DispatchWorkItem?
+    private var replaceOnMark=false,settling:DispatchWorkItem?,began=0.0,reported=0.0,escaped=0.0
     /// Notes of a Flick that is waiting its turn in the row.
     private struct Kept {let notes:[Note],pinned:Int?,screen:NSScreen,holds:[Follow.Hold]}
     private var kept=[UUID:Kept]()
@@ -78,9 +89,15 @@ final class Markup:ObservableObject {
         return false
     }
     func open(_ id:Int?){withAnimation(Self.motion){hovered=nil;pinned=id}}
+    /// Escape is pressed for many other reasons, so once only closes the open note. Twice clears them all.
+    func escape(){
+        if Self.now-escaped<0.6 {clear();return}
+        escaped=Self.now
+        if pinned != nil {open(nil)}
+    }
     func toggle(_ id:Int){open(pinned==id ? nil:id)}
     func step(_ by:Int){
-        let seen=notes.filter{$0.state != .away},all=(seen.isEmpty ? notes:seen).map(\.id)
+        let seen=notes.filter{!$0.out},all=(seen.isEmpty ? notes:seen).map(\.id)
         guard !all.isEmpty else{return}
         guard let now=pinned,let at=all.firstIndex(of:now) else{open(by>0 ? all.first:all.last);return}
         open(all[(at+by+all.count)%all.count])
@@ -93,9 +110,11 @@ final class Markup:ObservableObject {
         if owner != a.ident || screen != home || replaceOnMark {clear()}
         guard notes.count<Self.most else{return}
         owner=a.ident;screen=home;tint=a.signal(.dark)
+        if notes.isEmpty {began=Self.now}
         let id=(notes.last?.id ?? 0)+1
         var next=notes+[Note(id:id,text:text,box:local(box))]
-        arrange(&next)
+        // A set arrives one by one and is laid out as a whole. Whatever is there already stays put after that.
+        arrange(&next,all:Self.now-began<0.6)
         withAnimation(Self.motion){notes=next}
         show(home);aim();follow.hold(id,box)
     }
@@ -108,7 +127,7 @@ final class Markup:ObservableObject {
         if let a {kept[a.ident]=nil}
         guard a==nil || a?.ident==owner,!notes.isEmpty || panel != nil else{return}
         follow.stop();settling?.cancel()
-        withAnimation(.easeOut(duration:0.16)){notes=[];hovered=nil;pinned=nil}
+        withAnimation(.easeOut(duration:0.16)){notes=[];hovered=nil;pinned=nil;parked=nil}
         for w in watch {NSEvent.removeMonitor(w)};watch=[]
         for n in notices {NSWorkspace.shared.notificationCenter.removeObserver(n)};notices=[]
         for pad in pads.values {pad.orderOut(nil);pad.contentView=nil}
@@ -131,7 +150,7 @@ final class Markup:ObservableObject {
     /// Flick itself did something that could have moved the page.
     func stir(){if panel != nil {follow.stir()}}
     /// For drawing without a screen.
-    func preview(_ n:[Note],_ t:Color){notes=n;tint=t}
+    func preview(_ n:[Note],_ t:Color,in app:String?=nil){notes=n;tint=t;parked=app}
     static var motion:Animation {NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? .easeOut(duration:0.14):.spring(duration:0.3,bounce:0.14)}
 
     // MARK: Staying with things
@@ -152,24 +171,35 @@ final class Markup:ObservableObject {
                 next[i].state = .here
             case .moving:next[i].state = .moving
             case .away:next[i].state = .away
+            case .behind:next[i].state = .behind
             }
         }
         guard next != notes else{return}
+        let parked = !next.isEmpty && next.allSatisfy(\.out) && next.contains{$0.state == .behind}
+        if parked != (self.parked != nil) {
+            if parked {
+                follow.app{[weak self] name in
+                    guard let self,self.notes.allSatisfy(\.out) else{return}
+                    withAnimation(Self.motion){self.parked=name};self.aim()
+                }
+            } else {withAnimation(Self.motion){self.parked=nil}}
+        }
         if let h=hovered,next.first(where:{$0.id==h})?.state != .here {hovered=nil}
-        // Shown or not shown, nothing in between: no fading while things move.
-        notes=next
+        // Some apps say where things are only a few times a second. The notes glide over those gaps instead of jumping.
+        let now=Self.now,gap=now-reported;reported=now
+        if gap<0.03 || Self.still {notes=next} else {withAnimation(.linear(duration:min(0.1,gap))){notes=next}}
         for pad in pads.values {pad.ignoresMouseEvents=true}
         settling?.cancel()
         let task=DispatchWorkItem{[weak self] in
             guard let self else{return}
-            var tidy=self.notes;self.arrange(&tidy)
+            var tidy=self.notes;self.arrange(&tidy,all:false)
             if tidy != self.notes {withAnimation(.easeOut(duration:0.14)){self.notes=tidy}}
             self.aim()
         }
-        settling=task;DispatchQueue.main.asyncAfter(deadline:.now()+0.18,execute:task)
+        settling=task;DispatchQueue.main.asyncAfter(deadline:.now()+0.35,execute:task)
     }
     /// The setting for their words was changed.
-    func again(){guard !notes.isEmpty else{return};hovered=nil;var next=notes;arrange(&next);notes=next;aim()}
+    func again(){guard !notes.isEmpty else{return};hovered=nil;var next=notes;arrange(&next,all:true);notes=next;aim()}
     /// Its window was closed.
     private func gone(_ ids:[Int]){
         if ids.count>=notes.count {clear();return}
@@ -177,28 +207,39 @@ final class Markup:ObservableObject {
         if let p=pinned,ids.contains(p) {pinned=nil}
         aim()
     }
-    private func arrange(_ list:inout [Note]){
-        let seen=list.indices.filter{list[$0].state != .away}
-        let places=Self.place(seen.map{list[$0].box},seen.map{Self.tag(list[$0])},in:bounds)
+    /// `all`: from nothing. Otherwise a label keeps its place beside its thing unless it has gone off the screen or onto another.
+    private func arrange(_ list:inout [Note],all:Bool){
+        let seen=list.indices.filter{!list[$0].out},area=bounds.insetBy(dx:-8,dy:-8)
+        var fixed=[CGRect]()
+        let keep=seen.map{i->CGRect? in
+            let l=list[i].label
+            guard !all,l.width>0,l.size==Self.tag(list[i]),area.contains(l),!fixed.contains(where:{$0.intersects(l)}) else{return nil}
+            fixed.append(l);return l
+        }
+        guard keep.contains(where:{$0==nil}) else{return}
+        let places=Self.place(seen.map{list[$0].box},seen.map{Self.tag(list[$0])},in:bounds,keep:keep)
         for (i,p) in zip(seen,places) {list[i].label=p}
     }
+    private static var now:Double {ProcessInfo.processInfo.systemUptime}
+    private static var still:Bool {NSWorkspace.shared.accessibilityDisplayShouldReduceMotion}
 
     // MARK: Windows
 
-    /// `defaults write local.srihari.Flick notesInPictures -bool true` lets a screenshot or recording show them. Flick then sees them too.
-    private static var inPictures:NSWindow.SharingType {UserDefaults.standard.bool(forKey:"notesInPictures") ? .readOnly:.none}
+    /// Your screenshots and recordings show them. Flick looks at one window at a time, so they aren't in what it sees.
+    /// `defaults write local.srihari.Flick notesInPictures -bool false` keeps them out.
+    private static var inPictures:NSWindow.SharingType {UserDefaults.standard.object(forKey:"notesInPictures") as? Bool==false ? .none:.readOnly}
     private func show(_ home:NSScreen){
         guard panel==nil else{return}
         let p=NSPanel(contentRect:home.frame,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
         p.isOpaque=false;p.backgroundColor = .clear;p.hasShadow=false;p.ignoresMouseEvents=true;p.hidesOnDeactivate=false
-        // Beneath the pill, and never in a picture Flick takes of the screen.
+        // Beneath the pill.
         p.level=NSWindow.Level(rawValue:NSWindow.Level.statusBar.rawValue-1);p.sharingType=Self.inPictures
         p.collectionBehavior=[.fullScreenAuxiliary,.canJoinAllSpaces,.stationary,.ignoresCycle]
         p.contentView=NSHostingView(rootView:MarkupView(m:self));p.setFrame(home.frame,display:true)
         p.orderFrontRegardless();panel=p
-        if let m=NSEvent.addGlobalMonitorForEvents(matching:.keyDown,handler:{[weak self] e in if e.keyCode==53 {self?.clear()} else {self?.follow.stir()}}) {watch.append(m)}
-        if let m=NSEvent.addGlobalMonitorForEvents(matching:[.scrollWheel,.leftMouseDragged,.leftMouseUp,.magnify],handler:{[weak self] _ in
-            self?.follow.stir(at:CGEvent(source:nil)?.location)
+        if let m=NSEvent.addGlobalMonitorForEvents(matching:.keyDown,handler:{[weak self] e in if e.keyCode==53 {self?.escape()};self?.follow.stir()}) {watch.append(m)}
+        if let m=NSEvent.addGlobalMonitorForEvents(matching:[.scrollWheel,.leftMouseDragged,.leftMouseUp,.magnify],handler:{[weak self] e in
+            self?.follow.stir(at:CGEvent(source:nil)?.location,rolling:e.type != .leftMouseUp)
         }) {watch.append(m)}
         for name in [NSWorkspace.didActivateApplicationNotification,NSWorkspace.activeSpaceDidChangeNotification] {
             notices.append(NSWorkspace.shared.notificationCenter.addObserver(forName:name,object:nil,queue:.main){[weak self] _ in self?.follow.stir()})
@@ -217,6 +258,11 @@ final class Markup:ObservableObject {
             if let back=keys.back,let on=keys.on {
                 want["back"]=(back,"Previous note",{[weak self] in self?.step(-1)},nil);want["on"]=(on,"Next note",{[weak self] in self?.step(1)},nil)
             }
+        }
+        if let parked {
+            let r=tagPlace()
+            want["parked"]=(CGRect(x:r.all.minX,y:r.all.minY,width:r.all.width-30,height:r.all.height),"Show the notes in \(parked)",{[weak self] in self?.follow.bringBack()},nil)
+            want["clear"]=(r.clear,"Clear all notes",{[weak self] in self?.clear()},nil)
         }
         for (key,pad) in pads where want[key]==nil {pad.orderOut(nil);pad.contentView=nil;pads[key]=nil}
         for (key,(r,name,act,note)) in want {
@@ -261,7 +307,7 @@ final class Markup:ObservableObject {
                    CGPoint(x:b.maxX+gap,y:l.minY),CGPoint(x:b.minX-gap-s.width,y:l.minY),CGPoint(x:b.minX,y:b.maxY+gap),CGPoint(x:b.minX,y:b.minY-gap-s.height),CGPoint(x:l.maxX+gap,y:l.maxY+gap)]
         // Clear of the thing it explains first, then of the other numbers.
         return Self.best(spots,s,in:area){r in
-            Self.shared(r,b)*2+(Self.shared(r,l)>0 ? 1e7:0)+self.notes.filter{$0.id != n.id && $0.state != .away}.map{Self.shared(r,$0.label)*14+Self.shared(r,$0.box)}.reduce(0,+)
+            Self.shared(r,b)*2+(Self.shared(r,l)>0 ? 1e7:0)+self.notes.filter{$0.id != n.id && !$0.out}.map{Self.shared(r,$0.label)*14+Self.shared(r,$0.box)}.reduce(0,+)
         }
     }
     static func keys(_ card:CGRect,several:Bool)->(clear:CGRect,back:CGRect?,on:CGRect?) {
@@ -279,10 +325,12 @@ final class Markup:ObservableObject {
         }.min{$0.1<$1.1}!.0
     }
     /// Each number sits on a corner of its box, clear of the other boxes and numbers. A small thing isn't covered at all.
-    static func place(_ boxes:[CGRect],_ sizes:[CGSize],in area:CGRect)->[CGRect] {
-        guard sizes.contains(where:{$0.width>badge}) else{return place(boxes,in:area)}
+    static func place(_ boxes:[CGRect],_ sizes:[CGSize],in area:CGRect,keep:[CGRect?]=[])->[CGRect] {
+        guard sizes.contains(where:{$0.width>badge}) else{return place(boxes,in:area,keep:keep)}
+        let kept=keep.compactMap{$0}
         var out=[CGRect]()
         for (i,b) in boxes.enumerated() {
+            if i<keep.count,let k=keep[i] {out.append(k);continue}
             let s=sizes[i],big=b.width>s.width+24 && b.height>s.height*3
             var spots=[CGPoint]()
             // Above or below it, further out while others are in the way, as over a row of buttons.
@@ -292,20 +340,21 @@ final class Markup:ObservableObject {
                 if k==0 {spots+=[CGPoint(x:b.maxX+6,y:b.midY-s.height/2),CGPoint(x:b.minX-6-s.width,y:b.midY-s.height/2)]}
             }
             if big {spots.insert(CGPoint(x:b.minX+7,y:b.minY+7),at:2)}
-            let done=out
+            let done=out+kept
             out.append(best(spots,s,in:area){r in
                 done.map{shared(r.insetBy(dx:-4,dy:-3),$0)*9}.reduce(0,+)+boxes.enumerated().map{$0.offset==i ? shared(r,$0.element)*(big ? 0:4):shared(r,$0.element)*(($0.element.width*$0.element.height)>60000 ? 0.2:3)}.reduce(0,+)
             })
         }
         return out
     }
-    static func place(_ boxes:[CGRect],in area:CGRect)->[CGRect] {
-        var out=[CGRect]()
+    static func place(_ boxes:[CGRect],in area:CGRect,keep:[CGRect?]=[])->[CGRect] {
+        var out=[CGRect]();let kept=keep.compactMap{$0}
         for (i,b) in boxes.enumerated() {
+            if i<keep.count,let k=keep[i] {out.append(k);continue}
             let d=badge,big=b.width>64 && b.height>40,over:CGFloat=big ? 9:3
             let spots=[CGPoint(x:b.minX+over-d,y:b.minY+over-d),CGPoint(x:b.maxX-over,y:b.minY+over-d),CGPoint(x:b.minX+over-d,y:b.maxY-over),CGPoint(x:b.maxX-over,y:b.maxY-over),
                        CGPoint(x:b.minX-d-4,y:b.midY-d/2),CGPoint(x:b.maxX+4,y:b.midY-d/2),CGPoint(x:b.minX,y:b.minY-d-4),CGPoint(x:b.minX,y:b.maxY+4),CGPoint(x:b.minX+7,y:b.minY+7)]
-            let done=out
+            let done=out+kept
             out.append(best(spots,CGSize(width:d,height:d),in:area){r in
                 done.map{shared(r.insetBy(dx:-3,dy:-3),$0)*8}.reduce(0,+)+boxes.enumerated().map{$0.offset==i ? shared(r,$0.element)*0.15:shared(r,$0.element)*2}.reduce(0,+)
             })
@@ -318,7 +367,7 @@ struct MarkupView:View {
     @ObservedObject var m:Markup
     @Environment(\.accessibilityReduceMotion) private var reduce
     var body:some View {
-        let open=m.notes.first{$0.id==m.expanded && $0.state != .away}
+        let open=m.notes.first{$0.id==m.expanded && !$0.out}
         ZStack(alignment:.topLeading){
             Color.clear
             ForEach(m.notes){n in
@@ -338,9 +387,21 @@ struct MarkupView:View {
                     .transition(reduce ? .opacity:.scale(scale:0.88,anchor:UnitPoint(x:min(1,max(0,(open.label.midX-r.minX)/r.width)),y:open.label.midY<r.midY ? 0:1)).combined(with:.opacity))
                     .offset(x:r.minX,y:r.minY).zIndex(4)
             }
+            if m.parked != nil {
+                let r=m.tagPlace().all
+                HStack(spacing:8){
+                    Circle().fill(m.tint).frame(width:9,height:9)
+                    Text(m.waiting()).font(.system(size:12.5,weight:.semibold)).foregroundStyle(.white).lineLimit(1)
+                    Spacer(minLength:0)
+                    Image(systemName:"xmark").font(.system(size:10,weight:.bold)).foregroundStyle(.white.opacity(0.7)).frame(width:12)
+                }.padding(.leading,12).padding(.trailing,10).frame(width:r.width,height:r.height)
+                    .background(Color(white:0.1).opacity(0.96),in:RoundedRectangle(cornerRadius:r.height/2-0.5,style:.circular)).overlay{RoundedRectangle(cornerRadius:r.height/2-0.5,style:.circular).strokeBorder(.white.opacity(0.18),lineWidth:0.75)}
+                    .shadow(color:.black.opacity(0.3),radius:4,y:2)
+                    .transition(reduce ? .opacity:.scale(scale:0.9,anchor:.bottomTrailing).combined(with:.opacity)).offset(x:r.minX,y:r.minY)
+            }
         }.ignoresSafeArea().accessibilityHidden(true)
     }
-    private func fade(_ n:Markup.Note)->Double {n.state == .away ? 0:1}
+    private func fade(_ n:Markup.Note)->Double {n.out ? 0:1}
     /// Bright, with a dark edge on both sides, so it shows on any page in either theme.
     private func outline(_ n:Markup.Note,chosen:Bool,quiet:Bool)->some View {
         let shape=RoundedRectangle(cornerRadius:min(10,n.box.height/2,n.box.width/2),style:.continuous)

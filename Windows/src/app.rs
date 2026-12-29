@@ -1609,7 +1609,13 @@ impl App {
         }
     }
 
+    /// Where the pill goes. Its place is as wide as the open pill, and a drop keeps to the end that is by the screen's edge.
     fn pill_origin(&self,w:i32,h:i32,wa:RECT)->(i32,i32){
+        let full=(pill::WIDTH*self.pill.scale()).ceil() as i32+(16.*self.pill.scale()) as i32*2;
+        if w<full {
+            let (x,y)=self.pill_origin(full,h,wa);
+            return (x+match self.lean(x,full,wa) {n if n<0=>0,0=>(full-w)/2,_=>full-w},y);
+        }
         let key=format!("pill.{},{},{},{}",wa.left,wa.top,wa.right,wa.bottom);
         let (dx,dy)=self.settings.composer_at.iter().find(|e|e.0==key).map(|e|(e.1,e.2)).unwrap_or_default();
         let m=(16.*self.pill.scale()) as i32;
@@ -1618,6 +1624,12 @@ impl App {
         let low=wa.left-m+before;
         (((wa.left+wa.right-w)/2+dx).clamp(low,(wa.right-w+m-after).max(low)),
          (wa.top+dy).clamp(wa.top-m,(wa.bottom-h+m).max(wa.top-m)))
+    }
+
+    /// -1 by the left edge of the screen, 1 by the right one, 0 between them.
+    fn lean(&self,x:i32,full:i32,wa:RECT)->i32{
+        let m=(16.*self.pill.scale()) as i32;
+        crate::notes::lean((x+m) as f32,(x+full-m) as f32,wa.left as f32,wa.right as f32,60.*self.pill.scale())
     }
 
     pub fn present_pill(&mut self) {
@@ -1762,8 +1774,11 @@ impl App {
         let (scroll, reply_scroll) = (look.scroll, look.reply_scroll);
         let radius = pill::RADIUS * s;
         let margin = (16.0 * s) as i32;
+        let full = (pill::WIDTH * s).ceil() as i32 + margin * 2;
+        let lean = self.lean(self.pill_origin(full, sh as i32, wa).0, full, wa);
         let Some(layer) = self.pill.layer.as_mut() else { return };
         let old = (layer.w, layer.h);
+        layer.lean = lean;
         let _ = layer.shape(&self.gfx, &self.theme, sw.ceil() as i32, sh.ceil() as i32, radius, margin, self.pill.shown);
         let (w, h) = (layer.w, layer.h);
         let mut hits = vec![];

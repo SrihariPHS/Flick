@@ -87,7 +87,12 @@ import AppKit
             MarkupView(m:m)
         }.frame(width:900,height:560))
         let window=NSWindow(contentRect:NSRect(x:-4000,y:-4000,width:900,height:560),styleMask:.borderless,backing:.buffered,defer:false);window.contentView=host;window.orderFrontRegardless();shoot("8-notes");m.toggle(4);shoot("8-notes-open");m.hovered=7;shoot("8-notes-hover");m.hovered=nil
+        m.hovered=nil;m.pinned=nil;m.preview(m.notes.map{var n=$0;n.state = .behind;return n},controller.a.signal(.dark),in:"Safari");shoot("8-notes-parked")
         window.orderOut(nil);m.pinned=nil;m.preview([],.mint)
+        do {
+            let area=NSRect(x:0,y:0,width:1470,height:923)
+            check([-555,-300,0,555].map{Flock.lean(area.midX+$0,in:area)}==[-1,0,0,1],"by a screen edge the drop keeps to that corner, elsewhere to the middle")
+        }
         let owner=controller.a
         m.add(CGRect(x:130,y:160,width:100,height:32),"Search folders",for:owner)
         m.beginTurn(for:owner)

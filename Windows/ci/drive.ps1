@@ -864,6 +864,17 @@ foreach ($look in 'dark', 'light') {
     Check ($one -and $moved -and [Math]::Abs($moved.x - $one.x - 140) -lt 6 -and [Math]::Abs($moved.y - $one.y - 60) -lt 6) "the notes stay on their things when the window moves ($look)"
     Shot "39-notes-moved-$look"
     [In]::Shift('Flick Controls', -140, -60)
+    if ($look -eq 'dark') {
+        $over = Start-Process notepad -WindowStyle Maximized -PassThru
+        $tag = Hit 'notes' 'Tag' 10
+        Check ([bool]$tag) 'with another window over them the notes wait as one tag'
+        Shot '40-notes-behind-dark'
+        if ($tag) { [In]::Click($tag.x, $tag.y) }
+        Check ([bool](Hit 'notes' 'Note(1)' 5)) 'a click on the tag brings their window and the notes back'
+        [In]::Move(10, 700)
+        Shot '41-notes-back-dark'
+        Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
+    }
     Composer
     [In]::Type('clear the numbers')
     [In]::Chord([uint16[]]@(0x0D)); Start-Sleep -Milliseconds 500
@@ -887,6 +898,16 @@ foreach ($look in 'dark', 'light') {
     Shot "51-drop-open-$look"
     [In]::Move(10, 700); Start-Sleep -Milliseconds 700
     Check ((Pill).width -le 60) "and it closes again when you leave ($look)"
+    if ($look -eq 'light') {
+        $h = Hit 'pill' 'Composer' 3
+        [In]::Move($h.x, $h.y); Start-Sleep -Milliseconds 600
+        $h = Hit 'pill' 'Composer' 3
+        [In]::Drag($h.x, $h.y, -900, 0); Start-Sleep -Milliseconds 500
+        [In]::Move(10, 700); Start-Sleep -Milliseconds 900
+        $h = Hit 'pill' 'Composer' 3
+        Check ($h.x -lt 60) "in the left corner the drop stays in the corner, at $($h.x)"
+        Shot '54-drop-left-light'
+    }
     Composer
     Check ((Pill).width -gt 300) "the shortcut opens it to type ($look)"
     [In]::Type('slowly count')

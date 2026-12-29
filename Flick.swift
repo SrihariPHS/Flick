@@ -783,7 +783,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         let editor=pill.firstResponder as? NSTextView
         // Return and Escape belong to the input method while it is composing.
         if editor?.hasMarkedText()==true {return e}
-        if e.keyCode==53 {Markup.shared.clear();close();return nil}
+        if e.keyCode==53 {Markup.shared.escape();close();return nil}
         if e.keyCode==36 || e.keyCode==76 {
             guard editor != nil,a.typing else{return e}
             if e.modifierFlags.contains(.shift) || e.modifierFlags.contains(.option) {editor?.insertNewlineIgnoringFieldEditor(nil)} else {sendInline()}

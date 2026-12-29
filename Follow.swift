@@ -1,6 +1,7 @@
 import AppKit
 import Accelerate
 import ScreenCaptureKit
+import os
 
 /// Keeps notes on the things they are about while those scroll, move or resize, and says when one is out of sight.
 /// Controls and text are followed through Accessibility. A map, chart or game describes nothing inside itself, so there
@@ -37,7 +38,8 @@ final class Follow {
     }
     let world:World
     init(_ world:World=World()){self.world=world}
-    enum Spot:Equatable {case at(CGRect),moving,away}
+    /// `behind`: its whole window is out of sight, under another app or on another desktop.
+    enum Spot:Equatable {case at(CGRect),moving,away,behind}
     struct Window:Equatable {let id:CGWindowID,pid:pid_t,frame:CGRect}
     /// What one note holds on to. Everything here belongs to the queue.
     final class Hold {
@@ -48,6 +50,8 @@ final class Follow {
         /// Inside a picture that Accessibility says nothing about.
         var drawn=false
         var last:CGRect,misses=0,missing=false
+        /// Since when it could not be read, or something has been lying over it. A moment of either is no reason to go.
+        var unread=0.0,covered=0.0,asked=0.0,shown=false
         init(id:Int,box:CGRect,window:Window){self.id=id;self.box=box;self.window=window;last=box}
     }
     static let queue=DispatchQueue(label:"Flick.follow",qos:.userInitiated)
@@ -56,6 +60,10 @@ final class Follow {
     private var told=[Int:Spot](),report:([Int:Spot])->Void={_ in},closed:([Int])->Void={_ in}
     private var generation=0
     private var canSee=false
+    /// How long a note stays through a page that doesn't answer, and under something that is only passing.
+    static let patience=1.2,passing=0.2
+    private static let log=Logger(subsystem:"local.srihari.Flick",category:"notes")
+    private var rolled=[CGWindowID:Bool](),tries=[CGWindowID:Int]()
 
     // MARK: From the main thread
 
@@ -73,20 +81,39 @@ final class Follow {
         }
     }
     func take(_ kept:[Hold]){Self.queue.async{self.holds=kept;self.told=[:];for h in kept where h.drawn {self.stirred[h.window.id]=Self.now};self.pace()}}
+    /// Brings the window they are about to the front.
+    func bringBack(){
+        Self.queue.async{
+            guard let h=self.holds.first else{return}
+            var next=h.element
+            for _ in 0..<40 {
+                guard let e=next else{break}
+                if self.world.text(e,kAXRoleAttribute)==kAXWindowRole {AXUIElementPerformAction(e,kAXRaiseAction as CFString);break}
+                next=self.world.parent(e)
+            }
+            let pid=h.window.pid
+            DispatchQueue.main.async{NSRunningApplication(processIdentifier:pid)?.activate()}
+            self.quickUntil=Self.now+1;self.pace()
+        }
+    }
+    func app(_ done:@escaping(String)->Void){
+        Self.queue.async{let pid=self.holds.first?.window.pid;DispatchQueue.main.async{done(pid.flatMap{NSRunningApplication(processIdentifier:$0)?.localizedName} ?? "the other window")}}
+    }
     func kept()->[Hold]{Self.queue.sync{holds}}
     func stop(){
         Self.queue.async{
-            self.generation+=1;self.holds=[];self.told=[:];self.pictures=[:];self.shift=[:];self.stirred=[:];self.timer?.cancel();self.timer=nil
+            self.generation+=1;self.holds=[];self.told=[:];self.pictures=[:];self.shift=[:];self.stirred=[:];self.rolled=[:];self.tries=[:];self.timer?.cancel();self.timer=nil
         }
     }
-    /// Something may have moved. Keeps up closely until it stops.
-    func stir(at point:CGPoint?=nil){
+    /// Something may have moved. Keeps up closely until it stops. `rolling`: scrolled, dragged or zoomed, so a picture can have gone elsewhere.
+    func stir(at point:CGPoint?=nil,rolling:Bool=false){
         Self.queue.async{
             guard !self.holds.isEmpty else{return}
             let now=Self.now
             for w in Set(self.holds.filter(\.drawn).map(\.window.id)) {
                 if let point,let frame=self.frames[w],!frame.contains(point) {continue}
-                self.stirred[w]=now
+                self.stirred[w]=now;self.tries[w]=0
+                if rolling {self.rolled[w]=true}
             }
             self.quickUntil=now+0.5
             if !self.quick {self.pace()}
@@ -112,10 +139,11 @@ final class Follow {
         var next=[Int:Spot](),gone=[Int]()
         for h in holds {
             guard let frame=frames[h.window.id] else {
-                if !quick && !world.exists(h.window.id) {gone.append(h.id)} else {next[h.id] = .away}
+                if !quick && !world.exists(h.window.id) {gone.append(h.id)} else {next[h.id]=hide(h,"window not on this screen",.behind)}
                 continue
             }
             next[h.id]=place(h,frame,rows)
+            if next[h.id] != .away,next[h.id] != .behind {h.shown=true}
         }
         if !gone.isEmpty {holds.removeAll{gone.contains($0.id)};let list=gone,f=closed;DispatchQueue.main.async{f(list)};pace()}
         let changed=next.filter{told[$0.key] != $0.value}
@@ -125,39 +153,57 @@ final class Follow {
         }
         look()
     }
+    private func hide(_ h:Hold,_ why:String,_ spot:Spot = .away)->Spot {
+        if h.shown {h.shown=false;Self.log.notice("note \(h.id) hidden: \(why,privacy:.public)")}
+        return spot
+    }
     private func place(_ h:Hold,_ frame:CGRect,_ rows:[Window])->Spot {
         var box=h.last,clip=frame
         let carried=CGVector(dx:frame.minX-h.window.frame.minX,dy:frame.minY-h.window.frame.minY)
         if h.drawn {
             if stirred[h.window.id] != nil && canSee && pictures[h.window.id] != nil {return .moving}
             let s=shift[h.window.id] ?? Shift()
-            if s.lost {return .away}
+            if s.lost {return hide(h,"its place in the picture is gone")}
             // The picture's own movement is measured inside its window.
             let from=h.window.frame.origin
             box=CGRect(x:frame.minX+s.scale*(h.box.minX-from.x)+s.x,y:frame.minY+s.scale*(h.box.minY-from.y)+s.y,width:h.box.width*s.scale,height:h.box.height*s.scale)
             h.last=box
         } else if let element=h.element {
             if let now=world.frame(element) {
-                h.missing=false
+                h.missing=false;h.unread=0
                 if h.exact {
                     let left=h.box.minX-h.start.minX,top=h.box.minY-h.start.minY
                     box=CGRect(x:now.minX+left,y:now.minY+top,width:now.width+h.box.width-h.start.width,height:now.height+h.box.height-h.start.height)
                 } else {box=h.box.offsetBy(dx:now.minX-h.start.minX,dy:now.minY-h.start.minY)}
                 h.last=box
             } else {
+                // A page that is busy scrolling, or being drawn again, doesn't answer for a moment. The note waits where it is.
                 h.missing=true
-                if !quick {again(h)}
-                if h.missing {return .away}
+                if h.unread==0 {h.unread=Self.now}
+                if Self.now-h.asked>0.2 {h.asked=Self.now;again(h)}
+                if h.missing {return h.shown && Self.now-h.unread<Self.patience ? .at(h.last):hide(h,"the page no longer has it")}
+                h.unread=0;box=h.last
             }
             for c in h.clips {if let r=world.frame(c) {clip=clip.intersection(r)}}
         } else {box=h.box.offsetBy(dx:carried.dx,dy:carried.dy);h.last=box}
         let middle=CGPoint(x:box.midX,y:box.midY)
-        guard box.width>1,box.height>1,!clip.isNull,clip.insetBy(dx:-2,dy:-2).contains(middle),Self.top(at:middle,rows)?.id==h.window.id else{return .away}
+        // Wider to leave than to come back, so a note at the edge doesn't blink.
+        let edge:CGFloat=h.shown ? -8:-1
+        guard box.width>1,box.height>1,!clip.isNull,clip.insetBy(dx:edge,dy:edge).contains(middle) else{return hide(h,"scrolled out of sight")}
+        if Self.over(h,middle,frame,rows) {
+            if h.covered==0 {h.covered=Self.now}
+            guard h.shown,Self.now-h.covered<Self.passing else{return hide(h,"another window is over it",.behind)}
+            quickUntil=max(quickUntil,h.covered+Self.passing+0.05)
+        } else {h.covered=0}
         // Another tab, a sheet or a sticky header can lie over it inside the same window.
         if !quick,!h.drawn,let element=h.element {
-            h.misses=shows(element,at:middle,h.window.pid) ? 0:h.misses+1
+            switch shows(element,at:middle,h.window.pid) {
+            case true?:h.misses=0
+            case false?:h.misses+=1
+            case nil:break   // No answer says nothing.
+            }
             if h.misses>1 {again(h)}
-            if h.misses>1 {return .away}
+            if h.misses>2 || h.misses>0 && !h.shown {return hide(h,"something in its window is over it")}
         }
         return .at(box)
     }
@@ -182,13 +228,22 @@ final class Follow {
             return Window(id:id,pid:pid,frame:frame)
         }
     }
+    /// Whether another window lies over it. A tip, a menu or a small bubble of the same app doesn't count.
+    private static func over(_ h:Hold,_ p:CGPoint,_ frame:CGRect,_ rows:[Window])->Bool {
+        for w in rows where w.frame.contains(p) {
+            if w.id==h.window.id {return false}
+            if w.pid != h.window.pid || w.frame.width*w.frame.height>frame.width*frame.height*0.3 {return true}
+        }
+        return true
+    }
     static func top(at p:CGPoint,_ rows:[Window])->Window? {rows.first{$0.frame.contains(p)}}
     static func alike(_ a:CGRect,_ b:CGRect)->CGFloat {
         let i=a.intersection(b);guard !i.isNull else{return 0}
         let n=i.width*i.height;return n/max(1,a.width*a.height+b.width*b.height-n)
     }
-    private func shows(_ e:AXUIElement,at p:CGPoint,_ pid:pid_t)->Bool {
-        var next=world.hit(p,pid)
+    private func shows(_ e:AXUIElement,at p:CGPoint,_ pid:pid_t)->Bool? {
+        guard let first=world.hit(p,pid) else{return nil}
+        var next:AXUIElement?=first
         for _ in 0..<12 {guard let now=next else{return false};if CFEqual(now,e) {return true};next=world.parent(now)}
         return false
     }
@@ -235,7 +290,14 @@ final class Follow {
             guard self.stirred[id]==when else{return}   // It moved again meanwhile.
             self.stirred[id]=nil
             guard let p else{return}
-            self.shift[id]=Picture.match(old,p,spots,before) ?? Shift(scale:before.scale,x:before.x,y:before.y,lost:true)
+            if let found=Picture.match(old,p,spots,before) {self.shift[id]=found;self.rolled[id]=nil}
+            else if self.rolled[id]==true || before.lost {
+                // Still loading, or on its way somewhere: another look before it is given up.
+                let n=self.tries[id] ?? 0;self.tries[id]=n+1
+                if n<2 {Self.queue.asyncAfter(deadline:.now()+0.5){if self.generation==ticket,self.stirred[id]==nil,self.tries[id]==n+1 {self.stirred[id]=Self.now-0.2;self.quickUntil=Self.now+0.5;self.pace()}}}
+                if n>0 || before.lost {self.shift[id]=Shift(scale:before.scale,x:before.x,y:before.y,lost:true)}
+            }
+            // Pressed or typed only: what it shows has changed, not where it is.
             self.tick()
         }}
     }

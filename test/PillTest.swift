@@ -77,7 +77,7 @@ import AppKit
         if call {if n==0 {return NSPoint(x:x-20,y:roof-Pill.row/2)};x-=44;return NSPoint(x:x-16-CGFloat(n-1)*36,y:roof-Pill.row/2)}
         x-=16+CGFloat(n)*36;return NSPoint(x:x,y:roof-Pill.row/2)
     }
-    @MainActor static var centre:NSPoint {NSPoint(x:left+Pill.width/2,y:roof-Pill.row/2)}
+    @MainActor static var centre:NSPoint {controller.pill.dropMiddle}
     @MainActor static func shot(_ name:String){
         pump(0.5)
         let r=NSRect(x:pill.frame.minX-20,y:roof-pill.card-30,width:pill.frame.width+40,height:pill.card+54)

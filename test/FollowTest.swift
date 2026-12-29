@@ -30,7 +30,7 @@ import AppKit
         where_=ask("scroll 40");f.stir();wait(0.7);check(near(1,where_[0],where_[1]),"and comes back","\(spots[1] as Any)")
         where_=ask("move 60 -30");wait(0.6);check(near(1,where_[0],where_[1]),"follows its window","\(spots[1] as Any)")
         where_=ask("renew");wait(1.4);check(near(1,where_[0],where_[1]),"finds it again when the page is redrawn","\(spots[1] as Any)")
-        _=ask("cover");wait(0.7);check(spots[1] == .away,"hides under another window","\(spots[1] as Any)")
+        _=ask("cover");wait(0.7);check(spots[1] == .behind,"hides under another window","\(spots[1] as Any)")
         _=ask("uncover");wait(0.7);check(near(1,where_[0],where_[1]),"and shows again","\(spots[1] as Any)")
         moves=0;wait(1);check(moves==0,"says nothing while nothing moves","\(moves)")
         print("A place on a map")
@@ -42,7 +42,7 @@ import AppKit
             _=ask("zoom 1.5");f.stir(at:CGPoint(x:here.midX,y:here.midY));wait(2.6)
             let c=CGPoint(x:where_[2]+300,y:where_[3]+280),want=CGPoint(x:c.x+(here.minX-90-c.x)*1.5,y:c.y+(here.minY-60-c.y)*1.5)
             check(near(2,want.x,want.y,9),"and with its zoom","\(spots[2] as Any) want \(want)")
-            _=ask("zoom 1");_=ask("pan 700 700");f.stir(at:CGPoint(x:here.midX,y:here.midY));wait(2.6);check(spots[2] == .away,"off the map, it steps aside","\(spots[2] as Any)")
+            _=ask("zoom 1");_=ask("pan 700 700");f.stir(at:CGPoint(x:here.midX,y:here.midY),rolling:true);wait(2.6);check(spots[2] == .away,"off the map, it steps aside","\(spots[2] as Any)")
             _=ask("pan -790 -760");f.stir(at:CGPoint(x:here.midX,y:here.midY));wait(2.6);check(near(2,here.minX,here.minY,4),"and comes back","\(spots[2] as Any)")
         }
         _=ask("close");wait(1.2);check(closed.contains(1),"closing the window ends its notes","\(closed)")
@@ -52,15 +52,16 @@ import AppKit
     /// A desktop made of numbers, so the following can be checked anywhere, also behind the lock screen.
     final class Desk:Follow.World {
         let lock=NSLock()
-        var frame=CGRect(x:100,y:100,width:900,height:600),scroll:CGFloat=0,covered=false,open=true,otherTab=false,version=0,map=Follow.Shift(),pictures=0
+        var frame=CGRect(x:100,y:100,width:900,height:600),scroll:CGFloat=0,covered=false,busy=false,tip=false,open=true,otherTab=false,version=0,map=Follow.Shift(),other=false,pictures=0
         /// 1 a button, 2 its scroll area, 3 a map, 4 the window. A redrawn page has new names for the same things.
         func name(_ n:Int)->AXUIElement {AXUIElementCreateApplication(pid_t(700_000+n+(n==1 ? version*10:0)))}
         func number(_ e:AXUIElement)->(Int,Int) {var p=pid_t(0);AXUIElementGetPid(e,&p);let n=Int(p)-700_000;return (n%10,n/10)}
         var button:CGRect {CGRect(x:frame.minX+20,y:frame.minY+210-scroll,width:180,height:30)}
         func use<T>(_ f:()->T)->T {lock.lock();defer{lock.unlock()};return f()}
-        override func windows()->[Follow.Window] {use{(covered ? [Follow.Window(id:9,pid:2,frame:frame)]:[])+(open ? [Follow.Window(id:1,pid:1,frame:frame)]:[])}}
+        override func windows()->[Follow.Window] {use{(covered ? [Follow.Window(id:9,pid:2,frame:frame)]:[])+(tip ? [Follow.Window(id:8,pid:1,frame:button.insetBy(dx:-10,dy:-10))]:[])+(open ? [Follow.Window(id:1,pid:1,frame:frame)]:[])}}
         override func exists(_ id:CGWindowID)->Bool {use{open}}
         override func hit(_ p:CGPoint,_ pid:pid_t)->AXUIElement? {use{
+            if busy {return nil}
             if otherTab {return name(4)}
             if p.x>frame.minX+300 {return name(3)}
             return button.contains(p) ? name(1):name(2)
@@ -69,7 +70,7 @@ import AppKit
         override func frame(_ e:AXUIElement)->CGRect? {use{
             let (n,v)=number(e)
             switch n {
-            case 1:return v==version ? button:nil
+            case 1:return v==version && !busy ? button:nil
             case 2:return CGRect(x:frame.minX,y:frame.minY+30,width:300,height:570)
             case 3:return CGRect(x:frame.minX+300,y:frame.minY+30,width:600,height:570)
             default:return frame
@@ -81,7 +82,7 @@ import AppKit
             return key==kAXTitleAttribute && n==1 ? "Row 5":""
         }
         override var canSee:Bool {true}
-        override func picture(_ w:Follow.Window,_ done:@escaping(Picture?)->Void){let m=use{pictures+=1;return map};done(FollowTest.scene(m.x,m.y,m.scale,size:CGSize(width:900,height:600)))}
+        override func picture(_ w:Follow.Window,_ done:@escaping(Picture?)->Void){let (m,o)=use{pictures+=1;return (map,other)};done(FollowTest.scene(m.x,m.y,m.scale,o ? 977:11,size:CGSize(width:900,height:600)))}
     }
     static func pretend(){
         let d=Desk(),f=Follow(d);var spots=[Int:Follow.Spot](),closed=[Int](),moves=0
@@ -101,9 +102,22 @@ import AppKit
         then(1){d.scroll=70};check(on(1,d.button),"and still follows it","\(spots)")
         then(1.1){d.otherTab=true};check(spots[1] == .away,"hides on another tab","\(spots)")
         then(1.1){d.otherTab=false};check(on(1,d.button),"and is there when you come back","\(spots)")
-        then(0.7){d.covered=true};check(spots[1] == .away,"hides under another window","\(spots)")
+        then(0.7){d.covered=true};check(spots[1] == .behind,"hides under another window","\(spots)")
         then(0.7){d.covered=false};check(on(1,d.button),"and shows again","\(spots)")
         moves=0;then(1);check(moves==0,"says nothing while nothing moves","\(moves)")
+        func hidden(_ s:Double,_ change:()->Void)->Bool {
+            d.use(change);let end=Date()+s;var gone=false
+            while Date()<end {RunLoop.main.run(until:Date()+0.02);if spots[1] == .away || spots[1] == .behind {gone=true}}
+            return gone
+        }
+        check(!hidden(0.7){d.busy=true},"stays while the page is too busy to answer","\(spots)")
+        d.use{d.busy=false};f.stir()
+        var blinked=0;for i in 0..<60 {d.use{d.scroll=70+CGFloat(i);d.busy=i%5<2};f.stir();RunLoop.main.run(until:Date()+0.02);if spots[1] == .away {blinked+=1}}
+        check(blinked==0,"never blinks while it scrolls through that","\(blinked)")
+        then(0.4){d.busy=false;d.scroll=70}
+        check(!hidden(0.1){d.covered=true},"something only passing over it changes nothing","\(spots)");d.use{d.covered=false};f.stir();then(0.3)
+        check(!hidden(0.9){d.tip=true},"nor does a tip of the same app","\(spots)");then(0.3){d.tip=false}
+        check(hidden(2){d.busy=true},"but gone for good, it goes","\(spots)");then(1){d.busy=false};check(on(1,d.button),"and comes back","\(spots)")
         print("A place on a map, pretend")
         let here=CGRect(x:d.frame.minX+560,y:d.frame.minY+290,width:50,height:40),p=CGPoint(x:here.midX,y:here.midY)
         func moved()->CGRect {let m=d.map,x=here.minX-d.frame.minX,y=here.minY-d.frame.minY;return CGRect(x:d.frame.minX+m.scale*x+m.x,y:d.frame.minY+m.scale*y+m.y,width:50*m.scale,height:40*m.scale)}
@@ -111,8 +125,11 @@ import AppKit
         d.use{d.map.x = -90;d.map.y=60};f.stir(at:p);then(0.1);check(spots[2] == .moving,"waits while it moves","\(spots)")
         then(0.9);check(on(2,moved(),4),"goes with the map","\(spots) want \(moved())")
         d.use{d.map=Follow.Shift(scale:1.41,x:-260,y:-110)};f.stir(at:p);then(1.6);check(on(2,moved(),8),"and with its zoom","\(spots) want \(moved())")
-        d.use{d.map=Follow.Shift(scale:1,x:-2000,y:-1700)};f.stir(at:p);then(1.8);check(spots[2] == .away,"off the map, it steps aside","\(spots)")
+        d.use{d.map=Follow.Shift(scale:1,x:-2000,y:-1700)};f.stir(at:p,rolling:true);then(2.4);check(spots[2] == .away,"off the map, it steps aside","\(spots)")
         d.use{d.map=Follow.Shift()};f.stir(at:p);then(1.8);check(on(2,here,4),"and comes back","\(spots)")
+        d.use{d.other=true};f.stir(at:p);then(1.8);check(on(2,here,4),"a press that changes the picture leaves the note there","\(spots)")
+        f.stir(at:p,rolling:true);then(2.6);check(spots[2] == .away,"scrolled to something else, it goes","\(spots)")
+        d.use{d.other=false};f.stir(at:p,rolling:true);then(1.8);check(on(2,here,4),"and is back with it","\(spots)")
         let seen=d.pictures;f.stir(at:CGPoint(x:5,y:5));then(0.8);check(d.pictures==seen,"takes no picture when something else moved","\(d.pictures-seen)")
         let set=f.kept();f.stop();spots=[:];then(0.5);check(spots.isEmpty,"stops when told");f.take(set);then(0.8);check(on(1,d.button),"and picks up where it was","\(spots)")
         then(0.8){d.open=false};check(Set(closed)==[1,2],"closing the window ends its notes","\(closed)")

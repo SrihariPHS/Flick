@@ -11,6 +11,12 @@ final class Flock:ObservableObject {
     @Published private(set) var active:Agent
     /// The + moves to the other end when the pill sits against the right edge of the screen.
     @Published var plusLeads=false
+    /// Which end of the pill's place the drop keeps: -1 left, 1 right, 0 the middle. By a screen edge it stays in that corner.
+    @Published var lean=0
+    static func lean(_ middle:CGFloat,in area:NSRect)->Int {
+        let half=Pill.width/2+60
+        return middle-half<area.minX ? -1:middle+half>area.maxX ? 1:0
+    }
     /// Someone is pointing at the row, or was a moment ago: long enough to cross the gap to the +.
     @Published var near=false
     private var leaving:DispatchWorkItem?
@@ -275,6 +281,9 @@ struct FlickCell:View {
     private var bubble:CGSize {Glance.size(a)}
     private var room:CGFloat {open ? (drop ? Pill.row:glance ? bubble.width:Pill.width):WaitingFlick.width}
     private var small:Bool {drop || glance}
+    /// Several in a row line up from the right. A single one grows out of the corner it is in.
+    private var side:HorizontalAlignment {!open || flock.several || flock.lean>0 ? .trailing:flock.lean<0 ? .leading:.center}
+    private var inner:HorizontalAlignment {side == .leading ? .leading:.trailing}
     private var form:CGSize {drop ? .zero:glance ? bubble:CGSize(width:Pill.width,height:0)}
     var body:some View {
         ZStack(alignment:.topTrailing){
@@ -286,7 +295,7 @@ struct FlickCell:View {
             if glance {Glance(a:a).transition(.asymmetric(insertion:.opacity.animation(.easeOut(duration:0.2).delay(reduce ? 0:0.12)),removal:.opacity.animation(.easeOut(duration:0.08))))}
             if a.conversation {CallKeys(a:a,open:open).padding(.trailing,8).padding(.top,(Pill.row-32)/2).transition(.opacity.animation(.easeOut(duration:0.14)))}
         }
-        .modifier(Pour(amount:grown ? 1:0,room:room))
+        .modifier(Pour(amount:grown ? 1:0,room:room,side:side))
         .frame(height:drop ? Pill.row:glance ? bubble.height:nil,alignment:.topTrailing)
         .frame(minHeight:Pill.row,alignment:.topTrailing)
         .overlay(alignment:.topLeading){
@@ -301,13 +310,13 @@ struct FlickCell:View {
         .flickSurface(Pill.radius)
         .shadow(color:.black.opacity(0.12),radius:7,y:3)
         // Its place in the row is full size from the start, so it pours out to the left from beside the +.
-        .frame(width:room,alignment:.topTrailing)
+        .frame(width:room,alignment:Alignment(horizontal:inner,vertical:.top))
         .animation(reduce ? .easeOut(duration:0.12):.spring(duration:0.34,bounce:0.12),value:form)
         .animation(reduce ? nil:.spring(duration:0.28,bounce:0.06),value:Activity.shape(a))
         .onHover{inside in withAnimation(reduce ? .easeOut(duration:0.12):.spring(duration:0.25,bounce:0.18)){over=inside};flock.hover(inside)}
-        // The drop and the bubble sit in the middle of the pill's place, which stays as wide as the pill. The row puts a cell
+        // The drop and the bubble sit in the middle of the pill's place, or in its corner by a screen edge. The place stays as wide as the pill. The row puts a cell
         // where its new width belongs at once, so a place that changed with it would make it lurch to one side.
-        .frame(width:open ? Pill.width:WaitingFlick.width,alignment:.top)
+        .frame(width:open ? Pill.width:WaitingFlick.width,alignment:Alignment(horizontal:side,vertical:.top))
         .onAppear{if !grown {withAnimation(Flock.motion(reduce)){grown=true}}}
     }
 }
@@ -336,9 +345,9 @@ struct Glance:View {
 /// From a drop to its full width, measured afresh on every frame so its right end never leaves its place.
 private struct Pour:ViewModifier,Animatable {
     var amount:CGFloat
-    let room:CGFloat
+    let room:CGFloat,side:HorizontalAlignment
     var animatableData:CGFloat {get{amount} set{amount=newValue}}
-    func body(content:Content)->some View {content.frame(width:max(Pill.row,Pill.row+(room-Pill.row)*amount),alignment:.topTrailing)}
+    func body(content:Content)->some View {content.frame(width:max(Pill.row,Pill.row+(room-Pill.row)*amount),alignment:side == .leading ? .topLeading:.topTrailing)}
 }
 
 /// Keep hang-up anchored at the right edge. Only the active call has a microphone.

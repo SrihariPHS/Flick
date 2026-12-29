@@ -681,17 +681,24 @@ extension Controller {
         let key="pillPosition."+String((screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0)
         if reset {defaults.removeObject(forKey:key)}
         // Your place is where the open pill goes. Others line up from there.
-        var frame=pill.slot
-        if !save {
+        var frame=pill.slot,lean=0
+        if save {
+            // A drop that was dragged stays under your hand, and from now on keeps to the corner you left it in.
+            let small=ActivityPanel.dropUntil == .distantFuture,at=pill.dropMiddle.x
+            lean=Flock.lean(small ? at:frame.midX,in:area)
+            if small {frame.origin.x+=at-pill.dropMiddle(leaning:lean).x}
+        } else {
             let d=defaults.array(forKey:key) as? [Double] ?? []
-            frame.origin=NSPoint(x:round(area.midX-frame.width/2)+(d.count==2 ? d[0]:0),
-                                 y:area.maxY-frame.height+(d.count==2 ? d[1]:0))
+            frame.origin=NSPoint(x:round(area.midX-frame.width/2)+(d.count>1 ? d[0]:0),
+                                 y:area.maxY-frame.height+(d.count>1 ? d[1]:0))
+            lean=d.count>2 ? Int(d[2]):Flock.lean(frame.midX,in:area)
         }
         let next=pill.resting(pill.row(frame),in:area,snap:save),place=NSRect(x:next.maxX-Pill.window,y:next.minY,width:Pill.window,height:next.height)
         pill.anchor=NSPoint(x:place.minX,y:place.maxY)
+        if flock.lean != lean {flock.lean=lean}
         pill.settle(pill.actual(next),animate:(save || reset) && pill.isVisible)
         pill.placePlus()
-        if save {defaults.set([place.midX-area.midX,place.maxY-area.maxY],forKey:key)}
+        if save {defaults.set([place.midX-area.midX,place.maxY-area.maxY,Double(lean)],forKey:key)}
     }
     /// Puts the pill on screen without taking the keyboard from the app you're in.
     func presentActivity(){
