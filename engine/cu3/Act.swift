@@ -457,7 +457,7 @@ final class Act {
         if commands { return try askAboutAll(presses, in: entries) }
         let lit = all.compactMap { attrElement($0, kAXDefaultButtonAttribute) }
         for b in lit { try ask(names(b)) }
-        guard lit.isEmpty, role != "TextArea", dialog || !inGoogleCells(focused) else { return }
+        guard lit.isEmpty, role != "TextArea", dialog || !inGoogleCells(focused) && !inGoogleText(focused) else { return }  // a new, empty document has a "Submit" for Gemini on it
         // Many dialogs do not say which button Return presses, and a form on a page sends itself off.
         // Return in a browser's own address bar only goes there. A page cannot set this identifier on its own fields.
         // Chrome's has no identifier, but lies outside the page; "Remove suggestion" in its list is not what Return presses.
