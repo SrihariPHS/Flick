@@ -50,3 +50,6 @@ There is no Python in the app. The few `.py` files in `test/` are test clients.
 - Real tasks live next door in `~/Projects/flick-bench`: `engine.sh` builds a separate engine, `run.py --agent --claude sonnet`
   (or `--codex`) runs typed requests with independent checks, `ui.py` types into the real bar, `rules.py`, `touch.py`, `behind.py` and `stop.py`
   check the rules above without a model. Run those four after every change to the engine or the relay.
+- Lookup pages: closed at the end of a request (`tidy`) unless the user scrolled, typed or clicked in the browser, or Flick clicked through. macOS can tell of a scroll late, so with the browser in front `tidy` waits a second first. A page is known by its tab and its name without what Chrome adds to it (`pageName`); the address is not compared. Checks: `touch.py`, `leftopen.py`, `manytabs.py` in flick-bench.
+- Google Docs draws its own text: no caret, so styling keys wait for no field (`Act.styling`), and Return in the document text asks nothing (`inGoogleText`). An empty document has a disabled "Submit" for Gemini.
+- Five Flicks at most. A sixth helper takes the place of a finished one whose answer was seen or is kept (`answerKept`), or waits up to ten minutes. Never say that a helper was started and drop it.
