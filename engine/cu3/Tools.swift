@@ -133,9 +133,34 @@ func act(_ args: [String: Any]) throws -> Reply {
     return (args["foreground"] as? Bool) == true ? try inFront(app) { try act(app, steps, args) } : try act(app, steps, args)
 }
 
+/// Would these keys go to whatever document is there? Not after a step that opens or picks one (cmd+n, a menu, a window).
+private func typesFirst(_ steps: [Step]) -> Bool {
+    for step in steps {
+        switch step {
+        case .type(_, into: nil): return true
+        case .key(let key, _): return !key.lowercased().hasPrefix("cmd+") || ["cmd+a", "cmd+v", "cmd+x", "cmd+z"].contains(key.lowercased())
+        case .menu, .window: return false
+        default: continue
+        }
+    }
+    return false
+}
+
 private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: Any]) throws -> Reply {
     let first = app.processIdentifier
     if Session.current.host?.front == true, let now = topWindow(attrElement(appElement(first), kAXFocusedWindowAttribute)) { memory(first).window = now }  // Flick
+    // The window this agent worked in was closed. With a new request, in the app the user has in front, it goes on with
+    // what they look at. Otherwise what shows now may be the user's own document: nothing is typed before it was read.
+    let mem = memory(first), asked = args["asked"] as? Double
+    if let own = mem.window, !windowList(appElement(first)).contains(where: { same($0, own) }), !isBehindTab(own, first) {
+        if asked != nil, asked != mem.asked, isFront(first) { mem.window = nil; mem.latest = nil }
+        else if roleOf(own) != "Window" || title(own).isEmpty, !windowList(appElement(first)).isEmpty,
+                typesFirst(steps) {
+            mem.window = nil
+            throw CUError("the window you worked in was closed, and another one is open now. Nothing was done: read it with state first")
+        }
+    }
+    mem.asked = asked ?? mem.asked
     let before = memory(first).latest.flatMap { $0.narrowed ? nil : $0 } ?? snapshot(first)
     let run = Act(app, before: before)
     run.behind = args["quiet"] as? Bool ?? false
