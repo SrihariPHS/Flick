@@ -57,6 +57,9 @@ for line in sys.stdin:
         if thread in checker:
             item('item/completed',item=dict(type='agentMessage',text=json.dumps(script['verdict'])));end();continue
         if thread in full:
+            for step in script['full'].pop('presses',[]):
+                emit(id='C1',method='item/tool/call',params=dict(threadId=thread,turnId=name,callId='c1',tool='flick_mac_act',arguments=dict(app='Planner',steps=[step])))
+                while json.loads(sys.stdin.readline()).get('id')!='C1':pass
             item('item/completed',item=dict(type='agentMessage',text=json.dumps(script['full'])));end();continue
         plan=script['lane'].pop(0) if len(script['lane'])>1 else script['lane'][0]
         if 'mute' in plan:continue
@@ -71,8 +74,8 @@ NO=dict(verdict='no',note='Set Page to two.',tell='It is still on page one.')
 UNSURE=dict(verdict='uncertain',evidence='',remaining='The train times.',method='')
 
 class Requests(unittest.TestCase):
-    def ask(self,text,lane,verdict=UNSURE,voice=False,controls=CONTROLS,keep=(),also={}):
-        full=dict.fromkeys(agent.TURN['properties'],'');full.update(route='computer',placement='none',basis='none',risk='uncertain',result='partial',reply='Moved over.')
+    def ask(self,text,lane,verdict=UNSURE,voice=False,controls=CONTROLS,keep=(),also={},full=None,extra={}):
+        whole=full;full=dict.fromkeys(agent.TURN['properties'],'');full.update(route='computer',placement='none',basis='none',risk='uncertain',result='partial',reply='Moved over.');full.update(whole or {})
         with tempfile.TemporaryDirectory() as tmp:
             work=Path(tmp);self.turns=[];self.seen=[]
             for name in (p.name for p in ROOT.glob('*.py')):shutil.copy(ROOT/name,work/name)
@@ -86,7 +89,7 @@ class Requests(unittest.TestCase):
                     while True:
                         self.assertTrue(select.select([p.stdout],[],[],12)[0],self.seen[-3:])
                         event=json.loads(p.stdout.readline());self.seen.append(event)
-                        if event.get('ready'):send(utterance=text,text=text,focus='Planner',direct=True,voice=voice,notes='',history='')
+                        if event.get('ready'):send(utterance=text,text=text,focus='Planner',direct=True,voice=voice,notes='',history='',**extra)
                         if 'accessID' in event:send(accessID=event['accessID'],allow=True)
                         if 'done' in event or 'error' in event:break
                     self.turns=[json.loads(x) for x in (work/'turns').read_text().splitlines()]
@@ -97,6 +100,15 @@ class Requests(unittest.TestCase):
                     if p.poll() is None:os.killpg(p.pid,signal.SIGTERM)
                     p.wait(timeout=4)
     def statuses(self):return [e['status'] for e in self.seen if e.get('status')]
+
+    def test_a_second_try_happens_when_the_first_one_did_not_work(self):
+        # The model says it is done and the check says it isn't. With `adaptive`, as the app sends it, effort goes up too.
+        for adaptive in (False,True):
+            with self.subTest(adaptive=adaptive):
+                end=self.ask('turn to page two',[dict(do=[('say','','x')])],full=dict(goal='turn to page two',risk='reversible',result='done',reply='Turned to page two.',presses=[dict(click='e1')]),verdict=dict(verdict='incomplete',evidence='',remaining='Page two is not shown.',method='Use the menu instead.'),extra=dict(_full=True,effort='low',adaptive=adaptive))
+                self.assertNotIn('error',end)
+                self.assertIn('Trying another way',self.statuses())
+                self.assertGreater(self.turns.count('full'),1)
 
     def test_first_read_matches_closed_sections_to_typed_and_spoken_requests(self):
         controls=CONTROLS.replace('e1 Button "Next"', 'e1 Button "Appointments" closed')
