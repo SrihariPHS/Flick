@@ -14,7 +14,7 @@ There is no Python in the app. The few `.py` files in `test/` are test clients.
 
 - `agent/Codex.swift`: Codex stops before every step but names only the app. `consequence` reads the code it is about to
   run and decides whether to ask. Change it only together with `test/codex_asks_test.py`.
-- `agent/main.swift`: the instructions, `files` (Desktop, Documents, Downloads only), `watch`, `new_flick`, the ask-first
+- `agent/main.swift`: the instructions, `files` (Desktop, Documents, Downloads only; find, list, read, folder, move, copy, zip, unzip, add; it never overwrites), `watch`, `new_flick`, the ask-first
   rules (`risky`, `asked`) and the relay between Claude and the engine. Agent and relay (two processes of `flick-agent`) talk through small files in the
   agent's temp folder: `ask`/`answer` (Allow card), `look`, `behind`, `askapps`, `keep`, `tidy`, `over`, `asked`, `added`, `new-*`.
 - `engine/cu3`: `Tools.swift` (open, act, state), `Act.swift` (steps, waiting, asking first), `Snapshot.swift` (reading),
@@ -45,6 +45,7 @@ There is no Python in the app. The few `.py` files in `test/` are test clients.
 
 - `./install.sh` builds and installs. On this Mac set `FLICK_KEYCHAIN=~/Library/Keychains/login.keychain-db`, or it may pick a
   second certificate in a locked keychain. `Welcome.swift` and Settings show what still needs a permission.
+- Slow in the real app? `defaults write local.srihari.Flick trace -bool true`, restart Flick, read `~/.flick/trace.log`. It holds what was asked and seen: switch it off and delete it afterwards.
 - `python3 test/codex_asks_test.py`, `zsh test/agent-test.sh`, `zsh test/pill-test.sh` (moves the real mouse).
 - Real tasks live next door in `~/Projects/flick-bench`: `engine.sh` builds a separate engine, `run.py --agent --claude sonnet`
   (or `--codex`) runs typed requests with independent checks, `ui.py` types into the real bar, `rules.py`, `touch.py`, `behind.py` and `stop.py`
