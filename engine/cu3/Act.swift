@@ -466,13 +466,26 @@ final class Act {
         guard guarded else { return typeText(s, pid, keys: keys) }
         func inText() -> String? { focusedElement(pid).map(roleOf).flatMap { textRoles.contains($0) ? $0 : nil } }
         var place = inText(), run = "", asked = false
+        // In a page that draws its own text (Google Docs) no field has the caret, and every space could press something.
+        // What it would press was looked at once; it is looked at again when the keys go somewhere else.
+        func holder() -> (AXUIElement?, [String]) {
+            let e = focusedElement(pid) ?? attrElement(appElement(pid), kAXFocusedWindowAttribute)
+            return (e, e.map(names) ?? [])
+        }
+        var cleared: (AXUIElement?, [String])?
         for ch in s {
             guard let key = keyOf(ch), !(key == "space" && place != nil), !(place == "TextArea" && (key == "return" && asked || key == "tab" && !isChromium(pid))) else { run.append(ch); continue }
             if place == "TextArea", key == "return" { try askBeforeKey(key); asked = true; run.append(ch); continue }
             if !run.isEmpty { typeText(run, pid, keys: keys); run = "" }
+            if key == "space", let was = cleared, let e = was.0 {
+                let now = holder()
+                if same(e, now.0), was.1 == now.1 { typeKeys(String(ch), pid); continue }
+            }
             try askBeforeKey(key)
+            let at = holder()
             typeKeys(String(ch), pid)
             calm()
+            cleared = key == "space" ? at : nil
             place = inText(); asked = false
         }
         if !run.isEmpty { typeText(run, pid, keys: keys) }
@@ -644,6 +657,12 @@ final class Act {
         _ = setAttr(e, kAXFocusedAttribute, kCFBooleanTrue)
         if holdsFocus(e) { return }
         let was = focusedElement(pid)
+        // Google Docs takes its typing in a field one pixel high above the page it draws: the page is what to click.
+        if let f = frame(e), f.height < 4, isWeb(e), let page = pageFrame(e) {
+            clickAt(CGPoint(x: page.midX, y: page.midY), pid)
+            if settledFor(0.6, { !same(focusedElement(pid), was) }) || was.map({ (attrString($0, "AXDOMIdentifier") ?? "").contains("texteventtarget") }) == true { return }
+            throw CUError("the page did not take the caret; nothing was typed. Click a spot in the text with [x,y] from a screenshot")
+        }
         clickAt(try point(.element(e)), pid)
         syncEvents()
         if holdsFocus(e) { return }
@@ -670,6 +689,13 @@ final class Act {
     private func isEditable(_ e: AXUIElement) -> Bool {
         var settable = DarwinBoolean(false)
         return AXUIElementIsAttributeSettable(e, kAXValueAttribute as CFString, &settable) == .success && settable.boolValue
+    }
+
+    /// Where the outermost page around this element is.
+    private func pageFrame(_ e: AXUIElement) -> CGRect? {
+        var node: AXUIElement? = e, page: CGRect?
+        for _ in 0..<60 { guard let n = node, roleOf(n) != "Window" else { break }; if roleOf(n) == "WebArea" { page = frame(n) }; node = attrElement(n, kAXParentAttribute) }
+        return page
     }
 
     private func holdsFocus(_ e: AXUIElement) -> Bool {
