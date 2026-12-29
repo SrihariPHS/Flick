@@ -256,24 +256,57 @@ func openApp(_ args: [String: Any]) throws -> Reply {
     let document = (args["file"] as? String) ?? (args["url"] as? String)
     let name = args["app"] as? String ?? "", show = args["show"] as? Bool ?? false
     let web = document?.hasPrefix("http") == true
-    let page = web ? runningApp(name).flatMap { webArea($0.processIdentifier) }.flatMap { (attr($0, "AXURL") as? URL)?.absoluteString } : nil
-    var tabs: [AXUIElement] = []
+    var page: String?, tabs: [AXUIElement] = [], own = false
     if web, let app = runningApp(name) {
         let pid = app.processIdentifier, mem = memory(pid)
         if mem.read == nil, mem.usersTab == nil { mem.usersTab = frontTab(pid) }
         closeRead(pid, last: false)
+    }
+    /// Within this agent's turn: where the link will open, and what is there now.
+    func place(_ pid: pid_t) {
+        guard web else { return }
+        if !show { own = windowOfItsOwn(pid) }
+        page = webArea(pid).flatMap { (attr($0, "AXURL") as? URL)?.absoluteString }
         tabs = browserTabs(pid)
     }
     // It is this agent's turn in the app until its document is there: another one waiting for a window of its own would
     // take this one for it, and type there.
-    let (app, note) = if document != nil, let app = runningApp(name) { try withTurn(app.processIdentifier) { try open(name, document, windowList(appElement(app.processIdentifier)), show) } } else { try open(name, document, [], show) }
+    let (app, note) = if document != nil, let app = runningApp(name) { try withTurn(app.processIdentifier) {
+        let pid = app.processIdentifier
+        place(pid)
+        let window = web ? browserWindow(pid) : nil
+        let opened = try open(name, document, windowList(appElement(pid)), show)
+        if web, !show, memory(pid).window == nil || own { memory(pid).window = window }
+        if web { notePresence(pid) }
+        return opened
+    } } else { try open(name, document, [], show) }
     let pid = app.processIdentifier
     if show { guard bringToFront(app) else { throw CUError("it is open, but macOS did not bring it to the front") } }
     var reply = try web ? loadedPage(pid, document!, page, tabs, quiet: args["quiet"] as? Bool ?? false) : state(["app": "\(pid)"])
     // A link can also start a download or another app: then the tab in front is still the user's.
-    if web { memory(pid).read = show ? nil : frontTab(pid).flatMap { tab in tabs.contains { same($0, tab) } ? nil : (tab, title(tab)) }; if memory(pid).read != nil { keepIfUsed(pid) }; if show { memory(pid).usersTab = nil } }
+    if web { memory(pid).read = show ? nil : frontTab(pid).flatMap { tab in !own && tabs.contains { same($0, tab) } ? nil : (tab, title(tab)) }; if memory(pid).read != nil { keepIfUsed(pid) }; if show { memory(pid).usersTab = nil } }
     reply.text = note + reply.text
     return reply
+}
+
+/// Agents that look things up at the same time each get a window: in one they would hide each other's page, which then
+/// neither loads nor can be read. True if this made a new one, whose empty tab the link will use.
+private func windowOfItsOwn(_ pid: pid_t) -> Bool {
+    let app = appElement(pid), mem = memory(pid)
+    guard let front = topWindow(attrElement(app, kAXFocusedWindowAttribute)) ?? windowList(app).first else { return false }
+    if let mine = mem.window, !isTaken(mine, pid), windowList(app).contains(where: { same($0, mine) }) {
+        if !same(mine, front) { AXUIElementSetAttributeValue(mine, kAXMainAttribute as CFString, kCFBooleanTrue) }  // links go to the last used one
+        return false
+    }
+    guard isTaken(front, pid) else { return false }
+    let before = windowList(app)
+    guard (try? pressKey("cmd+n", pid, keys: false)) != nil else { return false }
+    let stop = CACurrentMediaTime() + 1.5
+    while CACurrentMediaTime() < stop {
+        if let new = windowList(app).first(where: { w in !before.contains { same($0, w) } }) { mem.window = new; return true }
+        Thread.sleep(forTimeInterval: 0.02)
+    }
+    return false
 }
 
 /// A link opens in the window that was used last, which need not be the first one listed.
@@ -302,14 +335,43 @@ private func frontTab(_ pid: pid_t) -> AXUIElement? { browserTabs(pid).first { (
 func closeRead(_ pid: pid_t, last: Bool) {
     let mem = memory(pid)
     defer { mem.read = nil; if last { mem.usersTab = nil } }
-    guard let read = mem.read, let tab = frontTab(pid), same(tab, read.tab), title(tab) == read.title else { return }
-    let all = browserTabs(pid)
-    // The menu command closes the tab in front of the window that has the keys: only when that is this one.
-    guard last || all.count > 1, same(attrElement(appElement(pid), kAXFocusedWindowAttribute), browserWindow(pid)),
-          (try? pressKey("cmd+w", pid, keys: false)) != nil else { return }
-    guard last, let back = mem.usersTab, all.contains(where: { same($0, back) }), !same(back, tab) else { return }
+    if last, let older = mem.older { mem.older = nil; closeTab(pid, older, last: true) }
+    guard let read = mem.read else { return }
+    if closeTab(pid, read, last: last) == .alone { mem.older = read }
+}
+
+private enum Closed { case yes, no, alone }
+
+/// `last`: nothing follows, so its window may close with it.
+@discardableResult private func closeTab(_ pid: pid_t, _ read: (tab: AXUIElement, title: String), last: Bool) -> Closed {
+    let mem = memory(pid)
+    guard title(read.tab) == read.title, let group = attrElement(read.tab, kAXParentAttribute) else { return .no }
+    let all = attrList(group, kAXChildrenAttribute).filter { roleOf($0) == "RadioButton" }
+    guard all.contains(where: { same($0, read.tab) }) else { return .no }
+    guard last || all.count > 1 else { return .alone }
+    func front() -> AXUIElement? { all.first { (attr($0, kAXValueAttribute) as? NSNumber)?.intValue == 1 } }
+    // Its own button closes this page and no other, whatever is in front by now: several agents may share the window.
+    func button() -> AXUIElement? { attrList(read.tab, kAXChildrenAttribute).first { roleOf($0) == "Button" } }
+    var back = mem.usersTab, before = front()
+    if let now = before, !same(now, read.tab) {
+        back = nil
+        if button() == nil {  // many tabs: only the one in front has a button
+            if isFront(pid), sinceInput() < 3 { return .no }
+            back = now
+            guard perform(read.tab, kAXPressAction) else { return .no }
+            let stop = CACurrentMediaTime() + 0.5
+            while button() == nil, CACurrentMediaTime() < stop { Thread.sleep(forTimeInterval: 0.02) }
+        }
+    } else { before = nil }
+    if let button = button() { guard perform(button, kAXPressAction) else { return .no } } else {
+        // The menu command closes the tab in front of the window that has the keys: only when that is this one.
+        guard front().map({ same($0, read.tab) }) == true, same(attrElement(appElement(pid), kAXFocusedWindowAttribute), browserWindow(pid)),
+              (try? pressKey("cmd+w", pid, keys: false)) != nil else { return .no }
+    }
+    guard last || before != nil, let back, all.contains(where: { same($0, back) }), !same(back, read.tab) else { return .yes }
     waitQuiet(pid, atMost: 0.3)
     _ = perform(back, kAXPressAction)
+    return .yes
 }
 
 /// As soon as the user does something in the browser while such a page is open, it is theirs and stays.
@@ -317,7 +379,7 @@ private func keepIfUsed(_ pid: pid_t) {
     let mem = memory(pid), page = mem.read
     Thread.detachNewThread {
         while let now = mem.read, let page, same(now.tab, page.tab) {
-            if isFront(pid), sinceInput() < 0.25 { mem.read = nil; mem.usersTab = nil; return }
+            if isFront(pid), sinceInput() < 0.25 { mem.read = nil; mem.older = nil; mem.usersTab = nil; return }
             Thread.sleep(forTimeInterval: 0.2)
         }
     }

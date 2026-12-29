@@ -104,3 +104,9 @@ func neighbours(_ pid: pid_t) -> String? {
     guard let other = others.first?.value else { return nil }
     return "# another agent (\(other.name)) is working in this same window: open your own with {key:\"cmd+n\"} or {window:\"title\"} if you can"
 }
+
+/// Another agent worked in this window in the last two minutes.
+func isTaken(_ window: AXUIElement, _ pid: pid_t) -> Bool {
+    let me = Session.current.id, key = ElementKey(window)
+    return sharedLock.withLock { (presence[pid] ?? [:]).contains { $0.key != me && $0.key != 0 && $0.value.window == key && CACurrentMediaTime() - $0.value.at < 120 } }
+}

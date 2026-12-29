@@ -62,7 +62,12 @@ typealias CreateImageFn = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unm
 let createImage: CreateImageFn? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage").map { unsafeBitCast($0, to: CreateImageFn.self) }
 
 func captureImage(_ windowID: CGWindowID?) throws -> CGImage {
-    guard CGPreflightScreenCaptureAccess() else { throw CUError("screen capture needs Screen Recording permission for CuCore (System Settings > Privacy & Security)") }
+    guard CGPreflightScreenCaptureAccess() else {
+        // Inside another app the permission is that app's, and it is asked for when a picture is first needed.
+        let host = Bundle.main.executablePath.flatMap { $0.components(separatedBy: "/").first { $0.hasSuffix(".app") } }?.dropLast(4) ?? "CuCore"
+        _ = CGRequestScreenCaptureAccess()
+        throw CUError("a picture of the screen needs Screen Recording permission for \(host) (System Settings > Privacy & Security > Screen & System Audio Recording)")
+    }
     if let createImage {
         // One window without its shadow, or everything on screen.
         let image = windowID.map { createImage(.null, 8, $0, 1) } ?? createImage(.infinite, 1, 0, 0)

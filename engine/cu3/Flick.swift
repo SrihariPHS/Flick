@@ -16,7 +16,8 @@ func flickTool(_ tool: String, _ args: [String: Any]) throws -> Reply? {
         guard let pid = runningApp(args["app"] as? String ?? "")?.processIdentifier, let e = focusedElement(pid), attrString(e, kAXSubroleAttribute) != "AXSecureTextField" else { return Reply(text: "") }
         return Reply(text: clip(attrString(e, kAXSelectedTextAttribute) ?? "", 2000))
     case "tidy":  // the request is over
-        for pid in Session.current.memories.filter({ $0.value.read != nil }).keys { try withTurn(pid) { closeRead(pid, last: true) } }
+        for pid in Session.current.memories.filter({ $0.value.read != nil || $0.value.older != nil }).keys { try withTurn(pid) { closeRead(pid, last: true) } }
+        forgetPresence(Session.current)
         return Reply(text: "")
     case "readrow": return Reply(text: try readRow(args))
     default: return nil
