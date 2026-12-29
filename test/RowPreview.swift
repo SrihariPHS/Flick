@@ -208,15 +208,15 @@ import AppKit
         pump(0.9);save([picture()],"6-five")
         let area=NSScreen.main!.visibleFrame
         check(pill.logical.minX+Pill.margin>=area.minX && pill.logical.maxX-Pill.margin<=area.maxX,"the whole row is on screen")
+        print("Closing")
+        let last=controller.a
+        film("7-close"){controller.closeFlick(last)}
+        check(flock.all.count==4 && !flock.all.contains{$0===last} && !last.conversation,"closing one ends its call and takes it out")
         let home=pill.anchor
         pill.anchor=NSPoint(x:area.maxX+Pill.margin-8-Pill.window,y:pill.logical.maxY);pill.keepOnScreen();pump(0.5)
         check(flock.plusLeads && pill.logical.minX+Pill.margin-ActivityPanel.plus>=pill.frame.minX,"at the right edge the + stands on the left, inside the window","\(flock.plusLeads) \(pill.frame.minX) \(pill.logical.minX)")
         flock.near=true;pump(0.5);save([picture()],"6-edge");flock.near=false
         pill.anchor=home;pill.keepOnScreen();pump(0.5)
-        print("Closing")
-        let last=controller.a
-        film("7-close"){controller.closeFlick(last)}
-        check(flock.all.count==4 && !flock.all.contains{$0===last} && !last.conversation,"closing one ends its call and takes it out")
         let gone=flock.all[2];controller.hangUp(gone);pump(0.9)
         check(!flock.all.contains{$0===gone},"hanging up on a waiting Flick that has nothing else to do removes it")
         first.outcome="";controller.hangUp(first);pump(0.9)
