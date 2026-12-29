@@ -25,8 +25,17 @@ extension Agent {
     /// Nothing to read, answer or finish typing, so the pill can be a drop until you go to it. Quiet work counts.
     var atRest:Bool {
         Habit.on(Habit.drop) && !pillKey && !inline && !conversation && !paused && !failed && !backgroundNext && !hasContext
-            && accessMessage.isEmpty && draft.isEmpty && (reply.isEmpty || outcome.isEmpty && !underway) && pinned.isEmpty && hint.isEmpty && added.isEmpty && lastLearned==nil
+            && accessMessage.isEmpty && draft.isEmpty && (reply.isEmpty || !underway && (outcome.isEmpty || simplyDone)) && pinned.isEmpty && hint.isEmpty && added.isEmpty && lastLearned==nil
     }
+    /// It worked and there is nothing to read: the drop shows a tick and stays a drop.
+    var simplyDone:Bool {answer=="Done." && outcome=="verified"}
+    /// An answer nobody has gone to yet: only its words, in a bubble that fits them. Pointing at it opens the whole pill.
+    var glance:Bool {
+        Habit.on(Habit.drop) && !atRest && !underway && !pillKey && !inline && !failed && !folded && !needsHelp && ["answer","reply","verified","reported"].contains(outcome)
+            && accessMessage.isEmpty && draft.isEmpty && !reply.isEmpty && !Activity.chips(self)
+    }
+    /// Long enough to read it, then the pill is a drop again and keeps the answer.
+    var readingTime:Double {min(60,max(8,5+Double(answer.count)/13))}
     /// “Opened Safari.” fits where you type, so it needs no box of its own.
     var brief:Bool {
         guard !underway,!needsHelp,outcome != "ask",!reply.isEmpty,!reply.contains("\n") else{return false}
@@ -99,10 +108,13 @@ extension Agent {
         let was=resultStamp,plain=answer=="Done." && outcome=="verified"
         // An answer stays for a minute; after that it is still there when you go to the drop.
         guard plain || ["verified","answer","reply"].contains(outcome) else{return}
-        DispatchQueue.main.asyncAfter(deadline:.now()+(plain && !(helper && parked) ? 1.8:60)){[weak self] in
+        DispatchQueue.main.asyncAfter(deadline:.now()+(plain && !(helper && parked) ? 1.8:helper && parked ? 60:readingTime)){[weak self] in
             guard let self,self.resultStamp==was,!self.underway,self.draft.isEmpty,!self.pillKey else{return}
             // Not while you are reading it.
             if !plain,controller.flock.near || controller.pill.logical.contains(NSEvent.mouseLocation) {self.clearDone();return}
+            // Nobody has touched the Mac since: it waits until someone is back to read it.
+            let idle=[CGEventType.keyDown,.leftMouseDown,.mouseMoved,.scrollWheel].map{CGEventSource.secondsSinceLastEventType(.combinedSessionState,eventType:$0)}.min() ?? 0
+            if !plain,!self.parked,idle>self.readingTime {self.clearDone();return}
             if self.helper,self.parked,controller.flock.several {
                 // Its task is done and the answer is under Recent. If you are away it waits for you.
                 let away=[CGEventType.keyDown,.leftMouseDown,.mouseMoved,.scrollWheel].allSatisfy{CGEventSource.secondsSinceLastEventType(.combinedSessionState,eventType:$0)>45}

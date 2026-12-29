@@ -656,10 +656,17 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
     }
     @objc func stop(){a.clearCallContext();a.voiceBacklog=[];if a.quickRunning {a.stopQuick();return};if a.busy {a.send()}}
 
+    /// The engine outlives the app, and a process only has the permissions it was started with. After "Quit & Reopen" the old one would stay blind.
+    private func freshEngine(){
+        guard let path=Bundle.main.resourceURL?.appendingPathComponent("cu3").path else{return}
+        let p=Process();p.executableURL=URL(fileURLWithPath:"/usr/bin/pkill");p.arguments=["-f","^"+NSRegularExpression.escapedPattern(for:path)+"$"]
+        if (try? p.run()) != nil {p.waitUntilExit()}
+    }
     var stopped=Date.distantPast  // helpers still waiting for a place then are not started
     var hot:EventHotKeyRef?
     func applicationDidFinishLaunching(_ n:Notification){
         DispatchQueue.global(qos:.userInitiated).async { _=Quick.appNames }
+        if !CommandLine.arguments.contains(where:{$0.hasPrefix("--")}) {freshEngine()}
         if CommandLine.arguments.contains("--test-room") {a.testRoom();return}
         if CommandLine.arguments.contains("--exercise-call") {a.exerciseCall();return}
         if CommandLine.arguments.contains("--check-access") {

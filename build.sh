@@ -32,6 +32,8 @@ cat > "$dest/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>local.srihari.Flick</string>
+<key>CFBundleVersion</key><string>2.1.0</string>
+<key>CFBundleShortVersionString</key><string>2.1.0</string>
 <key>CFBundleExecutable</key><string>Flick</string>
 <key>CFBundleIconFile</key><string>Flick.icns</string>
 <key>CFBundleName</key><string>Flick</string>

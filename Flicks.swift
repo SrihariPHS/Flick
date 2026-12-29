@@ -271,38 +271,64 @@ struct FlickCell:View {
         _grown=State(initialValue:!a.extra)
     }
     private var drop:Bool {open && !flock.several && !over && !flock.near && a.atRest}
-    private var room:CGFloat {open ? (drop ? Pill.row:Pill.width):WaitingFlick.width}
+    private var glance:Bool {open && !flock.several && !over && !flock.near && !drop && a.glance}
+    private var bubble:CGSize {Glance.size(a)}
+    private var room:CGFloat {open ? (drop ? Pill.row:glance ? bubble.width:Pill.width):WaitingFlick.width}
+    private var small:Bool {drop || glance}
+    private var form:CGSize {drop ? .zero:glance ? bubble:CGSize(width:Pill.width,height:0)}
     var body:some View {
         ZStack(alignment:.topTrailing){
             if open {
-                Activity(a:a).opacity(drop ? 0:1).allowsHitTesting(!drop).accessibilityHidden(drop).transition(.asymmetric(insertion:.opacity.animation(.easeOut(duration:0.22).delay(reduce ? 0:0.17)),removal:.opacity.animation(.easeOut(duration:0.09))))
+                Activity(a:a).opacity(small ? 0:1).allowsHitTesting(!small).accessibilityHidden(small).transition(.asymmetric(insertion:.opacity.animation(.easeOut(duration:0.22).delay(reduce ? 0:0.17)),removal:.opacity.animation(.easeOut(duration:0.09))))
             } else {
                 WaitingFlick(a:a,over:over).transition(.asymmetric(insertion:.opacity.animation(.easeOut(duration:0.2)),removal:.opacity.animation(.easeOut(duration:0.12))))
             }
+            if glance {Glance(a:a).transition(.asymmetric(insertion:.opacity.animation(.easeOut(duration:0.2).delay(reduce ? 0:0.12)),removal:.opacity.animation(.easeOut(duration:0.08))))}
             if a.conversation {CallKeys(a:a,open:open).padding(.trailing,8).padding(.top,(Pill.row-32)/2).transition(.opacity.animation(.easeOut(duration:0.14)))}
         }
         .modifier(Pour(amount:grown ? 1:0,room:room))
-        .frame(height:drop ? Pill.row:nil,alignment:.topTrailing)
+        .frame(height:drop ? Pill.row:glance ? bubble.height:nil,alignment:.topTrailing)
         .frame(minHeight:Pill.row,alignment:.topTrailing)
         .overlay(alignment:.topLeading){
-            if !open || drop || Activity.header(a) {
+            if !open || small || Activity.header(a) {
                 FlickMark(a:a,open:open && !drop).scaleEffect(over && !open && !reduce ? 1.14:1).padding(.leading,drop ? (Pill.row-24)/2:14).padding(.top,(Pill.row-24)/2)
                     .allowsHitTesting(false).transition(.opacity.animation(.easeOut(duration:0.14)))
             }
         }
-        .overlay{if drop {PillHandle(label:"Open Flick"){controller.beginInline()}}}
-        .onChange(of:drop,initial:true){_,now in if open {ActivityPanel.dropUntil=now ? .distantFuture:Date()+0.35}}
+        .overlay{if small {PillHandle(label:glance ? "Open Flick. "+a.reply:"Open Flick"){controller.beginInline()}}}
+        .onChange(of:small,initial:true){_,now in if open {ActivityPanel.dropUntil=now ? .distantFuture:Date()+0.35}}
         .foregroundStyle(.primary)
         .flickSurface(Pill.radius)
         .shadow(color:.black.opacity(0.12),radius:7,y:3)
         // Its place in the row is full size from the start, so it pours out to the left from beside the +.
         .frame(width:room,alignment:.topTrailing)
+        .animation(reduce ? .easeOut(duration:0.12):.spring(duration:0.4,bounce:0.24),value:form)
         .animation(reduce ? nil:.spring(duration:0.28,bounce:0.06),value:Activity.shape(a))
         .onHover{inside in withAnimation(reduce ? .easeOut(duration:0.12):.spring(duration:0.3,bounce:0.4)){over=inside};flock.hover(inside)}
-        // The drop sits in the middle of the pill's place, and grows out to both sides.
-        .offset(x:drop ? -(Pill.width-Pill.row)/2:0)
-        .animation(reduce ? .easeOut(duration:0.12):.spring(duration:0.42,bounce:0.34),value:drop)
+        // The drop and the bubble sit in the middle of the pill's place, which stays as wide as the pill. The row puts a cell
+        // where its new width belongs at once, so a place that changed with it would make it lurch to one side.
+        .frame(width:open ? Pill.width:WaitingFlick.width,alignment:.top)
         .onAppear{if !grown {withAnimation(Flock.motion(reduce)){grown=true}}}
+    }
+}
+
+/// The words of an answer and nothing else, beside the mark.
+struct Glance:View {
+    @ObservedObject var a:Agent
+    static let lines=4,left:CGFloat=46,right:CGFloat=18,line:CGFloat=21.5
+    static func size(_ a:Agent)->CGSize {
+        let words=NSAttributedString(string:String(a.formatted.characters),attributes:[.font:NSFont.systemFont(ofSize:15)])
+        let one=ceil(words.size().width)+3,most=Pill.width-left-right
+        if one<=most,!a.reply.contains("\n") {return CGSize(width:left+one+right,height:Pill.row)}
+        let tall=words.boundingRect(with:NSSize(width:most-2,height:4000),options:[.usesLineFragmentOrigin,.usesFontLeading]).height
+        let count=min(CGFloat(lines),max(1,(tall/18).rounded()))
+        return CGSize(width:Pill.width,height:max(Pill.row,count*line-3.5+24))
+    }
+    var body:some View {
+        let s=Self.size(a)
+        Text(a.formatted).font(.system(size:15)).lineSpacing(3.5).lineLimit(Self.lines).truncationMode(.tail)
+            .frame(width:s.width-Self.left-Self.right,height:s.height,alignment:.leading)
+            .padding(.leading,Self.left).padding(.trailing,Self.right).allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 

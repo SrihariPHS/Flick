@@ -12,6 +12,7 @@ func flickTool(_ tool: String, _ args: [String: Any]) throws -> Reply? {
     case "where":
         guard let e = element(args), let f = frame(e.e) else { return Reply(text: "") }
         return Reply(text: "\(Int(f.minX)) \(Int(f.minY)) \(Int(f.width)) \(Int(f.height))")
+    case "spots": return Reply(text: try spots(args))
     case "selection":  // what the user has selected in the app in front, never in a password field
         guard let pid = runningApp(args["app"] as? String ?? "")?.processIdentifier, let e = focusedElement(pid), attrString(e, kAXSubroleAttribute) != "AXSecureTextField" else { return Reply(text: "") }
         return Reply(text: clip(attrString(e, kAXSelectedTextAttribute) ?? "", 2000))
@@ -25,6 +26,47 @@ func flickTool(_ tool: String, _ args: [String: Any]) throws -> Reply? {
     case "readrow": return Reply(text: try readRow(args))
     default: return nil
     }
+}
+
+/// Where the things are that a note is to be drawn beside, one line each: "x y w h" on the screen, or "-".
+/// `on` is an id, a label, or "x,y" / "x,y,w,h" in the last picture. `show` brings the app forward first; without it an app behind has no spots.
+private func spots(_ args: [String: Any]) throws -> String {
+    guard let app = runningApp(args["app"] as? String ?? "") else { throw CUError("that app is not running") }
+    let pid = app.processIdentifier, mem = memory(pid)
+    if !isFront(pid) { guard args["show"] as? Bool == true, bringToFront(app) else { return "" } }
+    var fresh: [Entry]?
+    func box(_ on: Any) -> CGRect? {
+        let p = (on as? String ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "[] ")).split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+        if p.count == 2 || p.count == 4 {
+            guard let s = mem.shotScale else { return nil }
+            let at = CGPoint(x: s.origin.x + p[0] * s.perPixel, y: s.origin.y + p[1] * s.perPixel)
+            return p.count == 4 ? CGRect(x: at.x, y: at.y, width: p[2] * s.perPixel, height: p[3] * s.perPixel) : CGRect(x: at.x - 16, y: at.y - 16, width: 32, height: 32)
+        }
+        guard let name = on as? String, !name.isEmpty else { return nil }
+        var target: Target?
+        if let hit = element(["app": "\(pid)", "id": name]) { target = .element(hit.e) } else { target = mem.targets[name]?.target }
+        if target == nil {
+            if fresh == nil { fresh = snapshot(pid, ReadOptions(followFocus: true)).entries }
+            if case .one(let e) = Act.match(name, in: fresh!) { target = e.target }
+        }
+        switch target {
+        case .point(let p)?: return CGRect(x: p.x - 30, y: p.y - 13, width: 60, height: 26)
+        case .element(let e)?:
+            guard var f = frame(e) else { return nil }
+            // Further down a page: brought into view first.
+            if let win = windowInfo(pid)?.bounds, !win.insetBy(dx: 4, dy: 4).contains(CGPoint(x: f.midX, y: f.midY)) {
+                _ = perform(e, "AXScrollToVisible"); waitQuiet(pid, atMost: 0.35)
+                guard let now = frame(e), win.contains(CGPoint(x: now.midX, y: now.midY)) else { return nil }
+                f = now
+            }
+            return f
+        case nil: return nil
+        }
+    }
+    return (args["on"] as? [Any] ?? []).map { on in
+        guard let f = box(on), f.width > 1, f.height > 1 else { return "-" }
+        return "\(Int(f.minX)) \(Int(f.minY)) \(Int(f.width)) \(Int(f.height))"
+    }.joined(separator: "\n")
 }
 
 private func element(_ args: [String: Any]) -> (e: AXUIElement, app: NSRunningApplication)? {

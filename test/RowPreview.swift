@@ -39,7 +39,7 @@ import AppKit
     @MainActor static func film(_ name:String,_ act:()->Void){
         var frames=[picture()]
         act()
-        for _ in 0..<7 {pump(0.055);frames.append(picture())}
+        for _ in 0..<7 {pump(0.045);frames.append(picture())}
         pump(0.7);frames.append(picture())
         save(frames,name)
     }
@@ -110,6 +110,22 @@ import AppKit
         first.inline=true;flock.near=true;pump(0.5);save([picture()],"0-type")
         first.inline=false;flock.near=false;pump(0.3)
         let slot=pill.slot
+        print("Finishing")
+        NSCursor.unhide();first.busy=true;first.question="how fast can a capybara run";pump(0.6);save([picture()],"a-working")
+        check(first.atRest,"work goes on in the drop")
+        film("a-done"){first.busy=false;first.answer="Done.";first.outcome="verified"}
+        check(first.atRest && !first.glance,"Done. stays a drop")
+        first.answer="";first.outcome="";first.busy=true;pump(0.5)
+        film("a-short"){first.busy=false;first.answer="Capybaras can run at about 35 km/h.";first.outcome="reply"}
+        check(first.glance && Glance.size(first).width<Pill.width && Glance.size(first).height==Pill.row,"a short answer is a bubble that fits it")
+        film("a-back"){first.outcome=""}
+        check(first.atRest,"then it is a drop again")
+        first.answer="";first.busy=true;pump(0.5)
+        film("a-long"){first.busy=false;first.answer="The Australian Museum opens at 10 am tomorrow and is normally open until 5 pm, though Google warns New Year’s Eve might affect those hours. Entry is free, and the last special exhibition session is at 3 pm. Book the **dinosaurs** early.";first.outcome="reply"}
+        check(first.glance && Glance.size(first).height<=120,"a long one shows its first lines")
+        film("a-open"){flock.near=true}
+        flock.near=false;first.outcome="ask";pump(0.3);check(!first.glance && !first.atRest,"a question opens the whole pill")
+        first.answer="";first.outcome="";first.question="";pump(0.5)
         print("Adding")
         first.conversation=true;first.listening=true;first.question="Rename my invoices";first.level=0.6;first.callStarted=Date()-134;first.busy=true;pump(0.5)
         save([picture()],"1-call")

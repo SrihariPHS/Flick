@@ -356,6 +356,35 @@ func onExit(of pid: pid_t, _ body: @escaping () -> Void) {
 }
 var watched: [DispatchSourceProcess] = []
 
+// MARK: - Notes on the screen
+
+enum Notes {
+    static let tool: [String: Any] = ["name": "mark", "description": "Draw numbered notes on the user's screen, each beside the thing it explains; they follow it and stay until cleared. For where is, show me, how do I, what is this. Never while doing a task for them.",
+        "inputSchema": ["type": "object", "required": ["app", "notes"], "properties": ["app": ["type": "string"],
+            "notes": ["type": "array", "description": "1 to 8, in the order to follow", "items": ["type": "object", "required": ["text"], "properties": [
+                "on": ["type": "string", "description": "id or label of the control, or x,y,w,h in the last picture"], "text": ["type": "string", "description": "Name: what it does or what to do. Under 15 words"],
+                "number": ["type": "integer", "description": "instead of on: rewrite this note that is already there"]]]]]]]
+    /// Finds the places and leaves them for the app. `spots` asks the engine.
+    static func draw(_ a: [String: Any], in dir: String, spots: ([String: Any]) -> String?) -> (Bool, String) {
+        let notes = (a["notes"] as? [[String: Any]] ?? []).prefix(12), new = notes.filter { $0["number"] == nil && $0["on"] != nil }
+        var out = notes.compactMap { n in (n["number"] as? Int).map { ["renote": $0, "note": n["text"] as? String ?? ""] as [String: Any] } }, lost: [String] = []
+        if !new.isEmpty {
+            let show = !FileManager.default.fileExists(atPath: dir + "/behind")
+            guard let found = spots(["app": a["app"] ?? "", "on": new.map { $0["on"]! }, "show": show]), !found.isEmpty else {
+                return (false, show ? "That app is not open, so there is nothing to mark. Say it in words." : "The app is behind the user's windows and stays there, so nothing was drawn. Say it in words.")
+            }
+            for (n, line) in zip(new, found.components(separatedBy: "\n")) {
+                let box = line.split(separator: " ").compactMap { Double($0) }
+                if box.count == 4 { out.append(["mark": box, "note": n["text"] as? String ?? ""]) } else { lost.append("\(n["on"]!)") }
+            }
+        }
+        if !out.isEmpty { leave(out, in: dir) }
+        let said = "Drawn: \(out.count)."
+        return (!out.isEmpty, lost.isEmpty ? said : said + "\nnote: not found on the screen: " + lost.joined(separator: ", "))
+    }
+    static func leave(_ events: [[String: Any]], in dir: String) { try? json(events).write(to: URL(fileURLWithPath: dir + "/draw-" + UUID().uuidString), options: .atomic) }
+}
+
 func relay(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
     // Stop in the app ends the agent. Claude is in a process group of its own and would work on, so it ends here;
     // the engine stops in the middle of an act as soon as this connection drops.
@@ -474,6 +503,14 @@ func relay(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
             answer("Asked for another Flick to do it by itself (five at most run at once). You will not hear back from it.", true)
             continue
         }
+        if method == "tools/call", name == "mark" {
+            let (ok, said) = Notes.draw(arguments, in: dir) { ask in
+                let result = call(["jsonrpc": "2.0", "id": "spots", "method": "tools/call", "params": ["name": "spots", "arguments": ask]])?["result"] as? [String: Any]
+                return result?["isError"] as? Bool == true ? nil : text(result).first?["text"] as? String
+            }
+            answer(said, ok)
+            continue
+        }
         if method == "tools/call", name == "watch" {
             let (ok, said) = watch(arguments)
             answer(said, ok)
@@ -491,8 +528,8 @@ func relay(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
         guard var reply = call(message) else { exit(1) }
         var result = reply["result"] as? [String: Any]
         if method == "tools/list", var tools = result?["tools"] as? [[String: Any]] {
-            tools.append(Files.tool)
-            for i in tools.indices where ["act", "open", "files"].contains(tools[i]["name"] as? String) {
+            tools.append(Files.tool); tools.append(Notes.tool)
+            for i in tools.indices where ["act", "open", "files", "mark"].contains(tools[i]["name"] as? String) {
                 guard var schema = tools[i]["inputSchema"] as? [String: Any], var fields = schema["properties"] as? [String: Any] else { continue }
                 fields["last"] = ["type": "boolean", "description": "true if the request is complete once this works and only \"Done.\" would follow"]
                 schema["properties"] = fields; tools[i]["inputSchema"] = schema
@@ -554,6 +591,7 @@ Acting
 - Work that goes in rounds (a game, a queue, a form with pages): keep going by yourself. Make your move, wait_for the other side, read, move again, until it is over or they stop you. Never stop after one move to report.
 - "Tell me when…": watch, then say how it went. In a game against something slow, watch for its move too.
 - Never ask for a picture to check text, formatting or a document: the reply to act is the check. What is only drawn (a game, a canvas): act with screenshot:true and return_state:false. Its picture waits by itself until things are at rest (up to 4 s): add no wait steps after a click and never ask for one more just to look. Only if the picture shows it is not your turn yet, act with {wait:1} and screenshot:true.
+- Where is, show me, how do I, what does this do, about something on their screen: read the app, then mark the things themselves in the order to use them, with last:true. Do not press them. Asked to do it: do it, and mark nothing.
 - When they ask for another Flick to do or check something alongside, start it with new_flick and give it the whole task.
 
 Planning with them
@@ -687,12 +725,19 @@ class Agent {
                 if ask["ordinary"] as? Bool == true { emit(["accessID": waiting!, "permissionApp": app, "permissionTool": "act", "accessMessage": "Let Flick use \(app)?"]) }
                 else { emit(["accessID": waiting!, "confirm": true, "actionLabel": name, "actionApp": app, "accessMessage": "\(name.prefix(110)) in \(app)?"]) }
             }
-            for name in (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [] where name.hasPrefix("new-") {
-                let task = (try? String(contentsOfFile: dir + "/" + name, encoding: .utf8)) ?? ""
-                try? FileManager.default.removeItem(atPath: dir + "/" + name)
-                if !task.isEmpty { emit(["newFlick": task]) }
-            }
+            passOn()
             usleep(60_000)
+        }
+    }
+    private let passing = NSLock()
+    /// What the relay left for the app: helpers to start, notes to draw. Also before a request is called done, or its last notes would come too late.
+    func passOn() {
+        passing.lock(); defer { passing.unlock() }
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [] where name.hasPrefix("new-") || name.hasPrefix("draw-") {
+            let left = FileManager.default.contents(atPath: dir + "/" + name) ?? Data()
+            try? FileManager.default.removeItem(atPath: dir + "/" + name)
+            if name.hasPrefix("draw-") { for event in (try? JSONSerialization.jsonObject(with: left)) as? [[String: Any]] ?? [] { emit(event) } }
+            else if !left.isEmpty { emit(["newFlick": String(decoding: left, as: UTF8.self)]) }
         }
     }
 
@@ -755,6 +800,7 @@ class Agent {
     func provesItself(_ tool: String, _ input: [String: Any]) -> Bool {
         wanted = nil
         guard input["last"] as? Bool == true else { return false }
+        if tool.hasSuffix("mark") { return true }
         if tool.hasSuffix("files") { return ["folder", "move", "copy", "zip", "unzip", "add"].contains(input["do"] as? String) }
         if tool.hasSuffix("open") {
             // An app, a file, or a page to be shown: its reply has the address it ended at.
@@ -783,6 +829,7 @@ class Agent {
     }
 
     func finish(_ text: String, failed: Bool) {
+        passOn()
         busy = false
         let limit = failed && text.range(of: "(?i)usage limit|limit reached|out of credits|rate limit", options: .regularExpression) != nil
         let outcome = failed ? "blocked" : text == "(ignored)" ? "ignored" : text.hasSuffix("?") ? "ask" : !used ? "answer" : worked ? "verified" : text == "Done." ? "partial" : "reported"

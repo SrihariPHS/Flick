@@ -30,7 +30,7 @@ final class Codex: Agent {
         let quit: [String: Any] = ["type": "function", "name": "quit_app", "description": "Close an app, as its own Quit command does. It keeps unsaved work: then it stays open and says so.",
                                    "inputSchema": ["type": "object", "required": ["app"], "properties": ["app": ["type": "string"]]] as [String: Any]]
         var start: [String: Any] = ["model": environment["FLICK_MODEL"] ?? "gpt-6-luna", "ephemeral": true, "sandbox": "read-only", "approvalPolicy": "on-request", "cwd": dir,
-                                    "developerInstructions": Codex.rules, "dynamicTools": [Files.tool.merging(["type": "function"]) { $1 }, open, quit, more]]
+                                    "developerInstructions": Codex.rules, "dynamicTools": [Files.tool.merging(["type": "function"]) { $1 }, open, quit, more, Notes.tool.merging(["type": "function"]) { $1 }]]
         if let tier = environment["FLICK_TIER"], tier != "default" { start["serviceTier"] = tier }
         send("thread/start", start, 2)
     }
@@ -139,9 +139,18 @@ final class Codex: Agent {
         }
     }
     private func run(_ name: String, _ a: [String: Any], look: Bool) -> (Bool, String) {
-        if look, name != "files" || !["find", "list", "read"].contains(a["do"] as? String) { return (false, "The user asked you only to look.") }
+        if look, name != "mark", name != "files" || !["find", "list", "read"].contains(a["do"] as? String) { return (false, "The user asked you only to look.") }
         switch name {
         case "files": return Files.run(a)
+        case "mark":
+            return Notes.draw(a, in: dir) { ask in
+                startEngine(socketPath)
+                guard let fd = connectEngine(socketPath) else { return nil }
+                defer { close(fd) }
+                put(["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "spots", "arguments": ask]], to: FileHandle(fileDescriptor: fd))
+                let result = Lines(fd).next().flatMap(parse)?["result"] as? [String: Any]
+                return result?["isError"] as? Bool == true ? nil : (result?["content"] as? [[String: Any]])?.first?["text"] as? String
+            }
         case "new_flick": emit(["newFlick": a["task"] as? String ?? ""]); return (true, "Started. You will not hear back from it.")
         case "quit_app":
             let name = a["app"] as? String ?? ""
