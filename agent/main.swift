@@ -450,7 +450,7 @@ final class Agent {
             var text = event["result"] as? String ?? ""
             if text.isEmpty { text = failed ? "That did not work." : "Done." }
             let limit = failed && text.range(of: "(?i)usage limit|limit reached|out of credits|rate limit", options: .regularExpression) != nil
-            let outcome = failed ? "blocked" : text.contains("(ignored)") ? "ignored" : text.hasSuffix("?") ? "ask" : !used ? "answer" : worked ? "verified" : "reported"
+            let outcome = failed ? "blocked" : text.contains("(ignored)") ? "ignored" : text.hasSuffix("?") ? "ask" : !used ? "answer" : worked || text != "Done." ? "verified" : "partial"
             var done: [String: Any] = ["done": text, "outcome": outcome, "activity": ["goal": String(request.prefix(500)), "outcome": outcome, "lastResult": String(text.prefix(500))]]
             if failed { done["failed"] = true }
             if limit { done["limit"] = true }

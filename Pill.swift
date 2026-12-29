@@ -25,7 +25,7 @@ extension Agent {
     /// Nothing to read, answer or finish typing, so the pill can be a drop until you go to it. Quiet work counts.
     var atRest:Bool {
         Habit.on(Habit.drop) && !pillKey && !inline && !conversation && !paused && !failed && !backgroundNext && !hasContext
-            && accessMessage.isEmpty && draft.isEmpty && reply.isEmpty && pinned.isEmpty && hint.isEmpty && added.isEmpty && lastLearned==nil
+            && accessMessage.isEmpty && draft.isEmpty && (reply.isEmpty || outcome.isEmpty && !underway) && pinned.isEmpty && hint.isEmpty && added.isEmpty && lastLearned==nil
     }
     /// “Opened Safari.” fits where you type, so it needs no box of its own.
     var brief:Bool {
@@ -95,11 +95,14 @@ extension Agent {
     }
     /// A command that simply worked needs no reading: the tick shows for a moment, then the pill is a drop again.
     func clearDone(){
-        guard Habit.on(Habit.quiet),!conversation,answer=="Done.",outcome=="verified" else{return}
-        let was=resultStamp
-        DispatchQueue.main.asyncAfter(deadline:.now()+1.8){[weak self] in
-            guard let self,self.resultStamp==was,!self.underway,self.answer=="Done.",self.draft.isEmpty,!self.pillKey else{return}
-            self.answer="";self.outcome="";self.unread=false
+        guard Habit.on(Habit.quiet),!conversation else{return}
+        let was=resultStamp,plain=answer=="Done." && outcome=="verified"
+        // An answer stays for a minute; after that it is still there when you go to the drop.
+        guard plain || ["verified","answer","reply"].contains(outcome) else{return}
+        DispatchQueue.main.asyncAfter(deadline:.now()+(plain ? 1.8:60)){[weak self] in
+            guard let self,self.resultStamp==was,!self.underway,self.draft.isEmpty,!self.pillKey else{return}
+            if plain {self.answer=""}
+            self.outcome="";self.unread=false
         }
     }
     private var resultStamp:Date {started}
