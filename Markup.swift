@@ -175,12 +175,14 @@ final class Markup:ObservableObject {
 
     // MARK: Windows
 
+    /// `defaults write local.srihari.Flick notesInPictures -bool true` lets a screenshot or recording show them. Flick then sees them too.
+    private static var inPictures:NSWindow.SharingType {UserDefaults.standard.bool(forKey:"notesInPictures") ? .readOnly:.none}
     private func show(_ home:NSScreen){
         guard panel==nil else{return}
         let p=NSPanel(contentRect:home.frame,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
         p.isOpaque=false;p.backgroundColor = .clear;p.hasShadow=false;p.ignoresMouseEvents=true;p.hidesOnDeactivate=false
         // Beneath the pill, and never in a picture Flick takes of the screen.
-        p.level=NSWindow.Level(rawValue:NSWindow.Level.statusBar.rawValue-1);p.sharingType = .none
+        p.level=NSWindow.Level(rawValue:NSWindow.Level.statusBar.rawValue-1);p.sharingType=Self.inPictures
         p.collectionBehavior=[.fullScreenAuxiliary,.canJoinAllSpaces,.stationary,.ignoresCycle]
         p.contentView=NSHostingView(rootView:MarkupView(m:self));p.setFrame(home.frame,display:true)
         p.orderFrontRegardless();panel=p
@@ -212,7 +214,7 @@ final class Markup:ObservableObject {
             let pad=pads[key] ?? NSPanel(contentRect:rect,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
             if pads[key]==nil {
                 pad.isOpaque=false;pad.backgroundColor = .clear;pad.hasShadow=false;pad.hidesOnDeactivate=false
-                pad.level=panel.level;pad.collectionBehavior=panel.collectionBehavior;pad.sharingType = .none
+                pad.level=panel.level;pad.collectionBehavior=panel.collectionBehavior;pad.sharingType=Self.inPictures
                 let host=FirstClickHost(rootView:Button(action:act){Color.black.opacity(0.01).contentShape(Rectangle())}.buttonStyle(.plain)
                     .accessibilityLabel(name).onHover{[weak self] inside in
                         guard let self,let note else{return}
