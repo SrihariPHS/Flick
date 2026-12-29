@@ -34,15 +34,21 @@ func hasMenu(_ pid: pid_t, _ title: String) -> Bool {
     return attrElement(AXUIElementCreateApplication(pid), kAXMenuBarAttribute).map { menuChildren($0).contains { nameOf($0).lowercased() == q } } ?? false
 }
 
+/// Minimise and Minimize, Colours and Colors, Bin and Trash: which one a Mac shows depends on its region.
+private func oneSpelling(_ s: String) -> String {
+    [("minimise", "minimize"), ("maximise", "maximize"), ("organise", "organize"), ("customise", "customize"), ("capitalise", "capitalize"), ("colour", "color"), ("centre", "center"), ("favourite", "favorite"), ("grey", "gray"), ("move to bin", "move to trash"), ("empty bin", "empty trash"), ("…", ""), ("...", "")]
+        .reduce(s) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
+}
+
 func resolveMenu(_ pid: pid_t, _ path: String) throws -> AXUIElement {
     let app = AXUIElementCreateApplication(pid)
     guard let bar = attr(app, kAXMenuBarAttribute) else { throw CUError("app has no menu bar") }
     var node = bar as! AXUIElement
     for part in path.split(separator: ">").map({ $0.trimmingCharacters(in: .whitespaces).lowercased() }) where !part.isEmpty {
         let items = menuChildren(node)
-        let titles = items.map { ((attr($0, kAXTitleAttribute) as? String) ?? "").lowercased() }
+        let shown = items.map { ((attr($0, kAXTitleAttribute) as? String) ?? "").lowercased() }, titles = shown.map(oneSpelling), part = oneSpelling(part)
         guard let i = titles.firstIndex(of: part) ?? titles.firstIndex(where: { $0.hasPrefix(part) }) ?? titles.firstIndex(where: { $0.contains(part) }) else {
-            throw CUError("no menu item \"\(part)\"; have: \(titles.filter { !$0.isEmpty }.prefix(30).joined(separator: ", "))")
+            throw CUError("no menu item \"\(part)\"; have: \(shown.filter { !$0.isEmpty }.prefix(30).joined(separator: ", "))")
         }
         node = items[i]
     }

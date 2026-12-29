@@ -287,6 +287,7 @@ func relay(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
                 guard yes("Use \(app)", app, ordinary: true) else { answer("The user did not let you use \(app). Do not try another way.", false); continue }
                 agreed.insert(app)
             }
+            if name == "act", FileManager.default.fileExists(atPath: dir + "/behind") { params["arguments"] = arguments.merging(["quiet": true]) { $1 } }
             if name == "open" {
                 var more = arguments
                 for (note, key) in [("behind", "quiet"), ("keep", "keep")] where FileManager.default.fileExists(atPath: dir + "/" + note) { more[key] = true }
@@ -338,7 +339,7 @@ func relay(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
                     said.append(["type": "text", "text": "The user said no to \"\(label)\". That step and the rest did not run. Do not try another way."])
                     break
                 }
-                var again = arguments; again["steps"] = steps; again["app"] = app
+                var again = params["arguments"] as? [String: Any] ?? arguments; again["steps"] = steps; again["app"] = app
                 var next = message
                 next["id"] = "\(message["id"]!)-\(round)"
                 next["params"] = ["name": "act", "arguments": again, "_meta": ["cu": ["data": true, "stop_before": asked, "allow": label]]]

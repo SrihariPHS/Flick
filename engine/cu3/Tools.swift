@@ -137,6 +137,7 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
     if Session.current.host?.front == true, let now = topWindow(attrElement(appElement(first), kAXFocusedWindowAttribute)) { memory(first).window = now }  // Flick
     let before = memory(first).latest.flatMap { $0.narrowed ? nil : $0 } ?? snapshot(first)
     let run = Act(app, before: before)
+    run.behind = args["quiet"] as? Bool ?? false
     var done: [String] = []
     var failure = ""
     let host = Session.current.host
@@ -421,7 +422,7 @@ func sinceInput() -> Double { inputKinds.map { CGEventSource.secondsSinceLastEve
 private func inputs() -> UInt64 { inputKinds.dropLast(2).reduce(0) { $0 + UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: $1)) } }
 
 /// Nothing may come in front of a film, a call or a presentation: the front app fills the screen, or keeps it awake.
-private func watching() -> Bool {
+func watching() -> Bool {
     guard let front = frontPid() else { return true }
     if windowList(appElement(front)).contains(where: { attrBool($0, "AXFullScreen") }) { return true }
     var held: Unmanaged<CFDictionary>?
