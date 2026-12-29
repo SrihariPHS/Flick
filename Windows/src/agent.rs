@@ -135,7 +135,7 @@ fn place_notes(picture: Option<(i32, i32, i32, i32, f64)>, args: &mut Value) -> 
         let text = crate::text::clip(n["text"].as_str().unwrap_or("").trim(), most);
         if text.is_empty() { return Err("Every note needs its text."); }
         n["text"] = json!(text);
-        if n["note"].is_u64() || n["on"].is_string() { continue; }
+        if n["on"].is_string() || n["note"].is_u64() && !n["box"].is_array() { continue; }
         let Some((left, top, w, h, scale)) = picture else { return Err("A box needs a fresh screenshot. Take one, then mark with boxes from it.") };
         let b: Vec<f64> = n["box"].as_array().map(|b| b.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
         if b.len() != 4 || b[2] < 2.0 || b[3] < 2.0 || b[0] >= w as f64 || b[1] >= h as f64 || b[0] + b[2] <= 0.0 || b[1] + b[3] <= 0.0 {
@@ -1143,6 +1143,14 @@ mod tests {
     fn submit(inbox: &Sender<Input>, events: &std::sync::mpsc::Receiver<Event>, text: &str, auto: bool) {
         assert_eq!(events.recv_timeout(Duration::from_secs(5)).unwrap(), Event::Ready);
         inbox.send(Input::Ui(Command::Submit(Request { text: text.into(), auto_access: auto, ..Default::default() }))).unwrap();
+    }
+
+    #[test]
+    fn a_number_along_with_a_place_is_still_scaled() {
+        let mut args = json!({"notes": [{"note": 1, "box": [10, 20, 30, 40], "text": "Send"}, {"note": 2, "text": "More about it"}]});
+        place_notes(Some((100, 200, 800, 600, 2.0)), &mut args).unwrap();
+        assert_eq!(args["notes"][0]["box"], json!([120, 240, 60, 80]));
+        assert!(args["notes"][1].get("box").is_none());
     }
 
     #[test]

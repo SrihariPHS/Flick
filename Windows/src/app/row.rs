@@ -366,7 +366,8 @@ impl App {
                     let _ = KillTimer(Some(self.host), T_CARD);
                 }
                 // One you have just closed stays closed until the pointer comes back to it.
-                if self.marks.hovered == Some(id) || self.marks.shut == Some(id) {
+                // With the words always there, a note opens only when it is clicked.
+                if crate::marks::WORDS.load(std::sync::atomic::Ordering::Relaxed) || self.marks.hovered == Some(id) || self.marks.shut == Some(id) {
                     return Some(LRESULT(0));
                 }
                 self.marks.shut = None;

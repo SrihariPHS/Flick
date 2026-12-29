@@ -1503,11 +1503,13 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
 
 /// Finds what each note is about. The drawing is the app's own work.
 fn mark(views: &HashMap<isize, View>, app: &str, args: &Value, background: bool) -> Result<Value, String> {
+    if !crate::marks::ON.load(std::sync::atomic::Ordering::Relaxed) { return Err("The user has notes on the screen switched off. Say it in words.".into()); }
     let mut out = vec![];
     let (mut drew, mut missed) = (0, vec![]);
     for n in args["notes"].as_array().into_iter().flatten() {
         let text = n["text"].clone();
-        if n["note"].is_u64() {
+        // With a place it is a new note, whatever number came along.
+        if n["note"].is_u64() && !n["on"].is_string() && !n["box"].is_array() {
             out.push(json!({"note": n["note"], "text": text}));
             continue;
         }

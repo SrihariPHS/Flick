@@ -104,6 +104,48 @@ pub fn place(boxes: &[Area], area: &Area, s: f32) -> Vec<Area> {
     out
 }
 
+/// What a note says on the screen all the time: its name, or the start of its explanation.
+pub fn title(text: &str) -> String {
+    let (name, more) = parts(text);
+    if name.is_empty() { more } else { name }
+}
+
+/// Where labels with words go, each `sizes[i]` wide and high: above or below the thing, further out while others are in the way.
+pub fn place_words(boxes: &[Area], sizes: &[(f32, f32)], area: &Area, s: f32) -> Vec<Area> {
+    let mut out: Vec<Area> = vec![];
+    for (i, b) in boxes.iter().enumerate() {
+        let (w, h) = sizes[i];
+        let big = b.w > w + 24.0 * s && b.h > h * 3.0;
+        let mut spots = vec![];
+        for k in 0..7 {
+            let out = 6.0 * s + k as f32 * (h + 5.0 * s);
+            for y in [b.y - out - h, b.bottom() + out] {
+                spots.extend([(b.x, y), (b.right() - w, y), (b.x + (b.w - w) / 2.0, y)]);
+            }
+            if k == 0 {
+                spots.extend([(b.right() + 6.0 * s, b.y + (b.h - h) / 2.0), (b.x - 6.0 * s - w, b.y + (b.h - h) / 2.0)]);
+            }
+        }
+        if big { spots.insert(2, (b.x + 7.0 * s, b.y + 7.0 * s)); }
+        let next = best(&spots, w, h, area, |r| {
+            out.iter().map(|o| r.grow(3.0 * s).shared(o) * 9.0).sum::<f32>()
+                + boxes.iter().enumerate().map(|(n, o)| r.shared(o) * if n == i { if big { 0.0 } else { 4.0 } } else if o.w * o.h > 60_000.0 * s * s { 0.2 } else { 3.0 }).sum::<f32>()
+        });
+        out.push(next);
+    }
+    out
+}
+
+/// The line from the words to the thing, when they had to go further away.
+pub fn lead(label: &Area, b: &Area, s: f32) -> Option<((f32, f32), (f32, f32))> {
+    let above = label.bottom() < b.y;
+    let gap = if above { b.y - label.bottom() } else { label.y - b.bottom() };
+    if gap <= 12.0 * s { return None; }
+    let x = b.middle().0.max(label.x + 13.0 * s).min(label.right() - 13.0 * s);
+    let to = x.max(b.x + 3.0 * s).min(b.right() - 3.0 * s);
+    Some(if above { ((x, label.bottom()), (to, b.y)) } else { ((x, label.y), (to, b.bottom())) })
+}
+
 /// Where the open note goes: beside its number, clear of the pill and of the thing it explains, then of the other numbers.
 pub fn card(notes: &[Note], id: u32, w: f32, h: f32, area: &Area, s: f32, pill: &Area) -> Area {
     let Some(n) = notes.iter().find(|n| n.id == id) else { return Area::default() };
@@ -521,6 +563,30 @@ mod tests {
             }
         }
         assert!(inside(&area, &place(&[area], &area, 1.0)[0]), "even a note about the whole screen fits");
+    }
+
+    #[test]
+    fn words_never_cover_each_other_even_in_a_tight_row() {
+        let area = Area::new(0.0, 0.0, 900.0, 560.0);
+        let row: Vec<Area> = (0..10).map(|i| Area::new(250.0 + i as f32 * 62.0, 200.0, 44.0, 44.0)).collect();
+        let wide = [80.0, 100.0, 125.0, 130.0, 140.0, 130.0, 100.0, 120.0, 130.0, 160.0];
+        for (boxes, sizes) in [(row, wide.iter().map(|w| (*w, 26.0)).collect::<Vec<_>>()), (made(), vec![(160.0, 26.0); made().len()])] {
+            let at = place_words(&boxes, &sizes, &area, 1.0);
+            for i in 0..at.len() {
+                assert!(inside(&area, &at[i]), "{i}");
+                for j in 0..i { assert_eq!(at[i].shared(&at[j]), 0.0, "{i} and {j}"); }
+                if let Some((from, to)) = lead(&at[i], &boxes[i], 1.0) {
+                    assert!(from.0 >= at[i].x && from.0 <= at[i].right() && to.0 >= boxes[i].x && to.0 <= boxes[i].right(), "{i}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_label_says_the_name_or_the_explanation() {
+        assert_eq!(title("Exposure: how bright it is."), "Exposure");
+        assert_eq!(title("Send"), "Send");
+        assert!(title(&"a long note without any stop in it ".repeat(3)).starts_with("a long note"));
     }
 
     #[test]

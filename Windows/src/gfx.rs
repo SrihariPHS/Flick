@@ -446,10 +446,12 @@ impl Sheet {
             return Ok(());
         }
         self.root.SetCenterPoint(Vector3 { X: x, Y: y, Z: 0.0 })?;
-        let a = gfx.vec3(420.0, 0.34, Vector3 { X: 1.0, Y: 1.0, Z: 1.0 })?;
+        let a = gfx.vec3(300.0, 0.14, Vector3 { X: 1.0, Y: 1.0, Z: 1.0 })?;
         a.InsertKeyFrame(0.0, Vector3 { X: from, Y: from, Z: 1.0 })?;
         self.root.StartAnimation(&HSTRING::from("Scale"), &a)
     }
+    pub fn set_opacity(&self, to: f32) -> windows::core::Result<()> { self.root.SetOpacity(to) }
+    #[allow(dead_code)]
     pub fn fade(&self, gfx: &Gfx, theme: &Theme, to: f32) -> windows::core::Result<()> {
         if theme.reduced_motion {
             return self.root.SetOpacity(to);

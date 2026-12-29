@@ -1,6 +1,7 @@
 //! Numbered notes drawn over the screen, and the thread that keeps each one on the thing it explains.
 //! The drawing is click-through. Only the numbers and the open note take clicks, and never the keyboard.
 
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,11 @@ use crate::util::{self, log};
 const DARK: Rgba = Rgba(0.1, 0.1, 0.105, 0.97);
 const INK: Rgba = Rgba(0.07, 0.07, 0.07, 1.0);
 const WHITE: Rgba = Rgba(1.0, 1.0, 1.0, 1.0);
+/// Notes may be drawn at all, and every one says what it is about all the time. Both are the person's choice.
+pub static ON: AtomicBool = AtomicBool::new(true);
+pub static WORDS: AtomicBool = AtomicBool::new(true);
+/// The most a label takes, in points, before its words are cut short.
+const LONGEST: f32 = 200.0;
 /// Room around a drawing for its outline, shadow and overshoot, in points.
 const ROOM: f32 = 12.0;
 const FOOT: f32 = 30.0;
@@ -131,6 +137,10 @@ pub struct Marks {
     pub renew: bool,
     outlines: Vec<Option<Pane>>,
     numbers: Vec<Option<Pane>>,
+    /// The lines from words to things further away.
+    leads: Vec<Option<Pane>>,
+    /// How wide the words of each note are, in points.
+    widths: Vec<(String, f32)>,
     card: Option<Pane>,
     card_id: Option<u32>,
     follower: Option<Sender<Ask>>,
@@ -264,6 +274,7 @@ impl Marks {
                 self.notes.remove(at);
                 self.outlines.clear();
                 self.numbers.clear();
+                self.leads.clear();
                 if self.pinned == Some(id) { self.pinned = None; }
                 if self.hovered == Some(id) { self.hovered = None; }
                 continue;
@@ -287,14 +298,20 @@ impl Marks {
         let Some(first) = self.notes.first() else { return };
         let (area, s) = monitor(&first.area);
         let seen: Vec<usize> = (0..self.notes.len()).filter(|i| self.notes[*i].spot != Spot::Away).collect();
-        let at = notes::place(&seen.iter().map(|i| self.notes[*i].area).collect::<Vec<_>>(), &area, s);
+        let boxes: Vec<Area> = seen.iter().map(|i| self.notes[*i].area).collect();
+        let sizes: Vec<(f32, f32)> = seen.iter().map(|i| {
+            let title = notes::title(&self.notes[*i].text);
+            let words = self.widths.iter().find(|w| w.0 == title).map_or(0.0, |w| w.1);
+            (if words > 0.0 { BADGE + words + 15.0 } else { BADGE } * s, BADGE * s)
+        }).collect();
+        let at = if WORDS.load(Relaxed) && sizes.iter().any(|z| z.0 > BADGE * s) { notes::place_words(&boxes, &sizes, &area, s) } else { notes::place(&boxes, &area, s) };
         for (i, l) in seen.into_iter().zip(at) {
             self.notes[i].label = l;
         }
     }
 
     pub fn owns(&self, h: HWND) -> bool {
-        self.numbers.iter().chain(&self.outlines).flatten().any(|p| p.hwnd == h) || self.card.as_ref().is_some_and(|c| c.hwnd == h)
+        self.numbers.iter().chain(&self.outlines).chain(&self.leads).flatten().any(|p| p.hwnd == h) || self.card.as_ref().is_some_and(|c| c.hwnd == h)
     }
     pub fn number_at(&self, h: HWND) -> Option<u32> {
         self.numbers.iter().position(|p| p.as_ref().is_some_and(|p| p.hwnd == h)).and_then(|i| self.notes.get(i)).map(|n| n.id)
@@ -330,6 +347,15 @@ impl Marks {
         }
         let tint = self.tint.unwrap_or(tint(0));
         let dw = gfx.dwrite.clone();
+        // The words are measured here, where there is something to measure with, and then everything finds its place.
+        let ruler = Painter { dc: None, dw: &dw, s: 1.0 };
+        let said = WORDS.load(Relaxed);
+        self.widths = self.notes.iter().map(|n| notes::title(&n.text)).map(|t| {
+            let w = if t.is_empty() { 0.0 } else { ruler.layout(&t, text_font(), 12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, 4000.0, 1, false).map_or(0.0, |l| Painter::text_size(&l).0.ceil() + 2.0) };
+            (t, w.min(LONGEST))
+        }).collect();
+        self.arrange();
+        self.leads.resize_with(self.notes.len(), || None);
         self.outlines.resize_with(self.notes.len(), || None);
         self.numbers.resize_with(self.notes.len(), || None);
         let open = self.open().filter(|id| self.notes.iter().any(|n| n.id == *id && matches!(n.spot, Spot::At(_))));
@@ -337,52 +363,71 @@ impl Marks {
             let s = monitor(&n.area).1;
             let room = ROOM * s;
             let chosen = open == Some(n.id);
-            let fade = match n.spot { Spot::At(_) => 1.0, Spot::Moving => 0.35, Spot::Away => 0.0 };
+            let fade = match n.spot { Spot::Away => 0.0, _ => 1.0 };  // shown or not shown, nothing in between
 
             // The outline: bright, with a dark edge on both sides, so it shows on any page.
             let fresh = self.outlines[i].is_none();
             if fresh { self.outlines[i] = Pane::new(gfx, true); }
             if let Some(p) = &mut self.outlines[i] {
                 let a = n.area.grow(room);
-                let key = format!("{:?} {chosen} {}", ((a.w * 2.0) as i32, (a.h * 2.0) as i32), open.is_some());
+                let key = format!("{:?} {chosen}", ((a.w * 2.0) as i32, (a.h * 2.0) as i32));
                 if p.drawn != key {
                     let r = rect(room, room, n.area.w, n.area.h);
                     let radius = (10.0 * s).min(n.area.h / 2.0).min(n.area.w / 2.0);
                     let line = if chosen { 3.0 } else { 2.0 } * s;
-                    let quiet = if open.is_some() && !chosen { 0.5 } else { 1.0 };
                     let _ = p.sheet.draw(a.w.ceil() as i32, a.h.ceil() as i32, |dc| {
                         let d = Painter { dc: Some(dc), dw: &dw, s };
                         if chosen { d.fill_round(r, radius, tint.alpha(0.16)); }
-                        d.stroke_round(r, radius, Rgba(0.0, 0.0, 0.0, 0.5 * quiet), line + 2.2 * s);
-                        d.stroke_round(r, radius, tint.alpha(quiet), line);
+                        d.stroke_round(r, radius, Rgba(0.0, 0.0, 0.0, 0.5), line + 2.2 * s);
+                        d.stroke_round(r, radius, tint, line);
                     });
                     p.drawn = key;
                 }
                 p.put(&a);
-                if fresh { let _ = p.sheet.pop(gfx, theme, 0.86, a.w / 2.0, a.h / 2.0); }
-                if p.faded != fade { let _ = p.sheet.fade(gfx, theme, fade); p.faded = fade; }
+                if fresh { let _ = p.sheet.pop(gfx, theme, 0.96, a.w / 2.0, a.h / 2.0); }
+                if p.faded != fade { let _ = p.sheet.set_opacity(fade); p.faded = fade; }
             }
 
             let fresh = self.numbers[i].is_none();
             if fresh { self.numbers[i] = Pane::new(gfx, false); }
             if let Some(p) = &mut self.numbers[i] {
                 let a = n.label.grow(4.0 * s);
-                let key = format!("{chosen} {s}");
+                let words = if said { self.widths[i].clone() } else { Default::default() };
+                let key = format!("{chosen} {s} {}", words.0);
                 if p.drawn != key {
                     let (m, d) = (4.0 * s, BADGE * s);
                     let _ = p.sheet.draw(a.w.ceil() as i32, a.h.ceil() as i32, |dc| {
                         let q = Painter { dc: Some(dc), dw: &dw, s };
+                        if words.1 > 0.0 {
+                            let r = rect(m, m, n.label.w, d);
+                            q.fill_round(rect(m, m + 1.2 * s, n.label.w, d), d / 2.0, Rgba(0.0, 0.0, 0.0, 0.22));
+                            q.fill_round(r, d / 2.0, DARK);
+                            q.stroke_round(r, d / 2.0, if chosen { tint } else { WHITE.alpha(0.18) }, if chosen { 1.5 } else { 0.75 } * s);
+                            q.text(&words.0, text_font(), 12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(m + d + 6.0 * s, m, words.1 * s, d), WHITE, Align::Left);
+                        }
                         let (c, e) = (m + d / 2.0, if chosen { d / 2.0 + 1.5 * s } else { d / 2.0 });
                         q.fill_circle(c, c + 1.2 * s, e + 1.0 * s, Rgba(0.0, 0.0, 0.0, 0.22));
                         q.fill_circle(c, c, e, if chosen { tint } else { INK });
                         q.fill_circle(c, c, e - if chosen { 2.0 } else { 1.5 } * s, if chosen { INK } else { tint });
                         q.text(&n.id.to_string(), text_font(), 13.0, DWRITE_FONT_WEIGHT_BOLD, rect(m, m, d, d), if chosen { tint } else { INK }, Align::Center);
                     });
-                    if !fresh { let _ = p.sheet.pop(gfx, theme, 0.86, a.w / 2.0, a.h / 2.0); }
                     p.drawn = key;
                 }
-                if matches!(n.spot, Spot::At(_)) { p.put(&a); } else { p.hide(); }
-                if fresh { let _ = p.sheet.pop(gfx, theme, 0.3, a.w / 2.0, a.h / 2.0); }
+                if n.spot != Spot::Away { p.put(&a); } else { p.hide(); }
+                if fresh { let _ = p.sheet.pop(gfx, theme, 0.85, a.w / 2.0, a.h / 2.0); }
+            }
+
+            let line = if said && n.spot != Spot::Away { notes::lead(&n.label, &n.area, s) } else { None };
+            let Some((from, to)) = line else { self.leads[i] = None; continue };
+            if self.leads[i].is_none() { self.leads[i] = Pane::new(gfx, true); }
+            if let Some(p) = &mut self.leads[i] {
+                let a = Area::new(from.0.min(to.0), from.1.min(to.1), (from.0 - to.0).abs(), (from.1 - to.1).abs()).grow(2.0 * s);
+                let key = format!("{:?} {}", (a.w as i32, a.h as i32), from.0 < to.0);
+                if p.drawn != key {
+                    let _ = p.sheet.draw(a.w.ceil() as i32, a.h.ceil() as i32, |dc| Painter { dc: Some(dc), dw: &dw, s }.line(from.0 - a.x, from.1 - a.y, to.0 - a.x, to.1 - a.y, tint, 1.5 * s));
+                    p.drawn = key;
+                }
+                p.put(&a);
             }
         }
 
@@ -442,7 +487,7 @@ impl Marks {
         p.put(&at.grow(room));
         if fresh || self.card_id != Some(n.id) {
             let (cx, cy) = n.label.middle();
-            let _ = p.sheet.pop(gfx, theme, if fresh { 0.5 } else { 0.94 }, (cx - at.x + room).clamp(0.0, w + room * 2.0), if cy < at.middle().1 { room } else { h + room });
+            let _ = p.sheet.pop(gfx, theme, if fresh { 0.88 } else { 0.97 }, (cx - at.x + room).clamp(0.0, w + room * 2.0), if cy < at.middle().1 { room } else { h + room });
             self.card_id = Some(n.id);
         }
     }

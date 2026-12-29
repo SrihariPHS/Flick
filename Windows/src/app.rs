@@ -215,6 +215,8 @@ pub fn run() -> i32 {
         let pill_hwnd = CreateWindowExW(ex | WS_EX_NOACTIVATE, pcw(&pill_class), w!("Flick pill"), WS_POPUP, 0, 0, 10, 10, None, None, Some(hinstance()), None).unwrap_or_default();
         let prefs_hwnd = CreateWindowExW(WS_EX_APPWINDOW | WS_EX_NOREDIRECTIONBITMAP, pcw(&prefs_class), w!("Flick settings"), WS_POPUP, 0, 0, 10, 10, None, None, Some(hinstance()), None).unwrap_or_default();
         let settings = Settings::load();
+        crate::marks::ON.store(settings.notes, std::sync::atomic::Ordering::Relaxed);
+        crate::marks::WORDS.store(settings.note_words, std::sync::atomic::Ordering::Relaxed);
         let mut st = State { effort: settings.effort, model: settings.model.clone(), fast: settings.fast.unwrap_or(false), offered: settings::offered(),
             room: settings.room.clone(), only_named: settings.only_named, video_mode: settings.video_mode, voice_unmute: settings.voice_unmute,
             ..Default::default() };
@@ -2870,6 +2872,8 @@ impl App {
             (4, "Call options/Only answer to “Flick”".into(), st.only_named, true),
             (5, "Call options/Ignore videos on this PC".into(), st.video_mode, true),
             (6, "Call options/Say “unmute” to unmute".into(), st.voice_unmute, true),
+            (31, "Notes on the screen/Show notes".into(), self.settings.notes, true),
+            (32, "Notes on the screen/Always show what they say".into(), self.settings.note_words, self.settings.notes),
             (0, "-".into(), false, true),
             (25, "Reset position".into(), false, true),
             (26, "Settings…\tCtrl+,".into(), false, true),
@@ -2890,6 +2894,15 @@ impl App {
             28 => return self.add_flick(),
             29 => return self.close_flick(self.place),
             30 => { self.marks.clear(); self.show_marks(); }
+            id @ (31 | 32) => {
+                if id == 31 { self.settings.notes = !self.settings.notes } else { self.settings.note_words = !self.settings.note_words }
+                crate::marks::ON.store(self.settings.notes, std::sync::atomic::Ordering::Relaxed);
+                crate::marks::WORDS.store(self.settings.note_words, std::sync::atomic::Ordering::Relaxed);
+                self.settings.save();
+                if !self.settings.notes { self.marks.clear(); }
+                self.marks.hovered = None;
+                self.show_marks();
+            }
             id => self.call_choice(id),
         }
         self.refresh();

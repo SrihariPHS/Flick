@@ -33,6 +33,9 @@ pub struct Settings {
     pub room: String,
     pub only_named: bool,
     pub video_mode: bool,
+    /// Numbered notes may be drawn on the screen, and always show their words.
+    pub notes: bool,
+    pub note_words: bool,
     pub voice_unmute: bool,
     /// The pill was on screen when Flick last ran. Only the person hides it.
     pub pill_open: bool,
@@ -59,6 +62,8 @@ impl Default for Settings {
             room: "normal".into(),
             only_named: false,
             video_mode: false,
+            notes: true,
+            note_words: true,
             voice_unmute: true,
             pill_open: true,
             composer_at: vec![],
