@@ -7,6 +7,7 @@ class Files(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.mkdtemp()
         self.was, files.HOME = files.HOME, self.home
+        was = os.environ['HOME']; self.addCleanup(os.environ.__setitem__, 'HOME', was)
         os.environ['HOME'] = self.home
         self.box = os.path.join(self.home, 'Desktop', 'box')
         os.makedirs(self.box)
