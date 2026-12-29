@@ -1179,6 +1179,15 @@ Check ($null -eq (Get-Process Flick -ErrorAction SilentlyContinue)) 'no Flick is
 Check (Test-Path $settingsFile) 'a quiet uninstall keeps settings'
 Check (Wait-Gone (Join-Path ([IO.Path]::GetTempPath()) 'Flick-removed-*.exe') 20) 'uninstall leaves no copy in the temp folder'
 
+# Flick was opened, updated and closed many times by now. Windows writes a report for each one that ends badly,
+# also when nobody would have noticed.
+$version = (Select-String -Path "$PSScriptRoot/../Cargo.toml" -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+Start-Sleep -Seconds 3
+$crashes = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000, 1002; StartTime = (Get-Date).AddHours(-1) } -ErrorAction SilentlyContinue |
+    Where-Object { $_.Message -match 'Flick' -and $_.Message -match [regex]::Escape($version) })
+Check ($crashes.Count -eq 0) "Windows recorded no crash or hang of Flick $version"
+$crashes | Select-Object -First 5 | ForEach-Object { $results.Add('INFO ' + ($_.Message -replace '\s+', ' ')) }
+
 $results | Set-Content (Join-Path $Out 'results.txt')
 $results | ForEach-Object { Write-Host $_ }
 if ($failures -gt 0) { Write-Host "$failures checks failed"; exit 1 }
