@@ -9,7 +9,8 @@ TREE = '''Window: "Inbox", App: {}.
 \t4 button Description: All Clear, ID: AllClear
 \t5 text entry area Description: Message body
 \t6 button Reply
-\t7 link Place your order'''
+\t7 link Place your order
+\t8 button Invite people'''
 class Asks(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -18,13 +19,16 @@ class Asks(unittest.TestCase):
     def asks(self, code, app='Notes'):
         return subprocess.run([self.tool, 'asks', app], input=TREE.format(app) + '\n---\n' + code, capture_output=True, text=True).stdout.strip()
     def test_asks(self):
-        for code, app in (('await app.click(1)', 'Mail'), ('await app.click(2); await app.getAXState()', 'Notes'), ('await app.click( 3 )', 'Finder'), ('await app.click(7, {clickCount: 1})', 'Safari'),
+        for code, app in (('await app.click(1)', 'Mail'), ('await app.click(8)', 'Google Chrome'), ('await app.click(2); await app.getAXState()', 'Notes'), ('await app.click( 3 )', 'Finder'), ('await app.click(7, {clickCount: 1})', 'Safari'),
                           ('await app.performSecondaryAction(3, "Press")', 'Finder'), ('await app.pressKey("super+BackSpace")', 'Finder'), ('await app.pressKey("Return")', 'Messages'),
                           ('const m = s.match(/(\\d+) button Send/); await app.click(Number(m[1]))', 'Mail'), ('await app.typeText("rm -rf ~/x"); await app.pressKey("Return")', 'Terminal'),
-                          ('await app.click(find("Delete"))', 'Notes')):
+                          ('await app.click(find("Delete"))', 'Notes'), ('await app.click(99)', 'Notes'), ('await app.click(6); await app.getAXState(); await app.click(4)', 'Notes'),
+                          ('await app.typeText("chmod -R 777 ~/x"); await app.pressKey("Return")', 'Terminal'), ('await app.pressKey("super+Return")', 'Mail')):
             self.assertNotEqual(self.asks(code, app), '-', code)
+    def test_names_every_step(self):
+        self.assertEqual(self.asks('await app.click(2); await app.click(1)', 'Mail'), 'Delete, then Send')
     def test_leaves_alone(self):
         for code, app in (('await app.click(4); await app.typeText("88*12")', 'Calculator'), ('await app.click(5); await app.typeText("please send me the notes")', 'Notes'), ('await app.click(6)', 'Mail'),
-                          ('await app.pressKey("Return")', 'Google Chrome'), ('let app = await cua.getApp("Calculator")', 'Calculator'), ('await app.pressKey("BackSpace")', 'Notes'), ('await app.typeText("ls")', 'Terminal')):
+                          ('await app.pressKey("Return")', 'Google Chrome'), ('let app = await cua.getApp("Calculator")', 'Calculator'), ('await app.pressKey("BackSpace")', 'Notes'), ('await app.typeText("Dear all"); await app.pressKey("Return")', 'Mail'), ('await app.typeText("ls")', 'Terminal')):
             self.assertEqual(self.asks(code, app), '-', code)
 if __name__ == '__main__': unittest.main()

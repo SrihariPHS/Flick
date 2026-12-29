@@ -3,7 +3,7 @@ import AppKit
 /// Codex, with Codex's own computer use. Flick starts `codex app-server`, hands it the request and answers its questions.
 /// Codex stops before every step on the Mac and waits for Flick's yes, so the ask-first rule holds here too.
 final class Codex: Agent {
-    private var thread = "", running = "", said = "", id = 10
+    private var starting = false, thread = "", running = "", said = "", id = 10
     private var early: [[String: Any]] = []  // asked before the thread was there
     private var code: [String: String] = [:], agreed: [String: Bool] = [:], apps = Set<String>(), at = ""
     private var labels: [String: [Int: String]] = [:]  // what each number on screen is called, by app
@@ -39,9 +39,9 @@ final class Codex: Agent {
     override func say(_ text: String, image: String = "") {
         var parts: [[String: Any]] = [["type": "text", "text": text, "text_elements": [] as [Any]]]
         if !image.isEmpty { parts.append(["type": "localImage", "path": image]) }
-        if thread.isEmpty { early += parts; return }
+        if thread.isEmpty || starting { early += parts; return }  // goes along as soon as it can
         id += 1
-        if running.isEmpty { said = ""; send("turn/start", ["threadId": thread, "effort": effort, "input": parts], id) }
+        if running.isEmpty { said = ""; starting = true; send("turn/start", ["threadId": thread, "effort": effort, "input": parts], id) }
         else { send("turn/steer", ["threadId": thread, "expectedTurnId": running, "input": parts], id) }
     }
 
@@ -53,15 +53,17 @@ final class Codex: Agent {
                 thread = t
                 // Its controls take seconds to start: that need not wait for a request.
                 send("mcpServer/tool/call", ["threadId": t, "server": "cua_repl", "tool": "js", "arguments": ["code": "await cua.listApps({ emit: false })", "title": "Getting ready"]], 3)
-                if !early.isEmpty { id += 1; send("turn/start", ["threadId": thread, "effort": effort, "input": early], id); early = [] }
+                if !early.isEmpty { id += 1; starting = true; send("turn/start", ["threadId": thread, "effort": effort, "input": early], id); early = [] }
             } else if e["id"] as? Int == 3 {
                 trace("ready")  // its manual came with that; what matters of it is in our own rules
-            } else if let error = e["error"] as? [String: Any], busy { finish(error["message"] as? String ?? missing, failed: true) }
+            } else if let error = e["error"] as? [String: Any], busy, e["id"] as? Int != 3 { starting = false; finish(error["message"] as? String ?? missing, failed: true) }
             return
         }
         if let ask = e["id"] { return question(method, a, ask) }
         switch method {
-        case "turn/started": running = (a["turn"] as? [String: Any])?["id"] as? String ?? ""
+        case "turn/started":
+            running = (a["turn"] as? [String: Any])?["id"] as? String ?? ""; starting = false
+            if !early.isEmpty, !running.isEmpty { id += 1; send("turn/steer", ["threadId": thread, "expectedTurnId": running, "input": early], id); early = [] }
         case "item/started" where item["type"] as? String == "mcpToolCall":
             let input = item["arguments"] as? [String: Any] ?? [:]
             code[item["id"] as? String ?? ""] = input["code"] as? String ?? ""
@@ -81,7 +83,10 @@ final class Codex: Agent {
             if !text.isEmpty { said = text }
         case "turn/completed":
             let t = a["turn"] as? [String: Any] ?? [:]
-            running = ""; code = [:]; agreed = [:]
+            running = ""; starting = false; code = [:]; agreed = [:]
+            if waiting != nil {  // nobody needs that answer any more
+                waiting = nil; try? FileManager.default.removeItem(atPath: dir + "/ask"); try? Data("no".utf8).write(to: URL(fileURLWithPath: dir + "/answer"), options: .atomic)
+            }
             guard busy else { return }
             if t["status"] as? String == "completed" { finish(said.isEmpty ? "Done." : said, failed: false) }
             else { finish((t["error"] as? [String: Any])?["message"] as? String ?? "That did not work.", failed: true) }
@@ -169,7 +174,16 @@ final class Codex: Agent {
 
     /// Remembers what each number on screen is called: Codex presses by number, and a yes needs a name.
     private func learn(_ text: String) {
-        for (app, now) in Codex.names(in: text, now: at) { labels[app] = text.contains("diff from") ? labels[app, default: [:]].merging(now) { $1 } : now }
+        for (app, now) in Codex.names(in: text, now: at) {
+            guard text.contains("diff from the previous") else { labels[app] = now; continue }
+            for line in text.components(separatedBy: "\n") where line.hasPrefix("Removed element IDs:") {
+                for part in line.dropFirst(20).split(separator: ",") {
+                    let ends = part.split(separator: "-").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+                    if let from = ends.first, let to = ends.last, from <= to, to - from < 100_000 { for n in from...to { labels[app]?[n] = nil } }
+                }
+            }
+            labels[app, default: [:]].merge(now) { $1 }
+        }
     }
     static func names(in text: String, now: String = "") -> [String: [Int: String]] {
         var app = "", found: [String: [Int: String]] = [:]
@@ -192,25 +206,32 @@ final class Codex: Agent {
         }
         let asks = try! NSRegularExpression(pattern: asked, options: .caseInsensitive)
         func minds(_ s: String) -> Bool { asks.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
+        var held: [String] = []  // a yes covers the whole run, so its card names everything in it
+        func hold(_ name: String) { if !held.contains(name) { held.append(name) } }
+        // What it reads halfway may be numbered anew: a number after that is one nobody has seen.
+        let readAt = code.range(of: "getAXState")?.lowerBound, seen = readAt.map { String(code[..<$0]) } ?? code
         let presses = all(#"\.(?:click|performSecondaryAction)\(\s*([^,)]+)"#)
         for press in presses {
-            guard let n = Int(press.trimmingCharacters(in: .whitespaces)), let line = names[n] else { continue }
+            guard let n = Int(press.trimmingCharacters(in: .whitespaces)) else { continue }
+            guard let line = names[n], seen.range(of: #"\(\s*\#(n)\s*[,)]"#, options: .regularExpression) != nil else { hold("Press something it cannot name"); continue }
             // "button Description: Delete, Help: …", "menu item Move to Bin", "button Send"
             let part = line.components(separatedBy: #", (Help|ID|Value|Secondary Actions|Description):"#).first ?? line
-            for name in Codex.candidates(part) where minds(name) { return name }
+            if let name = Codex.candidates(part).first(where: minds) { hold(name) }
         }
         // A number it works out itself, or a spot on a picture: then the words it looks for have to do.
         let words = all(#"["'`/]([^"'`/\n]{3,60})["'`/]"#)
         if presses.contains(where: { Int($0.trimmingCharacters(in: .whitespaces)) == nil }) {
             for word in words { let plain = word.replacingOccurrences(of: #"\\[a-zA-Z]|[^A-Za-z’' ]+"#, with: " ", options: .regularExpression)
-                for name in Codex.candidates(plain.trimmingCharacters(in: .whitespaces)) where minds(name) { return name } }
+                if let name = Codex.candidates(plain.trimmingCharacters(in: .whitespaces)).first(where: minds) { hold(name) } }
         }
         let keys = all(#"pressKey\([^"'`]*["'`]([^"'`]+)["'`]"#).map { $0.lowercased() }
-        if app == "Finder", keys.contains(where: { $0.range(of: #"(super|cmd|command|meta).*(backspace|delete)"#, options: .regularExpression) != nil }) { return "Move to Bin" }
-        let talks = app.range(of: #"(?i)messages|whatsapp|slack|discord|telegram|signal|teams|messenger|mail|outlook|spark"#, options: .regularExpression) != nil
-        if talks, keys.contains(where: { ["return", "kp_enter", "enter", "super+return", "super+shift+d", "ctrl+return"].contains($0) }) { return "Send" }
+        if app == "Finder", keys.contains(where: { $0.range(of: #"(super|cmd|command|meta).*(backspace|delete)"#, options: .regularExpression) != nil }) { hold("Move to Bin") }
+        let chats = app.range(of: #"(?i)messages|whatsapp|slack|discord|telegram|signal|teams|messenger"#, options: .regularExpression) != nil
+        let mails = app.range(of: #"(?i)mail|outlook|spark"#, options: .regularExpression) != nil
+        if chats || mails, keys.contains(where: { ["super+return", "cmd+return", "command+return", "super+shift+d", "cmd+shift+d", "ctrl+return"].contains($0) || chats && ["return", "kp_enter", "enter"].contains($0) }) { hold("Send") }
         // Typed text goes through the same rules as for Claude.
-        return risky("act", ["app": app, "steps": (words + all(#"["'`]([^"'`]+)["'`]"#)).map { ["type": $0] }])
+        if let line = risky("act", ["app": app, "steps": (words + all(#"["'`]([^"'`]+)["'`]"#)).map { ["type": $0] }]) { hold(line) }
+        return held.isEmpty ? nil : held.joined(separator: ", then ")
     }
     private static func candidates(_ line: String) -> [String] {
         let words = line.components(separatedBy: " "), clean = line.components(separatedBy: "Description: ").last ?? line
@@ -227,7 +248,7 @@ final class Codex: Agent {
         - Use as few calls as possible, and no commentary between them. Put every step you can predict into one cua_repl call, ending with getAXState(): that is your proof, so never look again just to check.
         - Open apps, files and web addresses with open_item (behind the user's windows; show:true only if they asked to open, show, play or go to something). Close them with quit_app. Plain file work goes through files.
         - Then use the computer. You already know the API, so the tool's advice to begin with a single lookup does not apply. When keys are enough, one call does it all, the first one too: `let calc = await cua.getApp("Calculator"); await calc.pressKey("Escape"); await calc.typeText("88*12"); await calc.pressKey("Return"); await calc.getAXState();`. getApp prints the numbered controls by itself: read again only after you did something.
-        - Else press by the literal number you read: `await app.click(15); await app.setValue(4, "text"); await app.scroll(12, "down", 1);`. Numbers can change with every step, so use keys (Return, Tab, Escape, BackSpace, Up, space, super+n, super+l) wherever they do. Never let the code work out what to press. Declare each app once with its own name; later calls reuse it.
+        - Else press by the literal number you read: `await app.click(15); await app.setValue(4, "text"); await app.scroll(12, "down", 1);`. Numbers belong to the last reading you saw: press none after a getAXState() in the same call. Use keys (Return, Tab, Escape, BackSpace, Up, space, super+n, super+l) wherever they do. Never let the code work out what to press. Declare each app once with its own name; later calls reuse it.
         - Browser: never type an address into a tab that is already there, it is the user's. open_item opens a new tab by itself; read it with one `let chrome = await cua.getApp("Google Chrome")`.
         - If they name an app or a site, do it there, even when you already know the answer.
         - You have no web search: look things up the way a person does, in the browser named below. open_item with a full address such as https://www.google.com/search?q=weather+sydney+tomorrow, then getApp of the browser once.
