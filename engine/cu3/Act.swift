@@ -452,7 +452,7 @@ final class Act {
         if commands { return try askAboutAll(presses, in: entries) }
         let lit = all.compactMap { attrElement($0, kAXDefaultButtonAttribute) }
         for b in lit { try ask(names(b)) }
-        guard lit.isEmpty, role != "TextArea" else { return }
+        guard lit.isEmpty, role != "TextArea", dialog || !inGoogleCells(focused) else { return }
         // Many dialogs do not say which button Return presses, and a form on a page sends itself off.
         // Return in a browser's own address bar only goes there. A page cannot set this identifier on its own fields.
         // Chrome's has no identifier, but lies outside the page; "Remove suggestion" in its list is not what Return presses.
@@ -719,6 +719,14 @@ final class Act {
     private func inGoogleText(_ e: AXUIElement?) -> Bool {
         guard let e, (attrString(e, "AXDOMIdentifier") ?? "").hasPrefix("docs-texteventtarget") else { return false }
         return googlePage(e) != nil
+    }
+
+    /// The keys are in the cells of a Google spreadsheet, where Return only goes down one. Comments, sharing and Gemini
+    /// beside them have fields of their own.
+    private func inGoogleCells(_ e: AXUIElement?) -> Bool {
+        guard let e, googlePage(e) != nil else { return false }
+        if (attrString(e, "AXDOMIdentifier") ?? "").hasPrefix("waffle-rich-text-editor") { return true }
+        return roleOf(e) == "WebArea" && (attr(e, "AXURL") as? URL)?.path.hasPrefix("/spreadsheets/") == true
     }
 
     private func holdsFocus(_ e: AXUIElement) -> Bool {

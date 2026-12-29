@@ -206,11 +206,16 @@ struct ControlSettings:View {
     @AppStorage(Habit.behind) private var behind=true
     @AppStorage(Habit.tidy) private var tidy=true
     @State private var access=AXIsProcessTrusted()
+    @State private var sees=CGPreflightScreenCaptureAccess()
     var body:some View {
         SettingScroll {
             SettingRow(title:"Control of your Mac",about:access ? "Flick can read and use windows.":"Needed to click, type and read windows."){
                 if access {Label("Allowed",systemImage:"checkmark.circle.fill").font(.system(size:13,weight:.medium)).foregroundStyle(.green)}
                 else {Button("Allow…"){NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)}}
+            }
+            SettingRow(title:"Seeing the screen",about:sees ? "Flick can look at pictures, games and maps.":"Needed only for things without text, such as games and pictures."){
+                if sees {Label("Allowed",systemImage:"checkmark.circle.fill").font(.system(size:13,weight:.medium)).foregroundStyle(.green)}
+                else {Button("Allow…"){CGRequestScreenCaptureAccess();NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)}}
             }
             SettingSwitch(title:"Work behind my windows",about:"Keep using your Mac while Flick works. Turn this off to watch it. Claude only.",value:$behind)
             SettingSwitch(title:"Close pages it only looked up",about:"Once Flick has your answer, your own tab comes back. Pages you asked to see stay. Claude only.",value:$tidy)
