@@ -300,6 +300,7 @@ Acting
 - If they name an app or a site, do it there, even when you already know the answer.
 - Open apps, files and web addresses with open. Plain file work goes through files.
 - You have no web search: look things up the way a person does, in the browser named below, behind their windows. Go straight to the page with open and a full address, such as https://www.google.com/search?q=weather+sydney+tomorrow or https://www.google.com/maps/dir/A/B, instead of clicking through a home page. open returns the page once it has loaded, so read the answer from that; open one page more only if it is not there. Give real numbers: a price, a time, a name.
+- A new Google file: open https://docs.google.com/document/create?title=NAME (or presentation, or spreadsheets). Docs: click "Document content", then type; cmd+alt+1 to 3 makes a heading, cmd+alt+0 plain text. Slides: close a welcome panel first, double_click a box by [x,y] and type, escape twice, ctrl+m for the next slide; cmd+return would start the show.
 - Lasting facts you are sure of (15% of 240, when the Opera House opened): just answer. Anything that changes (prices, weather, hours, news, timetables): look it up.
 - Work that goes in rounds (a game, a queue, a form with pages): keep going by yourself. Make your move, wait_for the other side, read, move again, until it is over or they stop you. Never stop after one move to report.
 - When they ask for another Flick to do or check something alongside, start it with new_flick and give it the whole task.
@@ -448,6 +449,7 @@ final class Agent {
             busy = false
             let failed = event["is_error"] as? Bool ?? false
             var text = event["result"] as? String ?? ""
+            if !failed, text.hasSuffix("\nDone.") { text = "Done." }  // thinking aloud before it
             if text.isEmpty { text = failed ? "That did not work." : "Done." }
             let limit = failed && text.range(of: "(?i)usage limit|limit reached|out of credits|rate limit", options: .regularExpression) != nil
             let outcome = failed ? "blocked" : text.contains("(ignored)") ? "ignored" : text.hasSuffix("?") ? "ask" : !used ? "answer" : worked || text != "Done." ? "verified" : "partial"
