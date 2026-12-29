@@ -483,6 +483,8 @@ private func loadedPage(_ pid: pid_t, _ asked: String, _ before: String?, _ tabs
             if attr(page, "AXLoaded") as? Bool != false || now - start > 3 { loaded = loaded ?? now }
         }
         if loaded == nil, now - start > 2.5, webArea(pid) == nil { break }  // not a browser
+        // Some browsers are set to open links in a window of their own.
+        if !came, now - start > 0.4, let w = windowList(appElement(pid)).first(where: { shows($0, asked, local: false) == true }), !same(w, memory(pid).window) { memory(pid).window = w }
         if let loaded, now - max(loaded, lastChange(pid)) > 0.25 || now - loaded > 1 { break }
         // Behind other windows a browser may never say that it has loaded. What is there after a pause is all there will be.
         if loaded == nil, came, now - start > 0.8, now - lastChange(pid) > 0.5 { loaded = now; stalled = true; break }
