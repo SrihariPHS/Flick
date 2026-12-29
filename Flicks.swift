@@ -153,6 +153,15 @@ extension Controller {
         // Already on a call? Then so is this one, and your hands stay free.
         if calling {new.voice();pill.giveBackKeys()} else {beginInline()}
     }
+    /// One Flick asked for another: it takes the task and works beside the one you are using.
+    func startFlick(_ task:String){
+        guard !flock.full else{a.hint="Five Flicks is the most at once.";return}
+        let asker=a
+        addFlick()
+        guard a !== asker else{return}
+        a.draft=task;a.backgroundNext=true;a.submit()
+        turn(to:asker)
+    }
     func turn(to f:Agent){
         guard f !== a else{return}
         let old=a,typing=pill.isKeyWindow

@@ -368,8 +368,13 @@ class Agent:ObservableObject {
         let work=URL(fileURLWithPath:home+"/Library/Application Support/Flick")
         try? FileManager.default.createDirectory(at:work,withIntermediateDirectories:true)
         p.currentDirectoryURL=work
-        p.executableURL=URL(fileURLWithPath:"/usr/bin/python3")
-        p.arguments=[Bundle.main.path(forResource:"bridge",ofType:"py")!]
+        // Claude is driven by Flick's own agent. Codex still goes through the Python bridge.
+        if claude,let agent=Bundle.main.path(forResource:"flick-agent",ofType:nil) {
+            p.executableURL=URL(fileURLWithPath:agent)
+        } else {
+            p.executableURL=URL(fileURLWithPath:"/usr/bin/python3")
+            p.arguments=[Bundle.main.path(forResource:"bridge",ofType:"py")!]
+        }
         p.environment=["PATH":home+"/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin","HOME":home,"USER":NSUserName(),"LANG":"en_US.UTF-8","TMPDIR":NSTemporaryDirectory()]
         if claude {p.environment?["FLICK_CLAUDE"]=claudeModel;p.environment?["FLICK_EFFORT"]=levels[Int(effort)]}
         if !runningModel.isEmpty {p.environment?["FLICK_MODEL"]=runningModel}
@@ -454,6 +459,7 @@ class Agent:ObservableObject {
                         }
                         if d["rejected"] != nil {self.rejectUpdate()}
                         if d["ready"] != nil { self.ready=true }
+                        if let task=d["newFlick"] as? String {controller.startFlick(task)}
                         if let box=d["target"] as? [Double],box.count==4 {Aim.shared.show(CGRect(x:box[0],y:box[1],width:box[2],height:box[3]),guidance:d["guidance"] as? Bool == true)}
                         if let box=d["mark"] as? [Double],box.count==4,self.busy,!self.parked {
                             self.expectProgress()
