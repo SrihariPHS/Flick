@@ -321,7 +321,11 @@ extension Agent {
             activity=["goal":text,"target":pair.1.host ?? "","outcome":"pending"]
             return enqueueQuick([.site(pair.0,pair.1)],text)
         }
-        guard let action=Quick.exactLaunch(conversation ? command:text),case .open(let name)=action else{return false}
+        if defaults.bool(forKey:"allowComputerUseApps"),let action=Quick.folder(text) {
+            activity=["goal":text,"target":"Finder","outcome":"pending"]
+            return enqueueQuick([action],text)
+        }
+        guard let action=Quick.exactLaunch(conversation ? command:text) ?? Quick.exactLaunch(Quick.bare(text)),case .open(let name)=action else{return false}
         activity=["goal":text,"target":name,"outcome":"pending"]
         return enqueueQuick([action],text)
     }
@@ -1210,6 +1214,20 @@ extension Agent {
 }
 
 extension Quick {
+    /// "Can you open up my downloads please" is "open my downloads". Only words that change nothing are dropped.
+    static func bare(_ input:String)->String {
+        var text=input.lowercased().trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:".!?")))
+        text=text.replacingOccurrences(of:#"^(?:(?:hey|ok|okay|please|pls|plz|flick|(?:can|could|would) (?:you|u)|just),? )+"#,with:"",options:.regularExpression)
+        text=text.replacingOccurrences(of:#"(?:,? (?:please|pls|plz|for me|thanks|thx))+$"#,with:"",options:.regularExpression)
+        return text.replacingOccurrences(of:#"^open up "#,with:"open ",options:.regularExpression)
+    }
+    /// One of the user's own folders, which Finder shows at once.
+    static func folder(_ input:String)->Quick? {
+        let text=bare(input)
+        guard let hit=text.range(of:#"^(?:open|show|show me|go to) (?:my |the )?(?:downloads?|documents|desktop|pictures|applications)(?: folder)?$"#,options:.regularExpression),hit.upperBound==text.endIndex,
+              let name=["download":"downloads","documents":"documents","desktop":"desktop","pictures":"pictures","applications":"applications"].first(where:{text.contains($0.key)})?.value else{return nil}
+        return destination(name)
+    }
     static func exactLaunch(_ input:String)->Quick? {
         let text=input.lowercased().trimmingCharacters(in:.whitespacesAndNewlines)
         guard let verb=["open ","launch "].first(where:text.hasPrefix) else{return nil}

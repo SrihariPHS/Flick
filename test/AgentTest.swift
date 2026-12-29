@@ -461,6 +461,12 @@ import SwiftUI
     probe.finishPhrase("Open Safari and open YouTube and find the latest video")
     precondition(probe.busy && probe.question=="Open Safari and open YouTube and find the latest video")
     precondition(Quick.exactLaunch("open calculator")==Quick.open("calculator"))
+    let own=FileManager.default.homeDirectoryForCurrentUser
+    for text in ["open my downloads","Open downloads","can you open up my downloads please","show me the downloads folder","go to downloads."] {precondition(Quick.folder(text)==Quick.destination("downloads"),text)}
+    precondition(Quick.folder("open my desktop")==Quick.destination(own.appendingPathComponent("Desktop")))
+    for text in ["open the newest picture on my desktop","open my downloads and delete the old ones","open desktop pictures","downloads","open my downloads in the terminal"] {precondition(Quick.folder(text)==nil,text)}
+    precondition(Quick.exactLaunch(Quick.bare("can you open calculator pls"))==Quick.open("calculator"))
+    precondition(Quick.exactLaunch(Quick.bare("open calculator and do 8x8"))==nil)
     precondition(Quick.exactLaunch("Open chrode")==nil && Quick.exactLaunch("Open Calculator unless it is busy")==nil)
     let plan=["route":"windows","risk":"reversible","first":"Dictionary","second":"Font Book","placement":"right"]
     precondition(Quick.capabilities(plan)==[.open("dictionary"),.tile("right"),.open("font book"),.tile("left")])
