@@ -373,6 +373,12 @@ class Agent:ObservableObject {
         if !runningModel.isEmpty {p.environment?["FLICK_MODEL"]=runningModel}
         if fast != nil || runningFast {p.environment?["FLICK_TIER"]=runningFast ? "priority":"default"}
         p.standardInput=i;p.standardOutput=o;p.standardError=FileHandle.nullDevice
+        // For finding slow steps: `defaults write local.srihari.Flick trace -bool true`, then read ~/.flick/trace.log.
+        if defaults.bool(forKey:"trace"),!privateMode {
+            let log=URL(fileURLWithPath:home+"/.flick/trace.log")
+            if !FileManager.default.fileExists(atPath:log.path) {FileManager.default.createFile(atPath:log.path,contents:nil,attributes:[.posixPermissions:0o600])}
+            if let h=try? FileHandle(forWritingTo:log) {_=try? h.seekToEnd();p.environment?["FLICK_TRACE"]="1";p.standardError=h}
+        }
         do {try p.run()} catch {answer=error.localizedDescription;return}
         DispatchQueue.global().async {
             var buffer=Data()

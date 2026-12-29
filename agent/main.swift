@@ -69,9 +69,9 @@ enum Files {
     struct No: Error { let why: String }
     static let tool: [String: Any] = [
         "name": "files",
-        "description": "Work with files in Desktop, Documents and Downloads directly, far quicker than Finder or an editor. do: find (files by part of the name; path is ~ or a folder; needs text), list (also how big the whole folder is), read (also PDF, Word and RTF), folder (make it), move (also renames; needs to; several at once with a pattern such as ~/Desktop/x/*.{png,jpg} and a folder in to, which is made if it is missing), add (new lines at the end of a text file, or a new text file; needs text). Never deletes or overwrites: use an app for that.",
+        "description": "Work with files in Desktop, Documents and Downloads directly, far quicker than Finder or an editor. do: find (files by part of the name; path is ~ or a folder; needs text), list (also how big the whole folder is), read (also PDF, Word and RTF), folder (make it), move (also renames; needs to; several at once with a pattern such as ~/Desktop/x/*.{png,jpg} and a folder in to, which is made if it is missing), copy (as move, and the original stays), zip (a file or folder; to is optional), add (new lines at the end of a text file, or a new text file; needs text). Never deletes or overwrites: use an app for that.",
         "inputSchema": ["type": "object", "required": ["do", "path"], "properties": [
-            "do": ["type": "string", "enum": ["find", "list", "read", "folder", "move", "add"]],
+            "do": ["type": "string", "enum": ["find", "list", "read", "folder", "move", "copy", "zip", "add"]],
             "path": ["type": "string", "description": "~/Desktop/… or a full path"],
             "to": ["type": "string"], "text": ["type": "string"]]]]
 
@@ -174,7 +174,25 @@ enum Files {
             case "folder":
                 try fm.createDirectory(atPath: path, withIntermediateDirectories: true)
                 return (true, "\(path) is there.")
-            case "move":
+            case "zip":
+                var to = try a["to"].flatMap { $0 as? String }.map(within) ?? path + ".zip"
+                var folder: ObjCBool = false
+                guard fm.fileExists(atPath: path) else { throw No(why: "There is no \(path).") }
+                if fm.fileExists(atPath: to, isDirectory: &folder), folder.boolValue { to += "/" + (path as NSString).lastPathComponent + ".zip" }
+                if !to.lowercased().hasSuffix(".zip") { to += ".zip" }
+                if fm.fileExists(atPath: to) { throw No(why: "\(to) already exists, so nothing was made.") }
+                if to.hasPrefix(path + "/") { throw No(why: "The zip cannot be inside what it holds.") }
+                let p = Process(), errors = Pipe()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+                p.arguments = ["-c", "-k", "--sequesterRsrc", "--keepParent", path, to]
+                p.standardError = errors
+                try p.run()
+                let why = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self); p.waitUntilExit()
+                guard p.terminationStatus == 0 else { throw No(why: "It could not be zipped: \(why.prefix(200))") }
+                return (true, "Made \(to).")
+            case "move", "copy":
+                let copy = a["do"] as? String == "copy", did = copy ? "Copied" : "Moved"
+                func put(_ from: String, _ to: String) throws { if copy { try fm.copyItem(atPath: from, toPath: to) } else { try fm.moveItem(atPath: from, toPath: to) } }
                 var to = try within(a["to"] as? String ?? "")
                 var folder: ObjCBool = false
                 let pattern = (path as NSString).lastPathComponent
@@ -189,20 +207,21 @@ enum Files {
                         !name.hasPrefix(".") && !(to + "/").hasPrefix(from + "/" + name + "/") && patterns.contains { fnmatch($0, name, FNM_CASEFOLD) == 0 }
                     }
                     if names.isEmpty { throw No(why: "Nothing in \(from) fits \(pattern).") }
-                    if fm.fileExists(atPath: to, isDirectory: &folder), !folder.boolValue { throw No(why: "\(to) is a file, not a folder. Nothing was moved.") }
-                    if let taken = names.first(where: { fm.fileExists(atPath: to + "/" + $0) }) { throw No(why: "\(to) already has \(taken), so nothing was moved.") }
+                    if fm.fileExists(atPath: to, isDirectory: &folder), !folder.boolValue { throw No(why: "\(to) is a file, not a folder. Nothing was done.") }
+                    if let taken = names.first(where: { fm.fileExists(atPath: to + "/" + $0) }) { throw No(why: "\(to) already has \(taken), so nothing was done.") }
                     try fm.createDirectory(atPath: to, withIntermediateDirectories: true)
                     var moved: [String] = []
                     for name in names {
-                        do { try fm.moveItem(atPath: from + "/" + name, toPath: to + "/" + name); moved.append(name) }
-                        catch { throw No(why: "Moved \(moved.isEmpty ? "nothing" : moved.joined(separator: ", ")); \(name) could not be moved: \(error.localizedDescription)") }
+                        do { try put(from + "/" + name, to + "/" + name); moved.append(name) }
+                        catch { throw No(why: "\(did) \(moved.isEmpty ? "nothing" : moved.joined(separator: ", ")); \(name) could not be: \(error.localizedDescription)") }
                     }
-                    return (true, "Moved \(moved.count) to \(to): \(moved.joined(separator: ", "))")
+                    return (true, "\(did) \(moved.count) to \(to): \(moved.joined(separator: ", "))")
                 }
                 if fm.fileExists(atPath: to, isDirectory: &folder), folder.boolValue { to += "/" + (path as NSString).lastPathComponent }
-                if fm.fileExists(atPath: to) { throw No(why: "\(to) already exists, so nothing was moved.") }
-                try fm.moveItem(atPath: path, toPath: to)
-                return (true, "Moved \(path) to \(to).")
+                if fm.fileExists(atPath: to) { throw No(why: "\(to) already exists, so nothing was done.") }
+                if (to + "/").hasPrefix(path + "/") { throw No(why: "A folder cannot go into itself.") }
+                try put(path, to)
+                return (true, "\(did) \(path) to \(to).")
             case "add":
                 let line = a["text"] as? String ?? ""
                 if !line.isEmpty, !fm.fileExists(atPath: path), fm.fileExists(atPath: (path as NSString).deletingLastPathComponent) {
@@ -214,7 +233,7 @@ enum Files {
                 try h.seekToEnd()
                 try h.write(contentsOf: Data(((old.isEmpty || old.last == 10 ? "" : "\n") + line + "\n").utf8))
                 return (true, "Added to \(path): \(line)")
-            default: throw No(why: "do is find, list, read, folder, move or add.")
+            default: throw No(why: "do is find, list, read, folder, move, copy, zip or add.")
             }
         } catch let no as No { return (false, no.why) }
         catch { return (false, error.localizedDescription) }
@@ -698,7 +717,7 @@ class Agent {
     func provesItself(_ tool: String, _ input: [String: Any]) -> Bool {
         wanted = nil
         guard input["last"] as? Bool == true else { return false }
-        if tool.hasSuffix("files") { return ["folder", "move", "add"].contains(input["do"] as? String) }
+        if tool.hasSuffix("files") { return ["folder", "move", "copy", "zip", "add"].contains(input["do"] as? String) }
         if tool.hasSuffix("open") {
             // An app, a file, or a page to be shown: its reply has the address it ended at.
             let to = input["file"] as? String ?? input["url"] as? String ?? ""

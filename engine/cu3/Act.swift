@@ -1400,8 +1400,8 @@ final class Act {
             if hits.isEmpty, !gone, known == nil, seen - began > 0.4, lastChange(pid) > searched || searched == 0 { searched = seen; if inTable(q, within: 0) { return } }
             // Shops load their goods only while they can be seen. If the user is only waiting, the page is shown for that long.
             if !gone, !shown, known == nil, seen - began > 1, mayShow, webArea(pid) != nil {
-                shown = true
                 let came = try? inFront(app, within: 0.5, { () -> Bool in
+                    shown = true  // not when another agent has the front: then it tries again
                     let from = CACurrentMediaTime(), until = min(deadline, max(stop, from + 2), from + 4)
                     while CACurrentMediaTime() < until, !session.isCancelled, sinceInput() >= CACurrentMediaTime() - from {
                         if read().entries.contains(where: { e in hit(e) && !(e.id.map { start[$0] == e.text } ?? false) }) { return true }

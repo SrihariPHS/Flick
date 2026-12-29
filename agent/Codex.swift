@@ -235,7 +235,7 @@ final class Codex: Agent {
            let button = names.values.compactMap({ line -> String? in
                guard line.hasPrefix("button ") else { return nil }
                let name = Codex.candidates(line)[0].replacingOccurrences(of: "button ", with: "")
-               return name.range(of: #"(?i)^(send|submit|post|publish|pay|place (your )?order|buy|purchase|book|confirm|donate|transfer)\b"#, options: .regularExpression) != nil ? name : nil
+               return name.range(of: #"(?i)^(send|submit|post|publish|pay|place (your )?order|buy|purchase|book|reserve|complete|confirm|donate|transfer)\b"#, options: .regularExpression) != nil ? name : nil
            }).min() { hold(button) }
         // Typed text goes through the same rules as for Claude.
         if let line = risky("act", ["app": app, "steps": (words + all(#"["'`]([^"'`]+)["'`]"#)).map { ["type": $0] }]) { hold(line) }
