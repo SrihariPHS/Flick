@@ -310,7 +310,7 @@ func openApp(_ args: [String: Any]) throws -> Reply {
         // Only a tab seen to come is Flick's to close. A link can also start a download or another app, a browser that
         // showed no tabs yet brings back the user's, and one the user opens while the page loads is theirs.
         if !keep, !tabs.isEmpty {
-            let stop = CACurrentMediaTime() + 0.6
+            let stop = CACurrentMediaTime() + 1.5  // a busy Mac shows it late
             repeat {
                 if let tab = frontTab(pid), own || !tabs.contains(where: { same($0, tab) }) { mem.read = (tab, ""); keepIfUsed(pid, before); break }
                 Thread.sleep(forTimeInterval: 0.02)
