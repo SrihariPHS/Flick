@@ -975,6 +975,8 @@ final class Act {
             }
             // A search field searches when confirmed, as if Return was pressed.
             if subrole == "AXSearchField" || role == "SearchField" { _ = perform(e, "AXConfirm") }
+            // A box such as the font size shows the new value and applies it only when confirmed.
+            if role == "ComboBox", !isWeb(e) { _ = perform(e, "AXConfirm") }
         }
     }
 
