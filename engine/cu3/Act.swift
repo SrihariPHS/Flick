@@ -197,6 +197,9 @@ final class Act {
             if let hit = deepest(named.filter(holds)) { return .one(hit) }
         }
         if exact.count == 1 { return .one(exact[0]) }
+        // "Venom" in the contents and "venom" in a sentence: the one spelt as asked, if it is the only one.
+        let spelt = exact.filter { $0.label == name || $0.text == name }
+        if exact.count > 1, spelt.count == 1 { return .one(spelt[0]) }
         if exact.count > 1 { return .many(exact) }
         // A key drawn as "×" is often called "Multiply", and the other way round.
         for names in sameName where names.contains(q) {

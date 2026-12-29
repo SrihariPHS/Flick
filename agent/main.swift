@@ -465,7 +465,7 @@ Acting
 - You work behind the user's windows, so they can keep working. When they ask you to open, show, play or go to something, bring it to the front: show:true if open is all it takes, else a {focus:true} step at the end. Otherwise leave their screen alone. Pages opened without show close again when you are done, so never say one is open for them.
 - If they name an app or a site, do it there, even when you already know the answer.
 - Open apps, files and web addresses with open. Plain file work goes through files.
-- You have no web search: look things up the way a person does, in the browser named below, behind their windows. Go straight to the page with open and a full address, such as https://www.google.com/search?q=weather+sydney+tomorrow or https://www.google.com/maps/dir/A/B, instead of clicking through a home page. open returns the page once it has loaded, so read the answer from that; open one page more only if it is not there. Give wait_for 4 seconds at most. Give real numbers: a price, a time, a name.
+- You have no web search: look things up the way a person does, in the browser named below, behind their windows. Go straight to the page with open and a full address, such as https://www.google.com/search?q=weather+sydney+tomorrow or https://www.google.com/maps/dir/A/B, instead of clicking through a home page. open returns the page once it has loaded, so read the answer from that; open one page more only if it is not there. Maps means the Mac's own app: open maps://?saddr=A&daddr=B&dirflg=w (w walking, r public transport, d driving) or maps://?q=PLACE in it. Give wait_for 4 seconds at most. Give real numbers: a price, a time, a name.
 - A new Google file: open https://docs.google.com/document/create?title=NAME (or presentation, or spreadsheets). Docs: click "Document content", then type; cmd+alt+1 to 3 makes a heading, cmd+alt+0 plain text. Slides: close a welcome panel first, double_click a box by [x,y] and type, escape twice, ctrl+m for the next slide; cmd+return would start the show.
 - Lasting facts you are sure of (15% of 240, when the Opera House opened): just answer. Anything that changes (prices, weather, hours, news, timetables): look it up.
 - Work that goes in rounds (a game, a queue, a form with pages): keep going by yourself. Make your move, wait_for the other side, read, move again, until it is over or they stop you. Never stop after one move to report.
@@ -533,6 +533,7 @@ class Agent {
     /// The user was told "Done." when the last call had worked. Claude's own reply is still to come, and a request that comes sooner waits for it.
     var tail = false, next: [String: Any]?
     var watching: String?
+    var wanted: String?  // the site the last open was to show
     var steered = false, stumbled = false, answering = ""  // this request: words added, a call that failed, the message its calls came in
     let turn = NSRecursiveLock()  // answers, requests and questions come on different threads
     var effort = "low", changed = false
@@ -667,9 +668,15 @@ class Agent {
 
     /// Claude says that this call completes the request. Taken at its word only for calls whose reply shows whether they worked.
     func provesItself(_ tool: String, _ input: [String: Any]) -> Bool {
+        wanted = nil
         guard input["last"] as? Bool == true else { return false }
         if tool.hasSuffix("files") { return ["folder", "move", "add"].contains(input["do"] as? String) }
-        if tool.hasSuffix("open") { return !((input["file"] as? String ?? input["url"] as? String ?? "").contains(":")) }  // an app or a file, not a page
+        if tool.hasSuffix("open") {
+            // An app, a file, or a page to be shown: its reply has the address it ended at.
+            let to = input["file"] as? String ?? input["url"] as? String ?? ""
+            wanted = URL(string: to)?.host.map { $0.replacingOccurrences(of: "www.", with: "") }
+            return !to.contains(":") || input["show"] as? Bool == true && to.hasPrefix("http") && wanted != nil
+        }
         guard tool.hasSuffix("act"), input["return_state"] as? Bool != false, input["screenshot"] as? Bool != true else { return false }
         // Something else may change just then, so a shortcut proves nothing. A named control that was pressed or set does.
         let last = (input["steps"] as? [[String: Any]] ?? []).last { $0["focus"] == nil && $0["wait"] == nil && $0["wait_for"] == nil } ?? [:]
@@ -679,6 +686,11 @@ class Agent {
     /// A note, "looks the same" or a new dialog is for Claude to judge.
     func plainlyWorked(_ reply: String) -> Bool {
         let lines = reply.split(separator: "\n")
+        if let site = wanted {
+            wanted = nil
+            guard lines.contains(where: { $0.contains("TextField \"") && $0.contains("ddress") && $0.contains(site) }),
+                  !lines.prefix(60).contains(where: { $0.range(of: #"(?i)can.t (?:be reached|open)|not found|\b404\b|\b50[023]\b|unavailable|not available|no internet|not private|refused|denied|robot|captcha|try again|log ?in to|sign in to"#, options: .regularExpression) != nil }) else { return false }
+        }
         if lines.contains(where: { $0.range(of: #"^e\d+ (Sheet|Dialog)|\(modal|(?i)\balert\b"#, options: .regularExpression) != nil }) { return false }
         if lines.first?.hasPrefix("did: ") == true, !lines.dropFirst().contains(where: { $0.hasPrefix("~ ") || $0.hasPrefix("+ ") || $0.hasPrefix("- ") || $0.hasSuffix(" has quit") }) { return false }
         return !lines.contains { l in ["note:", "(", "# another agent"].contains { l.hasPrefix($0) } || l.hasPrefix("+ ") && l.range(of: #"(?i)sheet|dialog|alert|error|can.t|couldn.t|failed|not "#, options: .regularExpression) != nil }
