@@ -69,9 +69,9 @@ enum Files {
     struct No: Error { let why: String }
     static let tool: [String: Any] = [
         "name": "files",
-        "description": "Work with files in Desktop, Documents and Downloads directly, far quicker than Finder or an editor. do: find (files by part of the name; path is ~ or a folder; needs text), list (also how big the whole folder is), read (also PDF, Word and RTF), folder (make it), move (also renames; needs to; several at once with a pattern such as ~/Desktop/x/*.{png,jpg} and a folder in to, which is made if it is missing), copy (as move, and the original stays), zip (a file or folder; to is optional), add (new lines at the end of a text file, or a new text file; needs text). Never deletes or overwrites: use an app for that.",
+        "description": "Work with files in Desktop, Documents and Downloads directly, far quicker than Finder or an editor. do: find (files by part of the name; path is ~ or a folder; needs text), list (also how big the whole folder is), read (also PDF, Word and RTF), folder (make it), move (also renames; needs to; several at once with a pattern such as ~/Desktop/x/*.{png,jpg} and a folder in to, which is made if it is missing), copy (as move, and the original stays), zip and unzip (to is optional), add (new lines at the end of a text file, or a new text file; needs text). Never deletes or overwrites: use an app for that.",
         "inputSchema": ["type": "object", "required": ["do", "path"], "properties": [
-            "do": ["type": "string", "enum": ["find", "list", "read", "folder", "move", "copy", "zip", "add"]],
+            "do": ["type": "string", "enum": ["find", "list", "read", "folder", "move", "copy", "zip", "unzip", "add"]],
             "path": ["type": "string", "description": "~/Desktop/… or a full path"],
             "to": ["type": "string"], "text": ["type": "string"]]]]
 
@@ -145,6 +145,16 @@ enum Files {
         return hits.isEmpty ? "No file or folder in \(whole ? "Desktop, Documents or Downloads" : roots[0]) has \"\(name)\" in its name\(far)." : "\(hits.count) found, newest first\(far):\n\(shown)\(inside)"
     }
 
+    /// Runs one of the Mac's own tools: whether it worked, and what it said.
+    private static func tell(_ tool: String, _ arguments: [String]) throws -> (Bool, String) {
+        let p = Process(), said = Pipe()
+        p.executableURL = URL(fileURLWithPath: tool); p.arguments = arguments
+        p.standardOutput = said; p.standardError = said; p.standardInput = FileHandle.nullDevice
+        try p.run()
+        let text = String(decoding: said.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self); p.waitUntilExit()
+        return (p.terminationStatus == 0, text)
+    }
+
     static func run(_ a: [String: Any]) -> (Bool, String) {
         let fm = FileManager.default
         do {
@@ -182,14 +192,29 @@ enum Files {
                 if !to.lowercased().hasSuffix(".zip") { to += ".zip" }
                 if fm.fileExists(atPath: to) { throw No(why: "\(to) already exists, so nothing was made.") }
                 if to.hasPrefix(path + "/") { throw No(why: "The zip cannot be inside what it holds.") }
-                let p = Process(), errors = Pipe()
-                p.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-                p.arguments = ["-c", "-k", "--sequesterRsrc", "--keepParent", path, to]
-                p.standardError = errors
-                try p.run()
-                let why = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self); p.waitUntilExit()
-                guard p.terminationStatus == 0 else { throw No(why: "It could not be zipped: \(why.prefix(200))") }
+                let (ok, why) = try tell("/usr/bin/ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", path, to])
+                guard ok else { throw No(why: "It could not be zipped: \(why.prefix(200))") }
                 return (true, "Made \(to).")
+            case "unzip":
+                guard path.lowercased().hasSuffix(".zip"), fm.fileExists(atPath: path) else { throw No(why: "There is no zip file at \(path). Open other archives with open.") }
+                let (listed, list) = try tell("/usr/bin/zipinfo", ["-1", path])
+                guard listed else { throw No(why: "It is not a zip that can be read.") }
+                if list.split(separator: "\n").contains(where: { $0.hasPrefix("/") || $0.split(separator: "/").contains("..") }) { throw No(why: "This zip would write outside its folder, so it was left alone.") }
+                // Into a folder of its own first, so nothing that is already there can be replaced.
+                let place = try a["to"].flatMap { $0 as? String }.map(within) ?? (path as NSString).deletingLastPathComponent
+                let own = (path as NSString).deletingLastPathComponent + "/.unzip-" + UUID().uuidString
+                defer { try? fm.removeItem(atPath: own) }
+                let (ok, why) = try tell("/usr/bin/ditto", ["-x", "-k", path, own])
+                guard ok else { throw No(why: "It could not be unzipped: \(why.prefix(200))") }
+                let names = try fm.contentsOfDirectory(atPath: own).filter { $0 != "__MACOSX" && $0 != ".DS_Store" }
+                guard !names.isEmpty else { throw No(why: "The zip is empty.") }
+                // One thing goes where the zip is; several get a folder with its name.
+                let one = names.count == 1, name = one ? names[0] : ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+                let to = place + "/" + name
+                if fm.fileExists(atPath: to) { throw No(why: "\(to) already exists, so nothing was done.") }
+                try fm.createDirectory(atPath: place, withIntermediateDirectories: true)
+                try fm.moveItem(atPath: one ? own + "/" + name : own, toPath: to)
+                return (true, "Unzipped to \(to): \(one ? name : names.sorted().prefix(30).joined(separator: ", "))")
             case "move", "copy":
                 let copy = a["do"] as? String == "copy", did = copy ? "Copied" : "Moved"
                 func put(_ from: String, _ to: String) throws { if copy { try fm.copyItem(atPath: from, toPath: to) } else { try fm.moveItem(atPath: from, toPath: to) } }
@@ -233,7 +258,7 @@ enum Files {
                 try h.seekToEnd()
                 try h.write(contentsOf: Data(((old.isEmpty || old.last == 10 ? "" : "\n") + line + "\n").utf8))
                 return (true, "Added to \(path): \(line)")
-            default: throw No(why: "do is find, list, read, folder, move, copy, zip or add.")
+            default: throw No(why: "do is find, list, read, folder, move, copy, zip, unzip or add.")
             }
         } catch let no as No { return (false, no.why) }
         catch { return (false, error.localizedDescription) }
@@ -717,7 +742,7 @@ class Agent {
     func provesItself(_ tool: String, _ input: [String: Any]) -> Bool {
         wanted = nil
         guard input["last"] as? Bool == true else { return false }
-        if tool.hasSuffix("files") { return ["folder", "move", "copy", "zip", "add"].contains(input["do"] as? String) }
+        if tool.hasSuffix("files") { return ["folder", "move", "copy", "zip", "unzip", "add"].contains(input["do"] as? String) }
         if tool.hasSuffix("open") {
             // An app, a file, or a page to be shown: its reply has the address it ended at.
             let to = input["file"] as? String ?? input["url"] as? String ?? ""
