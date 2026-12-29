@@ -419,6 +419,8 @@ fn mail() -> Pc {
 /// Runs one case. True when the PC ended as it should.
 fn play(case: &Case) -> bool {
     let mut args = crate::prompts::codex_args();
+    // Settings this Codex doesn't know, comma separated. The app finds that out by itself and leaves them out.
+    for field in std::env::var("FLICK_WITHOUT").unwrap_or_default().split(',').filter(|f| !f.is_empty()) { args = crate::prompts::without(args, field); }
     let mut child = Run::new(std::env::var("FLICK_CODEX").unwrap_or("codex".into())).args(args.drain(..)).current_dir(std::env::temp_dir())
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().expect("codex");
     let (stdin, stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());

@@ -198,7 +198,14 @@ impl App {
         if !calling {
             self.capture_focus();
         }
-        let Some(side) = self.side(CELL) else { return };
+        // Already on a call? Then so is this one, and your hands stay free.
+        if self.pour(calling) && !calling {
+            self.begin_typing();
+        }
+    }
+    /// Puts one more in the row and turns to it.
+    fn pour(&mut self, calling: bool) -> bool {
+        let Some(side) = self.side(CELL) else { return false };
         self.ids += 1;
         let hue = (0..MOST).find(|h| *h != self.hue && self.kin.iter().all(|k| k.hue != *h)).unwrap_or(0);
         let st = State { effort: self.st.effort, model: self.st.model.clone(), fast: self.st.fast, private: self.st.private, focus: self.st.focus.clone(), ..Default::default() };
@@ -208,10 +215,18 @@ impl App {
         self.turn_to(self.kin.len());
         self.connect();
         log(&format!("new Flick, {} in the row", self.kin.len() + 1));
-        // Already on a call? Then so is this one, and your hands stay free.
-        if !calling {
-            self.begin_typing();
+        true
+    }
+    /// Another one does a task by itself, and the one you were using stays the open one.
+    pub(super) fn start_flick(&mut self, task: String) {
+        if self.nook_attached || self.st.setup { return; }
+        if self.kin.len() + 1 >= MOST {
+            return self.tell(&format!("Five Flicks are open, so this didn’t start: {}", crate::text::clip(&task, 60)));
         }
+        let asker = self.me;
+        if !self.pour(false) { return; }
+        self.dispatch(task, false);
+        if let Some(k) = self.kin.iter().position(|n| n.id == asker) { self.turn_to(notes::order(k, self.place)); }
     }
 
     /// Ends whatever one is doing and takes it out of the row.

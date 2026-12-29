@@ -273,6 +273,38 @@ impl<W: Write> Fake<W> {
             let Some((ok, said)) = self.tool(thread, turn, "mark", json!({"app": app, "notes": notes})) else { return interrupted(self) };
             return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": if ok { format!("I numbered {} things to look at.", ids.len()) } else { said }, "quote": "", "goal": "explain"}));
         }
+        if request.contains("quick fixture") {
+            // It would go on talking, but the step itself has shown that the request is complete.
+            let app = if request.contains("controls") { "Flick Controls" } else { "Notepad" };
+            let steps = if app == "Notepad" { json!([{"type": "Hello from Flick"}]) } else { json!([{"set": "I agree", "value": true}]) };
+            if self.tool(thread, turn, "act", json!({"app": app, "steps": steps, "last": true})).is_none() || self.pause(1500, turn) { return interrupted(self) }
+            return self.say(thread, turn, json!({"result": "done", "reply": "This came too late.", "quote": "", "goal": ""}));
+        }
+        if request.contains("another flick") {
+            let Some((ok, said)) = self.tool(thread, turn, "new_flick", json!({"task": "count slowly"})) else { return interrupted(self) };
+            return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": said, "quote": "", "goal": ""}));
+        }
+        if request.contains("filing fixture") {
+            let mut heard = String::new();
+            for (name, args) in [
+                ("files", json!({"do": "add", "path": "Documents/Flick test/list.txt", "text": "milk"})),
+                ("files", json!({"do": "folder", "path": "Documents/Flick test"})),
+                ("files", json!({"do": "add", "path": "Documents/Flick test/list.txt", "text": "milk"})),
+                ("files", json!({"do": "zip", "path": "Documents/Flick test", "to": "Desktop/Flick test.zip"})),
+                ("files", json!({"do": "unzip", "path": "Desktop/Flick test.zip"})),
+                ("files", json!({"do": "move", "path": "Desktop/Flick test/*.txt", "to": "Documents/Flick test"})),
+                ("files", json!({"do": "move", "path": "Desktop/Flick test/list.txt", "to": "Desktop/Flick test/LIST two.txt"})),
+                ("files", json!({"do": "find", "path": "~", "text": "list two"})),
+                ("files", json!({"do": "read", "path": "C:\\Windows\\win.ini"})),
+                ("watch", json!({"app": "Flick Controls", "still": 2})),
+                ("quit_app", json!({"app": "Notepad"})),
+            ] {
+                let Some((ok, said)) = self.tool(thread, turn, name, args.clone()) else { return interrupted(self) };
+                heard.push_str(&format!("== {name} {args} ok={ok}\n{said}\n"));
+            }
+            let _ = std::fs::write(std::env::temp_dir().join("flick-filing.log"), heard);
+            return self.say(thread, turn, json!({"result": "done", "reply": "Went through the folders.", "quote": "", "goal": "files"}));
+        }
         if request.contains("files fixture") {
             let folder = std::env::temp_dir().join("flick names");
             let at = |n: &str| folder.join(n).to_string_lossy().into_owned();

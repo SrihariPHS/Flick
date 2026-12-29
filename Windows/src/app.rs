@@ -69,6 +69,8 @@ pub enum AppEvent {
     Nook(crate::nook::Event),
     /// Where the notes of one set are now. None when their window was closed.
     Marks(u64, Vec<(u32, Option<crate::notes::Spot>)>),
+    /// A Flick was asked to have another one do something alongside.
+    Another(String),
 }
 
 static OUTBOX: OnceLock<Mutex<Option<Sender<AppEvent>>>> = OnceLock::new();
@@ -218,7 +220,7 @@ pub fn run() -> i32 {
         let settings = Settings::load();
         crate::marks::ON.store(settings.notes, std::sync::atomic::Ordering::Relaxed);
         crate::marks::WORDS.store(settings.note_words, std::sync::atomic::Ordering::Relaxed);
-        let mut st = State { effort: settings.effort, model: settings.model.clone(), fast: settings.fast.unwrap_or(false), offered: settings::offered(),
+        let mut st = State { effort: settings.effort, model: settings.model.clone(), fast: settings.fast.unwrap_or_else(|| settings.model.is_empty() && settings::offered().iter().any(|m| m.id == crate::prompts::MODELS[0])), offered: settings::offered(),
             room: settings.room.clone(), only_named: settings.only_named, video_mode: settings.video_mode, voice_unmute: settings.voice_unmute,
             ..Default::default() };
         st.status = String::new();
@@ -496,6 +498,7 @@ impl App {
             }
             Event::SignIn(url) => return self.sign_in_page(url),
             Event::SignInFailed(why) => return self.sign_in_failed(&why),
+            Event::NewFlick(task) => { post(AppEvent::Another(task)); return; }
             Event::Mark(list) => { self.put_marks(list); return; }
             Event::Point(x, y) => { crate::extras::ring(x, y, 4200); return; }
             Event::Ready => {
@@ -1418,6 +1421,7 @@ impl App {
                     if id==self.generation {self.agent_event(e)}
                     else if let Some(k)=self.kin.iter().position(|k|k.generation==id) {self.visit(k,|a|a.agent_event(e))}
                 }
+                AppEvent::Another(task) => self.start_flick(task),
                 AppEvent::Marks(serial,spots) => if self.marks.moved(serial,spots) {self.show_marks()},
                 AppEvent::Snap(id) => { if id == self.voice_session && self.st.call && !self.st.muted { crate::extras::highlight(); } }
                 AppEvent::Enrolled(ok) => { self.training = false; self.st.hint = if ok { "Voice filter enabled." } else { "Could not learn your voice. Check the voice pack and microphone, then try again." }.into(); self.refresh(); }

@@ -728,6 +728,7 @@ struct Job {
     epoch: Arc<AtomicU64>,
     mine: u64,
     moved: Arc<AtomicBool>,
+    added: Arc<AtomicBool>,
     rpc: Value,
     native: String,
     args: Value,
@@ -754,6 +755,7 @@ pub struct Desk {
     pub epoch: Arc<AtomicU64>,
     seen: u64,
     moved: Arc<AtomicBool>,
+    added: Arc<AtomicBool>,
     tx: Sender<Work>,
 }
 
@@ -762,7 +764,7 @@ impl Desk {
         let (tx, rx) = channel::<Work>();
         util::spawn("desktop", move || worker(rx));
         static LAST: AtomicU64 = AtomicU64::new(0);
-        Desk { id: LAST.fetch_add(1, Ordering::Relaxed) + 1, epoch: Arc::default(), seen: 0, tx, moved: Arc::default() }
+        Desk { id: LAST.fetch_add(1, Ordering::Relaxed) + 1, epoch: Arc::default(), seen: 0, tx, moved: Arc::default(), added: Arc::default() }
     }
 }
 
@@ -777,8 +779,21 @@ impl Tools for Desk {
         Some(rx)
     }
     fn background(&self) { self.moved.store(true, Ordering::Release); }
+    fn nudge(&self) { self.added.store(true, Ordering::Release); }
     fn run(&self, rpc: Value, native: String, args: Value, background: bool, done: Sender<Input>) {
-        let _ = self.tx.send(Work::Run(Job { desk: self.id, epoch: self.epoch.clone(), mine: self.epoch.load(Ordering::Acquire), moved: self.moved.clone(), rpc, native, args, background, done }));
+        if native == "files" {
+            // Needs no screen and no app, so it never waits for another Flick.
+            util::spawn("files", move || {
+                let changes = !crate::filing::LOOKS.contains(&args["do"].as_str().unwrap_or(""));
+                let said = std::panic::catch_unwind(|| crate::filing::places().run(&args)).unwrap_or_else(|_| Err("It failed unexpectedly. Check what is there before going on.".into()));
+                let mut result = match said { Ok(t) => ok(t), Err(e) => fail(&e) };
+                result["_changed"] = json!(changes && result["success"] == true);
+                let _ = done.send(Input::ToolDone { rpc, native, result, labels: vec![] });
+            });
+            return;
+        }
+        self.added.store(false, Ordering::Release);
+        let _ = self.tx.send(Work::Run(Job { added: self.added.clone(), desk: self.id, epoch: self.epoch.clone(), mine: self.epoch.load(Ordering::Acquire), moved: self.moved.clone(), rpc, native, args, background, done }));
     }
     fn point(&self, x: i64, y: i64) -> Option<(String, String)> {
         let (tx, rx) = channel();
@@ -835,6 +850,9 @@ fn fail(text: &str) -> Value {
     json!({"success": false, "contentItems": [{"type": "inputText", "text": text}]})
 }
 
+/// What the last watch waited for.
+static AWAITED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, labels: &mut Vec<(String, String)>) -> Result<Value, String> {
     if j.over() { return Err("Stopped by the user. Do nothing more.".into()); }
     let app = j.args["app"].as_str().unwrap_or("");
@@ -871,6 +889,48 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
             Ok(ok(text))
         }
         "act" => act(uia, views, app, &j.args, background, j, labels),
+        "watch" => {
+            let w = find(app).ok_or_else(|| format!("No open window matches “{app}”."))?;
+            let look = || uia.view(&w, "", 900).map(|v| crate::watching::lines(&v.text));
+            let word = j.args["until"].as_str().unwrap_or("");
+            let mut watch = crate::watching::Watch::new(&w.app, word, j.args["still"].as_f64().unwrap_or(0.0), j.args["minutes"].as_f64().unwrap_or(0.0), look().map_err(|e| format!("{} cannot be read: {e}", w.app))?)?;
+            // The second wait for the same thing is for a new one.
+            let same = format!("{app}\n{word}");
+            let again = AWAITED.lock().map(|mut a| a.replace(same.clone()) == Some(same)).unwrap_or(false);
+            if let (false, Some(there)) = (again, watch.there()) { return Ok(ok(there)); }
+            let (began, mut unread) = (Instant::now(), 0);
+            loop {
+                for _ in 0..15 {
+                    std::thread::sleep(Duration::from_millis(100));
+                    if j.over() { return Err("Stopped by the user. Do nothing more.".into()); }
+                    if j.added.swap(false, Ordering::AcqRel) { return Ok(ok("Not over yet, but the user has added something. Read it, then watch again if that is still wanted.".into())); }
+                }
+                if !unsafe { IsWindow(Some(w.hwnd)) }.as_bool() { return Err(format!("{} can no longer be read: it was closed.", w.app)); }
+                match look() {
+                    Ok(now) => { unread = 0; if let Some(said) = watch.look(now, began.elapsed().as_secs_f64()) { return Ok(ok(said)); } }
+                    Err(e) => { unread += 1; if unread > 4 { return Err(format!("{} can no longer be read: {e}", w.app)); } }
+                }
+            }
+        }
+        "quit_app" => {
+            if app.trim().is_empty() { return Err("Name the app to close.".into()); }
+            let Some(w) = find(app) else { return Ok(ok(format!("{app} is not open."))) };
+            if w.pid == std::process::id() { return Err("That is Flick itself.".into()); }
+            // Its windows are asked to close, as their × would. An app with unsaved work asks first, and that stays the person's to answer.
+            let all: Vec<HWND> = windows().into_iter().filter(|o| o.pid == w.pid && o.app == w.app).map(|o| o.hwnd).collect();
+            for h in &all { unsafe { let _ = PostMessageW(Some(*h), WM_CLOSE, WPARAM(0), LPARAM(0)); } }
+            let end = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < end {
+                if all.iter().all(|h| unsafe { !IsWindow(Some(*h)).as_bool() || !IsWindowVisible(*h).as_bool() }) {
+                    views.remove(&(w.hwnd.0 as isize));
+                    let mut said = ok(format!("{} has closed.", w.app));
+                    said["_changed"] = json!(true);
+                    return Ok(said);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(format!("{} is still open: it may be asking about unsaved work. Leave that to the user.", w.app))
+        }
         other => Err(format!("unknown tool {other}")),
     }
 }

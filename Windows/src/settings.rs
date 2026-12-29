@@ -48,7 +48,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            effort: 1,
+            effort: 0,
             model: String::new(),
             fast: None,
             approved: vec![],

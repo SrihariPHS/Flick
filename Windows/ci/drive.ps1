@@ -97,6 +97,8 @@ public static class In {
         System.Threading.Thread.Sleep(450);
     }
     public static void Move(int x, int y) { SetCursorPos(x, y); }
+    // Windows counts only real input as someone being there.
+    public static void Nudge() { var i = new INPUT(); i.u.m.dwFlags = 1; i.u.m.dx = 1; SendInput(1, new[] { i }, Marshal.SizeOf(typeof(INPUT))); }
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags);
     public static void Shift(string title, int dx, int dy) { RECT r; var h = FindWindow(null, title); if (GetWindowRect(h, out r)) SetWindowPos(h, IntPtr.Zero, r.L + dx, r.T + dy, 0, 0, 0x15); }
     public static bool Shown(string title) { return FindWindow(null, title) != IntPtr.Zero; }
@@ -880,6 +882,39 @@ foreach ($look in 'dark', 'light') {
     [In]::Chord([uint16[]]@(0x0D)); Start-Sleep -Milliseconds 500
     Check (@((Pill).notes).Count -eq 0) "and they can be cleared ($look)"
 }
+
+# ------------------------------------------------------------------ files, waiting, closing, and ending at once
+Remove-Item (Join-Path $env:TEMP 'flick-filing.log') -Force -ErrorAction SilentlyContinue
+Start-Process notepad; Start-Sleep -Seconds 2
+Composer
+[In]::Type('filing fixture')
+Mark
+[In]::Chord([uint16[]]@(0x0D))
+$end = (Get-Date).AddSeconds(30)
+while ((Get-Date) -lt $end -and (LogLacks 'task finished')) { if (Hit 'pill' 'Allow' 1) { Press 'pill' 'Allow' | Out-Null } }
+$filing = Get-Content (Join-Path $env:TEMP 'flick-filing.log') -Raw -ErrorAction SilentlyContinue
+$results.Add("INFO filing:`n$filing")
+$docs = [Environment]::GetFolderPath('MyDocuments'); $desk = [Environment]::GetFolderPath('Desktop')
+Check ((Test-Path "$docs\Flick test\list.txt") -and (Get-Content "$docs\Flick test\list.txt") -eq 'milk') 'a folder and a text file are made in Documents'
+Check ((Test-Path "$desk\Flick test.zip") -and (Test-Path "$desk\Flick test\LIST two.txt")) 'it is zipped, unzipped and renamed on the Desktop'
+Check ($filing -match 'already has list.txt, so nothing was done') 'nothing that is there is replaced'
+Check ($filing -match 'Only files in Desktop, Documents and Downloads') 'a file elsewhere is refused'
+Check ($filing -match 'No change for 2 s') 'it can wait for a window to come to rest'
+Check ($filing -match '(?i)notepad has closed|notepad is still open') 'an app is closed, or says why not'
+Remove-Item "$docs\Flick test", "$desk\Flick test", "$desk\Flick test.zip" -Recurse -Force -ErrorAction SilentlyContinue
+Composer
+[In]::Type('quick fixture in the controls')
+Mark
+[In]::Chord([uint16[]]@(0x0D))
+Check (LogHas 'task finished: verified' 10) 'a step that shows it worked ends the request'
+Start-Sleep -Milliseconds 500
+Check ((Pill).words -eq 'Done.') "without waiting for the model, it says '$((Pill).words)'"
+Composer
+[In]::Type('have another flick count')
+[In]::Chord([uint16[]]@(0x0D)); Start-Sleep -Seconds 3
+Check ((Pill).flicks -eq 2) 'another Flick starts for a task of its own'
+Shot '42-another-flick'
+
 Stop-Process -Id $panel.Id -Force -ErrorAction SilentlyContinue
 Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 500; Set-Setting 'note_words' $true
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark' })
@@ -923,7 +958,7 @@ foreach ($look in 'dark', 'light') {
     Check ((Pill).width -gt 300) "an answer opens to be read ($look)"
     Shot "53-drop-answer-$look"
     $end = (Get-Date).AddSeconds(25)
-    while ((Get-Date) -lt $end -and (Pill).width -gt 60) { [In]::Move(10 + (Get-Random 5), 700); Start-Sleep -Milliseconds 400 }
+    while ((Get-Date) -lt $end -and (Pill).width -gt 60) { [In]::Move(10 + (Get-Random 5), 700); [In]::Nudge(); Start-Sleep -Milliseconds 400 }
     Check ((Pill).width -le 60 -and (Pill).words) "then it is a drop again and keeps the answer ($look)"
 }
 $script:drop = $false
