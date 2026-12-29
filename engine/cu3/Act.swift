@@ -498,8 +498,8 @@ final class Act {
     func run(_ step: Step) throws {
         guard CACurrentMediaTime() < deadline else { throw CUError("out of time (\(Int(actBudget)) s per act)") }
         guard !session.isCancelled else { throw CUError("stopped") }
-        if session.host?.front == true, !app.isTerminated, !isFront(pid) { throw CUError("the app is not in front any more") }  // Flick
-        if app.isTerminated, !step.worksWithoutApp { throw CUError("\(app.localizedName ?? "the app") has quit") }
+        if session.host?.front == true, !hasQuit(app), !isFront(pid) { throw CUError("the app is not in front any more") }  // Flick
+        if hasQuit(app), !step.worksWithoutApp { throw CUError("\(app.localizedName ?? "the app") has quit") }
         // {click:"File > Export…"} is a menu command, unless something on screen is called that.
         if case .click(.name(let name), false, 1, _, let mods) = step, mods.isEmpty, name.contains(">"), mem.targets[name] == nil,
            hasMenu(pid, String(name.split(separator: ">").first ?? "")), case .none = Act.match(name, in: current().entries) { return try run(.menu(name)) }
@@ -634,6 +634,13 @@ final class Act {
             let item = try quitItem(pid)
             try ask(names(item))
             guard perform(item, kAXPressAction) else { throw CUError("Quit did not press") }
+            // An app on its way out answers nothing, and reading it would take seconds. One with unsaved work stays and asks.
+            let stop = CACurrentMediaTime() + 4, began = CACurrentMediaTime()
+            while CACurrentMediaTime() < stop, !hasQuit(app), !session.isCancelled {
+                Thread.sleep(forTimeInterval: 0.02)
+                if CACurrentMediaTime() - began > 0.8, windowList(appElement(pid)).contains(where: { attrList($0, kAXChildrenAttribute).contains { roleOf($0) == "Sheet" } || attrString($0, kAXSubroleAttribute) == "AXDialog" }) { break }
+            }
+            if !hasQuit(app) { notes.append("it has not quit: it may be asking something") }
         }
     }
 
@@ -1352,7 +1359,7 @@ final class Act {
             // A row can be scrolled out of view and still be there.
             if gone, hits.isEmpty, known?.role == "Row", case .element(let e)? = known?.target, attr(e, kAXRoleAttribute) != nil { Thread.sleep(forTimeInterval: 0.05); continue }
             // An app that is too busy to answer shows nothing, which does not mean that it is gone.
-            if gone != hits.isEmpty || gone && snap.unanswered && !app.isTerminated { /* not yet */ } else if gone || !new { return } else {
+            if gone != hits.isEmpty || gone && snap.unanswered && !hasQuit(app) { /* not yet */ } else if gone || !new { return } else {
                 guard let old = hits.first, hits.allSatisfy({ e in e.id.map { start[$0] == e.text } ?? false }) else { return }
                 if CACurrentMediaTime() - began > min(1, timeout * 0.8) { notes.append("\"\(wanted)\" was already on screen before these steps: \(old.line)"); return }
             }

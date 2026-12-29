@@ -279,6 +279,9 @@ func relay(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
             if FileManager.default.fileExists(atPath: dir + "/look"), ["act", "new_flick"].contains(name) || name == "files" && !["find", "list", "read"].contains(arguments["do"] as? String) {
                 answer("The user asked you only to look. Nothing was done: explain the steps instead.", false); continue
             }
+            if ["act", "open", "files", "new_flick"].contains(name), FileManager.default.fileExists(atPath: dir + "/over") {
+                answer("The user was told that this is done, so nothing more is done now. Reply just Done., or say in one sentence what is wrong.", false); continue
+            }
             // With "Use all apps without asking" off, every app is asked about once.
             if ["act", "open", "state", "screenshot"].contains(name), let app = arguments["app"] as? String, !app.isEmpty, !agreed.contains(app), FileManager.default.fileExists(atPath: dir + "/askapps") {
                 guard yes("Use \(app)", app, ordinary: true) else { answer("The user did not let you use \(app). Do not try another way.", false); continue }
@@ -287,6 +290,7 @@ func relay(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
             if name == "open" {
                 var more = arguments
                 for (note, key) in [("behind", "quiet"), ("keep", "keep")] where FileManager.default.fileExists(atPath: dir + "/" + note) { more[key] = true }
+                if more["last"] as? Bool == true { more["patience"] = 0.3 }  // nobody waits for what the app is still loading
                 params["arguments"] = more
             }
             if let step = risky(name ?? "", arguments), !yes(step, arguments["app"] as? String ?? "") {
@@ -311,6 +315,11 @@ func relay(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
         var result = reply["result"] as? [String: Any]
         if method == "tools/list", var tools = result?["tools"] as? [[String: Any]] {
             tools.append(Files.tool)
+            for i in tools.indices where ["act", "open", "files"].contains(tools[i]["name"] as? String) {
+                guard var schema = tools[i]["inputSchema"] as? [String: Any], var fields = schema["properties"] as? [String: Any] else { continue }
+                fields["last"] = ["type": "boolean", "description": "true if the request is complete once this works and only \"Done.\" would follow"]
+                schema["properties"] = fields; tools[i]["inputSchema"] = schema
+            }
             tools.append(["name": "new_flick", "description": "Start another Flick that works on a task of its own at the same time, behind the windows. Use only when the user asks.",
                           "inputSchema": ["type": "object", "required": ["task"], "properties": ["task": ["type": "string", "description": "Everything it needs to know, in one message"]]]])
             result?["tools"] = tools
@@ -369,7 +378,7 @@ Planning with them
 - Then research, show it where it helps (Maps for places), say what you found in a few lines, and carry on from their follow-ups. For a document with several parts, use headings or tabs with plain names, and note your sources.
 
 What to say
-- A command that worked (open, close, move, set, play): reply exactly "Done." and nothing else.
+- A command that worked (open, close, move, set, play): reply exactly "Done." and nothing else. Put last:true on the call that completes it, and the user need not wait for your reply. Never for a question, or when you want to see the result first.
 - A question: just the answer, one to three short sentences of plain text, no markdown, no links and no list of sources unless they ask.
 - Speak up when something failed, is missing or is unsafe, in one sentence. Never claim what you did not see.
 
@@ -420,7 +429,10 @@ final class Agent {
     let lock = NSLock()
     var claude: Process?, input: FileHandle?
     var request = "", busy = false, fresh = true, used = false, worked = true, gone = false, keep = false
-    var tools: [String: (String, Bool)] = [:]
+    /// The user was told "Done." when the last call had worked. Claude's own reply is still to come, and a request that comes sooner waits for it.
+    var tail = false, next: [String: Any]?
+    let turn = NSLock()  // for these two: answers and requests come on different threads
+    var tools: [String: (label: String, changes: Bool, last: Bool)] = [:]
     var waiting: Any?, askID = 0, socketPath = ""
 
     /// For the test runner only: what was asked of the Mac and what came back, with the time.
@@ -457,7 +469,7 @@ final class Agent {
             while let line = lines.next() { if let event = parse(line) { heard(event) } }
             // Without Claude Code there is nothing to run: stay, to say so when something is asked.
             if !busy && fresh { gone = true; return }
-            if busy { emit(["done": Agent.missing, "failed": true, "outcome": "blocked"]) }
+            if busy || turn.withLock({ next != nil }) { emit(["done": Agent.missing, "failed": true, "outcome": "blocked"]) }
             exit(0)
         }
         Thread.detachNewThread { [self] in watchForQuestions() }
@@ -492,35 +504,63 @@ final class Agent {
             for part in content where part["type"] as? String == "tool_use" {
                 let name = part["name"] as? String ?? "", said = label(name, part["input"] as? [String: Any] ?? [:])
                 let changes = name.hasSuffix("act") || name.hasSuffix("open") || name.hasSuffix("files")
-                tools[part["id"] as? String ?? ""] = (said, changes)
+                tools[part["id"] as? String ?? ""] = (said, changes, provesItself(name, part["input"] as? [String: Any] ?? [:]))
                 used = true
                 trace("→ \(name) " + String(decoding: json(part["input"] ?? [:]), as: UTF8.self))
                 emit(["status": said, "tool": true])
             }
         case "user":
             for part in content where part["type"] as? String == "tool_result" {
-                guard let (said, changes) = tools[part["tool_use_id"] as? String ?? ""] else { continue }
+                guard let (said, changes, last) = tools.removeValue(forKey: part["tool_use_id"] as? String ?? "") else { continue }
                 let came = part["content"] as? String ?? (part["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
                 trace("← \(came.count) chars " + came.prefix(700))
                 worked = !(part["is_error"] as? Bool ?? false)
                 emit(["activity": said, "mutating": changes, "ok": worked])
+                if last, worked, busy, tools.isEmpty, plainlyWorked(came) {
+                    FileManager.default.createFile(atPath: dir + "/over", contents: nil)
+                    turn.withLock { tail = true }
+                    finish("Done.", failed: false)
+                }
             }
         case "result":
-            if !busy { return }  // the end of something added too late to matter
-            busy = false
+            if !busy, !tail { return }  // the end of something added too late to matter
             let failed = event["is_error"] as? Bool ?? false
             var text = event["result"] as? String ?? ""
             if !failed, text.hasSuffix("\nDone.") { text = "Done." }  // thinking aloud before it
             if text.isEmpty { text = failed ? "That did not work." : "Done." }
-            let limit = failed && text.range(of: "(?i)usage limit|limit reached|out of credits|rate limit", options: .regularExpression) != nil
-            let outcome = failed ? "blocked" : text == "(ignored)" ? "ignored" : text.hasSuffix("?") ? "ask" : !used ? "answer" : worked || text != "Done." ? "verified" : "partial"
-            var done: [String: Any] = ["done": text, "outcome": outcome, "activity": ["goal": String(request.prefix(500)), "outcome": outcome, "lastResult": String(text.prefix(500))]]
-            if failed { done["failed"] = true }
-            if limit { done["limit"] = true }
-            emit(done)
-            if !keep, outcome != "ask", outcome != "blocked" { FileManager.default.createFile(atPath: dir + "/tidy", contents: nil) }
+            if tail {
+                let q = turn.withLock { () -> [String: Any]? in defer { tail = false; next = nil }; return next }
+                if let q { take(q) } else if !failed, text != "Done." { emit(["late": text]) }  // it saw something after all: the app shows it unless something else was asked
+                return
+            }
+            finish(text, failed: failed)
         default: break
         }
+    }
+
+    /// Claude says that this call completes the request. Taken at its word only for calls whose reply shows whether they worked.
+    func provesItself(_ tool: String, _ input: [String: Any]) -> Bool {
+        guard input["last"] as? Bool == true else { return false }
+        if tool.hasSuffix("files") { return ["folder", "move", "add"].contains(input["do"] as? String) }
+        if tool.hasSuffix("open") { return !((input["file"] as? String ?? input["url"] as? String ?? "").contains(":")) }  // an app or a file, not a page
+        return tool.hasSuffix("act") && input["return_state"] as? Bool != false && input["screenshot"] as? Bool != true
+    }
+    /// A note, "looks the same" or a new dialog is for Claude to judge.
+    func plainlyWorked(_ reply: String) -> Bool {
+        let lines = reply.split(separator: "\n")
+        if lines.first?.hasPrefix("did: ") == true, !lines.dropFirst().contains(where: { $0.hasPrefix("~ ") || $0.hasPrefix("+ ") || $0.hasPrefix("- ") || $0.hasSuffix(" has quit") }) { return false }
+        return !lines.contains { l in ["note:", "(", "# another agent"].contains { l.hasPrefix($0) } || l.hasPrefix("+ ") && l.range(of: #"(?i)sheet|dialog|alert|error|can.t|couldn.t|failed|not "#, options: .regularExpression) != nil }
+    }
+
+    func finish(_ text: String, failed: Bool) {
+        busy = false
+        let limit = failed && text.range(of: "(?i)usage limit|limit reached|out of credits|rate limit", options: .regularExpression) != nil
+        let outcome = failed ? "blocked" : text == "(ignored)" ? "ignored" : text.hasSuffix("?") ? "ask" : !used ? "answer" : worked || text != "Done." ? "verified" : "partial"
+        var done: [String: Any] = ["done": text, "outcome": outcome, "activity": ["goal": String(request.prefix(500)), "outcome": outcome, "lastResult": String(text.prefix(500))]]
+        if failed { done["failed"] = true }
+        if limit { done["limit"] = true }
+        emit(done)
+        if !keep, outcome != "ask", outcome != "blocked" { FileManager.default.createFile(atPath: dir + "/tidy", contents: nil) }
     }
 
     func say(_ text: String, image: String = "") {
@@ -569,7 +609,9 @@ final class Agent {
             return
         }
         if busy { emit(["rejected": "A request is already running."]); return }
+        if turn.withLock({ if tail { next = q }; return tail }) { emit(["status": "Thinking"]); return }
         if gone { emit(["done": Agent.missing, "failed": true, "outcome": "blocked"]); return }
+        try? FileManager.default.removeItem(atPath: dir + "/over")
         busy = true; used = false; worked = true; tools = [:]
         keep = q["keepPages"] as? Bool ?? false
         request = q["utterance"] as? String ?? text

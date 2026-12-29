@@ -30,7 +30,7 @@ func state(_ args: [String: Any]) throws -> Reply {
     // An app that is only just starting has no window yet.
     let starting = (app.launchDate ?? .distantPast).addingTimeInterval(3)
     while Date() < starting, snap.elementCount == 0 { Thread.sleep(forTimeInterval: 0.08); snap = snapshot(pid, options) }
-    let loading = Date().addingTimeInterval(4)
+    let loading = Date().addingTimeInterval(args["patience"] as? Double ?? 4)
     while snap.busy && Date() < loading { Thread.sleep(forTimeInterval: 0.15); snap = snapshot(pid, options) }
     func hits() -> [Entry] { snap.entries.filter { $0.id != nil && $0.text.lowercased().contains(find) } }
     // Words drawn in a picture are found much sooner than the end of a long table, so look there first.
@@ -155,7 +155,7 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
     let pid = run.app.processIdentifier
     host?.pid = pid
     if (args["return_state"] as? Bool) == false {
-        if host?.data == true, !run.app.isTerminated { _ = run.settle(comparedTo: before) }  // the data is about now, not about before
+        if host?.data == true, !hasQuit(run.app) { _ = run.settle(comparedTo: before) }  // the data is about now, not about before
         let notes = run.notes.map { "note: \($0)\n" }.joined()
         if failure.isEmpty {
             guard args["screenshot"] as? Bool == true else { return Reply(text: notes.isEmpty ? "ok" : "ok\n" + notes) }
@@ -170,7 +170,7 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
     if let warning = neighbours(pid) { out += warning + "\n" }
     out += run.notes.map { "note: \($0)\n" }.joined()
     var wantsPicture = (args["screenshot"] as? Bool) ?? false
-    if run.app.isTerminated { out += "\(run.app.localizedName ?? "app") has quit" } else {
+    if hasQuit(run.app) { out += "\(run.app.localizedName ?? "app") has quit" } else {
         let after = run.settle(comparedTo: pid == first ? before : Snapshot())
         var change = pid == first ? diff(before, after) : "(now in \(run.app.localizedName ?? "?"))\n" + after.lines.prefix(120).joined(separator: "\n")
         // A card that was carried, a list that was sorted: the same lines, elsewhere.
@@ -290,7 +290,7 @@ func openApp(_ args: [String: Any]) throws -> Reply {
     } } else { try open(name, document, [], show) }
     let pid = app.processIdentifier
     if show { guard bringToFront(app) else { throw CUError("it is open, but macOS did not bring it to the front") } }
-    var reply = try web ? loadedPage(pid, document!, page, tabs, quiet: args["quiet"] as? Bool ?? false) : state(["app": "\(pid)"])
+    var reply = try web ? loadedPage(pid, document!, page, tabs, quiet: args["quiet"] as? Bool ?? false) : state(["app": "\(pid)", "patience": args["patience"] as? Double ?? 2.0])
     memory(pid).nameRead(title)  // a page that goes elsewhere later has another title, and stays
     reply.text = note + reply.text
     return reply
@@ -438,37 +438,48 @@ private func loadedPage(_ pid: pid_t, _ asked: String, _ before: String?, _ tabs
     _ = watch(pid)
     let start = CACurrentMediaTime()
     func address(_ page: AXUIElement) -> String { (attr(page, "AXURL") as? URL)?.absoluteString ?? "" }
-    var loaded: CFTimeInterval?
+    var loaded: CFTimeInterval?, came = false, stalled = false
     while CACurrentMediaTime() - start < 6 {
         let now = CACurrentMediaTime()
         // Until the new tab is there, the page that was in front before still answers.
         if let page = webArea(pid), !attrList(page, kAXChildrenAttribute).isEmpty, address(page) != before || now - start > 5 || frontTab(pid).map({ tab in !tabs.contains { same($0, tab) } }) == true {
+            came = true
             // Adverts and players can go on loading long after everything worth reading is there.
             if attr(page, "AXLoaded") as? Bool != false || now - start > 3 { loaded = loaded ?? now }
         }
         if loaded == nil, now - start > 2.5, webArea(pid) == nil { break }  // not a browser
         if let loaded, now - max(loaded, lastChange(pid)) > 0.25 || now - loaded > 1 { break }
+        // Behind other windows a browser may never say that it has loaded. What is there after a pause is all there will be.
+        if loaded == nil, came, now - start > 0.8, now - lastChange(pid) > 0.5 { loaded = now; stalled = true; break }
         Thread.sleep(forTimeInterval: 0.05)
     }
-    var reply = try state(["app": "\(pid)"])
-    func bare() -> Bool { reply.text.components(separatedBy: " WebArea ").dropFirst().joined().split(separator: "\n").count < 25 }
+    var reply = try state(["app": "\(pid)", "patience": stalled ? 0.0 : 1.0])
+    /// Hardly anything there, or only the frame around what it says it is still loading.
+    func bare() -> Bool {
+        let lines = reply.text.components(separatedBy: " WebArea ").dropFirst().joined().split(separator: "\n")
+        return lines.count < (stalled ? 45 : 25) || lines.count < 80 && lines.contains { $0.range(of: #"(Text|Group|Heading) "(Loading|Fetching)\b"#, options: .regularExpression) != nil }
+    }
     func fill(_ seconds: Double, unless: () -> Bool = { false }) throws {
         let stop = CACurrentMediaTime() + seconds
-        while bare(), !unless(), CACurrentMediaTime() < stop { Thread.sleep(forTimeInterval: 0.2); reply = try state(["app": "\(pid)"]) }
+        while bare(), !unless(), CACurrentMediaTime() < stop { Thread.sleep(forTimeInterval: 0.2); reply = try state(["app": "\(pid)", "patience": 0.0]) }
     }
     guard loaded != nil else { return reply }
     if memory(pid).window == nil { memory(pid).window = browserWindow(pid) }
-    try fill(1.2)
+    try fill(stalled ? 0.4 : 1.2)
     guard bare(), !isFront(pid), let app = NSRunningApplication(processIdentifier: pid) else { return reply }
     // Some pages (Google Flights, Amazon) load nothing while their window is covered. If the user is only waiting, it is
     // shown for the moment that takes, and the screen given back.
     // A page with next to no buttons or links is simply a short one.
     let controls = reply.text.components(separatedBy: " WebArea ").dropFirst().joined().components(separatedBy: "\n").filter { $0.contains(" Link ") || $0.contains(" Button ") || $0.contains("Button \"") }.count
-    guard controls > 3 else { return reply }
+    guard stalled || controls > 3 else { return reply }
     if !quiet, sinceInput() > 1.5, !watching() {
         let shown = CACurrentMediaTime()
         // The moment the user does something, they get their screen back.
-        try? inFront(app, within: 0.5) { try fill(3) { sinceInput() < CACurrentMediaTime() - shown }; Thread.sleep(forTimeInterval: 0.2); reply = try state(["app": "\(pid)"]) }
+        try? inFront(app, within: 0.5) { try fill(3) {
+            let now = CACurrentMediaTime()
+            // A page that has loaded by now, has something to read and stays short is simply short.
+            return sinceInput() < now - shown || now - shown > 0.7 && now - lastChange(pid) > 0.4 && reply.text.range(of: #"Text "[^"]{25,}"#, options: .regularExpression) != nil && webArea(pid).map { attr($0, "AXLoaded") as? Bool ?? true } == true
+        }; Thread.sleep(forTimeInterval: 0.2); reply = try state(["app": "\(pid)"]) }
     }
     if bare() { reply.text += "\n(hardly anything is on this page yet. Some pages load only while they can be seen: act with foreground:true shows it for a moment)" }
     return reply

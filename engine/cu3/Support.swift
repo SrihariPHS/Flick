@@ -141,3 +141,6 @@ func nameOf(_ e: AXUIElement) -> String {
     for a in [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute] { if let s = attrString(e, a), !s.isEmpty { return s } }
     return ""
 }
+
+/// `isTerminated` can say so seconds late.
+func hasQuit(_ app: NSRunningApplication) -> Bool { app.isTerminated || kill(app.processIdentifier, 0) != 0 && errno == ESRCH }
