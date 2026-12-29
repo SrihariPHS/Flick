@@ -137,7 +137,8 @@ enum Step {
         case "wait_gone": self = .waitFor(try name(action), gone: true, timeout: seconds)
         case "expect": self = .expect(try ref(action), s["value"], gone: false, timeout: limit == nil ? 2 : seconds)
         case "expect_gone": self = .expect(try ref(action), nil, gone: true, timeout: limit == nil ? 2 : seconds)
-        case "wait": self = .wait(min(max(0, try number(action)!), 10000) / 1000)
+        // Milliseconds, but timeout is in seconds, so {wait:2} is meant as two seconds.
+        case "wait": let n = max(0, try number(action)!); self = .wait(min(n <= 20 ? n : n / 1000, 10))
         case "window": self = .window(try name(action))
         case "app": self = .app(try name(action))
         case "move": let (x, y) = try pair(action); self = .move(CGPoint(x: x, y: y))

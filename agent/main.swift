@@ -22,6 +22,19 @@ signal(SIGPIPE, SIG_IGN)
 
 let asked = #"^(?:yes,? |ok,? |confirm,? |permanently )?(?:(?:disable protection|disable security|allow full access|turn off protection|place bet|bet now|cash out|deposit|buy in|leave table|forfeit|delete|erase|remove|uninstall|discard|don[’']t save|move .{0,60}\b(?:trash|bin)\b|empty .{0,20}\b(?:trash|bin)\b|pay|buy|purchase|transfer|place (?:your |my )?(?:order|bid)|(?:complete|confirm) (?:your |my |the |this )?(?:purchase|order|payment|booking|bid|transfer)|confirm (?:and|&) (?:pay|buy)|agree (?:and|&) (?:pay|buy|subscribe)|(?:close|quit|exit|leave) without saving|clear (?:all )?(?:browsing |your |search )?(?:history|data)|(?:factory )?reset (?:all|this|your|to factory|to default|settings?)|factory reset|revert (?:to|all|changes)|deactivate|close (?:my |your |this )?account|cancel (?:my |your |this )?(?:order|subscription|booking|membership|plan)|forget this|shut down|restart now|revoke|(?:squash and |rebase and )?merge pull request|(?:squash|rebase) and merge|confirm (?:squash and |rebase and )?merge|leave (?:group|server|team|organi[sz]ation)|replace(?: all)?|overwrite)\b|(?:send|submit|publish|post|schedule send|tweet|confirm (?:and|&) (?:send|submit|post|publish))\b)"#
 
+/// Steps no button label gives away: links that make another app do something, and commands typed into a terminal.
+func risky(_ tool: String, _ a: [String: Any]) -> String? {
+    if tool == "open", let to = (a["file"] ?? a["url"]) as? String, !to.hasPrefix("/"), !to.hasPrefix("~"),
+       let scheme = to.range(of: #"^[A-Za-z][A-Za-z0-9+.-]*:"#, options: .regularExpression).map({ to[$0].dropLast().lowercased() }),
+       !["http", "https", "file", "x-apple.systempreferences", "maps"].contains(scheme) { return "Open \(to.prefix(80))" }
+    guard tool == "act", let steps = a["steps"] as? [[String: Any]] else { return nil }
+    let apps = [a["app"] as? String ?? ""] + steps.compactMap { $0["app"] as? String }
+    guard apps.contains(where: { $0.range(of: "(?i)term|warp|ghostty|kitty|alacritty|console", options: .regularExpression) != nil }) else { return nil }
+    let typed = steps.flatMap { [$0["type"], $0["value"]] }.compactMap { $0 as? String }.joined(separator: " ")
+    guard typed.range(of: #"(?i)\b(rm|rmdir|unlink|dd|mkfs|diskutil|sudo|shred|truncate|kill(all)?|pkill|shutdown|reboot|launchctl|osascript|defaults (write|delete)|mail|sendmail|ssh|scp)\b|git\s+(push|reset|clean|checkout|restore|branch\s+-D)|gh\s+\w+\s+(create|merge|delete|close|comment)|-delete\b|npm publish|>\s*[^&>\s]|\|\s*(ba|z)?sh\b"#, options: .regularExpression) != nil else { return nil }
+    return "Run \(typed.prefix(80))"
+}
+
 // MARK: - Files, without Finder
 
 /// Only inside Desktop, Documents and Downloads, never hidden items. Nothing here deletes or overwrites.
@@ -106,9 +119,25 @@ func connectEngine(_ path: String) -> Int32? {
     return nil
 }
 
+/// After an update the old engine would go on answering, so one that started before its file was written is ended.
+func olderThanItsFile(_ fd: Int32, _ engine: String) -> Bool {
+    var pid: pid_t = 0, size = socklen_t(MemoryLayout<pid_t>.size), info = proc_bsdinfo()
+    guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0, pid > 1,
+          proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size)) > 0,
+          let written = (try? FileManager.default.attributesOfItem(atPath: engine))?[.modificationDate] as? Date,
+          Double(info.pbi_start_tvsec) < written.timeIntervalSince1970 - 1 else { return false }
+    kill(pid, SIGTERM)
+    for _ in 0..<40 where kill(pid, 0) == 0 { usleep(25_000) }
+    return true
+}
+
 /// The engine is one daemon that every Flick shares, so it gets its own process group and outlives a chat.
 func startEngine(_ socketPath: String) {
-    if let fd = connectEngine(socketPath) { close(fd); return }
+    let engine = here.appendingPathComponent("cu3").path
+    if let fd = connectEngine(socketPath) {
+        defer { close(fd) }
+        guard olderThanItsFile(fd, engine) else { return }
+    }
     var attributes: posix_spawnattr_t?
     posix_spawnattr_init(&attributes)
     posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP))
@@ -118,7 +147,6 @@ func startEngine(_ socketPath: String) {
     for fd: Int32 in [0, 1, 2] { posix_spawn_file_actions_addopen(&actions, fd, "/dev/null", O_RDWR, 0) }
     var environment = ProcessInfo.processInfo.environment
     environment["CU_SOCK"] = socketPath; environment["CU_ASK"] = "0"
-    let engine = here.appendingPathComponent("cu3").path
     let argv: [UnsafeMutablePointer<CChar>?] = [strdup(engine), nil]
     let envp: [UnsafeMutablePointer<CChar>?] = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
     var pid: pid_t = 0
@@ -148,7 +176,21 @@ final class Lines {
     }
 }
 
-func relay(_ socketPath: String, _ dir: String) -> Never {
+/// Runs `body` once that process has gone.
+func onExit(of pid: pid_t, _ body: @escaping () -> Void) {
+    let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global())
+    source.setEventHandler { body() }
+    source.resume()
+    watched.append(source)
+    if kill(pid, 0) != 0 { body() }
+}
+var watched: [DispatchSourceProcess] = []
+
+func relay(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
+    // Stop in the app ends the agent. Claude is in a process group of its own and would work on, so it ends here;
+    // the engine stops in the middle of an act as soon as this connection drops.
+    let claude = getppid()
+    onExit(of: agent) { kill(claude, SIGKILL); try? FileManager.default.removeItem(atPath: dir); exit(0) }
     startEngine(socketPath)
     guard let engine = connectEngine(socketPath) else { exit(1) }
     let fromEngine = Lines(engine), fromClaude = Lines(0), out = FileHandle.standardOutput
@@ -184,14 +226,23 @@ func relay(_ socketPath: String, _ dir: String) -> Never {
         guard message["id"] != nil else { put(message, to: toEngine); continue }
         var params = message["params"] as? [String: Any] ?? [:]
         let name = params["name"] as? String, arguments = params["arguments"] as? [String: Any] ?? [:]
+        func answer(_ said: String, _ ok: Bool) { put(["jsonrpc": "2.0", "id": message["id"]!, "result": ["content": [["type": "text", "text": said]], "isError": !ok] as [String: Any]], to: out) }
+        if method == "tools/call" {
+            if FileManager.default.fileExists(atPath: dir + "/look"), ["act", "new_flick"].contains(name) || name == "files" && !["list", "read"].contains(arguments["do"] as? String) {
+                answer("The user asked you only to look. Nothing was done: explain the steps instead.", false); continue
+            }
+            if let step = risky(name ?? "", arguments), !yes(step, arguments["app"] as? String ?? "") {
+                answer("The user said no to \(step). Nothing was done. Do not try another way.", false); continue
+            }
+        }
         if method == "tools/call", name == "new_flick" {
-            try? Data((arguments["task"] as? String ?? "").utf8).write(to: URL(fileURLWithPath: dir + "/new"), options: .atomic)
-            put(["jsonrpc": "2.0", "id": message["id"]!, "result": ["content": [["type": "text", "text": "Another Flick has the task and works on it by itself."]]]], to: out)
+            try? Data((arguments["task"] as? String ?? "").utf8).write(to: URL(fileURLWithPath: dir + "/new-" + UUID().uuidString), options: .atomic)
+            answer("Handed to another Flick, which works on it by itself. You will not hear back from it.", true)
             continue
         }
         if method == "tools/call", name == "files" {
             let (ok, said) = Files.run(arguments)
-            put(["jsonrpc": "2.0", "id": message["id"]!, "result": ["content": [["type": "text", "text": said]], "isError": !ok]], to: out)
+            answer(said, ok)
             continue
         }
         if method == "tools/call" {
@@ -207,23 +258,28 @@ func relay(_ socketPath: String, _ dir: String) -> Never {
             result?["tools"] = tools
         }
         if method == "tools/call", name == "act", var steps = arguments["steps"] as? [[String: Any]] {
-            var done = 0, said: [[String: Any]] = [], round = 0
+            var said: [[String: Any]] = [], refused = false, round = 0, app = arguments["app"] as? String ?? ""
             while round < 4, let data = result?["structuredContent"] as? [String: Any], let need = data["needs_yes"] as? [String: Any], let label = need["label"] as? String {
                 round += 1
                 let ran = (data["act"] as? [String: Any])?["ran"] as? Int ?? 0
-                done += ran; steps = Array(steps.dropFirst(ran))
-                if !yes(label, arguments["app"] as? String ?? "") {
+                // The rest goes on in the app the steps had moved to by then.
+                app = steps.prefix(ran).compactMap { $0["app"] as? String }.last ?? app
+                steps = Array(steps.dropFirst(ran))
+                if ran > 0, let did = (text(result).first?["text"] as? String)?.split(separator: "\n").first { said.append(["type": "text", "text": "Before the user was asked: \(did)"]) }
+                if !yes(label, app) {
+                    refused = true
                     said.append(["type": "text", "text": "The user said no to \"\(label)\". That step and the rest did not run. Do not try another way."])
                     break
                 }
-                var again = arguments; again["steps"] = steps
+                var again = arguments; again["steps"] = steps; again["app"] = app
                 var next = message
                 next["id"] = "\(message["id"]!)-\(round)"
                 next["params"] = ["name": "act", "arguments": again, "_meta": ["cu": ["data": true, "stop_before": asked, "allow": label]]]
                 guard let after = call(next)?["result"] as? [String: Any] else { break }
                 result = after
             }
-            if !said.isEmpty { let both = text(result) + said; result?["content"] = both; result?["isError"] = true }
+            if !said.isEmpty { let both = said + text(result); result?["content"] = both }
+            if refused { result?["isError"] = true }
         }
         result?["structuredContent"] = nil
         if result != nil { reply["result"] = result }
@@ -297,13 +353,14 @@ func label(_ tool: String, _ input: [String: Any]) -> String {
 }
 
 final class Agent {
+    static let missing = "Claude stopped. Check that Claude Code is installed and signed in (run claude in Terminal), then try again."
     let out = FileHandle.standardOutput
     let dir = NSTemporaryDirectory() + "flick-agent-\(getpid())"
     let lock = NSLock()
     var claude: Process?, input: FileHandle?
-    var request = "", busy = false, fresh = true, used = false
+    var request = "", busy = false, fresh = true, used = false, worked = true, gone = false
     var tools: [String: (String, Bool)] = [:]
-    var waiting: Any?, askID = 0, stopped = false
+    var waiting: Any?, askID = 0
 
     /// For the test runner only: what was asked of the Mac and what came back, with the time.
     let tracing = ProcessInfo.processInfo.environment["FLICK_TRACE"] != nil, began = Date()
@@ -319,7 +376,7 @@ final class Agent {
         try? FileManager.default.createDirectory(atPath: support, withIntermediateDirectories: true)
         let socketPath = environment["FLICK_CU_SOCK"] ?? support + "/cu.sock"
         startEngine(socketPath)
-        let servers: [String: Any] = ["mcpServers": ["cu": ["command": here.appendingPathComponent("flick-agent").path, "args": ["mcp", socketPath, dir]]]]
+        let servers: [String: Any] = ["mcpServers": ["cu": ["command": here.appendingPathComponent("flick-agent").path, "args": ["mcp", socketPath, dir, "\(getpid())"]]]]
         let p = Process(), i = Pipe(), o = Pipe()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         p.arguments = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
@@ -332,12 +389,14 @@ final class Agent {
         p.environment = env
         p.currentDirectoryURL = URL(fileURLWithPath: dir)
         p.standardInput = i; p.standardOutput = o; p.standardError = FileHandle.nullDevice
-        do { try p.run() } catch { emit(["done": "Install and sign in to Claude Code, then try again.", "failed": true, "outcome": "blocked"]); exit(1) }
+        do { try p.run() } catch { emit(["done": Agent.missing, "failed": true, "outcome": "blocked"]); exit(1) }
         claude = p; input = i.fileHandleForWriting
         Thread.detachNewThread { [self] in
             let lines = Lines(o.fileHandleForReading.fileDescriptor)
             while let line = lines.next() { if let event = parse(line) { heard(event) } }
-            if busy { emit(["done": "Claude stopped. Check that it is signed in (run claude in Terminal), then try again.", "failed": true, "outcome": "blocked"]) }
+            // Without Claude Code there is nothing to run: stay, to say so when something is asked.
+            if !busy && fresh { gone = true; return }
+            if busy { emit(["done": Agent.missing, "failed": true, "outcome": "blocked"]) }
             exit(0)
         }
         Thread.detachNewThread { [self] in watchForQuestions() }
@@ -354,8 +413,9 @@ final class Agent {
                 waiting = "flick-\(askID)"
                 emit(["accessID": waiting!, "confirm": true, "actionLabel": name, "actionApp": app, "accessMessage": "\(name.prefix(90)) in \(app)?"])
             }
-            if let task = try? String(contentsOfFile: dir + "/new", encoding: .utf8) {
-                try? FileManager.default.removeItem(atPath: dir + "/new")
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [] where name.hasPrefix("new-") {
+                let task = (try? String(contentsOfFile: dir + "/" + name, encoding: .utf8)) ?? ""
+                try? FileManager.default.removeItem(atPath: dir + "/" + name)
                 if !task.isEmpty { emit(["newFlick": task]) }
             }
             usleep(60_000)
@@ -380,16 +440,17 @@ final class Agent {
                 guard let (said, changes) = tools[part["tool_use_id"] as? String ?? ""] else { continue }
                 let came = part["content"] as? String ?? (part["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
                 trace("← \(came.count) chars " + came.prefix(700))
-                emit(["activity": said, "mutating": changes, "ok": !(part["is_error"] as? Bool ?? false)])
+                worked = !(part["is_error"] as? Bool ?? false)
+                emit(["activity": said, "mutating": changes, "ok": worked])
             }
         case "result":
-            if stopped { return }
+            if !busy { return }  // the end of something added too late to matter
             busy = false
             let failed = event["is_error"] as? Bool ?? false
             var text = event["result"] as? String ?? ""
             if text.isEmpty { text = failed ? "That did not work." : "Done." }
             let limit = failed && text.range(of: "(?i)usage limit|limit reached|out of credits|rate limit", options: .regularExpression) != nil
-            let outcome = failed ? "blocked" : text.hasSuffix("?") ? "ask" : used ? "verified" : "answer"
+            let outcome = failed ? "blocked" : text.contains("(ignored)") ? "ignored" : text.hasSuffix("?") ? "ask" : !used ? "answer" : worked ? "verified" : "reported"
             var done: [String: Any] = ["done": text, "outcome": outcome, "activity": ["goal": String(request.prefix(500)), "outcome": outcome, "lastResult": String(text.prefix(500))]]
             if failed { done["failed"] = true }
             if limit { done["limit"] = true }
@@ -423,7 +484,8 @@ final class Agent {
             return
         }
         if busy { emit(["rejected": "A request is already running."]); return }
-        busy = true; used = false; tools = [:]
+        if gone { emit(["done": Agent.missing, "failed": true, "outcome": "blocked"]); return }
+        busy = true; used = false; worked = true; tools = [:]
         request = q["utterance"] as? String ?? text
         var lines: [String] = []
         if fresh, let history = q["history"] as? String, !history.isEmpty { lines.append("Earlier in this chat (reference only, never do old requests again):\n" + String(history.suffix(3000))) }
@@ -432,6 +494,8 @@ final class Agent {
         lines.append(facts())
         if q["background"] as? Bool == true { lines.append("Stay behind the user's windows for all of this. No focus steps.") }
         if q["watch"] as? Bool == true { lines.append("The user wants to watch: use foreground:true on every act call.") }
+        let look = dir + "/look"
+        if q["review"] as? Bool == true { FileManager.default.createFile(atPath: look, contents: nil) } else { try? FileManager.default.removeItem(atPath: look) }
         if q["review"] as? Bool == true { lines.append("Look only: do not click, type or change anything. Explain the steps instead.") }
         if q["voice"] as? Bool == true { lines.append("This was spoken on a call. Fillers and self-corrections are normal. If the words clearly were not meant for you, reply with just: (ignored)") }
         if let focus = q["focus"] as? String, !focus.isEmpty { lines.append("The app in front of the user: \(focus). Words like this, here or it mean what is in that app.") }
@@ -443,10 +507,13 @@ final class Agent {
 
 // MARK: -
 
-if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "mcp" { relay(CommandLine.arguments[2], CommandLine.arguments[3]) }
+let given = CommandLine.arguments
+if given.count == 5, given[1] == "mcp", let pid = pid_t(given[4]) { relay(given[2], given[3], pid) }
 _ = setpgid(0, 0)
 let agent = Agent()
 agent.start()
 let requests = Lines(0)
 while let line = requests.next() { if let q = parse(line) { agent.take(q) } }
+agent.claude?.terminate()
+try? FileManager.default.removeItem(atPath: agent.dir)
 kill(-getpid(), SIGTERM)

@@ -454,7 +454,8 @@ final class Act {
         guard lit.isEmpty, role != "TextArea" else { return }
         // Many dialogs do not say which button Return presses, and a form on a page sends itself off.
         // Return in a browser's own address bar only goes there. A page cannot set this identifier on its own fields.
-        let address = focused.flatMap { attrString($0, kAXIdentifierAttribute) } == "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD"
+        // Chrome's has no identifier, but lies outside the page; "Remove suggestion" in its list is not what Return presses.
+        let address = focused.map { attrString($0, kAXIdentifierAttribute) == "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD" || isChromium(pid) && !isWeb($0) && names($0).contains { $0.hasPrefix("Address and search bar") } } ?? false
         let search = address || role == "SearchField" || focused.flatMap { attrString($0, kAXSubroleAttribute) } == "AXSearchField"
         if dialog || !naming && !search && !["Outline", "Table", "List", "Row", "Cell", "Browser", "Image"].contains(role) { try askAboutAll(["Button"], in: entries) }
     }

@@ -229,7 +229,7 @@ func launch(_ name: String, _ document: String?, show: Bool = false) throws -> N
     let finish = { (a: NSRunningApplication?, e: Error?) in app = a; failure = e; done.signal() }
     if let document {
         let item: URL
-        if document.contains("://") || document.hasPrefix("data:") { guard let u = URL(string: document) else { throw CUError("bad url \(document)") }; item = u }
+        if document.contains("://") || document.hasPrefix("data:") || document.hasPrefix("x-apple.systempreferences:") { guard let u = URL(string: document) else { throw CUError("bad url \(document)") }; item = u }
         else {
             item = URL(fileURLWithPath: (document as NSString).expandingTildeInPath)
             guard FileManager.default.fileExists(atPath: item.path) else { throw CUError("no file at \(item.path)") }
@@ -251,12 +251,14 @@ func launch(_ name: String, _ document: String?, show: Bool = false) throws -> N
 func openApp(_ args: [String: Any]) throws -> Reply {
     let document = (args["file"] as? String) ?? (args["url"] as? String)
     let name = args["app"] as? String ?? "", show = args["show"] as? Bool ?? false
+    let web = document?.hasPrefix("http") == true
+    let page = web ? runningApp(name).flatMap { webArea($0.processIdentifier) }.flatMap { (attr($0, "AXURL") as? URL)?.absoluteString } : nil
     // It is this agent's turn in the app until its document is there: another one waiting for a window of its own would
     // take this one for it, and type there.
     let (app, note) = if document != nil, let app = runningApp(name) { try withTurn(app.processIdentifier) { try open(name, document, windowList(appElement(app.processIdentifier)), show) } } else { try open(name, document, [], show) }
     let pid = app.processIdentifier
     if show { guard bringToFront(app) else { throw CUError("it is open, but macOS did not bring it to the front") } }
-    var reply = try document?.hasPrefix("http") == true ? loadedPage(pid) : state(["app": "\(pid)"])
+    var reply = try web ? loadedPage(pid, document!, page) : state(["app": "\(pid)"])
     reply.text = note + reply.text
     return reply
 }
@@ -275,23 +277,26 @@ private func webArea(_ pid: pid_t) -> AXUIElement? {
 
 /// A new tab is empty at first, and answering then costs the model another turn or two of waiting. So the answer is
 /// read once the page says it has loaded and has come to rest, and again while there is hardly anything in it.
-private func loadedPage(_ pid: pid_t) throws -> Reply {
+private func loadedPage(_ pid: pid_t, _ asked: String, _ before: String?) throws -> Reply {
     _ = watch(pid)
     let start = CACurrentMediaTime()
+    func address(_ page: AXUIElement) -> String { (attr(page, "AXURL") as? URL)?.absoluteString ?? "" }
     var loaded: CFTimeInterval?
     while CACurrentMediaTime() - start < 6 {
         let now = CACurrentMediaTime()
-        if let page = webArea(pid), !attrList(page, kAXChildrenAttribute).isEmpty {
+        // Until the new tab is there, the page that was in front before still answers.
+        if let page = webArea(pid), !attrList(page, kAXChildrenAttribute).isEmpty, address(page) != before || before == asked || now - start > 2 {
             // Adverts and players can go on loading long after everything worth reading is there.
             if attr(page, "AXLoaded") as? Bool != false || now - start > 3 { loaded = loaded ?? now }
         }
+        if loaded == nil, now - start > 2.5, webArea(pid) == nil { break }  // not a browser
         if let loaded, now - max(loaded, lastChange(pid)) > 0.25 || now - loaded > 1 { break }
         Thread.sleep(forTimeInterval: 0.05)
     }
     var reply = try state(["app": "\(pid)"])
     func bare() -> Bool { reply.text.components(separatedBy: " WebArea ").dropFirst().joined().split(separator: "\n").count < 25 }
     let stop = (loaded ?? CACurrentMediaTime()) + 2
-    while bare(), CACurrentMediaTime() < stop { Thread.sleep(forTimeInterval: 0.25); reply = try state(["app": "\(pid)"]) }
+    while loaded != nil, bare(), CACurrentMediaTime() < stop { Thread.sleep(forTimeInterval: 0.25); reply = try state(["app": "\(pid)"]) }
     return reply
 }
 
@@ -311,7 +316,7 @@ private func open(_ app: String, _ document: String?, _ before: [AXUIElement], _
         waitQuiet(pid, atMost: 1)
         let name = URL(fileURLWithPath: document).lastPathComponent.lowercased(), bare = (name as NSString).deletingPathExtension
         // An app that is only starting first brings back every window it had when it was last closed.
-        let starting = app.launchDate.map { Date().timeIntervalSince($0) < 10 } ?? false, local = !document.contains("://") && !document.hasPrefix("data:")
+        let starting = app.launchDate.map { Date().timeIntervalSince($0) < 10 } ?? false, local = !document.contains("://") && !document.hasPrefix("data:") && !document.hasPrefix("x-apple.")
         let stop = Date().addingTimeInterval(starting ? 8 : 1.5)
         var found: AXUIElement?, note = ""
         // Not every app says which document a window shows: stop looking once it has a window and nothing happens any more.
