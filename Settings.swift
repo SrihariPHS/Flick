@@ -223,8 +223,8 @@ struct ControlSettings:View {
                 if sees {Label("Allowed",systemImage:"checkmark.circle.fill").font(.system(size:13,weight:.medium)).foregroundStyle(.green)}
                 else {Button("Allow…"){CGRequestScreenCaptureAccess();NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)}}
             }
-            SettingSwitch(title:"Work behind my windows",about:"Keep using your Mac while Flick works. Turn this off to watch it. Claude only.",value:$behind)
-            SettingSwitch(title:"Close pages it only looked up",about:"Once Flick has your answer, your own tab comes back. Pages you asked to see stay. Claude only.",value:$tidy)
+            SettingSwitch(title:"Work behind my windows",about:"Keep using your Mac while Flick works. Turn this off to watch it. With Claude, or Codex using CU Core.",value:$behind)
+            SettingSwitch(title:"Close pages it only looked up",about:"Once Flick has your answer, your own tab comes back. Pages you asked to see stay. With Claude, or Codex using CU Core.",value:$tidy)
             SettingSwitch(title:"Notes on the screen",about:"Ask where something is or how to do it, and Flick marks it. Off: it tells you in words.",value:$notes)
                 .onChange(of:notes){if !notes {Markup.shared.clear()}}
             SettingSwitch(title:"Always show what the notes say",about:"Off: only numbers, and a note opens when you point at it.",value:$words).disabled(!notes)
