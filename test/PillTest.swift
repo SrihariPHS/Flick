@@ -221,9 +221,12 @@ import AppKit
         NSRunningApplication(processIdentifier:helper.processIdentifier)?.activate()
         let wait=Double(ProcessInfo.processInfo.environment["PILL_WAIT"] ?? "14")!;pump(wait)
         check(a.pillVisible && pill.isVisible && pill.frame==result && pill.card==resultCard,"it is still there, unchanged, after \(Int(wait)) s and an app switch")
-        var folds=0
-        for i in 0..<30 {let was=a.folded;click(control(0),drift:i%2==0 ? 0:5);if a.folded != was {folds+=1}}
-        check(folds==30,"hide and show the reply on the first click","\(folds)/30")
+        // Its reading time is over by now: it waits as a drop, and pointing at it brings the answer back.
+        print("  state after the wait: outcome '\(a.outcome)', at rest \(a.atRest)")
+        mouse(.mouseMoved,control(0));pump(0.6);check(a.answer.contains("December.pdf") && Activity.reply(a),"pointing at it shows the whole answer again")
+        var folds=0,missed=[Int]()
+        for i in 0..<30 {let was=a.folded;click(control(0),drift:i%2==0 ? 0:5);if a.folded != was {folds+=1} else {missed.append(i)}}
+        check(folds==30,"hide and show the reply on the first click","\(folds)/30, missed \(missed)")
         a.folded=false;pump(0.7)
         click(NSPoint(x:left+140,y:roof-pill.card+24));pump(0.3)
         check(pill.isKeyWindow && pill.firstResponder is NSTextView,"the follow-up field takes one click")

@@ -656,6 +656,18 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
     }
     @objc func stop(){a.clearCallContext();a.voiceBacklog=[];if a.quickRunning {a.stopQuick();return};if a.busy {a.send()}}
 
+    /// Nook can carry an older Flick with this same name. macOS then opens that one after "Quit & Reopen" and ties what you allowed to it.
+    /// So the newer one takes it out of the list of apps, and closes it. The file itself is left alone.
+    private func retireOlderCopies(){
+        let me=Bundle.main;guard let id=me.bundleIdentifier,!me.bundlePath.contains(".app/Contents/"),let mine=me.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String else{return}
+        for url in NSWorkspace.shared.urlsForApplications(withBundleIdentifier:id) where url.path.contains(".app/Contents/Helpers/") {
+            guard let its=Bundle(url:url)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String,its.compare(mine,options:.numeric) == .orderedAscending else{continue}
+            for app in NSRunningApplication.runningApplications(withBundleIdentifier:id) where app.bundleURL?.path==url.path {app.terminate()}
+            let p=Process();p.executableURL=URL(fileURLWithPath:"/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister");p.arguments=["-u",url.path]
+            if (try? p.run()) != nil {p.waitUntilExit()}
+        }
+    }
+
     /// The engine outlives the app, and a process only has the permissions it was started with. After "Quit & Reopen" the old one would stay blind.
     private func freshEngine(){
         guard let path=Bundle.main.resourceURL?.appendingPathComponent("cu3").path else{return}
@@ -666,7 +678,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
     var hot:EventHotKeyRef?
     func applicationDidFinishLaunching(_ n:Notification){
         DispatchQueue.global(qos:.userInitiated).async { _=Quick.appNames }
-        if !CommandLine.arguments.contains(where:{$0.hasPrefix("--")}) {freshEngine()}
+        if !CommandLine.arguments.contains(where:{$0.hasPrefix("--")}) {freshEngine();DispatchQueue.global(qos:.utility).async{self.retireOlderCopies()}}
         if CommandLine.arguments.contains("--test-room") {a.testRoom();return}
         if CommandLine.arguments.contains("--exercise-call") {a.exerciseCall();return}
         if CommandLine.arguments.contains("--check-access") {
