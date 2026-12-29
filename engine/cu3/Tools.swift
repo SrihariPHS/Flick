@@ -182,7 +182,9 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
     defer { run.leave(); notePresence(run.app.processIdentifier) }
     let pid = run.app.processIdentifier
     host?.pid = pid
-    if (args["return_state"] as? Bool) == false {
+    // A picture instead of the state was asked for, and pictures are not allowed: then what changed has to do.
+    let blind = args["screenshot"] as? Bool == true && !CGPreflightScreenCaptureAccess()
+    if (args["return_state"] as? Bool) == false, !blind {
         if host?.data == true, !hasQuit(run.app) { _ = run.settle(comparedTo: before) }  // the data is about now, not about before
         let notes = run.notes.map { "note: \($0)\n" }.joined()
         if failure.isEmpty {
