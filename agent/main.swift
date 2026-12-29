@@ -284,7 +284,11 @@ func relay(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
                 guard yes("Use \(app)", app, ordinary: true) else { answer("The user did not let you use \(app). Do not try another way.", false); continue }
                 agreed.insert(app)
             }
-            if name == "open", FileManager.default.fileExists(atPath: dir + "/behind") { params["arguments"] = arguments.merging(["quiet": true]) { $1 } }
+            if name == "open" {
+                var more = arguments
+                for (note, key) in [("behind", "quiet"), ("keep", "keep")] where FileManager.default.fileExists(atPath: dir + "/" + note) { more[key] = true }
+                params["arguments"] = more
+            }
             if let step = risky(name ?? "", arguments), !yes(step, arguments["app"] as? String ?? "") {
                 answer("The user said no to \(step). Nothing was done. Do not try another way.", false); continue
             }
@@ -575,7 +579,7 @@ final class Agent {
         lines.append(facts())
         if q["background"] as? Bool == true { lines.append("Stay behind the user's windows for all of this. No focus steps.") }
         if q["watch"] as? Bool == true { lines.append("The user wants to watch: use foreground:true on every act call.") }
-        for (note, on) in [("look", q["review"]), ("askapps", q["askApps"]), ("behind", q["background"])] {
+        for (note, on) in [("look", q["review"]), ("askapps", q["askApps"]), ("behind", q["background"]), ("keep", q["keepPages"])] {
             if on as? Bool == true { FileManager.default.createFile(atPath: dir + "/" + note, contents: nil) } else { try? FileManager.default.removeItem(atPath: dir + "/" + note) }
         }
         if q["review"] as? Bool == true { lines.append("Look only: do not click, type or change anything. Explain the steps instead.") }

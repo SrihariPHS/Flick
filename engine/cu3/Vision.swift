@@ -61,11 +61,13 @@ typealias CreateImageFn = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unm
 /// In-process capture (~10 ms). Hidden from recent SDKs but still exported; `screencapture` is the fallback.
 let createImage: CreateImageFn? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage").map { unsafeBitCast($0, to: CreateImageFn.self) }
 
+/// Once, not at every try.
+private let askedForPictures = CGRequestScreenCaptureAccess()
 func captureImage(_ windowID: CGWindowID?) throws -> CGImage {
     guard CGPreflightScreenCaptureAccess() else {
         // Inside another app the permission is that app's, and it is asked for when a picture is first needed.
         let host = Bundle.main.executablePath.flatMap { $0.components(separatedBy: "/").first { $0.hasSuffix(".app") } }?.dropLast(4) ?? "CuCore"
-        _ = CGRequestScreenCaptureAccess()
+        _ = askedForPictures
         throw CUError("a picture of the screen needs Screen Recording permission for \(host) (System Settings > Privacy & Security > Screen & System Audio Recording)")
     }
     if let createImage {

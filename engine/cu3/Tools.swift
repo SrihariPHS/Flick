@@ -126,9 +126,9 @@ func describe(_ step: Step, _ mem: AppMemory) -> String {
 func act(_ args: [String: Any]) throws -> Reply {
     let steps = try Step.parse(args["steps"])
     let app = try launch(args["app"] as? String ?? "", nil)
-    for case .app(let name) in steps { if let other = runningApp(name) { memory(other.processIdentifier).read = nil; memory(other.processIdentifier).usersTab = nil } }
+    for case .app(let name) in steps { if let other = runningApp(name) { memory(other.processIdentifier).keepPages() } }
     let looks = steps.allSatisfy { switch $0 { case .wait, .waitFor, .expect, .scroll, .scrollTo, .window: true; default: false } }
-    if !looks { memory(app.processIdentifier).read = nil; memory(app.processIdentifier).usersTab = nil }  // it is being worked in or shown now
+    if !looks { memory(app.processIdentifier).keepPages() }  // it is being worked in or shown now
     return (args["foreground"] as? Bool) == true ? try inFront(app) { try act(app, steps, args) } : try act(app, steps, args)
 }
 
@@ -255,36 +255,38 @@ func launch(_ name: String, _ document: String?, show: Bool = false) throws -> N
 func openApp(_ args: [String: Any]) throws -> Reply {
     let document = (args["file"] as? String) ?? (args["url"] as? String)
     let name = args["app"] as? String ?? "", show = args["show"] as? Bool ?? false
-    let web = document?.hasPrefix("http") == true
-    var page: String?, tabs: [AXUIElement] = [], own = false
-    if web, let app = runningApp(name) {
-        let pid = app.processIdentifier, mem = memory(pid)
-        if mem.read == nil, mem.usersTab == nil { mem.usersTab = frontTab(pid) }
-        closeRead(pid, last: false)
-    }
-    /// Within this agent's turn: where the link will open, and what is there now.
-    func place(_ pid: pid_t) {
-        guard web else { return }
-        if !show { own = windowOfItsOwn(pid) }
-        page = webArea(pid).flatMap { (attr($0, "AXURL") as? URL)?.absoluteString }
-        tabs = browserTabs(pid)
-    }
+    let web = document?.hasPrefix("http") == true, keep = show || args["keep"] as? Bool ?? false
+    var page: String?, tabs: [AXUIElement] = []
     // It is this agent's turn in the app until its document is there: another one waiting for a window of its own would
     // take this one for it, and type there.
     let (app, note) = if document != nil, let app = runningApp(name) { try withTurn(app.processIdentifier) {
-        let pid = app.processIdentifier
-        place(pid)
-        let window = web ? browserWindow(pid) : nil
+        let pid = app.processIdentifier, mem = memory(pid)
+        guard web else { return try open(name, document, windowList(appElement(pid)), show) }
+        if keep { mem.keepPages() } else {
+            if mem.read == nil, mem.usersTab == nil { mem.usersTab = frontTab(pid) }
+            closeRead(pid, last: false)
+        }
+        let own = !show && windowOfItsOwn(pid), window = browserWindow(pid), before = inputs()
+        page = webArea(pid).flatMap { (attr($0, "AXURL") as? URL)?.absoluteString }
+        tabs = browserTabs(pid)
         let opened = try open(name, document, windowList(appElement(pid)), show)
-        if web, !show, memory(pid).window == nil || own { memory(pid).window = window }
-        if web { notePresence(pid) }
+        if !show, mem.window == nil || own { mem.window = window }
+        notePresence(pid)
+        // Only a tab seen to come is Flick's to close. A link can also start a download or another app, a browser that
+        // showed no tabs yet brings back the user's, and one the user opens while the page loads is theirs.
+        if !keep, !tabs.isEmpty {
+            let stop = CACurrentMediaTime() + 0.6
+            repeat {
+                if let tab = frontTab(pid), own || !tabs.contains(where: { same($0, tab) }) { mem.read = (tab, ""); keepIfUsed(pid, before); break }
+                Thread.sleep(forTimeInterval: 0.02)
+            } while CACurrentMediaTime() < stop
+        }
         return opened
     } } else { try open(name, document, [], show) }
     let pid = app.processIdentifier
     if show { guard bringToFront(app) else { throw CUError("it is open, but macOS did not bring it to the front") } }
     var reply = try web ? loadedPage(pid, document!, page, tabs, quiet: args["quiet"] as? Bool ?? false) : state(["app": "\(pid)"])
-    // A link can also start a download or another app: then the tab in front is still the user's.
-    if web { memory(pid).read = show ? nil : frontTab(pid).flatMap { tab in !own && tabs.contains { same($0, tab) } ? nil : (tab, title(tab)) }; if memory(pid).read != nil { keepIfUsed(pid) }; if show { memory(pid).usersTab = nil } }
+    memory(pid).nameRead(title)  // a page that goes elsewhere later has another title, and stays
     reply.text = note + reply.text
     return reply
 }
@@ -293,6 +295,7 @@ func openApp(_ args: [String: Any]) throws -> Reply {
 /// neither loads nor can be read. True if this made a new one, whose empty tab the link will use.
 private func windowOfItsOwn(_ pid: pid_t) -> Bool {
     let app = appElement(pid), mem = memory(pid)
+    if isFront(pid), sinceInput() < 3 { return false }  // the user is in it: no window under their hands
     guard let front = topWindow(attrElement(app, kAXFocusedWindowAttribute)) ?? windowList(app).first else { return false }
     if let mine = mem.window, !isTaken(mine, pid), windowList(app).contains(where: { same($0, mine) }) {
         if !same(mine, front) { AXUIElementSetAttributeValue(mine, kAXMainAttribute as CFString, kCFBooleanTrue) }  // links go to the last used one
@@ -334,10 +337,10 @@ private func frontTab(_ pid: pid_t) -> AXUIElement? { browserTabs(pid).first { (
 /// shown, was worked in or went elsewhere stays.
 func closeRead(_ pid: pid_t, last: Bool) {
     let mem = memory(pid)
-    defer { mem.read = nil; if last { mem.usersTab = nil } }
-    if last, let older = mem.older { mem.older = nil; closeTab(pid, older, last: true) }
-    guard let read = mem.read else { return }
-    if closeTab(pid, read, last: last) == .alone { mem.older = read }
+    if last, let older = mem.older { closeTab(pid, older, last: true) }
+    if let read = mem.read, closeTab(pid, read, last: last) == .alone { mem.older = read }
+    mem.read = nil
+    if last { mem.older = nil; mem.usersTab = nil }
 }
 
 private enum Closed { case yes, no, alone }
@@ -345,44 +348,49 @@ private enum Closed { case yes, no, alone }
 /// `last`: nothing follows, so its window may close with it.
 @discardableResult private func closeTab(_ pid: pid_t, _ read: (tab: AXUIElement, title: String), last: Bool) -> Closed {
     let mem = memory(pid)
-    guard title(read.tab) == read.title, let group = attrElement(read.tab, kAXParentAttribute) else { return .no }
+    guard !read.title.isEmpty, title(read.tab) == read.title, let group = attrElement(read.tab, kAXParentAttribute) else { return .no }
     let all = attrList(group, kAXChildrenAttribute).filter { roleOf($0) == "RadioButton" }
     guard all.contains(where: { same($0, read.tab) }) else { return .no }
     guard last || all.count > 1 else { return .alone }
     func front() -> AXUIElement? { all.first { (attr($0, kAXValueAttribute) as? NSNumber)?.intValue == 1 } }
     // Its own button closes this page and no other, whatever is in front by now: several agents may share the window.
-    func button() -> AXUIElement? { attrList(read.tab, kAXChildrenAttribute).first { roleOf($0) == "Button" } }
-    var back = mem.usersTab, before = front()
-    if let now = before, !same(now, read.tab) {
+    // A tab that plays something has a button for the sound as well, before this one.
+    func button() -> AXUIElement? { attrList(read.tab, kAXChildrenAttribute).last { roleOf($0) == "Button" } }
+    var back = mem.usersTab
+    if let now = front(), !same(now, read.tab) {
         back = nil
         if button() == nil {  // many tabs: only the one in front has a button
             if isFront(pid), sinceInput() < 3 { return .no }
-            back = now
             guard perform(read.tab, kAXPressAction) else { return .no }
             let stop = CACurrentMediaTime() + 0.5
             while button() == nil, CACurrentMediaTime() < stop { Thread.sleep(forTimeInterval: 0.02) }
+            guard let button = button(), perform(button, kAXPressAction) else { _ = perform(now, kAXPressAction); return .no }
+            waitQuiet(pid, atMost: 0.3)
+            _ = perform(now, kAXPressAction)
+            return .yes
         }
-    } else { before = nil }
+    }
     if let button = button() { guard perform(button, kAXPressAction) else { return .no } } else {
         // The menu command closes the tab in front of the window that has the keys: only when that is this one.
         guard front().map({ same($0, read.tab) }) == true, same(attrElement(appElement(pid), kAXFocusedWindowAttribute), browserWindow(pid)),
               (try? pressKey("cmd+w", pid, keys: false)) != nil else { return .no }
     }
-    guard last || before != nil, let back, all.contains(where: { same($0, back) }), !same(back, read.tab) else { return .yes }
+    guard last, let back, all.contains(where: { same($0, back) }), !same(back, read.tab) else { return .yes }
     waitQuiet(pid, atMost: 0.3)
     _ = perform(back, kAXPressAction)
     return .yes
 }
 
 /// As soon as the user does something in the browser while such a page is open, it is theirs and stays.
-private func keepIfUsed(_ pid: pid_t) {
-    let mem = memory(pid), page = mem.read
-    var seen = inputs()
+private func keepIfUsed(_ pid: pid_t, _ before: UInt64) {
+    let mem = memory(pid)
+    guard let page = mem.read else { return }
+    var seen = before
     Thread.detachNewThread {
-        while let now = mem.read, let page, same(now.tab, page.tab) {
+        while [mem.read, mem.older].contains(where: { $0.map { same($0.tab, page.tab) } ?? false }) {
             // Counted, not timed: macOS tells of a single scroll or click up to half a second late.
             let count = inputs()
-            if count != seen, isFront(pid) { mem.read = nil; mem.older = nil; mem.usersTab = nil; return }
+            if count != seen, isFront(pid) { return mem.keepPages() }
             seen = count
             Thread.sleep(forTimeInterval: 0.1)
         }
@@ -401,11 +409,11 @@ private func webArea(_ pid: pid_t) -> AXUIElement? {
     return nil
 }
 
-private let inputKinds: [CGEventType] = [.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .scrollWheel, .mouseMoved, .leftMouseDragged]
+private let inputKinds: [CGEventType] = [.keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel, .leftMouseDragged, .flagsChanged, .mouseMoved]
 /// Seconds since the user last touched the keyboard, mouse or trackpad.
 func sinceInput() -> Double { inputKinds.map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min() ?? 0 }
-/// How often they have so far.
-private func inputs() -> UInt64 { inputKinds.reduce(0) { $0 + UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: $1)) } }
+/// How often they have so far. Moving the mouse across a page is not using it.
+private func inputs() -> UInt64 { inputKinds.dropLast(2).reduce(0) { $0 + UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: $1)) } }
 
 /// Nothing may come in front of a film, a call or a presentation: the front app fills the screen, or keeps it awake.
 private func watching() -> Bool {

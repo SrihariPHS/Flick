@@ -61,6 +61,9 @@ final class AppMemory {
     private var _older: (tab: AXUIElement, title: String)?
     /// A page read before that was alone in its window: closed once the next one is there.
     var older: (tab: AXUIElement, title: String)? { get { pageLock.withLock { _older } } set { pageLock.withLock { _older = newValue } } }
+    /// They are the user's from now on.
+    func keepPages() { pageLock.withLock { _read = nil; _older = nil; _usersTab = nil } }
+    func nameRead(_ name: (AXUIElement) -> String) { if let tab = read?.tab { let title = name(tab); pageLock.withLock { if _read != nil { _read!.title = title } } } }
     var window: AXUIElement?             // the window this agent works in, whatever the app or the user focuses
     var shotScale: (window: CGWindowID, origin: CGPoint, perPixel: CGFloat)?  // how pixels of the last picture map to the screen
 }
