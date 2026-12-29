@@ -1378,7 +1378,10 @@ final class Act {
         // A new page whose title came before its content.
         let title = { let d = diff(before, snap); return !d.isEmpty && d.split(separator: "\n").allSatisfy { $0.hasPrefix("#") } }
         while title() && CACurrentMediaTime() - start < 1.2 && CACurrentMediaTime() < deadline { Thread.sleep(forTimeInterval: 0.05); snap = read() }
-        while snap.busy && CACurrentMediaTime() - start < 4 && CACurrentMediaTime() < deadline { Thread.sleep(forTimeInterval: 0.15); snap = read() }
+        // Adverts can keep a page loading for ever: one that was at it before these steps, and is still the same page, is not waited for.
+        let page = { (s: Snapshot) in s.entries.first { $0.text.hasPrefix("# window") }?.text }
+        let patience = before.busy && page(before) == page(snap) ? 0.3 : 4
+        while snap.busy && CACurrentMediaTime() - start < patience && CACurrentMediaTime() < deadline { Thread.sleep(forTimeInterval: 0.15); snap = read() }
         // A new file or folder is listed a moment before its name is.
         while snap.entries.contains(where: { $0.role == "Row" && $0.label.isEmpty && $0.text.hasSuffix("*selected") }) && CACurrentMediaTime() - start < 1 { Thread.sleep(forTimeInterval: 0.05); snap = read() }
         // A menu that was just used takes a moment to fade out.

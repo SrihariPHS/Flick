@@ -157,7 +157,12 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
     if (args["return_state"] as? Bool) == false {
         if host?.data == true, !run.app.isTerminated { _ = run.settle(comparedTo: before) }  // the data is about now, not about before
         let notes = run.notes.map { "note: \($0)\n" }.joined()
-        if failure.isEmpty { return Reply(text: notes.isEmpty ? "ok" : "ok\n" + notes) } else { throw CUError(failure + notes) }
+        if failure.isEmpty {
+            guard args["screenshot"] as? Bool == true else { return Reply(text: notes.isEmpty ? "ok" : "ok\n" + notes) }
+            waitForPicture(pid, since: run.lookBefore)
+            let shot = try withTurn(pid) { try picture(pid, longest: 1024) }
+            return Reply(text: "ok\n" + notes, picture: shot)
+        } else { throw CUError(failure + notes) }
     }
     var out = failure
     if done.count > 6 { out += "did: \(done.count) steps (\(done.prefix(2).joined(separator: "; ")); ... \(done.last!))\n" }
@@ -187,7 +192,7 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
         }
     }
     var shot: Picture?
-    if wantsPicture { do { shot = try withTurn(pid) { try picture(pid, longest: 1024) } } catch { out += "\n(no picture: \(error))" } }
+    if wantsPicture { if run.lookBefore != nil { waitForPicture(pid, since: run.lookBefore) }; do { shot = try withTurn(pid) { try picture(pid, longest: 1024) } } catch { out += "\n(no picture: \(error))" } }
     if !failure.isEmpty { throw CUError(out) }
     return Reply(text: out, picture: shot)
 }

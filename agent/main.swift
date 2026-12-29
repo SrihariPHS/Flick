@@ -361,6 +361,7 @@ Acting
 - A new Google file: open https://docs.google.com/document/create?title=NAME (or presentation, or spreadsheets). Docs: click "Document content", then type; cmd+alt+1 to 3 makes a heading, cmd+alt+0 plain text. Slides: close a welcome panel first, double_click a box by [x,y] and type, escape twice, ctrl+m for the next slide; cmd+return would start the show.
 - Lasting facts you are sure of (15% of 240, when the Opera House opened): just answer. Anything that changes (prices, weather, hours, news, timetables): look it up.
 - Work that goes in rounds (a game, a queue, a form with pages): keep going by yourself. Make your move, wait_for the other side, read, move again, until it is over or they stop you. Never stop after one move to report.
+- What is only drawn (a game, a canvas): act with screenshot:true and return_state:false. Its picture waits by itself until things are at rest (up to 4 s): add no wait steps after a click and never ask for one more just to look. Only if the picture shows it is not your turn yet, act with {wait:1} and screenshot:true.
 - When they ask for another Flick to do or check something alongside, start it with new_flick and give it the whole task.
 
 Planning with them

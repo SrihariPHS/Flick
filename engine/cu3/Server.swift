@@ -27,12 +27,12 @@ let tools: [[String: Any]] = [
         Save or Export panel: {key:"cmd+s"},{set:"Save As:",value:"/full/folder/name"},{click:"Save"} picks the folder too
         {type:"text"} at the caret (+into:T) {key:"cmd+s"} (+times:n; files are moved with cmd+c, then alt+cmd+v in the other folder, which uses the user's clipboard) {replace:T,find,with} edit part of a text (+all:true every place) {select:T,find:"words"} select them, to format or copy
         {menu:"Format > Bold"} {scroll:T,dy:-10} {scroll:T,to:"bottom"} {scroll_to:T}
-        {wait_for:"text"} {wait_gone:"text"} (+timeout seconds, default 5) {expect:"text"} or {expect:T,value:V} fail unless true, {expect_gone:"text"} {window:"title"} switch window {app:"Name"} continue in another app
+        {wait_for:"text"} {wait_gone:"text"} (+timeout seconds, default 5) {wait:2} seconds, {expect:"text"} or {expect:T,value:V} fail unless true, {expect_gone:"text"} {window:"title"} switch window {app:"Name"} continue in another app
         {move:[x,y]} {size:[w,h]} {quit:true} {focus:true} bring to front, only if truly needed
         """,
      "inputSchema": ["type": "object", "required": ["app", "steps"], "properties": [
         "app": ["type": "string", "description": "started if not running"], "steps": ["type": "array", "items": ["type": "object"]],
-        "screenshot": ["type": "boolean", "description": "also return a picture afterwards"],
+        "screenshot": ["type": "boolean", "description": "also return a picture afterwards, once it has changed and is at rest"],
         "foreground": ["type": "boolean", "description": "bring the app to the front for this act, then give the screen back. Default is background"], "return_state": ["type": "boolean"]]]],
     ["name": "screenshot", "description": "Picture of an app's window (or the whole screen). Use [x,y] pixels of it as targets in act. Only needed for things state cannot show.",
      "inputSchema": ["type": "object", "properties": ["app": ["type": "string"]]]],

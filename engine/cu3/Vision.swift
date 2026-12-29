@@ -147,6 +147,26 @@ func thumbnail(_ pid: pid_t) -> [UInt8]? {
     return ctx.data.map { Array(UnsafeRawBufferPointer(start: $0, count: 160 * 120)) }
 }
 
+/// In a game the picture is the answer, and one taken too early shows cards in mid-air. So wait for it to change, and
+/// then to rest. An advert beside it never rests: a spot that has moved in each of the last pictures does not count.
+func waitForPicture(_ pid: pid_t, since before: [UInt8]?) {
+    let start = CACurrentMediaTime()
+    guard var last = thumbnail(pid) else { return }
+    var changed = before == nil, still = start, moving = [UInt8](repeating: 0, count: last.count)
+    while CACurrentMediaTime() - start < (changed ? 4 : 1.2), !Session.current.isCancelled {
+        Thread.sleep(forTimeInterval: 0.12)
+        guard let now = thumbnail(pid) else { return }
+        var fresh = 0
+        for i in now.indices {
+            if abs(Int(now[i]) - Int(last[i])) > 12 { if moving[i] < 3 { fresh += 1; moving[i] += 1 } } else if moving[i] > 0 { moving[i] -= 1 }
+        }
+        if !changed, let before { changed = now.indices.reduce(0) { $0 + (moving[$1] < 3 && abs(Int(now[$1]) - Int(before[$1])) > 12 ? 1 : 0) } > 8 }
+        // Between two cards there is a pause as well.
+        if fresh > 8 { still = CACurrentMediaTime() } else if changed, CACurrentMediaTime() - still > 0.5 { return }
+        last = now
+    }
+}
+
 /// A sizeable part of the window that no element covers, but where something is drawn (a canvas, a game, a map).
 func drawnArea(_ pid: pid_t, _ snap: Snapshot) -> CGRect? {
     guard let win = windowInfo(pid), win.bounds.width > 200, win.bounds.height > 150 else { return nil }
