@@ -382,12 +382,17 @@ func closeRead(_ pid: pid_t, last: Bool) {
     if last { mem.older = nil; mem.usersTab = nil }
 }
 
+/// Chrome adds to a tab's name what goes on in it ("… – Permission requested, press …", "… - High memory usage - 800 MB").
+private func pageName(_ tab: String) -> String {
+    tab.replacingOccurrences(of: #"( [–-] (Permission requested|High memory usage|Memory usage|Audio playing|Audio muted|Inactive tab|Network error)\b.*)$"#, with: "", options: .regularExpression)
+}
+
 private enum Closed { case yes, no, alone }
 
 /// `last`: nothing follows, so its window may close with it.
 @discardableResult private func closeTab(_ pid: pid_t, _ read: (tab: AXUIElement, title: String), last: Bool) -> Closed {
     let mem = memory(pid)
-    guard !read.title.isEmpty, title(read.tab) == read.title, let group = attrElement(read.tab, kAXParentAttribute) else { return .no }
+    guard !read.title.isEmpty, pageName(title(read.tab)) == pageName(read.title), let group = attrElement(read.tab, kAXParentAttribute) else { return .no }
     let all = attrList(group, kAXChildrenAttribute).filter { roleOf($0) == "RadioButton" }
     guard all.contains(where: { same($0, read.tab) }) else { return .no }
     guard last || all.count > 1 else { return .alone }
