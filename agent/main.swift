@@ -473,7 +473,7 @@ func relay(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
             if FileManager.default.fileExists(atPath: dir + "/look"), ["act", "new_flick"].contains(name) || name == "files" && !["find", "list", "read"].contains(arguments["do"] as? String) {
                 answer("The user asked you only to look. Nothing was done: explain the steps instead.", false); continue
             }
-            if ["act", "open", "files", "new_flick", "watch"].contains(name), FileManager.default.fileExists(atPath: dir + "/over") {
+            if ["act", "open", "files", "new_flick", "watch", "mark"].contains(name), FileManager.default.fileExists(atPath: dir + "/over") {
                 answer("The user was told that this is done, so nothing more is done now. Reply just Done., or say in one sentence what is wrong.", false); continue
             }
             // With "Use all apps without asking" off, every app is asked about once.

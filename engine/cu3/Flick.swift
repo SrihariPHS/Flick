@@ -38,7 +38,7 @@ private func spots(_ args: [String: Any]) throws -> String {
     func box(_ on: Any) -> CGRect? {
         let p = (on as? String ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "[] ")).split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
         if p.count == 2 || p.count == 4 {
-            guard let s = mem.shotScale else { return nil }
+            guard let s = mem.shotScale, s.origin == windowInfo(pid)?.bounds.origin else { return nil }  // the window has moved since
             let at = CGPoint(x: s.origin.x + p[0] * s.perPixel, y: s.origin.y + p[1] * s.perPixel)
             return p.count == 4 ? CGRect(x: at.x, y: at.y, width: p[2] * s.perPixel, height: p[3] * s.perPixel) : CGRect(x: at.x - 16, y: at.y - 16, width: 32, height: 32)
         }

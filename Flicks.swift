@@ -326,7 +326,8 @@ struct Glance:View {
     }
     var body:some View {
         let s=Self.size(a)
-        Text(a.formatted).font(.system(size:15)).lineSpacing(3.5).lineLimit(Self.lines).truncationMode(.tail)
+        // Plain, as it was measured: bold words are wider and would not fit.
+        Text(String(a.formatted.characters)).font(.system(size:15)).lineSpacing(3.5).lineLimit(Self.lines).truncationMode(.tail)
             .frame(width:s.width-Self.left-Self.right,height:s.height,alignment:.leading)
             .padding(.leading,Self.left).padding(.trailing,Self.right).allowsHitTesting(false).accessibilityHidden(true)
     }
