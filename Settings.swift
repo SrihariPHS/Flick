@@ -160,10 +160,13 @@ struct ModelSettings:View {
         SettingScroll {
             VStack(alignment:.leading,spacing:16){
                 SettingRow(title:"Provider"){
-                    Picker("Provider",selection:$a.claude){Text("Codex").tag(false);Text("Claude").tag(true)}
-                        .labelsHidden().pickerStyle(.segmented).fixedSize().onChange(of:a.claude){_,_ in a.recall();a.boot()}
+                    Picker("Provider",selection:Binding(get:{a.local ? 2:a.claude ? 1:0},set:{a.local=$0==2;if $0<2 {a.claude=$0==1};a.recall();a.boot()})){
+                        Text("Codex").tag(0);Text("Claude").tag(1);Text("My own").tag(2)
+                    }.labelsHidden().pickerStyle(.segmented).fixedSize()
                 }
-                if a.claude {
+                if a.local {
+                    LocalSettings(a:a)
+                } else if a.claude {
                     SettingRow(title:"Model",about:(Model.claude.first{$0.id==a.claudeModel}?.about ?? "")+" Uses your Claude plan."){
                         Picker("Model",selection:Binding(get:{a.claudeModel},set:{a.claudeModel=$0;a.boot()})){
                             ForEach(Model.claude){Text($0.name).tag($0.id)}
@@ -185,12 +188,12 @@ struct ModelSettings:View {
                             .labelsHidden().pickerStyle(.segmented).fixedSize().onChange(of:hands){_,_ in for f in controller.flock.all where !f.working && !f.conversation {f.boot()}}
                     }
                 }
-                SettingRow(title:"Thinking"){
+                if !a.local {SettingRow(title:"Thinking"){
                     HStack(spacing:10){
                         Slider(value:$a.effort,in:0...4,step:1).labelsHidden().frame(width:150).accessibilityLabel("Thinking effort")
                         Text(names[Int(a.effort)]).font(.system(size:13)).frame(width:66,alignment:.trailing)
                     }.onChange(of:a.effort){_,_ in if a.claude && !a.working {a.boot()}}
-                }
+                }}
             }.disabled(locked)
             if locked {Text("Finish the current task or call to change the model.").font(.system(size:12)).foregroundStyle(Pill.quiet)}
             Divider()

@@ -15,7 +15,7 @@ building=()
 swiftc -O -swift-version 5 agent/*.swift -o "$dest/Resources/flick-agent" & building+=($!)
 swiftc -O -whole-module-optimization -swift-version 5 engine/main.swift -o "$dest/Resources/cu" & building+=($!)
 swiftc -O -whole-module-optimization -swift-version 5 engine/cu3/*.swift -o "$dest/Resources/cu3" & building+=($!)
-swiftc -O -whole-module-optimization -j 3 -swift-version 5 -target arm64-apple-macos27.2 Flick.swift Companion.swift Quick.swift OutputVolume.swift Voice.swift Notch.swift Activity.swift Pill.swift Flicks.swift Markup.swift Follow.swift Settings.swift Context.swift Calls.swift Welcome.swift Recall.swift Parakeet.swift Speaker.swift CallHealth.swift ThirdParty/Freefall/*.swift "${flags[@]}" -o "$dest/MacOS/Flick"
+swiftc -O -whole-module-optimization -j 3 -swift-version 5 -target arm64-apple-macos27.2 Flick.swift Companion.swift Quick.swift OutputVolume.swift Voice.swift Notch.swift Activity.swift Pill.swift Flicks.swift Markup.swift Follow.swift Settings.swift Servers.swift Context.swift Calls.swift Welcome.swift Recall.swift Parakeet.swift Speaker.swift CallHealth.swift ThirdParty/Freefall/*.swift "${flags[@]}" -o "$dest/MacOS/Flick"
 for one in $building; do wait $one; done
 for tool in cu cu3 flick-agent; do codesign --force --sign "$sign" $chain "$dest/Resources/$tool"; done
 mkdir -p "$dest/Frameworks" "$dest/Resources/Speaker"

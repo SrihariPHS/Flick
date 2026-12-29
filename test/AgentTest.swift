@@ -33,6 +33,9 @@ import SwiftUI
   precondition(OutputVolume.parse("Set my Mac’s output volume to 50 percent.") == .set(50))
   precondition(OutputVolume.parse("Turn the volume down by 5%") == .move(-5))
   precondition(OutputVolume.parse("What's the volume?") == .read)
+  precondition(Servers.clean("localhost:8080/")=="http://localhost:8080/v1" && Servers.clean("https://openrouter.ai/api/v1/chat/completions")=="https://openrouter.ai/api/v1" && Servers.clean("ai.example.com")=="https://ai.example.com/v1")
+  precondition(Servers.clean("http://192.168.1.5:11434")==nil && Servers.clean("http://127.0.0.1.evil.com/v1")==nil && Servers.clean("https://me:pw@x.com")==nil && Servers.clean("")==nil)
+  precondition(Servers.read(Data(#"{"data":[{"id":"qwen3"},{"id":"nomic-embed-text"}]}"#.utf8))==["qwen3"] && Servers.read(Data("<html>".utf8))==nil)
   precondition(VideoAudioPolicy.needsVoiceProcessing(videoMode:true,fallbackInput:true,conversation:true,training:false))
   precondition(!VideoAudioPolicy.needsVoiceProcessing(videoMode:false,fallbackInput:true,conversation:true,training:false))
   for phrase in ["don’t increase the volume","set volume to 150%","set volume to -1","raise YouTube volume","increase the volume and open Notes"] {precondition(OutputVolume.parse(phrase)==nil,phrase)}

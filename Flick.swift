@@ -51,6 +51,11 @@ class Agent:ObservableObject {
     @Published var effort=defaults.double(forKey:"effort") { didSet { defaults.set(effort,forKey:"effort") } }
     @Published var notes=defaults.string(forKey:"notes") ?? "" { didSet { defaults.set(notes,forKey:"notes") } }
     @Published var claude=defaults.object(forKey:"claude") as? Bool ?? standardClaude {didSet{defaults.set(claude,forKey:"claude")}}
+    /// A model server of your own instead of Codex or Claude, such as Ollama. See `Servers`.
+    @Published var local=defaults.bool(forKey:"local") {didSet{defaults.set(local,forKey:"local")}}
+    @Published var localModel=defaults.string(forKey:"localModel") ?? "" {didSet{defaults.set(localModel,forKey:"localModel")}}
+    /// Only Codex is shown pictures.
+    var wordsOnly:Bool {claude || local}
     @Published var claudeModel=defaults.string(forKey:"claudeModel") ?? "sonnet" {didSet{defaults.set(claudeModel,forKey:"claudeModel")}}
     /// Empty and nil mean "whatever Flick or models.json is set to".
     @Published var model=defaults.string(forKey:"model") ?? "" {didSet{defaults.set(model,forKey:"model")}}
@@ -63,6 +68,7 @@ class Agent:ObservableObject {
     var runningModel:String {model.isEmpty ? fileModel["model"] ?? "":model}
     var runningFast:Bool {fast ?? (fileModel["serviceTier"]=="priority")}
     var engineName:String {
+        if local {return localModel.isEmpty ? "No model chosen":localModel}
         if claude {return (Model.claude.first{$0.id==claudeModel}?.name ?? "Claude")+" · "+names[Int(effort)]}
         return (runningModel.isEmpty ? "Codex":Model.short(runningModel))+(runningFast ? " · Fast · ":" · ")+names[Int(effort)]
     }
@@ -306,8 +312,10 @@ class Agent:ObservableObject {
             defaults.set(remember,forKey:"rememberRecent")
             guard remember != oldValue else{return};if !remember {
                 book.samples=nil;book.browserEvidence=nil;book.choiceCounts=nil;clearRecent();book.entries=[];book.checkpoint="";book.target="";saveBook()
-                let other=cache.deletingLastPathComponent().appendingPathComponent(claude ? "luna-recent.json":"sonnet-recent.json")
-                if FileManager.default.fileExists(atPath:other.path) {do {try FileManager.default.removeItem(at:other)} catch {hint="Couldn’t remove the saved chat."}}
+                for name in ["luna-recent.json","sonnet-recent.json","local-recent.json"] {
+                    let other=cache.deletingLastPathComponent().appendingPathComponent(name)
+                    if FileManager.default.fileExists(atPath:other.path) {do {try FileManager.default.removeItem(at:other)} catch {hint="Couldn’t remove the saved chat."}}
+                }
             }
         }
     }
@@ -374,8 +382,9 @@ class Agent:ObservableObject {
         guard let agent=Bundle.main.path(forResource:"flick-agent",ofType:nil) else{answer="Flick is not complete. Install it again.";return}
         p.executableURL=URL(fileURLWithPath:agent)
         p.environment=["PATH":home+"/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin","HOME":home,"USER":NSUserName(),"LANG":"en_US.UTF-8","TMPDIR":NSTemporaryDirectory()]
-        if claude {p.environment?["FLICK_CLAUDE"]=claudeModel;p.environment?["FLICK_EFFORT"]=levels[Int(effort)]}
-        if !runningModel.isEmpty {p.environment?["FLICK_MODEL"]=runningModel}
+        if local {p.environment?["FLICK_LOCAL_URL"]=Servers.address;p.environment?["FLICK_LOCAL_MODEL"]=localModel}
+        else if claude {p.environment?["FLICK_CLAUDE"]=claudeModel;p.environment?["FLICK_EFFORT"]=levels[Int(effort)]}
+        if !local,!runningModel.isEmpty {p.environment?["FLICK_MODEL"]=runningModel}
         if !claude,defaults.bool(forKey:Habit.hands) {p.environment?["FLICK_HANDS"]="flick"}
         if fast != nil || runningFast {p.environment?["FLICK_TIER"]=runningFast ? "priority":"default"}
         p.standardInput=i;p.standardOutput=o;p.standardError=FileHandle.nullDevice
@@ -386,6 +395,9 @@ class Agent:ObservableObject {
             if let h=try? FileHandle(forWritingTo:log) {_=try? h.seekToEnd();p.environment?["FLICK_TRACE"]="1";p.standardError=h}
         }
         do {try p.run()} catch {answer=error.localizedDescription;return}
+        if local,let key=Servers.key(for:Servers.address),let line=try? JSONSerialization.data(withJSONObject:["serverKey":key]) {
+            try? i.fileHandleForWriting.write(contentsOf:line+Data([10]))
+        }
         DispatchQueue.global().async {
             var buffer=Data()
             while true {
@@ -869,7 +881,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
             f.boot();f.failed=failed
         }
         f.idleRelease=task
-        DispatchQueue.main.asyncAfter(deadline:.now()+(f.claude ? 180 : 900),execute:task)
+        DispatchQueue.main.asyncAfter(deadline:.now()+(f.claude && !f.local ? 180 : 900),execute:task)
     }
     func captureFocus(){
         a.pointer=CGEvent(source:nil)?.location ?? .zero;a.pointerEnd = .zero

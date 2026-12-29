@@ -934,12 +934,14 @@ class Agent {
 
 let given = CommandLine.arguments
 if given.count == 5, given[1] == "mcp", let pid = pid_t(given[4]) { relay(given[2], given[3], pid) }
+if given.count == 5, given[1] == "local", let pid = pid_t(given[4]) { local(given[2], given[3], pid) }
 if given.count == 3, given[1] == "asks" {  // for the tests: what would this code need a yes for?
     let input = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self).components(separatedBy: "\n---\n")
     print(Codex.consequence(input[1], given[2], Codex.names(in: input[0]).values.first ?? [:]) ?? "-"); exit(0)
 }
 _ = setpgid(0, 0)
-let agent = ProcessInfo.processInfo.environment["FLICK_CLAUDE"] == nil ? Codex() : Agent()
+let chosen = ProcessInfo.processInfo.environment
+let agent = chosen["FLICK_LOCAL_URL"] != nil ? Local() : chosen["FLICK_CLAUDE"] == nil ? Codex() : Agent()
 agent.start()
 let requests = Lines(0)
 while let line = requests.next() { if let q = parse(line) { agent.take(q) } }

@@ -4,7 +4,7 @@ import SwiftUI
 extension Agent {
     var cache:URL {
         let folder=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Flick")
-        return folder.appendingPathComponent(claude ? "sonnet-recent.json":"luna-recent.json")
+        return folder.appendingPathComponent(local ? "local-recent.json":claude ? "sonnet-recent.json":"luna-recent.json")
     }
     func recall(){
         activity=[:];recentAppActions=[];history="";question="";answer=""

@@ -80,7 +80,7 @@ extension Agent {
     func takeAfter(_ f:Agent){
         privateMode=f.privateMode;book=f.book;bookLocked=f.bookLocked
         match(f)
-        claude=f.claude;claudeModel=f.claudeModel;model=f.model;fast=f.fast;effort=f.effort;offered=f.offered
+        claude=f.claude;claudeModel=f.claudeModel;local=f.local;localModel=f.localModel;model=f.model;fast=f.fast;effort=f.effort;offered=f.offered
         pointer=f.pointer;icon=f.icon;focus=f.focus
     }
     /// Settings that are about you rather than about one Flick. Each keeps its own model.

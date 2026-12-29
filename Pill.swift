@@ -565,7 +565,7 @@ enum PillMenu {
     static func attaching(_ a:Agent)->NSMenu {
         let menu=NSMenu();menu.autoenablesItems=false
         menu.add("Attach file…","paperclip"){a.chooseFile()}
-        menu.add("Capture screen…","camera.viewfinder",enabled:!a.claude){a.captureScreen()}
+        menu.add("Capture screen…","camera.viewfinder",enabled:!a.wordsOnly){a.captureScreen()}
         menu.add("Use selected text","text.cursor"){a.useSelection()}
         menu.add("Paste from clipboard","doc.on.clipboard"){a.clipboard()}
         let front=a.visibleFront?.localizedName ?? ""

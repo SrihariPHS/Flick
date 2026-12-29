@@ -123,6 +123,17 @@ import AppKit
         first.inline=true;flock.near=true;pump(0.5);save([picture()],"0-type")
         first.inline=false;flock.near=false;pump(0.3)
         let slot=pill.slot
+        print("Your own model")
+        do {
+            let own=Agent();own.local=true
+            check(own.engineName=="No model chosen" && own.wordsOnly,"without a model it says so");own.localModel="qwen3"
+            check(own.engineName=="qwen3" && own.cache.lastPathComponent=="local-recent.json","its chat is kept apart from the others")
+            let host=NSHostingView(rootView:ModelSettings(a:own).frame(width:560,height:420).background(Color(nsColor:.windowBackgroundColor)))
+            let window=NSWindow(contentRect:NSRect(x:-4000,y:0,width:560,height:420),styleMask:.borderless,backing:.buffered,defer:false)
+            window.contentView=host;host.frame=NSRect(x:0,y:0,width:560,height:420);pump(2.2)
+            if let r=host.bitmapImageRepForCachingDisplay(in:host.bounds) {host.cacheDisplay(in:host.bounds,to:r);save([r],"0-own")}
+            own.local=false;own.localModel=""
+        }
         print("Finishing")
         NSCursor.unhide();first.busy=true;first.question="how fast can a capybara run";pump(0.6);save([picture()],"a-working")
         check(first.atRest,"work goes on in the drop")

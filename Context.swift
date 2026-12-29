@@ -10,7 +10,7 @@ extension Agent {
     }
     func chooseFile(){
         let picker=NSOpenPanel()
-        picker.allowedContentTypes=claude ? [.plainText,.json,.sourceCode] : [.png,.jpeg,.plainText,.json,.sourceCode]
+        picker.allowedContentTypes=wordsOnly ? [.plainText,.json,.sourceCode] : [.png,.jpeg,.plainText,.json,.sourceCode]
         picker.allowsMultipleSelection=false
         picker.level = .modalPanel
         controller.choosingFile=true;controller.syncEscape()
@@ -24,7 +24,7 @@ extension Agent {
         do {
             let size=try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
             if ["jpg","jpeg","png"].contains(url.pathExtension.lowercased()) {
-                guard !claude,size<=10_000_000,NSImage(contentsOf:url) != nil else {hint="Use a PNG or JPEG up to 10 MB, with a Codex model.";return}
+                guard !wordsOnly,size<=10_000_000,NSImage(contentsOf:url) != nil else {hint="Use a PNG or JPEG up to 10 MB, with a Codex model.";return}
                 detach();imageURL=url
             } else {
                 guard size<=60_000 else {hint="Choose a text file under 60 KB.";return}
@@ -37,7 +37,7 @@ extension Agent {
     }
     func clipboard(){
         let board=NSPasteboard.general
-        if let image=NSImage(pasteboard:board),!claude,let bytes=image.tiffRepresentation,let data=NSBitmapImageRep(data:bytes)?.representation(using:.png,properties:[:]) {
+        if let image=NSImage(pasteboard:board),!wordsOnly,let bytes=image.tiffRepresentation,let data=NSBitmapImageRep(data:bytes)?.representation(using:.png,properties:[:]) {
             guard data.count<=10_000_000 else {hint="Choose an image under 10 MB.";return}
             let path=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".png")
             do {try data.write(to:path,options:.atomic);tempImages.append(path);detach();imageURL=path;attachmentName="Clipboard image"}
