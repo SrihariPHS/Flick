@@ -831,7 +831,8 @@ $end = (Get-Date).AddSeconds(60)
 while ((Get-Date) -lt $end -and -not [In]::Shown('Flick Controls')) { Start-Sleep -Milliseconds 250 }
 Start-Sleep -Seconds 1
 foreach ($look in 'dark', 'light') {
-    if ($look -eq 'light') { $flick = Start-Flick ($base + @{ FLICK_THEME = 'light' }) }
+    # Dark: every note always says its words, and only a click opens one. Light: that is switched off, so there are only numbers and pointing opens one.
+    if ($look -eq 'light') { Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 500; Set-Setting 'note_words' $false; $flick = Start-Flick ($base + @{ FLICK_THEME = 'light' }) }
     Composer
     [In]::Type('notes fixture, explain the controls')
     Mark
@@ -843,7 +844,8 @@ foreach ($look in 'dark', 'light') {
     [In]::Move(10, 700)
     Shot "36-notes-$look"
     if ($one) { [In]::Move($one.x, $one.y); Start-Sleep -Milliseconds 400 }
-    Check ((Pill).note -eq 1) "pointing at a number opens it ($look)"
+    if ($look -eq 'dark') { Check ((Pill).note -ne 1) "pointing at a note with words changes nothing ($look)" }
+    else { Check ((Pill).note -eq 1) "pointing at a number opens it ($look)" }
     Shot "37-note-hover-$look"
     if ($one) { [In]::Click($one.x, $one.y); Start-Sleep -Milliseconds 300; [In]::Move(10, 700); Start-Sleep -Milliseconds 500 }
     Check ((Pill).note -eq 1) "a click keeps it open ($look)"
@@ -865,6 +867,7 @@ foreach ($look in 'dark', 'light') {
     Check (@((Pill).notes).Count -eq 0) "and they can be cleared ($look)"
 }
 Stop-Process -Id $panel.Id -Force -ErrorAction SilentlyContinue
+Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 500; Set-Setting 'note_words' $true
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark' })
 
 # ------------------------------------------------------------------ idle
