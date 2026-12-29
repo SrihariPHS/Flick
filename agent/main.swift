@@ -98,13 +98,16 @@ enum Files {
             let path = try within(a["path"] as? String ?? "")
             switch a["do"] as? String {
             case "list":
-                let all = try fm.contentsOfDirectory(atPath: path).filter { !$0.hasPrefix(".") }.sorted()
-                let rows = all.prefix(200).map { name -> String in
-                    var folder: ObjCBool = false
-                    _ = fm.fileExists(atPath: path + "/" + name, isDirectory: &folder)
-                    return folder.boolValue ? name + "/" : name
-                }
-                return (true, "\(path) holds \(all.count):\n" + rows.joined(separator: "\n"))
+                let keys: Set<URLResourceKey> = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
+                let all = try fm.contentsOfDirectory(at: URL(fileURLWithPath: path), includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles).map { url -> (name: String, folder: Bool, size: Int, date: Date) in
+                    let v = try? url.resourceValues(forKeys: keys)
+                    return (url.lastPathComponent, v?.isDirectory ?? false, v?.fileSize ?? 0, v?.contentModificationDate ?? .distantPast)
+                }.sorted { $0.date > $1.date }
+                let files = all.filter { !$0.folder }, day = DateFormatter(); day.dateFormat = "d MMM yyyy HH:mm"
+                func size(_ n: Int) -> String { ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file) }
+                let biggest = files.max { $0.size < $1.size }.map { ". Biggest file: \($0.name) (\(size($0.size)))" } ?? ""
+                let rows = all.prefix(150).map { $0.folder ? $0.name + "/" : "\($0.name) | \(size($0.size)) | \(day.string(from: $0.date))" }
+                return (true, "\(path) holds \(files.count) files and \(all.count - files.count) folders\(biggest). Newest first\(all.count > 150 ? ", the first 150" : ""):\n" + rows.joined(separator: "\n"))
             case "read":
                 guard let h = FileHandle(forReadingAtPath: path) else { throw No(why: "There is no \(path).") }
                 let data = h.readData(ofLength: 8000)
