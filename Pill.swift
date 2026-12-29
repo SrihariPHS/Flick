@@ -99,14 +99,15 @@ extension Agent {
         let was=resultStamp,plain=answer=="Done." && outcome=="verified"
         // An answer stays for a minute; after that it is still there when you go to the drop.
         guard plain || ["verified","answer","reply"].contains(outcome) else{return}
-        DispatchQueue.main.asyncAfter(deadline:.now()+(plain ? 1.8:60)){[weak self] in
+        DispatchQueue.main.asyncAfter(deadline:.now()+(plain && !(helper && parked) ? 1.8:60)){[weak self] in
             guard let self,self.resultStamp==was,!self.underway,self.draft.isEmpty,!self.pillKey else{return}
             // Not while you are reading it.
             if !plain,controller.flock.near || controller.pill.logical.contains(NSEvent.mouseLocation) {self.clearDone();return}
             if self.helper,self.parked,controller.flock.several {
                 // Its task is done and the answer is under Recent. If you are away it waits for you.
                 let away=[CGEventType.keyDown,.leftMouseDown,.mouseMoved,.scrollWheel].allSatisfy{CGEventSource.secondsSinceLastEventType(.combinedSessionState,eventType:$0)>45}
-                if away {self.clearDone()} else {controller.closeFlick(self)}
+                // An answer nobody has looked at yet stays where it is.
+                if away || !plain && self.unread {self.clearDone()} else {controller.closeFlick(self)}
                 return
             }
             if plain {self.answer=""}

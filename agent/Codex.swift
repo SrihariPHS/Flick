@@ -1,0 +1,231 @@
+import AppKit
+
+/// Codex, with Codex's own computer use. Flick starts `codex app-server`, hands it the request and answers its questions.
+/// Codex stops before every step on the Mac and waits for Flick's yes, so the ask-first rule holds here too.
+final class Codex: Agent {
+    private var thread = "", running = "", said = "", id = 10
+    private var early: [[String: Any]] = []  // asked before the thread was there
+    private var code: [String: String] = [:], agreed: [String: Bool] = [:], apps = Set<String>(), at = ""
+    private var labels: [String: [Int: String]] = [:]  // what each number on screen is called, by app
+    private let cards = DispatchQueue(label: "cards")  // one question at a time, and never on the reading thread
+
+    override var missing: String { "Codex stopped. Check that the Codex CLI is installed and signed in (run codex in Terminal), then try again." }
+
+    override func launch() -> Process {
+        let environment = ProcessInfo.processInfo.environment, p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        let off = ["shell_tool", "apps", "memories", "image_generation", "multi_agent", "hooks", "goals"].flatMap { ["-c", "features.\($0)=false"] }
+        p.arguments = ["codex"] + off + ["-c", "web_search=\"disabled\"", "-c", "skills.include_instructions=false", "-c", "include_apps_instructions=false", "-c", "project_doc_max_bytes=0", "app-server"]
+        p.environment = environment
+        return p
+    }
+    override func hello() {
+        let environment = ProcessInfo.processInfo.environment
+        send("initialize", ["capabilities": ["experimentalApi": true], "clientInfo": ["name": "flick", "title": "Flick", "version": "1.0"]], 1)
+        put(["method": "initialized", "params": [:] as [String: Any]], to: input!)
+        let open: [String: Any] = ["type": "function", "name": "open_item", "description": "Open an app, a file or a web address at once, behind the user's windows. Far quicker than doing it by hand. show: bring it to the front.",
+                                   "inputSchema": ["type": "object", "required": ["item"], "properties": ["item": ["type": "string", "description": "app name, ~/path or https://…"], "app": ["type": "string"], "show": ["type": "boolean"]]] as [String: Any]]
+        let more: [String: Any] = ["type": "function", "name": "new_flick", "description": "Start another Flick that does a task by itself, at the same time.",
+                                   "inputSchema": ["type": "object", "required": ["task"], "properties": ["task": ["type": "string"]]] as [String: Any]]
+        var start: [String: Any] = ["model": environment["FLICK_MODEL"] ?? "gpt-6.1-terra", "ephemeral": true, "sandbox": "read-only", "approvalPolicy": "on-request", "cwd": dir,
+                                    "developerInstructions": Codex.rules, "dynamicTools": [Files.tool.merging(["type": "function"]) { $1 }, open, more]]
+        if let tier = environment["FLICK_TIER"], tier != "default" { start["serviceTier"] = tier }
+        send("thread/start", start, 2)
+    }
+    private func send(_ method: String, _ params: [String: Any], _ id: Int) { put(["id": id, "method": method, "params": params], to: input!) }
+
+    override func say(_ text: String, image: String = "") {
+        var parts: [[String: Any]] = [["type": "text", "text": text, "text_elements": [] as [Any]]]
+        if !image.isEmpty { parts.append(["type": "localImage", "path": image]) }
+        if thread.isEmpty { early += parts; return }
+        id += 1
+        if running.isEmpty { said = ""; send("turn/start", ["threadId": thread, "effort": effort, "input": parts], id) }
+        else { send("turn/steer", ["threadId": thread, "expectedTurnId": running, "input": parts], id) }
+    }
+
+    override func heard(_ e: [String: Any]) {
+        turn.lock(); defer { turn.unlock() }
+        let method = e["method"] as? String ?? "", a = e["params"] as? [String: Any] ?? [:], item = a["item"] as? [String: Any] ?? [:]
+        if method.isEmpty {
+            if let result = e["result"] as? [String: Any], let t = (result["thread"] as? [String: Any])?["id"] as? String, thread.isEmpty {
+                thread = t
+                // Its controls take seconds to start: that need not wait for a request.
+                send("mcpServer/tool/call", ["threadId": t, "server": "cua_repl", "tool": "js", "arguments": ["code": "await cua.listApps({ emit: false })", "title": "Getting ready"]], 3)
+                if !early.isEmpty { id += 1; send("turn/start", ["threadId": thread, "effort": effort, "input": early], id); early = [] }
+            } else if e["id"] as? Int == 3 {
+                trace("ready")  // its manual came with that; what matters of it is in our own rules
+            } else if let error = e["error"] as? [String: Any], busy { finish(error["message"] as? String ?? missing, failed: true) }
+            return
+        }
+        if let ask = e["id"] { return question(method, a, ask) }
+        switch method {
+        case "turn/started": running = (a["turn"] as? [String: Any])?["id"] as? String ?? ""
+        case "item/started" where item["type"] as? String == "mcpToolCall":
+            let input = item["arguments"] as? [String: Any] ?? [:]
+            code[item["id"] as? String ?? ""] = input["code"] as? String ?? ""
+            used = true
+            trace("→ js " + (input["code"] as? String ?? ""))
+            emit(["status": input["title"] as? String ?? "Using controls", "tool": true])
+        case "item/completed" where item["type"] as? String == "mcpToolCall":
+            let came = ((item["result"] as? [String: Any])?["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
+            learn(came)
+            worked = item["status"] as? String != "failed"
+            if came.isEmpty { trace("← " + String(decoding: json(item), as: UTF8.self).suffix(600)) }
+            trace("← \(came.count) chars " + came.suffix(500))
+            code[item["id"] as? String ?? ""] = nil
+            emit(["activity": (item["arguments"] as? [String: Any])?["title"] as? String ?? "Using controls", "mutating": true, "ok": worked])
+        case "item/completed" where item["type"] as? String == "agentMessage":
+            let text = (item["text"] as? String ?? "").replacingOccurrences(of: #"::[a-z-]+\{[^}]*\}"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { said = text }
+        case "turn/completed":
+            let t = a["turn"] as? [String: Any] ?? [:]
+            running = ""; code = [:]; agreed = [:]
+            guard busy else { return }
+            if t["status"] as? String == "completed" { finish(said.isEmpty ? "Done." : said, failed: false) }
+            else { finish((t["error"] as? [String: Any])?["message"] as? String ?? "That did not work.", failed: true) }
+        default: break
+        }
+    }
+
+    // MARK: Asking first
+
+    private func question(_ method: String, _ a: [String: Any], _ id: Any) {
+        func reply(_ result: [String: Any]) { turn.withLock { put(["id": id, "result": result], to: input!) } }
+        let look = FileManager.default.fileExists(atPath: dir + "/look")
+        if method == "item/tool/call" {
+            let name = a["tool"] as? String ?? "", input = a["arguments"] as? [String: Any] ?? [:]
+            used = true
+            emit(["status": label(name == "open_item" ? "open" : name, input), "tool": true])
+            cards.async { [self] in
+                let (ok, text) = run(name, input, look: look)
+                turn.withLock { worked = ok }
+                emit(["activity": label(name, input), "mutating": true, "ok": ok])
+                reply(["contentItems": [["type": "inputText", "text": text]], "success": ok])
+            }
+            return
+        }
+        guard method == "mcpServer/elicitation/request" else { put(["id": id, "error": ["code": -32601, "message": "Not available. Ask in your reply."]], to: input!); return }
+        let meta = a["_meta"] as? [String: Any] ?? [:], params = meta["tool_params"] as? [String: Any] ?? [:]
+        let app = ((meta["tool_params_display"] as? [[String: Any]])?.first { $0["name"] as? String == "app" })?["value"] as? String ?? params["app"] as? String ?? "this app"
+        let tool = meta["tool_name"] as? String ?? "", call = meta["callId"] as? String ?? "", message = a["message"] as? String ?? "Allow this?"
+        trace("?? \(tool) \(a["mode"] ?? "") \(meta["riskLevel"] ?? "no level") \(message.prefix(200))")
+        let reads = tool.hasPrefix("get_") || tool.hasPrefix("list_"), low = meta["riskLevel"] as? String == "low"
+        at = app
+        let script = code[call], names = labels[app] ?? [:]
+        cards.async { [self] in
+            var yes = !(look && !reads) && a["mode"] as? String == "form"
+            if yes, !low { yes = allowed(dir, String(message.prefix(110)), app) }
+            if yes, !apps.contains(app), FileManager.default.fileExists(atPath: dir + "/askapps") {
+                yes = allowed(dir, "Use \(app)", app, ordinary: true)
+            }
+            if yes { apps.insert(app) }
+            if yes, !reads {
+                // Once for each run of code: it has to be answered before its first step.
+                if let before = agreed[call] { yes = before } else {
+                    if let step = script.map({ Codex.consequence($0, app, names) }) ?? "Use the controls" { yes = allowed(dir, step, app) }
+                    agreed[call] = yes
+                }
+            }
+            trace("? \(tool) in \(app): \(yes)")
+            reply(yes ? ["action": "accept", "content": [:] as [String: Any]] : ["action": "decline"])
+        }
+    }
+    private func run(_ name: String, _ a: [String: Any], look: Bool) -> (Bool, String) {
+        if look, name != "files" || !["find", "list", "read"].contains(a["do"] as? String) { return (false, "The user asked you only to look.") }
+        switch name {
+        case "files": return Files.run(a)
+        case "new_flick": emit(["newFlick": a["task"] as? String ?? ""]); return (true, "Started. You will not hear back from it.")
+        default:
+            let item = a["item"] as? String ?? "", show = a["show"] as? Bool ?? false
+            let isPage = item.range(of: "^[A-Za-z][A-Za-z0-9+.-]*:", options: .regularExpression) != nil, isFile = item.hasPrefix("~") || item.hasPrefix("/")
+            if let step = risky("open", ["url": item]), !allowed(dir, step, a["app"] as? String ?? "Finder") { return (false, "The user said no. Nothing was opened. Do not try another way.") }
+            let p = Process(), errors = Pipe()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            p.arguments = (show ? [] : ["-g"]) + ((a["app"] as? String).map { ["-a", $0] } ?? []) + (isPage ? [item] : isFile ? [(item as NSString).expandingTildeInPath] : ["-a", item])
+            p.standardError = errors
+            guard (try? p.run()) != nil else { return (false, "It could not be opened.") }
+            let why = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self); p.waitUntilExit()
+            if p.terminationStatus == 0, isPage { settle(a["app"] as? String) }
+            return p.terminationStatus == 0 ? (true, "Opened \(item).") : (false, String(why.prefix(300)))
+        }
+    }
+
+    /// A browser shows its pages to others only when asked to, and a page needs a moment.
+    private func settle(_ name: String?) {
+        guard let url = URL(string: "https://example.com"), let home = NSWorkspace.shared.urlForApplication(toOpen: url),
+              let app = NSWorkspace.shared.runningApplications.first(where: { name == nil ? $0.bundleURL == home : $0.localizedName == name }) else { return }
+        AXUIElementSetAttributeValue(AXUIElementCreateApplication(app.processIdentifier), "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(AXUIElementCreateApplication(app.processIdentifier), "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        usleep(1_200_000)
+    }
+
+    /// Remembers what each number on screen is called: Codex presses by number, and a yes needs a name.
+    private func learn(_ text: String) {
+        for (app, now) in Codex.names(in: text, now: at) { labels[app] = text.contains("diff from") ? labels[app, default: [:]].merging(now) { $1 } : now }
+    }
+    static func names(in text: String, now: String = "") -> [String: [Int: String]] {
+        var app = "", found: [String: [Int: String]] = [:]
+        for line in text.components(separatedBy: "\n") {
+            if line.contains("Window: "), let hit = line.range(of: #"App: .+?\.$"#, options: .regularExpression) { app = String(line[hit].dropFirst(5).dropLast()); found[app] = [:] }
+            else if line.contains("diff from the previous accessibility tree") { app = now }  // it names the window only
+            let line = line.trimmingCharacters(in: CharacterSet(charactersIn: " \t+~"))
+            guard !app.isEmpty, let end = line.firstIndex(of: " "), let n = Int(line[..<end]) else { continue }
+            found[app, default: [:]][n] = String(line[line.index(after: end)...])
+        }
+        return found
+    }
+
+    /// What in this code needs the user's yes, or nil. It looks at the names of the numbers it presses, at names it
+    /// searches for itself, at keys that delete or send, and at commands for a terminal.
+    static func consequence(_ code: String, _ app: String, _ names: [Int: String]) -> String? {
+        func all(_ pattern: String) -> [String] {
+            let r = try! NSRegularExpression(pattern: pattern), s = code as NSString
+            return r.matches(in: code, range: NSRange(location: 0, length: s.length)).map { s.substring(with: $0.range(at: 1)) }
+        }
+        let asks = try! NSRegularExpression(pattern: asked, options: .caseInsensitive)
+        func minds(_ s: String) -> Bool { asks.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
+        let presses = all(#"\.(?:click|performSecondaryAction)\(\s*([^,)]+)"#)
+        for press in presses {
+            guard let n = Int(press.trimmingCharacters(in: .whitespaces)), let line = names[n] else { continue }
+            // "button Description: Delete, Help: …", "menu item Move to Bin", "button Send"
+            let part = line.components(separatedBy: #", (Help|ID|Value|Secondary Actions|Description):"#).first ?? line
+            for name in Codex.candidates(part) where minds(name) { return name }
+        }
+        // A number it works out itself, or a spot on a picture: then the words it looks for have to do.
+        let words = all(#"["'`/]([^"'`/\n]{3,60})["'`/]"#)
+        if presses.contains(where: { Int($0.trimmingCharacters(in: .whitespaces)) == nil }) {
+            for word in words { let plain = word.replacingOccurrences(of: #"\\[a-zA-Z]|[^A-Za-z’' ]+"#, with: " ", options: .regularExpression)
+                for name in Codex.candidates(plain.trimmingCharacters(in: .whitespaces)) where minds(name) { return name } }
+        }
+        let keys = all(#"pressKey\([^"'`]*["'`]([^"'`]+)["'`]"#).map { $0.lowercased() }
+        if app == "Finder", keys.contains(where: { $0.range(of: #"(super|cmd|command|meta).*(backspace|delete)"#, options: .regularExpression) != nil }) { return "Move to Bin" }
+        let talks = app.range(of: #"(?i)messages|whatsapp|slack|discord|telegram|signal|teams|messenger|mail|outlook|spark"#, options: .regularExpression) != nil
+        if talks, keys.contains(where: { ["return", "kp_enter", "enter", "super+return", "super+shift+d", "ctrl+return"].contains($0) }) { return "Send" }
+        // Typed text goes through the same rules as for Claude.
+        return risky("act", ["app": app, "steps": (words + all(#"["'`]([^"'`]+)["'`]"#)).map { ["type": $0] }])
+    }
+    private static func candidates(_ line: String) -> [String] {
+        let words = line.components(separatedBy: " "), clean = line.components(separatedBy: "Description: ").last ?? line
+        return [clean.components(separatedBy: ",").first ?? clean] + (0..<min(5, words.count)).map { words.dropFirst($0).joined(separator: " ") }
+    }
+
+    static let rules: String = {
+        let (from, to) = (prompt.range(of: "\nActing\n")!, prompt.range(of: "\nPlanning with them\n")!)
+        let rest = prompt[to.lowerBound...].replacingOccurrences(of: #" Put last:true on .*?see the result first\."#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: "Just press the button: the Mac itself asks the user first, so never ask in words.", with: "Just press the button: Flick itself asks the user first, so never ask in words.")
+        return prompt[..<from.lowerBound] + """
+
+        Acting
+        - Use as few calls as possible, and no commentary between them. Put every step you can predict into one cua_repl call, ending with getAXState(): that is your proof, so never look again just to check.
+        - Open apps, files and web addresses with open_item (behind the user's windows; show:true only if they asked to open, show, play or go to something). Plain file work goes through files.
+        - Then use the computer. You already know the API, so the tool's advice to begin with a single lookup does not apply. When keys are enough, one call does it all, the first one too: `let calc = await cua.getApp("Calculator"); await calc.pressKey("Escape"); await calc.typeText("88*12"); await calc.pressKey("Return"); await calc.getAXState();`. getApp prints the numbered controls by itself: read again only after you did something.
+        - Else press by the literal number you read: `await app.click(15); await app.setValue(4, "text"); await app.scroll(12, "down", 1);`. Numbers can change with every step, so use keys (Return, Tab, Escape, BackSpace, Up, space, super+n, super+l) wherever they do. Never let the code work out what to press. Declare each app once with its own name; later calls reuse it.
+        - Browser: never type an address into a tab that is already there, it is the user's. open_item opens a new tab by itself; read it with one `let chrome = await cua.getApp("Google Chrome")`.
+        - If they name an app or a site, do it there, even when you already know the answer.
+        - You have no web search: look things up the way a person does, in the browser named below. open_item with a full address such as https://www.google.com/search?q=weather+sydney+tomorrow, then getApp of the browser once.
+        - Lasting facts you are sure of: just answer. Anything that changes (prices, weather, hours, news): look it up.
+        - Work that goes in rounds (a game, a queue): keep going by yourself until it is over.
+
+        """ + rest + "\n- Leave these to the user and say so: passwords and codes, payments, security warnings of the browser, captchas, accepting terms, giving anyone access."
+    }()
+}

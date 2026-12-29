@@ -403,7 +403,7 @@ class Agent:ObservableObject {
                         var d=d
                         // "Done." was said as soon as the last step had worked, and the agent saw something wrong after all.
                         if let late=d["late"] as? String {
-                            guard !self.busy else{self.event("Before this: "+late);self.history=String((self.history+"\nAssistant (correction to the task before): "+late).suffix(8000));return}
+                            guard !self.busy else{self.event("Before this: "+late);self.note("Before this: "+late);self.history=String((self.history+"\nAssistant (correction to the task before): "+late).suffix(8000));return}
                             d=["done":late,"outcome":"reported"]}
                         if let start=d["inkStart"] as? [String:Any],self.busy,self.inkAllowed,let pid=start["pid"] as? Int32,let title=start["title"] as? String,let rect=start["rect"] as? [Double] {
                             self.inkAllowed=false;self.steerable=false;self.status="Drawing";self.hadTool=true;self.expectProgress()
@@ -844,7 +844,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         if yields && inputMonitor==nil {
         inputMonitor=NSEvent.addGlobalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown,.keyDown]){e in
             guard self.a.yieldControl,!self.pill.isKeyWindow,e.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID)==0,!NotchLink.shared.owns(e) else{return}
-            for f in self.flock.all where f.busy && !f.backgroundTurn && Date().timeIntervalSince(f.lastTool)<15 {f.pauseWork()}
+            for f in self.flock.all where f.busy && !f.backgroundTurn && !f.status.hasPrefix("Watching") && Date().timeIntervalSince(f.lastTool)<15 {f.pauseWork()}
         }
         } else if !yields {
             if let monitor=inputMonitor {NSEvent.removeMonitor(monitor);inputMonitor=nil}

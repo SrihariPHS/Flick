@@ -21,7 +21,7 @@ func state(_ args: [String: Any]) throws -> Reply {
     }
     if let path = args["menu"] as? String { return Reply(text: try listMenu(pid, path)) }
     if let title = args["window"] as? String, !title.isEmpty { memory(pid).window = try withTurn(pid) { try window(titled: title, pid) } }
-    if let id = args["read"] as? String, !id.isEmpty { return Reply(text: try fullText(pid, id)) }
+    if let id = args["read"] as? String, !id.isEmpty { return Reply(text: try fullText(pid, id, end: args["end"] as? Bool == true)) }
     let find = (args["find"] as? String ?? "").lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
     var options = ReadOptions(allWindows: (args["all"] as? Bool) ?? false, frames: (args["frames"] as? Bool) ?? false)
     options.followFocus = Session.current.host?.front == true && args["window"] == nil  // Flick
@@ -68,7 +68,7 @@ func state(_ args: [String: Any]) throws -> Reply {
 }
 
 /// Everything written in one element (a document, a message list, a web page), not clipped to a line.
-func fullText(_ pid: pid_t, _ id: String) throws -> String {
+func fullText(_ pid: pid_t, _ id: String, end: Bool = false) throws -> String {
     if memory(pid).latest == nil { _ = snapshot(pid) }
     guard case .element(let e) = try Act(NSRunningApplication(processIdentifier: pid)!).resolve(.name(id)) else { throw CUError("\(id) is a spot on screen") }
     var out: [String] = []
@@ -85,6 +85,7 @@ func fullText(_ pid: pid_t, _ id: String) throws -> String {
         walk(e, 0)
     }
     let all = out.joined(separator: "\n")
+    if end { return String(all.suffix(40000)) }  // a log or a terminal: what is new is at the end
     return all.isEmpty ? "(no text in \(id))" : (all.count > 40000 ? String(all.prefix(40000)) + "\n(cut at 40000 of \(all.count) characters)" : all)
 }
 
