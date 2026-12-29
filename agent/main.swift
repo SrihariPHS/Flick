@@ -543,7 +543,10 @@ final class Agent {
         guard input["last"] as? Bool == true else { return false }
         if tool.hasSuffix("files") { return ["folder", "move", "add"].contains(input["do"] as? String) }
         if tool.hasSuffix("open") { return !((input["file"] as? String ?? input["url"] as? String ?? "").contains(":")) }  // an app or a file, not a page
-        return tool.hasSuffix("act") && input["return_state"] as? Bool != false && input["screenshot"] as? Bool != true
+        guard tool.hasSuffix("act"), input["return_state"] as? Bool != false, input["screenshot"] as? Bool != true else { return false }
+        // Something else may change just then, so a shortcut proves nothing. A named control that was pressed or set does.
+        let last = (input["steps"] as? [[String: Any]] ?? []).last { $0["focus"] == nil && $0["wait"] == nil && $0["wait_for"] == nil } ?? [:]
+        return last["key"] == nil && !(last["click"] is [Any])
     }
     /// A note, "looks the same" or a new dialog is for Claude to judge.
     func plainlyWorked(_ reply: String) -> Bool {
