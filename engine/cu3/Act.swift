@@ -868,12 +868,16 @@ final class Act {
         else if ["return", "enter", "f2"].contains(key), at.map({ ["Outline", "Table", "List", "Row", "Cell", "Browser", "Group"].contains(roleOf($0)) }) ?? false { opener = (combo, at, false) }
     }
 
+    private static let styling = Set((0...6).flatMap { ["cmd+alt+\($0)", "alt+cmd+\($0)"] } + ["cmd+b", "cmd+i", "cmd+u", "cmd+shift+7", "cmd+shift+8", "cmd+shift+e", "cmd+shift+r", "cmd+shift+j", "cmd+down", "cmd+up", "cmd+right", "cmd+left"])
+
     /// Text typed before that field is there goes nowhere, or loses its first letters. So give it a moment; where
     /// the caret was in a text already, the shortcut most likely acted on that text and there is nothing to wait for.
     private func awaitField(_ o: (step: String, focus: AXUIElement?, sure: Bool), quietly: Bool = false) {
         syncEvents()
         let inText = { (e: AXUIElement?) in e.map { textRoles.contains(roleOf($0)) } ?? false }
         if inText(o.focus) { waitQuiet(pid, atMost: 0.25); return }
+        // A page that draws its own text, as Google Docs does, never shows a caret. Styling there opens no field.
+        if Act.styling.contains(o.step.lowercased().replacingOccurrences(of: "option", with: "alt").replacingOccurrences(of: "opt+", with: "alt+")), let page = o.focus, isWeb(page) { waitQuiet(pid, atMost: 0.15); return }
         guard settledFor(o.sure ? 1.2 : 0.6, { inText(focusedElement(pid)) }), let field = focusedElement(pid) else {
             if o.sure && !quietly { notes.append("after \(o.step) no text field had the caret, so what was typed may not have landed: check below") }
             return
