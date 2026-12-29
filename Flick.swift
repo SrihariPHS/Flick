@@ -82,7 +82,6 @@ class Agent:ObservableObject {
     @Published var trail=[String]()
     @Published var privateMode=false
     @Published var reviewOnly=false
-    @Published var adaptive=defaults.object(forKey:"adaptive") as? Bool ?? true {didSet{defaults.set(adaptive,forKey:"adaptive")}}
     @Published var pointing=true
     @Published var yieldControl=defaults.bool(forKey:"yieldControl") {didSet{defaults.set(yieldControl,forKey:"yieldControl")}}
     @Published var paused=false
@@ -220,7 +219,7 @@ class Agent:ObservableObject {
         guard let kind=kinds.first(where:{matches(l,$0.1)}) else{return nil}
         return ("allow|"+kind.0+"|"+app,kind.2)
     }
-    /// The bridge's `foreground.sending`: did the request ask for something to go out?
+    /// Did the request ask for something to go out?
     static func sendingAsked(_ words:String)->Bool {
         if matches(words,#"\b(?:don[’']?t|do not|not|never|without|before|no)\s+(?:\w+\s+){0,2}?(?:send|submit|publish|post)(?:ing)?\b"#) {return false}
         if matches(words,#"\b(?:send|submit|publish|post)(?:ing)?\b"#) {return true}
@@ -233,7 +232,6 @@ class Agent:ObservableObject {
     }
     @Published var backgroundNext=false
     @Published var backgroundTurn=false
-    private var inkAllowed=false
     private var watchdog:DispatchWorkItem?
     private var progressSequence=0
     @Published var waitingForProgress=false
@@ -300,14 +298,6 @@ class Agent:ObservableObject {
         } catch {boot()}
     }
     @Published var pending=false
-    var pen:InkStream?
-    /// Tell the bridge how many paths reached the board, once the last one is down.
-    func reportInk(_ count:Int){
-        pen=nil
-        guard busy,let input else{return}
-        do {try input.fileHandleForWriting.write(contentsOf:JSONSerialization.data(withJSONObject:["inkComplete":count])+Data([10]))}
-        catch {pauseWork()}
-    }
     @Published var steerable=false
     var tempImages=[URL]()
     var icon:NSImage?
@@ -363,7 +353,7 @@ class Agent:ObservableObject {
     func newRecording(){Agent.recordings+=1;recording=Agent.recordings}
     func boot(connect:Bool=false){
         sendConsent=nil
-        pendingSpeech=nil;inkAllowed=false;cancelProgressCheck();accessID=nil;accessMessage="";generation+=1;steerable=false;pending=false
+        pendingSpeech=nil;cancelProgressCheck();accessID=nil;accessMessage="";generation+=1;steerable=false;pending=false
         let id=generation
         if let p=process,p.isRunning { kill(-p.processIdentifier,SIGTERM);p.terminate() }
         process=nil;input=nil
@@ -375,13 +365,9 @@ class Agent:ObservableObject {
         let work=URL(fileURLWithPath:home+"/Library/Application Support/Flick")
         try? FileManager.default.createDirectory(at:work,withIntermediateDirectories:true)
         p.currentDirectoryURL=work
-        // Claude is driven by Flick's own agent. Codex still goes through the Python bridge.
-        if claude,let agent=Bundle.main.path(forResource:"flick-agent",ofType:nil) {
-            p.executableURL=URL(fileURLWithPath:agent)
-        } else {
-            p.executableURL=URL(fileURLWithPath:"/usr/bin/python3")
-            p.arguments=[Bundle.main.path(forResource:"bridge",ofType:"py")!]
-        }
+        // Claude and Codex both run through Flick's own agent. Which one it starts follows from FLICK_CLAUDE.
+        guard let agent=Bundle.main.path(forResource:"flick-agent",ofType:nil) else{answer="Flick is not complete. Install it again.";return}
+        p.executableURL=URL(fileURLWithPath:agent)
         p.environment=["PATH":home+"/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin","HOME":home,"USER":NSUserName(),"LANG":"en_US.UTF-8","TMPDIR":NSTemporaryDirectory()]
         if claude {p.environment?["FLICK_CLAUDE"]=claudeModel;p.environment?["FLICK_EFFORT"]=levels[Int(effort)]}
         if !runningModel.isEmpty {p.environment?["FLICK_MODEL"]=runningModel}
@@ -405,26 +391,8 @@ class Agent:ObservableObject {
                         if let late=d["late"] as? String {
                             guard !self.busy else{self.event("Before this: "+late);self.note("Before this: "+late);self.history=String((self.history+"\nAssistant (correction to the task before): "+late).suffix(8000));return}
                             d=["done":late,"outcome":"reported"]}
-                        if let start=d["inkStart"] as? [String:Any],self.busy,self.inkAllowed,let pid=start["pid"] as? Int32,let title=start["title"] as? String,let rect=start["rect"] as? [Double] {
-                            self.inkAllowed=false;self.steerable=false;self.status="Drawing";self.hadTool=true;self.expectProgress()
-                            self.pen=InkStream(pid:pid,title:title,rect:rect)
-                            return
-                        }
-                        if let line=d["inkStroke"] as? [[Double]],let pen=self.pen {self.expectProgress();pen.add(line,active:{self.generation==id && self.busy && !self.reviewOnly},report:self.reportInk);return}
-                        if let total=d["inkEnd"] as? Int,let pen=self.pen {pen.finish(total,report:self.reportInk);return}
-                        if let object=d["ink"],self.busy,self.inkAllowed {
-                            self.inkAllowed=false;self.steerable=false
-                            guard let data=try? JSONSerialization.data(withJSONObject:object),let plan=try? JSONDecoder().decode(InkPlan.self,from:data) else{self.pauseWork();return}
-                            self.status="Drawing";self.hadTool=true;self.expectProgress()
-                            plan.draw(active:{self.generation==id && self.busy && !self.reviewOnly}){count in
-                                guard self.generation==id,self.busy,let input=self.input else{return}
-                                do {try input.fileHandleForWriting.write(contentsOf:JSONSerialization.data(withJSONObject:["inkComplete":count])+Data([10]))}
-                                catch {self.pauseWork()}
-                            }
-                            return
-                        }
                         if d["backgroundChanged"] as? Bool == true {
-                            self.backgroundTurn=true;self.inkAllowed=false;Markup.shared.clear(for:self)
+                            self.backgroundTurn=true;Markup.shared.clear(for:self)
                         }
                         if let note=d["backgroundError"] as? String {self.hint=note}
                         if d["clearAccess"] as? Bool == true {self.accessID=nil;self.accessMessage="";self.expectProgress(after:30)}
@@ -560,10 +528,9 @@ class Agent:ObservableObject {
         if spokenSend && !modelOnly && !hasContext && pinned.isEmpty && !backgroundTurn && !reviewOnly && conversation && !muted {
             sendConsent=(foreground,Date()+45)
         }
-        inkAllowed = foreground=="Freeform" && !backgroundTurn && !reviewOnly && !hasContext && pinned.isEmpty && AXIsProcessTrusted() && defaults.bool(forKey:"allowComputerUseApps")
         let facts=selectedFacts,chosen=Set(facts.map(\.id))
         defer {ownWords=""}
-        let obj:[String:Any]=["utterance":text,"authority":ownWords.isEmpty || modelOnly ? text:ownWords,"points":runBehind ? []:points,"applications":[String:String](),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":runBehind,"watch":!runBehind && !Habit.on(Habit.behind),"keepPages":!Habit.on(Habit.tidy),"askApps":!defaults.bool(forKey:"allowComputerUseApps"),"activity":activity,"candidates":candidates,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"canDraw":inkAllowed,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText(using:facts),"adaptive":adaptive,"review":reviewOnly,"claude":claude,"history":history+(runBehind ? "":Markup.shared.reference(for:self))]
+        let obj:[String:Any]=["utterance":text,"authority":ownWords.isEmpty || modelOnly ? text:ownWords,"points":runBehind ? []:points,"applications":[String:String](),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":runBehind,"watch":!runBehind && !Habit.on(Habit.behind),"keepPages":!Habit.on(Habit.tidy),"askApps":!defaults.bool(forKey:"allowComputerUseApps"),"activity":activity,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText(using:facts),"review":reviewOnly,"history":history+(runBehind ? "":Markup.shared.reference(for:self))]
         do {
             func encode() throws -> Data {
                 var payload=obj

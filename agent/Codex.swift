@@ -27,8 +27,10 @@ final class Codex: Agent {
                                    "inputSchema": ["type": "object", "required": ["item"], "properties": ["item": ["type": "string", "description": "app name, ~/path or https://…"], "app": ["type": "string"], "show": ["type": "boolean"]]] as [String: Any]]
         let more: [String: Any] = ["type": "function", "name": "new_flick", "description": "Start another Flick that does a task by itself, at the same time.",
                                    "inputSchema": ["type": "object", "required": ["task"], "properties": ["task": ["type": "string"]]] as [String: Any]]
-        var start: [String: Any] = ["model": environment["FLICK_MODEL"] ?? "gpt-6.1-terra", "ephemeral": true, "sandbox": "read-only", "approvalPolicy": "on-request", "cwd": dir,
-                                    "developerInstructions": Codex.rules, "dynamicTools": [Files.tool.merging(["type": "function"]) { $1 }, open, more]]
+        let quit: [String: Any] = ["type": "function", "name": "quit_app", "description": "Close an app, as its own Quit command does. It keeps unsaved work: then it stays open and says so.",
+                                   "inputSchema": ["type": "object", "required": ["app"], "properties": ["app": ["type": "string"]]] as [String: Any]]
+        var start: [String: Any] = ["model": environment["FLICK_MODEL"] ?? "gpt-6-luna", "ephemeral": true, "sandbox": "read-only", "approvalPolicy": "on-request", "cwd": dir,
+                                    "developerInstructions": Codex.rules, "dynamicTools": [Files.tool.merging(["type": "function"]) { $1 }, open, quit, more]]
         if let tier = environment["FLICK_TIER"], tier != "default" { start["serviceTier"] = tier }
         send("thread/start", start, 2)
     }
@@ -95,7 +97,7 @@ final class Codex: Agent {
         if method == "item/tool/call" {
             let name = a["tool"] as? String ?? "", input = a["arguments"] as? [String: Any] ?? [:]
             used = true
-            emit(["status": label(name == "open_item" ? "open" : name, input), "tool": true])
+            emit(["status": name == "quit_app" ? "Closing \(input["app"] as? String ?? "it")" : label(name == "open_item" ? "open" : name, input), "tool": true])
             cards.async { [self] in
                 let (ok, text) = run(name, input, look: look)
                 turn.withLock { worked = ok }
@@ -135,6 +137,12 @@ final class Codex: Agent {
         switch name {
         case "files": return Files.run(a)
         case "new_flick": emit(["newFlick": a["task"] as? String ?? ""]); return (true, "Started. You will not hear back from it.")
+        case "quit_app":
+            let name = a["app"] as? String ?? ""
+            guard let app = NSWorkspace.shared.runningApplications.first(where: { $0.localizedName?.lowercased() == name.lowercased() || $0.bundleIdentifier == name }) else { return (true, "\(name) is not running.") }
+            app.terminate()
+            for _ in 0..<60 { if kill(app.processIdentifier, 0) != 0 { return (true, "\(name) has quit.") }; usleep(50_000) }
+            return (false, "\(name) is still open: it may be asking about unsaved work. Leave that to the user.")
         default:
             let item = a["item"] as? String ?? "", show = a["show"] as? Bool ?? false
             let isPage = item.range(of: "^[A-Za-z][A-Za-z0-9+.-]*:", options: .regularExpression) != nil, isFile = item.hasPrefix("~") || item.hasPrefix("/")
@@ -217,7 +225,7 @@ final class Codex: Agent {
 
         Acting
         - Use as few calls as possible, and no commentary between them. Put every step you can predict into one cua_repl call, ending with getAXState(): that is your proof, so never look again just to check.
-        - Open apps, files and web addresses with open_item (behind the user's windows; show:true only if they asked to open, show, play or go to something). Plain file work goes through files.
+        - Open apps, files and web addresses with open_item (behind the user's windows; show:true only if they asked to open, show, play or go to something). Close them with quit_app. Plain file work goes through files.
         - Then use the computer. You already know the API, so the tool's advice to begin with a single lookup does not apply. When keys are enough, one call does it all, the first one too: `let calc = await cua.getApp("Calculator"); await calc.pressKey("Escape"); await calc.typeText("88*12"); await calc.pressKey("Return"); await calc.getAXState();`. getApp prints the numbered controls by itself: read again only after you did something.
         - Else press by the literal number you read: `await app.click(15); await app.setValue(4, "text"); await app.scroll(12, "down", 1);`. Numbers can change with every step, so use keys (Return, Tab, Escape, BackSpace, Up, space, super+n, super+l) wherever they do. Never let the code work out what to press. Declare each app once with its own name; later calls reuse it.
         - Browser: never type an address into a tab that is already there, it is the user's. open_item opens a new tab by itself; read it with one `let chrome = await cua.getApp("Google Chrome")`.

@@ -188,7 +188,6 @@ struct ModelSettings:View {
                 }
             }.disabled(locked)
             if locked {Text("Finish the current task or call to change the model.").font(.system(size:12)).foregroundStyle(Pill.quiet)}
-            if !a.claude {SettingSwitch(title:"Think harder on retries",value:$a.adaptive)}
             Divider()
             VStack(alignment:.leading,spacing:8){
                 Text("Standing instructions").font(.system(size:14,weight:.medium))

@@ -80,7 +80,7 @@ extension Agent {
     /// Settings that are about you rather than about one Flick. Each keeps its own model.
     func match(_ f:Agent){
         if notes != f.notes {notes=f.notes};if lessons != f.lessons {lessons=f.lessons};if learn != f.learn {learn=f.learn}
-        if adaptive != f.adaptive {adaptive=f.adaptive};if yieldControl != f.yieldControl {yieldControl=f.yieldControl}
+        if yieldControl != f.yieldControl {yieldControl=f.yieldControl}
         if earlyOpen != f.earlyOpen {earlyOpen=f.earlyOpen};if largeSpeech != f.largeSpeech {largeSpeech=f.largeSpeech}
         if useVoiceProfile != f.useVoiceProfile {useVoiceProfile=f.useVoiceProfile}
         if hasVoiceProfile != f.hasVoiceProfile {hasVoiceProfile=f.hasVoiceProfile}

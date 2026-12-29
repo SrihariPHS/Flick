@@ -734,11 +734,6 @@ import SwiftUI
     x.hush();x.conversation=false
     precondition(SettingsTab.nook(0) == .memory && SettingsTab.nook(3) == .control && SettingsTab.nook(4) == .voice)
   }
-  func plan(_ paths:[[[Double]]])->InkPlan { InkPlan(pid:0,title:"test",rect:[100,40,800,600],strokes:paths) }
-  precondition(plan([[[110,140],[200,260]]]).paths()?.first?.first==CGPoint(x:210,y:180))
-  precondition(plan([[[10,10],[300,300]]]).paths()==nil)
-  precondition(plan([[[120,140],[320,350]],[[0,0]]]).paths()==nil)
-  precondition(plan(Array(repeating:[[110,140],[200,260]],count:33)).paths()==nil)
   let stalled=Agent()
   stalled.privateMode=true;stalled.ready=true;stalled.busy=true;stalled.question="Draw a cat";stalled.status="Checking the drawing"
   stalled.expectProgress(after:0.01)

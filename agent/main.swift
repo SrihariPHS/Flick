@@ -734,6 +734,13 @@ class Agent {
             }
             return
         }
+        if q["backgroundNow"] as? Bool == true {  // the rest of this task stays behind the user's windows
+            guard busy else { return }
+            FileManager.default.createFile(atPath: dir + "/behind", contents: nil)
+            say("From now on stay behind the user's windows: no focus steps, show nothing.")
+            emit(["backgroundChanged": true, "status": "Continuing behind your windows"])
+            return
+        }
         guard let text = q["text"] as? String else { return }
         if q["steer"] as? Bool == true {
             guard busy else { emit(["rejected": "That turn has ended. Send as a follow-up."]); return }

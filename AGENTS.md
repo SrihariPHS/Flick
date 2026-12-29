@@ -8,10 +8,12 @@ importance is fast, then simple, then silent. Speak up only for an answer or a p
 | Provider | Path | Computer use |
 |---|---|---|
 | Claude (default here) | `Flick.swift` → `flick-agent` (`agent/main.swift`) → `claude -p`, kept warm → relay → `cu3` | the bundled engine, `engine/cu3` (a fork of cu-core) |
-| Codex | `Flick.swift` → `bridge.py` and its Python files | meant to become Codex's own; the Python goes when that driver exists |
+| Codex | `Flick.swift` → `flick-agent` (`agent/Codex.swift`) → `codex app-server`, kept warm | Codex's own (`cua_repl`), never `cu3` |
 
-Claude no longer touches Python. Do not add anything for it to `bridge.py`.
+There is no Python in the app. The few `.py` files in `test/` are test clients.
 
+- `agent/Codex.swift`: Codex stops before every step but names only the app. `consequence` reads the code it is about to
+  run and decides whether to ask. Change it only together with `test/codex_asks_test.py`.
 - `agent/main.swift`: the instructions, `files` (Desktop, Documents, Downloads only), `watch`, `new_flick`, the ask-first
   rules (`risky`, `asked`) and the relay between Claude and the engine. Agent and relay (two processes of `flick-agent`) talk through small files in the
   agent's temp folder: `ask`/`answer` (Allow card), `look`, `behind`, `askapps`, `keep`, `tidy`, `over`, `asked`, `added`, `new-*`.
@@ -43,7 +45,7 @@ Claude no longer touches Python. Do not add anything for it to `bridge.py`.
 
 - `./install.sh` builds and installs. On this Mac set `FLICK_KEYCHAIN=~/Library/Keychains/login.keychain-db`, or it may pick a
   second certificate in a locked keychain. `Welcome.swift` and Settings show what still needs a permission.
-- `python3 -m unittest discover -s test -p '*_test.py'` (Codex side), `zsh test/agent-test.sh`, `zsh test/pill-test.sh` (moves the real mouse).
+- `python3 test/codex_asks_test.py`, `zsh test/agent-test.sh`, `zsh test/pill-test.sh` (moves the real mouse).
 - Real tasks live next door in `~/Projects/flick-bench`: `engine.sh` builds a separate engine, `run.py --agent --claude sonnet`
-  runs typed requests with independent checks, `ui.py` types into the real bar, `rules.py`, `touch.py`, `behind.py` and `stop.py`
+  (or `--codex`) runs typed requests with independent checks, `ui.py` types into the real bar, `rules.py`, `touch.py`, `behind.py` and `stop.py`
   check the rules above without a model. Run those four after every change to the engine or the relay.
