@@ -647,6 +647,7 @@ final class Agent {
         guard tool.hasSuffix("act"), input["return_state"] as? Bool != false, input["screenshot"] as? Bool != true else { return false }
         // Something else may change just then, so a shortcut proves nothing. A named control that was pressed or set does.
         let last = (input["steps"] as? [[String: Any]] ?? []).last { $0["focus"] == nil && $0["wait"] == nil && $0["wait_for"] == nil } ?? [:]
+        if (last["key"] as? String)?.lowercased() == "cmd+q" { return true }  // its reply says whether it has quit
         return last["key"] == nil && !(last["click"] is [Any])
     }
     /// A note, "looks the same" or a new dialog is for Claude to judge.

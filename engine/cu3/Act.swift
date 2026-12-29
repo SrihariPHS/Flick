@@ -506,6 +506,9 @@ final class Act {
         // {click:"File > Export…"} is a menu command, unless something on screen is called that.
         if case .click(.name(let name), false, 1, _, let mods) = step, mods.isEmpty, name.contains(">"), mem.targets[name] == nil,
            hasMenu(pid, String(name.split(separator: ">").first ?? "")), case .none = Act.match(name, in: current().entries) { return try run(.menu(name)) }
+        // However it is asked to quit, it is waited for in the same way.
+        if case .key(let k, 1) = step, k.lowercased() == "cmd+q" { return try run(.quit) }
+        if case .menu(let path) = step, path.split(separator: ">").last.map({ $0.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("quit ") }) == true { return try run(.quit) }
         if !step.isWait { stepped = CACurrentMediaTime() }
         if step.isWait { leave() } else { try enter(key: step.needsKeyWindow) }
         var onText = false  // aimed at a text, which opens nothing
