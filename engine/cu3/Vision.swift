@@ -207,7 +207,30 @@ func looksDifferent(_ a: [UInt8], _ b: [UInt8]) -> Bool {
 }
 
 /// Recognize text in the app's window. Spots get ids t1, t2... that click at that place.
+/// The first time a new build reads a picture, macOS prepares its text reader for that program, which takes half a minute.
+/// So a second copy of this program does it at the start, and until then nothing waits for it.
+nonisolated(unsafe) private var reader: Process?
+func prepareReading() {
+    let p = Process()
+    p.executableURL = Bundle.main.executableURL
+    p.arguments = ["learn-to-read"]
+    p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+    p.qualityOfService = .utility
+    if (try? p.run()) != nil { reader = p }
+}
+func learnToRead() -> Never {
+    let page = CGContext(data: nil, width: 200, height: 60, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    page.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1)); page.fill(CGRect(x: 0, y: 0, width: 200, height: 60))
+    let line = CTLineCreateWithAttributedString(NSAttributedString(string: "Hello there", attributes: [.font: NSFont.systemFont(ofSize: 28)]))
+    page.textPosition = CGPoint(x: 10, y: 20); CTLineDraw(line, page)
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate; request.usesLanguageCorrection = false
+    try? VNImageRequestHandler(cgImage: page.makeImage()!).perform([request])
+    exit(0)
+}
+
 func ocr(_ pid: pid_t) throws -> [Entry] {
+    if reader?.isRunning == true { throw CUError("text in pictures cannot be read yet, for half a minute after an update") }
     let win = try visibleWindow(pid)
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate

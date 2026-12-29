@@ -9,6 +9,7 @@ import Darwin
 import Foundation
 
 signal(SIGPIPE, SIG_IGN)
+if CommandLine.arguments.dropFirst().first == "learn-to-read" { learnToRead() }
 let loopReady = DispatchSemaphore(value: 0)
 Thread.detachNewThread {
     observerLoop = CFRunLoopGetCurrent()
@@ -43,6 +44,7 @@ let mask = umask(0o177)  // nobody else's from the start
 let bound = atSocket(bind, server)
 umask(mask)
 guard bound == 0, listen(server, 32) == 0 else { stop("cannot bind \(sockPath)") }
+prepareReading()
 
 // Ask once (shows the system prompt naming CuCore when launched as the app).
 // Every AX call anywhere gives up after 0.5 s instead of macOS's default 6 s.
