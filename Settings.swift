@@ -160,12 +160,17 @@ struct ModelSettings:View {
         SettingScroll {
             VStack(alignment:.leading,spacing:16){
                 SettingRow(title:"Provider"){
-                    Picker("Provider",selection:Binding(get:{a.local ? 2:a.claude ? 1:0},set:{a.local=$0==2;if $0<2 {a.claude=$0==1};a.recall();a.boot()})){
-                        Text("Codex").tag(0);Text("Claude").tag(1);Text("My own").tag(2)
+                    Picker("Provider",selection:Binding(get:{a.local ? (Servers.address==Servers.openCode ? 3:2):a.claude ? 1:0},set:{to in
+                        if to<2 {a.claude=to==1} else {defaults.set(to==3 ? Servers.openCode:Servers.usual[0].1,forKey:"localURL");a.localModel=""}
+                        a.local=to>1;a.recall();a.boot()
+                    })){
+                        Text("Codex").tag(0);Text("Claude").tag(1)
+                        if Servers.openCodeHere || a.local && Servers.address==Servers.openCode {Text("OpenCode").tag(3)}
+                        Text("My own").tag(2)
                     }.labelsHidden().pickerStyle(.segmented).fixedSize()
                 }
                 if a.local {
-                    LocalSettings(a:a)
+                    LocalSettings(a:a).id(Servers.address)
                 } else if a.claude {
                     SettingRow(title:"Model",about:(Model.claude.first{$0.id==a.claudeModel}?.about ?? "")+" Uses your Claude plan."){
                         Picker("Model",selection:Binding(get:{a.claudeModel},set:{a.claudeModel=$0;a.boot()})){

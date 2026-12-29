@@ -25,6 +25,39 @@ private final class Stay: NSObject, URLSessionTaskDelegate {
     func urlSession(_ s: URLSession, task: URLSessionTask, willPerformHTTPRedirection r: HTTPURLResponse, newRequest: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
 }
 
+/// What the agent sends, kept in order until it is wanted.
+final class Words {
+    private let gate = NSCondition()
+    private var came: [String] = [], ended = false, secret = ""
+    var key: String { gate.lock(); defer { gate.unlock() }; return secret }
+    init() {
+        Thread.detachNewThread { [self] in
+            let lines = Lines(0)
+            while let line = lines.next() {
+                guard let m = parse(line) else { continue }
+                gate.lock()
+                if m["type"] as? String == "key" { secret = m["key"] as? String ?? "" }
+                else if let parts = (m["message"] as? [String: Any])?["content"] as? [[String: Any]] { came.append(parts.compactMap { $0["text"] as? String }.joined(separator: "\n")) }
+                gate.signal(); gate.unlock()
+            }
+            gate.lock(); ended = true; gate.signal(); gate.unlock()
+        }
+    }
+    func now() -> String? { gate.lock(); defer { came = []; gate.unlock() }; return came.isEmpty ? nil : came.joined(separator: "\n") }
+    /// Nil once the agent has gone.
+    func wait() -> String? {
+        gate.lock(); while came.isEmpty && !ended { gate.wait() }; gate.unlock()
+        return now()
+    }
+}
+
+/// What the big models do without being told.
+let plainRules = """
+
+
+Tools, exactly: `app` is always the name of an app, such as "Finder", never empty; call apps if you don't know it. Look with state before you answer about something on the screen, and before act. Write paths as "Documents/name", "Desktop/name" or "Downloads/name", never with a user name. If a tool says no or finds nothing, correct the call and try once more before you give up.
+"""
+
 func onThisMac(_ url: URL) -> Bool { ["localhost", "127.0.0.1", "::1", "[::1]"].contains(url.host ?? "") }
 
 /// Reads and writes the lines the claude command would.
@@ -33,21 +66,7 @@ func local(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
     let model = environment["FLICK_LOCAL_MODEL"] ?? "", base = URL(string: environment["FLICK_LOCAL_URL"] ?? "")
     onExit(of: agent) { exit(0) }
 
-    // What the agent sends, kept in order. Words added on the way are read between two steps.
-    let gate = NSCondition()
-    var came: [String] = [], key = "", ended = false
-    Thread.detachNewThread {
-        let lines = Lines(0)
-        while let line = lines.next() {
-            guard let m = parse(line) else { continue }
-            gate.lock()
-            if m["type"] as? String == "key" { key = m["key"] as? String ?? "" }
-            else if let parts = (m["message"] as? [String: Any])?["content"] as? [[String: Any]] { came.append(parts.compactMap { $0["text"] as? String }.joined(separator: "\n")) }
-            gate.signal(); gate.unlock()
-        }
-        gate.lock(); ended = true; gate.signal(); gate.unlock()
-    }
-    func added() -> [String] { gate.lock(); defer { came = []; gate.unlock() }; return came }
+    let words = Words()
 
     // The relay Claude has too.
     let relay = Process(), to = Pipe(), from = Pipe()
@@ -75,15 +94,19 @@ func local(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
     settings.timeoutIntervalForRequest = 300  // a model that is not in memory yet is loaded first
     if let base, onThisMac(base) { settings.connectionProxyDictionary = [:] }
     let session = URLSession(configuration: settings, delegate: Stay(), delegateQueue: nil)
+    // Thinking before every step takes a model on this Mac most of a minute. Not every server knows how to be asked to leave it.
+    var plain = base.map(onThisMac) ?? false
     /// The model's next message, or in words why there is none.
     func next(_ chat: [[String: Any]]) -> (message: [String: Any]?, why: String) {
         guard let base, base.scheme == "https" || base.scheme == "http" && onThisMac(base) else { return (nil, "Choose a model server in Settings. Another computer needs an https address.") }
         guard !model.isEmpty else { return (nil, "Choose a model in Settings.") }
         var r = URLRequest(url: base.appendingPathComponent("chat/completions"))
         r.httpMethod = "POST"; r.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        gate.lock(); let key = key; gate.unlock()
+        let key = words.key
         if !key.isEmpty { r.setValue("Bearer " + key, forHTTPHeaderField: "Authorization") }
-        r.httpBody = json(["model": model, "messages": [["role": "system", "content": prompt]] + chat, "tools": tools, "stream": false])
+        var body: [String: Any] = ["model": model, "messages": [["role": "system", "content": prompt + plainRules]] + chat, "tools": tools, "stream": false]
+        if plain { body["reasoning_effort"] = "none" }
+        r.httpBody = json(body)
         let done = DispatchSemaphore(value: 0)
         var got: (Data?, URLResponse?, Error?)
         session.dataTask(with: r) { got = ($0, $1, $2); done.signal() }.resume()
@@ -92,10 +115,11 @@ func local(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
         guard let status = (got.1 as? HTTPURLResponse)?.statusCode else {
             return (nil, (got.2 as? URLError)?.code == .timedOut ? "The model took too long to answer." : "No model server answers \(place). \(onThisMac(base) ? "Open Ollama or LM Studio, then try again." : "Check the address in Settings.")")
         }
-        let body = got.0.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
-        if status == 200, let message = (body?["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any] { return (message, "") }
+        if status == 400, plain { plain = false; return next(chat) }
+        let reply = got.0.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
+        if status == 200, let message = (reply?["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any] { return (message, "") }
         if status == 401 || status == 403 { return (nil, "The model server did not accept the key. Check it in Settings.") }
-        let said = (body?["error"] as? [String: Any])?["message"] as? String ?? body?["error"] as? String ?? "error \(status)"
+        let said = (reply?["error"] as? [String: Any])?["message"] as? String ?? reply?["error"] as? String ?? "error \(status)"
         return (nil, "The model server said: " + said.prefix(200))
     }
 
@@ -108,15 +132,11 @@ func local(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
     }
     func result(_ text: String, _ failed: Bool = false) { put(["type": "result", "is_error": failed, "result": text] as [String: Any], to: out) }
 
-    while true {
-        gate.lock()
-        while came.isEmpty && !ended { gate.wait() }
-        let over = came.isEmpty
-        gate.unlock()
-        if over { exit(0) }
+    while let first = words.wait() {
+        chat.append(["role": "user", "content": first])
         var said = "", failed = false, steps = 0
         work: while true {
-            for text in added() { chat.append(["role": "user", "content": text]) }
+            if let more = words.now() { chat.append(["role": "user", "content": more]) }
             trim()
             let (message, why) = next(chat)
             guard var message else { said = why; failed = true; break }
@@ -129,8 +149,7 @@ func local(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
             if !calls.isEmpty { message["tool_calls"] = calls }
             chat.append(message)
             if calls.isEmpty {
-                gate.lock(); let more = !came.isEmpty; gate.unlock()
-                if more { continue }  // the user added something just then
+                if let more = words.now() { chat.append(["role": "user", "content": more]); continue }
                 said = text; break
             }
             func input(_ c: [String: Any]) -> [String: Any]? {
@@ -166,4 +185,5 @@ func local(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
         if failed { chat.append(["role": "assistant", "content": "(That did not work: \(said))"]) }
         result(said, failed)
     }
+    exit(0)
 }

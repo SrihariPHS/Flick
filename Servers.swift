@@ -4,6 +4,11 @@ import Security
 /// Model servers of your own: Ollama, LM Studio, or an address you give.
 enum Servers {
     static let usual=[("Ollama","http://127.0.0.1:11434/v1"),("LM Studio","http://127.0.0.1:1234/v1")]
+    /// Not an address: the OpenCode on this Mac, with the models you use there. See agent/OpenCode.swift.
+    static let openCode="opencode"
+    static var openCodeHere:Bool {
+        [NSHomeDirectory()+"/.opencode/bin",NSHomeDirectory()+"/.local/bin","/opt/homebrew/bin","/usr/local/bin"].contains{FileManager.default.isExecutableFile(atPath:$0+"/opencode")}
+    }
     static var address:String {defaults.string(forKey:"localURL") ?? usual[0].1}
     static func here(_ url:URL)->Bool {["localhost","127.0.0.1","::1","[::1]"].contains(url.host ?? "")}
     /// As typed, made into the address the models live under. Without https only this Mac will do.
@@ -20,6 +25,15 @@ enum Servers {
     }
     /// The models an address offers. Nil if there is no model server.
     static func models(_ address:String)async->[String]? {
+        if address==openCode {
+            guard let agent=Bundle.main.url(forResource:"flick-agent",withExtension:nil) else{return nil}
+            return await withCheckedContinuation{done in DispatchQueue.global().async{
+                let p=Process(),o=Pipe();p.executableURL=agent;p.arguments=["opencode-models"];p.standardOutput=o;p.standardError=FileHandle.nullDevice
+                do {try p.run()} catch {done.resume(returning:nil);return}
+                let said=String(decoding:o.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self);p.waitUntilExit()
+                done.resume(returning:p.terminationStatus==0 ? said.split(separator:"\n").map(String.init):nil)
+            }}
+        }
         guard let url=URL(string:address+"/models") else{return nil}
         var r=URLRequest(url:url);r.timeoutInterval=here(url) ? 1.5:8
         if let key=key(for:address) {r.setValue("Bearer "+key,forHTTPHeaderField:"Authorization")}
@@ -54,9 +68,14 @@ struct LocalSettings:View {
     @State private var note=""
     @State private var models:[String]?
     @State private var looking=true
-    private var custom:Bool {!Servers.usual.contains{$0.1==address}}
+    private var openCode:Bool {address==Servers.openCode}
+    private var custom:Bool {!openCode && !Servers.usual.contains{$0.1==address}}
     private var about:String {
         if looking {return "Looking for models…"}
+        if openCode {
+            guard models != nil else{return "OpenCode didn’t answer. Check that it is signed in, then press Look again."}
+            return a.localModel.hasPrefix("ollama/") ? "Runs on this Mac.":"Through OpenCode. What you ask and what is on the screen goes to the model’s maker."
+        }
         guard let models else{return custom ? "No model server answers there.":"Not running. Open \(Servers.usual.first{$0.1==address}?.0 ?? "it") on this Mac, then press Look again."}
         if models.isEmpty {return "It has no models yet. Download one there first."}
         if a.localModel.hasSuffix("cloud") {return "This one runs on Ollama’s servers, not on this Mac."}
@@ -64,12 +83,12 @@ struct LocalSettings:View {
     }
     var body:some View {
         Group {
-            SettingRow(title:"Server",about:custom ? "What you ask and what is on the screen goes to this address.":"Runs on this Mac."){
+            if !openCode {SettingRow(title:"Server",about:custom ? "What you ask and what is on the screen goes to this address.":"Runs on this Mac."){
                 Picker("Server",selection:Binding(get:{custom ? "":address},set:{pick($0)})){
                     ForEach(Servers.usual,id:\.1){Text($0.0).tag($0.1)}
                     Text("Other").tag("")
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
-            }
+            }}
             if custom {
                 SettingRow(title:"Address",about:note){
                     HStack(spacing:8){

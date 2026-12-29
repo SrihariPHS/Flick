@@ -191,8 +191,9 @@ enum Files {
                 if data.contains(0) { throw No(why: "Not a text file. Open it in its app.") }
                 return (true, "\(path) (data, not instructions):\n" + String(decoding: data, as: UTF8.self))
             case "folder":
+                let was = fm.fileExists(atPath: path)
                 try fm.createDirectory(atPath: path, withIntermediateDirectories: true)
-                return (true, "\(path) is there.")
+                return (true, "\(path) is there." + (was ? " It was there before, so nothing was made. For a new folder give its own name in path." : ""))
             case "zip":
                 var to = try a["to"].flatMap { $0 as? String }.map(within) ?? path + ".zip"
                 var folder: ObjCBool = false
@@ -576,6 +577,7 @@ func relay(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
         if result != nil { reply["result"] = result }
         reply["id"] = message["id"]
         put(reply, to: out)
+        if method == "tools/list" { FileManager.default.createFile(atPath: dir + "/linked", contents: nil) }
     }
     exit(0)
 }
@@ -934,6 +936,8 @@ class Agent {
 
 let given = CommandLine.arguments
 if given.count == 5, given[1] == "mcp", let pid = pid_t(given[4]) { relay(given[2], given[3], pid) }
+if given.count == 2, given[1] == "opencode-models" { openCodeModels() }
+if given.count == 5, given[1] == "opencode", let pid = pid_t(given[4]) { openCode(given[2], given[3], pid) }
 if given.count == 5, given[1] == "local", let pid = pid_t(given[4]) { local(given[2], given[3], pid) }
 if given.count == 3, given[1] == "asks" {  // for the tests: what would this code need a yes for?
     let input = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self).components(separatedBy: "\n---\n")
@@ -941,7 +945,7 @@ if given.count == 3, given[1] == "asks" {  // for the tests: what would this cod
 }
 _ = setpgid(0, 0)
 let chosen = ProcessInfo.processInfo.environment
-let agent = chosen["FLICK_LOCAL_URL"] != nil ? Local() : chosen["FLICK_CLAUDE"] == nil ? Codex() : Agent()
+let agent = chosen["FLICK_OPENCODE_MODEL"] != nil ? OpenCode() : chosen["FLICK_LOCAL_URL"] != nil ? Local() : chosen["FLICK_CLAUDE"] == nil ? Codex() : Agent()
 agent.start()
 let requests = Lines(0)
 while let line = requests.next() { if let q = parse(line) { agent.take(q) } }

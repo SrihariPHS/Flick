@@ -382,7 +382,8 @@ class Agent:ObservableObject {
         guard let agent=Bundle.main.path(forResource:"flick-agent",ofType:nil) else{answer="Flick is not complete. Install it again.";return}
         p.executableURL=URL(fileURLWithPath:agent)
         p.environment=["PATH":home+"/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin","HOME":home,"USER":NSUserName(),"LANG":"en_US.UTF-8","TMPDIR":NSTemporaryDirectory()]
-        if local {p.environment?["FLICK_LOCAL_URL"]=Servers.address;p.environment?["FLICK_LOCAL_MODEL"]=localModel}
+        if local && Servers.address==Servers.openCode {p.environment?["FLICK_OPENCODE_MODEL"]=localModel}
+        else if local {p.environment?["FLICK_LOCAL_URL"]=Servers.address;p.environment?["FLICK_LOCAL_MODEL"]=localModel}
         else if claude {p.environment?["FLICK_CLAUDE"]=claudeModel;p.environment?["FLICK_EFFORT"]=levels[Int(effort)]}
         if !local,!runningModel.isEmpty {p.environment?["FLICK_MODEL"]=runningModel}
         if !claude,defaults.bool(forKey:Habit.hands) {p.environment?["FLICK_HANDS"]="flick"}

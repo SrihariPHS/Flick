@@ -132,7 +132,11 @@ import AppKit
             let window=NSWindow(contentRect:NSRect(x:-4000,y:0,width:560,height:420),styleMask:.borderless,backing:.buffered,defer:false)
             window.contentView=host;host.frame=NSRect(x:0,y:0,width:560,height:420);pump(2.2)
             if let r=host.bitmapImageRepForCachingDisplay(in:host.bounds) {host.cacheDisplay(in:host.bounds,to:r);save([r],"0-own")}
-            own.local=false;own.localModel=""
+            defaults.set(Servers.openCode,forKey:"localURL");own.localModel="opencode/a-model"
+            let other=NSHostingView(rootView:ModelSettings(a:own).frame(width:560,height:420).background(Color(nsColor:.windowBackgroundColor)))
+            window.contentView=other;other.frame=host.frame;pump(1)
+            if let r=other.bitmapImageRepForCachingDisplay(in:other.bounds) {other.cacheDisplay(in:other.bounds,to:r);save([r],"0-opencode")}
+            defaults.removeObject(forKey:"localURL");own.local=false;own.localModel=""
         }
         print("Finishing")
         NSCursor.unhide();first.busy=true;first.question="how fast can a capybara run";pump(0.6);save([picture()],"a-working")
