@@ -136,5 +136,12 @@ fn main() {
         std::mem::forget(m);
     }
     util::log(&format!("Flick {} starting", env!("CARGO_PKG_VERSION")));
-    std::process::exit(app::run());
+    let code = app::run();
+    // Everything is saved and told by now. The ordinary way out also takes the composition engine apart while it is
+    // still in use, which crashes inside Windows and leaves an error report each time Flick quits or updates.
+    unsafe {
+        use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        let _ = TerminateProcess(GetCurrentProcess(), code as u32);
+    }
+    std::process::exit(code);
 }
