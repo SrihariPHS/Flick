@@ -103,7 +103,9 @@ func pressMenuItem(_ find: () throws -> AXUIElement?) throws -> Bool {
 /// The app's own menu item for a shortcut (cmd+s -> File > Save), found by walking its menu bar.
 func menuItemFor(_ combo: String, _ pid: pid_t) -> AXUIElement? {
     let (flags, key) = parseCombo(combo)
-    guard flags.contains(.maskCommand) || flags.contains(.maskControl), key.count == 1 else { return nil }
+    guard flags.contains(.maskCommand) || flags.contains(.maskControl) else { return nil }
+    // cmd+delete and the like mean something else while a text is edited. Elsewhere the key itself is ignored behind other windows.
+    if key.count > 1 { guard flags.contains(.maskCommand), !(focusedElement(pid).map { textRoles.contains(roleOf($0)) } ?? false) else { return nil } }
     return menuItems(for: combo, pid, first: true).first
 }
 

@@ -302,8 +302,8 @@ func relay(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
                 // The rest goes on in the app the steps had moved to by then.
                 app = steps.prefix(ran).compactMap { $0["app"] as? String }.last ?? app
                 steps = Array(steps.dropFirst(ran))
-                if ran > 0, let did = (text(result).first?["text"] as? String)?.split(separator: "\n").first { said.append(["type": "text", "text": "Before the user was asked: \(did)"]) }
-                if !yes(label, app) {
+                if ran > 0, let did = (text(result).first?["text"] as? String)?.split(separator: "\n").last(where: { $0.hasPrefix("did: ") }) { said.append(["type": "text", "text": String(did)]) }
+                if yes(label, app) { said.append(["type": "text", "text": "The user said yes to \"\(label)\". Then:"]) } else {
                     refused = true
                     said.append(["type": "text", "text": "The user said no to \"\(label)\". That step and the rest did not run. Do not try another way."])
                     break
