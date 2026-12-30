@@ -141,15 +141,20 @@ pub struct Check {
     reference: Option<Vec<f32>>,
 }
 impl Check {
-    pub fn accept(&self) -> bool {
+    /// Takes what was recorded since the last phrase: whether it is the person's voice, and the audio.
+    pub fn phrase(&self) -> (bool, Vec<f32>) {
+        let samples: Vec<_> = self.audio.lock().unwrap().drain(..).collect();
+        (self.accept(&samples), samples)
+    }
+    fn accept(&self, samples: &[f32]) -> bool {
         let Some(reference) = &self.reference else {
             return true;
         };
-        let samples: Vec<_> = self.audio.lock().unwrap().drain(..).collect();
         if reference.len() != 512 {
             return false;
         }
-        embed(&samples)
+        // The last six seconds, as before.
+        embed(&samples[samples.len().saturating_sub(96000)..])
             .is_some_and(|v| v.iter().zip(reference).map(|(a, b)| a * b).sum::<f32>() >= 0.19)
     }
 }
@@ -255,7 +260,8 @@ fn capture(stop: HANDLE, session: u64, audio: Buffer, started: std::sync::mpsc::
                     }
                     let mut buffer = audio.lock().unwrap();
                     buffer.extend(frame);
-                    while buffer.len() > 96000 {
+                    // Sharper dictation reads the whole phrase again.
+                    while buffer.len() > if crate::cohere::wanted() { 480_000 } else { 96000 } {
                         buffer.pop_front();
                     }
                     drop(buffer);

@@ -102,11 +102,8 @@ unsafe fn run(session: u64, stop: &Stop) -> Result<()> {
             if kind == SPEI_HYPOTHESIS {
                 emit(session, Event::Hearing(text))
             } else {
-                let reject = capture.as_ref().is_some_and(|(_, check)| !check.accept());
-                emit(
-                    session,
-                    Event::Heard(if reject { String::new() } else { text }),
-                );
+                let words = crate::voice::final_words(capture.as_ref().map(|(_, check)| check), false, text);
+                emit(session, Event::Heard(words));
             }
         }
     }

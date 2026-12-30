@@ -133,6 +133,7 @@ impl Voice {
     pub fn start(session: u64, resumed: bool, offline:bool) -> Voice {
         let (tx, rx) = channel::<Msg>();
         let level = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        crate::cohere::warm();
         if let Ok(first) = std::env::var("FLICK_TEST_TRANSCRIPT") {
             let script = if resumed { std::env::var("FLICK_TEST_TRANSCRIPT_RESUME").unwrap_or_default() } else { first };
             let lv = level.clone();
@@ -175,6 +176,20 @@ fn explain(e: &windows::core::Error) -> (String, Option<&'static str>) {
     }
 }
 
+/// What a finished phrase says. Nothing when it wasn't the person, or wasn't made out.
+pub(crate) fn final_words(check: Option<&crate::speaker::Check>, rejected: bool, heard: String) -> String {
+    let (theirs, audio) = check.map_or((true, Vec::new()), |c| c.phrase());
+    if rejected || !theirs {
+        return String::new();
+    }
+    if crate::cohere::wanted() {
+        if let Some(better) = crate::cohere::read(&audio) {
+            return better;
+        }
+    }
+    heard
+}
+
 fn prepare(check: Option<crate::speaker::Check>, session: u64, recognizer: &SpeechRecognizer, ended: Sender<Msg>) -> windows::core::Result<SpeechContinuousRecognitionSession> {
     let topic = SpeechRecognitionTopicConstraint::Create(SpeechRecognitionScenario::Dictation, &HSTRING::from("dictation"))?;
     recognizer.Constraints()?.Append(&topic)?;
@@ -203,7 +218,7 @@ fn prepare(check: Option<crate::speaker::Check>, session: u64, recognizer: &Spee
             if let Ok(r) = a.Result() {
                 let rejected = r.Confidence().map(|c| c == SpeechRecognitionConfidence::Rejected).unwrap_or(false);
                 let text = r.Text().map(|t| t.to_string()).unwrap_or_default();
-                emit(session, Event::Heard(if rejected || check.as_ref().is_some_and(|c| !c.accept()) { String::new() } else { text }));
+                emit(session, Event::Heard(final_words(check.as_ref(), rejected, text)));
             }
         }
         Ok(())

@@ -33,6 +33,7 @@ mod app;
 mod edges;
 #[cfg(windows)]
 mod extras;
+mod cohere;
 #[cfg(windows)]
 mod codex;
 #[cfg(windows)]
@@ -99,6 +100,9 @@ fn main() {
         return;
     }
     if has("--local-speech-check") { std::process::exit(if offline::probe(){0}else{2}); }
+    if has("--cohere-check") {
+        std::process::exit(cohere::check(&std::env::args().skip_while(|a| a != "--cohere-check").nth(1).unwrap_or_default()));
+    }
     if has("--voice-pack-check") {
         std::process::exit(if speaker::probe() { 0 } else { 1 });
     }

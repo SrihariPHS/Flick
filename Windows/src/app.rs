@@ -61,6 +61,7 @@ pub enum AppEvent {
     Agent(u64,Event),
     /// How fetching what Flick needs is going.
     Helper(crate::helper::Fetch),
+    Cohere(crate::helper::Fetch),
     Snap(u64),
     Enrolled(bool),
     AgentGone(u64,String),
@@ -1074,6 +1075,8 @@ impl App {
         self.quiet();
         self.sessions += 1;
         self.voice_session = self.sessions;
+        crate::cohere::ON.store(self.settings.sharp, std::sync::atomic::Ordering::Relaxed);
+        if self.settings.sharp { crate::cohere::fetch(); }
         self.voice = Some(crate::voice::Voice::start(self.voice_session, resumed,self.settings.offline));
         if resumed {
             log("recognition resumed");
@@ -1449,6 +1452,14 @@ impl App {
                 AppEvent::Snap(id) => { if id == self.voice_session && self.st.call && !self.st.muted { crate::extras::highlight(); } }
                 AppEvent::Enrolled(ok) => { self.training = false; self.st.hint = if ok { "Voice filter enabled." } else { "Could not learn your voice. Check the voice pack and microphone, then try again." }.into(); self.refresh(); }
                 AppEvent::Helper(f) => self.helper_event(f),
+                AppEvent::Cohere(f) => {
+                    use crate::helper::Fetch;
+                    self.st.hint = match f {
+                        Fetch::Getting(_, words) | Fetch::Failed(words) => words,
+                        Fetch::Done => { crate::cohere::warm(); "Sharper dictation is ready.".into() }
+                    };
+                    self.draw_prefs();
+                }
                 AppEvent::AgentGone(id,m) => {
                     let gone=|a:&mut App|a.lost(m);
                     if id==self.generation {gone(self)}
@@ -2865,6 +2876,12 @@ impl App {
                 self.settings.start_with_windows = !self.settings.start_with_windows;
                 crate::install::set_autostart(self.settings.start_with_windows);
                 self.settings.save();
+            }
+            407 if crate::cohere::supported() => {
+                self.settings.sharp = !self.settings.sharp;
+                self.settings.save();
+                crate::cohere::ON.store(self.settings.sharp, std::sync::atomic::Ordering::Relaxed);
+                if self.settings.sharp { crate::cohere::fetch(); }
             }
             907 if !self.training && !self.st.call => {
                 self.training = true;

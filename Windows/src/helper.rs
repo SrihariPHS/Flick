@@ -61,7 +61,7 @@ fn get() -> Result<(), (&'static str, String)> {
         if attempt > 0 { std::thread::sleep(Duration::from_millis(500 << attempt)); }
         let first = std::fs::metadata(&packed).map_or(0, |m| m.len());
         let r = if first == FILE.2 { Ok(()) } else {
-            download(&packed, first, |done| {
+            download("github.com", &format!("/openai/codex/releases/download/rust-v{VERSION}/{}", FILE.0), FILE.2, &packed, first, |done| {
                 if told.elapsed() > Duration::from_millis(120) {
                     told = Instant::now();
                     post(AppEvent::Helper(Fetch::Getting(done as f32 / FILE.2 as f32 * 0.97, crate::unpack::left(done.saturating_sub(first), FILE.2 - first, start.elapsed().as_secs_f64()))));
@@ -109,12 +109,13 @@ fn open(h: *mut core::ffi::c_void, what: &str) -> Result<Handle, String> {
 }
 
 /// Carries on from `from` when part of it came before.
-fn download(to: &std::path::Path, from: u64, mut progress: impl FnMut(u64)) -> Result<(), String> {
+pub fn download(host: &str, resource: &str, total: u64, to: &std::path::Path, from: u64, mut progress: impl FnMut(u64)) -> Result<(), String> {
     unsafe {
         let session = open(WinHttpOpen(w!("Flick"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0), "open")?;
         let _ = WinHttpSetTimeouts(session.0, 15_000, 20_000, 30_000, 30_000);
-        let site = open(WinHttpConnect(session.0, w!("github.com"), INTERNET_DEFAULT_HTTPS_PORT, 0), "connect")?;
-        let path = wide(&format!("/openai/codex/releases/download/rust-v{VERSION}/{}", FILE.0));
+        let host = wide(host);
+        let site = open(WinHttpConnect(session.0, pcw(&host), INTERNET_DEFAULT_HTTPS_PORT, 0), "connect")?;
+        let path = wide(resource);
         let request = open(WinHttpOpenRequest(site.0, w!("GET"), pcw(&path), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), WINHTTP_FLAG_SECURE), "request")?;
         let range: Vec<u16> = format!("Range: bytes={from}-").encode_utf16().collect();
         WinHttpSendRequest(request.0, (from > 0).then_some(&range[..]), None, 0, 0, 0).map_err(|e| format!("send: {e}"))?;
@@ -137,6 +138,6 @@ fn download(to: &std::path::Path, from: u64, mut progress: impl FnMut(u64)) -> R
             done += n as u64;
             progress(done);
         }
-        if done == FILE.2 { Ok(()) } else { Err(format!("ended at {done} of {}", FILE.2)) }
+        if done == total { Ok(()) } else { Err(format!("ended at {done} of {total}")) }
     }
 }

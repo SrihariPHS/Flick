@@ -240,6 +240,22 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 !st.call,
             ),
             (
+                Act::Option(407),
+                "Sharper dictation",
+                if !crate::cohere::supported() {
+                    "Needs a newer x64 processor"
+                } else if crate::cohere::fetching() {
+                    "Downloading"
+                } else if crate::cohere::downloaded() {
+                    "Read each phrase again on this PC"
+                } else {
+                    "Read again on this PC, 500 MB once"
+                },
+                Some(prefs.sharp),
+                "",
+                crate::cohere::supported(),
+            ),
+            (
                 Act::Room,
                 "Room",
                 "Adjust how closely Flick listens",
@@ -436,7 +452,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 Align::Right,
             );
         }
-        if i < if page == 2 { 5 } else { 4 } {
+        if i < if page == 2 { 6 } else { 4 } {
             p.line(
                 ox + 31. * s,
                 oy + (y + pitch) * s,
@@ -448,6 +464,8 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         }
     }
     let foot = if st.hint.is_empty() { l.shortcut } else { &st.hint };
-    label(foot, 15., 437., 470., 25., 12., med, if st.hint.is_empty() { muted } else { th.signal }, center);
-    (500. * s, 474. * s)
+    // Voice has one row more than the other pages.
+    let extra = if page == 2 { 52. } else { 0. };
+    label(foot, 15., 437. + extra, 470., 25., 12., med, if st.hint.is_empty() { muted } else { th.signal }, center);
+    (500. * s, (474. + extra) * s)
 }

@@ -32,6 +32,8 @@ pub struct Settings {
     #[serde(default)]
     pub desktop_icon: bool,
     pub offline: bool,
+    /// Cohere reads each phrase again on this PC once it ends.
+    pub sharp: bool,
     pub room: String,
     pub only_named: bool,
     pub video_mode: bool,
@@ -64,6 +66,7 @@ impl Default for Settings {
             taskbar_asked: false,
             desktop_icon: false,
             offline: false,
+            sharp: false,
             room: "normal".into(),
             only_named: false,
             video_mode: false,

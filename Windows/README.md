@@ -53,6 +53,9 @@ Calls use Windows' online speech when you have it turned on, which sends call au
 then Flick listens with the speech that is on the PC instead. It never switches from local to online by itself. Requests
 still go to your assistant. Switch later in **Settings → Voice → Local dictation** between calls.
 
+**Settings → Voice → Sharper dictation** reads each phrase again on this PC with Cohere Transcribe 2 Nano once you
+stop speaking. You still see words as you talk. It downloads 500 MB once, and needs an x64 processor with AVX2.
+
 ## Voice filter
 
 Optional on x64. Run this in PowerShell, then open **Settings → Voice → Learn voice**
