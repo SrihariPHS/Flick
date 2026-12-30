@@ -88,6 +88,30 @@ fn command(text: &str) -> String {
     c.trim_end_matches(" please").trim_end_matches(" now").to_string()
 }
 
+/// Removes only voice-control filler while retaining the person's spelling and
+/// capitalization in the actual request. File names and search terms can be
+/// case-sensitive even though command matching is deliberately lowercase.
+fn request_text(text: &str) -> String {
+    let raw: Vec<&str> = text.split_whitespace().collect();
+    let normalized_text = normalized(text);
+    let words: Vec<&str> = normalized_text.split_whitespace().collect();
+    let skip = [
+        ["hey", "flick"].as_slice(),
+        ["okay", "flick"].as_slice(),
+        ["ok", "flick"].as_slice(),
+        ["flick"].as_slice(),
+        ["please"].as_slice(),
+    ]
+    .iter()
+    .find_map(|lead| words.starts_with(lead).then_some(lead.len()))
+    .unwrap_or(0);
+    let mut kept: Vec<&str> = raw.into_iter().skip(skip).collect();
+    if kept.last().is_some_and(|w| matches!(normalized(w).as_str(), "please" | "now")) {
+        kept.pop();
+    }
+    kept.join(" ")
+}
+
 pub fn addressed(text: &str) -> bool {
     let n = normalized(text);
     ["flick", "hey flick", "ok flick", "okay flick"].iter().any(|w| n == *w || n.starts_with(&format!("{w} ")))
@@ -140,9 +164,14 @@ pub fn decide(g: &Gate, p: &Phrase) -> Heard {
         return Heard::Ignore;
     }
     if broken_off(c) {
-        return Heard::Unfinished(p.text.trim().to_string());
+        // Pass the normalized command onward. This removes the wake word and
+        // polite filler before the next phrase is joined.
+        return Heard::Unfinished(request_text(p.text));
     }
-    Heard::Request(p.text.trim().to_string())
+    // The model only needs the request itself. Keeping “Flick” and trailing
+    // “please/now” wastes context and can make a voice request look like a
+    // question about the assistant rather than an action to take.
+    Heard::Request(request_text(p.text))
 }
 
 #[cfg(test)]
@@ -245,7 +274,15 @@ mod tests {
     fn only_named_mode_needs_the_name() {
         let g = Gate { only_named: true, ..live() };
         assert_eq!(decide(&g, &said(7, "codex compaction will be good as is")), Heard::Ignore);
-        assert_eq!(decide(&g, &said(7, "Flick, open notepad")), Heard::Request("Flick, open notepad".into()));
+        assert_eq!(decide(&g, &said(7, "Flick, open notepad")), Heard::Request("open notepad".into()));
         assert_eq!(decide(&g, &said(7, "flick mute")), Heard::Mute);
+    }
+
+    #[test]
+    fn wake_words_and_filler_do_not_reach_the_model() {
+        let g = live();
+        assert_eq!(decide(&g, &said(7, "Hey Flick, open Notes please")), Heard::Request("open Notes".into()));
+        assert_eq!(decide(&g, &said(7, "Flick, open the")), Heard::Unfinished("open the".into()));
+        assert_eq!(decide(&g, &said(7, "Please find README.md now")), Heard::Request("find README.md".into()));
     }
 }
