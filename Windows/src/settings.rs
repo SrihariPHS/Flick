@@ -26,13 +26,11 @@ pub struct Settings {
     pub memories: Vec<String>,
     pub routines: Vec<crate::shortcuts::Routine>,
     pub welcomed: bool,
+    /// Windows was asked to pin Flick to the taskbar. Only ever once, whatever the answer.
+    pub taskbar_asked: bool,
     /// The shortcut on the desktop has been made once.
     #[serde(default)]
     pub desktop_icon: bool,
-    /// The taskbar pin was requested once during install. Do not restore it after the
-    /// person removes it.
-    #[serde(default)]
-    pub taskbar_pinned: bool,
     pub offline: bool,
     pub room: String,
     pub only_named: bool,
@@ -63,8 +61,8 @@ impl Default for Settings {
             memories: vec![],
             routines: vec![],
             welcomed: false,
+            taskbar_asked: false,
             desktop_icon: false,
-            taskbar_pinned: false,
             offline: false,
             room: "normal".into(),
             only_named: false,
@@ -164,7 +162,7 @@ mod tests {
     #[test]
     fn a_new_pc_is_fast_and_does_not_ask_about_apps() {
         let s: Settings = serde_json::from_str("{}").unwrap();
-        assert!(s.auto_access && !s.taskbar_pinned && !s.quick(&[]) && s.quick(&["gpt-6.3-astra", "gpt-6.1-terra"]));
+        assert!(s.auto_access && !s.quick(&[]) && s.quick(&["gpt-6.3-astra", "gpt-6.1-terra"]));
         let s: Settings = serde_json::from_str(r#"{"fast":false,"auto_access":false}"#).unwrap();
         assert!(!s.auto_access && !s.quick(&["gpt-6.1-terra"]), "a choice stays");
         let s: Settings = serde_json::from_str(r#"{"model":"gpt-6.3-astra"}"#).unwrap();

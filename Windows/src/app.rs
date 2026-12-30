@@ -743,6 +743,22 @@ impl App {
         self.settings.save();
         self.hide_prefs();
         self.begin_typing();
+        self.pin_once();
+    }
+
+    /// Only the installed Flick asks, so a trial run from Downloads or a test never does.
+    fn pin_once(&mut self) {
+        if self.settings.taskbar_asked || self.visiting || !crate::install::is_installed_copy() {
+            return;
+        }
+        match crate::install::ask_to_pin() {
+            Ok(true) => {
+                self.settings.taskbar_asked = true;
+                self.settings.save();
+            }
+            Ok(false) => log("Windows isn’t taking taskbar pins"),
+            Err(e) => log(&format!("taskbar pin: {e}")),
+        }
     }
 
     fn dismiss_note(&mut self) {

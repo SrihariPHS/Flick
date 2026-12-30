@@ -116,6 +116,10 @@ fn main() {
     if !portable && !install::is_installed_copy() {
         std::process::exit(install::install(has("--quiet")));
     }
+    // The same name as the Start menu shortcut, so a taskbar pin and Flick are one app to Windows.
+    unsafe {
+        let _ = windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(&windows::core::HSTRING::from(install::AUMID));
+    }
     // What Flick opens starts where Flick is. In its own folder, that would keep the folder from being removed.
     if let Some(home) = std::env::var_os("USERPROFILE") {
         let _ = std::env::set_current_dir(home);

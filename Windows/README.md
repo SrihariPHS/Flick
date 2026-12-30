@@ -12,9 +12,9 @@ Acrylic-style backdrop blur. One self-installing exe of a few MB, with no runtim
 3. Flick opens and gets itself ready. Press **Sign in with ChatGPT**, then finish in your browser.
 4. Pick an example and watch Flick do it.
 
-Flick automatically tries to pin itself to the taskbar and also appears on your desktop, in the Start menu and in the
-notification area. It starts when you sign in to Windows, and you can turn that off in Settings. To update, open a newer
-download. Your settings are kept, and so is your installed copy if anything goes wrong.
+You'll find Flick on your desktop, in the Start menu and in the notification area. It starts when you sign in to Windows,
+and you can turn that off in Settings. When setup is done, Windows asks whether to pin Flick to your taskbar. To update, open a newer download. Your settings are kept, and so is your
+installed copy if anything goes wrong.
 
 From PowerShell:
 

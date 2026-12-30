@@ -38,7 +38,7 @@ try {
     } finally { $env:FLICK_NO_LAUNCH = $previous }
     if ($process.ExitCode -ne 0) { throw "Flick setup failed ($($process.ExitCode))." }
     if ((Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash -ne $expected) { throw 'The installed copy could not be verified.' }
-    Write-Host 'Done. Flick is on your desktop and should be on the taskbar, and opening now.'
+    Write-Host 'Done. Flick is on your desktop and opening now.'
 } finally {
     Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue
 }
