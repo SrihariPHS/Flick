@@ -328,11 +328,25 @@ Check (Test-Path $installed) 'installs to %LOCALAPPDATA%\Programs\Flick'
 Check (Test-Path $menuLink) 'adds a Start menu entry'
 $un = Get-ItemProperty $uninstallKey -ErrorAction SilentlyContinue
 Check ($null -ne $un -and $un.UninstallString -match '--uninstall') 'adds an Installed apps entry with an uninstaller'
-Check ((RunValue) -match [regex]::Escape($installed)) 'starts at sign-in from the installed copy'
+Check ((RunValue) -match [regex]::Escape($installed) -and (RunValue) -match '--startup') 'starts quietly at sign-in from the installed copy'
 $version = (& $installed --version | Out-String).Trim()
 Check ($version -match '^Flick \d+\.\d+\.\d+$') "the installed copy runs ($version)"
 $desktopLink = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Flick.lnk'
 Check (Test-Path $desktopLink) 'adds Flick to the desktop'
+
+# An automatic sign-in launch must preserve a deliberately hidden pill, while a
+# click on the installed executable must still make Flick visible. This covers
+# the cold-launch case where the last session ended after the user pressed Esc.
+Set-Setting 'welcomed' $true
+Set-Setting 'pill_open' $false
+$launchTest = @{ FLICK_FAKE_AGENT = '1'; FLICK_TEST_HITS = '1' }
+$flick = Start-Flick $launchTest @('--startup')
+Start-Sleep -Seconds 1
+Check (-not (Pill).visible) 'sign-in startup leaves a hidden pill hidden'
+Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+$flick = Start-Flick $launchTest
+Check ((Pill).visible -and (Pill).typing) 'a deliberate launch opens a hidden pill'
+Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 $raw = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($installed))
 Check (-not ($raw -match 'VCRUNTIME140|MSVCP140|api-ms-win-crt')) 'runs on a PC without the Visual C++ runtime'
 $sizeMB = [math]::Round((Get-Item $installed).Length / 1MB, 2)

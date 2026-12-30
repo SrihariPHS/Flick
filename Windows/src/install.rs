@@ -202,7 +202,9 @@ fn delete_value(key: &str, name: &str) {
 pub fn set_autostart(on: bool) {
     if on {
         let exe = if installed_exe().is_file() { installed_exe() } else { util::exe_path() };
-        set_string(HKEY_CURRENT_USER, RUN_KEY, "Flick", &format!("\"{}\"", exe.display()));
+        // Keep sign-in launches quiet. A launch from the Start menu or taskbar is
+        // an explicit request and is handled differently by `main`.
+        set_string(HKEY_CURRENT_USER, RUN_KEY, "Flick", &format!("\"{}\" --startup", exe.display()));
     } else {
         delete_value(RUN_KEY, "Flick");
     }

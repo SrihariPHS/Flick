@@ -191,7 +191,7 @@ fn hinstance() -> HINSTANCE {
     unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap_or_default().into() }
 }
 
-pub fn run() -> i32 {
+pub fn run(startup: bool) -> i32 {
     let (tx, rx) = channel();
     let _ = OUTBOX.set(Mutex::new(Some(tx)));
     unsafe {
@@ -301,7 +301,7 @@ pub fn run() -> i32 {
             tray: NOTIFYICONDATAW::default(),
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
-        with(|a| a.start());
+        with(|a| a.start(startup));
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
@@ -407,7 +407,7 @@ fn key_down(vk: VIRTUAL_KEY) -> bool {
 }
 
 impl App {
-    fn start(&mut self) {
+    fn start(&mut self, startup: bool) {
         unsafe {
             self.hotkeys.0 = RegisterHotKey(Some(self.host), HK_TYPE, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_RIGHT.0 as u32).is_ok()
 ;
@@ -427,9 +427,13 @@ impl App {
         if !self.settings.welcomed || self.agent.is_none() {
             self.st.setup = true;
             self.show_prefs();
-        } else if self.settings.pill_open {
-            // Where you left it, without taking the keyboard from what you're doing.
-            self.present_pill();
+        } else if startup {
+            // Sign-in startup keeps the user's last hidden state and never steals
+            // the keyboard. A deliberate launch is handled below.
+        } else {
+            // A click on Start or the taskbar is an explicit request. Open the
+            // pill even when the user hid it before quitting.
+            self.open();
         }
     }
 

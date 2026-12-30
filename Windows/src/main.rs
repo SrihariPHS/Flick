@@ -116,6 +116,7 @@ fn main() {
     if has("--uninstall") {
         std::process::exit(install::uninstall(has("--quiet")));
     }
+    let startup = has("--startup");
     let portable = has("--portable") || std::env::var("FLICK_PORTABLE").is_ok();
     if !portable && !install::is_installed_copy() {
         std::process::exit(install::install(has("--quiet")));
@@ -138,17 +139,19 @@ fn main() {
         if m.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS {
             if let Ok(h) = FindWindowW(w!("Flick.Host"), None) {
                 // This copy was just clicked, so it may come to the front. The running one may only if told.
-                let mut pid = 0;
-                GetWindowThreadProcessId(h, Some(&mut pid));
-                let _ = AllowSetForegroundWindow(pid);
-                let _ = PostMessageW(Some(h), app::WM_SHOW_FLICK, WPARAM(0), LPARAM(0));
+                if !startup {
+                    let mut pid = 0;
+                    GetWindowThreadProcessId(h, Some(&mut pid));
+                    let _ = AllowSetForegroundWindow(pid);
+                    let _ = PostMessageW(Some(h), app::WM_SHOW_FLICK, WPARAM(0), LPARAM(0));
+                }
             }
             return;
         }
         std::mem::forget(m);
     }
     util::log(&format!("Flick {} starting", env!("CARGO_PKG_VERSION")));
-    let code = app::run();
+    let code = app::run(startup);
     // Everything is saved and told by now. The ordinary way out also takes the composition engine apart while it is
     // still in use, which crashes inside Windows and leaves an error report each time Flick quits or updates.
     unsafe {
