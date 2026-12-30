@@ -183,8 +183,10 @@ fn prepare(check: Option<crate::speaker::Check>, session: u64, recognizer: &Spee
         return Err(windows::core::Error::from(windows::core::HRESULT(PRIVACY)));
     }
     let t = recognizer.Timeouts()?;
-    // About the Mac's pause before a phrase is sent.
-    t.SetEndSilenceTimeout(TimeSpan { Duration: 7_000_000 })?;
+    // Match the Mac's pause before a phrase is sent. Windows' TimeSpan uses 100 ns ticks.
+    // Keeping this below a second makes short commands feel responsive while the
+    // continuous hypothesis still provides words as the person speaks.
+    t.SetEndSilenceTimeout(TimeSpan { Duration: 4_000_000 })?;
     t.SetInitialSilenceTimeout(TimeSpan { Duration: 3_000_000_000 })?;
     let rs = recognizer.ContinuousRecognitionSession()?;
     rs.SetAutoStopSilenceTimeout(TimeSpan { Duration: 36_000_000_000 })?;
