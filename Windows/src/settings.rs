@@ -52,7 +52,7 @@ impl Default for Settings {
             model: String::new(),
             fast: None,
             approved: vec![],
-            auto_access: false,
+            auto_access: true,
             nook_allowed: true,
             nook_peer: String::new(),
             start_with_windows: true,
@@ -101,6 +101,11 @@ impl Settings {
                 let _ = std::fs::rename(&tmp, &path);
             }
         }
+    }
+    /// Fast, unless someone chose otherwise, where the model Flick uses by itself is offered.
+    pub fn quick(&self, offered: &[&str]) -> bool {
+        let own = crate::prompts::MODELS[0];
+        self.fast.unwrap_or_else(|| (self.model.is_empty() || self.model == own) && offered.contains(&own))
     }
     pub fn remembers(&self, scope: &str) -> bool {
         self.approved.iter().any(|s| s == scope)
@@ -151,6 +156,15 @@ pub fn offered() -> Vec<Model> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_new_pc_is_fast_and_does_not_ask_about_apps() {
+        let s: Settings = serde_json::from_str("{}").unwrap();
+        assert!(s.auto_access && !s.quick(&[]) && s.quick(&["gpt-6.3-astra", "gpt-6.1-terra"]));
+        let s: Settings = serde_json::from_str(r#"{"fast":false,"auto_access":false}"#).unwrap();
+        assert!(!s.auto_access && !s.quick(&["gpt-6.1-terra"]), "a choice stays");
+        let s: Settings = serde_json::from_str(r#"{"model":"gpt-6.3-astra"}"#).unwrap();
+        assert!(!s.quick(&["gpt-6.3-astra", "gpt-6.1-terra"]));
+    }
     #[test]
     fn short_names_match_the_mac() {
         assert_eq!(short_name("gpt-6.1-terra"), "6.1 Terra");

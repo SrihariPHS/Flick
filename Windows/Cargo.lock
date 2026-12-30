@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "flick"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "embed-resource",
  "pdf-extract",

@@ -35,6 +35,8 @@ pub enum Event {
     SignIn(String),
     SignInFailed(String),
     Unavailable(String),
+    /// The model Codex will use while none is chosen.
+    Usual(String),
     Status(String),
     Steerable(bool),
     Operation { label: String, ok: bool, mutating: bool },
@@ -875,6 +877,7 @@ impl<W: Write> Session<W> {
             Some("models") => {
                 // Codex's own default is a larger model that takes about half as long again over each step.
                 self.usual = v["result"]["data"].as_array().and_then(|m| prompts::MODELS.iter().find(|id| m.iter().any(|m| m["id"] == **id))).map(|id| id.to_string());
+                if let Some(id) = &self.usual { (self.emit)(Event::Usual(id.clone())); }
                 self.warm(false);
                 self.warm(true);
             }
