@@ -2,10 +2,39 @@ import AppKit
 import AVFoundation
 
 enum VideoAudioPolicy {
+    /// The system's voice processing takes the Mac's own sound out of the microphone, but it also turns that sound down
+    /// for as long as it listens. So only for those who asked for it. Otherwise the name keeps a video out: see `Playing`.
     /// Video mode never permits a raw-input fallback. Playback could otherwise
     /// be transcribed after a route change or a stalled audio engine.
     static func needsVoiceProcessing(videoMode:Bool,fallbackInput:Bool,conversation:Bool,training:Bool)->Bool {
-        videoMode || (!fallbackInput && (conversation || training))
+        videoMode || (!fallbackInput && training)
+    }
+}
+
+/// Is another app making sound that this Mac's microphone can hear?
+enum Playing {
+    static var aloud:()->Bool={others() && !headphones()}
+    private static func read<T>(_ id:AudioObjectID,_ what:AudioObjectPropertySelector,_ scope:AudioObjectPropertyScope=kAudioObjectPropertyScopeGlobal,_ value:T)->T? {
+        var at=AudioObjectPropertyAddress(mSelector:what,mScope:scope,mElement:kAudioObjectPropertyElementMain),v=value,size=UInt32(MemoryLayout<T>.size)
+        return AudioObjectGetPropertyData(id,&at,0,nil,&size,&v)==noErr ? v:nil
+    }
+    private static func list(_ id:AudioObjectID,_ what:AudioObjectPropertySelector,_ scope:AudioObjectPropertyScope=kAudioObjectPropertyScopeGlobal)->[AudioObjectID] {
+        var at=AudioObjectPropertyAddress(mSelector:what,mScope:scope,mElement:kAudioObjectPropertyElementMain),size:UInt32=0
+        guard AudioObjectGetPropertyDataSize(id,&at,0,nil,&size)==noErr,size>0 else{return []}
+        var all=[AudioObjectID](repeating:0,count:Int(size)/MemoryLayout<AudioObjectID>.size)
+        return AudioObjectGetPropertyData(id,&at,0,nil,&size,&all)==noErr ? all:[]
+    }
+    static func others()->Bool {
+        list(AudioObjectID(kAudioObjectSystemObject),kAudioHardwarePropertyProcessObjectList).contains {
+            read($0,kAudioProcessPropertyIsRunningOutput,kAudioObjectPropertyScopeGlobal,UInt32(0))==1 && read($0,kAudioProcessPropertyPID,kAudioObjectPropertyScopeGlobal,pid_t(0)) != getpid()
+        }
+    }
+    /// Headphones keep it to your ears.
+    static func headphones()->Bool {
+        guard let device=read(AudioObjectID(kAudioObjectSystemObject),kAudioHardwarePropertyDefaultOutputDevice,kAudioObjectPropertyScopeGlobal,AudioObjectID(0)) else{return false}
+        let jack:UInt32=0x6864706e  // hdpn, the built-in jack
+        if read(device,kAudioDevicePropertyDataSource,kAudioObjectPropertyScopeOutput,UInt32(0))==jack {return true}
+        return list(device,kAudioDevicePropertyStreams,kAudioObjectPropertyScopeOutput).contains{read($0,kAudioStreamPropertyTerminalType,kAudioObjectPropertyScopeGlobal,UInt32(0))==kAudioStreamTerminalTypeHeadphones}
     }
 }
 

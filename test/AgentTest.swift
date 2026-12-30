@@ -37,6 +37,16 @@ import SwiftUI
   precondition(Servers.clean("http://192.168.1.5:11434")==nil && Servers.clean("http://127.0.0.1.evil.com/v1")==nil && Servers.clean("https://me:pw@x.com")==nil && Servers.clean("")==nil)
   precondition(Servers.read(Data(#"{"data":[{"id":"qwen3"},{"id":"nomic-embed-text"}]}"#.utf8))==["qwen3"] && Servers.read(Data("<html>".utf8))==nil)
   precondition(VideoAudioPolicy.needsVoiceProcessing(videoMode:true,fallbackInput:true,conversation:true,training:false))
+  // Listening leaves the volume of everything else alone.
+  precondition(!VideoAudioPolicy.needsVoiceProcessing(videoMode:false,fallbackInput:false,conversation:true,training:false))
+  do {
+    let x=Agent();defaults.set(false,forKey:"onlyNamed");defaults.set(false,forKey:"videoMode")
+    Playing.aloud={true}
+    precondition(x.addressed("like and subscribe")==nil && x.addressed("Flick, scroll down")=="scroll down" && x.spokenApproval("yes",named:false)==nil)
+    x.addressedUntil = .distantPast;precondition(x.addressed("stop") != nil)
+    Playing.aloud={false}
+    precondition(x.addressed("scroll down")=="scroll down")
+  }
   precondition(!VideoAudioPolicy.needsVoiceProcessing(videoMode:false,fallbackInput:true,conversation:true,training:false))
   for phrase in ["don’t increase the volume","set volume to 150%","set volume to -1","raise YouTube volume","increase the volume and open Notes"] {precondition(OutputVolume.parse(phrase)==nil,phrase)}
   do {

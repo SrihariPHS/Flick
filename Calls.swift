@@ -44,7 +44,9 @@ extension Agent {
         }
     }
     /// True while speech should count as meant for Flick.
-    var attentive:Bool {!muted && (!onlyNamed || Date()<addressedUntil)}
+    /// While something plays aloud, its words must not become requests.
+    var needsName:Bool {onlyNamed || (!videoMode && Playing.aloud())}
+    var attentive:Bool {!muted && (!needsName || Date()<addressedUntil)}
 
     static func named(_ text:String)->String? {
         guard let r=text.range(of:#"(?i)^\s*(?:(?:hey|hi|ok|okay|yo|um+|uh+|so|and)\b[\s,.!]*)*(?:flick|flicks|flik|flic)\b[\s,.!?:]*"#,options:.regularExpression) else{return nil}
@@ -54,11 +56,12 @@ extension Agent {
     func addressed(_ text:String)->String? {
         var rest=Agent.named(text)
         // A video can run straight into the request: "…subscribe. Flick, scroll down".
-        if rest==nil,onlyNamed || videoMode || room == .noisy,let cut=text.range(of:#"(?i)[.!?]\s+(?=(?:(?:hey|ok|okay)[\s,]+)?fli(?:ck|k|c)\b)"#,options:[.regularExpression,.backwards]) {rest=Agent.named(String(text[cut.upperBound...]))}
+        let needsName=needsName
+        if rest==nil,needsName || videoMode || room == .noisy,let cut=text.range(of:#"(?i)[.!?]\s+(?=(?:(?:hey|ok|okay)[\s,]+)?fli(?:ck|k|c)\b)"#,options:[.regularExpression,.backwards]) {rest=Agent.named(String(text[cut.upperBound...]))}
         let words=rest ?? text
         // Stopping never needs the name.
         if [.stop,.mute,.hangup].contains(Intent.read(normalized(words))) {return words}
-        guard onlyNamed else{return (rest ?? "").isEmpty ? text:rest}
+        guard needsName else{return (rest ?? "").isEmpty ? text:rest}
         // Only the name opens the window. Talk inside it never extends it, or a TV could hold it open.
         if rest != nil {addressedUntil=Date()+12;return words}
         return attentive ? words:nil
@@ -74,7 +77,7 @@ extension Agent {
         guard let yes=Agent.spokenAnswer(cmd) else{return nil}
         guard yes else{return false}
         if named {return true}
-        if onlyNamed {return nil}
+        if needsName {return nil}
         return cmd.contains("allow") || (room != .noisy && !videoMode) ? true:nil
     }
     /// Call settings by voice, so the keyboard can stay out of reach.

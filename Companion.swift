@@ -392,7 +392,7 @@ extension Agent {
             var approved=sendNow
             // Only a fresh, direct voice instruction can reuse an approved send.
             // No inferred sends, dictation, queued transcripts or generated text.
-            if !approved,cmd.contains("send"),!onlyNamed || named != nil,
+            if !approved,cmd.contains("send"),!needsName || named != nil,
                let front=visibleFront,let app=front.localizedName {
                 approved=allowsDirectSend(cmd,app:app,bundle:front.bundleIdentifier)
             }
