@@ -424,9 +424,16 @@ impl App {
             self.nook.start(self.settings.nook_peer.clone());
         }
         self.first_run.claude = crate::claude::find().is_some();
-        if !self.settings.welcomed || self.agent.is_none() {
+        if !self.settings.welcomed {
             self.st.setup = true;
             self.show_prefs();
+        } else if self.agent.is_none() {
+            // A provider outage during sign-in must stay quiet. A deliberate
+            // Start/taskbar launch calls open(), which will show setup then.
+            self.st.setup = true;
+            if !startup {
+                self.show_prefs();
+            }
         } else if startup {
             // Sign-in startup keeps the user's last hidden state and never steals
             // the keyboard. A deliberate launch is handled below.
