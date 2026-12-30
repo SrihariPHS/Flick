@@ -214,7 +214,7 @@ struct ModelSettings:View {
 
 struct ControlSettings:View {
     @ObservedObject var a:Agent
-    @AppStorage("allowComputerUseApps") private var allowApps=false
+    @AppStorage("allowComputerUseApps") private var allowApps=true
     @AppStorage(Habit.behind) private var behind=true
     @AppStorage(Habit.tidy) private var tidy=true
     @AppStorage(Habit.notes) private var notes=true

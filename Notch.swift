@@ -179,7 +179,7 @@ final class NotchLink {
     func push(){
         guard attached else{return}
         let a=controller.a
-        if a.conversation {pushLevel(a.level)}
+        if a.conversation {pushLevel(a.meter.level)}
         var state:[String:Any]=["phase":a.phase,"mark":a.mark,"busy":a.busy,"quick":a.quickRunning,"call":a.conversation,"paused":a.paused,"failed":a.failed,"muted":a.muted,
             "hearing":a.hearing,"listening":a.listening,"preparing":a.preparing,"ready":a.ready,"pending":a.pending,"canSubmit":a.ready && !a.pending && !a.quickRunning && (!a.busy || a.steerable),
             "question":String(a.question.prefix(1000)),"answer":String(a.answer.prefix(20000)),"reply":a.replyText,"caption":a.muted || ((a.busy || a.quickRunning) && !a.hearing) ? a.taskDetail:a.caption,"hint":a.hint,"attachment":a.hasContext ? a.attachmentName:"","pinned":!a.pinned.isEmpty,

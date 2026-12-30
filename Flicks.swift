@@ -373,6 +373,22 @@ struct CallKeys:View {
     }
 }
 
+/// Your voice, while it listens.
+private struct Bars:View {
+    let a:Agent
+    @ObservedObject var meter:Meter
+    let tint:Color,open:Bool
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    var body:some View {
+        HStack(spacing:2.5){
+            ForEach(0..<5){i in
+                Capsule().fill(a.muted && open ? AnyShapeStyle(.secondary):AnyShapeStyle(tint.opacity(open ? 1:0.75)))
+                    .frame(width:2.5,height:a.muted ? 3:reduce ? 12:4+min(1,meter.level)*[8,14,18,13,8][i])
+            }
+        }.animation(reduce ? nil:.linear(duration:0.075),value:meter.level)
+    }
+}
+
 /// What a Flick is doing, in its own colour.
 struct FlickMark:View {
     @ObservedObject var a:Agent
@@ -386,12 +402,7 @@ struct FlickMark:View {
             if a.working && a.accessMessage.isEmpty {
                 Working(tint:tint,still:reduce)
             } else if a.conversation && a.accessMessage.isEmpty && !a.paused && !(a.parked && a.unread) {
-                HStack(spacing:2.5){
-                    ForEach(0..<5){i in
-                        Capsule().fill(a.muted && open ? AnyShapeStyle(.secondary):AnyShapeStyle(tint.opacity(open ? 1:0.75)))
-                            .frame(width:2.5,height:a.muted ? 3:reduce ? 12:4+min(1,a.level)*[8,14,18,13,8][i])
-                    }
-                }.animation(reduce ? nil:.linear(duration:0.075),value:a.level)
+                Bars(a:a,meter:a.meter,tint:tint,open:open)
             } else {
                 Image(systemName:nothing ? "circle.fill":a.pillMark).font(.system(size:nothing ? 8:16,weight:.semibold))
                     .foregroundStyle(!open && !a.accessMessage.isEmpty || a.accessMessage.isEmpty && (a.needsHelp || a.spent) ? Color.orange:a.outcome=="stopped" ? Color.secondary:tint)

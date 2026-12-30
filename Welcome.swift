@@ -10,7 +10,7 @@ struct Welcome:View {
     @StateObject var micPermission=MicrophonePermission()
     @State var access=AXIsProcessTrusted()
     @State var mic=AVCaptureDevice.authorizationStatus(for:.audio)
-    @AppStorage("allowComputerUseApps") var allowApps=false
+    @AppStorage("allowComputerUseApps") var allowApps=true
     let titles=["Say it. Flick does it.","Connect Flick to your Mac","Set up for where you talk"]
     let notes=["Flick turns what you say into clicks and typing. Try it on this practice Mac. Nothing on your real one is touched.",
                "Approve two things, then pick the model. Flick uses your own sign-in and allowance.",

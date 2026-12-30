@@ -15,7 +15,7 @@ class Asks(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.dir = tempfile.TemporaryDirectory(); cls.tool = cls.dir.name + '/flick-agent'
-        subprocess.run(['swiftc', '-Onone', '-swift-version', '5', 'agent/main.swift', 'agent/Codex.swift', '-o', cls.tool], cwd=ROOT, check=True, stderr=subprocess.DEVNULL)
+        subprocess.run(['swiftc', '-Onone', '-swift-version', '5', *__import__('glob').glob('agent/*.swift', root_dir=ROOT), '-o', cls.tool], cwd=ROOT, check=True, stderr=subprocess.DEVNULL)
     def asks(self, code, app='Notes'):
         return subprocess.run([self.tool, 'asks', app], input=TREE.format(app) + '\n---\n' + code, capture_output=True, text=True).stdout.strip()
     def test_asks(self):
@@ -31,6 +31,10 @@ class Asks(unittest.TestCase):
         self.assertEqual(self.asks('await app.typeText("hello"); await app.pressKey("Return")', 'Google Chrome'), 'Send')
         page = 'Window: "Search", App: Google Chrome.\n0 standard window Search\n\t1 text field Search\n\t2 button Google Search\n\t3 button Share\n---\nawait app.pressKey("Return")'
         self.assertEqual(subprocess.run([self.tool, 'asks', 'Google Chrome'], input=page, capture_output=True, text=True).stdout.strip(), '-')
+    def test_using_an_app_is_not_a_risky_step(self):
+        for said, about in (('Allow Computer Use to use "T3 Code (Nightly)"?', 'app'), ('Allow Codex to use Mail?', 'app'), ('Allow ChatGPT to control “Notes”?', 'app'),
+                            ('Allow Computer Use to send this message?', 'step'), ('Allow Computer Use to use "Mail" to send 3 messages?', 'step'), ('Allow Computer Use to use your saved card?\nPay $40', 'step'), ('Delete 4 files?', 'step')):
+            self.assertEqual(subprocess.run([self.tool, 'about', said], capture_output=True, text=True).stdout.strip(), about, said)
     def test_leaves_alone(self):
         for code, app in (('await app.click(4); await app.typeText("88*12")', 'Calculator'), ('await app.click(5); await app.typeText("please send me the notes")', 'Notes'), ('await app.click(6)', 'Mail'),
                           ('await app.pressKey("super+l"); await app.typeText("weather"); await app.pressKey("Return")', 'Google Chrome'), ('let app = await cua.getApp("Calculator")', 'Calculator'), ('await app.pressKey("BackSpace")', 'Notes'), ('await app.typeText("Dear all"); await app.pressKey("Return")', 'Mail'), ('await app.typeText("ls")', 'Terminal')):

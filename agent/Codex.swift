@@ -169,7 +169,9 @@ final class Codex: Agent {
         let script = code[call], names = labels[app] ?? [:]
         cards.async { [self] in
             var yes = !(look && !reads) && a["mode"] as? String == "form"
-            if yes, !low { yes = allowed(dir, String(message.prefix(110)), app) }
+            // "Allow Computer Use to use “Mail”?" is about the app, whatever its risk is said to be. Settings decides that.
+            // What is done in the app is judged below, step by step.
+            if yes, !low, !Codex.aboutTheApp(message) { yes = allowed(dir, String(message.prefix(110)), app) }
             if yes, !apps.contains(app), FileManager.default.fileExists(atPath: dir + "/askapps") {
                 yes = allowed(dir, "Use \(app)", app, ordinary: true)
             }
@@ -184,6 +186,9 @@ final class Codex: Agent {
             trace("? \(tool) in \(app): \(yes)")
             reply(yes ? ["action": "accept", "content": [:] as [String: Any]] : ["action": "decline"])
         }
+    }
+    static func aboutTheApp(_ message: String) -> Bool {
+        message.range(of: #"^Allow (?:Codex|ChatGPT|Computer Use) to (?:use|control|access) ["“'‘]?[^"”?\n]{1,80}["”'’]?\s*\??$"#, options: .regularExpression) != nil
     }
     private func run(_ name: String, _ a: [String: Any], look: Bool) -> (Bool, String) {
         if look, name != "mark", name != "files" || !["find", "list", "read"].contains(a["do"] as? String) { return (false, "The user asked you only to look.") }

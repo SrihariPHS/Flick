@@ -936,6 +936,7 @@ class Agent {
 
 let given = CommandLine.arguments
 if given.count == 5, given[1] == "mcp", let pid = pid_t(given[4]) { relay(given[2], given[3], pid) }
+if given.count == 3, given[1] == "about" { print(Codex.aboutTheApp(given[2]) ? "app" : "step"); exit(0) }
 if given.count == 2, given[1] == "opencode-models" { openCodeModels() }
 if given.count == 5, given[1] == "opencode", let pid = pid_t(given[4]) { openCode(given[2], given[3], pid) }
 if given.count == 5, given[1] == "local", let pid = pid_t(given[4]) { local(given[2], given[3], pid) }

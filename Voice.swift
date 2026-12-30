@@ -142,7 +142,7 @@ extension Agent {
         sendConsent=nil
         guard conversation else{return}
         if muted {
-            hushed=false;muted=false;caption="";level=0
+            hushed=false;muted=false;caption="";meter.level=0
             if !listening && !preparing {startListening()}
         }
         else {
@@ -150,7 +150,7 @@ extension Agent {
             clearCallContext()
             queue+=voiceBacklog;voiceBacklog=[]
             if !waitingPhrase.isEmpty {draft += (draft.isEmpty ? "":" ")+waitingPhrase;inline=true}
-            cancelPhrase();muted=true;caption="";level=0;addressedUntil = .distantPast
+            cancelPhrase();muted=true;caption="";meter.level=0;addressedUntil = .distantPast
             if hearing {hearing=false;tellHearing(false)}
             // With voice unmute on, the local ear stays open. Nothing it hears leaves this Mac.
             if voiceUnmute && listening && !parked {speechQueue.async {self.recognizer.reset()}} else {disconnectMic(keepDraft:true)}
@@ -169,7 +169,7 @@ extension Agent {
             }
         }
         micWarning="";caption=""
-        listening=false;preparing=false;level=0
+        listening=false;preparing=false;meter.level=0
         if hearing {hearing=false;tellHearing(false)}
         let session=recording
         speechQueue.async {
@@ -380,11 +380,9 @@ extension Agent {
                             self.lastSignal=Date();self.signalSeen=true
                             if self.micWarning==Agent.noSignal {self.micWarning=""}
                         }
-                        let next=self.muted ? 0:max(intensity,self.level*0.7)
-                        if next != self.level {
-                            self.updatingMeter=true
-                            self.level=next
-                            self.updatingMeter=false
+                        let next=self.muted ? 0:max(intensity,self.meter.level*0.7)
+                        if next != self.meter.level {
+                            self.meter.level=next
                             if self.conversation {NotchLink.shared.pushLevel(next)}
                         }
                     }}

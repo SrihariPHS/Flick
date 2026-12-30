@@ -198,7 +198,7 @@ import AppKit
         check(a.conversation && pill.frame==callFrame,"and the pill never moved")
         a.muted=false;moved=0
         for i in 0..<40 {
-            a.level=Double(i%5)/5;a.hearing=i%3==0;a.caption=i%2==0 ? "a few words of what you said just now that run on and on":"";a.muted=i%7==0;a.busy=i%4==0;pump(0.02)
+            a.meter.level=Double(i%5)/5;a.hearing=i%3==0;a.caption=i%2==0 ? "a few words of what you said just now that run on and on":"";a.muted=i%7==0;a.busy=i%4==0;pump(0.02)
             if pill.frame != callFrame || pill.card != callCard {moved+=1}
         }
         check(moved==0,"talking, muting and working never change its shape","\(moved)")
@@ -284,7 +284,7 @@ import AppKit
         a.inline=false;a.draft="";a.note("Added to this task");save("06-added")
         a.showSteps=true;a.trail=["Thinking","Reading Safari","Opening Mail","Checking the result"];save("07-steps")
         idle();a.paused=true;a.checkpoint="x";save("08-paused")
-        idle();a.conversation=true;a.listening=true;a.level=0.7;a.callStarted=Date().addingTimeInterval(-134);save("09-call")
+        idle();a.conversation=true;a.listening=true;a.meter.level=0.7;a.callStarted=Date().addingTimeInterval(-134);save("09-call")
         a.caption="what’s the weather like this afternoon";save("10-hearing")
         a.caption="";a.muted=true;save("11-muted")
         a.muted=false;a.busy=true;save("12-call-working")

@@ -6,7 +6,13 @@ import AVFoundation
 
 let levels = ["low","medium","high","xhigh","max"]
 let names = ["Low","Medium","High","Extra high","Max"]
-let defaults = UserDefaults.standard
+let defaults:UserDefaults = {
+    // Using an app needs no question. Sending, paying and deleting still ask.
+    UserDefaults.standard.register(defaults:["allowComputerUseApps":true]);return .standard
+}()
+/// How loud it is. On its own, so that a sound redraws five small bars and not the whole pill, twenty times a second.
+final class Meter:ObservableObject {@Published var level=0.0}
+
 /// Choices that are on until someone turns them off.
 enum Habit {
     static let drop="pillDrop",quiet="quietDone",behind="workBehind",tidy="closeLookups",notes="screenNotes",words="noteWords",hands="codexUsesFlickHands"
@@ -76,8 +82,7 @@ class Agent:ObservableObject {
     @Published var conversation=false
     @Published var preparing=false
     @Published var failed=false
-    var updatingMeter=false
-    @Published var level=0.0
+    let meter=Meter()
     @Published var muted=false
     @Published var callStarted=Date()
     @Published var book=Book()
@@ -842,7 +847,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
     private var followed=[UUID:AnyCancellable]()
     func follow(_ f:Agent){
         followed[f.ident]=f.objectWillChange.sink { [weak self,weak f] _ in
-            guard let self,let f,!f.updatingMeter,!self.updateQueued else{return}
+            guard let self,let f,!self.updateQueued else{return}
             self.updateQueued=true
             DispatchQueue.main.async {self.updateQueued=false;self.refreshActivity()}
         }
