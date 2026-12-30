@@ -137,6 +137,10 @@ fn main() {
         let m = CreateMutexW(None, true, w!("Local\\Flick.SingleInstance.v1"));
         if m.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS {
             if let Ok(h) = FindWindowW(w!("Flick.Host"), None) {
+                // This copy was just clicked, so it may come to the front. The running one may only if told.
+                let mut pid = 0;
+                GetWindowThreadProcessId(h, Some(&mut pid));
+                let _ = AllowSetForegroundWindow(pid);
                 let _ = PostMessageW(Some(h), app::WM_SHOW_FLICK, WPARAM(0), LPARAM(0));
             }
             return;
