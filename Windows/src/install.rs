@@ -1,5 +1,5 @@
 //! One exe that installs itself for the current user: no admin rights, a Start menu entry,
-//! an entry in Settings → Apps → Installed apps, and a start at sign-in.
+//! a taskbar pin, an entry in Settings → Apps → Installed apps, and a start at sign-in.
 
 use std::path::{Path, PathBuf};
 
@@ -128,7 +128,11 @@ fn value_exists(key: &str, name: &str) -> bool {
 }
 
 fn unregister() {
-    let _ = std::fs::remove_file(util::programs_menu().join("Flick.lnk"));
+    let link = util::programs_menu().join("Flick.lnk");
+    if link.exists() {
+        unpin_taskbar(&link);
+    }
+    let _ = std::fs::remove_file(&link);
     let _ = std::fs::remove_file(util::desktop().join("Flick.lnk"));
     delete_value(RUN_KEY, "Flick");
     let k = wide(UNINSTALL_KEY);
@@ -227,6 +231,22 @@ fn shortcut(target: &Path, link: &Path) -> windows::core::Result<()> {
     }
 }
 
+/// Asks Explorer to pin a shortcut to the taskbar. This is a best-effort shell verb because
+/// Windows has no supported per-user API for an installer to add a taskbar pin. A failed verb
+/// never makes installation fail, and the Start menu and desktop shortcuts still work.
+fn taskbar_verb(link: &Path, verb: PCWSTR) -> bool {
+    let p = wide(&link.display().to_string());
+    unsafe { ShellExecuteW(None, verb, pcw(&p), PCWSTR::null(), PCWSTR::null(), SW_HIDE).0 as usize > 32 }
+}
+
+fn pin_taskbar(link: &Path) -> bool {
+    taskbar_verb(link, w!("taskbarpin"))
+}
+
+fn unpin_taskbar(link: &Path) {
+    let _ = taskbar_verb(link, w!("taskbarunpin"));
+}
+
 /// Asks a running Flick to quit and waits for it, so its exe can be replaced.
 pub fn close_running() {
     unsafe {
@@ -316,7 +336,7 @@ pub fn install(quiet: bool) -> i32 {
         } else if updating {
             "Flick is already installed. This replaces it with this version and keeps your settings."
         } else {
-            "It takes a few seconds. You’ll find Flick on your desktop and in the Start menu."
+            "It takes a few seconds. Flick will add itself to the taskbar, desktop and Start menu."
         };
         if !ask(if updating { "Update Flick?" } else { "Install Flick?" }, body, if updating { "Update" } else { "Install" }, "Cancel") {
             return 1;
@@ -389,6 +409,14 @@ pub fn install(quiet: bool) -> i32 {
         retire_beta3(&dir);
     }
     let mut settings = crate::settings::Settings::load();
+    if !settings.taskbar_pinned {
+        if pin_taskbar(&link) {
+            settings.taskbar_pinned = true;
+            settings.save();
+        } else {
+            log("taskbar pin unavailable; keeping the Start menu shortcut");
+        }
+    }
     // Once. If you take it off your desktop, an update doesn't put it back.
     if !settings.desktop_icon {
         match shortcut(&dest, &util::desktop().join("Flick.lnk")) {
@@ -411,7 +439,7 @@ pub fn uninstall(quiet: bool) -> i32 {
     }
     let mut wipe = false;
     if !quiet {
-        let (yes, check) = ask_with("Remove Flick?", "This removes Flick from this PC, with its Start menu entry and its start at sign-in.", "Remove", "Cancel", Some("Also delete my Flick settings"));
+        let (yes, check) = ask_with("Remove Flick?", "This removes Flick from this PC, including its Start menu and taskbar entries, and its start at sign-in.", "Remove", "Cancel", Some("Also delete my Flick settings"));
         if !yes {
             return 1;
         }
