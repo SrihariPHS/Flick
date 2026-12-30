@@ -426,8 +426,19 @@ fn play(case: &Case) -> bool {
     let (stdin, stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
     let (tx, rx) = channel();
     let reader = tx.clone();
+    // What each model call was sent and how much of that was cached, as Codex reports it.
+    let used = Arc::new(Mutex::new(vec![]));
+    let tokens = used.clone();
     std::thread::spawn(move || {
-        for l in std::io::BufReader::new(stdout).lines().map_while(Result::ok) { if reader.send(Input::Server(Some(l))).is_err() { return; } }
+        for l in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
+            if l.contains("tokenUsage") {
+                if let Ok(v) = serde_json::from_str::<Value>(&l) {
+                    let u = &v["params"]["tokenUsage"]["last"];
+                    tokens.lock().unwrap().push((Instant::now(), format!("{} in, {} cached, {} out", u["inputTokens"], u["cachedInputTokens"], u["outputTokens"])));
+                }
+            }
+            if reader.send(Input::Server(Some(l))).is_err() { return; }
+        }
         let _ = reader.send(Input::Server(None));
     });
     let pc = Arc::new(Mutex::new((case.pc)()));
@@ -464,10 +475,14 @@ fn play(case: &Case) -> bool {
     let first = calls.iter().find(|c| c.1.starts_with("act") || c.1.starts_with("open")).map_or("-".into(), |c| format!("{:.1}s", (c.0 - began).as_secs_f32()));
     let verdict = (case.check)(&pc.lock().unwrap(), &outcome, &reply, &asked);
     let turns = calls.iter().filter(|c| !c.1.starts_with("  ->")).count();
+    // Time spent waiting for the PC. Everything else is the model.
+    let hands: f32 = calls.chunks(2).filter(|c| c.len() == 2).map(|c| (c[1].0 - c[0].0).as_secs_f32()).sum();
+    println!("DATA {} {} {took:.2} {:.2} {turns} {}", case.name, verdict.is_ok(), took - hands, used.lock().unwrap().iter().filter(|u| u.0 >= began).count());
     let mut out = format!("{} {:<8} {took:>5.1}s first act {first:>5} tools {turns:>2} rounds {} {outcome} | {}", if verdict.is_ok() { "PASS" } else { "FAIL" }, case.name, status.iter().filter(|s| *s == "Continuing").count() + 1, crate::text::clip(&reply, 140));
     if let Err(e) = &verdict { out.push_str(&format!("\n     {e}")); }
     if verdict.is_err() || std::env::var("FLICK_TRACE").is_ok() {
         for (at, c) in calls.iter() { out.push_str(&format!("\n     {:>5.1} {}", (*at - began).as_secs_f32(), crate::text::clip(c, 420))); }
+        for (at, u) in used.lock().unwrap().iter().filter(|u| u.0 >= began) { out.push_str(&format!("\n     {:>5.1} model call: {u}", (*at - began).as_secs_f32())); }
     }
     println!("{out}");
     verdict.is_ok()
