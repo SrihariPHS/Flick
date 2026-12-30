@@ -181,7 +181,7 @@ impl App {
         self.refresh();
         if let Some(l) = &self.pill.layer {
             let _ = l.emerge(&self.gfx, &self.theme, from * 12.0 * self.pill.scale());
-            unsafe { SetTimer(Some(self.host), T_SETTLE_PILL, 520, None); }
+            unsafe { SetTimer(Some(self.host), T_SETTLE_PILL, 450, None); }
         }
         self.show_marks();
     }
@@ -525,10 +525,10 @@ impl App {
         for side in self.kin.iter_mut().map(|n| &mut n.side).chain(self.plus.as_mut()) {
             let Some((start, a, b)) = side.glide else { continue };
             let t = (now() - start).max(0.0);
-            let k = if t > 0.56 { 1.0 } else { 1.0 - (-9.5 * t).exp() * ((13.0 * t).cos() + 9.5 / 13.0 * (13.0 * t).sin()) };
+            let k = if t > 0.42 { 1.0 } else { 1.0 - (-9.5 * t).exp() * ((13.0 * t).cos() + 9.5 / 13.0 * (13.0 * t).sin()) };
             let mix = |a: i32, b: i32| a + ((b - a) as f64 * k).round() as i32;
             side.at = (mix(a.0, b.0), mix(a.1, b.1));
-            if t > 0.56 { side.glide = None } else { moving = true }
+            if t > 0.42 { side.glide = None } else { moving = true }
             side.show();
         }
         if !moving {

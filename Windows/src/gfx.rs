@@ -24,6 +24,15 @@ use windows::Win32::System::WinRT::*;
 
 use crate::theme::{Rgba, Theme};
 
+// Keep the compositor timings beside the Mac view's current motion values. Windows uses
+// the same visual states, so a longer or larger transition is immediately noticeable.
+const SHAPE_MS: f32 = 280.0;
+const SHAPE_BOUNCE: f32 = 0.06;
+const FORM_MS: f32 = 340.0;
+const FORM_BOUNCE: f32 = 0.12;
+const EMERGE_MS: f32 = 420.0;
+const EMERGE_BOUNCE: f32 = 0.15;
+
 pub struct Gfx {
     pub d2d: ID2D1Factory1,
     pub dwrite: IDWriteFactory,
@@ -118,9 +127,8 @@ pub struct Motion {
 }
 
 impl Motion {
-    /// `.scaleEffect(0.86, anchor: .top)`, `.offset(y: -13)`, `.spring(duration: 0.34, bounce: 0.12)`,
-    /// `.shadow(color: .black.opacity(0.10), radius: 7, y: 3)`.
-    pub const PILL: Motion = Motion { scale: 0.94, offset: 7.0, show_ms: 240.0, bounce: 0.08, hide_ease_in: Some(95.0), shadow: (0.10, 7.0, 3.0), room: 16.0 };
+    /// The Mac pill uses a 0.9 starting scale, a 10 point lift and a 300 ms spring.
+    pub const PILL: Motion = Motion { scale: 0.90, offset: 10.0, show_ms: 300.0, bounce: 0.10, hide_ease_in: Some(95.0), shadow: (0.10, 7.0, 3.0), room: 16.0 };
     /// A short lift, keeping text legible throughout.
     pub const BOX: Motion = Motion { scale: 0.972, offset: 9.0, show_ms: 245.0, bounce: 0.045, hide_ease_in: Some(105.0), shadow: (0.11, 10.0, 4.0), room: 32.0 };
 }
@@ -221,12 +229,12 @@ impl Layer {
         self.drop.SetBlurRadius(blur * 2.0 * k)?;
         self.drop.SetOffset(Vector3 { X: 0.0, Y: y * k, Z: 0.0 })?;
         if animate && !theme.reduced_motion && self.shape_h > 0.0 && moved_shape {
-            let a = gfx.vec2(380.0, 0.04, body)?;
+            let a = gfx.vec2(SHAPE_MS, SHAPE_BOUNCE, body)?;
             self.geometry.StartAnimation(&HSTRING::from("Size"), &a)?;
             // It grows out of its middle, or out of the end by the screen's edge. A drop is there at once and settles.
             self.geometry.StopAnimation(&HSTRING::from("Offset"))?;
             if wider > 0.5 {
-                let o = gfx.vec2(380.0, 0.04, Vector2 { X: 0.0, Y: 0.0 })?;
+                let o = gfx.vec2(SHAPE_MS, SHAPE_BOUNCE, Vector2 { X: 0.0, Y: 0.0 })?;
                 o.InsertKeyFrame(0.0, Vector2 { X: wider * (self.lean + 1) as f32 / 2.0, Y: 0.0 })?;
                 self.geometry.StartAnimation(&HSTRING::from("Offset"), &o)?;
             } else {
@@ -236,8 +244,10 @@ impl Layer {
                 self.geometry.StopAnimation(&HSTRING::from("Size"))?;
                 self.geometry.SetSize(body)?;
                 self.root.SetCenterPoint(Vector3 { X: match self.lean { 0 => w as f32 / 2.0, n if n < 0 => margin as f32, _ => (w - margin) as f32 }, Y: h as f32 / 2.0, Z: 0.0 })?;
-                let k = gfx.vec3(260.0, 0.08, Vector3 { X: 1.0, Y: 1.0, Z: 1.0 })?;
-                k.InsertKeyFrame(0.0, Vector3 { X: 1.4, Y: 1.12, Z: 1.0 })?;
+                // The Mac form spring overshoots the frame by a little. A 40% scale jump
+                // made a Windows drop visibly squash and snap, so keep this correction subtle.
+                let k = gfx.vec3(FORM_MS, FORM_BOUNCE, Vector3 { X: 1.0, Y: 1.0, Z: 1.0 })?;
+                k.InsertKeyFrame(0.0, Vector3 { X: 1.08, Y: 1.03, Z: 1.0 })?;
                 self.root.StartAnimation(&HSTRING::from("Scale"), &k)?;
             }
         } else {
@@ -364,9 +374,9 @@ impl Layer {
         let r = &self.root;
         r.SetCenterPoint(Vector3 { X: if from > 0.0 { self.w as f32 } else { 0.0 }, Y: self.h as f32 / 2.0, Z: 0.0 })?;
         let (one, still) = (Vector3 { X: 1.0, Y: 1.0, Z: 1.0 }, Vector3 { X: 0.0, Y: 0.0, Z: 0.0 });
-        let grow = gfx.vec3(480.0, 0.27, one)?;
-        grow.InsertKeyFrame(0.0, Vector3 { X: 0.62, Y: 0.82, Z: 1.0 })?;
-        let slide = gfx.vec3(480.0, 0.27, still)?;
+        let grow = gfx.vec3(EMERGE_MS, EMERGE_BOUNCE, one)?;
+        grow.InsertKeyFrame(0.0, Vector3 { X: 0.60, Y: 0.60, Z: 1.0 })?;
+        let slide = gfx.vec3(EMERGE_MS, EMERGE_BOUNCE, still)?;
         slide.InsertKeyFrame(0.0, Vector3 { X: from, Y: 0.0, Z: 0.0 })?;
         r.StartAnimation(&HSTRING::from("Scale"), &grow)?;
         r.StartAnimation(&HSTRING::from("Offset"), &slide)
