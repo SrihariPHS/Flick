@@ -105,23 +105,7 @@ fn request_text(text: &str) -> String {
     .iter()
     .find_map(|lead| words.starts_with(lead).then_some(lead.len()))
     .unwrap_or(0);
-    let mut kept: Vec<&str> = raw.into_iter().skip(skip).collect();
-    if kept.last().is_some_and(|w| normalized(w) == "please") && !content_tail_context(&kept)
-        || kept.last().is_some_and(|w| normalized(w) == "now") && !content_tail_context(&kept)
-    {
-        kept.pop();
-    }
-    kept.join(" ")
-}
-
-/// A final word can be the content itself. Keep it when the sentence says that
-/// the word belongs to a file, label, quote, or other explicit target.
-fn content_tail_context(words: &[&str]) -> bool {
-    const CONTEXT: &[&str] = &[
-        "about", "called", "containing", "document", "enter", "file", "folder", "for",
-        "name", "named", "say", "saying", "text", "title", "type", "word", "words", "write",
-    ];
-    words[..words.len().saturating_sub(1)].iter().any(|w| CONTEXT.contains(&normalized(w).as_str()))
+    raw.into_iter().skip(skip).collect::<Vec<_>>().join(" ")
 }
 
 pub fn addressed(text: &str) -> bool {
@@ -182,10 +166,14 @@ pub fn decide(g: &Gate, p: &Phrase) -> Heard {
         // polite filler before the next phrase is joined.
         return Heard::Unfinished(request_text(p.text));
     }
-    // The model only needs the request itself. Keeping the wake word and
-    // standalone filler wastes context, while named targets must survive.
+    // Remove only the wake word. Trailing words may be part of a filename,
+    // title, quote, or other target, so the user's content stays intact.
     let request = request_text(p.text);
-    if request.is_empty() { Heard::Ignore } else { Heard::Request(request) }
+    if request.is_empty() || matches!(normalized(&request).as_str(), "please" | "now") {
+        Heard::Ignore
+    } else {
+        Heard::Request(request)
+    }
 }
 
 #[cfg(test)]
@@ -296,9 +284,9 @@ mod tests {
     #[test]
     fn wake_words_and_filler_do_not_reach_the_model() {
         let g = live();
-        assert_eq!(decide(&g, &said(7, "Hey Flick, open Notes please")), Heard::Request("open Notes".into()));
+        assert_eq!(decide(&g, &said(7, "Hey Flick, open Notes please")), Heard::Request("open Notes please".into()));
         assert_eq!(decide(&g, &said(7, "Flick, open the")), Heard::Unfinished("open the".into()));
-        assert_eq!(decide(&g, &said(7, "Please find README.md now")), Heard::Request("find README.md".into()));
+        assert_eq!(decide(&g, &said(7, "Please find README.md now")), Heard::Request("find README.md now".into()));
         for filler in ["Flick", "Hey Flick", "Flick, please", "please"] {
             assert_eq!(decide(&g, &said(7, filler)), Heard::Ignore, "{filler}");
         }
