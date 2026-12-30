@@ -77,7 +77,10 @@ pub fn lean_config(search: bool) -> Value {
 /// How `codex app-server` is started: none of its own tools, only Flick's.
 pub fn codex_args() -> Vec<String> {
     let mut a: Vec<String> = vec!["-c".into(), "features.shell_tool=false".into()];
-    for f in ["apps", "plugins", "memories", "image_generation", "unified_exec", "multi_agent", "goals", "model_catalog_in_context", "model_catalog_lookup", "browser_use", "computer_use", "hooks"] {
+    // `features.model_catalog_lookup` was removed from newer Codex builds. It
+    // is unnecessary here because Flick asks for `model/list` itself, and an
+    // unknown feature makes app-server exit before Flick can learn the refusal.
+    for f in ["apps", "plugins", "memories", "image_generation", "unified_exec", "multi_agent", "goals", "model_catalog_in_context", "browser_use", "computer_use", "hooks"] {
         a.push("-c".into());
         a.push(format!("features.{f}=false"));
     }
@@ -240,10 +243,10 @@ mod tests {
         assert_eq!(s["properties"]["result"]["enum"][0], "done");
     }
     #[test]
-    fn a_setting_codex_refuses_is_left_out() {
+    fn obsolete_catalog_setting_is_not_sent() {
         let all = codex_args();
         let some = without(all.clone(), "features.model_catalog_lookup");
-        assert_eq!(some.len(), all.len() - 2);
+        assert_eq!(some, all);
         assert!(!some.iter().any(|a| a.contains("catalog_lookup")) && some.last().unwrap() == "app-server");
         assert_eq!(without(all.clone(), "features.nothing"), all);
     }
