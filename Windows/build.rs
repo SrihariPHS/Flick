@@ -4,8 +4,7 @@
 fn main() {
     println!("cargo:rerun-if-changed=res");
     let target = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
-    let host = std::env::var("HOST").unwrap_or_default();
-    if target != "windows" || !host.contains("windows") {
+    if target != "windows" {
         return;
     }
     let v = env!("CARGO_PKG_VERSION");
