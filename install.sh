@@ -97,6 +97,8 @@ speech_models() {
   if [[ "$mode" == full ]]; then
     model "$models" parakeet-unified-en-0.6b-Q8_0.gguf parakeet-unified-en-0.6b-gguf 843b1b175ace04f5a89d379c79e2518c0d065b25 4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795
   fi
+  # Cohere Nano is used for accurate final phrases. Live captions still use Parakeet.
+  model "$models" cohere-transcribe-2.0-nano-Q8_0.gguf cohere-transcribe-2.0-nano-gguf e964315c3683c5c767418452ccce0819f455ac11 2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89
 }
 
 # Fetch one model at a fixed revision and check it before it is used.

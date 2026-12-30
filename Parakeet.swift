@@ -4,6 +4,8 @@ import AVFoundation
 // One serial queue owns both models, the detector's rolling state and the audio converter.
 final class Parakeet {
     private var decoder:OpaquePointer?
+    // Optional whole-phrase decoder. Parakeet remains the live caption path.
+    private var nanoDecoder:OpaquePointer?
     private var detector:OpaquePointer?
     private var vadModel:OpaquePointer?
     private var pending=[Float](), phrase=[Float]()
@@ -127,6 +129,14 @@ final class Parakeet {
         let subdirs=(try? FileManager.default.contentsOfDirectory(at:root,includingPropertiesForKeys:nil)) ?? []
         return subdirs.map{$0.appendingPathComponent("\(name)-Q8_0.gguf").path}.first{FileManager.default.isReadableFile(atPath:$0)}
     }
+    private static var nanoPath:String? {
+        let name="cohere-transcribe-2.0-nano"
+        let own=shelf.appendingPathComponent(name+"-Q8_0.gguf").path
+        if FileManager.default.isReadableFile(atPath:own) {return own}
+        let root=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache/huggingface/hub/models--handy-computer-\(name)-gguf/snapshots")
+        let subdirs=(try? FileManager.default.contentsOfDirectory(at:root,includingPropertiesForKeys:nil)) ?? []
+        return subdirs.map{$0.appendingPathComponent(name+"-Q8_0.gguf").path}.first{FileManager.default.isReadableFile(atPath:$0)}
+    }
     private static var detectorPath:String? {
         let name="silero-vad-v6.2-F32.gguf"
         return [shelf.appendingPathComponent(name).path,
@@ -150,6 +160,28 @@ final class Parakeet {
         }
     }
 
+    private func open(_ path:String, backend:transcribe_backend_request, threads:Int)->OpaquePointer? {
+        var load=transcribe_model_load_params()
+        transcribe_model_load_params_init(&load);load.backend=backend
+        var params=transcribe_session_params()
+        transcribe_session_params_init(&params);params.n_threads=Int32(threads)
+        var model:OpaquePointer?
+        guard transcribe_open(path,&load,&params,&model).rawValue==0 else{return nil}
+        return model
+    }
+    /// Decode a complete phrase with Nano when it is installed. Any failure falls back to Parakeet.
+    private func nanoText(_ samples:[Float])->String? {
+        guard let nanoDecoder,samples.count >= 512 else{return nil}
+        var params=transcribe_run_params();transcribe_run_params_init(&params)
+        let result="en".withCString {lang in params.language=lang;return transcribe_run(nanoDecoder,samples,Int32(samples.count),&params)}
+        guard result.rawValue==0 else{return nil}
+        let text=(transcribe_full_text(nanoDecoder).map{String(cString:$0)} ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
+        return text.isEmpty ? nil:text
+    }
+    private func finalPhraseText()->String? {
+        nanoText(phrase) ?? (large ? Self.endpoint(finalText){self.previewText()} : previewText())
+    }
+
     func load(useLarge:Bool=false) throws {
         let missingModel=Self.find(useLarge)==nil && Self.find(!useLarge)==nil
         if missingModel || (vadModel==nil && Self.detectorPath==nil) {
@@ -166,18 +198,20 @@ final class Parakeet {
             if path != nil {if let decoder {transcribe_session_free(decoder);self.decoder=nil};large.toggle()}
         }
         guard let path else {throw failure("Couldn’t find Parakeet after speech setup. Try the mic again.")}
-        var load=transcribe_model_load_params()
-        transcribe_model_load_params_init(&load)
-        load.backend=TRANSCRIBE_BACKEND_CPU
-        var params=transcribe_session_params()
-        transcribe_session_params_init(&params);params.n_threads=4
         if decoder==nil {
-            let rc=transcribe_open(path,&load,&params,&decoder)
-            guard rc.rawValue==0 else {throw failure("Couldn’t load Parakeet (\(rc.rawValue)).")}
+            decoder=open(path,backend:TRANSCRIBE_BACKEND_METAL,threads:4) ?? open(path,backend:TRANSCRIBE_BACKEND_CPU,threads:4)
+            guard decoder != nil else {throw failure("Couldn’t load Parakeet.")}
+        }
+        // Nano is deliberately optional. Old installs continue with Parakeet finals.
+        if nanoDecoder==nil,let nano=Self.nanoPath {
+            nanoDecoder=open(nano,backend:TRANSCRIBE_BACKEND_METAL,threads:4) ?? open(nano,backend:TRANSCRIBE_BACKEND_CPU,threads:4)
+            if nanoDecoder != nil { _ = nanoText(Array(repeating:Float(0),count:1600)) }
         }
         if vadModel==nil {
             guard let vad=Self.detectorPath else {throw failure("Couldn’t find the speech detector after setup.")}
-            guard transcribe_model_load_file(vad,&load,&vadModel).rawValue==0 else {throw failure("The speech detector is missing. Run Flick’s installer again.")}
+            var detectorLoad=transcribe_model_load_params();transcribe_model_load_params_init(&detectorLoad)
+            detectorLoad.backend=TRANSCRIBE_BACKEND_CPU
+            guard transcribe_model_load_file(vad,&detectorLoad,&vadModel).rawValue==0 else {throw failure("The speech detector is missing. Run Flick’s installer again.")}
         }
         if detector==nil {
             var config=transcribe_vad_session_params()
@@ -199,6 +233,7 @@ final class Parakeet {
         if let detector {transcribe_vad_session_free(detector)}
         if let vadModel {transcribe_model_free(vadModel)}
         if let decoder {transcribe_session_free(decoder)}
+        if let nanoDecoder {transcribe_session_free(nanoDecoder)}
     }
     func accept(_ audio:AVAudioPCMBuffer) {
         if converter?.inputFormat != audio.format {converter=AVAudioConverter(from:audio.format,to:mono)}
