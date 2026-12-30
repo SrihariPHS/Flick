@@ -2556,6 +2556,7 @@ impl App {
                     }
                     VK_OEM_COMMA if ctrl => {
                         self.show_prefs();
+                        self.pin_once();
                         return Some(LRESULT(0));
                     }
                     _ if ctrl => match vk.0 as u8 {
@@ -2883,6 +2884,14 @@ impl App {
                 crate::cohere::ON.store(self.settings.sharp, std::sync::atomic::Ordering::Relaxed);
                 if self.settings.sharp { crate::cohere::fetch(); }
             }
+            408 => {
+                // Asked for by name, so ask even if Windows' box was answered No before.
+                self.st.hint = match crate::install::ask_to_pin() {
+                    Ok(true) => { self.settings.taskbar_asked = true; self.settings.save(); "Answer Yes in the Windows box. No box means it is already there." }
+                    _ => "Windows won’t take the pin now. Right-click Flick in Start, then Pin to taskbar.",
+                }.into();
+                self.draw_prefs();
+            }
             907 if !self.training && !self.st.call => {
                 self.training = true;
                 self.st.hint = "Speak naturally for seven seconds. Flick saves a voice profile on this PC, not a recording.".into();
@@ -2902,6 +2911,7 @@ impl App {
                 self.st.panel = if id == 905 { 4 } else { 1 };
                 self.st.library_page = 0;
                 self.show_prefs();
+                if id == 911 { self.pin_once(); }
             }
             904 => { self.st.setup = true; self.show_prefs(); }
             906 => { self.connect(); self.send(Command::CheckAccount); self.open(); }
@@ -2991,7 +3001,7 @@ impl App {
             }
             24 => return self.act(Act::Next),
             25 => self.reset_pill(),
-            26 => self.show_prefs(),
+            26 => { self.show_prefs(); self.pin_once(); }
             27 => return self.hide_pill(),
             28 => return self.add_flick(),
             29 => return self.close_flick(self.place),

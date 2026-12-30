@@ -356,6 +356,14 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 true,
             ),
             (
+                Act::Option(408),
+                "Pin to taskbar",
+                "Windows asks you to confirm",
+                None,
+                "Pin",
+                true,
+            ),
+            (
                 Act::Option(912),
                 "Pill position",
                 "Drag the pill anywhere, or put it back",
@@ -389,7 +397,9 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             ),
         ],
     };
-    let pitch = if page == 2 { 52. } else { 62. };
+    // Six rows fit when they sit closer; a seventh makes the card taller.
+    let rows = values.len();
+    let pitch = if rows > 5 { 52. } else { 62. };
     for (i, (a, title, sub, on, value, enabled)) in values.into_iter().enumerate() {
         let y = 124. + i as f32 * pitch + dy;
         hot(a, title, 17., y, 466., pitch - 1., 14., enabled);
@@ -452,7 +462,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 Align::Right,
             );
         }
-        if i < if page == 2 { 6 } else { 4 } {
+        if i + 1 < rows {
             p.line(
                 ox + 31. * s,
                 oy + (y + pitch) * s,
@@ -464,8 +474,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         }
     }
     let foot = if st.hint.is_empty() { l.shortcut } else { &st.hint };
-    // Voice has one row more than the other pages.
-    let extra = if page == 2 { 52. } else { 0. };
+    let extra = if rows > 6 { 52. } else { 0. };
     label(foot, 15., 437. + extra, 470., 25., 12., med, if st.hint.is_empty() { muted } else { th.signal }, center);
     (500. * s, (474. + extra) * s)
 }
