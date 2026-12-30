@@ -18,6 +18,8 @@ import SwiftUI
     precondition(probe.parked && !probe.listening && Date().timeIntervalSince(start)<1)
     print("Park while audio queue is blocked (ms)",Date().timeIntervalSince(start)*1000)
   }
+  precondition(Agent.onlyLook("only look at this page") && Agent.onlyLook("just read this") && Agent.onlyLook("look only"))
+  precondition(!Agent.onlyLook("look at this page and click the button") && !Agent.onlyLook("read this and change it"))
   precondition(Quick.mapRequest("Find Manly Beach in Apple Maps")?.scheme=="maps")
   precondition(Quick.mapRequest("Show directions from Hyde Park Sydney to Town Hall Sydney in Apple Maps")?.absoluteString.contains("saddr=hyde%20park%20sydney")==true)
   precondition(Quick.mapRequest("Search Google Maps for art galleries")?.host=="www.google.com")

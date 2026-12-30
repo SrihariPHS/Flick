@@ -534,15 +534,19 @@ class Agent:ObservableObject {
         Markup.shared.clear(for:self)
         activity=[:];sentFacts=[];recentAppActions=[];clearCheckpoint();pinned="";queue=[];trail=[];held="";unread=false;outcome="";typedBacklog=[];stopVoice();detach();cleanImages();clearRecent();history="";answer="";question="";draft="";failed=false;folded=false;boot()
     }
+    static func onlyLook(_ text:String)->Bool {
+        matches(text,#"(?i)\b(?:only|just)\s+(?:look|read|watch)\b|\blook\s+only\b|\bjust\s+observe\b"#)
+    }
     func send(modelOnly:Bool=false,spokenSend:Bool=false){
         sendConsent=nil
         if busy {voiceBacklog=[];returnTyped();hush();boot();cleanImages();answer="Stopped.";outcome="stopped";record("stopped");event("Stopped");history=String((history+"\nTask interrupted. Check current state before resuming.").suffix(8000));saveRecent();return}
         let text=draft.trimmingCharacters(in:.whitespacesAndNewlines)
         guard ready,!text.isEmpty || hasContext else{return}
         if !modelOnly {callLaunch=nil}
+        let readOnly=reviewOnly || (!modelOnly && Self.onlyLook(text))
         let runBehind=Quick.backgroundRequested(text) || (backgroundNext && !spokenSend) || (modelOnly && backgroundTurn)
-        if !runBehind && !modelOnly && !hasContext && pinned.isEmpty && !reviewOnly && intercept(text) {return}
-        if !runBehind && !modelOnly && !text.isEmpty && runQuick(text) {draft="";return}
+        if !runBehind && !modelOnly && !hasContext && pinned.isEmpty && !readOnly && intercept(text) {return}
+        if !runBehind && !modelOnly && !text.isEmpty && !readOnly && runQuick(text) {draft="";return}
         if input==nil {boot(connect:true)}
         guard process?.isRunning==true || (process==nil && input != nil) else {input=nil;answer="Couldn’t start the agent.";failed=true;return}
         Markup.shared.beginTurn(for:self)
@@ -555,12 +559,12 @@ class Agent:ObservableObject {
         expectProgress()
         backgroundTurn=runBehind;backgroundNext=false
         let foreground=visibleFront?.localizedName ?? focus
-        if spokenSend && !modelOnly && !hasContext && pinned.isEmpty && !backgroundTurn && !reviewOnly && conversation && !muted {
+        if spokenSend && !modelOnly && !hasContext && pinned.isEmpty && !backgroundTurn && !readOnly && conversation && !muted {
             sendConsent=(foreground,Date()+45)
         }
         let facts=selectedFacts,chosen=Set(facts.map(\.id))
         defer {ownWords=""}
-        let obj:[String:Any]=["utterance":text,"authority":ownWords.isEmpty || modelOnly ? text:ownWords,"points":runBehind ? []:points,"applications":[String:String](),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":runBehind,"watch":!runBehind && !Habit.on(Habit.behind),"keepPages":!Habit.on(Habit.tidy),"noNotes":!Habit.on(Habit.notes),"askApps":!defaults.bool(forKey:"allowComputerUseApps"),"activity":activity,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"voice":conversation,"quiet":conversation && !reviewOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText(using:facts),"review":reviewOnly,"history":history+(runBehind ? "":Markup.shared.reference(for:self))]
+        let obj:[String:Any]=["utterance":text,"authority":ownWords.isEmpty || modelOnly ? text:ownWords,"points":runBehind ? []:points,"applications":[String:String](),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":runBehind,"watch":!runBehind && !Habit.on(Habit.behind),"keepPages":!Habit.on(Habit.tidy),"noNotes":!Habit.on(Habit.notes),"askApps":!defaults.bool(forKey:"allowComputerUseApps"),"activity":activity,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"voice":conversation,"quiet":conversation && !readOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText(using:facts),"review":readOnly,"history":history+(runBehind ? "":Markup.shared.reference(for:self))]
         do {
             func encode() throws -> Data {
                 var payload=obj

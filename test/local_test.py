@@ -49,6 +49,8 @@ f.ask('look at Finder', [('state', {'app': 'Finder'})], 'I was not allowed.', as
 check('Finder' in q.get('accessMessage', '') and 'did not let you' in seen[-1][0]['messages'][-1]['content'], 'a step you refuse is not done, and it is told', q)
 f.ask('only look', [('act', {'app': 'Finder', 'steps': [{'key': 'left'}]})], 'Explained.', review=True); f.until('done')
 check('only to look' in seen[-1][0]['messages'][-1]['content'], '“only look” lets nothing be pressed')
+f.ask('just read this page', [('act', {'app': 'Finder', 'steps': [{'key': 'left'}]})], 'Explained.', review=True); f.until('done')
+check('only to look' in seen[-1][0]['messages'][-1]['content'], '“just read” also blocks actions')
 f.ask('broken', [('state', '{"app": ')], 'Sorry.'); f.until('done'); check('not valid JSON' in seen[-1][0]['messages'][-1]['content'], 'arguments that make no sense do nothing')
 f.ask('make the folder', [('files', {'do': 'folder', 'path': 'Documents/Flick test', 'last': True})]); d = f.until('done'); time.sleep(.4)
 check(d.get('done') == 'Done.' and len(seen) == 1, 'a last step that shows it worked ends it at once', (d, len(seen)))
