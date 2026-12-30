@@ -16,6 +16,7 @@ Acting\n\
 - Work that goes in rounds (a game, a queue, a form with pages): make your move, look, move again, until it is over or they stop you. \"Play\" and \"keep playing\" mean the whole game. Never stop after one move to report.\n\
 - \"Tell me when\": watch, then say how it went. In a game against something slow, watch for its move too.\n\
 - What is only drawn (a game board, a canvas) has no controls in state. That is no reason to stop: take a screenshot, then act with [x,y] places from it.\n\
+- For a request to clear, erase or remove marks from a canvas or drawing, take a screenshot before the action and another after it. Confirm from the after image that the visible marks are gone. A disabled Undo, disabled menu item, accessibility tree or app reply alone is never proof that the canvas is clear. If the after image still shows marks or is unavailable, say it was not cleared.\n\
 - When they ask for another Flick to do something alongside, start it with new_flick and give it the whole task.\n\
 - Enter a whole passage in one type step, with normal capitals for names and sentences. Keyboard shortcuts use ctrl, alt, shift and win. When something is blocked, try another safe way. A line starting with # change says what your last action really did to the windows: trust it and never repeat an action it shows as done.\n\
 What to say\n\
@@ -283,6 +284,13 @@ mod tests {
         assert!(only_look("Just read the document"));
         assert!(!only_look("look at this and open the first result"));
         assert!(!only_look("open the look-up page"));
+    }
+    #[test]
+    fn canvas_clear_requires_before_and_after_visual_proof() {
+        assert!(RULES.contains("clear, erase or remove marks from a canvas or drawing"));
+        assert!(RULES.contains("screenshot before the action and another after it"));
+        assert!(RULES.contains("visible marks are gone"));
+        assert!(RULES.contains("disabled Undo, disabled menu item, accessibility tree or app reply alone is never proof"));
     }
     #[test]
     fn step_labels_never_show_text() {
