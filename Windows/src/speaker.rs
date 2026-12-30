@@ -146,6 +146,14 @@ impl Check {
         let samples: Vec<_> = self.audio.lock().unwrap().drain(..).collect();
         (self.accept(&samples), samples)
     }
+
+    /// For a result which does not contain a phrase, forget audio captured while
+    /// Windows was deciding that. Otherwise that audio would be prepended to the
+    /// next accepted result.
+    pub fn discard(&self) {
+        self.audio.lock().unwrap().clear();
+    }
+
     fn accept(&self, samples: &[f32]) -> bool {
         let Some(reference) = &self.reference else {
             return true;
@@ -308,4 +316,31 @@ pub fn probe() -> bool {
     embed(&sample).is_some_and(|v| {
         v.len() == 512 && (v.iter().map(|x| x * x).sum::<f32>() - 1.).abs() < 0.001
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check_with(audio: &[f32]) -> Check {
+        Check {
+            audio: Arc::new(Mutex::new(audio.iter().copied().collect())),
+            reference: None,
+        }
+    }
+
+    #[test]
+    fn discard_drops_false_phrase_audio_before_the_next_phrase() {
+        let check = check_with(&[1.0, 2.0]);
+        check.discard();
+        check.audio.lock().unwrap().extend([3.0, 4.0]);
+        assert_eq!(check.phrase().1, vec![3.0, 4.0]);
+    }
+
+    #[test]
+    fn phrase_is_drained_once_without_duplicate_samples() {
+        let check = check_with(&[1.0, 2.0]);
+        assert_eq!(check.phrase().1, vec![1.0, 2.0]);
+        assert!(check.phrase().1.is_empty());
+    }
 }

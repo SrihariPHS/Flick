@@ -270,6 +270,10 @@ fn listen(session: u64, rx: Receiver<Msg>, ended: Sender<Msg>) {
         Ok(rs) => rs,
         Err(e) => {
             let _ = recognizer.Close();
+            // The local fallback below starts its own capture worker. Join the
+            // online worker before entering it so the two recognizers never
+            // listen to the microphone at the same time.
+            drop(capture);
             return fail(e);
         }
     };
@@ -282,6 +286,11 @@ fn listen(session: u64, rx: Receiver<Msg>, ended: Sender<Msg>) {
             Ok(Msg::Stop) | Err(_) => break,
             Ok(Msg::Ended(status)) => {
                 log(&format!("speech session ended: {status:?}"));
+                // A dropped session may have captured an unfinished phrase.
+                // Discard it before retrying so the next result starts clean.
+                if let Some((_, check)) = &capture {
+                    check.discard();
+                }
                 if status == Some(SpeechRecognitionResultStatus::MicrophoneUnavailable) {
                     emit(session, Event::Problem("The microphone isn't available. Check it's plugged in, then start the call again.".into(), true));
                     emit(session, Event::Ended);

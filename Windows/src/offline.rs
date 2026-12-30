@@ -87,6 +87,12 @@ unsafe fn run(session: u64, stop: &Stop) -> Result<()> {
                 return Err(E_FAIL.into());
             }
             if kind == SPEI_FALSE_RECOGNITION {
+                if let Some((_, check)) = &capture {
+                    // SAPI can emit false recognitions for silence. The samples
+                    // belonging to that attempt must not become part of the next
+                    // accepted phrase.
+                    check.discard();
+                }
                 emit(session, Event::Heard(String::new()));
                 continue;
             }
