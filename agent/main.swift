@@ -598,6 +598,7 @@ Acting
 - Work that goes in rounds (a game, a queue, a form with pages): keep going by yourself. Make your move, wait_for the other side, read, move again, until it is over or they stop you. Never stop after one move to report.
 - "Tell me when…": watch, then say how it went. In a game against something slow, watch for its move too.
 - Never ask for a picture to check text, formatting or a document: the reply to act is the check. What is only drawn (a game, a canvas): act with screenshot:true and return_state:false. Its picture waits by itself until things are at rest (up to 4 s): add no wait steps after a click and never ask for one more just to look. Only if the picture shows it is not your turn yet, act with {wait:1} and screenshot:true.
+- A canvas clear, erase or remove request needs visible proof. Take a picture before and after the clear action, and claim it is clear only when the after picture shows no drawing. A disabled Undo, a menu state, an accessibility tree or the canvas app's own reply never proves that the picture is empty.
 - Where is, show me, how do I, what does this do, about something on their screen: read the app, then mark the things themselves in the order to use them, with last:true. Do not press them. Asked to do it: do it, and mark nothing.
 - When they ask for another Flick to do or check something alongside, start it with new_flick and give it the whole task.
 
