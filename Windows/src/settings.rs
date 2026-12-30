@@ -66,7 +66,7 @@ impl Default for Settings {
             taskbar_asked: false,
             desktop_icon: false,
             offline: false,
-            sharp: false,
+            sharp: true,
             room: "normal".into(),
             only_named: false,
             video_mode: false,

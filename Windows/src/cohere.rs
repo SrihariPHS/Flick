@@ -70,7 +70,8 @@ mod windows_only {
 
     /// Downloads the model in the background, once at a time.
     pub fn fetch() {
-        if downloaded() || !supported() || FETCHING.swap(true, Ordering::SeqCst) {
+        // A rehearsed call (tests) has no audio to read, so it downloads nothing.
+        if std::env::var_os("FLICK_TEST_TRANSCRIPT").is_some() || downloaded() || !supported() || FETCHING.swap(true, Ordering::SeqCst) {
             return;
         }
         util::spawn("cohere-get", || {

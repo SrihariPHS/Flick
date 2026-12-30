@@ -5,7 +5,7 @@ Acrylic-style backdrop blur. One self-installing exe of a few MB, with no runtim
 
 ## Install
 
-1. Download [Flick for Windows](https://github.com/SrihariPHS/Flick/releases/download/windows-native-11/Flick-Windows-x64.exe).
+1. Download [Flick for Windows](https://github.com/SrihariPHS/Flick/releases/download/windows-native-12/Flick-Windows-x64.exe).
 2. Open it and choose **Install**. It goes in your own user folder, so it needs no administrator. If Windows says it
    protected your PC, choose **More info**, then **Run anyway**. The app isn't signed, and Windows warns about every
    app that isn't.
@@ -19,7 +19,7 @@ installed copy if anything goes wrong.
 From PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-11/Windows/Install.ps1 | iex
+irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-12/Windows/Install.ps1 | iex
 ```
 
 The script checks the download against the release's SHA-256 before running it, and the installed copy after. To check
@@ -54,7 +54,8 @@ then Flick listens with the speech that is on the PC instead. It never switches 
 still go to your assistant. Switch later in **Settings → Voice → Local dictation** between calls.
 
 **Settings → Voice → Sharper dictation** reads each phrase again on this PC with Cohere Transcribe 2 Nano once you
-stop speaking. You still see words as you talk. It downloads 500 MB once, and needs an x64 processor with AVX2.
+stop speaking. You still see words as you talk. It is on by default: the first call downloads 500 MB once, and uses
+Windows' own words until that is done. It needs an x64 processor with AVX2; switch it off to skip the download.
 
 ## Voice filter
 
@@ -62,7 +63,7 @@ Optional on x64. Run this in PowerShell, then open **Settings → Voice → Lear
 and speak for seven seconds. Use **Forget** there to delete your profile.
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-11/Windows/VoicePack.ps1)))
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-12/Windows/VoicePack.ps1)))
 ```
 
 This downloads a pinned sherpa-onnx runtime and CAMPPlus model. The speaker profile
