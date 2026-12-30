@@ -212,6 +212,10 @@ impl<W: Write> Fake<W> {
             let _=self.tool(thread,turn,"state",json!({"app":"Notepad"}));
             return self.say(thread,turn,json!({"result":"partial","reply":"Opened the document.","quote":"","goal":"type a greeting"}));
         }
+        if request.contains("only look") {
+            let Some((ok, said)) = self.tool(thread, turn, "act", json!({"app":"Notepad","steps":[{"type":"must not run"}]})) else { return interrupted(self) };
+            return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": said, "quote":"", "goal":"look only"}));
+        }
         if request.contains("notepad") {
             let Some((ok, _)) = self.tool(thread, turn, "open", json!({"app": "Notepad"})) else { return interrupted(self) };
             if !ok {

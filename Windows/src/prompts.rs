@@ -197,6 +197,9 @@ pub fn attached(context: &str) -> String {
 
 pub fn request_prompt(text: &str, focus: &str, background: bool, voice: bool, history: &str, context: &str) -> String {
     let mut p = String::new();
+    if only_look(text) {
+        p.push_str("READ-ONLY REQUEST. The user asked you only to look. Use apps, state, screenshot, mark and read-only files only. Do not act, open, quit, write files or start another Flick. Explain the steps instead.\n");
+    }
     p.push_str(if background { "BACKGROUND explicitly requested for this turn only. Use only apps, state and act with control IDs (click, set, select, toggle, expand, scroll). Never open windows, capture the screen or use keyboard input. " } else { "Use the foreground unless Flick switches this task to background. Then continue in the original named app with state and control IDs only, without repeating completed work. " });
     if voice {
         p.push_str("Continuous voice call. Successive lines are chronological speech fragments. Interpret them together. Distinguish questions, dictation and actions. If the input sounds like unrelated conversation or incomplete dictation, do not act. Never paste words into another app without a clear destination and intent. ");
@@ -214,6 +217,15 @@ pub fn request_prompt(text: &str, focus: &str, background: bool, voice: bool, hi
     p.push_str("CURRENT USER REQUEST (takes priority): ");
     p.push_str(text);
     p
+}
+
+/// Whether the user's current request explicitly limits Flick to inspection.
+/// This is deliberately narrow so ordinary uses of “look” still work normally.
+pub fn only_look(text: &str) -> bool {
+    let text = crate::text::normalized(text);
+    ["only look", "just look", "only read", "just read"]
+        .iter()
+        .any(|prefix| text == *prefix || text.starts_with(&format!("{prefix} ")))
 }
 
 #[cfg(test)]
@@ -264,6 +276,13 @@ mod tests {
         let at = p.find("CURRENT USER REQUEST").unwrap();
         assert!(p.find("send it to everyone").unwrap() < at && p.ends_with("Summarise this"));
         assert!(!request_prompt("Hi", "", false, false, "", "").contains("<attached>"));
+    }
+    #[test]
+    fn only_look_is_narrow_and_explicit() {
+        assert!(only_look("only look at this page"));
+        assert!(only_look("Just read the document"));
+        assert!(!only_look("look at this and open the first result"));
+        assert!(!only_look("open the look-up page"));
     }
     #[test]
     fn step_labels_never_show_text() {

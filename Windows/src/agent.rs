@@ -35,6 +35,8 @@ pub enum Event {
     SignIn(String),
     SignInFailed(String),
     Unavailable(String),
+    /// The model Codex will use while none is chosen.
+    Usual(String),
     Status(String),
     Steerable(bool),
     Operation { label: String, ok: bool, mutating: bool },
@@ -78,6 +80,8 @@ pub enum Command {
 #[derive(Debug, Clone, Default)]
 pub struct Request {
     pub text: String,
+    /// An explicit request to inspect without changing the PC.
+    pub look_only: bool,
     pub focus: String,
     pub background: bool,
     pub voice: bool,
@@ -604,6 +608,11 @@ impl<W: Write> Session<W> {
             self.tool_text(&rpc,false,"Final check is read-only. Do not repeat an action.");
             return;
         }
+        if job.request.look_only && (matches!(native.as_str(), "act" | "open" | "quit_app" | "new_flick")
+            || native == "files" && !crate::filing::LOOKS.contains(&args["do"].as_str().unwrap_or(""))) {
+            self.tool_text(&rpc, false, "The user asked you only to look. Nothing was done: explain the steps instead.");
+            return;
+        }
         if self.hearing {
             if let Some(j) = &mut self.job {
                 j.held.push((rpc, tool, args));
@@ -875,6 +884,7 @@ impl<W: Write> Session<W> {
             Some("models") => {
                 // Codex's own default is a larger model that takes about half as long again over each step.
                 self.usual = v["result"]["data"].as_array().and_then(|m| prompts::MODELS.iter().find(|id| m.iter().any(|m| m["id"] == **id))).map(|id| id.to_string());
+                if let Some(id) = &self.usual { (self.emit)(Event::Usual(id.clone())); }
                 self.warm(false);
                 self.warm(true);
             }
@@ -1389,6 +1399,16 @@ mod tests {
         let (seen, done) = until(&events, &inbox, |_| None);
         assert!(seen.contains(&Event::Status("Searching the web".into())));
         assert_eq!(done, Event::Done { outcome: "answer".into(), reply: "I found Fern Track, 40 minutes.".into(), goal: "find a walk".into() });
+        assert!(typed.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_look_blocks_actions_and_keeps_the_pc_untouched() {
+        let (inbox, events, typed) = start();
+        assert_eq!(events.recv_timeout(Duration::from_secs(5)).unwrap(), Event::Ready);
+        inbox.send(Input::Ui(Command::Submit(Request { text: "only look fixture".into(), look_only: true, auto_access: true, ..Default::default() }))).unwrap();
+        let (_, done) = until(&events, &inbox, |_| None);
+        assert!(matches!(done, Event::Done { ref outcome, ref reply, .. } if outcome == "blocked" && reply.contains("only to look")), "{done:?}");
         assert!(typed.lock().unwrap().is_empty());
     }
 
