@@ -58,16 +58,46 @@ pub fn find() -> Option<PathBuf> {
     None
 }
 
+/// The provider process and the Job Object that owns it.
+///
+/// Keeping the Job handle alive is important. `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
+/// only applies while a handle remains open, so dropping it at the end of
+/// `bind` would leave Codex running after Flick crashed.
+pub struct ManagedProcess {
+    child: std::process::Child,
+    job: Option<HANDLE>,
+}
+
+impl ManagedProcess {
+    pub fn kill(&mut self) {
+        let _ = self.child.kill();
+    }
+}
+
+impl Drop for ManagedProcess {
+    fn drop(&mut self) {
+        if let Some(job) = self.job.take() {
+            unsafe {
+                let _ = CloseHandle(job);
+            }
+        }
+    }
+}
+
 /// Ties a child to Flick: when Flick ends, for any reason, so does the child.
-fn bind(child: &std::process::Child) {
+fn bind(child: &std::process::Child) -> Option<HANDLE> {
     use std::os::windows::io::AsRawHandle;
     unsafe {
-        let Ok(job) = CreateJobObjectW(None, None) else { return };
+        let Ok(job) = CreateJobObjectW(None, None) else { return None };
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        let _ = SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info as *const _ as _, std::mem::size_of_val(&info) as u32);
-        let _ = AssignProcessToJobObject(job, HANDLE(child.as_raw_handle()));
-        // The handle is kept open for the life of Flick on purpose.
+        if SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info as *const _ as _, std::mem::size_of_val(&info) as u32).is_err()
+            || AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())).is_err()
+        {
+            let _ = CloseHandle(job);
+            return None;
+        }
+        Some(job)
     }
 }
 
@@ -80,7 +110,7 @@ pub fn again() -> bool {
     REFUSED.lock().is_ok_and(|mut r| std::mem::take(&mut r.1))
 }
 
-pub fn start(generation:u64, model: String, fast: bool, effort: usize) -> Result<(Sender<Input>, Option<std::process::Child>), String> {
+pub fn start(generation:u64, model: String, fast: bool, effort: usize) -> Result<(Sender<Input>, Option<ManagedProcess>), String> {
     let fake = std::env::var("FLICK_FAKE_AGENT").is_ok();
     let (program, args) = if fake {
         (util::exe_path(), vec!["--fake-codex".to_string()])
@@ -110,7 +140,7 @@ pub fn start(generation:u64, model: String, fast: bool, effort: usize) -> Result
         .creation_flags(CREATE_NO_WINDOW.0)
         .spawn()
         .map_err(|e| format!("Codex didn't start: {e}"))?;
-    bind(&child);
+    let job = bind(&child);
     log(if fake { "started the fake agent" } else { "started codex app-server" });
     let stdin = child.stdin.take().ok_or("Codex has no input")?;
     let stdout = child.stdout.take().ok_or("Codex has no output")?;
@@ -168,5 +198,5 @@ pub fn start(generation:u64, model: String, fast: bool, effort: usize) -> Result
         crate::turn::leave(id);
         post(AppEvent::AgentGone(generation,"The provider stopped. Flick will reconnect on your next request.".into()));
     });
-    Ok((tx, Some(child)))
+    Ok((tx, Some(ManagedProcess { child, job })))
 }

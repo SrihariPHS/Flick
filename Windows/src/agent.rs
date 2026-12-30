@@ -211,6 +211,9 @@ struct Job {
     recovery: outcome::Recovery,
     fresh_read: bool,
     reconnects: u32,
+    /// A dropped turn is retried after this deadline. Keeping the deadline in
+    /// the event loop lets Stop and steering arrive during the backoff.
+    reconnect_at: Option<Instant>,
     /// The call that is running completes the request if it works.
     last: bool,
     /// Something went wrong or was added on the way, so the end is for the model to judge.
@@ -329,7 +332,10 @@ impl<W: Write> Session<W> {
     pub fn run(&mut self, inbox: Receiver<Input>) {
         self.send("initialize", json!({"capabilities": {"experimentalApi": true}, "clientInfo": {"name": "flick", "title": "Flick", "version": env!("CARGO_PKG_VERSION")}}), Some("init"));
         loop {
-            let timeout = if self.hearing { Duration::from_millis(400) } else { Duration::from_secs(3600) };
+            self.retry_reconnect();
+            let base = if self.hearing { Duration::from_millis(400) } else { Duration::from_secs(3600) };
+            let timeout = self.job.as_ref().and_then(|j| j.reconnect_at)
+                .map_or(base, |at| at.saturating_duration_since(Instant::now()).min(base));
             match inbox.recv_timeout(timeout) {
                 Ok(Input::Ui(Command::Quit)) => return,
                 Ok(Input::Ui(c)) => self.command(c),
@@ -356,6 +362,15 @@ impl<W: Write> Session<W> {
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         }
+    }
+
+    fn retry_reconnect(&mut self) {
+        let due = self.job.as_ref().and_then(|j| j.reconnect_at).is_some_and(|at| Instant::now() >= at);
+        if !due { return; }
+        if let Some(job) = &mut self.job {
+            job.reconnect_at = None;
+        }
+        self.start_turn("The connection dropped during this request. Read fresh state, then continue the same request from there. Never repeat a step that already took effect.".into(), prompts::turn_schema(), "turn");
     }
 
     fn options(&self, judge: bool) -> Value {
@@ -495,6 +510,12 @@ impl<W: Write> Session<W> {
         self.tools.nudge();
         job.request.text.push_str("\nUpdate: ");
         job.request.text.push_str(&text);
+        if job.reconnect_at.is_some() {
+            // A network retry has no active turn to steer. Keep the correction
+            // on the request and let the scheduled retry see it immediately.
+            (self.emit)(Event::Steered);
+            return;
+        }
         let (Some(thread), Some(turn)) = (job.thread.clone(), job.turn.clone()) else {
             (self.emit)(Event::Rejected("That request has ended. Send it as a new one.".into()));
             return;
@@ -862,7 +883,12 @@ impl<W: Write> Session<W> {
                 self.command(Command::CheckAccount);
             }
             Some("account") => {
-                if error.is_none() && v["result"]["account"].is_null() && v["result"]["requiresOpenaiAuth"] == true {
+                if let Some(e) = error {
+                    self.ready = false;
+                    (self.emit)(Event::Unavailable(format!("Codex account check failed: {e}")));
+                    return;
+                }
+                if v["result"]["account"].is_null() && v["result"]["requiresOpenaiAuth"] == true {
                     self.ready = false;
                     (self.emit)(Event::NeedsLogin);
                 } else {
@@ -1014,8 +1040,7 @@ impl<W: Write> Session<W> {
                     if dropped(&reason) && job.reconnects < 3 {
                         job.reconnects += 1;
                         (self.emit)(Event::Status("Reconnecting".into()));
-                        std::thread::sleep(Duration::from_millis(500 << job.reconnects));
-                        self.start_turn("The connection dropped during this request. Read fresh state, then continue the same request from there. Never repeat a step that already took effect.".into(), prompts::turn_schema(), "turn");
+                        job.reconnect_at = Some(Instant::now() + Duration::from_millis(500 << job.reconnects));
                         return;
                     }
                     let error = t["error"].clone();

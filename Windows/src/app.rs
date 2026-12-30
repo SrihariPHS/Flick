@@ -98,7 +98,7 @@ thread_local! {
 
 struct AgentLink {
     tx: Sender<agent::Input>,
-    _process: Option<std::process::Child>,
+    _process: Option<crate::codex::ManagedProcess>,
 }
 
 pub struct App {
@@ -448,7 +448,7 @@ impl App {
         self.marks.clear();
         for mut a in self.agent.take().into_iter().chain(self.kin.iter_mut().filter_map(|k| k.agent.take())) {
             if let Some(p) = a._process.as_mut() {
-                let _ = p.kill();
+                p.kill();
             }
         }
         unsafe {
