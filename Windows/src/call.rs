@@ -160,7 +160,9 @@ pub fn decide(g: &Gate, p: &Phrase) -> Heard {
             _ => Heard::Ignore,
         };
     }
-    if !g.busy && aside(c) {
+    // An aside is still an aside while a task is running. Starting a second
+    // task from “I was talking to someone else” is surprising and unsafe.
+    if aside(c) {
         return Heard::Ignore;
     }
     if broken_off(c) {
@@ -247,6 +249,7 @@ mod tests {
         }
         for other in ["No, I was talking to someone, sorry", "I'm talking to my brother", "Sorry, that wasn't for you", "I wasn't talking to you"] {
             assert_eq!(decide(&live(), &said(7, other)), Heard::Ignore, "{other}");
+            assert_eq!(decide(&Gate { busy: true, ..live() }, &said(7, other)), Heard::Ignore, "busy: {other}");
         }
         for asked in ["I was talking to Sam about the report, open it", "Is that for you?", "Send that to someone"] {
             assert_eq!(decide(&live(), &said(7, asked)), Heard::Request(asked.into()));
