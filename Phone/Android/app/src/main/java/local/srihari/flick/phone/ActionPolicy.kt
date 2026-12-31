@@ -100,15 +100,23 @@ object ActionPolicy {
         return if (on == off) null else on
     }
 
-    /** The one switch a request to turn something on or off is about, when the screen leaves no doubt. */
+    /**
+     * The one switch a request is about, when it says nothing but on or off and that name. "Don't turn off Wi-Fi",
+     * "how do I turn off Wi-Fi" and "turn off Wi-Fi calling" all hold more words, so they are for the model.
+     */
     fun namedSwitch(words: String, screen: Screen): Target? {
         if (wants(words) == null || several(words)) return null
         fun parts(s: String) = Regex("""[\p{L}\p{N}:'’-]+""").findAll(s.lowercase()).map { it.value }.filterNot { it in setOf("am", "pm", "the", "a", "my") }.toList()
-        val said = parts(words).toSet()
+        val said = parts(Commands.clean(words).replace(Regex("""(?i)^(?:(?:can|could|would) you )?(?:please )?|(?: please| for me| now)*[.!?]*$"""), ""))
+            .filterNot { it in setOf("turn", "switch", "put", "on", "off", "enable", "disable", "activate", "deactivate") }
         return screen.targets.filter { t ->
-            t.checked != null && t.clickable && t.labels.firstOrNull().orEmpty().let { it.length > 2 && parts(it).isNotEmpty() && said.containsAll(parts(it)) }
+            t.checked != null && t.clickable && t.labels.firstOrNull().orEmpty().let { it.length > 2 && parts(it).isNotEmpty() && said == parts(it) }
         }.singleOrNull()
     }
+
+    /** "Don't turn on Wi-Fi" and "is Wi-Fi on?" are no reason to switch anything, whatever a model makes of them. */
+    fun leavesSwitches(words: String) = Regex("""(?i)^(?:please )?(?:don[’']?t|do not|never|how|what|why|when|where|which|who|is|are|does|do i|did|should|has|have)\b""")
+        .containsMatchIn(Commands.clean(words))
 
     /** More than one thing was asked for. */
     fun several(words: String) = Regex("""(?i)\b(?:then|and|after that|also)\b|[,;]\s*\w+\s|[.!?]\s+\w""").containsMatchIn(Commands.clean(words))
