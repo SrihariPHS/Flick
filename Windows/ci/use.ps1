@@ -77,7 +77,8 @@ Shot '01e-agent-dark'
 Check (Press 'settings' 'Page(4)') 'open memory'
 Shot '01f-library'
 Check (Press 'settings' 'NewNote') 'start a local note in the pill'
-Check ($null -eq (Hit 'settings' 'Back' 1)) 'settings make way for the pill'
+for ($i = 0; $i -lt 40 -and ((Hit 'settings' 'Back' 1) -or [In]::Front() -ne 'Flick pill'); $i++) { Start-Sleep -Milliseconds 100 }
+Check ($null -eq (Hit 'settings' 'Back' 1) -and [In]::Front() -eq 'Flick pill') 'settings make way for the pill'
 [In]::Type('I prefer short replies')
 [In]::Chord([uint16[]]@(0x0D))
 Start-Sleep -Milliseconds 450

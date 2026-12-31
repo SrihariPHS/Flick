@@ -101,24 +101,56 @@ pub fn adapter(provider: &str) -> Result<Vec<String>, String> {
     match provider {
         "claude" if crate::claude::find().is_some() => Ok(vec!["--claude-adapter".into()]),
         "claude" => Err("Install the native Claude CLI and sign in, or select Codex in Settings.".into()),
-        other => Err(format!("This Flick can’t use {other}. Choose another provider in Settings.")),
+        "server" | "ollama" | "lmstudio" => Ok(vec!["--server-adapter".into()]),
+        other => crate::opencode::adapter(other),
     }
+}
+
+/// Limit both time and output for local CLI account probes.
+pub fn probe(mut command: std::process::Command) -> Option<serde_json::Value> {
+    use std::{io::Read, process::Stdio, time::{Duration, Instant}};
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let pipe = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = vec![];
+        let _ = pipe.take(65537).read_to_end(&mut bytes);
+        let _ = tx.send(bytes);
+    });
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let bytes = rx.recv_timeout(Duration::from_secs(8)).ok();
+    let ok = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => { let _ = child.kill(); let _ = child.wait(); break false; }
+        }
+    };
+    let bytes = bytes?;
+    if !ok || bytes.len() > 65536 { return None; }
+    serde_json::from_slice(&bytes).ok()
 }
 
 /// Looks for every AI this PC can use. It can take seconds, so never on the UI thread.
 #[cfg(windows)]
-pub fn discover(_server_url: &str) -> Vec<Found> {
-    let there = |id: &str, name: &str, yes: bool| Found::new(id, name, if yes { State::Ready } else { State::Missing });
-    vec![
-        there("codex", "Codex", crate::codex::find().is_some()),
-        claude(),
-    ]
+pub fn discover(server_url: &str) -> Vec<Found> {
+    let mut found = vec![
+        Found::new("codex", "Codex", if crate::codex::find().is_some() { State::Ready } else { State::Missing })
+            .models(crate::settings::offered().into_iter().map(|m| Model::new(m.id, m.name).with_efforts(crate::settings::LEVELS))),
+    ];
+    found.extend(crate::opencode::discover_all());
+    found.extend(crate::server::discover(server_url));
+    found.push(claude());
+    found
 }
 
 /// Quick enough to know from the start.
 #[cfg(windows)]
 pub fn claude() -> Found {
-    Found::new("claude", "Claude", if crate::claude::find().is_some() { State::Ready } else { State::Missing }).models([("claude-sonnet", "Sonnet"), ("claude-opus", "Opus")].map(|(id, name)| Model::new(id, name).with_efforts(["low", "medium", "high"])))
+    Found::new("claude", "Claude", if crate::claude::find().is_some() { State::Ready } else { State::Missing }).models([
+        Model::new("claude-sonnet", "Sonnet").with_efforts(["low", "medium", "high"]),
+        Model::new("claude-opus", "Opus").with_efforts(["low", "medium", "high"]),
+    ])
 }
 
 /// The AIs that could take over from the one in use, each with the model to start with.
@@ -132,8 +164,8 @@ pub fn others<'a>(all: &'a [Found], provider: &str, server_url: &str) -> Vec<(&'
 
 /// The saved key for a server, read at the moment it is needed.
 #[cfg(windows)]
-pub fn server_key(_url: &str) -> Option<String> {
-    None
+pub fn server_key(url: &str) -> Option<String> {
+    crate::keys::read(url)
 }
 
 #[cfg(test)]
