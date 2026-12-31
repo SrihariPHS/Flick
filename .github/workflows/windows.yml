@@ -94,3 +94,33 @@ jobs:
           name: shots-${{ matrix.what }}
           path: Windows/shots
           if-no-files-found: warn
+
+  providers:
+    name: Real provider (${{ matrix.provider }})
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [opencode, ollama]
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: Windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Flick-Windows-x64
+          path: Windows
+      - name: Ask twice from the pill
+        run: ./ci/providers.ps1 -Provider ${{ matrix.provider }} -Exe Flick-Windows-x64.exe -Out shots
+      - name: Provider timings and pill frames
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: provider-${{ matrix.provider }}
+          path: Windows/shots
+          if-no-files-found: warn
