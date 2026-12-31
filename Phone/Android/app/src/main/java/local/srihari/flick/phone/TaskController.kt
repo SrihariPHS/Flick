@@ -239,6 +239,7 @@ class TaskController(private val service: FlickAccessibilityService) {
                     return@repeat
                 }
             }
+            if (shown != null && !acted) ActionPolicy.unclear(goal, shown)?.let { throw Blocked(it) }
             show(if (app.isEmpty()) "Thinking…" else "Looking at $app…")
             val decision = try {
                 withContext(Dispatchers.IO) {

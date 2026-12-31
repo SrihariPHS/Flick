@@ -244,6 +244,19 @@ object ActionPolicy {
         return changes - skip - ambiguous to guesses
     }
 
+    /** What to say when the time they named is here only in the other half of the day, or in both. */
+    fun unclear(words: String, screen: Screen): String? {
+        val name = instruction(words)?.second ?: return null
+        if (':' !in name || several(words) || screen.targets.any { it.forward } || matchSwitch(name, screen) != null) return null
+        fun time(label: String) = switchName(label).filterNot { it == "am" || it == "pm" }
+        val near = screen.targets.filter { it.checked != null }.mapNotNull { it.labels.firstOrNull() }.filter { time(it) == time(name) }
+        return when (near.size) {
+            0 -> null
+            1 -> "Only this one is here: ${near.single()}."
+            else -> "Which one: ${near.joinToString(" or ")}?"
+        }
+    }
+
     /** What to say when a switch was all that was asked for, and it now stands that way. */
     fun finished(words: String, switch: Target, after: Screen): String? = after.state(switch)?.takeIf {
         !several(words) && after.targets.any { t -> t.path == switch.path && t.checked != switch.checked && t.checked == wants(words) }

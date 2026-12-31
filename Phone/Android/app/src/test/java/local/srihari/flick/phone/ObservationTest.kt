@@ -291,6 +291,24 @@ class ObservationTest {
         }
     }
 
+    @Test fun theOtherHalfOfTheDayIsSaidAndNotGuessed() {
+        val am = button("8:30 AM alarm").copy(checked = false)
+        val pm = button("8:30 PM alarm", "1").copy(checked = true)
+        val both = page(am).copy(targets = listOf(am, pm))
+        for (words in listOf("Turn on the 8:30 PM alarm", "Turn on the 20:30 alarm", "Turn on my 8:30 alarm tonight")) {
+            assertEquals(words, "Only this one is here: 8:30 AM alarm.", ActionPolicy.unclear(words, page(am)))
+            assertNull(words, ActionPolicy.unclear(words, both))
+        }
+        assertEquals("Which one: 8:30 AM alarm or 8:30 PM alarm?", ActionPolicy.unclear("Turn on the 8:30 alarm", both))
+        assertNull(ActionPolicy.unclear("Turn on the 8:30 alarm", page(am)))
+        // Another time, a question, more than one request, or a list that goes on: that takes a look.
+        for (words in listOf("Turn on the 9:30 PM alarm", "Is the 8:30 PM alarm on?", "Turn on the 8:30 PM alarm and open Timer", "Add an 8:30 PM alarm")) {
+            assertNull(words, ActionPolicy.unclear(words, page(am)))
+        }
+        val list = button("", "2").copy(labels = emptyList(), clickable = false, forward = true)
+        assertNull(ActionPolicy.unclear("Turn on the 8:30 PM alarm", page(am).copy(targets = listOf(am, list))))
+    }
+
     @Test fun aSwitchThatWasAllTheyAskedForEndsTheTask() {
         val dark = button("Dark theme").copy(checked = false)
         val on = page(dark.copy(checked = true))
