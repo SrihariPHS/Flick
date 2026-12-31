@@ -123,6 +123,35 @@ $results.Add("INFO Notepad holds: $typed")
 Check ($typed.Trim() -ceq $want) 'every character typed into Notepad is the right one'
 Kill-Notepad
 
+# ------------------------------------------------------------------ for those who want to be asked about each app
+Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 500
+Set-Setting 'auto_access' $false
+$flick = Start-Flick ($base + @{ FLICK_THEME = 'dark' })
+foreach ($answer in 'Deny', 'Allow') {
+    Composer
+    [In]::Type('Open Notepad and type hello from Flick')
+    Mark
+    [In]::Chord([uint16[]]@(0x0D))
+    Check (LogHas 'approval asked: confirm=false scope=true') "asks before opening an app ($answer)"
+    Check ($null -eq (Get-Process notepad -ErrorAction SilentlyContinue)) 'and opens nothing until it is answered'
+    if ($answer -eq 'Deny') {
+        Shot '05b-ask-app'
+        Check (Press 'pill' 'Deny') 'it can be turned down'
+        Check (LogHas 'task finished: blocked' 20) 'then nothing is done'
+        Check ($null -eq (Get-Process notepad -ErrorAction SilentlyContinue)) 'and Notepad never opened'
+    } else {
+        Mark
+        Check (Press 'pill' 'Allow') 'Allow can be pressed'
+        Check (LogHas 'approval answered: allow=true' 5) 'the press answers the prompt'
+        for ($i = 0; $i -lt 4; $i++) { if (Hit 'pill' 'Allow' 3 $script:pressed) { Press 'pill' 'Allow' $script:pressed | Out-Null } }
+        Check (LogHas 'task finished: verified' 30) 'and the task is done'
+    }
+}
+Kill-Notepad
+Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 500
+Set-Setting 'auto_access' $true
+$flick = Start-Flick ($base + @{ FLICK_THEME = 'dark' })
+
 # ------------------------------------------------------------------ Send waits, Deny stops it
 Composer
 [In]::Type('send it')

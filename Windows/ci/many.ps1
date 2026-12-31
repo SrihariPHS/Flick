@@ -140,8 +140,8 @@ Composer
 Check ((Pill).flicks -eq 2) 'another Flick starts for a task of its own'
 Shot '42-another-flick'
 
-# ------------------------------------------------------------------ the two switches for your own hands
-# Each is tried off, then on, and with what looks like it but isn't.
+# ------------------------------------------------------------------ Esc twice, for those who want it
+# Off, then on, and with what looks like it but isn't.
 function Count-Slowly() {
     Composer
     [In]::Type('slowly count')
@@ -152,7 +152,7 @@ function Count-Slowly() {
 function Esc() { [In]::Chord([uint16[]]@(0x1B)) }
 foreach ($on in $false, $true) {
     Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 500
-    Set-Setting 'esc_stops' $on; Set-Setting 'mouse_pauses' $on
+    Set-Setting 'esc_stops' $on
     $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark' })
     Count-Slowly
     if ($on) {
@@ -169,18 +169,8 @@ foreach ($on in $false, $true) {
         Check (LogLacks 'task finished: stopped') 'with the switch off, Esc twice is left alone'
         Check (LogHas 'task finished' 30) 'and the work finishes'
     }
-    Composer
-    [In]::Type('controls fixture')
-    Mark
-    [In]::Chord([uint16[]]@(0x0D))
-    [In]::Hand(2500, 9)
-    if ($on) {
-        Check (LogHas "waiting for the person's mouse" 5) 'Flick waits while the mouse is in use'
-        Check (LogLacks 'task finished') 'and does nothing until it is let go'
-    } else { Check (LogLacks "waiting for the person's mouse") 'with the switch off, Flick goes on beside your mouse' }
-    Check (LogHas 'task finished' 45) "the task ends in its own time (switches $(if ($on) { 'on' } else { 'off' }))"
 }
-Set-Setting 'esc_stops' $false; Set-Setting 'mouse_pauses' $false
+Set-Setting 'esc_stops' $false
 
 Stop-Process -Id $panel.Id -Force -ErrorAction SilentlyContinue
 Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 500; Set-Setting 'note_words' $true

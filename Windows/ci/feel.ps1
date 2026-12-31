@@ -17,6 +17,46 @@ using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Threading;
 public class Frame { public double At; public int L, T, R, B, Lit; public byte[] Px; }
+// The size and scaling of the screen. The scaling call is the one the Settings app makes.
+public static class Screens {
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+    [DllImport("user32.dll")] static extern bool SystemParametersInfo(int a, int b, ref RECT r, int c);
+    [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr c);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(long pt, uint how);
+    [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr m, int kind, out uint x, out uint y);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct DEVMODE {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string name; public short spec, driver, size, extra; public int fields, px, py, orient, fixedOut;
+        public short color, duplex, yres, tt, collate; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string form; public short log; public int bits, w, h, flags, hz;
+        public int a, b, c, d, e, f, g, i; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettings(string d, int n, ref DEVMODE m);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int ChangeDisplaySettings(ref DEVMODE m, int flags);
+    [StructLayout(LayoutKind.Sequential)] struct LUID { public uint low; public int high; }
+    [StructLayout(LayoutKind.Sequential)] struct HEADER { public int type, size; public LUID adapter; public uint id; }
+    [StructLayout(LayoutKind.Sequential)] struct GETDPI { public HEADER h; public int min, now, max; }
+    [StructLayout(LayoutKind.Sequential)] struct SETDPI { public HEADER h; public int to; }
+    [DllImport("user32.dll")] static extern int DisplayConfigGetDeviceInfo(ref GETDPI g);
+    [DllImport("user32.dll")] static extern int DisplayConfigSetDeviceInfo(ref SETDPI g);
+    [DllImport("user32.dll")] static extern int GetDisplayConfigBufferSizes(uint f, out uint p, out uint m);
+    [DllImport("user32.dll")] static extern int QueryDisplayConfig(uint f, ref uint p, byte[] paths, ref uint m, byte[] modes, IntPtr t);
+    static readonly int[] Steps = { 100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500 };
+    public static void Aware() { SetProcessDpiAwarenessContext((IntPtr)(-4)); }
+    public static Rectangle Work() { var r = new RECT(); SystemParametersInfo(0x30, 0, ref r, 0); return new Rectangle(r.L, r.T, r.R - r.L, r.B - r.T); }
+    public static double Scale() { uint x, y; return GetDpiForMonitor(MonitorFromPoint(0, 1), 0, out x, out y) == 0 ? x / 96.0 : 1; }
+    public static string Modes() { var l = new List<string>(); var m = new DEVMODE(); m.size = (short)Marshal.SizeOf(m); for (int n = 0; EnumDisplaySettings(null, n, ref m); n++) { var t = m.w + "x" + m.h; if (!l.Contains(t)) l.Add(t); } return string.Join(" ", l); }
+    public static bool Size(int w, int h) { var m = new DEVMODE(); m.size = (short)Marshal.SizeOf(m); if (!EnumDisplaySettings(null, -1, ref m)) return false; m.w = w; m.h = h; m.fields = 0x80000 | 0x100000; return ChangeDisplaySettings(ref m, 0) == 0; }
+    // Answers with the scaling it got.
+    public static int SetScale(int percent) {
+        uint p, m; if (GetDisplayConfigBufferSizes(2, out p, out m) != 0) return 0;
+        var paths = new byte[p * 72]; var modes = new byte[m * 64];
+        if (QueryDisplayConfig(2, ref p, paths, ref m, modes, IntPtr.Zero) != 0 || p == 0) return 0;
+        var g = new GETDPI(); g.h.type = -3; g.h.size = Marshal.SizeOf(g); g.h.adapter.low = BitConverter.ToUInt32(paths, 0); g.h.adapter.high = BitConverter.ToInt32(paths, 4); g.h.id = BitConverter.ToUInt32(paths, 8);
+        if (DisplayConfigGetDeviceInfo(ref g) != 0) return 0;
+        int at = Math.Max(g.min, Math.Min(g.max, Array.IndexOf(Steps, percent) + g.min));
+        var s = new SETDPI(); s.h = g.h; s.h.type = -4; s.h.size = Marshal.SizeOf(s); s.to = at;
+        if (DisplayConfigSetDeviceInfo(ref s) != 0) return 0;
+        return Steps[at - g.min];
+    }
+}
 // Films a piece of the screen, one picture for each time Windows puts a new frame together.
 public static class Film {
     [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
@@ -30,7 +70,7 @@ public static class Film {
     [DllImport("dwmapi.dll")] static extern int DwmFlush();
     [StructLayout(LayoutKind.Sequential)] struct HEAD { public int size, w, h; public short planes, bits; public int comp, image, x, y, used, important, pad; }
     static Thread thread; static volatile bool on; static Stopwatch clock; static double mark;
-    public static List<Frame> Frames; public static int W, H, Looks;
+    public static List<Frame> Frames; public static int W, H, Looks, Floor;
     public static void Start(int x, int y, int w, int h) {
         W = w; H = h; Frames = new List<Frame>(); Looks = 0; mark = 0; on = true; clock = Stopwatch.StartNew();
         thread = new Thread(() => {
@@ -67,7 +107,7 @@ public static class Film {
                 if (row > 3) { if (y < f.T) f.T = y; f.B = y + 1; }
             }
             for (int x = 0; x < W; x++) if (cols[x] > 3) { if (x < f.L) f.L = x; f.R = x + 1; }
-            if (f.B == 0 || f.R == 0) { f.L = f.R = W / 2; f.T = f.B = H; }
+            if (f.B == 0 || f.R == 0) { f.L = f.R = W / 2; f.T = f.B = Floor; }
         }
     }
     // The pictures side by side, for a person to look at.
@@ -91,23 +131,35 @@ public static class Film {
 }
 '@
 
+[Screens]::Aware()
 # ------------------------------------------------------------------ the desktop to film on
 Install-Flick
 Set-Setting 'pill_drop' $true
 $script:drop = $true
-$clicks = Join-Path $env:TEMP 'flick-under.log'; Remove-Item $clicks -ErrorAction SilentlyContinue; New-Item -ItemType File $clicks | Out-Null
-$under = Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', (Join-Path $PSScriptRoot 'under.ps1'), '-Log', $clicks -PassThru
-for ($i = 0; $i -lt 120 -and -not [In]::Shown('Flick Under'); $i++) { Start-Sleep -Milliseconds 250 }
-Check ([In]::Shown('Flick Under')) 'the plain window opens'
+$clicks = Join-Path $env:TEMP 'flick-under.log'
 Add-Type -AssemblyName System.Windows.Forms
-$area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-$fw = [Math]::Min(760, $area.Width); $fh = 420
-$fx = $area.X + [int](($area.Width - $fw) / 2); $fy = $area.Bottom - $fh
-$results.Add("INFO screen $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds), filming $fw x $fh at $fx,$fy")
+# The plain window, and which part of the screen to film, for the screen as it is now.
+function Stage-Set() {
+    if ($script:under) { Stop-Process -Id $script:under.Id -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 300 }
+    Set-Content $clicks $null
+    $script:under = Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', (Join-Path $PSScriptRoot 'under.ps1'), '-Log', $clicks -PassThru
+    for ($i = 0; $i -lt 120 -and -not [In]::Shown('Flick Under'); $i++) { Start-Sleep -Milliseconds 250 }
+    if (-not [In]::Shown('Flick Under')) { Check $false 'the plain window opens' }
+    $script:area = [Screens]::Work()
+    $k = [Screens]::Scale()
+    $script:fw = [Math]::Min([int](760 * $k), $area.Width); $script:fh = [Math]::Min([int](420 * $k), $area.Height)
+    $script:fx = $area.X + [int](($area.Width - $fw) / 2)
+    $script:fy = if ($script:top) { $area.Y } else { $area.Bottom - $fh }
+    $script:floor = if ($script:top) { 0 } else { $fh }
+    $results.Add("INFO screen $([In]::GetSystemMetrics(0)) x $([In]::GetSystemMetrics(1)) at $([int](100 * $k))%, filming $fw x $fh at $fx,$fy")
+}
+$script:top = $false
+Stage-Set
 
 # Films one change and reads it. The last picture is where it came to rest.
 $csv = Join-Path $Out 'motion.csv'; 'name,ms,left,top,right,bottom,lit' | Set-Content $csv
 function Film([string]$name, [scriptblock]$act, [int]$ms = 1100) {
+    [Film]::Floor = $floor
     [Film]::Start($fx, $fy, $fw, $fh); Start-Sleep -Milliseconds 200
     & $act
     Start-Sleep -Milliseconds $ms
@@ -140,6 +192,7 @@ function Film([string]$name, [scriptblock]$act, [int]$ms = 1100) {
 function Smooth($f, [string]$what) {
     Check ($f.moved -and $f.frames -ge 8) "$what is drawn as motion, in $($f.frames) pictures"
     Check ($f.moved -and $f.leap -le 0.4) "$what never leaps ($([math]::Round($f.leap * 100))% at most)"
+    Check ($f.moved -and $f.gap -le 60) "$what never stands still on the way ($([math]::Round($f.gap)) ms at most)"
 }
 function Away() { [In]::Move($area.X + 12, $area.Y + 200); Start-Sleep -Milliseconds 700 }
 
@@ -158,10 +211,15 @@ $button = Taskbar-Button
 $results.Add("INFO taskbar buttons: $($names -join ' | ')")
 Check ($button.Count -eq 1) "Flick has one button on the taskbar ($($button.Count))"
 Shot 'taskbar'
-if ($button.Count) {
-    $r = $button[0].Current.BoundingRectangle
-    $bx = [int]($r.X + $r.Width / 2); $by = [int]($r.Y + $r.Height / 2)
+function Find-Button() {
+    $b = Taskbar-Button
+    if (-not $b.Count) { return $false }
+    $r = $b[0].Current.BoundingRectangle
+    $script:bx = [int]($r.X + $r.Width / 2); $script:by = [int]($r.Y + $r.Height / 2)
     $results.Add("INFO the button is at $bx,$by")
+    return $true
+}
+if (Find-Button) {
     # Begin from put away, however Flick opened.
     if ((Pill).visible) { [In]::Click($bx, $by); Start-Sleep -Milliseconds 900 }
     if ((Pill).visible) { [In]::Click($bx, $by); Start-Sleep -Milliseconds 900 }
@@ -171,6 +229,7 @@ if ($button.Count) {
     Check ((Pill).visible -and (Pill).typing -and [In]::Front() -eq 'Flick pill') 'a click on the button opens Flick, ready to type'
     Check ($open.moved -and $open.first -lt 150) "it starts opening within 150 ms ($([math]::Round($open.first)) ms)"
     Check ($open.frames -ge 8) "it rises as motion, in $($open.frames) pictures"
+    Check ($open.gap -le 60) "it never stands still on the way ($([math]::Round($open.gap)) ms at most)"
     Shot 'opened'
     $close = Film 'close' { [In]::Click($bx, $by); [Film]::Mark() }
     Check (-not (Pill).visible -and $close.now.Lit -lt 200) 'a second click puts it away'
@@ -212,9 +271,12 @@ Composer
 Start-Sleep -Milliseconds 500
 Shot 'long'
 $f = Film 'grow' { [In]::Type('talking about what I would like it to do for me today and tomorrow'); [Film]::Mark() } 700
+Check ($f.now.T -le $f.was.T -and $f.leap -le 1) "the pill grows upward with the words and stays where it was below ($($f.was.B) -> $($f.now.B))"
+Check ([Math]::Abs($f.now.B - $f.was.B) -le 2) 'its lower edge does not move while it grows'
 [In]::Chord([uint16[]]@(0x11, 0x41)); [In]::Chord([uint16[]]@(0x2E)); Start-Sleep -Milliseconds 500
 [In]::Type('what can you do')
 $f = Film 'to-answer' { [In]::Chord([uint16[]]@(0x0D)); [Film]::Mark() } 2500
+Check ($f.moved -and $f.gap -le 1500 -and $f.leap -le 0.4) "the answer opens without a leap ($([math]::Round($f.leap * 100))% at most)"
 Shot 'answered'
 Check (LogLacks "the pill's canvas moved") 'the window under the pill never moved while it changed shape'
 
@@ -224,8 +286,63 @@ $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark'; FLICK_TEST_TRANSCRIPT = '
 Composer; Shot 'dark-open'
 CallKey; Start-Sleep -Milliseconds 1500
 Shot 'dark-call'
+# The dot on the taskbar button, near enough to look at.
+Shot 'sign-listening'
 $p = Get-Process -Id $flick.Id; $c0 = $p.TotalProcessorTime.TotalMilliseconds; Start-Sleep -Seconds 3; $p.Refresh()
 $results.Add("INFO CPU during a call: $([math]::Round(($p.TotalProcessorTime.TotalMilliseconds - $c0) / 30, 1))% of one core")
 Press 'pill' 'EndCall' | Out-Null
+$flick = Start-Flick ($base + @{ FLICK_THEME = 'dark' })
+Composer; [In]::Type('send it'); [In]::Chord([uint16[]]@(0x0D)); Start-Sleep -Seconds 2
+Check ($null -ne (Hit 'pill' 'Deny' 8)) 'a question waits'
+Shot 'sign-asks'
+Press 'pill' 'Deny' | Out-Null
+Start-Sleep -Seconds 1; Composer; [In]::Type('slowly count'); [In]::Chord([uint16[]]@(0x0D)); Start-Sleep -Seconds 1
+Shot 'sign-working'
+
+# ------------------------------------------------------------------ the same click on other screens
+$results.Add("INFO screen sizes: $([Screens]::Modes())")
+$wide = @{ w = 1920; h = 1080 }; $small = @{ w = 1280; h = 720 }
+$ways = @(
+    @{ name = 'wide-100'; size = $wide; scale = 100; theme = 'light' },
+    @{ name = 'wide-125'; size = $wide; scale = 125; theme = 'dark' },
+    @{ name = 'wide-150'; size = $wide; scale = 150; theme = 'light' },
+    @{ name = 'small-100'; size = $small; scale = 100; theme = 'dark' },
+    @{ name = 'top'; size = $wide; scale = 100; theme = 'light'; top = $true },
+    @{ name = 'still'; size = $wide; scale = 100; theme = 'light'; still = $true },
+    @{ name = 'busy'; size = $wide; scale = 100; theme = 'light'; busy = $true }
+)
+foreach ($way in $ways) {
+    $n = $way.name
+    if (-not [Screens]::Size($way.size.w, $way.size.h)) { $results.Add("INFO $n`: this PC has no $($way.size.w) x $($way.size.h)"); continue }
+    Start-Sleep -Seconds 1
+    $got = [Screens]::SetScale($way.scale)
+    Start-Sleep -Seconds 2
+    if ($got -ne $way.scale) { $results.Add("INFO $n`: asked for $($way.scale)%, got $got%") }
+    Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 500
+    $script:top = [bool]$way.top; Set-Setting 'pill_top' $script:top
+    Stage-Set
+    $more = @{ FLICK_THEME = $way.theme }; if ($way.still) { $more.FLICK_REDUCED_MOTION = '1' }
+    $flick = Start-Flick ($base + $more)
+    Away
+    if (-not (Find-Button)) { Check $false "$n`: Flick is on the taskbar"; continue }
+    if ((Pill).visible) { [In]::Click($bx, $by); Start-Sleep -Milliseconds 900 }
+    $load = @(); if ($way.busy) { $load = 1..([Environment]::ProcessorCount) | ForEach-Object { Start-Process pwsh -ArgumentList '-NoProfile', '-Command', 'while ($true) { [math]::Sqrt(2) | Out-Null }' -WindowStyle Hidden -PassThru }; Start-Sleep -Seconds 3 }
+    # Several times: once says little.
+    $firsts = @(); $fine = 0
+    foreach ($t in 1..5) {
+        $f = Film "$n-$t" { [In]::Click($bx, $by); [Film]::Mark() } 1000
+        if ($f.moved -and (Pill).visible) { $fine++ }
+        $firsts += $f.first
+        if ($t -eq 1) { Shot "way-$n" 0 }
+        [In]::Click($bx, $by); Start-Sleep -Milliseconds 900
+        if ((Pill).visible) { $fine-- }
+    }
+    $load | Stop-Process -Force -ErrorAction SilentlyContinue
+    $sorted = @($firsts | Sort-Object)
+    $results.Add("INFO $n`: first change after a click, median $([math]::Round($sorted[2])) ms, worst $([math]::Round($sorted[4])) ms")
+    Check ($fine -eq 5) "$n`: the button opened and put away the pill $fine of 5 times"
+    Check ($f.now.L -gt 0 -and $f.now.R -lt $fw -and $f.now.T -ge 0 -and $f.now.B -le $fh) "$n`: the whole pill is on the screen"
+}
+Set-Setting 'pill_top' $false
 Stop-Process -Id $under.Id -Force -ErrorAction SilentlyContinue
 Finish

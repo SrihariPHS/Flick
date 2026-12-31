@@ -1696,6 +1696,14 @@ impl App {
         self.was_active = active;
     }
 
+    /// The dot on the taskbar button. What needs the person comes before what doesn't.
+    fn sign(&self, at_work: bool) {
+        use crate::taskbar::Sign;
+        let mut all = std::iter::once(&self.st).chain(self.kin.iter().map(|k| &k.st));
+        let sign = if all.any(|st| st.access.is_some()) { Sign::Asks } else if at_work { Sign::Working } else if self.st.call && !self.st.muted { Sign::Listening } else { Sign::None };
+        if let Some(b) = &self.button { b.sign(sign); }
+    }
+
     /// Any Flick has a task, a question or a call going on.
     pub fn engaged(&self) -> bool {
         std::iter::once(&self.st).chain(self.kin.iter().map(|k| &k.st)).any(|st| st.underway())
@@ -1704,7 +1712,8 @@ impl App {
     pub fn refresh(&mut self) {
         if self.visiting { return; }
         let at_work = std::iter::once(&self.st).chain(self.kin.iter().map(|k| &k.st)).any(|st| st.working() && !st.paused && st.access.is_none());
-        crate::hands::watch(self.host, at_work, self.settings.esc_stops, self.settings.mouse_pauses);
+        crate::hands::watch(self.host, at_work && self.settings.esc_stops);
+        self.sign(at_work);
         self.edges.show(at_work && !self.theme.high_contrast, self.work_area(), self.pill.scale());
         self.st.draft = self.ed.string();
         if self.pill_visible {

@@ -93,10 +93,6 @@ public static class In {
         System.Threading.Thread.Sleep(450);
     }
     public static void Move(int x, int y) { SetCursorPos(x, y); }
-    // A hand on the mouse, moving to and fro for so many milliseconds.
-    public static void Hand(int ms, int reach) {
-        for (int t = 0, i = 0; t < ms; t += 25, i++) { var m = new INPUT(); m.u.m.dwFlags = 1; m.u.m.dx = i / 8 % 2 == 0 ? reach : -reach; SendInput(1, new[] { m }, Marshal.SizeOf(typeof(INPUT))); System.Threading.Thread.Sleep(25); }
-    }
     // One key held down, so it repeats, or let go.
     public static void Hold(ushort key, int times) { for (int i = 0; i < times; i++) { SendInput(1, new[] { Key(key, false, false) }, Marshal.SizeOf(typeof(INPUT))); System.Threading.Thread.Sleep(40); } SendInput(1, new[] { Key(key, true, false) }, Marshal.SizeOf(typeof(INPUT))); }
     // Windows counts only real input as someone being there.

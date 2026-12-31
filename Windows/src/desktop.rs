@@ -865,11 +865,8 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
         return Err("Background work requires an already open window and UI Automation. Opening apps and screen capture need foreground permission.".into());
     }
     if !background && matches!(j.native.as_str(), "open" | "screenshot" | "act" | "mark") {
-        let waited = crate::hands::wait(|| j.over(), || { let _ = j.done.send(Input::Hands); });
-        if j.over() { return Err("Stopped by the user. Do nothing more.".into()); }
         let front = j.native != "open" && app.trim().eq_ignore_ascii_case("front") || j.native == "act" && app.trim().is_empty();
         turn::take(j.desk, seen, front, || j.over(), || { let _ = j.done.send(Input::Waiting); })?;
-        if waited && front { return Err("The person used the mouse since, so “front” may be the wrong window. Look again, or name the app.".into()); }
     }
     match j.native.as_str() {
         "mark" => mark(views, app, &j.args, background),
@@ -1324,10 +1321,6 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         }
         if !background && moved.load(Ordering::Acquire) {
             did.push(format!("step {} failed: switched to background. Keep completed steps and continue with named controls in the original app.", i+1));
-            break;
-        }
-        if !background && crate::hands::wait(|| j.over(), || { let _ = j.done.send(Input::Hands); }) {
-            did.push(if j.over() { format!("Stopped by the user before step {}.", i + 1) } else { format!("Stopped before step {}. The person used the mouse, so things may have moved. Inspect the visible window before continuing. Do not repeat completed steps.", i + 1) });
             break;
         }
         if needs_front && !background {

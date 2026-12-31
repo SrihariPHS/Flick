@@ -33,8 +33,6 @@ pub struct Settings {
     pub pill_top: bool,
     /// Require a second Escape before stopping work from another app.
     pub esc_stops: bool,
-    /// Pause a running task when the person uses the mouse.
-    pub mouse_pauses: bool,
     pub memories: Vec<String>,
     pub routines: Vec<crate::shortcuts::Routine>,
     pub welcomed: bool,
@@ -76,7 +74,6 @@ impl Default for Settings {
             start_with_windows: true,
             pill_top: false,
             esc_stops: false,
-            mouse_pauses: false,
             memories: vec![],
             routines: vec![],
             welcomed: false,

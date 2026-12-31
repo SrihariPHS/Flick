@@ -102,8 +102,6 @@ pub enum Input {
     Server(Option<String>),
     /// A step is waiting for another Flick to finish with the screen.
     Waiting,
-    /// The person has the mouse, and chose that Flick waits for it.
-    Hands,
     ToolDone { rpc: Value, native: String, result: Value, labels: Vec<(String, String)> },
 }
 
@@ -358,9 +356,6 @@ impl<W: Write> Session<W> {
                     }
                     (self.emit)(Event::Unavailable("Codex stopped. Flick will reconnect on your next request.".into()));
                     return;
-                }
-                Ok(Input::Hands) => {
-                    if self.job.is_some() { (self.emit)(Event::Status("Waiting for your mouse".into())); }
                 }
                 Ok(Input::Waiting) => {
                     if self.job.is_some() { (self.emit)(Event::Status("Waiting for the screen".into())); }
