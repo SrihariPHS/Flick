@@ -154,6 +154,7 @@ cargo test                                   # the shared logic, on any OS
 cargo check --target x86_64-pc-windows-msvc  # type-check the Windows code
 ```
 
-Real builds and the end-to-end run happen on GitHub Actions (`.github/workflows/windows.yml`)
-on x64 and arm64 runners. `ci/drive.ps1` installs the exe, drives it with real keyboard and
-mouse input against a fake Codex, takes screenshots in both themes and checks every step.
+Real builds and the checks of the real app happen on GitHub Actions (`.github/workflows/windows.yml`). The exe is
+built once, then installed and used on several PCs at the same time with real keyboard and mouse input against a
+fake agent. `ci/feel.ps1` films the pill and measures its motion, `ci/install.ps1` is a new PC, `ci/use.ps1` is
+everyday use, `ci/many.ps1` is several Flicks and notes, and `ci/calls.ps1` is calls and the light theme.

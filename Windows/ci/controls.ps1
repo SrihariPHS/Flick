@@ -1,4 +1,4 @@
-# One of each control for drive.ps1. It writes what really reached it to the file it is given.
+# One of each control for use.ps1. It writes what really reached it to the file it is given.
 param([string]$Log)
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $got = [ordered]@{}
