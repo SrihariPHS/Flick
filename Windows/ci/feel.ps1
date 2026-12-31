@@ -283,7 +283,8 @@ for ($i = 0; $i -lt 70 -and (Pill).width -gt 60; $i++) { [In]::Move($area.X + 12
 Check ((Pill).width -le 60) "the pill rests as a drop, $((Pill).width) wide"
 Shot 'drop'
 Fits 'as a drop'
-# Beside the drop belongs to whatever is under it.
+# Beside the drop belongs to whatever is under it, once the pill has let go of the room it shrank from. That takes 1.5 s at most.
+Start-Sleep -Milliseconds 1700
 $h = Hit 'pill' 'Composer' 3
 if ($h) {
     Clear-Content $clicks

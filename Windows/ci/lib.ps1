@@ -238,7 +238,7 @@ function Start-Flick([hashtable]$envs, [string[]]$extra = @(), [bool]$again = $f
     [In]::AppPid = $p.Id
     foreach ($k in $envs.Keys) { Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue }
     Start-Sleep -Seconds 3
-    if ($p.HasExited -and !$again) {
+    if ($p.HasExited -and !$again -and !$extra) {
         # Something else on this PC opened Flick first, without the settings of the check, and ours handed over to it.
         Get-CimInstance Win32_Process -Filter "Name='Flick.exe'" | ForEach-Object {
             $by = Get-CimInstance Win32_Process -Filter "ProcessId=$($_.ParentProcessId)"
