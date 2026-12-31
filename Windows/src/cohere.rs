@@ -6,7 +6,20 @@
 pub fn trim(audio: &[f32]) -> &[f32] {
     let level: Vec<f32> = audio.chunks(512).map(|c| (c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).sqrt()).collect();
     let loudest = level.iter().fold(0f32, |a, &b| a.max(b));
-    let gate = (loudest * 0.1).max(0.004);
+    // A second voice can extend through the pause on BOTH sides. In that
+    // case look for the foreground voice. With a quiet edge, keep soft words
+    // (especially a leading "do not" or a correction after a pause).
+    let soft = (loudest * 0.05).max(0.004);
+    let foreground = loudest * 0.22;
+    let background = |edge: &[f32]| {
+        let peak = edge.iter().copied().fold(0f32, f32::max);
+        peak >= soft && peak < foreground
+    };
+    let gate = if level.len() > 24 && background(&level[..10]) && background(&level[level.len()-10..]) {
+        foreground
+    } else {
+        soft
+    };
     let (Some(first), Some(last)) = (level.iter().position(|&l| l >= gate), level.iter().rposition(|&l| l >= gate)) else { return &[] };
     // Keep 0.3 s on each side, so quiet first and last sounds survive.
     &audio[(first * 512).saturating_sub(4800)..((last + 1) * 512 + 4800).min(audio.len())]
@@ -267,4 +280,19 @@ mod tests {
         assert_eq!(wav(&file), Some(vec![0.5, -0.5]));
         assert_eq!(wav(b"not a wav"), None);
     }
+}
+
+#[test]
+fn keeps_a_quiet_start_or_correction_but_drops_a_continuous_quieter_voice() {
+    let mut phrase = vec![0.0; 100 * 512];
+    phrase[12*512..25*512].fill(0.012);
+    phrase[33*512..45*512].fill(0.2);
+    phrase[56*512..70*512].fill(0.012);
+    assert_eq!(trim(&phrase).iter().filter(|&&s| s == 0.012).count(), 27*512);
+    let mut mixed = vec![0.03; 100*512];
+    mixed[33*512..45*512].fill(0.2);
+    assert_eq!(trim(&mixed).len(), 12*512 + 9600);
+    // A speaker right up against either edge is not background noise.
+    mixed[..512].fill(0.2);
+    assert_eq!(trim(&mixed).len(), mixed.len());
 }

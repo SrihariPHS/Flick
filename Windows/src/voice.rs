@@ -188,7 +188,7 @@ pub(crate) fn final_words(check: Option<&crate::speaker::Check>, rejected: bool,
     }
     if crate::cohere::wanted() {
         if let Some(better) = crate::cohere::read(&audio) {
-            return better;
+            return crate::hearing::choose(&heard, &better).to_owned();
         }
     }
     heard

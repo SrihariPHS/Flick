@@ -9,6 +9,7 @@ mod editor;
 mod fake;
 mod files;
 mod given;
+mod hearing;
 mod filing;
 #[cfg(test)]
 mod live;

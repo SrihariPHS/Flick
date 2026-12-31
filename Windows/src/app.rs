@@ -80,6 +80,7 @@ pub enum AppEvent {
     AgentGone(u64,String),
     /// A speech event and the recognition session it came from.
     Voice(u64, crate::voice::Event),
+    SpeechApps(u64, crate::hearing::Vocabulary),
     Nook(crate::nook::Event),
     /// Where the notes of one set are now. None when their window was closed.
     Marks(u64, Vec<(u32, Option<crate::notes::Spot>)>),
@@ -133,6 +134,7 @@ pub struct App {
     inbox: Receiver<AppEvent>,
     agent: Option<AgentLink>,
     voice: Option<crate::voice::Voice>,
+    speech_apps: crate::hearing::Vocabulary,
     /// The recognition session speech is accepted from; 0 when none is.
     voice_session: u64,
     sessions: u64,
@@ -288,6 +290,7 @@ pub fn run(startup: bool, ask: Ask) -> i32 {
             inbox: rx,
             agent: None,
             voice: None,
+            speech_apps: Default::default(),
             voice_session: 0,
             sessions: 0,
             access_at_phrase: None,
@@ -1336,6 +1339,13 @@ impl App {
         self.quiet();
         self.sessions += 1;
         self.voice_session = self.sessions;
+        let session = self.voice_session;
+        self.speech_apps = Default::default();
+        // Enumerating Start may be slow. Never wait for it to open the mic.
+        util::spawn("speech-apps", move || {
+            let apps = crate::desktop::speech_apps();
+            post(AppEvent::SpeechApps(session, crate::hearing::Vocabulary::from_names(apps)));
+        });
         crate::cohere::ON.store(self.settings.sharp, std::sync::atomic::Ordering::Relaxed);
         if self.settings.sharp { crate::cohere::fetch(); }
         self.voice = Some(crate::voice::Voice::start(self.voice_session, resumed,self.settings.offline));
@@ -1565,7 +1575,9 @@ impl App {
                 self.st.caption = "Go on…".into();
             }
             Heard::Request(t) => {
-                let t = self.whole(t);
+                let original = self.whole(t);
+                let t = self.speech_apps.repair(&original, if self.st.private { &[] } else { &self.settings.memories });
+                if t != original { self.st.caption = util::clip(&t, 300); }
                 if self.quick_words(&t) { return self.drop_early(); }
                 self.st.reply.clear();
                 self.dispatch(crate::shortcuts::dictation(&t), true);
@@ -1758,6 +1770,7 @@ impl App {
                     if id==self.generation {gone(self)}
                     else if let Some(k)=self.kin.iter().position(|k|k.generation==id) {self.visit(k,gone)}
                 }
+                AppEvent::SpeechApps(id, apps) => if id == self.voice_session { self.speech_apps = apps; },
                 AppEvent::Voice(session, e) => self.voice_event(session, e),
                 AppEvent::Nook(e) => self.nook_event(e),
             }
