@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: [main, windows-parity, cu-core-3]
+    branches: [main, cu-core-3]
     paths: ['Windows/**', '.github/workflows/windows.yml']
   pull_request:
     paths: ['Windows/**', '.github/workflows/windows.yml']

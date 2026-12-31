@@ -35,6 +35,8 @@ pub const WM_FLICK: u32 = WM_APP + 1;
 pub const WM_TRAY: u32 = WM_APP + 2;
 pub const WM_SHOW_FLICK: u32 = WM_APP + 3;
 pub const WM_FRAME: u32 = WM_APP + 4;
+/// Asked by an installer: 1 while a task or a call is going on, when Flick must not be closed for an update.
+pub const WM_FLICK_BUSY: u32 = WM_APP + 5;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const HK_TYPE: i32 = 1;
 const HK_CALL: i32 = 2;
@@ -349,6 +351,8 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             with(|a| a.frame());
             LRESULT(0)
         }
+        // Busy inside something else counts as busy.
+        WM_FLICK_BUSY => LRESULT(with(|a| a.engaged()).unwrap_or(true) as isize),
         WM_SHOW_FLICK => {
             with(|a| a.asked(Ask::from_wparam(wp.0)));
             LRESULT(0)
@@ -1674,6 +1678,11 @@ impl App {
         }
         self.was_busy = self.st.busy;
         self.was_active = active;
+    }
+
+    /// Any Flick has a task, a question or a call going on.
+    pub fn engaged(&self) -> bool {
+        std::iter::once(&self.st).chain(self.kin.iter().map(|k| &k.st)).any(|st| st.underway())
     }
 
     pub fn refresh(&mut self) {
