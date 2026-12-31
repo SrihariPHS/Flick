@@ -194,8 +194,10 @@ impl Profile {
         let userprofile = env::var_os("USERPROFILE");
         let _ = fs::write(self.0.join("opencode.json"), config.to_string());
         if id == "gemini" {
+            let gemini_home = self.0.join(".gemini");
+            let _ = fs::create_dir_all(&gemini_home);
             let _ = fs::write(
-                self.0.join("settings.json"),
+                gemini_home.join("settings.json"),
                 r#"{"tools":{"core":[],"exclude":["*"]},"general":{"enableAutoUpdate":false}}"#,
             );
         }
