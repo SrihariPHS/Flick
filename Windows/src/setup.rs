@@ -1,4 +1,4 @@
-//! The first thing anyone sees. It shows what Flick does, and there is only ever one thing to press.
+//! The first thing anyone sees. It shows what Flick does, with one next step and a choice of assistant.
 
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -35,13 +35,13 @@ pub struct Look<'a> {
     /// 0 as a stage comes in, 1 once it has.
     pub t: f32,
     pub shortcut: &'a str,
-    pub claude: bool,
+    pub choice: String,
     pub hover: Option<Act>,
     pub pressed: Option<Act>,
     pub focus: Option<Act>,
 }
 
-pub const LOOP: f32 = 10.0;
+pub const DEMO_END: f32 = 6.0;
 
 fn smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -57,7 +57,7 @@ fn demo(p: &Painter, l: &Look, r: &dyn Fn(f32, f32, f32, f32) -> D2D_RECT_F) {
     let (s, th) = (p.s, l.th);
     let at = l.at;
     let ink = th.text;
-    let show = smooth(at / 0.35) * smooth((LOOP - at) / 0.35);
+    let show = smooth(at / 0.35);
     let regular = DWRITE_FONT_WEIGHT_NORMAL;
     let bold = DWRITE_FONT_WEIGHT_SEMI_BOLD;
     p.fill_round(r(24.0, 24.0, 452.0, 174.0), 20.0 * s, th.signal.alpha(if th.dark { 0.13 } else { 0.12 }));
@@ -66,7 +66,7 @@ fn demo(p: &Painter, l: &Look, r: &dyn Fn(f32, f32, f32, f32) -> D2D_RECT_F) {
     let up = smooth((at - 2.7) / 0.4) * show;
     if up > 0.0 {
         let y = 92.0 + 12.0 * (1.0 - up);
-        let paper = if th.dark { Rgba::hex(0x20262C, 1.0) } else { Rgba::hex(0xFFFFFF, 1.0) };
+        let paper = if th.high_contrast { th.solid_fill } else if th.dark { Rgba::hex(0x20262C, 1.0) } else { Rgba::hex(0xFFFFFF, 1.0) };
         p.fill_round(r(127.0, y + 2.0, 246.0, 98.0 - 12.0 * (1.0 - up)), 10.0 * s, Rgba(0.0, 0.0, 0.0, 0.10 * up));
         p.fill_round(r(128.0, y, 244.0, 98.0 - 12.0 * (1.0 - up)), 9.0 * s, paper.alpha(up));
         p.text("Notepad", text_font(), 10.5, DWRITE_FONT_WEIGHT_MEDIUM, r(140.0, y + 4.0, 120.0, 18.0), ink.alpha(0.62 * up), Align::Left);
@@ -78,7 +78,7 @@ fn demo(p: &Painter, l: &Look, r: &dyn Fn(f32, f32, f32, f32) -> D2D_RECT_F) {
     }
 
     // The pill itself, as it looks at the top of the screen.
-    let body = if th.dark { Rgba::hex(0x2B333B, 1.0) } else { Rgba::hex(0xFFFFFF, 1.0) };
+    let body = if th.high_contrast { th.solid_fill } else if th.dark { Rgba::hex(0x2B333B, 1.0) } else { Rgba::hex(0xFFFFFF, 1.0) };
     p.fill_round(r(109.0, 42.0, 282.0, 36.0), 18.0 * s, Rgba(0.0, 0.0, 0.0, 0.10));
     p.fill_round(r(110.0, 40.0, 280.0, 36.0), 18.0 * s, body);
     p.stroke_round(r(110.0, 40.0, 280.0, 36.0), 18.0 * s, th.stroke, 0.7 * s);
@@ -93,7 +93,7 @@ fn demo(p: &Painter, l: &Look, r: &dyn Fn(f32, f32, f32, f32) -> D2D_RECT_F) {
         let push = if at > 2.25 { 0.86 } else { 1.0 };
         let c = r(371.0, 58.0, 0.0, 0.0);
         p.fill_circle(c.left, c.top, 13.0 * s * push, th.accent.alpha(if ready { 1.0 } else { 0.35 }));
-        icons::arrow_up(p, c.left, c.top, Rgba::hex(0xFFFFFF, 1.0));
+        icons::arrow_up(p, c.left, c.top, th.on_accent);
     } else if at < 5.6 {
         for i in 0..3 {
             let beat = ((at * 4.6 - i as f32 * 0.8).sin() * 0.5 + 0.5) * 0.7 + 0.3;
@@ -108,92 +108,100 @@ fn demo(p: &Painter, l: &Look, r: &dyn Fn(f32, f32, f32, f32) -> D2D_RECT_F) {
 
 pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f32, f32) {
     let (s, th) = (p.s, l.th);
+    if p.dc.is_none() { return (SIZE.0 * s, SIZE.1 * s); }
     let r = |x: f32, y: f32, w: f32, h: f32| rect(ox + x * s, oy + y * s, w * s, h * s);
     let ink = th.text;
-    let muted = if th.dark { ink.alpha(0.72) } else { th.secondary };
+    let muted = if th.dark && !th.high_contrast { ink.alpha(0.75) } else { th.secondary };
     let (med, bold) = (DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     let center = |t: &str, y: f32, h: f32, size: f32, weight, c: Rgba| { p.text(t, text_font(), size, weight, r(20.0, y, 460.0, h), c, Align::Center); };
     let hot = |hits: &mut Vec<Hit>, a: Act, area: D2D_RECT_F, radius: f32, tip: &str| {
         let (over, down) = (l.hover == Some(a), l.pressed == Some(a));
         if over || down { p.fill_round(area, radius * s, ink.alpha(if down { 0.14 } else { 0.07 })); }
-        if l.focus == Some(a) { p.stroke_round(area, radius * s, th.signal, 2.0 * s); }
+        if th.high_contrast || l.focus == Some(a) {
+            p.stroke_round(area, radius * s, if l.focus == Some(a) { ink } else { th.stroke }, if l.focus == Some(a) { 3.0 * s } else { s });
+        }
         hits.push(Hit { act: a, r: area, tip: tip.into(), enabled: true });
     };
     // The one thing to press. It gives a little under the pointer.
     let main = |hits: &mut Vec<Hit>, a: Act, label: &str, y: f32| {
-        let d = if l.pressed == Some(a) { 2.0 } else { 0.0 };
+        let d = if l.pressed == Some(a) && !th.reduced_motion { 2.0 } else { 0.0 };
         let area = r(30.0 + d, y + d, 440.0 - d * 2.0, 54.0 - d * 2.0);
-        p.fill_round(area, 27.0 * s, if l.hover == Some(a) { th.accent.mix(Rgba(1.0, 1.0, 1.0, th.accent.3), 0.10) } else { th.accent });
+        p.fill_round(area, 27.0 * s, if l.hover == Some(a) && !th.high_contrast { th.accent.mix(Rgba(1.0, 1.0, 1.0, th.accent.3), 0.10) } else { th.accent });
         if l.focus == Some(a) { p.stroke_round(area, 27.0 * s, ink, 2.0 * s); }
         p.text(label, text_font(), 17.0, bold, area, th.on_accent, Align::Center);
         hits.push(Hit { act: a, r: r(30.0, y, 440.0, 54.0), tip: String::new(), enabled: true });
     };
 
     demo(p, l, &r);
-    hot(hits, Act::Back, r(436.0, 30.0, 34.0, 34.0), 17.0, "Close");
-    p.glyph(G_CLOSE, 12.0, r(436.0, 30.0, 34.0, 34.0), muted);
 
     let ready = *l.stage == Stage::Ready;
-    center(if ready { "You’re ready. Try one." } else { "Tell your PC what to do" }, 214.0, 38.0, 27.0, bold, ink);
-    center(if ready { "Pick one and watch Flick do it." } else { "Type it or say it. Flick does the clicking and typing." }, 253.0, 24.0, 15.0, med, muted);
-
-    // Each stage comes up into its place.
-    let dy = 8.0 * (1.0 - l.t);
+    center(if ready { "You’re ready. Try one." } else { "Tell your PC what to do" }, 206., 38., 25., bold, ink);
+    if !ready {
+        center("Type or speak. Flick asks before sending or deleting.", 245., 24., 14., med, muted);
+    }
+    let dy = 6. * (1. - l.t);
     match l.stage {
         Stage::Getting(f, left) => {
-            p.text("Getting Flick ready", text_font(), 16.0, bold, r(32.0, 312.0 + dy, 300.0, 26.0), ink, Align::Left);
-            p.text(&format!("{}%", (f * 100.0).round()), text_font(), 16.0, bold, r(368.0, 312.0 + dy, 100.0, 26.0), th.signal, Align::Right);
-            p.fill_round(r(30.0, 346.0 + dy, 440.0, 12.0), 6.0 * s, ink.alpha(0.11));
-            p.fill_round(r(30.0, 346.0 + dy, (440.0 * f).max(12.0), 12.0), 6.0 * s, th.signal);
-            center(left, 370.0 + dy, 24.0, 14.0, med, muted);
-        }
-        Stage::Opening => {
-            p.fill_round(r(30.0, 318.0 + dy, 440.0, 54.0), 27.0 * s, ink.alpha(0.08));
-            center("Almost ready…", 318.0 + dy, 54.0, 17.0, bold, muted);
-        }
-        Stage::Trouble(why) => {
-            if let Some(t) = p.layout(why, text_font(), 15.0, med, 420.0 * s, 2, false) {
-                unsafe { let _ = t.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER); }
-                let h = Painter::text_size(&t).1;
-                p.draw_layout(&t, ox + 40.0 * s, oy + (312.0 + dy) * s - h / 2.0, ink);
+            let f = f.clamp(0., 1.);
+            p.text("Getting Codex ready", text_font(), 16., bold, r(32., 350. + dy, 300., 26.), ink, Align::Left);
+            p.text(&format!("{}%", (f * 100.).round()), text_font(), 16., bold, r(368., 350. + dy, 100., 26.), ink, Align::Right);
+            p.fill_round(r(30., 387. + dy, 440., 8.), 4. * s, ink.alpha(0.15));
+            if f > 0. {
+                p.fill_round(r(30., 387. + dy, (440. * f).max(8.), 8.), 4. * s, th.signal);
             }
-            main(hits, Act::SetupAgent, "Try again", 348.0 + dy);
+            center(left, 409. + dy, 24., 14., med, muted);
+        }
+        Stage::Opening => center("Connecting…", 364. + dy, 54., 17., bold, muted),
+        Stage::Trouble(why) => {
+            if let Some(t) = p.layout(why, text_font(), 15., med, 420. * s, 3, false) {
+                unsafe {
+                    let _ = t.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    let _ = t.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    let _ = t.SetMaxHeight(66. * s);
+                }
+                p.draw_layout(&t, ox + 40. * s, oy + (340. + dy) * s, ink);
+            }
+            main(hits, Act::SetupAgent, "Try again", 420. + dy);
         }
         Stage::SignIn(note) => {
-            main(hits, Act::SetupAgent, "Sign in with ChatGPT", 312.0 + dy);
-            center(if note.is_empty() { "Opens your browser. No account yet? You can make one there." } else { note }, 378.0 + dy, 24.0, 14.0, med, if note.is_empty() { muted } else { ink });
+            main(hits, Act::SetupAgent, "Sign in with ChatGPT", 368. + dy);
+            center(if note.is_empty() { "Your browser will open. Come back here when you’re done." } else { note }, 438. + dy, 24., 14., med, muted);
         }
         Stage::Waiting => {
-            center("Sign in using your browser", 300.0 + dy, 28.0, 17.0, bold, ink);
-            center("Flick carries on by itself when you’re done.", 328.0 + dy, 24.0, 14.0, med, muted);
-            let area = r(130.0, 368.0 + dy, 240.0, 46.0);
-            p.fill_round(area, 23.0 * s, ink.alpha(0.08));
-            hot(hits, Act::SetupAgent, area, 23.0, "");
-            p.text("Open the page again", text_font(), 15.0, bold, area, ink, Align::Center);
+            center("Sign in using your browser", 348. + dy, 28., 17., bold, ink);
+            center("Flick will continue automatically.", 378. + dy, 24., 14., med, muted);
+            for (a, x, title) in [(Act::SetupAgent, 30., "Reopen browser"), (Act::Option(419), 258., "Start over")] {
+                let area = r(x, 423. + dy, 212., 46.);
+                p.fill_round(area, 14. * s, ink.alpha(0.08));
+                hot(hits, a, area, 14., "");
+                p.text(title, text_font(), 15., bold, area, ink, Align::Center);
+            }
         }
         Stage::Ready => {
             for (i, words) in TRY.iter().enumerate() {
-                let y = 290.0 + i as f32 * 56.0 + dy;
-                let area = r(30.0, y, 440.0, 50.0);
-                p.fill_round(area, 16.0 * s, ink.alpha(0.055));
-                hot(hits, Act::Try(i as u8), area, 16.0, "");
-                p.glyph(['\u{E70F}', '\u{E7F4}', G_MIC][i], 17.0, r(38.0, y, 40.0, 50.0), th.signal);
-                p.text(words, text_font(), 15.5, bold, r(84.0, y, 340.0, 50.0), ink, Align::Left);
-                p.glyph('\u{E76C}', 11.0, r(432.0, y, 28.0, 50.0), muted);
+                let y = 305. + i as f32 * 49. + dy;
+                let area = r(30., y, 440., 44.);
+                p.fill_round(area, 12. * s, ink.alpha(0.055));
+                hot(hits, Act::Try(i as u8), area, 12., "");
+                p.glyph(['\u{E70F}', '\u{E7F4}', G_MIC][i], 17., r(38., y, 40., 44.), th.signal);
+                p.text(words, text_font(), 15., bold, r(84., y, 340., 44.), ink, Align::Left);
+                p.glyph('\u{E76C}', 11., r(432., y, 28., 44.), muted);
             }
+            let area = r(165., 455., 170., 30.);
+            hot(hits, Act::SetupDone, area, 15., "");
+            p.text("Just open Flick", text_font(), 14., bold, area, if th.high_contrast { ink } else { th.signal }, Align::Center);
+            center(l.shortcut, 488., 20., 12.5, med, muted);
         }
     }
-    if ready {
-        let area = r(170.0, 458.0, 160.0, 30.0);
-        hot(hits, Act::SetupDone, area, 15.0, "");
-        p.text("Just open Flick", text_font(), 13.5, bold, area, th.signal, Align::Center);
-        center(l.shortcut, 488.0, 20.0, 12.5, med, muted);
-    } else if l.claude && !matches!(l.stage, Stage::Waiting) {
-        let area = r(150.0, 446.0, 200.0, 32.0);
-        hot(hits, Act::SetupClaude, area, 16.0, "");
-        p.text("Use Claude instead", text_font(), 13.5, bold, area, th.signal, Align::Center);
-    } else {
-        center("Flick asks before it opens apps, sends or deletes anything.", 462.0, 22.0, 13.0, med, muted);
-    }
+    // Put the main action first in the tab order. Use the same picker as Settings.
+    let y = if ready { 250. } else { 285. };
+    let area = r(30., y, 440., 44.);
+    p.stroke_round(area, 12. * s, th.stroke, s);
+    hot(hits, Act::Model, area, 12., &l.choice);
+    p.text("AI", text_font(), 14., bold, r(46., y, 32., 44.), muted, Align::Left);
+    p.text(&l.choice, text_font(), 14., med, r(80., y, 340., 44.), ink, Align::Right);
+    p.glyph('\u{E70D}', 12., r(430., y, 30., 44.), muted);
+    hot(hits, Act::Back, r(432., 30., 38., 38.), 19., "Close");
+    p.glyph(G_CLOSE, 12., r(432., 30., 38., 38.), ink);
     (SIZE.0 * s, SIZE.1 * s)
 }

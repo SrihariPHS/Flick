@@ -62,8 +62,8 @@ pub struct Field {
     pub content_h: f32,
     pub reply_h: f32,
     pub reply_content: f32,
-    /// The centre of the three working dots, which the compositor draws and moves.
-    pub dots: Option<(f32, f32)>,
+    /// The mark that moves by itself, drawn by the compositor.
+    pub live: Option<Live>,
 }
 
 fn clock(secs: f64) -> String {
@@ -81,7 +81,9 @@ pub fn brief(p: &Painter, st: &State) -> bool {
 }
 
 fn placeholder(st: &State) -> &'static str {
-    if st.background_next {
+    if st.over {
+        "Drop it here"
+    } else if st.background_next {
         "Name the app and task…"
     } else if st.working() {
         "Add to this task…"
@@ -105,19 +107,22 @@ pub fn own(th: &Theme, hue: usize) -> Theme {
     t
 }
 
-/// What a Flick is doing, as one mark. Returns where the working dots go.
-fn status(p: &Painter, st: &State, th: &Theme, ix: f32, cy: f32, quiet: Rgba, open: bool) -> Option<(f32, f32)> {
+/// A mark the compositor draws and moves, by its centre.
+#[derive(Clone, Copy)]
+pub enum Live {
+    Dots(f32, f32),
+    Bars(f32, f32, Rgba),
+}
+
+/// What a Flick is doing, as one mark. One that moves is returned and not drawn.
+fn status(p: &Painter, st: &State, th: &Theme, ix: f32, cy: f32, quiet: Rgba, open: bool) -> Option<Live> {
     let s = p.s;
     if st.access.is_some() {
         icons::hand(p, ix, cy, if open { th.signal } else { th.warning });
     } else if st.working() {
-        return Some((ix, cy));
+        return Some(Live::Dots(ix, cy));
     } else if st.call && !st.paused && (open || !st.unread) {
-        for (i, k) in [8.0, 14.0, 18.0, 13.0, 8.0].iter().enumerate() {
-            let h = if st.muted { 3.0 } else if th.reduced_motion { 12.0 } else { 4.0 + (st.level as f32).min(1.0) * k };
-            let ink = if !st.muted { th.signal } else if open { quiet } else { th.signal.alpha(0.75) };
-            p.fill_round(rect(ix + (i as f32 * 5.0 - 11.25) * s, cy - h * s / 2.0, 2.5 * s, h * s), 1.25 * s, ink);
-        }
+        return Some(Live::Bars(ix, cy, if !st.muted { th.signal } else if open { quiet } else { th.signal.alpha(0.75) }));
     } else if !open && st.words().is_empty() && !st.paused && !st.needs_help() {
         p.fill_circle(ix, cy, 4.0 * s, th.signal);
     } else {
@@ -137,14 +142,14 @@ pub fn drop(p: &Painter, l: &Look, x: f32, y: f32, hits: &mut Vec<Hit>, field: &
     let d = ROW * p.s;
     let (cx, cy) = (x + d / 2.0, y + d / 2.0);
     if p.dc.is_some() {
-        if l.st.seen && !l.st.working() { p.fill_circle(cx, cy, 4.0 * p.s, l.th.signal); } else { field.dots = status(p, l.st, l.th, cx, cy, l.th.text, false); }
+        if l.st.seen && !l.st.working() { p.fill_circle(cx, cy, 4.0 * p.s, l.th.signal); } else { field.live = status(p, l.st, l.th, cx, cy, l.th.text, false); }
     }
     hits.push(Hit { act: Act::Composer, r: rect(x, y, d, d), tip: l.st.pill_title(), enabled: true });
     (d, d)
 }
 
 /// The words of an answer and nothing else, beside the mark. At most four lines: the whole pill has the rest.
-pub fn glance(p: &Painter, l: &Look, x: f32, y: f32, hits: &mut Vec<Hit>) -> (f32, f32) {
+pub fn glance(p: &Painter, l: &Look, x: f32, y: f32, hits: &mut Vec<Hit>, field: &mut Field) -> (f32, f32) {
     let s = p.s;
     let (left, right, most) = (50.0 * s, 20.0 * s, WIDTH * s);
     let words = l.st.words().trim();
@@ -152,7 +157,7 @@ pub fn glance(p: &Painter, l: &Look, x: f32, y: f32, hits: &mut Vec<Hit>) -> (f3
     let (tw, th) = layout.as_ref().map(Painter::text_size).unwrap_or_default();
     let (w, h) = ((left + tw.ceil() + right + 1.0).min(most), (th + 26.0 * s).max(ROW * s).ceil());
     if p.dc.is_some() {
-        status(p, l.st, l.th, x + ROW * s / 2.0, y + ROW * s / 2.0, l.th.text, true);
+        field.live = status(p, l.st, l.th, x + ROW * s / 2.0, y + ROW * s / 2.0, l.th.text, true);
         if let Some(t) = &layout { p.draw_layout(t, x + left, y + (h - th) / 2.0, l.th.text); }
     }
     hits.push(Hit { act: Act::Composer, r: rect(x, y, w, h), tip: words.into(), enabled: true });
@@ -168,7 +173,7 @@ pub fn parked_title(st: &State, n: usize) -> String {
 
 /// A Flick that waits. A click on it opens it again, and its one button ends what it is doing.
 #[allow(clippy::too_many_arguments)]
-pub fn waiting(p: &Painter, st: &State, th: &Theme, ox: f32, oy: f32, n: u8, tip: &str, hover: Option<Act>, pressed: Option<Act>, hits: &mut Vec<Hit>) -> Option<(f32, f32)> {
+pub fn waiting(p: &Painter, st: &State, th: &Theme, ox: f32, oy: f32, n: u8, tip: &str, hover: Option<Act>, pressed: Option<Act>, hits: &mut Vec<Hit>) -> Option<Live> {
     let s = p.s;
     let (w, h) = (CELL * s, ROW * s);
     let cy = oy + h / 2.0;
@@ -178,7 +183,7 @@ pub fn waiting(p: &Painter, st: &State, th: &Theme, ox: f32, oy: f32, n: u8, tip
         p.fill_round(all, h / 2.0, th.text.alpha(if pressed.is_some() { 0.13 } else { 0.07 }));
     }
     hits.push(Hit { act: Act::Turn(n), r: all, tip: tip.into(), enabled: true });
-    let dots = status(p, st, th, ox + 26.0 * s, cy, quiet, false);
+    let live = status(p, st, th, ox + 26.0 * s, cy, quiet, false);
     let r = rect(ox + w - 40.0 * s, cy - 16.0 * s, 32.0 * s, 32.0 * s);
     let (act, tip) = if st.call { (Act::HangUp(n), if st.working() { "End call · the task continues" } else { "End call" }) }
         else if st.working() { (Act::StopFlick(n), "Stop") } else { (Act::CloseFlick(n), "Close this Flick") };
@@ -192,7 +197,7 @@ pub fn waiting(p: &Painter, st: &State, th: &Theme, ox: f32, oy: f32, n: u8, tip
         if st.working() { icons::stop(p, cx, cy, 10.0, th.text) } else { p.glyph(G_CLOSE, 11.0, r, th.text) }
     }
     hits.push(Hit { act, r, tip: tip.into(), enabled: true });
-    dots
+    live
 }
 
 /// The button a new Flick comes out of.
@@ -243,7 +248,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
         hits.push(Hit { act: if st.access.is_some() { Act::Body } else { Act::Composer }, r: rect(ox, y, w, row), tip: String::new(), enabled: true });
 
         let ix = ox + 26.0 * s;
-        field.dots = status(p, st, th, ix, cy, quiet, true);
+        field.live = status(p, st, th, ix, cy, quiet, true);
 
         // The controls keep to the right edge, so the words never move them.
         let mut keys: Vec<(Act, f32)> = vec![];
@@ -366,6 +371,15 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
             }
             y += h;
         }
+        if st.spent() && !st.carry.is_empty() {
+            let bold = DWRITE_FONT_WEIGHT_SEMI_BOLD;
+            let bw = (p.measure(&st.carry, text_font(), 14.0, bold) + 32.0 * s).min(inner);
+            let r = rect(ox + w - 16.0 * s - bw, y, bw, 32.0 * s);
+            key(hits, r, Act::CarryOn, "", true, Some(th.accent), th.on_accent, &|_, _, c| {
+                p.text(&st.carry, text_font(), 14.0, bold, r, c, Align::Center);
+            });
+            y += 46.0 * s;
+        }
     }
 
     // ---------------------------------------------------------------- where you type
@@ -408,7 +422,7 @@ fn extras(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, quiet: Rg
     if !st.attachment.is_empty() || st.background_next || next {
         let mut x = ox + 12.0 * s;
         for (on, g, text, act, tip) in [
-            (!st.attachment.is_empty(), '\u{E8A5}', st.attachment.as_str(), Act::Detach, "Remove attachment"),
+            (!st.attachment.is_empty(), st.attached, st.attachment.as_str(), Act::Detach, "Remove attachment"),
             (st.background_next, '\u{E8C8}', "In the background", Act::Background, "Run normally"),
         ] {
             if !on {

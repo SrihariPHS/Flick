@@ -247,7 +247,7 @@ fn words_in_rtf(src: &str) -> String {
     out.trim().into()
 }
 /// The words in a PDF, Word, OpenDocument or RTF file. None: it is something else.
-fn document(path: &Path) -> Option<Said> {
+pub fn document(path: &Path) -> Option<Said> {
     let part = |inner: &str| -> Said {
         let mut z = ::zip::ZipArchive::new(fs::File::open(path).map_err(why)?).map_err(|_| "It cannot be read. Open it in its app.".to_string())?;
         let f = z.by_name(inner).map_err(|_| "It cannot be read. Open it in its app.".to_string())?;

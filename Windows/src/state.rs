@@ -68,9 +68,14 @@ pub struct State {
     pub seen: bool,
     pub background: bool,
     pub private: bool,
+    // Per Flick, never included in the Nook snapshot.
+    pub recent_speech: Option<crate::hearing::Recent>,
 
     pub access: Option<Access>,
     pub checkpoint: String,
+    /// What the button says that goes on with another AI, and whether it goes on by itself once that one is ready.
+    pub carry: String,
+    pub carrying: bool,
     /// Work a spent allowance stopped. It outlives the attempts that fail after it.
     pub shelf: String,
     pub operation_count: u32,
@@ -82,8 +87,14 @@ pub struct State {
     pub call_started: f64,
     pub draft_number: i64,
     pub attachment: String,
+    /// The sign for it, and whether something is being held over the pill.
+    pub attached: char,
+    pub over: bool,
 
     pub effort: usize,
+    /// Who answers: codex, claude, server, or a terminal agent's id. Empty is worked out from the model.
+    pub provider: String,
+    pub server_url: String,
     pub model: String,
     pub fast: bool,
     pub offered: Vec<Model>,
@@ -127,12 +138,12 @@ impl State {
     }
     /// Nothing to read, answer or finish typing, so the pill can be a drop until you go to it. Quiet work counts.
     pub fn at_rest(&self) -> bool {
-        !self.setup && !self.call && !self.paused && self.access.is_none() && !self.inline && !self.background_next && !self.needs_help() && self.outcome != "ask"
+        !self.setup && !self.call && !self.paused && !self.over && self.access.is_none() && !self.inline && !self.background_next && !self.needs_help() && self.outcome != "ask"
             && self.draft.trim().is_empty() && self.attachment.is_empty() && self.added.is_empty() && (self.working() || self.words().is_empty() || self.seen || self.simply_done())
     }
     /// An answer nobody has gone to yet: only its words, in a bubble that fits them. Pointing at it opens the whole pill.
     pub fn glance(&self) -> bool {
-        !self.at_rest() && !self.setup && !self.underway() && !self.inline && !self.background_next && !self.needs_help() && !self.words().trim().is_empty()
+        !self.at_rest() && !self.over && !self.setup && !self.underway() && !self.inline && !self.background_next && !self.needs_help() && !self.words().trim().is_empty()
             && ["answer", "observed", "verified", "reported"].contains(&self.outcome.as_str())
             && self.draft.trim().is_empty() && self.attachment.is_empty() && self.added.is_empty() && self.hint.is_empty()
     }
@@ -242,6 +253,10 @@ impl State {
         Some((text, voice, send))
     }
 
+    /// The provider in use, whether it was chosen or comes from an older settings file.
+    pub fn who(&self) -> String {
+        crate::providers::infer_id(&self.provider, &self.model).to_string()
+    }
     pub fn engine_name(&self) -> String {
         let model = if self.model.is_empty() { "Codex".to_string() } else { crate::settings::short_name(&self.model) };
         format!("{}{}{}", model, if self.fast { " · Fast · " } else { " · " }, LEVEL_NAMES[self.effort.min(4)])

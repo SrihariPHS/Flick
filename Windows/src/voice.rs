@@ -14,7 +14,8 @@
 //! whole call path can run on a PC with no microphone, such as a CI runner. In it, `!drop`
 //! makes the session end unexpectedly and come back. `FLICK_TEST_LATE` is a phrase delivered
 //! after the call has been stopped, to prove late transcripts do nothing.
-//! `FLICK_TEST_TRANSCRIPT_RESUME` is the script used when listening resumes after a mute.
+//! `FLICK_TEST_TRANSCRIPT_RESUME` is the script used when listening resumes after a mute. `…` is a pause between
+//! words, and `FLICK_TEST_SETTLE` how long the finished phrase takes after the last word, in milliseconds.
 
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -38,6 +39,10 @@ pub enum Event {
     OnThisPc,
     Hearing(String),
     Heard(String),
+    /// A pause after words that may be all of them, numbered so they can be taken back.
+    Preview { revision: u64, text: String },
+    /// Speech went on or changed, so that preview no longer holds.
+    Revoke(u64),
     /// The recognition session stopped by itself and is being started again.
     Interrupted,
     Problem(String, bool),
@@ -46,6 +51,97 @@ pub enum Event {
 
 pub(crate) fn emit(session: u64, e: Event) {
     post(AppEvent::Voice(session, e));
+}
+
+/// How long the words stay the same before they may be all of them. Shorter than the silence that ends a phrase.
+const PAUSE: Duration = Duration::from_millis(250);
+
+/// The words of one phrase so far, and whether they were already sent ahead.
+#[derive(Default)]
+struct Guess {
+    text: String,
+    sent: Option<u64>,
+    revision: u64,
+    tries: u8,
+}
+impl Guess {
+    fn take_back(&mut self) -> Option<Event> {
+        self.sent.take().map(Event::Revoke)
+    }
+    /// Returns what to tell, and whether the words are new.
+    fn hearing(&mut self, text: &str) -> (Option<Event>, bool) {
+        if crate::call::same_request(&self.text, text) {
+            return (None, false);
+        }
+        self.text = text.into();
+        (self.take_back(), true)
+    }
+    fn offer(&mut self) -> Option<Event> {
+        // Someone who stops often in one sentence would start the model again and again.
+        if self.text.is_empty() || self.sent.is_some() || self.tries >= 2 {
+            return None;
+        }
+        self.tries += 1;
+        self.revision += 1;
+        self.sent = Some(self.revision);
+        Some(Event::Preview { revision: self.revision, text: self.text.clone() })
+    }
+    /// The phrase is over. With `more`, a second reading of it follows, so the model can start on this one.
+    fn over(&mut self, text: &str, more: bool) -> Vec<Event> {
+        let mut out: Vec<Event> = self.hearing(text).0.into_iter().collect();
+        self.tries = 0;
+        if more {
+            out.extend(self.offer());
+        }
+        *self = Guess { revision: self.revision, ..Default::default() };
+        out
+    }
+}
+
+/// Sends the words ahead when they pause, so the model is already at work when the phrase turns out to be over.
+/// Nothing is done or shown on them (`agent::Command::Early`).
+pub(crate) struct Ahead {
+    session: u64,
+    guess: Arc<std::sync::Mutex<Guess>>,
+    changed: Option<Sender<()>>,
+}
+impl Ahead {
+    pub fn new(session: u64) -> Arc<Ahead> {
+        let guess = Arc::new(std::sync::Mutex::new(Guess::default()));
+        // Whose voice it is only shows once the phrase is over, and nobody else's words may go to the model.
+        let changed = (!crate::speaker::profile().exists()).then(|| {
+            let (tx, rx) = channel();
+            let mine = guess.clone();
+            util::spawn("voice-ahead", move || {
+                let mut waiting = false;
+                loop {
+                    match rx.recv_timeout(if waiting { PAUSE } else { Duration::from_secs(3600) }) {
+                        Ok(()) => waiting = true,
+                        Err(RecvTimeoutError::Disconnected) => return,
+                        Err(RecvTimeoutError::Timeout) => {
+                            waiting = false;
+                            // Sent under the lock, so it can never come after the final words.
+                            let mut g = mine.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some(e) = g.offer() { emit(session, e); }
+                        }
+                    }
+                }
+            });
+            tx
+        });
+        Arc::new(Ahead { session, guess, changed })
+    }
+    pub fn hearing(&self, text: &str) {
+        let Some(changed) = &self.changed else { return };
+        let (told, new) = self.guess.lock().unwrap_or_else(|e| e.into_inner()).hearing(text);
+        if let Some(e) = told { emit(self.session, e); }
+        if new { let _ = changed.send(()); }
+    }
+    pub fn over(&self, text: &str) {
+        if self.changed.is_none() { return; }
+        let mut g = self.guess.lock().unwrap_or_else(|e| e.into_inner());
+        for e in g.over(text, crate::cohere::wanted()) { emit(self.session, e); }
+    }
 }
 
 enum Msg {
@@ -96,6 +192,9 @@ fn rehearse(session: u64, script: String, rx: Receiver<Msg>, lv: Arc<std::sync::
         return finish(late);
     }
     emit(session, Event::Listening);
+    let ahead = Ahead::new(session);
+    // The silence and the second reading between the last word and the finished phrase.
+    let settle = std::env::var("FLICK_TEST_SETTLE").ok().and_then(|g| g.parse().ok()).unwrap_or(0);
     for phrase in script.split('|').map(str::trim).filter(|p| !p.is_empty()) {
         if stopped(&rx, Duration::from_millis(1500)) {
             return finish(late);
@@ -111,14 +210,23 @@ fn rehearse(session: u64, script: String, rx: Receiver<Msg>, lv: Arc<std::sync::
         }
         let words: Vec<&str> = phrase.split_whitespace().collect();
         for i in 1..=words.len() {
+            if words[i - 1] == "…" {
+                if stopped(&rx, Duration::from_millis(500)) { return finish(late); }
+                continue;
+            }
+            let said: Vec<&str> = words[..i].iter().copied().filter(|w| *w != "…").collect();
             lv.store(((0.35 + 0.5 * ((i % 3) as f32 / 2.0)) * 1000.0) as u32, Ordering::Relaxed);
-            emit(session, Event::Hearing(words[..i].join(" ")));
+            emit(session, Event::Hearing(said.join(" ")));
+            ahead.hearing(&said.join(" "));
             if stopped(&rx, Duration::from_millis(220)) {
                 return finish(late);
             }
         }
         lv.store(0, Ordering::Relaxed);
-        emit(session, Event::Heard(phrase.to_string()));
+        if settle > 0 && stopped(&rx, Duration::from_millis(settle)) { return finish(late); }
+        let phrase = phrase.replace("… ", "");
+        ahead.over(&phrase);
+        emit(session, Event::Heard(phrase));
         // Long enough for a screenshot of the work that follows.
         if stopped(&rx, gap) {
             return finish(late);
@@ -184,7 +292,7 @@ pub(crate) fn final_words(check: Option<&crate::speaker::Check>, rejected: bool,
     }
     if crate::cohere::wanted() {
         if let Some(better) = crate::cohere::read(&audio) {
-            return better;
+            return crate::hearing::choose(&heard, &better).to_owned();
         }
     }
     heard
@@ -205,10 +313,13 @@ fn prepare(check: Option<crate::speaker::Check>, session: u64, recognizer: &Spee
     t.SetInitialSilenceTimeout(TimeSpan { Duration: 3_000_000_000 })?;
     let rs = recognizer.ContinuousRecognitionSession()?;
     rs.SetAutoStopSilenceTimeout(TimeSpan { Duration: 36_000_000_000 })?;
+    let ahead = Ahead::new(session);
+    let guess = ahead.clone();
     recognizer.HypothesisGenerated(&TypedEventHandler::new(move |_, args: windows::core::Ref<SpeechRecognitionHypothesisGeneratedEventArgs>| {
         if let Some(a) = args.as_ref() {
             if let Ok(text) = a.Hypothesis().and_then(|h| h.Text()) {
                 emit(session, Event::Hearing(text.to_string()));
+                guess.hearing(&text.to_string());
             }
         }
         Ok(())
@@ -218,6 +329,7 @@ fn prepare(check: Option<crate::speaker::Check>, session: u64, recognizer: &Spee
             if let Ok(r) = a.Result() {
                 let rejected = r.Confidence().map(|c| c == SpeechRecognitionConfidence::Rejected).unwrap_or(false);
                 let text = r.Text().map(|t| t.to_string()).unwrap_or_default();
+                ahead.over(if rejected { "" } else { &text });
                 emit(session, Event::Heard(final_words(check.as_ref(), rejected, text)));
             }
         }
@@ -270,6 +382,10 @@ fn listen(session: u64, rx: Receiver<Msg>, ended: Sender<Msg>) {
         Ok(rs) => rs,
         Err(e) => {
             let _ = recognizer.Close();
+            // The local fallback below starts its own capture worker. Join the
+            // online worker before entering it so the two recognizers never
+            // listen to the microphone at the same time.
+            drop(capture);
             return fail(e);
         }
     };
@@ -282,6 +398,11 @@ fn listen(session: u64, rx: Receiver<Msg>, ended: Sender<Msg>) {
             Ok(Msg::Stop) | Err(_) => break,
             Ok(Msg::Ended(status)) => {
                 log(&format!("speech session ended: {status:?}"));
+                // A dropped session may have captured an unfinished phrase.
+                // Discard it before retrying so the next result starts clean.
+                if let Some((_, check)) = &capture {
+                    check.discard();
+                }
                 if status == Some(SpeechRecognitionResultStatus::MicrophoneUnavailable) {
                     emit(session, Event::Problem("The microphone isn't available. Check it's plugged in, then start the call again.".into(), true));
                     emit(session, Event::Ended);
@@ -322,4 +443,38 @@ fn listen(session: u64, rx: Receiver<Msg>, ended: Sender<Msg>) {
     }
     let _ = rs.CancelAsync().map(|a| a.get());
     let _ = recognizer.Close();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn told(e: Option<Event>) -> String {
+        match e { Some(Event::Preview { revision, text }) => format!("{revision}:{text}"), Some(Event::Revoke(n)) => format!("-{n}"), None => String::new(), _ => "?".into() }
+    }
+
+    #[test]
+    fn words_go_ahead_at_a_pause_and_come_back_when_they_change() {
+        let mut g = Guess::default();
+        assert_eq!(told(g.offer()), "", "nothing was said yet");
+        assert!(g.hearing("open notepad").1);
+        assert_eq!(told(g.offer()), "1:open notepad");
+        // Windows often tidies the same words. That is no change.
+        let (e, new) = g.hearing("Open Notepad.");
+        assert!(!new && e.is_none() && g.offer().is_none());
+        assert_eq!(told(g.hearing("open notepad and type hello").0), "-1");
+        assert_eq!(told(g.offer()), "2:open notepad and type hello");
+        // The third pause in one sentence starts nothing more.
+        assert_eq!(told(g.hearing("open notepad and type hello there").0), "-2");
+        assert_eq!(told(g.offer()), "");
+        // A finished phrase that says the same as what was sent leaves it standing, and the next one starts fresh.
+        assert_eq!(g.over("Open Notepad and type hello there", true).into_iter().map(|e| told(Some(e))).collect::<Vec<_>>(), ["3:open notepad and type hello there"]);
+        assert!(g.offer().is_none());
+        g.hearing("what time is it");
+        assert_eq!(told(g.offer()), "4:what time is it");
+        assert!(g.over("What time is it?", true).is_empty());
+        g.hearing("no");
+        g.offer();
+        assert_eq!(g.over("", true).into_iter().map(|e| told(Some(e))).collect::<Vec<_>>(), ["-5"], "a rejected phrase takes its words back");
+    }
 }

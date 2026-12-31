@@ -21,6 +21,8 @@ pub struct Side {
     at: (i32, i32),
     glide: Option<(f64, (i32, i32), (i32, i32))>,
     shown: bool,
+    /// The pill is only now coming in, so this waits for it.
+    after: bool,
 }
 
 /// What belongs to one Flick while another is open.
@@ -34,9 +36,10 @@ pub struct Kin {
     engine: String,
     history: String,
     front: HWND,
-    context: String,
+    given: Vec<Given>,
+    lately: Option<(Vec<Given>, Instant)>,
     sent: String,
-    steering: Option<(String, bool, String)>,
+    steering: Option<(String, bool, Vec<Given>)>,
     was_busy: bool,
     was_active: bool,
     pausing: bool,
@@ -81,7 +84,8 @@ impl App {
         swap(&mut self.engine, &mut b.engine);
         swap(&mut self.history, &mut b.history);
         swap(&mut self.front, &mut b.front);
-        swap(&mut self.context, &mut b.context);
+        swap(&mut self.given, &mut b.given);
+        swap(&mut self.lately, &mut b.lately);
         swap(&mut self.sent, &mut b.sent);
         swap(&mut self.steering, &mut b.steering);
         swap(&mut self.was_busy, &mut b.was_busy);
@@ -179,10 +183,9 @@ impl App {
         }
         self.make_room();
         self.refresh();
-        if let Some(l) = &self.pill.layer {
-            let _ = l.emerge(&self.gfx, &self.theme, from * 12.0 * self.pill.scale());
-            unsafe { SetTimer(Some(self.host), T_SETTLE_PILL, 450, None); }
-        }
+        let done = self.in_motion();
+        if let Some(l) = &self.pill.layer { let _ = l.emerge(&self.gfx, &self.theme, from * 12.0 * self.pill.scale(), 0.0); }
+        if let Some(b) = done { let _ = b.End(); }
         self.show_marks();
     }
 
@@ -208,8 +211,8 @@ impl App {
         let Some(side) = self.side(CELL) else { return false };
         self.ids += 1;
         let hue = (0..MOST).find(|h| *h != self.hue && self.kin.iter().all(|k| k.hue != *h)).unwrap_or(0);
-        let st = State { effort: self.st.effort, model: self.st.model.clone(), fast: self.st.fast, private: self.st.private, focus: self.st.focus.clone(), ..Default::default() };
-        self.kin.push(Kin { id: self.ids, hue, st, ed: Editor::new(20000), agent: None, generation: 0, engine: String::new(), history: String::new(), front: self.front, context: String::new(),
+        let st = State { effort: self.st.effort, provider: self.st.provider.clone(), server_url: self.st.server_url.clone(), model: self.st.model.clone(), fast: self.st.fast, private: self.st.private, focus: self.st.focus.clone(), ..Default::default() };
+        self.kin.push(Kin { id: self.ids, hue, st, ed: Editor::new(20000), agent: None, generation: 0, engine: String::new(), history: String::new(), front: self.front, given: vec![], lately: None,
             sent: String::new(), steering: None, was_busy: false, was_active: false, pausing: false, last_reply: String::new(), scroll: 0.0, reply_scroll: 0.0, hushed: false, wants_call: calling,
             kept: Kept::default(), side });
         self.turn_to(self.kin.len());
@@ -323,13 +326,15 @@ impl App {
         }
         let said = notes::say(text, &self.marks.ids(), self.marks.pinned.is_some());
         match said {
+            // With a single note there is no other to turn to. A step someone is shown is such a one: "next" is their answer.
+            Some(Say::Next | Say::Back) if self.marks.ids().len() < 2 => return false,
             Some(Say::Next) => self.marks.step(1),
             Some(Say::Back) => self.marks.step(-1),
             Some(Say::Open(n, _)) => {
                 self.marks.hovered = None;
                 self.marks.pinned = Some(n);
             }
-            Some(Say::Clear) => self.marks.clear(),
+            Some(Say::Clear) => self.put_marks_away(),
             None => return false,
         }
         self.show_marks();
@@ -345,10 +350,24 @@ impl App {
                     let area = Area::new(x as f32, y as f32, w as f32, h as f32);
                     if self.visiting { self.kept.put(area, &text, window) } else { self.marks.add(area, &text, window, self.hue) }
                 }
+                Mark::Step([x, y, w, h], text, window) => {
+                    let area = Area::new(x as f32, y as f32, w as f32, h as f32);
+                    if self.visiting { self.kept = Kept::default(); self.kept.step(area, &text, window) } else { self.marks.clear(); self.marks.step_note(area, &text, window, self.hue) }
+                }
+                Mark::Clear => if self.visiting { self.kept = Kept::default() } else { self.marks.clear() },
                 Mark::Say(n, text) => if self.visiting { self.kept.rewrite(n, &text) } else { self.marks.rewrite(n, &text) },
             }
         }
         self.show_marks();
+    }
+
+    /// They had enough of the notes. A task that waits for a step shown in one hears of it, or it would wait for nothing.
+    pub(super) fn put_marks_away(&mut self) {
+        let guiding = self.marks.guiding;
+        self.marks.clear();
+        if guiding && self.st.underway() {
+            self.send(Command::Steer { text: "They closed the note of this step. Don't show another. Say in one line where they are and that they can ask to go on.".into(), voice: false, given: vec![] });
+        }
     }
 
     pub(super) fn show_marks(&mut self) {
@@ -403,7 +422,7 @@ impl App {
                     }
                     Some(Press::Back) => self.marks.step(-1),
                     Some(Press::On) => self.marks.step(1),
-                    Some(Press::Clear) => self.marks.clear(),
+                    Some(Press::Clear) => self.put_marks_away(),
                     Some(Press::Return(w)) => { crate::desktop::bring(HWND(w as _)); return Some(LRESULT(0)); }
                     None => return Some(LRESULT(0)),
                 }
@@ -421,7 +440,7 @@ impl App {
         let hwnd = unsafe {
             CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, w!("Flick.Pill"), title, WS_POPUP, 0, 0, 10, 10, None, None, Some(hinstance()), None)
         }.map_err(|e| log(&format!("row window: {e}"))).ok()?;
-        Some(Side { win: Win::new(hwnd, &self.gfx), drawn: String::new(), at: (0, 0), glide: None, shown: false })
+        Some(Side { win: Win::new(hwnd, &self.gfx), drawn: String::new(), at: (0, 0), glide: None, shown: false, after: false })
     }
 
     /// Room the row needs to the left and right of the pill, in pixels.
@@ -440,7 +459,8 @@ impl App {
         if (x, y) == (r.left, r.top) {
             return;
         }
-        if !self.theme.reduced_motion && unsafe { SetTimer(Some(self.host), T_DOCK, 15, None) } != 0 {
+        if !self.theme.reduced_motion {
+            crate::frames::want(self.host);
             self.dock = Some((now(), r, x, y));
         } else {
             self.pill.place(x, y, r.right - r.left, r.bottom - r.top, false);
@@ -500,6 +520,8 @@ impl App {
         let (gfx, theme, host) = (&self.gfx, self.theme, self.host);
         let mut moving = false;
         let mut leaving = false;
+        let late = self.coming;
+        for side in self.kin.iter_mut().map(|n| &mut n.side).chain(self.plus.as_mut()) { side.after = late; }
         for (k, n) in self.kin.iter_mut().enumerate() {
             let k = k as i32;
             let (x, from) = if k < before { (left - (before - k) * unit, 1.0) } else { (right + gap + (k - before) * unit, -1.0) };
@@ -514,14 +536,15 @@ impl App {
             if on && offered { moving |= plus.put(gfx, &theme, (x - m, y), from * 10.0 * s, glide); } else { leaving |= plus.leave(gfx, &theme, s); }
         }
         unsafe {
-            if moving { SetTimer(Some(host), T_ROW, 15, None); }
+            if moving { crate::frames::want(host); }
             if leaving { SetTimer(Some(host), T_ROW_GONE, if theme.reduced_motion { 1 } else { 120 }, None); }
         }
     }
 
     /// One frame of the row moving over: a soft spring, a little past its place and back.
-    pub(super) fn step_row(&mut self) {
+    pub(super) fn step_row(&mut self) -> bool {
         let mut moving = false;
+        if !self.kin.iter().map(|n| &n.side).chain(self.plus.as_ref()).any(|s| s.glide.is_some()) { return false; }
         for side in self.kin.iter_mut().map(|n| &mut n.side).chain(self.plus.as_mut()) {
             let Some((start, a, b)) = side.glide else { continue };
             let t = (now() - start).max(0.0);
@@ -531,10 +554,8 @@ impl App {
             if t > 0.42 { side.glide = None } else { moving = true }
             side.show();
         }
-        if !moving {
-            unsafe { let _ = KillTimer(Some(self.host), T_ROW); }
-            self.dump_hits();
-        }
+        if !moving { self.dump_hits(); }
+        moving
     }
 
     pub(super) fn hide_gone(&mut self) {
@@ -625,25 +646,24 @@ impl Kin {
 
 impl Side {
     #[allow(clippy::too_many_arguments)]
-    fn paint(&mut self, gfx: &Gfx, th: &Theme, w: f32, h: f32, s: f32, margin: i32, f: impl FnOnce(&Painter, f32, f32, &mut Vec<ui::Hit>) -> Option<(f32, f32)>) {
+    fn paint(&mut self, gfx: &Gfx, th: &Theme, w: f32, h: f32, s: f32, margin: i32, f: impl FnOnce(&Painter, f32, f32, &mut Vec<ui::Hit>) -> Option<pill::Live>) {
         let Some(layer) = self.win.layer.as_mut() else { return };
         let (w, h) = ((w * s).ceil(), (h * s).ceil());
-        let _ = layer.shape(gfx, th, w as i32, h as i32, h / 2.0, margin, false);
+        let _ = layer.shape(gfx, th, crate::gfx::Spot { w: w as i32, h: h as i32, radius: h / 2.0, margin, at: (0, 0), canvas: None }, s, None);
         let dw = gfx.dwrite.clone();
-        let (mut hits, mut dots) = (vec![], None);
+        let (mut hits, mut live) = (vec![], None);
         let r = layer.draw(|dc| {
             let p = Painter { dc: Some(dc), dw: &dw, s };
-            surface(&p, th, margin as f32, w, h, h / 2.0);
-            dots = f(&p, margin as f32, margin as f32, &mut hits);
+            live = f(&p, margin as f32, margin as f32, &mut hits);
         });
         if let Err(e) = r {
             log(&format!("draw row: {e}"));
         }
-        let _ = layer.beat(gfx, dots, s, th.signal, th.reduced_motion);
+        let _ = layer.live(gfx, live, s, th, true, 0.0);
         self.win.set_hits(hits);
     }
 
-    fn show(&self) {
+    fn show(&mut self) {
         let (w, h) = self.win.layer.as_ref().map_or((0, 0), |l| (l.w, l.h));
         self.win.place(self.at.0, self.at.1, w, h, true);
     }
@@ -655,7 +675,7 @@ impl Side {
             self.glide = None;
             self.show();
             if let Some(l) = &self.win.layer {
-                let _ = l.emerge(gfx, th, from);
+                let _ = l.emerge(gfx, th, from, if std::mem::take(&mut self.after) { 140.0 } else { 0.0 });
             }
             return false;
         }

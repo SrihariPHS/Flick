@@ -1,0 +1,5 @@
+<network-security-config>
+    <!-- Android cannot list private CIDR ranges here. Planner restricts every
+         plaintext call by host, resolved address, provider and absence of a key. -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

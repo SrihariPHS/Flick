@@ -58,17 +58,56 @@ pub fn find() -> Option<PathBuf> {
     None
 }
 
+/// The provider process and the Job Object that owns it.
+///
+/// Keeping the Job handle alive is important. `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
+/// only applies while a handle remains open, so dropping it at the end of
+/// `bind` would leave Codex running after Flick crashed.
+pub struct ManagedProcess {
+    child: std::process::Child,
+    job: HANDLE,
+}
+
+impl ManagedProcess {
+    pub fn kill(&mut self) {
+        let _ = self.child.kill();
+    }
+}
+
+impl Drop for ManagedProcess {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.job);
+        }
+    }
+}
+
 /// Ties a child to Flick: when Flick ends, for any reason, so does the child.
-fn bind(child: &std::process::Child) {
+fn bind(child: &std::process::Child) -> Result<HANDLE, String> {
     use std::os::windows::io::AsRawHandle;
     unsafe {
-        let Ok(job) = CreateJobObjectW(None, None) else { return };
+        let job = CreateJobObjectW(None, None).map_err(|e| format!("Could not create the provider job: {e}"))?;
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        let _ = SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info as *const _ as _, std::mem::size_of_val(&info) as u32);
-        let _ = AssignProcessToJobObject(job, HANDLE(child.as_raw_handle()));
-        // The handle is kept open for the life of Flick on purpose.
+        if let Err(e) = SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info as *const _ as _, std::mem::size_of_val(&info) as u32) {
+            let _ = CloseHandle(job);
+            return Err(format!("Could not configure the provider job: {e}"));
+        }
+        if let Err(e) = AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())) {
+            let _ = CloseHandle(job);
+            return Err(format!("Could not attach the provider to Flick: {e}"));
+        }
+        Ok(job)
     }
+}
+
+fn abort_unmanaged(child: &mut std::process::Child, job: HANDLE, reason: &str) -> String {
+    let _ = child.kill();
+    let _ = child.wait();
+    unsafe {
+        let _ = CloseHandle(job);
+    }
+    format!("Codex has no {reason}")
 }
 
 /// Settings this Codex doesn't know. Each release drops a few, and one it doesn't know keeps it from starting at all,
@@ -80,13 +119,22 @@ pub fn again() -> bool {
     REFUSED.lock().is_ok_and(|mut r| std::mem::take(&mut r.1))
 }
 
-pub fn start(generation:u64, model: String, fast: bool, effort: usize) -> Result<(Sender<Input>, Option<std::process::Child>), String> {
+/// Who is asked, and with what.
+#[derive(Clone, Debug, Default)]
+pub struct Choice {
+    pub provider: String,
+    pub model: String,
+    pub server_url: String,
+}
+
+pub fn start(generation:u64, choice: Choice, fast: bool, effort: usize) -> Result<(Sender<Input>, Option<ManagedProcess>), String> {
     let fake = std::env::var("FLICK_FAKE_AGENT").is_ok();
+    let Choice { provider, model, server_url } = choice;
+    let provider = crate::providers::infer_id(&provider, &model).to_string();
     let (program, args) = if fake {
         (util::exe_path(), vec!["--fake-codex".to_string()])
-    } else if model.starts_with("claude-") {
-        if crate::claude::find().is_none(){return Err("Install the native Claude CLI and sign in, or select Codex in Settings.".into());}
-        (util::exe_path(),vec!["--claude-adapter".into()])
+    } else if provider != "codex" {
+        (util::exe_path(), crate::providers::adapter(&provider)?)
     } else {
         let Some(codex) = find() else {
             return Err("Flick isn’t set up yet.".into());
@@ -110,11 +158,32 @@ pub fn start(generation:u64, model: String, fast: bool, effort: usize) -> Result
         .creation_flags(CREATE_NO_WINDOW.0)
         .spawn()
         .map_err(|e| format!("Codex didn't start: {e}"))?;
-    bind(&child);
-    log(if fake { "started the fake agent" } else { "started codex app-server" });
-    let stdin = child.stdin.take().ok_or("Codex has no input")?;
-    let stdout = child.stdout.take().ok_or("Codex has no output")?;
+    let job = match bind(&child) {
+        Ok(job) => job,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e);
+        }
+    };
+    log(&if fake { "started the fake agent".to_string() } else { format!("started {provider}") });
+    let mut stdin = match child.stdin.take() {
+        Some(stdin) => stdin,
+        None => return Err(abort_unmanaged(&mut child, job, "input")),
+    };
+    let stdout = match child.stdout.take() {
+        Some(stdout) => stdout,
+        None => return Err(abort_unmanaged(&mut child, job, "output")),
+    };
     let stderr = child.stderr.take();
+    if !fake && provider == "server" {
+        // The address and the key go this way and no other: arguments and the environment can be read by other programs.
+        use std::io::Write;
+        let line = serde_json::json!({"method": "provider/config", "params": {"url": server_url, "key": crate::providers::server_key(&server_url)}});
+        if writeln!(stdin, "{line}").and_then(|_| stdin.flush()).is_err() {
+            return Err(abort_unmanaged(&mut child, job, "input"));
+        }
+    }
     let errors = std::thread::spawn(move || {
         // Read to the end, so it is never held up. Only what stopped it from starting is of interest.
         let mut first = true;
@@ -163,10 +232,11 @@ pub fn start(generation:u64, model: String, fast: bool, effort: usize) -> Result
             }
         };
         let mut s = Session::new(stdin, Box::new(tell), Box::new(desk), me, model, fast, effort);
+        s.provider = provider;
         s.run(rx);
         epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         crate::turn::leave(id);
         post(AppEvent::AgentGone(generation,"The provider stopped. Flick will reconnect on your next request.".into()));
     });
-    Ok((tx, Some(child)))
+    Ok((tx, Some(ManagedProcess { child, job })))
 }

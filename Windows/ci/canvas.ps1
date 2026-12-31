@@ -1,4 +1,4 @@
-# A plain drawing surface for drive.ps1. A drag leaves ink only while the pen is on; S puts it away.
+# A plain drawing surface for use.ps1. A drag leaves ink only while the pen is on; S puts it away.
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'Flick Canvas'; $form.StartPosition = 'Manual'

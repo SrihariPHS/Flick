@@ -6,10 +6,24 @@
 pub fn trim(audio: &[f32]) -> &[f32] {
     let level: Vec<f32> = audio.chunks(512).map(|c| (c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).sqrt()).collect();
     let loudest = level.iter().fold(0f32, |a, &b| a.max(b));
-    let gate = (loudest * 0.1).max(0.004);
+    // A second voice can extend through the pause on BOTH sides. In that
+    // case look for the foreground voice. With a quiet edge, keep soft words
+    // (especially a leading "do not" or a correction after a pause).
+    let soft = (loudest * 0.05).max(0.004);
+    let foreground = loudest * 0.22;
+    let background = |edge: &[f32]| {
+        let peak = edge.iter().copied().fold(0f32, f32::max);
+        peak >= soft && peak < foreground
+    };
+    let gate = if level.len() > 24 && background(&level[..10]) && background(&level[level.len()-10..]) {
+        foreground
+    } else {
+        soft
+    };
     let (Some(first), Some(last)) = (level.iter().position(|&l| l >= gate), level.iter().rposition(|&l| l >= gate)) else { return &[] };
-    // Keep 0.3 s on each side, so quiet first and last sounds survive.
-    &audio[(first * 512).saturating_sub(4800)..((last + 1) * 512 + 4800).min(audio.len())]
+    // Keep 300 ms of lead-in and 150 ms after the last sound. Longer tails
+    // add processing time and can pick up another voice in the room.
+    &audio[(first * 512).saturating_sub(4800)..((last + 1) * 512 + 2400).min(audio.len())]
 }
 
 /// The samples of a 16 kHz, 16-bit, mono WAV file, for `--cohere-check`.
@@ -60,7 +74,7 @@ mod windows_only {
     }
     pub fn supported() -> bool {
         #[cfg(target_arch = "x86_64")]
-        return std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") && std::arch::is_x86_feature_detected!("f16c");
+        return std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") && std::arch::is_x86_feature_detected!("f16c") && std::arch::is_x86_feature_detected!("bmi2");
         #[cfg(not(target_arch = "x86_64"))]
         false
     }
@@ -209,6 +223,7 @@ mod windows_only {
     /// `--cohere-check file.wav`: fetch the model if need be, read the file, say how long it took.
     pub fn check(path: &str) -> i32 {
         let Some(audio) = std::fs::read(path).ok().and_then(|d| super::wav(&d)) else { return 2 };
+        let replay = std::env::var_os("FLICK_TEST_HEAR").is_some();
         if !supported() {
             println!("This processor has no AVX2.");
             return 3;
@@ -221,7 +236,16 @@ mod windows_only {
             }
             println!("downloaded in {:.0} s", start.elapsed().as_secs_f64());
         }
-        for pass in ["first", "second"] {
+        if replay {
+            if read(&audio).is_none() { return 5; }
+            if let Err(e) = crate::replay::compare(audio) {
+                println!("sapi unavailable: {:#x}", e.code().0);
+                return 6;
+            }
+            return 0;
+        }
+        for n in 0..2 {
+            let pass = if n == 0 { "first" } else { "second" };
             let start = Instant::now();
             let Some(text) = read(&audio) else { return 5 };
             println!("{pass} {} ms: {text}", start.elapsed().as_millis());
@@ -252,4 +276,19 @@ mod tests {
         assert_eq!(wav(&file), Some(vec![0.5, -0.5]));
         assert_eq!(wav(b"not a wav"), None);
     }
+}
+
+#[test]
+fn keeps_a_quiet_start_or_correction_but_drops_a_continuous_quieter_voice() {
+    let mut phrase = vec![0.0; 100 * 512];
+    phrase[12*512..25*512].fill(0.012);
+    phrase[33*512..45*512].fill(0.2);
+    phrase[56*512..70*512].fill(0.012);
+    assert_eq!(trim(&phrase).iter().filter(|&&s| s == 0.012).count(), 27*512);
+    let mut mixed = vec![0.03; 100*512];
+    mixed[33*512..45*512].fill(0.2);
+    assert_eq!(trim(&mixed).len(), 12*512 + 7200);
+    // A speaker right up against either edge is not background noise.
+    mixed[..512].fill(0.2);
+    assert_eq!(trim(&mixed).len(), mixed.len());
 }

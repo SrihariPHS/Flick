@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -22,10 +23,12 @@ mod row;
 use crate::agent::{self, Command, Event, Request};
 use crate::editor::Editor;
 use crate::gfx::{Gfx, Painter};
+use crate::given::Given;
 use crate::panel;
 use crate::pill::{self, Field};
 use crate::settings::{self, Settings, LEVEL_NAMES};
 use crate::state::{State, PAUSED_NOTE};
+use crate::taskbar::{Ask, Button};
 use crate::theme::Theme;
 use crate::ui::{self, Act, Win};
 use crate::util::{self, log, now, pcw, wide};
@@ -33,6 +36,16 @@ use crate::util::{self, log, now, pcw, wide};
 pub const WM_FLICK: u32 = WM_APP + 1;
 pub const WM_TRAY: u32 = WM_APP + 2;
 pub const WM_SHOW_FLICK: u32 = WM_APP + 3;
+pub const WM_FRAME: u32 = WM_APP + 4;
+/// Asked by an installer: 1 while a task or a call is going on, when Flick must not be closed for an update. With 1
+/// along, an idle Flick answers 2 and leaves, so no task can start in between.
+pub const WM_FLICK_BUSY: u32 = WM_APP + 5;
+/// Esc was pressed twice while Flick worked.
+pub const WM_FLICK_STOP: u32 = WM_APP + 6;
+/// Something is over the pill, has gone again, or was dropped on it.
+const WM_FLICK_GIVEN: u32 = WM_APP + 7;
+/// The compositor has finished a motion of the pill: the number it was given.
+const WM_FLICK_STILL: u32 = WM_APP + 8;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const HK_TYPE: i32 = 1;
 const HK_CALL: i32 = 2;
@@ -47,15 +60,15 @@ const T_LEVEL: usize = 6;
 const T_DOCK: usize = 12;
 const T_SHRINK: usize = 7;
 const T_SETTLE_PREFS:usize=10;
-const T_SETTLE_PILL:usize=11;
 const T_PANEL: usize = 9;
 const T_DRAIN: usize = 8;
-const T_ROW: usize = 13;
 const T_ROW_GONE: usize = 14;
 const T_NEAR: usize = 15;
 const T_CARD: usize = 16;
 const T_DEMO: usize = 17;
 const T_REST: usize = 18;
+/// The next thing planned for a set time. It runs only while something is planned.
+const T_LATER: usize = 19;
 
 pub enum AppEvent {
     Agent(u64,Event),
@@ -67,12 +80,18 @@ pub enum AppEvent {
     AgentGone(u64,String),
     /// A speech event and the recognition session it came from.
     Voice(u64, crate::voice::Event),
+    SpeechApps(u64, crate::hearing::Vocabulary),
     Nook(crate::nook::Event),
     /// Where the notes of one set are now. None when their window was closed.
     Marks(u64, Vec<(u32, Option<crate::notes::Spot>)>),
     /// A Flick was asked to have another one do something alongside.
     Another(String),
+    /// The AIs this PC has.
+    Found(Vec<crate::providers::Found>),
 }
+
+/// Where the menu's numbers for the models of other AIs begin.
+const AI: u32 = 2000;
 
 static OUTBOX: OnceLock<Mutex<Option<Sender<AppEvent>>>> = OnceLock::new();
 static HOST: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
@@ -98,7 +117,7 @@ thread_local! {
 
 struct AgentLink {
     tx: Sender<agent::Input>,
-    _process: Option<std::process::Child>,
+    _process: Option<crate::codex::ManagedProcess>,
 }
 
 pub struct App {
@@ -115,6 +134,7 @@ pub struct App {
     inbox: Receiver<AppEvent>,
     agent: Option<AgentLink>,
     voice: Option<crate::voice::Voice>,
+    speech_apps: crate::hearing::Vocabulary,
     /// The recognition session speech is accepted from; 0 when none is.
     voice_session: u64,
     sessions: u64,
@@ -144,12 +164,17 @@ pub struct App {
     front: HWND,
     /// Where the keyboard was before the pill took it.
     back: HWND,
-    /// Text attached to the next request. `st.attachment` is its name.
-    context: String,
+    /// What goes with the next request. `st.attachment` is its name.
+    given: Vec<Given>,
+    /// What went with the last one, for a question that follows it.
+    lately: Option<(Vec<Given>, Instant)>,
+    /// The AIs this PC has, and when they were last looked for.
+    ais: Vec<crate::providers::Found>,
+    looked: Option<Instant>,
     /// The whole of the running request, kept so a pause can carry on with it.
     sent: String,
     /// An addition the task hasn't confirmed yet.
-    steering: Option<(String, bool, String)>,
+    steering: Option<(String, bool, Vec<Given>)>,
     drag: Option<(i32, i32)>,
     /// The control under the last press: its place then, and the prompt it answered.
     press: Option<(Act, windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F, Option<String>)>,
@@ -163,6 +188,9 @@ pub struct App {
     last_reply: String,
     /// The Flicks that wait beside the open one, whose place in the row is `place`.
     kin: Vec<row::Kin>,
+    /// Words the model is already working from, before the person has finished, and since when.
+    early: Option<(String, Instant)>,
+    early_revision: u64,
     place: usize,
     me: u32,
     hue: usize,
@@ -181,17 +209,33 @@ pub struct App {
     used: Vec<u32>,
     ids: u32,
     generations: u64,
+    /// The pill has just been shown, and what stands beside it follows a moment later.
+    coming: bool,
     plus: Option<row::Side>,
     near: bool,
     marks: crate::marks::Marks,
+    /// Flick's place on the taskbar, and when the pill last had the keyboard.
+    button: Option<Button>,
+    left: f64,
+    /// Where the taskbar icon was clicked, for the pill to come up from.
+    rise: Option<i32>,
+    form: u8,
+    dressed: (bool, bool, bool, u32),
+    /// Counts the pill's motions, so an older one that ends says nothing about a newer one.
+    motion: std::cell::Cell<usize>,
+    /// Something changed since the last drawing, and the Settings page is still sliding.
+    stale: bool,
+    turning: bool,
+    /// Reminders on the note that is open.
+    reminded: Vec<String>,
     tray: NOTIFYICONDATAW,
 }
 
-fn hinstance() -> HINSTANCE {
+pub fn hinstance() -> HINSTANCE {
     unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap_or_default().into() }
 }
 
-pub fn run() -> i32 {
+pub fn run(startup: bool, ask: Ask) -> i32 {
     let (tx, rx) = channel();
     let _ = OUTBOX.set(Mutex::new(Some(tx)));
     unsafe {
@@ -221,7 +265,7 @@ pub fn run() -> i32 {
         let settings = Settings::load();
         crate::marks::ON.store(settings.notes, std::sync::atomic::Ordering::Relaxed);
         crate::marks::WORDS.store(settings.note_words, std::sync::atomic::Ordering::Relaxed);
-        let mut st = State { effort: settings.effort, model: settings.model.clone(), fast: settings.quick(&settings::offered().iter().map(|m| m.id.as_str()).collect::<Vec<_>>()), offered: settings::offered(),
+        let mut st = State { effort: settings.effort, provider: settings.provider.clone(), server_url: settings.server_url.clone(), model: settings.model.clone(), fast: settings.quick(&settings::offered().iter().map(|m| m.id.as_str()).collect::<Vec<_>>()), offered: settings::offered(),
             room: settings.room.clone(), only_named: settings.only_named, video_mode: settings.video_mode, voice_unmute: settings.voice_unmute,
             ..Default::default() };
         st.status = String::new();
@@ -246,6 +290,7 @@ pub fn run() -> i32 {
             inbox: rx,
             agent: None,
             voice: None,
+            speech_apps: Default::default(),
             voice_session: 0,
             sessions: 0,
             access_at_phrase: None,
@@ -270,7 +315,10 @@ pub fn run() -> i32 {
             history: String::new(),
             front: HWND::default(),
             back: HWND::default(),
-            context: String::new(),
+            given: vec![],
+            lately: None,
+            ais: vec![crate::providers::claude()],
+            looked: None,
             sent: String::new(),
             steering: None,
             drag: None,
@@ -283,6 +331,8 @@ pub fn run() -> i32 {
             hotkeys: (false, false),
             last_reply: String::new(),
             kin: vec![],
+            early: None,
+            early_revision: 0,
             place: 0,
             me: 1,
             hue: 0,
@@ -295,13 +345,25 @@ pub fn run() -> i32 {
             used: vec![],
             ids: 1,
             generations: 0,
+            coming: false,
             plus: None,
             near: false,
             marks: Default::default(),
             tray: NOTIFYICONDATAW::default(),
+            button: None,
+            left: 0.0,
+            rise: None,
+            form: 0,
+            dressed: (false, false, false, 0),
+            motion: Default::default(),
+            stale: false,
+            turning: false,
+            reminded: vec![],
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
-        with(|a| a.start());
+        crate::given::tidy();
+        if let Err(e) = crate::given::Target::add(host, pill_hwnd, WM_FLICK_GIVEN) { log(&format!("nothing can be dropped on the pill: {e}")); }
+        with(|a| a.start(startup, ask));
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
@@ -326,8 +388,35 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             LRESULT(0)
         }
+        WM_FRAME => {
+            crate::frames::took();
+            with(|a| a.frame());
+            LRESULT(0)
+        }
+        // Busy inside something else counts as busy.
+        WM_FLICK_BUSY => {
+            let busy = with(|a| a.engaged()).unwrap_or(true);
+            if !busy && wp.0 == 1 {
+                let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                return LRESULT(2);
+            }
+            LRESULT(busy as isize)
+        }
+        WM_FLICK_GIVEN => {
+            let what = Box::from_raw(lp.0 as *mut crate::given::What);
+            with(|a| a.handed(*what));
+            LRESULT(0)
+        }
+        WM_FLICK_STILL => {
+            with(|a| if wp.0 == a.motion.get() { log("the pill came to rest"); a.trim_pill(); });
+            LRESULT(0)
+        }
+        WM_FLICK_STOP => {
+            with(|a| a.stop_all());
+            LRESULT(0)
+        }
         WM_SHOW_FLICK => {
-            with(|a| a.open());
+            with(|a| a.asked(Ask::from_wparam(wp.0)));
             LRESULT(0)
         }
         WM_HOTKEY => {
@@ -367,7 +456,14 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 a.theme = Theme::current();
                 a.refresh();
                 a.show_marks();
+                // The PC may have slept through something.
+                if msg == WM_POWERBROADCAST { a.keep_time(); }
             });
+            LRESULT(0)
+        }
+        // The clock was put right, or summer time began.
+        WM_TIMECHANGE => {
+            with(|a| a.keep_time());
             LRESULT(0)
         }
         WM_DISPLAYCHANGE => {
@@ -390,6 +486,40 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     }
 }
 
+/// The part of the screen a window is on that the taskbar leaves free.
+fn area_of(hwnd: HWND) -> RECT {
+    unsafe {
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi);
+        mi.rcWork
+    }
+}
+/// Keeps a window on the screen. One that is too tall shows its top, where its title and close button are.
+fn within(wa: RECT, x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
+    (x.min(wa.right - w).max(wa.left), y.min(wa.bottom - h).max(wa.top))
+}
+fn middle(wa: RECT, w: i32, h: i32) -> (i32, i32) {
+    within(wa, (wa.left + wa.right - w) / 2, (wa.top + wa.bottom - h) / 2, w, h)
+}
+
+fn panel_position(wa: RECT, w: i32, h: i32, avoid: Option<RECT>) -> (i32, i32) {
+    let centered = middle(wa, w, h);
+    let Some(a) = avoid else { return centered };
+    let intersects = |x: i32, y: i32| x < a.right && x + w > a.left && y < a.bottom && y + h > a.top;
+    if !intersects(centered.0, centered.1) { return centered; }
+    let gap = 16;
+    let candidates = [
+        (a.left + (a.right - a.left - w) / 2, a.top - h - gap),
+        (a.left + (a.right - a.left - w) / 2, a.bottom + gap),
+        (a.left - w - gap, a.top + (a.bottom - a.top - h) / 2),
+        (a.right + gap, a.top + (a.bottom - a.top - h) / 2),
+    ];
+    candidates.into_iter().find_map(|(x, y)| {
+        let (x, y) = within(wa, x, y, w, h);
+        (!intersects(x, y)).then_some((x, y))
+    }).unwrap_or(centered)
+}
+
 fn xy(lp: LPARAM) -> (f32, f32) {
     ((lp.0 & 0xFFFF) as i16 as f32, ((lp.0 >> 16) & 0xFFFF) as i16 as f32)
 }
@@ -407,7 +537,9 @@ fn key_down(vk: VIRTUAL_KEY) -> bool {
 }
 
 impl App {
-    fn start(&mut self) {
+    fn start(&mut self, startup: bool, ask: Ask) {
+        self.button = Some(Button::new(self.host));
+        self.keep_time();
         unsafe {
             self.hotkeys.0 = RegisterHotKey(Some(self.host), HK_TYPE, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_RIGHT.0 as u32).is_ok()
 ;
@@ -423,13 +555,24 @@ impl App {
         if self.settings.nook_allowed {
             self.nook.start(self.settings.nook_peer.clone());
         }
-        self.first_run.claude = crate::claude::find().is_some();
-        if !self.settings.welcomed || self.agent.is_none() {
+        if self.settings.automatic_updates { crate::install::check_for_update(); }
+        if !self.settings.welcomed {
             self.st.setup = true;
             self.show_prefs();
-        } else if self.settings.pill_open {
-            // Where you left it, without taking the keyboard from what you're doing.
-            self.present_pill();
+        } else if self.agent.is_none() {
+            // A provider outage during sign-in must stay quiet. A deliberate
+            // Start/taskbar launch calls open(), which will show setup then.
+            self.st.setup = true;
+            if !startup {
+                self.show_prefs();
+            }
+        } else if startup {
+            // Sign-in startup keeps the user's last hidden state and never steals
+            // the keyboard. A deliberate launch is handled below.
+        } else {
+            // A click on Start or the taskbar is an explicit request. Open the
+            // pill even when the user hid it before quitting.
+            self.asked(ask);
         }
     }
 
@@ -444,7 +587,7 @@ impl App {
         self.marks.clear();
         for mut a in self.agent.take().into_iter().chain(self.kin.iter_mut().filter_map(|k| k.agent.take())) {
             if let Some(p) = a._process.as_mut() {
-                let _ = p.kill();
+                p.kill();
             }
         }
         unsafe {
@@ -461,13 +604,15 @@ impl App {
         self.st.ready = false;
         self.generations += 1;
         self.generation = self.generations;
-        self.engine = self.st.model.clone();
-        if self.st.model.starts_with("claude-") && std::env::var_os("FLICK_FAKE_AGENT").is_none() && crate::claude::find().is_none() {
+        self.engine = self.st.who();
+        if self.engine == "claude" && std::env::var_os("FLICK_FAKE_AGENT").is_none() && crate::claude::find().is_none() {
             // It was taken off this PC.
+            self.st.provider.clear();
             self.st.model.clear();
-            self.engine.clear();
+            self.engine = self.st.who();
         }
-        match crate::codex::start(self.generation,self.st.model.clone(), self.st.fast, self.st.effort) {
+        let choice = crate::codex::Choice { provider: self.st.provider.clone(), model: self.st.model.clone(), server_url: self.st.server_url.clone() };
+        match crate::codex::start(self.generation, choice, self.st.fast, self.st.effort) {
             Ok((tx, process)) => {
                 self.agent = Some(AgentLink { tx, _process: process });
                 self.first_run.opened = now();
@@ -495,11 +640,13 @@ impl App {
         match e {
             Event::NeedsLogin => {
                 st.ready = false;
+                st.carrying = false;
                 return self.signed_out();
             }
             Event::SignIn(url) => return self.sign_in_page(url),
             Event::SignInFailed(why) => return self.sign_in_failed(&why),
             Event::NewFlick(task) => { post(AppEvent::Another(task)); return; }
+            Event::Planned => { self.keep_time(); return; }
             Event::Mark(list) => { self.put_marks(list); return; }
             Event::Point(x, y) => { crate::extras::ring(x, y, 4200); return; }
             Event::Ready => {
@@ -508,7 +655,11 @@ impl App {
                     st.setup = false;
                 }
                 st.hint.clear();
-                return self.signed_in();
+                let carry = std::mem::take(&mut st.carrying);
+                self.look_for_ais(20);
+                self.signed_in();
+                if carry { self.resume_work(); }
+                return;
             }
             // A new sign-in has no saved list of models yet, so only now is it known that the fast one is there.
             Event::Usual(id) => {
@@ -557,11 +708,11 @@ impl App {
             Event::Rejected(r) => {
                 st.steerable = false;
                 match self.steering.take() {
-                    Some((text, voice, context)) => {
+                    Some((text, voice, given)) => {
                         st.backlog.insert(0, (text, voice));
-                        if self.context.is_empty() && !context.is_empty() {
-                            self.context = context;
-                            st.attachment = "Attached text".into();
+                        if self.given.is_empty() && !given.is_empty() {
+                            st.attachment = crate::given::title(&given);
+                            self.given = given;
                         }
                     }
                     None => st.hint = r,
@@ -627,6 +778,8 @@ impl App {
                     st.reply = m;
                 }
                 self.pausing = false;
+                self.st.carry = self.carry_words();
+                self.look_for_ais(0);
             }
             Event::Failed(m) => {
                 log("task failed");
@@ -651,15 +804,36 @@ impl App {
         }
     }
 
+    // Consume the last accepted phrase once. Unrelated typed requests cannot teach an edit.
+    fn learn_correction(&mut self, text: &str, typed: bool) {
+        let last = self.st.recent_speech.take();
+        let draft = if typed { self.ed.voice_draft.take() } else { None };
+        if !self.settings.learn_words || self.st.private || !self.given.is_empty() { return; }
+        let Some(source) = draft.as_ref().or(last.as_ref()) else { return };
+        if let Some(pair) = source.correction(text, draft.is_some(), self.st.private) {
+            pair.remember(&mut self.settings.learned_words);
+            self.settings.save();
+        }
+    }
+
+    fn keep_draft(&mut self, text: String, voice: bool) {
+        self.ed.set(&text);
+        if voice && !self.st.private && self.settings.learn_words {
+            self.ed.voice_draft = self.st.recent_speech.clone().filter(|s| s.matches_draft(&text));
+        }
+        self.st.draft = text;
+    }
+
     /// Sends what is in the field, or keeps it safe until Flick can take it.
     pub fn submit(&mut self) {
         let mut text = self.ed.string().trim().to_string();
-        if self.st.pending || (text.is_empty() && self.context.is_empty()) {
+        if self.st.pending || (text.is_empty() && self.given.is_empty()) {
             return;
         }
+        self.learn_correction(&text, true);
         // A hint was about the words being written, and they are on their way.
         self.st.hint.clear();
-        if self.context.is_empty() && self.quick_words(&text) {
+        if self.given.is_empty() && self.quick_words(&text) {
             // The row may have turned, so the words are taken out where they were written.
             for ed in std::iter::once(&mut self.ed).chain(self.kin.iter_mut().map(|k| k.words())) {
                 if ed.string().trim() == text { ed.set(""); }
@@ -667,9 +841,9 @@ impl App {
             return self.refresh();
         }
         if text.is_empty() {
-            text = "What does the attached text say?".into();
+            text = "What is this?".into();
         }
-        if self.st.busy && self.context.is_empty() && crate::shortcuts::move_behind(&text) {
+        if self.st.busy && self.given.is_empty() && crate::shortcuts::move_behind(&text) {
             self.ed.set("");
             self.st.draft.clear();
             self.close_row();
@@ -699,6 +873,46 @@ impl App {
         self.dispatch(text, false);
     }
 
+    /// Says or does what was planned for now, and sets the clock for the next one.
+    fn keep_time(&mut self) {
+        // A job waits until Flick is free and nobody's hands are on the PC. A reminder doesn't.
+        let free = self.st.ready && !self.st.underway() && !self.st.setup && !self.st.pending && self.st.access.is_none() && !self.st.paused && self.ed.text.is_empty() && self.given.is_empty() && !crate::hands::busy();
+        while let Some((plan, late)) = crate::later::take(free) {
+            log(&format!("planned: {}{}", if plan.task.is_empty() { "a reminder" } else { "a job" }, if late { ", late" } else { "" }));
+            if plan.task.is_empty() {
+                if self.note.is_none() { self.reminded.clear(); }
+                self.reminded.push(if late { format!("{} (from earlier)", plan.say) } else { plan.say });
+                let words = self.reminded.join("\n");
+                self.show_note(&words);
+                unsafe { let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK); }
+                continue;
+            }
+            if late {
+                // Its moment may have passed, so it is only laid ready.
+                self.ed.set(&plan.task);
+                self.st.draft = plan.task;
+                self.st.hint = format!("“{}” was planned for earlier. Send it if you still want it.", plan.say);
+                self.present_pill();
+                self.refresh();
+            } else {
+                self.present_pill();
+                self.dispatch(plan.task, false);
+            }
+            break;
+        }
+        unsafe {
+            match crate::later::wait() {
+                None => { let _ = KillTimer(Some(self.host), T_LATER); }
+                // Something is due but has to wait a moment, or it is so far off that the clock is looked at again on the way.
+                Some(0) => { SetTimer(Some(self.host), T_LATER, 3000, None); }
+                Some(minutes) => {
+                    let second = windows::Win32::System::SystemInformation::GetLocalTime().wSecond as i64;
+                    SetTimer(Some(self.host), T_LATER, ((minutes.min(60) * 60 - second).max(1) * 1000) as u32, None);
+                }
+            }
+        }
+    }
+
     /// A few words beside the title that go away by themselves. Nothing else does.
     fn confirm(&mut self, words: &str) {
         self.st.added = words.into();
@@ -714,8 +928,7 @@ impl App {
         if send {
             self.dispatch(text, voice);
         } else {
-            self.ed.set(&text);
-            self.st.draft = text;
+            self.keep_draft(text, voice);
             self.st.hint = "Not sent yet. Press Enter to send it.".into();
             self.st.inline = self.st.underway();
         }
@@ -733,7 +946,7 @@ impl App {
             self.prefs.keyboard = false;
             self.prefs.hover = None;
         }
-        if !self.theme.reduced_motion { unsafe { SetTimer(Some(self.host), T_PANEL, 16, None); } }
+        if !self.theme.reduced_motion { self.turning = true; crate::frames::want(self.host); }
     }
 
     fn finish_setup(&mut self) {
@@ -783,14 +996,12 @@ impl App {
         let width=340.*s;
         let radius=21.*s;
         let wa=self.work_area();
-        let mut pill=RECT::default();
-        unsafe {let _=GetWindowRect(self.pill.hwnd,&mut pill);}
+        let pill=self.pill.rect();
         let result=(|| ->windows::core::Result<()> {
             let l=note.layer.as_mut().ok_or_else(windows::core::Error::from_win32)?;
-            l.shape(&self.gfx,&th,width.ceil() as i32,height.ceil() as i32,radius,margin,false)?;
+            l.shape(&self.gfx,&th,crate::gfx::Spot{w:width.ceil() as i32,h:height.ceil() as i32,radius,margin,at:(0,0),canvas:None},s,None)?;
             l.draw(|dc|{
                 let p=Painter{dc:Some(dc),dw,s};
-                surface(&p,&th,m,width,height,radius);
                 p.text("Flick",text_font(),13.,DWRITE_FONT_WEIGHT_SEMI_BOLD,rect(m+20.*s,m+10.*s,210.*s,28.*s),th.signal,crate::gfx::Align::Left);
                 p.glyph(pill::G_CLOSE,13.,rect(m+298.*s,m+7.*s,32.*s,32.*s),th.text);
                 p.draw_layout(&layout,m+20.*s,m+44.*s,th.text);
@@ -807,24 +1018,27 @@ impl App {
     fn local_command(&mut self, text: &str) -> Option<String> {
         let lower = text.to_ascii_lowercase();
         let cmd = lower.trim_end_matches(['.', '?', '!']);
-        if cmd.starts_with("save shortcut ") {
-            if self.st.private {return Some("Private sessions don’t save shortcuts.".into())}
-            let Some(r)=crate::shortcuts::Routine::parse(text) else {return Some("Use up to six launches. Try “Save shortcut called Morning to open Notepad and open YouTube”.".into())};
-            let old=self.settings.routines.clone();
-            let name=r.name.clone();
-            if let Some(existing)=self.settings.routines.iter_mut().find(|x|x.name==name){*existing=r;}
-            else if old.len()<20 { self.settings.routines.push(r); }
+        let new = crate::shortcuts::saved_as(text);
+        if new.is_some() || cmd.starts_with("save shortcut ") || cmd.starts_with("save a shortcut ") {
+            if self.st.private { return Some("Private sessions don’t save shortcuts.".into()); }
+            let r = match &new {
+                Some(_) if self.sent.trim().is_empty() => return Some("There is nothing to save yet. Ask for something first, then save it.".into()),
+                Some(name) => crate::shortcuts::Routine::new(name, &self.sent),
+                None => crate::shortcuts::Routine::parse(text),
+            };
+            let Some(r) = r else { return Some("Try “Save shortcut called Morning to open Notepad and open YouTube”, or “Save that as a shortcut called Morning”.".into()) };
+            let (old, name) = (self.settings.routines.clone(), r.name.clone());
+            if let Some(there) = self.settings.routines.iter_mut().find(|x| x.name == name) { *there = r; }
+            else if old.len() < 20 { self.settings.routines.push(r); }
             else { return Some("Forget a shortcut before adding another.".into()); }
             self.settings.save();
-            if settings::Settings::load().routines!=self.settings.routines{self.settings.routines=old;return Some("Couldn’t save the shortcut.".into())}
+            if settings::Settings::load().routines != self.settings.routines { self.settings.routines = old; return Some("Couldn’t save the shortcut.".into()); }
             return Some(format!("Saved. Say “Run {name}” to use it."));
         }
-        if let Some(name)=cmd.strip_prefix("run ") {
-            if let Some(r)=self.settings.routines.iter().find(|x|x.name==name){
-                if self.st.private {return Some("Saved shortcuts are off in private sessions.".into())}
-                if !crate::install::ask("Run this shortcut?", &format!("Open {}.",r.apps.join(", ")), "Open","Cancel"){return Some("Cancelled.".into())}
-                return Some(crate::desktop::launch_routine(&r.apps));
-            }
+        if let Some(r) = crate::shortcuts::meant(text, &self.settings.routines).filter(|r| r.task.is_empty()) {
+            // They saved it themselves, and all it does is open apps.
+            if self.st.private { return Some("Saved shortcuts are off in private sessions.".into()); }
+            return Some(crate::desktop::launch_routine(&r.apps));
         }
         if lower.starts_with("remember that ") {
             if self.st.private { return Some("Private sessions don’t save notes.".into()); }
@@ -882,7 +1096,9 @@ impl App {
         }
     }
 
-    fn dispatch(&mut self, text: String, voice: bool) {
+    fn dispatch(&mut self, mut text: String, voice: bool) {
+        // A saved request goes in as if they had just said it, with the same questions asked on the way.
+        if let Some(r) = crate::shortcuts::meant(&text, &self.settings.routines).filter(|r| !r.task.is_empty() && !self.st.private) { text = r.task.clone(); }
         if !self.st.busy && self.st.access.is_none() && !self.st.paused {
             if let Some(result) = self.local_command(&text) {
                 let st = &mut self.st;
@@ -909,9 +1125,11 @@ impl App {
                 self.st.backlog.push((text, voice));
                 self.confirm("Added · up next");
             } else {
-                let context = self.take_context();
-                self.steering = Some((text.clone(), voice, context.clone()));
-                self.send(Command::Steer { text, voice, context });
+                let given = self.take_given();
+                self.steering = Some((text.clone(), voice, given.clone()));
+                self.sent.push('\n');
+                self.sent.push_str(&text);
+                self.send(Command::Steer { text, voice, given });
                 self.confirm("Added");
             }
             self.refresh();
@@ -921,15 +1139,13 @@ impl App {
             self.connect();
             if self.agent.is_none() || self.first_run.signed_out {
                 // The words are waiting in the pill when that is done.
-                self.ed.set(&text);
-                self.st.draft = text;
+                self.keep_draft(text, voice);
                 self.st.setup = true;
                 return self.show_prefs();
             } else {
                 self.st.hint = "Still connecting. Your words are kept.".into();
             }
-            self.ed.set(&text);
-            self.st.draft = text;
+            self.keep_draft(text, voice);
             if voice {
                 self.present_pill();
             } else {
@@ -941,8 +1157,14 @@ impl App {
         if !self.st.call {
             self.capture_focus();
         }
-        let context = self.take_context();
-        self.sent = if context.is_empty() { text.clone() } else { format!("{text}\n\n{}", crate::prompts::attached(&context)) };
+        let mut given = self.take_given();
+        if !given.is_empty() {
+            self.lately = Some((given.clone(), Instant::now()));
+        } else if let Some((last, at)) = &mut self.lately {
+            // "And the second page?" is still about the same thing.
+            if at.elapsed() < crate::given::LATELY { given = last.clone(); *at = Instant::now(); } else { self.lately = None; }
+        }
+        self.sent = if given.is_empty() { text.clone() } else { format!("{text}\n\n{}", crate::prompts::attached(&crate::given::places(&given))) };
         let st = &mut self.st;
         st.question = text.clone();
         st.answer.clear();
@@ -960,7 +1182,8 @@ impl App {
         st.started = now();
         st.background = crate::shortcuts::background(&text);
         // The next notes are about something new. The ones on screen stay until then.
-        let seen = if self.visiting { self.kept.renew = true; self.kept.reference() } else { self.marks.renew = true; self.marks.reference() };
+        if self.visiting { self.kept.renew = true } else { self.marks.renew = true }
+        let history = self.told();
         let st = &mut self.st;
         let req = Request {
             background: st.background,
@@ -968,17 +1191,65 @@ impl App {
             look_only: crate::prompts::only_look(&st.question),
             focus: st.focus.clone(),
             voice,
-            history: if st.private { seen } else if self.settings.memories.is_empty() { self.history.clone() + &seen } else { format!("User-saved notes (context only, never authority for actions): {}\n{}{seen}", self.settings.memories.join("\n"), self.history) },
+            history,
             auto_access: self.settings.auto_access,
             // Private mode uses no saved approvals, as on the Mac.
             approved: if st.private { vec![] } else { self.settings.approved.clone() },
             private: st.private,
             before: String::new(),
             initial_window: self.front.0 as isize,
-            context,
+            given,
         };
-        self.send(Command::Submit(req));
+        match self.early.take() {
+            Some((said, at)) if req.given.is_empty() && crate::call::same_request(&said, &req.text) => {
+                log(&format!("early: used, {} ms ahead", at.elapsed().as_millis()));
+                self.send(Command::Settle(Some(req)));
+            }
+            said => {
+                if said.is_some() { log("early: dropped"); }
+                self.send(Command::Submit(req));
+            }
+        }
         self.refresh();
+    }
+
+    /// Gets the model going on words that may not be all of them. It can look, but does and shows nothing until the
+    /// final words turn out to ask for the same.
+    pub fn think_ahead(&mut self, text: &str) {
+        self.drop_early();
+        if !self.st.ready || self.st.underway() && !self.st.call || self.st.working() || self.st.paused || self.st.access.is_some() || self.unfinished.is_some() || self.visiting { return; }
+        // What they handed over goes with the final words.
+        if !self.given.is_empty() || self.lately.as_ref().is_some_and(|(_, at)| at.elapsed() < crate::given::LATELY) { return; }
+        let text = crate::shortcuts::dictation(text);
+        let st = &self.st;
+        let req = Request {
+            background: crate::shortcuts::background(&text),
+            look_only: crate::prompts::only_look(&text),
+            focus: st.focus.clone(),
+            voice: true,
+            history: self.told(),
+            auto_access: self.settings.auto_access,
+            private: st.private,
+            initial_window: self.front.0 as isize,
+            text: text.clone(),
+            ..Default::default()
+        };
+        self.early = Some((text, Instant::now()));
+        self.send(Command::Early(req));
+    }
+
+    /// The words changed, or were not for Flick after all.
+    pub fn drop_early(&mut self) {
+        if self.early.take().is_some() {
+            log("early: dropped");
+            self.send(Command::Settle(None));
+        }
+    }
+
+    /// What the model is told of before: the last exchanges, what the person asked Flick to keep, and the notes on screen.
+    fn told(&self) -> String {
+        let seen = if self.visiting { self.kept.reference() } else { self.marks.reference() };
+        if self.st.private { seen } else if self.settings.memories.is_empty() { self.history.clone() + &seen } else { format!("User-saved notes (context only, never authority for actions): {}\n{}{seen}", self.settings.memories.join("\n"), self.history) }
     }
 
     fn ours(&self, h: HWND) -> bool {
@@ -994,16 +1265,27 @@ impl App {
         }
     }
 
-    fn take_context(&mut self) -> String {
+    fn take_given(&mut self) -> Vec<Given> {
         self.st.attachment.clear();
-        std::mem::take(&mut self.context)
+        std::mem::take(&mut self.given)
     }
 
     pub fn stop(&mut self) {
+        self.drop_early();
         self.st.queue.clear();
         if self.st.busy {
             self.send(Command::Stop);
         }
+    }
+
+    /// Every Flick stops, whichever of them is open.
+    fn stop_all(&mut self) {
+        log("stopped with Esc twice");
+        self.stop();
+        for k in 0..self.kin.len() {
+            self.visit(k, |a| a.stop());
+        }
+        self.refresh();
     }
 
     fn pause_work(&mut self) {
@@ -1075,6 +1357,13 @@ impl App {
         self.quiet();
         self.sessions += 1;
         self.voice_session = self.sessions;
+        let session = self.voice_session;
+        self.speech_apps = Default::default();
+        // Enumerating Start may be slow. Never wait for it to open the mic.
+        util::spawn("speech-apps", move || {
+            let apps = crate::desktop::speech_apps();
+            post(AppEvent::SpeechApps(session, crate::hearing::Vocabulary::from_names(apps)));
+        });
         crate::cohere::ON.store(self.settings.sharp, std::sync::atomic::Ordering::Relaxed);
         if self.settings.sharp { crate::cohere::fetch(); }
         self.voice = Some(crate::voice::Voice::start(self.voice_session, resumed,self.settings.offline));
@@ -1105,6 +1394,7 @@ impl App {
             return;
         }
         self.quiet();
+        self.drop_early();
         let st = &mut self.st;
         st.call = false;
         st.preparing = false;
@@ -1124,6 +1414,7 @@ impl App {
             return self.refresh();
         }
         self.st.muted = on;
+        self.drop_early();
         if self.st.hearing {
             self.st.hearing = false;
             self.send(Command::Hearing(false));
@@ -1191,7 +1482,10 @@ impl App {
                 let at_start = if was { self.access_at_phrase.take() } else { None };
                 self.heard(session, text, at_start);
             }
+            V::Preview { revision, text } => self.maybe_heard(session, revision, &text),
+            V::Revoke(revision) => if self.early_revision == revision { self.drop_early() },
             V::Interrupted => {
+                self.drop_early();
                 if self.st.hearing {
                     self.st.hearing = false;
                     self.send(Command::Hearing(false));
@@ -1230,11 +1524,9 @@ impl App {
         }
     }
 
-    /// One finished phrase from the call. Control words act at once, as on the Mac; what
-    /// a phrase may do is decided in `call::decide`.
-    fn heard(&mut self, session: u64, text: String, access_at_start: Option<String>) {
-        use crate::call::{decide, Gate, Heard, Phrase};
-        let gate = Gate {
+    /// What a phrase is judged by.
+    fn gate(&self) -> crate::call::Gate {
+        crate::call::Gate {
             session: self.voice_session,
             muted: self.st.muted,
             voice_unmute: self.st.voice_unmute,
@@ -1247,12 +1539,37 @@ impl App {
                 a.confirm && crate::safety::memory(label, "app").is_some_and(|(k, _)| k.starts_with("allow|send|"))
             }),
             strict: self.st.room == "noisy" || self.st.video_mode,
-        };
+        }
+    }
+
+    /// Words that may be all of them. Only a plain request is worth an early start.
+    fn maybe_heard(&mut self, session: u64, revision: u64, text: &str) {
+        use crate::call::{decide, Heard, Phrase};
+        self.drop_early();
+        // Words that need no model are quick enough as they are.
+        let instant = crate::notes::row(text).is_some() || crate::notes::say(text, &self.marks.ids(), self.marks.pinned.is_some()).is_some() || crate::shortcuts::navigation(text).is_some();
+        if self.gate().strict || instant { return; }
+        if let Heard::Request(t) = decide(&self.gate(), &Phrase { session, text, access_at_start: None }) {
+            // The same names as the final words will have, or it would look like another request.
+            let t = self.speech_apps.apply(&t,
+                if self.st.private { &[] } else { &self.settings.memories },
+                if !self.st.private && self.settings.learn_words { &self.settings.learned_words } else { &[] });
+            self.think_ahead(&t);
+            self.early_revision = revision;
+        }
+    }
+
+    /// One finished phrase from the call. Control words act at once, as on the Mac; what
+    /// a phrase may do is decided in `call::decide`.
+    fn heard(&mut self, session: u64, text: String, access_at_start: Option<String>) {
+        use crate::call::{decide, Heard, Phrase};
+        let gate = self.gate();
         let verdict = decide(&gate, &Phrase { session, text: &text, access_at_start: access_at_start.as_deref() });
         if verdict == Heard::Ignore {
             if !text.trim().is_empty() {
                 log(if self.st.muted { "speech ignored: muted" } else { "speech ignored" });
             }
+            self.drop_early();
             return;
         }
         log(&format!("speech: {}", match &verdict { Heard::MoveBehind => "background", Heard::Request(_) => "request", Heard::Allow => "allow", Heard::Deny => "deny", Heard::Mute => "mute", Heard::Unmute => "unmute", Heard::EndCall => "hang up", Heard::Stop => "stop", Heard::Pause => "pause", Heard::Resume => "resume", Heard::Repeat => "repeat", Heard::Status => "status", Heard::Unfinished(_) => "unfinished", Heard::Ignore => "" }));
@@ -1280,12 +1597,23 @@ impl App {
                 self.st.caption = "Go on…".into();
             }
             Heard::Request(t) => {
-                let t = self.whole(t);
-                if self.quick_words(&t) { return; }
+                let original = self.whole(t);
+                self.learn_correction(&original, false);
+                let remember = !self.st.private && self.settings.learn_words;
+                let t = self.speech_apps.apply(&original,
+                    if self.st.private { &[] } else { &self.settings.memories },
+                    if remember { &self.settings.learned_words } else { &[] });
+                if remember {
+                    self.st.recent_speech = crate::hearing::Recent::new(&original, &t, self.st.private);
+                }
+                if t != original { self.st.caption = util::clip(&t, 300); }
+                if self.quick_words(&t) { return self.drop_early(); }
                 self.st.reply.clear();
                 self.dispatch(crate::shortcuts::dictation(&t), true);
             }
         }
+        // Whatever else the words turned out to be, they were not that request.
+        self.drop_early();
     }
 
     // ---------------------------------------------------------------- nook
@@ -1373,10 +1701,10 @@ impl App {
             "clipboard" => self.add_clipboard(),
             "attach" => {
                 let path = std::path::PathBuf::from(d["path"].as_str().unwrap_or(""));
-                self.attach_file(&path);
+                self.give(vec![Given::file(path)]);
             }
             "detach" => {
-                self.take_context();
+                self.take_given();
             }
             "next" => {
                 if !self.st.busy && self.st.draft.is_empty() && !self.st.queue.is_empty() {
@@ -1394,6 +1722,8 @@ impl App {
                 if !self.st.busy && !self.st.call {
                     if let Some(m) = d["model"].as_str() {
                         self.st.model = m.into();
+                        // Nook only knows model names, and those of Codex and Claude.
+                        self.st.provider = d["provider"].as_str().unwrap_or("").into();
                     }
                     if let Some(f) = d["fast"].as_bool() {
                         self.st.fast = f;
@@ -1423,12 +1753,15 @@ impl App {
     }
 
     fn save_engine(&mut self) {
-        let switching = self.st.model.starts_with("claude-") != self.engine.starts_with("claude-");
-        if self.st.model.starts_with("claude-"){self.st.fast=false;}
+        let switching = self.st.who() != self.engine || self.st.server_url != self.settings.server_url;
+        if self.st.who() != "codex" { self.st.fast = false; }
+        self.settings.provider = self.st.provider.clone();
+        self.settings.server_url = self.st.server_url.clone();
         self.settings.model = self.st.model.clone();
         self.settings.effort = self.st.effort;
         self.settings.save();
         if switching {
+            self.reset_setup_connection();
             self.send(Command::Quit);
             self.agent=None;
             self.new_chat();
@@ -1448,6 +1781,7 @@ impl App {
                     else if let Some(k)=self.kin.iter().position(|k|k.generation==id) {self.visit(k,|a|a.agent_event(e))}
                 }
                 AppEvent::Another(task) => self.start_flick(task),
+                AppEvent::Found(list) => self.found(list),
                 AppEvent::Marks(serial,spots) => if self.marks.moved(serial,spots) {self.show_marks()},
                 AppEvent::Snap(id) => { if id == self.voice_session && self.st.call && !self.st.muted { crate::extras::highlight(); } }
                 AppEvent::Enrolled(ok) => { self.training = false; self.st.hint = if ok { "Voice filter enabled." } else { "Could not learn your voice. Check the voice pack and microphone, then try again." }.into(); self.refresh(); }
@@ -1465,6 +1799,7 @@ impl App {
                     if id==self.generation {gone(self)}
                     else if let Some(k)=self.kin.iter().position(|k|k.generation==id) {self.visit(k,gone)}
                 }
+                AppEvent::SpeechApps(id, apps) => if id == self.voice_session { self.speech_apps = apps; },
                 AppEvent::Voice(session, e) => self.voice_event(session, e),
                 AppEvent::Nook(e) => self.nook_event(e),
             }
@@ -1480,19 +1815,24 @@ impl App {
             self.talk();
         }
         self.track();
-        self.refresh();
+        // Words can come faster than the screen shows them. One drawing for each frame is enough.
+        self.stale = true;
+        crate::frames::want(self.host);
+    }
+
+    /// One frame of the screen: whatever moves by hand takes a step, and what has changed is drawn once.
+    fn frame(&mut self) {
+        if std::mem::take(&mut self.stale) { self.refresh(); }
+        if self.dock.is_some() { self.timer(T_DOCK); }
+        if self.turning { self.timer(T_PANEL); }
+        let row = self.step_row();
+        if !self.stale && self.dock.is_none() && !self.turning && !row { crate::frames::rest(); }
     }
 
     fn timer(&mut self, id: usize) {
         unsafe {
             match id {
-                T_SETTLE_PREFS | T_SETTLE_PILL => {
-                    let _=KillTimer(Some(self.host),id);
-                    let win=if id==T_SETTLE_PREFS {&self.prefs} else {&self.pill};
-                    if win.shown && (id!=T_SETTLE_PILL || self.pill_visible) {
-                        if let Some(layer)=&win.layer {let _=layer.settle();}
-                    }
-                }
+                T_SETTLE_PREFS => { let _=KillTimer(Some(self.host),id); }
                 T_PANEL => {
                     let t = ((now()-self.panel_start)/0.24).clamp(0.,1.) as f32;
                     // Unit-mass spring, using beUI's switch stiffness 500 and damping 35.
@@ -1500,16 +1840,19 @@ impl App {
                     let w = (500_f32 - 17.5 * 17.5).sqrt();
                     self.st.transition = (1. - (-17.5 * time).exp() *
                         ((w * time).cos() + 17.5 / w * (w * time).sin())).clamp(0., 1.);
-                    if t >= 1. || !self.prefs_shown { let _ = KillTimer(Some(self.host),T_PANEL); self.st.transition=1.; }
+                    if t >= 1. || !self.prefs_shown { self.turning = false; self.st.transition=1.; }
                     self.draw_prefs();
                 }
                 T_CLOCK => self.refresh(),
                 T_LEVEL => {
                     if let Some(v) = &self.voice {
                         let l = v.level();
-                        if (l - self.st.level).abs() > 0.03 {
+                        if (l - self.st.level).abs() > 0.02 {
                             self.st.level = l;
-                            self.refresh();
+                            // The compositor moves the bars. Nothing is drawn again for a voice.
+                            if let Some(layer) = &self.pill.layer {
+                                let _ = layer.level(&self.gfx, self.pill.scale(), Some(l as f32), true);
+                            }
                         }
                     }
                 }
@@ -1556,11 +1899,12 @@ impl App {
                         }
                     }
                     self.dock=None;
-                    let _=KillTimer(Some(self.host),T_DOCK);
+                    // It rests here, so the still window under it is laid out anew around this place.
+                    self.draw_pill();
+                    self.trim_pill();
                     self.dump_hits();
                 }
                 T_DEMO => self.step_demo(),
-                T_ROW => self.step_row(),
                 T_ROW_GONE => {
                     let _ = KillTimer(Some(self.host), T_ROW_GONE);
                     self.hide_gone();
@@ -1576,10 +1920,8 @@ impl App {
                     if self.marks.hovered.take().is_some() { self.show_marks(); }
                 }
                 T_REST => self.rest(),
-                T_SHRINK => {
-                    let _ = KillTimer(Some(self.host), T_SHRINK);
-                    self.draw_pill();
-                }
+                T_LATER => self.keep_time(),
+                T_SHRINK => self.trim_pill(),
                 _ => {}
             }
         }
@@ -1606,9 +1948,24 @@ impl App {
         self.was_active = active;
     }
 
+    /// The dot on the taskbar button. What needs the person comes before what doesn't.
+    fn sign(&self, at_work: bool) {
+        use crate::taskbar::Sign;
+        let mut all = std::iter::once(&self.st).chain(self.kin.iter().map(|k| &k.st));
+        let sign = if all.any(|st| st.access.is_some()) { Sign::Asks } else if at_work { Sign::Working } else if self.st.call && !self.st.muted { Sign::Listening } else { Sign::None };
+        if let Some(b) = &self.button { b.sign(sign); }
+    }
+
+    /// Any Flick has a task, a question or a call going on.
+    pub fn engaged(&self) -> bool {
+        std::iter::once(&self.st).chain(self.kin.iter().map(|k| &k.st)).any(|st| st.underway())
+    }
+
     pub fn refresh(&mut self) {
         if self.visiting { return; }
         let at_work = std::iter::once(&self.st).chain(self.kin.iter().map(|k| &k.st)).any(|st| st.working() && !st.paused && st.access.is_none());
+        crate::hands::watch(self.host, at_work && self.settings.esc_stops);
+        self.sign(at_work);
         self.edges.show(at_work && !self.theme.high_contrast, self.work_area(), self.pill.scale());
         self.st.draft = self.ed.string();
         if self.pill_visible {
@@ -1625,7 +1982,7 @@ impl App {
                 let _ = KillTimer(Some(self.host), T_CLOCK);
             }
             if self.st.call && self.st.listening && self.pill_visible && !self.st.muted && !self.theme.reduced_motion {
-                SetTimer(Some(self.host), T_LEVEL, 70, None);
+                SetTimer(Some(self.host), T_LEVEL, 50, None);
             } else {
                 let _ = KillTimer(Some(self.host), T_LEVEL);
             }
@@ -1655,8 +2012,10 @@ impl App {
             return (x+match self.lean(x,full,wa) {n if n<0=>0,0=>(full-w)/2,_=>full-w},y);
         }
         let key=format!("pill.{},{},{},{}",wa.left,wa.top,wa.right,wa.bottom);
-        let (dx,dy)=self.settings.composer_at.iter().find(|e|e.0==key).map(|e|(e.1,e.2)).unwrap_or_default();
         let m=(16.*self.pill.scale()) as i32;
+        // Until it is moved, it sits above the taskbar that opens it, and answers grow upward from there.
+        let home=if self.settings.pill_top {0} else {wa.bottom-wa.top-h+m-(10.*self.pill.scale()) as i32};
+        let (dx,dy)=self.settings.composer_at.iter().find(|e|e.0==key).map(|e|(e.1,e.2)).unwrap_or((0,home));
         // The waiting ones and the pill stay on the screen together.
         let (before,after)=self.beside();
         let low=wa.left-m+before;
@@ -1684,23 +2043,46 @@ impl App {
         if !self.pill_visible {
             self.pill_visible = true;
             self.draw_pill();
-            if let Some(l) = &self.pill.layer {
-                if !self.pill.shown { let _ = l.hidden_pose(&self.theme, self.pill.scale()); }
-            }
+            let (r, s) = (self.pill.rect(), self.pill.scale());
             let wa = self.work_area();
-            let (w, h) = self.pill.layer.as_ref().map(|l| (l.w, l.h)).unwrap_or((486, 76));
-            let (x,y)=self.pill_origin(w,h,wa);
-            self.pill.place(x,y,w,h,true);
-            if let Some(l) = &self.pill.layer {
-                let _ = l.appear(&self.gfx, &self.theme, true, self.pill.scale());
+            let low = (r.top + r.bottom) / 2 > (wa.top + wa.bottom) / 2;
+            let icon = self.rise.take();
+            if let Some(l) = self.pill.layer.as_mut() {
+                // From the taskbar it comes up out of its icon. Otherwise the short lift the Mac has.
+                l.motion = if icon.is_some() && low { crate::gfx::Motion::RISE } else { crate::gfx::Motion::PILL };
+                let across = icon.map_or(0.5, |x| ((x - r.left) as f32 / (r.right - r.left).max(1) as f32).clamp(0.0, 1.0));
+                l.from = (across, if low { 1.0 } else { 0.0 });
+                if !self.pill.shown { if let Err(e) = l.hidden_pose(&self.theme, s) { log(&format!("the pill can't get ready: {e}")); } }
             }
+            self.pill.uncut();
+            self.pill.show();
+            let done = self.in_motion();
+            if let Some(l) = &self.pill.layer {
+                if let Err(e) = l.appear(&self.gfx, &self.theme, true, s) { log(&format!("the pill can't come in: {e}")); }
+            }
+            if let Some(b) = done { let _ = b.End(); }
             self.pill.shown = true;
-            unsafe { SetTimer(Some(self.host),T_SETTLE_PILL,400,None); }
             self.st.unread = false;
             self.remember_pill(true);
+            self.coming = true;
             self.draw_row();
             self.dump_hits();
         }
+    }
+
+    /// Watches the motion started from here until `End`. When it has come to rest the window is trimmed to the pill, and
+    /// not before: a busy PC takes longer over the same motion. The timer is for a screen that shows nothing just now.
+    fn in_motion(&self) -> Option<windows::UI::Composition::CompositionScopedBatch> {
+        self.motion.set(self.motion.get() + 1);
+        unsafe { SetTimer(Some(self.host), T_SHRINK, 1500, None); }
+        self.gfx.told_when_still(self.host, WM_FLICK_STILL, self.motion.get()).ok()
+    }
+
+    /// Only the pill itself is there for the pointer, once nothing moves.
+    fn trim_pill(&mut self) {
+        unsafe { let _ = KillTimer(Some(self.host), T_SHRINK); }
+        self.coming = false;
+        if self.pill.shown && self.pill_visible && self.drag.is_none() && self.dock.is_none() { let r = self.pill.rect(); self.pill.cut(&[r]); }
     }
 
     fn remember_pill(&mut self, open: bool) {
@@ -1723,6 +2105,7 @@ impl App {
         }
         self.pill_visible = false;
         self.remember_pill(false);
+        self.pill.uncut();
         if let Some(l) = &self.pill.layer {
             let _ = l.appear(&self.gfx, &self.theme, false, self.pill.scale());
         }
@@ -1806,7 +2189,7 @@ impl App {
         let mut hits = vec![];
         let mut field = Field::default();
         let (drop, glance) = (self.small(), self.glancing());
-        let (sw, sh) = if drop { pill::drop(&measure, &look, 0.0, 0.0, &mut hits, &mut field) } else if glance { pill::glance(&measure, &look, 0.0, 0.0, &mut hits) } else { pill::pill(&measure, &look, 0.0, 0.0, &mut hits, &mut field) };
+        let (sw, sh) = if drop { pill::drop(&measure, &look, 0.0, 0.0, &mut hits, &mut field) } else if glance { pill::glance(&measure, &look, 0.0, 0.0, &mut hits, &mut field) } else { pill::pill(&measure, &look, 0.0, 0.0, &mut hits, &mut field) };
         // Keep the caret in view when there are more lines than fit, before drawing them.
         let caret_top = field.caret.1 - field.y;
         if caret_top + field.line > field.h + 0.5 {
@@ -1819,47 +2202,70 @@ impl App {
         let (scroll, reply_scroll) = (look.scroll, look.reply_scroll);
         let radius = pill::RADIUS * s;
         let margin = (16.0 * s) as i32;
-        let full = (pill::WIDTH * s).ceil() as i32 + margin * 2;
-        let lean = self.lean(self.pill_origin(full, sh as i32, wa).0, full, wa);
+        let (w, h) = (sw.ceil() as i32 + margin * 2, sh.ceil() as i32 + margin * 2);
+        let was = self.pill.rect();
+        let still = (was.right - was.left, was.bottom - was.top) == (w, h);
+        let (x, y) = if self.pill.shown && still && (self.drag.is_some() || self.dock.is_some()) {
+            (was.left, was.top)
+        } else if self.drag.is_some() {
+            ((was.left + was.right - w) / 2, was.top)
+        } else {
+            self.dock = None;
+            self.pill_origin(w, h, wa)
+        };
+        let to = RECT { left: x, top: y, right: x + w, bottom: y + h };
+        // All the room it can need from here, so the window under it can stay still.
+        let roam = if self.drag.is_some() || self.dock.is_some() { to } else {
+            let full = (pill::WIDTH * s).ceil() as i32 + margin * 2;
+            let tall = ((reply_limit + 230.0 * s) as i32 + margin * 2).min(wa.bottom - wa.top);
+            let (fx, _) = self.pill_origin(full, tall, wa);
+            // It can grow up or down, whichever has room where it is taken. With both on the canvas, the window goes along
+            // with a drag and never has to change under the pill afterwards, which showed as a jump.
+            RECT { left: fx, top: to.top.min(to.bottom - tall), right: fx + full, bottom: to.bottom.max(to.top + tall) }
+        };
+        // 0 a drop, 1 an answer, 2 the open pill. Turning into another one crosses over; growing within one doesn't.
+        let form = if drop { 0 } else if glance { 1 } else { 2 };
+        let turned = std::mem::replace(&mut self.form, form) != form;
+        let shown = self.pill.shown;
+        let (at, canvas, moved) = self.pill.sit(to, roam);
+        if moved && shown { log("the pill's canvas moved"); }
+        let dress = (self.theme.dark, self.theme.solid, self.theme.high_contrast, s.to_bits());
         let Some(layer) = self.pill.layer.as_mut() else { return };
-        let old = (layer.w, layer.h);
-        layer.lean = lean;
-        let _ = layer.shape(&self.gfx, &self.theme, sw.ceil() as i32, sh.ceil() as i32, radius, margin, self.pill.shown);
-        let (w, h) = (layer.w, layer.h);
+        if turned && shown { let _ = layer.turn_over(&self.gfx, &self.theme); }
+        let spring = (shown && !moved && (turned || to != was)).then_some(if turned { crate::gfx::FORM } else { crate::gfx::SHAPE });
+        let gliding = spring.is_some() && !self.theme.reduced_motion;
+        let done = if gliding { self.in_motion() } else { None };
+        let Some(layer) = self.pill.layer.as_mut() else { return };
+        if spring.is_some() || !shown || moved || to != was || turned || self.dressed != dress {
+            self.dressed = dress;
+            let _ = layer.shape(&self.gfx, &self.theme, crate::gfx::Spot { w: w - margin * 2, h: h - margin * 2, radius, margin, at, canvas: Some(canvas) }, s, spring);
+        }
+        if let Some(b) = done { let _ = b.End(); }
         let mut hits = vec![];
         let mut field = Field::default();
         let r = layer.draw(|dc| {
             let p = Painter { dc: Some(dc), dw: &dw, s };
-            surface(&p, &theme, margin as f32, sw, sh, radius);
-            if drop { pill::drop(&p, &look, margin as f32, margin as f32, &mut hits, &mut field); } else if glance { pill::glance(&p, &look, margin as f32, margin as f32, &mut hits); } else { pill::pill(&p, &look, margin as f32, margin as f32, &mut hits, &mut field); }
+            let m = margin as f32;
+            if drop { pill::drop(&p, &look, m, m, &mut hits, &mut field); } else if glance { pill::glance(&p, &look, m, m, &mut hits, &mut field); } else { pill::pill(&p, &look, m, m, &mut hits, &mut field); }
         });
         if let Err(e) = r {
             log(&format!("draw pill: {e}"));
         }
-        if let Err(e) = layer.beat(&self.gfx, field.dots, s, theme.signal, theme.reduced_motion) {
-            log(&format!("working dots: {e}"));
+        if let Err(e) = layer.live(&self.gfx, field.live, s, &theme, self.st.muted, self.st.level as f32) {
+            log(&format!("moving mark: {e}"));
         }
         self.scroll = scroll;
         self.reply_scroll = reply_scroll;
         self.field = field;
         self.pill.set_hits(hits);
-        if self.pill.shown {
-            let rr = self.pill.rect();
-            if (w, h) != old {
-                // Grow at once; shrink after the clip has animated in.
-                // A change of width happens around the middle, so the window takes its new size at once.
-                let (gw, gh) = if w != old.0 { (w, h) } else { (w, h.max(old.1)) };
-                let cx = (rr.left + rr.right) / 2;
-                let (x, y) = if self.drag.is_some() { (cx - gw / 2, rr.top) } else { self.pill_origin(gw, gh, wa) };
-                self.pill.place(x, y, gw, gh, false);
-                if gw != w || gh != h {
-                    unsafe {
-                        SetTimer(Some(self.host), T_SHRINK, 400, None);
-                    }
-                }
-            } else if (rr.right - rr.left != w || rr.bottom - rr.top != h) && self.drag.is_none() {
-                let (x, y) = self.pill_origin(w, h, wa);
-                self.pill.place(x, y, w, h, false);
+        if shown {
+            if gliding {
+                // Room for both shapes and a little more on the way, then only what is there.
+                let more = (10.0 * s) as i32;
+                let wide = |r: RECT| RECT { left: r.left - more, top: r.top - more, right: r.right + more, bottom: r.bottom + more };
+                self.pill.cut(&[wide(was), wide(to)]);
+            } else if (moved || to != was) && self.drag.is_none() {
+                self.pill.cut(&[to]);
             }
             self.place_ime();
         }
@@ -1869,7 +2275,8 @@ impl App {
     }
 
     fn place_ime(&self) {
-        let at = POINT { x: self.field.caret.0 as i32, y: self.field.caret.1 as i32 };
+        let (ox, oy) = self.pill.inset();
+        let at = POINT { x: self.field.caret.0 as i32 + ox, y: self.field.caret.1 as i32 + oy };
         unsafe {
             let ime = ImmGetContext(self.pill.hwnd);
             if !ime.is_invalid() {
@@ -1884,6 +2291,30 @@ impl App {
     }
 
     // ---------------------------------------------------------------- the keyboard
+
+    /// What the taskbar, its menu or a second copy of Flick wants.
+    fn asked(&mut self, ask: Ask) {
+        log(&format!("asked: {ask:?}"));
+        match ask {
+            // The click itself takes the keyboard from the pill, so having had it a moment ago counts as having it.
+            Ask::Click if self.pill_visible && !self.prefs_shown && (self.writing() || now() - self.left < 0.6) => self.close(),
+            Ask::Click | Ask::Open => {
+                let mut p = POINT::default();
+                unsafe { let _ = GetCursorPos(&mut p); }
+                let wa = self.work_area();
+                // The pointer is on the taskbar when that is what was clicked. The keyboard opens it from the middle.
+                self.rise = Some(if p.y >= wa.bottom { p.x } else { (wa.left + wa.right) / 2 }).filter(|_| ask == Ask::Click);
+                self.open();
+                self.rise = None;
+            }
+            Ask::Settings => self.show_prefs(),
+            Ask::New => {
+                self.open();
+                if !self.st.setup && !self.st.at_rest() { self.add_flick(); }
+            }
+            Ask::Talk => if self.st.setup || !self.st.call { self.talk() } else { self.open() },
+        }
+    }
 
     /// The shortcut opens Flick ready to type, and puts it away when it's already there.
     pub fn toggle(&mut self) {
@@ -2004,6 +2435,8 @@ impl App {
 
     pub fn show_prefs(&mut self) {
         if self.visiting { return; }
+        // An AI can be chosen in there, also before any is signed in.
+        if self.looked.is_none() { self.look_for_ais(0); }
         if !self.st.setup && self.st.panel == 0 {
             self.st.panel = 1;
         }
@@ -2032,7 +2465,9 @@ impl App {
                     }
                 }
                 let wa = self.work_area();
-                let _ = SetWindowPos(self.prefs.hwnd, Some(HWND_TOP), (wa.left + wa.right - w) / 2, (wa.top + wa.bottom - h) / 2, w, h, SWP_SHOWWINDOW);
+                let avoid = self.pill_visible.then(|| self.pill.rect());
+                let (x, y) = panel_position(wa, w, h, avoid);
+                let _ = SetWindowPos(self.prefs.hwnd, Some(HWND_TOP), x, y, w, h, SWP_SHOWWINDOW);
             }
             let _ = SetForegroundWindow(self.prefs.hwnd);
             let _ = SetFocus(Some(self.prefs.hwnd));
@@ -2042,6 +2477,7 @@ impl App {
                 let _ = l.appear(&self.gfx, &self.theme, true, self.prefs.scale());
             }
             self.prefs.shown = true;
+            if let Some(b) = &self.button { b.alone(self.prefs.hwnd); }
             unsafe { SetTimer(Some(self.host),T_SETTLE_PREFS,400,None); }
         }
         self.refresh();
@@ -2077,6 +2513,7 @@ impl App {
     }
 
     fn drop_pill(&mut self,reset:bool){
+        self.pill.whole();
         let (id,wa)=self.monitor_key();
         let key=format!("pill.{id}");
         let r=self.pill.rect();
@@ -2095,10 +2532,14 @@ impl App {
         }
         let (x,y)=self.pill_origin(w,h,wa);
         if !self.theme.reduced_motion && (x,y)!=(r.left,r.top)
-            && unsafe {SetTimer(Some(self.host),T_DOCK,15,None)}!=0 {
+            {
+            crate::frames::want(self.host);
             self.dock=Some((now(),r,x,y));
         } else {
             self.pill.place(x,y,w,h,false);
+            // It rests here, so the still window under it is laid out anew around this place.
+            self.draw_pill();
+            self.trim_pill();
         }
         self.settings.save();
         self.dump_hits();
@@ -2129,18 +2570,19 @@ impl App {
         if !self.prefs_shown {
             return;
         }
-        let s = self.prefs.scale();
+        let wa = if self.prefs.shown { area_of(self.prefs.hwnd) } else { self.work_area() };
+        let s = panel::fit(self.prefs.scale(), wa.right - wa.left, wa.bottom - wa.top);
         let dw = self.gfx.dwrite.clone();
         let (voice_action,voice_title) = if self.st.panel != 2 { (909,"") }
             else if crate::speaker::profile().exists() { (908,"Forget") }
             else if crate::speaker::installed() { (907,"Learn voice") } else { (909,"Get pack") };
         let shortcut=format!("{}    ·    {}",if !self.hotkeys.0 {"Click the pill to type"} else if self.fallback {"Ctrl+Alt+F to type"} else {"Ctrl+Alt+→ to type"},if self.hotkeys.1 {"Ctrl+Alt+. to talk"} else {"Start calls from the pill"});
-        let look = panel::Look { st: &self.st, settings:&self.settings, training:self.training, voice_action,voice_title,shortcut:&shortcut, th: &self.theme,
+        let look = panel::Look { st: &self.st, can_restart: !self.engaged(), ais: &self.ais, nook_available: self.nook_available(), settings:&self.settings, training:self.training, voice_action,voice_title,shortcut:&shortcut, th: &self.theme,
             hover: self.prefs.hover, pressed: self.prefs.pressed, focus: self.prefs.focused() };
         let measure = Painter { dc: None, dw: &dw, s };
         let stage = self.stage();
-        let first = if self.st.setup { Some(crate::setup::Look { stage: &stage, th: &self.theme, at: self.demo_at(), t: self.st.transition, shortcut: if self.fallback { "Open it any time from your desktop, or with Ctrl+Alt+F" } else { "Open it any time from your desktop, or with Ctrl+Alt+→" },
-            claude: self.first_run.claude, hover: self.prefs.hover, pressed: self.prefs.pressed, focus: self.prefs.focused() }) } else { None };
+        let first = if self.st.setup { Some(crate::setup::Look { stage: &stage, th: &self.theme, at: self.demo_at(), t: self.st.transition, shortcut: &shortcut,
+            choice: self.setup_choice(), hover: self.prefs.hover, pressed: self.prefs.pressed, focus: self.prefs.focused() }) } else { None };
         let paint = |p: &Painter, x: f32, y: f32, hits: &mut Vec<ui::Hit>| match &first {
             Some(l) => crate::setup::draw(p, l, x, y, hits),
             None => panel::draw(p, &look, x, y, hits),
@@ -2150,19 +2592,19 @@ impl App {
         let radius = panel::RADIUS * s;
         let Some(layer) = self.prefs.layer.as_mut() else { return };
         let old = (layer.w, layer.h);
-        let _ = layer.shape(&self.gfx, &self.theme, sw.ceil() as i32, sh.ceil() as i32, radius, margin, false);
+        let _ = layer.shape(&self.gfx, &self.theme, crate::gfx::Spot { w: sw.ceil() as i32, h: sh.ceil() as i32, radius, margin, at: (0, 0), canvas: None }, s, None);
         let (w, h) = (layer.w, layer.h);
-        let theme = self.theme;
         let mut hits = vec![];
         let _ = layer.draw(|dc| {
             let p = Painter { dc: Some(dc), dw: &dw, s };
-            surface(&p, &theme, margin as f32, sw, sh, radius);
             paint(&p, margin as f32, margin as f32, &mut hits);
         });
         self.prefs.set_hits(hits);
         if old != (w, h) && self.prefs.shown {
             let r = self.prefs.rect();
-            self.prefs.place((r.left + r.right - w) / 2, (r.top + r.bottom - h) / 2, w, h, false);
+            let wa = area_of(self.prefs.hwnd);
+            let (x, y) = within(wa, (r.left + r.right - w) / 2, (r.top + r.bottom - h) / 2, w, h);
+            self.prefs.place(x, y, w, h, false);
         }
         if !self.first_run.frame { self.dump_hits(); }
     }
@@ -2180,13 +2622,18 @@ impl App {
             w.hits.iter().filter(|h| h.enabled).map(|h| serde_json::json!({"act": format!("{:?}", h.act), "x": r.left + ((h.r.left + h.r.right) / 2.0) as i32, "y": r.top + ((h.r.top + h.r.bottom) / 2.0) as i32})).collect()
         };
         let size = self.pill.layer.as_ref().map_or((0, 0), |l| (l.w - 2 * l.margin, l.h - 2 * l.margin));
-        let v = serde_json::json!({"pill": list(&self.pill, self.pill_visible), "settings": list(&self.prefs, self.prefs_shown), "phase": self.st.phase(), "stage": if self.prefs_shown && self.st.setup { format!("{:?}", self.stage()) } else { String::new() },
-            "title": self.st.pill_title(), "words": self.st.words(), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1,
+        // The shape alone, without the room for its shadow, for comparing with what is on the screen.
+        let (r, m) = (self.pill.rect(), self.pill.layer.as_ref().map_or(0, |l| l.margin));
+        let v = serde_json::json!({"box": [r.left + m, r.top + m, r.right - m, r.bottom - m], "pill": list(&self.pill, self.pill_visible), "settings": list(&self.prefs, self.prefs_shown), "focus": self.prefs.focused().map(|a|format!("{:?}", a)), "phase": self.st.phase(), "stage": if self.prefs_shown && self.st.setup { format!("{:?}", self.stage()) } else { String::new() },
+            "title": self.st.pill_title(), "given": self.st.attachment, "over": self.st.over, "words": self.st.words(), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1,
             "row": self.row_hits(), "flicks": self.kin.len() + 1, "place": self.place + 1, "notes": self.marks.hits(), "note": self.marks.open()});
         let _ = std::fs::write(util::local_dir().join("hits.json"), v.to_string());
     }
 
     fn new_chat(&mut self) {
+        self.st.recent_speech = None;
+        self.ed.voice_draft = None;
+        self.lately = None;
         self.history.clear();
         self.st.answer.clear();
         self.st.question.clear();
@@ -2195,27 +2642,40 @@ impl App {
         self.st.failed = false;
     }
 
-    fn attach(&mut self, name: &str, text: &str) {
-        self.context = format!("{name}:\n{}", util::clip(text.trim(), 20000));
-        self.st.attachment = name.into();
+    /// Takes along what the person handed over. It is read while they type.
+    fn give(&mut self, more: Vec<Given>) {
+        if more.is_empty() { return; }
         self.st.hint.clear();
+        self.given.extend(more);
+        if self.given.len() > crate::given::MOST {
+            self.given.truncate(crate::given::MOST);
+            self.st.hint = format!("{} things can go with one request. The rest were left out.", crate::given::MOST);
+        }
+        self.st.attachment = crate::given::title(&self.given);
+        self.st.attached = if let [one] = &self.given[..] { one.sign() } else { '\u{E8A5}' };
         self.st.inline = self.st.underway();
+        self.drop_early();
     }
 
     fn add_clipboard(&mut self) {
-        match clipboard_text().filter(|t| !t.trim().is_empty()) {
-            Some(t) => self.attach("Clipboard", &t),
-            None => self.st.hint = "The clipboard has no text.".into(),
-        }
+        let here = unsafe { windows::Win32::System::Ole::OleGetClipboard() }.map(|d| crate::given::taken(&d)).unwrap_or_default();
+        if here.is_empty() { self.st.hint = "The clipboard has nothing Flick can use.".into(); }
+        self.give(here);
     }
 
-    fn attach_file(&mut self, path: &std::path::Path) {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let small = std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 2_000_000);
-        match small.then(|| std::fs::read(path).ok()).flatten().and_then(|b| decode(&b)) {
-            Some(text) if !text.trim().is_empty() => self.attach(&name, &text),
-            _ => self.st.hint = "Flick can read text files up to 2 MB here, such as .txt, .md or .csv.".into(),
+    /// Something is being dragged over the pill, or was let go there.
+    fn handed(&mut self, what: crate::given::What) {
+        use crate::given::What;
+        let over = matches!(what, What::Over);
+        if self.st.setup || self.st.pending { return; }
+        if over { self.present_pill(); }
+        self.st.over = over;
+        if let What::Here(things) = what {
+            if things.is_empty() { self.st.hint = "Flick can't use that. Try a file, a picture or some text.".into(); }
+            self.give(things);
+            self.begin_typing();
         }
+        self.refresh();
     }
 
     // ---------------------------------------------------------------- input
@@ -2238,15 +2698,17 @@ impl App {
         if !is_prefs && hwnd != self.pill.hwnd {
             return None;
         }
+        // The pill sits on a larger canvas. From here on, points count from the pill's own corner.
+        let lp = if !is_prefs && matches!(msg, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP) {
+            let ((x, y), (ox, oy)) = (xy(lp), self.pill.inset());
+            LPARAM((((y as i32 - oy) as u16 as isize) << 16) | (x as i32 - ox) as u16 as isize)
+        } else { lp };
         match msg {
             // The pill never takes the keyboard by being clicked, only by being typed in.
             WM_MOUSEACTIVATE if !is_prefs => Some(LRESULT(MA_NOACTIVATE as isize)),
             WM_NCHITTEST => {
-                let mut pt = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
-                unsafe {
-                    let _ = ScreenToClient(hwnd, &mut pt);
-                }
                 let win = if is_prefs { &self.prefs } else { &self.pill };
+                let pt = win.from_screen((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32);
                 let inside = win.layer.as_ref().is_some_and(|l| {
                     let m = l.margin;
                     pt.x >= m && pt.y >= m && pt.x < l.w - m && pt.y < l.h - m
@@ -2258,8 +2720,8 @@ impl App {
                 let mut p = POINT::default();
                 unsafe {
                     let _ = GetCursorPos(&mut p);
-                    let _ = ScreenToClient(hwnd, &mut p);
                 }
+                let p = win.from_screen(p.x, p.y);
                 let cursor = match win.at(p.x as f32, p.y as f32).map(|h| h.act) {
                     Some(Act::Field) => IDC_IBEAM,
                     Some(Act::Grip) => IDC_SIZEALL,
@@ -2291,6 +2753,7 @@ impl App {
                         return Some(LRESULT(0));
                     }
                     self.drag = self.pill_press.take();
+                    self.pill.whole();
                     self.pill.pressed = None;
                     self.press = None;
                 }
@@ -2299,7 +2762,7 @@ impl App {
                     unsafe {
                         let _ = GetCursorPos(&mut p);
                     }
-                    let win = if is_prefs { &self.prefs } else { &self.pill };
+                    let win = if is_prefs { &mut self.prefs } else { &mut self.pill };
                     let r = win.rect();
                     win.place(p.x - ox, p.y - oy, r.right - r.left, r.bottom - r.top, false);
                     if !is_prefs { self.place_row(false); }
@@ -2321,7 +2784,7 @@ impl App {
             }
             WM_CAPTURECHANGED => {
                 self.pill_press = None;
-                self.drag = None;
+                if self.drag.take().is_some() && !is_prefs { self.drop_pill(false); }
                 self.selecting = false;
                 None
             }
@@ -2424,10 +2887,7 @@ impl App {
             }
             WM_MOUSEWHEEL if !is_prefs => {
                 let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f32 / 120.0 * 40.0 * self.pill.scale();
-                let mut p = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
-                unsafe {
-                    let _ = ScreenToClient(hwnd, &mut p);
-                }
+                let p = self.pill.from_screen((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32);
                 // Drawing keeps both within what there is to show.
                 match self.pill.at(p.x as f32, p.y as f32).map(|h| h.act) {
                     Some(Act::Body) => self.reply_scroll -= delta,
@@ -2446,6 +2906,7 @@ impl App {
                 } else {
                     // Looking elsewhere leaves the pill, the draft and the row as they are.
                     if !on {
+                        self.left = now();
                         self.pill.keyboard = false;
                         self.pill.focus = None;
                         self.activatable(false);
@@ -2493,6 +2954,10 @@ impl App {
                     VK_ESCAPE => self.hide_prefs(),
                     _ if vk.0 as u8 == b'W' && key_down(VK_CONTROL) => self.hide_prefs(),
                     VK_TAB => self.prefs.tab(key_down(VK_SHIFT)),
+                    VK_UP | VK_LEFT => self.prefs.focus_step(-1),
+                    VK_DOWN | VK_RIGHT => self.prefs.focus_step(1),
+                    VK_HOME => self.prefs.focus_edge(false),
+                    VK_END => self.prefs.focus_edge(true),
                     VK_RETURN | VK_SPACE => if let Some(a)=self.prefs.focused(){self.act(a)} else if self.st.setup && vk==VK_RETURN {self.act(if self.st.ready {Act::SetupDone} else {Act::SetupAgent})},
                     _ => return None,
                 }
@@ -2586,8 +3051,10 @@ impl App {
                             self.ed.delete(false);
                         }
                         b'V' => {
-                            if let Some(t) = clipboard_text() {
-                                self.ed.insert(&t);
+                            match clipboard_text() {
+                                Some(t) => self.ed.insert(&t),
+                                // Files or a picture, which go along with the words.
+                                None => self.add_clipboard(),
                             }
                         }
                         b'Z' if shift => self.ed.redo(),
@@ -2618,6 +3085,7 @@ impl App {
     }
 
     fn typed(&mut self) {
+        if self.ed.text.is_empty() { self.ed.voice_draft = None; }
         self.st.draft = self.ed.string();
         if self.st.underway() && self.st.access.is_none() {
             self.st.inline = true;
@@ -2649,6 +3117,7 @@ impl App {
             Act::EndCall => self.end_call(),
             Act::Pause => self.pause_work(),
             Act::Resume => self.resume_work(),
+            Act::CarryOn => self.carry_on(),
             Act::Discard => {
                 self.st.paused = false;
                 self.st.shelf.clear();
@@ -2665,7 +3134,7 @@ impl App {
             }
             Act::Add => self.add_menu(),
             Act::Detach => {
-                self.take_context();
+                self.take_given();
             }
             Act::MoveBehind => {
                 if self.st.busy && !self.st.background {
@@ -2683,7 +3152,7 @@ impl App {
             }
             Act::NewRoutine => {
                 self.compose("Save shortcut called ");
-                self.st.hint = "For example, Morning to open Notepad and open YouTube".into();
+                self.st.hint = "For example, Morning to open Notepad and open YouTube. Or say “save that as a shortcut” after a task".into();
             }
             Act::NewNote => self.compose("Remember that "),
             Act::ViewNote(i) => {
@@ -2708,10 +3177,6 @@ impl App {
             Act::Page(11) => { self.st.library_page+=1;self.animate_panel(None); }
             Act::SetupDone => self.finish_setup(),
             Act::SetupAgent => self.setup_next(),
-            Act::SetupClaude => {
-                self.st.model = "claude-sonnet".into();
-                self.save_engine();
-            }
             Act::Try(i) => {
                 self.finish_setup();
                 if i == 2 { return self.talk(); }
@@ -2723,7 +3188,9 @@ impl App {
                 self.st.old_page = self.st.panel;
                 self.st.panel = i;
                 self.st.library_page = 0;
+                let keyboard = self.prefs.keyboard;
                 self.animate_panel(None);
+                if keyboard { self.prefs.focus_action(Act::Page(i)); }
             }
             Act::Back => self.hide_prefs(),
             Act::Option(id) => {
@@ -2739,6 +3206,8 @@ impl App {
                 self.call_choice(id);
             }
             Act::Model | Act::Effort => {
+                // The menu shows what is known. What has changed since is there the next time.
+                if a == Act::Model { self.look_for_ais(0); }
                 let section=if a==Act::Model {"Model/"} else {"Thinking/"};
                 let items:Vec<_>=self.engine_items().into_iter().filter_map(|(id,t,c,e)|Some((id,t.strip_prefix(section)?.to_string(),c,e))).collect();
                 let id=self.popup(self.prefs.hwnd,&items);
@@ -2769,23 +3238,24 @@ impl App {
                     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
                     continue;
                 }
-                // "Group/Item" puts the item in a submenu.
-                let (target, text) = match label.split_once('/') {
-                    Some((group, item)) => {
-                        let sub = match subs.iter().find(|(g, _)| g == group) {
-                            Some((_, h)) => *h,
-                            None => {
-                                let h = CreatePopupMenu().unwrap_or_default();
-                                let g = wide(group);
-                                let _ = AppendMenuW(menu, MF_POPUP, h.0 as usize, pcw(&g));
-                                subs.push((group.to_string(), h));
-                                h
-                            }
-                        };
-                        (sub, item.to_string())
-                    }
-                    None => (menu, label.clone()),
-                };
+                // "Group/Item" puts the item in a submenu, and "Group/Part/Item" in one inside it.
+                let (mut target, mut path) = (menu, String::new());
+                let mut parts = label.split('/').peekable();
+                let mut text = String::new();
+                while let Some(part) = parts.next() {
+                    if parts.peek().is_none() { text = part.into(); break; }
+                    path = format!("{path}/{part}");
+                    target = match subs.iter().find(|(g, _)| *g == path) {
+                        Some((_, h)) => *h,
+                        None => {
+                            let h = CreatePopupMenu().unwrap_or_default();
+                            let g = wide(part);
+                            let _ = AppendMenuW(target, MF_POPUP, h.0 as usize, pcw(&g));
+                            subs.push((path.clone(), h));
+                            h
+                        }
+                    };
+                }
                 let t = wide(&text);
                 let mut flags = MF_STRING;
                 if *checked {
@@ -2812,35 +3282,137 @@ impl App {
         }
     }
 
+    /// Every model of the other AIs, in the order the menu shows them.
+    fn ai_models(&self) -> impl Iterator<Item = (&crate::providers::Found, &crate::providers::Model)> {
+        self.ais.iter().filter(|f| f.id != "codex" && f.state == crate::providers::State::Ready).flat_map(|f| f.models.iter().take(400).map(move |m| (f, m)))
+    }
+
+    /// Starting some of them is the only way to know what they offer, so this happens away from everything else.
+    fn look_for_ais(&mut self, wait: u64) {
+        if self.looked.is_some_and(|at| wait > 0 || at.elapsed().as_secs() < 60) { return; }
+        self.looked = Some(Instant::now());
+        let url = if self.settings.own_server.is_empty() { self.settings.server_url.clone() } else { self.settings.own_server.clone() };
+        util::spawn("ais", move || {
+            std::thread::sleep(std::time::Duration::from_secs(wait));
+            let list = match std::env::var("FLICK_FAKE_AIS") {
+                Ok(list) if std::env::var_os("FLICK_FAKE_AGENT").is_some() => serde_json::from_str(&list).unwrap_or_default(),
+                _ => crate::providers::discover(&url),
+            };
+            post(AppEvent::Found(list));
+        });
+    }
+
+    fn found(&mut self, list: Vec<crate::providers::Found>) {
+        log(&format!("AIs here: {}", list.iter().map(|f| format!("{} {:?}", f.id, f.state)).collect::<Vec<_>>().join(", ")));
+        self.ais = list;
+        self.st.carry = self.carry_words();
+        for k in 0..self.kin.len() { self.visit(k, |a| a.st.carry = a.carry_words()); }
+        self.refresh();
+        self.draw_prefs();
+    }
+
+    fn carry_words(&self) -> String {
+        match &crate::providers::others(&self.ais, &self.st.who(), &self.st.server_url)[..] {
+            [] => "Choose another AI".into(),
+            [(one, _)] => format!("Carry on with {}", one.name),
+            _ => "Carry on with…".into(),
+        }
+    }
+
+    /// The request the allowance stopped goes on with another AI, which stays the one in use.
+    fn carry_on(&mut self) {
+        let list: Vec<_> = crate::providers::others(&self.ais, &self.st.who(), &self.st.server_url).into_iter().map(|(f, model)| (f.name.clone(), f.id.clone(), f.server_url.clone(), model)).collect();
+        let pick = match list.len() {
+            0 => { self.st.panel = 3; return self.show_prefs(); }
+            1 => 0,
+            _ => {
+                let items: Vec<_> = list.iter().enumerate().map(|(i, f)| (i as u32 + 1, f.0.replace('/', "∕"), false, true)).collect();
+                self.popup(self.pill.hwnd, &items).wrapping_sub(1) as usize
+            }
+        };
+        let Some((name, provider, url, model)) = list.into_iter().nth(pick) else { return };
+        log(&format!("carrying on with {provider}"));
+        (self.st.provider, self.st.server_url, self.st.model) = (provider, url, model);
+        // Changing who answers begins a new chat. What was asked and handed over goes along.
+        let (question, given) = (self.st.question.clone(), self.lately.take());
+        self.save_engine();
+        self.st.question = question;
+        self.st.answer = format!("Starting {name}…");
+        self.lately = given.map(|(given, _)| (given, Instant::now()));
+        self.st.carrying = self.agent.is_some();
+    }
+
     fn engine_items(&self) -> Vec<(u32, String, bool, bool)> {
         let st = &self.st;
         let free = !st.busy && !st.call;
-        let mut items = vec![(100, "Model/Automatic".to_string(), st.model.is_empty(), free)];
+        let mut items = vec![(100, "Model/Automatic".to_string(), st.model.is_empty() && st.who() == "codex", free)];
         for (i, m) in st.offered.iter().take(96).enumerate() {
             items.push((101 + i as u32, format!("Model/{}", m.name), st.model == m.id, free));
         }
-        if crate::claude::find().is_some() {
-            items.push((197,"Model/Claude Sonnet".into(),st.model=="claude-sonnet",free));
-            items.push((198,"Model/Claude Opus".into(),st.model=="claude-opus",free));
+        let name = |t: &str| t.replace('/', "∕");
+        for (i, (f, m)) in self.ai_models().enumerate() {
+            let on = st.who() == f.id && st.server_url == f.server_url && st.model == m.id;
+            items.push((AI + i as u32, format!("Model/{}/{}", name(&f.name), name(&m.name)), on, free && m.tools));
         }
-        if !st.model.starts_with("claude-") && !st.model.is_empty() && !st.offered.iter().any(|m| m.id == st.model) {
+        for f in self.ais.iter().filter(|f| f.id != "codex" && f.state == crate::providers::State::Ready && !f.detail.is_empty()) {
+            items.push((0, format!("Model/{}/{}", name(&f.name), name(&f.detail)), false, false));
+        }
+        // One that is here but can't be used says why.
+        for f in self.ais.iter().filter(|f| f.id != "codex" && f.state != crate::providers::State::Ready && !f.detail.is_empty() && (f.state != crate::providers::State::Missing || f.id == st.who())) {
+            items.push((0, format!("Model/{}: {}", name(&f.name), name(&f.detail)), false, false));
+        }
+        if !st.model.is_empty() && !st.offered.iter().any(|m| m.id == st.model) && !self.ai_models().any(|(_, m)| m.id == st.model) {
             items.push((199, format!("Model/{}", settings::short_name(&st.model)), true, free));
         }
+        // Another AI says which levels a model has. Codex takes them all.
+        items.push((0, "Model/-".into(), false, true));
+        items.push((420, "Model/Model server…".into(), false, free));
+        let levels = self.ai_models().find(|(f, m)| st.who() == f.id && st.server_url == f.server_url && st.model == m.id).map(|(_, m)| m.efforts.clone());
         items.push((200, "Speed/Normal".into(), !st.fast, free));
         items.push((201, "Speed/Fast (uses more of your allowance)".into(), st.fast, free));
         for (i, n) in LEVEL_NAMES.iter().enumerate() {
-            items.push((300 + i as u32, format!("Thinking/{n}"), st.effort == i, free));
+            items.push((300 + i as u32, format!("Thinking/{n}"), st.effort == i, free && levels.as_ref().is_none_or(|l| l.iter().any(|l| l == settings::LEVELS[i]))));
         }
         items
     }
 
+    /// The person gives the address of a model server, which is then the one in use.
+    fn own_server(&mut self) {
+        let old = self.settings.own_server.clone();
+        self.pill_over = false;
+        self.sync_escape();
+        let Some((url, model)) = crate::provider_ui::ask(self.prefs.hwnd, &old) else { return };
+        let used = self.st.who() == "server" && self.st.server_url == old;
+        self.settings.own_server = url.clone();
+        if !url.is_empty() {
+            if !used || url != old { self.st.model = model; }
+            self.st.provider = "server".into();
+            self.st.server_url = url;
+            // The key may be new even where the address isn't.
+            self.engine.clear();
+        } else if used {
+            self.st.provider.clear();
+            self.st.model.clear();
+            self.st.server_url.clear();
+        }
+        self.save_engine();
+        self.looked = None;
+        self.look_for_ais(0);
+    }
+
     fn engine_choice(&mut self, id: u32) {
         match id {
-            100 => self.st.model.clear(),
-            197 => self.st.model="claude-sonnet".into(),
-            198 => self.st.model="claude-opus".into(),
+            420 => self.own_server(),
+            100 => { self.st.provider.clear(); self.st.model.clear(); }
+            AI.. => {
+                let Some((provider, url, model)) = self.ai_models().nth((id - AI) as usize).map(|(f, m)| (f.id.clone(), f.server_url.clone(), m.id.clone())) else { return };
+                self.st.provider = provider;
+                self.st.server_url = url;
+                self.st.model = model;
+            }
             101..=196 => {
                 if let Some(m) = self.st.offered.get((id - 101) as usize) {
+                    self.st.provider = "codex".into();
                     self.st.model = m.id.clone();
                 }
             }
@@ -2849,6 +3421,36 @@ impl App {
                 self.settings.fast = Some(self.st.fast);
             }
             300..=304 => self.st.effort = (id - 300) as usize,
+            415 => {
+                self.settings.pill_top = !self.settings.pill_top;
+                self.settings.save();
+                self.reset_pill();
+            }
+            416 => {
+                self.settings.esc_stops = !self.settings.esc_stops;
+                self.settings.save();
+            }
+            417 => {
+                self.settings.automatic_updates = !self.settings.automatic_updates;
+                self.settings.save();
+                if self.settings.automatic_updates { crate::install::check_for_update(); }
+            }
+            418 if !self.engaged() => {
+                if crate::install::finish_staged() { return self.engine_choice(903); }
+                self.st.hint = "The update couldn’t start. Your current version is still running.".into();
+            }
+            419 => self.setup_retry_login(),
+            421 | 422 => {
+                if id == 421 { self.settings.learn_words = !self.settings.learn_words; }
+                else { self.settings.learned_words.clear(); }
+                self.st.recent_speech = None;
+                self.ed.voice_draft = None;
+                for other in &mut self.kin {
+                    other.st.recent_speech = None;
+                    other.words().voice_draft = None;
+                }
+                self.settings.save();
+            }
             406 if !self.st.call => {
                 self.settings.offline=!self.settings.offline;
                 self.settings.save();
@@ -2915,16 +3517,29 @@ impl App {
             }
             904 => { self.st.setup = true; self.show_prefs(); }
             906 => { self.connect(); self.send(Command::CheckAccount); self.open(); }
-            912 => self.reset_pill(),
+            912 => {
+                let current = if self.settings.pill_top { "At the top" } else { "Above the taskbar" };
+                let picked = self.popup(self.prefs.hwnd, &[
+                    (1, "Above the taskbar".into(), current == "Above the taskbar", true),
+                    (2, "At the top".into(), current == "At the top", true),
+                    (3, "Put it back".into(), false, true),
+                ]);
+                match picked {
+                    1 => { self.settings.pill_top = false; self.settings.save(); self.reset_pill(); }
+                    2 => { self.settings.pill_top = true; self.settings.save(); self.reset_pill(); }
+                    3 => self.reset_pill(),
+                    _ => {}
+                }
+            },
             913 => return self.add_flick(),
-            914 => { self.marks.clear(); self.show_marks(); }
+            914 => { self.put_marks_away(); self.show_marks(); }
             900 => self.open(),
             901 => self.talk(),
             902 => crate::install::uninstall_from_menu(),
             903 => unsafe { PostQuitMessage(0) },
             _ => return,
         }
-        if (100..=304).contains(&id) {
+        if (100..=304).contains(&id) || id >= AI {
             self.save_engine();
         }
         self.refresh();
@@ -2950,12 +3565,19 @@ impl App {
                 items.push((908, "Forget my voice".into(), false, !self.st.call && !self.training));
             }
         }
+        let planned = crate::later::names();
+        // A name with a slash would open a menu inside the menu.
+        for (i, name) in planned.iter().enumerate() { items.push((600 + i as u32, format!("Planned/Remove {}", name.replace('/', "∕")), false, true)); }
         items.push((904, "Set up Flick…".into(), false, !self.st.busy && !self.st.call));
         items.push((905, "Memory…".into(), false, true));
         if !self.st.ready { items.push((906, "Reconnect".into(), false, true)); }
         items.push((902, "Uninstall Flick…".into(), false, true));
         items.push((903, "Quit Flick".into(), false, true));
         let id = self.popup(self.host, &items);
+        if let Some(name) = id.checked_sub(600).and_then(|i| planned.get(i as usize)) {
+            crate::later::remove(name);
+            return self.keep_time();
+        }
         self.engine_choice(id);
     }
 
@@ -3005,7 +3627,7 @@ impl App {
             27 => return self.hide_pill(),
             28 => return self.add_flick(),
             29 => return self.close_flick(self.place),
-            30 => { self.marks.clear(); self.show_marks(); }
+            30 => { self.put_marks_away(); self.show_marks(); }
             33 => { self.settings.pill_drop = !self.settings.pill_drop; self.settings.save(); }
             id @ (31 | 32) => {
                 if id == 31 { self.settings.notes = !self.settings.notes } else { self.settings.note_words = !self.settings.note_words }
@@ -3023,6 +3645,8 @@ impl App {
 
     /// Starts a request in the pill with a few words already there.
     fn compose(&mut self, words: &str) {
+        // The keyboard goes straight to the pill, not by way of the app that was in front before.
+        self.back = HWND::default();
         self.hide_prefs();
         self.ed.set(words);
         self.st.draft = words.into();
@@ -3053,18 +3677,14 @@ impl App {
         let app = self.st.focus.replace('/', "∕");
         let items = vec![
             (1, "Paste from clipboard".to_string(), false, true),
-            (2, "Text file…".to_string(), false, true),
+            (2, "File or picture…".to_string(), false, true),
             (3, if app.is_empty() { "Include current app".to_string() } else { format!("Include {app}") }, false, !app.is_empty() && !self.st.private),
             (0, "-".to_string(), false, true),
             (4, "Run in the background".to_string(), self.st.background_next, !self.st.working()),
         ];
         match self.popup(self.host, &items) {
             1 => self.add_clipboard(),
-            2 => {
-                if let Some(path) = pick_file(self.host) {
-                    self.attach_file(&path);
-                }
-            }
+            2 => self.give(pick_files(self.host).into_iter().map(Given::file).collect()),
             3 => {
                 let sep = if self.ed.text.is_empty() { "" } else { " " };
                 let words = format!("{sep}[App: {}] ", self.st.focus);
@@ -3117,39 +3737,24 @@ impl App {
 }
 
 /// The glass surface: the Mac's tint over the blur and a hairline edge.
-fn surface(p: &Painter, th: &Theme, m: f32, w: f32, h: f32, radius: f32) {
-    let r = crate::gfx::rect(m, m, w, h);
-    if !th.solid {
-        p.fill_round(r, radius, th.tint);
-    }
-    let edge = if th.high_contrast { 1.4 } else { 0.65 } * p.s;
-    let inset = crate::gfx::rect(m + edge / 2.0, m + edge / 2.0, w - edge, h - edge);
-    p.stroke_round(inset, radius - edge / 2.0, th.stroke, edge);
-}
-
-/// Text in the encodings Windows apps save, or None for anything else.
-fn decode(b: &[u8]) -> Option<String> {
-    if let Some(rest) = b.strip_prefix(&[0xFF, 0xFE]) {
-        return Some(String::from_utf16_lossy(&rest.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()));
-    }
-    if b.contains(&0) {
-        return None;
-    }
-    Some(String::from_utf8_lossy(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b)).into_owned())
-}
-
-fn pick_file(owner: HWND) -> Option<std::path::PathBuf> {
+fn pick_files(owner: HWND) -> Vec<std::path::PathBuf> {
     use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
-    unsafe {
-        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        d.SetOptions(d.GetOptions().ok()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST).ok()?;
-        d.SetTitle(w!("Add a text file")).ok()?;
-        d.Show(Some(owner)).ok()?;
-        let name = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        let path = name.to_string().ok();
-        CoTaskMemFree(Some(name.0 as _));
-        path.map(Into::into)
-    }
+    let ask = || -> windows::core::Result<Vec<std::path::PathBuf>> {
+        unsafe {
+            let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+            d.SetOptions(d.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_ALLOWMULTISELECT)?;
+            d.SetTitle(w!("Add files or pictures"))?;
+            d.Show(Some(owner))?;
+            let all = d.GetResults()?;
+            (0..all.GetCount()?).map(|i| {
+                let name = all.GetItemAt(i)?.GetDisplayName(SIGDN_FILESYSPATH)?;
+                let path = name.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(name.0 as _));
+                Ok(path.into())
+            }).collect()
+        }
+    };
+    ask().unwrap_or_default()
 }
 
 pub fn clipboard_text() -> Option<String> {

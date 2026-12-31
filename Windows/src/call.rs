@@ -79,18 +79,91 @@ pub struct Phrase<'a> {
 }
 
 fn command(text: &str) -> String {
-    let mut c = normalized(text);
-    for lead in ["hey flick ", "ok flick ", "okay flick ", "flick ", "please "] {
-        if let Some(rest) = c.strip_prefix(lead) {
-            c = rest.to_string();
-        }
-    }
+    let words: Vec<String> = normalized(text).split_whitespace().map(str::to_owned).collect();
+    let skip = leading_filler_words(&words);
+    let c = words.into_iter().skip(skip).collect::<Vec<_>>().join(" ");
     c.trim_end_matches(" please").trim_end_matches(" now").to_string()
 }
 
+/// Number of normalized words at the front that are voice-control filler. The loop is
+/// intentional: speech commonly repeats a wake word or politeness marker while starting a
+/// request, and punctuation has already become whitespace in the normalized form.
+fn leading_filler_words(words: &[String]) -> usize {
+    let mut skip = 0;
+    loop {
+        let Some(first) = words.get(skip).map(String::as_str) else { break };
+        let amount = match first {
+            "hey" | "okay" | "ok" if words.get(skip + 1).map(String::as_str) == Some("flick") => 2,
+            "flick" | "please" => 1,
+            _ => break,
+        };
+        skip += amount;
+    }
+    skip
+}
+
+fn word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '\'' || c == '’'
+}
+
+/// Removes only voice-control filler while retaining the person's spelling and
+/// capitalization in the actual request. File names and search terms can be
+/// case-sensitive even though command matching is deliberately lowercase.
+fn request_text(text: &str) -> String {
+    #[derive(Clone)]
+    struct Word {
+        start: usize,
+        token_start: usize,
+        in_token: usize,
+        normalized: String,
+    }
+
+    let mut tokens = Vec::new();
+    let mut token_start = None;
+    for (i, c) in text.char_indices() {
+        if c.is_whitespace() {
+            if let Some(start) = token_start.take() {
+                tokens.push((start, i));
+            }
+        } else if token_start.is_none() {
+            token_start = Some(i);
+        }
+    }
+    if let Some(start) = token_start {
+        tokens.push((start, text.len()));
+    }
+
+    let mut words = Vec::new();
+    for &(start, end) in &tokens {
+        let mut word_start = None;
+        let mut in_token = 0;
+        for (offset, c) in text[start..end].char_indices() {
+            let i = start + offset;
+            if word_char(c) {
+                if word_start.is_none() {
+                    word_start = Some(i);
+                }
+            } else if let Some(word) = word_start.take() {
+                words.push(Word { start: word, token_start: start, in_token, normalized: normalized(&text[word..i]) });
+                in_token += 1;
+            }
+        }
+        if let Some(word) = word_start {
+            words.push(Word { start: word, token_start: start, in_token, normalized: normalized(&text[word..end]) });
+        }
+    }
+
+    let normalized_words: Vec<String> = words.iter().map(|word| word.normalized.clone()).collect();
+    let skip = leading_filler_words(&normalized_words);
+    let Some(first) = words.get(skip) else { return String::new() };
+    let start = if first.in_token == 0 { first.token_start } else { first.start };
+    text[start..].trim().to_string()
+}
+
 pub fn addressed(text: &str) -> bool {
-    let n = normalized(text);
-    ["flick", "hey flick", "ok flick", "okay flick"].iter().any(|w| n == *w || n.starts_with(&format!("{w} ")))
+    let words: Vec<String> = normalized(text).split_whitespace().map(str::to_owned).collect();
+    let skip = leading_filler_words(&words);
+    words[..skip].iter().any(|word| word == "flick")
 }
 
 pub fn decide(g: &Gate, p: &Phrase) -> Heard {
@@ -136,17 +209,46 @@ pub fn decide(g: &Gate, p: &Phrase) -> Heard {
             _ => Heard::Ignore,
         };
     }
-    if !g.busy && aside(c) {
+    // An aside is still an aside while a task is running. Starting a second
+    // task from “I was talking to someone else” is surprising and unsafe.
+    if aside(c) {
         return Heard::Ignore;
     }
     if broken_off(c) {
-        return Heard::Unfinished(p.text.trim().to_string());
+        // Pass the normalized command onward. This removes the wake word and
+        // polite filler before the next phrase is joined.
+        return Heard::Unfinished(request_text(p.text));
     }
-    Heard::Request(p.text.trim().to_string())
+    // Remove only the wake word. Trailing words may be part of a filename,
+    // title, quote, or other target, so the user's content stays intact.
+    let request = request_text(p.text);
+    if request.is_empty() || matches!(normalized(&request).as_str(), "please" | "now") {
+        Heard::Ignore
+    } else {
+        Heard::Request(request)
+    }
+}
+
+/// Whether the final words ask for the same thing as the early ones: only capitals, punctuation and fillers differ.
+pub fn same_request(early: &str, last: &str) -> bool {
+    let words = |s: &str| -> Vec<String> {
+        s.to_lowercase().split(|c: char| !(c.is_alphanumeric() || "'’@.+-%$€£/".contains(c)))
+            .map(|w| w.trim_matches(|c: char| !(c.is_alphanumeric() || "+-%$€£".contains(c))).replace('’', "'"))
+            .filter(|w| !w.is_empty() && !matches!(w.as_str(), "um" | "uh" | "er" | "erm" | "hmm" | "please" | "-")).collect()
+    };
+    let e = words(early);
+    !e.is_empty() && e == words(last)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn early_and_final_words_are_the_same_request() {
+        use super::same_request as same;
+        for (a, b) in [("open notepad", "Open Notepad."), ("what's the time", "What’s the time?"), ("open notepad and write hello", "Open Notepad and, um, write hello, please."), ("email me@x.com", "Email me@x.com.")] { assert!(same(a, b), "{a} / {b}"); }
+        for (a, b) in [("open notepad", "open notepad plus plus"), ("set it to 5", "set it to 50"), ("set it to 1.5", "set it to 15"), ("set it to 5", "set it to -5"), ("delete it", "don't delete it"), ("open the first", "open the last"), ("", ""), ("um", "um"), ("send it to ben", "send it to jen")] { assert!(!same(a, b), "{a} / {b}"); }
+    }
+
     use super::*;
 
     fn live() -> Gate {
@@ -218,6 +320,7 @@ mod tests {
         }
         for other in ["No, I was talking to someone, sorry", "I'm talking to my brother", "Sorry, that wasn't for you", "I wasn't talking to you"] {
             assert_eq!(decide(&live(), &said(7, other)), Heard::Ignore, "{other}");
+            assert_eq!(decide(&Gate { busy: true, ..live() }, &said(7, other)), Heard::Ignore, "busy: {other}");
         }
         for asked in ["I was talking to Sam about the report, open it", "Is that for you?", "Send that to someone"] {
             assert_eq!(decide(&live(), &said(7, asked)), Heard::Request(asked.into()));
@@ -245,7 +348,31 @@ mod tests {
     fn only_named_mode_needs_the_name() {
         let g = Gate { only_named: true, ..live() };
         assert_eq!(decide(&g, &said(7, "codex compaction will be good as is")), Heard::Ignore);
-        assert_eq!(decide(&g, &said(7, "Flick, open notepad")), Heard::Request("Flick, open notepad".into()));
+        assert_eq!(decide(&g, &said(7, "Flick, open notepad")), Heard::Request("open notepad".into()));
+        assert_eq!(decide(&g, &said(7, "Please, Flick, open notepad")), Heard::Request("open notepad".into()));
+        assert_eq!(decide(&g, &said(7, "Please open notepad")), Heard::Ignore);
         assert_eq!(decide(&g, &said(7, "flick mute")), Heard::Mute);
+    }
+
+    #[test]
+    fn wake_words_and_filler_do_not_reach_the_model() {
+        let g = live();
+        assert_eq!(decide(&g, &said(7, "Hey Flick, open Notes please")), Heard::Request("open Notes please".into()));
+        assert_eq!(decide(&g, &said(7, "Flick, open the")), Heard::Unfinished("open the".into()));
+        assert_eq!(decide(&g, &said(7, "Please find README.md now")), Heard::Request("find README.md now".into()));
+        for spoken in ["Flick, please open Notes", "Please, Flick, open Notes", "Hey Flick, okay Flick, open Notes", "Flick,please open Notes", "Flick,please,open Notes"] {
+            assert_eq!(decide(&g, &said(7, spoken)), Heard::Request("open Notes".into()), "{spoken}");
+        }
+        assert_eq!(decide(&g, &said(7, "Please, Flick, mute")), Heard::Mute);
+        for filler in ["Flick", "Hey Flick", "Flick, please", "please"] {
+            assert_eq!(decide(&g, &said(7, filler)), Heard::Ignore, "{filler}");
+        }
+    }
+
+    #[test]
+    fn named_trailing_words_are_preserved() {
+        let g = live();
+        assert_eq!(decide(&g, &said(7, "Flick, find a file named now")), Heard::Request("find a file named now".into()));
+        assert_eq!(decide(&g, &said(7, "Flick, say please")), Heard::Request("say please".into()));
     }
 }

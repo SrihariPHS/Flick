@@ -7,9 +7,14 @@
 //! * "look up": runs a web search and answers from it.
 //! * "files fixture": opens a folder, renames in it, opens a file in the app named, and tries to open a program.
 //! * "saving fixture": saves through a real Save dialog in one go, then over the same file, which Flick must hold.
-//! * "allowance": fails the way a spent allowance does.
+//! * "allowance": fails the way a spent allowance does, except with the model "other/model".
 //! * "drawing fixture": draws in ci/canvas.ps1, then drags with its pen put away.
 //! * "yeah ben": treats the words as meant for someone else.
+//! * "takeover fixture": works through ci/controls.ps1 for some seconds while a person uses another app.
+//! * "handed fixture": says back what was handed over with the request, and how large each picture is.
+//! * "planning fixture": plans a reminder and a job for the next minute, then reads the list.
+//! * "pages fixture": replaces what Notepad holds with a list, then writes on a new page.
+//! * "guiding fixture": walks a person through ci/controls.ps1: a tick, a choice by the keyboard, then a button.
 //! * "notes fixture": reads the app in front, numbers what it finds, then says more in note 1 when asked to.
 //! * anything else: a plain text answer with no tools.
 //!
@@ -21,6 +26,22 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+/// How large a PNG or JPEG is, from its first bytes.
+fn size(b: &[u8]) -> Option<String> {
+    if b.starts_with(b"\x89PNG") {
+        let n = |i: usize| b.get(i..i + 4).map(|n| u32::from_be_bytes([n[0], n[1], n[2], n[3]]));
+        return Some(format!("{}x{} png", n(16)?, n(20)?));
+    }
+    let mut i = 2;
+    while b.get(i) == Some(&0xFF) {
+        let kind = *b.get(i + 1)?;
+        let n = |i: usize| b.get(i..i + 2).map(|n| u16::from_be_bytes([n[0], n[1]]));
+        if (0xC0..=0xC2).contains(&kind) { return Some(format!("{}x{} jpg", n(i + 7)?, n(i + 5)?)); }
+        i += 2 + n(i + 2)? as usize;
+    }
+    None
+}
+
 struct Fake<W: Write> {
     out: W,
     lines: Receiver<Option<String>>,
@@ -30,6 +51,9 @@ struct Fake<W: Write> {
     /// Threads up to this one are refused, as after a server restart.
     forgotten: u64,
     signed_out: bool,
+    /// The width and height of each picture that came with the request.
+    pictures: Vec<String>,
+    model: String,
 }
 
 enum Wait {
@@ -53,7 +77,7 @@ pub fn serve<R: BufRead + Send + 'static, W: Write>(input: R, out: W, signed_out
         }
         let _ = tx.send(None);
     });
-    let mut f = Fake { out, lines: rx, next: 1000, threads: 0, judges: vec![], forgotten: 0, signed_out };
+    let mut f = Fake { out, lines: rx, next: 1000, threads: 0, judges: vec![], forgotten: 0, signed_out, pictures: vec![], model: String::new() };
     f.run();
 }
 
@@ -87,6 +111,7 @@ impl<W: Write> Fake<W> {
             "initialize" => self.send(json!({"id": id, "result": {"userAgent": "flick-fake/1"}})),
             "thread/start" => {
                 self.threads += 1;
+                self.model = v["params"]["model"].as_str().unwrap_or("").into();
                 let tid = format!("thread-{}", self.threads);
                 if v["params"]["baseInstructions"].as_str().unwrap_or("").contains("independent evaluator") {
                     self.judges.push(tid.clone());
@@ -100,6 +125,7 @@ impl<W: Write> Fake<W> {
                     self.send(json!({"id": id, "error": {"message": "thread not found"}}));
                     return false;
                 }
+                self.pictures = v["params"]["input"].as_array().into_iter().flatten().filter_map(|p| size(&std::fs::read(p["path"].as_str()?).ok()?)).collect();
                 self.next += 1;
                 let tid = format!("turn-{}", self.next);
                 self.send(json!({"id": id, "result": {"turn": {"id": tid}}}));
@@ -216,6 +242,34 @@ impl<W: Write> Fake<W> {
             let Some((ok, said)) = self.tool(thread, turn, "act", json!({"app":"Notepad","steps":[{"type":"must not run"}]})) else { return interrupted(self) };
             return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": said, "quote":"", "goal":"look only"}));
         }
+        if request.contains("guiding fixture") {
+            let mut told = vec![];
+            for (name, role, text) in [("I agree", "CheckBox", "Step 1: tick this."), ("I agree", "CheckBox", "Step 2: choose this with the space bar."), ("Report", "Button", "Step 3: press this."), ("Multiply by", "Button", "Step 4: say next when you are ready.")] {
+                let Some((_, seen)) = self.tool(thread, turn, "state", json!({"app": "Flick Controls"})) else { return interrupted(self) };
+                let Some(id) = seen.lines().find(|l| l.contains(&format!("{role} \"{name}\""))).and_then(|l| l.split(' ').next()) else { return self.say(thread, turn, json!({"result": "blocked", "reply": format!("no {name}"), "quote": "", "goal": ""})) };
+                let Some((_, said)) = self.tool(thread, turn, "guide", json!({"app": "Flick Controls", "on": id, "text": text})) else { return interrupted(self) };
+                told.push(said.split(". ").next().unwrap_or("").chars().take(60).collect::<String>());
+            }
+            return self.say(thread, turn, json!({"result": "done", "reply": told.join(" | "), "quote": "", "goal": "guide"}));
+        }
+        if request.contains("planning fixture") {
+            // The time stands in the request, as the model gets it.
+            let day = text.split_once("It is ").and_then(|(_, r)| r.split_once(" on this PC")).map_or("", |(d, _)| d).split_once(' ').map_or("", |(_, d)| d).to_string();
+            let Some((date, clock)) = day.split_once(' ') else { return self.say(thread, turn, json!({"result": "blocked", "reply": "No time was given.", "quote": "", "goal": ""})) };
+            let mut t = clock.split(':').filter_map(|n| n.parse::<u32>().ok());
+            let next = t.next().unwrap_or(0) * 60 + t.next().unwrap_or(0) + 1;
+            let at = format!("{date} {:02}:{:02}", next / 60 % 24, next % 60);
+            for plan in [json!({"do": "add", "say": "Drink some water", "at": at}), json!({"do": "add", "say": "Count", "task": "what can you do", "at": at}), json!({"do": "add", "say": "Reports", "task": "open my reports", "at": "2099-01-01 09:00", "repeat": "weekdays"})] {
+                if self.tool(thread, turn, "later", plan).is_none() { return interrupted(self) }
+            }
+            let Some((_, list)) = self.tool(thread, turn, "later", json!({"do": "list"})) else { return interrupted(self) };
+            return self.say(thread, turn, json!({"result": "done", "reply": list, "quote": "", "goal": "plan"}));
+        }
+        if request.contains("handed fixture") {
+            let given = text.split_once("<attached>\n").and_then(|(_, r)| r.split_once("\n</attached>")).map_or("nothing", |(g, _)| g);
+            let short: String = given.lines().map(|l| l.chars().take(160).collect::<String>()).take(24).collect::<Vec<_>>().join("\n");
+            return self.say(thread, turn, json!({"result": "done", "reply": format!("Got pictures [{}] and:\n{short}", self.pictures.join(", ")), "quote": "", "goal": "say what was handed over"}));
+        }
         if request.contains("notepad") {
             let Some((ok, _)) = self.tool(thread, turn, "open", json!({"app": "Notepad"})) else { return interrupted(self) };
             if !ok {
@@ -277,6 +331,18 @@ impl<W: Write> Fake<W> {
             let Some((ok, said)) = self.tool(thread, turn, "mark", json!({"app": app, "notes": notes})) else { return interrupted(self) };
             return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": if ok { format!("I numbered {} things to look at.", ids.len()) } else { said }, "quote": "", "goal": "explain"}));
         }
+        if request.contains("takeover fixture") {
+            // Long enough for a person to go and do something else in the middle, twice over.
+            for round in 0..2 {
+                let steps = json!([{"set": "Volume", "value": 10 + round}, {"wait": 500}, {"set": "I agree", "value": round == 0}, {"wait": 500}, {"set": "Size", "value": if round == 0 { "Medium" } else { "Extra Large" }}, {"wait": 500},
+                    {"set": "Volume", "value": 20 + round}, {"wait": 500}, {"set": "I agree", "value": true}, {"set": "Volume", "value": 40}]);
+                let Some((ok, said)) = self.tool(thread, turn, "act", json!({"app": "Flick Controls", "steps": steps})) else { return interrupted(self) };
+                if !ok { return self.say(thread, turn, json!({"result": "blocked", "reply": said, "quote": "", "goal": "use the controls"})); }
+            }
+            // This one can only be done in front.
+            let Some((ok, said)) = self.tool(thread, turn, "act", json!({"app": "Flick Controls", "steps": [{"double_click": "beta.txt"}]})) else { return interrupted(self) };
+            return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": if ok { "Used the controls.".into() } else { said }, "quote": "", "goal": "use the controls"}));
+        }
         if request.contains("quick fixture") {
             // It would go on talking, but the step itself has shown that the request is complete.
             let app = if request.contains("controls") { "Flick Controls" } else { "Notepad" };
@@ -328,6 +394,19 @@ impl<W: Write> Fake<W> {
             let _ = std::fs::write(std::env::temp_dir().join("flick-files.log"), heard);
             return self.say(thread, turn, json!({"result": "done", "reply": "Went through the files.", "quote": "", "goal": "files"}));
         }
+        if request.contains("pages fixture") {
+            // A new page, then a list straight over its words. The Notepad of a server then asks what to do with the page
+            // before it begins another, and nothing may be typed into that question.
+            let mut heard = String::new();
+            let mut ok = true;
+            for steps in [json!([{"key": "ctrl+n"}, {"type": "A page of its own"}]), json!([{"key": "ctrl+a"}, {"type": "Milk\nEggs\nBread"}]), json!([{"key": "ctrl+n"}, {"type": "Another page"}])] {
+                let Some((good, said)) = self.tool(thread, turn, "act", json!({"app": "Notepad", "steps": steps})) else { return interrupted(self) };
+                ok = good;
+                heard.push_str(&format!("== ok={good}\n{said}\n"));
+            }
+            let _ = std::fs::write(std::env::temp_dir().join("flick-pages.log"), heard);
+            return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": if ok { "Wrote three pages." } else { "There is a question first." }, "quote": "", "goal": "write"}));
+        }
         if request.contains("saving fixture") {
             let path = std::env::temp_dir().join("flick saved here").join("plum.txt");
             let steps = json!({"app": "Flick Controls", "steps": [{"key": "ctrl+s"}, {"set": "File name:", "value": path.to_string_lossy()}, {"click": "Save"}, {"click": "Yes"}]});
@@ -344,6 +423,7 @@ impl<W: Write> Fake<W> {
             return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": if ok { "Saved over it." } else { "I left the file as it was." }, "quote": "", "goal": "save over a file"}));
         }
         if request.contains("allowance") {
+            if self.model == "other/model" { return self.say(thread, turn, json!({"result": "done", "reply": "The other AI finished it.", "quote": "", "goal": "finish it"})); }
             return self.notify("turn/completed", json!({"threadId": thread, "turn": {"id": turn, "status": "failed", "error": {"message": "Your workspace is out of credits."}}}));
         }
         if request.contains("yeah ben") {

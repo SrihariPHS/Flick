@@ -1,0 +1,8 @@
+<resources>
+    <color name="panel">#FCFCFD</color>
+    <color name="ink">#15191E</color>
+    <color name="muted">#59626F</color>
+    <color name="well">#ECEFF3</color>
+    <color name="signal">#0875BC</color>
+    <color name="danger">#C83636</color>
+</resources>

@@ -8,15 +8,20 @@ mod call;
 mod editor;
 mod fake;
 mod files;
+mod given;
+mod hearing;
 mod filing;
 #[cfg(test)]
 mod live;
 mod notes;
 mod unpack;
 mod turn;
+mod hidden;
+mod later;
 mod outcome;
 mod watching;
 mod prompts;
+mod quick;
 mod safety;
 mod settings;
 mod state;
@@ -25,7 +30,22 @@ mod snap;
 #[cfg(windows)]
 mod speaker;
 mod swap;
+#[cfg(windows)]
+mod boxed;
+#[cfg(windows)]
+mod frames;
+#[cfg(windows)]
+mod hands;
+#[cfg(windows)]
+mod taskbar;
 mod text;
+mod providers;
+mod keys;
+#[cfg(windows)]
+mod provider_ui;
+mod server;
+mod adapter;
+mod opencode;
 
 #[cfg(windows)]
 mod app;
@@ -68,6 +88,8 @@ mod util;
 mod voice;
 #[cfg(windows)]
 mod offline;
+#[cfg(windows)]
+mod replay;
 
 #[cfg(not(windows))]
 mod paths {
@@ -84,6 +106,7 @@ mod paths {
 
 #[cfg(not(windows))]
 fn main() {
+    if adapter::entry() { return; }
     if std::env::args().any(|a| a == "--fake-codex") {
         fake::serve(std::io::BufReader::new(std::io::stdin()), std::io::stdout(), std::env::var_os("FLICK_FAKE_SIGNED_OUT").is_some());
         return;
@@ -95,6 +118,7 @@ fn main() {
 fn main() {
     let has = |flag: &str| std::env::args().any(|a| a == flag);
     if has("--claude-adapter") { claude::serve(); return; }
+    if adapter::entry() { return; }
     if has("--fake-codex") {
         fake::serve(std::io::BufReader::new(std::io::stdin()), std::io::stdout(), std::env::var_os("FLICK_FAKE_SIGNED_OUT").is_some());
         return;
@@ -116,6 +140,8 @@ fn main() {
     if has("--uninstall") {
         std::process::exit(install::uninstall(has("--quiet")));
     }
+    let startup = has("--startup");
+    let ask = taskbar::Ask::from_args(std::env::args());
     let portable = has("--portable") || std::env::var("FLICK_PORTABLE").is_ok();
     if !portable && !install::is_installed_copy() {
         std::process::exit(install::install(has("--quiet")));
@@ -138,17 +164,20 @@ fn main() {
         if m.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS {
             if let Ok(h) = FindWindowW(w!("Flick.Host"), None) {
                 // This copy was just clicked, so it may come to the front. The running one may only if told.
-                let mut pid = 0;
-                GetWindowThreadProcessId(h, Some(&mut pid));
-                let _ = AllowSetForegroundWindow(pid);
-                let _ = PostMessageW(Some(h), app::WM_SHOW_FLICK, WPARAM(0), LPARAM(0));
+                if !startup {
+                    let mut pid = 0;
+                    GetWindowThreadProcessId(h, Some(&mut pid));
+                    let _ = AllowSetForegroundWindow(pid);
+                    let _ = PostMessageW(Some(h), app::WM_SHOW_FLICK, WPARAM(ask as usize), LPARAM(0));
+                }
             }
             return;
         }
         std::mem::forget(m);
     }
+    if !portable && install::finish_staged() { return; }
     util::log(&format!("Flick {} starting", env!("CARGO_PKG_VERSION")));
-    let code = app::run();
+    let code = app::run(startup, ask);
     // Everything is saved and told by now. The ordinary way out also takes the composition engine apart while it is
     // still in use, which crashes inside Windows and leaves an error report each time Flick quits or updates.
     unsafe {
