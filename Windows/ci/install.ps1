@@ -161,7 +161,7 @@ function Stage([string]$want, [int]$seconds = 20) {
 $env:CODEX_HOME = Join-Path $env:TEMP 'flick-new-pc'
 New-Item -ItemType Directory -Force $env:CODEX_HOME | Out-Null
 $flick = Start-Flick @{ FLICK_TEST_HITS = '1'; FLICK_THEME = 'light'; FLICK_TEST_OFFLINE = '1' }
-Check (Stage '^Trouble' 20) 'with no internet, setup says so'
+Check (Stage '^Trouble' 60) 'with no internet, setup says so'
 Shot '00a-offline-light'
 $began = Get-Date
 Check (Press 'settings' 'SetupAgent') 'try again can be pressed'

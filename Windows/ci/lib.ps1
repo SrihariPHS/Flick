@@ -386,6 +386,8 @@ function Install-Flick() {
     $code = Run-Exe $Exe @('--quiet') $quietNoLaunch
     Check ($code -eq 0 -and (Test-Path $installed)) 'Flick installs'
     Set-Setting 'welcomed' $true
+    # Windows 11 would put its question about the taskbar over what is clicked here.
+    Set-Setting 'taskbar_asked' $true
 }
 # Windows writes a report for each program that ends badly, also when nobody would have noticed.
 function Finish() {
