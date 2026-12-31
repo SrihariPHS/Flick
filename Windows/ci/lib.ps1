@@ -242,6 +242,8 @@ function Start-Flick([hashtable]$envs, [string[]]$extra = @(), [bool]$again = $f
     [In]::CloseStray() | Out-Null
     $p = Start-Process -FilePath $installed -ArgumentList $extra -PassThru
     [In]::AppPid = $p.Id
+    # The first start of a program for another kind of processor takes this PC several seconds.
+    for ($i = 0; $i -lt 120 -and -not $p.HasExited -and (Fresh) -notmatch 'started|asked|not signed in|no assistant'; $i++) { Start-Sleep -Milliseconds 250 }
     foreach ($k in $envs.Keys) { Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue }
     Start-Sleep -Seconds 3
     if ($p.HasExited -and !$again -and !$extra) {
@@ -346,6 +348,9 @@ Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public static cl
 # the keyboard and mouse. Turn it off and close any stray window before driving Flick.
 New-Item -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' -Force -ErrorAction SilentlyContinue | Out-Null
 Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' -Name DisablePrivacyExperience -Value 1 -Type DWord -ErrorAction SilentlyContinue
+# Only for GitHub's Windows 11 PCs: they open a window about Linux on top of everything, again and again.
+Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', 'while ($true) { Get-Process wsl, wslinstaller, wslhost, wslrelay -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 150 }' | Out-Null
+Start-Sleep -Seconds 3
 $keep = 'explorer', 'pwsh', 'powershell', 'conhost', 'WindowsTerminal', 'OpenConsole', 'Runner.Listener', 'Runner.Worker', 'TextInputHost', 'SearchHost', 'StartMenuExperienceHost', 'ShellExperienceHost', 'SystemSettings'
 foreach ($w in Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Id -ne $PID }) {
     $results.Add("INFO window at start: $($w.ProcessName) '$($w.MainWindowTitle)'")
