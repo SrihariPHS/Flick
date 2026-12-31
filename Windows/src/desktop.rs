@@ -759,6 +759,20 @@ impl Uia {
         }
     }
 
+    /// Reads a window that is there. One that is still opening may refuse for a moment, and looking again changes nothing in it.
+    pub fn read(&self, w: &Window, find: &str, limit: usize) -> windows::core::Result<View> {
+        let since = Instant::now();
+        loop {
+            match self.view(w, find, limit) {
+                Err(e) if since.elapsed() < Duration::from_millis(2500) && unsafe { IsWindow(Some(w.hwnd)).as_bool() } => {
+                    util::log(&format!("read again: {} {:#x}", w.app, e.code().0));
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+                done => return done,
+            }
+        }
+    }
+
     /// Reads a window. At most `limit` elements, in tree order.
     pub fn view(&self, w: &Window, find: &str, limit: usize) -> windows::core::Result<View> {
         if crate::hidden::keeps_passwords(&w.exe) {
@@ -1011,7 +1025,7 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
         "state" => {
             let w = find(app).ok_or_else(|| format!("No open window matches “{app}”. Use apps to list them, or open to start the app."))?;
             let limit = if j.args["all"].as_bool() == Some(true) { 900 } else { 450 };
-            let v = uia.view(&w, find_, limit).map_err(|e| format!("Couldn't read {}: {e}", w.app))?;
+            let v = uia.read(&w, find_, limit).map_err(|e| format!("Couldn't read {}: {e}", w.app))?;
             let text = v.text.clone();
             views.insert(w.hwnd.0 as isize, v);
             Ok(ok(text))
@@ -1023,7 +1037,7 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
             j.fronted.store(true, Ordering::Release);
             let page = find_.is_empty() && browser(&w.exe);
             std::thread::sleep(Duration::from_millis(if page { 100 } else { 250 }));
-            let mut v = uia.view(&w, find_, 450).map_err(|e| format!("Opened {}, but couldn't read it: {e}", w.app))?;
+            let mut v = uia.read(&w, find_, 450).map_err(|e| format!("Opened {}, but couldn't read it: {e}", w.app))?;
             if page { v = loaded(uia, &w, v); }
             let text = v.text.clone();
             views.insert(w.hwnd.0 as isize, v);
@@ -1639,7 +1653,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         return Err(format!("Couldn't bring {} to the front. Ask the person to click it, then try again.", w.app));
     }
     started(w.pid);
-    let before_view = uia.view(&w, "", 450).map_err(|e| format!("Couldn't read {}: {e}", w.app))?;
+    let before_view = uia.read(&w, "", 450).map_err(|e| format!("Couldn't read {}: {e}", w.app))?;
     let before = before_view.text.clone();
     // Ids refer to the last read the model saw, when there was one.
     let last = views.remove(&(w.hwnd.0 as isize));
@@ -1897,7 +1911,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     }
     let target = find(&format!("{}", w.pid)).unwrap_or(w.clone());
     let mut whole = String::new();
-    match uia.view(&target, "", 450).map(|v| if page { loaded(uia, &target, v) } else { v }) {
+    match uia.read(&target, "", 450).map(|v| if page { loaded(uia, &target, v) } else { v }) {
         Ok(v) => {
             whole = v.text.clone();
             let diff = crate::outcome::new_lines(&before, &v.text);
@@ -2023,7 +2037,7 @@ fn guide(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, j: &Job) -> Res
     let front = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) };
     let w = if front.is_invalid() || pid_of(front) == std::process::id() { find(app) } else { Some(describe(front)) };
     let Some(w) = w else { return Ok(ok(how.into())) };
-    let v = uia.view(&w, "", 450).map_err(|e| format!("{how} But {} can't be read now: {e}", w.app))?;
+    let v = uia.read(&w, "", 450).map_err(|e| format!("{how} But {} can't be read now: {e}", w.app))?;
     let said = format!("{how} This is there now:\n{}", v.text);
     views.insert(w.hwnd.0 as isize, v);
     Ok(ok(said))

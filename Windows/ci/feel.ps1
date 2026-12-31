@@ -409,6 +409,8 @@ foreach ($way in $ways) {
         if ($way.still) { foreach ($p in [Film]::Frames) { if ($p.At -gt 0 -and $p.Lit -gt $f.now.Lit * 0.9) { $drift = [Math]::Max($drift, [Math]::Max([Math]::Abs($p.T - $f.now.T), [Math]::Abs($p.L - $f.now.L))) } } }
         if ($t -eq 1) { Shot "way-$n" 0 }
         [In]::Click($bx, $by); Start-Sleep -Milliseconds 900
+        # Whether it went, not how fast: that is filmed on the way in. This PC may be slow to say so.
+        for ($w = 0; $w -lt 10 -and (Pill).visible; $w++) { Start-Sleep -Milliseconds 200 }
         if ((Pill).visible) { $fine-- }
     }
     $load | Stop-Process -Force -ErrorAction SilentlyContinue
