@@ -52,6 +52,11 @@ if($Group -in 'draft','logoff'){ . "$PSScriptRoot/audit-pill.ps1"; return }
 $words='abcdefghijklmno'
 $reply=Join-Path $env:TEMP 'audit-response.txt'
 $trials=switch ($Group) {
+    'focus'   { 'Output','Report','Output' }
+    'behind'  { 'guide','screenshot','open','mark' }
+    'pause'   { 750,1150,1600,2100 }
+    'newline' { 1,2,3 }
+    'controls'{ 1,2,3 }
     'zoom'    { 'ctrl++','ctrl+plus','ctrl++' }
     'newdoc'  { 'ctrl+n','ctrl+t' }
     'longstop' { 280,500,800,1100,1600,2100,3150 }
@@ -74,7 +79,7 @@ foreach($trial in $trials) {
     if ($budget.Elapsed.TotalSeconds -gt 198) { Write-Host 'INCONCLUSIVE time limit'; break }
     Remove-Item "$env:TEMP/bench-*",$reply -Force -ErrorAction SilentlyContinue
     $pair=$Group -in 'sibling','shift'
-    $outsider=$Group -in 'first','covered','menus','past','replay','screen'
+    $outsider=$Group -in 'newline','controls','behind','first','covered','menus','past','replay','screen'
     $procs=@()
     if($Group -eq 'picture'){ Remove-Item "$env:TEMP/audit-base64" -ErrorAction SilentlyContinue }
     if($outsider -or $Group -eq 'picture'){ $procs+=Start-Form C; Until-Window C }
@@ -83,6 +88,10 @@ foreach($trial in $trials) {
     $calls=@(); $delay=0; $quote=''; $steps=@()
     switch($Group) {
         'picture' { $calls+=@{tool='screenshot';args=@{app='Bench A'}} }
+        'focus' { $steps=@(@{set=$trial;value='REPLACEMENT'}) }
+        'pause' { $steps=@(@{key='f8'},@{click='Delayed'}) }
+        'newline' { $steps=@(@{type="ONE`nTWO"}) }
+        'controls' { $steps=@(@{type='ONETWO'}) }
         'zoom' { $steps=@(@{key=$trial}) }
         'newdoc' { $steps=@(@{key=$trial},@{type='NEWPAGE'}) }
         'longstop' { $steps=@(@{type=('x'*680+'END')}) }
@@ -96,7 +105,7 @@ foreach($trial in $trials) {
         'menus' { $steps=@(@{menu='Archive'}) }
         'modal' { $steps=@(@{key='f7'},@{wait=$trial},@{type='AGENT'}) }
         'guard' { $s=@{}; $s[$trial]='Send'; $steps=@($s) }
-        'screen' {
+        {$_ -in 'screen','behind'} {
             $calls+=@{tool='state';args=@{app='Bench A'}}
             $calls+=@{tool=$trial;delay=1150;args=@{app='Bench A';notes=@(@{on='Report';text='Here'});on='Report';text='Here';last=$true}}
         }
@@ -112,17 +121,22 @@ foreach($trial in $trials) {
     if($steps.Count){ $calls+=@{tool='act';delay=$delay;args=@{app='Bench A';steps=$steps;last=($trial -ne 'quote')}} }
     @{calls=$calls;quote=$quote} | ConvertTo-Json -Depth 10 -Compress | Set-Content "$env:TEMP/audit.json" -Encoding utf8NoBOM
     Composer
-    [In]::Type('audit fixture')
+    [In]::Type($(if($Group -eq 'behind'){'in the background, audit fixture'}else{'audit fixture'}))
     Mark
     [In]::Follow()
     $script:epoch=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $clock=[Diagnostics.Stopwatch]::StartNew()
     [In]::Chord([uint16[]]@(0x0D))
     $picked='-';$at=-1;$ack=-1
-    if($pair -or $outsider) {
-        $when=if($Group -in 'past','replay','screen'){750}else{[int]$trial}
+    if($Group -eq 'pause'){
+        Wait-Until $trial
+        $hit=Hit 'pill' 'Pause' 1
+        if($hit){ [In]::Click($hit.x,$hit.y); if(LogHas 'task finished: stopped' 1){$ack=$clock.ElapsedMilliseconds} }
+        Wait-Until 3600
+    } elseif($pair -or ($outsider -and $Group -notin 'newline','controls')) {
+        $when=if($Group -in 'past','replay','screen','behind'){750}else{[int]$trial}
         Wait-Until $when
-        if($Group -eq 'covered'){ [In]::Click(336,230) }
+        if($Group -eq 'covered'){ [In]::Click(430,230) }
         elseif($Group -eq 'menus'){ [In]::Click(535,258) }
         else { [In]::Click(570,136) }
         Start-Sleep -Milliseconds 65
@@ -155,7 +169,7 @@ foreach($trial in $trials) {
     $finish=[regex]::Match((Fresh),'task finished: (\w+)').Groups[1].Value
     $held=[regex]::Match((Fresh),'passed on (\d+) key').Groups[1].Value
     $notes=@((Pill).notes | Where-Object {$_}).Count
-    Write-Host "ROW $Group $trial at=$at picked=[$picked] ack=$ack done=$done outcome=$finish asked=$asked held=$held notes=$notes A=[$(Field A)] B=[$(Field B)] C=[$(Field C)] Q=[$(Field Q)] events=[$(Events oa)] other=[$(Events oc)] tool=[$tool] history=[$history]"
+    Write-Host "ROW $Group $trial at=$at picked=[$picked] ack=$ack done=$done outcome=$finish title=[$((Pill).title)] asked=$asked held=$held notes=$notes A=[$(Field A)] B=[$(Field B)] C=[$(Field C)] Q=[$(Field Q)] events=[$(Events oa)] other=[$(Events oc)] tool=[$tool] history=[$history]"
     if($Group -eq 'picture' -and (Test-Path "$env:TEMP/audit-base64")){
         $data=[Convert]::FromBase64String((Get-Content "$env:TEMP/audit-base64" -Raw))
         $reader=[IO.MemoryStream]::new($data)

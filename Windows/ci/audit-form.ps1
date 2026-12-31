@@ -7,6 +7,8 @@ using System.Windows.Forms;
 using System.IO;
 using System.Drawing;
 public static class Bench {
+    [System.Runtime.InteropServices.DllImport("user32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode)] static extern IntPtr FindWindow(string c,string t);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
     static string PathOf(string key) { return Path.Combine(Path.GetTempPath(), "bench-" + key); }
     static void Note(string key, string data) { File.AppendAllText(PathOf(key), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + "=" + data + " "); }
     static TextBox Editor(Form f, string label) {
@@ -27,7 +29,7 @@ public static class Bench {
     public static void Run(string group, string which) {
         Application.EnableVisualStyles();
         if(which=="C") {
-            var c = Window("C", group=="covered" ? 82 : 480, group=="covered" ? 158 : 60);
+            var c = Window("C", group=="covered" ? 148 : 480, group=="covered" ? 158 : 60);
             if(group=="picture") {
                 c.Location=new Point(128,130);
                 c.TopMost=true;
@@ -37,6 +39,7 @@ public static class Bench {
                 return;
             }
             var ec = Editor(c,"C");
+            c.KeyDown += delegate(object sender, KeyEventArgs e) { if(e.KeyCode==Keys.Enter) Note("oc","receivedReturn"); };
             ec.DoubleClick += delegate { Note("oc","double"); };
             var cm = new ContextMenu();
             cm.MenuItems.Add("Archive", delegate { Note("oc","archive"); });
@@ -58,6 +61,10 @@ public static class Bench {
             Editor(b,"B"); b.Show();
         }
         var status = new Label { Text="Idle" }; status.SetBounds(12,240,300,24); a.Controls.Add(status);
+        if(group=="focus") { ea.Text="existing draft"; status.AccessibleName="Output"; }
+        if(group=="newline" || group=="controls") {
+            ea.TextChanged += delegate { if(ea.Text=="ONE") SetForegroundWindow(FindWindow(null,"Bench C")); };
+        }
         int n=0;
         var combo=new ComboBox { AccessibleName="Mode", DropDownStyle=ComboBoxStyle.DropDownList };
         combo.SetBounds(12,128,156,24);

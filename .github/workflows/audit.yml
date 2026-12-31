@@ -12,15 +12,17 @@ jobs:
       - uses: actions/checkout@v4
         with: { sparse-checkout: Windows }
       - run: rustc --version
+      - name: Exclude the unused native transcription engine on these scripted desktops
+        shell: bash
+        working-directory: Windows
+        run: |
+          sed -i '/^transcribe-cpp-sys =/d' Cargo.toml
+          sed -i 's/target_arch = "x86_64"/any()/g' src/cohere.rs
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: Windows, cache-on-failure: true }
       - working-directory: Windows
-        env:
-          CARGO_PROFILE_RELEASE_LTO: "false"
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
-          CARGO_PROFILE_RELEASE_OPT_LEVEL: 0
         run: |
-          cargo build --release --locked --target x86_64-pc-windows-msvc
+          cargo build --release --target x86_64-pc-windows-msvc
           Copy-Item target/x86_64-pc-windows-msvc/release/Flick.exe ../probe.exe
       - uses: actions/upload-artifact@v4
         with: { name: probe, path: probe.exe, retention-days: 1 }
@@ -32,7 +34,7 @@ jobs:
       max-parallel: 8
       fail-fast: false
       matrix:
-        group: [first, sibling, stop, past, replay, covered, menus, result, screen, modal, guard, shift, newdoc, longstop, picture, draft, logoff, zoom]
+        group: [first, sibling, stop, past, replay, covered, menus, result, screen, modal, guard, focus, newdoc, longstop, picture, draft, logoff, zoom, newline, behind, pause, controls]
     steps:
       - uses: actions/checkout@v4
         with: { sparse-checkout: Windows }

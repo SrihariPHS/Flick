@@ -250,7 +250,7 @@ impl<W: Write> Fake<W> {
                 let name = action["tool"].as_str().unwrap();
                 if self.pause(action["delay"].as_u64().unwrap_or(0), turn) { return interrupted(self); }
                 let Some((ok, reply)) = self.tool(thread, turn, name, action["args"].clone()) else { return interrupted(self) };
-                let line = if name == "act" { reply.lines().next().unwrap_or("").chars().take(180).collect::<String>() } else { String::new() };
+                let line = if name == "act" || name == "mark" { reply.lines().next().unwrap_or("").chars().take(180).collect::<String>() } else { String::new() };
                 report.push(format!("{name}={ok} {line}"));
                 let _ = std::fs::write(dir.join("audit-response.txt"), report.join(" / "));
                 passed &= ok;

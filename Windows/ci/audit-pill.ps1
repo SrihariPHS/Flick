@@ -8,11 +8,19 @@ public static class UiTest {
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int m, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern uint GetMenuItemID(IntPtr h,int i);
     [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr h);
+    [StructLayout(LayoutKind.Sequential)] public struct R { public int l,t,r,b; }
+    [DllImport("user32.dll")] static extern bool GetMenuItemRect(IntPtr win,IntPtr menu,int i,out R r);
+    public static int X,Y;
     public static int Slot() {
         var menu=FindWindow("#32768",null);
         if(menu==IntPtr.Zero) return -1;
         var h=SendMessage(menu,0x1E1,IntPtr.Zero,IntPtr.Zero);
-        for(int i=0;i<GetMenuItemCount(h);i++) if(GetMenuItemID(h,i)==23) return i;
+        for(int i=0;i<GetMenuItemCount(h);i++) if(GetMenuItemID(h,i)==23) {
+            R r;
+            if(!GetMenuItemRect(IntPtr.Zero,h,i,out r)) return -1;
+            X=(r.l+r.r)/2; Y=(r.t+r.b)/2;
+            return i;
+        }
         return -1;
     }
     public static bool CancelLogoff() {
@@ -29,10 +37,10 @@ function Park {
     Key 0x5D
     $slot=[UiTest]::Slot()
     if($slot -lt 0){ Write-Host 'INCONCLUSIVE no menu item'; Key 27; return $false }
-    Key 0x24
-    for ($n=0;$n -lt $slot;$n++) { Key 0x28 }
-    [In]::Hold(0x0D,1)
+    [In]::Click([UiTest]::X,[UiTest]::Y)
     Start-Sleep -Milliseconds 380
+    Composer
+    Write-Host "ROW parked slot=$slot draft=[$((Pill).draft)] actions=$((Pill).pill.act -join ',')"
     return ($null -ne (Hit 'pill' 'Next' 2))
 }
 if($Group -eq 'logoff') {
