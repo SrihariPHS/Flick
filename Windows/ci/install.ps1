@@ -51,12 +51,13 @@ Check (-not ($raw -match 'VCRUNTIME140|MSVCP140|api-ms-win-crt')) 'runs on a PC 
 $sizeMB = [math]::Round((Get-Item $installed).Length / 1MB, 2)
 $results.Add("INFO exe size $sizeMB MB")
 
+$version = [regex]::Match((Get-Content -Raw "$PSScriptRoot/../Cargo.toml"), '(?m)^version = "([\d.]+)"').Groups[1].Value
 # Test the release script unchanged, substituting only the HTTP transport.
 if ($Exe.EndsWith('x64.exe')) {
     & {
         $candidate = $Exe
         $fixture = Join-Path $Out 'fixture-latest.txt'
-        $listing = 'windows-x64 0.9.2 windows-native-12 {0} Flick-Windows-x64.exe'
+        $listing = "windows-x64 $version windows-native-13 {0} Flick-Windows-x64.exe"
         ($listing -f ('0' * 64)) | Set-Content -LiteralPath $fixture
         $stamp = (Get-Item $installed).LastWriteTimeUtc
         $transport = @{ downloads = 0 }
@@ -126,7 +127,7 @@ $pending = Join-Path $installDir 'Flick.pending.exe'
 $marker = Join-Path $installDir 'Flick.pending.sha256'
 $beforeUpdate = (Get-FileHash $installed).Hash
 'partial' | Set-Content -LiteralPath $pending
-"0.9.2 $beforeUpdate" | Set-Content -LiteralPath $marker -NoNewline
+"$version $beforeUpdate" | Set-Content -LiteralPath $marker -NoNewline
 $flick = Start-Flick $base
 Check ((Pill).visible -and -not (Test-Path $marker) -and (Get-FileHash $installed).Hash -eq $beforeUpdate) 'a corrupt update is discarded before launch'
 Composer

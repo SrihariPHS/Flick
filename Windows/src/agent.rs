@@ -242,8 +242,8 @@ struct Job {
     /// unchanged screen never runs twice, as in the Mac's bridge (`approvedSteps`).
     allowed_once: Vec<String>,
     approved: Vec<String>,
-    /// The person may not have finished speaking. The number of the early start.
-    early: Option<u64>,
+    /// The person may not have finished speaking.
+    early: bool,
     /// Which request this is. Answers to an earlier one don't count for it.
     number: u64,
 }
@@ -274,6 +274,8 @@ pub struct Session<W: Write> {
     next_id: u64,
     waiting: HashMap<u64, Asked>,
     requests: u64,
+    /// The number of the early start that waits for the final words.
+    ahead: Option<u64>,
     /// Set before `run`. Empty is worked out from the model.
     pub provider: String,
     model: String,
@@ -320,7 +322,7 @@ impl<W: Write> Session<W> {
             Some(back) if !at_once(&e) => back.push(e),
             _ => emit(e),
         });
-        Session { out, emit, quiet, tools, me, next_id: 10, waiting: HashMap::new(), requests: 0, provider: String::new(), model, fast, effort, job: None, ready: false, hearing: false,
+        Session { out, emit, quiet, tools, me, next_id: 10, waiting: HashMap::new(), requests: 0, ahead: None, provider: String::new(), model, fast, effort, job: None, ready: false, hearing: false,
             hearing_since: None, access_serial: 0, minimal: false, usual: None, spare: None, spare_judge: None }
     }
 
@@ -396,7 +398,7 @@ impl<W: Write> Session<W> {
                 }
                 Ok(Input::Server(None)) => {
                     // Nobody knows of an early start yet. Its words come again, and are kept until there is another.
-                    let had = self.job.as_ref().is_some_and(|j| j.early.is_none());
+                    let had = self.job.as_ref().is_some_and(|j| !j.early);
                     self.keep_quiet(false);
                     self.job = None;
                     self.ready = false;
@@ -464,7 +466,8 @@ impl<W: Write> Session<W> {
                 if self.ready && self.job.is_none() {
                     self.keep_quiet(true);
                     self.submit(r);
-                    if let Some(j) = &mut self.job { j.early = Some(n); }
+                    if let Some(j) = &mut self.job { j.early = true; }
+                    self.ahead = Some(n);
                 }
             }
             Command::Settle(n, r) => self.settle(n, r),
@@ -551,8 +554,7 @@ impl<W: Write> Session<W> {
 
     /// The person has finished. Their words may have been answered already, so there need be no job.
     fn settle(&mut self, n: u64, r: Option<Request>) {
-        let theirs = self.job.as_ref().is_none_or(|j| j.early == Some(n));
-        let kept = if r.is_some() && theirs { self.quiet.lock().unwrap_or_else(|e| e.into_inner()).take() } else { None };
+        let kept = if r.is_some() && self.ahead == Some(n) { self.quiet.lock().unwrap_or_else(|e| e.into_inner()).take() } else { None };
         let (Some(kept), Some(r)) = (kept, r.clone()) else {
             self.take_back();
             // Nothing was begun early for these words, so it begins now.
@@ -563,7 +565,7 @@ impl<W: Write> Session<W> {
             // The final words alone decide what is allowed.
             job.approved.extend(r.approved.iter().cloned());
             job.request = r;
-            job.early = None;
+            job.early = false;
         }
         for e in kept { (self.emit)(e); }
         self.release_held();
@@ -711,7 +713,7 @@ impl<W: Write> Session<W> {
             return;
         }
         self.hearing = false;
-        let Some(job) = self.job.as_mut().filter(|j| j.early.is_none()) else { return };
+        let Some(job) = self.job.as_mut().filter(|j| !j.early) else { return };
         let held: Vec<_> = job.held.drain(..).collect();
         for (rpc, tool, args) in held {
             self.tool_call(rpc, tool, args);
@@ -750,7 +752,7 @@ impl<W: Write> Session<W> {
         let scope = format!("{}|{}", match native.as_str() { "watch" => "state", "quit_app" => "act", n => n }, args["app"].as_str().unwrap_or("").trim().to_lowercase());
         let needs = native != "apps" && !job.request.auto_access && !job.approved.contains(&scope);
         // What is allowed is known with the final words, so nothing is asked before them.
-        if if job.early.is_some() { !looks || needs } else { self.hearing } {
+        if if job.early { !looks || needs } else { self.hearing } {
             if let Some(j) = &mut self.job {
                 j.held.push((rpc, tool, args));
             }
@@ -1877,6 +1879,22 @@ mod tests {
             b.s.command(Command::Early(n + 1, r));
             b.begun("t3", "u3");
             b.tool("t3", "open", json!({"app": "Notepad"}));
+        }
+    }
+
+    #[test]
+    fn an_early_answer_is_not_shown_for_other_words() {
+        for (n, shown) in [(1, true), (2, false)] {
+            let mut b = Bench::new();
+            let r = b.ask("What can you do?");
+            b.s.command(Command::Early(1, r.clone()));
+            b.begun("t1", "u1");
+            b.s.server(json!({"method": "item/completed", "params": {"threadId": "t1", "item": {"type": "agentMessage", "text": "{\"result\":\"done\",\"reply\":\"Plenty.\",\"quote\":\"\",\"goal\":\"\"}"}}}));
+            b.s.server(json!({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": "u1", "status": "completed"}}}));
+            assert!(b.s.job.is_none() && b.told().is_empty());
+            b.s.command(Command::Settle(n, Some(r)));
+            assert_eq!(b.told().iter().any(|e| matches!(e, Event::Done { .. })), shown);
+            assert_eq!(b.s.job.is_none(), shown, "other words begin anew");
         }
     }
 

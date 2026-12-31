@@ -476,7 +476,7 @@ mod tests {
         assert_eq!(told(g.hearing("open notepad and type hello there").0), "-2");
         assert_eq!(told(g.offer()), "");
         // A finished phrase that says the same as what was sent leaves it standing, and the next one starts fresh.
-        assert_eq!(g.over("Open Notepad and type hello there", true).into_iter().map(|e| told(Some(e))).collect::<Vec<_>>(), ["3:open notepad and type hello there"]);
+        assert_eq!(g.over("Open Notepad and type hello there", true).into_iter().map(|e| told(Some(e))).collect::<Vec<_>>(), ["3:Open Notepad and type hello there"]);
         assert!(g.offer().is_none());
         g.hearing("what time is it");
         assert_eq!(told(g.offer()), "4:what time is it");
