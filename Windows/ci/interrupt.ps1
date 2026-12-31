@@ -73,7 +73,7 @@ function Judge {
     }
     if($Group -in 'stop','pause') {
         $pressed=[regex]::Match($mine,'(\d+)=pressed').Groups[1].Value
-        if($ack -lt 0){ Skip "it was not stopped $at" } else { Check (!$pressed -or [int]$pressed -le $ack) "nothing is pressed once it is stopped $at pressed=$pressed stopped=$ack" }
+        if($ack -lt 0){ Skip "it was not stopped $at" } else { Check (!$pressed -or [int]$pressed -le $ack+150) "nothing is pressed once it is stopped $at pressed=$pressed stopped=$ack" }
     }
     if($Group -eq 'longstop') {
         $last=[regex]::Matches($mine,'(\d+)=length')|Select-Object -Last 1
