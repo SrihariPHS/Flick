@@ -304,7 +304,10 @@ Mark
 Check (Press 'pill' 'Resume') 'Resume can be pressed'
 Check (LogHas 'allowance spent; request kept' 20) 'resuming tries the kept request again'
 # With no other AI on the PC the button leads to where one is chosen.
-Check ($null -ne (Hit 'pill' 'CarryOn' 5)) 'there is a way to go on with another AI'
+Check (Press 'pill' 'CarryOn') 'there is a way to go on with another AI'
+Check ($null -ne (Hit 'settings' 'Model' 8)) 'and with none on the PC it leads to where one is chosen'
+Shot '07d2-choose-another'
+Press 'settings' 'Back' | Out-Null
 foreach ($n in 1, 2) {
     $ais = @(@{ id = 'opencode'; name = 'OpenCode'; state = 'Ready'; detail = ''; models = @(@{ id = 'tiny'; name = 'Tiny'; efforts = @(); tools = $false }, @{ id = 'other/model'; name = 'Other'; efforts = @(); tools = $true }) },
              @{ id = 'server'; name = 'LM Studio'; state = 'Ready'; detail = ''; server_url = 'http://127.0.0.1:1234/v1'; models = @(@{ id = 'other/model'; name = 'Local'; efforts = @(); tools = $true }) })[0..($n - 1)]
