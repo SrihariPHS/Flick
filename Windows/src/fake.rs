@@ -235,6 +235,23 @@ impl<W: Write> Fake<W> {
         if self.pause(300, turn) {
             return interrupted(self);
         }
+        if request.contains("audit fixture") {
+            let dir = std::env::temp_dir();
+            let spec: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("audit.json")).unwrap()).unwrap();
+            let mut report = vec![];
+            let mut passed = true;
+            for action in spec["calls"].as_array().unwrap() {
+                let name = action["tool"].as_str().unwrap();
+                if self.pause(action["delay"].as_u64().unwrap_or(0), turn) { return interrupted(self); }
+                let Some((ok, reply)) = self.tool(thread, turn, name, action["args"].clone()) else { return interrupted(self) };
+                let line = if name == "act" { reply.lines().next().unwrap_or("").chars().take(180).collect::<String>() } else { String::new() };
+                report.push(format!("{name}={ok} {line}"));
+                let _ = std::fs::write(dir.join("audit-response.txt"), report.join(" / "));
+                passed &= ok;
+            }
+            if self.pause(180, turn) { return interrupted(self); }
+            return self.say(thread, turn, json!({"result": if passed { "done" } else { "blocked" }, "reply":"Fixture returned.", "goal":"audit", "quote":spec["quote"].as_str().unwrap_or("")}));
+        }
         if request.contains("resume fixture") {
             let _=self.tool(thread,turn,"state",json!({"app":"Notepad"}));
             return self.say(thread,turn,json!({"result":"partial","reply":"Opened the document.","quote":"","goal":"type a greeting"}));

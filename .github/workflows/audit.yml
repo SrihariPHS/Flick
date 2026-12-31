@@ -1,0 +1,38 @@
+name: Desktop audit
+on: { push: { branches: [audit] } }
+permissions: { contents: read }
+concurrency:
+  group: desktop-audit
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: Windows }
+      - run: rustup toolchain install stable --profile minimal; rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: Windows }
+      - working-directory: Windows
+        run: |
+          cargo build --release --locked --target x86_64-pc-windows-msvc
+          Copy-Item target/x86_64-pc-windows-msvc/release/Flick.exe ../probe.exe
+      - uses: actions/upload-artifact@v4
+        with: { name: probe, path: probe.exe, retention-days: 1 }
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 4
+    needs: build
+    strategy:
+      max-parallel: 8
+      fail-fast: false
+      matrix:
+        group: [first, sibling, stop, past, replay, covered, menus, result, screen, modal, guard, shift]
+    steps:
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: Windows }
+      - uses: actions/download-artifact@v4
+        with: { name: probe }
+      - shell: pwsh
+        run: ./Windows/ci/audit.ps1 -Exe "$PWD/probe.exe" -Out "$PWD/out" -Group '${{ matrix.group }}'
