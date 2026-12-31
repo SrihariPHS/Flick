@@ -37,6 +37,8 @@ pub const WM_SHOW_FLICK: u32 = WM_APP + 3;
 pub const WM_FRAME: u32 = WM_APP + 4;
 /// Asked by an installer: 1 while a task or a call is going on, when Flick must not be closed for an update.
 pub const WM_FLICK_BUSY: u32 = WM_APP + 5;
+/// Esc was pressed twice while Flick worked.
+pub const WM_FLICK_STOP: u32 = WM_APP + 6;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const HK_TYPE: i32 = 1;
 const HK_CALL: i32 = 2;
@@ -353,6 +355,10 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         // Busy inside something else counts as busy.
         WM_FLICK_BUSY => LRESULT(with(|a| a.engaged()).unwrap_or(true) as isize),
+        WM_FLICK_STOP => {
+            with(|a| a.stop_all());
+            LRESULT(0)
+        }
         WM_SHOW_FLICK => {
             with(|a| a.asked(Ask::from_wparam(wp.0)));
             LRESULT(0)
@@ -1061,6 +1067,16 @@ impl App {
         }
     }
 
+    /// Every Flick stops, whichever of them is open.
+    fn stop_all(&mut self) {
+        log("stopped with Esc twice");
+        self.stop();
+        for k in 0..self.kin.len() {
+            self.visit(k, |a| a.stop());
+        }
+        self.refresh();
+    }
+
     fn pause_work(&mut self) {
         if !self.st.busy {
             return;
@@ -1688,6 +1704,7 @@ impl App {
     pub fn refresh(&mut self) {
         if self.visiting { return; }
         let at_work = std::iter::once(&self.st).chain(self.kin.iter().map(|k| &k.st)).any(|st| st.working() && !st.paused && st.access.is_none());
+        crate::hands::watch(self.host, at_work, self.settings.esc_stops, self.settings.mouse_pauses);
         self.edges.show(at_work && !self.theme.high_contrast, self.work_area(), self.pill.scale());
         self.st.draft = self.ed.string();
         if self.pill_visible {

@@ -239,7 +239,7 @@ fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
     if extended {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
-    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } } }
+    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: crate::hands::OURS } } }
 }
 
 fn tap(vk: VIRTUAL_KEY) {
@@ -331,7 +331,7 @@ pub fn type_text(text: &str) -> Result<(), String> {
             done += 1;
             send(&[false, true].map(|up| INPUT {
                 r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: u, dwFlags: KEYEVENTF_UNICODE | if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, time: 0, dwExtraInfo: 0 } },
+                Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: u, dwFlags: KEYEVENTF_UNICODE | if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, time: 0, dwExtraInfo: crate::hands::OURS } },
             }));
             taken();
         }
@@ -400,11 +400,11 @@ fn mouse_to(x: i32, y: i32) -> INPUT {
         let (vw, vh) = (GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1), GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1));
         let nx = ((x - vx) as f64 * 65535.0 / (vw - 1).max(1) as f64).round() as i32;
         let ny = ((y - vy) as f64 * 65535.0 / (vh - 1).max(1) as f64).round() as i32;
-        INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: nx, dy: ny, mouseData: 0, dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, time: 0, dwExtraInfo: 0 } } }
+        INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: nx, dy: ny, mouseData: 0, dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, time: 0, dwExtraInfo: crate::hands::OURS } } }
     }
 }
 fn button(flags: MOUSE_EVENT_FLAGS, data: i32) -> INPUT {
-    INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: data as u32, dwFlags: flags, time: 0, dwExtraInfo: 0 } } }
+    INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: data as u32, dwFlags: flags, time: 0, dwExtraInfo: crate::hands::OURS } } }
 }
 pub fn click_at(x: i32, y: i32) {
     send(&[mouse_to(x, y), button(MOUSEEVENTF_LEFTDOWN, 0), button(MOUSEEVENTF_LEFTUP, 0)]);
@@ -865,8 +865,11 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
         return Err("Background work requires an already open window and UI Automation. Opening apps and screen capture need foreground permission.".into());
     }
     if !background && matches!(j.native.as_str(), "open" | "screenshot" | "act" | "mark") {
+        let waited = crate::hands::wait(|| j.over(), || { let _ = j.done.send(Input::Hands); });
+        if j.over() { return Err("Stopped by the user. Do nothing more.".into()); }
         let front = j.native != "open" && app.trim().eq_ignore_ascii_case("front") || j.native == "act" && app.trim().is_empty();
         turn::take(j.desk, seen, front, || j.over(), || { let _ = j.done.send(Input::Waiting); })?;
+        if waited && front { return Err("The person used the mouse since, so “front” may be the wrong window. Look again, or name the app.".into()); }
     }
     match j.native.as_str() {
         "mark" => mark(views, app, &j.args, background),
@@ -1321,6 +1324,10 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         }
         if !background && moved.load(Ordering::Acquire) {
             did.push(format!("step {} failed: switched to background. Keep completed steps and continue with named controls in the original app.", i+1));
+            break;
+        }
+        if !background && crate::hands::wait(|| j.over(), || { let _ = j.done.send(Input::Hands); }) {
+            did.push(if j.over() { format!("Stopped by the user before step {}.", i + 1) } else { format!("Stopped before step {}. The person used the mouse, so things may have moved. Inspect the visible window before continuing. Do not repeat completed steps.", i + 1) });
             break;
         }
         if needs_front && !background {

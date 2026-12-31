@@ -30,6 +30,8 @@ mod boxed;
 #[cfg(windows)]
 mod frames;
 #[cfg(windows)]
+mod hands;
+#[cfg(windows)]
 mod taskbar;
 mod text;
 mod providers;
