@@ -215,6 +215,11 @@ Check (LogHas 'task finished' 20) 'saying next goes on as well'
 Start-Sleep -Milliseconds 500; $p = Pill
 Check ($p.words -match 'They (clicked|switched) it.* \| They switched it.* \| They clicked it.* \| They have not clicked it, but said something') "each step was noticed as it was done ($($p.words))"
 Check (@($p.notes).Count -eq 0) 'no note is left behind'
+# Closing the note is an answer too: the task may not go on waiting for a step nobody can see.
+Composer; Mark; [In]::Type('guiding fixture'); [In]::Chord([uint16[]]@(0x0D))
+Check (Step-Shown 'tick this') 'the first step is shown again'
+Composer; [In]::Type('clear the numbers'); [In]::Chord([uint16[]]@(0x0D))
+Check (Step-Shown 'choose this') 'closing the note of a step is heard by the task'
 
 # ------------------------------------------------------------------ Esc twice, for those who want it
 # Off, then on, and with what looks like it but isn't.

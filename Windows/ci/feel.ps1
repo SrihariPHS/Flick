@@ -251,6 +251,9 @@ if (Find-Button) {
     Mark
     $open = Film 'open' { [In]::Click($bx, $by); [Film]::Mark() }
     Check ((Pill).visible -and (Pill).typing -and [In]::Front() -eq 'Flick pill') 'a click on the button opens Flick, ready to type'
+    # The + belongs to the pill, so it may not be there first. The pill is the wide piece, the + the only one until then.
+    $pill = @([Film]::Frames | Where-Object { $_.At -gt 0 -and $_.R - $_.L -gt 60 })[0]; $any = @([Film]::Frames | Where-Object { $_.At -gt 0 -and $_.Lit -gt 60 })[0]
+    Check ($pill -and $any.Look -ge $pill.Look - 1) "the + doesn't come before the pill (from picture $($any.Look), the pill from $($pill.Look))"
     Check ($open.moved -and $open.first -lt 150) "it starts opening within 150 ms ($([math]::Round($open.first)) ms)"
     Check ($open.frames -ge 8) "it rises as motion, in $($open.frames) pictures"
     Check ($open.gap -le 2 -and $open.stalls -le 2) "it never stands still on the way ($($open.gap) frames at most, $($open.stalls) times)"
@@ -315,6 +318,10 @@ if ($g) {
     $f = Film 'drag' { [Film]::Mark(); [In]::Drag($g.x, $g.y, -110, -240) } 200
     $gone = @([Film]::Frames | Where-Object { $_.Lit -lt $f.was.Lit / 2 }).Count
     Check ($gone -eq 0) "the pill can be seen all the way while it is dragged ($gone pictures without it)"
+    # The pointer only goes up here, so a picture in which the pill is lower than the one before is a jump.
+    $jumps = 0; $last = $null
+    foreach ($p in [Film]::Frames) { if ($last -and $p.T - $last.T -gt 8) { $jumps++ }; $last = $p }
+    Check ($jumps -eq 0) "it never jumps back on the way or when it is let go ($jumps times)"
     $there = (Pill).box
     Check ([Math]::Abs($there[0] - $home1[0] + 110) -le 6 -and [Math]::Abs($there[1] - $home1[1] + 240) -le 6) "it goes where it is taken ($($there -join ','))"
     Fits 'after a drag'; Shot 'dragged'
@@ -324,6 +331,7 @@ if ($g) {
     $back = (Pill).box
     Check ([Math]::Abs($back[0] - $home1[0]) -le 2 -and [Math]::Abs($back[3] - $home1[3]) -le 2) "a double click brings it home ($($back -join ','))"
     Fits 'home again'
+    Check (LogLacks "the pill's canvas moved") 'nor was the window laid out anew after a drag'
 } else { Check $false 'the pill has a handle' }
 
 # ------------------------------------------------------------------ dark, and what it costs

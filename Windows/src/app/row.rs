@@ -334,7 +334,7 @@ impl App {
                 self.marks.hovered = None;
                 self.marks.pinned = Some(n);
             }
-            Some(Say::Clear) => self.marks.clear(),
+            Some(Say::Clear) => self.put_marks_away(),
             None => return false,
         }
         self.show_marks();
@@ -359,6 +359,15 @@ impl App {
             }
         }
         self.show_marks();
+    }
+
+    /// They had enough of the notes. A task that waits for a step shown in one hears of it, or it would wait for nothing.
+    pub(super) fn put_marks_away(&mut self) {
+        let guiding = self.marks.guiding;
+        self.marks.clear();
+        if guiding && self.st.underway() {
+            self.send(Command::Steer { text: "They closed the note of this step. Don't show another. Say in one line where they are and that they can ask to go on.".into(), voice: false, given: vec![] });
+        }
     }
 
     pub(super) fn show_marks(&mut self) {
@@ -413,7 +422,7 @@ impl App {
                     }
                     Some(Press::Back) => self.marks.step(-1),
                     Some(Press::On) => self.marks.step(1),
-                    Some(Press::Clear) => self.marks.clear(),
+                    Some(Press::Clear) => self.put_marks_away(),
                     Some(Press::Return(w)) => { crate::desktop::bring(HWND(w as _)); return Some(LRESULT(0)); }
                     None => return Some(LRESULT(0)),
                 }
@@ -511,7 +520,7 @@ impl App {
         let (gfx, theme, host) = (&self.gfx, self.theme, self.host);
         let mut moving = false;
         let mut leaving = false;
-        let late = std::mem::take(&mut self.coming);
+        let late = self.coming;
         for side in self.kin.iter_mut().map(|n| &mut n.side).chain(self.plus.as_mut()) { side.after = late; }
         for (k, n) in self.kin.iter_mut().enumerate() {
             let k = k as i32;

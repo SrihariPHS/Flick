@@ -140,6 +140,8 @@ pub struct Marks {
     pub shut: Option<u32>,
     /// The next note begins a new set.
     pub renew: bool,
+    /// The note is a step that is theirs to do, and the task waits for it.
+    pub guiding: bool,
     outlines: Vec<Option<Pane>>,
     numbers: Vec<Option<Pane>>,
     /// The lines from words to things further away.
@@ -213,6 +215,7 @@ impl Marks {
     pub fn step_note(&mut self, area: Area, text: &str, window: isize, hue: usize) {
         self.add(area, text, window, hue);
         self.pinned = self.notes.last().map(|n| n.id);
+        self.guiding = true;
     }
     pub fn rewrite(&mut self, id: u32, text: &str) {
         if let Some(n) = self.notes.iter_mut().find(|n| n.id == id) {

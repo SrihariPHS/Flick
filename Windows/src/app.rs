@@ -2002,6 +2002,7 @@ impl App {
     /// Only the pill itself is there for the pointer, once nothing moves.
     fn trim_pill(&mut self) {
         unsafe { let _ = KillTimer(Some(self.host), T_SHRINK); }
+        self.coming = false;
         if self.pill.shown && self.pill_visible && self.drag.is_none() && self.dock.is_none() { let r = self.pill.rect(); self.pill.cut(&[r]); }
     }
 
@@ -2138,8 +2139,10 @@ impl App {
         let roam = if self.drag.is_some() || self.dock.is_some() { to } else {
             let full = (pill::WIDTH * s).ceil() as i32 + margin * 2;
             let tall = ((reply_limit + 230.0 * s) as i32 + margin * 2).min(wa.bottom - wa.top);
-            let (fx, fy) = self.pill_origin(full, tall, wa);
-            RECT { left: fx, top: fy, right: fx + full, bottom: fy + tall }
+            let (fx, _) = self.pill_origin(full, tall, wa);
+            // It can grow up or down, whichever has room where it is taken. With both on the canvas, the window goes along
+            // with a drag and never has to change under the pill afterwards, which showed as a jump.
+            RECT { left: fx, top: to.top.min(to.bottom - tall), right: fx + full, bottom: to.bottom.max(to.top + tall) }
         };
         // 0 a drop, 1 an answer, 2 the open pill. Turning into another one crosses over; growing within one doesn't.
         let form = if drop { 0 } else if glance { 1 } else { 2 };
@@ -3298,7 +3301,7 @@ impl App {
             906 => { self.connect(); self.send(Command::CheckAccount); self.open(); }
             912 => self.reset_pill(),
             913 => return self.add_flick(),
-            914 => { self.marks.clear(); self.show_marks(); }
+            914 => { self.put_marks_away(); self.show_marks(); }
             900 => self.open(),
             901 => self.talk(),
             902 => crate::install::uninstall_from_menu(),
@@ -3393,7 +3396,7 @@ impl App {
             27 => return self.hide_pill(),
             28 => return self.add_flick(),
             29 => return self.close_flick(self.place),
-            30 => { self.marks.clear(); self.show_marks(); }
+            30 => { self.put_marks_away(); self.show_marks(); }
             33 => { self.settings.pill_drop = !self.settings.pill_drop; self.settings.save(); }
             id @ (31 | 32) => {
                 if id == 31 { self.settings.notes = !self.settings.notes } else { self.settings.note_words = !self.settings.note_words }
