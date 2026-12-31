@@ -78,9 +78,10 @@ try {
             try { Invoke-RestMethod "$url/api/version" | Out-Null; break } catch { Start-Sleep -Seconds 1 }
         }
         $body = @{model=$model;stream=$false} | ConvertTo-Json
-        Invoke-RestMethod "$url/api/pull" -Method Post -Body $body -TimeoutSec 480 | Out-Null
+        Invoke-RestMethod "$url/api/pull" -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 480 | Out-Null
         $row = (Invoke-RestMethod "$url/api/tags").models | Where-Object name -eq $model
-        if (!$row -or $row.size -gt 6000000000 -or $row.capabilities -notcontains 'tools') { throw 'Missing tool-capable local model' }
+        $info = Invoke-RestMethod "$url/api/show" -Method Post -ContentType 'application/json' -Body $body
+        if (!$row -or $row.size -gt 6000000000 -or $info.capabilities -notcontains 'tools') { throw 'Missing tool-capable local model' }
         Set-Setting 'provider' 'server'
         Set-Setting 'server_url' "$url/v1"
         Write-Host "CPU-only hosted runner, $model"

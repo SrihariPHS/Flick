@@ -137,6 +137,9 @@ pub fn run(mut engine: impl Engine, reader: impl BufRead + Send + 'static, mut o
     let mut serial = 0u64;
     let mut active: Option<Turn> = None;
     let mut ready = false;
+    #[cfg(windows)]
+    let timed = std::env::var_os("FLICK_TEST_HITS").is_some();
+    let mut first = true;
     while let Ok(input) = rx.recv() {
         match input {
             Input::End => break,
@@ -144,6 +147,8 @@ pub fn run(mut engine: impl Engine, reader: impl BufRead + Send + 'static, mut o
                 ready = status.is_ok();
                 match status {
                     Ok(list) => {
+                        #[cfg(windows)]
+                        if timed { crate::util::log("provider ready"); }
                         models = list;
                         emit(json!({"id":id,"result":{"requiresOpenaiAuth":false}}));
                     }
@@ -212,6 +217,7 @@ pub fn run(mut engine: impl Engine, reader: impl BufRead + Send + 'static, mut o
                         };
                         chat.messages.push(json!({"role":"user","content":content}));
                         serial += 1;
+                        first = true;
                         active = Some(Turn::new(chat.id, serial));
                         emit(json!({"id":id,"result":{"turn":{"id":serial.to_string()}}}));
                     }
@@ -286,7 +292,6 @@ pub fn run(mut engine: impl Engine, reader: impl BufRead + Send + 'static, mut o
                             chat.messages.push(json!({"role":"user","content":images}));
                         }
                         chat.messages.append(&mut t.updates);
-                        t.await_update = false;
                     }
                     Some("initialized") => {}
                     _ if !id.is_null() => emit(error(
@@ -298,6 +303,11 @@ pub fn run(mut engine: impl Engine, reader: impl BufRead + Send + 'static, mut o
             }
             Input::Chunk(n, delta) => {
                 if let Some(t) = active.as_ref().filter(|t| t.running == Some(n)) {
+                    if first {
+                        first = false;
+                        #[cfg(windows)]
+                        if timed { crate::util::log("provider first text"); }
+                    }
                     emit(t.event("item/agentMessage/delta", json!({"delta":delta})));
                 }
             }
