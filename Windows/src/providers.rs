@@ -193,11 +193,11 @@ mod tests {
 
     #[test]
     fn takeover_list_excludes_current_endpoint_and_toolless_models() {
-        let mut local = Found::new("ollama", "Ollama", State::Ready).models([Model::new("embed", "Embed").tools(false), Model::new("qwen", "Qwen")]);
+        let mut local = Found::new("server", "Ollama", State::Ready).models([Model::new("embed", "Embed").tools(false), Model::new("qwen", "Qwen")]);
         local.server_url = "http://127.0.0.1:11434/v1".into();
         let remote = Found::new("server", "Remote", State::Ready).models([Model::new("chat", "Chat")]);
         let all = [Found::new("codex", "Codex", State::Ready), local, remote];
-        let ids: Vec<_> = others(&all, "ollama", "http://127.0.0.1:11434/v1").into_iter().map(|(provider, model)| (provider.id.as_str(), model)).collect();
+        let ids: Vec<_> = others(&all, "server", "http://127.0.0.1:11434/v1").into_iter().map(|(provider, model)| (provider.id.as_str(), model)).collect();
         assert_eq!(ids, [("codex", String::new()), ("server", "chat".into())]);
     }
 

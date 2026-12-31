@@ -278,12 +278,14 @@ pub fn discover(address: &str) -> Vec<Found> {
             .into_iter()
             .map(|url| {
                 s.spawn(move || {
-                    let (id, label) = match url {
-                        OLLAMA => ("ollama", "Ollama"),
-                        STUDIO => ("lmstudio", "LM Studio"),
-                        _ => ("server", "Model server"),
+                    let label = match url {
+                        OLLAMA => "Ollama",
+                        STUDIO => "LM Studio",
+                        _ => "Model server",
                     };
-                    let mut f = Found::new(id, label, State::Offline);
+                    // The app sends provider/config for the stable server id
+                    // and distinguishes local endpoints by server_url.
+                    let mut f = Found::new("server", label, State::Offline);
                     let Some(ep) = Endpoint::parse(url) else {
                         return Some(f.detail(ADDRESS));
                     };
