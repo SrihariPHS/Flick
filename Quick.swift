@@ -345,9 +345,24 @@ extension Agent {
         guard matches(cleaned,#"^(open|launch|go to|visit) "#) else{return raw}
         return cleaned
     }
+    /// Opening an app needs no AI, so a task waiting for its allowance doesn't stand in the way, and still waits after.
+    /// Anything more than that one launch could be about the paused task, and in a call it is held for review.
+    func launchBesidePause(_ text:String)->Quick? {
+        paused && !conversation ? Quick.exactLaunch(text):nil
+    }
+    /// What the paused task had got to goes with it when it is resumed, so the launch doesn't leave its own in its place.
+    func returnToPause(){
+        if let kept=pausedActivity {activity=kept;pausedActivity=nil}
+    }
     func runQuick(_ text:String)->Bool {
-        guard !Quick.backgroundRequested(text),!reviewOnly,!paused,!hasContext,pinned.isEmpty,!pending else{return false}
+        guard !Quick.backgroundRequested(text),!reviewOnly,!hasContext,pinned.isEmpty,!pending else{return false}
         guard !busy,!quickRunning else{return false}
+        if paused {
+            guard let action=launchBesidePause(text),case .open(let name)=action else{return false}
+            pausedActivity=activity
+            activity=["goal":text,"target":name,"outcome":"pending"]
+            return enqueueQuick([action],text)
+        }
         if defaults.bool(forKey:"allowComputerUseApps"),let action=OutputVolume.parse(text) {
             question=text;started=Date();trail=[];callLaunch=nil
             let result=OutputVolume.run(action)
@@ -432,7 +447,7 @@ extension Agent {
         return true
     }
     func stopQuick(){
-        returnTyped();clearCallContext();nativeDecision=nil;activity["outcome"]="stopped";preparedURLs.removeAll();quickID+=1;quickQueue=[];quickRunning=false;quickTarget=nil;outcome="stopped";answer="Stopped.";controller.finished(self)
+        returnTyped();clearCallContext();nativeDecision=nil;activity["outcome"]="stopped";returnToPause();preparedURLs.removeAll();quickID+=1;quickQueue=[];quickRunning=false;quickTarget=nil;outcome="stopped";answer="Stopped.";controller.finished(self)
     }
     func advanceQuick(_ id:Int){
         guard id==quickID else{return}
@@ -456,7 +471,7 @@ extension Agent {
             outcome=nativeDecision != nil || verifiedLaunch ? "verified":"reported"
             setupCandidate=[];activity["outcome"]=outcome;activity["lastResult"]=answer;activity["remaining"]=""
             if let plan=nativeDecision {learnDecision(plan);nativeDecision=nil}
-            unread=true;record(outcome)
+            unread=true;record(outcome);returnToPause()
             noteAppActivity(answer)
             controller.finished(self);drainSpeech();return
         }
@@ -489,7 +504,7 @@ extension Agent {
                 self.send(modelOnly:true)
                 return
             }
-            self.outcome="blocked";self.unread=true;self.record("blocked");self.noteAppActivity(self.answer);controller.finished(self);self.showReply(self.answer)
+            self.outcome="blocked";self.unread=true;self.record("blocked");self.returnToPause();self.noteAppActivity(self.answer);controller.finished(self);self.showReply(self.answer)
             if !self.voiceBacklog.isEmpty {self.queue+=self.voiceBacklog;self.voiceBacklog=[]}
         }
         switch action {

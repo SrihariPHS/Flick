@@ -726,6 +726,19 @@ import SwiftUI
     x.shelve();precondition(x.paused && !x.failed && x.outcome=="paused" && x.checkpoint=="Plan the trip in Notes\nCorrection: leave earlier" && x.replyText==x.answer && x.phase=="Paused · usage limit")
     x.paused=false;x.checkpoint="";x.question="Open the map";x.updates="";x.shelve();precondition(x.checkpoint.hasPrefix("Plan the trip"))
     x.clearCheckpoint();x.question="Open the map";x.shelve();precondition(x.checkpoint=="Open the map");x.clearCheckpoint()
+    // A paused task doesn't stop a plain launch, and nothing else gets past it.
+    do {
+      let y=Agent();y.question="Plan the trip in Notes";y.shelve()
+      precondition(y.launchBesidePause("open finder") == .open("finder") && y.launchBesidePause("can you open up finder pls")==Quick.exactLaunch("open finder"))
+      for more in ["continue","open finder and carry on","don't open finder","make it blue","undo"] {precondition(y.launchBesidePause(more)==nil,more)}
+      y.conversation=true;precondition(y.launchBesidePause("open finder")==nil);y.conversation=false
+      precondition(y.paused && y.checkpoint=="Plan the trip in Notes");y.clearCheckpoint()
+      precondition(y.launchBesidePause("open finder")==nil)
+      // What the paused task had got to comes back once the launch is over, stopped or not.
+      y.activity=["goal":"Find an app that isn't here","outcome":"verified"];y.pausedActivity=["goal":"Plan the trip","outcome":"partial"]
+      y.quickRunning=true;y.stopQuick();precondition(y.activity==["goal":"Plan the trip","outcome":"partial"] && y.pausedActivity==nil)
+      y.outcome="";y.answer=""
+    }
     // An AI that can't be used at all isn't called a usage limit, and the offer goes once the task does.
     x.offer="Claude";x.unusable=true;x.shelve();precondition(x.phase=="Paused · AI not available" && x.taskDetail=="This AI can’t be used")
     x.clearCheckpoint();precondition(x.offer.isEmpty && !x.unusable)

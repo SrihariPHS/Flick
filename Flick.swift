@@ -370,6 +370,7 @@ class Agent:ObservableObject {
         }
     }
     var activity=[String:String]()
+    var pausedActivity:[String:String]?
     var nativeDecision:[String:String]?
     var recentAppActions=[String]()
     var history="", process:Process?, generation=0
