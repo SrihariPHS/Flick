@@ -34,6 +34,7 @@ struct AgentSpec {
     id: &'static str,
     name: &'static str,
     args: &'static [&'static str],
+    isolation: &'static str,
 }
 
 const ACP_AGENTS: &[AgentSpec] = &[
@@ -41,6 +42,7 @@ const ACP_AGENTS: &[AgentSpec] = &[
         id: "opencode",
         name: "OpenCode",
         args: &["acp", "--log-level", "none"],
+        isolation: "permission=* deny, agent=flick",
     },
     // Gemini CLI documents `--acp`. Its core-tool allowlist is written by
     // Profile::command below and is empty, with all named tools excluded.
@@ -48,6 +50,7 @@ const ACP_AGENTS: &[AgentSpec] = &[
         id: "gemini",
         name: "Gemini CLI",
         args: &["--acp"],
+        isolation: "tools.core=[], tools.exclude=[*]",
     },
 ];
 
@@ -303,6 +306,7 @@ fn discover_agent(id: &str) -> Found {
     let Some(agent) = spec(id) else {
         return Found::new(id, id, State::Missing);
     };
+    debug_assert!(!agent.isolation.is_empty());
     let mut found = Found::new(agent.id, agent.name, State::Missing);
     let Some(exe) = find_named(id) else {
         return found.detail(MISSING);
