@@ -26,8 +26,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
-class MainActivity : ComponentActivity() {
-    companion object { const val TALK = "local.srihari.flick.phone.TALK" }
+// Only the private voice entry point can start the microphone without pressing Talk here.
+class TalkActivity : MainActivity()
+
+open class MainActivity : ComponentActivity() {
     private lateinit var frame: FrameLayout
     private lateinit var request: EditText
     private lateinit var status: TextView
@@ -47,6 +49,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val created = SystemClock.uptimeMillis()
         super.onCreate(savedInstanceState)
         if (!BuildConfig.DEBUG) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         frame = FrameLayout(this).apply {
@@ -64,11 +67,11 @@ class MainActivity : ComponentActivity() {
         })
         composer(savedInstanceState?.getString("draft").orEmpty())
         if (savedInstanceState?.getBoolean("settings") == true) settings()
-        else if (intent.action == TALK && savedInstanceState == null) frame.post { listen() }
+        else if (this is TalkActivity && savedInstanceState == null) frame.post { listen() }
         frame.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
                 frame.viewTreeObserver.removeOnPreDrawListener(this)
-                Log.i("FlickTiming", "firstDrawMs=${SystemClock.uptimeMillis() - android.os.Process.getStartUptimeMillis()}")
+                if (BuildConfig.DEBUG) Log.i("FlickTiming", "activityMs=${SystemClock.uptimeMillis() - created}")
                 return true
             }
         })
@@ -77,7 +80,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.action == TALK) {
+        if (this is TalkActivity) {
             composer(request.text.toString())
             frame.post { listen() }
         }
@@ -90,7 +93,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         if (inSettings) settings()
-        else if (recognizer == null) {
+        else if (recognizer == null && !audioRequested) {
             task?.interrupt()
             status.text = task?.takeResult() ?: ready()
         }
@@ -168,7 +171,7 @@ class MainActivity : ComponentActivity() {
         })
         request.requestFocus()
         request.post {
-            if (!inSettings && intent.action != TALK) getSystemService(InputMethodManager::class.java)
+            if (!inSettings && this !is TalkActivity) getSystemService(InputMethodManager::class.java)
                 .showSoftInput(request, InputMethodManager.SHOW_IMPLICIT)
         }
     }
@@ -212,7 +215,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun listen() {
-        if (isFinishing || inSettings) return
+        if (isFinishing || inSettings || isDestroyed) return
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             audioRequested = true
             permission.launch(Manifest.permission.RECORD_AUDIO)
@@ -225,8 +228,13 @@ class MainActivity : ComponentActivity() {
             status.text = "No offline speech. Check Settings or type."
             return
         }
-        val speech = if (Build.VERSION.SDK_INT >= 31 && local) SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+        val speech = runCatching {
+            if (Build.VERSION.SDK_INT >= 31 && local) SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
             else SpeechRecognizer.createSpeechRecognizer(this)
+        }.getOrElse {
+            status.text = "Speech unavailable. You can type."
+            return
+        }
         recognizer = speech
         mic.contentDescription = "Stop"
         mic.setImageResource(R.drawable.ic_stop)
@@ -349,7 +357,7 @@ class MainActivity : ComponentActivity() {
 }
 
 class FlickTile : TileService() {
-    @SuppressLint("NewApi", "StartActivityAndCollapseDeprecated")
+    @SuppressLint("StartActivityAndCollapseDeprecated")
     override fun onClick() {
         val open = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (Build.VERSION.SDK_INT >= 34) {

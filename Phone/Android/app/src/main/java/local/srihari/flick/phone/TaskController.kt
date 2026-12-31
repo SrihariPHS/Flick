@@ -8,18 +8,19 @@ import kotlinx.coroutines.*
 class TaskController(private val service: FlickAccessibilityService) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val gate = CancellationGate()
-    private val pill = WorkPill(service, ::stop, ::voice)
+    private val pill = WorkPill(service, ::stop, ::voice, ::interrupt)
+    private var started = 0L
     private var job: Job? = null
     private var answer: CompletableDeferred<Approval>? = null
     private var pinned: String? = null
     private var lastResult: String? = null
     val busy get() = job?.isActive == true
-    fun takeResult() = lastResult.also { lastResult = null }
+    fun takeResult() = lastResult.also { lastResult = null; pill.dismiss() }
 
     fun start(words: String) {
         clear()
         val run = gate.start()
-        val started = SystemClock.elapsedRealtime()
+        started = SystemClock.elapsedRealtime()
         job = scope.launch(start = CoroutineStart.LAZY) {
             val result = try {
                 withTimeout(120_000) { execute(run, words) }
@@ -35,7 +36,6 @@ class TaskController(private val service: FlickAccessibilityService) {
                 "Couldn’t verify that request. Try a shorter one."
             }
             if (gate.current(run)) {
-                Log.i("FlickTiming", "requestMs=${SystemClock.elapsedRealtime() - started}")
                 finish(result)
             }
         }
@@ -44,6 +44,7 @@ class TaskController(private val service: FlickAccessibilityService) {
 
     private suspend fun execute(run: Long, words: String): String {
         show("Working…")
+        FlickNotification.showWorking(service)
         val apps = service.launchers()
         val direct = Commands.parse(words)
         val opening = direct?.firstOrNull() as? Step.Open
@@ -260,6 +261,7 @@ class TaskController(private val service: FlickAccessibilityService) {
 
     private suspend fun ask(prompt: String, kind: String? = null): Approval {
         if (prompt.length > 360) throw Blocked("Too much text to approve safely.")
+        if (BuildConfig.DEBUG) Log.i("FlickTiming", "approvalMs=${SystemClock.elapsedRealtime() - started}")
         val choice = CompletableDeferred<Approval>()
         answer = choice
         pill.render("Needs approval", prompt, { if (answer === choice) choice.complete(it) }, kind)
@@ -271,11 +273,14 @@ class TaskController(private val service: FlickAccessibilityService) {
 
     private fun show(status: String) {
         pill.render(status)
-        FlickNotification.showWorking(service)
     }
 
     fun windowChanged(pkg: String) {
-        if (pinned != null && pkg.isNotEmpty() && pkg != pinned && !transientSurface(pkg)) interrupt()
+        val app = pinned ?: return
+        if (pkg.isEmpty() || pkg == app || transientSurface(pkg)) return
+        // A window event alone can be an input method, a transient dialog or a delayed
+        // event from a previous app. Check the active application, not the event text.
+        if (service.foreground() == pkg && service.title(pkg).isNotEmpty()) interrupt()
     }
 
     private fun transientSurface(pkg: String) = pkg == service.packageName || pkg == "com.android.systemui" ||
@@ -287,8 +292,8 @@ class TaskController(private val service: FlickAccessibilityService) {
 
     private fun voice() {
         interrupt()
-        service.startActivity(Intent(service, MainActivity::class.java)
-            .setAction(MainActivity.TALK).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        pill.dismiss()
+        service.startActivity(Intent(service, TalkActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     fun stop() = stop("Stopped")
@@ -310,6 +315,9 @@ class TaskController(private val service: FlickAccessibilityService) {
 
     private fun finish(result: String) {
         pinned = null
+        if (started != 0L && BuildConfig.DEBUG) Log.i("FlickTiming", "requestMs=${SystemClock.elapsedRealtime() - started}")
+        started = 0L
+        answer = null
         lastResult = result
         FlickNotification.clear(service)
         pill.result(result)

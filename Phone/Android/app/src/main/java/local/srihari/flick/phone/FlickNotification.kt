@@ -16,9 +16,7 @@ object FlickNotification {
 
     fun showWorking(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
-        if (android.os.Build.VERSION.SDK_INT >= 26) {
-            manager.createNotificationChannel(NotificationChannel(CHANNEL, "Flick work", NotificationManager.IMPORTANCE_LOW))
-        }
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, "Flick work", NotificationManager.IMPORTANCE_LOW))
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
@@ -35,6 +33,7 @@ object FlickNotification {
                 .setContentTitle("Flick is working")
                 .setContentText("Stop before the next touch")
                 .setOngoing(true)
+                .setContentIntent(stop)
                 .addAction(android.app.Notification.Action.Builder(null, "Stop", stop).build())
                 .build(),
         )

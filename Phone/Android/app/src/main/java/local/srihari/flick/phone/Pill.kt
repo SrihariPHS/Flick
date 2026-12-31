@@ -66,7 +66,7 @@ internal fun LinearLayout.flex(view: View) = addView(view, LinearLayout.LayoutPa
 
 enum class Approval { DENY, ONCE, ALWAYS }
 
-class WorkPill(private val service: FlickAccessibilityService, private val stop: () -> Unit, private val talk: () -> Unit) {
+class WorkPill(private val service: FlickAccessibilityService, private val stop: () -> Unit, private val talk: () -> Unit, private val outside: () -> Unit) {
     private val wm = service.getSystemService(WindowManager::class.java)
     private val handler = Handler(Looper.getMainLooper())
     private var container: LinearLayout? = null
@@ -76,10 +76,15 @@ class WorkPill(private val service: FlickAccessibilityService, private val stop:
             val params = WindowManager.LayoutParams(
                 (resources.displayMetrics.widthPixels - dp(24)).coerceAtMost(dp(410)), -2,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
                     (if (BuildConfig.DEBUG) 0 else WindowManager.LayoutParams.FLAG_SECURE),
                 PixelFormat.TRANSLUCENT
             ).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = dp(12) }
+            // ACTION_OUTSIDE does not consume or record the person's touch in another app.
+            it.setOnTouchListener { _, event ->
+                if (event.action == android.view.MotionEvent.ACTION_OUTSIDE) outside()
+                false
+            }
             wm.addView(it, params)
             it.rise()
             container = it
@@ -91,7 +96,10 @@ class WorkPill(private val service: FlickAccessibilityService, private val stop:
                 setImageResource(R.drawable.ic_mark)
                 setColorFilter(getColor(R.color.signal))
             }, dp(30), dp(30))
-            flex(label(status).apply { maxLines = if (finished) 6 else 2 })
+            flex(label(status).apply {
+                maxLines = if (finished) 6 else 2
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            })
             if (finished) addView(icon("Dismiss", R.drawable.ic_close) { dismiss() })
             else {
                 addView(icon("Talk", R.drawable.ic_talk, perform = talk))
