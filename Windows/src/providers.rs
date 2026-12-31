@@ -140,7 +140,10 @@ pub fn discover(server_url: &str) -> Vec<Found> {
 /// Quick enough to know from the start.
 #[cfg(windows)]
 pub fn claude() -> Found {
-    Found::new("claude", "Claude", if crate::claude::find().is_some() { State::Ready } else { State::Missing }).models([Model::new("claude-sonnet", "Sonnet"), Model::new("claude-opus", "Opus")])
+    Found::new("claude", "Claude", if crate::claude::find().is_some() { State::Ready } else { State::Missing }).models([
+        Model::new("claude-sonnet", "Sonnet").with_efforts(["low", "medium", "high"]),
+        Model::new("claude-opus", "Opus").with_efforts(["low", "medium", "high"]),
+    ])
 }
 
 /// The AIs that could take over from the one in use, each with the model to start with.

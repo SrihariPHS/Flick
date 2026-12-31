@@ -17,6 +17,8 @@ mod http;
 const ADDRESS: &str = "Enter a valid HTTPS server address, or use HTTP on this PC.";
 const OFFLINE: &str = "No model server answered. Check the address and start the server.";
 const KEY: &str = "The model server needs a valid key. Check Settings.";
+const INSECURE_KEY: &str =
+    "Flick will not send a key over plain HTTP. Use HTTPS or remove the saved key.";
 const TOOLS: &str = "This model can’t use Flick controls. Choose one with tool support.";
 const OLLAMA: &str = "http://127.0.0.1:11434/v1";
 const STUDIO: &str = "http://127.0.0.1:1234/v1";
@@ -26,6 +28,7 @@ struct Endpoint {
     port: u16,
     secure: bool,
     local: bool,
+    private: bool,
     origin: String,
     path: String,
 }
@@ -68,11 +71,18 @@ impl Endpoint {
             }
             (name.to_ascii_lowercase(), port)
         };
-        let local = matches!(host.as_str(), "localhost" | "::1")
-            || host
-                .parse::<std::net::Ipv4Addr>()
-                .is_ok_and(|ip| ip.is_loopback());
-        if port == 0 || !secure && !local {
+        let ipv4 = host.parse::<std::net::Ipv4Addr>().ok();
+        let local =
+            matches!(host.as_str(), "localhost" | "::1") || ipv4.is_some_and(|ip| ip.is_loopback());
+        let private = host.ends_with(".local")
+            || ipv4.is_some_and(|ip| {
+                let [a, b, _, _] = ip.octets();
+                a == 10
+                    || a == 192 && b == 168
+                    || a == 172 && (16..=31).contains(&b)
+                    || a == 169 && b == 254
+            });
+        if port == 0 || !secure && !local && !private {
             return None;
         }
         let mut origin = format!(
@@ -97,6 +107,7 @@ impl Endpoint {
             port,
             secure,
             local,
+            private,
             origin,
             path: format!("/{path}"),
         })
@@ -113,6 +124,9 @@ impl Endpoint {
     ) -> Result<impl Read> {
         if !key.is_empty() && !crate::keys::valid(key) {
             return Err(KEY.into());
+        }
+        if !self.secure && !key.is_empty() {
+            return Err(INSECURE_KEY.into());
         }
         let bytes = body.map(|v| v.to_string().into_bytes());
         if bytes.as_ref().is_some_and(|b| b.len() > 32 * 1024 * 1024) {
@@ -292,7 +306,7 @@ pub fn discover(address: &str) -> Vec<Found> {
                         }
                         Err(e) if e == OFFLINE && url != address => None,
                         Err(e) => {
-                            if e == KEY {
+                            if e == KEY || e == INSECURE_KEY {
                                 f.state = State::SignedOut
                             }
                             Some(f.detail(e))
@@ -421,6 +435,8 @@ mod tests {
     #[test]
     fn endpoint_rules_keep_remote_http_and_credentials_out() {
         assert!(Endpoint::parse("http://127.0.0.1:11434/v1").is_some());
+        assert!(Endpoint::parse("http://192.168.1.20:11434/v1").is_some());
+        assert!(Endpoint::parse("http://ollama.local:11434/v1").is_some());
         assert!(Endpoint::parse("https://models.example.test/v1").is_some());
         for bad in [
             "http://models.example.test/v1",

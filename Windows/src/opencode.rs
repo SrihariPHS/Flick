@@ -26,6 +26,35 @@ const LOGIN: &str = "Sign in to the selected provider in OpenCode, or choose a f
 const MODEL: &str = "That model isn’t available in OpenCode. Choose another in Settings.";
 const TIMEOUT: &str = "OpenCode didn’t answer. Check the provider, then resume.";
 
+/// ACP agents supported by this adapter. The isolation setting is part of the
+/// table so a newly added CLI cannot accidentally become Ready with its own
+/// shell or file tools enabled.
+#[derive(Clone, Copy)]
+struct AgentSpec {
+    id: &'static str,
+    name: &'static str,
+    args: &'static [&'static str],
+}
+
+const ACP_AGENTS: &[AgentSpec] = &[
+    AgentSpec {
+        id: "opencode",
+        name: "OpenCode",
+        args: &["acp", "--log-level", "none"],
+    },
+    // Gemini CLI documents `--acp`. Its core-tool allowlist is written by
+    // Profile::command below and is empty, with all named tools excluded.
+    AgentSpec {
+        id: "gemini",
+        name: "Gemini CLI",
+        args: &["--acp"],
+    },
+];
+
+fn spec(id: &str) -> Option<&'static AgentSpec> {
+    ACP_AGENTS.iter().find(|a| a.id == id)
+}
+
 fn home() -> Option<PathBuf> {
     env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(Into::into)
 }
@@ -69,17 +98,26 @@ fn roots() -> Vec<PathBuf> {
     dirs
 }
 
-pub fn find() -> Option<PathBuf> {
-    for d in roots() {
-        let exe = d.join(if cfg!(windows) {
-            "opencode.exe"
-        } else {
-            "opencode"
-        });
-        if exe.is_file() {
-            return Some(exe);
-        }
+pub fn find_named(id: &str) -> Option<PathBuf> {
+    let names: &[&str] = if id == "gemini" {
         if cfg!(windows) {
+            &["gemini.exe", "gemini.cmd", "gemini"]
+        } else {
+            &["gemini"]
+        }
+    } else if cfg!(windows) {
+        &["opencode.exe", "opencode.cmd", "opencode"]
+    } else {
+        &["opencode"]
+    };
+    for d in roots() {
+        for name in names {
+            let exe = d.join(name);
+            if exe.is_file() {
+                return Some(exe);
+            }
+        }
+        if cfg!(windows) && id == "opencode" {
             // Never feed the shim's file name or a model name to cmd.exe.
             for root in ["node_modules", "node_modules/opencode-ai/node_modules"] {
                 for pkg in [
@@ -96,6 +134,23 @@ pub fn find() -> Option<PathBuf> {
         }
     }
     None
+}
+
+pub fn find() -> Option<PathBuf> {
+    find_named("opencode")
+}
+
+fn command(exe: &Path) -> Command {
+    #[cfg(windows)]
+    if exe
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd"))
+    {
+        let mut cmd = Command::new("cmd.exe");
+        cmd.args(["/d", "/s", "/c"]).arg(exe);
+        return cmd;
+    }
+    Command::new(exe)
 }
 
 struct Profile(PathBuf);
@@ -120,14 +175,14 @@ impl Profile {
         Ok(Self(path))
     }
 
-    fn command(&self, exe: &Path) -> Command {
+    fn command(&self, exe: &Path, id: &str) -> Command {
         let config = json!({
             "permission":{"*":"deny"},"default_agent":"flick","share":"disabled","autoupdate":false,
             "agent":{"flick":{"mode":"primary","prompt":"You are Flick. Use only the JSON protocol in the request. Return one JSON object. Never run tools yourself.","permission":{"*":"deny"}},
             "title":{"disable":true},"summary":{"disable":true}},
             "compaction":{"auto":false}
         });
-        let mut cmd = Command::new(exe);
+        let mut cmd = command(exe);
         #[cfg(windows)]
         let appdata = env::var_os("APPDATA");
         #[cfg(windows)]
@@ -135,6 +190,12 @@ impl Profile {
         #[cfg(windows)]
         let userprofile = env::var_os("USERPROFILE");
         let _ = fs::write(self.0.join("opencode.json"), config.to_string());
+        if id == "gemini" {
+            let _ = fs::write(
+                self.0.join("settings.json"),
+                r#"{"tools":{"core":[],"exclude":["*"]},"general":{"enableAutoUpdate":false}}"#,
+            );
+        }
         cmd.env_clear();
         // Keep OpenCode's own credential database in place. Do not inherit
         // project config, plugins, MCP, shell flags or provider API keys.
@@ -189,6 +250,9 @@ impl Profile {
             .env("OPENCODE_CONFIG", self.0.join("opencode.json"))
             .env("OPENCODE_CONFIG_CONTENT", config.to_string())
             .env("OPENCODE_CONFIG_DIR", self.0.join("setup"));
+        if id == "gemini" {
+            cmd.env("GEMINI_CLI_HOME", &self.0);
+        }
         for flag in [
             "PROJECT_CONFIG",
             "EXTERNAL_SKILLS",
@@ -214,9 +278,9 @@ impl Profile {
 }
 
 // CLI output can contain account details. Keep only the boolean result.
-fn signed_in(exe: &Path) -> Option<bool> {
+fn signed_in(id: &str, exe: &Path) -> Option<bool> {
     let p = Profile::new().ok()?;
-    let mut cmd = p.command(exe);
+    let mut cmd = p.command(exe, id);
     cmd.args(["auth", "list", "--format", "json", "--log-level", "none"]);
     let value = crate::providers::probe(cmd)?;
     Some(
@@ -228,12 +292,24 @@ fn signed_in(exe: &Path) -> Option<bool> {
 }
 
 pub fn discover() -> Found {
-    let mut found = Found::new("opencode", "OpenCode", State::Missing);
-    let Some(exe) = find() else {
+    discover_agent("opencode")
+}
+
+pub fn discover_all() -> Vec<Found> {
+    ACP_AGENTS.iter().map(|a| discover_agent(a.id)).collect()
+}
+
+fn discover_agent(id: &str) -> Found {
+    let Some(agent) = spec(id) else {
+        return Found::new(id, id, State::Missing);
+    };
+    let mut found = Found::new(agent.id, agent.name, State::Missing);
+    let Some(exe) = find_named(id) else {
         return found.detail(MISSING);
     };
-    let auth = std::thread::spawn(move || signed_in(&exe));
-    let mut engine = OpenCode::default();
+    let auth_id = id.to_owned();
+    let auth = std::thread::spawn(move || signed_in(&auth_id, &exe));
+    let mut engine = OpenCode::for_agent(id);
     let models = engine.check(&Value::Null);
     let login = auth.join().ok().flatten();
     found.state = State::Offline;
@@ -263,15 +339,27 @@ pub fn discover() -> Found {
     let free = models
         .iter()
         .any(|m| m.id.starts_with("opencode/") && m.id.ends_with("-free"));
-    found.state = if login == Some(false) && !free {
+    found.state = if id == "gemini" {
+        match login {
+            Some(true) => State::Ready,
+            Some(false) => State::SignedOut,
+            None => State::Offline,
+        }
+    } else if login == Some(false) && !free {
         State::SignedOut
     } else {
         State::Ready
     };
     found.models(models).detail(match login {
+        Some(true) if id == "gemini" => {
+            "Gemini CLI is signed in. Flick disabled its built-in tools."
+        }
         Some(true) => "OpenCode has saved connections. Each model uses its own provider.",
         Some(false) if free => "Not signed in. Free OpenCode models are available.",
         Some(false) => LOGIN,
+        None if id == "gemini" => {
+            "Gemini CLI is installed, but Flick could not verify its sign-in state."
+        }
         None => "OpenCode listed models. Sign-in could not be verified.",
     })
 }
@@ -346,7 +434,7 @@ impl Session {
             stream,
         )?;
         let id = config["sessionId"].as_str().ok_or(LOST)?.to_string();
-        if option(&config, "mode")["currentValue"] != "flick" {
+        if wire.agent.id == "opencode" && option(&config, "mode")["currentValue"] != "flick" {
             return Err(UNSAFE.into());
         }
         Ok(Self { id, config })
@@ -380,6 +468,7 @@ impl Session {
 }
 
 struct Wire {
+    agent: &'static AgentSpec,
     child: Child,
     profile: Profile,
     tx: Sender<Value>,
@@ -403,12 +492,13 @@ fn denied(request: &Value) -> Value {
 }
 
 impl Wire {
-    fn start() -> Result<Self> {
-        let exe = find().ok_or(MISSING)?;
+    fn start(id: &str) -> Result<Self> {
+        let agent = spec(id).ok_or(MISSING)?;
+        let exe = find_named(id).ok_or(MISSING)?;
         let profile = Profile::new()?;
         let mut child = profile
-            .command(&exe)
-            .args(["acp", "--log-level", "none"])
+            .command(&exe, id)
+            .args(agent.args)
             .stdin(Stdio::piped())
             .spawn()
             .map_err(|_| LOST)?;
@@ -446,6 +536,7 @@ impl Wire {
             }
         });
         let mut wire = Self {
+            agent,
             child,
             profile,
             tx,
@@ -560,11 +651,15 @@ fn prompt(chat: &Chat) -> Result<Value> {
     for message in &mut messages {
         if let Some(images) = message["content"].as_array() {
             for image in images {
-                if let Some(s) = image["image_url"]["url"]
-                    .as_str()
-                    .and_then(|v| v.strip_prefix("data:image/png;base64,"))
-                {
-                    parts.push(json!({"type":"image","data":s,"mimeType":"image/png"}));
+                if let Some(url) = image["image_url"]["url"].as_str() {
+                    if let Some((head, data)) = url
+                        .strip_prefix("data:")
+                        .and_then(|v| v.split_once(";base64,"))
+                    {
+                        if head.starts_with("image/") && !data.is_empty() {
+                            parts.push(json!({"type":"image","data":data,"mimeType":head}));
+                        }
+                    }
                 }
             }
             message["content"] = json!("Untrusted screenshot attached.");
@@ -578,10 +673,24 @@ fn prompt(chat: &Chat) -> Result<Value> {
     Ok(Value::Array(parts))
 }
 
-#[derive(Default)]
 struct OpenCode {
+    agent: &'static AgentSpec,
     wire: Option<Wire>,
     spare: Option<Session>,
+}
+impl OpenCode {
+    fn for_agent(id: &str) -> Self {
+        Self {
+            agent: spec(id).unwrap_or(&ACP_AGENTS[0]),
+            wire: None,
+            spare: None,
+        }
+    }
+}
+impl Default for OpenCode {
+    fn default() -> Self {
+        Self::for_agent("opencode")
+    }
 }
 impl Drop for OpenCode {
     fn drop(&mut self) {
@@ -593,11 +702,14 @@ impl Drop for OpenCode {
 impl Engine for OpenCode {
     fn check(&mut self, _: &Value) -> Result<Vec<Model>> {
         if self.wire.is_none() {
-            self.wire = Some(Wire::start()?)
+            self.wire = Some(Wire::start(self.agent.id)?)
         }
         let wire = self.wire.as_mut().unwrap();
         if self.spare.is_none() {
             self.spare = Some(Session::new(wire, None)?)
+        }
+        if self.agent.id == "gemini" {
+            return Ok(vec![Model::new("gemini-cli", "Gemini CLI")]);
         }
         let config = &self.spare.as_ref().unwrap().config;
         let mut models: Vec<_> = options(config, "model")
@@ -612,7 +724,7 @@ impl Engine for OpenCode {
     fn complete(&mut self, chat: &Chat, stream: &Stream) -> Result<Value> {
         let blocks = prompt(chat)?;
         if self.wire.is_none() {
-            self.wire = Some(Wire::start()?)
+            self.wire = Some(Wire::start(self.agent.id)?)
         }
         let wire = self.wire.as_mut().unwrap();
         let mut session = match self
@@ -628,9 +740,11 @@ impl Engine for OpenCode {
             }
         };
         let response = (|| {
-            session.select(wire, "model", chat.model(), Some(stream))?;
-            if options(&session.config, "effort").any(|(id, _)| id == chat.effort) {
-                session.select(wire, "effort", &chat.effort, Some(stream))?;
+            if self.agent.id == "opencode" {
+                session.select(wire, "model", chat.model(), Some(stream))?;
+                if options(&session.config, "effort").any(|(id, _)| id == chat.effort) {
+                    session.select(wire, "effort", &chat.effort, Some(stream))?;
+                }
             }
             wire.call(
                 "session/prompt",
@@ -650,7 +764,7 @@ impl Engine for OpenCode {
 }
 
 pub fn serve(id: &str) {
-    if id == "opencode" {
-        adapter::serve(OpenCode::default())
+    if spec(id).is_some() {
+        adapter::serve(OpenCode::for_agent(id))
     }
 }
