@@ -2066,6 +2066,18 @@ fn start_menu() -> Vec<Launchable> {
     out
 }
 
+/// Use the application name, never words from a browser tab or document title.
+pub fn speech_apps() -> Vec<String> {
+    let mut names: Vec<_> = windows().into_iter().filter(|w| w.app != w.title && !w.exe.is_empty()).map(|w| w.app).collect();
+    unsafe {
+        if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() {
+            names.extend(start_menu().into_iter().map(|a| a.name));
+            CoUninitialize();
+        }
+    }
+    names
+}
+
 fn alias(app: &str) -> String {
     match app.trim().to_lowercase().trim_end_matches(".exe") {
         "edge" | "browser" | "msedge" => "Microsoft Edge".into(),

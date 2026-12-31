@@ -134,6 +134,13 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             muted,
             left,
         );
+        let learn = if l.settings.learn_words { "Learn corrections  ·  On" } else { "Learn corrections  ·  Off" };
+        hot(Act::Option(421), learn, 19., 406., 215., 38., 18., true);
+        label(learn, 31., 406., 203., 38., 14., med, ink, left);
+        let saved = !l.settings.learned_words.is_empty();
+        let forget = "Forget learned words";
+        hot(Act::Option(422), forget, 271., 406., 198., 38., 18., saved);
+        label(forget, 271., 406., 198., 38., 14., med, if saved { th.signal } else { muted.alpha(0.6) }, center);
         let notes = l.settings.library();
         if notes.is_empty() {
             p.glyph('\u{E8F1}', 32., r(214., 180., 72., 52.), th.signal);
@@ -167,7 +174,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             .take(5)
             .enumerate()
         {
-            let y = 146. + row as f32 * 58. + dy;
+            let y = 141. + row as f32 * 52. + dy;
             hot(Act::ViewNote(i), note, 19., y, 408., 49., 13., true);
             label(&note.replace(['\r', '\n'], " "), 31., y, 382., 49., 14., med, ink, left);
             hot(

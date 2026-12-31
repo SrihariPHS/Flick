@@ -9,6 +9,7 @@ mod editor;
 mod fake;
 mod files;
 mod given;
+mod hearing;
 mod filing;
 #[cfg(test)]
 mod live;
@@ -87,6 +88,8 @@ mod util;
 mod voice;
 #[cfg(windows)]
 mod offline;
+#[cfg(windows)]
+mod replay;
 
 #[cfg(not(windows))]
 mod paths {

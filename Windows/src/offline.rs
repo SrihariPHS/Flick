@@ -31,7 +31,7 @@ impl Drop for Stop {
 pub fn listen(session: u64, stop: Arc<Stop>) {
     unsafe {
         let init = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let result = init.ok().and_then(|_| run(session, &stop));
+        let result = init.ok().and_then(|_| run(session, &stop, None));
         if init.is_ok() {
             CoUninitialize()
         }
@@ -42,11 +42,29 @@ pub fn listen(session: u64, stop: Arc<Stop>) {
     }
 }
 
-unsafe fn run(session: u64, stop: &Stop) -> Result<()> {
+/// The same recognizer, event loop and dictation grammar as a call.
+pub fn replay(audio: &[f32]) -> Result<crate::replay::Replay> {
+    let mut replay = crate::replay::Replay::default();
+    let stop = Stop::new()?;
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        let result = run(0, &stop, Some((audio, &mut replay)));
+        CoUninitialize();
+        result?;
+    }
+    Ok(replay)
+}
+
+unsafe fn run(session: u64, stop: &Stop, mut file: Option<(&[f32], &mut crate::replay::Replay)>) -> Result<()> {
     let recognizer: ISpRecognizer =
         CoCreateInstance(&SpInprocRecognizer, None, CLSCTX_INPROC_SERVER)?;
-    let mic: ISpAudio = CoCreateInstance(&SpMMAudioIn, None, CLSCTX_INPROC_SERVER)?;
-    recognizer.SetInput(&mic, true)?;
+    if let Some((audio, replay)) = &file {
+        let stream = replay.stream(audio)?;
+        recognizer.SetInput(&stream, true)?;
+    } else {
+        let mic: ISpAudio = CoCreateInstance(&SpMMAudioIn, None, CLSCTX_INPROC_SERVER)?;
+        recognizer.SetInput(&mic, true)?;
+    }
     let context = recognizer.CreateRecoContext()?;
     context.SetNotifyWin32Event()?;
     let events = context.GetNotifyEventHandle();
@@ -56,15 +74,18 @@ unsafe fn run(session: u64, stop: &Stop) -> Result<()> {
     context.SetInterest(mask, mask)?;
     let grammar = context.CreateGrammar(1)?;
     grammar.LoadDictation(PCWSTR::null(), SPLO_STATIC)?;
-    let capture = crate::speaker::start(session);
-    if capture.is_none() && crate::speaker::profile().exists() {
+    let capture = if file.is_none() { crate::speaker::start(session) } else { None };
+    if file.is_none() && capture.is_none() && crate::speaker::profile().exists() {
         return Err(E_FAIL.into());
     }
     grammar.SetDictationState(SPRS_ACTIVE)?;
     recognizer.SetRecoState(SPRST_ACTIVE)?;
-    emit(session, Event::Listening);
-    loop {
-        match WaitForMultipleObjects(&[HANDLE(stop.0 as _), events], false, INFINITE).0 {
+    if file.is_none() {
+        emit(session, Event::Listening);
+    }
+    let timeout = if file.is_some() { 15_000 } else { INFINITE };
+    'listen: loop {
+        match WaitForMultipleObjects(&[HANDLE(stop.0 as _), events], false, timeout).0 {
             0 => break,
             1 => {}
             _ => return Err(E_FAIL.into()),
@@ -84,7 +105,13 @@ unsafe fn run(session: u64, stop: &Stop) -> Result<()> {
                 None
             };
             if kind == SPEI_END_SR_STREAM {
+                if file.is_some() {
+                    break 'listen;
+                }
                 return Err(E_FAIL.into());
+            }
+            if file.is_some() && kind != SPEI_RECOGNITION {
+                continue;
             }
             if kind == SPEI_FALSE_RECOGNITION {
                 if let Some((_, check)) = &capture {
@@ -105,7 +132,9 @@ unsafe fn run(session: u64, stop: &Stop) -> Result<()> {
             result.GetText(0, u32::MAX, true, &mut raw, None)?;
             let text = raw.to_string().unwrap_or_default();
             CoTaskMemFree(Some(raw.0.cast()));
-            if kind == SPEI_HYPOTHESIS {
+            if let Some((_, replay)) = &mut file {
+                replay.result(text)?;
+            } else if kind == SPEI_HYPOTHESIS {
                 emit(session, Event::Hearing(text))
             } else {
                 let words = crate::voice::final_words(capture.as_ref().map(|(_, check)| check), false, text);
