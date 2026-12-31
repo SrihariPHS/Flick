@@ -1,5 +1,6 @@
 # One of each control for use.ps1. It writes what really reached it to the file it is given.
-param([string]$Log)
+# With -Busy it stops answering for 2.5 seconds after the slider first moves, as an app under load does.
+param([string]$Log, [switch]$Busy)
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $got = [ordered]@{}
 function Note($name, $value) { $got[$name] = $value; $got | ConvertTo-Json | Set-Content -Path $Log -Encoding UTF8 }
@@ -14,7 +15,7 @@ $size.Add_SelectedIndexChanged({ Note 'size' $size.Text }); Place $size 'Size' 2
 $agree = New-Object System.Windows.Forms.CheckBox; $agree.Text = 'I agree'
 $agree.Add_CheckedChanged({ Note 'agree' $agree.Checked }); Place $agree 'I agree' 56 26
 $volume = New-Object System.Windows.Forms.TrackBar; $volume.Maximum = 50
-$volume.Add_ValueChanged({ Note 'volume' $volume.Value }); Place $volume 'Volume' 92 40
+$volume.Add_ValueChanged({ if ($Busy -and -not $script:rested) { $script:rested = $true; [Threading.Thread]::Sleep(2500) }; Note 'volume' $volume.Value }); Place $volume 'Volume' 92 40
 $list = New-Object System.Windows.Forms.ListBox; [void]$list.Items.AddRange(@('alpha.txt', 'beta.txt', 'gamma.txt'))
 $list.Add_DoubleClick({ Note 'opened' $list.Text }); Place $list 'Files' 146 70
 $menu = New-Object System.Windows.Forms.ContextMenu

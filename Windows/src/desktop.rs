@@ -394,7 +394,11 @@ fn plain_key(u: u16, caps: bool) -> Option<(VIRTUAL_KEY, bool)> {
 /// A text box therefore gets each character as a message of its own. Anything else gets paced key events.
 /// Stops if the person moves to another app: the rest must not land there.
 pub fn type_text(text: &str) -> Result<(), String> {
+    let app = pid_of(unsafe { GetForegroundWindow() });
     let (page, class) = text_box();
+    if pid_of(unsafe { GetForegroundWindow() }) != app || page.is_some_and(|p| pid_of(p) != app && pid_of(unsafe { GetAncestor(p, GA_ROOT) }) != app) {
+        return Err("the person switched to another app, so nothing was typed".into());
+    }
     if let Some(to) = page {
         let rich = class.starts_with("richedit");
         let_go(to);
@@ -429,7 +433,6 @@ pub fn type_text(text: &str) -> Result<(), String> {
         }
         return Ok(());
     }
-    let app = pid_of(unsafe { GetForegroundWindow() });
     let caps = let_go(focused().map_or(HWND::default(), |f| f.0));
     let mut done = 0;
     for (i, line) in text.split('\n').enumerate() {
@@ -1073,7 +1076,12 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
         turn::take(j.desk, seen, front, || j.over(), || { let _ = j.done.send(Input::Waiting); })?;
     }
     match j.native.as_str() {
-        "mark" => mark(views, app, &j.args, background),
+        "mark" => {
+            let front = if background { Borrowed(None, j) } else { borrow(j, app)? };
+            let r = mark(views, app, &j.args, background);
+            front.back(false);
+            r
+        }
         "guide" => guide(uia, views, app, j),
         "apps" => Ok(ok(apps_text())),
         "state" => {
@@ -1084,10 +1092,15 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
             views.insert(w.hwnd.0 as isize, v);
             Ok(ok(text))
         }
-        "screenshot" => screenshot(app),
+        "screenshot" => {
+            let front = if app.trim().is_empty() { Borrowed(None, j) } else { borrow(j, app)? };
+            let r = screenshot(app);
+            front.back(true);
+            r
+        }
         "open" => {
-            if j.fronted.load(Ordering::Acquire) { crate::hands::rest(|| j.over()); }
-            let w = open(app, j.args["path"].as_str().unwrap_or(""))?;
+            let front = borrow(j, app)?;
+            let w = match open(app, j.args["path"].as_str().unwrap_or("")) { Ok(w) => w, Err(e) => { front.back(false); return Err(e); } };
             j.fronted.store(true, Ordering::Release);
             let page = find_.is_empty() && browser(&w.exe);
             // Ready is when the keyboard has a place in it.
@@ -1098,6 +1111,9 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
                 settled(uia, &w, find_, Duration::from_millis(250), |v| v.nodes.iter().any(|n| n.focused), || j.over())
             }.map_err(|e| format!("Opened {}, but couldn't read it: {e}", w.app))?;
             note_work(w.pid);
+            let picked = front.picked();
+            front.back(picked);
+            if !picked { CHOSEN.store(w.hwnd.0 as isize, Ordering::Relaxed); }
             let text = v.text.clone();
             views.insert(w.hwnd.0 as isize, v);
             Ok(ok(text))
@@ -1298,6 +1314,46 @@ fn hand_over(h: HWND) -> bool {
 /// The person's window, where their pointer was, and what they typed since.
 type Owed = std::cell::Cell<Option<(HWND, POINT, crate::hands::Keep)>>;
 
+/// Waits for a moment in which the person's hands rest, and holds what they type from then on. None if there was none.
+fn rested(j: &Job) -> Option<crate::hands::Keep> {
+    loop {
+        if !crate::hands::rest(|| j.over()) { return None; }
+        let typed = crate::hands::keep();
+        // They may have begun again just before that.
+        if !crate::hands::busy() { return Some(typed); }
+    }
+}
+
+/// The window Flick last had in front itself. Any other one there is the person's choice.
+static CHOSEN: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// The front, taken from a person who is at work in another window, for a tool that has to have it.
+struct Borrowed<'a>(Option<(HWND, crate::hands::Keep)>, &'a Job);
+fn borrow<'a>(j: &'a Job, app: &str) -> Result<Borrowed<'a>, String> {
+    let front = unsafe { GetForegroundWindow() };
+    let theirs = j.fronted.load(Ordering::Acquire) && !front.is_invalid() && (j.yielded.load(Ordering::Acquire) || crate::hands::busy() || crate::hands::since())
+        && !find(app).is_some_and(|w| same_app(front, &w));
+    if !theirs { return Ok(Borrowed(None, j)); }
+    // Hands that never rest are not waited for any longer: what they type meanwhile is held just the same.
+    let typed = match rested(j) { Some(t) => t, None if j.over() => return Err("Stopped by the user. Do nothing more.".into()), None => crate::hands::keep() };
+    Ok(Borrowed(Some((unsafe { GetForegroundWindow() }, typed)), j))
+}
+impl Borrowed<'_> {
+    /// They went to that window themselves, so it is where they are at work.
+    fn picked(&self) -> bool {
+        self.0.as_ref().is_some_and(|(h, _)| pid_of(*h) != pid_of(HWND(CHOSEN.load(Ordering::Relaxed) as _)))
+    }
+    /// Gives it back: always, or only if they went on typing.
+    fn back(self, always: bool) {
+        let Some((theirs, typed)) = self.0 else { return };
+        if (always || typed.any()) && unsafe { IsWindow(Some(theirs)) }.as_bool() {
+            self.1.yielded.store(true, Ordering::Release);
+            if !hand_over(theirs) { util::log("the front could not be given back"); }
+        }
+        drop(typed);
+    }
+}
+
 fn repay(owed: &Owed, give_back: &impl Fn(HWND)) {
     if let Some((h, p, typed)) = owed.take() {
         give_back(h);
@@ -1431,6 +1487,17 @@ unsafe fn tell(h: HWND, message: u32, w: usize, l: isize) -> Option<isize> {
     (SendMessageTimeoutW(h, message, WPARAM(w), LPARAM(l), SMTO_ABORTIFHUNG, 800, Some(&mut out)).0 != 0).then_some(out as isize)
 }
 
+/// Asks a control for a number. An app that is busy with the step before gets some seconds to answer.
+unsafe fn asked(h: HWND, message: u32) -> Option<isize> {
+    let end = Instant::now() + Duration::from_secs(6);
+    loop {
+        match tell(h, message, 0, 0) {
+            None if Instant::now() < end && IsWindow(Some(h)).as_bool() => std::thread::sleep(Duration::from_millis(20)),
+            answer => return answer,
+        }
+    }
+}
+
 /// Buttons and boxes of a Windows Forms app press themselves when they are told to, and stay where they are. Asked through
 /// UI Automation, they bring their app to the front first, and what the person types at that moment is lost.
 unsafe fn told(n: &Node) -> bool {
@@ -1499,14 +1566,20 @@ unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value) -> Option<Re
     if let Some(h) = classic(n, "trackbar") {
         const POSITION: u32 = WM_USER;
         let Ok(want) = as_text(value).trim().trim_end_matches('%').trim().parse::<f64>() else { return Some(Err(format!("{} \"{}\" takes a number", n.role, n.name))) };
-        let (lo, hi) = (tell(h, POSITION + 1, 0, 0)? as f64, tell(h, POSITION + 2, 0, 0)? as f64);
+        let busy = || Some(Err(format!("{} \"{}\" does not answer, because its app is busy. Read the window again before going on", n.role, n.name)));
+        let (Some(lo), Some(hi)) = (asked(h, POSITION + 1), asked(h, POSITION + 2)) else { return busy() };
+        let (lo, hi) = (lo as f64, hi as f64);
         if want < lo || want > hi { return Some(Err(format!("\"{}\" goes from {lo} to {hi}", n.name))); }
         let at = want.round() as i32 as usize;
-        tell(h, POSITION + 5, 1, at as isize)?;
+        tell(h, POSITION + 5, 1, at as isize);
         // Its window hears of it as if the knob had been let go there.
         let across = if GetWindowLongW(h, GWL_STYLE) & 2 != 0 { WM_VSCROLL } else { WM_HSCROLL };
         if let Ok(parent) = GetParent(h) { tell(parent, across, 4 | (at & 0xffff) << 16, h.0 as isize); tell(parent, across, 8, h.0 as isize); }
-        return Some(said(&tell(h, POSITION, 0, 0)?.to_string()));
+        // What it was told waits for it while it is busy.
+        return match asked(h, POSITION) {
+            Some(now) => Some(said(&now.to_string())),
+            None => busy(),
+        };
     }
     if matches!(n.role, "Slider" | "Spinner") {
         // A number box without limits on a web page says it goes from 0 to 0. It is a box to write in, not a slider.
@@ -1527,7 +1600,7 @@ unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value) -> Option<Re
 unsafe fn choose(uia: &Uia, w: &Window, n: &Node, title: &str) -> Option<Result<String, String>> {
     let want = title.trim().to_lowercase();
     if let Some(h) = classic(n, "combobox") {
-        let count = tell(h, CB_GETCOUNT, 0, 0).unwrap_or(0).clamp(0, 5000) as usize;
+        let count = asked(h, CB_GETCOUNT).unwrap_or(0).clamp(0, 5000) as usize;
         let options: Vec<String> = (0..count).map(|i| {
             let mut b = vec![0u16; tell(h, CB_GETLBTEXTLEN, i, 0).unwrap_or(0).max(0) as usize + 2];
             tell(h, CB_GETLBTEXT, i, b.as_mut_ptr() as isize);
@@ -1688,7 +1761,8 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         return Err("Use named controls or control IDs in the background. No foreground input was sent.".into());
     }
     // The person took over after this task had an app in front: named steps go on behind their windows, at once.
-    let here = || { let fg = unsafe { GetForegroundWindow() }; same_app(fg, &w) || pid_of(fg) == std::process::id() };
+    // Flick's own pill has the front only while they type in it, so that is their window too.
+    let here = || same_app(unsafe { GetForegroundWindow() }, &w);
     let taken = || {
         if !j.fronted.load(Ordering::Acquire) { return false; }
         if here() { return crate::hands::busy(); }
@@ -1705,17 +1779,12 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         if taken() && !here() {
             // Taken before, and they went somewhere else since: that is their window now.
             drop(owed.take());
-            let typed = loop {
-                if !crate::hands::rest(|| j.over()) { return false; }
-                let typed = crate::hands::keep();
-                // They may have begun again just before that.
-                if !crate::hands::busy() { break typed; }
-            };
+            let Some(typed) = rested(j) else { return false };
             let mut p = POINT::default();
             unsafe { let _ = GetCursorPos(&mut p); owed.set(Some((GetForegroundWindow(), p, typed))); }
         }
         let there = bring(w.hwnd);
-        if there { j.fronted.store(true, Ordering::Release); }
+        if there { j.fronted.store(true, Ordering::Release); CHOSEN.store(w.hwnd.0 as isize, Ordering::Relaxed); }
         there
     };
     let mut stayed = !background && fits_behind(&steps[0]) && taken();
@@ -1746,6 +1815,9 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         }
         let at = Finder { uia, window: &w, ids, start: &before_view, ran: i, agreed: args["_agreed"].as_bool() == Some(true) };
         let mut run = |background: bool| -> Result<String, String> { unsafe {
+            // They can have gone to another window while a control was looked for, or its app was busy.
+            let still = || if background || here() { Ok(()) } else { Err(format!("nothing more was done, as this needs {IN_FRONT}")) };
+            let find = |t: &Value, setting: bool| { let n = at.find(t, setting)?; still()?; Ok::<Node, String>(n) };
             if let Some(t) = step.get("click") {
                 if let Value::Array(p) = t {
                     let (x, y) = (p.first().and_then(|v| v.as_f64()).unwrap_or(0.0) as i32, p.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0) as i32);
@@ -1755,7 +1827,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     click_at(x, y);
                     return Ok(format!("clicked at {x},{y}"));
                 }
-                let n = &at.find(t, false)?;
+                let n = &find(t, false)?;
                 labels.push((n.role.to_string(), n.name.clone()));
                 return press_node(n, background);
             }
@@ -1766,17 +1838,18 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     if let (false, Some(found)) = (right, uia.point(x, y)) { labels.push(found); }
                     (x, y, format!("at {x},{y}"))
                 } else {
-                    let n = &at.find(t, false)?;
+                    let n = &find(t, false)?;
                     if let Some(p) = pattern::<IUIAutomationScrollItemPattern>(&n.el, UIA_ScrollItemPatternId) { let _ = p.ScrollIntoView(); }
                     if !right { labels.push((n.role.to_string(), n.name.clone())); }
                     let (x, y) = spot(n)?;
+                    still()?;
                     (x, y, format!("{} \"{}\"", n.role, n.name))
                 };
                 click_more(x, y, right);
                 return Ok(format!("{how} {what}"));
             }
             if let Some(t) = step.get("set") {
-                let n = &at.find(t, true)?;
+                let n = &find(t, true)?;
                 if n.role == "ListItem" && stem(&w.exe).eq_ignore_ascii_case("explorer") {
                     // Its box would take the name but put the hidden ending after it.
                     let new = crate::files::rename(w.hwnd, &w.title, &n.name, &as_text(&step["value"]))?;
@@ -1795,7 +1868,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     .or_else(|| (n.role == "Edit" && in_combo(&n.el)).then(|| n.el.clone()));
                 if let Some(e) = inner.filter(|e| !background || in_combo(e)) {
                     let holds = || pattern::<IUIAutomationValuePattern>(&e, UIA_ValuePatternId).and_then(|p| p.CurrentValue().ok()).map(|b| b.to_string());
-                    if !background { e.SetFocus().map_err(|x| format!("couldn't reach {} \"{}\": {x}", n.role, n.name))?; std::thread::sleep(Duration::from_millis(40)); }
+                    if !background { still()?; e.SetFocus().map_err(|x| format!("couldn't reach {} \"{}\": {x}", n.role, n.name))?; std::thread::sleep(Duration::from_millis(40)); }
                     // All of it at once. Key by key, the list of suggestions took the first letters and then the press on Save.
                     if in_combo(&e) && enter_text(&e, value) {
                         let end = Instant::now() + Duration::from_millis(400);
@@ -1804,6 +1877,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     if background {
                         return Err(format!("{} \"{}\" has to be typed into, which needs the window in front", n.role, n.name));
                     }
+                    still()?;
                     press(&[VK_CONTROL, VIRTUAL_KEY('A' as u16)]);
                     if value.is_empty() { press(&[VK_DELETE]); } else { type_text(value)?; }
                     let end = Instant::now() + Duration::from_millis(800);
@@ -1832,6 +1906,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 if background {
                     return Err(format!("{} \"{}\" can't be set without the window in front", n.role, n.name));
                 }
+                still()?;
                 let _ = n.el.SetFocus();
                 press(&[VK_CONTROL, VIRTUAL_KEY('A' as u16)]);
                 type_text(value)?;
@@ -1860,7 +1935,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
             }
             for (name, pid, verb) in [("select", UIA_SelectionItemPatternId, "selected"), ("toggle", UIA_TogglePatternId, "toggled"), ("expand", UIA_ExpandCollapsePatternId, "opened")] {
                 if let Some(t) = step.get(name) {
-                    let n = &at.find(t, false)?;
+                    let n = &find(t, false)?;
                     let ok = match name {
                         "select" => pattern::<IUIAutomationSelectionItemPattern>(&n.el, pid).map(|p| p.Select().is_ok()),
                         "toggle" => pattern::<IUIAutomationTogglePattern>(&n.el, pid).map(|p| p.Toggle().is_ok()),
@@ -1874,7 +1949,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 }
             }
             if let Some(t) = step.get("scroll") {
-                let n = &at.find(t, false)?;
+                let n = &find(t, false)?;
                 if let Some(dy) = step.get("dy").and_then(|v| v.as_f64()) {
                     if background {
                         return Err("scrolling by distance needs the window in front".into());
@@ -1923,11 +1998,16 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         } };
         let theirs = unsafe { GetForegroundWindow() };
         let mut r = run(behind);
+        // They left the app in the middle of this step: it goes on behind their window, as one that starts now would.
+        if !behind && !background && fits_behind(step) && r.as_ref().is_err_and(|e| e.ends_with(IN_FRONT)) && taken() {
+            behind = true;
+            r = run(true);
+        }
         if behind && theirs != unsafe { GetForegroundWindow() } {
             crate::util::log(&format!("the front changed during a step behind: {}", step.as_object().and_then(|o| o.keys().find(|k| *k != "value")).map_or("", |k| k)));
         }
         // Nothing was done yet when a step says it needs the front.
-        if behind && !background && r.as_ref().is_err_and(|e| e.ends_with(IN_FRONT)) && forward() {
+        if !background && r.as_ref().is_err_and(|e| e.ends_with(IN_FRONT)) && forward() {
             behind = false;
             r = run(false);
         }
