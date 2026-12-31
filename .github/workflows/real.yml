@@ -1,0 +1,18 @@
+name: Real requests
+on: { workflow_dispatch: { inputs: { run: { description: The run whose build is tried, required: true } } }, push: { branches: [real] } }
+permissions: { contents: read, actions: read }
+jobs:
+  real:
+    name: real (${{ matrix.provider }})
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy: { fail-fast: false, matrix: { provider: [opencode, ollama] } }
+    defaults: { run: { shell: pwsh, working-directory: Windows } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: Flick-Windows-x64, path: Windows, run-id: "${{ inputs.run || '53055532635' }}", github-token: "${{ github.token }}" }
+      - run: ./ci/real.ps1 -Provider ${{ matrix.provider }} -Exe Flick-Windows-x64.exe -Out shots
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "real-${{ matrix.provider }}", path: Windows/shots }
