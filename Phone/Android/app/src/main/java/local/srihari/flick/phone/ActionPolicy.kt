@@ -105,17 +105,22 @@ object ActionPolicy {
 
     // A small model may copy an example ID or confuse adjacent rows. For navigation,
     // refuse a different button when the person already named a unique visible label.
-    fun matchesNavigation(words: String, screen: Screen, target: Target): Boolean {
+    fun namedTarget(words: String, screen: Screen): Target? {
         if (!Regex("""(?i)^(show|view|go to|take me|navigate|switch|bring up|find|display)\b""")
-                .containsMatchIn(Commands.clean(words))) return true
+                .containsMatchIn(Commands.clean(words))) return null
         val candidates = screen.targets.filter { t ->
             t.clickable && !t.selected && t.labels.any { label ->
                 label.length in 3..60 && !label.equals("app", true) &&
                     Regex("""(?i)(?<!\w)${Regex.escape(label)}s?(?!\w)""").containsMatchIn(words)
             }
         }
-        if (target.labels.any { it.equals("Start", true) || it.equals("Pause", true) }) return false
-        return candidates.singleOrNull()?.let { it == target } ?: true
+        return candidates.singleOrNull()
+    }
+
+    fun matchesNavigation(words: String, screen: Screen, target: Target): Boolean {
+        if (target.labels.any { it.equals("Start", true) || it.equals("Pause", true) } &&
+            target.labels.none { words.contains(it, true) }) return false
+        return namedTarget(words, screen)?.let { it == target } ?: true
     }
 
     fun rememberKind(target: Target): String? {

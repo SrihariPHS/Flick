@@ -25,9 +25,11 @@ data class Screen(
     // A key is valid only against this observation. Never look it up in a later tree.
     private val offered get() = targets.filter { it.clickable || it.focusedEmpty || it.forward || it.backward }.take(64)
 
-    fun resolve(action: ModelAction): Pair<Step, Target>? {
-        val t = offered.getOrNull(action.key.removePrefix("e").toIntOrNull()?.minus(1) ?: return null)
-            ?: return null
+    fun resolve(action: ModelAction, goal: String = ""): Pair<Step, Target>? {
+        val index = action.key.removePrefix("e").toIntOrNull() ?: return null
+        if (action.key != "e$index") return null
+        val t = offered.getOrNull(index - 1) ?: return null
+        if (ActionPolicy.namedTarget(goal, this)?.let { it != t } == true) return null
         val step = when {
             action.kind == "tap" && t.clickable -> Step.Tap(t.labels.firstOrNull().orEmpty())
             action.kind == "type" && t.focusedEmpty && action.text.isNotBlank() &&
@@ -39,10 +41,12 @@ data class Screen(
         return step to t
     }
 
-    fun toolText(): String {
+    fun toolText(goal: String = ""): String {
+        val named = ActionPolicy.namedTarget(goal, this)
         val controls = JSONObject()
         val covered = mutableSetOf<String>()
         offered.forEachIndexed { i, t ->
+            if (named != null && t != named) return@forEachIndexed
             val actions = buildList {
                 if (t.clickable) add("tap")
                 if (t.focusedEmpty) add("type")

@@ -79,6 +79,17 @@ class TaskController(private val service: FlickAccessibilityService) {
         service.inspect(pkg)?.screen?.takeIf { it.labels.isNotEmpty() || it.targets.isNotEmpty() }
     } ?: throw Blocked("Can’t read this screen. Check app access in Flick settings.")
 
+    private suspend fun stable(initial: Screen): Screen {
+        var previous = initial
+        repeat(5) {
+            delay(100)
+            val next = service.inspect(initial.packageId)?.screen ?: return@repeat
+            if (previous == next) return next
+            previous = next
+        }
+        return previous
+    }
+
     private suspend fun executeDirect(run: Long, steps: List<Step>): String {
         var result = ""
         for (step in steps) {
@@ -135,10 +146,12 @@ class TaskController(private val service: FlickAccessibilityService) {
         val protectedTaps = mutableSetOf<Pair<String, Target>>()
         repeat(14) {
             currentCoroutineContext().ensureActive()
-            val shown = screen
+            // The first tree may still contain the outgoing activity during a transition.
+            val shown = screen?.let { stable(it) }
             val app = shown?.let { service.title(it.packageId) }.orEmpty()
-            if (shown != null) ActionPolicy.selectedDestination(words, app, shown)?.let {
-                if (service.inspect(shown.packageId)?.screen == shown) return "$app · $it"
+            if (shown != null) {
+                val destination = ActionPolicy.selectedDestination(words, app, shown)
+                if (destination != null && service.inspect(shown.packageId)?.screen == shown) return "$app · $destination"
             }
             show(if (app.isEmpty()) "Thinking…" else "Looking at $app…")
             val decision = withContext(Dispatchers.IO) {
@@ -147,6 +160,12 @@ class TaskController(private val service: FlickAccessibilityService) {
                 }
             }
             if (BuildConfig.DEBUG) Log.i("FlickTiming", "modelTool=${decision.tool}")
+            if (shown != null && service.inspect(shown.packageId)?.screen != shown) {
+                // Drop all proposed actions on a stale observation, including Back.
+                screen = read(shown.packageId)
+                last = "View changed. Choose from the latest controls only."
+                return@repeat
+            }
             if (decision == previous && ++repeats >= 2) throw Blocked("The model repeated itself. Stopped.")
             if (decision != previous) repeats = 0
             previous = decision
@@ -176,11 +195,11 @@ class TaskController(private val service: FlickAccessibilityService) {
                     // once the view changes, even if an ID happens to exist again.
                     val steps = decision.actions.map { action ->
                         if (action.kind == "back") Step.Back to null
-                        else shown.resolve(action) ?: throw Blocked("That control or action isn’t available.")
+                        else shown.resolve(action, words) ?: throw Blocked("That control or action isn’t available.")
                     }
                     for ((step, target) in steps) {
                         if (target != null && step is Step.Tap && !ActionPolicy.matchesNavigation(words, shown, target)) {
-                            last = "That is a different action. Use the key of the requested item."
+                            last = "Different button. Choose the requested label from the new screen."
                             return@repeat
                         }
                         if (target != null && ActionPolicy.needsApproval(step, target) &&

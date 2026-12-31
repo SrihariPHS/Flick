@@ -30,6 +30,21 @@ class ObservationTest {
         assertNull(ActionPolicy.selectedDestination("Show Timer", "Clock", screen))
     }
 
+    @Test fun navigationOnlyAcceptsKeysActuallySent() {
+        val first = button("Alarm")
+        val second = button("Timer", "2")
+        val view = page(first).copy(targets = listOf(first, second))
+        val goal = "Show Timer in Clock"
+        val controls = JSONObject(view.toolText(goal)).getJSONObject("controls")
+        assertEquals(1, controls.length())
+        assertEquals("e2", controls.getJSONObject("Timer").getString("key"))
+        for (key in listOf("e1", "2", "e02", "e+2", "e0")) {
+            assertNull(view.resolve(ModelAction(key, "tap"), goal))
+        }
+        assertEquals(second, view.resolve(ModelAction("e2", "tap"), goal)!!.second)
+        assertEquals(first, view.resolve(ModelAction("e1", "tap"), "show the first tab")!!.second)
+    }
+
     @Test fun restrictDirectionAndField() {
         val field = button("Draft").copy(focusedEmpty = true, forward = true)
         val view = page(field)
