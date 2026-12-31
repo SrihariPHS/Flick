@@ -66,6 +66,8 @@ const T_NEAR: usize = 15;
 const T_CARD: usize = 16;
 const T_DEMO: usize = 17;
 const T_REST: usize = 18;
+/// The next thing planned for a set time. It runs only while something is planned.
+const T_LATER: usize = 19;
 
 pub enum AppEvent {
     Agent(u64,Event),
@@ -211,6 +213,8 @@ pub struct App {
     /// Something changed since the last drawing, and the Settings page is still sliding.
     stale: bool,
     turning: bool,
+    /// Reminders on the note that is open.
+    reminded: Vec<String>,
     tray: NOTIFYICONDATAW,
 }
 
@@ -337,6 +341,7 @@ pub fn run(startup: bool, ask: Ask) -> i32 {
             dressed: (false, false, false, 0),
             stale: false,
             turning: false,
+            reminded: vec![],
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
         crate::given::tidy();
@@ -430,7 +435,14 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 a.theme = Theme::current();
                 a.refresh();
                 a.show_marks();
+                // The PC may have slept through something.
+                if msg == WM_POWERBROADCAST { a.keep_time(); }
             });
+            LRESULT(0)
+        }
+        // The clock was put right, or summer time began.
+        WM_TIMECHANGE => {
+            with(|a| a.keep_time());
             LRESULT(0)
         }
         WM_DISPLAYCHANGE => {
@@ -488,6 +500,7 @@ fn key_down(vk: VIRTUAL_KEY) -> bool {
 impl App {
     fn start(&mut self, startup: bool, ask: Ask) {
         self.button = Some(Button::new(self.host));
+        self.keep_time();
         unsafe {
             self.hotkeys.0 = RegisterHotKey(Some(self.host), HK_TYPE, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_RIGHT.0 as u32).is_ok()
 ;
@@ -593,6 +606,7 @@ impl App {
             Event::SignIn(url) => return self.sign_in_page(url),
             Event::SignInFailed(why) => return self.sign_in_failed(&why),
             Event::NewFlick(task) => { post(AppEvent::Another(task)); return; }
+            Event::Planned => { self.keep_time(); return; }
             Event::Mark(list) => { self.put_marks(list); return; }
             Event::Point(x, y) => { crate::extras::ring(x, y, 4200); return; }
             Event::Ready => {
@@ -790,6 +804,46 @@ impl App {
         self.st.draft.clear();
         self.close_row();
         self.dispatch(text, false);
+    }
+
+    /// Says or does what was planned for now, and sets the clock for the next one.
+    fn keep_time(&mut self) {
+        // A job waits until Flick is free and nobody's hands are on the PC. A reminder doesn't.
+        let free = self.st.ready && !self.st.underway() && !self.st.setup && !self.st.pending && self.st.access.is_none() && !self.st.paused && self.ed.text.is_empty() && self.given.is_empty() && !crate::hands::busy();
+        while let Some((plan, late)) = crate::later::take(free) {
+            log(&format!("planned: {}{}", if plan.task.is_empty() { "a reminder" } else { "a job" }, if late { ", late" } else { "" }));
+            if plan.task.is_empty() {
+                if self.note.is_none() { self.reminded.clear(); }
+                self.reminded.push(if late { format!("{} (from earlier)", plan.say) } else { plan.say });
+                let words = self.reminded.join("\n");
+                self.show_note(&words);
+                unsafe { let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK); }
+                continue;
+            }
+            if late {
+                // Its moment may have passed, so it is only laid ready.
+                self.ed.set(&plan.task);
+                self.st.draft = plan.task;
+                self.st.hint = format!("“{}” was planned for earlier. Send it if you still want it.", plan.say);
+                self.present_pill();
+                self.refresh();
+            } else {
+                self.present_pill();
+                self.dispatch(plan.task, false);
+            }
+            break;
+        }
+        unsafe {
+            match crate::later::wait() {
+                None => { let _ = KillTimer(Some(self.host), T_LATER); }
+                // Something is due but has to wait a moment, or it is so far off that the clock is looked at again on the way.
+                Some(0) => { SetTimer(Some(self.host), T_LATER, 3000, None); }
+                Some(minutes) => {
+                    let second = windows::Win32::System::SystemInformation::GetLocalTime().wSecond as i64;
+                    SetTimer(Some(self.host), T_LATER, ((minutes.min(60) * 60 - second).max(1) * 1000) as u32, None);
+                }
+            }
+        }
     }
 
     /// A few words beside the title that go away by themselves. Nothing else does.
@@ -1775,6 +1829,7 @@ impl App {
                     if self.marks.hovered.take().is_some() { self.show_marks(); }
                 }
                 T_REST => self.rest(),
+                T_LATER => self.keep_time(),
                 T_SHRINK => {
                     let _ = KillTimer(Some(self.host), T_SHRINK);
                     if self.pill_visible { let r = self.pill.rect(); self.pill.cut(&[r]); }
@@ -3244,12 +3299,19 @@ impl App {
                 items.push((908, "Forget my voice".into(), false, !self.st.call && !self.training));
             }
         }
+        let planned = crate::later::names();
+        // A name with a slash would open a menu inside the menu.
+        for (i, name) in planned.iter().enumerate() { items.push((600 + i as u32, format!("Planned/Remove {}", name.replace('/', "∕")), false, true)); }
         items.push((904, "Set up Flick…".into(), false, !self.st.busy && !self.st.call));
         items.push((905, "Memory…".into(), false, true));
         if !self.st.ready { items.push((906, "Reconnect".into(), false, true)); }
         items.push((902, "Uninstall Flick…".into(), false, true));
         items.push((903, "Quit Flick".into(), false, true));
         let id = self.popup(self.host, &items);
+        if let Some(name) = id.checked_sub(600).and_then(|i| planned.get(i as usize)) {
+            crate::later::remove(name);
+            return self.keep_time();
+        }
         self.engine_choice(id);
     }
 

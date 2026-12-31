@@ -132,6 +132,9 @@ pub fn tools() -> Value {
               "still": {"type": "number", "description": "or: seconds without any change that mean it is over (say 20 for output that keeps coming)"}, "minutes": {"type": "number", "description": "give up after this long, 30 if not given"}}})),
         t("quit_app", "Close an app, as its own close button does. It keeps unsaved work: then it stays open and says so.", json!({"type": "object", "required": ["app"], "properties": {"app": {"type": "string"}, "last": last}})),
         t("new_flick", "Start another Flick that works on a task of its own at the same time. Use only when the user asks for one.", json!({"type": "object", "required": ["task"], "properties": {"task": {"type": "string", "description": "Everything it needs to know, in one message"}}})),
+        t("later", "Plan a reminder or a job for a set time, or see and change what is planned. Use only when the user asks for one. For a reminder leave task empty. For a job, task is their whole request as they would say it at that moment, without the time.",
+          json!({"type": "object", "required": ["do"], "properties": {"do": {"type": "string", "enum": ["add", "list", "remove"]}, "say": {"type": "string", "description": "a short name, or words of the one to remove"}, "task": {"type": "string"},
+              "at": {"type": "string", "description": "the first time, like 2026-12-31 17:00, in the PC's own time"}, "repeat": {"type": "string", "enum": ["no", "hourly", "daily", "weekdays", "weekly", "monthly"]}}})),
         t("point", "When asked where something is, take a screenshot, then point at its center in IMAGE pixels. This shows a temporary ring and never clicks. Explain the location too.",
           json!({"type":"object","required":["x","y"],"properties":{"x":{"type":"integer"},"y":{"type":"integer"}}})),
         t("screenshot", "Capture an app window, or the whole screen when app is empty. Image pixels map to screen pixels as reported. Prefer state, and use this for images, canvases and games.",
@@ -216,7 +219,8 @@ pub fn request_prompt(text: &str, focus: &str, background: bool, voice: bool, hi
     if !focus.is_empty() {
         p.push_str(&format!("Foreground app (context only): {focus}\n"));
     }
-    p.push_str("Connected tools: flick_pc_apps, flick_pc_state, flick_pc_act, flick_pc_screenshot, flick_pc_mark, flick_pc_point, flick_pc_open, flick_pc_files, flick_pc_watch, flick_pc_quit_app, flick_pc_new_flick. Call them directly. Never suggest controls are unavailable without a tool failure. A successful act already returns fresh state.\n");
+    p.push_str("Connected tools: flick_pc_apps, flick_pc_state, flick_pc_act, flick_pc_screenshot, flick_pc_mark, flick_pc_point, flick_pc_open, flick_pc_files, flick_pc_watch, flick_pc_quit_app, flick_pc_new_flick, flick_pc_later. Call them directly. Never suggest controls are unavailable without a tool failure. A successful act already returns fresh state.\n");
+    p.push_str(&crate::later::told(text));
     p.push_str(&attached(context));
     p.push_str("CURRENT USER REQUEST (takes priority): ");
     p.push_str(text);

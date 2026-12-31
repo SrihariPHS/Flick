@@ -30,6 +30,8 @@ pub enum Event {
     Mark(Vec<Mark>),
     /// Another Flick for a task of its own.
     NewFlick(String),
+    /// The list of what is planned has changed, so the clock has to be set anew.
+    Planned,
     Ready,
     NeedsLogin,
     /// The provider's own sign-in page, for the browser.
@@ -688,15 +690,15 @@ impl<W: Write> Session<W> {
             self.reply_error(&rpc, "Tool unavailable in this context");
             return;
         };
-        if !["apps", "state", "act", "screenshot", "open", "point", "mark", "files", "watch", "quit_app", "new_flick"].contains(&native.as_str()) {
+        if !["apps", "state", "act", "screenshot", "open", "point", "mark", "files", "watch", "quit_app", "new_flick", "later"].contains(&native.as_str()) {
             self.reply_error(&rpc, "Tool unavailable in this context");
             return;
         }
-        if job.recovery.inspecting && (matches!(native.as_str(),"act"|"open"|"quit_app"|"new_flick") || native == "files" && !crate::filing::LOOKS.contains(&args["do"].as_str().unwrap_or(""))) {
+        if job.recovery.inspecting && (matches!(native.as_str(),"act"|"open"|"quit_app"|"new_flick"|"later") || native == "files" && !crate::filing::LOOKS.contains(&args["do"].as_str().unwrap_or(""))) {
             self.tool_text(&rpc,false,"Final check is read-only. Do not repeat an action.");
             return;
         }
-        if job.request.look_only && (matches!(native.as_str(), "act" | "open" | "quit_app" | "new_flick")
+        if job.request.look_only && (matches!(native.as_str(), "act" | "open" | "quit_app" | "new_flick" | "later")
             || native == "files" && !crate::filing::LOOKS.contains(&args["do"].as_str().unwrap_or(""))) {
             self.tool_text(&rpc, false, "The user asked you only to look. Nothing was done: explain the steps instead.");
             return;
@@ -731,6 +733,16 @@ impl<W: Write> Session<W> {
             if let Some(j) = &mut self.job { j.used_tools = true; }
             (self.emit)(Event::NewFlick(crate::text::clip(&task, 4000)));
             self.tool_text(&rpc, true, "Asked for another Flick to do it by itself (five at most run at once). You will not hear back from it.");
+            return;
+        }
+        if native == "later" {
+            let said = if job.request.private { Err("This is a private session, which keeps nothing. They can end it in Settings.".into()) }
+                else if !crate::later::asked(&job.request.text) { Err("The user did not ask for this at a set time. Do it now, or ask them.".into()) }
+                else { crate::later::run(&args) };
+            if let Some(j) = &mut self.job { j.used_tools = true; }
+            if said.is_ok() { (self.emit)(Event::Planned); }
+            let ok = said.is_ok();
+            self.tool_text(&rpc, ok, &said.unwrap_or_else(|e| e));
             return;
         }
         if native == "mark" {

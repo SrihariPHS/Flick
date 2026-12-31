@@ -12,6 +12,7 @@
 //! * "yeah ben": treats the words as meant for someone else.
 //! * "takeover fixture": works through ci/controls.ps1 for some seconds while a person uses another app.
 //! * "handed fixture": says back what was handed over with the request, and how large each picture is.
+//! * "planning fixture": plans a reminder and a job for the next minute, then reads the list.
 //! * "notes fixture": reads the app in front, numbers what it finds, then says more in note 1 when asked to.
 //! * anything else: a plain text answer with no tools.
 //!
@@ -236,6 +237,19 @@ impl<W: Write> Fake<W> {
         if request.contains("only look") {
             let Some((ok, said)) = self.tool(thread, turn, "act", json!({"app":"Notepad","steps":[{"type":"must not run"}]})) else { return interrupted(self) };
             return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": said, "quote":"", "goal":"look only"}));
+        }
+        if request.contains("planning fixture") {
+            // The time stands in the request, as the model gets it.
+            let day = text.split_once("It is ").and_then(|(_, r)| r.split_once(" on this PC")).map_or("", |(d, _)| d).split_once(' ').map_or("", |(_, d)| d).to_string();
+            let Some((date, clock)) = day.split_once(' ') else { return self.say(thread, turn, json!({"result": "blocked", "reply": "No time was given.", "quote": "", "goal": ""})) };
+            let mut t = clock.split(':').filter_map(|n| n.parse::<u32>().ok());
+            let next = t.next().unwrap_or(0) * 60 + t.next().unwrap_or(0) + 1;
+            let at = format!("{date} {:02}:{:02}", next / 60 % 24, next % 60);
+            for plan in [json!({"do": "add", "say": "Drink some water", "at": at}), json!({"do": "add", "say": "Count", "task": "what can you do", "at": at}), json!({"do": "add", "say": "Reports", "task": "open my reports", "at": "2099-01-01 09:00", "repeat": "weekdays"})] {
+                if self.tool(thread, turn, "later", plan).is_none() { return interrupted(self) }
+            }
+            let Some((_, list)) = self.tool(thread, turn, "later", json!({"do": "list"})) else { return interrupted(self) };
+            return self.say(thread, turn, json!({"result": "done", "reply": list, "quote": "", "goal": "plan"}));
         }
         if request.contains("handed fixture") {
             let given = text.split_once("<attached>\n").and_then(|(_, r)| r.split_once("\n</attached>")).map_or("nothing", |(g, _)| g);

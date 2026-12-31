@@ -271,6 +271,34 @@ foreach ($look in 'dark', 'light') {
 $script:drop = $false
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark' })
 
+# ------------------------------------------------------------------ reminders and jobs for a set time
+Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 500
+$later = Join-Path (Split-Path $settingsFile) 'later.json'
+Remove-Item $later -ErrorAction SilentlyContinue
+$flick = Start-Flick ($base + @{ FLICK_THEME = 'light' })
+Composer; Mark; [In]::Type('planning fixture, in 1 minute'); [In]::Chord([uint16[]]@(0x0D))
+Check (LogHas 'task finished' 20) 'a reminder and a job are planned'
+Start-Sleep -Milliseconds 400; $said = (Pill).words
+Check ($said -match 'Drink some water: (today|tomorrow) at \d\d:\d\d \(a reminder\)' -and $said -match 'Reports: every weekday at 09:00 \(a job\)') "it tells what is planned ($($said -replace '\s+', ' '))"
+Mark; $clock = [Diagnostics.Stopwatch]::StartNew()
+$rang = LogHas 'planned: a reminder' 75
+Check ($rang -and [In]::Shown('Flick note')) "the reminder comes at its minute, after $([math]::Round($clock.Elapsed.TotalSeconds)) s"
+Shot '60-reminder'
+Check ((LogHas 'planned: a job' 20) -and (LogHas 'task finished' 20)) 'the job starts by itself once Flick is free'
+Check ((Get-Content $later -Raw | ConvertFrom-Json).Count -eq 1) 'what is done is off the list, and what comes again stays'
+# One whose time went by while Flick was off is offered, not done.
+Stop-Process -Id $flick.Id -Force; Start-Sleep -Milliseconds 500
+$minutes = [int64](([datetime]::Now - [datetime]'1970-01-01').TotalMinutes) - 45
+Set-Content $later (ConvertTo-Json -InputObject @(@{ say = 'Open mail'; task = 'open my mail'; at = $minutes; every = 'once'; day = 1 }) -Compress)
+$flick = Start-Flick ($base + @{ FLICK_THEME = 'light' })
+Check (LogHas 'planned: a job, late' 15) 'a job whose time went by is noticed'
+Start-Sleep -Milliseconds 600; $p = Pill
+Check ($p.draft -eq 'open my mail' -and (LogLacks 'task finished')) "and is only laid ready ($($p.draft))"
+Shot '61-late'
+Remove-Item $later -ErrorAction SilentlyContinue
+Stop-Process -Id $flick.Id -Force; Start-Sleep -Milliseconds 500
+$flick = Start-Flick ($base + @{ FLICK_THEME = 'light' })
+
 # ------------------------------------------------------------------ idle
 Start-Sleep -Seconds 6
 $f = Get-Process -Id $flick.Id
