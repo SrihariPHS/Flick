@@ -443,7 +443,7 @@ fn input_content(input: &Value) -> Option<Value> {
     let mut parts = Vec::new();
     for row in rows {
         match row["type"].as_str() {
-            Some("text") => {
+            Some("text") | None if row["text"].is_string() => {
                 let text = row["text"].as_str()?.to_owned();
                 if !text.is_empty() {
                     parts.push(json!({"type":"text", "text":text}));
