@@ -65,6 +65,8 @@ pub fn quote_proves(quote: &str, before: &str, observations: &[String]) -> bool 
     let negated_quote = NEGATION.iter().any(|n| ql.contains(n));
     for obs in observations.iter().rev() {
         for line in new_lines(before, obs) {
+            // What a step says it did, and what went away, are not what is there now.
+            if line.starts_with("did: ") || line.starts_with("- ") { continue; }
             let l = line.to_lowercase();
             if !l.contains(&ql) {
                 continue;
@@ -98,7 +100,7 @@ pub fn proves_itself(native: &str, args: &Value) -> bool {
 /// A failure, "no visible change" or a new dialog is for the model to judge.
 pub fn plainly_worked(native: &str, reply: &str) -> bool {
     static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let bad = R.get_or_init(|| regex::Regex::new(r"(?i)dialog|alert|warning|error|can.?t\b|cannot|could ?n.?t|failed|unable|denied|\bnot\b|new window opened").unwrap());
+    let bad = R.get_or_init(|| regex::Regex::new(r"(?i)dialog|alert|warning|error|can.?t\b|cannot|could ?n.?t|failed|unable|denied|\bnot\b|no longer|new window opened").unwrap());
     if native != "act" { return true; }
     let mut lines = reply.lines();
     let did = lines.next().unwrap_or("");
@@ -116,9 +118,27 @@ fn a_last_step_is_believed_only_when_its_reply_shows_it() {
         assert!(!proves_itself(n, &a), "{n} {a}");
     }
     assert!(plainly_worked("act", "did: pressed Button \"Save\"\n- e4 Text \"Unsaved\"\n+ e5 Text \"Saved\""));
-    for bad in ["did: pressed Button \"Save\"\nNo visible change", "did: step 1 failed: Button \"Save\" is disabled.\n+ e1 x", "did: pressed Button \"Save\"\n# change: a new window opened: \"Save as\"", "did: pressed Button \"Go\"\n+ e5 Text \"Could not connect\""] {
+    for bad in ["did: pressed Button \"Save\"\nNo visible change", "did: step 1 failed: Button \"Save\" is disabled.\n+ e1 x", "did: pressed Button \"Save\"\n# change: a new window opened: \"Save as\"", "did: pressed Button \"Go\"\n+ e5 Text \"Could not connect\"",
+        "did: typed 13 characters\n# change: the window can no longer be read"] {
         assert!(!plainly_worked("act", bad), "{bad}");
     }
+}
+
+/// Whether a box that held `was` and holds `now` took only the start of `all`, as one with room for a few letters does.
+pub fn cut_short(all: &str, was: &str, now: &str) -> bool {
+    let new = now.strip_prefix(was).unwrap_or(now);
+    // Values are read up to a length, so a very long one says nothing.
+    !new.trim().is_empty() && now.chars().count() < 1900 && new.len() < all.len() && all.starts_with(new)
+}
+
+#[test]
+fn a_box_that_took_only_the_start_is_told_from_one_that_took_it_all() {
+    assert!(cut_short("ABCDEFGHIJK", "", "ABCD") && cut_short("ABCDEFGHIJK", "x ", "x ABCD"));
+    for (was, now) in [("", ""), ("", "ABCDEFGHIJK"), ("x", "xABCDEFGHIJK"), ("x", "x"), ("", "12.01.2027"), ("", "•••• (password, never read)")] {
+        assert!(!cut_short("ABCDEFGHIJK", was, now), "{was} {now}");
+    }
+    let long = "a".repeat(2000);
+    assert!(!cut_short(&format!("{long}b"), "", &long));
 }
 
 /// A failed step that did nothing at all, so what is on screen is still known. The Mac's `foreground.UNRESOLVED`.
@@ -134,7 +154,7 @@ fn a_step_that_never_began_is_told_from_one_that_may_have() {
     for t in ["did: step 1 failed: Button \"Export\" is disabled. The steps after it did not run.\nNo visible change", "did: pressed Button \"A\"; step 2 failed: no menu item “Export”. The steps after it did not run.", "No installed app is called “Foo”."] {
         assert!(never_began(t), "{t}");
     }
-    for t in ["did: step 1 failed: pressed \"Wi-Fi\", but it did not change. The steps after it did not run.", "The person switched to another app after 4 characters, so typing stopped there",
+    for t in ["did: step 1 failed: pressed \"Wi-Fi\", but it did not change. The steps after it did not run.", "The person switched to another window after 4 characters, so typing stopped there",
         "did: pressed Button \"Pay is disabled\"; step 2 failed: Edit \"Name\" now says \"Sa\". The steps after it did not run."] {
         assert!(!never_began(t), "{t}");
     }

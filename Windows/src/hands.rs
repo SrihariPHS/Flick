@@ -60,6 +60,15 @@ pub fn busy() -> bool {
     idle().is_some_and(|ms| ms < REST)
 }
 
+/// Now, on Windows' own clock.
+pub fn clock() -> u32 { unsafe { GetTickCount() } }
+
+/// The person has touched the PC later than this.
+pub fn after(tick: u32) -> bool {
+    let mut last = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    unsafe { GetLastInputInfo(&mut last) }.as_bool() && theirs(last.dwTime, SENT.load(Relaxed)) && last.dwTime.wrapping_sub(tick.wrapping_add(1)) < u32::MAX / 2
+}
+
 /// Waits for the hands to rest. False if the task ended or they never did.
 pub fn rest(over: impl Fn() -> bool) -> bool {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(8);
@@ -111,10 +120,12 @@ fn listen() {
 
 /// The mark on the person's own keys when Flick passes them on.
 const PASSED: usize = OURS + 1;
-/// A step in front is over well before this. A keyboard is never held for longer.
-const LONGEST: std::time::Duration = std::time::Duration::from_secs(3);
+/// A step in front can wait some seconds for its control. A keyboard is never held for longer than this.
+const LONGEST: std::time::Duration = std::time::Duration::from_secs(12);
 /// What the person typed since `keep`, and when that was.
 static KEPT: std::sync::Mutex<Option<(std::time::Instant, Vec<INPUT>)>> = std::sync::Mutex::new(None);
+/// The window they clicked since `keep`.
+static CLICKED: AtomicIsize = AtomicIsize::new(0);
 
 /// While Flick has the front for a moment, the person may just start typing again. Those keys wait here, and go to
 /// their own window when this is dropped, in the order they were typed.
@@ -122,16 +133,16 @@ pub struct Keep(u32);
 
 pub fn keep() -> Keep {
     let (tx, ready) = std::sync::mpsc::channel();
+    CLICKED.store(0, Relaxed);
     std::thread::spawn(move || unsafe {
         let mut m = MSG::default();
         let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE);
         let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hold), None, 0);
         if hook.is_ok() { *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), vec![])); }
+        let clicks = SetWindowsHookExW(WH_MOUSE_LL, Some(press), None, 0);
         let _ = tx.send(GetCurrentThreadId());
-        if let Ok(h) = hook {
-            while GetMessageW(&mut m, None, 0, 0).as_bool() {}
-            let _ = UnhookWindowsHookEx(h);
-        }
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {}
+        for h in [hook, clicks].into_iter().flatten() { let _ = UnhookWindowsHookEx(h); }
     });
     Keep(ready.recv().unwrap_or(0))
 }
@@ -139,7 +150,11 @@ pub fn keep() -> Keep {
 impl Keep {
     /// They have typed since.
     pub fn any(&self) -> bool {
-        KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|k| !k.1.is_empty())
+        KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|k| k.1.iter().any(|i| unsafe { i.Anonymous.ki.dwFlags } & KEYEVENTF_KEYUP == KEYBD_EVENT_FLAGS(0)))
+    }
+    /// The window they have clicked since. That is where they want to be.
+    pub fn clicked(&self) -> Option<HWND> {
+        Some(HWND(CLICKED.load(Relaxed) as _)).filter(|h| !h.is_invalid())
     }
 }
 
@@ -183,6 +198,15 @@ unsafe extern "system" fn hold(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 }
             }
         }
+    }
+    CallNextHookEx(None, code, wp, lp)
+}
+
+/// The person's clicks go through as they are. Only the window they were on is kept.
+unsafe extern "system" fn press(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 && matches!(wp.0 as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
+        let m = &*(lp.0 as *const MSLLHOOKSTRUCT);
+        if m.dwExtraInfo != OURS { CLICKED.store(GetAncestor(WindowFromPoint(m.pt), GA_ROOT).0 as isize, Relaxed); }
     }
     CallNextHookEx(None, code, wp, lp)
 }

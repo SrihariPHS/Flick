@@ -374,6 +374,9 @@ impl App {
     }
 
     pub(super) fn show_marks(&mut self) {
+        let here = self.marks.ids().last().copied().unwrap_or(0).max(self.kept.highest());
+        let all = self.kin.iter().map(|k| k.kept.highest()).fold(here, u32::max);
+        crate::marks::HIGHEST.store(all, std::sync::atomic::Ordering::Relaxed);
         if !self.visiting {
             let r = if self.pill_visible { self.pill.rect() } else { RECT::default() };
             self.marks.pill = Area::new(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32);
