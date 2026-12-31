@@ -93,8 +93,25 @@ object ActionPolicy {
             consequence(target.id.substringAfterLast('/'))
     }
 
+    /** Whether something is to be turned on (true) or off (false). Null when that isn't asked, or both are. */
+    fun wants(words: String): Boolean? {
+        val on = Regex("""(?i)\b(?:(?:turn|switch|put)\b[^.,;]*\bon|enable|activate)\b""").containsMatchIn(words)
+        val off = Regex("""(?i)\b(?:(?:turn|switch|put)\b[^.,;]*\boff|disable|deactivate)\b""").containsMatchIn(words)
+        return if (on == off) null else on
+    }
+
+    /** The one switch a request to turn something on or off is about, when the screen leaves no doubt. */
+    fun namedSwitch(words: String, screen: Screen): Target? {
+        if (wants(words) == null || several(words)) return null
+        fun parts(s: String) = Regex("""[\p{L}\p{N}:'’-]+""").findAll(s.lowercase()).map { it.value }.filterNot { it in setOf("am", "pm", "the", "a", "my") }.toList()
+        val said = parts(words).toSet()
+        return screen.targets.filter { t ->
+            t.checked != null && t.clickable && t.labels.firstOrNull().orEmpty().let { it.length > 2 && parts(it).isNotEmpty() && said.containsAll(parts(it)) }
+        }.singleOrNull()
+    }
+
     /** More than one thing was asked for. */
-    fun several(words: String) = Regex("""(?i)\b(?:then|and|after that|also)\b|[,;]\s*\w+\s""").containsMatchIn(Commands.clean(words))
+    fun several(words: String) = Regex("""(?i)\b(?:then|and|after that|also)\b|[,;]\s*\w+\s|[.!?]\s+\w""").containsMatchIn(Commands.clean(words))
 
     /** The request without the app it is for. Clock has a tab called Clock. */
     fun within(words: String, app: String): String =

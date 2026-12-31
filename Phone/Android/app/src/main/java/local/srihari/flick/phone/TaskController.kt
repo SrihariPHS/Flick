@@ -176,12 +176,14 @@ class TaskController(private val service: FlickAccessibilityService) {
         }
         var screen: Screen? = null
         var last = "Choose open for a named app, read for the current app."
+        // A page the person is looking at is where they want to be.
+        var theirs: String? = null
         val named = mentioned.singleOrNull()
         if (named != null) {
             val current = awaitScreen { service.foreground() }
             // One that shows something Flick must not read is opened again, which takes Settings back to its first page.
             val shows = current == named.packageId && service.inspect(named.packageId) != null
-            if (!shows) open(named.title)
+            if (shows) theirs = named.packageId else open(named.title)
             pinned = named.packageId
             screen = read(named.packageId).let { if (shows) it else firstPage(it) }
             last = "${named.title} is open and shown. Use act on its controls."
@@ -194,6 +196,7 @@ class TaskController(private val service: FlickAccessibilityService) {
         var left = 0
         val protectedTaps = mutableSetOf<Pair<String, Target>>()
         var unreadable = 0
+        var whole = false
         repeat(40) {
             currentCoroutineContext().ensureActive()
             // Every other wait in here ends by itself, so a look between steps is enough.
@@ -205,6 +208,20 @@ class TaskController(private val service: FlickAccessibilityService) {
             if (shown != null) {
                 val destination = ActionPolicy.selectedDestination(words, app, shown)
                 if (destination != null && service.inspect(shown.packageId)?.screen == shown) return "$app · $destination"
+                // Nothing to think about: one switch has that name.
+                val switch = ActionPolicy.namedSwitch(goal, shown)
+                if (switch != null && switched.isEmpty()) {
+                    if (switch.checked == ActionPolicy.wants(goal)) return "$app · ${shown.state(switch)?.replace(" is now ", " is already ")}"
+                    val after = act(run, Step.Tap(switch.labels.first()), switch, shown)
+                    after.state(switch)?.takeIf { after.targets.any { t -> t.path == switch.path && t.checked != switch.checked } }?.let { return "$app · $it" }
+                    // Something came up instead, such as a question. That takes a model.
+                    switched += switch.path to switch.labels
+                    acted = true
+                    last = "Tapped ${switch.labels.first()}. See whether anything is left to do."
+                    soFar += "$app: Tapped ${switch.labels.first()}"
+                    screen = after
+                    return@repeat
+                }
             }
             show(if (app.isEmpty()) "Thinking…" else "Looking at $app…")
             val decision = try {
@@ -230,7 +247,7 @@ class TaskController(private val service: FlickAccessibilityService) {
                     val launch = service.launchers().singleOrNull { it.title.equals(decision.app, true) }
                         ?: throw Blocked("No matching app.")
                     if (launch.packageId == shown?.packageId) {
-                        val first = firstPage(shown)
+                        val first = if (theirs == shown.packageId) shown else firstPage(shown)
                         last = if (first == shown) "$app is open already, on the page you see. Use act with one of the keys."
                             else "This is the first page of $app. Use its controls."
                         screen = first
@@ -276,13 +293,21 @@ class TaskController(private val service: FlickAccessibilityService) {
                             return@repeat
                         }
                         val now = target?.let(shown::state)
+                        // A tap on a switch that is as asked would only undo it.
+                        if (step is Step.Tap && now != null && target.checked == ActionPolicy.wants(words) && target.path to target.labels !in switched) {
+                            val already = now.replace(" is now ", " is already ")
+                            if (!ActionPolicy.several(words)) return "$app · $already"
+                            last = "$already. That part is done, so leave it. Do the next part of the request with another control."
+                            return@repeat
+                        }
                         if (step is Step.Tap && now != null && !switched.add(target.path to target.labels)) {
                             if (left++ > 0) {
                                 // With more than one thing asked, this one alone is not the end of it.
                                 if (ActionPolicy.several(words)) throw Blocked("$now. The rest was not finished.")
                                 return "$app · $now"
                             }
-                            last = "$now. You already switched it, so it was left alone. If that is all that was asked, use done with the quote: $now"
+                            last = if (ActionPolicy.several(words)) "$now. That part is done, so leave it. Do the next part of the request with another control."
+                                else "$now. You already switched it, so it was left alone. If that is all that was asked, use done with the quote: $now"
                             return@repeat
                         }
                         if (target != null && ActionPolicy.needsApproval(step, target) &&
@@ -309,6 +334,13 @@ class TaskController(private val service: FlickAccessibilityService) {
                     if (proof == null) {
                         screen = live
                         last = "Those words are not on the screen. Send done again with a short quote that is there, such as a name or a heading."
+                        return@repeat
+                    }
+                    // One quote proves one thing. With more than one asked, it has to look back over them all first.
+                    if (acted && !whole && ActionPolicy.several(words)) {
+                        whole = true
+                        screen = live
+                        last = "More than one thing may have been asked. Compare the request with done_so_far. Do what is left now. If nothing is left, send done again."
                         return@repeat
                     }
                     // Never repeat a model's unverified claim of success.

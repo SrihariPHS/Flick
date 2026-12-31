@@ -36,6 +36,21 @@ class ObservationTest {
         assertFalse(page(field).leavable())
         assertTrue(page(up).copy(targets = listOf(up, field)).leavable())
         assertFalse(page(up).copy(targets = listOf(up, field.copy(empty = false))).leavable())
+        assertFalse("switches can be half set too", page(up).copy(targets = listOf(up, button("Save", "3"))).leavable())
+    }
+
+    @Test fun onAndOffAreToldApart() {
+        for (words in listOf("Turn on the 8:30 alarm", "turn the 8:30 alarm on in Clock", "Enable Bluetooth")) assertEquals(true, ActionPolicy.wants(words))
+        for (words in listOf("Turn off the 8:30 alarm", "switch Wi-Fi off", "Disable Bluetooth")) assertEquals(false, ActionPolicy.wants(words))
+        for (words in listOf("Show me Storage", "Turn on Wi-Fi and turn off Bluetooth", "Tap on Battery")) assertNull(ActionPolicy.wants(words))
+    }
+
+    @Test fun aSwitchIsNamedOnlyWithoutDoubt() {
+        fun switch(name: String, path: String) = button(name, path).copy(checked = true)
+        val shown = page(button("8:30 AM")).copy(targets = listOf(button("8:30 AM"), switch("8:30 AM alarm", "2"), switch("9:00 AM alarm", "3"), switch("M", "4"), switch("Vibrate", "5")))
+        assertEquals("2", ActionPolicy.namedSwitch("Turn on the 8:30 alarm", shown)?.path)
+        for (words in listOf("Turn on the alarm", "Show the 8:30 alarm", "Turn on the 8:30 alarm and Vibrate", "Turn on the 10:00 alarm")) assertNull(words, ActionPolicy.namedSwitch(words, shown))
+        assertNull("two of one name", ActionPolicy.namedSwitch("Turn on Vibrate", page(button("x")).copy(targets = listOf(switch("Vibrate", "1"), switch("Vibrate", "2")))))
     }
 
     @Test fun aListSaysHowToScrollIt() {
@@ -80,7 +95,8 @@ class ObservationTest {
         for (little in listOf("off", "is now off", "of")) assertNull(page(off).evidence(little))
         assertTrue(ActionPolicy.several("Turn on Dark theme, then open Battery"))
         assertTrue(ActionPolicy.several("Turn on Wi-Fi and Bluetooth"))
-        assertFalse(ActionPolicy.several("Hey Flick, turn on the 8:30 alarm in Clock"))
+        assertTrue(ActionPolicy.several("Turn on Dark theme. Open Battery"))
+        for (one in listOf("Hey Flick, turn on the 8:30 alarm in Clock", "Open Battery.")) assertFalse(ActionPolicy.several(one))
     }
 
     @Test fun anAppNamedLikeItsOwnTabIsNotTheTab() {
