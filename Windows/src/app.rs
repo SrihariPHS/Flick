@@ -2652,7 +2652,9 @@ impl App {
         let v = serde_json::json!({"box": [r.left + m, r.top + m, r.right - m, r.bottom - m], "pill": list(&self.pill, self.pill_visible), "settings": list(&self.prefs, self.prefs_shown), "focus": self.prefs.focused().map(|a|format!("{:?}", a)), "phase": self.st.phase(), "stage": if self.prefs_shown && self.st.setup { format!("{:?}", self.stage()) } else { String::new() },
             "title": self.st.pill_title(), "given": self.st.attachment, "over": self.st.over, "words": self.st.words(), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1,
             "row": self.row_hits(), "flicks": self.kin.len() + 1, "place": self.place + 1, "notes": self.marks.hits(), "note": self.marks.open()});
-        let _ = std::fs::write(util::local_dir().join("hits.json"), v.to_string());
+        // Only the checks read this. One that is reading it just now holds it for a moment.
+        let (to, text) = (util::local_dir().join("hits.json"), v.to_string());
+        for _ in 0..5 { if std::fs::write(&to, &text).is_ok() { break; } std::thread::sleep(std::time::Duration::from_millis(1)); }
     }
 
     fn new_chat(&mut self) {
