@@ -183,10 +183,9 @@ impl App {
         }
         self.make_room();
         self.refresh();
-        if let Some(l) = &self.pill.layer {
-            let _ = l.emerge(&self.gfx, &self.theme, from * 12.0 * self.pill.scale(), 0.0);
-            unsafe { SetTimer(Some(self.host), T_SETTLE_PILL, 450, None); }
-        }
+        let done = self.in_motion();
+        if let Some(l) = &self.pill.layer { let _ = l.emerge(&self.gfx, &self.theme, from * 12.0 * self.pill.scale(), 0.0); }
+        if let Some(b) = done { let _ = b.End(); }
         self.show_marks();
     }
 

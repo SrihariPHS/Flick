@@ -111,6 +111,16 @@ impl Gfx {
         a.SetFinalValue(&boxed(to))?;
         Ok(a)
     }
+    /// Everything started before the answer's `End` counts as one motion. Its window gets `message` when all of it is over.
+    pub fn told_when_still(&self, window: HWND, message: u32, number: usize) -> windows::core::Result<CompositionScopedBatch> {
+        let batch = self.compositor.CreateScopedBatch(CompositionBatchTypes::Animation)?;
+        let window = window.0 as isize;
+        batch.Completed(&windows::Foundation::TypedEventHandler::new(move |_, _| {
+            unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(window as _)), message, WPARAM(number), LPARAM(0)); }
+            Ok(())
+        }))?;
+        Ok(batch)
+    }
     /// SwiftUI's `.easeOut` on an opacity.
     pub fn fade(&self, from: Option<f32>, to: f32, delay: f32, ms: f32) -> windows::core::Result<ScalarKeyFrameAnimation> {
         let a = self.compositor.CreateScalarKeyFrameAnimation()?;

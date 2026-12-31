@@ -1058,14 +1058,20 @@ unsafe fn pattern<T: Interface>(el: &IUIAutomationElement, id: UIA_PATTERN_ID) -
     el.GetCurrentPatternAs::<T>(id).ok()
 }
 
-/// Gives the front to a window without a key or a wait, so what the person types next lands there.
-fn hand_over(h: HWND) {
+/// Gives the front to a window without a key, so what the person types next lands there. False if Windows wouldn't.
+fn hand_over(h: HWND) -> bool {
     unsafe {
-        let me = GetCurrentThreadId();
-        let now = GetWindowThreadProcessId(GetForegroundWindow(), None);
-        let joined = now != 0 && now != me && AttachThreadInput(me, now, true).as_bool();
-        let _ = SetForegroundWindow(h);
-        if joined { let _ = AttachThreadInput(me, now, false); }
+        for again in 0..3 {
+            // Windows lets the program that sent the last input choose the front. This input does nothing else.
+            if again > 0 { send(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }]); }
+            let me = GetCurrentThreadId();
+            let now = GetWindowThreadProcessId(GetForegroundWindow(), None);
+            let joined = now != 0 && now != me && AttachThreadInput(me, now, true).as_bool();
+            let _ = SetForegroundWindow(h);
+            if joined { let _ = AttachThreadInput(me, now, false); }
+            if GetForegroundWindow() == h { return true; }
+        }
+        false
     }
 }
 fn repay(owed: &std::cell::Cell<Option<(HWND, POINT)>>, give_back: &impl Fn(HWND)) {
@@ -1361,7 +1367,10 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     };
     // Their window and pointer, taken for a moment by a step that only works in front.
     let owed: std::cell::Cell<Option<(HWND, POINT)>> = Default::default();
-    let give_back = |to: HWND| { j.yielded.store(true, Ordering::Release); hand_over(to); };
+    let give_back = |to: HWND| {
+        j.yielded.store(true, Ordering::Release);
+        if !hand_over(to) { crate::util::log("the front could not be given back"); }
+    };
     // For what only works in front: between two of the person's own moves, not in the middle of one.
     let forward = || {
         if taken() && !here() {
@@ -1562,6 +1571,9 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         } };
         let theirs = unsafe { GetForegroundWindow() };
         let mut r = run(behind);
+        if behind && theirs != unsafe { GetForegroundWindow() } {
+            crate::util::log(&format!("the front changed during a step behind: {}", step.as_object().and_then(|o| o.keys().next()).map_or("", |k| k)));
+        }
         // Nothing was done yet when a step says it needs the front.
         if behind && !background && r.as_ref().is_err_and(|e| e.ends_with(IN_FRONT)) && forward() {
             behind = false;

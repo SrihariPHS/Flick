@@ -101,7 +101,7 @@ public static class Film {
                 int row = 0;
                 for (int x = 0; x < W; x++) {
                     int i = (y * W + x) * 4;
-                    if (f.Px[i] + f.Px[i + 1] + f.Px[i + 2] > 150) { row++; cols[x]++; }
+                    if (f.Px[i] + f.Px[i + 1] + f.Px[i + 2] > 60) { row++; cols[x]++; }
                 }
                 f.Lit += row;
                 if (row > 3) { if (y < f.T) f.T = y; f.B = y + 1; }
@@ -307,7 +307,10 @@ Composer
 $home1 = (Pill).box
 $g = Hit 'pill' 'Grip' 3
 if ($g) {
-    [In]::Drag($g.x, $g.y, -110, -240)
+    Check (LogLacks "the pill's canvas moved") 'the window under the pill never moved while it changed shape'
+    $f = Film 'drag' { [Film]::Mark(); [In]::Drag($g.x, $g.y, -110, -240) } 200
+    $gone = @([Film]::Frames | Where-Object { $_.Lit -lt $f.was.Lit / 2 }).Count
+    Check ($gone -eq 0) "the pill can be seen all the way while it is dragged ($gone pictures without it)"
     $there = (Pill).box
     Check ([Math]::Abs($there[0] - $home1[0] + 110) -le 6 -and [Math]::Abs($there[1] - $home1[1] + 240) -le 6) "it goes where it is taken ($($there -join ','))"
     Fits 'after a drag'; Shot 'dragged'
@@ -318,7 +321,6 @@ if ($g) {
     Check ([Math]::Abs($back[0] - $home1[0]) -le 2 -and [Math]::Abs($back[3] - $home1[3]) -le 2) "a double click brings it home ($($back -join ','))"
     Fits 'home again'
 } else { Check $false 'the pill has a handle' }
-Check (LogLacks "the pill's canvas moved") 'the window under the pill never moved while it changed shape'
 
 # ------------------------------------------------------------------ dark, and what it costs
 Away

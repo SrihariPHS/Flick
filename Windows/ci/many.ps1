@@ -159,6 +159,7 @@ foreach ($hand in 'none', 'slow', 'quick', 'rests', 'mouse') {
     Composer
     [In]::Type('takeover fixture')
     Mark
+    [In]::Follow()
     $clock = [Diagnostics.Stopwatch]::StartNew()
     [In]::Chord([uint16[]]@(0x0D))
     if ($mine) {
@@ -174,6 +175,7 @@ foreach ($hand in 'none', 'slow', 'quick', 'rests', 'mouse') {
     }
     $ended = LogHas 'task finished' 60
     $took = $clock.Elapsed.TotalSeconds
+    $results.Add("INFO the front ($hand): $([In]::Followed())")
     Shot "43-takeover-$hand"
     $got = Get-Content $heard -Raw | ConvertFrom-Json
     $results.Add("INFO takeover, $hand`: $([math]::Round($took, 1)) s, the form heard $($got | ConvertTo-Json -Compress), Flick said '$((Pill).words)'")

@@ -225,6 +225,11 @@ impl Win {
         if let Some(c) = self.canvas { self.cut(&[c]); }
     }
 
+    /// No part of the window is cut away while it is moved: Windows would leave the cut where it was, and the shape out of it.
+    pub fn whole(&self) {
+        unsafe { let _ = windows::Win32::Graphics::Gdi::SetWindowRgn(self.hwnd, None, true); }
+    }
+
     /// A point on the screen, seen from the shape's own corner.
     pub fn from_screen(&self, x: i32, y: i32) -> POINT {
         let r = self.rect();

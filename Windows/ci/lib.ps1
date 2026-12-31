@@ -114,6 +114,18 @@ public static class In {
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
     public static bool Apart(string a, string b, int edge) { RECT p, q; if (!GetWindowRect(FindWindow(null, a), out p) || !GetWindowRect(FindWindow(null, b), out q)) return false; return p.R - edge <= q.L + edge || q.R - edge <= p.L + edge || p.B - edge <= q.T + edge || q.B - edge <= p.T + edge; }
+    // Writes down which window has the front, and when that changes, while a person's part is played.
+    static System.Collections.Generic.List<string> fronts; static volatile bool following;
+    public static void Follow() {
+        fronts = new System.Collections.Generic.List<string>(); following = true; var clock = System.Diagnostics.Stopwatch.StartNew();
+        new System.Threading.Thread(() => { IntPtr last = new IntPtr(-1);
+            while (following) {
+                var h = GetForegroundWindow();
+                if (h != last) { last = h; var s = new System.Text.StringBuilder(256); GetWindowText(h, s, 256); lock (fronts) fronts.Add(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0 + " (" + clock.ElapsedMilliseconds + " ms) " + (h == IntPtr.Zero ? "none" : s.ToString())); }
+                System.Threading.Thread.Sleep(4);
+            } }) { IsBackground = true }.Start();
+    }
+    public static string Followed() { following = false; lock (fronts) return string.Join(" > ", fronts); }
     public static string Front() { var s = new System.Text.StringBuilder(256); GetWindowText(GetForegroundWindow(), s, 256); return s.ToString(); }
 }
 '@

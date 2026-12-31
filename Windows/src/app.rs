@@ -44,6 +44,8 @@ pub const WM_FLICK_BUSY: u32 = WM_APP + 5;
 pub const WM_FLICK_STOP: u32 = WM_APP + 6;
 /// Something is over the pill, has gone again, or was dropped on it.
 const WM_FLICK_GIVEN: u32 = WM_APP + 7;
+/// The compositor has finished a motion of the pill: the number it was given.
+const WM_FLICK_STILL: u32 = WM_APP + 8;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const HK_TYPE: i32 = 1;
 const HK_CALL: i32 = 2;
@@ -58,7 +60,6 @@ const T_LEVEL: usize = 6;
 const T_DOCK: usize = 12;
 const T_SHRINK: usize = 7;
 const T_SETTLE_PREFS:usize=10;
-const T_SETTLE_PILL:usize=11;
 const T_PANEL: usize = 9;
 const T_DRAIN: usize = 8;
 const T_ROW_GONE: usize = 14;
@@ -210,6 +211,8 @@ pub struct App {
     rise: Option<i32>,
     form: u8,
     dressed: (bool, bool, bool, u32),
+    /// Counts the pill's motions, so an older one that ends says nothing about a newer one.
+    motion: std::cell::Cell<usize>,
     /// Something changed since the last drawing, and the Settings page is still sliding.
     stale: bool,
     turning: bool,
@@ -339,6 +342,7 @@ pub fn run(startup: bool, ask: Ask) -> i32 {
             rise: None,
             form: 0,
             dressed: (false, false, false, 0),
+            motion: Default::default(),
             stale: false,
             turning: false,
             reminded: vec![],
@@ -388,6 +392,10 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_FLICK_GIVEN => {
             let what = Box::from_raw(lp.0 as *mut crate::given::What);
             with(|a| a.handed(*what));
+            LRESULT(0)
+        }
+        WM_FLICK_STILL => {
+            with(|a| if wp.0 == a.motion.get() { a.trim_pill(); });
             LRESULT(0)
         }
         WM_FLICK_STOP => {
@@ -1745,11 +1753,7 @@ impl App {
     fn timer(&mut self, id: usize) {
         unsafe {
             match id {
-                T_SETTLE_PREFS | T_SETTLE_PILL => {
-                    let _=KillTimer(Some(self.host),id);
-                    // The spring comes to rest by itself. Stopping it here left the pill a little too small on a slow PC.
-                    if id==T_SETTLE_PILL && self.pill.shown && self.pill_visible {let r=self.pill.rect();self.pill.cut(&[r]);}
-                }
+                T_SETTLE_PREFS => { let _=KillTimer(Some(self.host),id); }
                 T_PANEL => {
                     let t = ((now()-self.panel_start)/0.24).clamp(0.,1.) as f32;
                     // Unit-mass spring, using beUI's switch stiffness 500 and damping 35.
@@ -1818,6 +1822,7 @@ impl App {
                     self.dock=None;
                     // It rests here, so the still window under it is laid out anew around this place.
                     self.draw_pill();
+                    self.trim_pill();
                     self.dump_hits();
                 }
                 T_DEMO => self.step_demo(),
@@ -1837,10 +1842,7 @@ impl App {
                 }
                 T_REST => self.rest(),
                 T_LATER => self.keep_time(),
-                T_SHRINK => {
-                    let _ = KillTimer(Some(self.host), T_SHRINK);
-                    if self.pill_visible { let r = self.pill.rect(); self.pill.cut(&[r]); }
-                }
+                T_SHRINK => self.trim_pill(),
                 _ => {}
             }
         }
@@ -1975,17 +1977,32 @@ impl App {
             }
             self.pill.uncut();
             self.pill.show();
+            let done = self.in_motion();
             if let Some(l) = &self.pill.layer {
                 if let Err(e) = l.appear(&self.gfx, &self.theme, true, s) { log(&format!("the pill can't come in: {e}")); }
             }
+            if let Some(b) = done { let _ = b.End(); }
             self.pill.shown = true;
-            unsafe { SetTimer(Some(self.host),T_SETTLE_PILL,700,None); }
             self.st.unread = false;
             self.remember_pill(true);
             self.coming = true;
             self.draw_row();
             self.dump_hits();
         }
+    }
+
+    /// Watches the motion started from here until `End`. When it has come to rest the window is trimmed to the pill, and
+    /// not before: a busy PC takes longer over the same motion. The timer is for a screen that shows nothing just now.
+    fn in_motion(&self) -> Option<windows::UI::Composition::CompositionScopedBatch> {
+        self.motion.set(self.motion.get() + 1);
+        unsafe { SetTimer(Some(self.host), T_SHRINK, 4000, None); }
+        self.gfx.told_when_still(self.host, WM_FLICK_STILL, self.motion.get()).ok()
+    }
+
+    /// Only the pill itself is there for the pointer, once nothing moves.
+    fn trim_pill(&mut self) {
+        unsafe { let _ = KillTimer(Some(self.host), T_SHRINK); }
+        if self.pill.shown && self.pill_visible && self.drag.is_none() && self.dock.is_none() { let r = self.pill.rect(); self.pill.cut(&[r]); }
     }
 
     fn remember_pill(&mut self, open: bool) {
@@ -2134,10 +2151,14 @@ impl App {
         let Some(layer) = self.pill.layer.as_mut() else { return };
         if turned && shown { let _ = layer.turn_over(&self.gfx, &self.theme); }
         let spring = (shown && !moved && (turned || to != was)).then_some(if turned { crate::gfx::FORM } else { crate::gfx::SHAPE });
+        let gliding = spring.is_some() && !self.theme.reduced_motion;
+        let done = if gliding { self.in_motion() } else { None };
+        let Some(layer) = self.pill.layer.as_mut() else { return };
         if spring.is_some() || !shown || moved || to != was || turned || self.dressed != dress {
             self.dressed = dress;
             let _ = layer.shape(&self.gfx, &self.theme, crate::gfx::Spot { w: w - margin * 2, h: h - margin * 2, radius, margin, at, canvas: Some(canvas) }, s, spring);
         }
+        if let Some(b) = done { let _ = b.End(); }
         let mut hits = vec![];
         let mut field = Field::default();
         let r = layer.draw(|dc| {
@@ -2156,13 +2177,12 @@ impl App {
         self.field = field;
         self.pill.set_hits(hits);
         if shown {
-            if spring.is_some() && !self.theme.reduced_motion {
+            if gliding {
                 // Room for both shapes and a little more on the way, then only what is there.
                 let more = (10.0 * s) as i32;
                 let wide = |r: RECT| RECT { left: r.left - more, top: r.top - more, right: r.right + more, bottom: r.bottom + more };
                 self.pill.cut(&[wide(was), wide(to)]);
-                unsafe { SetTimer(Some(self.host), T_SHRINK, 520, None); }
-            } else if moved || to != was {
+            } else if (moved || to != was) && self.drag.is_none() {
                 self.pill.cut(&[to]);
             }
             self.place_ime();
@@ -2408,6 +2428,7 @@ impl App {
     }
 
     fn drop_pill(&mut self,reset:bool){
+        self.pill.whole();
         let (id,wa)=self.monitor_key();
         let key=format!("pill.{id}");
         let r=self.pill.rect();
@@ -2431,6 +2452,9 @@ impl App {
             self.dock=Some((now(),r,x,y));
         } else {
             self.pill.place(x,y,w,h,false);
+            // It rests here, so the still window under it is laid out anew around this place.
+            self.draw_pill();
+            self.trim_pill();
         }
         self.settings.save();
         self.dump_hits();
@@ -2641,6 +2665,7 @@ impl App {
                         return Some(LRESULT(0));
                     }
                     self.drag = self.pill_press.take();
+                    self.pill.whole();
                     self.pill.pressed = None;
                     self.press = None;
                 }
@@ -2671,7 +2696,7 @@ impl App {
             }
             WM_CAPTURECHANGED => {
                 self.pill_press = None;
-                self.drag = None;
+                if self.drag.take().is_some() && !is_prefs { self.drop_pill(false); }
                 self.selecting = false;
                 None
             }
