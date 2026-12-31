@@ -293,6 +293,9 @@ class TaskController(private val service: FlickAccessibilityService) {
                             return@repeat
                         }
                         val now = target?.let(shown::state)
+                        if (step is Step.Tap && now != null && ActionPolicy.leavesSwitches(words)) {
+                            return "$app · Left alone. ${now.replace(" is now ", " is ")}"
+                        }
                         // A tap on a switch that is as asked would only undo it.
                         if (step is Step.Tap && now != null && target.checked == ActionPolicy.wants(words) && target.path to target.labels !in switched) {
                             val already = now.replace(" is now ", " is already ")
