@@ -13,7 +13,8 @@ Acrylic-style backdrop blur. One self-installing exe of a few MB, with no runtim
 4. Pick an example and watch Flick do it.
 
 You'll find Flick on your desktop, in the Start menu and in the notification area. It starts when you sign in to Windows,
-and you can turn that off in Settings. When setup is done, Windows asks whether to pin Flick to your taskbar. To update, open a newer download. Your settings are kept, and so is your
+and you can turn that off in Settings. When setup is done, Windows asks whether to pin Flick to your taskbar. Flick gets new releases by itself and puts them in place
+the next time it starts, unless you turn off **Automatic updates** in Settings. You can also open a newer download. Your settings are kept, and so is your
 installed copy if anything goes wrong.
 
 From PowerShell:
@@ -37,6 +38,8 @@ removes it. If you have the Claude CLI and are signed in to it, setup offers **U
 Flick is one pill. You ask, watch, talk, read, approve and follow up in it. A separate box
 holds the settings.
 
+- **Click Flick on the taskbar** and the pill rises out of its button. Click again and it goes back. A dot on the button shows when
+  Flick is listening, working or asking. Right-click it for a new chat, a call or Settings.
 - **Ctrl+Alt+→** opens the pill ready to type (Ctrl+Alt+F if another app owns that shortcut).
   Press Enter to send. The keyboard then goes back to the app you were in.
 - **Ctrl+Alt+.** starts or ends a call.
@@ -44,6 +47,7 @@ holds the settings.
 - While a task runs the pill says **Working…** and keeps its size. Pause and Stop stay within reach.
 - The pill stays until you dismiss it. **Esc** or **×** closes the typing row over a task or a
   call, and hides the pill at rest. Your draft is kept.
+- Drop files, folders or pictures on the pill, or paste them into it.
 - **＋** adds the clipboard, a text file or the app in front, or runs the request in the background.
 - Right-click the pill for a new chat, call options, its position, **Settings** (Ctrl+,) and Hide.
 - Drag the pill by its words or its top edge. Double-click the top edge to put it back.
@@ -56,6 +60,24 @@ still go to your assistant. Switch later in **Settings → Voice → Local dicta
 **Settings → Voice → Sharper dictation** reads each phrase again on this PC with Cohere Transcribe 2 Nano once you
 stop speaking. You still see words as you talk. It is on by default: the first call downloads 500 MB once, and uses
 Windows' own words until that is done. It needs an x64 processor with AVX2; switch it off to skip the download.
+
+In a call Flick sends your words ahead when you pause, so the AI is already at work when you turn out to be done. Nothing is
+done or shown until you are, and more words take back what was sent. With a voice profile this is off, because whose voice it was
+only shows at the end of the phrase.
+
+Say “no, I said Priya” and Flick gets that name right from then on. **Settings → Memory → Learn corrections** switches that off and
+forgets what it learned.
+
+## Choose the AI
+
+**Settings → Agent → Provider and model** lists what is on this PC: Codex, Claude, OpenCode, Ollama and LM Studio, with their
+models. **Model server…** takes the address of one of your own. It has to use HTTPS, or be on your private network and need no key.
+A key is kept in Windows Credential Manager.
+
+Any of them works from the pill and stays started between requests. Each job on the PC goes through the same approvals. With a model
+on this PC and local dictation on, nothing you say or type leaves it, except for what you ask Flick to look up or open.
+
+When one runs out, the request is kept and **Choose another AI** goes on with it.
 
 ## Voice filter
 
@@ -87,6 +109,10 @@ identity. Choosing online speech still sends call audio to Microsoft for transcr
 
 ## While you work
 
+- If you start using the PC while Flick works in front, it carries on behind your windows and gives the front back to you.
+- Ask “remind me at five to call mum” or “every weekday at 9 open my reports”. Ask “what have you got planned?” for the list.
+- Ask “show me how to do it” and Flick points at one step at a time, and waits until you have done it.
+- **Settings → General → Stop with two presses of Esc** stops Flick from any app. It is off until you turn it on.
 - Choose **＋ → Run in the background** to limit the next request to background actions, then
   name an open app. During a task, click the overlapping windows beside Pause or say
   “Continue in the background”. Flick keeps the current turn and approvals. Background
@@ -104,7 +130,7 @@ identity. Choosing online speech still sends call audio to Microsoft for transcr
   Work folder”. Ask for “rename a.txt to notes.txt” with the folder open in File Explorer.
   The ending stays right even when Windows hides it, and Ctrl+Z takes the rename back.
   Flick won't open a file that would run, such as a program, a script or an installer.
-- If your allowance runs out, the request is kept. Press Play or say “resume” later.
+- If your allowance runs out, the request is kept. Press Play or say “resume” later, or go on with another AI.
 - Try “What is this button?” while pointing at a control, or “Show my cursor”.
 - Use **Settings → General → Set up Flick** to reopen the welcome screen.
 
@@ -157,4 +183,5 @@ cargo check --target x86_64-pc-windows-msvc  # type-check the Windows code
 Real builds and the checks of the real app happen on GitHub Actions (`.github/workflows/windows.yml`). The exe is
 built once, then installed and used on several PCs at the same time with real keyboard and mouse input against a
 fake agent. `ci/feel.ps1` films the pill and measures its motion, `ci/install.ps1` is a new PC, `ci/use.ps1` is
-everyday use, `ci/many.ps1` is several Flicks and notes, and `ci/calls.ps1` is calls and the light theme.
+everyday use, `ci/many.ps1` is several Flicks and notes, `ci/calls.ps1` is calls and the light theme, `ci/give.ps1` is files
+and pictures handed over, `ci/ais.ps1` is a model server of your own, and `ci/hear.ps1` counts the words heard wrong.
