@@ -242,7 +242,7 @@ impl<W: Write> Fake<W> {
         }
         if request.contains("guiding fixture") {
             let mut told = vec![];
-            for (name, role, text) in [("I agree", "CheckBox", "Step 1: tick this."), ("Report", "Button", "Step 2: press this."), ("Multiply by", "Button", "Step 3: say next when you are ready.")] {
+            for (name, role, text) in [("I agree", "CheckBox", "Step 1: tick this."), ("I agree", "CheckBox", "Step 2: choose this with the space bar."), ("Report", "Button", "Step 3: press this."), ("Multiply by", "Button", "Step 4: say next when you are ready.")] {
                 let Some((_, seen)) = self.tool(thread, turn, "state", json!({"app": "Flick Controls"})) else { return interrupted(self) };
                 let Some(id) = seen.lines().find(|l| l.contains(&format!("{role} \"{name}\""))).and_then(|l| l.split(' ').next()) else { return self.say(thread, turn, json!({"result": "blocked", "reply": format!("no {name}"), "quote": "", "goal": ""})) };
                 let Some((_, said)) = self.tool(thread, turn, "guide", json!({"app": "Flick Controls", "on": id, "text": text})) else { return interrupted(self) };

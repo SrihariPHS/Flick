@@ -369,7 +369,7 @@ impl Marks {
             unsafe { let _ = GetWindowRect(t.hwnd, &mut r); }
             return vec![serde_json::json!({"act": "Tag", "x": r.left + (r.bottom - r.top), "y": (r.top + r.bottom) / 2})];
         }
-        self.notes.iter().filter(|n| matches!(n.spot, Spot::At(_))).map(|n| { let (x, y) = n.label.middle(); serde_json::json!({"act": format!("Note({})", n.id), "x": x as i32, "y": y as i32}) }).collect()
+        self.notes.iter().filter(|n| matches!(n.spot, Spot::At(_))).map(|n| { let (x, y) = n.label.middle(); serde_json::json!({"act": format!("Note({})", n.id), "x": x as i32, "y": y as i32, "says": n.text}) }).collect()
     }
 
     /// All of them are out of sight behind another window: one small tag says where they are, takes you back or clears them.

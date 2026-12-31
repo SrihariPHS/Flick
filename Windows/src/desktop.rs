@@ -1944,7 +1944,11 @@ fn guide(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, j: &Job) -> Res
     let clear = || { let _ = j.done.send(Input::Mark(crate::agent::Mark::Clear)); };
     let mut area = RECT { left: at[0], top: at[1], right: at[0] + at[2], bottom: at[1] + at[3] };
     let end = Instant::now() + Duration::from_secs(15 * 60);
-    let mut down = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
+    // Held now, or pressed and let go since the last look, as a tap on a touchpad is.
+    let button = || { let b = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) }; (b < 0, b & 1 != 0) };
+    let (mut down, _) = button();
+    let ticked = |el: &IUIAutomationElement| unsafe { pattern::<IUIAutomationTogglePattern>(el, UIA_TogglePatternId).and_then(|p| p.CurrentToggleState().ok()) };
+    let was = target.as_ref().and_then(|(el, _)| ticked(el));
     let (mut gone, mut tick) = (0, 0u32);
     let how = loop {
         std::thread::sleep(Duration::from_millis(20));
@@ -1952,8 +1956,8 @@ fn guide(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, j: &Job) -> Res
         if j.over() { clear(); return Err("Stopped by the user. Do nothing more.".into()); }
         if j.added.swap(false, Ordering::AcqRel) { clear(); return Ok(ok("They have not clicked it, but said something. Read it: “next” or “done” means go on from what is there now, anything else may change the plan.".into())); }
         if Instant::now() > end { clear(); return Err("They have not done it in fifteen minutes. Stop here and say they can ask again.".into()); }
-        let now = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
-        if now && !down && !field {
+        let (now, tapped) = button();
+        if (tapped || now) && !down && !field {
             let mut p = POINT::default();
             unsafe { let _ = GetCursorPos(&mut p); }
             let room = 6;
@@ -1967,6 +1971,8 @@ fn guide(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, j: &Job) -> Res
                 // A window being drawn anew can lose its controls for a moment.
                 _ => { gone += 1; if gone > 3 { break "What it pointed at is gone, so they got there another way."; } }
             }
+            // By the keyboard, or on its label.
+            if was.is_some() && ticked(el).is_some_and(|now| Some(now) != was) { break "They switched it."; }
             if field && !crate::hands::busy() && holds(el).is_some_and(|v| !v.is_empty() && Some(&v) != before.as_ref()) { break "They filled it in."; }
         }
         if !window.is_invalid() && !unsafe { IsWindow(Some(window)) }.as_bool() { break "Its window was closed."; }
