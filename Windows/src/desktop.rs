@@ -1295,10 +1295,14 @@ fn hand_over(h: HWND) -> bool {
         false
     }
 }
-fn repay(owed: &std::cell::Cell<Option<(HWND, POINT)>>, give_back: &impl Fn(HWND)) {
-    if let Some((h, p)) = owed.take() {
+/// The person's window, where their pointer was, and what they typed since.
+type Owed = std::cell::Cell<Option<(HWND, POINT, crate::hands::Keep)>>;
+
+fn repay(owed: &Owed, give_back: &impl Fn(HWND)) {
+    if let Some((h, p, typed)) = owed.take() {
         give_back(h);
         unsafe { let _ = SetCursorPos(p.x, p.y); }
+        drop(typed);
     }
 }
 
@@ -1691,7 +1695,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         j.yielded.load(Ordering::Acquire) || crate::hands::busy() || crate::hands::since()
     };
     // Their window and pointer, taken for a moment by a step that only works in front.
-    let owed: std::cell::Cell<Option<(HWND, POINT)>> = Default::default();
+    let owed = Owed::default();
     let give_back = |to: HWND| {
         j.yielded.store(true, Ordering::Release);
         if !hand_over(to) { crate::util::log("the front could not be given back"); }
@@ -1699,9 +1703,16 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     // For what only works in front: between two of the person's own moves, not in the middle of one.
     let forward = || {
         if taken() && !here() {
-            if !crate::hands::rest(|| j.over()) { return false; }
+            // Taken before, and they went somewhere else since: that is their window now.
+            drop(owed.take());
+            let typed = loop {
+                if !crate::hands::rest(|| j.over()) { return false; }
+                let typed = crate::hands::keep();
+                // They may have begun again just before that.
+                if !crate::hands::busy() { break typed; }
+            };
             let mut p = POINT::default();
-            unsafe { let _ = GetCursorPos(&mut p); owed.set(Some((GetForegroundWindow(), p))); }
+            unsafe { let _ = GetCursorPos(&mut p); owed.set(Some((GetForegroundWindow(), p, typed))); }
         }
         let there = bring(w.hwnd);
         if there { j.fronted.store(true, Ordering::Release); }

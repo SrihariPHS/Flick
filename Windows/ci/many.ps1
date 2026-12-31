@@ -142,12 +142,12 @@ Shot '42-another-flick'
 
 # ------------------------------------------------------------------ you go on working while Flick works
 # First left alone, for the time it takes. Then a person writes in another app in the middle of it: slowly, quickly,
-# with rests, and with the mouse. Every letter has to land in their app, and every setting in Flick's.
+# with rests, with the mouse, and just as Flick takes the front for a moment. Every letter has to land in their app, and every setting in Flick's.
 Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 500
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark' })
 $words = 'dear all, the meeting moved to three. bring the new plans, please. thanks!'
 $alone = 0
-foreach ($hand in 'none', 'slow', 'quick', 'rests', 'mouse') {
+foreach ($hand in 'none', 'slow', 'quick', 'rests', 'mouse', 'meets') {
     Kill-Notepad; Set-Content -Path $heard -Value '{}'
     $mine = $null
     if ($hand -ne 'none') {
@@ -168,6 +168,7 @@ foreach ($hand in 'none', 'slow', 'quick', 'rests', 'mouse') {
         [In]::Pick($mine)
         switch ($hand) {
             'slow' { [In]::Hands($words, 110) }
+            'meets' { Start-Sleep -Milliseconds 300; $met = [In]::Meets('Flick Controls', $words, 28) }
             'quick' { [In]::Hands($words, 28); [In]::Hands($words, 28) }
             'rests' { foreach ($part in $words -split '(?<=, )') { [In]::Hands($part, 45); Start-Sleep -Milliseconds 1100 } }
             'mouse' { foreach ($i in 1..60) { [In]::Move(700 + ($i % 9) * 12, 420); [In]::Nudge(); Start-Sleep -Milliseconds 60 }; [In]::Hands($words, 45) }
@@ -189,6 +190,7 @@ foreach ($hand in 'none', 'slow', 'quick', 'rests', 'mouse') {
     # A step in front may have to wait for the hands to rest, so the typing itself is allowed for.
     Check ($took -lt $alone + 14) "and it costs Flick little time ($hand, $([math]::Round($took - $alone, 1)) s more)"
 }
+Check $met 'one of them began just as Flick took the front'
 Kill-Notepad
 
 # ------------------------------------------------------------------ shown one step at a time, done by the person

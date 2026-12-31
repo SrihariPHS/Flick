@@ -69,6 +69,12 @@ public static class In {
             System.Threading.Thread.Sleep(pause);
         }
     }
+    // Starts to type in the very moment another window takes the front.
+    public static bool Meets(string title, string s, int pause) {
+        for (var clock = System.Diagnostics.Stopwatch.StartNew(); clock.ElapsedMilliseconds < 20000; System.Threading.Thread.Sleep(1))
+            if (Front() == title) { Hands(s, pause); return true; }
+        return false;
+    }
     public static void Click(int x, int y) {
         SetCursorPos(x, y);
         System.Threading.Thread.Sleep(60);

@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering:
 use windows::Win32::Foundation::*;
 use windows::Win32::System::SystemInformation::{GetTickCount, GetTickCount64};
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO, VK_ESCAPE};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// The mark on Flick's own input.
@@ -109,6 +109,77 @@ fn listen() {
     }
 }
 
+/// The mark on the person's own keys when Flick passes them on.
+const PASSED: usize = OURS + 1;
+/// A step in front is over well before this. A keyboard is never held for longer.
+const LONGEST: std::time::Duration = std::time::Duration::from_secs(3);
+/// What the person typed since `keep`, and when that was.
+static KEPT: std::sync::Mutex<Option<(std::time::Instant, Vec<INPUT>)>> = std::sync::Mutex::new(None);
+
+/// While Flick has the front for a moment, the person may just start typing again. Those keys wait here, and go to
+/// their own window when this is dropped, in the order they were typed.
+pub struct Keep(u32);
+
+pub fn keep() -> Keep {
+    let (tx, ready) = std::sync::mpsc::channel();
+    std::thread::spawn(move || unsafe {
+        let mut m = MSG::default();
+        let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE);
+        let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hold), None, 0);
+        if hook.is_ok() { *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), vec![])); }
+        let _ = tx.send(GetCurrentThreadId());
+        if let Ok(h) = hook {
+            while GetMessageW(&mut m, None, 0, 0).as_bool() {}
+            let _ = UnhookWindowsHookEx(h);
+        }
+    });
+    Keep(ready.recv().unwrap_or(0))
+}
+
+impl Drop for Keep {
+    fn drop(&mut self) {
+        let mut passed = 0;
+        loop {
+            // What comes while these are passed on waits behind them.
+            let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+            let keys = kept.as_mut().map(|k| std::mem::take(&mut k.1)).unwrap_or_default();
+            if keys.is_empty() { *kept = None; break; }
+            drop(kept);
+            passed += keys.len();
+            unsafe { SendInput(&keys, std::mem::size_of::<INPUT>() as i32); }
+        }
+        if passed > 0 { log(&format!("passed on {passed} key moves to the person's window")); }
+        unsafe { let _ = PostThreadMessageW(self.0, WM_QUIT, WPARAM(0), LPARAM(0)); }
+    }
+}
+
+/// The same key once more. Some come as a letter and not as a key, from the on-screen keyboard for one.
+fn again(k: &KBDLLHOOKSTRUCT) -> INPUT {
+    let mut flags = KEYBD_EVENT_FLAGS(0);
+    if k.flags.0 & LLKHF_UP.0 != 0 { flags |= KEYEVENTF_KEYUP; }
+    if k.flags.0 & LLKHF_EXTENDED.0 != 0 { flags |= KEYEVENTF_EXTENDEDKEY; }
+    let letter = k.vkCode == VK_PACKET.0 as u32;
+    if letter { flags |= KEYEVENTF_UNICODE; }
+    let vk = VIRTUAL_KEY(if letter { 0 } else { k.vkCode as u16 });
+    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: k.scanCode as u16, dwFlags: flags, time: 0, dwExtraInfo: PASSED } } }
+}
+
+unsafe extern "system" fn hold(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
+        // Esc always gets through, as it stops Flick.
+        if k.dwExtraInfo != OURS && k.dwExtraInfo != PASSED && k.vkCode != VK_ESCAPE.0 as u32 {
+            if let Some((since, keys)) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                if since.elapsed() < LONGEST {
+                    keys.push(again(k));
+                    return LRESULT(1);
+                }
+            }
+        }
+    }
+    CallNextHookEx(None, code, wp, lp)
+}
+
 unsafe extern "system" fn key(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
@@ -136,4 +207,14 @@ fn input_after_flicks_own_is_the_persons() {
     assert!(!theirs(5_016, 5_000), "one step of the clock later may still be its own");
     // The clock starts again from nothing after 49 days.
     assert!(theirs(200, u32::MAX - 100) && !theirs(u32::MAX - 100, 200));
+}
+
+#[test]
+fn a_key_that_waited_is_passed_on_as_it_was() {
+    let as_sent = |vk: u32, scan: u32, flags: u32| unsafe { again(&KBDLLHOOKSTRUCT { vkCode: vk, scanCode: scan, flags: KBDLLHOOKSTRUCT_FLAGS(flags), ..Default::default() }).Anonymous.ki };
+    let a = as_sent(0x41, 0x1E, 0);
+    assert!(a.wVk.0 == 0x41 && a.wScan == 0x1E && a.dwFlags.0 == 0 && a.dwExtraInfo != OURS);
+    assert_eq!(as_sent(0x25, 0x4B, LLKHF_UP.0 | LLKHF_EXTENDED.0).dwFlags, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY);
+    let letter = as_sent(VK_PACKET.0 as u32, 0xE9, 0);
+    assert!(letter.wVk.0 == 0 && letter.wScan == 0xE9 && letter.dwFlags == KEYEVENTF_UNICODE);
 }
