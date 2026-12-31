@@ -87,7 +87,9 @@ class FlickAccessibilityService : AccessibilityService() {
         val nodes = mutableMapOf<Target, Node>()
         var count = 0
         var blocked = false
-        fun visit(node: Node, path: String, depth: Int): List<String> {
+        // Set when part of a row is not for Flick. The row is left out. The rest of the page stays readable.
+        var hidden = false
+        fun visit(node: Node, path: String, depth: Int, inRow: Boolean): List<String> {
             if (blocked || !node.isVisibleToUser) return emptyList()
             if (++count > 450 || depth > 28 || node.packageName?.toString() != expected ||
                 ScreenSanitizer.password(node.isPassword, node.inputType) ||
@@ -98,10 +100,16 @@ class FlickAccessibilityService : AccessibilityService() {
             val text = node.text?.toString().orEmpty()
             val own = listOfNotNull(text, node.contentDescription?.toString(), node.hintText?.toString())
                 .filter { it.isNotBlank() }.distinct()
-            if (own.any { it.length > 500 || ActionPolicy.protectedLabel(it) }) {
+            val row = node.isClickable
+            if (own.any(ActionPolicy::protectedLabel)) {
+                if (inRow && !row) hidden = true else blocked = true
+                return emptyList()
+            }
+            if (own.any { it.length > 500 }) {
                 blocked = true
                 return emptyList()
             }
+            val kept = labels.size
             labels.addAll(own)
             val names = own.toMutableList()
             for (i in 0 until node.childCount) {
@@ -110,23 +118,30 @@ class FlickAccessibilityService : AccessibilityService() {
                     blocked = true
                     break
                 }
-                val childNames = visit(child, "$path/$i", depth + 1)
+                val childNames = visit(child, "$path/$i", depth + 1, if (row) ScreenSanitizer.leadsAway(expected, node.className) else inRow)
                 if (!child.isClickable && !child.isEditable) names += childNames
                 if (blocked) break
             }
-            if (node.isEnabled && (node.isClickable || node.isEditable || node.isScrollable)) {
+            if (row && hidden) {
+                hidden = false
+                labels.subList(kept, labels.size).clear()
+                nodes.keys.removeAll { it.path.startsWith("$path/") }
+                return emptyList()
+            }
+            // A tab that is open can no longer be tapped, but it says where the person is.
+            if (node.isEnabled && (node.isClickable || node.isEditable || node.isScrollable || node.isSelected)) {
                 val rect = Rect().also { node.getBoundsInScreen(it) }
                 val actions = node.actionList.map { it.id }
                 val target = Target(path, node.viewIdResourceName.orEmpty(), rect.toShortString(), names.distinct(),
                     node.isClickable && Node.ACTION_CLICK in actions,
-                    node.isEditable && node.isFocused && (text.isEmpty() || node.isShowingHintText) && Node.ACTION_SET_TEXT in actions,
+                    node.isEditable && (text.isEmpty() || node.isShowingHintText) && Node.ACTION_SET_TEXT in actions,
                     Node.ACTION_SCROLL_FORWARD in actions, Node.ACTION_SCROLL_BACKWARD in actions,
-                    if (node.isCheckable) node.isChecked else null, node.isSelected)
+                    if (node.isCheckable) node.isChecked else null, node.isSelected, node.isEditable && node.isFocused, node.isEditable)
                 if (!rect.isEmpty) nodes[target] = node
             }
             return names
         }
-        visit(root, "root", 0)
+        visit(root, "root", 0, false)
         if (blocked || count == 0 || foreground() != expected) return null
         return Live(Screen(expected, root.windowId, labels, nodes.keys.toList()), nodes)
     }
@@ -137,7 +152,7 @@ class FlickAccessibilityService : AccessibilityService() {
             ScreenSanitizer.password(node.isPassword, node.inputType) ||
             (Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive) ||
             node.windowId != live.screen.window || foreground() != live.screen.packageId) return false
-        if (step is Step.Type && (!node.isFocused || !node.isEditable ||
+        if (step is Step.Type && (!node.isEditable ||
                 (!node.isShowingHintText && !node.text.isNullOrEmpty()))) return false
         return when (step) {
             is Step.Tap -> node.performAction(Node.ACTION_CLICK)

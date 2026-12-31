@@ -10,6 +10,8 @@ class TaskController(private val service: FlickAccessibilityService) {
     private val gate = CancellationGate()
     private val pill = WorkPill(service, ::stop, ::voice, ::interrupt)
     private var started = 0L
+    /** Time spent waiting for the person, which is never held against a task. */
+    private var waited = 0L
     private var job: Job? = null
     private var answer: CompletableDeferred<Approval>? = null
     private var pinned: String? = null
@@ -21,17 +23,18 @@ class TaskController(private val service: FlickAccessibilityService) {
         clear()
         val run = gate.start()
         started = SystemClock.elapsedRealtime()
+        waited = 0
         job = scope.launch(start = CoroutineStart.LAZY) {
             val result = try {
-                withTimeout(120_000) { execute(run, words) }
-            } catch (_: TimeoutCancellationException) {
-                "Timed out. Nothing else will run."
+                execute(run, words)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Blocked) {
                 e.message!!
             } catch (_: java.net.SocketTimeoutException) {
                 "The model took too long to reply."
+            } catch (e: Refused) {
+                e.message!!
             } catch (_: java.io.IOException) {
                 "Couldn’t reach the model. Check the server and key."
             } catch (_: Exception) {
@@ -68,7 +71,9 @@ class TaskController(private val service: FlickAccessibilityService) {
         show("Opening ${app.title}…")
         pinned = null
         currentCoroutineContext().ensureActive()
-        service.startActivity(app.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        // Settings holds no work of the person's. It starts at its first page, not where setting up Flick left it.
+        val fresh = if (app.packageId == "com.android.settings") Intent.FLAG_ACTIVITY_CLEAR_TASK else 0
+        service.startActivity(app.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or fresh))
         awaitScreen { service.foreground()?.takeIf { it == app.packageId } }
             ?: throw Blocked("Couldn’t confirm the app opened.")
         pinned = app.packageId
@@ -110,11 +115,21 @@ class TaskController(private val service: FlickAccessibilityService) {
                 result = "Screen changed"
                 continue
             }
-            val before = awaitScreen { service.inspect(pkg)?.screen?.takeIf { ActionPolicy.choose(step, it.targets) != null } }
-                ?: throw Blocked("Check app access and the exact control name.")
+            val before = find(run, step, pkg)
+            if (before == null) {
+                // An app comes back where it was left, which may be the very place asked for.
+                if (step !is Step.Tap || read(pkg).labels.none { it.equals(step.label, true) }) {
+                    throw Blocked("Check app access and the exact control name.")
+                }
+                result = "${step.label} is already open"
+                continue
+            }
             val target = ActionPolicy.choose(step, before.targets) ?: throw Blocked("No unique control.")
             val after = act(run, step, target, before)
             result = when {
+                after == before -> "Nothing changed. Check ${service.title(pkg)}."
+                step is Step.Tap && after.labels.any { it.equals(step.label, true) } && ActionPolicy.choose(step, after.targets) == null -> "Opened ${step.label}"
+                step is Step.Tap && !after.confirms(step, before, target) -> "Tapped ${step.label}"
                 !after.confirms(step, before, target) -> "Screen changed. Check ${service.title(pkg)}."
                 step is Step.Type -> "Text entered"
                 step is Step.Scroll -> "Visible content changed"
@@ -122,6 +137,25 @@ class TaskController(private val service: FlickAccessibilityService) {
             }
         }
         return result
+    }
+
+    /** The screen that offers what a step names, further down the list if need be. */
+    private suspend fun find(run: Long, step: Step, pkg: String): Screen? {
+        fun offers(screen: Screen) = ActionPolicy.choose(step, screen.targets) != null
+        awaitScreen { service.inspect(pkg)?.screen?.takeIf(::offers) }?.let { return stable(it).takeIf(::offers) ?: it }
+        if (step !is Step.Tap) return null
+        repeat(8) {
+            val here = read(pkg)
+            if (offers(here)) return here
+            if (here.labels.any { it.equals(step.label, true) }) return null
+            val list = here.targets.singleOrNull { it.forward } ?: return null
+            try {
+                act(run, Step.Scroll(true), list, here)
+            } catch (_: Blocked) {
+                return null
+            }
+        }
+        return null
     }
 
     private suspend fun executeModel(run: Long, words: String, config: ProviderConfig, key: String): String {
@@ -135,56 +169,70 @@ class TaskController(private val service: FlickAccessibilityService) {
         val named = mentioned.singleOrNull()
         if (named != null) {
             val current = awaitScreen { service.foreground() }
-            if (current != named.packageId) open(named.title)
+            // One that shows something Flick must not read is opened again, which takes Settings back to its first page.
+            if (current != named.packageId || service.inspect(named.packageId) == null) open(named.title)
             pinned = named.packageId
             screen = read(named.packageId)
-            last = "Already in ${named.title}"
+            last = "${named.title} is open and shown. Use act on its controls."
         }
-        var repeats = 0
-        var previous: ModelDecision? = null
+        val tried = mutableMapOf<Pair<Any?, ModelDecision>, Int>()
         var acted = false
+        val soFar = mutableListOf<String>()
+        // A switch is tapped once in a task. A second tap would only undo the first.
+        val switched = mutableSetOf<Pair<String, List<String>>>()
+        var left = 0
         val protectedTaps = mutableSetOf<Pair<String, Target>>()
-        repeat(14) {
+        var unreadable = 0
+        repeat(40) {
             currentCoroutineContext().ensureActive()
+            // Every other wait in here ends by itself, so a look between steps is enough.
+            if (SystemClock.elapsedRealtime() - started - waited > 600_000) throw Blocked("Ten minutes is up. Nothing else will run.")
             // The first tree may still contain the outgoing activity during a transition.
             val shown = screen?.let { stable(it) }
             val app = shown?.let { service.title(it.packageId) }.orEmpty()
+            val goal = ActionPolicy.within(words, app)
             if (shown != null) {
                 val destination = ActionPolicy.selectedDestination(words, app, shown)
                 if (destination != null && service.inspect(shown.packageId)?.screen == shown) return "$app · $destination"
             }
             show(if (app.isEmpty()) "Thinking…" else "Looking at $app…")
-            val decision = withContext(Dispatchers.IO) {
-                Planner.decide(config, key, words, app, shown, last) {
-                    scope.launch { if (gate.current(run) && busy && answer == null) show("Reading reply…") }
+            val decision = try {
+                withContext(Dispatchers.IO) {
+                    Planner.decide(config, key, words, app, shown, last, soFar.takeLast(8)) {
+                        scope.launch { if (gate.current(run) && busy && answer == null) show("Reading reply…") }
+                    }
                 }
-            }
-            if (BuildConfig.DEBUG) Log.i("FlickTiming", "modelTool=${decision.tool}")
-            if (shown != null && service.inspect(shown.packageId)?.screen != shown) {
-                // Drop all proposed actions on a stale observation, including Back.
-                screen = read(shown.packageId)
-                last = "View changed. Choose from the latest controls only."
+            } catch (e: Unreadable) {
+                // Small models slip on the format. Nothing was done, so one more go is safe.
+                if (++unreadable > 1) throw Blocked("The model’s reply made no sense. Try another model.")
+                last = "Your last reply was not one valid JSON tool. Output only the JSON object."
                 return@repeat
             }
-            if (decision == previous && ++repeats >= 2) throw Blocked("The model repeated itself. Stopped.")
-            if (decision != previous) repeats = 0
-            previous = decision
+            unreadable = 0
+            if (BuildConfig.DEBUG) Log.i("FlickTiming", "modelTool=${decision.tool}")
+            // The same choice on the same screen leads nowhere new, also when there are others in between.
+            // A clock on the screen ticks on, so no progress since counts as the same screen too.
+            val again = maxOf(tried.merge(shown to decision, 1, Int::plus)!!, tried.merge(soFar.size to decision, 1, Int::plus)!!)
+            if (again > 2) throw Blocked("The model went in circles. Stopped.")
             when (decision.tool) {
                 "open" -> {
                     val launch = service.launchers().singleOrNull { it.title.equals(decision.app, true) }
                         ?: throw Blocked("No matching app.")
-                    if (launch.packageId != shown?.packageId) {
+                    if (launch.packageId == shown?.packageId) {
+                        last = "$app is already open and shown. Do not open it again. Use act with a key of a control that leads to the goal."
+                        return@repeat
+                    } else {
                         if (mentioned.none { it.packageId == launch.packageId }) ask("Open ${launch.title} and share its screen text?")
                         open(launch.title)
                     }
                     screen = read(launch.packageId)
-                    last = "Already in ${launch.title}. Use the visible controls."
+                    last = "Opened ${launch.title}. Use its controls."
                 }
                 "read" -> {
                     val pkg = pinned ?: awaitScreen { service.foreground() } ?: throw Blocked("No app in front.")
                     pinned = pkg
                     screen = read(pkg)
-                    last = "Screen refreshed. Use the visible controls or finish."
+                    last = if (shown == null) "This is the screen." else "Nothing new to read. What you look for may be further down: scroll. Or it is behind one of the controls: tap."
                 }
                 "act" -> {
                     if (shown == null) {
@@ -195,11 +243,28 @@ class TaskController(private val service: FlickAccessibilityService) {
                     // once the view changes, even if an ID happens to exist again.
                     val steps = decision.actions.map { action ->
                         if (action.kind == "back") Step.Back to null
-                        else shown.resolve(action, words) ?: throw Blocked("That control or action isn’t available.")
+                        else shown.resolve(action, goal) ?: run {
+                            last = "Nothing was done. ${shown.offers(action.key)}. Use a listed key and one of its actions."
+                            return@repeat
+                        }
+                    }
+                    // What was chosen has to be there still. The rest of the screen may have moved on, as a clock does.
+                    val live = service.inspect(shown.packageId)?.screen
+                    val chosen = steps.first().second
+                    if (live != shown && (live == null || live.window != shown.window || chosen == null || chosen !in live.targets)) {
+                        screen = read(shown.packageId)
+                        last = "View changed. Choose from the latest controls only."
+                        return@repeat
                     }
                     for ((step, target) in steps) {
-                        if (target != null && step is Step.Tap && !ActionPolicy.matchesNavigation(words, shown, target)) {
+                        if (target != null && step is Step.Tap && !ActionPolicy.matchesNavigation(goal, shown, target)) {
                             last = "Different button. Choose the requested label from the new screen."
+                            return@repeat
+                        }
+                        val now = target?.let(shown::state)
+                        if (step is Step.Tap && now != null && !switched.add(target.path to target.labels)) {
+                            if (left++ > 0) return "$app · $now"
+                            last = "$now. You already switched it, so it was left alone. If that is all that was asked, use done with the quote: $now"
                             return@repeat
                         }
                         if (target != null && ActionPolicy.needsApproval(step, target) &&
@@ -208,26 +273,28 @@ class TaskController(private val service: FlickAccessibilityService) {
                         val after = if (target == null) back(run, shown) else act(run, step, target, shown)
                         acted = true
                         last = when (step) {
-                            is Step.Tap -> "Tapped ${step.label.take(90)}"
-                            is Step.Type -> "Entered text"
+                            is Step.Tap -> "Tapped ${step.label.take(90)}" + target?.let(after::state)?.let { ". $it" }.orEmpty()
+                            is Step.Type -> "Typed ${step.value.take(60)} into ${target?.labels?.firstOrNull().orEmpty()}"
                             is Step.Scroll -> "Scrolled"
                             else -> "Went back"
                         }
-                        last += ". New text: " + after.labels.filterNot(shown.labels::contains).joinToString(" · ").take(140)
+                        soFar += "$app: $last"
+                        last += if (after == shown) ". Nothing changed, so try another control" else ". New text: " + after.labels.filterNot(shown.labels::contains).joinToString(" · ").take(140)
                         screen = after
                         if (after != shown) break
                     }
                 }
                 "done" -> {
-                    val live = shown?.let { service.inspect(it.packageId)?.screen }
-                    if (live == null || live != shown || live.evidence(decision.quote) == null) {
-                        if (live == null) throw Blocked("No visible result to confirm.")
+                    val live = shown?.let { awaitScreen { service.inspect(it.packageId)?.screen } }
+                        ?: throw Blocked("No visible result to confirm.")
+                    val proof = live.evidence(decision.quote)
+                    if (proof == null) {
                         screen = live
-                        last = "No proof. Quote exact visible text or report blocked."
+                        last = "Those words are not on the screen. Send done again with a short quote that is there, such as a name or a heading."
                         return@repeat
                     }
                     // Never repeat a model's unverified claim of success.
-                    return if (acted) "$app · ${decision.quote}" else live.evidence(decision.quote)!!.take(220)
+                    return if (!acted) proof.take(220) else "$app · ${if (proof.contains(decision.quote, true)) decision.quote else proof}"
                 }
                 "blocked", "ask" -> throw Blocked(decision.reply.ifBlank { "The model couldn’t finish." })
                 else -> throw Blocked("Unknown model tool.")
@@ -265,7 +332,10 @@ class TaskController(private val service: FlickAccessibilityService) {
         }
         show(action.take(64))
         yield()
-        val live = service.inspect(pkg)?.takeIf { it.screen == before }
+        // What the person agreed to has to be exactly what is there. For anything else a clock may tick on.
+        val live = service.inspect(pkg)?.takeIf {
+            it.screen == before || (!needsGate && it.screen.window == before.window && target in it.screen.targets)
+        }
             ?: throw Blocked("The app changed. Stopped.")
         if (!gate.dispatch(run, live.screen, target, needsGate) { service.act(live, target, step) }) {
             throw Blocked("Control changed or unavailable. Stopped.")
@@ -276,7 +346,9 @@ class TaskController(private val service: FlickAccessibilityService) {
             service.inspect(pkg)?.screen?.takeIf {
                 it.confirms(step, before, target) || (step is Step.Tap && it != before && it.labels.isNotEmpty())
             }
-        } ?: throw Blocked("Couldn’t verify the change. Check $app.")
+            // A plain tap that did nothing is worth knowing, not worth stopping for.
+        } ?: service.inspect(pkg)?.screen?.takeIf { step is Step.Tap && !needsGate && it == before }
+            ?: throw Blocked("Couldn’t verify the change. Check $app.")
         if (BuildConfig.DEBUG) Log.i("FlickTiming", "changeMs=${SystemClock.elapsedRealtime() - started}")
         return updated
     }
@@ -298,7 +370,9 @@ class TaskController(private val service: FlickAccessibilityService) {
         val choice = CompletableDeferred<Approval>()
         answer = choice
         pill.render("Needs approval", prompt, { if (answer === choice) choice.complete(it) }, kind)
+        val since = SystemClock.elapsedRealtime()
         val selected = choice.await()
+        waited += SystemClock.elapsedRealtime() - since
         answer = null
         if (selected == Approval.DENY) throw Blocked("Denied")
         return selected

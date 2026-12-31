@@ -30,6 +30,55 @@ class ObservationTest {
         assertNull(ActionPolicy.selectedDestination("Show Timer", "Clock", screen))
     }
 
+    @Test fun typingGoesToTheFieldWithTheCursorOrTheOnlyOne() {
+        val first = button("First name").copy(empty = true)
+        val last = button("Last name", "2").copy(empty = true)
+        val words = Step.Type("Mia")
+        assertNull(ActionPolicy.choose(words, listOf(first, last)))
+        assertEquals("2", ActionPolicy.choose(words, listOf(first, last.copy(focused = true)))!!.path)
+        assertEquals(first, ActionPolicy.choose(words, listOf(first, last.copy(empty = false))))
+        assertNull(ActionPolicy.choose(words, listOf(first.copy(empty = false))))
+    }
+
+    @Test fun aFieldTakesWordsAndAFilledOneIsLeftAlone() {
+        val view = page(button("First name").copy(empty = true, field = true))
+        assertEquals("type", JSONObject(view.toolText()).getJSONObject("controls").getJSONObject("First name").getString("action"))
+        assertNull(view.resolve(ModelAction("e1", "tap")))
+        assertTrue(view.offers("e1").contains("type"))
+        val filled = page(button("Mia").copy(field = true))
+        assertNull(filled.resolve(ModelAction("e1", "tap")))
+        assertNull(filled.resolve(ModelAction("e1", "type", "Sam")))
+        assertEquals("filled in", JSONObject(filled.toolText()).getJSONObject("controls").getJSONObject("Mia").getString("is"))
+        assertEquals("There is no e9", view.offers("e9"))
+    }
+
+    @Test fun aSwitchSaysHowItStandsApartFromWhatCanBeDone() {
+        val off = button("8:30 AM alarm").copy(checked = false)
+        val shown = JSONObject(page(off).toolText()).getJSONObject("controls").getJSONObject("8:30 AM alarm")
+        assertEquals("tap", shown.getString("action"))
+        assertEquals("switch, off", shown.getString("is"))
+        assertEquals("8:30 AM alarm is now on", page(off.copy(checked = true)).state(off))
+        assertNull(page(button("Battery")).state(button("Battery")))
+        assertEquals("8:30 AM alarm is now off", page(off).evidence("The 8:30 AM alarm is now off."))
+        assertNull(page(off).evidence("8:30 AM alarm is now on"))
+    }
+
+    @Test fun anAppNamedLikeItsOwnTabIsNotTheTab() {
+        val alarm = button("Alarm")
+        val clock = button("Clock", "2")
+        val view = page(alarm).copy(targets = listOf(alarm, clock))
+        for (words in listOf("Go to the Alarm tab in Clock", "Go to the Alarm tab in the Clock app")) {
+            val goal = ActionPolicy.within(words, "Clock")
+            assertEquals("Go to the Alarm tab", goal)
+            assertEquals(alarm, ActionPolicy.namedTarget(goal, view))
+        }
+        // With Alarm open the other tab must not look like the one asked for.
+        val open = view.copy(targets = listOf(alarm.copy(selected = true, clickable = false), clock))
+        assertNull(ActionPolicy.namedTarget(ActionPolicy.within("Go to the Alarm tab in Clock", "Clock"), open))
+        assertEquals("Alarm", ActionPolicy.selectedDestination("Go to the Alarm tab in Clock", "Clock", open))
+        assertEquals("go to Clock", ActionPolicy.within("go to Clock", "Clock"))
+    }
+
     @Test fun navigationOnlyAcceptsKeysActuallySent() {
         val first = button("Alarm")
         val second = button("Timer", "2")
@@ -46,7 +95,7 @@ class ObservationTest {
     }
 
     @Test fun restrictDirectionAndField() {
-        val field = button("Draft").copy(focusedEmpty = true, forward = true)
+        val field = button("Draft").copy(empty = true, forward = true, field = true)
         val view = page(field)
         assertNull(view.resolve(ModelAction("e1", "scroll", direction = "up")))
         assertNull(view.resolve(ModelAction("e1", "type", "x\nSend")))

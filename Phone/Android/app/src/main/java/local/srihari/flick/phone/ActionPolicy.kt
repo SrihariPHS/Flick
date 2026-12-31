@@ -93,6 +93,10 @@ object ActionPolicy {
             consequence(target.id.substringAfterLast('/'))
     }
 
+    /** The request without the app it is for. Clock has a tab called Clock. */
+    fun within(words: String, app: String): String =
+        if (app.isEmpty()) words else words.replace(Regex("""(?i)\s+(?:in|on|of) (?:the |my )?${Regex.escape(app)}(?: app)?(?!\w)"""), "")
+
     fun selectedDestination(words: String, app: String, screen: Screen): String? {
         val request = Commands.clean(words).trimEnd('?', '.', '!')
         return screen.targets.asSequence().filter { it.selected }.flatMap { it.labels }.firstOrNull { label ->
@@ -130,13 +134,14 @@ object ActionPolicy {
         return name.takeIf { it in setOf("send", "submit", "post", "publish") }
     }
 
-    fun choose(step: Step, targets: List<Target>): Target? = targets.singleOrNull { target ->
-        when (step) {
-            is Step.Tap -> target.clickable && (target.labels.any { it.equals(step.label, true) } ||
+    fun choose(step: Step, targets: List<Target>): Target? = when (step) {
+        is Step.Tap -> targets.singleOrNull { target ->
+            target.clickable && (target.labels.any { it.equals(step.label, true) } ||
                 (target.labels.isEmpty() && step.label.equals("unnamed button", true)))
-            is Step.Type -> target.focusedEmpty
-            is Step.Scroll -> if (step.down) target.forward else target.backward
-            else -> false
         }
+        // The field with the cursor, or the only one there is.
+        is Step.Type -> targets.filter { it.empty }.let { all -> all.singleOrNull { it.focused } ?: all.singleOrNull() }
+        is Step.Scroll -> targets.singleOrNull { if (step.down) it.forward else it.backward }
+        else -> null
     }
 }
