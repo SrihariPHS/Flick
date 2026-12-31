@@ -38,6 +38,10 @@ pub enum Event {
     OnThisPc,
     Hearing(String),
     Heard(String),
+    /// A pause after words that may be all of them, numbered so they can be taken back.
+    Preview { revision: u64, text: String },
+    /// Speech went on or changed, so that preview no longer holds.
+    Revoke(u64),
     /// The recognition session stopped by itself and is being started again.
     Interrupted,
     Problem(String, bool),

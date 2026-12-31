@@ -7,7 +7,7 @@ param(
 . "$PSScriptRoot/lib.ps1"
 trap { Shot '99-stopped' 0; break }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-$refs = @([System.Drawing.Bitmap].Assembly.Location, [System.Drawing.Color].Assembly.Location) + @(Get-ChildItem $PSHOME -Filter 'System.Private.Windows*.dll' | ForEach-Object FullName)
+$refs = @(Get-ChildItem "$PSHOME/ref" -Filter *.dll | ForEach-Object FullName) + @([System.Drawing.Bitmap].Assembly.Location) + @(Get-ChildItem $PSHOME -Filter 'System.Private.Windows*.dll' | ForEach-Object FullName)
 Add-Type -ReferencedAssemblies $refs -IgnoreWarnings -TypeDefinition @'
 using System;
 using System.Collections.Generic;

@@ -229,8 +229,26 @@ pub fn decide(g: &Gate, p: &Phrase) -> Heard {
     }
 }
 
+/// Whether the final words ask for the same thing as the early ones: only capitals, punctuation and fillers differ.
+pub fn same_request(early: &str, last: &str) -> bool {
+    let words = |s: &str| -> Vec<String> {
+        s.to_lowercase().split(|c: char| !(c.is_alphanumeric() || "'’@.+-%$€£/".contains(c)))
+            .map(|w| w.trim_matches(|c: char| !(c.is_alphanumeric() || "+-%$€£".contains(c))).replace('’', "'"))
+            .filter(|w| !w.is_empty() && !matches!(w.as_str(), "um" | "uh" | "er" | "erm" | "hmm" | "please" | "-")).collect()
+    };
+    let e = words(early);
+    !e.is_empty() && e == words(last)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn early_and_final_words_are_the_same_request() {
+        use super::same_request as same;
+        for (a, b) in [("open notepad", "Open Notepad."), ("what's the time", "What’s the time?"), ("open notepad and write hello", "Open Notepad and, um, write hello, please."), ("email me@x.com", "Email me@x.com.")] { assert!(same(a, b), "{a} / {b}"); }
+        for (a, b) in [("open notepad", "open notepad plus plus"), ("set it to 5", "set it to 50"), ("set it to 1.5", "set it to 15"), ("set it to 5", "set it to -5"), ("delete it", "don't delete it"), ("open the first", "open the last"), ("", ""), ("um", "um"), ("send it to ben", "send it to jen")] { assert!(!same(a, b), "{a} / {b}"); }
+    }
+
     use super::*;
 
     fn live() -> Gate {

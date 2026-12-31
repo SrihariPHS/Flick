@@ -68,6 +68,11 @@ pub enum Command {
     CheckAccount,
     SignIn,
     Submit(Request),
+    /// A request made of words the person may not have finished. The model gets going and may look, but nothing is
+    /// done and nothing is shown until `Settle`.
+    Early(Request),
+    /// The final words: the same request, or None when it was not what they meant.
+    Settle(Option<Request>),
     Background,
     Steer { text: String, voice: bool, context: String },
     Stop,
@@ -227,11 +232,17 @@ struct Job {
     /// unchanged screen never runs twice, as in the Mac's bridge (`approvedSteps`).
     allowed_once: Vec<String>,
     approved: Vec<String>,
+    /// The person may not have finished speaking.
+    early: bool,
 }
+
+/// What an early request would have told the person, kept back until it is known to be theirs.
+type Quiet = std::sync::Arc<std::sync::Mutex<Option<Vec<Event>>>>;
 
 pub struct Session<W: Write> {
     out: W,
     emit: Box<dyn Fn(Event) + Send>,
+    quiet: Quiet,
     tools: Box<dyn Tools>,
     me: Sender<Input>,
     next_id: u64,
@@ -276,7 +287,13 @@ fn dropped(reason: &str) -> bool {
 
 impl<W: Write> Session<W> {
     pub fn new(out: W, emit: Box<dyn Fn(Event) + Send>, tools: Box<dyn Tools>, me: Sender<Input>, model: String, fast: bool, effort: usize) -> Self {
-        Session { out, emit, tools, me, next_id: 10, waiting: HashMap::new(), provider: String::new(), model, fast, effort, job: None, ready: false, hearing: false,
+        let quiet = Quiet::default();
+        let kept = quiet.clone();
+        let emit = Box::new(move |e| match &mut *kept.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(back) => back.push(e),
+            None => emit(e),
+        });
+        Session { out, emit, quiet, tools, me, next_id: 10, waiting: HashMap::new(), provider: String::new(), model, fast, effort, job: None, ready: false, hearing: false,
             hearing_since: None, access_serial: 0, minimal: false, usual: None, spare: None, spare_judge: None }
     }
 
@@ -408,7 +425,16 @@ impl<W: Write> Session<W> {
         match c {
             Command::CheckAccount => self.send("account/read", json!({"refreshToken":false}), Some("account")),
             Command::SignIn => self.send("account/login/start", json!({"type":"chatgpt"}), Some("login")),
+            Command::Early(r) => {
+                if self.ready && self.job.is_none() {
+                    self.keep_quiet(true);
+                    self.submit(r);
+                    if let Some(j) = &mut self.job { j.early = true; }
+                }
+            }
+            Command::Settle(r) => self.settle(r),
             Command::Submit(r) => {
+                self.settle(None);
                 if !self.ready {
                     (self.emit)(Event::Failed("Codex isn't connected yet.".into()));
                     return;
@@ -417,23 +443,7 @@ impl<W: Write> Session<W> {
                     (self.emit)(Event::Rejected("A request is already running.".into()));
                     return;
                 }
-                let approved = r.approved.clone();
-                // Queue the baseline on the same worker as subsequent actions. It always
-                // precedes them, but neither model startup nor the UI has to wait for it.
-                let snapshot = self.tools.prepare(if r.background { 0 } else { r.initial_window });
-                self.job = Some(Job { request: r, approved, snapshot, ..Default::default() });
-                (self.emit)(Event::Status("Thinking".into()));
-                if let Some(thread) = self.spare.take() {
-                    if let Some(job) = &mut self.job {
-                        job.thread = Some(thread);
-                        job.from_spare = true;
-                    }
-                    self.begin();
-                    self.warm(false);
-                } else {
-                    let o = self.options(false);
-                    self.send("thread/start", o, Some("thread"));
-                }
+                self.submit(r);
             }
             Command::Steer { text, voice, context } => self.steer(text, voice, context),
             Command::Background => {
@@ -467,6 +477,55 @@ impl<W: Write> Session<W> {
             }
             Command::Quit => {}
         }
+    }
+
+    fn submit(&mut self, r: Request) {
+        let approved = r.approved.clone();
+        // Queue the baseline on the same worker as subsequent actions. It always
+        // precedes them, but neither model startup nor the UI has to wait for it.
+        let snapshot = self.tools.prepare(if r.background { 0 } else { r.initial_window });
+        self.job = Some(Job { request: r, approved, snapshot, ..Default::default() });
+        (self.emit)(Event::Status("Thinking".into()));
+        if let Some(thread) = self.spare.take() {
+            if let Some(job) = &mut self.job {
+                job.thread = Some(thread);
+                job.from_spare = true;
+            }
+            self.begin();
+            self.warm(false);
+        } else {
+            let o = self.options(false);
+            self.send("thread/start", o, Some("thread"));
+        }
+    }
+
+    /// Starts keeping events back, or drops the ones kept.
+    fn keep_quiet(&self, on: bool) {
+        *self.quiet.lock().unwrap_or_else(|e| e.into_inner()) = on.then(Vec::new);
+    }
+
+    /// The person has finished. Their words may have been answered already, so there need be no job.
+    fn settle(&mut self, r: Option<Request>) {
+        let kept = self.quiet.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let Some(kept) = kept else {
+            // Nothing was begun early, so it begins now.
+            if let Some(r) = r { self.command(Command::Submit(r)); }
+            return;
+        };
+        let Some(r) = r else {
+            self.keep_quiet(true);
+            self.stop();
+            self.keep_quiet(false);
+            return;
+        };
+        if let Some(job) = &mut self.job {
+            // The final words alone decide what is allowed.
+            job.approved.extend(r.approved.iter().cloned());
+            job.request = r;
+            job.early = false;
+        }
+        for e in kept { (self.emit)(e); }
+        self.release_held();
     }
 
     fn begin(&mut self) {
@@ -604,7 +663,7 @@ impl<W: Write> Session<W> {
         if self.hearing && self.hearing_since.is_some_and(|t| t.elapsed() < Duration::from_secs(4)) {
             return;
         }
-        let Some(job) = &mut self.job else { return };
+        let Some(job) = self.job.as_mut().filter(|j| !j.early) else { return };
         let held: Vec<_> = job.held.drain(..).collect();
         for (rpc, tool, args) in held {
             self.tool_call(rpc, tool, args);
@@ -637,7 +696,10 @@ impl<W: Write> Session<W> {
             self.tool_text(&rpc, false, "The user asked you only to look. Nothing was done: explain the steps instead.");
             return;
         }
-        if self.hearing {
+        // Early words are enough to look by. A picture of an app would bring it to the front, so that waits as well.
+        let looks = matches!(native.as_str(), "apps" | "state") || native == "screenshot" && args["app"].as_str().unwrap_or("").trim().is_empty()
+            || native == "files" && crate::filing::LOOKS.contains(&args["do"].as_str().unwrap_or(""));
+        if if job.early { !looks } else { self.hearing } {
             if let Some(j) = &mut self.job {
                 j.held.push((rpc, tool, args));
             }
@@ -1271,6 +1333,47 @@ mod tests {
         inbox.send(Input::Ui(Command::Submit(Request { text: "What does the quick fixture say?".into(), auto_access: true, ..Default::default() }))).unwrap();
         let (_, done) = until(&events, &inbox, |_| None);
         assert!(matches!(done, Event::Done { ref reply, .. } if reply.contains("too late")), "{done:?}");
+    }
+
+    fn early(text: &str) -> Input {
+        Input::Ui(Command::Early(Request { text: text.into(), auto_access: true, ..Default::default() }))
+    }
+
+    #[test]
+    fn early_words_do_and_show_nothing_until_they_are_final() {
+        for (said, meant) in [("Open Notepad and type hello from Flick", "Open Notepad, and, um, type hello from Flick."), ("What can you do?", "What can you do")] {
+            let (inbox, events, typed) = start();
+            assert_eq!(events.recv_timeout(Duration::from_secs(5)).unwrap(), Event::Ready);
+            inbox.send(early(said)).unwrap();
+            assert!(events.recv_timeout(Duration::from_millis(1500)).is_err(), "nothing shows yet");
+            assert!(typed.lock().unwrap().iter().all(|l| l.starts_with("state") || l.starts_with("apps")), "nothing is done yet: {:?}", typed.lock().unwrap());
+            inbox.send(Input::Ui(Command::Settle(Some(Request { text: meant.into(), auto_access: true, ..Default::default() })))).unwrap();
+            let (seen, done) = until(&events, &inbox, |_| None);
+            assert_eq!(seen[0], Event::Status("Thinking".into()));
+            assert!(matches!(done, Event::Done { .. }), "{done:?}");
+            if said.starts_with("Open") { assert_eq!(typed.lock().unwrap().len(), 3, "each step once"); }
+        }
+    }
+
+    #[test]
+    fn early_words_that_were_not_meant_leave_no_trace() {
+        // Taken back, replaced at once, and replaced after the model had wanted to act.
+        for wait in [0, 20, 1200] {
+            let (inbox, events, typed) = start();
+            assert_eq!(events.recv_timeout(Duration::from_secs(5)).unwrap(), Event::Ready);
+            inbox.send(early("Open Notepad and type hello from Flick")).unwrap();
+            std::thread::sleep(Duration::from_millis(wait));
+            inbox.send(Input::Ui(Command::Settle(None))).unwrap();
+            assert!(events.recv_timeout(Duration::from_millis(700)).is_err(), "nothing shows after {wait} ms");
+            assert!(typed.lock().unwrap().iter().all(|l| l.starts_with("state") || l.starts_with("apps")), "{:?}", typed.lock().unwrap());
+            inbox.send(early("Open Notepad and type hello from Flick")).unwrap();
+            std::thread::sleep(Duration::from_millis(wait));
+            // Something else is asked for without a word about the early one.
+            inbox.send(Input::Ui(Command::Submit(Request { text: "What can you do?".into(), auto_access: true, ..Default::default() }))).unwrap();
+            let (seen, done) = until(&events, &inbox, |_| None);
+            assert!(matches!(&done, Event::Done { reply, .. } if reply.contains("what can you do")), "{done:?} after {seen:?}");
+            assert!(typed.lock().unwrap().iter().all(|l| l.starts_with("state") || l.starts_with("apps")), "{:?}", typed.lock().unwrap());
+        }
     }
 
     #[test]

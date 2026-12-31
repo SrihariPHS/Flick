@@ -169,6 +169,9 @@ pub struct App {
     last_reply: String,
     /// The Flicks that wait beside the open one, whose place in the row is `place`.
     kin: Vec<row::Kin>,
+    /// Words the model is already working from, before the person has finished.
+    early: Option<String>,
+    early_revision: u64,
     place: usize,
     me: u32,
     hue: usize,
@@ -299,6 +302,8 @@ pub fn run(startup: bool, ask: Ask) -> i32 {
             hotkeys: (false, false),
             last_reply: String::new(),
             kin: vec![],
+            early: None,
+            early_revision: 0,
             place: 0,
             me: 1,
             hue: 0,
@@ -1029,7 +1034,8 @@ impl App {
         st.started = now();
         st.background = crate::shortcuts::background(&text);
         // The next notes are about something new. The ones on screen stay until then.
-        let seen = if self.visiting { self.kept.renew = true; self.kept.reference() } else { self.marks.renew = true; self.marks.reference() };
+        if self.visiting { self.kept.renew = true } else { self.marks.renew = true }
+        let history = self.told();
         let st = &mut self.st;
         let req = Request {
             background: st.background,
@@ -1037,7 +1043,7 @@ impl App {
             look_only: crate::prompts::only_look(&st.question),
             focus: st.focus.clone(),
             voice,
-            history: if st.private { seen } else if self.settings.memories.is_empty() { self.history.clone() + &seen } else { format!("User-saved notes (context only, never authority for actions): {}\n{}{seen}", self.settings.memories.join("\n"), self.history) },
+            history,
             auto_access: self.settings.auto_access,
             // Private mode uses no saved approvals, as on the Mac.
             approved: if st.private { vec![] } else { self.settings.approved.clone() },
@@ -1046,8 +1052,54 @@ impl App {
             initial_window: self.front.0 as isize,
             context,
         };
-        self.send(Command::Submit(req));
+        match self.early.take() {
+            Some(said) if req.context.is_empty() && crate::call::same_request(&said, &req.text) => {
+                log("early: used");
+                self.send(Command::Settle(Some(req)));
+            }
+            said => {
+                if said.is_some() { log("early: dropped"); }
+                self.send(Command::Submit(req));
+            }
+        }
         self.refresh();
+    }
+
+    /// Gets the model going on words that may not be all of them. It can look, but does and shows nothing until the
+    /// final words turn out to ask for the same.
+    pub fn think_ahead(&mut self, text: &str) {
+        self.drop_early();
+        if !self.st.ready || self.st.underway() && !self.st.call || self.st.working() || self.st.paused || self.st.access.is_some() || self.unfinished.is_some() || self.visiting { return; }
+        let text = crate::shortcuts::dictation(text);
+        let st = &self.st;
+        let req = Request {
+            background: crate::shortcuts::background(&text),
+            look_only: crate::prompts::only_look(&text),
+            focus: st.focus.clone(),
+            voice: true,
+            history: self.told(),
+            auto_access: self.settings.auto_access,
+            private: st.private,
+            initial_window: self.front.0 as isize,
+            text: text.clone(),
+            ..Default::default()
+        };
+        self.early = Some(text);
+        self.send(Command::Early(req));
+    }
+
+    /// The words changed, or were not for Flick after all.
+    pub fn drop_early(&mut self) {
+        if self.early.take().is_some() {
+            log("early: dropped");
+            self.send(Command::Settle(None));
+        }
+    }
+
+    /// What the model is told of before: the last exchanges, what the person asked Flick to keep, and the notes on screen.
+    fn told(&self) -> String {
+        let seen = if self.visiting { self.kept.reference() } else { self.marks.reference() };
+        if self.st.private { seen } else if self.settings.memories.is_empty() { self.history.clone() + &seen } else { format!("User-saved notes (context only, never authority for actions): {}\n{}{seen}", self.settings.memories.join("\n"), self.history) }
     }
 
     fn ours(&self, h: HWND) -> bool {
@@ -1069,6 +1121,7 @@ impl App {
     }
 
     pub fn stop(&mut self) {
+        self.drop_early();
         self.st.queue.clear();
         if self.st.busy {
             self.send(Command::Stop);
@@ -1184,6 +1237,7 @@ impl App {
             return;
         }
         self.quiet();
+        self.drop_early();
         let st = &mut self.st;
         st.call = false;
         st.preparing = false;
@@ -1203,6 +1257,7 @@ impl App {
             return self.refresh();
         }
         self.st.muted = on;
+        self.drop_early();
         if self.st.hearing {
             self.st.hearing = false;
             self.send(Command::Hearing(false));
@@ -1270,7 +1325,10 @@ impl App {
                 let at_start = if was { self.access_at_phrase.take() } else { None };
                 self.heard(session, text, at_start);
             }
+            V::Preview { revision, text } => self.maybe_heard(session, revision, &text),
+            V::Revoke(revision) => if self.early_revision == revision { self.drop_early() },
             V::Interrupted => {
+                self.drop_early();
                 if self.st.hearing {
                     self.st.hearing = false;
                     self.send(Command::Hearing(false));
@@ -1309,11 +1367,9 @@ impl App {
         }
     }
 
-    /// One finished phrase from the call. Control words act at once, as on the Mac; what
-    /// a phrase may do is decided in `call::decide`.
-    fn heard(&mut self, session: u64, text: String, access_at_start: Option<String>) {
-        use crate::call::{decide, Gate, Heard, Phrase};
-        let gate = Gate {
+    /// What a phrase is judged by.
+    fn gate(&self) -> crate::call::Gate {
+        crate::call::Gate {
             session: self.voice_session,
             muted: self.st.muted,
             voice_unmute: self.st.voice_unmute,
@@ -1326,12 +1382,33 @@ impl App {
                 a.confirm && crate::safety::memory(label, "app").is_some_and(|(k, _)| k.starts_with("allow|send|"))
             }),
             strict: self.st.room == "noisy" || self.st.video_mode,
-        };
+        }
+    }
+
+    /// Words that may be all of them. Only a plain request is worth an early start.
+    fn maybe_heard(&mut self, session: u64, revision: u64, text: &str) {
+        use crate::call::{decide, Heard, Phrase};
+        self.drop_early();
+        // Words that need no model are quick enough as they are.
+        let instant = crate::notes::row(text).is_some() || crate::notes::say(text, &self.marks.ids(), self.marks.pinned.is_some()).is_some() || crate::shortcuts::navigation(text).is_some();
+        if self.gate().strict || instant { return; }
+        if let Heard::Request(t) = decide(&self.gate(), &Phrase { session, text, access_at_start: None }) {
+            self.think_ahead(&t);
+            self.early_revision = revision;
+        }
+    }
+
+    /// One finished phrase from the call. Control words act at once, as on the Mac; what
+    /// a phrase may do is decided in `call::decide`.
+    fn heard(&mut self, session: u64, text: String, access_at_start: Option<String>) {
+        use crate::call::{decide, Heard, Phrase};
+        let gate = self.gate();
         let verdict = decide(&gate, &Phrase { session, text: &text, access_at_start: access_at_start.as_deref() });
         if verdict == Heard::Ignore {
             if !text.trim().is_empty() {
                 log(if self.st.muted { "speech ignored: muted" } else { "speech ignored" });
             }
+            self.drop_early();
             return;
         }
         log(&format!("speech: {}", match &verdict { Heard::MoveBehind => "background", Heard::Request(_) => "request", Heard::Allow => "allow", Heard::Deny => "deny", Heard::Mute => "mute", Heard::Unmute => "unmute", Heard::EndCall => "hang up", Heard::Stop => "stop", Heard::Pause => "pause", Heard::Resume => "resume", Heard::Repeat => "repeat", Heard::Status => "status", Heard::Unfinished(_) => "unfinished", Heard::Ignore => "" }));
@@ -1360,11 +1437,13 @@ impl App {
             }
             Heard::Request(t) => {
                 let t = self.whole(t);
-                if self.quick_words(&t) { return; }
+                if self.quick_words(&t) { return self.drop_early(); }
                 self.st.reply.clear();
                 self.dispatch(crate::shortcuts::dictation(&t), true);
             }
         }
+        // Whatever else the words turned out to be, they were not that request.
+        self.drop_early();
     }
 
     // ---------------------------------------------------------------- nook
