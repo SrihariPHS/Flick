@@ -375,7 +375,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
             let bold = DWRITE_FONT_WEIGHT_SEMI_BOLD;
             let bw = (p.measure(&st.carry, text_font(), 14.0, bold) + 32.0 * s).min(inner);
             let r = rect(ox + w - 16.0 * s - bw, y, bw, 32.0 * s);
-            key(hits, r, Act::CarryOn, "This request goes on from where it is", true, Some(th.accent), th.on_accent, &|_, _, c| {
+            key(hits, r, Act::CarryOn, "", true, Some(th.accent), th.on_accent, &|_, _, c| {
                 p.text(&st.carry, text_font(), 14.0, bold, r, c, Align::Center);
             });
             y += 46.0 * s;
