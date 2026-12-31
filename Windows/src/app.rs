@@ -474,6 +474,8 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             with(|a| a.refresh());
             LRESULT(0)
         }
+        // Signing out was called off, by another app or the person.
+        WM_ENDSESSION if wp.0 == 0 => LRESULT(0),
         WM_CLOSE | WM_ENDSESSION => {
             PostQuitMessage(0);
             LRESULT(0)
@@ -1277,7 +1279,6 @@ impl App {
 
     pub fn stop(&mut self) {
         self.drop_early();
-        self.st.queue.clear();
         if self.st.busy {
             self.send(Command::Stop);
         }

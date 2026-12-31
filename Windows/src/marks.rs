@@ -25,6 +25,8 @@ const WHITE: Rgba = Rgba(1.0, 1.0, 1.0, 1.0);
 /// Notes may be drawn at all, and every one says what it is about all the time. Both are the person's choice.
 pub static ON: AtomicBool = AtomicBool::new(true);
 pub static WORDS: AtomicBool = AtomicBool::new(true);
+/// The highest number a note on the screen has.
+pub static HIGHEST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The most a label takes, in points, before its words are cut short.
 const LONGEST: f32 = 200.0;
 /// Room around a drawing for its outline, shadow and overshoot, in points.
@@ -114,6 +116,7 @@ impl Kept {
         self.pinned = Some(1);
         self.guiding = true;
     }
+    pub fn highest(&self) -> u32 { self.notes.last().map_or(0, |n| n.id) }
     pub fn rewrite(&mut self, id: u32, text: &str) {
         if let Some(n) = self.notes.iter_mut().find(|n| n.id == id) {
             n.text = text.into();
