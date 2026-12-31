@@ -324,7 +324,9 @@ if ($g) {
 
 # ------------------------------------------------------------------ dark, and what it costs
 Away
-$flick = Start-Flick ($base + @{ FLICK_THEME = 'dark'; FLICK_TEST_TRANSCRIPT = 'slowly count'; FLICK_TEST_GAP = '4000' })
+# Someone who talks for some time, so it is still only listening while this looks.
+$long = 'slowly count ' + ('and then a little further ' * 9)
+$flick = Start-Flick ($base + @{ FLICK_THEME = 'dark'; FLICK_TEST_TRANSCRIPT = $long })
 Composer; Shot 'dark-open'
 CallKey; Start-Sleep -Milliseconds 1500
 Shot 'dark-call'
