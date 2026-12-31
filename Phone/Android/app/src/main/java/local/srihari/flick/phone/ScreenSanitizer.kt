@@ -25,6 +25,7 @@ data class Screen(
     val labels: List<String>,
     val targets: List<Target>,
 ) {
+    private val unsaved get() = listOf("Save", "Done", "Apply", "OK", "Discard", "Cancel")
     // A key is valid only against this observation. Never look it up in a later tree.
     private val offered get() = targets.filter { it.clickable || it.empty || it.forward || it.backward }.take(64)
 
@@ -70,8 +71,10 @@ data class Screen(
         return JSONObject().put("controls", controls).put("text", JSONArray(other)).toString()
     }
 
-    /** Below the app's first page, with nothing half written that going back could lose. */
-    fun leavable() = targets.any { it.clickable && "Navigate up" in it.labels } && targets.none { it.field && !it.empty }
+    /** Below the app's first page, with nothing half done that going back could lose. */
+    fun leavable() = targets.any { it.clickable && "Navigate up" in it.labels } && targets.none { t ->
+        t.field && !t.empty || t.clickable && t.labels.any { l -> unsaved.any { l.equals(it, true) } }
+    }
 
     /** How a switch stands after a tap, in words. */
     fun state(target: Target): String? = targets.singleOrNull { it.path == target.path && it.id == target.id }
