@@ -138,7 +138,9 @@ class TaskController(private val service: FlickAccessibilityService) {
             val before = find(run, step, pkg)
             if (before == null) {
                 // An app comes back where it was left, which may be the very place asked for.
-                if (step !is Step.Tap || read(pkg).labels.none { it.equals(step.label, true) }) {
+                val page = read(pkg)
+                if (step !is Step.Tap || page.labels.none { it.equals(step.label, true) }) {
+                    if (page.targets.any(ActionPolicy::mayHaveWork)) throw Blocked("This page isn’t finished. Save or leave it, then ask again.")
                     throw Blocked(if (step is Step.Tap) "No “${step.label.take(40)}” here. Check the name, or app access in Flick settings." else "Check app access in Flick settings.")
                 }
                 result = "${step.label} is already open"
