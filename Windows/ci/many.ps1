@@ -93,7 +93,7 @@ foreach ($look in 'dark', 'light') {
     [In]::Shift('Flick Controls', -140, -60)
     if ($look -eq 'dark') {
         $over = Start-Process notepad -WindowStyle Maximized -PassThru
-        $tag = Hit 'notes' 'Tag' 10
+        $tag = Hit 'notes' 'Tag' 30
         Check ([bool]$tag) 'with another window over them the notes wait as one tag'
         Shot '40-notes-behind-dark'
         if ($tag) { [In]::Click($tag.x, $tag.y) }

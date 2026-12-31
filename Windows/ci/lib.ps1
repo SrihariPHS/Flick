@@ -61,11 +61,16 @@ public static class In {
         }
     }
     // A person typing somewhere else, at a person's pace. Whatever has the keyboard gets it.
+    // Real keys, as a keyboard sends them: the new Notepad mixes up letters that come without one when it is slow.
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern short VkKeyScan(char c);
+    [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint how);
     public static void Hands(string s, int pause) {
         foreach (char c in s) {
-            var a = new INPUT(); a.type = 1; a.u.k.wScan = c; a.u.k.dwFlags = 4;
-            var b = a; b.u.k.dwFlags = 6;
-            SendInput(2, new[] { a, b }, Marshal.SizeOf(typeof(INPUT)));
+            short k = VkKeyScan(c);
+            var a = Key((ushort)(k & 0xFF), false, false); a.u.k.wScan = (ushort)MapVirtualKey((uint)(k & 0xFF), 0);
+            var b = a; b.u.k.dwFlags = 2;
+            var keys = (k & 0x100) != 0 ? new[] { Key(0x10, false, false), a, b, Key(0x10, true, false) } : new[] { a, b };
+            SendInput((uint)keys.Length, keys, Marshal.SizeOf(typeof(INPUT)));
             System.Threading.Thread.Sleep(pause);
         }
     }
@@ -209,6 +214,11 @@ function Hit([string]$surface, [string]$act, [int]$seconds = 15, [datetime]$afte
     return $null
 }
 $script:pressed = [datetime]::MinValue
+# True as soon as it holds. A slow PC gets some seconds for it.
+function Soon([scriptblock]$ok, [int]$seconds = 5) {
+    for ($i = 0; $i -lt $seconds * 20; $i++) { if (& $ok) { return $true }; Start-Sleep -Milliseconds 50 }
+    return $false
+}
 function Press([string]$surface, [string]$act, [datetime]$after = [datetime]::MinValue) {
     if ([In]::CloseStray() -gt 0) { $results.Add('INFO closed a stray Windows dialog'); Start-Sleep -Milliseconds 300 }
     $h = Hit $surface $act 15 $after

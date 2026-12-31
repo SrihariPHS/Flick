@@ -108,7 +108,8 @@ else { Check $false "local dictation probe failed ($localSpeech)" }
 
 # Updates: mark the installed program so it can be told apart from the new one, then make
 # the update fail before and after the swap. The marked program must come back each time.
-Add-Content -Path $installed -Value 'FLICK-CI-OLD-COPY' -Encoding Ascii
+# Windows can still be looking through a program that has just run.
+for ($i = 0; $i -lt 60; $i++) { try { Add-Content -Path $installed -Value 'FLICK-CI-OLD-COPY' -Encoding Ascii -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 500 } }
 $oldHash = (Get-FileHash $installed).Hash
 foreach ($stage in 'staged', 'placed') {
     $code = Run-Exe $Exe @('--quiet') ($quietNoLaunch + @{ FLICK_TEST_INSTALL_FAIL = $stage })

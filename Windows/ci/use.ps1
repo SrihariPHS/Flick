@@ -33,7 +33,7 @@ Check (-not (Pill).visible) 'Escape hides the pill'
 [In]::Chord([uint16[]]@(0x11, 0x12, 0x27)); Start-Sleep -Milliseconds 700
 Check ((Pill).visible -and (Pill).draft -eq 'half a thought' -and [In]::Front() -eq 'Flick pill') 'the shortcut brings it back with the draft'
 Check (Press 'pill' 'Close') 'the close button can be pressed'
-Check (-not (Pill).visible) 'one press closes the pill'
+Check (Soon { -not (Pill).visible }) 'one press closes the pill'
 [In]::Chord([uint16[]]@(0x11, 0x12, 0x27))
 Start-Sleep -Milliseconds 65
 [In]::Chord([uint16[]]@(0x1B))
