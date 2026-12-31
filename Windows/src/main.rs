@@ -39,6 +39,10 @@ mod hands;
 mod taskbar;
 mod text;
 mod providers;
+mod keys;
+mod server;
+mod adapter;
+mod opencode;
 
 #[cfg(windows)]
 mod app;
@@ -97,6 +101,7 @@ mod paths {
 
 #[cfg(not(windows))]
 fn main() {
+    if adapter::entry() { return; }
     if std::env::args().any(|a| a == "--fake-codex") {
         fake::serve(std::io::BufReader::new(std::io::stdin()), std::io::stdout(), std::env::var_os("FLICK_FAKE_SIGNED_OUT").is_some());
         return;
@@ -108,6 +113,7 @@ fn main() {
 fn main() {
     let has = |flag: &str| std::env::args().any(|a| a == flag);
     if has("--claude-adapter") { claude::serve(); return; }
+    if adapter::entry() { return; }
     if has("--fake-codex") {
         fake::serve(std::io::BufReader::new(std::io::stdin()), std::io::stdout(), std::env::var_os("FLICK_FAKE_SIGNED_OUT").is_some());
         return;

@@ -90,18 +90,51 @@ pub fn adapter(provider: &str) -> Result<Vec<String>, String> {
     match provider {
         "claude" if crate::claude::find().is_some() => Ok(vec!["--claude-adapter".into()]),
         "claude" => Err("Install the native Claude CLI and sign in, or select Codex in Settings.".into()),
+        "opencode" if crate::opencode::find().is_some() => Ok(vec!["--acp-adapter".into(), "opencode".into()]),
+        "opencode" => Err("Install OpenCode, then restart Flick.".into()),
+        "gemini" if crate::opencode::find_named("gemini").is_some() => Ok(vec!["--acp-adapter".into(), "gemini".into()]),
+        "gemini" => Err("Install Gemini CLI, then sign in before choosing it in Settings.".into()),
+        "server" | "ollama" | "lmstudio" => Ok(vec!["--server-adapter".into()]),
         other => Err(format!("This Flick can’t use {other}. Choose another provider in Settings.")),
     }
 }
 
+/// Limit both time and output for local CLI account probes.
+pub fn probe(mut command: std::process::Command) -> Option<serde_json::Value> {
+    use std::{io::Read, process::Stdio, time::{Duration, Instant}};
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let pipe = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = vec![];
+        let _ = pipe.take(65537).read_to_end(&mut bytes);
+        let _ = tx.send(bytes);
+    });
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let bytes = rx.recv_timeout(Duration::from_secs(8)).ok();
+    let ok = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => { let _ = child.kill(); let _ = child.wait(); break false; }
+        }
+    };
+    let bytes = bytes?;
+    if !ok || bytes.len() > 65536 { return None; }
+    serde_json::from_slice(&bytes).ok()
+}
+
 /// Looks for every AI this PC can use. It can take seconds, so never on the UI thread.
 #[cfg(windows)]
-pub fn discover(_server_url: &str) -> Vec<Found> {
-    let there = |id: &str, name: &str, yes: bool| Found::new(id, name, if yes { State::Ready } else { State::Missing });
-    vec![
-        there("codex", "Codex", crate::codex::find().is_some()),
-        claude(),
-    ]
+pub fn discover(server_url: &str) -> Vec<Found> {
+    let mut found = vec![
+        Found::new("codex", "Codex", if crate::codex::find().is_some() { State::Ready } else { State::Missing })
+            .models(crate::settings::offered().into_iter().map(|m| Model::new(m.id, m.name).with_efforts(crate::settings::LEVELS))),
+    ];
+    found.extend(crate::opencode::discover_all());
+    found.extend(crate::server::discover(server_url));
+    found.push(claude());
+    found
 }
 
 /// Quick enough to know from the start.
@@ -121,8 +154,8 @@ pub fn others<'a>(all: &'a [Found], provider: &str, server_url: &str) -> Vec<(&'
 
 /// The saved key for a server, read at the moment it is needed.
 #[cfg(windows)]
-pub fn server_key(_url: &str) -> Option<String> {
-    None
+pub fn server_key(url: &str) -> Option<String> {
+    crate::keys::read(url)
 }
 
 #[cfg(test)]
@@ -153,6 +186,16 @@ mod tests {
         assert_eq!(names("codex", ""), ["Ollama qwen3:8b"]);
         assert_eq!(names("server", "http://127.0.0.1:11434/v1"), ["Codex "]);
         assert_eq!(names("server", "http://127.0.0.1:1234/v1"), ["Codex ", "Ollama qwen3:8b"]);
+    }
+
+    #[test]
+    fn takeover_list_excludes_current_endpoint_and_toolless_models() {
+        let mut local = Found::new("ollama", "Ollama", State::Ready).models([Model::new("embed", "Embed").tools(false), Model::new("qwen", "Qwen")]);
+        local.server_url = "http://127.0.0.1:11434/v1".into();
+        let remote = Found::new("server", "Remote", State::Ready).models([Model::new("chat", "Chat")]);
+        let all = [Found::new("codex", "Codex", State::Ready), local, remote];
+        let ids: Vec<_> = others(&all, "ollama", "http://127.0.0.1:11434/v1").into_iter().map(|(provider, model)| (provider.id.as_str(), model)).collect();
+        assert_eq!(ids, [("codex", String::new()), ("server", "chat".into())]);
     }
 
     #[test]
