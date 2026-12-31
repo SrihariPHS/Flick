@@ -534,7 +534,7 @@ impl App {
         if self.settings.nook_allowed {
             self.nook.start(self.settings.nook_peer.clone());
         }
-        self.first_run.claude = crate::claude::find().is_some();
+        crate::install::check_for_update();
         if !self.settings.welcomed {
             self.st.setup = true;
             self.show_prefs();
@@ -1702,6 +1702,7 @@ impl App {
         self.settings.effort = self.st.effort;
         self.settings.save();
         if switching {
+            self.reset_setup_connection();
             self.send(Command::Quit);
             self.agent=None;
             self.new_chat();
@@ -2506,7 +2507,8 @@ impl App {
         if !self.prefs_shown {
             return;
         }
-        let s = self.prefs.scale();
+        let wa = if self.prefs.shown { area_of(self.prefs.hwnd) } else { self.work_area() };
+        let s = panel::fit(self.prefs.scale(), wa.right - wa.left, wa.bottom - wa.top);
         let dw = self.gfx.dwrite.clone();
         let (voice_action,voice_title) = if self.st.panel != 2 { (909,"") }
             else if crate::speaker::profile().exists() { (908,"Forget") }
@@ -2516,8 +2518,8 @@ impl App {
             hover: self.prefs.hover, pressed: self.prefs.pressed, focus: self.prefs.focused() };
         let measure = Painter { dc: None, dw: &dw, s };
         let stage = self.stage();
-        let first = if self.st.setup { Some(crate::setup::Look { stage: &stage, th: &self.theme, at: self.demo_at(), t: self.st.transition, shortcut: if self.fallback { "Open it any time from your desktop, or with Ctrl+Alt+F" } else { "Open it any time from your desktop, or with Ctrl+Alt+→" },
-            claude: self.first_run.claude, hover: self.prefs.hover, pressed: self.prefs.pressed, focus: self.prefs.focused() }) } else { None };
+        let first = if self.st.setup { Some(crate::setup::Look { stage: &stage, th: &self.theme, at: self.demo_at(), t: self.st.transition, shortcut: &shortcut,
+            choice: self.setup_choice(), hover: self.prefs.hover, pressed: self.prefs.pressed, focus: self.prefs.focused() }) } else { None };
         let paint = |p: &Painter, x: f32, y: f32, hits: &mut Vec<ui::Hit>| match &first {
             Some(l) => crate::setup::draw(p, l, x, y, hits),
             None => panel::draw(p, &look, x, y, hits),
@@ -2557,10 +2559,15 @@ impl App {
             w.hits.iter().filter(|h| h.enabled).map(|h| serde_json::json!({"act": format!("{:?}", h.act), "x": r.left + ((h.r.left + h.r.right) / 2.0) as i32, "y": r.top + ((h.r.top + h.r.bottom) / 2.0) as i32})).collect()
         };
         let size = self.pill.layer.as_ref().map_or((0, 0), |l| (l.w - 2 * l.margin, l.h - 2 * l.margin));
+<<<<<<< HEAD
         // The shape alone, without the room for its shadow, for comparing with what is on the screen.
         let (r, m) = (self.pill.rect(), self.pill.layer.as_ref().map_or(0, |l| l.margin));
         let v = serde_json::json!({"box": [r.left + m, r.top + m, r.right - m, r.bottom - m], "pill": list(&self.pill, self.pill_visible), "settings": list(&self.prefs, self.prefs_shown), "phase": self.st.phase(), "stage": if self.prefs_shown && self.st.setup { format!("{:?}", self.stage()) } else { String::new() },
             "title": self.st.pill_title(), "given": self.st.attachment, "over": self.st.over, "words": self.st.words(), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1,
+=======
+        let v = serde_json::json!({"pill": list(&self.pill, self.pill_visible), "settings": list(&self.prefs, self.prefs_shown), "focus": self.prefs.focused().map(|a|format!("{a:?}")), "phase": self.st.phase(), "stage": if self.prefs_shown && self.st.setup { format!("{:?}", self.stage()) } else { String::new() },
+            "title": self.st.pill_title(), "words": self.st.words(), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1,
+>>>>>>> 30b55e2 (Make Windows setup recoverable, add taskbar Settings and stage verified updates)
             "row": self.row_hits(), "flicks": self.kin.len() + 1, "place": self.place + 1, "notes": self.marks.hits(), "note": self.marks.open()});
         let _ = std::fs::write(util::local_dir().join("hits.json"), v.to_string());
     }
@@ -2887,8 +2894,10 @@ impl App {
                     VK_ESCAPE => self.hide_prefs(),
                     _ if vk.0 as u8 == b'W' && key_down(VK_CONTROL) => self.hide_prefs(),
                     VK_TAB => self.prefs.tab(key_down(VK_SHIFT)),
-                    VK_UP | VK_LEFT => self.prefs.tab(true),
-                    VK_DOWN | VK_RIGHT => self.prefs.tab(false),
+                    VK_UP | VK_LEFT => self.prefs.focus_step(-1),
+                    VK_DOWN | VK_RIGHT => self.prefs.focus_step(1),
+                    VK_HOME => self.prefs.focus_edge(false),
+                    VK_END => self.prefs.focus_edge(true),
                     VK_RETURN | VK_SPACE => if let Some(a)=self.prefs.focused(){self.act(a)} else if self.st.setup && vk==VK_RETURN {self.act(if self.st.ready {Act::SetupDone} else {Act::SetupAgent})},
                     _ => return None,
                 }
@@ -3107,11 +3116,6 @@ impl App {
             Act::Page(11) => { self.st.library_page+=1;self.animate_panel(None); }
             Act::SetupDone => self.finish_setup(),
             Act::SetupAgent => self.setup_next(),
-            Act::SetupClaude => {
-                self.st.provider = "claude".into();
-                self.st.model = "claude-sonnet".into();
-                self.save_engine();
-            }
             Act::Try(i) => {
                 self.finish_setup();
                 if i == 2 { return self.talk(); }
@@ -3123,7 +3127,9 @@ impl App {
                 self.st.old_page = self.st.panel;
                 self.st.panel = i;
                 self.st.library_page = 0;
+                let keyboard = self.prefs.keyboard;
                 self.animate_panel(None);
+                if keyboard { self.prefs.focus_action(Act::Page(i)); }
             }
             Act::Back => self.hide_prefs(),
             Act::Option(id) => {
@@ -3316,6 +3322,20 @@ impl App {
                 self.settings.fast = Some(self.st.fast);
             }
             300..=304 => self.st.effort = (id - 300) as usize,
+            415 => {
+                self.settings.pill_top = !self.settings.pill_top;
+                self.settings.save();
+                self.reset_pill();
+            }
+            416 => {
+                self.settings.esc_stops = !self.settings.esc_stops;
+                self.settings.save();
+            }
+            418 if !self.engaged() => {
+                if crate::install::finish_staged() { return self.engine_choice(903); }
+                self.st.hint = "The update couldn’t start. Your current version is still running.".into();
+            }
+            419 => self.setup_retry_login(),
             406 if !self.st.call => {
                 self.settings.offline=!self.settings.offline;
                 self.settings.save();

@@ -30,7 +30,7 @@ pub enum Act {
     Back, Page(u8), Option(u32), Model, Effort, Room,
     NewRoutine, NewNote, ViewNote(usize), ForgetNote(usize),
     // Setting up: the main button, the examples at the end, and going straight to the pill.
-    SetupAgent, SetupClaude, SetupDone, Try(u8),
+    SetupAgent, SetupDone, Try(u8),
 }
 
 impl Act {
@@ -128,7 +128,11 @@ impl Win {
     /// Takes a new layout. Buttons can change under a pointer that isn't moving, so the hint
     /// follows the button it belongs to and goes away with it.
     pub fn set_hits(&mut self, hits: Vec<Hit>) {
+        // Redrawing a page must not make the user's focus jump to a different
+        // control. Keep the selected action when it is still present.
+        let old_focus = self.focused();
         self.hits = hits;
+        self.focus = old_focus.and_then(|act| self.focusable().position(|candidate| candidate == act));
         let Some(act) = self.hover else { return };
         let tip = self.hits.iter().find(|h| h.enabled && h.act == act).map(|h| h.tip.clone());
         if tip.is_none() {
@@ -159,14 +163,20 @@ impl Win {
         if !self.keyboard {
             return None;
         }
-        self.focus.and_then(|i| self.focusable().get(i).copied())
+        self.focus.and_then(|i| self.focusable().nth(i))
     }
-    fn focusable(&self) -> Vec<Act> {
-        self.hits.iter().filter(|h| h.enabled && !matches!(h.act, Act::Grip | Act::Body | Act::Composer | Act::Field)).map(|h| h.act).collect()
+    fn focusable(&self) -> impl Iterator<Item = Act> + '_ {
+        self.hits.iter().filter(|h| h.enabled && !matches!(h.act, Act::Grip | Act::Body | Act::Composer | Act::Field)).map(|h| h.act)
     }
+    pub fn focus_action(&mut self, act: Act) {
+        let index = self.focusable().position(|a| a == act);
+        self.keyboard = true;
+        self.focus = index;
+    }
+
     /// Tab and Shift+Tab move a visible focus ring across the buttons.
     pub fn tab(&mut self, back: bool) {
-        let n = self.focusable().len();
+        let n = self.focusable().count();
         if n == 0 {
             return;
         }
@@ -177,6 +187,33 @@ impl Win {
             (Some(i), false) => (i + 1) % n,
             (Some(i), true) => (i + n - 1) % n,
         });
+    }
+
+    /// Moves keyboard focus among the visible controls. Settings uses this for
+    /// arrow keys while Tab keeps its usual cross-platform behavior.
+    pub fn focus_step(&mut self, delta: isize) {
+        let n = self.focusable().count();
+        if n == 0 {
+            self.focus = None;
+            return;
+        }
+        self.keyboard = true;
+        self.focus = Some(match self.focus {
+            None if delta < 0 => n - 1,
+            None => 0,
+            Some(i) => (i as isize + delta).clamp(0, n as isize - 1) as usize,
+        });
+    }
+
+    /// Places keyboard focus at the first or last visible control.
+    pub fn focus_edge(&mut self, end: bool) {
+        let n = self.focusable().count();
+        if n == 0 {
+            self.focus = None;
+            return;
+        }
+        self.keyboard = true;
+        self.focus = Some(if end { n - 1 } else { 0 });
     }
 
     /// Gives the shape a place on a still canvas. The window itself moves only if the place isn't on it, or `roam`, the

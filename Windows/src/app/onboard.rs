@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::helper::{self, Fetch};
-use crate::setup::{Stage, LOOP};
+use crate::setup::{Stage, DEMO_END};
 
 #[derive(Default)]
 pub struct FirstRun {
@@ -18,14 +18,34 @@ pub struct FirstRun {
     demo: f64,
     /// Drawing one more frame of the demonstration, with nothing else changed.
     pub frame: bool,
-    pub claude: bool,
+    /// The demonstration has reached its final frame.
+    still: bool,
 }
 
 impl App {
+    pub(super) fn setup_choice(&self) -> String {
+        settings::model_label(&self.st.provider, &self.st.model)
+    }
+
+    pub(super) fn reset_setup_connection(&mut self) {
+        let f = &mut self.first_run;
+        f.page = None;
+        f.asked = false;
+        f.signed_out = false;
+        f.note.clear();
+        // A helper download can finish while another assistant is active.
+        if !matches!(f.fetch, Some(Fetch::Getting(..))) { f.fetch = None; }
+    }
+
     pub(super) fn stage(&self) -> Stage {
         let f = &self.first_run;
         if self.st.ready {
             return Stage::Ready;
+        }
+        if self.st.who() != "codex" {
+            return if self.agent.is_some() && !f.signed_out { Stage::Opening } else {
+                Stage::Trouble("Can’t connect to this assistant. Check its sign-in or choose another AI above.".into())
+            };
         }
         match &f.fetch {
             Some(Fetch::Getting(p, left)) => return Stage::Getting(*p, left.clone()),
@@ -33,7 +53,7 @@ impl App {
             _ => {}
         }
         if f.signed_out {
-            return if f.page.is_some() { Stage::Waiting } else if f.asked { Stage::Opening } else { Stage::SignIn(f.note.clone()) };
+            return if f.page.is_some() && now() - f.opened >= 300. { Stage::SignIn("That sign-in expired. Sign in again to continue.".into()) } else if f.page.is_some() { Stage::Waiting } else if f.asked { Stage::Opening } else { Stage::SignIn(f.note.clone()) };
         }
         if self.agent.is_some() { Stage::Opening } else { Stage::Trouble("Something stopped Flick from starting. Trying again usually fixes it.".into()) }
     }
@@ -42,6 +62,7 @@ impl App {
     fn staged(&mut self) {
         if self.st.setup && self.prefs_shown {
             self.animate_panel(None);
+            self.demo_timer();
         }
         self.refresh();
     }
@@ -58,7 +79,7 @@ impl App {
     }
     /// Starts by itself the first time. After that it waits for “Try again”.
     pub(super) fn first_get(&mut self) {
-        if self.first_run.fetch.is_none() {
+        if self.st.who() == "codex" && self.first_run.fetch.is_none() && !helper::exe().is_file() {
             self.get_helper();
         }
     }
@@ -67,7 +88,12 @@ impl App {
         let step = matches!(f, Fetch::Getting(..));
         let done = f == Fetch::Done;
         self.first_run.fetch = Some(f);
+        if self.st.who() != "codex" || self.st.ready {
+            if !step { self.first_run.fetch = None; }
+            return;
+        }
         if step {
+            if self.prefs_shown && self.st.setup { self.draw_prefs(); }
             return;
         }
         if done {
@@ -86,6 +112,8 @@ impl App {
             }
         }
         self.st.ready = false;
+        // An already queued reply from this process no longer belongs to us.
+        self.generation = 0;
     }
 
     /// The assistant stopped, or never started.
@@ -94,7 +122,8 @@ impl App {
         self.agent = None;
         self.st.ready = false;
         log(&format!("assistant gone: {why}"));
-        if !worked && crate::codex::again() {
+        self.reset_setup_connection();
+        if !worked && self.st.who() == "codex" && crate::codex::again() {
             return self.connect();
         }
         if worked {
@@ -103,6 +132,7 @@ impl App {
             // The Codex that was on this PC doesn't work here. Flick's own copy does.
             self.first_get();
         }
+        if self.st.setup { self.staged(); }
     }
 
     pub(super) fn signed_out(&mut self) {
@@ -123,7 +153,9 @@ impl App {
     }
 
     pub(super) fn sign_in_page(&mut self, url: String) {
+        if !self.first_run.asked || self.st.who() != "codex" { return; }
         log("opening the sign-in page");
+        self.first_run.opened = now();
         if std::env::var_os("FLICK_FAKE_AGENT").is_none() {
             util::shell_open(&url);
         }
@@ -132,16 +164,20 @@ impl App {
         self.staged();
     }
 
-    pub(super) fn sign_in_failed(&mut self, why: &str) {
-        log(&format!("sign-in didn't finish: {why}"));
-        let waiting = self.first_run.page.is_some();
+    pub(super) fn sign_in_failed(&mut self, _why: &str) {
+        if !self.first_run.asked { return; }
+        log("sign-in did not finish");
         self.first_run.asked = false;
         self.first_run.page = None;
-        self.first_run.note = "That didn’t finish. Press the button to try again.".into();
-        if !waiting && !helper::exe().is_file() && std::env::var_os("FLICK_FAKE_AGENT").is_none() {
-            // A Codex from before there was a page to open.
-            self.get_helper();
-        }
+        self.first_run.note = "Sign-in didn’t finish. Check your connection and try again.".into();
+        self.staged();
+    }
+
+    /// Abandon the old browser challenge, including its local callback listener.
+    pub(super) fn setup_retry_login(&mut self) {
+        self.drop_agent();
+        self.reset_setup_connection();
+        self.connect();
         self.staged();
     }
 
@@ -150,7 +186,7 @@ impl App {
         self.first_run.asked = false;
         self.first_run.page = None;
         self.first_run.note.clear();
-        self.first_run.fetch = None;
+        if self.st.who() == "codex" { self.first_run.fetch = None; }
         if self.visiting || !fresh {
             return self.staged();
         }
@@ -174,9 +210,13 @@ impl App {
             Stage::Ready => self.finish_setup(),
             Stage::Trouble(_) => {
                 self.first_run.fetch = None;
-                if crate::codex::find().is_some() { self.drop_agent(); self.connect(); self.staged(); } else { self.get_helper(); }
+                self.drop_agent();
+                self.reset_setup_connection();
+                self.connect();
+                self.staged();
             }
             Stage::SignIn(_) => {
+                if self.first_run.page.is_some() { return self.setup_retry_login(); }
                 self.first_run.asked = true;
                 self.first_run.opened = now();
                 self.send(Command::SignIn);
@@ -194,33 +234,51 @@ impl App {
     // ---------------------------------------------------------------- the demonstration
 
     pub(super) fn demo_at(&self) -> f32 {
-        // Standing still, it shows the finished list.
-        if self.theme.reduced_motion { 7.0 } else { ((now() - self.first_run.demo) as f32).rem_euclid(LOOP) }
+        if self.theme.reduced_motion { DEMO_END } else { ((now() - self.first_run.demo) as f32).min(DEMO_END) }
     }
 
     pub(super) fn run_demo(&mut self) {
         if self.st.setup {
             self.first_run.demo = now();
-            unsafe { SetTimer(Some(self.host), T_DEMO, if self.theme.reduced_motion { 250 } else { 33 }, None); }
+            self.first_run.still = self.theme.reduced_motion;
+            self.demo_timer();
+        }
+    }
+
+    // Only startup and browser sign-in need a watchdog. Progress has its own events.
+    fn demo_timer(&self) {
+        unsafe {
+            let _ = KillTimer(Some(self.host), T_DEMO);
+            if !self.prefs_shown || !self.st.setup { return; }
+            if !self.first_run.still {
+                SetTimer(Some(self.host), T_DEMO, 33, None);
+            } else if matches!(self.stage(), Stage::Opening | Stage::Waiting) {
+                SetTimer(Some(self.host), T_DEMO, 1000, None);
+            }
         }
     }
 
     pub(super) fn step_demo(&mut self) {
-        if !self.prefs_shown || !self.st.setup {
-            unsafe { let _ = KillTimer(Some(self.host), T_DEMO); }
+        if !self.prefs_shown || !self.st.setup { return self.demo_timer(); }
+        let elapsed = now() - self.first_run.opened;
+        if self.first_run.page.is_some() && elapsed >= 300. {
+            self.setup_retry_login();
+            self.first_run.note = "That sign-in expired. Sign in again to continue.".into();
             return;
         }
-        // An assistant that hasn't answered by now isn't going to.
-        if self.stage() == Stage::Opening && now() - self.first_run.opened > 30.0 {
+        if self.stage() == Stage::Opening && elapsed > 30. {
             log("the assistant didn't answer");
             self.drop_agent();
-            self.first_run.signed_out = false;
-            self.first_run.asked = false;
-            if helper::exe().is_file() || self.st.who() != "codex" { self.staged(); } else { self.get_helper(); }
-            return;
+            self.reset_setup_connection();
+            self.first_get();
+            return self.staged();
         }
-        self.first_run.frame = true;
-        self.draw_prefs();
-        self.first_run.frame = false;
+        if !self.first_run.still {
+            self.first_run.still = self.demo_at() >= DEMO_END;
+            self.first_run.frame = true;
+            self.draw_prefs();
+            self.first_run.frame = false;
+            if self.first_run.still { self.demo_timer(); }
+        }
     }
 }

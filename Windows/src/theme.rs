@@ -60,15 +60,18 @@ fn dword(key: &str, value: &str) -> Option<u32> {
 }
 
 pub fn reduced_motion() -> bool {
+    let forced = std::env::var("FLICK_REDUCED_MOTION").ok().is_some_and(|v| {
+        v.is_empty() || matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+    });
     // Exercise both paths even on a runner configured for best performance.
     if std::env::var_os("FLICK_FAKE_AGENT").is_some() && std::env::var_os("FLICK_TEST_HITS").is_some() {
-        return std::env::var_os("FLICK_REDUCED_MOTION").is_some();
+        return forced;
     }
     let mut on = BOOL(1);
     unsafe {
         let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut BOOL as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
     }
-    std::env::var("FLICK_REDUCED_MOTION").is_ok() || !on.as_bool()
+    forced || !on.as_bool()
 }
 
 /// Whether Windows will actually blur behind the glass. Like WinUI's Acrylic, Flick uses a
@@ -98,6 +101,21 @@ fn blur_available() -> bool {
     !(r == ERROR_SUCCESS && String::from_utf16_lossy(&buf).trim_end_matches('\0').starts_with("Server"))
 }
 
+/// Remote desktops and cloud runners can expose only Microsoft's software adapter.
+/// Acrylic over that adapter is an opaque black rectangle, so use the solid surface
+/// before the first frame instead of waiting for the compositor to fail visibly.
+fn no_graphics_card() -> bool {
+    use windows::Win32::Graphics::Dxgi::*;
+    static SOFTWARE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SOFTWARE.get_or_init(|| unsafe {
+        CreateDXGIFactory1::<IDXGIFactory1>()
+            .and_then(|factory| factory.EnumAdapters1(0))
+            .and_then(|adapter| adapter.GetDesc1())
+            .map(|desc| desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 || (desc.VendorId, desc.DeviceId) == (0x1414, 0x8c))
+            .unwrap_or(true)
+    })
+}
+
 fn build() -> u32 {
     let (k, v) = (wide("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"), wide("CurrentBuildNumber"));
     let mut buf = [0u16; 16];
@@ -123,14 +141,17 @@ impl Theme {
             _ => dword(PERSONALIZE, "AppsUseLightTheme") == Some(0),
         };
         let transparency = dword(PERSONALIZE, "EnableTransparency").unwrap_or(1) != 0;
-        let hc = high_contrast();
+        let hc = high_contrast() || (std::env::var_os("FLICK_TEST_HITS").is_some()
+            && std::env::var("FLICK_THEME").as_deref() == Ok("contrast"));
+        let solid = hc || !transparency || !blur_available()
+            || (std::env::var("FLICK_GLASS").as_deref() != Ok("1") && no_graphics_card());
         // The Mac's colours as they render on its glass, not Windows' accent: the user asked
         // for the same look. Mint is the signal, system blue sends, red ends a call, orange mutes.
         let accent = Rgba::hex(0x007AFF, 1.0);
         let signal = if dark { Rgba::hex(0x61FFFF, 1.0) } else { Rgba::hex(0x006B63, 1.0) };
         let mut t = if dark {
             Theme {
-                dark, reduced_motion: reduced_motion(), solid: !transparency || hc || !blur_available(), high_contrast: hc, accent, signal,
+                dark, reduced_motion: reduced_motion(), solid, high_contrast: hc, accent, signal,
                 on_accent: Rgba::hex(0xFFFFFF, 1.0), blue: Rgba::hex(0x29B8FF, 1.0), text: Rgba::hex(0xFFFFFF, 1.0), secondary: Rgba::hex(0xFFFFFF, 0.6),
                 // The Mac's dark tint, rgb(0.18, 0.24, 0.29), over its glass. Windows' blur has no
                 // frosting of its own, so this carries what Liquid Glass adds, measured from the Mac.
@@ -140,10 +161,10 @@ impl Theme {
             }
         } else {
             Theme {
-                dark, reduced_motion: reduced_motion(), solid: !transparency || hc || !blur_available(), high_contrast: hc, accent, signal,
+                dark, reduced_motion: reduced_motion(), solid, high_contrast: hc, accent, signal,
                 on_accent: Rgba::hex(0xFFFFFF, 1.0), blue: Rgba::hex(0x0072E8, 1.0), text: Rgba::hex(0x10151D, 1.0), secondary: Rgba::hex(0x434B56, 1.0),
                 // The Mac's light tint, rgb(0.94, 0.98, 1), with Liquid Glass's frosting.
-                tint: Rgba(0.97, 0.985, 1.0, 0.93), solid_fill: Rgba::hex(0xECF1F6, 1.0), stroke: Rgba::hex(0x000000, 0.10),
+                tint: Rgba(0.97, 0.985, 1.0, 0.93), solid_fill: Rgba::hex(0xF5F9FC, 1.0), stroke: Rgba::hex(0x000000, 0.10),
                 hover: Rgba::hex(0x000000, 0.07), field: Rgba::hex(0x000000, 0.045), warning: Rgba::hex(0xDE7212, 1.0),
                 danger: Rgba::hex(0xE31F20, 1.0), on_danger: Rgba::hex(0xFFFFFF, 1.0),
             }

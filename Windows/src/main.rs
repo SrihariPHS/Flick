@@ -164,6 +164,7 @@ fn main() {
         }
         std::mem::forget(m);
     }
+    if !portable && install::finish_staged() { return; }
     util::log(&format!("Flick {} starting", env!("CARGO_PKG_VERSION")));
     let code = app::run(startup, ask);
     // Everything is saved and told by now. The ordinary way out also takes the composition engine apart while it is

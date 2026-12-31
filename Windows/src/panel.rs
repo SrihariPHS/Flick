@@ -9,6 +9,16 @@ use crate::{
 use windows::Win32::Graphics::DirectWrite::*;
 
 pub const RADIUS: f32 = 27.0;
+const HEIGHT: f32 = 526.;
+
+// Keep the whole panel, including both shadow margins, inside the current work area.
+pub fn fit(dpi: f32, width: i32, height: i32) -> f32 {
+    let scale = if std::env::var_os("FLICK_TEST_HITS").is_some() {
+        std::env::var("FLICK_TEST_PANEL_DPI").ok().and_then(|x| x.parse::<u32>().ok())
+            .map_or(dpi, |x| x.clamp(96, 192) as f32 / 96.)
+    } else { dpi };
+    scale.min(width.max(1) as f32 / 564.).min(height.max(1) as f32 / (HEIGHT + 64.))
+}
 
 pub struct Look<'a> {
     pub st: &'a State,
@@ -26,9 +36,11 @@ pub struct Look<'a> {
 pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f32, f32) {
     let s = p.s;
     let st = l.st;
+    let size = (500. * s, HEIGHT * s);
+    if p.dc.is_none() { return size; }
     let th = l.th;
     let ink = th.text;
-    let muted = if th.dark { ink.alpha(0.70) } else { th.secondary };
+    let muted = if th.dark && !th.high_contrast { ink.alpha(0.75) } else { th.secondary };
     let r = |x: f32, y: f32, w: f32, h: f32| rect(ox + x * s, oy + y * s, w * s, h * s);
     let label = |t: &str, x, y, w, h, size, weight, c, align| {
         p.text(t, text_font(), size, weight, r(x, y, w, h), c, align);
@@ -45,12 +57,12 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             p.fill_round(area, rad * s, ink.alpha(if down { 0.14 } else { 0.065 }));
         }
         if l.focus == Some(a) {
-            p.stroke_round(area, rad * s, th.signal, 1.6 * s);
+            p.stroke_round(area, rad * s, ink, 2. * s);
         }
         hits.push(Hit {
             act: a,
             r: area,
-            tip: if matches!(a, Act::Back | Act::ForgetNote(_)) {
+            tip: if matches!(a, Act::Back | Act::ForgetNote(_) | Act::ViewNote(_) | Act::Model) {
                 title.into()
             } else {
                 String::new()
@@ -80,7 +92,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
     p.fill_round(
         r(27. + 111.5 * (old + (index - old) * t) - stretch, 73., 111.5 + 2. * stretch, 34.),
         17. * s,
-        if th.dark {
+        if th.high_contrast { th.accent } else if th.dark {
             ink.alpha(0.13)
         } else {
             white.alpha(0.92)
@@ -98,7 +110,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             34.,
             14.,
             bold,
-            if selected { ink } else { muted },
+            if selected && th.high_contrast { th.on_accent } else if selected { ink } else { muted },
             center,
         );
     }
@@ -147,12 +159,9 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             .take(5)
             .enumerate()
         {
-            let y = 141. + row as f32 * 51. + dy;
-            hot(Act::ViewNote(i), "Read note", 19., y, 408., 49., 13., true);
-            if let Some(layout) = p.layout(note, text_font(), 14., med, 382. * s, 2, false) {
-                let h = Painter::text_size(&layout).1;
-                p.draw_layout(&layout, ox + 31. * s, oy + (y + 24.5) * s - h / 2., ink);
-            }
+            let y = 146. + row as f32 * 58. + dy;
+            hot(Act::ViewNote(i), note, 19., y, 408., 49., 13., true);
+            label(&note.replace(['\r', '\n'], " "), 31., y, 382., 49., 14., med, ink, left);
             hot(
                 Act::ForgetNote(i),
                 "Forget note",
@@ -175,11 +184,11 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                     (st.library_page + 1) * 5 < notes.len(),
                 ),
             ] {
-                hot(a, title, x, 404., 84., 41., 20., enabled);
+                hot(a, title, x, 454., 84., 41., 20., enabled);
                 label(
                     title,
                     x,
-                    404.,
+                    454.,
                     84.,
                     41.,
                     14.,
@@ -190,11 +199,11 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             }
         }
         let add = st.draft.is_empty() && l.settings.routines.len() < 20;
-        hot(Act::NewRoutine, "Shortcut", 200., 404., 88., 41., 20., add);
+        hot(Act::NewRoutine, "Shortcut", 200., 454., 88., 41., 20., add);
         label(
             "Shortcut",
             200.,
-            404.,
+            454.,
             88.,
             41.,
             14.,
@@ -211,21 +220,17 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             "Add a note"
         };
         p.fill_round(
-            r(288., 404., 181., 41.),
+            r(288., 454., 181., 41.),
             20.5 * s,
             th.accent.alpha(if can { 1. } else { 0.45 }),
         );
-        hot(Act::NewNote, title, 288., 404., 181., 41., 20., can);
-        label(title, 288., 404., 181., 41., 14., bold, white, center);
-        return (500. * s, 474. * s);
+        hot(Act::NewNote, title, 288., 454., 181., 41., 20., can);
+        label(title, 288., 454., 181., 41., 14., bold, th.on_accent, center);
+        return size;
     }
-    let model = if st.model.is_empty() {
-        "Codex".into()
-    } else {
-        crate::settings::short_name(&st.model)
-    };
     let prefs = l.settings;
-    let values = match page {
+    let model = crate::settings::model_label(&st.provider, &st.model);
+    let mut values = match page {
         2 => vec![
             (
                 Act::Option(406),
@@ -303,10 +308,10 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         3 => vec![
             (
                 Act::Model,
-                "Model",
-                "Choose a provider and model",
-                None,
+                "Provider and model",
                 model.as_str(),
+                None,
+                "⌄",
                 !st.busy && !st.call,
             ),
             (
@@ -321,7 +326,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 Act::Option(201),
                 "Fast mode",
                 "Uses more of your allowance",
-                Some(st.fast),
+                Some(st.fast && st.who() == "codex"),
                 "",
                 !st.busy && !st.call && st.who() == "codex",
             ),
@@ -350,7 +355,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             (
                 Act::Option(405),
                 "Start at sign-in",
-                "Keep Flick in the notification area",
+                "Keep Flick ready when Windows starts",
                 Some(prefs.start_with_windows),
                 "",
                 true,
@@ -361,6 +366,22 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 "Windows asks you to confirm",
                 None,
                 "Pin",
+                true,
+            ),
+            (
+                Act::Option(415),
+                "Open at the top",
+                "When off, Flick opens above the taskbar",
+                Some(prefs.pill_top),
+                "",
+                true,
+            ),
+            (
+                Act::Option(416),
+                "Stop with two presses of Esc",
+                "Works even while you’re in another app",
+                Some(prefs.esc_stops),
+                "",
                 true,
             ),
             (
@@ -390,27 +411,32 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             (
                 Act::Option(904),
                 "Set up Flick",
-                "Shortcuts, account and microphone",
+                "Choose an AI or try a first request",
                 None,
                 "Open",
                 !st.busy,
             ),
         ],
     };
-    // Six rows fit when they sit closer; a seventh makes the card taller.
+    if page == 1 && crate::install::update_ready() {
+        values.push((Act::Option(418), "Update ready", "Or wait until the next time Flick opens", None, "Restart", !st.underway()));
+    }
     let rows = values.len();
-    let pitch = if rows > 5 { 52. } else { 62. };
+    let pitch = (360. / rows as f32).min(68.);
+    let compact = pitch < 50.;
     for (i, (a, title, sub, on, value, enabled)) in values.into_iter().enumerate() {
-        let y = 124. + i as f32 * pitch + dy;
-        hot(a, title, 17., y, 466., pitch - 1., 14., enabled);
+        let y = 119. + i as f32 * pitch + dy;
+        hot(a, if a == Act::Model { sub } else { title }, 17., y, 466., pitch - 1., 14., enabled);
         let alpha = if enabled { 1. } else { 0.46 };
+        let title_y = y + pitch / 2. - if compact { 19. } else { 23. };
+        let sub_y = y + pitch / 2.;
         label(
             title,
             31.,
-            y + (pitch - 62.) / 2. + 7.,
+            title_y,
             308.,
-            24.,
-            15.,
+            if compact { 20. } else { 24. },
+            if compact { 14. } else { 15. },
             bold,
             ink.alpha(alpha),
             left,
@@ -418,9 +444,9 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         label(
             sub,
             31.,
-            y + (pitch - 62.) / 2. + 31.,
-            345.,
-            21.,
+            sub_y,
+            if a == Act::Model { 398. } else if on.is_some() { 380. } else { 330. },
+            if compact { 18. } else { 21. },
             12.5,
             med,
             muted.alpha(alpha),
@@ -443,11 +469,14 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 12. * s,
                 ink.alpha(0.21).mix(th.accent, f).alpha(alpha),
             );
+            if th.high_contrast {
+                p.stroke_round(r(425., y + pitch / 2. - 12., 42., 24.), 12. * s, ink, s);
+            }
             let extra = if l.pressed == Some(a) { 4. } else { 3. * (4. * f * (1. - f)) };
             p.fill_round(
                 r(427.5 + f * (18. - extra), y + pitch / 2. - 9.5, 19. + extra, 19.),
                 9.5 * s,
-                white.alpha(alpha),
+                if th.high_contrast && !on { ink } else { th.on_accent.alpha(alpha) },
             );
         } else {
             label(
@@ -458,7 +487,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 pitch,
                 13.,
                 bold,
-                th.signal.alpha(alpha),
+                if th.high_contrast { ink.alpha(alpha) } else { th.signal.alpha(alpha) },
                 Align::Right,
             );
         }
@@ -474,7 +503,13 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         }
     }
     let foot = if st.hint.is_empty() { l.shortcut } else { &st.hint };
-    let extra = if rows > 6 { 52. } else { 0. };
-    label(foot, 15., 437. + extra, 470., 25., 12., med, if st.hint.is_empty() { muted } else { th.signal }, center);
-    (500. * s, (474. + extra) * s)
+    if let Some(layout) = p.layout(foot, text_font(), 12.5, med, 452. * s, 2, false) {
+        unsafe {
+            let _ = layout.SetMaxHeight(36. * s);
+            let _ = layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            let _ = layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        }
+        p.draw_layout(&layout, ox + 24. * s, oy + 484. * s, if st.hint.is_empty() || th.high_contrast { muted } else { th.signal });
+    }
+    size
 }

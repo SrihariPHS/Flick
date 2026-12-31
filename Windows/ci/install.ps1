@@ -55,29 +55,36 @@ $results.Add("INFO exe size $sizeMB MB")
 if ($Exe.EndsWith('x64.exe')) {
     & {
         $candidate = $Exe
-        $fixtureHash = Join-Path $Out 'fixture.sha256'
-        ('0' * 64 + '  Flick-Windows-x64.exe') | Set-Content -LiteralPath $fixtureHash
+        $fixture = Join-Path $Out 'fixture-latest.txt'
+        $listing = 'windows-x64 0.9.2 windows-native-12 {0} Flick-Windows-x64.exe'
+        ($listing -f ('0' * 64)) | Set-Content -LiteralPath $fixture
         $stamp = (Get-Item $installed).LastWriteTimeUtc
-        function Invoke-WebRequest([string]$Uri, [switch]$UseBasicParsing, [string]$OutFile) {
-            if ($Uri.EndsWith('.sha256')) {
-                Copy-Item -LiteralPath $fixtureHash -Destination $OutFile
-                Write-Host "Supplied checksum: $(Get-Content -LiteralPath $OutFile)"
-            } elseif ($Uri.EndsWith('Flick-Windows-x64.exe')) { Copy-Item $candidate $OutFile }
-            else { throw "Unexpected installer URL $Uri" }
+        $transport = @{ downloads = 0 }
+        function Invoke-WebRequest([string]$Uri, [switch]$UseBasicParsing, [string]$OutFile, [int]$TimeoutSec) {
+            if ($Uri.EndsWith('latest.txt')) { Copy-Item -LiteralPath $fixture -Destination $OutFile }
+            elseif ($Uri.EndsWith('Flick-Windows-x64.exe')) {
+                $transport.downloads++
+                if ($transport.downloads -eq 1) { 'partial' | Set-Content $OutFile; throw 'interrupted' }
+                Copy-Item $candidate $OutFile
+            } else { throw "Unexpected installer URL $Uri" }
         }
         $rejected = $false
         try { & "$PSScriptRoot/../Install.ps1" -NoLaunch } catch { Write-Host $_.Exception.Message; $rejected = $_.Exception.Message -like '*could not be verified*' }
         Check $rejected 'script rejects a mismatched SHA-256 before launch'
         Check ($stamp -eq (Get-Item $installed).LastWriteTimeUtc) 'bad checksum leaves the installed file untouched'
-        Copy-Item "$candidate.sha256" $fixtureHash -Force
+        Check ($transport.downloads -eq 2) 'an interrupted transfer is retried from a clean file'
+        ($listing -f (Get-FileHash $candidate).Hash) | Set-Content -LiteralPath $fixture
+        & "$PSScriptRoot/../Install.ps1" -NoLaunch
+        Check ($transport.downloads -eq 2) 'an already current installation needs no executable download'
+        Add-Content -Path $installed -Value 'FLICK-CI-OLDER' -Encoding Ascii
         & "$PSScriptRoot/../Install.ps1" -NoLaunch
         Check ((Get-FileHash $installed).Hash -eq (Get-FileHash $Exe).Hash) 'script updates and verifies the installed app'
         # As people paste it, in the PowerShell that comes with Windows.
         Add-Content -Path $installed -Value 'FLICK-CI-PASTED' -Encoding Ascii
         $paste = Join-Path $Out 'paste.ps1'
         @"
-function Invoke-WebRequest([string]`$Uri, [switch]`$UseBasicParsing, [string]`$OutFile) {
-    if (`$Uri.EndsWith('.sha256')) { Copy-Item -LiteralPath '$candidate.sha256' -Destination `$OutFile } else { Copy-Item '$candidate' `$OutFile }
+function Invoke-WebRequest([string]`$Uri, [switch]`$UseBasicParsing, [string]`$OutFile, [int]`$TimeoutSec) {
+    if (`$Uri.EndsWith('latest.txt')) { Copy-Item -LiteralPath '$fixture' -Destination `$OutFile } else { Copy-Item '$candidate' `$OutFile }
 }
 `$env:FLICK_NO_LAUNCH = '1'
 Get-Content -Raw '$PSScriptRoot/../Install.ps1' | iex
@@ -114,6 +121,35 @@ Check ($code -eq 0 -and (Get-FileHash $installed).Hash -eq (Get-FileHash $Exe).H
 Check (-not (Test-Path "$installed.old")) 'a good update removes the backup'
 
 # ------------------------------------------------------------------ a new PC, for real
+# A closed or corrupted download must never replace the installed program.
+$pending = Join-Path $installDir 'Flick.pending.exe'
+$marker = Join-Path $installDir 'Flick.pending.sha256'
+$beforeUpdate = (Get-FileHash $installed).Hash
+'partial' | Set-Content -LiteralPath $pending
+"0.9.2 $beforeUpdate" | Set-Content -LiteralPath $marker -NoNewline
+$flick = Start-Flick $base
+Check ((Pill).visible -and -not (Test-Path $marker) -and (Get-FileHash $installed).Hash -eq $beforeUpdate) 'a corrupt update is discarded before launch'
+Composer
+Mark
+[In]::Type('slowly count')
+[In]::Chord([uint16[]]@(0x0D))
+Start-Sleep -Milliseconds 1000
+$code = Run-Exe $Exe @('--quiet') $quietNoLaunch
+Check ($code -eq 5 -and -not $flick.HasExited -and (Test-Path $marker)) 'a busy update waits for a restart'
+Check ((Get-FileHash $pending).Hash -eq $beforeUpdate) 'the waiting update is intact'
+Check (LogHas 'task finished: answer' 35) 'the original request finishes uninterrupted'
+Stop-Process -Id $flick.Id -Force
+Start-Sleep -Milliseconds 500
+Add-Content -Path $installed -Value 'FLICK-CI-BEFORE-RESTART' -Encoding Ascii
+Set-Setting 'esc_stops' $true
+$flick = Start-Flick $base @('--settings')
+Check ($null -ne (Hit 'settings' 'Option(416)' 20)) 'restart preserves the Settings task'
+Check ((Get-FileHash $installed).Hash -eq $beforeUpdate -and -not (Test-Path $marker)) 'restart applies the waiting program exactly once'
+Check ((Get-Content $settingsFile -Raw | ConvertFrom-Json).esc_stops) 'the update keeps opt-in settings'
+Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Set-Setting 'esc_stops' $false
+Set-Setting 'welcomed' $false
+
 # No stand-in here: the real download, the real assistant and the real sign-in page. Only the signing in is left out.
 function Stage([string]$want, [int]$seconds = 20) {
     $end = (Get-Date).AddSeconds($seconds)
@@ -141,6 +177,9 @@ Shot '00d-browser'
 Get-Process msedge, firefox, chrome -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 1
 Shot '00e-waiting-light'
+Check (Press 'settings' 'Option(419)') 'an abandoned browser challenge can be discarded'
+Check (Stage '^SignIn' 20) 'starting over offers a fresh sign-in'
+Check ($null -ne (Hit 'settings' 'Model' 3)) 'the AI picker stays reachable while signed out'
 $held = @(Get-ChildItem (Join-Path $local 'codex') | ForEach-Object Name)
 $results.Add("INFO helper folder: $($held -join ', ')")
 Check ($held.Count -eq 1 -and $held[0] -like 'codex-app-server-*.exe') 'only the helper is kept'
@@ -169,6 +208,35 @@ foreach ($look in 'dark', 'light') {
 }
 Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Set-Setting 'welcomed' $true
+Set-Setting 'memories' @(('A long note with punctuation, line breaks and Unicode. ' * 12), 'A second note stays readable.')
+foreach ($case in @(@('light', 96), @('dark', 144), @('contrast', 192))) {
+    $look = $case[0]
+    $dpi = $case[1]
+    $flick = Start-Flick ($base + @{ FLICK_THEME = $look; FLICK_TEST_PANEL_DPI = "$dpi"; FLICK_REDUCED_MOTION = '1' })
+    Check ((Run-Exe $installed @('--settings')) -eq 0) "the taskbar Settings command reaches the running copy ($look)"
+    Check ($null -ne (Hit 'settings' 'Page(1)' 8)) "Settings opens ($look)"
+    [In]::Chord([uint16[]]@(0x24))
+    [In]::Chord([uint16[]]@(0x27))
+    Start-Sleep -Milliseconds 300
+    Check ((Pill).focus -eq 'Page(1)') "Home and Right move focus ($look)"
+    Shot "01-settings-$look-$dpi"
+    [In]::Chord([uint16[]]@(0x23))
+    [In]::Chord([uint16[]]@(0x20))
+    Check (Stage '^Ready' 8) "End and Space reopen setup with the existing assistant ($look)"
+    Shot "02-ready-$look-$dpi"
+    Check (Press 'settings' 'SetupDone') "setup returns to Flick ($look)"
+    $null = Run-Exe $installed @('--settings')
+    foreach ($page in 2, 3, 4) {
+        Check (Press 'settings' "Page($page)") "Settings page $page opens ($look)"
+        Shot "03-page-$page-$look-$dpi"
+    }
+    Check (Press 'settings' 'Page(1)') 'back to General'
+    $old = (Get-Content $settingsFile -Raw | ConvertFrom-Json).pill_top
+    Check (Press 'settings' 'Option(415)') 'click the placement switch'
+    Check ((Get-Content $settingsFile -Raw | ConvertFrom-Json).pill_top -ne $old) 'placement is saved'
+    Check (Press 'settings' 'Option(415)') 'restore placement'
+    Check (Press 'settings' 'Back') 'close Settings'
+}
 $flick = Start-Flick $base
 
 # ------------------------------------------------------------------ uninstall
