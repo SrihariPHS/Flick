@@ -82,6 +82,9 @@ pub struct State {
     pub call_started: f64,
     pub draft_number: i64,
     pub attachment: String,
+    /// The sign for it, and whether something is being held over the pill.
+    pub attached: char,
+    pub over: bool,
 
     pub effort: usize,
     /// Who answers: codex, claude, server, or a terminal agent's id. Empty is worked out from the model.
@@ -130,12 +133,12 @@ impl State {
     }
     /// Nothing to read, answer or finish typing, so the pill can be a drop until you go to it. Quiet work counts.
     pub fn at_rest(&self) -> bool {
-        !self.setup && !self.call && !self.paused && self.access.is_none() && !self.inline && !self.background_next && !self.needs_help() && self.outcome != "ask"
+        !self.setup && !self.call && !self.paused && !self.over && self.access.is_none() && !self.inline && !self.background_next && !self.needs_help() && self.outcome != "ask"
             && self.draft.trim().is_empty() && self.attachment.is_empty() && self.added.is_empty() && (self.working() || self.words().is_empty() || self.seen || self.simply_done())
     }
     /// An answer nobody has gone to yet: only its words, in a bubble that fits them. Pointing at it opens the whole pill.
     pub fn glance(&self) -> bool {
-        !self.at_rest() && !self.setup && !self.underway() && !self.inline && !self.background_next && !self.needs_help() && !self.words().trim().is_empty()
+        !self.at_rest() && !self.over && !self.setup && !self.underway() && !self.inline && !self.background_next && !self.needs_help() && !self.words().trim().is_empty()
             && ["answer", "observed", "verified", "reported"].contains(&self.outcome.as_str())
             && self.draft.trim().is_empty() && self.attachment.is_empty() && self.added.is_empty() && self.hint.is_empty()
     }

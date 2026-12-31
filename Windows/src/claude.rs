@@ -122,7 +122,7 @@ pub fn serve() {
     // the next turn, including its history, instead of sending work to the judge.
     let mut worker: Option<(String, Value, u64, Option<Child>)> = None;
     let mut pending = None;
-    let mut correction = String::new();
+    let mut correction: Vec<Value> = vec![];
     while let Ok(event) = rx.recv() {
         match event {
             Input::Quit => break,
@@ -188,7 +188,7 @@ pub fn serve() {
                             });
                         }
                         send(json!({"id":id,"result":{"turn":{"id":turn}}}));
-                        if !write(&mut child, params["input"][0]["text"].clone()) {
+                        if !write(&mut child, crate::given::for_claude(&params["input"])) {
                             finish(&thread, &turn, "failed", "Claude stopped.");
                             turn.clear();
                         }
@@ -201,8 +201,10 @@ pub fn serve() {
                         turn.clear();
                     }
                     Some("turn/steer") => {
-                        correction.push_str(params["input"][0]["text"].as_str().unwrap_or(""));
-                        correction.push('\n');
+                        match crate::given::for_claude(&params["input"]) {
+                            Value::Array(parts) => correction.extend(parts),
+                            words => correction.push(json!({"type":"text","text":words})),
+                        }
                         send(json!({"id":id,"result":{"turnId":turn}}));
                     }
                     None if pending.is_some() && id.as_u64() == pending => {

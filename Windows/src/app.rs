@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -22,6 +23,7 @@ mod row;
 use crate::agent::{self, Command, Event, Request};
 use crate::editor::Editor;
 use crate::gfx::{Gfx, Painter};
+use crate::given::Given;
 use crate::panel;
 use crate::pill::{self, Field};
 use crate::settings::{self, Settings, LEVEL_NAMES};
@@ -40,6 +42,8 @@ pub const WM_FRAME: u32 = WM_APP + 4;
 pub const WM_FLICK_BUSY: u32 = WM_APP + 5;
 /// Esc was pressed twice while Flick worked.
 pub const WM_FLICK_STOP: u32 = WM_APP + 6;
+/// Something is over the pill, has gone again, or was dropped on it.
+const WM_FLICK_GIVEN: u32 = WM_APP + 7;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const HK_TYPE: i32 = 1;
 const HK_CALL: i32 = 2;
@@ -150,12 +154,14 @@ pub struct App {
     front: HWND,
     /// Where the keyboard was before the pill took it.
     back: HWND,
-    /// Text attached to the next request. `st.attachment` is its name.
-    context: String,
+    /// What goes with the next request. `st.attachment` is its name.
+    given: Vec<Given>,
+    /// What went with the last one, for a question that follows it.
+    lately: Option<(Vec<Given>, Instant)>,
     /// The whole of the running request, kept so a pause can carry on with it.
     sent: String,
     /// An addition the task hasn't confirmed yet.
-    steering: Option<(String, bool, String)>,
+    steering: Option<(String, bool, Vec<Given>)>,
     drag: Option<(i32, i32)>,
     /// The control under the last press: its place then, and the prompt it answered.
     press: Option<(Act, windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F, Option<String>)>,
@@ -289,7 +295,8 @@ pub fn run(startup: bool, ask: Ask) -> i32 {
             history: String::new(),
             front: HWND::default(),
             back: HWND::default(),
-            context: String::new(),
+            given: vec![],
+            lately: None,
             sent: String::new(),
             steering: None,
             drag: None,
@@ -329,6 +336,8 @@ pub fn run(startup: bool, ask: Ask) -> i32 {
             turning: false,
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
+        crate::given::tidy();
+        if let Err(e) = crate::given::Target::add(host, pill_hwnd, WM_FLICK_GIVEN) { log(&format!("nothing can be dropped on the pill: {e}")); }
         with(|a| a.start(startup, ask));
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -367,6 +376,11 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 return LRESULT(2);
             }
             LRESULT(busy as isize)
+        }
+        WM_FLICK_GIVEN => {
+            let what = Box::from_raw(lp.0 as *mut crate::given::What);
+            with(|a| a.handed(*what));
+            LRESULT(0)
         }
         WM_FLICK_STOP => {
             with(|a| a.stop_all());
@@ -633,11 +647,11 @@ impl App {
             Event::Rejected(r) => {
                 st.steerable = false;
                 match self.steering.take() {
-                    Some((text, voice, context)) => {
+                    Some((text, voice, given)) => {
                         st.backlog.insert(0, (text, voice));
-                        if self.context.is_empty() && !context.is_empty() {
-                            self.context = context;
-                            st.attachment = "Attached text".into();
+                        if self.given.is_empty() && !given.is_empty() {
+                            st.attachment = crate::given::title(&given);
+                            self.given = given;
                         }
                     }
                     None => st.hint = r,
@@ -730,12 +744,12 @@ impl App {
     /// Sends what is in the field, or keeps it safe until Flick can take it.
     pub fn submit(&mut self) {
         let mut text = self.ed.string().trim().to_string();
-        if self.st.pending || (text.is_empty() && self.context.is_empty()) {
+        if self.st.pending || (text.is_empty() && self.given.is_empty()) {
             return;
         }
         // A hint was about the words being written, and they are on their way.
         self.st.hint.clear();
-        if self.context.is_empty() && self.quick_words(&text) {
+        if self.given.is_empty() && self.quick_words(&text) {
             // The row may have turned, so the words are taken out where they were written.
             for ed in std::iter::once(&mut self.ed).chain(self.kin.iter_mut().map(|k| k.words())) {
                 if ed.string().trim() == text { ed.set(""); }
@@ -743,9 +757,9 @@ impl App {
             return self.refresh();
         }
         if text.is_empty() {
-            text = "What does the attached text say?".into();
+            text = "What is this?".into();
         }
-        if self.st.busy && self.context.is_empty() && crate::shortcuts::move_behind(&text) {
+        if self.st.busy && self.given.is_empty() && crate::shortcuts::move_behind(&text) {
             self.ed.set("");
             self.st.draft.clear();
             self.close_row();
@@ -983,9 +997,9 @@ impl App {
                 self.st.backlog.push((text, voice));
                 self.confirm("Added · up next");
             } else {
-                let context = self.take_context();
-                self.steering = Some((text.clone(), voice, context.clone()));
-                self.send(Command::Steer { text, voice, context });
+                let given = self.take_given();
+                self.steering = Some((text.clone(), voice, given.clone()));
+                self.send(Command::Steer { text, voice, given });
                 self.confirm("Added");
             }
             self.refresh();
@@ -1015,8 +1029,14 @@ impl App {
         if !self.st.call {
             self.capture_focus();
         }
-        let context = self.take_context();
-        self.sent = if context.is_empty() { text.clone() } else { format!("{text}\n\n{}", crate::prompts::attached(&context)) };
+        let mut given = self.take_given();
+        if !given.is_empty() {
+            self.lately = Some((given.clone(), Instant::now()));
+        } else if let Some((last, at)) = &mut self.lately {
+            // "And the second page?" is still about the same thing.
+            if at.elapsed() < crate::given::LATELY { given = last.clone(); *at = Instant::now(); } else { self.lately = None; }
+        }
+        self.sent = if given.is_empty() { text.clone() } else { format!("{text}\n\n{}", crate::prompts::attached(&crate::given::places(&given))) };
         let st = &mut self.st;
         st.question = text.clone();
         st.answer.clear();
@@ -1050,10 +1070,10 @@ impl App {
             private: st.private,
             before: String::new(),
             initial_window: self.front.0 as isize,
-            context,
+            given,
         };
         match self.early.take() {
-            Some(said) if req.context.is_empty() && crate::call::same_request(&said, &req.text) => {
+            Some(said) if req.given.is_empty() && crate::call::same_request(&said, &req.text) => {
                 log("early: used");
                 self.send(Command::Settle(Some(req)));
             }
@@ -1070,6 +1090,8 @@ impl App {
     pub fn think_ahead(&mut self, text: &str) {
         self.drop_early();
         if !self.st.ready || self.st.underway() && !self.st.call || self.st.working() || self.st.paused || self.st.access.is_some() || self.unfinished.is_some() || self.visiting { return; }
+        // What they handed over goes with the final words.
+        if !self.given.is_empty() || self.lately.as_ref().is_some_and(|(_, at)| at.elapsed() < crate::given::LATELY) { return; }
         let text = crate::shortcuts::dictation(text);
         let st = &self.st;
         let req = Request {
@@ -1115,9 +1137,9 @@ impl App {
         }
     }
 
-    fn take_context(&mut self) -> String {
+    fn take_given(&mut self) -> Vec<Given> {
         self.st.attachment.clear();
-        std::mem::take(&mut self.context)
+        std::mem::take(&mut self.given)
     }
 
     pub fn stop(&mut self) {
@@ -1531,10 +1553,10 @@ impl App {
             "clipboard" => self.add_clipboard(),
             "attach" => {
                 let path = std::path::PathBuf::from(d["path"].as_str().unwrap_or(""));
-                self.attach_file(&path);
+                self.give(vec![Given::file(path)]);
             }
             "detach" => {
-                self.take_context();
+                self.take_given();
             }
             "next" => {
                 if !self.st.busy && self.st.draft.is_empty() && !self.st.queue.is_empty() {
@@ -2427,12 +2449,13 @@ impl App {
         // The shape alone, without the room for its shadow, for comparing with what is on the screen.
         let (r, m) = (self.pill.rect(), self.pill.layer.as_ref().map_or(0, |l| l.margin));
         let v = serde_json::json!({"box": [r.left + m, r.top + m, r.right - m, r.bottom - m], "pill": list(&self.pill, self.pill_visible), "settings": list(&self.prefs, self.prefs_shown), "phase": self.st.phase(), "stage": if self.prefs_shown && self.st.setup { format!("{:?}", self.stage()) } else { String::new() },
-            "title": self.st.pill_title(), "words": self.st.words(), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1,
+            "title": self.st.pill_title(), "given": self.st.attachment, "over": self.st.over, "words": self.st.words(), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1,
             "row": self.row_hits(), "flicks": self.kin.len() + 1, "place": self.place + 1, "notes": self.marks.hits(), "note": self.marks.open()});
         let _ = std::fs::write(util::local_dir().join("hits.json"), v.to_string());
     }
 
     fn new_chat(&mut self) {
+        self.lately = None;
         self.history.clear();
         self.st.answer.clear();
         self.st.question.clear();
@@ -2441,27 +2464,40 @@ impl App {
         self.st.failed = false;
     }
 
-    fn attach(&mut self, name: &str, text: &str) {
-        self.context = format!("{name}:\n{}", util::clip(text.trim(), 20000));
-        self.st.attachment = name.into();
+    /// Takes along what the person handed over. It is read while they type.
+    fn give(&mut self, more: Vec<Given>) {
+        if more.is_empty() { return; }
         self.st.hint.clear();
+        self.given.extend(more);
+        if self.given.len() > crate::given::MOST {
+            self.given.truncate(crate::given::MOST);
+            self.st.hint = format!("{} things can go with one request. The rest were left out.", crate::given::MOST);
+        }
+        self.st.attachment = crate::given::title(&self.given);
+        self.st.attached = if let [one] = &self.given[..] { one.sign() } else { '\u{E8A5}' };
         self.st.inline = self.st.underway();
+        self.drop_early();
     }
 
     fn add_clipboard(&mut self) {
-        match clipboard_text().filter(|t| !t.trim().is_empty()) {
-            Some(t) => self.attach("Clipboard", &t),
-            None => self.st.hint = "The clipboard has no text.".into(),
-        }
+        let here = unsafe { windows::Win32::System::Ole::OleGetClipboard() }.map(|d| crate::given::taken(&d)).unwrap_or_default();
+        if here.is_empty() { self.st.hint = "The clipboard has nothing Flick can use.".into(); }
+        self.give(here);
     }
 
-    fn attach_file(&mut self, path: &std::path::Path) {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let small = std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 2_000_000);
-        match small.then(|| std::fs::read(path).ok()).flatten().and_then(|b| decode(&b)) {
-            Some(text) if !text.trim().is_empty() => self.attach(&name, &text),
-            _ => self.st.hint = "Flick can read text files up to 2 MB here, such as .txt, .md or .csv.".into(),
+    /// Something is being dragged over the pill, or was let go there.
+    fn handed(&mut self, what: crate::given::What) {
+        use crate::given::What;
+        let over = matches!(what, What::Over);
+        if self.st.setup || self.st.pending { return; }
+        if over { self.present_pill(); }
+        self.st.over = over;
+        if let What::Here(things) = what {
+            if things.is_empty() { self.st.hint = "Flick can't use that. Try a file, a picture or some text.".into(); }
+            self.give(things);
+            self.begin_typing();
         }
+        self.refresh();
     }
 
     // ---------------------------------------------------------------- input
@@ -2834,8 +2870,10 @@ impl App {
                             self.ed.delete(false);
                         }
                         b'V' => {
-                            if let Some(t) = clipboard_text() {
-                                self.ed.insert(&t);
+                            match clipboard_text() {
+                                Some(t) => self.ed.insert(&t),
+                                // Files or a picture, which go along with the words.
+                                None => self.add_clipboard(),
                             }
                         }
                         b'Z' if shift => self.ed.redo(),
@@ -2913,7 +2951,7 @@ impl App {
             }
             Act::Add => self.add_menu(),
             Act::Detach => {
-                self.take_context();
+                self.take_given();
             }
             Act::MoveBehind => {
                 if self.st.busy && !self.st.background {
@@ -3305,18 +3343,14 @@ impl App {
         let app = self.st.focus.replace('/', "∕");
         let items = vec![
             (1, "Paste from clipboard".to_string(), false, true),
-            (2, "Text file…".to_string(), false, true),
+            (2, "File or picture…".to_string(), false, true),
             (3, if app.is_empty() { "Include current app".to_string() } else { format!("Include {app}") }, false, !app.is_empty() && !self.st.private),
             (0, "-".to_string(), false, true),
             (4, "Run in the background".to_string(), self.st.background_next, !self.st.working()),
         ];
         match self.popup(self.host, &items) {
             1 => self.add_clipboard(),
-            2 => {
-                if let Some(path) = pick_file(self.host) {
-                    self.attach_file(&path);
-                }
-            }
+            2 => self.give(pick_files(self.host).into_iter().map(Given::file).collect()),
             3 => {
                 let sep = if self.ed.text.is_empty() { "" } else { " " };
                 let words = format!("{sep}[App: {}] ", self.st.focus);
@@ -3369,29 +3403,24 @@ impl App {
 }
 
 /// The glass surface: the Mac's tint over the blur and a hairline edge.
-/// Text in the encodings Windows apps save, or None for anything else.
-fn decode(b: &[u8]) -> Option<String> {
-    if let Some(rest) = b.strip_prefix(&[0xFF, 0xFE]) {
-        return Some(String::from_utf16_lossy(&rest.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()));
-    }
-    if b.contains(&0) {
-        return None;
-    }
-    Some(String::from_utf8_lossy(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b)).into_owned())
-}
-
-fn pick_file(owner: HWND) -> Option<std::path::PathBuf> {
+fn pick_files(owner: HWND) -> Vec<std::path::PathBuf> {
     use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
-    unsafe {
-        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        d.SetOptions(d.GetOptions().ok()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST).ok()?;
-        d.SetTitle(w!("Add a text file")).ok()?;
-        d.Show(Some(owner)).ok()?;
-        let name = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        let path = name.to_string().ok();
-        CoTaskMemFree(Some(name.0 as _));
-        path.map(Into::into)
-    }
+    let ask = || -> windows::core::Result<Vec<std::path::PathBuf>> {
+        unsafe {
+            let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+            d.SetOptions(d.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_ALLOWMULTISELECT)?;
+            d.SetTitle(w!("Add files or pictures"))?;
+            d.Show(Some(owner))?;
+            let all = d.GetResults()?;
+            (0..all.GetCount()?).map(|i| {
+                let name = all.GetItemAt(i)?.GetDisplayName(SIGDN_FILESYSPATH)?;
+                let path = name.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(name.0 as _));
+                Ok(path.into())
+            }).collect()
+        }
+    };
+    ask().unwrap_or_default()
 }
 
 pub fn clipboard_text() -> Option<String> {

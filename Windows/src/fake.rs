@@ -11,6 +11,7 @@
 //! * "drawing fixture": draws in ci/canvas.ps1, then drags with its pen put away.
 //! * "yeah ben": treats the words as meant for someone else.
 //! * "takeover fixture": works through ci/controls.ps1 for some seconds while a person uses another app.
+//! * "handed fixture": says back what was handed over with the request, and how large each picture is.
 //! * "notes fixture": reads the app in front, numbers what it finds, then says more in note 1 when asked to.
 //! * anything else: a plain text answer with no tools.
 //!
@@ -22,6 +23,22 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+/// How large a PNG or JPEG is, from its first bytes.
+fn size(b: &[u8]) -> Option<String> {
+    if b.starts_with(b"\x89PNG") {
+        let n = |i: usize| b.get(i..i + 4).map(|n| u32::from_be_bytes([n[0], n[1], n[2], n[3]]));
+        return Some(format!("{}x{} png", n(16)?, n(20)?));
+    }
+    let mut i = 2;
+    while b.get(i) == Some(&0xFF) {
+        let kind = *b.get(i + 1)?;
+        let n = |i: usize| b.get(i..i + 2).map(|n| u16::from_be_bytes([n[0], n[1]]));
+        if (0xC0..=0xC2).contains(&kind) { return Some(format!("{}x{} jpg", n(i + 7)?, n(i + 5)?)); }
+        i += 2 + n(i + 2)? as usize;
+    }
+    None
+}
+
 struct Fake<W: Write> {
     out: W,
     lines: Receiver<Option<String>>,
@@ -31,6 +48,8 @@ struct Fake<W: Write> {
     /// Threads up to this one are refused, as after a server restart.
     forgotten: u64,
     signed_out: bool,
+    /// The width and height of each picture that came with the request.
+    pictures: Vec<String>,
 }
 
 enum Wait {
@@ -54,7 +73,7 @@ pub fn serve<R: BufRead + Send + 'static, W: Write>(input: R, out: W, signed_out
         }
         let _ = tx.send(None);
     });
-    let mut f = Fake { out, lines: rx, next: 1000, threads: 0, judges: vec![], forgotten: 0, signed_out };
+    let mut f = Fake { out, lines: rx, next: 1000, threads: 0, judges: vec![], forgotten: 0, signed_out, pictures: vec![] };
     f.run();
 }
 
@@ -101,6 +120,7 @@ impl<W: Write> Fake<W> {
                     self.send(json!({"id": id, "error": {"message": "thread not found"}}));
                     return false;
                 }
+                self.pictures = v["params"]["input"].as_array().into_iter().flatten().filter_map(|p| size(&std::fs::read(p["path"].as_str()?).ok()?)).collect();
                 self.next += 1;
                 let tid = format!("turn-{}", self.next);
                 self.send(json!({"id": id, "result": {"turn": {"id": tid}}}));
@@ -216,6 +236,11 @@ impl<W: Write> Fake<W> {
         if request.contains("only look") {
             let Some((ok, said)) = self.tool(thread, turn, "act", json!({"app":"Notepad","steps":[{"type":"must not run"}]})) else { return interrupted(self) };
             return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": said, "quote":"", "goal":"look only"}));
+        }
+        if request.contains("handed fixture") {
+            let given = text.split_once("<attached>\n").and_then(|(_, r)| r.split_once("\n</attached>")).map_or("nothing", |(g, _)| g);
+            let short: String = given.lines().map(|l| l.chars().take(160).collect::<String>()).take(24).collect::<Vec<_>>().join("\n");
+            return self.say(thread, turn, json!({"result": "answer", "reply": format!("Got pictures [{}] and:\n{short}", self.pictures.join(", ")), "quote": "", "goal": "say what was handed over"}));
         }
         if request.contains("notepad") {
             let Some((ok, _)) = self.tool(thread, turn, "open", json!({"app": "Notepad"})) else { return interrupted(self) };

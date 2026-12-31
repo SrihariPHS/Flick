@@ -81,7 +81,9 @@ pub fn brief(p: &Painter, st: &State) -> bool {
 }
 
 fn placeholder(st: &State) -> &'static str {
-    if st.background_next {
+    if st.over {
+        "Drop it here"
+    } else if st.background_next {
         "Name the app and task…"
     } else if st.working() {
         "Add to this task…"
@@ -411,7 +413,7 @@ fn extras(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, quiet: Rg
     if !st.attachment.is_empty() || st.background_next || next {
         let mut x = ox + 12.0 * s;
         for (on, g, text, act, tip) in [
-            (!st.attachment.is_empty(), '\u{E8A5}', st.attachment.as_str(), Act::Detach, "Remove attachment"),
+            (!st.attachment.is_empty(), st.attached, st.attachment.as_str(), Act::Detach, "Remove attachment"),
             (st.background_next, '\u{E8C8}', "In the background", Act::Background, "Run normally"),
         ] {
             if !on {

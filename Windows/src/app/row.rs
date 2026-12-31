@@ -34,9 +34,10 @@ pub struct Kin {
     engine: String,
     history: String,
     front: HWND,
-    context: String,
+    given: Vec<Given>,
+    lately: Option<(Vec<Given>, Instant)>,
     sent: String,
-    steering: Option<(String, bool, String)>,
+    steering: Option<(String, bool, Vec<Given>)>,
     was_busy: bool,
     was_active: bool,
     pausing: bool,
@@ -81,7 +82,8 @@ impl App {
         swap(&mut self.engine, &mut b.engine);
         swap(&mut self.history, &mut b.history);
         swap(&mut self.front, &mut b.front);
-        swap(&mut self.context, &mut b.context);
+        swap(&mut self.given, &mut b.given);
+        swap(&mut self.lately, &mut b.lately);
         swap(&mut self.sent, &mut b.sent);
         swap(&mut self.steering, &mut b.steering);
         swap(&mut self.was_busy, &mut b.was_busy);
@@ -209,7 +211,7 @@ impl App {
         self.ids += 1;
         let hue = (0..MOST).find(|h| *h != self.hue && self.kin.iter().all(|k| k.hue != *h)).unwrap_or(0);
         let st = State { effort: self.st.effort, provider: self.st.provider.clone(), server_url: self.st.server_url.clone(), model: self.st.model.clone(), fast: self.st.fast, private: self.st.private, focus: self.st.focus.clone(), ..Default::default() };
-        self.kin.push(Kin { id: self.ids, hue, st, ed: Editor::new(20000), agent: None, generation: 0, engine: String::new(), history: String::new(), front: self.front, context: String::new(),
+        self.kin.push(Kin { id: self.ids, hue, st, ed: Editor::new(20000), agent: None, generation: 0, engine: String::new(), history: String::new(), front: self.front, given: vec![], lately: None,
             sent: String::new(), steering: None, was_busy: false, was_active: false, pausing: false, last_reply: String::new(), scroll: 0.0, reply_scroll: 0.0, hushed: false, wants_call: calling,
             kept: Kept::default(), side });
         self.turn_to(self.kin.len());
