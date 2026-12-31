@@ -83,6 +83,7 @@ unsafe fn run(session: u64, stop: &Stop, mut file: Option<(&[f32], &mut crate::r
     if file.is_none() {
         emit(session, Event::Listening);
     }
+    let ahead = file.is_none().then(|| crate::voice::Ahead::new(session));
     let timeout = if file.is_some() { 15_000 } else { INFINITE };
     'listen: loop {
         match WaitForMultipleObjects(&[HANDLE(stop.0 as _), events], false, timeout).0 {
@@ -120,6 +121,7 @@ unsafe fn run(session: u64, stop: &Stop, mut file: Option<(&[f32], &mut crate::r
                     // accepted phrase.
                     check.discard();
                 }
+                if let Some(a) = &ahead { a.over(""); }
                 emit(session, Event::Heard(String::new()));
                 continue;
             }
@@ -135,8 +137,10 @@ unsafe fn run(session: u64, stop: &Stop, mut file: Option<(&[f32], &mut crate::r
             if let Some((_, replay)) = &mut file {
                 replay.result(text)?;
             } else if kind == SPEI_HYPOTHESIS {
-                emit(session, Event::Hearing(text))
+                emit(session, Event::Hearing(text.clone()));
+                if let Some(a) = &ahead { a.hearing(&text); }
             } else {
+                if let Some(a) = &ahead { a.over(&text); }
                 let words = crate::voice::final_words(capture.as_ref().map(|(_, check)| check), false, text);
                 emit(session, Event::Heard(words));
             }

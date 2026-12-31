@@ -595,11 +595,13 @@ struct Hold {
     covered: Option<Instant>,
     asked: Option<Instant>,
     shown: bool,
+    /// Looks left for the thing itself.
+    tries: u32,
 }
 
 impl Hold {
     fn new(id: u32, area: Area, window: HWND, home: Area) -> Hold {
-        Hold { id, area, window, home, element: None, start: Area::default(), exact: false, drawn: false, last: area, misses: 0, name: String::new(), told: None, unread: None, covered: None, asked: None, shown: false }
+        Hold { id, area, window, home, element: None, start: Area::default(), exact: false, drawn: false, last: area, misses: 0, name: String::new(), told: None, unread: None, covered: None, asked: None, shown: false, tries: 4 }
     }
 }
 
@@ -645,6 +647,9 @@ fn seen_at(x: f32, y: f32) -> Option<HWND> {
         }
         None
     }
+}
+fn on_top(h: HWND, home: &Area) -> bool {
+    seen_at(home.middle().0, home.middle().1) == Some(h)
 }
 /// A window as it looks now, `k` pixels to each of its own.
 fn grab(a: &Area, k: f32) -> Option<Grey> {
@@ -726,6 +731,8 @@ impl Eyes {
         let mut at = Area { x: h.area.x + dx, y: h.area.y + dy, ..h.area };
         if h.drawn {
             if let Some(p) = pictures.get(&(h.window.0 as isize)) {
+                // What covers the window is not the picture, so nothing was learnt about it since.
+                if (p.moving || p.shift.is_none()) && !on_top(h.window, &home) { return Spot::Behind; }
                 if p.moving { return Spot::Moving; }
                 let Some(s) = p.shift else { return Spot::Away };
                 let k = dpi(h.window);
@@ -771,6 +778,18 @@ impl Eyes {
             }
         }
         Spot::At(at)
+    }
+    /// An app that is busy may answer with its whole window at first. The note belongs to the thing itself.
+    unsafe fn closer(&self, h: &mut Hold) {
+        if h.exact || h.tries == 0 || h.asked.is_some_and(|t| t.elapsed() < Duration::from_millis(250)) || window_area(h.window) != h.home { return; }
+        h.tries -= 1;
+        h.asked = Some(Instant::now());
+        let mut fresh = Hold::new(h.id, h.area, h.window, h.home);
+        self.find(&mut fresh);
+        if fresh.exact {
+            log(&format!("note {} found its thing on a later look", h.id));
+            *h = Hold { told: h.told, shown: h.shown, ..fresh };
+        }
     }
     /// The page was drawn again, or you came back to it: the same thing under a new name.
     unsafe fn again(&self, h: &mut Hold) {
@@ -837,7 +856,7 @@ fn follow(rx: Receiver<Ask>) {
             let k = dpi(window);
             // Only while it can be seen: what covers it is not the map.
             let mine: Vec<(f32, f32)> = holds.iter().filter(|h| h.drawn && h.window == window).map(|h| (h.area.x - h.home.x + h.area.w / 2.0, h.area.y - h.home.y + h.area.h / 2.0)).collect();
-            if mine.is_empty() || !alive(window) || seen_at(home.middle().0, home.middle().1) != Some(window) { continue; }
+            if mine.is_empty() || !alive(window) || !on_top(window, &home) { continue; }
             let Some(now) = grab(&home, 0.125 / k) else { continue };
             if now.differs(&p.seen) > 1.6 {
                 p.moving = true;
@@ -857,7 +876,10 @@ fn follow(rx: Receiver<Ask>) {
                 changed.push((h.id, None));
                 continue;
             }
-            let mut spot = unsafe { eyes.spot(h, &pictures, busy) };
+            let mut spot = unsafe {
+                eyes.closer(h);
+                eyes.spot(h, &pictures, busy)
+            };
             if let (Spot::At(to), Some(Spot::At(from))) = (spot, h.told) { spot = Spot::At(notes::glide(&from, &to)); }
             if h.told != Some(spot) {
                 let first = h.told.is_none();

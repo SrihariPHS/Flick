@@ -188,8 +188,8 @@ pub struct App {
     last_reply: String,
     /// The Flicks that wait beside the open one, whose place in the row is `place`.
     kin: Vec<row::Kin>,
-    /// Words the model is already working from, before the person has finished.
-    early: Option<String>,
+    /// Words the model is already working from, before the person has finished, and since when.
+    early: Option<(String, Instant)>,
     early_revision: u64,
     place: usize,
     me: u32,
@@ -1201,8 +1201,8 @@ impl App {
             given,
         };
         match self.early.take() {
-            Some(said) if req.given.is_empty() && crate::call::same_request(&said, &req.text) => {
-                log("early: used");
+            Some((said, at)) if req.given.is_empty() && crate::call::same_request(&said, &req.text) => {
+                log(&format!("early: used, {} ms ahead", at.elapsed().as_millis()));
                 self.send(Command::Settle(Some(req)));
             }
             said => {
@@ -1234,7 +1234,7 @@ impl App {
             text: text.clone(),
             ..Default::default()
         };
-        self.early = Some(text);
+        self.early = Some((text, Instant::now()));
         self.send(Command::Early(req));
     }
 
@@ -1550,6 +1550,10 @@ impl App {
         let instant = crate::notes::row(text).is_some() || crate::notes::say(text, &self.marks.ids(), self.marks.pinned.is_some()).is_some() || crate::shortcuts::navigation(text).is_some();
         if self.gate().strict || instant { return; }
         if let Heard::Request(t) = decide(&self.gate(), &Phrase { session, text, access_at_start: None }) {
+            // The same names as the final words will have, or it would look like another request.
+            let t = self.speech_apps.apply(&t,
+                if self.st.private { &[] } else { &self.settings.memories },
+                if !self.st.private && self.settings.learn_words { &self.settings.learned_words } else { &[] });
             self.think_ahead(&t);
             self.early_revision = revision;
         }

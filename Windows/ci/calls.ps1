@@ -128,6 +128,32 @@ Start-Sleep -Milliseconds 500
 Check ((Pill).words -match 'show mail from Priya') 'the test agent received the corrected name after restart'
 Shot '12c-corrected'
 Check (Press 'pill' 'EndCall') 'end the correction check'
+
+# The model starts on the words at a pause, and the phrase turns out to be over a moment later, as it does with a real voice.
+$flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = 'what can you do'; FLICK_TEST_SETTLE = '900' })
+[In]::Chord([uint16[]]@(0x1B))
+Mark
+CallKey
+Check (LogHas 'early: used' 20) 'the model is at work before the phrase is over'
+$ahead = if ((Fresh) -match 'early: used, (\d+) ms') { [int]$Matches[1] } else { 0 }
+$results.Add("INFO the model had $ahead ms more than it would have had")
+Check ($ahead -ge 400) 'and that saves most of the wait'
+Check (LogHas 'task finished: answer' 20) 'it is answered once the phrase is over'
+Check ((LogCount 'task finished') -eq 1) 'and only once'
+Press 'pill' 'EndCall' | Out-Null
+# A pause in the middle of a sentence. What was sent ahead is taken back, and nothing was done on it.
+Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
+$flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = ('open Notepad ' + [char]0x2026 + ' and type hello from Flick'); FLICK_TEST_SETTLE = '900' })
+[In]::Chord([uint16[]]@(0x1B))
+Mark
+CallKey
+Check (LogHas 'early: dropped' 20) 'going on after a pause takes the first words back'
+Check ($null -eq (Get-Process notepad -ErrorAction SilentlyContinue)) 'and nothing was opened on them'
+Check (LogHas 'early: used' 20) 'the whole sentence is what counts'
+Check (LogHas 'task finished: verified' 40) 'and it is done and checked'
+Check ((LogCount 'task finished') -eq 1) 'once'
+Press 'pill' 'EndCall' | Out-Null
+Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
 Check (Settings-Box 4) 'open correction memory'
 Shot '12d-words'
 Check (Press 'settings' 'Option(422)') 'forget learned words'
