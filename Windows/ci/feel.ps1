@@ -289,6 +289,7 @@ $h = Hit 'pill' 'Composer' 3
 if ($h) {
     Clear-Content $clicks
     foreach ($dx in -120, 120) { [In]::Click($h.x + $dx, $h.y); Start-Sleep -Milliseconds 300 }
+    $null = Soon { @(Get-Content $clicks).Count -ge 2 }
     $got = @(Get-Content $clicks).Count
     Check ($got -eq 2) "clicks beside the drop reach the window under it ($got of 2)"
     Away

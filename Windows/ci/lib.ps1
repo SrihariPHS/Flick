@@ -272,7 +272,8 @@ function Set-Setting([string]$name, $value) {
     [System.IO.File]::WriteAllText($settingsFile, ($j | ConvertTo-Json -Depth 6))
 }
 # What the pill says and how big it is, from the last frame it drew.
-function Pill() { for ($i = 0; $i -lt 10; $i++) { try { return Get-Content $hits -Raw | ConvertFrom-Json } catch { Start-Sleep -Milliseconds 60 } } }
+# It can be empty in the moment it is written.
+function Pill() { for ($i = 0; $i -lt 10; $i++) { try { $p = Get-Content $hits -Raw | ConvertFrom-Json; if ($p) { return $p } } catch { }; Start-Sleep -Milliseconds 60 } }
 # Makes sure the pill has the keyboard before typing into it.
 function Focus-Composer() {
     for ($i = 0; $i -lt 3; $i++) {

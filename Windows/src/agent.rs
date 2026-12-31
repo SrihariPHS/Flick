@@ -103,6 +103,8 @@ pub struct Request {
     /// What the window in front showed before anything ran, for verification.
     pub before: String,
     pub initial_window: isize,
+    /// When they asked, on Windows' clock. On a slow PC the session hears of it later.
+    pub asked: u32,
     /// What the person attached. Kept apart from their words, which alone decide what is allowed.
     pub given: Vec<Given>,
 }
@@ -120,7 +122,7 @@ pub enum Input {
 
 /// Runs PC tools off the session thread and posts `Input::ToolDone` when finished.
 pub trait Tools: Send {
-    fn prepare(&mut self, _window: isize) -> Option<Receiver<String>> { None }
+    fn prepare(&mut self, _window: isize, _asked: u32) -> Option<Receiver<String>> { None }
     fn background(&self) {}
     /// The person added something, so a wait ends early.
     fn nudge(&self) {}
@@ -532,7 +534,7 @@ impl<W: Write> Session<W> {
         let approved = r.approved.clone();
         // Queue the baseline on the same worker as subsequent actions. It always
         // precedes them, but neither model startup nor the UI has to wait for it.
-        let snapshot = self.tools.prepare(if r.background { 0 } else { r.initial_window });
+        let snapshot = self.tools.prepare(if r.background { 0 } else { r.initial_window }, r.asked);
         self.requests += 1;
         self.job = Some(Job { request: r, approved, snapshot, number: self.requests, ..Default::default() });
         (self.emit)(Event::Status("Thinking".into()));
