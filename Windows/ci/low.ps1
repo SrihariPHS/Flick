@@ -18,7 +18,7 @@ public static class Low {
 }
 '@
 while ($true) {
-    Get-Process wsl, wslinstaller, wslhost, wslrelay, WindowsTerminal -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Get-Process wsl, wslinstaller, wslhost, wslrelay -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     [Low]::Down()
     Start-Sleep -Milliseconds 150
 }

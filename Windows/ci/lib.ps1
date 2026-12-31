@@ -359,6 +359,9 @@ Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public static cl
 # the keyboard and mouse. Turn it off and close any stray window before driving Flick.
 New-Item -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' -Force -ErrorAction SilentlyContinue | Out-Null
 Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' -Name DisablePrivacyExperience -Value 1 -Type DWord -ErrorAction SilentlyContinue
+# Consoles in their own old window, which can stay hidden. Windows Terminal comes up in front of everything.
+New-Item -Path 'HKCU:\Console\%%Startup' -Force | Out-Null
+foreach ($n in 'DelegationConsole', 'DelegationTerminal') { Set-ItemProperty -Path 'HKCU:\Console\%%Startup' -Name $n -Value '{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}' }
 # Only for GitHub's Windows 11 PCs: they open a window about Linux and their own console on top of everything, again and again.
 Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', "$PSScriptRoot/low.ps1" | Out-Null
 Start-Sleep -Seconds 3
