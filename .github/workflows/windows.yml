@@ -7,6 +7,11 @@ on:
   pull_request:
     paths: ['Windows/**', '.github/workflows/windows.yml']
   workflow_dispatch:
+    inputs:
+      providers:
+        description: Also ask a real OpenCode and Ollama. Both depend on services outside this repo.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -97,7 +102,7 @@ jobs:
 
   providers:
     name: Real provider (${{ matrix.provider }})
-    if: github.event_name == 'workflow_dispatch'
+    if: inputs.providers
     needs: build
     strategy:
       fail-fast: false
