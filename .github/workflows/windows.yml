@@ -77,7 +77,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [feel, install, use, many, calls, give, ais, hear]
+        what: [feel, install, use, many, calls, give, ais, hear, change]
     runs-on: windows-latest
     defaults:
       run:
