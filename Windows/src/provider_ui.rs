@@ -134,7 +134,8 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> i
             );
             for id in [ADDRESS, KEY, FORGET, IDOK.0, IDCANCEL.0] {
                 if let Ok(control) = GetDlgItem(Some(h), id) {
-                    let _ = SetWindowTheme(control, w!("DarkMode_Explorer"), PCWSTR::null());
+                    let look = if matches!(id, ADDRESS | KEY) { w!("DarkMode_CFD") } else { w!("DarkMode_Explorer") };
+                    let _ = SetWindowTheme(control, look, PCWSTR::null());
                 }
             }
         }
@@ -222,6 +223,10 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> i
                     }
                     status(h, &(*form).url);
                     note(h, &reason);
+                    // Fields that were switched off lost the keyboard. The address is what to change next.
+                    if let Ok(field) = GetDlgItem(Some(h), ADDRESS) {
+                        SendMessageW(h, WM_NEXTDLGCTL, Some(WPARAM(field.0 as usize)), Some(LPARAM(1)));
+                    }
                 }
             }
         }

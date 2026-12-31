@@ -3641,6 +3641,8 @@ impl App {
 
     /// Starts a request in the pill with a few words already there.
     fn compose(&mut self, words: &str) {
+        // The keyboard goes straight to the pill, not by way of the app that was in front before.
+        self.back = HWND::default();
         self.hide_prefs();
         self.ed.set(words);
         self.st.draft = words.into();

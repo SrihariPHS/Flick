@@ -62,7 +62,6 @@ function Ask-Pill([int]$Left, [int]$Right, [string]$Run) {
 try {
     Install-Flick
     Set-Setting 'taskbar_asked' $true
-    Set-Setting 'auto_access' $false
     Set-Setting 'sharp' $false
     Set-Setting 'fast' $false
     Set-Setting 'effort' 0
