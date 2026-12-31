@@ -1,0 +1,26 @@
+name: Phone Android
+
+on:
+  push:
+    paths: ['Phone/**', '.github/workflows/phone.yml']
+  pull_request:
+    paths: ['Phone/**', '.github/workflows/phone.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Phone/Android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Unit tests, lint and debug build
+        run: ./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon

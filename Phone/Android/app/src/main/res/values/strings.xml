@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Flick</string>
+    <string name="accessibility_service_label">Flick phone control</string>
+    <string name="accessibility_service_description">Flick reads visible controls to carry out your spoken or typed request. It never reads password fields.</string>
+</resources>
