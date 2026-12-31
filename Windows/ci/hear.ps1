@@ -97,11 +97,11 @@ $cases = for ($index = 0; $index -lt $rawCases.Count; $index++) {
         set = if ($case.set -in @('work', 'holdout')) { $case.set } else { CorpusSet $case.expected }
     }
 }
-Write-Host 'Timed from the last spoken sample through paced local SAPI and both warm reads. Online dictation needs a microphone and is unmeasured.'
+Write-Host 'Timed from the last spoken sample. Online dictation needs a microphone and is unmeasured.'
 Write-Host "Corpus split: $(@($cases | Where-Object set -eq 'work').Count) work, $(@($cases | Where-Object set -eq 'holdout').Count) held-out"
 # An automatic pull request run only checks the work set once. Dispatch the
-# full experiment by hand to get five paired reads and include fresh prompts.
-$passes = if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { 1 } else { 5 }
+# full experiment by hand to get three reads and include fresh prompts.
+$passes = if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { 1 } else { 3 }
 $env:FLICK_TEST_HEAR = "$passes"
 $rows = foreach ($set in @('work', 'holdout')) {
     if ($set -eq 'holdout' -and !$IncludeHoldout) { continue }
@@ -116,9 +116,9 @@ $rows = foreach ($set in @('work', 'holdout')) {
         $lines = Get-Content $log
         if ($proc.ExitCode) { throw "Speech check failed ($($proc.ExitCode)) for $path. $lines" }
         $expected = @(Words $case.expected)
-        $seen = @{sapi=0; before=0; after=0}
+        $seen = @{sapi=0; flick=0}
         foreach ($line in $lines) {
-            if ($line -notmatch '^(sapi|before|after) (-?\d+) ms: (.*)$') { continue }
+            if ($line -notmatch '^(sapi|flick) (-?\d+) ms: (.*)$') { continue }
             $engine = $Matches[1]
             $ms = [int]$Matches[2]
             $got = $Matches[3]
@@ -126,7 +126,7 @@ $rows = foreach ($set in @('work', 'holdout')) {
             [pscustomobject]@{ id=$case.id; set=$case.set; category=$case.category; engine=$engine; pass=$seen[$engine]; ms=$ms
                 words=$expected.Count; wrong=(Errors $expected @(Words $got)); expected=$case.expected; text=$got }
         }
-        if (@($seen.Values | Where-Object { $_ -ne $passes }).Count) { throw "Incomplete paired comparison for $path" }
+        if (@($seen.Values | Where-Object { $_ -ne $passes }).Count) { throw "Incomplete reading of $path" }
     }
 }
 Remove-Item Env:FLICK_TEST_HEAR, Env:FLICK_TEST_END_MS -ErrorAction SilentlyContinue
@@ -149,3 +149,8 @@ foreach ($group in ($rows | Group-Object set, category, engine)) {
     Write-Host "$($group.Name): $wrong/$words wrong, $n/$($group.Count) timed, $timing"
 }
 if (!($rows | Where-Object { $_.text.Trim() -and $_.ms -ge 0 })) { throw 'No usable transcripts' }
+# These voices are clear, so what Flick acts on has to be nearly right, and never worse than what Windows heard.
+$by = @{}; foreach ($e in 'sapi', 'flick') { $by[$e] = ($rows | Where-Object engine -eq $e | Measure-Object wrong -Sum).Sum }
+$all = ($rows | Where-Object engine -eq 'flick' | Measure-Object words -Sum).Sum
+Write-Host "In all: Windows alone $($by.sapi) of $all words wrong, Flick $($by.flick)"
+if ($by.flick -gt $by.sapi -or $by.flick -gt $all * 0.05) { throw 'Flick hears worse than it should' }

@@ -198,18 +198,15 @@ mod windows_only {
 
     /// Cohere's reading of this audio, or None to keep what was already heard.
     pub fn read(audio: &[f32]) -> Option<String> {
-        decode(super::trim(audio))
-    }
-
-    pub(crate) fn decode(speech: &[f32]) -> Option<String> {
         #[cfg(target_arch = "x86_64")]
         {
+            let speech = super::trim(audio);
             // Under a quarter of a second is a click, not a phrase.
             if supported() && downloaded() && speech.len() >= 4000 {
                 return engine::run(speech);
             }
         }
-        let _ = speech;
+        let _ = audio;
         None
     }
 

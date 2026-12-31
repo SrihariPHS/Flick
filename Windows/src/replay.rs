@@ -144,30 +144,11 @@ impl Replay {
     }
 }
 
-// The old gate and padding are frozen here for comparison on identical inputs.
-fn before(audio: &[f32]) -> &[f32] {
-    let level: Vec<f32> = audio
-        .chunks(512)
-        .map(|c| (c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).sqrt())
-        .collect();
-    let gate = (level.iter().copied().fold(0f32, f32::max) * 0.1).max(0.004);
-    let (Some(first), Some(last)) = (
-        level.iter().position(|&l| l >= gate),
-        level.iter().rposition(|&l| l >= gate),
-    ) else {
-        return &[];
-    };
-    &audio[(first * 512).saturating_sub(4800)..((last + 1) * 512 + 4800).min(audio.len())]
-}
-
-/// Feed SAPI once per pair. Alternate which warm second read goes first.
-/// Account for any earlier phrases still being decoded when the next arrives.
+/// What the Windows recognizer heard, and what Flick would act on, each timed from the last spoken sample.
+/// Accounts for any earlier phrases still being decoded when the next arrives.
 pub fn compare(mut audio: Vec<f32>) -> Result<()> {
     use crate::{cohere, hearing};
-    let end = std::env::var("FLICK_TEST_END_MS")
-        .ok()
-        .and_then(|m| m.parse::<usize>().ok())
-        .and_then(|m| m.checked_mul(RATE / 1000))
+    let end = std::env::var("FLICK_TEST_END_MS").ok().and_then(|m| m.parse::<usize>().ok()).and_then(|m| m.checked_mul(RATE / 1000))
         .filter(|&n| n > 0 && n <= audio.len())
         .or_else(|| audio.iter().rposition(|s| s.abs() > 0.003).map(|i| i + 1))
         .ok_or(E_INVALIDARG)?;
@@ -175,42 +156,23 @@ pub fn compare(mut audio: Vec<f32>) -> Result<()> {
     audio.resize(audio.len().max(end + RATE * 3 / 2), 0.);
     let spoken = Duration::from_secs_f64(end as f64 / RATE as f64);
     let apps = hearing::Vocabulary::from_names(crate::desktop::speech_apps());
-    let passes = if std::env::var("FLICK_TEST_HEAR").as_deref() == Ok("1") {
-        1
-    } else {
-        5
-    };
-    for pass in 0..passes {
-        let replay = crate::offline::replay(&audio)?;
-        let mut ready = [Duration::ZERO; 3];
-        let mut words = [vec![], vec![], vec![]];
+    let passes = std::env::var("FLICK_TEST_HEAR").ok().and_then(|n| n.parse().ok()).unwrap_or(1);
+    for _ in 0..passes {
+        let (mut heard, mut acted) = ((Duration::ZERO, vec![]), (Duration::ZERO, vec![]));
         let mut from = 0;
-        for (arrival, first) in replay.phrases {
+        for (arrival, first) in crate::offline::replay(&audio)?.phrases {
             let to = ((arrival.as_secs_f64() * RATE as f64) as usize).min(audio.len());
-            let phrase = &audio[from..to];
+            let start = Instant::now();
+            let second = cohere::read(&audio[from..to]);
+            let chosen = second.as_deref().map_or(first.as_str(), |s| hearing::choose(&first, s));
+            acted.1.push(apps.apply(chosen, &[], &[]));
+            acted.0 = acted.0.max(arrival) + start.elapsed();
+            heard.0 = arrival;
+            heard.1.push(first.clone());
             from = to;
-            ready[0] = arrival;
-            words[0].push(first.clone());
-            for index in if pass % 2 == 0 { [1, 2] } else { [2, 1] } {
-                let start = Instant::now();
-                let answer = if index == 1 {
-                    cohere::decode(before(phrase)).unwrap_or_else(|| first.clone())
-                } else {
-                    let second = cohere::read(phrase);
-                    let chosen = second
-                        .as_deref()
-                        .map_or(first.as_str(), |s| hearing::choose(&first, s));
-                    apps.apply(chosen, &[], &[])
-                };
-                ready[index] = ready[index].max(arrival) + start.elapsed();
-                words[index].push(answer);
-            }
         }
-        for (i, label) in ["sapi", "before", "after"].iter().enumerate() {
-            let ms = ready[i]
-                .checked_sub(spoken)
-                .map_or(-1, |d| d.as_millis() as i64);
-            println!("{label} {ms} ms: {}", words[i].join(" "));
+        for (label, (at, words)) in [("sapi", heard), ("flick", acted)] {
+            println!("{label} {} ms: {}", at.checked_sub(spoken).map_or(-1, |d| d.as_millis() as i64), words.join(" "));
         }
     }
     Ok(())

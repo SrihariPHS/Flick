@@ -250,10 +250,11 @@ Composer
 [In]::Type('saving fixture')
 Mark
 [In]::Chord([uint16[]]@(0x0D))
-$asked = LogHas 'approval asked: confirm=true' 30
+$asked = LogHas 'approval asked: confirm=true' 50
 Shot '07b3-replace'
 $results.Add("INFO saving: $(Get-Content (Join-Path $env:TEMP 'flick-saving.log') -Raw -ErrorAction SilentlyContinue)")
 Check ((Body $plum) -eq 'save 1') 'a new file is saved into the folder named, in one go with the dialog'
+Get-Content $log -Tail 40 -ErrorAction SilentlyContinue | Select-String 'a step (waited|gave up)' | ForEach-Object { $results.Add("INFO $($_.Line)") }
 Check $asked 'saving over a file asks first'
 Check (Press 'pill' 'Deny' $script:pressed) 'the question can be denied'
 Check (LogHas 'task finished: blocked' 20) 'a denied replacement stops there'

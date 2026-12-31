@@ -1140,6 +1140,14 @@ fn element<'a>(view: &'a View, target: &Value, setting: bool) -> Option<&'a Node
         .or_else(|| view.nodes.iter().find(|n| n.name.to_lowercase().starts_with(&want) && matches!(n.role, "Button" | "MenuItem" | "Hyperlink" | "TabItem" | "ListItem" | "SplitButton")))
 }
 
+/// The app is busy, or has locked this window for a box that isn't there yet.
+fn opening(window: HWND) -> bool {
+    unsafe {
+        if SendMessageTimeoutW(window, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 150, None).0 == 0 { return true; }
+        !IsWindowEnabled(window).as_bool() && !GetWindow(window, GW_ENABLEDPOPUP).is_ok_and(|p| p != window && IsWindowVisible(p).as_bool())
+    }
+}
+
 /// Where a step's target comes from: the read it was written for, and the screen as it is now.
 struct Finder<'a> { uia: &'a Uia, window: &'a Window, ids: &'a View, start: &'a View, ran: usize, agreed: bool }
 
@@ -1161,19 +1169,26 @@ impl Finder<'_> {
         let end = Instant::now() + Duration::from_millis(if self.ran == 0 { 500 } else { 6000 });
         // The first look is the quick one. What isn't in it can be further down a long list.
         let mut far = 450;
-        // A box that is still filling in on a slow PC gets longer. A screen that stands still does not.
-        let (last, mut before) = (end + Duration::from_secs(6), None);
+        // A box that is still coming on a slow PC gets longer: the app doesn't answer, or has locked its window for it, or
+        // the screen still changes. An app that stands ready with nothing new does not.
+        let (began, last, mut before) = (Instant::now(), end + Duration::from_secs(9), None);
         loop {
             let mut still = false;
             if let Ok(v) = self.uia.view(self.window, "", std::mem::replace(&mut far, 900)) {
                 if let Some(n) = named(&v.nodes, &want, setting) {
-                    if !n.flags.contains(&"disabled") || Instant::now() > end { return self.late(n, &v.text); }
+                    if !n.flags.contains(&"disabled") || Instant::now() > end {
+                        if Instant::now() > end { util::log(&format!("a step waited {} ms for its control", began.elapsed().as_millis())); }
+                        return self.late(n, &v.text);
+                    }
                 }
                 still = before.as_ref() == Some(&v.text);
                 before = Some(v.text);
             }
             let now = Instant::now();
-            if now > end && (still || self.ran == 0 || now > last) { break; }
+            if now > end && (still && !opening(self.window.hwnd) || self.ran == 0 || now > last) {
+                if self.ran > 0 { util::log(&format!("a step gave up after {} ms", began.elapsed().as_millis())); }
+                break;
+            }
             std::thread::sleep(Duration::from_millis(80));
         }
         element(self.ids, target, setting).cloned().ok_or_else(missing)

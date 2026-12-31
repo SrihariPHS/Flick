@@ -135,11 +135,11 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             left,
         );
         let learn = if l.settings.learn_words { "Learn corrections  ·  On" } else { "Learn corrections  ·  Off" };
-        hot(Act::Option(420), learn, 19., 406., 215., 38., 18., true);
+        hot(Act::Option(421), learn, 19., 406., 215., 38., 18., true);
         label(learn, 31., 406., 203., 38., 14., med, ink, left);
         let saved = !l.settings.learned_words.is_empty();
         let forget = "Forget learned words";
-        hot(Act::Option(421), forget, 271., 406., 198., 38., 18., saved);
+        hot(Act::Option(422), forget, 271., 406., 198., 38., 18., saved);
         label(forget, 271., 406., 198., 38., 14., med, if saved { th.signal } else { muted.alpha(0.6) }, center);
         let notes = l.settings.library();
         if notes.is_empty() {

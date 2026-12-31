@@ -3287,7 +3287,7 @@ impl App {
     fn look_for_ais(&mut self, wait: u64) {
         if self.looked.is_some_and(|at| wait > 0 || at.elapsed().as_secs() < 60) { return; }
         self.looked = Some(Instant::now());
-        let url = self.settings.server_url.clone();
+        let url = if self.settings.own_server.is_empty() { self.settings.server_url.clone() } else { self.settings.own_server.clone() };
         util::spawn("ais", move || {
             std::thread::sleep(std::time::Duration::from_secs(wait));
             let list = match std::env::var("FLICK_FAKE_AIS") {
@@ -3350,6 +3350,9 @@ impl App {
             let on = st.who() == f.id && st.server_url == f.server_url && st.model == m.id;
             items.push((AI + i as u32, format!("Model/{}/{}", name(&f.name), name(&m.name)), on, free && m.tools));
         }
+        for f in self.ais.iter().filter(|f| f.id != "codex" && f.state == crate::providers::State::Ready && !f.detail.is_empty()) {
+            items.push((0, format!("Model/{}/{}", name(&f.name), name(&f.detail)), false, false));
+        }
         // One that is here but can't be used says why.
         for f in self.ais.iter().filter(|f| f.id != "codex" && f.state != crate::providers::State::Ready && !f.detail.is_empty() && (f.state != crate::providers::State::Missing || f.id == st.who())) {
             items.push((0, format!("Model/{}: {}", name(&f.name), name(&f.detail)), false, false));
@@ -3357,16 +3360,45 @@ impl App {
         if !st.model.is_empty() && !st.offered.iter().any(|m| m.id == st.model) && !self.ai_models().any(|(_, m)| m.id == st.model) {
             items.push((199, format!("Model/{}", settings::short_name(&st.model)), true, free));
         }
+        // Another AI says which levels a model has. Codex takes them all.
+        items.push((0, "Model/-".into(), false, true));
+        items.push((420, "Model/Model server…".into(), false, free));
+        let levels = self.ai_models().find(|(f, m)| st.who() == f.id && st.server_url == f.server_url && st.model == m.id).map(|(_, m)| m.efforts.clone());
         items.push((200, "Speed/Normal".into(), !st.fast, free));
         items.push((201, "Speed/Fast (uses more of your allowance)".into(), st.fast, free));
         for (i, n) in LEVEL_NAMES.iter().enumerate() {
-            items.push((300 + i as u32, format!("Thinking/{n}"), st.effort == i, free));
+            items.push((300 + i as u32, format!("Thinking/{n}"), st.effort == i, free && levels.as_ref().is_none_or(|l| l.iter().any(|l| l == settings::LEVELS[i]))));
         }
         items
     }
 
+    /// The person gives the address of a model server, which is then the one in use.
+    fn own_server(&mut self) {
+        let old = self.settings.own_server.clone();
+        self.pill_over = false;
+        self.sync_escape();
+        let Some((url, model)) = crate::provider_ui::ask(self.prefs.hwnd, &old) else { return };
+        let used = self.st.who() == "server" && self.st.server_url == old;
+        self.settings.own_server = url.clone();
+        if !url.is_empty() {
+            if !used || url != old { self.st.model = model; }
+            self.st.provider = "server".into();
+            self.st.server_url = url;
+            // The key may be new even where the address isn't.
+            self.engine.clear();
+        } else if used {
+            self.st.provider.clear();
+            self.st.model.clear();
+            self.st.server_url.clear();
+        }
+        self.save_engine();
+        self.looked = None;
+        self.look_for_ais(0);
+    }
+
     fn engine_choice(&mut self, id: u32) {
         match id {
+            420 => self.own_server(),
             100 => { self.st.provider.clear(); self.st.model.clear(); }
             AI.. => {
                 let Some((provider, url, model)) = self.ai_models().nth((id - AI) as usize).map(|(f, m)| (f.id.clone(), f.server_url.clone(), m.id.clone())) else { return };
@@ -3404,8 +3436,8 @@ impl App {
                 self.st.hint = "The update couldn’t start. Your current version is still running.".into();
             }
             419 => self.setup_retry_login(),
-            420 | 421 => {
-                if id == 420 { self.settings.learn_words = !self.settings.learn_words; }
+            421 | 422 => {
+                if id == 421 { self.settings.learn_words = !self.settings.learn_words; }
                 else { self.settings.learned_words.clear(); }
                 self.st.recent_speech = None;
                 self.ed.voice_draft = None;
