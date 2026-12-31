@@ -418,8 +418,12 @@ impl<W: Write> Fake<W> {
             let path = std::env::temp_dir().join("flick saved here").join("plum.txt");
             let steps = json!({"app": "Flick Controls", "steps": [{"key": "ctrl+s"}, {"set": "File name:", "value": path.to_string_lossy()}, {"click": "Save"}, {"click": "Yes"}]});
             let mut heard = String::new();
-            for _ in 0..2 {
-                let Some((_, said)) = self.tool(thread, turn, "act", steps.clone()) else { return interrupted(self) };
+            // A slow PC can take longer than a step waits to open its first Save box. Then it is asked once more.
+            let (mut saved, mut tries) = (0, 0);
+            while saved < 2 && tries < 3 {
+                tries += 1;
+                let Some((ok, said)) = self.tool(thread, turn, "act", steps.clone()) else { return interrupted(self) };
+                saved += usize::from(ok);
                 heard.push_str(&said);
                 heard.push_str("\n----\n");
                 if self.pause(700, turn) { return interrupted(self) }
