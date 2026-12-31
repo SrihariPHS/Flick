@@ -29,10 +29,16 @@ class ActionPolicyTest {
             val target = button(it).copy(labels = listOfNotNull(it, if (it == null) null else "Continue"))
             val step = Step.Tap(if (it == null) "unnamed button" else "Continue")
             assertEquals(target, ActionPolicy.choose(step, listOf(target)))
-            assertTrue(ActionPolicy.needsApproval(step, false))
+            assertTrue(ActionPolicy.needsApproval(step, target))
         }
-        assertTrue(ActionPolicy.needsApproval(Step.Type("hello"), false))
-        assertTrue(ActionPolicy.needsApproval(Step.Open("Maps"), true))
+        listOf("Schedule send", "Confirm and pay", "Place your order", "Move to bin", "Don’t save", "Call",
+            "Install", "Grant access", "Change account", "Remove", "YES", "Discard", "Sign out", "Forward",
+            "Clear browsing data", "Factory reset", "Leave group", "Uninstall", "Publish", "Delete forever").forEach {
+            assertTrue(it, ActionPolicy.needsApproval(Step.Tap("Details"), button(it)))
+        }
+        assertTrue(ActionPolicy.needsApproval(Step.Tap("Details"), button("Details").copy(id = "x:id/send_button")))
+        assertNull(ActionPolicy.rememberKind(button("Pay")))
+        assertEquals("send", ActionPolicy.rememberKind(button("Send")))
     }
 
     @Test fun noGuessingWithDuplicatesOrPartialMatches() {

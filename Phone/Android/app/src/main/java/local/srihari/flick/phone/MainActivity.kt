@@ -279,10 +279,11 @@ class MainActivity : ComponentActivity() {
             flex(label("Flick settings").apply { textSize = 20f })
             addView(icon("Close settings", R.drawable.ic_close) { close() })
         })
-        note("Phone control uses Accessibility to read visible labels and tap, scroll or type for you. Labels stay here. Each change needs Allow. Skip private apps and never enter passwords.")
+        note("Accessibility lets Flick read and use visible controls. Offline commands stay here. With a model, Flick sends your request and visible text from enabled apps to that server. Leave private apps off.")
         content.addView(button(if (task == null) "Continue to Accessibility" else "Phone control is on") {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }, -1, -2)
+        if (task == null) note("Choose Flick phone control, then turn it on. If already on after an update, switch it off and on again.")
         gap()
         content.addView(label("Model"))
         val choices = RadioGroup(this)
@@ -290,7 +291,7 @@ class MainActivity : ComponentActivity() {
         val name = field("Model name", config.model)
         val key = field("API key (optional)", secret = true)
         val details = line(true).apply {
-            addView(label("Unmatched requests go to this server as text. Use HTTPS or 127.0.0.1. A blank key keeps the key for this server. Save Offline to clear it.", true))
+            addView(label("Save to share requests and visible app text with this model. Use HTTPS for keys. Home HTTP has no encryption and accepts no key. A blank key keeps this server’s saved key. Save Offline to clear it.", true))
             listOf(url, name, key).forEach { addView(it); addView(Space(context), -1, dp(6)) }
         }
         ProviderKind.entries.forEach { kind ->
@@ -338,6 +339,11 @@ class MainActivity : ComponentActivity() {
         content.addView(label("Apps Flick can read"))
         note("Settings is included. Choose other apps carefully. Keep banks, wallets and password managers off.")
         launchers().filter { it.packageId != "com.android.settings" }.forEach { option(it.title, it.packageId) }
+        val approvals = getSharedPreferences("approvals", MODE_PRIVATE)
+        if (approvals.all.isNotEmpty()) content.addView(button("Forget all saved approvals") {
+            approvals.edit().clear().apply()
+            settings()
+        }, -1, -2)
         display(content)
     }
 }

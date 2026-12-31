@@ -64,12 +64,14 @@ internal fun View.rise() {
 }
 internal fun LinearLayout.flex(view: View) = addView(view, LinearLayout.LayoutParams(0, -2, 1f))
 
+enum class Approval { DENY, ONCE, ALWAYS }
+
 class WorkPill(private val service: FlickAccessibilityService, private val stop: () -> Unit, private val talk: () -> Unit) {
     private val wm = service.getSystemService(WindowManager::class.java)
     private val handler = Handler(Looper.getMainLooper())
     private var container: LinearLayout? = null
 
-    fun render(status: String, prompt: String? = null, choose: ((Boolean) -> Unit)? = null, finished: Boolean = false) = with(service) {
+    fun render(status: String, prompt: String? = null, choose: ((Approval) -> Unit)? = null, remember: String? = null, finished: Boolean = false) = with(service) {
         val view = container ?: panel().also {
             val params = WindowManager.LayoutParams(
                 (resources.displayMetrics.widthPixels - dp(24)).coerceAtMost(dp(410)), -2,
@@ -98,12 +100,24 @@ class WorkPill(private val service: FlickAccessibilityService, private val stop:
         })
         if (prompt != null && choose != null) {
             val text = label(prompt)
-            view.addView(ScrollView(service).apply { addView(text) }, -1,
-                minOf(dp(132), resources.displayMetrics.heightPixels / 4))
+            val scroll = ScrollView(service).apply { addView(text) }
+            val limit = minOf(dp(132), resources.displayMetrics.heightPixels / 4)
+            text.measure(View.MeasureSpec.makeMeasureSpec(
+                minOf(resources.displayMetrics.widthPixels - dp(24), dp(410)) - dp(16), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.UNSPECIFIED)
+            view.addView(scroll, -1, minOf(text.measuredHeight, limit))
+            val always = remember?.let { kind ->
+                CheckBox(service).apply {
+                    this.text = "Always allow “$kind” in this app"
+                    setTextColor(getColor(R.color.ink))
+                    filterTouchesWhenObscured = true
+                    view.addView(this)
+                }
+            }
             view.addView(line().apply {
-                flex(button("Deny") { choose(false) })
+                flex(button("Deny") { choose(Approval.DENY) })
                 addView(Space(context), dp(8), 1)
-                flex(button("Allow", true) { choose(true) })
+                flex(button("Allow", true) { choose(if (always?.isChecked == true) Approval.ALWAYS else Approval.ONCE) })
             })
         }
     }

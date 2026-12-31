@@ -63,26 +63,43 @@ object ActionPolicy {
             "allow only|while using|don.t allow|unrestricted access|full control|password|passkey|fingerprint|unlock|pin code",
         RegexOption.IGNORE_CASE
     )
+    // Keep in step with Windows/src/safety.rs. Also check Android resource names and
+    // ambiguous confirmations. Only the person can opt in to remembering one kind.
     private val consequence = Regex(
-        "delete|erase|remove|uninstall|discard|send|submit|publish|post|reply|forward|pay|buy|purchase|transfer|" +
-            "call|install|allow|deny|grant|revoke|sign ?in|sign ?out|log ?in|log ?out|account|permission|subscribe|confirm",
-        RegexOption.IGNORE_CASE,
+        """(?ix)\b(?:
+            delete|erase|remove|uninstall|discard|don[’']t\s+save|trash|bin|destroy|wipe|
+            clear|reset|revert|deactivate|forget\s+this|shut\s+down|restart|revoke|merge|
+            leave|exit\s+without|quit\s+without|cancel\s+(?:(?:my|your|this)\s+)?(?:order|subscription|booking|membership|plan)|
+            send|submit|publish|post|reply|forward|tweet|share|upload|checkout|order|bid|book\s+now|
+            pay|buy|purchase|transfer|subscribe|payment|format|bet|cash\s+out|deposit|forfeit|
+            call|dial|install|allow|deny|grant|permit|sign\s*(?:in|out|up)|log\s*(?:in|out)|accounts?|permissions?|
+            disable|turn\s+off|replace|overwrite|unpair|agree|accept|confirm|proceed|save\s+changes
+        )\b"""
     )
+    private val ambiguous = Regex("(?i)^(?:yes|ok|okay|continue|next|go|done|apply|save|join|start now|try free)[.!?… ]*$")
+    private fun normalized(label: String) = java.text.Normalizer.normalize(label, java.text.Normalizer.Form.NFKC)
+        .replace(Regex("""\p{Cf}"""), "").replace('_', ' ').trim()
 
     fun blocked(packageId: String, title: String) = packageId.isBlank() ||
         packageId == "android" || packageId.startsWith("local.srihari.flick.phone") ||
         sensitive.containsMatchIn("$packageId $title")
 
     fun protectedLabel(label: String) = systemPrompt.containsMatchIn(label)
-    fun consequence(label: String) = consequence.containsMatchIn(label)
-    fun needsApproval(step: Step, target: Target): Boolean = when (step) {
-        is Step.Tap, is Step.TapId -> target.labels.isEmpty() || consequence(target.labels.joinToString(" "))
-        is Step.Type, is Step.TypeAt -> false
-        else -> false
+    fun consequence(label: String) = consequence.containsMatchIn(normalized(label))
+
+    fun needsApproval(step: Step, target: Target): Boolean {
+        if (step !is Step.Tap && step !is Step.TapId) return false
+        return target.labels.none { it.any(Char::isLetterOrDigit) } ||
+            target.labels.any { consequence(it) || ambiguous.matches(normalized(it)) } ||
+            consequence(target.id.substringAfterLast('/'))
     }
 
-    @Deprecated("Use the target-aware overload")
-    fun needsApproval(step: Step, model: Boolean) = model || step is Step.Tap || step is Step.Type
+    fun rememberKind(target: Target): String? {
+        val name = target.labels.singleOrNull()?.lowercase() ?: return null
+        if (consequence(target.id.substringAfterLast('/')) &&
+            !target.id.substringAfterLast('/').lowercase().split('_').contains(name)) return null
+        return name.takeIf { it in setOf("send", "submit", "post", "publish") }
+    }
 
     fun choose(step: Step, targets: List<Target>): Target? = targets.singleOrNull { target ->
         when (step) {

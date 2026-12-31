@@ -10,7 +10,7 @@ class TaskController(private val service: FlickAccessibilityService) {
     private val gate = CancellationGate()
     private val pill = WorkPill(service, ::stop, ::voice)
     private var job: Job? = null
-    private var answer: CompletableDeferred<Boolean>? = null
+    private var answer: CompletableDeferred<Approval>? = null
     private var pinned: String? = null
     private var lastResult: String? = null
     val busy get() = job?.isActive == true
@@ -168,15 +168,21 @@ class TaskController(private val service: FlickAccessibilityService) {
             is Step.Tap, is Step.TapId -> "Tap " + target.labels.joinToString(" · ").ifBlank { "unnamed control" }
             else -> "Act"
         }
-        if (ActionPolicy.needsApproval(step, target)) {
-            ask("$app\n$action?")
+        val approvals = service.getSharedPreferences("approvals", 0)
+        val kind = ActionPolicy.rememberKind(target)
+        val needsGate = ActionPolicy.needsApproval(step, target) &&
+            (kind == null || !approvals.getBoolean("$pkg/$kind", false))
+        var remember = false
+        if (needsGate) {
+            remember = ask("$app\n$action?", kind) == Approval.ALWAYS
             gate.approve(run, before, target)
         }
-        val live = service.inspect(pkg) ?: throw Blocked("The app changed. Stopped.")
-        val needsGate = ActionPolicy.needsApproval(step, target)
+        val live = service.inspect(pkg)?.takeIf { it.screen == before }
+            ?: throw Blocked("The app changed. Stopped.")
         if (!gate.dispatch(run, live.screen, target, needsGate) { service.act(live, target, step) }) {
             throw Blocked("Control changed or unavailable. Stopped.")
         }
+        if (remember && kind != null) approvals.edit().putBoolean("$pkg/$kind", true).apply()
         show("Checking $app…")
         val observed = awaitScreen { service.inspect(pkg)?.screen?.takeIf {
             it.confirms(step, before, target) || it.labels != before.labels
@@ -205,17 +211,19 @@ class TaskController(private val service: FlickAccessibilityService) {
         return null
     }
 
-    private suspend fun ask(prompt: String) {
+    private suspend fun ask(prompt: String, kind: String? = null): Approval {
         if (prompt.length > 360) throw Blocked("Too much text to approve safely.")
-        val choice = CompletableDeferred<Boolean>()
+        val choice = CompletableDeferred<Approval>()
         answer = choice
-        show("Needs approval", prompt) { if (answer === choice) choice.complete(it) }
-        if (!choice.await()) throw Blocked("Denied")
+        pill.render("Needs approval", prompt, { if (answer === choice) choice.complete(it) }, kind)
+        val selected = choice.await()
         answer = null
+        if (selected == Approval.DENY) throw Blocked("Denied")
+        return selected
     }
 
-    private fun show(status: String, prompt: String? = null, choose: ((Boolean) -> Unit)? = null) {
-        pill.render(status, prompt, choose)
+    private fun show(status: String) {
+        pill.render(status)
         FlickNotification.showWorking(service)
     }
 

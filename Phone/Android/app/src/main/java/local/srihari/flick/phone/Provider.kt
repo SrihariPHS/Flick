@@ -183,7 +183,7 @@ class ProviderConfigStore(context: Context) {
     private val vault = KeyVault()
 
     fun load() = ProviderConfig(
-        ProviderKind.entries.firstOrNull { it.name == prefs.getString("choice", null) } ?: ProviderKind.LOCAL,
+        ProviderKind.entries.firstOrNull { it.name == prefs.getString("screenModel", null) } ?: ProviderKind.LOCAL,
         prefs.getString("url", "").orEmpty(), prefs.getString("model", "").orEmpty(),
     )
 
@@ -199,7 +199,7 @@ class ProviderConfigStore(context: Context) {
             config.endpoint == old.endpoint && config.kind == old.kind -> prefs.getString("secret", "")
             else -> ""
         }
-        prefs.edit().putString("choice", config.kind.name).putString("url", config.endpoint)
+        prefs.edit().putString("screenModel", config.kind.name).putString("url", config.endpoint)
             .putString("model", config.model).putString("secret", ciphertext).apply()
     }
 
