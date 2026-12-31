@@ -663,7 +663,7 @@ fn loaded(uia: &Uia, w: &Window, mut v: View) -> View {
 }
 
 /// Reads a window once it has settled: when `ready` holds and two reads are alike, and after `most` at the latest. A window
-/// that takes long to read is read only once, so this never takes longer than waiting all the time would.
+/// that is ready but takes long to read is read only once, so it never takes longer than waiting all the time would.
 fn settled(uia: &Uia, w: &Window, find: &str, most: Duration, ready: impl Fn(&View) -> bool, over: impl Fn() -> bool) -> windows::core::Result<View> {
     let end = Instant::now() + most;
     let mut last: Option<View> = None;
@@ -673,7 +673,8 @@ fn settled(uia: &Uia, w: &Window, find: &str, most: Duration, ready: impl Fn(&Vi
         let began = Instant::now();
         if began >= end { return uia.read(w, find, 450, over); }
         let Ok(v) = uia.view(w, find, 450) else { continue };
-        if ready(&v) && last.as_ref().is_some_and(|l| l.text == v.text) { return Ok(v); }
+        // One that took all the time there was is not asked again.
+        if ready(&v) && (Instant::now() >= end || last.as_ref().is_some_and(|l| l.text == v.text)) { return Ok(v); }
         let took = began.elapsed();
         last = Some(v);
         if Instant::now() + Duration::from_millis(40) + took >= end {
