@@ -24,6 +24,7 @@ pub struct Look<'a> {
     pub st: &'a State,
     pub settings: &'a crate::settings::Settings,
     pub training: bool,
+    pub can_restart: bool,
     pub voice_title: &'a str,
     pub voice_action: u32,
     pub shortcut: &'a str,
@@ -78,6 +79,11 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         0.
     };
     label("Settings", 27., 19., 365., 36., 23., bold, ink, left);
+    if crate::install::update_ready() {
+        hot(Act::Option(418), "Restart to update", 257., 20., 174., 36., 16., l.can_restart);
+        let title = if l.can_restart { "Restart to update" } else { "Update after this task" };
+        label(title, 257., 20., 174., 36., 13., bold, if th.high_contrast { ink } else { th.signal }, center);
+    }
     hot(Act::Back, "Close settings", 438., 20., 36., 36., 18., true);
     p.glyph(G_CLOSE, 14., r(438., 20., 36., 36.), ink);
     p.fill_round(r(24., 70., 452., 40.), 20. * s, ink.alpha(0.06));
@@ -230,7 +236,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
     }
     let prefs = l.settings;
     let model = crate::settings::model_label(&st.provider, &st.model);
-    let mut values = match page {
+    let values = match page {
         2 => vec![
             (
                 Act::Option(406),
@@ -409,6 +415,14 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 true,
             ),
             (
+                Act::Option(417),
+                "Automatic updates",
+                "Download now and install on next launch",
+                Some(prefs.automatic_updates),
+                "",
+                true,
+            ),
+            (
                 Act::Option(904),
                 "Set up Flick",
                 "Choose an AI or try a first request",
@@ -418,9 +432,6 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             ),
         ],
     };
-    if page == 1 && crate::install::update_ready() {
-        values.push((Act::Option(418), "Update ready", "Or wait until the next time Flick opens", None, "Restart", !st.underway()));
-    }
     let rows = values.len();
     let pitch = (360. / rows as f32).min(68.);
     let compact = pitch < 50.;

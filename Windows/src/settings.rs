@@ -69,6 +69,7 @@ pub struct Settings {
     /// Full image path of the Nook.exe the person approved.
     pub nook_peer: String,
     pub start_with_windows: bool,
+    pub automatic_updates: bool,
     /// Open the pill at the top edge instead of above the taskbar.
     pub pill_top: bool,
     /// Require a second Escape before stopping work from another app.
@@ -112,6 +113,7 @@ impl Default for Settings {
             nook_allowed: true,
             nook_peer: String::new(),
             start_with_windows: true,
+            automatic_updates: true,
             pill_top: false,
             esc_stops: false,
             memories: vec![],
@@ -181,8 +183,6 @@ impl Settings {
     pub fn remembers(&self, scope: &str) -> bool {
         self.approved.iter().any(|s| s == scope)
     }
-
-
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -277,7 +277,7 @@ mod tests {
     #[test]
     fn new_general_choices_default_off_and_migrate() {
         let old: Settings = serde_json::from_str(r#"{"welcomed":true}"#).unwrap();
-        assert!(!old.pill_top && !old.esc_stops);
+        assert!(!old.pill_top && !old.esc_stops && old.automatic_updates);
         let chosen: Settings = serde_json::from_str(r#"{"pill_top":true,"esc_stops":true}"#).unwrap();
         assert!(chosen.pill_top && chosen.esc_stops);
     }

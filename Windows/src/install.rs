@@ -174,7 +174,7 @@ fn leftovers(include_program: bool) -> Vec<&'static str> {
     left
 }
 
-/// Starts `exe --version` and checks it reports this version within ten seconds.
+/// Start the candidate and check its own expected version within ten seconds.
 fn runs(exe: &Path, stage: &str, version: &str) -> bool {
     if std::env::var("FLICK_TEST_INSTALL_FAIL").map(|v| v == stage).unwrap_or(false) {
         log(&format!("install check failed on purpose: {stage}"));
@@ -468,31 +468,56 @@ fn wait_for_parent(pid: u32) -> bool {
 }
 
 pub fn check_for_update() {
-    if !is_installed_copy() || update_ready() { return; }
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static CHECKING: AtomicBool = AtomicBool::new(false);
+    if !is_installed_copy() || update_ready() || CHECKING.swap(true, Ordering::AcqRel) { return; }
     util::spawn("update", || {
         // Clean up the last installer after it has released its own image.
         let _ = std::fs::remove_file(pending());
-        if std::env::var_os("FLICK_TEST_HITS").is_some() || std::env::var_os("FLICK_FAKE_AGENT").is_some() { return; }
-        let _ = fetch_update();
+        if std::env::var_os("FLICK_TEST_HITS").is_none() && std::env::var_os("FLICK_FAKE_AGENT").is_none() {
+            let _ = fetch_update();
+        }
+        CHECKING.store(false, Ordering::Release);
     });
+}
+
+fn newer_x64<'a>(listing: &'a str, current: &str) -> Option<(&'a str, &'a str, &'a str)> {
+    let mut rows = listing.lines().filter(|line| line.starts_with("windows-x64 "));
+    let row = rows.next()?;
+    if rows.next().is_some() { return None; }
+    let fields: Vec<_> = row.split_ascii_whitespace().collect();
+    let ["windows-x64", version, tag, expected, "Flick-Windows-x64.exe"] = fields.as_slice() else { return None };
+    let release = tag.strip_prefix("windows-native-")?;
+    if version_number(version)? <= version_number(current)? || release.is_empty()
+        || !release.bytes().all(|b| b.is_ascii_digit())
+        || expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+    Some((version, tag, expected))
+}
+
+#[test]
+fn only_one_strictly_newer_x64_release_is_eligible() {
+    let sum = "e4".repeat(32);
+    let row = format!("windows-x64 0.10.0 windows-native-14 {sum} Flick-Windows-x64.exe");
+    assert_eq!(newer_x64(&row, "0.9.9"), Some(("0.10.0", "windows-native-14", sum.as_str())));
+    assert_eq!(newer_x64(&row, "0.10.0"), None);
+    assert_eq!(newer_x64(&row, "1.0.0"), None);
+    for bad in [row.replace("x64", "arm64"), row.replace(&sum, "broken"), row.replace("-14", "-../14"),
+                row.replace("0.10.0", "0.10.0.1"), format!("{row}\n{row}")] {
+        assert_eq!(newer_x64(&bad, "0.9.2"), None);
+    }
 }
 
 fn fetch_update() -> Option<()> {
     let mut list = Vec::new();
     download("raw.githubusercontent.com", "/SrihariPHS/Flick/main/latest.txt", &mut list, 64 * 1024)?;
     let listing = std::str::from_utf8(&list).ok()?;
-    let row = listing.lines().find(|line| line.starts_with("windows-x64 "))?;
-    let fields: Vec<_> = row.split_ascii_whitespace().collect();
-    let ["windows-x64", version, tag, expected, "Flick-Windows-x64.exe"] = fields.as_slice() else { return None };
-    if version_number(version)? <= version_number(env!("CARGO_PKG_VERSION"))?
-        || !tag.strip_prefix("windows-native-")?.bytes().all(|b| b.is_ascii_digit())
-        || expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+    let (version, tag, expected) = newer_x64(listing, env!("CARGO_PKG_VERSION"))?;
     let part = installed_exe().with_extension("download.part");
     let path = format!("/SrihariPHS/Flick/releases/download/{tag}/Flick-Windows-x64.exe");
     let mut out = std::fs::File::create(&part).ok()?;
     let done = download("github.com", &path, &mut out, 256 * 1024 * 1024).is_some() && out.sync_all().is_ok();
     drop(out);
-    if done && !update_ready() {
+    if done && !update_ready() && crate::settings::Settings::load().automatic_updates {
         stage_update(&part, version, &expected.to_ascii_lowercase());
     } else {
         let _ = std::fs::remove_file(part);

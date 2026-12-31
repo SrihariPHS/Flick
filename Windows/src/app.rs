@@ -534,7 +534,7 @@ impl App {
         if self.settings.nook_allowed {
             self.nook.start(self.settings.nook_peer.clone());
         }
-        crate::install::check_for_update();
+        if self.settings.automatic_updates { crate::install::check_for_update(); }
         if !self.settings.welcomed {
             self.st.setup = true;
             self.show_prefs();
@@ -2514,7 +2514,7 @@ impl App {
             else if crate::speaker::profile().exists() { (908,"Forget") }
             else if crate::speaker::installed() { (907,"Learn voice") } else { (909,"Get pack") };
         let shortcut=format!("{}    ·    {}",if !self.hotkeys.0 {"Click the pill to type"} else if self.fallback {"Ctrl+Alt+F to type"} else {"Ctrl+Alt+→ to type"},if self.hotkeys.1 {"Ctrl+Alt+. to talk"} else {"Start calls from the pill"});
-        let look = panel::Look { st: &self.st, settings:&self.settings, training:self.training, voice_action,voice_title,shortcut:&shortcut, th: &self.theme,
+        let look = panel::Look { st: &self.st, can_restart: !self.engaged(), settings:&self.settings, training:self.training, voice_action,voice_title,shortcut:&shortcut, th: &self.theme,
             hover: self.prefs.hover, pressed: self.prefs.pressed, focus: self.prefs.focused() };
         let measure = Painter { dc: None, dw: &dw, s };
         let stage = self.stage();
@@ -2559,15 +2559,10 @@ impl App {
             w.hits.iter().filter(|h| h.enabled).map(|h| serde_json::json!({"act": format!("{:?}", h.act), "x": r.left + ((h.r.left + h.r.right) / 2.0) as i32, "y": r.top + ((h.r.top + h.r.bottom) / 2.0) as i32})).collect()
         };
         let size = self.pill.layer.as_ref().map_or((0, 0), |l| (l.w - 2 * l.margin, l.h - 2 * l.margin));
-<<<<<<< HEAD
-        // The shape alone, without the room for its shadow, for comparing with what is on the screen.
+// The shape alone, without the room for its shadow, for comparing with what is on the screen.
         let (r, m) = (self.pill.rect(), self.pill.layer.as_ref().map_or(0, |l| l.margin));
-        let v = serde_json::json!({"box": [r.left + m, r.top + m, r.right - m, r.bottom - m], "pill": list(&self.pill, self.pill_visible), "settings": list(&self.prefs, self.prefs_shown), "phase": self.st.phase(), "stage": if self.prefs_shown && self.st.setup { format!("{:?}", self.stage()) } else { String::new() },
+        let v = serde_json::json!({"box": [r.left + m, r.top + m, r.right - m, r.bottom - m], "pill": list(&self.pill, self.pill_visible), "settings": list(&self.prefs, self.prefs_shown), "focus": self.prefs.focused().map(|a|format!("{:?}", a)), "phase": self.st.phase(), "stage": if self.prefs_shown && self.st.setup { format!("{:?}", self.stage()) } else { String::new() },
             "title": self.st.pill_title(), "given": self.st.attachment, "over": self.st.over, "words": self.st.words(), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1,
-=======
-        let v = serde_json::json!({"pill": list(&self.pill, self.pill_visible), "settings": list(&self.prefs, self.prefs_shown), "focus": self.prefs.focused().map(|a|format!("{a:?}")), "phase": self.st.phase(), "stage": if self.prefs_shown && self.st.setup { format!("{:?}", self.stage()) } else { String::new() },
-            "title": self.st.pill_title(), "words": self.st.words(), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1,
->>>>>>> 30b55e2 (Make Windows setup recoverable, add taskbar Settings and stage verified updates)
             "row": self.row_hits(), "flicks": self.kin.len() + 1, "place": self.place + 1, "notes": self.marks.hits(), "note": self.marks.open()});
         let _ = std::fs::write(util::local_dir().join("hits.json"), v.to_string());
     }
@@ -3330,6 +3325,11 @@ impl App {
             416 => {
                 self.settings.esc_stops = !self.settings.esc_stops;
                 self.settings.save();
+            }
+            417 => {
+                self.settings.automatic_updates = !self.settings.automatic_updates;
+                self.settings.save();
+                if self.settings.automatic_updates { crate::install::check_for_update(); }
             }
             418 if !self.engaged() => {
                 if crate::install::finish_staged() { return self.engine_choice(903); }
