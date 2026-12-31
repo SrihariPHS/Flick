@@ -499,6 +499,24 @@ fn middle(wa: RECT, w: i32, h: i32) -> (i32, i32) {
     within(wa, (wa.left + wa.right - w) / 2, (wa.top + wa.bottom - h) / 2, w, h)
 }
 
+fn panel_position(wa: RECT, w: i32, h: i32, avoid: Option<RECT>) -> (i32, i32) {
+    let centered = middle(wa, w, h);
+    let Some(a) = avoid else { return centered };
+    let intersects = |x: i32, y: i32| x < a.right && x + w > a.left && y < a.bottom && y + h > a.top;
+    if !intersects(centered.0, centered.1) { return centered; }
+    let gap = 16;
+    let candidates = [
+        (a.left + (a.right - a.left - w) / 2, a.top - h - gap),
+        (a.left + (a.right - a.left - w) / 2, a.bottom + gap),
+        (a.left - w - gap, a.top + (a.bottom - a.top - h) / 2),
+        (a.right + gap, a.top + (a.bottom - a.top - h) / 2),
+    ];
+    candidates.into_iter().find_map(|(x, y)| {
+        let (x, y) = within(wa, x, y, w, h);
+        (!intersects(x, y)).then_some((x, y))
+    }).unwrap_or(centered)
+}
+
 fn xy(lp: LPARAM) -> (f32, f32) {
     ((lp.0 & 0xFFFF) as i16 as f32, ((lp.0 >> 16) & 0xFFFF) as i16 as f32)
 }
@@ -2403,7 +2421,8 @@ impl App {
                     }
                 }
                 let wa = self.work_area();
-                let (x, y) = middle(wa, w, h);
+                let avoid = self.pill_visible.then(|| self.pill.rect());
+                let (x, y) = panel_position(wa, w, h, avoid);
                 let _ = SetWindowPos(self.prefs.hwnd, Some(HWND_TOP), x, y, w, h, SWP_SHOWWINDOW);
             }
             let _ = SetForegroundWindow(self.prefs.hwnd);
@@ -2514,7 +2533,7 @@ impl App {
             else if crate::speaker::profile().exists() { (908,"Forget") }
             else if crate::speaker::installed() { (907,"Learn voice") } else { (909,"Get pack") };
         let shortcut=format!("{}    ·    {}",if !self.hotkeys.0 {"Click the pill to type"} else if self.fallback {"Ctrl+Alt+F to type"} else {"Ctrl+Alt+→ to type"},if self.hotkeys.1 {"Ctrl+Alt+. to talk"} else {"Start calls from the pill"});
-        let look = panel::Look { st: &self.st, can_restart: !self.engaged(), settings:&self.settings, training:self.training, voice_action,voice_title,shortcut:&shortcut, th: &self.theme,
+        let look = panel::Look { st: &self.st, can_restart: !self.engaged(), ais: &self.ais, nook_available: self.nook_available(), settings:&self.settings, training:self.training, voice_action,voice_title,shortcut:&shortcut, th: &self.theme,
             hover: self.prefs.hover, pressed: self.prefs.pressed, focus: self.prefs.focused() };
         let measure = Painter { dc: None, dw: &dw, s };
         let stage = self.stage();
@@ -2559,7 +2578,7 @@ impl App {
             w.hits.iter().filter(|h| h.enabled).map(|h| serde_json::json!({"act": format!("{:?}", h.act), "x": r.left + ((h.r.left + h.r.right) / 2.0) as i32, "y": r.top + ((h.r.top + h.r.bottom) / 2.0) as i32})).collect()
         };
         let size = self.pill.layer.as_ref().map_or((0, 0), |l| (l.w - 2 * l.margin, l.h - 2 * l.margin));
-// The shape alone, without the room for its shadow, for comparing with what is on the screen.
+        // The shape alone, without the room for its shadow, for comparing with what is on the screen.
         let (r, m) = (self.pill.rect(), self.pill.layer.as_ref().map_or(0, |l| l.margin));
         let v = serde_json::json!({"box": [r.left + m, r.top + m, r.right - m, r.bottom - m], "pill": list(&self.pill, self.pill_visible), "settings": list(&self.prefs, self.prefs_shown), "focus": self.prefs.focused().map(|a|format!("{:?}", a)), "phase": self.st.phase(), "stage": if self.prefs_shown && self.st.setup { format!("{:?}", self.stage()) } else { String::new() },
             "title": self.st.pill_title(), "given": self.st.attachment, "over": self.st.over, "words": self.st.words(), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1,
@@ -3402,7 +3421,20 @@ impl App {
             }
             904 => { self.st.setup = true; self.show_prefs(); }
             906 => { self.connect(); self.send(Command::CheckAccount); self.open(); }
-            912 => self.reset_pill(),
+            912 => {
+                let current = if self.settings.pill_top { "At the top" } else { "Above the taskbar" };
+                let picked = self.popup(self.prefs.hwnd, &[
+                    (1, "Above the taskbar".into(), current == "Above the taskbar", true),
+                    (2, "At the top".into(), current == "At the top", true),
+                    (3, "Put it back".into(), false, true),
+                ]);
+                match picked {
+                    1 => { self.settings.pill_top = false; self.settings.save(); self.reset_pill(); }
+                    2 => { self.settings.pill_top = true; self.settings.save(); self.reset_pill(); }
+                    3 => self.reset_pill(),
+                    _ => {}
+                }
+            },
             913 => return self.add_flick(),
             914 => { self.put_marks_away(); self.show_marks(); }
             900 => self.open(),

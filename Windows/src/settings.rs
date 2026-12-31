@@ -9,14 +9,25 @@ pub const LEVEL_NAMES: [&str; 5] = ["Low", "Medium", "High", "Extra high", "Max"
 
 /// Display the selected provider even before discovery has finished.
 pub fn model_label(provider: &str, model: &str) -> String {
-    let name = match crate::providers::infer_id(provider, model) {
+    model_label_from(provider, model, "", &[])
+}
+
+/// Prefer the name discovered on this PC while keeping a useful fallback while discovery runs.
+pub fn model_label_from(provider: &str, model: &str, server_url: &str, ais: &[crate::providers::Found]) -> String {
+    let id = crate::providers::infer_id(provider, model);
+    let found = ais.iter().find(|f| f.id == id && (server_url.is_empty() || f.server_url == server_url))
+        .or_else(|| ais.iter().find(|f| f.id == id));
+    let name = found.map(|f| f.name.as_str()).unwrap_or(match id {
         "claude" => "Claude",
         "opencode" => "OpenCode",
+        "ollama" => "Ollama",
+        "lmstudio" => "LM Studio",
         "server" => "Model server",
         "codex" => "Codex",
         other => other,
-    };
+    });
     let title = if model.is_empty() { "Default model".into() }
+        else if let Some(m) = found.and_then(|f| f.models.iter().find(|m| m.id == model)) { m.name.replace(['\r', '\n'], " ") }
         else if model.starts_with("gpt-") { short_name(model) }
         else { model.replace(['\r', '\n'], " ") };
     format!("{name}  ·  {title}")

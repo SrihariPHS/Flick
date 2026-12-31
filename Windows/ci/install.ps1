@@ -215,9 +215,18 @@ foreach ($case in @(@('light', 96), @('dark', 144), @('contrast', 192))) {
     $flick = Start-Flick ($base + @{ FLICK_THEME = $look; FLICK_TEST_PANEL_DPI = "$dpi"; FLICK_REDUCED_MOTION = '1' })
     Check ((Run-Exe $installed @('--settings')) -eq 0) "the taskbar Settings command reaches the running copy ($look)"
     Check ($null -ne (Hit 'settings' 'Page(1)' 8)) "Settings opens ($look)"
-    [In]::Chord([uint16[]]@(0x24))
-    [In]::Chord([uint16[]]@(0x27))
-    Start-Sleep -Milliseconds 300
+    $settingsFront = $false
+    $frontEnd = (Get-Date).AddSeconds(5)
+    while ((Get-Date) -lt $frontEnd) {
+        if ([In]::Front() -eq 'Flick settings') { $settingsFront = $true; break }
+        Start-Sleep -Milliseconds 100
+    }
+    Check $settingsFront "Settings takes focus before keyboard input ($look)"
+    if ($settingsFront) {
+        [In]::Chord([uint16[]]@(0x24))
+        [In]::Chord([uint16[]]@(0x27))
+        Start-Sleep -Milliseconds 300
+    }
     Check ((Pill).focus -eq 'Page(1)') "Home and Right move focus ($look)"
     Shot "01-settings-$look-$dpi"
     [In]::Chord([uint16[]]@(0x23))
@@ -232,9 +241,10 @@ foreach ($case in @(@('light', 96), @('dark', 144), @('contrast', 192))) {
     }
     Check (Press 'settings' 'Page(1)') 'back to General'
     $old = (Get-Content $settingsFile -Raw | ConvertFrom-Json).pill_top
-    Check (Press 'settings' 'Option(415)') 'click the placement switch'
-    Check ((Get-Content $settingsFile -Raw | ConvertFrom-Json).pill_top -ne $old) 'placement is saved'
-    Check (Press 'settings' 'Option(415)') 'restore placement'
+    Check (Press 'settings' 'Option(912)') 'open the placement menu'
+    Start-Sleep -Milliseconds 250
+    [In]::Chord([uint16[]]@(0x1B))
+    Check ((Get-Content $settingsFile -Raw | ConvertFrom-Json).pill_top -eq $old) 'closing the placement menu keeps the current setting'
     Check (Press 'settings' 'Back') 'close Settings'
 }
 $flick = Start-Flick $base

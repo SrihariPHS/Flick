@@ -24,7 +24,11 @@ pub struct FirstRun {
 
 impl App {
     pub(super) fn setup_choice(&self) -> String {
-        settings::model_label(&self.st.provider, &self.st.model)
+        settings::model_label_from(&self.st.provider, &self.st.model, &self.st.server_url, &self.ais)
+    }
+
+    pub(super) fn nook_available(&self) -> bool {
+        !self.settings.nook_peer.is_empty() || !self.settings.nook_allowed
     }
 
     pub(super) fn reset_setup_connection(&mut self) {

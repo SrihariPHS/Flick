@@ -23,6 +23,8 @@ pub fn fit(dpi: f32, width: i32, height: i32) -> f32 {
 pub struct Look<'a> {
     pub st: &'a State,
     pub settings: &'a crate::settings::Settings,
+    pub ais: &'a [crate::providers::Found],
+    pub nook_available: bool,
     pub training: bool,
     pub can_restart: bool,
     pub voice_title: &'a str,
@@ -235,8 +237,8 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         return size;
     }
     let prefs = l.settings;
-    let model = crate::settings::model_label(&st.provider, &st.model);
-    let values = match page {
+    let model = crate::settings::model_label_from(&st.provider, &st.model, &st.server_url, l.ais);
+    let mut values = match page {
         2 => vec![
             (
                 Act::Option(406),
@@ -317,7 +319,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 "Provider and model",
                 model.as_str(),
                 None,
-                "⌄",
+                "",
                 !st.busy && !st.call,
             ),
             (
@@ -375,11 +377,11 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 true,
             ),
             (
-                Act::Option(415),
-                "Open at the top",
-                "When off, Flick opens above the taskbar",
-                Some(prefs.pill_top),
-                "",
+                Act::Option(912),
+                "Pill position",
+                "Choose where Flick opens",
+                None,
+                if prefs.pill_top { "At the top" } else { "Above the taskbar" },
                 true,
             ),
             (
@@ -388,14 +390,6 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 "Works even while you’re in another app",
                 Some(prefs.esc_stops),
                 "",
-                true,
-            ),
-            (
-                Act::Option(912),
-                "Pill position",
-                "Drag the pill anywhere, or put it back",
-                None,
-                "Reset",
                 true,
             ),
             (
@@ -432,6 +426,9 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             ),
         ],
     };
+    if !l.nook_available {
+        values.retain(|(a, _, _, _, _, _)| *a != Act::Option(404));
+    }
     let rows = values.len();
     let pitch = (360. / rows as f32).min(68.);
     let compact = pitch < 50.;
@@ -489,6 +486,8 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 9.5 * s,
                 if th.high_contrast && !on { ink } else { th.on_accent.alpha(alpha) },
             );
+        } else if a == Act::Model {
+            p.glyph('\u{E70D}', 12., r(450., y, 24., pitch), if th.high_contrast { ink.alpha(alpha) } else { muted.alpha(alpha) });
         } else {
             label(
                 value,
