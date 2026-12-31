@@ -222,6 +222,8 @@ struct Job {
     reconnect_at: Option<Instant>,
     /// The call that is running completes the request if it works.
     last: bool,
+    /// It doesn't show that by its own reply, so what is there afterwards has to.
+    closing: Option<Value>,
     /// Something went wrong or was added on the way, so the end is for the model to judge.
     unsure: bool,
     /// The latest change to the PC showed in its own reply that it worked.
@@ -655,6 +657,7 @@ impl<W: Write> Session<W> {
         if let Some(j) = &mut self.job {
             j.running_tool = true;
             j.last = args["last"] == true && outcome::proves_itself(&native, &args);
+            j.closing = (args["last"] == true && !j.last && !j.request.background).then(|| args.clone());
         }
         (self.emit)(Event::Status(prompts::action_label(&native, &args).into()));
         self.tools.run(rpc, native, args, background, self.me.clone());
@@ -876,9 +879,10 @@ impl<W: Write> Session<W> {
             }
         }
         let mutating = ok && (native == "act" || native == "open" || changes);
-        let plain = ok && outcome::plainly_worked(&native, &text);
+        let shown = job.closing.take().is_some_and(|args| ok && crate::quick::shows(&job.request.text, &native, &args, &text, &job.seen.view));
+        let plain = ok && outcome::plainly_worked(&native, &text) || shown;
         if !ok { job.unsure = true; }
-        let over = std::mem::take(&mut job.last) && plain && !job.unsure && !job.stopped && job.held.is_empty() && !self.hearing && !prompts::wants_answer(&job.request.text);
+        let over = (std::mem::take(&mut job.last) || shown) && plain && !job.unsure && !job.stopped && job.held.is_empty() && !self.hearing && !prompts::wants_answer(&job.request.text);
         if native == "act" || changes { job.proved = plain; }
         if mutating {
             job.mutated = true;

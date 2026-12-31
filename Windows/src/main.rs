@@ -18,6 +18,7 @@ mod turn;
 mod outcome;
 mod watching;
 mod prompts;
+mod quick;
 mod safety;
 mod settings;
 mod state;
