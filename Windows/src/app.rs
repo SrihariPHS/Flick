@@ -952,24 +952,27 @@ impl App {
     fn local_command(&mut self, text: &str) -> Option<String> {
         let lower = text.to_ascii_lowercase();
         let cmd = lower.trim_end_matches(['.', '?', '!']);
-        if cmd.starts_with("save shortcut ") {
-            if self.st.private {return Some("Private sessions don’t save shortcuts.".into())}
-            let Some(r)=crate::shortcuts::Routine::parse(text) else {return Some("Use up to six launches. Try “Save shortcut called Morning to open Notepad and open YouTube”.".into())};
-            let old=self.settings.routines.clone();
-            let name=r.name.clone();
-            if let Some(existing)=self.settings.routines.iter_mut().find(|x|x.name==name){*existing=r;}
-            else if old.len()<20 { self.settings.routines.push(r); }
+        let new = crate::shortcuts::saved_as(text);
+        if new.is_some() || cmd.starts_with("save shortcut ") || cmd.starts_with("save a shortcut ") {
+            if self.st.private { return Some("Private sessions don’t save shortcuts.".into()); }
+            let r = match &new {
+                Some(_) if self.sent.trim().is_empty() => return Some("There is nothing to save yet. Ask for something first, then save it.".into()),
+                Some(name) => crate::shortcuts::Routine::new(name, &self.sent),
+                None => crate::shortcuts::Routine::parse(text),
+            };
+            let Some(r) = r else { return Some("Try “Save shortcut called Morning to open Notepad and open YouTube”, or “Save that as a shortcut called Morning”.".into()) };
+            let (old, name) = (self.settings.routines.clone(), r.name.clone());
+            if let Some(there) = self.settings.routines.iter_mut().find(|x| x.name == name) { *there = r; }
+            else if old.len() < 20 { self.settings.routines.push(r); }
             else { return Some("Forget a shortcut before adding another.".into()); }
             self.settings.save();
-            if settings::Settings::load().routines!=self.settings.routines{self.settings.routines=old;return Some("Couldn’t save the shortcut.".into())}
+            if settings::Settings::load().routines != self.settings.routines { self.settings.routines = old; return Some("Couldn’t save the shortcut.".into()); }
             return Some(format!("Saved. Say “Run {name}” to use it."));
         }
-        if let Some(name)=cmd.strip_prefix("run ") {
-            if let Some(r)=self.settings.routines.iter().find(|x|x.name==name){
-                if self.st.private {return Some("Saved shortcuts are off in private sessions.".into())}
-                if !crate::install::ask("Run this shortcut?", &format!("Open {}.",r.apps.join(", ")), "Open","Cancel"){return Some("Cancelled.".into())}
-                return Some(crate::desktop::launch_routine(&r.apps));
-            }
+        if let Some(r) = crate::shortcuts::meant(text, &self.settings.routines).filter(|r| r.task.is_empty()) {
+            // They saved it themselves, and all it does is open apps.
+            if self.st.private { return Some("Saved shortcuts are off in private sessions.".into()); }
+            return Some(crate::desktop::launch_routine(&r.apps));
         }
         if lower.starts_with("remember that ") {
             if self.st.private { return Some("Private sessions don’t save notes.".into()); }
@@ -1027,7 +1030,9 @@ impl App {
         }
     }
 
-    fn dispatch(&mut self, text: String, voice: bool) {
+    fn dispatch(&mut self, mut text: String, voice: bool) {
+        // A saved request goes in as if they had just said it, with the same questions asked on the way.
+        if let Some(r) = crate::shortcuts::meant(&text, &self.settings.routines).filter(|r| !r.task.is_empty() && !self.st.private) { text = r.task.clone(); }
         if !self.st.busy && self.st.access.is_none() && !self.st.paused {
             if let Some(result) = self.local_command(&text) {
                 let st = &mut self.st;
@@ -1056,6 +1061,8 @@ impl App {
             } else {
                 let given = self.take_given();
                 self.steering = Some((text.clone(), voice, given.clone()));
+                self.sent.push('\n');
+                self.sent.push_str(&text);
                 self.send(Command::Steer { text, voice, given });
                 self.confirm("Added");
             }
@@ -3028,7 +3035,7 @@ impl App {
             }
             Act::NewRoutine => {
                 self.compose("Save shortcut called ");
-                self.st.hint = "For example, Morning to open Notepad and open YouTube".into();
+                self.st.hint = "For example, Morning to open Notepad and open YouTube. Or say “save that as a shortcut” after a task".into();
             }
             Act::NewNote => self.compose("Remember that "),
             Act::ViewNote(i) => {

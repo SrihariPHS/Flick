@@ -96,7 +96,7 @@ impl Default for Settings {
 
 impl Settings {
     pub fn library(&self)->Vec<String>{
-        self.memories.iter().cloned().chain(self.routines.iter().map(|r|format!("Run {}   ·   {}",r.name,r.apps.join(" → ")))).collect()
+        self.memories.iter().cloned().chain(self.routines.iter().map(|r|format!("Run {}   ·   {}",r.name,r.about()))).collect()
     }
     fn path() -> std::path::PathBuf {
         paths::data_dir().join("settings.json")

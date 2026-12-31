@@ -119,58 +119,82 @@ mod tests {
     }
 }
 
+/// Something the person saved under a name: apps to open, which needs no model, or any other request in their words.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Routine {
     pub name: String,
+    #[serde(default)]
     pub apps: Vec<String>,
+    #[serde(default)]
+    pub task: String,
 }
+
+fn re(cell: &'static std::sync::OnceLock<regex::Regex>, pattern: &str) -> &'static regex::Regex {
+    cell.get_or_init(|| regex::Regex::new(pattern).unwrap())
+}
+fn named(s: &str) -> Option<String> {
+    let name = s.trim().to_lowercase();
+    (!name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_alphanumeric() || " -+'".contains(c))).then_some(name)
+}
+
 impl Routine {
     pub fn parse(s: &str) -> Option<Self> {
-        let lower = s.to_ascii_lowercase();
-        let body = lower
-            .trim_end_matches(['.', '!'])
-            .strip_prefix("save shortcut called ")?;
-        let (name, steps) = body.split_once(" to ")?;
-        let valid = |v: &str| {
-            !v.is_empty()
-                && v.len() <= 64
-                && v.chars().all(|c| c.is_alphanumeric() || " -+".contains(c))
-        };
-        if !valid(name.trim()) {
-            return None;
-        }
-        let apps = steps
-            .split(" and ")
-            .map(|part| {
-                let app = part.trim().strip_prefix("open ")?.trim();
-                valid(app).then(|| app.to_string())
-            })
-            .collect::<Option<Vec<_>>>()?;
-        (apps.len() <= 6).then(|| Self {
-            name: name.trim().into(),
-            apps,
-        })
+        static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let c = re(&R, r"(?is)^\s*save (?:a )?shortcut (?:called|named) (.+?) to (.+?)[.!]*\s*$").captures(s)?;
+        Self::new(&c[1], &c[2])
+    }
+    pub fn new(name: &str, what: &str) -> Option<Self> {
+        let (name, what) = (named(name)?, what.trim());
+        if what.is_empty() || what.chars().count() > 2000 { return None; }
+        let apps = what.split(" and ").map(|part| part.trim().to_lowercase().strip_prefix("open ").and_then(named)).collect::<Option<Vec<_>>>().filter(|a| a.len() <= 6).unwrap_or_default();
+        let task = if apps.is_empty() { what.to_string() } else { String::new() };
+        Some(Self { name, apps, task })
     }
     pub fn command(&self) -> String {
-        format!(
-            "Save shortcut called {} to open {}",
-            self.name,
-            self.apps.join(" and open ")
-        )
+        format!("Save shortcut called {} to {}", self.name, if self.task.is_empty() { format!("open {}", self.apps.join(" and open ")) } else { self.task.clone() })
+    }
+    /// What it does, for the list in Settings.
+    pub fn about(&self) -> String {
+        if self.task.is_empty() { self.apps.join(" → ") } else { crate::text::clip(&self.task.split_whitespace().collect::<Vec<_>>().join(" "), 80) }
     }
 }
+
+/// "Save that as a shortcut called Morning": the name for what was just done.
+pub fn saved_as(text: &str) -> Option<String> {
+    static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let c = re(&R, r"(?i)^\s*(?:please )?(?:save|make|keep) (?:that|this|it)(?: as)?(?: a)? shortcut(?:,? (?:and )?(?:called?|named?|call it|name it))? (.+?)[.!]*\s*$").captures(text)?;
+    named(&c[1])
+}
+
+/// The one that is asked for by name. A name of one word needs "run" before it, since "Morning" may only be a greeting.
+pub fn meant<'a>(text: &str, all: &'a [Routine]) -> Option<&'a Routine> {
+    let said = crate::text::normalized(text);
+    let bare = ["run ", "do ", "start "].iter().find_map(|v| said.strip_prefix(v)).map(|n| n.trim_start_matches("my ").trim_start_matches("the ").trim_end_matches(" shortcut"));
+    all.iter().find(|r| { let name = crate::text::normalized(&r.name); bare == Some(name.as_str()) || name.contains(' ') && said == name })
+}
+
 #[test]
-fn launch_only() {
-    let r =
-        Routine::parse("Save shortcut called Morning to open Notepad and open YouTube.").unwrap();
-    assert_eq!(r.apps, ["notepad", "youtube"]);
-    assert_eq!(Routine::parse(&r.command()).unwrap(), r);
-    for bad in [
-        "open C:\\app",
-        "open x; echo",
-        "open Notes and send",
-        "open a and open b and open c and open d and open e and open f and open g",
-    ] {
-        assert!(Routine::parse(&format!("Save shortcut called test to {bad}")).is_none());
+fn a_shortcut_opens_apps_or_does_what_was_asked() {
+    let r = Routine::parse("Save shortcut called Morning to open Notepad and open YouTube.").unwrap();
+    assert_eq!((r.name.as_str(), r.apps.join(","), r.task.as_str()), ("morning", "notepad,youtube".into(), ""));
+    for said in ["Save shortcut called Weekly report to open Excel, copy last week's sheet and rename it to this week", "save a shortcut named tidy up to move everything in Downloads into a folder by type.", "Save shortcut called x to open a and open b and open c and open d and open e and open f and open g"] {
+        let r = Routine::parse(said).unwrap();
+        assert!(r.apps.is_empty() && !r.task.is_empty(), "{said}");
+        assert_eq!(Routine::parse(&r.command()).unwrap(), r, "{said}");
+    }
+    assert_eq!(Routine::parse("Save shortcut called Weekly Report to Copy Sheet One").unwrap().task, "Copy Sheet One");
+    for bad in ["Save shortcut called  to open Notepad", "Save shortcut called a/b to open Notepad", "Save shortcut called test", "save the file"] { assert!(Routine::parse(bad).is_none(), "{bad}"); }
+    assert_eq!(serde_json::from_str::<Routine>(r#"{"name":"old","apps":["notepad"]}"#).unwrap().apps, ["notepad"], "those saved before still work");
+}
+
+#[test]
+fn a_shortcut_is_saved_and_asked_for_in_plain_words() {
+    for (said, name) in [("Save that as a shortcut called Morning mail.", "morning mail"), ("make this a shortcut called tidy up", "tidy up"), ("save it as shortcut standup", "standup"), ("Save that as a shortcut and call it Friday wrap", "friday wrap")] {
+        assert_eq!(saved_as(said).as_deref(), Some(name), "{said}");
+    }
+    for no in ["save that as budget.xlsx", "save this as a PDF", "save that", "remember that I like tea"] { assert_eq!(saved_as(no), None, "{no}"); }
+    let all = [Routine::new("morning", "open Notepad").unwrap(), Routine::new("weekly report", "copy it").unwrap()];
+    for (said, name) in [("run morning", Some("morning")), ("Run my morning shortcut.", Some("morning")), ("weekly report", Some("weekly report")), ("Do the weekly report!", Some("weekly report")), ("morning", None), ("run the tests", None), ("write a weekly report", None)] {
+        assert_eq!(meant(said, &all).map(|r| r.name.as_str()), name, "{said}");
     }
 }
