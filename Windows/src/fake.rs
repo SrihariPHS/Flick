@@ -240,7 +240,7 @@ impl<W: Write> Fake<W> {
         if request.contains("handed fixture") {
             let given = text.split_once("<attached>\n").and_then(|(_, r)| r.split_once("\n</attached>")).map_or("nothing", |(g, _)| g);
             let short: String = given.lines().map(|l| l.chars().take(160).collect::<String>()).take(24).collect::<Vec<_>>().join("\n");
-            return self.say(thread, turn, json!({"result": "answer", "reply": format!("Got pictures [{}] and:\n{short}", self.pictures.join(", ")), "quote": "", "goal": "say what was handed over"}));
+            return self.say(thread, turn, json!({"result": "done", "reply": format!("Got pictures [{}] and:\n{short}", self.pictures.join(", ")), "quote": "", "goal": "say what was handed over"}));
         }
         if request.contains("notepad") {
             let Some((ok, _)) = self.tool(thread, turn, "open", json!({"app": "Notepad"})) else { return interrupted(self) };

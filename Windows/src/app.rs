@@ -196,6 +196,8 @@ pub struct App {
     used: Vec<u32>,
     ids: u32,
     generations: u64,
+    /// The pill has just been shown, and what stands beside it follows a moment later.
+    coming: bool,
     plus: Option<row::Side>,
     near: bool,
     marks: crate::marks::Marks,
@@ -323,6 +325,7 @@ pub fn run(startup: bool, ask: Ask) -> i32 {
             used: vec![],
             ids: 1,
             generations: 0,
+            coming: false,
             plus: None,
             near: false,
             marks: Default::default(),
@@ -1917,6 +1920,7 @@ impl App {
             unsafe { SetTimer(Some(self.host),T_SETTLE_PILL,700,None); }
             self.st.unread = false;
             self.remember_pill(true);
+            self.coming = true;
             self.draw_row();
             self.dump_hits();
         }

@@ -21,6 +21,8 @@ pub struct Side {
     at: (i32, i32),
     glide: Option<(f64, (i32, i32), (i32, i32))>,
     shown: bool,
+    /// The pill is only now coming in, so this waits for it.
+    after: bool,
 }
 
 /// What belongs to one Flick while another is open.
@@ -182,7 +184,7 @@ impl App {
         self.make_room();
         self.refresh();
         if let Some(l) = &self.pill.layer {
-            let _ = l.emerge(&self.gfx, &self.theme, from * 12.0 * self.pill.scale());
+            let _ = l.emerge(&self.gfx, &self.theme, from * 12.0 * self.pill.scale(), 0.0);
             unsafe { SetTimer(Some(self.host), T_SETTLE_PILL, 450, None); }
         }
         self.show_marks();
@@ -423,7 +425,7 @@ impl App {
         let hwnd = unsafe {
             CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, w!("Flick.Pill"), title, WS_POPUP, 0, 0, 10, 10, None, None, Some(hinstance()), None)
         }.map_err(|e| log(&format!("row window: {e}"))).ok()?;
-        Some(Side { win: Win::new(hwnd, &self.gfx), drawn: String::new(), at: (0, 0), glide: None, shown: false })
+        Some(Side { win: Win::new(hwnd, &self.gfx), drawn: String::new(), at: (0, 0), glide: None, shown: false, after: false })
     }
 
     /// Room the row needs to the left and right of the pill, in pixels.
@@ -503,6 +505,8 @@ impl App {
         let (gfx, theme, host) = (&self.gfx, self.theme, self.host);
         let mut moving = false;
         let mut leaving = false;
+        let late = std::mem::take(&mut self.coming);
+        for side in self.kin.iter_mut().map(|n| &mut n.side).chain(self.plus.as_mut()) { side.after = late; }
         for (k, n) in self.kin.iter_mut().enumerate() {
             let k = k as i32;
             let (x, from) = if k < before { (left - (before - k) * unit, 1.0) } else { (right + gap + (k - before) * unit, -1.0) };
@@ -656,7 +660,7 @@ impl Side {
             self.glide = None;
             self.show();
             if let Some(l) = &self.win.layer {
-                let _ = l.emerge(gfx, th, from);
+                let _ = l.emerge(gfx, th, from, if std::mem::take(&mut self.after) { 140.0 } else { 0.0 });
             }
             return false;
         }

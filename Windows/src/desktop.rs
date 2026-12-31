@@ -734,6 +734,7 @@ struct Job {
     mine: u64,
     moved: Arc<AtomicBool>,
     fronted: Arc<AtomicBool>,
+    yielded: Arc<AtomicBool>,
     added: Arc<AtomicBool>,
     rpc: Value,
     native: String,
@@ -763,6 +764,8 @@ pub struct Desk {
     moved: Arc<AtomicBool>,
     /// This task has had an app in front. If the person takes over after that, it goes on behind their windows.
     fronted: Arc<AtomicBool>,
+    /// The person has taken over since, and got their window back. From then on it stays behind unless they come back to it.
+    yielded: Arc<AtomicBool>,
     added: Arc<AtomicBool>,
     tx: Sender<Work>,
 }
@@ -772,7 +775,7 @@ impl Desk {
         let (tx, rx) = channel::<Work>();
         util::spawn("desktop", move || worker(rx));
         static LAST: AtomicU64 = AtomicU64::new(0);
-        Desk { id: LAST.fetch_add(1, Ordering::Relaxed) + 1, epoch: Arc::default(), seen: 0, tx, moved: Arc::default(), fronted: Arc::default(), added: Arc::default() }
+        Desk { id: LAST.fetch_add(1, Ordering::Relaxed) + 1, epoch: Arc::default(), seen: 0, tx, moved: Arc::default(), fronted: Arc::default(), yielded: Arc::default(), added: Arc::default() }
     }
 }
 
@@ -780,6 +783,7 @@ impl Tools for Desk {
     fn prepare(&mut self, window: isize) -> Option<Receiver<String>> {
         self.moved = Arc::default();
         self.fronted = Arc::default();
+        self.yielded = Arc::default();
         self.seen = turn::now(self.id);
         let _ = self.tx.send(Work::Fresh(self.seen));
         if window == 0 { return None; }
@@ -802,7 +806,7 @@ impl Tools for Desk {
             return;
         }
         self.added.store(false, Ordering::Release);
-        let _ = self.tx.send(Work::Run(Job { added: self.added.clone(), desk: self.id, epoch: self.epoch.clone(), mine: self.epoch.load(Ordering::Acquire), moved: self.moved.clone(), fronted: self.fronted.clone(), rpc, native, args, background, done }));
+        let _ = self.tx.send(Work::Run(Job { added: self.added.clone(), desk: self.id, epoch: self.epoch.clone(), mine: self.epoch.load(Ordering::Acquire), moved: self.moved.clone(), fronted: self.fronted.clone(), yielded: self.yielded.clone(), rpc, native, args, background, done }));
     }
     fn point(&self, x: i64, y: i64) -> Option<(String, String)> {
         let (tx, rx) = channel();
@@ -1053,6 +1057,23 @@ unsafe fn pattern<T: Interface>(el: &IUIAutomationElement, id: UIA_PATTERN_ID) -
     el.GetCurrentPatternAs::<T>(id).ok()
 }
 
+/// Gives the front to a window without a key or a wait, so what the person types next lands there.
+fn hand_over(h: HWND) {
+    unsafe {
+        let me = GetCurrentThreadId();
+        let now = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        let joined = now != 0 && now != me && AttachThreadInput(me, now, true).as_bool();
+        let _ = SetForegroundWindow(h);
+        if joined { let _ = AttachThreadInput(me, now, false); }
+    }
+}
+fn repay(owed: &std::cell::Cell<Option<(HWND, POINT)>>, give_back: &impl Fn(HWND)) {
+    if let Some((h, p)) = owed.take() {
+        give_back(h);
+        unsafe { let _ = SetCursorPos(p.x, p.y); }
+    }
+}
+
 /// How a step that can't be done behind other windows says so. It has done nothing by then.
 const IN_FRONT: &str = "the window in front";
 
@@ -1126,6 +1147,17 @@ unsafe fn tell(h: HWND, message: u32, w: usize, l: isize) -> Option<isize> {
     (SendMessageTimeoutW(h, message, WPARAM(w), LPARAM(l), SMTO_ABORTIFHUNG, 800, Some(&mut out)).0 != 0).then_some(out as isize)
 }
 
+/// Switches an older check box as if it had been clicked, by the message its window would have got.
+unsafe fn tick(n: &Node, on: bool) -> bool {
+    const SET_CHECK: u32 = 0xF1;
+    if n.role != "CheckBox" { return false; }
+    let Some(h) = classic(n, "button") else { return false };
+    let Ok(parent) = GetParent(h) else { return false };
+    // The kinds that change their own mark, which a click does before the window hears of it.
+    if matches!(GetWindowLongW(h, GWL_STYLE) & 0xF, 3 | 6) { tell(h, SET_CHECK, on as usize, 0); }
+    tell(parent, WM_COMMAND, GetDlgCtrlID(h) as usize & 0xffff, h.0 as isize).is_some()
+}
+
 /// This text box belongs to a box with a list.
 unsafe fn in_combo(e: &IUIAutomationElement) -> bool {
     let Ok(h) = e.CurrentNativeWindowHandle() else { return false };
@@ -1152,6 +1184,8 @@ unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value) -> Option<Re
             let Some(on) = as_switch(value) else { return Some(Err(format!("{} \"{}\" takes true or false", n.role, n.name))) };
             for _ in 0..3 {
                 if p.CurrentToggleState().is_ok_and(|s| (s == ToggleState_On) == on && s != ToggleState_Indeterminate) { return Some(said(if on { "on" } else { "off" })); }
+                // The usual way brings some older apps to the front. Telling its window directly doesn't.
+                if tick(n, on) && p.CurrentToggleState().is_ok_and(|s| (s == ToggleState_On) == on) { continue; }
                 if let Err(e) = p.Toggle() { return Some(Err(format!("couldn't switch \"{}\": {e}", n.name))); }
                 std::thread::sleep(Duration::from_millis(60));
             }
@@ -1319,10 +1353,21 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     }
     // The person took over after this task had an app in front: named steps go on behind their windows, at once.
     let here = || { let fg = unsafe { GetForegroundWindow() }; same_app(fg, &w) || pid_of(fg) == std::process::id() };
-    let taken = || j.fronted.load(Ordering::Acquire) && (crate::hands::busy() || !here() && crate::hands::since());
+    let taken = || {
+        if !j.fronted.load(Ordering::Acquire) { return false; }
+        if here() { return crate::hands::busy(); }
+        j.yielded.load(Ordering::Acquire) || crate::hands::busy() || crate::hands::since()
+    };
+    // Their window and pointer, taken for a moment by a step that only works in front.
+    let owed: std::cell::Cell<Option<(HWND, POINT)>> = Default::default();
+    let give_back = |to: HWND| { j.yielded.store(true, Ordering::Release); hand_over(to); };
     // For what only works in front: between two of the person's own moves, not in the middle of one.
     let forward = || {
-        if taken() && !here() && !crate::hands::rest(|| j.over()) { return false; }
+        if taken() && !here() {
+            if !crate::hands::rest(|| j.over()) { return false; }
+            let mut p = POINT::default();
+            unsafe { let _ = GetCursorPos(&mut p); owed.set(Some((GetForegroundWindow(), p))); }
+        }
         let there = bring(w.hwnd);
         if there { j.fronted.store(true, Ordering::Release); }
         there
@@ -1514,6 +1559,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
             }
             Err(format!("unknown step {step}"))
         } };
+        let theirs = unsafe { GetForegroundWindow() };
         let mut r = run(behind);
         // Nothing was done yet when a step says it needs the front.
         if behind && !background && r.as_ref().is_err_and(|e| e.ends_with(IN_FRONT)) && forward() {
@@ -1534,8 +1580,17 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 break;
             }
         }
-        std::thread::sleep(Duration::from_millis(40));
+        // Some apps come to the front by themselves when one of their controls is used. Yours goes straight back there.
+        let end = Instant::now() + Duration::from_millis(40);
+        loop {
+            if behind && !theirs.is_invalid() && theirs != unsafe { GetForegroundWindow() } && !same_app(theirs, &w) && same_app(unsafe { GetForegroundWindow() }, &w) { give_back(theirs); }
+            if Instant::now() > end { break; }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Steps in front that belong together stay together, so a menu isn't closed between opening it and choosing from it.
+        if steps.get(i + 1).is_none_or(fits_behind) { repay(&owed, &give_back); }
     }
+    repay(&owed, &give_back);
     std::thread::sleep(Duration::from_millis(320));
     let failed = did.last().is_some_and(|d| d.contains("failed") || d.starts_with("Stopped"));
     // What changed, measured here rather than claimed by anyone.

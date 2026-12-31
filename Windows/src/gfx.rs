@@ -528,16 +528,21 @@ impl Layer {
         self.root.SetOpacity(1.)
     }
 
-    /// Comes out of the side it was called from, past its place and back.
-    pub fn emerge(&self, gfx: &Gfx, theme: &Theme, from: f32) -> windows::core::Result<()> {
+    /// Comes out of the side it was called from, past its place and back. `wait` lets what it belongs to come first.
+    pub fn emerge(&self, gfx: &Gfx, theme: &Theme, from: f32, wait: f32) -> windows::core::Result<()> {
         if theme.reduced_motion {
             return self.settle();
         }
         let r = &self.root;
         r.SetCenterPoint(self.centre(if from > 0.0 { 1.0 } else { 0.0 }, 0.5))?;
-        r.StartAnimation(&HSTRING::from("Opacity"), &gfx.fade(Some(0.0), 1.0, 0.0, 100.0)?)?;
-        r.StartAnimation(&HSTRING::from("Scale"), &gfx.vec3(EMERGE_MS, EMERGE_BOUNCE, Some(Vector3 { X: 0.60, Y: 0.60, Z: 1.0 }), ONE)?)?;
-        r.StartAnimation(&HSTRING::from("Offset"), &gfx.vec3(EMERGE_MS, EMERGE_BOUNCE, Some(Vector3 { X: from, Y: 0.0, Z: 0.0 }), ZERO)?)
+        let late = |a: SpringVector3NaturalMotionAnimation| -> windows::core::Result<SpringVector3NaturalMotionAnimation> {
+            a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+            a.SetDelayTime(TimeSpan { Duration: (wait * 10_000.0) as i64 })?;
+            Ok(a)
+        };
+        r.StartAnimation(&HSTRING::from("Opacity"), &gfx.fade(Some(0.0), 1.0, wait, 100.0)?)?;
+        r.StartAnimation(&HSTRING::from("Scale"), &late(gfx.vec3(EMERGE_MS, EMERGE_BOUNCE, Some(Vector3 { X: 0.60, Y: 0.60, Z: 1.0 }), ONE)?)?)?;
+        r.StartAnimation(&HSTRING::from("Offset"), &late(gfx.vec3(EMERGE_MS, EMERGE_BOUNCE, Some(Vector3 { X: from, Y: 0.0, Z: 0.0 }), ZERO)?)?)
     }
 
     /// The pose it has while hidden: smaller, and a little toward where it comes from.

@@ -215,7 +215,8 @@ impl Win {
         let Some(a) = all else { return };
         unsafe {
             let rgn = windows::Win32::Graphics::Gdi::CreateRectRgn(a.left - c.left, a.top - c.top, a.right - c.left, a.bottom - c.top);
-            let _ = windows::Win32::Graphics::Gdi::SetWindowRgn(self.hwnd, Some(rgn), false);
+            // Asked to redraw, or the desktop can go on showing the old part and leave the shape out.
+            let _ = windows::Win32::Graphics::Gdi::SetWindowRgn(self.hwnd, Some(rgn), true);
         }
     }
 

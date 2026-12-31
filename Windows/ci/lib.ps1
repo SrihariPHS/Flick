@@ -297,6 +297,23 @@ $font = New-Object System.Drawing.Font 'Segoe UI', 64
 $g.DrawString('Flick on Windows · backdrop test', $font, [System.Drawing.Brushes]::White, 40, 30)
 $g.DrawString('Flick on Windows · backdrop test', $font, [System.Drawing.Brushes]::Black, 40, 900)
 $bmp.Save($wall, [System.Drawing.Imaging.ImageFormat]::Bmp); $g.Dispose(); $bmp.Dispose()
+# What Windows itself knows of a window: where it is, which part of it shows, and whether it lies on top.
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class Under {
+    [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, X, B; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string c, string t);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out R r);
+    [DllImport("user32.dll")] static extern int GetWindowRgnBox(IntPtr h, out R r);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+    public static string Told(string title) {
+        var h = FindWindow(null, title); R w, g; if (h == IntPtr.Zero || !GetWindowRect(h, out w)) return "no window";
+        int kind = GetWindowRgnBox(h, out g);
+        return "window " + w.L + "," + w.T + "," + w.X + "," + w.B + ", part " + kind + " " + g.L + "," + g.T + "," + g.X + "," + g.B + ", visible " + IsWindowVisible(h) + ", on top " + ((GetWindowLong(h, -20) & 8) != 0);
+    }
+}
+'@
 Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public static class Wall { [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int SystemParametersInfo(int a, int b, string c, int d); }'
 [Wall]::SystemParametersInfo(20, 0, $wall, 3) | Out-Null
 # Some runner images open Windows' first-run privacy screen on top of everything, which takes
