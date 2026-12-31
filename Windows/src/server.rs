@@ -216,9 +216,6 @@ impl Endpoint {
 pub fn origin(url: &str) -> Option<String> {
     Some(Endpoint::parse(url)?.origin)
 }
-pub fn is_loopback(url: &str) -> bool {
-    Endpoint::parse(url).is_some_and(|ep| ep.local)
-}
 
 fn capabilities(row: &Value) -> Option<bool> {
     for k in [
@@ -471,7 +468,6 @@ mod tests {
             origin("http://127.0.0.1:11434/v1/chat/completions"),
             Some("http://127.0.0.1:11434".into())
         );
-        assert!(is_loopback("http://localhost:1234/v1"));
     }
 
     #[test]
