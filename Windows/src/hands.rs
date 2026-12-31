@@ -1,3 +1,6 @@
+//! The person's own keyboard and mouse while Flick works. Windows keeps the time of the last input and Flick keeps the
+//! time of its own, so before a step it is known at no cost whether the person has taken over.
+//!
 //! Esc twice stops Flick from any app, for those who turn it on in Settings. Windows is asked to report keys only
 //! while a task runs and the switch is on. What Flick itself types carries its mark and never counts; everything
 //! else is the person, the on-screen keyboard and a remote session included.
@@ -5,9 +8,9 @@
 use crate::util::log;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering::Relaxed};
 use windows::Win32::Foundation::*;
-use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::System::SystemInformation::{GetTickCount, GetTickCount64};
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// The mark on Flick's own input.
@@ -20,6 +23,52 @@ static WANTED: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicU32 = AtomicU32::new(0);
 static LAST: AtomicU64 = AtomicU64::new(0);
 static DOWN: AtomicBool = AtomicBool::new(false);
+
+/// When Flick last typed or clicked.
+static SENT: AtomicU32 = AtomicU32::new(0);
+/// Hands that have been off this long have finished what they were doing.
+const REST: u32 = 700;
+/// Windows' clock moves in steps, so input this soon after Flick's own may be Flick's own.
+const SLACK: u32 = 40;
+
+/// Flick has just typed or clicked.
+pub fn sent() {
+    SENT.store(unsafe { GetTickCount() }, Relaxed);
+}
+
+/// How long ago the person last touched the PC, if that was after Flick did. Both times wrap after 49 days.
+fn idle() -> Option<u32> {
+    let mut last = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    let now = unsafe {
+        if !GetLastInputInfo(&mut last).as_bool() { return None; }
+        GetTickCount()
+    };
+    theirs(last.dwTime, SENT.load(Relaxed)).then(|| now.wrapping_sub(last.dwTime))
+}
+
+fn theirs(last: u32, sent: u32) -> bool {
+    sent == 0 || last.wrapping_sub(sent.wrapping_add(SLACK)) < u32::MAX / 2
+}
+
+/// The person has touched the PC since Flick last did.
+pub fn since() -> bool {
+    idle().is_some()
+}
+
+/// The person is typing or moving the mouse now.
+pub fn busy() -> bool {
+    idle().is_some_and(|ms| ms < REST)
+}
+
+/// Waits for the hands to rest. False if the task ended or they never did.
+pub fn rest(over: impl Fn() -> bool) -> bool {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while busy() {
+        if over() || std::time::Instant::now() > end { return false; }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    !over()
+}
 
 /// Called whenever work or the settings change; does nothing when the answer is the same.
 pub fn watch(host: HWND, want: bool) {
@@ -77,4 +126,14 @@ unsafe extern "system" fn key(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
     }
     CallNextHookEx(None, code, wp, lp)
+}
+
+#[test]
+fn input_after_flicks_own_is_the_persons() {
+    assert!(theirs(5_000, 0), "Flick has sent nothing yet");
+    assert!(theirs(5_100, 5_000));
+    assert!(!theirs(5_000, 5_000) && !theirs(4_000, 5_000), "its own, or before it");
+    assert!(!theirs(5_016, 5_000), "one step of the clock later may still be its own");
+    // The clock starts again from nothing after 49 days.
+    assert!(theirs(200, u32::MAX - 100) && !theirs(u32::MAX - 100, 200));
 }

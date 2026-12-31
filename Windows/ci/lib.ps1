@@ -60,6 +60,15 @@ public static class In {
             System.Threading.Thread.Sleep(8);
         }
     }
+    // A person typing somewhere else, at a person's pace. Whatever has the keyboard gets it.
+    public static void Hands(string s, int pause) {
+        foreach (char c in s) {
+            var a = new INPUT(); a.type = 1; a.u.k.wScan = c; a.u.k.dwFlags = 4;
+            var b = a; b.u.k.dwFlags = 6;
+            SendInput(2, new[] { a, b }, Marshal.SizeOf(typeof(INPUT)));
+            System.Threading.Thread.Sleep(pause);
+        }
+    }
     public static void Click(int x, int y) {
         SetCursorPos(x, y);
         System.Threading.Thread.Sleep(60);
@@ -97,6 +106,8 @@ public static class In {
     public static void Hold(ushort key, int times) { for (int i = 0; i < times; i++) { SendInput(1, new[] { Key(key, false, false) }, Marshal.SizeOf(typeof(INPUT))); System.Threading.Thread.Sleep(40); } SendInput(1, new[] { Key(key, true, false) }, Marshal.SizeOf(typeof(INPUT))); }
     // Windows counts only real input as someone being there.
     public static void Nudge() { var i = new INPUT(); i.u.m.dwFlags = 1; i.u.m.dx = 1; SendInput(1, new[] { i }, Marshal.SizeOf(typeof(INPUT))); }
+    // Clicks into a window as a person does, in the middle of what shows of it at its lower right.
+    public static void Pick(IntPtr h) { RECT r; if (GetWindowRect(h, out r)) Click(r.R - 60, r.B - 60); }
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags);
     public static void Shift(string title, int dx, int dy) { RECT r; var h = FindWindow(null, title); if (GetWindowRect(h, out r)) SetWindowPos(h, IntPtr.Zero, r.L + dx, r.T + dy, 0, 0, 0x15); }
     public static bool Shown(string title) { return FindWindow(null, title) != IntPtr.Zero; }
@@ -127,6 +138,9 @@ function Check([bool]$ok, [string]$what) {
     if (Test-Path $l) { Copy-Item $l (Join-Path $Out 'flick.log') -ErrorAction SilentlyContinue }
     Write-Host ($(if ($ok) { 'PASS' } else { 'FAIL' }) + " $what")
 }
+# What this PC could not show. It is counted at the end, so nobody takes it for a pass.
+$skipped = 0
+function Skip([string]$what) { $results.Add("SKIP $what"); $script:skipped++; Write-Host "SKIP $what" }
 $local = Join-Path $env:LOCALAPPDATA 'Flick'
 $log = Join-Path $local 'flick.log'
 $hits = Join-Path $local 'hits.json'
@@ -321,5 +335,6 @@ function Finish() {
     $crashes | Select-Object -First 5 | ForEach-Object { $results.Add('INFO ' + ($_.Message -replace '\s+', ' ')) }
     $results | Set-Content (Join-Path $Out 'results.txt')
     $results | ForEach-Object { Write-Host $_ }
+    if ($script:skipped) { Write-Host "$($script:skipped) not checked on this PC" }
     if ($script:failures -gt 0) { Write-Host "$($script:failures) checks failed"; exit 1 }
 }

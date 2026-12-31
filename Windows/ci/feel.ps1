@@ -286,18 +286,34 @@ $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark'; FLICK_TEST_TRANSCRIPT = '
 Composer; Shot 'dark-open'
 CallKey; Start-Sleep -Milliseconds 1500
 Shot 'dark-call'
-# The dot on the taskbar button, near enough to look at.
-Shot 'sign-listening'
+# The dot on the taskbar button, by its colour on the screen.
+function Dot([string]$name, [int]$r, [int]$g, [int]$b) {
+    Shot "sign-$name"
+    $button = Taskbar-Button; if (-not $button.Count) { return 0 }
+    $at = $button[0].Current.BoundingRectangle
+    $bmp = New-Object System.Drawing.Bitmap ([int]$at.Width), ([int]$at.Height)
+    $gr = [System.Drawing.Graphics]::FromImage($bmp); $gr.CopyFromScreen([int]$at.X, [int]$at.Y, 0, 0, $bmp.Size); $gr.Dispose()
+    $n = 0
+    for ($y = 0; $y -lt $bmp.Height; $y++) { for ($x = 0; $x -lt $bmp.Width; $x++) { $p = $bmp.GetPixel($x, $y); if ([Math]::Abs($p.R - $r) + [Math]::Abs($p.G - $g) + [Math]::Abs($p.B - $b) -lt 60) { $n++ } } }
+    $bmp.Dispose(); return $n
+}
+$green = Dot 'listening' 48 209 88
+Check ($green -ge 15) "the taskbar button shows that Flick listens ($green green pixels)"
 $p = Get-Process -Id $flick.Id; $c0 = $p.TotalProcessorTime.TotalMilliseconds; Start-Sleep -Seconds 3; $p.Refresh()
 $results.Add("INFO CPU during a call: $([math]::Round(($p.TotalProcessorTime.TotalMilliseconds - $c0) / 30, 1))% of one core")
 Press 'pill' 'EndCall' | Out-Null
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark' })
 Composer; [In]::Type('send it'); [In]::Chord([uint16[]]@(0x0D)); Start-Sleep -Seconds 2
 Check ($null -ne (Hit 'pill' 'Deny' 8)) 'a question waits'
-Shot 'sign-asks'
+$amber = Dot 'asks' 255 159 10
+Check ($amber -ge 15) "the taskbar button shows that Flick needs you ($amber amber pixels)"
 Press 'pill' 'Deny' | Out-Null
 Start-Sleep -Seconds 1; Composer; [In]::Type('slowly count'); [In]::Chord([uint16[]]@(0x0D)); Start-Sleep -Seconds 1
-Shot 'sign-working'
+$blue = Dot 'working' 47 140 255
+Check ($blue -ge 15) "the taskbar button shows that Flick works ($blue blue pixels)"
+Press 'pill' 'Stop' | Out-Null; Start-Sleep -Seconds 1
+$left = (Dot 'done' 47 140 255) + (Dot 'done' 255 159 10) + (Dot 'done' 48 209 88)
+Check ($left -lt $blue) "and the dot goes when it is done ($left)"
 
 # ------------------------------------------------------------------ the same click on other screens
 $results.Add("INFO screen sizes: $([Screens]::Modes())")
@@ -313,11 +329,11 @@ $ways = @(
 )
 foreach ($way in $ways) {
     $n = $way.name
-    if (-not [Screens]::Size($way.size.w, $way.size.h)) { $results.Add("INFO $n`: this PC has no $($way.size.w) x $($way.size.h)"); continue }
+    if (-not [Screens]::Size($way.size.w, $way.size.h)) { Skip "$n`: this PC has no $($way.size.w) x $($way.size.h) screen"; continue }
     Start-Sleep -Seconds 1
     $got = [Screens]::SetScale($way.scale)
     Start-Sleep -Seconds 2
-    if ($got -ne $way.scale) { $results.Add("INFO $n`: asked for $($way.scale)%, got $got%") }
+    if ($got -ne $way.scale) { Skip "$n`: scaling $($way.scale)% is not to be had here, only $got%" }
     Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 500
     $script:top = [bool]$way.top; Set-Setting 'pill_top' $script:top
     Stage-Set
@@ -328,11 +344,13 @@ foreach ($way in $ways) {
     if ((Pill).visible) { [In]::Click($bx, $by); Start-Sleep -Milliseconds 900 }
     $load = @(); if ($way.busy) { $load = 1..([Environment]::ProcessorCount) | ForEach-Object { Start-Process pwsh -ArgumentList '-NoProfile', '-Command', 'while ($true) { [math]::Sqrt(2) | Out-Null }' -WindowStyle Hidden -PassThru }; Start-Sleep -Seconds 3 }
     # Several times: once says little.
-    $firsts = @(); $fine = 0
+    $firsts = @(); $fine = 0; $frames = @(); $gaps = @(); $leaps = @(); $drift = 0
     foreach ($t in 1..5) {
         $f = Film "$n-$t" { [In]::Click($bx, $by); [Film]::Mark() } 1000
         if ($f.moved -and (Pill).visible) { $fine++ }
-        $firsts += $f.first
+        $firsts += $f.first; $frames += $f.frames; $gaps += $f.gap; $leaps += $f.leap
+        # With reduced motion it may fade, but not travel: as soon as most of it shows, it is where it stays.
+        if ($way.still) { foreach ($p in [Film]::Frames) { if ($p.At -gt 0 -and $p.Lit -gt $f.now.Lit * 0.9) { $drift = [Math]::Max($drift, [Math]::Max([Math]::Abs($p.T - $f.now.T), [Math]::Abs($p.L - $f.now.L))) } } }
         if ($t -eq 1) { Shot "way-$n" 0 }
         [In]::Click($bx, $by); Start-Sleep -Milliseconds 900
         if ((Pill).visible) { $fine-- }
@@ -340,6 +358,16 @@ foreach ($way in $ways) {
     $load | Stop-Process -Force -ErrorAction SilentlyContinue
     $sorted = @($firsts | Sort-Object)
     $results.Add("INFO $n`: first change after a click, median $([math]::Round($sorted[2])) ms, worst $([math]::Round($sorted[4])) ms")
+    $mid = { param($all) @($all | Sort-Object)[2] }
+    $results.Add("INFO $n`: pictures $($frames -join ' '), longest waits $(@($gaps | ForEach-Object { [math]::Round($_) }) -join ' ') ms, biggest leaps $(@($leaps | ForEach-Object { [math]::Round($_ * 100) }) -join ' ')%")
+    if ($way.still) { Check ($drift -le 3) "$n`: with reduced motion it does not travel ($drift px)" }
+    else {
+        # A PC with every processor taken may drop pictures, but the pill still has to move and get there.
+        $least = if ($way.busy) { 4 } else { 8 }; $most = if ($way.busy) { 160 } else { 60 }
+        Check ((& $mid $frames) -ge $least) "$n`: it opens as motion, in $(& $mid $frames) pictures"
+        Check ((& $mid $gaps) -le $most) "$n`: it never stands still on the way ($([math]::Round((& $mid $gaps))) ms)"
+    }
+    Check ($sorted[2] -le $(if ($way.busy) { 400 } else { 150 })) "$n`: it starts at once"
     Check ($fine -eq 5) "$n`: the button opened and put away the pill $fine of 5 times"
     Check ($f.now.L -gt 0 -and $f.now.R -lt $fw -and $f.now.T -ge 0 -and $f.now.B -le $fh) "$n`: the whole pill is on the screen"
 }

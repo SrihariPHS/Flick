@@ -231,6 +231,7 @@ fn send(inputs: &[INPUT]) {
     unsafe {
         SendInput(inputs, std::mem::size_of::<INPUT>() as i32);
     }
+    crate::hands::sent();
 }
 
 fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
@@ -728,6 +729,7 @@ struct Job {
     epoch: Arc<AtomicU64>,
     mine: u64,
     moved: Arc<AtomicBool>,
+    fronted: Arc<AtomicBool>,
     added: Arc<AtomicBool>,
     rpc: Value,
     native: String,
@@ -755,6 +757,8 @@ pub struct Desk {
     pub epoch: Arc<AtomicU64>,
     seen: u64,
     moved: Arc<AtomicBool>,
+    /// This task has had an app in front. If the person takes over after that, it goes on behind their windows.
+    fronted: Arc<AtomicBool>,
     added: Arc<AtomicBool>,
     tx: Sender<Work>,
 }
@@ -764,13 +768,14 @@ impl Desk {
         let (tx, rx) = channel::<Work>();
         util::spawn("desktop", move || worker(rx));
         static LAST: AtomicU64 = AtomicU64::new(0);
-        Desk { id: LAST.fetch_add(1, Ordering::Relaxed) + 1, epoch: Arc::default(), seen: 0, tx, moved: Arc::default(), added: Arc::default() }
+        Desk { id: LAST.fetch_add(1, Ordering::Relaxed) + 1, epoch: Arc::default(), seen: 0, tx, moved: Arc::default(), fronted: Arc::default(), added: Arc::default() }
     }
 }
 
 impl Tools for Desk {
     fn prepare(&mut self, window: isize) -> Option<Receiver<String>> {
         self.moved = Arc::default();
+        self.fronted = Arc::default();
         self.seen = turn::now(self.id);
         let _ = self.tx.send(Work::Fresh(self.seen));
         if window == 0 { return None; }
@@ -793,7 +798,7 @@ impl Tools for Desk {
             return;
         }
         self.added.store(false, Ordering::Release);
-        let _ = self.tx.send(Work::Run(Job { added: self.added.clone(), desk: self.id, epoch: self.epoch.clone(), mine: self.epoch.load(Ordering::Acquire), moved: self.moved.clone(), rpc, native, args, background, done }));
+        let _ = self.tx.send(Work::Run(Job { added: self.added.clone(), desk: self.id, epoch: self.epoch.clone(), mine: self.epoch.load(Ordering::Acquire), moved: self.moved.clone(), fronted: self.fronted.clone(), rpc, native, args, background, done }));
     }
     fn point(&self, x: i64, y: i64) -> Option<(String, String)> {
         let (tx, rx) = channel();
@@ -881,7 +886,9 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
         }
         "screenshot" => screenshot(app),
         "open" => {
+            if j.fronted.load(Ordering::Acquire) { crate::hands::rest(|| j.over()); }
             let w = open(app, j.args["path"].as_str().unwrap_or(""))?;
+            j.fronted.store(true, Ordering::Release);
             std::thread::sleep(Duration::from_millis(250));
             let v = uia.view(&w, find_, 450).map_err(|e| format!("Opened {}, but couldn't read it: {e}", w.app))?;
             let text = v.text.clone();
@@ -1040,6 +1047,14 @@ impl Finder<'_> {
 
 unsafe fn pattern<T: Interface>(el: &IUIAutomationElement, id: UIA_PATTERN_ID) -> Option<T> {
     el.GetCurrentPatternAs::<T>(id).ok()
+}
+
+/// How a step that can't be done behind other windows says so. It has done nothing by then.
+const IN_FRONT: &str = "the window in front";
+
+/// Steps that name a control and don't use the pointer or the keys.
+fn fits_behind(step: &Value) -> bool {
+    step.as_object().is_some_and(|o| o.keys().all(|k| matches!(k.as_str(), "click" | "set" | "value" | "select" | "toggle" | "expand" | "scroll" | "wait"))) && !step["click"].is_array()
 }
 
 /// Presses a control the way it wants to be pressed, falling back to the pointer.
@@ -1295,15 +1310,21 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     if background && (app.trim().is_empty() || app.trim().eq_ignore_ascii_case("front")) {
         return Err("Name the original app for background work.".into());
     }
-    let needs_front = !background;
-    if background && steps.iter().any(|step| {
-        step.as_object().is_none_or(|o| o.keys().any(|k| !matches!(k.as_str(),
-            "click" | "set" | "value" | "select" | "toggle" | "expand" | "scroll" | "wait")))
-            || step["click"].is_array()
-    }) {
+    if background && !steps.iter().all(fits_behind) {
         return Err("Use named controls or control IDs in the background. No foreground input was sent.".into());
     }
-    if needs_front && !bring(w.hwnd) {
+    // The person took over after this task had an app in front: named steps go on behind their windows, at once.
+    let here = || { let fg = unsafe { GetForegroundWindow() }; same_app(fg, &w) || pid_of(fg) == std::process::id() };
+    let taken = || j.fronted.load(Ordering::Acquire) && (crate::hands::busy() || !here() && crate::hands::since());
+    // For what only works in front: between two of the person's own moves, not in the middle of one.
+    let forward = || {
+        if taken() && !here() && !crate::hands::rest(|| j.over()) { return false; }
+        let there = bring(w.hwnd);
+        if there { j.fronted.store(true, Ordering::Release); }
+        there
+    };
+    let mut stayed = !background && fits_behind(&steps[0]) && taken();
+    if !background && !stayed && !forward() {
         return Err(format!("Couldn't bring {} to the front. Ask the person to click it, then try again.", w.app));
     }
     started(w.pid);
@@ -1323,16 +1344,13 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
             did.push(format!("step {} failed: switched to background. Keep completed steps and continue with named controls in the original app.", i+1));
             break;
         }
-        if needs_front && !background {
-            let fg = unsafe { GetForegroundWindow() };
-            if !same_app(fg, &w) && pid_of(fg) != std::process::id() {
-                let note = format!("Stopped before step {}. {} is no longer in front, so the person may be using the PC. Inspect the visible window before continuing. Do not repeat completed steps.", i + 1, w.app);
-                did.push(note);
-                break;
-            }
+        let mut behind = background || fits_behind(step) && taken();
+        if !behind && !here() && !(taken() && forward()) {
+            did.push(format!("Stopped before step {}. {} is no longer in front, so the person may be using the PC. Inspect the visible window before continuing. Do not repeat completed steps.", i + 1, w.app));
+            break;
         }
         let at = Finder { uia, window: &w, ids, start: &before_view, ran: i, agreed: args["_agreed"].as_bool() == Some(true) };
-        let r: Result<String, String> = (|| unsafe {
+        let mut run = |background: bool| -> Result<String, String> { unsafe {
             if let Some(t) = step.get("click") {
                 if let Value::Array(p) = t {
                     let (x, y) = (p.first().and_then(|v| v.as_f64()).unwrap_or(0.0) as i32, p.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0) as i32);
@@ -1407,7 +1425,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     return Ok(format!("set {} \"{}\"", n.role, n.name));
                 }
                 if background {
-                    return Err(format!("{} \"{}\" can't be set in the background", n.role, n.name));
+                    return Err(format!("{} \"{}\" can't be set without the window in front", n.role, n.name));
                 }
                 let _ = n.el.SetFocus();
                 press(&[VK_CONTROL, VIRTUAL_KEY('A' as u16)]);
@@ -1491,7 +1509,14 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 return Ok(format!("asked {} to close", w.app));
             }
             Err(format!("unknown step {step}"))
-        })();
+        } };
+        let mut r = run(behind);
+        // Nothing was done yet when a step says it needs the front.
+        if behind && !background && r.as_ref().is_err_and(|e| e.ends_with(IN_FRONT)) && forward() {
+            behind = false;
+            r = run(false);
+        }
+        stayed |= behind && !background;
         match r {
             Ok(s) => {
                 let blank = s == BLANK;
@@ -1511,6 +1536,9 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     let failed = did.last().is_some_and(|d| d.contains("failed") || d.starts_with("Stopped"));
     // What changed, measured here rather than claimed by anyone.
     let mut out = format!("did: {}\n", did.join("; "));
+    if stayed {
+        out.push_str("The person is using the PC, so this was done behind their windows. Go on with named controls in this app.\n");
+    }
     if let Some(n) = args.get("_note").and_then(|v| v.as_str()) {
         out.push_str(n);
         out.push('\n');

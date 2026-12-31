@@ -140,6 +140,55 @@ Composer
 Check ((Pill).flicks -eq 2) 'another Flick starts for a task of its own'
 Shot '42-another-flick'
 
+# ------------------------------------------------------------------ you go on working while Flick works
+# First left alone, for the time it takes. Then a person writes in another app in the middle of it: slowly, quickly,
+# with rests, and with the mouse. Every letter has to land in their app, and every setting in Flick's.
+Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 500
+$flick = Start-Flick ($base + @{ FLICK_THEME = 'dark' })
+$words = 'dear all, the meeting moved to three. bring the new plans, please. thanks!'
+$alone = 0
+foreach ($hand in 'none', 'slow', 'quick', 'rests', 'mouse') {
+    Kill-Notepad; Set-Content -Path $heard -Value '{}'
+    $mine = $null
+    if ($hand -ne 'none') {
+        $note = Join-Path $env:TEMP "flick-person-$hand.txt"; Set-Content $note '' -NoNewline
+        Start-Process notepad $note; Start-Sleep -Seconds 2
+        for ($i = 0; $i -lt 40 -and [In]::Front() -notmatch 'flick-person'; $i++) { Start-Sleep -Milliseconds 150 }
+        $mine = [In]::GetForegroundWindow()
+    }
+    Composer
+    [In]::Type('takeover fixture')
+    Mark
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    [In]::Chord([uint16[]]@(0x0D))
+    if ($mine) {
+        Start-Sleep -Milliseconds 1100
+        # The person clicks into their own window and starts.
+        [In]::Pick($mine)
+        switch ($hand) {
+            'slow' { [In]::Hands($words, 110) }
+            'quick' { [In]::Hands($words, 28); [In]::Hands($words, 28) }
+            'rests' { foreach ($part in $words -split '(?<=, )') { [In]::Hands($part, 45); Start-Sleep -Milliseconds 1100 } }
+            'mouse' { foreach ($i in 1..60) { [In]::Move(700 + ($i % 9) * 12, 420); [In]::Nudge(); Start-Sleep -Milliseconds 60 }; [In]::Hands($words, 45) }
+        }
+    }
+    $ended = LogHas 'task finished' 60
+    $took = $clock.Elapsed.TotalSeconds
+    Shot "43-takeover-$hand"
+    $got = Get-Content $heard -Raw | ConvertFrom-Json
+    $results.Add("INFO takeover, $hand`: $([math]::Round($took, 1)) s, the form heard $($got | ConvertTo-Json -Compress), Flick said '$((Pill).words)'")
+    Check ($ended -and $got.size -eq 'Extra Large' -and $got.agree -eq $true -and $got.volume -eq 40 -and $got.opened -eq 'beta.txt') "Flick finishes its own work ($hand)"
+    if ($hand -eq 'none') { $alone = $took; continue }
+    [In]::Pick($mine); Start-Sleep -Milliseconds 400
+    $text = (Notepad-Text).Trim()
+    $want = if ($hand -eq 'quick') { $words + $words } else { $words }
+    $results.Add("INFO the person's text ($hand): $text")
+    Check ($text -ceq $want) "the person's own typing all lands in their app ($hand)"
+    # A step in front may have to wait for the hands to rest, so the typing itself is allowed for.
+    Check ($took -lt $alone + 14) "and it costs Flick little time ($hand, $([math]::Round($took - $alone, 1)) s more)"
+}
+Kill-Notepad
+
 # ------------------------------------------------------------------ Esc twice, for those who want it
 # Off, then on, and with what looks like it but isn't.
 function Count-Slowly() {

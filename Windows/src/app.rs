@@ -35,7 +35,8 @@ pub const WM_FLICK: u32 = WM_APP + 1;
 pub const WM_TRAY: u32 = WM_APP + 2;
 pub const WM_SHOW_FLICK: u32 = WM_APP + 3;
 pub const WM_FRAME: u32 = WM_APP + 4;
-/// Asked by an installer: 1 while a task or a call is going on, when Flick must not be closed for an update.
+/// Asked by an installer: 1 while a task or a call is going on, when Flick must not be closed for an update. With 1
+/// along, an idle Flick answers 2 and leaves, so no task can start in between.
 pub const WM_FLICK_BUSY: u32 = WM_APP + 5;
 /// Esc was pressed twice while Flick worked.
 pub const WM_FLICK_STOP: u32 = WM_APP + 6;
@@ -354,7 +355,14 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             LRESULT(0)
         }
         // Busy inside something else counts as busy.
-        WM_FLICK_BUSY => LRESULT(with(|a| a.engaged()).unwrap_or(true) as isize),
+        WM_FLICK_BUSY => {
+            let busy = with(|a| a.engaged()).unwrap_or(true);
+            if !busy && wp.0 == 1 {
+                let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                return LRESULT(2);
+            }
+            LRESULT(busy as isize)
+        }
         WM_FLICK_STOP => {
             with(|a| a.stop_all());
             LRESULT(0)

@@ -10,6 +10,7 @@
 //! * "allowance": fails the way a spent allowance does.
 //! * "drawing fixture": draws in ci/canvas.ps1, then drags with its pen put away.
 //! * "yeah ben": treats the words as meant for someone else.
+//! * "takeover fixture": works through ci/controls.ps1 for some seconds while a person uses another app.
 //! * "notes fixture": reads the app in front, numbers what it finds, then says more in note 1 when asked to.
 //! * anything else: a plain text answer with no tools.
 //!
@@ -276,6 +277,18 @@ impl<W: Write> Fake<W> {
                 _ => "Text box: what you type goes here and stays until you save." }})).collect();
             let Some((ok, said)) = self.tool(thread, turn, "mark", json!({"app": app, "notes": notes})) else { return interrupted(self) };
             return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": if ok { format!("I numbered {} things to look at.", ids.len()) } else { said }, "quote": "", "goal": "explain"}));
+        }
+        if request.contains("takeover fixture") {
+            // Long enough for a person to go and do something else in the middle, twice over.
+            for round in 0..2 {
+                let steps = json!([{"set": "Volume", "value": 10 + round}, {"wait": 500}, {"set": "I agree", "value": round == 0}, {"wait": 500}, {"set": "Size", "value": if round == 0 { "Medium" } else { "Extra Large" }}, {"wait": 500},
+                    {"set": "Volume", "value": 20 + round}, {"wait": 500}, {"set": "I agree", "value": true}, {"set": "Volume", "value": 40}]);
+                let Some((ok, said)) = self.tool(thread, turn, "act", json!({"app": "Flick Controls", "steps": steps})) else { return interrupted(self) };
+                if !ok { return self.say(thread, turn, json!({"result": "blocked", "reply": said, "quote": "", "goal": "use the controls"})); }
+            }
+            // This one can only be done in front.
+            let Some((ok, said)) = self.tool(thread, turn, "act", json!({"app": "Flick Controls", "steps": [{"double_click": "beta.txt"}]})) else { return interrupted(self) };
+            return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": if ok { "Used the controls.".into() } else { said }, "quote": "", "goal": "use the controls"}));
         }
         if request.contains("quick fixture") {
             // It would go on talking, but the step itself has shown that the request is complete.
