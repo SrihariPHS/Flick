@@ -75,6 +75,17 @@ impl Found {
     }
 }
 
+/// What people call it, for a sentence that starts with it.
+pub fn title(id: &str) -> &'static str {
+    match id {
+        "codex" => "Codex",
+        "claude" => "Claude",
+        "opencode" => "OpenCode",
+        "server" => "The model server",
+        _ => "The AI",
+    }
+}
+
 /// Settings written by older Flick builds only had a model. Keep the inference
 /// in one place so every caller agrees on the migration behaviour.
 pub fn infer_id<'a>(provider: &'a str, model: &str) -> &'a str {
@@ -107,7 +118,7 @@ pub fn discover(_server_url: &str) -> Vec<Found> {
 /// Quick enough to know from the start.
 #[cfg(windows)]
 pub fn claude() -> Found {
-    Found::new("claude", "Claude", if crate::claude::find().is_some() { State::Ready } else { State::Missing }).models([Model::new("claude-sonnet", "Sonnet"), Model::new("claude-opus", "Opus")])
+    Found::new("claude", "Claude", if crate::claude::find().is_some() { State::Ready } else { State::Missing }).models([("claude-sonnet", "Sonnet"), ("claude-opus", "Opus")].map(|(id, name)| Model::new(id, name).with_efforts(["low", "medium", "high"])))
 }
 
 /// The AIs that could take over from the one in use, each with the model to start with.

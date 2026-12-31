@@ -3309,6 +3309,9 @@ impl App {
             let on = st.who() == f.id && st.server_url == f.server_url && st.model == m.id;
             items.push((AI + i as u32, format!("Model/{}/{}", name(&f.name), name(&m.name)), on, free && m.tools));
         }
+        for f in self.ais.iter().filter(|f| f.id != "codex" && f.state == crate::providers::State::Ready && !f.detail.is_empty()) {
+            items.push((0, format!("Model/{}/{}", name(&f.name), name(&f.detail)), false, false));
+        }
         // One that is here but can't be used says why.
         for f in self.ais.iter().filter(|f| f.id != "codex" && f.state != crate::providers::State::Ready && !f.detail.is_empty() && (f.state != crate::providers::State::Missing || f.id == st.who())) {
             items.push((0, format!("Model/{}: {}", name(&f.name), name(&f.detail)), false, false));
@@ -3316,10 +3319,12 @@ impl App {
         if !st.model.is_empty() && !st.offered.iter().any(|m| m.id == st.model) && !self.ai_models().any(|(_, m)| m.id == st.model) {
             items.push((199, format!("Model/{}", settings::short_name(&st.model)), true, free));
         }
+        // Another AI says which levels a model has. Codex takes them all.
+        let levels = self.ai_models().find(|(f, m)| st.who() == f.id && st.server_url == f.server_url && st.model == m.id).map(|(_, m)| m.efforts.clone());
         items.push((200, "Speed/Normal".into(), !st.fast, free));
         items.push((201, "Speed/Fast (uses more of your allowance)".into(), st.fast, free));
         for (i, n) in LEVEL_NAMES.iter().enumerate() {
-            items.push((300 + i as u32, format!("Thinking/{n}"), st.effort == i, free));
+            items.push((300 + i as u32, format!("Thinking/{n}"), st.effort == i, free && levels.as_ref().is_none_or(|l| l.iter().any(|l| l == settings::LEVELS[i]))));
         }
         items
     }
