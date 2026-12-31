@@ -100,7 +100,9 @@ class TaskController(private val service: FlickAccessibilityService) {
             val app = pkg?.let(service::title).orEmpty()
             show("Asking ${config.model}…")
             val decision = withContext(Dispatchers.IO) {
-                Planner.decide(config, key, words, app, screen, last)
+                Planner.decide(config, key, words, app, screen, last) {
+                    scope.launch { if (gate.current(run) && busy && answer == null) show("Reading reply…") }
+                }
             }
             when (decision.tool) {
                 "open" -> {
