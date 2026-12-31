@@ -241,7 +241,9 @@ object ActionPolicy {
             t.checked == !on && t.clickable && t !in directions && t !in skip &&
                 t.labels.firstOrNull()?.let { !switchName(name).containsAll(switchName(it)) } == true
         }
-        return changes - skip - ambiguous to guesses
+        // "Dark mode" shares a word with Dark theme, so nothing else is offered for it.
+        val near = guesses.filterTo(mutableSetOf()) { t -> switchName(t.labels.first()).any(switchName(name)::contains) }
+        return changes - skip - ambiguous to near.ifEmpty { guesses }
     }
 
     /** What to say when the time they named is here only in the other half of the day, or in both. */

@@ -282,6 +282,9 @@ class ObservationTest {
         assertNull(page(dark.copy(checked = true)).resolve(ModelAction("e1", "tap"), words))
         val wifi = button("Wi-Fi", "1").copy(checked = false)
         val both = page(dark).copy(targets = listOf(wifi, dark))
+        // Wi-Fi has no word of it, so it is not even offered.
+        assertNull(both.resolve(ModelAction("e1", "tap"), words))
+        assertEquals(dark, both.resolve(ModelAction("e2", "tap"), words)?.second)
         for (more in listOf("$words but leave Wi-Fi alone", "$words but don't touch the wifi")) {
             assertNull(more, both.resolve(ModelAction("e1", "tap"), more))
             assertEquals(more, dark, both.resolve(ModelAction("e2", "tap"), more)?.second)

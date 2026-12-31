@@ -346,6 +346,8 @@ impl<W: Write> Session<W> {
         self.job = None;
         if signed_out(error) {
             self.ready = false;
+            // What was begun early must not answer the same words once they are back.
+            self.ahead = None;
             (self.emit)(Event::Failed("You’ve been signed out. Sign in again, then send that once more.".into()));
             (self.emit)(Event::NeedsLogin);
             return;
@@ -1920,6 +1922,19 @@ mod tests {
         b.refuse(&m, "401 Unauthorized");
         b.s.command(Command::Settle(1, None));
         assert_eq!(b.told(), [Event::NeedsLogin]);
+    }
+
+    #[test]
+    fn the_same_words_after_signing_in_again_start_afresh() {
+        let mut b = Bench::new();
+        let r = b.ask("Open Notepad");
+        b.s.command(Command::Early(1, r.clone()));
+        let m = b.call("thread/start");
+        b.refuse(&m, "401 Unauthorized");
+        b.s.ready = true;
+        b.s.command(Command::Settle(1, Some(r)));
+        b.call("thread/start");
+        assert!(!b.told().iter().any(|e| matches!(e, Event::Failed(_))), "nothing old is said");
     }
 
     #[test]
