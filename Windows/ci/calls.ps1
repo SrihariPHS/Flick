@@ -107,6 +107,36 @@ Check (LogHas 'task finished: answer' 25) 'the call keeps working after the sess
 Check (-not (LogLacks 'speech: request')) 'the phrase after the drop is heard'
 Press 'pill' 'EndCall' | Out-Null
 
+# The test agent echoes the request it receives. Check both ends of the
+# correction, including a restart, without logging or capturing microphone audio.
+function Learned-Words {
+    (Get-Content $settingsFile -Raw | ConvertFrom-Json).learned_words
+}
+$flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = 'find mail from Preeya|no, I said Priya'; FLICK_TEST_GAP = '1800' })
+[In]::Chord([uint16[]]@(0x1B))
+CallKey
+$until = (Get-Date).AddSeconds(25)
+while ((Get-Date) -lt $until -and !(Learned-Words)) { Start-Sleep -Milliseconds 250 }
+$pair = @(Learned-Words)
+Check ($pair.Count -eq 1 -and $pair[0].heard -eq 'preeya' -and $pair[0].meant -eq 'Priya') 'save only the corrected name on this PC'
+$flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = 'show mail from Preeya' })
+[In]::Chord([uint16[]]@(0x1B))
+Mark
+CallKey
+Check (LogHas 'task finished: answer' 20) 'a fresh call finishes after restarting'
+Start-Sleep -Milliseconds 500
+Check ((Pill).words -match 'show mail from Priya') 'the test agent received the corrected name after restart'
+Shot '12c-corrected'
+Check (Press 'pill' 'EndCall') 'end the correction check'
+Check (Settings-Box 4) 'open correction memory'
+Shot '12d-words'
+Check (Press 'settings' 'Option(421)') 'forget learned words'
+Check (@(Learned-Words).Count -eq 0) 'forget removes saved pairs from disk'
+Check (Press 'settings' 'Option(420)') 'turn correction learning off'
+Check (!(Get-Content $settingsFile -Raw | ConvertFrom-Json).learn_words) 'the learning switch persists'
+Check (Press 'settings' 'Option(420)') 'restore correction learning'
+Check (Press 'settings' 'Back') 'close correction memory'
+
 # ------------------------------------------------------------------ light theme
 Set-Setting 'welcomed' $false
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'light' })

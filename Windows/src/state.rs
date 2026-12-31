@@ -68,6 +68,8 @@ pub struct State {
     pub seen: bool,
     pub background: bool,
     pub private: bool,
+    // Per Flick, never included in the Nook snapshot.
+    pub recent_speech: Option<crate::hearing::Recent>,
 
     pub access: Option<Access>,
     pub checkpoint: String,

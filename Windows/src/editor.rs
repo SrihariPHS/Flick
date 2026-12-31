@@ -11,6 +11,8 @@ pub struct Editor {
     /// Typing runs merge into one undo step.
     typing: bool,
     pub limit: usize,
+    // Belongs to the current unsent draft. Replacing the draft clears its source.
+    pub voice_draft: Option<crate::hearing::Recent>,
 }
 
 fn is_word(c: u16) -> bool {
@@ -28,6 +30,7 @@ impl Editor {
         String::from_utf16_lossy(&self.text)
     }
     pub fn set(&mut self, s: &str) {
+        self.voice_draft = None;
         if self.string() == s {
             return;
         }
@@ -201,6 +204,17 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn replacing_a_voice_draft_discards_its_source() {
+        let mut e = Editor::new(100);
+        e.set("Open Crum");
+        e.voice_draft = crate::hearing::Recent::new("Open Crum", "Open Crum", false);
+        e.insert("b");
+        assert!(e.voice_draft.is_some());
+        e.set("");
+        assert!(e.voice_draft.is_none());
+    }
+
     #[test]
     fn types_deletes_and_undoes() {
         let mut e = Editor::new(100);

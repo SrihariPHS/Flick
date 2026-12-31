@@ -804,12 +804,33 @@ impl App {
         }
     }
 
+    // Consume the last accepted phrase once. Unrelated typed requests cannot teach an edit.
+    fn learn_correction(&mut self, text: &str, typed: bool) {
+        let last = self.st.recent_speech.take();
+        let draft = if typed { self.ed.voice_draft.take() } else { None };
+        if !self.settings.learn_words || self.st.private || !self.given.is_empty() { return; }
+        let Some(source) = draft.as_ref().or(last.as_ref()) else { return };
+        if let Some(pair) = source.correction(text, draft.is_some(), self.st.private) {
+            pair.remember(&mut self.settings.learned_words);
+            self.settings.save();
+        }
+    }
+
+    fn keep_draft(&mut self, text: String, voice: bool) {
+        self.ed.set(&text);
+        if voice && !self.st.private && self.settings.learn_words {
+            self.ed.voice_draft = self.st.recent_speech.clone().filter(|s| s.matches_draft(&text));
+        }
+        self.st.draft = text;
+    }
+
     /// Sends what is in the field, or keeps it safe until Flick can take it.
     pub fn submit(&mut self) {
         let mut text = self.ed.string().trim().to_string();
         if self.st.pending || (text.is_empty() && self.given.is_empty()) {
             return;
         }
+        self.learn_correction(&text, true);
         // A hint was about the words being written, and they are on their way.
         self.st.hint.clear();
         if self.given.is_empty() && self.quick_words(&text) {
@@ -907,8 +928,7 @@ impl App {
         if send {
             self.dispatch(text, voice);
         } else {
-            self.ed.set(&text);
-            self.st.draft = text;
+            self.keep_draft(text, voice);
             self.st.hint = "Not sent yet. Press Enter to send it.".into();
             self.st.inline = self.st.underway();
         }
@@ -1119,15 +1139,13 @@ impl App {
             self.connect();
             if self.agent.is_none() || self.first_run.signed_out {
                 // The words are waiting in the pill when that is done.
-                self.ed.set(&text);
-                self.st.draft = text;
+                self.keep_draft(text, voice);
                 self.st.setup = true;
                 return self.show_prefs();
             } else {
                 self.st.hint = "Still connecting. Your words are kept.".into();
             }
-            self.ed.set(&text);
-            self.st.draft = text;
+            self.keep_draft(text, voice);
             if voice {
                 self.present_pill();
             } else {
@@ -1576,7 +1594,14 @@ impl App {
             }
             Heard::Request(t) => {
                 let original = self.whole(t);
-                let t = self.speech_apps.repair(&original, if self.st.private { &[] } else { &self.settings.memories });
+                self.learn_correction(&original, false);
+                let remember = !self.st.private && self.settings.learn_words;
+                let t = self.speech_apps.apply(&original,
+                    if self.st.private { &[] } else { &self.settings.memories },
+                    if remember { &self.settings.learned_words } else { &[] });
+                if remember {
+                    self.st.recent_speech = crate::hearing::Recent::new(&original, &t, self.st.private);
+                }
                 if t != original { self.st.caption = util::clip(&t, 300); }
                 if self.quick_words(&t) { return self.drop_early(); }
                 self.st.reply.clear();
@@ -2602,6 +2627,8 @@ impl App {
     }
 
     fn new_chat(&mut self) {
+        self.st.recent_speech = None;
+        self.ed.voice_draft = None;
         self.lately = None;
         self.history.clear();
         self.st.answer.clear();
@@ -3054,6 +3081,7 @@ impl App {
     }
 
     fn typed(&mut self) {
+        if self.ed.text.is_empty() { self.ed.voice_draft = None; }
         self.st.draft = self.ed.string();
         if self.st.underway() && self.st.access.is_none() {
             self.st.inline = true;
@@ -3376,6 +3404,17 @@ impl App {
                 self.st.hint = "The update couldn’t start. Your current version is still running.".into();
             }
             419 => self.setup_retry_login(),
+            420 | 421 => {
+                if id == 420 { self.settings.learn_words = !self.settings.learn_words; }
+                else { self.settings.learned_words.clear(); }
+                self.st.recent_speech = None;
+                self.ed.voice_draft = None;
+                for other in &mut self.kin {
+                    other.st.recent_speech = None;
+                    other.words().voice_draft = None;
+                }
+                self.settings.save();
+            }
             406 if !self.st.call => {
                 self.settings.offline=!self.settings.offline;
                 self.settings.save();

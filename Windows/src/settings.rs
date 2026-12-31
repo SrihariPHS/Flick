@@ -86,6 +86,8 @@ pub struct Settings {
     /// Require a second Escape before stopping work from another app.
     pub esc_stops: bool,
     pub memories: Vec<String>,
+    pub learn_words: bool,
+    pub learned_words: Vec<crate::hearing::Pair>,
     pub routines: Vec<crate::shortcuts::Routine>,
     pub welcomed: bool,
     /// Windows was asked to pin Flick to the taskbar. Only ever once, whatever the answer.
@@ -128,6 +130,8 @@ impl Default for Settings {
             pill_top: false,
             esc_stops: false,
             memories: vec![],
+            learn_words: true,
+            learned_words: vec![],
             routines: vec![],
             welcomed: false,
             taskbar_asked: false,
@@ -160,6 +164,8 @@ impl Settings {
     fn sane(mut s: Settings) -> Settings {
         s.routines.retain(|r|crate::shortcuts::Routine::parse(&r.command()).as_ref()==Some(r));
         s.routines.truncate(20);
+        s.learned_words.retain(crate::hearing::Pair::valid);
+        s.learned_words.drain(..s.learned_words.len().saturating_sub(200));
         s.effort = s.effort.min(4);
         if !["quiet", "normal", "noisy"].contains(&s.room.as_str()) {
             s.room = "normal".into();
