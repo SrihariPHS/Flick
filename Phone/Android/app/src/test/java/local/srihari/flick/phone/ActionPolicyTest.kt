@@ -43,6 +43,15 @@ class ActionPolicyTest {
         assertNull(ActionPolicy.choose(Step.Scroll(true), listOf(button().copy(backward = true))))
     }
 
+    @Test fun ordinaryControlsDoNotAskButConsequencesDo() {
+        val ordinary = button("Battery")
+        val send = button("Send")
+        assertFalse(ActionPolicy.needsApproval(Step.Tap("Battery"), ordinary))
+        assertTrue(ActionPolicy.needsApproval(Step.Tap("Send"), send))
+        assertFalse(ActionPolicy.needsApproval(Step.TypeAt("t0", "hello"), ordinary))
+        assertTrue(ActionPolicy.needsApproval(Step.Tap("unnamed button"), ordinary.copy(labels = emptyList())))
+    }
+
     @Test fun permissionsAndPrivateApps() {
         listOf("com.android.permissioncontroller", "com.google.android.permissioncontroller", "org.bitwarden", "com.bank",
             "com.revolut", "com.paypal", "com.android.systemui", "com.dashlane", "android", "").forEach {

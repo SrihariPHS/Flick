@@ -98,7 +98,7 @@ Do not use coordinates, code, shell commands or hidden APIs. Keep replies short.
         val url = config.url()
         require(url.isHttps || key.isBlank()) { "A home HTTP server cannot use a key" }
         val body = JSONObject().put("model", config.model).put("messages", messages)
-            .put("temperature", 0).put("max_tokens", 320).toString()
+            .put("temperature", 0).put("max_tokens", 400).put("think", false).toString()
         val request = Request.Builder().url(url).apply {
             if (key.isNotEmpty()) header("Authorization", "Bearer $key")
         }.post(body.toRequestBody("application/json".toMediaType())).build()

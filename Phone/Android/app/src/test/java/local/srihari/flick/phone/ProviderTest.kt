@@ -17,6 +17,9 @@ class ProviderTest {
         }
         assertTrue(runCatching { own("http://127.0.0.1").copy(kind = ProviderKind.CLOUD).url() }.isFailure)
         assertEquals("https://server/v1/chat/completions", own("https://server/v1/").url().toString())
+        listOf("http://10.0.2.2/v1", "http://192.168.1.4/v1", "http://printer.local/v1").forEach {
+            assertTrue(own(it).url().toString().endsWith("/chat/completions"))
+        }
     }
     @Test fun requestAndReply() = runBlocking {
         MockWebServer().use { server ->
