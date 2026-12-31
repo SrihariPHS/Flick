@@ -163,6 +163,10 @@ fn find_named(id: &str) -> Option<PathBuf> {
         }
         if cfg!(windows) && id == "opencode" {
             // Prefer the packaged executable to a shell or npm shim.
+            let npm = d.join("node_modules/opencode-ai/bin/opencode.exe");
+            if npm.is_file() {
+                return Some(npm);
+            }
             for root in ["node_modules", "node_modules/opencode-ai/node_modules"] {
                 for pkg in [
                     "opencode-windows-x64",
@@ -303,7 +307,15 @@ impl Profile {
 fn signed_in(exe: &Path) -> Option<bool> {
     let p = Profile::new().ok()?;
     let mut cmd = p.command(exe).ok()?;
-    cmd.args(["auth", "list", "--format", "json", "--log-level", "none"]);
+    cmd.args([
+        "auth",
+        "list",
+        "--format",
+        "json",
+        "--log-level",
+        "none",
+        "--standalone",
+    ]);
     let value = crate::providers::probe(cmd)?;
     Some(
         value

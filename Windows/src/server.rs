@@ -14,7 +14,7 @@ mod http;
 #[path = "server_test_http.rs"]
 mod http;
 
-const ADDRESS: &str = "Enter a valid HTTPS server address, or use HTTP on this PC.";
+pub const ADDRESS: &str = "Enter an HTTPS server address or a private HTTP address without credentials.";
 const OFFLINE: &str = "No model server answered. Check the address and start the server.";
 const KEY: &str = "The model server needs a valid key. Check Settings.";
 const INSECURE_KEY: &str =
@@ -263,6 +263,16 @@ fn server_error(status: u16, raw: &str) -> String {
         404 => "The model or API path was not found. Check Settings.".into(),
         _ => format!("The model server returned HTTP {status}. Check the model and address."),
     }
+}
+
+#[cfg(windows)]
+pub fn check_address(address: &str, key: &str) -> Result<String> {
+    let ep = Endpoint::parse(address).ok_or(ADDRESS)?;
+    let (models, _) = ep.models(key)?;
+    if !models.iter().any(|model| model.tools) {
+        return Err(TOOLS.into());
+    }
+    Ok(ep.url())
 }
 
 pub fn discover(address: &str) -> Vec<Found> {

@@ -40,6 +40,8 @@ mod taskbar;
 mod text;
 mod providers;
 mod keys;
+#[cfg(windows)]
+mod provider_ui;
 mod server;
 mod adapter;
 mod opencode;
