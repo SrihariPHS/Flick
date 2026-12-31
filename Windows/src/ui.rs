@@ -59,8 +59,11 @@ pub struct Win {
     pub tip: HWND,
     tip_text: Vec<u16>,
     tip_now: String,
-    /// Above other windows. Settings is an ordinary window with a taskbar button.
+    /// Above other windows. Settings is an ordinary window.
     pub top: bool,
+    /// The still window the shape lives on, when it is larger than the shape, and where the shape is. On the screen.
+    canvas: Option<RECT>,
+    seat: RECT,
 }
 
 impl Win {
@@ -70,7 +73,7 @@ impl Win {
             CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, None, WINDOW_STYLE(TTS_NOPREFIX | TTS_ALWAYSTIP), CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, Some(hwnd), None, None, None)
                 .unwrap_or_default()
         };
-        let mut w = Win { hwnd, layer, hits: vec![], hover: None, pressed: None, focus: None, keyboard: false, shown: false, tip, tip_text: wide(""), tip_now: String::new(), top: true };
+        let mut w = Win { hwnd, layer, hits: vec![], hover: None, pressed: None, focus: None, keyboard: false, shown: false, tip, tip_text: wide(""), tip_now: String::new(), top: true, canvas: None, seat: RECT::default() };
         w.add_tool();
         w
     }
@@ -174,8 +177,75 @@ impl Win {
         });
     }
 
+    /// Gives the shape a place on a still canvas. The window itself moves only if the place isn't on it, or `roam`, the
+    /// room it may need later, isn't. Returns the place on the canvas, the canvas's size and whether it moved.
+    pub fn sit(&mut self, to: RECT, roam: RECT) -> ((i32, i32), (i32, i32), bool) {
+        let s = self.scale();
+        // A spring goes a little past its end, and an entrance starts a little away from it.
+        let (px, py) = ((26.0 * s) as i32, (64.0 * s) as i32);
+        let need = RECT { left: to.left.min(roam.left) - px, top: to.top.min(roam.top) - py, right: to.right.max(roam.right) + px, bottom: to.bottom.max(roam.bottom) + py };
+        let fits = |c: &RECT| c.left <= need.left && c.top <= need.top && c.right >= need.right && c.bottom >= need.bottom;
+        let moved = !self.canvas.as_ref().is_some_and(fits);
+        let c = if moved { need } else { self.canvas.unwrap_or(need) };
+        self.canvas = Some(c);
+        self.seat = to;
+        if moved {
+            unsafe {
+                // Right after a frame, so the window and what is on it change in the same one.
+                if self.shown { let _ = windows::Win32::Graphics::Dwm::DwmFlush(); }
+                let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), c.left, c.top, c.right - c.left, c.bottom - c.top, SWP_NOACTIVATE);
+            }
+        }
+        ((to.left - c.left, to.top - c.top), (c.right - c.left, c.bottom - c.top), moved)
+    }
+
+    pub fn show(&self) {
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        }
+    }
+
+    /// Only this part of the canvas is there for the pointer and for other windows.
+    pub fn cut(&self, parts: &[RECT]) {
+        let Some(c) = self.canvas else { return };
+        let mut all: Option<RECT> = None;
+        for p in parts {
+            all = Some(all.map_or(*p, |a| RECT { left: a.left.min(p.left), top: a.top.min(p.top), right: a.right.max(p.right), bottom: a.bottom.max(p.bottom) }));
+        }
+        let Some(a) = all else { return };
+        unsafe {
+            let rgn = windows::Win32::Graphics::Gdi::CreateRectRgn(a.left - c.left, a.top - c.top, a.right - c.left, a.bottom - c.top);
+            let _ = windows::Win32::Graphics::Gdi::SetWindowRgn(self.hwnd, Some(rgn), false);
+        }
+    }
+
+    /// The whole canvas may be drawn on, while something comes or goes.
+    pub fn uncut(&self) {
+        if let Some(c) = self.canvas { self.cut(&[c]); }
+    }
+
+    /// A point on the screen, seen from the shape's own corner.
+    pub fn from_screen(&self, x: i32, y: i32) -> POINT {
+        let r = self.rect();
+        POINT { x: x - r.left, y: y - r.top }
+    }
+    /// How far the shape's corner is from the window's.
+    pub fn inset(&self) -> (i32, i32) {
+        self.canvas.map_or((0, 0), |c| (self.seat.left - c.left, self.seat.top - c.top))
+    }
+
     /// Moves and sizes the window in pixels without activating it.
-    pub fn place(&self, x: i32, y: i32, w: i32, h: i32, show: bool) {
+    pub fn place(&mut self, x: i32, y: i32, w: i32, h: i32, show: bool) {
+        if let Some(c) = self.canvas.as_mut() {
+            // Only `sit` changes its size. Here the canvas goes along with it.
+            let (dx, dy) = (x - self.seat.left, y - self.seat.top);
+            *c = RECT { left: c.left + dx, top: c.top + dy, right: c.right + dx, bottom: c.bottom + dy };
+            self.seat = RECT { left: x, top: y, right: x + w, bottom: y + h };
+            unsafe {
+                let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), c.left, c.top, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | if show { SWP_SHOWWINDOW } else { SET_WINDOW_POS_FLAGS(0) });
+            }
+            return;
+        }
         unsafe {
             let flags = SWP_NOACTIVATE | if show { SWP_SHOWWINDOW } else { SET_WINDOW_POS_FLAGS(0) };
             let _ = SetWindowPos(self.hwnd, self.top.then_some(HWND_TOPMOST), x, y, w, h, if self.top { flags } else { flags | SWP_NOZORDER });
@@ -183,6 +253,7 @@ impl Win {
     }
 
     pub fn rect(&self) -> RECT {
+        if self.canvas.is_some() { return self.seat; }
         let mut r = RECT::default();
         unsafe {
             let _ = GetWindowRect(self.hwnd, &mut r);

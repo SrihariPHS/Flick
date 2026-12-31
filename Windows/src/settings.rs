@@ -49,6 +49,8 @@ pub struct Settings {
     pub pill_drop: bool,
     pub note_words: bool,
     pub voice_unmute: bool,
+    /// Flick opens at the top of the screen, as on the Mac, and not above the taskbar.
+    pub pill_top: bool,
     /// The pill was on screen when Flick last ran. Only the person hides it.
     pub pill_open: bool,
     /// Pixel position of the pill per monitor, keyed by monitor rect.
@@ -82,6 +84,7 @@ impl Default for Settings {
             pill_drop: true,
             note_words: true,
             voice_unmute: true,
+            pill_top: false,
             pill_open: true,
             composer_at: vec![],
         }

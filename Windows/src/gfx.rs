@@ -22,14 +22,15 @@ use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::System::WinRT::Composition::*;
 use windows::Win32::System::WinRT::*;
 
+use crate::boxed::boxed;
 use crate::theme::{Rgba, Theme};
 
 // Keep the compositor timings beside the Mac view's current motion values. Windows uses
 // the same visual states, so a longer or larger transition is immediately noticeable.
-const SHAPE_MS: f32 = 280.0;
-const SHAPE_BOUNCE: f32 = 0.06;
-const FORM_MS: f32 = 340.0;
-const FORM_BOUNCE: f32 = 0.12;
+/// A row or an answer comes or goes inside the open pill.
+pub const SHAPE: (f32, f32) = (280.0, 0.06);
+/// A drop, an answer and the open pill turn into each other.
+pub const FORM: (f32, f32) = (340.0, 0.12);
 const EMERGE_MS: f32 = 420.0;
 const EMERGE_BOUNCE: f32 = 0.15;
 
@@ -79,11 +80,8 @@ impl Gfx {
         self.graphics.CreateDrawingSurface(Size { Width: w.max(1) as f32, Height: h.max(1) as f32 }, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)
     }
 
-    /// A soft spring as a curve: a quick start, a slight overshoot, a damped landing.
-    /// With no starting key frame it begins wherever the value is now, so it can be
-    /// interrupted and retargeted mid-flight.
-    fn ease(&self, bounce: f32) -> windows::core::Result<CubicBezierEasingFunction> {
-        self.compositor.CreateCubicBezierEasingFunction(Vector2 { X: 0.2, Y: 1.0 + bounce }, Vector2 { X: 0.32, Y: 1.0 })
+    fn ease(&self) -> windows::core::Result<CubicBezierEasingFunction> {
+        self.compositor.CreateCubicBezierEasingFunction(Vector2 { X: 0.0, Y: 0.0 }, Vector2 { X: 0.58, Y: 1.0 })
     }
     /// SwiftUI's `.easeIn`, for a box leaving.
     fn ease_in(&self) -> windows::core::Result<CubicBezierEasingFunction> {
@@ -95,16 +93,34 @@ impl Gfx {
         a.SetDuration(TimeSpan { Duration: (ms * 10_000.0) as i64 })?;
         Ok(a)
     }
-    pub fn vec3(&self, ms: f32, bounce: f32, value: Vector3) -> windows::core::Result<Vector3KeyFrameAnimation> {
-        let a = self.compositor.CreateVector3KeyFrameAnimation()?;
-        a.InsertKeyFrameWithEasingFunction(1.0, value, &self.ease(bounce)?)?;
-        a.SetDuration(TimeSpan { Duration: (ms * 10_000.0) as i64 })?;
+    /// SwiftUI's `.spring(duration:bounce:)`. Without `from` it starts wherever the value is now, so it can be
+    /// interrupted and sent somewhere else on the way.
+    pub fn vec3(&self, ms: f32, bounce: f32, from: Option<Vector3>, to: Vector3) -> windows::core::Result<SpringVector3NaturalMotionAnimation> {
+        let a = self.compositor.CreateSpringVector3Animation()?;
+        a.SetPeriod(TimeSpan { Duration: (ms * 10_000.0) as i64 })?;
+        a.SetDampingRatio(1.0 - bounce)?;
+        if let Some(v) = from { a.SetInitialValue(&boxed(v))?; }
+        a.SetFinalValue(&boxed(to))?;
         Ok(a)
     }
-    pub fn vec2(&self, ms: f32, bounce: f32, value: Vector2) -> windows::core::Result<Vector2KeyFrameAnimation> {
-        let a = self.compositor.CreateVector2KeyFrameAnimation()?;
-        a.InsertKeyFrameWithEasingFunction(1.0, value, &self.ease(bounce)?)?;
+    pub fn vec2(&self, ms: f32, bounce: f32, from: Option<Vector2>, to: Vector2) -> windows::core::Result<SpringVector2NaturalMotionAnimation> {
+        let a = self.compositor.CreateSpringVector2Animation()?;
+        a.SetPeriod(TimeSpan { Duration: (ms * 10_000.0) as i64 })?;
+        a.SetDampingRatio(1.0 - bounce)?;
+        if let Some(v) = from { a.SetInitialValue(&boxed(v))?; }
+        a.SetFinalValue(&boxed(to))?;
+        Ok(a)
+    }
+    /// SwiftUI's `.easeOut` on an opacity.
+    pub fn fade(&self, from: Option<f32>, to: f32, delay: f32, ms: f32) -> windows::core::Result<ScalarKeyFrameAnimation> {
+        let a = self.compositor.CreateScalarKeyFrameAnimation()?;
+        if let Some(v) = from { a.InsertKeyFrame(0.0, v)?; }
+        a.InsertKeyFrameWithEasingFunction(1.0, to, &self.ease()?)?;
         a.SetDuration(TimeSpan { Duration: (ms * 10_000.0) as i64 })?;
+        if delay > 0.0 {
+            a.SetDelayTime(TimeSpan { Duration: (delay * 10_000.0) as i64 })?;
+            a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+        }
         Ok(a)
     }
 }
@@ -129,12 +145,15 @@ pub struct Motion {
 impl Motion {
     /// The Mac pill uses a 0.9 starting scale, a 10 point lift and a 300 ms spring.
     pub const PILL: Motion = Motion { scale: 0.90, offset: 10.0, show_ms: 300.0, bounce: 0.10, hide_ease_in: Some(95.0), shadow: (0.10, 7.0, 3.0), room: 16.0 };
+    /// Out of its icon on the taskbar and up to its place.
+    pub const RISE: Motion = Motion { scale: 0.62, offset: 44.0, show_ms: 380.0, bounce: 0.16, hide_ease_in: Some(130.0), ..Motion::PILL };
     /// A short lift, keeping text legible throughout.
     pub const BOX: Motion = Motion { scale: 0.972, offset: 9.0, show_ms: 245.0, bounce: 0.045, hide_ease_in: Some(105.0), shadow: (0.11, 10.0, 4.0), room: 32.0 };
 }
 
-/// One glass window: a blurred backdrop clipped to a rounded shape, a soft shadow, and
-/// content drawn with Direct2D on top.
+/// One glass window: a blurred backdrop clipped to a rounded shape, a soft shadow, and content drawn with Direct2D on
+/// top. The shape lives on a canvas that can be larger than it is. While it changes, glass, outline, shadow and
+/// content all follow the same spring inside a window that stays still, so nothing can land a frame apart.
 pub struct Layer {
     _target: DesktopWindowTarget,
     pub root: ContainerVisual,
@@ -142,22 +161,45 @@ pub struct Layer {
     drop: DropShadow,
     pub motion: Motion,
     mask: CompositionDrawingSurface,
+    mask_brush: CompositionNineGridBrush,
     backdrop: SpriteVisual,
     geometry: CompositionRoundedRectangleGeometry,
+    outline: ShapeVisual,
+    edge: CompositionRoundedRectangleGeometry,
+    line: CompositionSpriteShape,
+    body: ContainerVisual,
     content: SpriteVisual,
     surface: CompositionDrawingSurface,
+    /// What was there before, on its way out.
+    before: SpriteVisual,
+    before_surface: CompositionDrawingSurface,
+    /// The shape with room for its shadow, and where that is on the canvas.
     pub w: i32,
     pub h: i32,
+    at: (i32, i32),
+    canvas: (i32, i32),
     /// Shadow room around the shape, in pixels.
     pub margin: i32,
     pub radius: f32,
-    pub shape_h: f32,
-    shape_w: f32,
-    /// The end that stays put when its width changes: -1 left, 1 right, 0 the middle.
-    pub lean: i32,
-    solid: Option<bool>,
+    shape: (f32, f32),
+    /// Where it comes from and goes to when it is shown or hidden: a point on the shape, 0 to 1 each way.
+    pub from: (f32, f32),
+    look: Option<(bool, [u8; 4], [u8; 4], [u8; 4], u32)>,
     beats: Vec<SpriteVisual>,
     beating: Option<(i32, i32, [u8; 3], bool)>,
+    bars: Vec<SpriteVisual>,
+    barring: Option<(i32, i32, [u8; 4], bool)>,
+}
+
+/// Where a shape goes on its canvas.
+#[derive(Clone, Copy)]
+pub struct Spot {
+    pub w: i32,
+    pub h: i32,
+    pub radius: f32,
+    pub margin: i32,
+    pub at: (i32, i32),
+    pub canvas: Option<(i32, i32)>,
 }
 
 impl Layer {
@@ -177,118 +219,167 @@ impl Layer {
             target.SetRoot(&root)?;
             let shadow = c.CreateSpriteVisual()?;
             let mask = gfx.surface(1, 1)?;
-            let mask_brush = c.CreateSurfaceBrushWithSurface(&mask)?;
-            shadow.SetBrush(&mask_brush)?;
+            // One picture of the corners, stretched in the middle, fits the shadow at every size on the way.
+            let mask_brush = c.CreateNineGridBrush()?;
+            mask_brush.SetSource(&c.CreateSurfaceBrushWithSurface(&mask)?)?;
             let drop = c.CreateDropShadow()?;
             drop.SetMask(&mask_brush)?;
             drop.SetColor(Color { A: 255, R: 0, G: 0, B: 0 })?;
             shadow.SetShadow(&drop)?;
             let backdrop = c.CreateSpriteVisual()?;
             let geometry = c.CreateRoundedRectangleGeometry()?;
-            let clip = c.CreateGeometricClipWithGeometry(&geometry)?;
-            backdrop.SetClip(&clip)?;
-            let content = c.CreateSpriteVisual()?;
-            let surface = gfx.surface(1, 1)?;
-            content.SetBrush(&c.CreateSurfaceBrushWithSurface(&surface)?)?;
+            backdrop.SetClip(&c.CreateGeometricClipWithGeometry(&geometry)?)?;
+            let edge = c.CreateRoundedRectangleGeometry()?;
+            let line = c.CreateSpriteShapeWithGeometry(&edge)?;
+            let outline = c.CreateShapeVisual()?;
+            outline.Shapes()?.Append(&line)?;
+            let body = c.CreateContainerVisual()?;
+            body.SetClip(&c.CreateGeometricClipWithGeometry(&geometry)?)?;
+            let sheet = || -> windows::core::Result<(SpriteVisual, CompositionDrawingSurface)> {
+                let v = c.CreateSpriteVisual()?;
+                let s = gfx.surface(1, 1)?;
+                let b = c.CreateSurfaceBrushWithSurface(&s)?;
+                // Never stretched, not even for the one frame in which its size and its window's differ.
+                b.SetStretch(CompositionStretch::None)?;
+                b.SetHorizontalAlignmentRatio(0.0)?;
+                b.SetVerticalAlignmentRatio(0.0)?;
+                v.SetBrush(&b)?;
+                Ok((v, s))
+            };
+            let (content, surface) = sheet()?;
+            let (before, before_surface) = sheet()?;
+            before.SetOpacity(0.0)?;
+            body.Children()?.InsertAtTop(&before)?;
+            body.Children()?.InsertAtTop(&content)?;
             let children = root.Children()?;
             children.InsertAtTop(&shadow)?;
             children.InsertAtTop(&backdrop)?;
-            children.InsertAtTop(&content)?;
-            Ok(Layer { _target: target, root, shadow, drop, motion: Motion::PILL, mask, backdrop, geometry, content, surface, w: 0, h: 0, margin: 0, radius: 0.0, shape_h: 0.0, shape_w: 0.0, lean: 0, solid: None, beats: vec![], beating: None })
+            children.InsertAtTop(&outline)?;
+            children.InsertAtTop(&body)?;
+            Ok(Layer { _target: target, root, shadow, drop, motion: Motion::PILL, mask, mask_brush, backdrop, geometry, outline, edge, line, body, content, surface, before, before_surface,
+                w: 0, h: 0, at: (0, 0), canvas: (0, 0), margin: 0, radius: 0.0, shape: (0.0, 0.0), from: (0.5, 0.0), look: None, beats: vec![], beating: None, bars: vec![], barring: None })
         }
     }
 
-    /// Sizes everything for a shape `sw`×`sh` with corner `radius`, inside `margin`.
-    pub fn shape(&mut self, gfx: &Gfx, theme: &Theme, sw: i32, sh: i32, radius: f32, margin: i32, animate: bool) -> windows::core::Result<()> {
+    /// Takes a new shape and place. With `spring`, everything goes there together from wherever it is now.
+    pub fn shape(&mut self, gfx: &Gfx, theme: &Theme, to: Spot, s: f32, spring: Option<(f32, f32)>) -> windows::core::Result<()> {
+        let Spot { w: sw, h: sh, radius, margin, at, .. } = to;
         let (w, h) = (sw + margin * 2, sh + margin * 2);
-        let resized = w != self.w || h != self.h;
-        let moved_shape = (sh as f32 - self.shape_h).abs() > 0.5 || (radius - self.radius).abs() > 0.1 || (sw as f32 - self.shape_w).abs() > 0.5;
-        let wider = sw as f32 - self.shape_w;
-        let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
-        unsafe {
-            if resized {
-                interop.Resize(SIZE { cx: w, cy: h })?;
-                let m: ICompositionDrawingSurfaceInterop = self.mask.cast()?;
-                m.Resize(SIZE { cx: sw, cy: sh })?;
-            }
+        let canvas = to.canvas.unwrap_or((w, h));
+        let v = |x: f32, y: f32| Vector2 { X: x, Y: y };
+        if canvas != self.canvas {
+            let all = v(canvas.0 as f32, canvas.1 as f32);
+            for c in [&self.root, &self.body] { c.SetSize(all)?; }
+            self.outline.SetSize(all)?;
+            self.backdrop.SetSize(all)?;
+            self.canvas = canvas;
         }
-        let full = Vector2 { X: w as f32, Y: h as f32 };
-        self.content.SetSize(full)?;
-        self.root.SetSize(full)?;
-        let body = Vector2 { X: sw as f32, Y: sh as f32 };
-        let at = Vector3 { X: margin as f32, Y: margin as f32, Z: 0.0 };
-        self.backdrop.SetOffset(at)?;
-        self.shadow.SetOffset(at)?;
-        self.shadow.SetSize(body)?;
-        self.backdrop.SetSize(Vector2 { X: sw as f32, Y: h as f32 })?;
-        self.geometry.SetCornerRadius(Vector2 { X: radius, Y: radius })?;
+        if (w, h) != (self.w, self.h) {
+            let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
+            unsafe { interop.Resize(SIZE { cx: w, cy: h })?; }
+            self.content.SetSize(v(w as f32, h as f32))?;
+        }
+        self.content.SetOffset(Vector3 { X: at.0 as f32, Y: at.1 as f32, Z: 0.0 })?;
+        if (radius - self.radius).abs() > 0.1 {
+            self.draw_mask(radius)?;
+        }
         // SwiftUI's shadow radius is a blur radius; the compositor's is about twice as wide a spread.
         let k = (margin as f32 / self.motion.room).max(1.0);
         let (o, blur, y) = self.motion.shadow;
         self.drop.SetOpacity(o)?;
         self.drop.SetBlurRadius(blur * 2.0 * k)?;
         self.drop.SetOffset(Vector3 { X: 0.0, Y: y * k, Z: 0.0 })?;
-        if animate && !theme.reduced_motion && self.shape_h > 0.0 && moved_shape {
-            let a = gfx.vec2(SHAPE_MS, SHAPE_BOUNCE, body)?;
-            self.geometry.StartAnimation(&HSTRING::from("Size"), &a)?;
-            // It grows out of its middle, or out of the end by the screen's edge. A drop is there at once and settles.
-            self.geometry.StopAnimation(&HSTRING::from("Offset"))?;
-            if wider > 0.5 {
-                let o = gfx.vec2(SHAPE_MS, SHAPE_BOUNCE, Vector2 { X: 0.0, Y: 0.0 })?;
-                o.InsertKeyFrame(0.0, Vector2 { X: wider * (self.lean + 1) as f32 / 2.0, Y: 0.0 })?;
-                self.geometry.StartAnimation(&HSTRING::from("Offset"), &o)?;
-            } else {
-                self.geometry.SetOffset(Vector2 { X: 0.0, Y: 0.0 })?;
+        let thick = if theme.high_contrast { 1.4 } else { 0.65 } * s;
+        self.dress(gfx, theme, thick)?;
+        let corner = v(radius, radius);
+        self.geometry.SetCornerRadius(corner)?;
+        self.edge.SetCornerRadius(v(radius - thick / 2.0, radius - thick / 2.0))?;
+        let (place, size) = (v((at.0 + margin) as f32, (at.1 + margin) as f32), v(sw as f32, sh as f32));
+        let (inner, inside) = (v(place.X + thick / 2.0, place.Y + thick / 2.0), v(size.X - thick, size.Y - thick));
+        let deep = |p: Vector2| Vector3 { X: p.X, Y: p.Y, Z: 0.0 };
+        let spring = spring.filter(|_| !theme.reduced_motion && self.shape.1 > 0.0);
+        let (off, siz) = (HSTRING::from("Offset"), HSTRING::from("Size"));
+        match spring {
+            Some((ms, bounce)) => {
+                for (g, p, z) in [(&self.geometry, place, size), (&self.edge, inner, inside)] {
+                    g.StartAnimation(&off, &gfx.vec2(ms, bounce, None, p)?)?;
+                    g.StartAnimation(&siz, &gfx.vec2(ms, bounce, None, z)?)?;
+                }
+                self.shadow.StartAnimation(&off, &gfx.vec3(ms, bounce, None, deep(place))?)?;
+                self.shadow.StartAnimation(&siz, &gfx.vec2(ms, bounce, None, size)?)?;
             }
-            if wider < -0.5 {
-                self.geometry.StopAnimation(&HSTRING::from("Size"))?;
-                self.geometry.SetSize(body)?;
-                self.root.SetCenterPoint(Vector3 { X: match self.lean { 0 => w as f32 / 2.0, n if n < 0 => margin as f32, _ => (w - margin) as f32 }, Y: h as f32 / 2.0, Z: 0.0 })?;
-                // The Mac form spring overshoots the frame by a little. A 40% scale jump
-                // made a Windows drop visibly squash and snap, so keep this correction subtle.
-                let k = gfx.vec3(FORM_MS, FORM_BOUNCE, Vector3 { X: 1.0, Y: 1.0, Z: 1.0 })?;
-                k.InsertKeyFrame(0.0, Vector3 { X: 1.08, Y: 1.03, Z: 1.0 })?;
-                self.root.StartAnimation(&HSTRING::from("Scale"), &k)?;
+            None => {
+                for (g, p, z) in [(&self.geometry, place, size), (&self.edge, inner, inside)] {
+                    g.StopAnimation(&off)?;
+                    g.StopAnimation(&siz)?;
+                    g.SetOffset(p)?;
+                    g.SetSize(z)?;
+                }
+                self.shadow.StopAnimation(&off)?;
+                self.shadow.StopAnimation(&siz)?;
+                self.shadow.SetOffset(deep(place))?;
+                self.shadow.SetSize(size)?;
             }
-        } else {
-            self.geometry.SetSize(body)?;
         }
-        if self.solid != Some(theme.solid) || resized {
-            let c = &gfx.compositor;
-            if theme.solid {
-                self.backdrop.SetBrush(&c.CreateColorBrushWithColor(Gfx::color(theme.solid_fill))?)?;
-            } else {
-                self.backdrop.SetBrush(&c.CreateHostBackdropBrush()?)?;
-            }
-            self.solid = Some(theme.solid);
-        }
-        if resized || moved_shape {
-            self.draw_mask(gfx, sw, sh, radius)?;
-        }
-        self.w = w;
-        self.h = h;
-        self.margin = margin;
-        self.radius = radius;
-        self.shape_h = sh as f32;
-        self.shape_w = sw as f32;
+        (self.w, self.h, self.at, self.margin, self.radius, self.shape) = (w, h, at, margin, radius, (sw as f32, sh as f32));
         Ok(())
     }
 
-    fn draw_mask(&self, _gfx: &Gfx, sw: i32, sh: i32, radius: f32) -> windows::core::Result<()> {
+    /// Glass or plain fill, its tint and its outline.
+    fn dress(&mut self, gfx: &Gfx, theme: &Theme, thick: f32) -> windows::core::Result<()> {
+        let bytes = |c: Rgba| { let c = Gfx::color(c); [c.A, c.R, c.G, c.B] };
+        let look = (theme.solid, bytes(theme.solid_fill), bytes(theme.tint), bytes(theme.stroke), thick.to_bits());
+        if self.look == Some(look) {
+            return Ok(());
+        }
+        let c = &gfx.compositor;
+        if theme.solid {
+            self.backdrop.SetBrush(&c.CreateColorBrushWithColor(Gfx::color(theme.solid_fill))?)?;
+            self.line.SetFillBrush(None)?;
+        } else {
+            self.backdrop.SetBrush(&c.CreateHostBackdropBrush()?)?;
+            self.line.SetFillBrush(&c.CreateColorBrushWithColor(Gfx::color(theme.tint))?)?;
+        }
+        self.line.SetStrokeBrush(&c.CreateColorBrushWithColor(Gfx::color(theme.stroke))?)?;
+        self.line.SetStrokeThickness(thick)?;
+        self.look = Some(look);
+        Ok(())
+    }
+
+    fn draw_mask(&self, radius: f32) -> windows::core::Result<()> {
+        let side = (radius.ceil() * 2.0) as i32 + 2;
         let interop: ICompositionDrawingSurfaceInterop = self.mask.cast()?;
         unsafe {
+            interop.Resize(SIZE { cx: side, cy: side })?;
             let mut off = POINT::default();
             let dc: ID2D1DeviceContext = interop.BeginDraw(None, &mut off)?;
             dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
-            let brush = dc.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.5, g: 0.5, b: 0.5, a: 1.0 }, None)?;
-            let rr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: off.x as f32, top: off.y as f32, right: (off.x + sw) as f32, bottom: (off.y + sh) as f32 }, radiusX: radius, radiusY: radius };
+            let brush = dc.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, None)?;
+            let (x, y) = (off.x as f32, off.y as f32);
+            let rr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: x, top: y, right: x + side as f32, bottom: y + side as f32 }, radiusX: radius, radiusY: radius };
             dc.FillRoundedRectangle(&rr, &brush);
             interop.EndDraw()?;
         }
-        Ok(())
+        self.mask_brush.SetInsets(radius.ceil())
     }
 
-    /// Draws the content. `f` gets a context whose origin is the window's top-left pixel.
+    /// Keeps what is drawn now, so it can fade away under what comes next. Call before `shape`.
+    pub fn turn_over(&mut self, gfx: &Gfx, theme: &Theme) -> windows::core::Result<()> {
+        if theme.reduced_motion || self.shape.1 <= 0.0 {
+            return Ok(());
+        }
+        std::mem::swap(&mut self.content, &mut self.before);
+        std::mem::swap(&mut self.surface, &mut self.before_surface);
+        // The new one may have been some other size when it was last in front.
+        let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
+        unsafe { interop.Resize(SIZE { cx: self.w.max(1), cy: self.h.max(1) })?; }
+        self.content.SetSize(Vector2 { X: self.w as f32, Y: self.h as f32 })?;
+        let o = HSTRING::from("Opacity");
+        self.before.StartAnimation(&o, &gfx.fade(None, 0.0, 0.0, 90.0)?)?;
+        self.content.StartAnimation(&o, &gfx.fade(Some(0.0), 1.0, 90.0, 150.0)?)
+    }
+
+    /// Draws the content. `f` gets a context whose origin is the top-left pixel of the shape and its shadow room.
     pub fn draw(&self, f: impl FnOnce(&ID2D1DeviceContext)) -> windows::core::Result<()> {
         let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
         unsafe {
@@ -305,32 +396,51 @@ impl Layer {
         Ok(())
     }
 
+    /// A small rounded piece in one colour that the compositor moves by itself.
+    fn piece(&self, gfx: &Gfx, w: f32, h: f32, color: Color) -> windows::core::Result<SpriteVisual> {
+        let c = &gfx.compositor;
+        let v = c.CreateSpriteVisual()?;
+        let size = Vector2 { X: w, Y: h };
+        v.SetSize(size)?;
+        v.SetBrush(&c.CreateColorBrushWithColor(color)?)?;
+        let round = c.CreateRoundedRectangleGeometry()?;
+        round.SetSize(size)?;
+        round.SetCornerRadius(Vector2 { X: w.min(h) / 2.0, Y: w.min(h) / 2.0 })?;
+        v.SetClip(&c.CreateGeometricClipWithGeometry(&round)?)?;
+        self.body.Children()?.InsertAtTop(&v)?;
+        Ok(v)
+    }
+
     /// Three soft beats while Flick works, centred on `at`. The compositor runs them, so they
     /// cost the app nothing, and they carry on undisturbed while the task moves along.
     pub fn beat(&mut self, gfx: &Gfx, at: Option<(f32, f32)>, s: f32, c: Rgba, still: bool) -> windows::core::Result<()> {
         let color = Gfx::color(c);
+        let at = at.map(|(x, y)| (x + self.at.0 as f32, y + self.at.1 as f32));
         let want = at.map(|(x, y)| (x.round() as i32, y.round() as i32, [color.R, color.G, color.B], still));
         if want == self.beating {
             return Ok(());
         }
+        // Moved only: the beat goes on.
+        if let (Some((x, y)), Some(old), Some(new)) = (at, self.beating, want) {
+            if (old.2, old.3) == (new.2, new.3) && self.beats.len() == 3 {
+                for (i, dot) in self.beats.iter().enumerate() {
+                    dot.SetOffset(Vector3 { X: x - 2.5 * s + (i as f32 - 1.0) * 7.0 * s, Y: y - 2.5 * s, Z: 0.0 })?;
+                }
+                self.beating = want;
+                return Ok(());
+            }
+        }
         for dot in self.beats.drain(..) {
-            self.root.Children()?.Remove(&dot)?;
+            self.body.Children()?.Remove(&dot)?;
         }
         self.beating = want;
         let Some((x, y)) = at else { return Ok(()) };
         let comp = &gfx.compositor;
         for i in 0..3 {
             let d = 5.0 * s;
-            let dot = comp.CreateSpriteVisual()?;
-            dot.SetSize(Vector2 { X: d, Y: d })?;
-            dot.SetBrush(&comp.CreateColorBrushWithColor(color)?)?;
-            let round = comp.CreateRoundedRectangleGeometry()?;
-            round.SetSize(Vector2 { X: d, Y: d })?;
-            round.SetCornerRadius(Vector2 { X: d / 2.0, Y: d / 2.0 })?;
-            dot.SetClip(&comp.CreateGeometricClipWithGeometry(&round)?)?;
+            let dot = self.piece(gfx, d, d, color)?;
             dot.SetOffset(Vector3 { X: x - d / 2.0 + (i as f32 - 1.0) * 7.0 * s, Y: y - d / 2.0, Z: 0.0 })?;
             dot.SetOpacity(if still { 0.85 } else { 0.3 })?;
-            self.root.Children()?.InsertAtTop(&dot)?;
             if !still {
                 let ease = comp.CreateCubicBezierEasingFunction(Vector2 { X: 0.42, Y: 0.0 }, Vector2 { X: 0.58, Y: 1.0 })?;
                 let a = comp.CreateScalarKeyFrameAnimation()?;
@@ -347,23 +457,75 @@ impl Layer {
         Ok(())
     }
 
+    /// The five bars of a call, centred on `at`. `level` moves them without drawing anything again.
+    pub fn bars(&mut self, gfx: &Gfx, at: Option<(f32, f32)>, s: f32, c: Rgba, muted: bool, level: f32) -> windows::core::Result<()> {
+        let color = Gfx::color(c);
+        let at = at.map(|(x, y)| (x + self.at.0 as f32, y + self.at.1 as f32));
+        let want = at.map(|(x, y)| (x.round() as i32, y.round() as i32, [color.A, color.R, color.G, color.B], muted));
+        if want != self.barring {
+            for bar in self.bars.drain(..) {
+                self.body.Children()?.Remove(&bar)?;
+            }
+            self.barring = want;
+            if let Some((x, y)) = at {
+                for i in 0..5 {
+                    let bar = self.piece(gfx, 2.5 * s, 22.0 * s, color)?;
+                    bar.SetOffset(Vector3 { X: x + (i as f32 * 5.0 - 11.25) * s, Y: y - 11.0 * s, Z: 0.0 })?;
+                    self.bars.push(bar);
+                }
+                return self.level(gfx, s, if muted { None } else { Some(level) }, false);
+            }
+        }
+        Ok(())
+    }
+
+    /// The mark that moves by itself, if there is one.
+    pub fn live(&mut self, gfx: &Gfx, mark: Option<crate::pill::Live>, s: f32, th: &Theme, muted: bool, level: f32) -> windows::core::Result<()> {
+        use crate::pill::Live::*;
+        self.beat(gfx, if let Some(Dots(x, y)) = mark { Some((x, y)) } else { None }, s, th.signal, th.reduced_motion)?;
+        let (at, ink) = if let Some(Bars(x, y, ink)) = mark { (Some((x, y)), ink) } else { (None, th.signal) };
+        self.bars(gfx, at, s, ink, muted, if th.reduced_motion { 0.5 } else { level })
+    }
+
+    /// How loud it is, from 0 to 1. None is muted.
+    pub fn level(&self, gfx: &Gfx, s: f32, level: Option<f32>, glide: bool) -> windows::core::Result<()> {
+        for (bar, k) in self.bars.iter().zip([8.0, 14.0, 18.0, 13.0, 8.0]) {
+            let h = level.map_or(3.0, |l| 4.0 + l.clamp(0.0, 1.0) * k) * s;
+            // The clip decides how much of the bar is seen, so its ends stay round.
+            let clip: CompositionGeometricClip = bar.Clip()?.cast()?;
+            let round: CompositionRoundedRectangleGeometry = clip.Geometry()?.cast()?;
+            let (size, place) = (Vector2 { X: 2.5 * s, Y: h }, Vector2 { X: 0.0, Y: (22.0 * s - h) / 2.0 });
+            for (name, to) in [("Size", size), ("Offset", place)] {
+                let name = HSTRING::from(name);
+                if glide {
+                    round.StartAnimation(&name, &gfx.vec2(130.0, 0.0, None, to)?)?;
+                } else {
+                    round.StopAnimation(&name)?;
+                    if to == size { round.SetSize(to)?; } else { round.SetOffset(to)?; }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn centre(&self, x: f32, y: f32) -> Vector3 {
+        Vector3 { X: (self.at.0 + self.margin) as f32 + self.shape.0 * x, Y: (self.at.1 + self.margin) as f32 + self.shape.1 * y, Z: 0.0 }
+    }
+
     /// Finish an interrupted entrance at its resting pose.
     pub fn settle(&self) -> windows::core::Result<()> {
-        for property in ["Opacity","Scale","Offset"] {
+        for property in ["Opacity", "Scale", "Offset"] {
             self.root.StopAnimation(&HSTRING::from(property))?;
         }
         self.root.SetOpacity(1.)?;
-        self.root.SetScale(Vector3{X:1.,Y:1.,Z:1.})?;
-        self.root.SetOffset(Vector3{X:0.,Y:0.,Z:0.})
+        self.root.SetScale(ONE)?;
+        self.root.SetOffset(ZERO)
     }
 
     /// Settle the new surface without replaying the full window entrance.
-    pub fn transition(&self, gfx:&Gfx) -> windows::core::Result<()> {
-        let scale=gfx.vec3(245.,0.09,Vector3{X:1.,Y:1.,Z:1.})?;
-        scale.InsertKeyFrame(0.,Vector3{X:0.982,Y:0.982,Z:1.})?;
-        self.root.StartAnimation(&HSTRING::from("Scale"),&scale)?;
-        self.root.SetOpacity(1.)?;
-        Ok(())
+    pub fn transition(&self, gfx: &Gfx) -> windows::core::Result<()> {
+        self.root.StartAnimation(&HSTRING::from("Scale"), &gfx.vec3(245., 0.09, Some(Vector3 { X: 0.982, Y: 0.982, Z: 1. }), ONE)?)?;
+        self.root.SetOpacity(1.)
     }
 
     /// Comes out of the side it was called from, past its place and back.
@@ -372,43 +534,42 @@ impl Layer {
             return self.settle();
         }
         let r = &self.root;
-        r.SetCenterPoint(Vector3 { X: if from > 0.0 { self.w as f32 } else { 0.0 }, Y: self.h as f32 / 2.0, Z: 0.0 })?;
-        let (one, still) = (Vector3 { X: 1.0, Y: 1.0, Z: 1.0 }, Vector3 { X: 0.0, Y: 0.0, Z: 0.0 });
-        let grow = gfx.vec3(EMERGE_MS, EMERGE_BOUNCE, one)?;
-        grow.InsertKeyFrame(0.0, Vector3 { X: 0.60, Y: 0.60, Z: 1.0 })?;
-        let slide = gfx.vec3(EMERGE_MS, EMERGE_BOUNCE, still)?;
-        slide.InsertKeyFrame(0.0, Vector3 { X: from, Y: 0.0, Z: 0.0 })?;
-        r.StartAnimation(&HSTRING::from("Scale"), &grow)?;
-        r.StartAnimation(&HSTRING::from("Offset"), &slide)
+        r.SetCenterPoint(self.centre(if from > 0.0 { 1.0 } else { 0.0 }, 0.5))?;
+        r.StartAnimation(&HSTRING::from("Opacity"), &gfx.fade(Some(0.0), 1.0, 0.0, 100.0)?)?;
+        r.StartAnimation(&HSTRING::from("Scale"), &gfx.vec3(EMERGE_MS, EMERGE_BOUNCE, Some(Vector3 { X: 0.60, Y: 0.60, Z: 1.0 }), ONE)?)?;
+        r.StartAnimation(&HSTRING::from("Offset"), &gfx.vec3(EMERGE_MS, EMERGE_BOUNCE, Some(Vector3 { X: from, Y: 0.0, Z: 0.0 }), ZERO)?)
+    }
+
+    /// The pose it has while hidden: smaller, and a little toward where it comes from.
+    fn away(&self, scale: f32) -> (Vector3, Vector3) {
+        let m = self.motion;
+        let toward = if self.from.1 > 0.5 { 1.0 } else { -1.0 };
+        (Vector3 { X: m.scale, Y: m.scale, Z: 1.0 }, Vector3 { X: 0.0, Y: toward * m.offset * scale, Z: 0.0 })
     }
 
     pub fn appear(&self, gfx: &Gfx, theme: &Theme, shown: bool, scale: f32) -> windows::core::Result<()> {
         let r = &self.root;
         let m = self.motion;
-        r.SetCenterPoint(Vector3 { X: self.w as f32 / 2.0, Y: self.margin as f32, Z: 0.0 })?;
-        // Only the backdrop is translucent. Never interpolate the ink or control opacity.
-        r.SetOpacity(1.)?;
-        let (s,y)=if shown {(1.,0.)}else{(m.scale,-m.offset*scale)};
         if theme.reduced_motion {
             // SwiftUI drops the animation: it appears and goes at once.
-
-            r.SetScale(Vector3 { X: 1.0, Y: 1.0, Z: 1.0 })?;
-            r.SetOffset(Vector3 { X: 0.0, Y: 0.0, Z: 0.0 })?;
-            return Ok(());
+            return self.settle();
         }
-        let pose = Vector3 { X: s, Y: s, Z: 1.0 };
-        let lift = Vector3 { X: 0.0, Y: y, Z: 0.0 };
+        r.SetCenterPoint(self.centre(self.from.0, self.from.1))?;
+        let (small, lift) = self.away(scale);
+        let (name_s, name_o, name_f) = (HSTRING::from("Scale"), HSTRING::from("Offset"), HSTRING::from("Opacity"));
         match (shown, m.hide_ease_in) {
             (false, Some(ms)) => {
-                r.StartAnimation(&HSTRING::from("Scale"), &gfx.vec3_in(ms, pose)?)?;
-                r.StartAnimation(&HSTRING::from("Offset"), &gfx.vec3_in(ms, lift)?)?;
+                r.StartAnimation(&name_s, &gfx.vec3_in(ms, small)?)?;
+                r.StartAnimation(&name_o, &gfx.vec3_in(ms, lift)?)?;
+                r.StartAnimation(&name_f, &gfx.fade(None, 0.0, 0.0, ms)?)
             }
             _ => {
-                r.StartAnimation(&HSTRING::from("Scale"), &gfx.vec3(m.show_ms, m.bounce, pose)?)?;
-                r.StartAnimation(&HSTRING::from("Offset"), &gfx.vec3(m.show_ms, m.bounce, lift)?)?;
+                let (pose, place, o) = if shown { (ONE, ZERO, 1.0) } else { (small, lift, 0.0) };
+                r.StartAnimation(&name_s, &gfx.vec3(m.show_ms, m.bounce, None, pose)?)?;
+                r.StartAnimation(&name_o, &gfx.vec3(m.show_ms, m.bounce, None, place)?)?;
+                r.StartAnimation(&name_f, &gfx.fade(None, o, 0.0, 110.0)?)
             }
         }
-        Ok(())
     }
 
     /// How long `appear(false)` takes, so the window can be hidden once it has finished.
@@ -418,16 +579,20 @@ impl Layer {
 
     /// Puts the hidden pose in place before a window is shown, so it can grow in.
     pub fn hidden_pose(&self, theme: &Theme, scale: f32) -> windows::core::Result<()> {
+        self.settle()?;
         if theme.reduced_motion {
-            return self.root.SetOpacity(1.0);
+            return Ok(());
         }
-        let m = self.motion;
-        self.root.SetCenterPoint(Vector3 { X: self.w as f32 / 2.0, Y: self.margin as f32, Z: 0.0 })?;
-        self.root.SetOpacity(1.0)?;
-        self.root.SetScale(Vector3 { X: m.scale, Y: m.scale, Z: 1.0 })?;
-        self.root.SetOffset(Vector3 { X: 0.0, Y: -m.offset * scale, Z: 0.0 })
+        let (small, lift) = self.away(scale);
+        self.root.SetCenterPoint(self.centre(self.from.0, self.from.1))?;
+        self.root.SetOpacity(0.0)?;
+        self.root.SetScale(small)?;
+        self.root.SetOffset(lift)
     }
 }
+
+const ONE: Vector3 = Vector3 { X: 1.0, Y: 1.0, Z: 1.0 };
+const ZERO: Vector3 = Vector3 { X: 0.0, Y: 0.0, Z: 0.0 };
 
 /// A see-through window with nothing but what is drawn on it. The numbered notes are made of these.
 pub struct Sheet {
@@ -478,8 +643,7 @@ impl Sheet {
             return Ok(());
         }
         self.root.SetCenterPoint(Vector3 { X: x, Y: y, Z: 0.0 })?;
-        let a = gfx.vec3(300.0, 0.14, Vector3 { X: 1.0, Y: 1.0, Z: 1.0 })?;
-        a.InsertKeyFrame(0.0, Vector3 { X: from, Y: from, Z: 1.0 })?;
+        let a = gfx.vec3(300.0, 0.14, Some(Vector3 { X: from, Y: from, Z: 1.0 }), ONE)?;
         self.root.StartAnimation(&HSTRING::from("Scale"), &a)
     }
     pub fn set_opacity(&self, to: f32) -> windows::core::Result<()> { self.root.SetOpacity(to) }
@@ -489,7 +653,7 @@ impl Sheet {
             return self.root.SetOpacity(to);
         }
         let a = gfx.compositor.CreateScalarKeyFrameAnimation()?;
-        a.InsertKeyFrameWithEasingFunction(1.0, to, &gfx.ease(0.0)?)?;
+        a.InsertKeyFrameWithEasingFunction(1.0, to, &gfx.ease()?)?;
         a.SetDuration(TimeSpan { Duration: 1_600_000 })?;
         self.root.StartAnimation(&HSTRING::from("Opacity"), &a)
     }

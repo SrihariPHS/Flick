@@ -34,6 +34,7 @@ use crate::util::{self, log, now, pcw, wide};
 pub const WM_FLICK: u32 = WM_APP + 1;
 pub const WM_TRAY: u32 = WM_APP + 2;
 pub const WM_SHOW_FLICK: u32 = WM_APP + 3;
+pub const WM_FRAME: u32 = WM_APP + 4;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const HK_TYPE: i32 = 1;
 const HK_CALL: i32 = 2;
@@ -51,7 +52,6 @@ const T_SETTLE_PREFS:usize=10;
 const T_SETTLE_PILL:usize=11;
 const T_PANEL: usize = 9;
 const T_DRAIN: usize = 8;
-const T_ROW: usize = 13;
 const T_ROW_GONE: usize = 14;
 const T_NEAR: usize = 15;
 const T_CARD: usize = 16;
@@ -188,6 +188,13 @@ pub struct App {
     /// Flick's place on the taskbar, and when the pill last had the keyboard.
     button: Option<Button>,
     left: f64,
+    /// Where the taskbar icon was clicked, for the pill to come up from.
+    rise: Option<i32>,
+    form: u8,
+    dressed: (bool, bool, bool, u32),
+    /// Something changed since the last drawing, and the Settings page is still sliding.
+    stale: bool,
+    turning: bool,
     tray: NOTIFYICONDATAW,
 }
 
@@ -305,6 +312,11 @@ pub fn run(startup: bool, ask: Ask) -> i32 {
             tray: NOTIFYICONDATAW::default(),
             button: None,
             left: 0.0,
+            rise: None,
+            form: 0,
+            dressed: (false, false, false, 0),
+            stale: false,
+            turning: false,
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
         with(|a| a.start(startup, ask));
@@ -330,6 +342,11 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             if with(|a| a.drain()).is_none() && SetTimer(Some(hwnd), T_DRAIN, 20, None) == 0 {
                 log("events deferred, and the retry timer failed");
             }
+            LRESULT(0)
+        }
+        WM_FRAME => {
+            crate::frames::took();
+            with(|a| a.frame());
             LRESULT(0)
         }
         WM_SHOW_FLICK => {
@@ -769,7 +786,7 @@ impl App {
             self.prefs.keyboard = false;
             self.prefs.hover = None;
         }
-        if !self.theme.reduced_motion { unsafe { SetTimer(Some(self.host), T_PANEL, 16, None); } }
+        if !self.theme.reduced_motion { self.turning = true; crate::frames::want(self.host); }
     }
 
     fn finish_setup(&mut self) {
@@ -819,14 +836,12 @@ impl App {
         let width=340.*s;
         let radius=21.*s;
         let wa=self.work_area();
-        let mut pill=RECT::default();
-        unsafe {let _=GetWindowRect(self.pill.hwnd,&mut pill);}
+        let pill=self.pill.rect();
         let result=(|| ->windows::core::Result<()> {
             let l=note.layer.as_mut().ok_or_else(windows::core::Error::from_win32)?;
-            l.shape(&self.gfx,&th,width.ceil() as i32,height.ceil() as i32,radius,margin,false)?;
+            l.shape(&self.gfx,&th,crate::gfx::Spot{w:width.ceil() as i32,h:height.ceil() as i32,radius,margin,at:(0,0),canvas:None},s,None)?;
             l.draw(|dc|{
                 let p=Painter{dc:Some(dc),dw,s};
-                surface(&p,&th,m,width,height,radius);
                 p.text("Flick",text_font(),13.,DWRITE_FONT_WEIGHT_SEMI_BOLD,rect(m+20.*s,m+10.*s,210.*s,28.*s),th.signal,crate::gfx::Align::Left);
                 p.glyph(pill::G_CLOSE,13.,rect(m+298.*s,m+7.*s,32.*s,32.*s),th.text);
                 p.draw_layout(&layout,m+20.*s,m+44.*s,th.text);
@@ -1520,7 +1535,18 @@ impl App {
             self.talk();
         }
         self.track();
-        self.refresh();
+        // Words can come faster than the screen shows them. One drawing for each frame is enough.
+        self.stale = true;
+        crate::frames::want(self.host);
+    }
+
+    /// One frame of the screen: whatever moves by hand takes a step, and what has changed is drawn once.
+    fn frame(&mut self) {
+        if std::mem::take(&mut self.stale) { self.refresh(); }
+        if self.dock.is_some() { self.timer(T_DOCK); }
+        if self.turning { self.timer(T_PANEL); }
+        let row = self.step_row();
+        if !self.stale && self.dock.is_none() && !self.turning && !row { crate::frames::rest(); }
     }
 
     fn timer(&mut self, id: usize) {
@@ -1531,6 +1557,7 @@ impl App {
                     let win=if id==T_SETTLE_PREFS {&self.prefs} else {&self.pill};
                     if win.shown && (id!=T_SETTLE_PILL || self.pill_visible) {
                         if let Some(layer)=&win.layer {let _=layer.settle();}
+                        if id==T_SETTLE_PILL {let r=self.pill.rect();self.pill.cut(&[r]);}
                     }
                 }
                 T_PANEL => {
@@ -1540,16 +1567,19 @@ impl App {
                     let w = (500_f32 - 17.5 * 17.5).sqrt();
                     self.st.transition = (1. - (-17.5 * time).exp() *
                         ((w * time).cos() + 17.5 / w * (w * time).sin())).clamp(0., 1.);
-                    if t >= 1. || !self.prefs_shown { let _ = KillTimer(Some(self.host),T_PANEL); self.st.transition=1.; }
+                    if t >= 1. || !self.prefs_shown { self.turning = false; self.st.transition=1.; }
                     self.draw_prefs();
                 }
                 T_CLOCK => self.refresh(),
                 T_LEVEL => {
                     if let Some(v) = &self.voice {
                         let l = v.level();
-                        if (l - self.st.level).abs() > 0.03 {
+                        if (l - self.st.level).abs() > 0.02 {
                             self.st.level = l;
-                            self.refresh();
+                            // The compositor moves the bars. Nothing is drawn again for a voice.
+                            if let Some(layer) = &self.pill.layer {
+                                let _ = layer.level(&self.gfx, self.pill.scale(), Some(l as f32), true);
+                            }
                         }
                     }
                 }
@@ -1596,11 +1626,11 @@ impl App {
                         }
                     }
                     self.dock=None;
-                    let _=KillTimer(Some(self.host),T_DOCK);
+                    // It rests here, so the still window under it is laid out anew around this place.
+                    self.draw_pill();
                     self.dump_hits();
                 }
                 T_DEMO => self.step_demo(),
-                T_ROW => self.step_row(),
                 T_ROW_GONE => {
                     let _ = KillTimer(Some(self.host), T_ROW_GONE);
                     self.hide_gone();
@@ -1618,7 +1648,7 @@ impl App {
                 T_REST => self.rest(),
                 T_SHRINK => {
                     let _ = KillTimer(Some(self.host), T_SHRINK);
-                    self.draw_pill();
+                    if self.pill_visible { let r = self.pill.rect(); self.pill.cut(&[r]); }
                 }
                 _ => {}
             }
@@ -1665,7 +1695,7 @@ impl App {
                 let _ = KillTimer(Some(self.host), T_CLOCK);
             }
             if self.st.call && self.st.listening && self.pill_visible && !self.st.muted && !self.theme.reduced_motion {
-                SetTimer(Some(self.host), T_LEVEL, 70, None);
+                SetTimer(Some(self.host), T_LEVEL, 50, None);
             } else {
                 let _ = KillTimer(Some(self.host), T_LEVEL);
             }
@@ -1695,8 +1725,10 @@ impl App {
             return (x+match self.lean(x,full,wa) {n if n<0=>0,0=>(full-w)/2,_=>full-w},y);
         }
         let key=format!("pill.{},{},{},{}",wa.left,wa.top,wa.right,wa.bottom);
-        let (dx,dy)=self.settings.composer_at.iter().find(|e|e.0==key).map(|e|(e.1,e.2)).unwrap_or_default();
         let m=(16.*self.pill.scale()) as i32;
+        // Until it is moved, it sits above the taskbar that opens it, and answers grow upward from there.
+        let home=if self.settings.pill_top {0} else {wa.bottom-wa.top-h+m-(10.*self.pill.scale()) as i32};
+        let (dx,dy)=self.settings.composer_at.iter().find(|e|e.0==key).map(|e|(e.1,e.2)).unwrap_or((0,home));
         // The waiting ones and the pill stay on the screen together.
         let (before,after)=self.beside();
         let low=wa.left-m+before;
@@ -1724,18 +1756,24 @@ impl App {
         if !self.pill_visible {
             self.pill_visible = true;
             self.draw_pill();
-            if let Some(l) = &self.pill.layer {
-                if !self.pill.shown { let _ = l.hidden_pose(&self.theme, self.pill.scale()); }
-            }
+            let (r, s) = (self.pill.rect(), self.pill.scale());
             let wa = self.work_area();
-            let (w, h) = self.pill.layer.as_ref().map(|l| (l.w, l.h)).unwrap_or((486, 76));
-            let (x,y)=self.pill_origin(w,h,wa);
-            self.pill.place(x,y,w,h,true);
+            let low = (r.top + r.bottom) / 2 > (wa.top + wa.bottom) / 2;
+            let icon = self.rise.take();
+            if let Some(l) = self.pill.layer.as_mut() {
+                // From the taskbar it comes up out of its icon. Otherwise the short lift the Mac has.
+                l.motion = if icon.is_some() && low { crate::gfx::Motion::RISE } else { crate::gfx::Motion::PILL };
+                let across = icon.map_or(0.5, |x| ((x - r.left) as f32 / (r.right - r.left).max(1) as f32).clamp(0.0, 1.0));
+                l.from = (across, if low { 1.0 } else { 0.0 });
+                if !self.pill.shown { let _ = l.hidden_pose(&self.theme, s); }
+            }
+            self.pill.uncut();
+            self.pill.show();
             if let Some(l) = &self.pill.layer {
-                let _ = l.appear(&self.gfx, &self.theme, true, self.pill.scale());
+                let _ = l.appear(&self.gfx, &self.theme, true, s);
             }
             self.pill.shown = true;
-            unsafe { SetTimer(Some(self.host),T_SETTLE_PILL,400,None); }
+            unsafe { SetTimer(Some(self.host),T_SETTLE_PILL,450,None); }
             self.st.unread = false;
             self.remember_pill(true);
             self.draw_row();
@@ -1763,6 +1801,7 @@ impl App {
         }
         self.pill_visible = false;
         self.remember_pill(false);
+        self.pill.uncut();
         if let Some(l) = &self.pill.layer {
             let _ = l.appear(&self.gfx, &self.theme, false, self.pill.scale());
         }
@@ -1846,7 +1885,7 @@ impl App {
         let mut hits = vec![];
         let mut field = Field::default();
         let (drop, glance) = (self.small(), self.glancing());
-        let (sw, sh) = if drop { pill::drop(&measure, &look, 0.0, 0.0, &mut hits, &mut field) } else if glance { pill::glance(&measure, &look, 0.0, 0.0, &mut hits) } else { pill::pill(&measure, &look, 0.0, 0.0, &mut hits, &mut field) };
+        let (sw, sh) = if drop { pill::drop(&measure, &look, 0.0, 0.0, &mut hits, &mut field) } else if glance { pill::glance(&measure, &look, 0.0, 0.0, &mut hits, &mut field) } else { pill::pill(&measure, &look, 0.0, 0.0, &mut hits, &mut field) };
         // Keep the caret in view when there are more lines than fit, before drawing them.
         let caret_top = field.caret.1 - field.y;
         if caret_top + field.line > field.h + 0.5 {
@@ -1859,47 +1898,65 @@ impl App {
         let (scroll, reply_scroll) = (look.scroll, look.reply_scroll);
         let radius = pill::RADIUS * s;
         let margin = (16.0 * s) as i32;
-        let full = (pill::WIDTH * s).ceil() as i32 + margin * 2;
-        let lean = self.lean(self.pill_origin(full, sh as i32, wa).0, full, wa);
+        let (w, h) = (sw.ceil() as i32 + margin * 2, sh.ceil() as i32 + margin * 2);
+        let was = self.pill.rect();
+        let still = (was.right - was.left, was.bottom - was.top) == (w, h);
+        let (x, y) = if self.pill.shown && still && (self.drag.is_some() || self.dock.is_some()) {
+            (was.left, was.top)
+        } else if self.drag.is_some() {
+            ((was.left + was.right - w) / 2, was.top)
+        } else {
+            self.dock = None;
+            self.pill_origin(w, h, wa)
+        };
+        let to = RECT { left: x, top: y, right: x + w, bottom: y + h };
+        // All the room it can need from here, so the window under it can stay still.
+        let roam = if self.drag.is_some() || self.dock.is_some() { to } else {
+            let full = (pill::WIDTH * s).ceil() as i32 + margin * 2;
+            let tall = ((reply_limit + 230.0 * s) as i32 + margin * 2).min(wa.bottom - wa.top);
+            let (fx, fy) = self.pill_origin(full, tall, wa);
+            RECT { left: fx, top: fy, right: fx + full, bottom: fy + tall }
+        };
+        // 0 a drop, 1 an answer, 2 the open pill. Turning into another one crosses over; growing within one doesn't.
+        let form = if drop { 0 } else if glance { 1 } else { 2 };
+        let turned = std::mem::replace(&mut self.form, form) != form;
+        let shown = self.pill.shown;
+        let (at, canvas, moved) = self.pill.sit(to, roam);
+        if moved && shown { log("the pill's canvas moved"); }
+        let dress = (self.theme.dark, self.theme.solid, self.theme.high_contrast, s.to_bits());
         let Some(layer) = self.pill.layer.as_mut() else { return };
-        let old = (layer.w, layer.h);
-        layer.lean = lean;
-        let _ = layer.shape(&self.gfx, &self.theme, sw.ceil() as i32, sh.ceil() as i32, radius, margin, self.pill.shown);
-        let (w, h) = (layer.w, layer.h);
+        if turned && shown { let _ = layer.turn_over(&self.gfx, &self.theme); }
+        let spring = (shown && !moved && (turned || to != was)).then_some(if turned { crate::gfx::FORM } else { crate::gfx::SHAPE });
+        if spring.is_some() || !shown || moved || to != was || turned || self.dressed != dress {
+            self.dressed = dress;
+            let _ = layer.shape(&self.gfx, &self.theme, crate::gfx::Spot { w: w - margin * 2, h: h - margin * 2, radius, margin, at, canvas: Some(canvas) }, s, spring);
+        }
         let mut hits = vec![];
         let mut field = Field::default();
         let r = layer.draw(|dc| {
             let p = Painter { dc: Some(dc), dw: &dw, s };
-            surface(&p, &theme, margin as f32, sw, sh, radius);
-            if drop { pill::drop(&p, &look, margin as f32, margin as f32, &mut hits, &mut field); } else if glance { pill::glance(&p, &look, margin as f32, margin as f32, &mut hits); } else { pill::pill(&p, &look, margin as f32, margin as f32, &mut hits, &mut field); }
+            let m = margin as f32;
+            if drop { pill::drop(&p, &look, m, m, &mut hits, &mut field); } else if glance { pill::glance(&p, &look, m, m, &mut hits, &mut field); } else { pill::pill(&p, &look, m, m, &mut hits, &mut field); }
         });
         if let Err(e) = r {
             log(&format!("draw pill: {e}"));
         }
-        if let Err(e) = layer.beat(&self.gfx, field.dots, s, theme.signal, theme.reduced_motion) {
-            log(&format!("working dots: {e}"));
+        if let Err(e) = layer.live(&self.gfx, field.live, s, &theme, self.st.muted, self.st.level as f32) {
+            log(&format!("moving mark: {e}"));
         }
         self.scroll = scroll;
         self.reply_scroll = reply_scroll;
         self.field = field;
         self.pill.set_hits(hits);
-        if self.pill.shown {
-            let rr = self.pill.rect();
-            if (w, h) != old {
-                // Grow at once; shrink after the clip has animated in.
-                // A change of width happens around the middle, so the window takes its new size at once.
-                let (gw, gh) = if w != old.0 { (w, h) } else { (w, h.max(old.1)) };
-                let cx = (rr.left + rr.right) / 2;
-                let (x, y) = if self.drag.is_some() { (cx - gw / 2, rr.top) } else { self.pill_origin(gw, gh, wa) };
-                self.pill.place(x, y, gw, gh, false);
-                if gw != w || gh != h {
-                    unsafe {
-                        SetTimer(Some(self.host), T_SHRINK, 400, None);
-                    }
-                }
-            } else if (rr.right - rr.left != w || rr.bottom - rr.top != h) && self.drag.is_none() {
-                let (x, y) = self.pill_origin(w, h, wa);
-                self.pill.place(x, y, w, h, false);
+        if shown {
+            if spring.is_some() && !self.theme.reduced_motion {
+                // Room for both shapes and a little more on the way, then only what is there.
+                let more = (10.0 * s) as i32;
+                let wide = |r: RECT| RECT { left: r.left - more, top: r.top - more, right: r.right + more, bottom: r.bottom + more };
+                self.pill.cut(&[wide(was), wide(to)]);
+                unsafe { SetTimer(Some(self.host), T_SHRINK, 520, None); }
+            } else if moved || to != was {
+                self.pill.cut(&[to]);
             }
             self.place_ime();
         }
@@ -1909,7 +1966,8 @@ impl App {
     }
 
     fn place_ime(&self) {
-        let at = POINT { x: self.field.caret.0 as i32, y: self.field.caret.1 as i32 };
+        let (ox, oy) = self.pill.inset();
+        let at = POINT { x: self.field.caret.0 as i32 + ox, y: self.field.caret.1 as i32 + oy };
         unsafe {
             let ime = ImmGetContext(self.pill.hwnd);
             if !ime.is_invalid() {
@@ -1931,7 +1989,15 @@ impl App {
         match ask {
             // The click itself takes the keyboard from the pill, so having had it a moment ago counts as having it.
             Ask::Click if self.pill_visible && !self.prefs_shown && (self.writing() || now() - self.left < 0.6) => self.close(),
-            Ask::Click | Ask::Open => self.open(),
+            Ask::Click | Ask::Open => {
+                let mut p = POINT::default();
+                unsafe { let _ = GetCursorPos(&mut p); }
+                let wa = self.work_area();
+                // The pointer is on the taskbar when that is what was clicked. The keyboard opens it from the middle.
+                self.rise = Some(if p.y >= wa.bottom { p.x } else { (wa.left + wa.right) / 2 }).filter(|_| ask == Ask::Click);
+                self.open();
+                self.rise = None;
+            }
             Ask::Settings => self.show_prefs(),
             Ask::New => {
                 self.open();
@@ -2153,7 +2219,8 @@ impl App {
         }
         let (x,y)=self.pill_origin(w,h,wa);
         if !self.theme.reduced_motion && (x,y)!=(r.left,r.top)
-            && unsafe {SetTimer(Some(self.host),T_DOCK,15,None)}!=0 {
+            {
+            crate::frames::want(self.host);
             self.dock=Some((now(),r,x,y));
         } else {
             self.pill.place(x,y,w,h,false);
@@ -2208,13 +2275,11 @@ impl App {
         let radius = panel::RADIUS * s;
         let Some(layer) = self.prefs.layer.as_mut() else { return };
         let old = (layer.w, layer.h);
-        let _ = layer.shape(&self.gfx, &self.theme, sw.ceil() as i32, sh.ceil() as i32, radius, margin, false);
+        let _ = layer.shape(&self.gfx, &self.theme, crate::gfx::Spot { w: sw.ceil() as i32, h: sh.ceil() as i32, radius, margin, at: (0, 0), canvas: None }, s, None);
         let (w, h) = (layer.w, layer.h);
-        let theme = self.theme;
         let mut hits = vec![];
         let _ = layer.draw(|dc| {
             let p = Painter { dc: Some(dc), dw: &dw, s };
-            surface(&p, &theme, margin as f32, sw, sh, radius);
             paint(&p, margin as f32, margin as f32, &mut hits);
         });
         self.prefs.set_hits(hits);
@@ -2298,15 +2363,17 @@ impl App {
         if !is_prefs && hwnd != self.pill.hwnd {
             return None;
         }
+        // The pill sits on a larger canvas. From here on, points count from the pill's own corner.
+        let lp = if !is_prefs && matches!(msg, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP) {
+            let ((x, y), (ox, oy)) = (xy(lp), self.pill.inset());
+            LPARAM((((y as i32 - oy) as u16 as isize) << 16) | (x as i32 - ox) as u16 as isize)
+        } else { lp };
         match msg {
             // The pill never takes the keyboard by being clicked, only by being typed in.
             WM_MOUSEACTIVATE if !is_prefs => Some(LRESULT(MA_NOACTIVATE as isize)),
             WM_NCHITTEST => {
-                let mut pt = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
-                unsafe {
-                    let _ = ScreenToClient(hwnd, &mut pt);
-                }
                 let win = if is_prefs { &self.prefs } else { &self.pill };
+                let pt = win.from_screen((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32);
                 let inside = win.layer.as_ref().is_some_and(|l| {
                     let m = l.margin;
                     pt.x >= m && pt.y >= m && pt.x < l.w - m && pt.y < l.h - m
@@ -2318,8 +2385,8 @@ impl App {
                 let mut p = POINT::default();
                 unsafe {
                     let _ = GetCursorPos(&mut p);
-                    let _ = ScreenToClient(hwnd, &mut p);
                 }
+                let p = win.from_screen(p.x, p.y);
                 let cursor = match win.at(p.x as f32, p.y as f32).map(|h| h.act) {
                     Some(Act::Field) => IDC_IBEAM,
                     Some(Act::Grip) => IDC_SIZEALL,
@@ -2359,7 +2426,7 @@ impl App {
                     unsafe {
                         let _ = GetCursorPos(&mut p);
                     }
-                    let win = if is_prefs { &self.prefs } else { &self.pill };
+                    let win = if is_prefs { &mut self.prefs } else { &mut self.pill };
                     let r = win.rect();
                     win.place(p.x - ox, p.y - oy, r.right - r.left, r.bottom - r.top, false);
                     if !is_prefs { self.place_row(false); }
@@ -2484,10 +2551,7 @@ impl App {
             }
             WM_MOUSEWHEEL if !is_prefs => {
                 let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f32 / 120.0 * 40.0 * self.pill.scale();
-                let mut p = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
-                unsafe {
-                    let _ = ScreenToClient(hwnd, &mut p);
-                }
+                let p = self.pill.from_screen((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32);
                 // Drawing keeps both within what there is to show.
                 match self.pill.at(p.x as f32, p.y as f32).map(|h| h.act) {
                     Some(Act::Body) => self.reply_scroll -= delta,
@@ -2554,6 +2618,8 @@ impl App {
                     VK_ESCAPE => self.hide_prefs(),
                     _ if vk.0 as u8 == b'W' && key_down(VK_CONTROL) => self.hide_prefs(),
                     VK_TAB => self.prefs.tab(key_down(VK_SHIFT)),
+                    VK_UP | VK_LEFT => self.prefs.tab(true),
+                    VK_DOWN | VK_RIGHT => self.prefs.tab(false),
                     VK_RETURN | VK_SPACE => if let Some(a)=self.prefs.focused(){self.act(a)} else if self.st.setup && vk==VK_RETURN {self.act(if self.st.ready {Act::SetupDone} else {Act::SetupAgent})},
                     _ => return None,
                 }
@@ -3182,16 +3248,6 @@ impl App {
 }
 
 /// The glass surface: the Mac's tint over the blur and a hairline edge.
-fn surface(p: &Painter, th: &Theme, m: f32, w: f32, h: f32, radius: f32) {
-    let r = crate::gfx::rect(m, m, w, h);
-    if !th.solid {
-        p.fill_round(r, radius, th.tint);
-    }
-    let edge = if th.high_contrast { 1.4 } else { 0.65 } * p.s;
-    let inset = crate::gfx::rect(m + edge / 2.0, m + edge / 2.0, w - edge, h - edge);
-    p.stroke_round(inset, radius - edge / 2.0, th.stroke, edge);
-}
-
 /// Text in the encodings Windows apps save, or None for anything else.
 fn decode(b: &[u8]) -> Option<String> {
     if let Some(rest) = b.strip_prefix(&[0xFF, 0xFE]) {

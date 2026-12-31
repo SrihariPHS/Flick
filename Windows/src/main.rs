@@ -26,6 +26,10 @@ mod snap;
 mod speaker;
 mod swap;
 #[cfg(windows)]
+mod boxed;
+#[cfg(windows)]
+mod frames;
+#[cfg(windows)]
 mod taskbar;
 mod text;
 mod providers;

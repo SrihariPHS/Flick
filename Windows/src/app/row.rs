@@ -440,7 +440,8 @@ impl App {
         if (x, y) == (r.left, r.top) {
             return;
         }
-        if !self.theme.reduced_motion && unsafe { SetTimer(Some(self.host), T_DOCK, 15, None) } != 0 {
+        if !self.theme.reduced_motion {
+            crate::frames::want(self.host);
             self.dock = Some((now(), r, x, y));
         } else {
             self.pill.place(x, y, r.right - r.left, r.bottom - r.top, false);
@@ -514,14 +515,15 @@ impl App {
             if on && offered { moving |= plus.put(gfx, &theme, (x - m, y), from * 10.0 * s, glide); } else { leaving |= plus.leave(gfx, &theme, s); }
         }
         unsafe {
-            if moving { SetTimer(Some(host), T_ROW, 15, None); }
+            if moving { crate::frames::want(host); }
             if leaving { SetTimer(Some(host), T_ROW_GONE, if theme.reduced_motion { 1 } else { 120 }, None); }
         }
     }
 
     /// One frame of the row moving over: a soft spring, a little past its place and back.
-    pub(super) fn step_row(&mut self) {
+    pub(super) fn step_row(&mut self) -> bool {
         let mut moving = false;
+        if !self.kin.iter().map(|n| &n.side).chain(self.plus.as_ref()).any(|s| s.glide.is_some()) { return false; }
         for side in self.kin.iter_mut().map(|n| &mut n.side).chain(self.plus.as_mut()) {
             let Some((start, a, b)) = side.glide else { continue };
             let t = (now() - start).max(0.0);
@@ -531,10 +533,8 @@ impl App {
             if t > 0.42 { side.glide = None } else { moving = true }
             side.show();
         }
-        if !moving {
-            unsafe { let _ = KillTimer(Some(self.host), T_ROW); }
-            self.dump_hits();
-        }
+        if !moving { self.dump_hits(); }
+        moving
     }
 
     pub(super) fn hide_gone(&mut self) {
@@ -625,25 +625,24 @@ impl Kin {
 
 impl Side {
     #[allow(clippy::too_many_arguments)]
-    fn paint(&mut self, gfx: &Gfx, th: &Theme, w: f32, h: f32, s: f32, margin: i32, f: impl FnOnce(&Painter, f32, f32, &mut Vec<ui::Hit>) -> Option<(f32, f32)>) {
+    fn paint(&mut self, gfx: &Gfx, th: &Theme, w: f32, h: f32, s: f32, margin: i32, f: impl FnOnce(&Painter, f32, f32, &mut Vec<ui::Hit>) -> Option<pill::Live>) {
         let Some(layer) = self.win.layer.as_mut() else { return };
         let (w, h) = ((w * s).ceil(), (h * s).ceil());
-        let _ = layer.shape(gfx, th, w as i32, h as i32, h / 2.0, margin, false);
+        let _ = layer.shape(gfx, th, crate::gfx::Spot { w: w as i32, h: h as i32, radius: h / 2.0, margin, at: (0, 0), canvas: None }, s, None);
         let dw = gfx.dwrite.clone();
-        let (mut hits, mut dots) = (vec![], None);
+        let (mut hits, mut live) = (vec![], None);
         let r = layer.draw(|dc| {
             let p = Painter { dc: Some(dc), dw: &dw, s };
-            surface(&p, th, margin as f32, w, h, h / 2.0);
-            dots = f(&p, margin as f32, margin as f32, &mut hits);
+            live = f(&p, margin as f32, margin as f32, &mut hits);
         });
         if let Err(e) = r {
             log(&format!("draw row: {e}"));
         }
-        let _ = layer.beat(gfx, dots, s, th.signal, th.reduced_motion);
+        let _ = layer.live(gfx, live, s, th, true, 0.0);
         self.win.set_hits(hits);
     }
 
-    fn show(&self) {
+    fn show(&mut self) {
         let (w, h) = self.win.layer.as_ref().map_or((0, 0), |l| (l.w, l.h));
         self.win.place(self.at.0, self.at.1, w, h, true);
     }
