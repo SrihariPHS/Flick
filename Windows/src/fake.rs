@@ -11,6 +11,7 @@
 //! * "drawing fixture": draws in ci/canvas.ps1, then drags with its pen put away.
 //! * "yeah ben": treats the words as meant for someone else.
 //! * "takeover fixture": works through ci/controls.ps1 for some seconds while a person uses another app.
+//! * "borrowing fixture": takes the front for a moment again and again while a person writes in another app.
 //! * "handed fixture": says back what was handed over with the request, and how large each picture is.
 //! * "planning fixture": plans a reminder and a job for the next minute, then reads the list.
 //! * "pages fixture": replaces what Notepad holds with a list, then writes on a new page.
@@ -366,6 +367,16 @@ impl<W: Write> Fake<W> {
             // This one can only be done in front.
             let Some((ok, said)) = self.tool(thread, turn, "act", json!({"app": "Flick Controls", "steps": [{"double_click": "beta.txt"}]})) else { return interrupted(self) };
             return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": if ok { "Used the controls.".into() } else { said }, "quote": "", "goal": "use the controls"}));
+        }
+        if request.contains("borrowing fixture") {
+            // Everything that needs the front for a moment, one after the other, while a person writes in another app.
+            let app = "Flick Controls";
+            for (name, args) in [("act", json!({"app": app, "steps": [{"set": "Volume", "value": 10}]})), ("screenshot", json!({"app": app})),
+                ("act", json!({"app": app, "steps": [{"double_click": "beta.txt"}]})), ("open", json!({"app": "Calculator"})), ("screenshot", json!({"app": app})),
+                ("act", json!({"app": app, "steps": [{"set": "Volume", "value": 40}]}))] {
+                if self.tool(thread, turn, name, args).is_none() || self.pause(700, turn) { return interrupted(self) }
+            }
+            return self.say(thread, turn, json!({"result": "done", "reply": "Used them all.", "quote": "", "goal": "use the controls"}));
         }
         if request.contains("quick fixture") {
             // It would go on talking, but the step itself has shown that the request is complete.

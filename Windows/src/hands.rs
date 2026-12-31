@@ -136,6 +136,13 @@ pub fn keep() -> Keep {
     Keep(ready.recv().unwrap_or(0))
 }
 
+impl Keep {
+    /// They have typed since.
+    pub fn any(&self) -> bool {
+        KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|k| !k.1.is_empty())
+    }
+}
+
 impl Drop for Keep {
     fn drop(&mut self) {
         let mut passed = 0;
