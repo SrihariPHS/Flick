@@ -329,8 +329,7 @@ impl<W: Write> Session<W> {
             return;
         }
         (self.emit)(if spent(error) {
-            let switch = if self.adapted() { "" } else { ", or choose another provider in Settings and resume now" };
-            Event::Spent(format!("{}. I saved this request, so press Play or say “resume” to carry on when there is more{switch}.", reason.trim().trim_end_matches('.')))
+            Event::Spent(format!("{}. I saved this request. Press Play or say “resume” when there is more, or carry on with another AI now.", reason.trim().trim_end_matches('.')))
         } else {
             Event::Failed(format!("{otherwise}{reason}"))
         });

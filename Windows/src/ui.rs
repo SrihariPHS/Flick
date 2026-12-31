@@ -15,6 +15,8 @@ pub enum Act {
     Allow, Deny,
     Talk, Mute, EndCall,
     Pause, Resume, Discard, Stop,
+    /// Goes on with another AI once the allowance of this one ran out.
+    CarryOn,
     /// The words beside the mark: a click types, a drag moves the pill.
     Composer,
     Field, Send, Add, Detach, Background, MoveBehind, TypeMessage, Next, ClearHint, Setup,

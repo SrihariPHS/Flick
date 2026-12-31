@@ -53,12 +53,15 @@ pub struct Found {
     pub state: State,
     /// A human-readable explanation for Missing, SignedOut or Offline.
     pub detail: String,
+    /// The one to start with comes first.
     pub models: Vec<Model>,
+    #[serde(default)]
+    pub server_url: String,
 }
 
 impl Found {
     pub fn new(id: impl Into<String>, name: impl Into<String>, state: State) -> Self {
-        Self { id: id.into(), name: name.into(), state, detail: String::new(), models: vec![] }
+        Self { id: id.into(), name: name.into(), state, detail: String::new(), models: vec![], server_url: String::new() }
     }
 
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
@@ -91,6 +94,31 @@ pub fn adapter(provider: &str) -> Result<Vec<String>, String> {
     }
 }
 
+/// Looks for every AI this PC can use. It can take seconds, so never on the UI thread.
+#[cfg(windows)]
+pub fn discover(_server_url: &str) -> Vec<Found> {
+    let there = |id: &str, name: &str, yes: bool| Found::new(id, name, if yes { State::Ready } else { State::Missing });
+    vec![
+        there("codex", "Codex", crate::codex::find().is_some()),
+        claude(),
+    ]
+}
+
+/// Quick enough to know from the start.
+#[cfg(windows)]
+pub fn claude() -> Found {
+    Found::new("claude", "Claude", if crate::claude::find().is_some() { State::Ready } else { State::Missing }).models([Model::new("claude-sonnet", "Sonnet"), Model::new("claude-opus", "Opus")])
+}
+
+/// The AIs that could take over from the one in use, each with the model to start with.
+pub fn others<'a>(all: &'a [Found], provider: &str, server_url: &str) -> Vec<(&'a Found, String)> {
+    all.iter()
+        .filter(|f| f.state == State::Ready && (f.id != provider || f.server_url != server_url))
+        // Codex picks for itself. Any other needs a model that can use Flick's tools.
+        .filter_map(|f| if f.id == "codex" { Some((f, String::new())) } else { f.models.iter().find(|m| m.tools).map(|m| (f, m.id.clone())) })
+        .collect()
+}
+
 /// The saved key for a server, read at the moment it is needed.
 #[cfg(windows)]
 pub fn server_key(_url: &str) -> Option<String> {
@@ -109,6 +137,22 @@ mod tests {
         assert!(json.contains("qwen3:8b"));
         assert!(!json.to_lowercase().contains("key"));
         assert_eq!(serde_json::from_str::<Found>(&json).unwrap(), found);
+    }
+
+    #[test]
+    fn only_what_can_do_the_work_takes_over() {
+        let mut server = Found::new("server", "Ollama", State::Ready).models([Model::new("tiny", "Tiny").tools(false), Model::new("qwen3:8b", "Qwen 3")]);
+        server.server_url = "http://127.0.0.1:11434/v1".into();
+        let all = [
+            Found::new("codex", "Codex", State::Ready),
+            Found::new("claude", "Claude", State::SignedOut).models([Model::new("claude-sonnet", "Sonnet")]),
+            Found::new("opencode", "OpenCode", State::Ready).models([Model::new("small", "Small").tools(false)]),
+            server,
+        ];
+        let names = |who: &str, url: &str| others(&all, who, url).into_iter().map(|(f, m)| format!("{} {m}", f.name)).collect::<Vec<_>>();
+        assert_eq!(names("codex", ""), ["Ollama qwen3:8b"]);
+        assert_eq!(names("server", "http://127.0.0.1:11434/v1"), ["Codex "]);
+        assert_eq!(names("server", "http://127.0.0.1:1234/v1"), ["Codex ", "Ollama qwen3:8b"]);
     }
 
     #[test]

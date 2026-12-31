@@ -303,6 +303,25 @@ Check ($null -ne (Hit 'pill' 'Resume' 5)) 'the kept request can be resumed'
 Mark
 Check (Press 'pill' 'Resume') 'Resume can be pressed'
 Check (LogHas 'allowance spent; request kept' 20) 'resuming tries the kept request again'
+# With no other AI on the PC the button leads to where one is chosen.
+Check ($null -ne (Hit 'pill' 'CarryOn' 5)) 'there is a way to go on with another AI'
+foreach ($n in 1, 2) {
+    $ais = @(@{ id = 'opencode'; name = 'OpenCode'; state = 'Ready'; detail = ''; models = @(@{ id = 'tiny'; name = 'Tiny'; efforts = @(); tools = $false }, @{ id = 'other/model'; name = 'Other'; efforts = @(); tools = $true }) },
+             @{ id = 'server'; name = 'LM Studio'; state = 'Ready'; detail = ''; server_url = 'http://127.0.0.1:1234/v1'; models = @(@{ id = 'other/model'; name = 'Local'; efforts = @(); tools = $true }) })[0..($n - 1)]
+    Set-Setting 'provider' ''; Set-Setting 'model' ''; Set-Setting 'server_url' ''
+    $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark'; FLICK_FAKE_AIS = (ConvertTo-Json -InputObject @($ais) -Depth 6 -Compress) })
+    Composer; [In]::Type('use up the allowance'); Mark; [In]::Chord([uint16[]]@(0x0D))
+    Check (LogHas 'AIs here: opencode Ready' 20) "$n other: what else is on the PC is looked for as soon as it is needed"
+    Start-Sleep -Milliseconds 600; Shot "07e-carry-on-$n"
+    Mark; Check (Press 'pill' 'CarryOn') "$n other: the button can be pressed"
+    if ($n -eq 2) { Start-Sleep -Milliseconds 400; Shot '07f-carry-on-menu'; [In]::Chord([uint16[]]@(0x28)); [In]::Chord([uint16[]]@(0x28)); [In]::Chord([uint16[]]@(0x0D)) }
+    Check (LogHas "carrying on with $(if ($n -eq 1) { 'opencode' } else { 'server' })" 10) "$n other: the one chosen takes over"
+    Check (LogHas 'task finished: answer' 20) "$n other: and finishes the same request by itself"
+    Start-Sleep -Milliseconds 600; Shot "07g-carried-on-$n"
+}
+Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 500
+Set-Setting 'provider' ''; Set-Setting 'model' ''; Set-Setting 'server_url' ''
+$flick = Start-Flick ($base + @{ FLICK_THEME = 'dark' })
 
 # ------------------------------------------------------------------ Stop and pause
 Composer

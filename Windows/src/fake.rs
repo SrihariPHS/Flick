@@ -7,7 +7,7 @@
 //! * "look up": runs a web search and answers from it.
 //! * "files fixture": opens a folder, renames in it, opens a file in the app named, and tries to open a program.
 //! * "saving fixture": saves through a real Save dialog in one go, then over the same file, which Flick must hold.
-//! * "allowance": fails the way a spent allowance does.
+//! * "allowance": fails the way a spent allowance does, except with the model "other/model".
 //! * "drawing fixture": draws in ci/canvas.ps1, then drags with its pen put away.
 //! * "yeah ben": treats the words as meant for someone else.
 //! * "takeover fixture": works through ci/controls.ps1 for some seconds while a person uses another app.
@@ -53,6 +53,7 @@ struct Fake<W: Write> {
     signed_out: bool,
     /// The width and height of each picture that came with the request.
     pictures: Vec<String>,
+    model: String,
 }
 
 enum Wait {
@@ -76,7 +77,7 @@ pub fn serve<R: BufRead + Send + 'static, W: Write>(input: R, out: W, signed_out
         }
         let _ = tx.send(None);
     });
-    let mut f = Fake { out, lines: rx, next: 1000, threads: 0, judges: vec![], forgotten: 0, signed_out, pictures: vec![] };
+    let mut f = Fake { out, lines: rx, next: 1000, threads: 0, judges: vec![], forgotten: 0, signed_out, pictures: vec![], model: String::new() };
     f.run();
 }
 
@@ -110,6 +111,7 @@ impl<W: Write> Fake<W> {
             "initialize" => self.send(json!({"id": id, "result": {"userAgent": "flick-fake/1"}})),
             "thread/start" => {
                 self.threads += 1;
+                self.model = v["params"]["model"].as_str().unwrap_or("").into();
                 let tid = format!("thread-{}", self.threads);
                 if v["params"]["baseInstructions"].as_str().unwrap_or("").contains("independent evaluator") {
                     self.judges.push(tid.clone());
@@ -421,6 +423,7 @@ impl<W: Write> Fake<W> {
             return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": if ok { "Saved over it." } else { "I left the file as it was." }, "quote": "", "goal": "save over a file"}));
         }
         if request.contains("allowance") {
+            if self.model == "other/model" { return self.say(thread, turn, json!({"result": "answer", "reply": "The other AI finished it.", "quote": "", "goal": "finish it"})); }
             return self.notify("turn/completed", json!({"threadId": thread, "turn": {"id": turn, "status": "failed", "error": {"message": "Your workspace is out of credits."}}}));
         }
         if request.contains("yeah ben") {

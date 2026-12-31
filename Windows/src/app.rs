@@ -85,7 +85,12 @@ pub enum AppEvent {
     Marks(u64, Vec<(u32, Option<crate::notes::Spot>)>),
     /// A Flick was asked to have another one do something alongside.
     Another(String),
+    /// The AIs this PC has.
+    Found(Vec<crate::providers::Found>),
 }
+
+/// Where the menu's numbers for the models of other AIs begin.
+const AI: u32 = 2000;
 
 static OUTBOX: OnceLock<Mutex<Option<Sender<AppEvent>>>> = OnceLock::new();
 static HOST: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
@@ -161,6 +166,9 @@ pub struct App {
     given: Vec<Given>,
     /// What went with the last one, for a question that follows it.
     lately: Option<(Vec<Given>, Instant)>,
+    /// The AIs this PC has, and when they were last looked for.
+    ais: Vec<crate::providers::Found>,
+    looked: Option<Instant>,
     /// The whole of the running request, kept so a pause can carry on with it.
     sent: String,
     /// An addition the task hasn't confirmed yet.
@@ -306,6 +314,8 @@ pub fn run(startup: bool, ask: Ask) -> i32 {
             back: HWND::default(),
             given: vec![],
             lately: None,
+            ais: vec![crate::providers::claude()],
+            looked: None,
             sent: String::new(),
             steering: None,
             drag: None,
@@ -609,6 +619,7 @@ impl App {
         match e {
             Event::NeedsLogin => {
                 st.ready = false;
+                st.carrying = false;
                 return self.signed_out();
             }
             Event::SignIn(url) => return self.sign_in_page(url),
@@ -623,7 +634,11 @@ impl App {
                     st.setup = false;
                 }
                 st.hint.clear();
-                return self.signed_in();
+                let carry = std::mem::take(&mut st.carrying);
+                self.look_for_ais(20);
+                self.signed_in();
+                if carry { self.resume_work(); }
+                return;
             }
             // A new sign-in has no saved list of models yet, so only now is it known that the fast one is there.
             Event::Usual(id) => {
@@ -742,6 +757,8 @@ impl App {
                     st.reply = m;
                 }
                 self.pausing = false;
+                self.st.carry = self.carry_words();
+                self.look_for_ais(0);
             }
             Event::Failed(m) => {
                 log("task failed");
@@ -1704,6 +1721,7 @@ impl App {
                     else if let Some(k)=self.kin.iter().position(|k|k.generation==id) {self.visit(k,|a|a.agent_event(e))}
                 }
                 AppEvent::Another(task) => self.start_flick(task),
+                AppEvent::Found(list) => self.found(list),
                 AppEvent::Marks(serial,spots) => if self.marks.moved(serial,spots) {self.show_marks()},
                 AppEvent::Snap(id) => { if id == self.voice_session && self.st.call && !self.st.muted { crate::extras::highlight(); } }
                 AppEvent::Enrolled(ok) => { self.training = false; self.st.hint = if ok { "Voice filter enabled." } else { "Could not learn your voice. Check the voice pack and microphone, then try again." }.into(); self.refresh(); }
@@ -3029,6 +3047,7 @@ impl App {
             Act::EndCall => self.end_call(),
             Act::Pause => self.pause_work(),
             Act::Resume => self.resume_work(),
+            Act::CarryOn => self.carry_on(),
             Act::Discard => {
                 self.st.paused = false;
                 self.st.shelf.clear();
@@ -3150,23 +3169,24 @@ impl App {
                     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
                     continue;
                 }
-                // "Group/Item" puts the item in a submenu.
-                let (target, text) = match label.split_once('/') {
-                    Some((group, item)) => {
-                        let sub = match subs.iter().find(|(g, _)| g == group) {
-                            Some((_, h)) => *h,
-                            None => {
-                                let h = CreatePopupMenu().unwrap_or_default();
-                                let g = wide(group);
-                                let _ = AppendMenuW(menu, MF_POPUP, h.0 as usize, pcw(&g));
-                                subs.push((group.to_string(), h));
-                                h
-                            }
-                        };
-                        (sub, item.to_string())
-                    }
-                    None => (menu, label.clone()),
-                };
+                // "Group/Item" puts the item in a submenu, and "Group/Part/Item" in one inside it.
+                let (mut target, mut path) = (menu, String::new());
+                let mut parts = label.split('/').peekable();
+                let mut text = String::new();
+                while let Some(part) = parts.next() {
+                    if parts.peek().is_none() { text = part.into(); break; }
+                    path = format!("{path}/{part}");
+                    target = match subs.iter().find(|(g, _)| *g == path) {
+                        Some((_, h)) => *h,
+                        None => {
+                            let h = CreatePopupMenu().unwrap_or_default();
+                            let g = wide(part);
+                            let _ = AppendMenuW(target, MF_POPUP, h.0 as usize, pcw(&g));
+                            subs.push((path.clone(), h));
+                            h
+                        }
+                    };
+                }
                 let t = wide(&text);
                 let mut flags = MF_STRING;
                 if *checked {
@@ -3193,6 +3213,66 @@ impl App {
         }
     }
 
+    /// Every model of the other AIs, in the order the menu shows them.
+    fn ai_models(&self) -> impl Iterator<Item = (&crate::providers::Found, &crate::providers::Model)> {
+        self.ais.iter().filter(|f| f.id != "codex" && f.state != crate::providers::State::Missing).flat_map(|f| f.models.iter().take(400).map(move |m| (f, m)))
+    }
+
+    /// Starting some of them is the only way to know what they offer, so this happens away from everything else.
+    fn look_for_ais(&mut self, wait: u64) {
+        if self.looked.is_some_and(|at| wait > 0 || at.elapsed().as_secs() < 60) { return; }
+        self.looked = Some(Instant::now());
+        let url = self.settings.server_url.clone();
+        util::spawn("ais", move || {
+            std::thread::sleep(std::time::Duration::from_secs(wait));
+            let list = match std::env::var("FLICK_FAKE_AIS") {
+                Ok(list) if std::env::var_os("FLICK_FAKE_AGENT").is_some() => serde_json::from_str(&list).unwrap_or_default(),
+                _ => crate::providers::discover(&url),
+            };
+            post(AppEvent::Found(list));
+        });
+    }
+
+    fn found(&mut self, list: Vec<crate::providers::Found>) {
+        log(&format!("AIs here: {}", list.iter().map(|f| format!("{} {:?}", f.id, f.state)).collect::<Vec<_>>().join(", ")));
+        self.ais = list;
+        self.st.carry = self.carry_words();
+        for k in 0..self.kin.len() { self.visit(k, |a| a.st.carry = a.carry_words()); }
+        self.refresh();
+        self.draw_prefs();
+    }
+
+    fn carry_words(&self) -> String {
+        match &crate::providers::others(&self.ais, &self.st.who(), &self.st.server_url)[..] {
+            [] => "Choose another AI".into(),
+            [(one, _)] => format!("Carry on with {}", one.name),
+            _ => "Carry on with…".into(),
+        }
+    }
+
+    /// The request the allowance stopped goes on with another AI, which stays the one in use.
+    fn carry_on(&mut self) {
+        let list: Vec<_> = crate::providers::others(&self.ais, &self.st.who(), &self.st.server_url).into_iter().map(|(f, model)| (f.name.clone(), f.id.clone(), f.server_url.clone(), model)).collect();
+        let pick = match list.len() {
+            0 => { self.st.panel = 1; return self.show_prefs(); }
+            1 => 0,
+            _ => {
+                let items: Vec<_> = list.iter().enumerate().map(|(i, f)| (i as u32 + 1, f.0.replace('/', "∕"), false, true)).collect();
+                self.popup(self.pill.hwnd, &items).wrapping_sub(1) as usize
+            }
+        };
+        let Some((name, provider, url, model)) = list.into_iter().nth(pick) else { return };
+        log(&format!("carrying on with {provider}"));
+        (self.st.provider, self.st.server_url, self.st.model) = (provider, url, model);
+        // Changing who answers begins a new chat. What was asked and handed over goes along.
+        let (question, given) = (self.st.question.clone(), self.lately.take());
+        self.save_engine();
+        self.st.question = question;
+        self.st.answer = format!("Starting {name}…");
+        self.lately = given.map(|(given, _)| (given, Instant::now()));
+        self.st.carrying = self.agent.is_some();
+    }
+
     fn engine_items(&self) -> Vec<(u32, String, bool, bool)> {
         let st = &self.st;
         let free = !st.busy && !st.call;
@@ -3200,11 +3280,12 @@ impl App {
         for (i, m) in st.offered.iter().take(96).enumerate() {
             items.push((101 + i as u32, format!("Model/{}", m.name), st.model == m.id, free));
         }
-        if crate::claude::find().is_some() {
-            items.push((197,"Model/Claude Sonnet".into(),st.model=="claude-sonnet",free));
-            items.push((198,"Model/Claude Opus".into(),st.model=="claude-opus",free));
+        for (i, (f, m)) in self.ai_models().enumerate() {
+            let on = st.who() == f.id && st.server_url == f.server_url && st.model == m.id;
+            let name = |t: &str| t.replace('/', "∕");
+            items.push((AI + i as u32, format!("Model/{}/{}", name(&f.name), name(&m.name)), on, free && f.state == crate::providers::State::Ready && m.tools));
         }
-        if st.who() != "claude" && !st.model.is_empty() && !st.offered.iter().any(|m| m.id == st.model) {
+        if !st.model.is_empty() && !st.offered.iter().any(|m| m.id == st.model) && !self.ai_models().any(|(_, m)| m.id == st.model) {
             items.push((199, format!("Model/{}", settings::short_name(&st.model)), true, free));
         }
         items.push((200, "Speed/Normal".into(), !st.fast, free));
@@ -3218,9 +3299,11 @@ impl App {
     fn engine_choice(&mut self, id: u32) {
         match id {
             100 => { self.st.provider.clear(); self.st.model.clear(); }
-            197 | 198 => {
-                self.st.provider = "claude".into();
-                self.st.model = if id == 197 { "claude-sonnet" } else { "claude-opus" }.into();
+            AI.. => {
+                let Some((provider, url, model)) = self.ai_models().nth((id - AI) as usize).map(|(f, m)| (f.id.clone(), f.server_url.clone(), m.id.clone())) else { return };
+                self.st.provider = provider;
+                self.st.server_url = url;
+                self.st.model = model;
             }
             101..=196 => {
                 if let Some(m) = self.st.offered.get((id - 101) as usize) {
@@ -3308,7 +3391,7 @@ impl App {
             903 => unsafe { PostQuitMessage(0) },
             _ => return,
         }
-        if (100..=304).contains(&id) {
+        if (100..=304).contains(&id) || id >= AI {
             self.save_engine();
         }
         self.refresh();

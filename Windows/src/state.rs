@@ -71,6 +71,9 @@ pub struct State {
 
     pub access: Option<Access>,
     pub checkpoint: String,
+    /// What the button says that goes on with another AI, and whether it goes on by itself once that one is ready.
+    pub carry: String,
+    pub carrying: bool,
     /// Work a spent allowance stopped. It outlives the attempts that fail after it.
     pub shelf: String,
     pub operation_count: u32,
