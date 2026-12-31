@@ -3,9 +3,7 @@ package local.srihari.flick.phone
 sealed interface Step {
     data class Open(val name: String) : Step
     data class Tap(val label: String) : Step
-    data class TapId(val key: String) : Step
     data class Type(val value: String) : Step
-    data class TypeAt(val key: String, val value: String) : Step
     data class Scroll(val down: Boolean) : Step
     data object Back : Step
     data object Read : Step
@@ -30,6 +28,7 @@ object Commands {
             val next = if (remaining.startsWith("type ", true)) null else split.find(remaining)
             val part = remaining.take(next?.range?.first ?: remaining.length).trim()
             val step = when (part.lowercase().trimEnd('.', '?')) {
+                "go back", "back" -> Step.Back
                 "read screen", "read the screen", "what do you see" -> Step.Read
                 "scroll down", "scroll up" -> Step.Scroll(part.contains("down", true))
                 else -> {
@@ -88,7 +87,7 @@ object ActionPolicy {
     fun consequence(label: String) = consequence.containsMatchIn(normalized(label))
 
     fun needsApproval(step: Step, target: Target): Boolean {
-        if (step !is Step.Tap && step !is Step.TapId) return false
+        if (step !is Step.Tap) return false
         return target.labels.none { it.any(Char::isLetterOrDigit) } ||
             target.labels.any { consequence(it) || ambiguous.matches(normalized(it)) } ||
             consequence(target.id.substringAfterLast('/'))
@@ -105,13 +104,9 @@ object ActionPolicy {
         when (step) {
             is Step.Tap -> target.clickable && (target.labels.any { it.equals(step.label, true) } ||
                 (target.labels.isEmpty() && step.label.equals("unnamed button", true)))
-            is Step.TapId -> target.key() == step.key && target.clickable
             is Step.Type -> target.focusedEmpty
-            is Step.TypeAt -> target.key() == step.key && target.focusedEmpty
             is Step.Scroll -> if (step.down) target.forward else target.backward
             else -> false
         }
     }
-
-    private fun Target.key() = "t${path.hashCode().toUInt().toString(36)}"
 }

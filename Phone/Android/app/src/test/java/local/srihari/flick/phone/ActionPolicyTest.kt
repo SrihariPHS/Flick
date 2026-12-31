@@ -54,7 +54,7 @@ class ActionPolicyTest {
         val send = button("Send")
         assertFalse(ActionPolicy.needsApproval(Step.Tap("Battery"), ordinary))
         assertTrue(ActionPolicy.needsApproval(Step.Tap("Send"), send))
-        assertFalse(ActionPolicy.needsApproval(Step.TypeAt("t0", "hello"), ordinary))
+        assertFalse(ActionPolicy.needsApproval(Step.Type("hello"), ordinary))
         assertTrue(ActionPolicy.needsApproval(Step.Tap("unnamed button"), ordinary.copy(labels = emptyList())))
     }
 

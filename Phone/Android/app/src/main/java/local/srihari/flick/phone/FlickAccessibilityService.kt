@@ -118,7 +118,7 @@ class FlickAccessibilityService : AccessibilityService() {
                 val rect = Rect().also { node.getBoundsInScreen(it) }
                 val actions = node.actionList.map { it.id }
                 val target = Target(path, node.viewIdResourceName.orEmpty(), rect.toShortString(), names.distinct(),
-                    node.isClickable && !node.isEditable && Node.ACTION_CLICK in actions,
+                    node.isClickable && Node.ACTION_CLICK in actions,
                     node.isEditable && node.isFocused && (text.isEmpty() || node.isShowingHintText) && Node.ACTION_SET_TEXT in actions,
                     Node.ACTION_SCROLL_FORWARD in actions, Node.ACTION_SCROLL_BACKWARD in actions,
                     if (node.isCheckable) node.isChecked else null, node.isSelected)
@@ -133,14 +133,15 @@ class FlickAccessibilityService : AccessibilityService() {
 
     fun act(live: Live, target: Target, step: Step): Boolean {
         val node = live.nodes[target] ?: return false
-        if (!node.isVisibleToUser || !node.isEnabled || node.isPassword) return false
+        if (!node.refresh() || !node.isVisibleToUser || !node.isEnabled ||
+            ScreenSanitizer.password(node.isPassword, node.inputType) ||
+            (Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive) ||
+            node.windowId != live.screen.window || foreground() != live.screen.packageId) return false
+        if (step is Step.Type && (!node.isFocused || !node.isEditable ||
+                (!node.isShowingHintText && !node.text.isNullOrEmpty()))) return false
         return when (step) {
             is Step.Tap -> node.performAction(Node.ACTION_CLICK)
-            is Step.TapId -> node.performAction(Node.ACTION_CLICK)
             is Step.Type -> node.performAction(Node.ACTION_SET_TEXT, Bundle().apply {
-                putCharSequence(Node.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, step.value)
-            })
-            is Step.TypeAt -> node.performAction(Node.ACTION_SET_TEXT, Bundle().apply {
                 putCharSequence(Node.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, step.value)
             })
             is Step.Scroll -> node.performAction(if (step.down) Node.ACTION_SCROLL_FORWARD else Node.ACTION_SCROLL_BACKWARD)

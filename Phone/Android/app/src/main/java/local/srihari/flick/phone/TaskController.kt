@@ -44,131 +44,183 @@ class TaskController(private val service: FlickAccessibilityService) {
 
     private suspend fun execute(run: Long, words: String): String {
         show("Working…")
+        val apps = service.launchers()
         val direct = Commands.parse(words)
-        if (direct != null) return executeDirect(run, words, direct)
+        val opening = direct?.firstOrNull() as? Step.Open
+        if (direct != null && (opening == null || apps.any { it.title.equals(opening.name, true) })) {
+            return executeDirect(run, direct)
+        }
         val store = ProviderConfigStore(service)
         val config = store.load()
         if (config.kind == ProviderKind.LOCAL) {
-            throw Blocked("Choose a model server in Settings, or use a short command such as “open Clock”.")
+            throw Blocked("Try “Open Settings then tap Battery” or choose a model in Settings.")
         }
-        return executeModel(run, words, config, store.key(config))
+        val key = withContext(Dispatchers.IO) { store.key(config) }
+        return executeModel(run, words, config, key)
     }
 
-    private suspend fun executeDirect(run: Long, words: String, steps: List<Step>): String {
+    private suspend fun open(name: String): Launch {
+        val app = service.launchers().singleOrNull { it.title.equals(name, true) }
+            ?: throw Blocked("No unique app with that name.")
+        show("Opening ${app.title}…")
+        pinned = null
+        currentCoroutineContext().ensureActive()
+        service.startActivity(app.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        awaitScreen { service.foreground()?.takeIf { it == app.packageId } }
+            ?: throw Blocked("Couldn’t confirm the app opened.")
+        pinned = app.packageId
+        return app
+    }
+
+    private suspend fun read(pkg: String): Screen = awaitScreen {
+        service.inspect(pkg)?.screen?.takeIf { it.labels.isNotEmpty() || it.targets.isNotEmpty() }
+    } ?: throw Blocked("Can’t read this screen. Check app access in Flick settings.")
+
+    private suspend fun executeDirect(run: Long, steps: List<Step>): String {
         var result = ""
-        for ((index, step) in steps.withIndex()) {
+        for (step in steps) {
             currentCoroutineContext().ensureActive()
-            if (!gate.current(run)) throw CancellationException()
             if (step is Step.Open) {
-                val app = service.launchers().singleOrNull { it.title.equals(step.name, true) }
-                    ?: throw Blocked("No unique, available app with that name.")
-                show("Opening ${app.title}…")
-                service.startActivity(app.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                awaitScreen { service.foreground()?.takeIf { it == app.packageId } }
-                    ?: throw Blocked("Couldn’t confirm the app opened.")
-                pinned = app.packageId
-                result = "Opened ${app.title}"
+                result = "Opened ${open(step.name).title}"
                 continue
             }
             val pkg = pinned ?: awaitScreen { service.foreground() }
                 ?: throw Blocked("Open the app first, then use the Flick tile.")
             pinned = pkg
-            val app = service.title(pkg)
-            if (app.isBlank() || ActionPolicy.blocked(pkg, app)) throw Blocked("This app is private or unavailable.")
-            if (step is Step.Read) {
-                val screen = awaitScreen { service.inspect(pkg)?.screen }
-                    ?: throw Blocked("Couldn’t read the app screen.")
-                result = readable(screen)
+            if (step == Step.Read) {
+                result = readable(read(pkg))
+                continue
+            }
+            if (step == Step.Back) {
+                back(run, read(pkg))
+                result = "Screen changed"
                 continue
             }
             val before = awaitScreen { service.inspect(pkg)?.screen?.takeIf { ActionPolicy.choose(step, it.targets) != null } }
-                ?: throw Blocked("Check app access, the screen and the exact control name.")
+                ?: throw Blocked("Check app access and the exact control name.")
             val target = ActionPolicy.choose(step, before.targets) ?: throw Blocked("No unique control.")
-            result = act(run, pkg, app, step, target, before, index == steps.lastIndex)
+            val after = act(run, step, target, before)
+            result = when {
+                !after.confirms(step, before, target) -> "Screen changed. Check ${service.title(pkg)}."
+                step is Step.Type -> "Text entered"
+                step is Step.Scroll -> "Visible content changed"
+                else -> "Selection changed"
+            }
         }
         return result
     }
 
-    /** The model receives fresh visible controls and gets one action at a time. */
     private suspend fun executeModel(run: Long, words: String, config: ProviderConfig, key: String): String {
-        var pkg = awaitScreen { service.foreground() }
-        var screen = pkg?.let { awaitScreen { service.inspect(it)?.screen } }
-        var last = ""
-        repeat(24) {
+        // Never send the previous app to a model just because it was under the composer.
+        // Ask the model for open/read first, unless the request names a single app.
+        val mentioned = service.launchers().filter { app ->
+            Regex("(?i)(?<!\\w)${Regex.escape(app.title)}(?!\\w)").containsMatchIn(words)
+        }
+        var screen: Screen? = null
+        var last = "Choose open for a named app, read for the current app."
+        val named = mentioned.singleOrNull()
+        if (named != null) {
+            val current = awaitScreen { service.foreground() }
+            if (current != named.packageId) open(named.title)
+            pinned = named.packageId
+            screen = read(named.packageId)
+            last = "Already in ${named.title}"
+        }
+        var repeats = 0
+        var previous: ModelDecision? = null
+        var acted = false
+        repeat(14) {
             currentCoroutineContext().ensureActive()
-            if (!gate.current(run)) throw CancellationException()
-            val app = pkg?.let(service::title).orEmpty()
-            show("Asking ${config.model}…")
+            val shown = screen
+            val app = shown?.let { service.title(it.packageId) }.orEmpty()
+            show(if (app.isEmpty()) "Thinking…" else "Looking at $app…")
             val decision = withContext(Dispatchers.IO) {
-                Planner.decide(config, key, words, app, screen, last) {
+                Planner.decide(config, key, words, app, shown, last) {
                     scope.launch { if (gate.current(run) && busy && answer == null) show("Reading reply…") }
                 }
             }
+            if (BuildConfig.DEBUG) Log.i("FlickTiming", "modelTool=${decision.tool}")
+            if (decision == previous && ++repeats >= 2) throw Blocked("The model repeated itself. Stopped.")
+            if (decision != previous) repeats = 0
+            previous = decision
             when (decision.tool) {
                 "open" -> {
                     val launch = service.launchers().singleOrNull { it.title.equals(decision.app, true) }
-                        ?: throw Blocked("No unique, available app named “${decision.app}”.")
-                    show("Opening ${launch.title}…")
-                    service.startActivity(launch.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    pkg = awaitScreen { service.foreground()?.takeIf { it == launch.packageId } }
-                        ?: throw Blocked("Couldn’t confirm ${launch.title} opened.")
-                    pinned = pkg
-                    screen = awaitScreen { service.inspect(pkg!!)?.screen }
-                    last = "opened ${launch.title}"
+                        ?: throw Blocked("No matching app.")
+                    if (launch.packageId != shown?.packageId) {
+                        if (mentioned.none { it.packageId == launch.packageId }) ask("Open ${launch.title} and share its screen text?")
+                        open(launch.title)
+                    }
+                    screen = read(launch.packageId)
+                    last = "Already in ${launch.title}. Use the visible controls."
                 }
                 "read" -> {
-                    pkg = pkg ?: awaitScreen { service.foreground() }
-                    if (pkg == null) throw Blocked("Open the app you want Flick to use first.")
-                    screen = awaitScreen { service.inspect(pkg!!)?.screen }
-                        ?: throw Blocked("This app is private or its screen is unavailable.")
-                    last = "read ${screen!!.targets.size} visible controls"
+                    val pkg = pinned ?: awaitScreen { service.foreground() } ?: throw Blocked("No app in front.")
+                    pinned = pkg
+                    screen = read(pkg)
+                    last = "Screen refreshed. Use the visible controls or finish."
                 }
                 "act" -> {
-                    val action = decision.actions.firstOrNull() ?: throw Blocked("The model returned no action.")
-                    if (action.kind == "back") {
-                        if (!service.back()) throw Blocked("The app would not go back.")
-                        screen = awaitScreen { pkg?.let { service.inspect(it)?.screen } }
-                            ?: throw Blocked("Couldn’t read the screen after going back.")
-                        last = "went back and read the new screen"
+                    if (shown == null) {
+                        last = "Read the screen first."
                         return@repeat
                     }
-                    pkg = pkg ?: awaitScreen { service.foreground() }
-                    if (pkg == null) throw Blocked("Open the app you want Flick to use first.")
-                    val before = awaitScreen { service.inspect(pkg!!)?.screen }
-                        ?: throw Blocked("This app is private or its screen is unavailable.")
-                    val step = when (action.kind) {
-                        "tap", "click", "press" -> Step.TapId(action.key)
-                        "type", "set_text" -> Step.TypeAt(action.key, action.text)
-                        "scroll" -> Step.Scroll(action.direction != "up")
-                        else -> throw Blocked("The model proposed an unsupported action.")
+                    // Validate the whole batch against the issued IDs. Discard its tail
+                    // once the view changes, even if an ID happens to exist again.
+                    val steps = decision.actions.map { action ->
+                        if (action.kind == "back") Step.Back to null
+                        else shown.resolve(action) ?: throw Blocked("That control or action isn’t available.")
                     }
-                    val target = if (step is Step.Scroll) before.targets.firstOrNull {
-                        if (step.down) it.forward else it.backward
-                    } else ActionPolicy.choose(step, before.targets)
-                    if (target == null) throw Blocked("The model chose a control that is no longer visible.")
-                    val appName = service.title(pkg!!).ifBlank { throw Blocked("This app is unavailable.") }
-                    val observedText = act(run, pkg!!, appName, step, target, before, false)
-                    screen = awaitScreen { service.inspect(pkg!!)?.screen }
-                    last = observedText
+                    for ((step, target) in steps) {
+                        if (step is Step.Type && !words.contains(step.value, true)) ask("Type “${step.value}” in $app?")
+                        val after = if (target == null) back(run, shown) else act(run, step, target, shown)
+                        acted = true
+                        last = when (step) {
+                            is Step.Tap -> "Tapped ${step.label.take(90)}"
+                            is Step.Type -> "Entered text"
+                            is Step.Scroll -> "Scrolled"
+                            else -> "Went back"
+                        }
+                        last += ". New text: " + after.labels.filterNot(shown.labels::contains).joinToString(" · ").take(140)
+                        screen = after
+                        if (after != shown) break
+                    }
                 }
                 "done" -> {
-                    if (last.isBlank()) throw Blocked("The model said done before Flick saw a result.")
-                    return decision.reply.ifBlank { "Done. $last" }.take(300)
+                    val live = shown?.let { service.inspect(it.packageId)?.screen }
+                    if (live == null || live != shown || live.evidence(decision.quote) == null) {
+                        if (live == null) throw Blocked("No visible result to confirm.")
+                        screen = live
+                        last = "No proof. Quote exact visible text or report blocked."
+                        return@repeat
+                    }
+                    // Never repeat a model's unverified claim of success.
+                    return if (acted) "$app · ${decision.quote}" else live.evidence(decision.quote)!!.take(220)
                 }
-                "blocked", "ask" -> throw Blocked(decision.reply.ifBlank { "The model could not safely finish this request." }.take(300))
-                else -> throw Blocked("The model returned an unknown tool.")
+                "blocked", "ask" -> throw Blocked(decision.reply.ifBlank { "The model couldn’t finish." })
+                else -> throw Blocked("Unknown model tool.")
             }
         }
-        throw Blocked("The model took too many steps without a verified result.")
+        throw Blocked("Too many steps. Stopped.")
     }
 
-    private suspend fun act(run: Long, pkg: String, app: String, step: Step, target: Target, before: Screen, last: Boolean): String {
+    private suspend fun back(run: Long, before: Screen): Screen {
+        currentCoroutineContext().ensureActive()
+        if (!gate.current(run) || service.inspect(before.packageId)?.screen != before || !service.back()) {
+            throw Blocked("Can’t go back safely.")
+        }
+        return awaitScreen { service.inspect(before.packageId)?.screen?.takeIf { it != before } }
+            ?: throw Blocked("Couldn’t verify Back.")
+    }
+
+    private suspend fun act(run: Long, step: Step, target: Target, before: Screen): Screen {
+        val pkg = before.packageId
+        val app = service.title(pkg)
         val action = when (step) {
-            is Step.Type -> "Type “${step.value}” in the focused field"
-            is Step.TypeAt -> "Type “${step.value}” in the focused field"
-            is Step.Scroll -> if (step.down) "Scroll down" else "Scroll up"
-            is Step.Tap, is Step.TapId -> "Tap " + target.labels.joinToString(" · ").ifBlank { "unnamed control" }
-            else -> "Act"
+            is Step.Type -> "Typing in $app"
+            is Step.Scroll -> if (step.down) "Scrolling down" else "Scrolling up"
+            is Step.Tap -> "Tap " + target.labels.joinToString(" · ").ifBlank { "unnamed control ${target.bounds}" }
+            else -> throw Blocked("Unsupported action.")
         }
         val approvals = service.getSharedPreferences("approvals", 0)
         val kind = ActionPolicy.rememberKind(target)
@@ -179,6 +231,8 @@ class TaskController(private val service: FlickAccessibilityService) {
             remember = ask("$app\n$action?", kind) == Approval.ALWAYS
             gate.approve(run, before, target)
         }
+        show(action.take(64))
+        yield()
         val live = service.inspect(pkg)?.takeIf { it.screen == before }
             ?: throw Blocked("The app changed. Stopped.")
         if (!gate.dispatch(run, live.screen, target, needsGate) { service.act(live, target, step) }) {
@@ -186,20 +240,11 @@ class TaskController(private val service: FlickAccessibilityService) {
         }
         if (remember && kind != null) approvals.edit().putBoolean("$pkg/$kind", true).apply()
         show("Checking $app…")
-        val observed = awaitScreen { service.inspect(pkg)?.screen?.takeIf {
-            it.confirms(step, before, target) || it.labels != before.labels
-        } } ?: throw Blocked("Couldn’t verify the change. Check $app.")
-        return if (observed.confirms(step, before, target)) {
-            when (step) {
-                is Step.Type, is Step.TypeAt -> "Text entered"
-                is Step.Scroll -> "Visible content changed"
-                else -> "Selection changed"
+        return awaitScreen {
+            service.inspect(pkg)?.screen?.takeIf {
+                it.confirms(step, before, target) || (step is Step.Tap && it != before && it.labels.isNotEmpty())
             }
-        } else if (last) {
-            "Screen changed. Check $app."
-        } else {
-            "Screen changed and was read again"
-        }
+        } ?: throw Blocked("Couldn’t verify the change. Check $app.")
     }
 
     private fun readable(screen: Screen) = screen.labels.distinct().take(8).joinToString(" · ").take(270).ifBlank { "No readable labels" }

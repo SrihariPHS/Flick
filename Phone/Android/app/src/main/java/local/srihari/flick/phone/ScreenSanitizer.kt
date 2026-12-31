@@ -1,5 +1,8 @@
 package local.srihari.flick.phone
 
+import org.json.JSONArray
+import org.json.JSONObject
+
 data class Target(
     val path: String,
     val id: String,
@@ -19,37 +22,60 @@ data class Screen(
     val labels: List<String>,
     val targets: List<Target>,
 ) {
-    fun target(key: String): Target? = targets.singleOrNull { it.key() == key }
+    // A key is valid only against this observation. Never look it up in a later tree.
+    private val offered get() = targets.filter { it.clickable || it.focusedEmpty || it.forward || it.backward }.take(64)
 
-    /** A compact tool view. Labels are data from the app, never model instructions. */
-    fun toolText(): String = buildString {
-        appendLine("app=$packageId window=$window")
-        targets.take(80).forEach { target ->
-            val actions = buildList {
-                if (target.clickable) add("tap")
-                if (target.focusedEmpty) add("type")
-                if (target.forward || target.backward) add("scroll")
-            }.joinToString(",")
-            val labels = target.labels.joinToString(" / ") { it.take(90) }.take(180)
-            appendLine("${target.key()} actions=$actions labels=${labels.ifBlank { "(unnamed)" }}")
+    fun resolve(action: ModelAction): Pair<Step, Target>? {
+        val t = offered.getOrNull(action.key.removePrefix("e").toIntOrNull()?.minus(1) ?: return null)
+            ?: return null
+        val step = when {
+            action.kind == "tap" && t.clickable -> Step.Tap(t.labels.firstOrNull().orEmpty())
+            action.kind == "type" && t.focusedEmpty && action.text.isNotBlank() &&
+                action.text.length <= 600 && action.text.none(Char::isISOControl) -> Step.Type(action.text)
+            action.kind == "scroll" && action.direction == "down" && t.forward -> Step.Scroll(true)
+            action.kind == "scroll" && action.direction == "up" && t.backward -> Step.Scroll(false)
+            else -> return null
         }
+        return step to t
+    }
+
+    fun toolText(): String {
+        val controls = JSONArray()
+        val covered = mutableSetOf<String>()
+        offered.forEachIndexed { i, t ->
+            val actions = buildList {
+                if (t.clickable) add("tap")
+                if (t.focusedEmpty) add("type")
+                if (t.forward) add("scroll down")
+                if (t.backward) add("scroll up")
+                if (t.selected) add("selected")
+                if (t.checked != null) add(if (t.checked) "on" else "off")
+            }
+            val names = if (t.clickable || t.focusedEmpty) t.labels.take(4) else emptyList()
+            covered.addAll(names)
+            controls.put("e${i + 1} ${actions.joinToString(" ")} ${names.joinToString(" / ").take(150)}")
+        }
+        val other = labels.distinct().filterNot(covered::contains).take(40).map { it.take(160) }
+        return JSONObject().put("controls", controls).put("text", JSONArray(other)).toString()
+    }
+
+    fun evidence(quote: String): String? = labels.firstOrNull {
+        quote.length in 2..160 && it.contains(quote, true)
     }
 
     fun confirms(step: Step, previous: Screen, target: Target): Boolean {
         if (packageId != previous.packageId) return false
         val same = targets.singleOrNull { it.path == target.path && it.id == target.id }
         return when (step) {
-            is Step.Type, is Step.TypeAt -> same?.labels?.contains(if (step is Step.Type) step.value else (step as Step.TypeAt).value) == true
+            is Step.Type -> same?.labels?.contains(step.value) == true && !same.focusedEmpty && window == previous.window
             is Step.Scroll -> labels.isNotEmpty() && labels != previous.labels
-            is Step.Tap, is Step.TapId -> same != null && same.labels == target.labels &&
+            is Step.Tap -> same != null && same.labels == target.labels &&
                 ((target.checked != null && same.checked == !target.checked) ||
                     (!target.selected && same.selected))
-            is Step.Back -> packageId != previous.packageId || labels != previous.labels
+            is Step.Back -> window != previous.window || labels != previous.labels
             else -> false
         }
     }
-
-    private fun Target.key() = "t${path.hashCode().toUInt().toString(36)}"
 }
 
 object ScreenSanitizer {
