@@ -28,7 +28,7 @@ $form.KeyPreview = $true
 $slow = New-Object System.Windows.Forms.Timer; $slow.Interval = 700
 $slow.Add_Tick({
     $slow.Stop()
-    if (-not $script:warm) { $script:warm = $true; Start-Sleep -Seconds 8 }
+    if (-not $script:warm) { $script:warm = $true; [Threading.Thread]::Sleep(7000) }
     $save = New-Object System.Windows.Forms.SaveFileDialog; $save.Filter = 'Text (*.txt)|*.txt'; $save.FileName = 'Untitled'
     if ($save.ShowDialog($form) -eq 'OK') { $script:saves++; Set-Content -LiteralPath $save.FileName -Value "save $script:saves"; Note 'saved' $save.FileName }
 })
