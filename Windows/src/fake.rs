@@ -423,7 +423,7 @@ impl<W: Write> Fake<W> {
             return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": if ok { "Saved over it." } else { "I left the file as it was." }, "quote": "", "goal": "save over a file"}));
         }
         if request.contains("allowance") {
-            if self.model == "other/model" { return self.say(thread, turn, json!({"result": "answer", "reply": "The other AI finished it.", "quote": "", "goal": "finish it"})); }
+            if self.model == "other/model" { return self.say(thread, turn, json!({"result": "done", "reply": "The other AI finished it.", "quote": "", "goal": "finish it"})); }
             return self.notify("turn/completed", json!({"threadId": thread, "turn": {"id": turn, "status": "failed", "error": {"message": "Your workspace is out of credits."}}}));
         }
         if request.contains("yeah ben") {

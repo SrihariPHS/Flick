@@ -1161,13 +1161,19 @@ impl Finder<'_> {
         let end = Instant::now() + Duration::from_millis(if self.ran == 0 { 500 } else { 6000 });
         // The first look is the quick one. What isn't in it can be further down a long list.
         let mut far = 450;
+        // A box that is still filling in on a slow PC gets longer. A screen that stands still does not.
+        let (last, mut before) = (end + Duration::from_secs(6), None);
         loop {
+            let mut still = false;
             if let Ok(v) = self.uia.view(self.window, "", std::mem::replace(&mut far, 900)) {
                 if let Some(n) = named(&v.nodes, &want, setting) {
                     if !n.flags.contains(&"disabled") || Instant::now() > end { return self.late(n, &v.text); }
                 }
+                still = before.as_ref() == Some(&v.text);
+                before = Some(v.text);
             }
-            if Instant::now() > end { break; }
+            let now = Instant::now();
+            if now > end && (still || self.ran == 0 || now > last) { break; }
             std::thread::sleep(Duration::from_millis(80));
         }
         element(self.ids, target, setting).cloned().ok_or_else(missing)
