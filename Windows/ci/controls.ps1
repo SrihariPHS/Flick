@@ -22,11 +22,13 @@ $menu = New-Object System.Windows.Forms.ContextMenu
 $area = New-Object System.Windows.Forms.Button; $area.Text = 'Report'; $area.ContextMenu = $menu; Place $area 'Report' 230 34
 $times = New-Object System.Windows.Forms.Button; $times.Text = 'Multiply by'
 $times.Add_Click({ Note 'key' 'multiply' }); Place $times 'Multiply by' 280 34
-# Ctrl+S opens the real Save dialog, a moment late as big apps do.
+# Ctrl+S opens the real Save dialog, a moment late as big apps do. The first time it takes 8 seconds and doesn't answer
+# meanwhile, as on a slow PC that has not opened one yet.
 $form.KeyPreview = $true
 $slow = New-Object System.Windows.Forms.Timer; $slow.Interval = 700
 $slow.Add_Tick({
     $slow.Stop()
+    if (-not $script:warm) { $script:warm = $true; Start-Sleep -Seconds 8 }
     $save = New-Object System.Windows.Forms.SaveFileDialog; $save.Filter = 'Text (*.txt)|*.txt'; $save.FileName = 'Untitled'
     if ($save.ShowDialog($form) -eq 'OK') { $script:saves++; Set-Content -LiteralPath $save.FileName -Value "save $script:saves"; Note 'saved' $save.FileName }
 })
