@@ -315,6 +315,20 @@ fn taken() {
     std::thread::sleep(Duration::from_millis(2));
 }
 
+/// Waits until the app in front has dealt with what Flick pressed just before, for 3 seconds at most. Text goes straight
+/// to a box, so it would get there ahead of a key that is still on its way to open another one.
+fn caught_up() {
+    if !crate::hands::just_sent(3000) { return; }
+    let end = Instant::now() + Duration::from_secs(3);
+    let mut answers = 0;
+    while answers < 4 && Instant::now() < end && !stopped() {
+        let front = unsafe { GetForegroundWindow() };
+        let answered = !front.is_invalid() && unsafe { SendMessageTimeoutW(front, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 100, None) }.0 != 0;
+        if answered { answers += 1; } else { answers = 0; std::thread::sleep(Duration::from_millis(5)); }
+    }
+    std::thread::sleep(Duration::from_millis(2));
+}
+
 /// Waits until an app that has only just started has gone quiet, for 3 seconds at most. The new Notepad shows its
 /// text box before it loads the document, and that load throws away what was typed or puts the caret elsewhere.
 /// Most of that time has often gone by already while the model was thinking (`at_rest`).
@@ -446,6 +460,7 @@ fn plain_key(u: u16, caps: bool) -> Option<(VIRTUAL_KEY, bool)> {
 /// A text box therefore gets each character as a message of its own. Anything else gets paced key events.
 /// Stops if the person moves to another window: the rest must not land there.
 fn type_text(text: &str, place: &Place) -> Result<(), String> {
+    caught_up();
     let (page, class) = text_box();
     if !place.in_front() || page.is_some_and(|p| !place.has(unsafe { GetAncestor(p, GA_ROOT) })) {
         return Err("the person switched to another window, so nothing was typed".into());

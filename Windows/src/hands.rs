@@ -36,6 +36,12 @@ pub fn sent() {
     SENT.store(unsafe { GetTickCount() }, Relaxed);
 }
 
+/// Flick has typed or clicked within this many milliseconds.
+pub fn just_sent(ms: u32) -> bool {
+    let sent = SENT.load(Relaxed);
+    sent != 0 && clock().wrapping_sub(sent) < ms
+}
+
 /// How long ago the person last touched the PC, if that was after Flick did. Both times wrap after 49 days.
 fn idle() -> Option<u32> {
     let mut last = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
