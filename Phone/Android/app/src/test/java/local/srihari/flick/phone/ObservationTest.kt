@@ -10,12 +10,24 @@ class ObservationTest {
     @Test fun labelsAreDataAndOnlyRealIdsAct() {
         val data = JSONObject(screen.toolText())
         assertEquals(prompt, data.getJSONArray("text").getString(0))
-        assertEquals(1, data.getJSONArray("controls").length())
+        assertEquals(1, data.getJSONObject("controls").length())
         assertNull(screen.resolve(ModelAction("e2", "tap")))
         assertNull(screen.resolve(ModelAction("e1", "type", "Send")))
         assertEquals(button("Battery"), screen.resolve(ModelAction("e1", "tap"))!!.second)
         assertNull(screen.evidence("Done"))
         assertEquals("Battery", screen.evidence("Battery"))
+    }
+
+    @Test fun navigationDoesNotStartAnUnrelatedTask() {
+        val timer = button("Timer")
+        val start = button("Start", "1")
+        val screen = page(timer).copy(targets = listOf(timer, start))
+        assertFalse(ActionPolicy.matchesNavigation("Show Timer", screen, start))
+        assertTrue(ActionPolicy.matchesNavigation("Show Timer", screen, timer))
+        val after = page(timer.copy(selected = true))
+        assertEquals("Timer", ActionPolicy.selectedDestination("Show the Timer tab in Clock", "Clock", after))
+        assertNull(ActionPolicy.selectedDestination("Show the Timer tab in Clock then start it", "Clock", after))
+        assertNull(ActionPolicy.selectedDestination("Show Timer", "Clock", screen))
     }
 
     @Test fun restrictDirectionAndField() {

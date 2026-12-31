@@ -93,6 +93,31 @@ object ActionPolicy {
             consequence(target.id.substringAfterLast('/'))
     }
 
+    fun selectedDestination(words: String, app: String, screen: Screen): String? {
+        val request = Commands.clean(words).trimEnd('?', '.', '!')
+        return screen.targets.asSequence().filter { it.selected }.flatMap { it.labels }.firstOrNull { label ->
+            val item = Regex.escape(label)
+            val name = Regex.escape(app)
+            Regex("""(?i)(?:show(?: me)?|view|go to|take me to|navigate to|switch to|bring up|find|display) (?:the )?${item}s?(?: tab)?(?: (?:in|on) $name)?""")
+                .matches(request)
+        }
+    }
+
+    // A small model may copy an example ID or confuse adjacent rows. For navigation,
+    // refuse a different button when the person already named a unique visible label.
+    fun matchesNavigation(words: String, screen: Screen, target: Target): Boolean {
+        if (!Regex("""(?i)^(show|view|go to|take me|navigate|switch|bring up|find|display)\b""")
+                .containsMatchIn(Commands.clean(words))) return true
+        val candidates = screen.targets.filter { t ->
+            t.clickable && !t.selected && t.labels.any { label ->
+                label.length in 3..60 && !label.equals("app", true) &&
+                    Regex("""(?i)(?<!\w)${Regex.escape(label)}s?(?!\w)""").containsMatchIn(words)
+            }
+        }
+        if (target.labels.any { it.equals("Start", true) || it.equals("Pause", true) }) return false
+        return candidates.singleOrNull()?.let { it == target } ?: true
+    }
+
     fun rememberKind(target: Target): String? {
         val name = target.labels.singleOrNull()?.lowercase() ?: return null
         if (consequence(target.id.substringAfterLast('/')) &&

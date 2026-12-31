@@ -30,6 +30,8 @@ class TaskController(private val service: FlickAccessibilityService) {
                 throw e
             } catch (e: Blocked) {
                 e.message!!
+            } catch (_: java.net.SocketTimeoutException) {
+                "The model took too long to reply."
             } catch (_: java.io.IOException) {
                 "Couldn’t reach the model. Check the server and key."
             } catch (_: Exception) {
@@ -130,10 +132,14 @@ class TaskController(private val service: FlickAccessibilityService) {
         var repeats = 0
         var previous: ModelDecision? = null
         var acted = false
+        val protectedTaps = mutableSetOf<Pair<String, Target>>()
         repeat(14) {
             currentCoroutineContext().ensureActive()
             val shown = screen
             val app = shown?.let { service.title(it.packageId) }.orEmpty()
+            if (shown != null) ActionPolicy.selectedDestination(words, app, shown)?.let {
+                if (service.inspect(shown.packageId)?.screen == shown) return "$app · $it"
+            }
             show(if (app.isEmpty()) "Thinking…" else "Looking at $app…")
             val decision = withContext(Dispatchers.IO) {
                 Planner.decide(config, key, words, app, shown, last) {
@@ -173,6 +179,12 @@ class TaskController(private val service: FlickAccessibilityService) {
                         else shown.resolve(action) ?: throw Blocked("That control or action isn’t available.")
                     }
                     for ((step, target) in steps) {
+                        if (target != null && step is Step.Tap && !ActionPolicy.matchesNavigation(words, shown, target)) {
+                            last = "That is a different action. Use the key of the requested item."
+                            return@repeat
+                        }
+                        if (target != null && ActionPolicy.needsApproval(step, target) &&
+                            !protectedTaps.add(shown.packageId to target)) throw Blocked("Already tried that action. Check $app.")
                         if (step is Step.Type && !words.contains(step.value, true)) ask("Type “${step.value}” in $app?")
                         val after = if (target == null) back(run, shown) else act(run, step, target, shown)
                         acted = true
@@ -241,11 +253,13 @@ class TaskController(private val service: FlickAccessibilityService) {
         }
         if (remember && kind != null) approvals.edit().putBoolean("$pkg/$kind", true).apply()
         show("Checking $app…")
-        return awaitScreen {
+        val updated = awaitScreen {
             service.inspect(pkg)?.screen?.takeIf {
                 it.confirms(step, before, target) || (step is Step.Tap && it != before && it.labels.isNotEmpty())
             }
         } ?: throw Blocked("Couldn’t verify the change. Check $app.")
+        if (BuildConfig.DEBUG) Log.i("FlickTiming", "changeMs=${SystemClock.elapsedRealtime() - started}")
+        return updated
     }
 
     private fun readable(screen: Screen) = screen.labels.distinct().take(8).joinToString(" · ").take(270).ifBlank { "No readable labels" }

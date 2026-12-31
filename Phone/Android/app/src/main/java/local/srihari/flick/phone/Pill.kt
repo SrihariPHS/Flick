@@ -82,7 +82,9 @@ class WorkPill(private val service: FlickAccessibilityService, private val stop:
             ).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = dp(12) }
             // ACTION_OUTSIDE does not consume or record the person's touch in another app.
             it.setOnTouchListener { _, event ->
-                if (event.action == android.view.MotionEvent.ACTION_OUTSIDE) outside()
+                // Accessibility sends a synthetic outside event with no tool or device.
+                if (event.action == android.view.MotionEvent.ACTION_OUTSIDE &&
+                    (event.deviceId != 0 || event.getToolType(0) != android.view.MotionEvent.TOOL_TYPE_UNKNOWN)) outside()
                 false
             }
             wm.addView(it, params)

@@ -40,7 +40,7 @@ data class Screen(
     }
 
     fun toolText(): String {
-        val controls = JSONArray()
+        val controls = JSONObject()
         val covered = mutableSetOf<String>()
         offered.forEachIndexed { i, t ->
             val actions = buildList {
@@ -53,7 +53,10 @@ data class Screen(
             }
             val names = if (t.clickable || t.focusedEmpty) t.labels.take(4) else emptyList()
             covered.addAll(names)
-            controls.put("e${i + 1} ${actions.joinToString(" ")} ${names.joinToString(" / ").take(150)}")
+            val key = "e${i + 1}"
+            val name = names.joinToString(" / ").take(150).ifBlank { "(unnamed)" }
+            controls.put(if (controls.has(name)) "$name ($key)" else name,
+                JSONObject().put("key", key).put("action", actions.joinToString(" ")))
         }
         val other = labels.distinct().filterNot(covered::contains).take(40).map { it.take(160) }
         return JSONObject().put("controls", controls).put("text", JSONArray(other)).toString()
