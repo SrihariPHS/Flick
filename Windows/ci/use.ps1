@@ -122,6 +122,23 @@ $typed = Notepad-Text
 $results.Add("INFO Notepad holds: $typed")
 Check ($typed.Trim() -ceq $want) 'every character typed into Notepad is the right one'
 Kill-Notepad
+# A list written over older words keeps its lines, and what belongs on a new page doesn't land in the old one.
+$note = Join-Path $env:TEMP 'flick-list.txt'; Set-Content $note 'old' -NoNewline
+Start-Process notepad $note; Start-Sleep -Seconds 2
+Composer; Mark; [In]::Type('pages fixture'); [In]::Chord([uint16[]]@(0x0D))
+Check (LogHas 'task finished' 40) 'the task of two pages ends'
+Shot '05b-pages'
+$page = (Notepad-Text).Trim()
+$results.Add("INFO the new page holds: $page")
+Check ($page -ceq 'A page of its own') 'the new page holds its own words and no others'
+$list = @(Get-Process notepad -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match 'flick-list' })
+if ($list.Count) {
+    [In]::Pick($list[0].MainWindowHandle); Start-Sleep -Milliseconds 500
+    $kept = (Notepad-Text).Trim() -replace "`r`n?", "`n"
+    $results.Add("INFO the list holds: $($kept -replace "`n", ' / ')")
+    Check ($kept -ceq "Milk`nEggs`nBread") 'the list keeps its lines and nothing of the older words'
+} else { $results.Add('INFO this Notepad keeps both pages in one window, so the list was not read back') }
+Kill-Notepad
 
 # ------------------------------------------------------------------ for those who want to be asked about each app
 Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 500

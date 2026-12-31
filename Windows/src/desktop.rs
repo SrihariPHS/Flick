@@ -289,16 +289,81 @@ fn started(pid: u32) {
     }
 }
 
-/// The standard text box with the keyboard, if that is where the caret is.
-fn text_box() -> Option<HWND> {
+fn class_of(h: HWND) -> String {
+    let mut class = [0u16; 64];
+    let n = unsafe { GetClassNameW(h, &mut class) };
+    String::from_utf16_lossy(&class[..n.max(0) as usize]).to_lowercase()
+}
+
+/// The control with the keyboard, and its class.
+fn focused() -> Option<(HWND, String)> {
+    let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    unsafe { GetGUIThreadInfo(0, &mut info) }.ok()?;
+    Some((info.hwndFocus, class_of(info.hwndFocus)))
+}
+
+/// What is selected in a standard text box; the same place twice when nothing is.
+fn selection(h: HWND) -> Option<(u32, u32)> {
+    let (mut a, mut b) = (0u32, 0u32);
+    let asked = unsafe { SendMessageTimeoutW(h, windows::Win32::UI::Controls::EM_GETSEL, WPARAM(&mut a as *mut u32 as usize), LPARAM(&mut b as *mut u32 as isize), SMTO_ABORTIFHUNG, 300, None) };
+    (asked.0 != 0 || b != 0).then_some((a, b))
+}
+
+/// Whether this window has a document of the kind the new Notepad uses.
+fn has_page(window: HWND) -> bool {
+    unsafe extern "system" fn look(h: HWND, found: LPARAM) -> windows::core::BOOL {
+        let yes = class_of(h).starts_with("richedit");
+        if yes { unsafe { *(found.0 as *mut bool) = true }; }
+        (!yes).into()
+    }
+    let mut found = false;
+    let _ = unsafe { EnumChildWindows(Some(window), Some(look), LPARAM(&mut found as *mut bool as isize)) };
+    found
+}
+
+/// What a XAML window's class is. It looks up which character a key event carries only when it gets to it.
+const XAML: &str = "inputsitewindowclass";
+
+/// The standard text box with the keyboard, if that is where the caret is, and the class of what has it.
+fn text_box() -> (Option<HWND>, String) {
+    // A new tab in Notepad has the keyboard on its frame first and on the page a moment later.
+    let end = Instant::now() + Duration::from_millis(1500);
+    let (h, class) = loop {
+        let Some((h, class)) = focused() else { return (None, String::new()) };
+        if class != XAML || Instant::now() > end || !has_page(unsafe { GetForegroundWindow() }) { break (h, class) }
+        std::thread::sleep(Duration::from_millis(30));
+    };
+    util::log(&format!("typing into {class}"));
+    ((class == "edit" || class.starts_with("richedit") || class == "scintilla").then_some(h), class)
+}
+
+/// Waits until this window has seen Ctrl, Alt and Shift let go. Windows hands an app its posted messages before real
+/// keys, so a Return posted right after Ctrl+A was Ctrl+Return to it, and the line break was lost. Tells whether Caps Lock is on.
+fn let_go(window: HWND) -> bool {
     unsafe {
-        let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
-        GetGUIThreadInfo(0, &mut info).ok()?;
-        let mut class = [0u16; 64];
-        let n = GetClassNameW(info.hwndFocus, &mut class);
-        let class = String::from_utf16_lossy(&class[..n.max(0) as usize]).to_lowercase();
-        util::log(&format!("typing into {class}"));
-        (class == "edit" || class.starts_with("richedit") || class == "scintilla").then_some(info.hwndFocus)
+        let (me, them) = (GetCurrentThreadId(), GetWindowThreadProcessId(window, None));
+        let shared = them != 0 && them != me && AttachThreadInput(me, them, true).as_bool();
+        let end = Instant::now() + Duration::from_millis(500);
+        while shared && Instant::now() < end && [VK_CONTROL, VK_MENU, VK_SHIFT].iter().any(|k| GetKeyState(k.0 as i32) < 0) {
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        let caps = GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0;
+        if shared { let _ = AttachThreadInput(me, them, false); }
+        caps
+    }
+}
+
+/// The real key for a character on this keyboard, and whether it needs Shift. None where there isn't a plain one.
+fn plain_key(u: u16, caps: bool) -> Option<(VIRTUAL_KEY, bool)> {
+    unsafe {
+        let layout = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None));
+        let r = VkKeyScanExW(u, layout);
+        let (vk, with) = (VIRTUAL_KEY((r & 0xFF) as u16), (r >> 8) & 0xFF);
+        // Chinese, Japanese, Korean and Vietnamese keyboards turn letters into something else, and an accent key waits
+        // for the next letter.
+        if u < 32 || r == -1 || with > 1 || matches!(layout.0 as usize & 0x3FF, 0x04 | 0x11 | 0x12 | 0x2A) || MapVirtualKeyExW(vk.0 as u32, MAPVK_VK_TO_CHAR, Some(layout)) & 0x8000_0000 != 0 { return None; }
+        let flips = caps && char::from_u32(u as u32).is_some_and(|c| c.is_ascii_alphabetic());
+        Some((vk, (with == 1) != flips))
     }
 }
 
@@ -307,8 +372,20 @@ fn text_box() -> Option<HWND> {
 /// A text box therefore gets each character as a message of its own. Anything else gets paced key events.
 /// Stops if the person moves to another app: the rest must not land there.
 pub fn type_text(text: &str) -> Result<(), String> {
-    if let Some(to) = text_box() {
-        for (i, u) in text.replace("\r\n", "\n").encode_utf16().enumerate() {
+    let (page, class) = text_box();
+    if let Some(to) = page {
+        let rich = class.starts_with("richedit");
+        let_go(to);
+        let from = selection(to);
+        let text = text.replace("\r\n", "\n");
+        for (i, u) in text.encode_utf16().enumerate() {
+            if u == b'\n' as u16 && rich {
+                // The new Notepad takes no line break as a character, only as the key.
+                for (what, l) in [(WM_KEYDOWN, 0x001C_0001isize), (WM_KEYUP, 0xC01C_0001u32 as i32 as isize)] {
+                    unsafe { PostMessageW(Some(to), what, WPARAM(VK_RETURN.0 as usize), LPARAM(l)) }.map_err(|e| format!("the text box stopped taking text after {i} characters: {e}"))?;
+                }
+                continue;
+            }
             let c = if u == b'\n' as u16 { b'\r' as u16 } else { u };
             unsafe { PostMessageW(Some(to), WM_CHAR, WPARAM(c as usize), LPARAM(1)) }.map_err(|e| format!("the text box stopped taking text after {i} characters: {e}"))?;
             // A window's queue holds 10,000 messages.
@@ -316,9 +393,22 @@ pub fn type_text(text: &str) -> Result<(), String> {
                 std::thread::sleep(Duration::from_millis(60));
             }
         }
+        // The new Notepad takes a word at a time, and is behind while it starts. The next step waits until it has them
+        // all, or takes no more.
+        if let (true, Some((from, _))) = (rich, from) {
+            let end = from + text.encode_utf16().count() as u32;
+            let (mut last, mut moved) = (None, Instant::now());
+            while moved.elapsed() < Duration::from_millis(300) {
+                let now = selection(to);
+                if now == Some((end, end)) { break; }
+                if now != last { (last, moved) = (now, Instant::now()); }
+                std::thread::sleep(Duration::from_millis(4));
+            }
+        }
         return Ok(());
     }
     let app = pid_of(unsafe { GetForegroundWindow() });
+    let caps = let_go(focused().map_or(HWND::default(), |f| f.0));
     let mut done = 0;
     for (i, line) in text.split('\n').enumerate() {
         if i > 0 {
@@ -330,6 +420,11 @@ pub fn type_text(text: &str) -> Result<(), String> {
                 return Err(format!("the person switched to another app after {done} characters, so typing stopped there"));
             }
             done += 1;
+            if let Some((vk, shift)) = (class == XAML).then(|| plain_key(u, caps)).flatten() {
+                if shift { press(&[VK_SHIFT, vk]); } else { tap(vk); }
+                taken();
+                continue;
+            }
             send(&[false, true].map(|up| INPUT {
                 r#type: INPUT_KEYBOARD,
                 Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: u, dwFlags: KEYEVENTF_UNICODE | if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, time: 0, dwExtraInfo: crate::hands::OURS } },
@@ -517,6 +612,15 @@ fn clean(s: &str, n: usize) -> String {
     util::clip(s.trim(), n)
 }
 
+/// What a box holds, with its line ends as ⏎, as on the Mac. As spaces, a list that had lost its lines read the same as
+/// one that hadn't, and passed as done.
+fn body(s: &str) -> String {
+    let s = s.trim().replace("\r\n", "\n").replace(['\r', '\n', '\u{b}'], "⏎").replace('\t', " ").replace('"', "'");
+    util::clip(&s, 2000)
+}
+/// Models copy what they are shown.
+fn lines(s: &str) -> String { s.replace('⏎', "\n") }
+
 pub struct Uia {
     pub a: IUIAutomation,
     cache: IUIAutomationCacheRequest,
@@ -583,10 +687,10 @@ impl Uia {
             let value = if password {
                 Some("••• (password, never read)".to_string())
             } else if has_value {
-                el.GetCachedPropertyValue(UIA_ValueValuePropertyId).ok().and_then(|v| BSTR::try_from(&v).ok()).map(|b| clean(&b.to_string(), 2000))
+                el.GetCachedPropertyValue(UIA_ValueValuePropertyId).ok().and_then(|v| BSTR::try_from(&v).ok()).map(|b| body(&b.to_string()))
             } else if matches!(role, "Document" | "Edit") {
                 // Rich editors expose their text through the text pattern instead.
-                el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok().and_then(|p| p.DocumentRange().ok()).and_then(|r| r.GetText(2000).ok()).map(|b| clean(&b.to_string(), 2000))
+                el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok().and_then(|p| p.DocumentRange().ok()).and_then(|r| r.GetText(2000).ok()).map(|b| body(&b.to_string()))
             } else {
                 None
             };
@@ -1089,6 +1193,50 @@ fn fits_behind(step: &Value) -> bool {
     step.as_object().is_some_and(|o| o.keys().all(|k| matches!(k.as_str(), "click" | "set" | "value" | "select" | "toggle" | "expand" | "scroll" | "wait"))) && !step["click"].is_array()
 }
 
+/// Points of a control worth trying, the middle first and then the middle of the part inside `seen`.
+fn points(r: RECT, seen: RECT) -> Vec<(i32, i32)> {
+    let part = RECT { left: r.left.max(seen.left), top: r.top.max(seen.top), right: r.right.min(seen.right), bottom: r.bottom.min(seen.bottom) };
+    let mut out = vec![center(r)];
+    if part.right - part.left > 3 && part.bottom - part.top > 3 {
+        let (x, y) = center(part);
+        out.extend([(x, y), (x, part.top + ((part.bottom - part.top) / 4).clamp(2, 14)), (part.left + ((part.right - part.left) / 4).clamp(2, 24), y)]);
+    }
+    out
+}
+
+/// Where to click a control: a point that is showing and belongs to the app in front. The middle of a text box that runs on
+/// below its window is on the taskbar, and a click there would do something else entirely.
+unsafe fn spot(n: &Node) -> Result<(i32, i32), String> {
+    let front = GetForegroundWindow();
+    let owner = n.el.CurrentProcessId().unwrap_or(0) as u32;
+    let tray = |h: HWND| { let mut c = [0u16; 24]; let k = GetClassNameW(h, &mut c); String::from_utf16_lossy(&c[..k.max(0) as usize]).ends_with("TrayWnd") };
+    let hits = |(x, y): (i32, i32)| {
+        let root = GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT);
+        root == front || !tray(root) && !root.is_invalid() && (pid_of(root) == pid_of(front) || pid_of(root) == owner) || tray(root) && tray(front)
+    };
+    let look = || {
+        let r = n.el.CurrentBoundingRectangle().unwrap_or(n.rect);
+        let mut w = RECT::default();
+        let _ = GetWindowRect(front, &mut w);
+        if r.right <= r.left { None } else { points(r, w).into_iter().find(|p| hits(*p)) }
+    };
+    if let Some(p) = look() { return Ok(p); }
+    if let Some(p) = pattern::<IUIAutomationScrollItemPattern>(&n.el, UIA_ScrollItemPatternId) {
+        let _ = p.ScrollIntoView();
+        std::thread::sleep(Duration::from_millis(180));
+        if let Some(p) = look() { return Ok(p); }
+    }
+    Err(format!("{} \"{}\" is not on screen or is covered by something. Nothing was clicked. Scroll it into view first.", n.role, n.name))
+}
+#[test]
+fn a_box_that_runs_off_its_window_is_clicked_where_it_shows() {
+    let window = RECT { left: 0, top: 0, right: 800, bottom: 550 };
+    let p = points(RECT { left: 40, top: 400, right: 640, bottom: 760 }, window);
+    assert_eq!(p[0], (340, 580));
+    assert!(p[1..].iter().all(|&(x, y)| x < 640 && (400..550).contains(&y)));
+    assert_eq!(points(RECT { left: 40, top: 900, right: 640, bottom: 990 }, window).len(), 1);
+}
+
 /// Presses a control the way it wants to be pressed, falling back to the pointer.
 fn press_node(n: &Node, background: bool) -> Result<String, String> {
     unsafe {
@@ -1118,11 +1266,7 @@ fn press_node(n: &Node, background: bool) -> Result<String, String> {
         if background {
             return Err(format!("{} \"{}\" can only be clicked with the pointer, which needs the window in front", n.role, n.name));
         }
-        let r = n.el.CurrentBoundingRectangle().unwrap_or(n.rect);
-        if r.right <= r.left {
-            return Err(format!("{} \"{}\" is not on screen. Scroll it into view first.", n.role, n.name));
-        }
-        let (x, y) = center(r);
+        let (x, y) = spot(n)?;
         click_at(x, y);
         Ok(format!("clicked {} \"{}\"", n.role, n.name))
     }
@@ -1340,6 +1484,42 @@ fn menu_path(uia: &Uia, w: &Window, path: &str, labels: &mut Vec<(String, String
     Ok(format!("chose {path}"))
 }
 
+/// All the text of a document or a box of several lines. None for any other control.
+unsafe fn page(e: &IUIAutomationElement) -> Option<String> {
+    let many = e.CurrentControlType().is_ok_and(|t| t == UIA_DocumentControlTypeId)
+        || e.CurrentNativeWindowHandle().is_ok_and(|h| !h.is_invalid() && GetWindowLongW(h, GWL_STYLE) & 4 != 0 && { let mut c = [0u16; 16]; let n = GetClassNameW(h, &mut c); String::from_utf16_lossy(&c[..n.max(0) as usize]).eq_ignore_ascii_case("edit") });
+    if !many || e.CurrentIsKeyboardFocusable().is_ok_and(|b| !b.as_bool()) { return None; }
+    pattern::<IUIAutomationTextPattern>(e, UIA_TextPatternId).and_then(|p| p.DocumentRange().ok()).and_then(|r| r.GetText(4000).ok()).map(|b| b.to_string())
+        .or_else(|| pattern::<IUIAutomationValuePattern>(e, UIA_ValuePatternId).and_then(|p| p.CurrentValue().ok()).map(|b| b.to_string()))
+}
+
+/// Presses the keys for a new document or tab and waits until it is there. Notepad can take a second over it, and what
+/// was typed meanwhile went into the note that was already open.
+unsafe fn begin_new(uia: &Uia, keys: &[VIRTUAL_KEY], k: &str) -> Result<String, String> {
+    let place = || { let w = GetForegroundWindow(); (w.0 as isize, focused().map_or(0, |f| f.0.0 as isize), describe(w).title) };
+    let here = || uia.a.GetFocusedElement().ok().and_then(|e| page(&e)).map(|t| !t.trim().is_empty());
+    let (was, full) = (place(), here());
+    press(keys);
+    let begun = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(40));
+        let (now, holds) = (place(), here());
+        let moved = now != was;
+        match holds {
+            Some(false) if moved || full == Some(true) => break,
+            None if moved => break,
+            _ => {}
+        }
+        if begun.elapsed() > Duration::from_millis(if full == Some(true) { 4000 } else { 1000 }) {
+            if holds == Some(true) && now.0 == was.0 && now.1 == was.1 {
+                return Err(format!("{k} opened nothing new, and the document in front already has words in it. Nothing was typed. Look before going on."));
+            }
+            break;
+        }
+    }
+    Ok(format!("pressed {k}"))
+}
+
 fn window_list(pid: u32) -> Vec<(isize, String)> {
     windows().into_iter().filter(|w| w.pid == pid).map(|w| (w.hwnd.0 as isize, w.title)).collect()
 }
@@ -1432,10 +1612,8 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 } else {
                     let n = &at.find(t, false)?;
                     if let Some(p) = pattern::<IUIAutomationScrollItemPattern>(&n.el, UIA_ScrollItemPatternId) { let _ = p.ScrollIntoView(); }
-                    let r = n.el.CurrentBoundingRectangle().unwrap_or(n.rect);
-                    if r.right <= r.left { return Err(format!("{} \"{}\" is not on screen. Scroll it into view first.", n.role, n.name)); }
                     if !right { labels.push((n.role.to_string(), n.name.clone())); }
-                    let (x, y) = center(r);
+                    let (x, y) = spot(n)?;
                     (x, y, format!("{} \"{}\"", n.role, n.name))
                 };
                 click_more(x, y, right);
@@ -1452,7 +1630,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     labels.push((n.role.to_string(), n.name.clone()));
                     return done;
                 }
-                let value = as_text(&step["value"]);
+                let value = lines(&as_text(&step["value"]));
                 let value = value.as_str();
                 // A box with a list that also takes other text is typed into, as a person would. The File name box of a
                 // Save dialog shows a text put there any other way, and saves under the old name in the old folder.
@@ -1491,7 +1669,8 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 type_text(value)?;
                 return Ok(format!("replaced the text of {} \"{}\"", n.role, n.name));
             }
-            if let Some(t) = step.get("type").and_then(|v| v.as_str()) {
+            if let Some(t) = step.get("type").and_then(|v| v.as_str()).map(lines) {
+                let t = t.as_str();
                 if background {
                     return Err("Use set with a control ID in the background".into());
                 }
@@ -1503,6 +1682,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     return Err("keys need the window in front".into());
                 }
                 let keys = parse_keys(k)?;
+                if keys == [VK_CONTROL, VIRTUAL_KEY('N' as u16)] || keys == [VK_CONTROL, VIRTUAL_KEY('T' as u16)] { return begin_new(uia, &keys, k); }
                 press(&keys);
                 return Ok(format!("pressed {k}"));
             }

@@ -13,6 +13,7 @@
 //! * "takeover fixture": works through ci/controls.ps1 for some seconds while a person uses another app.
 //! * "handed fixture": says back what was handed over with the request, and how large each picture is.
 //! * "planning fixture": plans a reminder and a job for the next minute, then reads the list.
+//! * "pages fixture": replaces what Notepad holds with a list, then writes on a new page.
 //! * "guiding fixture": walks a person through ci/controls.ps1: a tick, a choice by the keyboard, then a button.
 //! * "notes fixture": reads the app in front, numbers what it finds, then says more in note 1 when asked to.
 //! * anything else: a plain text answer with no tools.
@@ -390,6 +391,16 @@ impl<W: Write> Fake<W> {
             }
             let _ = std::fs::write(std::env::temp_dir().join("flick-files.log"), heard);
             return self.say(thread, turn, json!({"result": "done", "reply": "Went through the files.", "quote": "", "goal": "files"}));
+        }
+        if request.contains("pages fixture") {
+            // A list straight over the words that were there, then a new page. Older Notepads open that one as a window.
+            let first = json!([{"type": "these words go"}, {"key": "ctrl+a"}, {"type": "Milk\nEggs\nBread"}]);
+            let Some((mut ok, mut heard)) = self.tool(thread, turn, "act", json!({"app": "Notepad", "steps": first})) else { return interrupted(self) };
+            let Some((good, said)) = self.tool(thread, turn, "act", json!({"app": "Notepad", "steps": [{"key": "ctrl+n"}, {"type": "A page of its own"}]})) else { return interrupted(self) };
+            ok &= good;
+            heard.push_str(&said);
+            let _ = std::fs::write(std::env::temp_dir().join("flick-pages.log"), heard);
+            return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": "Wrote two pages.", "quote": "", "goal": "write"}));
         }
         if request.contains("saving fixture") {
             let path = std::env::temp_dir().join("flick saved here").join("plum.txt");
