@@ -17,11 +17,12 @@ $flick = Start-Flick @{ FLICK_TEST_HITS = '1'; FLICK_THEME = 'dark' }
 
 function Saved() { Get-Content $settingsFile -Raw | ConvertFrom-Json }
 # The last row of the AI menu.
-function Open-Box() {
-    Settings-Box 3 | Out-Null
+function Enter() { [In]::Hold(0x0D, 1); Start-Sleep -Milliseconds 100 }
+function Open-Box([switch]$Setup) {
+    if (!$Setup) { Settings-Box 3 | Out-Null }
     if (!(Press 'settings' 'Model')) { return $false }
     Shot 'ais-menu' 300
-    [In]::Chord([uint16[]]@(0x26)); [In]::Chord([uint16[]]@(0x0D))
+    [In]::Chord([uint16[]]@(0x26)); Enter
     for ($i = 0; $i -lt 30; $i++) { if ([In]::Front() -eq 'Model server') { return $true }; Start-Sleep -Milliseconds 100 }
     return $false
 }
@@ -30,10 +31,12 @@ function Says() {
     if (!$box) { return '' }
     ($box.FindAll('Children', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }) -join ' | '
 }
-function Address([string]$to) { [In]::Chord([uint16[]]@(0x12, 0x41)); [In]::Chord([uint16[]]@(0x11, 0x41)); [In]::Type($to); [In]::Chord([uint16[]]@(0x0D)) }
+function Address([string]$to) { [In]::Chord([uint16[]]@(0x12, 0x41)); [In]::Chord([uint16[]]@(0x11, 0x41)); [In]::Hands($to, 8); Enter }
 function Until([scriptblock]$that, [int]$seconds = 10) { $end = (Get-Date).AddSeconds($seconds); while ((Get-Date) -lt $end) { if (& $that) { return $true }; Start-Sleep -Milliseconds 100 }; return $false }
 
-Check (Open-Box) 'the AI menu ends with a box for a model server of your own'
+# With no AI on the PC the first screen asks to sign in. A model server needs no sign-in.
+Check ($null -ne (Hit 'settings' 'SetupAgent' 30)) 'a PC with no AI starts at the sign-in screen'
+Check (Open-Box -Setup) 'the AI menu ends with a box for a model server of your own'
 Shot 'ais-box'
 Address 'http://models.example.com/v1'
 Check (Until { (Says) -match 'private HTTP' }) 'an open address outside your network is turned down, and the box says why'

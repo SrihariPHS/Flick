@@ -28,7 +28,6 @@ struct Endpoint {
     port: u16,
     secure: bool,
     local: bool,
-    private: bool,
     origin: String,
     path: String,
 }
@@ -109,7 +108,6 @@ impl Endpoint {
             port,
             secure,
             local,
-            private,
             origin,
             path: format!("/{path}"),
         })
