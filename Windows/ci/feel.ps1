@@ -70,7 +70,7 @@ public static class Film {
     [DllImport("dwmapi.dll")] static extern int DwmFlush();
     [StructLayout(LayoutKind.Sequential)] struct HEAD { public int size, w, h; public short planes, bits; public int comp, image, x, y, used, important, pad; }
     static Thread thread; static volatile bool on; static Stopwatch clock; static double mark;
-    public static List<Frame> Frames; public static int W, H, Looks, Floor;
+    public static List<Frame> Frames; public static int W, H, Looks, Floor, MarkLook;
     public static void Start(int x, int y, int w, int h) {
         W = w; H = h; Frames = new List<Frame>(); Looks = 0; mark = 0; on = true; clock = Stopwatch.StartNew();
         thread = new Thread(() => {
@@ -90,7 +90,7 @@ public static class Film {
         });
         thread.Priority = ThreadPriority.AboveNormal; thread.Start();
     }
-    public static void Mark() { mark = clock.Elapsed.TotalMilliseconds; }
+    public static void Mark() { mark = clock.Elapsed.TotalMilliseconds; MarkLook = Looks; }
     // Every picture's box around what isn't the black behind it, or the blue light at the edge of the screen while Flick works, with times counted from the Mark.
     public static void Stop() {
         on = false; thread.Join();
@@ -174,7 +174,7 @@ function Film([string]$name, [scriptblock]$act, [int]$ms = 1100) {
     $was = @($all | Where-Object { $_.At -le 0 })[-1]
     $new = @($all | Where-Object { $_.At -gt 0 })
     [Film]::Strip((Join-Path $Out "film-$name.png"), -1, 700, 16)
-    if (-not $new.Count) { $results.Add("INFO $name`: nothing moved"); return [pscustomobject]@{ moved = $false; frames = 0; leap = 1.0; back = 0; first = 9999; end = 9999; was = $was; now = $was } }
+    if (-not $new.Count) { $results.Add("INFO $name`: nothing moved"); return [pscustomobject]@{ moved = $false; frames = 0; leap = 1.0; back = 0; first = 9999; begun = 99; end = 9999; was = $was; now = $was } }
     $now = $new[-1]
     # The moving part ends when every edge is within 2 px of its place for good.
     $edges = 'L', 'T', 'R', 'B'
@@ -194,7 +194,7 @@ function Film([string]$name, [scriptblock]$act, [int]$ms = 1100) {
     $gap = if ($gaps.Count) { ($gaps | Measure-Object -Maximum).Maximum } else { 0 }
     $stalls = @($gaps | Where-Object { $_ -gt 1 }).Count
     $results.Add("INFO $name`: first change $([math]::Round($new[0].At)) ms, still after $([math]::Round($end)) ms, $($moving.Count) pictures while moving of $([Film]::Looks) looks, longest wait $gap frames, $stalls times, biggest leap $([math]::Round($leap * 100))% of the way, $($was.L),$($was.T),$($was.R),$($was.B) -> $($now.L),$($now.T),$($now.R),$($now.B)")
-    return [pscustomobject]@{ moved = $true; frames = $moving.Count; leap = $leap; first = $new[0].At; end = $end; gap = $gap; stalls = $stalls; was = $was; now = $now }
+    return [pscustomobject]@{ moved = $true; frames = $moving.Count; leap = $leap; first = $new[0].At; begun = $new[0].Look - [Film]::MarkLook; end = $end; gap = $gap; stalls = $stalls; was = $was; now = $now }
 }
 function Smooth($f, [string]$what) {
     Check ($f.moved -and $f.frames -ge 8) "$what is drawn as motion, in $($f.frames) pictures"
@@ -251,10 +251,10 @@ if (Find-Button) {
     Mark
     $open = Film 'open' { [In]::Click($bx, $by); [Film]::Mark() }
     Check ((Pill).visible -and (Pill).typing -and [In]::Front() -eq 'Flick pill') 'a click on the button opens Flick, ready to type'
-    # The + belongs to the pill, so it may not be there first. The pill is the wide piece, the + the only one until then.
-    $pill = @([Film]::Frames | Where-Object { $_.At -gt 0 -and $_.R - $_.L -gt 60 })[0]; $any = @([Film]::Frames | Where-Object { $_.At -gt 0 -and $_.Lit -gt 60 })[0]
-    Check ($pill -and $any.Look -ge $pill.Look - 1) "the + doesn't come before the pill (from picture $($any.Look), the pill from $($pill.Look))"
-    Check ($open.moved -and $open.first -lt 150) "it starts opening within 150 ms ($([math]::Round($open.first)) ms)"
+    # The + waits a moment for the pill. (The pill's first frames are over the taskbar, which isn't filmed.)
+    $any = @([Film]::Frames | Where-Object { $_.At -gt 0 -and $_.Lit -gt 60 })[0]
+    Check ($any -and ($any.R - $any.L -gt 60 -or $any.At -ge 120)) "the + doesn't rush ahead of the pill ($([math]::Round($any.At)) ms)"
+    Check ($open.moved -and $open.begun -le 5) "it comes up over the taskbar within 5 frames, which is 83 ms at 60 a second ($($open.begun) frames, $([math]::Round($open.first)) ms here)"
     Check ($open.frames -ge 8) "it rises as motion, in $($open.frames) pictures"
     Check ($open.gap -le 2 -and $open.stalls -le 2) "it never stands still on the way ($($open.gap) frames at most, $($open.stalls) times)"
     Shot 'opened'
@@ -404,7 +404,7 @@ foreach ($way in $ways) {
     foreach ($t in 1..5) {
         $f = Film "$n-$t" { [In]::Click($bx, $by); [Film]::Mark() } 1000
         if ($f.moved -and (Pill).visible) { $fine++ }
-        $firsts += $f.first; $frames += $f.frames; $gaps += $f.gap; $leaps += $f.leap
+        $firsts += $f.begun; $frames += $f.frames; $gaps += $f.gap; $leaps += $f.leap
         # With reduced motion it may fade, but not travel: as soon as most of it shows, it is where it stays.
         if ($way.still) { foreach ($p in [Film]::Frames) { if ($p.At -gt 0 -and $p.Lit -gt $f.now.Lit * 0.9) { $drift = [Math]::Max($drift, [Math]::Max([Math]::Abs($p.T - $f.now.T), [Math]::Abs($p.L - $f.now.L))) } } }
         if ($t -eq 1) { Shot "way-$n" 0 }
@@ -423,7 +423,7 @@ foreach ($way in $ways) {
         Check ((& $mid $frames) -ge $least) "$n`: it opens as motion, in $(& $mid $frames) pictures"
         Check ((& $mid $gaps) -le $most) "$n`: it never stands still on the way ($(& $mid $gaps) frames)"
     }
-    Check ($sorted[2] -le $(if ($way.busy) { 400 } else { 150 })) "$n`: it starts at once"
+    Check ($sorted[2] -le $(if ($way.busy) { 8 } else { 5 })) "$n`: it starts at once ($($sorted[2]) frames)"
     [In]::Click($bx, $by); Fits "$n`: open"
     Check ($fine -eq 5) "$n`: the button opened and put away the pill $fine of 5 times"
     Check ($f.now.L -gt 0 -and $f.now.R -lt $fw -and $f.now.T -ge 0 -and $f.now.B -le $fh) "$n`: the whole pill is on the screen"
