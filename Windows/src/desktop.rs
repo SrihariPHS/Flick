@@ -621,6 +621,25 @@ fn body(s: &str) -> String {
 /// Models copy what they are shown.
 fn lines(s: &str) -> String { s.replace('⏎', "\n") }
 
+fn browser(exe: &str) -> bool {
+    let exe = exe.to_lowercase();
+    ["msedge", "chrome", "firefox", "brave", "opera", "vivaldi"].iter().any(|b| exe.contains(b))
+}
+
+/// A web page goes on filling after its window is up or a button on it is pressed. Two reads alike say it has finished.
+/// That costs a moment here, and a whole turn of the model's otherwise.
+fn loaded(uia: &Uia, w: &Window, mut v: View) -> View {
+    let end = Instant::now() + Duration::from_millis(2600);
+    while Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(150));
+        let Ok(next) = uia.view(w, "", 450) else { break };
+        let same = next.text == v.text;
+        v = next;
+        if same && v.nodes.len() >= 12 { break; }
+    }
+    v
+}
+
 pub struct Uia {
     pub a: IUIAutomation,
     cache: IUIAutomationCacheRequest,
@@ -1002,8 +1021,10 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
             if j.fronted.load(Ordering::Acquire) { crate::hands::rest(|| j.over()); }
             let w = open(app, j.args["path"].as_str().unwrap_or(""))?;
             j.fronted.store(true, Ordering::Release);
-            std::thread::sleep(Duration::from_millis(250));
-            let v = uia.view(&w, find_, 450).map_err(|e| format!("Opened {}, but couldn't read it: {e}", w.app))?;
+            let page = find_.is_empty() && browser(&w.exe);
+            std::thread::sleep(Duration::from_millis(if page { 100 } else { 250 }));
+            let mut v = uia.view(&w, find_, 450).map_err(|e| format!("Opened {}, but couldn't read it: {e}", w.app))?;
+            if page { v = loaded(uia, &w, v); }
             let text = v.text.clone();
             views.insert(w.hwnd.0 as isize, v);
             Ok(ok(text))
@@ -1138,8 +1159,10 @@ impl Finder<'_> {
             if let Some(n) = named(&self.start.nodes, &want, setting) { return self.late(n, &self.start.text); }
         }
         let end = Instant::now() + Duration::from_millis(if self.ran == 0 { 500 } else { 6000 });
+        // The first look is the quick one. What isn't in it can be further down a long list.
+        let mut far = 450;
         loop {
-            if let Ok(v) = self.uia.view(self.window, "", 450) {
+            if let Ok(v) = self.uia.view(self.window, "", std::mem::replace(&mut far, 900)) {
                 if let Some(n) = named(&v.nodes, &want, setting) {
                     if !n.flags.contains(&"disabled") || Instant::now() > end { return self.late(n, &v.text); }
                 }
@@ -1276,6 +1299,17 @@ fn as_text(v: &Value) -> String {
     v.as_str().map(str::to_string).unwrap_or_else(|| if v.is_null() { String::new() } else { v.to_string() })
 }
 
+/// Windows hands line breaks back in its own way.
+fn same_text(a: &str, b: &str) -> bool {
+    let plain = |t: &str| t.replace("\r\n", "\n").replace('\r', "\n").trim().to_string();
+    plain(a) == plain(b)
+}
+#[test]
+fn a_box_holds_the_same_text_whatever_its_line_breaks() {
+    assert!(same_text("one\r\ntwo\r", "one\ntwo") && same_text(" 7 ", "7"));
+    assert!(!same_text("0", "7") && !same_text("one two", "one\ntwo"));
+}
+
 /// On, off, or neither.
 fn as_switch(v: &Value) -> Option<bool> {
     match as_text(v).trim().to_lowercase().as_str() {
@@ -1362,7 +1396,8 @@ unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value) -> Option<Re
         return Some(said(&tell(h, POSITION, 0, 0)?.to_string()));
     }
     if matches!(n.role, "Slider" | "Spinner") {
-        if let Some(p) = pattern::<IUIAutomationRangeValuePattern>(&n.el, UIA_RangeValuePatternId) {
+        // A number box without limits on a web page says it goes from 0 to 0. It is a box to write in, not a slider.
+        if let Some(p) = pattern::<IUIAutomationRangeValuePattern>(&n.el, UIA_RangeValuePatternId).filter(|p| p.CurrentMaximum().unwrap_or(f64::MAX) > p.CurrentMinimum().unwrap_or(f64::MIN)) {
             let Ok(want) = as_text(value).trim().trim_end_matches('%').trim().parse::<f64>() else { return Some(Err(format!("{} \"{}\" takes a number", n.role, n.name))) };
             let (lo, hi) = (p.CurrentMinimum().unwrap_or(f64::MIN), p.CurrentMaximum().unwrap_or(f64::MAX));
             if want < lo || want > hi { return Some(Err(format!("\"{}\" goes from {lo} to {hi}", n.name))); }
@@ -1415,8 +1450,9 @@ unsafe fn choose(uia: &Uia, w: &Window, n: &Node, title: &str) -> Option<Result<
                 .map(|e| (e.CurrentName().map(|b| b.to_string()).unwrap_or_default(), e)).filter(|(s, _)| !s.is_empty()).collect();
             let hit = all.iter().find(|(s, _)| s.to_lowercase() == want).or_else(|| all.iter().find(|(s, _)| !want.is_empty() && s.to_lowercase().starts_with(&want)));
             if let Some((name, e)) = hit {
-                let ok = pattern::<IUIAutomationSelectionItemPattern>(e, UIA_SelectionItemPatternId).is_some_and(|p| p.Select().is_ok())
-                    || pattern::<IUIAutomationInvokePattern>(e, UIA_InvokePatternId).is_some_and(|p| p.Invoke().is_ok());
+                // A web page hears of a press on an option. Of one that is only selected it doesn't.
+                let ok = pattern::<IUIAutomationInvokePattern>(e, UIA_InvokePatternId).is_some_and(|p| p.Invoke().is_ok())
+                    || pattern::<IUIAutomationSelectionItemPattern>(e, UIA_SelectionItemPatternId).is_some_and(|p| p.Select().is_ok());
                 let _ = list.Collapse();
                 return Some(if ok { Ok(format!("set ComboBox \"{}\" to {}", n.name, clean(name, 60))) } else { Err(format!("couldn't choose \"{}\"", clean(name, 60))) });
             }
@@ -1657,9 +1693,21 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     }
                     return Ok(format!("typed into {} \"{}\"", n.role, n.name));
                 }
-                if let Some(p) = pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId) {
+                // Behind another window a web page's drop-down can show the words while the page hears nothing.
+                if background && n.role == "ComboBox" && browser(&w.exe) { return Err(format!("{} \"{}\" can't be set without {IN_FRONT}", n.role, n.name)); }
+                // A document loses its line breaks when it is given a text whole, so several lines are typed.
+                let by_hand = !background && n.role == "Document" && value.contains('\n');
+                if let Some(p) = pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId).filter(|_| !by_hand) {
                     p.SetValue(&BSTR::from(value)).map_err(|e| format!("couldn't set {} \"{}\": {e}", n.role, n.name))?;
-                    return Ok(format!("set {} \"{}\"", n.role, n.name));
+                    // Some boxes on web pages say yes and stay as they were. Those are typed into.
+                    let end = Instant::now() + Duration::from_millis(400);
+                    let mut holds = p.CurrentValue().unwrap_or_default().to_string();
+                    while !same_text(&holds, value) && Instant::now() < end {
+                        std::thread::sleep(Duration::from_millis(20));
+                        holds = p.CurrentValue().unwrap_or_default().to_string();
+                    }
+                    if same_text(&holds, value) { return Ok(format!("set {} \"{}\"", n.role, n.name)); }
+                    if !matches!(n.role, "Edit" | "Document" | "Spinner") { return Err(format!("{} \"{}\" still says \"{}\"", n.role, n.name, clean(&holds, 80))); }
                 }
                 if background {
                     return Err(format!("{} \"{}\" can't be set without the window in front", n.role, n.name));
@@ -1784,7 +1832,8 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         if steps.get(i + 1).is_none_or(fits_behind) { repay(&owed, &give_back); }
     }
     repay(&owed, &give_back);
-    std::thread::sleep(Duration::from_millis(320));
+    let page = browser(&w.exe) && steps.iter().any(|s| s.get("click").is_some() || s.get("key").is_some());
+    std::thread::sleep(Duration::from_millis(if page { 120 } else { 320 }));
     let failed = did.last().is_some_and(|d| d.contains("failed") || d.starts_with("Stopped"));
     // What changed, measured here rather than claimed by anyone.
     let mut out = format!("did: {}\n", did.join("; "));
@@ -1808,7 +1857,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     }
     let target = find(&format!("{}", w.pid)).unwrap_or(w.clone());
     let mut whole = String::new();
-    match uia.view(&target, "", 450) {
+    match uia.view(&target, "", 450).map(|v| if page { loaded(uia, &target, v) } else { v }) {
         Ok(v) => {
             whole = v.text.clone();
             let diff = crate::outcome::new_lines(&before, &v.text);
