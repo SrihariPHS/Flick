@@ -90,12 +90,8 @@ pub fn adapter(provider: &str) -> Result<Vec<String>, String> {
     match provider {
         "claude" if crate::claude::find().is_some() => Ok(vec!["--claude-adapter".into()]),
         "claude" => Err("Install the native Claude CLI and sign in, or select Codex in Settings.".into()),
-        "opencode" if crate::opencode::find().is_some() => Ok(vec!["--acp-adapter".into(), "opencode".into()]),
-        "opencode" => Err("Install OpenCode, then restart Flick.".into()),
-        "gemini" if crate::opencode::find_named("gemini").is_some() => Ok(vec!["--acp-adapter".into(), "gemini".into()]),
-        "gemini" => Err("Install Gemini CLI, then sign in before choosing it in Settings.".into()),
         "server" | "ollama" | "lmstudio" => Ok(vec!["--server-adapter".into()]),
-        other => Err(format!("This Flick can’t use {other}. Choose another provider in Settings.")),
+        other => crate::opencode::adapter(other),
     }
 }
 

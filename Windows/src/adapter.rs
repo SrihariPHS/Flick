@@ -27,12 +27,14 @@ pub const LARGE: &str = "The model’s reply was too large. Try a shorter reques
 pub const MAX: usize = 2 * 1024 * 1024;
 
 pub trait Engine: Send + 'static {
+    fn end(&mut self) {}
     fn check(&mut self, config: &Value) -> Result<Vec<crate::providers::Model>>;
     fn complete(&mut self, chat: &Chat, stream: &Stream) -> Result<Value>;
 }
 
 #[derive(Clone)]
 pub struct Chat {
+    pub turn: u64,
     pub id: u64,
     pub options: Value,
     pub effort: String,
@@ -84,6 +86,7 @@ impl Stream {
     }
 }
 enum Work {
+    End,
     Check(Value, Value),
     Run(Chat, Stream),
 }
@@ -115,6 +118,10 @@ pub fn run(mut engine: impl Engine, reader: impl BufRead + Send + 'static, mut o
     let thread = std::thread::spawn(move || {
         for w in work {
             let event = match w {
+                Work::End => {
+                    engine.end();
+                    continue;
+                }
                 Work::Check(id, config) => Input::Checked(id, engine.check(&config)),
                 Work::Run(chat, stream) => {
                     if stream.stopped() {
@@ -148,7 +155,9 @@ pub fn run(mut engine: impl Engine, reader: impl BufRead + Send + 'static, mut o
                 match status {
                     Ok(list) => {
                         #[cfg(windows)]
-                        if timed { crate::util::log("provider ready"); }
+                        if timed {
+                            crate::util::log("provider ready");
+                        }
                         models = list;
                         emit(json!({"id":id,"result":{"requiresOpenaiAuth":false}}));
                     }
@@ -177,6 +186,7 @@ pub fn run(mut engine: impl Engine, reader: impl BufRead + Send + 'static, mut o
                         // waiting for the previous turn id.
                         if let Some(mut old) = active.take() {
                             old.cancel();
+                            let _ = worker.send(Work::End);
                         }
                         let judge = p["baseInstructions"] == crate::prompts::JUDGE_BASE;
                         // The worker can be resumed after a separate, tool-free check.
@@ -197,6 +207,7 @@ pub fn run(mut engine: impl Engine, reader: impl BufRead + Send + 'static, mut o
                         }
                         chats.push(Chat {
                             id: serial,
+                            turn: 0,
                             options,
                             effort: String::new(),
                             messages: vec![],
@@ -217,6 +228,7 @@ pub fn run(mut engine: impl Engine, reader: impl BufRead + Send + 'static, mut o
                         };
                         chat.messages.push(json!({"role":"user","content":content}));
                         serial += 1;
+                        chat.turn = serial;
                         first = true;
                         active = Some(Turn::new(chat.id, serial));
                         emit(json!({"id":id,"result":{"turn":{"id":serial.to_string()}}}));
@@ -226,6 +238,7 @@ pub fn run(mut engine: impl Engine, reader: impl BufRead + Send + 'static, mut o
                     {
                         if let Some(t) = active.take() {
                             t.finish(&mut emit, "interrupted", "Stopped.");
+                            let _ = worker.send(Work::End);
                         }
                         emit(json!({"id":id,"result":{}}));
                     }
@@ -239,6 +252,8 @@ pub fn run(mut engine: impl Engine, reader: impl BufRead + Send + 'static, mut o
                         // A running PC action still needs its observation. Drop any
                         // other proposed steps and the old model response immediately.
                         t.cancel();
+                        serial += 1;
+                        chat.turn = serial;
                         t.await_update = false;
                         t.queue.clear();
                         if let Some(content) = input_content(&p["input"]) {
@@ -306,7 +321,9 @@ pub fn run(mut engine: impl Engine, reader: impl BufRead + Send + 'static, mut o
                     if first {
                         first = false;
                         #[cfg(windows)]
-                        if timed { crate::util::log("provider first text"); }
+                        if timed {
+                            crate::util::log("provider first text");
+                        }
                     }
                     emit(t.event("item/agentMessage/delta", json!({"delta":delta})));
                 }
@@ -328,7 +345,10 @@ pub fn run(mut engine: impl Engine, reader: impl BufRead + Send + 'static, mut o
                         ));
                         active.take().unwrap().finish(&mut emit, "completed", "");
                     }
-                    Err(e) => active.take().unwrap().finish(&mut emit, "failed", &e),
+                    Err(e) => {
+                        active.take().unwrap().finish(&mut emit, "failed", &e);
+                        let _ = worker.send(Work::End);
+                    }
                 }
             }
         }
@@ -357,6 +377,7 @@ pub fn run(mut engine: impl Engine, reader: impl BufRead + Send + 'static, mut o
             emit(msg);
         } else {
             if chat.messages.len() > 180 {
+                let _ = worker.send(Work::End);
                 active.take().unwrap().finish(
                     &mut emit,
                     "failed",
@@ -554,6 +575,7 @@ mod tests {
     fn chat() -> Chat {
         Chat {
             id: 1,
+            turn: 2,
             options: json!({
                 "baseInstructions": "You are Flick",
                 "developerInstructions": "Return JSON",
