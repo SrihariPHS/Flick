@@ -213,6 +213,8 @@ foreach ($case in @(@('light', 96), @('dark', 144), @('contrast', 192))) {
     $look = $case[0]
     $dpi = $case[1]
     $flick = Start-Flick ($base + @{ FLICK_THEME = $look; FLICK_TEST_PANEL_DPI = "$dpi"; FLICK_REDUCED_MOTION = '1' })
+    # Settings comes up under a pointer that lies still. That may not take the keys' place.
+    [In]::Move(512, 380)
     Check ((Run-Exe $installed @('--settings')) -eq 0) "the taskbar Settings command reaches the running copy ($look)"
     Check ($null -ne (Hit 'settings' 'Page(1)' 8)) "Settings opens ($look)"
     $settingsFront = $false
@@ -229,6 +231,8 @@ foreach ($case in @(@('light', 96), @('dark', 144), @('contrast', 192))) {
     }
     Check ((Pill).focus -eq 'Page(1)') "Home and Right move focus ($look)"
     Shot "01-settings-$look-$dpi"
+    [In]::Move(512, 300); Start-Sleep -Milliseconds 300
+    Check (-not (Pill).focus) "a pointer that moves takes over from the keys ($look)"
     [In]::Chord([uint16[]]@(0x23))
     [In]::Chord([uint16[]]@(0x20))
     Check (Stage '^Ready' 8) "End and Space reopen setup with the existing assistant ($look)"

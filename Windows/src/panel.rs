@@ -381,7 +381,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 "Pill position",
                 "Choose where Flick opens",
                 None,
-                if prefs.pill_top { "At the top" } else { "Above the taskbar" },
+                if prefs.pill_top { "Top" } else { "Bottom" },
                 true,
             ),
             (

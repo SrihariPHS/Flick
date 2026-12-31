@@ -49,6 +49,12 @@ pub struct Hit {
     pub enabled: bool,
 }
 
+fn pointer() -> POINT {
+    let mut p = POINT::default();
+    unsafe { let _ = GetCursorPos(&mut p); }
+    p
+}
+
 pub struct Win {
     pub hwnd: HWND,
     pub layer: Option<Layer>,
@@ -57,6 +63,9 @@ pub struct Win {
     pub pressed: Option<Act>,
     pub focus: Option<usize>,
     pub keyboard: bool,
+    /// Where the pointer was when a key moved the focus. Windows reports a still pointer as moved whenever a window comes
+    /// up under it, and only one that really moved takes over from the keyboard.
+    resting: POINT,
     pub shown: bool,
     pub tip: HWND,
     tip_text: Vec<u16>,
@@ -75,7 +84,7 @@ impl Win {
             CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, None, WINDOW_STYLE(TTS_NOPREFIX | TTS_ALWAYSTIP), CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, Some(hwnd), None, None, None)
                 .unwrap_or_default()
         };
-        let mut w = Win { hwnd, layer, hits: vec![], hover: None, pressed: None, focus: None, keyboard: false, shown: false, tip, tip_text: wide(""), tip_now: String::new(), top: true, canvas: None, seat: RECT::default() };
+        let mut w = Win { hwnd, layer, hits: vec![], hover: None, pressed: None, focus: None, keyboard: false, resting: POINT::default(), shown: false, tip, tip_text: wide(""), tip_now: String::new(), top: true, canvas: None, seat: RECT::default() };
         w.add_tool();
         w
     }
@@ -120,7 +129,7 @@ impl Win {
             return false;
         }
         self.hover = act;
-        self.keyboard = false;
+        if pointer() != self.resting { self.keyboard = false; }
         self.set_tip(text);
         true
     }
@@ -165,12 +174,16 @@ impl Win {
         }
         self.focus.and_then(|i| self.focusable().nth(i))
     }
+    fn by_key(&mut self) {
+        self.keyboard = true;
+        self.resting = pointer();
+    }
     fn focusable(&self) -> impl Iterator<Item = Act> + '_ {
         self.hits.iter().filter(|h| h.enabled && !matches!(h.act, Act::Grip | Act::Body | Act::Composer | Act::Field)).map(|h| h.act)
     }
     pub fn focus_action(&mut self, act: Act) {
         let index = self.focusable().position(|a| a == act);
-        self.keyboard = true;
+        self.by_key();
         self.focus = index;
     }
 
@@ -180,7 +193,7 @@ impl Win {
         if n == 0 {
             return;
         }
-        self.keyboard = true;
+        self.by_key();
         self.focus = Some(match (self.focus, back) {
             (None, false) => 0,
             (None, true) => n - 1,
@@ -197,7 +210,7 @@ impl Win {
             self.focus = None;
             return;
         }
-        self.keyboard = true;
+        self.by_key();
         self.focus = Some(match self.focus {
             None if delta < 0 => n - 1,
             None => 0,
@@ -212,7 +225,7 @@ impl Win {
             self.focus = None;
             return;
         }
-        self.keyboard = true;
+        self.by_key();
         self.focus = Some(if end { n - 1 } else { 0 });
     }
 
