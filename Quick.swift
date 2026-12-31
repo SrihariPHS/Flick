@@ -646,6 +646,7 @@ extension Agent {
             let cached=preparedURLs.removeValue(forKey:bundle)
             let valid=cached.flatMap{Bundle(url:$0)?.bundleIdentifier==bundle ? $0:nil}
             guard let url=valid ?? ws.urlForApplication(withBundleIdentifier:bundle) else{block("Can’t find "+name.capitalized);return}
+            let cold=NSRunningApplication.runningApplications(withBundleIdentifier:bundle).isEmpty
             let config=NSWorkspace.OpenConfiguration();config.activates=true;config.hides=false
             ws.openApplication(at:url,configuration:config){app,error in DispatchQueue.main.async {
                 guard app?.bundleIdentifier==bundle,error==nil else{block("Couldn’t open "+name.capitalized);return}
@@ -677,7 +678,7 @@ extension Agent {
                 }
                 // A cold launch can finish registration seconds before the first window.
                 let arranging=self.quickQueue.first.map { if case .tile = $0 {return true};return false } ?? false
-                verifyLaunch(arranging ? 65:12)
+                verifyLaunch(arranging || (cold && app.activationPolicy == .regular) ? 65:12)
             }}
         case .gesture(let label,let step):
             status=label.hasPrefix("Scrolled") ? "Scrolling":label
