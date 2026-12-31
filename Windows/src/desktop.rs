@@ -638,6 +638,10 @@ impl Uia {
 
     /// Reads a window. At most `limit` elements, in tree order.
     pub fn view(&self, w: &Window, find: &str, limit: usize) -> windows::core::Result<View> {
+        if crate::hidden::keeps_passwords(&w.exe) {
+            let text = format!("# window \"{0}\" ({0})\nThis is their password manager. Flick opens and closes it, but never reads it or works in it. That part is theirs.\n", clean(&w.app, 60));
+            return Ok(View { window: w.clone(), nodes: vec![], text });
+        }
         unsafe {
             let root = self.a.ElementFromHandle(w.hwnd)?;
             let cache = self.a.CreateCacheRequest()?;
@@ -1845,6 +1849,31 @@ pub fn png(px: &[u8], w: i32, h: i32) -> Result<Vec<u8>, String> {
     }
 }
 
+/// Greys out any password manager in a picture of the screen, but nothing that lies over it.
+fn cover_passwords(px: &mut [u8], area: RECT) {
+    let inside = |r: &RECT, x: i32, y: i32| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+    let width = area.right - area.left;
+    let mut above: Vec<RECT> = vec![];
+    // In the order they lie on the screen, the top one first.
+    let mut next = unsafe { GetTopWindow(None) }.ok();
+    while let Some(h) = next {
+        next = unsafe { GetWindow(h, GW_HWNDNEXT) }.ok();
+        let mut r = RECT::default();
+        let seen = unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() && GetWindowRect(h, &mut r).is_ok() } && !cloaked(h);
+        if !seen || pid_of(h) == std::process::id() { continue; }
+        if crate::hidden::keeps_passwords(&util::pid_image(pid_of(h)).unwrap_or_default()) {
+            for y in r.top.max(area.top)..r.bottom.min(area.bottom) {
+                for x in r.left.max(area.left)..r.right.min(area.right) {
+                    if above.iter().any(|a| inside(a, x, y)) { continue; }
+                    let at = (((y - area.top) * width + x - area.left) * 4) as usize;
+                    px[at..at + 3].fill(128);
+                }
+            }
+        }
+        above.push(r);
+    }
+}
+
 fn screenshot(app: &str) -> Result<Value, String> {
     let r = if app.trim().is_empty() {
         unsafe { RECT { left: GetSystemMetrics(SM_XVIRTUALSCREEN), top: GetSystemMetrics(SM_YVIRTUALSCREEN), right: GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN), bottom: GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN) } }
@@ -1860,7 +1889,8 @@ fn screenshot(app: &str) -> Result<Value, String> {
         }
         r
     };
-    let (px, w, h) = capture(r)?;
+    let (mut px, w, h) = capture(r)?;
+    cover_passwords(&mut px, r);
     let (px, nw, nh, f) = shrink(&px, w, h, 1600);
     let data = png(&px, nw, nh)?;
     let text = format!("Screen area at origin ({},{}), {}×{} pixels. The image is {}×{}; screen pixel = origin + image pixel × {:.3}.", r.left, r.top, w, h, nw, nh, f);

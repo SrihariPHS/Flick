@@ -15,6 +15,7 @@ mod live;
 mod notes;
 mod unpack;
 mod turn;
+mod hidden;
 mod outcome;
 mod watching;
 mod prompts;

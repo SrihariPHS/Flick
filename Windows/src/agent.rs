@@ -837,6 +837,9 @@ impl<W: Write> Session<W> {
 
     fn tool_done(&mut self, rpc: Value, native: String, mut result: Value, labels: Vec<(String, String)>) {
         let whole = result.as_object_mut().and_then(|r| r.remove("_view")).and_then(|v| v.as_str().map(str::to_string)).filter(|v| !v.is_empty());
+        for item in result["contentItems"].as_array_mut().into_iter().flatten() {
+            if let Some(t) = item["text"].as_str().map(crate::hidden::covered) { item["text"] = json!(t); }
+        }
         let Some(job) = &mut self.job else {
             self.tool_text(&rpc, false, "Stopped. Do nothing more.");
             return;
@@ -1127,7 +1130,7 @@ impl<W: Write> Session<W> {
     fn finish_turn(&mut self) {
         let Some(job) = &mut self.job else { return };
         if let Some(rx) = job.snapshot.take() {
-            if let Ok(before) = rx.try_recv() { job.request.before = before; }
+            if let Ok(before) = rx.try_recv() { job.request.before = crate::hidden::covered(&before); }
         }
         let turn = match outcome::parse(&job.answer) {
             Ok(t) => t,
