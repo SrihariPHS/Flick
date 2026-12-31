@@ -243,6 +243,13 @@ fn capabilities(row: &Value) -> Option<bool> {
     })
 }
 
+/// Ollama has some models reason aloud unless told not to.
+fn quiet(ep: &Endpoint, body: &mut Value) {
+    if ep.local && ep.port == 11434 {
+        body["think"] = json!(false);
+    }
+}
+
 // Never display a server's arbitrary error body (some echo Authorization).
 fn server_error(status: u16, raw: &str) -> String {
     let msg = raw.to_ascii_lowercase();
@@ -360,9 +367,10 @@ impl Engine for Server {
         // Older servers omit capabilities. Verify once with a harmless, fixed
         // challenge before sending them a task, attachment or observation.
         if !chat.tools().is_empty() && !self.verified.contains(&model.id) {
-            let probe = json!({"model":model.id,"messages":[{"role":"user","content":"Call flick_check once, with no arguments. Do not reply in text."}],
+            let mut probe = json!({"model":model.id,"messages":[{"role":"user","content":"Call flick_check once, with no arguments. Do not reply in text."}],
                 "tools":[{"type":"function","function":{"name":"flick_check","description":"Check tool support only","parameters":{"type":"object","properties":{}}}}],
-                "stream":true,"max_tokens":256});
+                "stream":true,"max_tokens":2048});
+            quiet(ep, &mut probe);
             let reader = ep.request(&self.key, &url, Some(probe), Some(stream))?;
             let answer = completion(reader, |_| {})?;
             if answer["tool_calls"][0]["function"]["name"] != "flick_check" {
@@ -393,10 +401,7 @@ impl Engine for Server {
                 "name":t["name"],"description":t["description"],"parameters":t["inputSchema"]}}))
                 .collect::<Vec<_>>());
         }
-        // Ollama defaults some models to reasoning aloud.
-        if ep.local && ep.port == 11434 {
-            body["think"] = json!(false);
-        }
+        quiet(ep, &mut body);
         let reader = ep.request(&self.key, &url, Some(body), Some(stream))?;
         // A broken server may echo its Authorization header, even across
         // separate SSE fragments. Don't expose it to the session or a tool.
