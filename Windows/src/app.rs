@@ -2393,6 +2393,8 @@ impl App {
 
     pub fn show_prefs(&mut self) {
         if self.visiting { return; }
+        // An AI can be chosen in there, also before any is signed in.
+        if self.looked.is_none() { self.look_for_ais(0); }
         if !self.st.setup && self.st.panel == 0 {
             self.st.panel = 1;
         }
@@ -3159,6 +3161,8 @@ impl App {
                 self.call_choice(id);
             }
             Act::Model | Act::Effort => {
+                // The menu shows what is known. What has changed since is there the next time.
+                if a == Act::Model { self.look_for_ais(0); }
                 let section=if a==Act::Model {"Model/"} else {"Thinking/"};
                 let items:Vec<_>=self.engine_items().into_iter().filter_map(|(id,t,c,e)|Some((id,t.strip_prefix(section)?.to_string(),c,e))).collect();
                 let id=self.popup(self.prefs.hwnd,&items);
@@ -3235,14 +3239,14 @@ impl App {
 
     /// Every model of the other AIs, in the order the menu shows them.
     fn ai_models(&self) -> impl Iterator<Item = (&crate::providers::Found, &crate::providers::Model)> {
-        self.ais.iter().filter(|f| f.id != "codex" && f.state != crate::providers::State::Missing).flat_map(|f| f.models.iter().take(400).map(move |m| (f, m)))
+        self.ais.iter().filter(|f| f.id != "codex" && f.state == crate::providers::State::Ready).flat_map(|f| f.models.iter().take(400).map(move |m| (f, m)))
     }
 
     /// Starting some of them is the only way to know what they offer, so this happens away from everything else.
     fn look_for_ais(&mut self, wait: u64) {
         if self.looked.is_some_and(|at| wait > 0 || at.elapsed().as_secs() < 60) { return; }
         self.looked = Some(Instant::now());
-        let url = self.settings.server_url.clone();
+        let url = if self.settings.own_server.is_empty() { self.settings.server_url.clone() } else { self.settings.own_server.clone() };
         util::spawn("ais", move || {
             std::thread::sleep(std::time::Duration::from_secs(wait));
             let list = match std::env::var("FLICK_FAKE_AIS") {
@@ -3274,7 +3278,7 @@ impl App {
     fn carry_on(&mut self) {
         let list: Vec<_> = crate::providers::others(&self.ais, &self.st.who(), &self.st.server_url).into_iter().map(|(f, model)| (f.name.clone(), f.id.clone(), f.server_url.clone(), model)).collect();
         let pick = match list.len() {
-            0 => { self.st.panel = 1; return self.show_prefs(); }
+            0 => { self.st.panel = 3; return self.show_prefs(); }
             1 => 0,
             _ => {
                 let items: Vec<_> = list.iter().enumerate().map(|(i, f)| (i as u32 + 1, f.0.replace('/', "∕"), false, true)).collect();
@@ -3300,24 +3304,60 @@ impl App {
         for (i, m) in st.offered.iter().take(96).enumerate() {
             items.push((101 + i as u32, format!("Model/{}", m.name), st.model == m.id, free));
         }
+        let name = |t: &str| t.replace('/', "∕");
         for (i, (f, m)) in self.ai_models().enumerate() {
             let on = st.who() == f.id && st.server_url == f.server_url && st.model == m.id;
-            let name = |t: &str| t.replace('/', "∕");
-            items.push((AI + i as u32, format!("Model/{}/{}", name(&f.name), name(&m.name)), on, free && f.state == crate::providers::State::Ready && m.tools));
+            items.push((AI + i as u32, format!("Model/{}/{}", name(&f.name), name(&m.name)), on, free && m.tools));
+        }
+        for f in self.ais.iter().filter(|f| f.id != "codex" && f.state == crate::providers::State::Ready && !f.detail.is_empty()) {
+            items.push((0, format!("Model/{}/{}", name(&f.name), name(&f.detail)), false, false));
+        }
+        // One that is here but can't be used says why.
+        for f in self.ais.iter().filter(|f| f.id != "codex" && f.state != crate::providers::State::Ready && !f.detail.is_empty() && (f.state != crate::providers::State::Missing || f.id == st.who())) {
+            items.push((0, format!("Model/{}: {}", name(&f.name), name(&f.detail)), false, false));
         }
         if !st.model.is_empty() && !st.offered.iter().any(|m| m.id == st.model) && !self.ai_models().any(|(_, m)| m.id == st.model) {
             items.push((199, format!("Model/{}", settings::short_name(&st.model)), true, free));
         }
+        // Another AI says which levels a model has. Codex takes them all.
+        items.push((0, "Model/-".into(), false, true));
+        items.push((420, "Model/Model server…".into(), false, free));
+        let levels = self.ai_models().find(|(f, m)| st.who() == f.id && st.server_url == f.server_url && st.model == m.id).map(|(_, m)| m.efforts.clone());
         items.push((200, "Speed/Normal".into(), !st.fast, free));
         items.push((201, "Speed/Fast (uses more of your allowance)".into(), st.fast, free));
         for (i, n) in LEVEL_NAMES.iter().enumerate() {
-            items.push((300 + i as u32, format!("Thinking/{n}"), st.effort == i, free));
+            items.push((300 + i as u32, format!("Thinking/{n}"), st.effort == i, free && levels.as_ref().is_none_or(|l| l.iter().any(|l| l == settings::LEVELS[i]))));
         }
         items
     }
 
+    /// The person gives the address of a model server, which is then the one in use.
+    fn own_server(&mut self) {
+        let old = self.settings.own_server.clone();
+        self.pill_over = false;
+        self.sync_escape();
+        let Some((url, model)) = crate::provider_ui::ask(self.prefs.hwnd, &old) else { return };
+        let used = self.st.who() == "server" && self.st.server_url == old;
+        self.settings.own_server = url.clone();
+        if !url.is_empty() {
+            if !used || url != old { self.st.model = model; }
+            self.st.provider = "server".into();
+            self.st.server_url = url;
+            // The key may be new even where the address isn't.
+            self.engine.clear();
+        } else if used {
+            self.st.provider.clear();
+            self.st.model.clear();
+            self.st.server_url.clear();
+        }
+        self.save_engine();
+        self.looked = None;
+        self.look_for_ais(0);
+    }
+
     fn engine_choice(&mut self, id: u32) {
         match id {
+            420 => self.own_server(),
             100 => { self.st.provider.clear(); self.st.model.clear(); }
             AI.. => {
                 let Some((provider, url, model)) = self.ai_models().nth((id - AI) as usize).map(|(f, m)| (f.id.clone(), f.server_url.clone(), m.id.clone())) else { return };

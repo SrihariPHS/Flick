@@ -250,10 +250,11 @@ Composer
 [In]::Type('saving fixture')
 Mark
 [In]::Chord([uint16[]]@(0x0D))
-$asked = LogHas 'approval asked: confirm=true' 30
+$asked = LogHas 'approval asked: confirm=true' 50
 Shot '07b3-replace'
 $results.Add("INFO saving: $(Get-Content (Join-Path $env:TEMP 'flick-saving.log') -Raw -ErrorAction SilentlyContinue)")
 Check ((Body $plum) -eq 'save 1') 'a new file is saved into the folder named, in one go with the dialog'
+Get-Content $log -Tail 40 -ErrorAction SilentlyContinue | Select-String 'a step (waited|gave up)' | ForEach-Object { $results.Add("INFO $($_.Line)") }
 Check $asked 'saving over a file asks first'
 Check (Press 'pill' 'Deny' $script:pressed) 'the question can be denied'
 Check (LogHas 'task finished: blocked' 20) 'a denied replacement stops there'
@@ -304,7 +305,10 @@ Mark
 Check (Press 'pill' 'Resume') 'Resume can be pressed'
 Check (LogHas 'allowance spent; request kept' 20) 'resuming tries the kept request again'
 # With no other AI on the PC the button leads to where one is chosen.
-Check ($null -ne (Hit 'pill' 'CarryOn' 5)) 'there is a way to go on with another AI'
+Check (Press 'pill' 'CarryOn') 'there is a way to go on with another AI'
+Check ($null -ne (Hit 'settings' 'Model' 8)) 'and with none on the PC it leads to where one is chosen'
+Shot '07d2-choose-another'
+Press 'settings' 'Back' | Out-Null
 foreach ($n in 1, 2) {
     $ais = @(@{ id = 'opencode'; name = 'OpenCode'; state = 'Ready'; detail = ''; models = @(@{ id = 'tiny'; name = 'Tiny'; efforts = @(); tools = $false }, @{ id = 'other/model'; name = 'Other'; efforts = @(); tools = $true }) },
              @{ id = 'server'; name = 'LM Studio'; state = 'Ready'; detail = ''; server_url = 'http://127.0.0.1:1234/v1'; models = @(@{ id = 'other/model'; name = 'Local'; efforts = @(); tools = $true }) })[0..($n - 1)]

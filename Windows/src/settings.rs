@@ -71,6 +71,9 @@ pub struct Settings {
     /// OpenAI-compatible model server URL. Credentials never live in this file.
     #[serde(serialize_with = "save_server_url")]
     pub server_url: String,
+    /// The person's own model server, kept while another AI is in use.
+    #[serde(serialize_with = "save_server_url")]
+    pub own_server: String,
     pub fast: Option<bool>,
     /// Every (tool, app) the person chose "Always allow" for, as `tool|app`.
     pub approved: Vec<String>,
@@ -118,6 +121,7 @@ impl Default for Settings {
             model: String::new(),
             provider: String::new(),
             server_url: String::new(),
+            own_server: String::new(),
             fast: None,
             approved: vec![],
             auto_access: true,
@@ -174,6 +178,9 @@ impl Settings {
         // value changes.
         if !s.server_url.is_empty() && !safe_server_url(&s.server_url) {
             s.server_url.clear();
+        }
+        if !s.own_server.is_empty() && !safe_server_url(&s.own_server) {
+            s.own_server.clear();
         }
         s
     }

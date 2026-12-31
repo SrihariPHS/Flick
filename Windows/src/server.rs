@@ -81,6 +81,8 @@ impl Endpoint {
                     || a == 192 && b == 168
                     || a == 172 && (16..=31).contains(&b)
                     || a == 169 && b == 254
+                    // Tailscale and other private overlays.
+                    || a == 100 && (64..=127).contains(&b)
             });
         if port == 0 || !secure && !local && !private {
             return None;
@@ -265,14 +267,12 @@ fn server_error(status: u16, raw: &str) -> String {
     }
 }
 
+/// The address in its full form, and the model to start with.
 #[cfg(windows)]
-pub fn check_address(address: &str, key: &str) -> Result<String> {
+pub fn check_address(address: &str, key: &str) -> Result<(String, String)> {
     let ep = Endpoint::parse(address).ok_or(ADDRESS)?;
-    let (models, _) = ep.models(key)?;
-    if !models.iter().any(|model| model.tools) {
-        return Err(TOOLS.into());
-    }
-    Ok(ep.url())
+    let model = ep.models(key)?.0.into_iter().find(|m| m.tools).ok_or(TOOLS)?;
+    Ok((ep.url(), model.id))
 }
 
 pub fn discover(address: &str) -> Vec<Found> {
@@ -449,6 +449,8 @@ mod tests {
         assert!(Endpoint::parse("http://127.0.0.1:11434/v1").is_some());
         assert!(Endpoint::parse("http://192.168.1.20:11434/v1").is_some());
         assert!(Endpoint::parse("http://ollama.local:11434/v1").is_some());
+        assert!(Endpoint::parse("http://100.99.1.2:11434/v1").is_some());
+        assert!(Endpoint::parse("http://100.128.1.2:11434/v1").is_none());
         assert!(Endpoint::parse("https://models.example.test/v1").is_some());
         for bad in [
             "http://models.example.test/v1",

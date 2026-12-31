@@ -312,6 +312,9 @@ impl<W: Write> Session<W> {
     fn adapted(&self) -> bool {
         crate::providers::infer_id(&self.provider, &self.model) != "codex"
     }
+    fn name(&self) -> &'static str {
+        crate::providers::title(crate::providers::infer_id(&self.provider, &self.model))
+    }
     fn warm(&mut self, judge: bool) {
         if self.ready && !self.adapted() {
             let o = self.options(judge);
@@ -378,9 +381,9 @@ impl<W: Write> Session<W> {
                     self.job = None;
                     self.ready = false;
                     if had {
-                        (self.emit)(Event::Failed("Codex stopped unexpectedly. Nothing more will run. Check the current state.".into()));
+                        (self.emit)(Event::Failed(format!("{} stopped unexpectedly. Nothing more will run. Check the current state.", self.name())));
                     }
-                    (self.emit)(Event::Unavailable("Codex stopped. Flick will reconnect on your next request.".into()));
+                    (self.emit)(Event::Unavailable(format!("{} stopped. Flick will reconnect on your next request.", self.name())));
                     return;
                 }
                 Ok(Input::Mark(m)) => { if self.job.as_ref().is_some_and(|j| !j.stopped) || m == Mark::Clear { (self.emit)(Event::Mark(vec![m])); } }
@@ -446,7 +449,7 @@ impl<W: Write> Session<W> {
             Command::Submit(r) => {
                 self.settle(None);
                 if !self.ready {
-                    (self.emit)(Event::Failed("Codex isn't connected yet.".into()));
+                    (self.emit)(Event::Failed(format!("{} isn’t connected yet.", self.name())));
                     return;
                 }
                 if self.job.is_some() {
@@ -977,7 +980,7 @@ impl<W: Write> Session<W> {
         match purpose {
             Some("init") => {
                 if let Some(e) = error {
-                    (self.emit)(Event::Unavailable(format!("Codex didn't start: {e}")));
+                    (self.emit)(Event::Unavailable(format!("{} didn’t start: {e}", self.name())));
                     return;
                 }
                 self.send("initialized", json!({}), None);
@@ -986,7 +989,7 @@ impl<W: Write> Session<W> {
             Some("account") => {
                 if let Some(e) = error {
                     self.ready = false;
-                    (self.emit)(Event::Unavailable(format!("Codex account check failed: {e}")));
+                    (self.emit)(Event::Unavailable(format!("{} can’t be used yet: {e}", self.name())));
                     return;
                 }
                 if v["result"]["account"].is_null() && v["result"]["requiresOpenaiAuth"] == true {
@@ -1028,7 +1031,7 @@ impl<W: Write> Session<W> {
                         self.send("thread/start", o, Some("thread"));
                         return;
                     }
-                    self.give_up(&v["error"], "Codex couldn't start a conversation: ");
+                    self.give_up(&v["error"], &format!("{} couldn’t start a conversation: ", self.name()));
                     return;
                 }
                 let thread = v["result"]["thread"]["id"].as_str().map(str::to_string);
@@ -1070,7 +1073,7 @@ impl<W: Write> Session<W> {
                         self.send("thread/start", o, Some("thread"));
                         return;
                     }
-                    self.give_up(&v["error"], "Codex refused the request: ");
+                    self.give_up(&v["error"], &format!("{} refused the request: ", self.name()));
                     return;
                 }
                 let turn = v["result"]["turn"]["id"].as_str().map(str::to_string);

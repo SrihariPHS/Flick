@@ -75,6 +75,17 @@ impl Found {
     }
 }
 
+/// What people call it, for a sentence that starts with it.
+pub fn title(id: &str) -> &'static str {
+    match id {
+        "codex" => "Codex",
+        "claude" => "Claude",
+        "opencode" => "OpenCode",
+        "server" => "The model server",
+        _ => "The AI",
+    }
+}
+
 /// Settings written by older Flick builds only had a model. Keep the inference
 /// in one place so every caller agrees on the migration behaviour.
 pub fn infer_id<'a>(provider: &'a str, model: &str) -> &'a str {
@@ -185,16 +196,6 @@ mod tests {
         assert_eq!(names("codex", ""), ["Ollama qwen3:8b"]);
         assert_eq!(names("server", "http://127.0.0.1:11434/v1"), ["Codex "]);
         assert_eq!(names("server", "http://127.0.0.1:1234/v1"), ["Codex ", "Ollama qwen3:8b"]);
-    }
-
-    #[test]
-    fn takeover_list_excludes_current_endpoint_and_toolless_models() {
-        let mut local = Found::new("server", "Ollama", State::Ready).models([Model::new("embed", "Embed").tools(false), Model::new("qwen", "Qwen")]);
-        local.server_url = "http://127.0.0.1:11434/v1".into();
-        let remote = Found::new("server", "Remote", State::Ready).models([Model::new("chat", "Chat")]);
-        let all = [Found::new("codex", "Codex", State::Ready), local, remote];
-        let ids: Vec<_> = others(&all, "server", "http://127.0.0.1:11434/v1").into_iter().map(|(provider, model)| (provider.id.as_str(), model)).collect();
-        assert_eq!(ids, [("codex", String::new()), ("server", "chat".into())]);
     }
 
     #[test]

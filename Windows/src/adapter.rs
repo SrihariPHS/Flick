@@ -334,8 +334,18 @@ pub fn run(mut engine: impl Engine, reader: impl BufRead + Send + 'static, mut o
                 };
                 t.running = None;
                 let chat = chats.iter_mut().find(|c| c.id == t.chat).unwrap();
+                let came = answer.as_ref().err().is_none_or(|e| e == BAD);
                 match answer.and_then(|m| validate(chat, m)) {
-                    Ok(Reply::Calls(calls)) => t.queue = calls,
+                    // Small models slip on the format. Nothing was run, so one more go is safe.
+                    Err(e) if came && !t.again => {
+                        t.again = true;
+                        let _ = worker.send(Work::End);
+                        chat.messages.push(json!({"role":"user","content":format!("Flick could not use your last reply. {e} Return only the JSON object for the final answer, or one Flick control with its required arguments.")}));
+                    }
+                    Ok(Reply::Calls(calls)) => {
+                        t.again = false;
+                        t.queue = calls;
+                    }
                     Ok(Reply::Final(text)) => {
                         chat.messages
                             .push(json!({"role":"assistant","content":text}));
@@ -417,6 +427,8 @@ struct Turn {
     queue: Vec<Value>,
     pending: Option<(u64, Value)>,
     await_update: bool,
+    /// The last reply couldn't be used and has been asked for again.
+    again: bool,
     updates: Vec<Value>,
 }
 impl Turn {
@@ -429,6 +441,7 @@ impl Turn {
             queue: vec![],
             pending: None,
             await_update: false,
+            again: false,
             updates: vec![],
         }
     }
@@ -628,6 +641,33 @@ mod tests {
             json!({"content":"{\"result\":\"done\",\"reply\":[],\"quote\":\"\",\"goal\":\"x\"}"})
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_reply_in_the_wrong_form_is_asked_for_once_more() {
+        struct Slips(Vec<&'static str>);
+        impl Engine for Slips {
+            fn check(&mut self, _: &Value) -> Result<Vec<crate::providers::Model>> { Ok(vec![]) }
+            fn complete(&mut self, chat: &Chat, _: &Stream) -> Result<Value> {
+                let asked = chat.messages.last().unwrap()["content"].as_str().unwrap().contains("could not use your last reply");
+                assert_eq!(asked, self.0.len() == 1);
+                Ok(json!({"content": self.0.remove(0)}))
+            }
+        }
+        let good = r#"{"result":"done","reply":"41","quote":"","goal":"x"}"#;
+        for (replies, status) in [(vec!["41", good], "completed"), (vec!["41", "41"], "failed")] {
+            let ((read, mut write), (heard, said)) = (std::io::pipe().unwrap(), std::io::pipe().unwrap());
+            let adapter = std::thread::spawn(move || run(Slips(replies), std::io::BufReader::new(read), said));
+            let mut heard = std::io::BufReader::new(heard).lines().map_while(std::result::Result::ok);
+            for line in [json!({"id":1,"method":"account/read"}), json!({"id":2,"method":"thread/start","params":{"baseInstructions":"x"}}), json!({"id":3,"method":"turn/start","params":{"threadId":"1","input":[{"type":"text","text":"17 plus 24?"}]}})] {
+                writeln!(write, "{line}").unwrap();
+                assert!(heard.next().unwrap().contains(&format!("\"id\":{}", line["id"])));
+            }
+            let end = heard.find(|l| l.contains("turn/completed")).unwrap();
+            assert!(end.contains(&format!("\"status\":\"{status}\"")), "{end}");
+            drop(write);
+            adapter.join().unwrap();
+        }
     }
 
     #[test]

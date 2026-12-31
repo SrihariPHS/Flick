@@ -39,7 +39,7 @@ BEGIN
     LTEXT "Use HTTPS, or HTTP without a key on your private network.", -1, 12, 40, 274, 15
     LTEXT "API &key (optional)", -1, 12, 58, 274, 10
     EDITTEXT 102, 12, 70, 274, 15, ES_PASSWORD | ES_AUTOHSCROLL
-    PUSHBUTTON "&Forget saved key", 103, 12, 91, 87, 16
+    PUSHBUTTON "&Forget this server", 103, 12, 91, 87, 16
     LTEXT "Windows stores the key in Credential Manager. Connect checks the models on this server.", 104, 12, 113, 274, 26
     DEFPUSHBUTTON "&Connect", IDOK, 154, 145, 62, 17
     PUSHBUTTON "Cancel", IDCANCEL, 224, 145, 62, 17

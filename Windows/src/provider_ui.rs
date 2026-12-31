@@ -1,5 +1,5 @@
-//! A native modal dialog. Only the credential store and masked edit control
-//! supply keys. Checking a server never blocks the dialog or changes a secret.
+//! The box for the person's own model server. Only Credential Manager and the
+//! masked field supply keys. A check never blocks the box or changes a secret.
 use crate::{keys, server};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use windows::{
@@ -20,14 +20,17 @@ const TIMER: usize = 11;
 
 struct Form {
     url: String,
+    model: String,
     dark: bool,
-    checking: Option<Receiver<Result<(String, String), String>>>,
+    checking: Option<Receiver<Result<(String, String, String), String>>>,
 }
 
-pub fn ask(owner: HWND, url: &str) -> Option<String> {
+/// The server's address and first model. An empty address means it was forgotten.
+pub fn ask(owner: HWND, url: &str) -> Option<(String, String)> {
     let theme = crate::theme::Theme::current();
     let mut form = Form {
         url: url.into(),
+        model: String::new(),
         dark: theme.dark && !theme.high_contrast,
         checking: None,
     };
@@ -44,7 +47,7 @@ pub fn ask(owner: HWND, url: &str) -> Option<String> {
     if code == -1 {
         crate::install::message("Windows couldn’t open the model server settings.");
     }
-    (code == 1).then_some(form.url)
+    (code == 1).then_some((form.url, form.model))
 }
 
 unsafe fn value(h: HWND, id: i32) -> String {
@@ -66,9 +69,8 @@ unsafe fn enable(h: HWND, id: i32, on: bool) {
 unsafe fn status(h: HWND, old: &str) {
     let url = value(h, ADDRESS);
     let same = server::origin(&url) == server::origin(old);
-    let saved = same && keys::read(&url).is_some();
-    enable(h, FORGET, saved);
-    if saved {
+    enable(h, FORGET, !old.is_empty());
+    if same && keys::read(&url).is_some() {
         note(h, "A key is saved for this server. Leave the field blank to keep it, or enter a replacement.");
     } else if !same && keys::read(old).is_some() {
         note(
@@ -101,7 +103,7 @@ unsafe fn check(h: HWND, form: *mut Form) -> Result<(), String> {
     }
     note(h, "Checking the server and its models…");
     std::thread::spawn(move || {
-        let _ = tx.send(server::check_address(&url, &key).map(|url| (url, entered)));
+        let _ = tx.send(server::check_address(&url, &key).map(|(url, model)| (url, model, entered)));
     });
     Ok(())
 }
@@ -180,9 +182,8 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> i
                 status(h, &(*form).url);
             } else if id == FORGET {
                 if keys::forget(&(*form).url) {
-                    let _ = SetDlgItemTextW(h, KEY, w!(""));
-                    enable(h, FORGET, false);
-                    note(h, "Saved key removed.");
+                    (*form).url.clear();
+                    let _ = EndDialog(h, 1);
                 } else {
                     note(
                         h,
@@ -209,10 +210,10 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> i
             let _ = KillTimer(Some(h), TIMER);
             (*form).checking = None;
             let result =
-                checked.and_then(|(url, key)| finish(&(*form).url, &url, &key).map(|_| url));
+                checked.and_then(|(url, model, key)| finish(&(*form).url, &url, &key).map(|_| (url, model)));
             match result {
-                Ok(url) => {
-                    (*form).url = url;
+                Ok((url, model)) => {
+                    ((*form).url, (*form).model) = (url, model);
                     let _ = EndDialog(h, 1);
                 }
                 Err(reason) => {

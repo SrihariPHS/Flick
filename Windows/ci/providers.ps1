@@ -24,7 +24,7 @@ function Get-ProviderBinary($Uri, $Digest, $Name) {
 function Ask-Pill([int]$Left, [int]$Right, [string]$Run) {
     Composer
     if (!(Focus-Composer)) { throw 'Flick did not have the keyboard' }
-    $question = "What is $Left plus $Right? Answer with just the number."
+    $question = "What is $Left plus ${Right}? Answer with just the number."
     [In]::Type($question)
     if ((Pill).draft -ne $question) {
         Start-Sleep -Milliseconds 400
