@@ -209,6 +209,19 @@ mod windows_only {
     /// `--cohere-check file.wav`: fetch the model if need be, read the file, say how long it took.
     pub fn check(path: &str) -> i32 {
         let Some(audio) = std::fs::read(path).ok().and_then(|d| super::wav(&d)) else { return 2 };
+        let replay = std::env::var_os("FLICK_TEST_HEAR").is_some();
+        if replay {
+            for _ in 0..5 {
+                let start = Instant::now();
+                match crate::offline::replay(path) {
+                    Ok(text) => println!("sapi {} ms: {text}", start.elapsed().as_millis()),
+                    Err(e) => {
+                        println!("sapi unavailable: {:#x}", e.code().0);
+                        break;
+                    }
+                }
+            }
+        }
         if !supported() {
             println!("This processor has no AVX2.");
             return 3;
@@ -221,7 +234,9 @@ mod windows_only {
             }
             println!("downloaded in {:.0} s", start.elapsed().as_secs_f64());
         }
-        for pass in ["first", "second"] {
+        let passes = if replay { 6 } else { 2 };
+        for n in 0..passes {
+            let pass = if n == 0 { "first" } else { "second" };
             let start = Instant::now();
             let Some(text) = read(&audio) else { return 5 };
             println!("{pass} {} ms: {text}", start.elapsed().as_millis());
