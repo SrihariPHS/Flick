@@ -217,7 +217,7 @@ $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Flick
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 function RunValue() { (Get-ItemProperty $runKey -Name Flick -ErrorAction SilentlyContinue).Flick }
 $script:drop = $false
-function Start-Flick([hashtable]$envs, [string[]]$extra = @()) {
+function Start-Flick([hashtable]$envs, [string[]]$extra = @(), [bool]$again = $false) {
     Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 500
     # Each run starts with no remembered sends or deletes, so its prompts are its own.
@@ -238,6 +238,14 @@ function Start-Flick([hashtable]$envs, [string[]]$extra = @()) {
     [In]::AppPid = $p.Id
     foreach ($k in $envs.Keys) { Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue }
     Start-Sleep -Seconds 3
+    if ($p.HasExited -and !$again) {
+        # Something else on this PC opened Flick first, without the settings of the check, and ours handed over to it.
+        Get-CimInstance Win32_Process -Filter "Name='Flick.exe'" | ForEach-Object {
+            $by = Get-CimInstance Win32_Process -Filter "ProcessId=$($_.ParentProcessId)"
+            $results.Add("INFO another Flick was here first: $($_.CommandLine), started $($_.CreationDate.ToString('HH:mm:ss.fff')) by $($by.Name) ($($_.ParentProcessId))")
+        }
+        return Start-Flick $envs $extra $true
+    }
     return $p
 }
 function Set-Setting([string]$name, $value) {
