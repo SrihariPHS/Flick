@@ -265,9 +265,11 @@ fn taken() {
 
 /// Waits until an app that has only just started has gone quiet, for 3 seconds at most. The new Notepad shows its
 /// text box before it loads the document, and that load throws away what was typed or puts the caret elsewhere.
+/// Most of that time has often gone by already while the model was thinking (`at_rest`).
 fn started(pid: u32) {
     const TICKS: u64 = 10_000; // in a millisecond
     let read = |f: FILETIME| (f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64;
+    let seen = CALM.lock().unwrap_or_else(|e| e.into_inner()).filter(|c| c.0 == pid);
     unsafe {
         let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return };
         // When it started and how much it has worked since, both in FILETIME ticks.
@@ -277,6 +279,9 @@ fn started(pid: u32) {
         };
         let end = Instant::now() + Duration::from_secs(3);
         let (mut calm, mut last) = (0, times());
+        if let (Some((_, was, at)), Some((_, now))) = (seen, last) {
+            if crate::outcome::at_rest(now.saturating_sub(was) / TICKS, at.elapsed()) { calm = 2; }
+        }
         while let (Some((born, worked)), true) = (last, calm < 2 && Instant::now() < end) {
             if read(GetSystemTimeAsFileTime()).saturating_sub(born) > 10_000 * TICKS {
                 break;
@@ -287,6 +292,23 @@ fn started(pid: u32) {
         }
         let _ = CloseHandle(process);
     }
+}
+
+/// An app Flick has just opened, how much it had worked by then in FILETIME ticks, and when that was.
+static CALM: std::sync::Mutex<Option<(u32, u64, Instant)>> = std::sync::Mutex::new(None);
+
+/// Remembers how much an app has worked so far, for `started`.
+fn note_work(pid: u32) {
+    let read = |f: FILETIME| (f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64;
+    let (mut born, mut gone, mut kernel, mut user) = Default::default();
+    let done = unsafe {
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok().and_then(|p| {
+            let r = GetProcessTimes(p, &mut born, &mut gone, &mut kernel, &mut user);
+            let _ = CloseHandle(p);
+            r.ok()
+        })
+    };
+    *CALM.lock().unwrap_or_else(|e| e.into_inner()) = done.map(|_| (pid, read(kernel) + read(user), Instant::now()));
 }
 
 fn class_of(h: HWND) -> String {
@@ -638,6 +660,27 @@ fn loaded(uia: &Uia, w: &Window, mut v: View) -> View {
         if same && v.nodes.len() >= 12 { break; }
     }
     v
+}
+
+/// Reads a window once it has settled: when `ready` holds and two reads are alike, and after `most` at the latest. A window
+/// that takes long to read is read only once, so this never takes longer than waiting all the time would.
+fn settled(uia: &Uia, w: &Window, find: &str, most: Duration, ready: impl Fn(&View) -> bool, over: impl Fn() -> bool) -> windows::core::Result<View> {
+    let end = Instant::now() + most;
+    let mut last: Option<View> = None;
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        std::thread::sleep(left.min(Duration::from_millis(40)));
+        let began = Instant::now();
+        if began >= end { return uia.read(w, find, 450, over); }
+        let Ok(v) = uia.view(w, find, 450) else { continue };
+        if ready(&v) && last.as_ref().is_some_and(|l| l.text == v.text) { return Ok(v); }
+        let took = began.elapsed();
+        last = Some(v);
+        if Instant::now() + Duration::from_millis(40) + took >= end {
+            std::thread::sleep(end.saturating_duration_since(Instant::now()));
+            return uia.read(w, find, 450, over);
+        }
+    }
 }
 
 pub struct Uia {
@@ -1046,9 +1089,14 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
             let w = open(app, j.args["path"].as_str().unwrap_or(""))?;
             j.fronted.store(true, Ordering::Release);
             let page = find_.is_empty() && browser(&w.exe);
-            std::thread::sleep(Duration::from_millis(if page { 100 } else { 250 }));
-            let mut v = uia.read(&w, find_, 450, || j.over()).map_err(|e| format!("Opened {}, but couldn't read it: {e}", w.app))?;
-            if page { v = loaded(uia, &w, v); }
+            // Ready is when the keyboard has a place in it.
+            let v = if page {
+                std::thread::sleep(Duration::from_millis(100));
+                uia.read(&w, find_, 450, || j.over()).map(|v| loaded(uia, &w, v))
+            } else {
+                settled(uia, &w, find_, Duration::from_millis(250), |v| v.nodes.iter().any(|n| n.focused), || j.over())
+            }.map_err(|e| format!("Opened {}, but couldn't read it: {e}", w.app))?;
+            note_work(w.pid);
             let text = v.text.clone();
             views.insert(w.hwnd.0 as isize, v);
             Ok(ok(text))
@@ -1897,7 +1945,12 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     }
     repay(&owed, &give_back);
     let page = browser(&w.exe) && steps.iter().any(|s| s.get("click").is_some() || s.get("key").is_some());
-    std::thread::sleep(Duration::from_millis(if page { 120 } else { 320 }));
+    // What was typed on a page of text is there at once. Anything else can still bring up a list, an error or a window.
+    let typed = !page && steps.iter().all(|s| s.get("type").is_some()) && before_view.nodes.iter().any(|n| n.focused && n.role == "Document");
+    let early = if typed { settled(uia, &w, "", Duration::from_millis(320), |v| v.text != before, || j.over()).ok() } else {
+        std::thread::sleep(Duration::from_millis(if page { 120 } else { 320 }));
+        None
+    };
     let failed = did.last().is_some_and(|d| d.contains("failed") || d.starts_with("Stopped"));
     // What changed, measured here rather than claimed by anyone.
     let mut out = format!("did: {}\n", did.join("; "));
@@ -1921,7 +1974,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     }
     let target = find(&format!("{}", w.pid)).unwrap_or(w.clone());
     let mut whole = String::new();
-    match uia.read(&target, "", 450, || j.over()).map(|v| if page { loaded(uia, &target, v) } else { v }) {
+    match early.filter(|v| v.window.hwnd == target.hwnd).map_or_else(|| uia.read(&target, "", 450, || j.over()), Ok).map(|v| if page { loaded(uia, &target, v) } else { v }) {
         Ok(v) => {
             whole = v.text.clone();
             let diff = crate::outcome::new_lines(&before, &v.text);
@@ -2181,7 +2234,7 @@ fn open(app: &str, path: &str) -> Result<Window, String> {
     let begun = Instant::now();
     let end = begun + Duration::from_secs(10);
     while Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(150));
+        std::thread::sleep(Duration::from_millis(30));
         let all = windows();
         if let (Some(name), true) = (&named, begun.elapsed() < Duration::from_secs(4)) {
             match all.iter().find(|w| w.title.to_lowercase().contains(name.as_str())) {

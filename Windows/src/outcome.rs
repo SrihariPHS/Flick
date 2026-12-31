@@ -224,6 +224,11 @@ pub fn claims_action(reply: &str) -> bool {
         .any(|w| r.starts_with(w) || r.contains(&format!(" {w}")))
 }
 
+/// Whether an app that has just started is at rest, by the milliseconds it has worked in a time in which nothing was asked of it.
+pub fn at_rest(worked: u64, meanwhile: std::time::Duration) -> bool {
+    worked < 10 && meanwhile >= std::time::Duration::from_millis(200)
+}
+
 /// Whether an app will go on refusing to be read: it runs with more rights, or doesn't know the question.
 pub fn for_good(code: i32) -> bool {
     matches!(code as u32, 0x80070005 | 0x80070057 | 0x80004001 | 0x80040204)
@@ -231,6 +236,15 @@ pub fn for_good(code: i32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_app_is_at_rest_after_a_quiet_moment() {
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        assert!(super::at_rest(0, ms(200)) && super::at_rest(9, ms(3000)));
+        assert!(!super::at_rest(0, ms(199)), "too short to tell");
+        assert!(!super::at_rest(16, ms(3000)), "it was still loading");
+    }
+
     #[test]
     fn a_window_that_may_not_be_read_is_not_asked_again() {
         for never in [0x80070005u32, 0x80004001] { assert!(super::for_good(never as i32)); }
