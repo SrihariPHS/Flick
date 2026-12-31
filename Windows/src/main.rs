@@ -82,6 +82,8 @@ mod util;
 mod voice;
 #[cfg(windows)]
 mod offline;
+#[cfg(windows)]
+mod replay;
 
 #[cfg(not(windows))]
 mod paths {

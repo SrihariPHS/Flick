@@ -92,52 +92,60 @@ $cases = for ($index = 0; $index -lt $rawCases.Count; $index++) {
     [pscustomobject]@{
         id = $case.id
         expected = $case.expected
+        end_ms = $case.end_ms
         category = if ($case.category) { $case.category } else { Category $case.expected }
         set = if ($case.set -in @('work', 'holdout')) { $case.set } else { CorpusSet $case.expected }
     }
 }
-Write-Host 'Batch decoding only. Windows online dictation requires a microphone and is unmeasured.'
+Write-Host 'Timed from the last spoken sample through paced local SAPI and both warm reads. Online dictation needs a microphone and is unmeasured.'
 Write-Host "Corpus split: $(@($cases | Where-Object set -eq 'work').Count) work, $(@($cases | Where-Object set -eq 'holdout').Count) held-out"
-# Flick is a GUI executable. Redirect its output and wait for all lines.
-$env:FLICK_TEST_HEAR = '1'
+# An automatic pull request run only checks the work set once. Dispatch the
+# full experiment by hand to get five paired reads and include fresh prompts.
+$passes = if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { 1 } else { 5 }
+$env:FLICK_TEST_HEAR = "$passes"
 $rows = foreach ($set in @('work', 'holdout')) {
     if ($set -eq 'holdout' -and !$IncludeHoldout) { continue }
     Write-Host "Decoding $set set"
     foreach ($case in @($cases | Where-Object set -eq $set)) {
-    $path = (Resolve-Path (Join-Path $Corpus "$($case.id).wav")).Path
-    $log = Join-Path $Out "$($case.id).txt"
-    $proc = Start-Process -PassThru -FilePath $Exe -ArgumentList @('--cohere-check', ('"' + $path + '"')) -RedirectStandardOutput $log
-    if (!$proc.WaitForExit(180000)) { $proc.Kill(); throw "Timed out on $path" }
-    $proc.WaitForExit()
-    $lines = Get-Content $log
-    if ($proc.ExitCode -eq 4 -or $proc.ExitCode -eq 3) {
-        Write-Warning "Cohere unavailable on this runner ($lines)"
-    } elseif ($proc.ExitCode) { throw "Speech check failed ($($proc.ExitCode)) for $path" }
-    $expected = @(Words $case.expected)
-    $seen = 0
-    foreach ($line in $lines) {
-        if ($line -match '^sapi unavailable') { Write-Warning $line; continue }
-        if ($line -notmatch '^(sapi|second) (\d+) ms: (.*)$') { continue }
-        $engine = if ($Matches[1] -eq 'sapi') { 'SAPI' } else { $seen++; 'Cohere' }
-        $got = $Matches[3]
-        [pscustomobject]@{ id=$case.id; set=$case.set; category=$case.category; engine=$engine; ms=[int]$Matches[2]
-            words=$expected.Count; wrong=(Errors $expected @(Words $got)); expected=$case.expected; text=$got }
-    }
-    if (!$proc.ExitCode -and $seen -ne 5) { throw "Missing warm decodes for $path" }
+        $path = (Resolve-Path (Join-Path $Corpus "$($case.id).wav")).Path
+        $log = Join-Path $Out "$($case.id).txt"
+        $env:FLICK_TEST_END_MS = $case.end_ms
+        $proc = Start-Process -PassThru -FilePath $Exe -ArgumentList @('--cohere-check', ('"' + $path + '"')) -RedirectStandardOutput $log
+        if (!$proc.WaitForExit(180000)) { $proc.Kill(); throw "Timed out on $path" }
+        $proc.WaitForExit()
+        $lines = Get-Content $log
+        if ($proc.ExitCode) { throw "Speech check failed ($($proc.ExitCode)) for $path. $lines" }
+        $expected = @(Words $case.expected)
+        $seen = @{sapi=0; before=0; after=0}
+        foreach ($line in $lines) {
+            if ($line -notmatch '^(sapi|before|after) (-?\d+) ms: (.*)$') { continue }
+            $engine = $Matches[1]
+            $ms = [int]$Matches[2]
+            $got = $Matches[3]
+            $seen[$engine]++
+            [pscustomobject]@{ id=$case.id; set=$case.set; category=$case.category; engine=$engine; pass=$seen[$engine]; ms=$ms
+                words=$expected.Count; wrong=(Errors $expected @(Words $got)); expected=$case.expected; text=$got }
+        }
+        if (@($seen.Values | Where-Object { $_ -ne $passes }).Count) { throw "Incomplete paired comparison for $path" }
     }
 }
-Remove-Item Env:FLICK_TEST_HEAR
-if (!$rows) { throw 'Neither SAPI nor Cohere produced measurements' }
+Remove-Item Env:FLICK_TEST_HEAR, Env:FLICK_TEST_END_MS -ErrorAction SilentlyContinue
+if (!$rows) { throw 'No speech measurements' }
 $rows | Export-Csv "$Out/hearing.csv"
 Write-Host 'Wrong sentences (expected -> recognized)'
-foreach ($row in @($rows | Where-Object wrong -gt 0 | Sort-Object set, category, id, engine)) {
+foreach ($row in @($rows | Where-Object wrong -gt 0 | Sort-Object set, category, id, engine, text -Unique)) {
     Write-Host "$($row.set) / $($row.category) / $($row.engine) / $($row.id): $($row.wrong)/$($row.words) wrong: `"$($row.expected)`" -> `"$($row.text)`""
 }
 foreach ($group in ($rows | Group-Object set, category, engine)) {
-    $times = @($group.Group.ms | Sort-Object)
+    # A missing or early result still counts against WER. It has no final-word latency.
+    $times = @($group.Group.ms | Where-Object { $_ -ge 0 } | Sort-Object)
     $wrong = ($group.Group.wrong | Measure-Object -Sum).Sum
     $words = ($group.Group.words | Measure-Object -Sum).Sum
-    Write-Host "$($group.Name): $wrong/$words wrong, $($times.Count) decodes, median $($times[[math]::Floor($times.Count/2)]) ms, worst $($times[-1]) ms"
-
+    $n = $times.Count
+    $timing = if ($n) {
+        $median = ($times[[math]::Floor(($n-1)/2)] + $times[[math]::Floor($n/2)]) / 2
+        "median $median ms, worst $($times[-1]) ms"
+    } else { 'no final transcript' }
+    Write-Host "$($group.Name): $wrong/$words wrong, $n/$($group.Count) timed, $timing"
 }
-if (!($rows | Where-Object { $_.text.Trim() })) { throw 'No usable transcripts' }
+if (!($rows | Where-Object { $_.text.Trim() -and $_.ms -ge 0 })) { throw 'No usable transcripts' }

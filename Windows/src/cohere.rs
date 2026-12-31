@@ -21,8 +21,9 @@ pub fn trim(audio: &[f32]) -> &[f32] {
         soft
     };
     let (Some(first), Some(last)) = (level.iter().position(|&l| l >= gate), level.iter().rposition(|&l| l >= gate)) else { return &[] };
-    // Keep 0.3 s on each side, so quiet first and last sounds survive.
-    &audio[(first * 512).saturating_sub(4800)..((last + 1) * 512 + 4800).min(audio.len())]
+    // Keep 300 ms of lead-in and 150 ms after the last sound. Longer tails
+    // add processing time and can pick up another voice in the room.
+    &audio[(first * 512).saturating_sub(4800)..((last + 1) * 512 + 2400).min(audio.len())]
 }
 
 /// The samples of a 16 kHz, 16-bit, mono WAV file, for `--cohere-check`.
@@ -197,15 +198,18 @@ mod windows_only {
 
     /// Cohere's reading of this audio, or None to keep what was already heard.
     pub fn read(audio: &[f32]) -> Option<String> {
+        decode(super::trim(audio))
+    }
+
+    pub(crate) fn decode(speech: &[f32]) -> Option<String> {
         #[cfg(target_arch = "x86_64")]
         {
-            let speech = super::trim(audio);
             // Under a quarter of a second is a click, not a phrase.
             if supported() && downloaded() && speech.len() >= 4000 {
                 return engine::run(speech);
             }
         }
-        let _ = audio;
+        let _ = speech;
         None
     }
 
@@ -223,18 +227,6 @@ mod windows_only {
     pub fn check(path: &str) -> i32 {
         let Some(audio) = std::fs::read(path).ok().and_then(|d| super::wav(&d)) else { return 2 };
         let replay = std::env::var_os("FLICK_TEST_HEAR").is_some();
-        if replay {
-            for _ in 0..5 {
-                let start = Instant::now();
-                match crate::offline::replay(path) {
-                    Ok(text) => println!("sapi {} ms: {text}", start.elapsed().as_millis()),
-                    Err(e) => {
-                        println!("sapi unavailable: {:#x}", e.code().0);
-                        break;
-                    }
-                }
-            }
-        }
         if !supported() {
             println!("This processor has no AVX2.");
             return 3;
@@ -247,8 +239,15 @@ mod windows_only {
             }
             println!("downloaded in {:.0} s", start.elapsed().as_secs_f64());
         }
-        let passes = if replay { 6 } else { 2 };
-        for n in 0..passes {
+        if replay {
+            if read(&audio).is_none() { return 5; }
+            if let Err(e) = crate::replay::compare(audio) {
+                println!("sapi unavailable: {:#x}", e.code().0);
+                return 6;
+            }
+            return 0;
+        }
+        for n in 0..2 {
             let pass = if n == 0 { "first" } else { "second" };
             let start = Instant::now();
             let Some(text) = read(&audio) else { return 5 };
@@ -291,7 +290,7 @@ fn keeps_a_quiet_start_or_correction_but_drops_a_continuous_quieter_voice() {
     assert_eq!(trim(&phrase).iter().filter(|&&s| s == 0.012).count(), 27*512);
     let mut mixed = vec![0.03; 100*512];
     mixed[33*512..45*512].fill(0.2);
-    assert_eq!(trim(&mixed).len(), 12*512 + 9600);
+    assert_eq!(trim(&mixed).len(), 12*512 + 7200);
     // A speaker right up against either edge is not background noise.
     mixed[..512].fill(0.2);
     assert_eq!(trim(&mixed).len(), mixed.len());

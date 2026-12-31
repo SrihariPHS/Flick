@@ -42,27 +42,24 @@ pub fn listen(session: u64, stop: Arc<Stop>) {
     }
 }
 
-/// The same recognizer, event loop and dictation grammar as a call. File input
-/// runs as fast as SAPI allows, so its elapsed time is a batch cost only.
-pub fn replay(path: &str) -> Result<String> {
-    let mut words = Vec::new();
+/// The same recognizer, event loop and dictation grammar as a call.
+pub fn replay(audio: &[f32]) -> Result<crate::replay::Replay> {
+    let mut replay = crate::replay::Replay::default();
     let stop = Stop::new()?;
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
-        let result = run(0, &stop, Some((path, &mut words)));
+        let result = run(0, &stop, Some((audio, &mut replay)));
         CoUninitialize();
         result?;
     }
-    Ok(words.join(" "))
+    Ok(replay)
 }
 
-unsafe fn run(session: u64, stop: &Stop, mut file: Option<(&str, &mut Vec<String>)>) -> Result<()> {
+unsafe fn run(session: u64, stop: &Stop, mut file: Option<(&[f32], &mut crate::replay::Replay)>) -> Result<()> {
     let recognizer: ISpRecognizer =
         CoCreateInstance(&SpInprocRecognizer, None, CLSCTX_INPROC_SERVER)?;
-    if let Some((path, _)) = &file {
-        let stream: ISpStream = CoCreateInstance(&SpStream, None, CLSCTX_INPROC_SERVER)?;
-        let name = crate::util::wide(path);
-        stream.BindToFile(crate::util::pcw(&name), SPFM_OPEN_READONLY, None, None, 0)?;
+    if let Some((audio, replay)) = &file {
+        let stream = replay.stream(audio)?;
         recognizer.SetInput(&stream, true)?;
     } else {
         let mic: ISpAudio = CoCreateInstance(&SpMMAudioIn, None, CLSCTX_INPROC_SERVER)?;
@@ -135,8 +132,8 @@ unsafe fn run(session: u64, stop: &Stop, mut file: Option<(&str, &mut Vec<String
             result.GetText(0, u32::MAX, true, &mut raw, None)?;
             let text = raw.to_string().unwrap_or_default();
             CoTaskMemFree(Some(raw.0.cast()));
-            if let Some((_, words)) = &mut file {
-                words.push(text);
+            if let Some((_, replay)) = &mut file {
+                replay.result(text)?;
             } else if kind == SPEI_HYPOTHESIS {
                 emit(session, Event::Hearing(text))
             } else {
