@@ -1,0 +1,21 @@
+name: Release try
+on: { push: { branches: [release-try] } }
+permissions: { contents: read, actions: read }
+jobs:
+  line:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    strategy: { fail-fast: false, matrix: { from: [clean, idle, closed] } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: The new build, before it is published
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          $run = (Get-Content release-try.txt | Select-Object -First 1).Trim()
+          if ($run -ne 'published') { gh run download $run -n Flick-Windows-x64 -D new }
+      - name: The line from the README
+        shell: powershell
+        run: ./release-try.ps1 -From ${{ matrix.from }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'release-${{ matrix.from }}', path: out }
