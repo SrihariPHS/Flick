@@ -236,6 +236,8 @@ pub struct Session<W: Write> {
     me: Sender<Input>,
     next_id: u64,
     waiting: HashMap<u64, &'static str>,
+    /// Set before `run`. Empty is worked out from the model.
+    pub provider: String,
     model: String,
     fast: bool,
     effort: usize,
@@ -274,16 +276,17 @@ fn dropped(reason: &str) -> bool {
 
 impl<W: Write> Session<W> {
     pub fn new(out: W, emit: Box<dyn Fn(Event) + Send>, tools: Box<dyn Tools>, me: Sender<Input>, model: String, fast: bool, effort: usize) -> Self {
-        Session { out, emit, tools, me, next_id: 10, waiting: HashMap::new(), model, fast, effort, job: None, ready: false, hearing: false,
+        Session { out, emit, tools, me, next_id: 10, waiting: HashMap::new(), provider: String::new(), model, fast, effort, job: None, ready: false, hearing: false,
             hearing_since: None, access_serial: 0, minimal: false, usual: None, spare: None, spare_judge: None }
     }
 
-    /// The Claude adapter holds one conversation at a time, so only Codex keeps threads ready.
-    fn is_claude(&self) -> bool {
-        self.model.starts_with("claude")
+    /// Everything but Codex comes through an adapter of Flick's own. One holds a single conversation, so only
+    /// Codex keeps threads ready, and only Codex has a web search of its own.
+    fn adapted(&self) -> bool {
+        crate::providers::infer_id(&self.provider, &self.model) != "codex"
     }
     fn warm(&mut self, judge: bool) {
-        if self.ready && !self.is_claude() {
+        if self.ready && !self.adapted() {
             let o = self.options(judge);
             self.send("thread/start", o, Some(if judge { "spare_judge" } else { "spare" }));
         }
@@ -299,7 +302,7 @@ impl<W: Write> Session<W> {
             return;
         }
         (self.emit)(if spent(error) {
-            let switch = if self.is_claude() { "" } else { ", or choose another provider in Settings and resume now" };
+            let switch = if self.adapted() { "" } else { ", or choose another provider in Settings and resume now" };
             Event::Spent(format!("{}. I saved this request, so press Play or say “resume” to carry on when there is more{switch}.", reason.trim().trim_end_matches('.')))
         } else {
             Event::Failed(format!("{otherwise}{reason}"))
@@ -387,7 +390,7 @@ impl<W: Write> Session<W> {
             o["dynamicTools"] = json!([]);
         } else {
             o["baseInstructions"] = json!(prompts::BASE);
-            o["developerInstructions"] = json!(if self.is_claude() { format!("{} {} {}", prompts::RULES, prompts::NOTES, prompts::CONTRACT) } else { format!("{} {} {} {}", prompts::RULES, prompts::NOTES, prompts::SEARCH, prompts::CONTRACT) });
+            o["developerInstructions"] = json!(if self.adapted() { format!("{} {} {}", prompts::RULES, prompts::NOTES, prompts::CONTRACT) } else { format!("{} {} {} {}", prompts::RULES, prompts::NOTES, prompts::SEARCH, prompts::CONTRACT) });
             o["dynamicTools"] = prompts::tools();
         }
         if !self.minimal {

@@ -26,6 +26,7 @@ use crate::panel;
 use crate::pill::{self, Field};
 use crate::settings::{self, Settings, LEVEL_NAMES};
 use crate::state::{State, PAUSED_NOTE};
+use crate::taskbar::{Ask, Button};
 use crate::theme::Theme;
 use crate::ui::{self, Act, Win};
 use crate::util::{self, log, now, pcw, wide};
@@ -184,14 +185,17 @@ pub struct App {
     plus: Option<row::Side>,
     near: bool,
     marks: crate::marks::Marks,
+    /// Flick's place on the taskbar, and when the pill last had the keyboard.
+    button: Option<Button>,
+    left: f64,
     tray: NOTIFYICONDATAW,
 }
 
-fn hinstance() -> HINSTANCE {
+pub fn hinstance() -> HINSTANCE {
     unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap_or_default().into() }
 }
 
-pub fn run(startup: bool) -> i32 {
+pub fn run(startup: bool, ask: Ask) -> i32 {
     let (tx, rx) = channel();
     let _ = OUTBOX.set(Mutex::new(Some(tx)));
     unsafe {
@@ -221,7 +225,7 @@ pub fn run(startup: bool) -> i32 {
         let settings = Settings::load();
         crate::marks::ON.store(settings.notes, std::sync::atomic::Ordering::Relaxed);
         crate::marks::WORDS.store(settings.note_words, std::sync::atomic::Ordering::Relaxed);
-        let mut st = State { effort: settings.effort, model: settings.model.clone(), fast: settings.quick(&settings::offered().iter().map(|m| m.id.as_str()).collect::<Vec<_>>()), offered: settings::offered(),
+        let mut st = State { effort: settings.effort, provider: settings.provider.clone(), server_url: settings.server_url.clone(), model: settings.model.clone(), fast: settings.quick(&settings::offered().iter().map(|m| m.id.as_str()).collect::<Vec<_>>()), offered: settings::offered(),
             room: settings.room.clone(), only_named: settings.only_named, video_mode: settings.video_mode, voice_unmute: settings.voice_unmute,
             ..Default::default() };
         st.status = String::new();
@@ -299,9 +303,11 @@ pub fn run(startup: bool) -> i32 {
             near: false,
             marks: Default::default(),
             tray: NOTIFYICONDATAW::default(),
+            button: None,
+            left: 0.0,
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
-        with(|a| a.start(startup));
+        with(|a| a.start(startup, ask));
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
@@ -327,7 +333,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             LRESULT(0)
         }
         WM_SHOW_FLICK => {
-            with(|a| a.open());
+            with(|a| a.asked(Ask::from_wparam(wp.0)));
             LRESULT(0)
         }
         WM_HOTKEY => {
@@ -390,6 +396,22 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     }
 }
 
+/// The part of the screen a window is on that the taskbar leaves free.
+fn area_of(hwnd: HWND) -> RECT {
+    unsafe {
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi);
+        mi.rcWork
+    }
+}
+/// Keeps a window on the screen. One that is too tall shows its top, where its title and close button are.
+fn within(wa: RECT, x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
+    (x.min(wa.right - w).max(wa.left), y.min(wa.bottom - h).max(wa.top))
+}
+fn middle(wa: RECT, w: i32, h: i32) -> (i32, i32) {
+    within(wa, (wa.left + wa.right - w) / 2, (wa.top + wa.bottom - h) / 2, w, h)
+}
+
 fn xy(lp: LPARAM) -> (f32, f32) {
     ((lp.0 & 0xFFFF) as i16 as f32, ((lp.0 >> 16) & 0xFFFF) as i16 as f32)
 }
@@ -407,7 +429,8 @@ fn key_down(vk: VIRTUAL_KEY) -> bool {
 }
 
 impl App {
-    fn start(&mut self, startup: bool) {
+    fn start(&mut self, startup: bool, ask: Ask) {
+        self.button = Some(Button::new(self.host));
         unsafe {
             self.hotkeys.0 = RegisterHotKey(Some(self.host), HK_TYPE, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_RIGHT.0 as u32).is_ok()
 ;
@@ -440,7 +463,7 @@ impl App {
         } else {
             // A click on Start or the taskbar is an explicit request. Open the
             // pill even when the user hid it before quitting.
-            self.open();
+            self.asked(ask);
         }
     }
 
@@ -472,13 +495,15 @@ impl App {
         self.st.ready = false;
         self.generations += 1;
         self.generation = self.generations;
-        self.engine = self.st.model.clone();
-        if self.st.model.starts_with("claude-") && std::env::var_os("FLICK_FAKE_AGENT").is_none() && crate::claude::find().is_none() {
+        self.engine = self.st.who();
+        if self.engine == "claude" && std::env::var_os("FLICK_FAKE_AGENT").is_none() && crate::claude::find().is_none() {
             // It was taken off this PC.
+            self.st.provider.clear();
             self.st.model.clear();
-            self.engine.clear();
+            self.engine = self.st.who();
         }
-        match crate::codex::start(self.generation,self.st.model.clone(), self.st.fast, self.st.effort) {
+        let choice = crate::codex::Choice { provider: self.st.provider.clone(), model: self.st.model.clone(), server_url: self.st.server_url.clone() };
+        match crate::codex::start(self.generation, choice, self.st.fast, self.st.effort) {
             Ok((tx, process)) => {
                 self.agent = Some(AgentLink { tx, _process: process });
                 self.first_run.opened = now();
@@ -1405,6 +1430,8 @@ impl App {
                 if !self.st.busy && !self.st.call {
                     if let Some(m) = d["model"].as_str() {
                         self.st.model = m.into();
+                        // Nook only knows model names, and those of Codex and Claude.
+                        self.st.provider = d["provider"].as_str().unwrap_or("").into();
                     }
                     if let Some(f) = d["fast"].as_bool() {
                         self.st.fast = f;
@@ -1434,8 +1461,10 @@ impl App {
     }
 
     fn save_engine(&mut self) {
-        let switching = self.st.model.starts_with("claude-") != self.engine.starts_with("claude-");
-        if self.st.model.starts_with("claude-"){self.st.fast=false;}
+        let switching = self.st.who() != self.engine || self.st.server_url != self.settings.server_url;
+        if self.st.who() != "codex" { self.st.fast = false; }
+        self.settings.provider = self.st.provider.clone();
+        self.settings.server_url = self.st.server_url.clone();
         self.settings.model = self.st.model.clone();
         self.settings.effort = self.st.effort;
         self.settings.save();
@@ -1896,6 +1925,22 @@ impl App {
 
     // ---------------------------------------------------------------- the keyboard
 
+    /// What the taskbar, its menu or a second copy of Flick wants.
+    fn asked(&mut self, ask: Ask) {
+        log(&format!("asked: {ask:?}"));
+        match ask {
+            // The click itself takes the keyboard from the pill, so having had it a moment ago counts as having it.
+            Ask::Click if self.pill_visible && !self.prefs_shown && (self.writing() || now() - self.left < 0.6) => self.close(),
+            Ask::Click | Ask::Open => self.open(),
+            Ask::Settings => self.show_prefs(),
+            Ask::New => {
+                self.open();
+                if !self.st.setup && !self.st.at_rest() { self.add_flick(); }
+            }
+            Ask::Talk => if self.st.setup || !self.st.call { self.talk() } else { self.open() },
+        }
+    }
+
     /// The shortcut opens Flick ready to type, and puts it away when it's already there.
     pub fn toggle(&mut self) {
         if self.pill_visible && self.writing() {
@@ -2043,7 +2088,8 @@ impl App {
                     }
                 }
                 let wa = self.work_area();
-                let _ = SetWindowPos(self.prefs.hwnd, Some(HWND_TOP), (wa.left + wa.right - w) / 2, (wa.top + wa.bottom - h) / 2, w, h, SWP_SHOWWINDOW);
+                let (x, y) = middle(wa, w, h);
+                let _ = SetWindowPos(self.prefs.hwnd, Some(HWND_TOP), x, y, w, h, SWP_SHOWWINDOW);
             }
             let _ = SetForegroundWindow(self.prefs.hwnd);
             let _ = SetFocus(Some(self.prefs.hwnd));
@@ -2053,6 +2099,7 @@ impl App {
                 let _ = l.appear(&self.gfx, &self.theme, true, self.prefs.scale());
             }
             self.prefs.shown = true;
+            if let Some(b) = &self.button { b.alone(self.prefs.hwnd); }
             unsafe { SetTimer(Some(self.host),T_SETTLE_PREFS,400,None); }
         }
         self.refresh();
@@ -2173,7 +2220,9 @@ impl App {
         self.prefs.set_hits(hits);
         if old != (w, h) && self.prefs.shown {
             let r = self.prefs.rect();
-            self.prefs.place((r.left + r.right - w) / 2, (r.top + r.bottom - h) / 2, w, h, false);
+            let wa = area_of(self.prefs.hwnd);
+            let (x, y) = within(wa, (r.left + r.right - w) / 2, (r.top + r.bottom - h) / 2, w, h);
+            self.prefs.place(x, y, w, h, false);
         }
         if !self.first_run.frame { self.dump_hits(); }
     }
@@ -2457,6 +2506,7 @@ impl App {
                 } else {
                     // Looking elsewhere leaves the pill, the draft and the row as they are.
                     if !on {
+                        self.left = now();
                         self.pill.keyboard = false;
                         self.pill.focus = None;
                         self.activatable(false);
@@ -2720,6 +2770,7 @@ impl App {
             Act::SetupDone => self.finish_setup(),
             Act::SetupAgent => self.setup_next(),
             Act::SetupClaude => {
+                self.st.provider = "claude".into();
                 self.st.model = "claude-sonnet".into();
                 self.save_engine();
             }
@@ -2826,7 +2877,7 @@ impl App {
     fn engine_items(&self) -> Vec<(u32, String, bool, bool)> {
         let st = &self.st;
         let free = !st.busy && !st.call;
-        let mut items = vec![(100, "Model/Automatic".to_string(), st.model.is_empty(), free)];
+        let mut items = vec![(100, "Model/Automatic".to_string(), st.model.is_empty() && st.who() == "codex", free)];
         for (i, m) in st.offered.iter().take(96).enumerate() {
             items.push((101 + i as u32, format!("Model/{}", m.name), st.model == m.id, free));
         }
@@ -2834,7 +2885,7 @@ impl App {
             items.push((197,"Model/Claude Sonnet".into(),st.model=="claude-sonnet",free));
             items.push((198,"Model/Claude Opus".into(),st.model=="claude-opus",free));
         }
-        if !st.model.starts_with("claude-") && !st.model.is_empty() && !st.offered.iter().any(|m| m.id == st.model) {
+        if st.who() != "claude" && !st.model.is_empty() && !st.offered.iter().any(|m| m.id == st.model) {
             items.push((199, format!("Model/{}", settings::short_name(&st.model)), true, free));
         }
         items.push((200, "Speed/Normal".into(), !st.fast, free));
@@ -2847,11 +2898,14 @@ impl App {
 
     fn engine_choice(&mut self, id: u32) {
         match id {
-            100 => self.st.model.clear(),
-            197 => self.st.model="claude-sonnet".into(),
-            198 => self.st.model="claude-opus".into(),
+            100 => { self.st.provider.clear(); self.st.model.clear(); }
+            197 | 198 => {
+                self.st.provider = "claude".into();
+                self.st.model = if id == 197 { "claude-sonnet" } else { "claude-opus" }.into();
+            }
             101..=196 => {
                 if let Some(m) = self.st.offered.get((id - 101) as usize) {
+                    self.st.provider = "codex".into();
                     self.st.model = m.id.clone();
                 }
             }

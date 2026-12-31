@@ -119,13 +119,22 @@ pub fn again() -> bool {
     REFUSED.lock().is_ok_and(|mut r| std::mem::take(&mut r.1))
 }
 
-pub fn start(generation:u64, model: String, fast: bool, effort: usize) -> Result<(Sender<Input>, Option<ManagedProcess>), String> {
+/// Who is asked, and with what.
+#[derive(Clone, Debug, Default)]
+pub struct Choice {
+    pub provider: String,
+    pub model: String,
+    pub server_url: String,
+}
+
+pub fn start(generation:u64, choice: Choice, fast: bool, effort: usize) -> Result<(Sender<Input>, Option<ManagedProcess>), String> {
     let fake = std::env::var("FLICK_FAKE_AGENT").is_ok();
+    let Choice { provider, model, server_url } = choice;
+    let provider = crate::providers::infer_id(&provider, &model).to_string();
     let (program, args) = if fake {
         (util::exe_path(), vec!["--fake-codex".to_string()])
-    } else if model.starts_with("claude-") {
-        if crate::claude::find().is_none(){return Err("Install the native Claude CLI and sign in, or select Codex in Settings.".into());}
-        (util::exe_path(),vec!["--claude-adapter".into()])
+    } else if provider != "codex" {
+        (util::exe_path(), crate::providers::adapter(&provider)?)
     } else {
         let Some(codex) = find() else {
             return Err("Flick isn’t set up yet.".into());
@@ -157,8 +166,8 @@ pub fn start(generation:u64, model: String, fast: bool, effort: usize) -> Result
             return Err(e);
         }
     };
-    log(if fake { "started the fake agent" } else { "started codex app-server" });
-    let stdin = match child.stdin.take() {
+    log(&if fake { "started the fake agent".to_string() } else { format!("started {provider}") });
+    let mut stdin = match child.stdin.take() {
         Some(stdin) => stdin,
         None => return Err(abort_unmanaged(&mut child, job, "input")),
     };
@@ -167,6 +176,14 @@ pub fn start(generation:u64, model: String, fast: bool, effort: usize) -> Result
         None => return Err(abort_unmanaged(&mut child, job, "output")),
     };
     let stderr = child.stderr.take();
+    if !fake && provider == "server" {
+        // The address and the key go this way and no other: arguments and the environment can be read by other programs.
+        use std::io::Write;
+        let line = serde_json::json!({"method": "provider/config", "params": {"url": server_url, "key": crate::providers::server_key(&server_url)}});
+        if writeln!(stdin, "{line}").and_then(|_| stdin.flush()).is_err() {
+            return Err(abort_unmanaged(&mut child, job, "input"));
+        }
+    }
     let errors = std::thread::spawn(move || {
         // Read to the end, so it is never held up. Only what stopped it from starting is of interest.
         let mut first = true;
@@ -215,6 +232,7 @@ pub fn start(generation:u64, model: String, fast: bool, effort: usize) -> Result
             }
         };
         let mut s = Session::new(stdin, Box::new(tell), Box::new(desk), me, model, fast, effort);
+        s.provider = provider;
         s.run(rx);
         epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         crate::turn::leave(id);

@@ -84,6 +84,9 @@ pub struct State {
     pub attachment: String,
 
     pub effort: usize,
+    /// Who answers: codex, claude, server, or a terminal agent's id. Empty is worked out from the model.
+    pub provider: String,
+    pub server_url: String,
     pub model: String,
     pub fast: bool,
     pub offered: Vec<Model>,
@@ -242,6 +245,10 @@ impl State {
         Some((text, voice, send))
     }
 
+    /// The provider in use, whether it was chosen or comes from an older settings file.
+    pub fn who(&self) -> String {
+        crate::providers::infer_id(&self.provider, &self.model).to_string()
+    }
     pub fn engine_name(&self) -> String {
         let model = if self.model.is_empty() { "Codex".to_string() } else { crate::settings::short_name(&self.model) };
         format!("{}{}{}", model, if self.fast { " · Fast · " } else { " · " }, LEVEL_NAMES[self.effort.min(4)])

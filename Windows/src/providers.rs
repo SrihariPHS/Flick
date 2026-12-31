@@ -74,11 +74,27 @@ impl Found {
 
 /// Settings written by older Flick builds only had a model. Keep the inference
 /// in one place so every caller agrees on the migration behaviour.
-pub fn infer_id(provider: &str, model: &str) -> &'static str {
+pub fn infer_id<'a>(provider: &'a str, model: &str) -> &'a str {
     if !provider.is_empty() {
-        return if provider == "claude" { "claude" } else if provider == "opencode" { "opencode" } else if provider == "server" { "server" } else { "codex" };
+        return provider;
     }
     if model.starts_with("claude-") { "claude" } else { "codex" }
+}
+
+/// How Flick starts the adapter that speaks for a provider. What isn't here yet can't be chosen.
+#[cfg(windows)]
+pub fn adapter(provider: &str) -> Result<Vec<String>, String> {
+    match provider {
+        "claude" if crate::claude::find().is_some() => Ok(vec!["--claude-adapter".into()]),
+        "claude" => Err("Install the native Claude CLI and sign in, or select Codex in Settings.".into()),
+        other => Err(format!("This Flick can’t use {other}. Choose another provider in Settings.")),
+    }
+}
+
+/// The saved key for a server, read at the moment it is needed.
+#[cfg(windows)]
+pub fn server_key(_url: &str) -> Option<String> {
+    None
 }
 
 #[cfg(test)]
@@ -100,6 +116,7 @@ mod tests {
         assert_eq!(infer_id("", "claude-sonnet"), "claude");
         assert_eq!(infer_id("", "gpt-6.1-terra"), "codex");
         assert_eq!(infer_id("server", "qwen3:8b"), "server");
-        assert_eq!(infer_id("unknown", "anything"), "codex");
+        // A provider this Flick doesn't know is said to be missing. It never turns into Codex without a word.
+        assert_eq!(infer_id("someagent", "anything"), "someagent");
     }
 }

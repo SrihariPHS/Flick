@@ -99,7 +99,7 @@ impl App {
         }
         if worked {
             self.st.hint = why;
-        } else if !self.st.model.starts_with("claude-") && !helper::exe().is_file() {
+        } else if self.st.who() == "codex" && !helper::exe().is_file() {
             // The Codex that was on this PC doesn't work here. Flick's own copy does.
             self.first_get();
         }
@@ -216,7 +216,7 @@ impl App {
             self.drop_agent();
             self.first_run.signed_out = false;
             self.first_run.asked = false;
-            if helper::exe().is_file() || self.st.model.starts_with("claude-") { self.staged(); } else { self.get_helper(); }
+            if helper::exe().is_file() || self.st.who() != "codex" { self.staged(); } else { self.get_helper(); }
             return;
         }
         self.first_run.frame = true;

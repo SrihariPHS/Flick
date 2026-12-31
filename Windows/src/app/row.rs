@@ -208,7 +208,7 @@ impl App {
         let Some(side) = self.side(CELL) else { return false };
         self.ids += 1;
         let hue = (0..MOST).find(|h| *h != self.hue && self.kin.iter().all(|k| k.hue != *h)).unwrap_or(0);
-        let st = State { effort: self.st.effort, model: self.st.model.clone(), fast: self.st.fast, private: self.st.private, focus: self.st.focus.clone(), ..Default::default() };
+        let st = State { effort: self.st.effort, provider: self.st.provider.clone(), server_url: self.st.server_url.clone(), model: self.st.model.clone(), fast: self.st.fast, private: self.st.private, focus: self.st.focus.clone(), ..Default::default() };
         self.kin.push(Kin { id: self.ids, hue, st, ed: Editor::new(20000), agent: None, generation: 0, engine: String::new(), history: String::new(), front: self.front, context: String::new(),
             sent: String::new(), steering: None, was_busy: false, was_active: false, pausing: false, last_reply: String::new(), scroll: 0.0, reply_scroll: 0.0, hushed: false, wants_call: calling,
             kept: Kept::default(), side });

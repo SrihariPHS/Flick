@@ -14,6 +14,12 @@ pub struct Settings {
     pub effort: usize,
     /// Empty means the Codex CLI's own default.
     pub model: String,
+    /// Provider id. Empty keeps compatibility with settings written before providers existed.
+    #[serde(default)]
+    pub provider: String,
+    /// OpenAI-compatible model server URL. Credentials never live in this file.
+    #[serde(default)]
+    pub server_url: String,
     pub fast: Option<bool>,
     /// Every (tool, app) the person chose "Always allow" for, as `tool|app`.
     pub approved: Vec<String>,
@@ -54,6 +60,8 @@ impl Default for Settings {
         Settings {
             effort: 0,
             model: String::new(),
+            provider: String::new(),
+            server_url: String::new(),
             fast: None,
             approved: vec![],
             auto_access: true,

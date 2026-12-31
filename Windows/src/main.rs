@@ -25,6 +25,8 @@ mod snap;
 #[cfg(windows)]
 mod speaker;
 mod swap;
+#[cfg(windows)]
+mod taskbar;
 mod text;
 mod providers;
 
@@ -118,6 +120,7 @@ fn main() {
         std::process::exit(install::uninstall(has("--quiet")));
     }
     let startup = has("--startup");
+    let ask = taskbar::Ask::from_args(std::env::args());
     let portable = has("--portable") || std::env::var("FLICK_PORTABLE").is_ok();
     if !portable && !install::is_installed_copy() {
         std::process::exit(install::install(has("--quiet")));
@@ -144,7 +147,7 @@ fn main() {
                     let mut pid = 0;
                     GetWindowThreadProcessId(h, Some(&mut pid));
                     let _ = AllowSetForegroundWindow(pid);
-                    let _ = PostMessageW(Some(h), app::WM_SHOW_FLICK, WPARAM(0), LPARAM(0));
+                    let _ = PostMessageW(Some(h), app::WM_SHOW_FLICK, WPARAM(ask as usize), LPARAM(0));
                 }
             }
             return;
@@ -152,7 +155,7 @@ fn main() {
         std::mem::forget(m);
     }
     util::log(&format!("Flick {} starting", env!("CARGO_PKG_VERSION")));
-    let code = app::run(startup);
+    let code = app::run(startup, ask);
     // Everything is saved and told by now. The ordinary way out also takes the composition engine apart while it is
     // still in use, which crashes inside Windows and leaves an error report each time Flick quits or updates.
     unsafe {

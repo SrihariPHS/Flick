@@ -323,7 +323,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 "Uses more of your allowance",
                 Some(st.fast),
                 "",
-                !st.busy && !st.call && !st.model.starts_with("claude-"),
+                !st.busy && !st.call && st.who() == "codex",
             ),
             (
                 Act::Option(400),
