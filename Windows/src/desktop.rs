@@ -408,7 +408,7 @@ fn text_box() -> (Option<HWND>, String) {
         std::thread::sleep(Duration::from_millis(30));
     };
     util::log(&format!("typing into {class}"));
-    ((class == "edit" || class.starts_with("richedit") || class == "scintilla").then_some(h), class)
+    ((class == "edit" || class.contains(".edit.") || class.contains("richedit") || class == "scintilla").then_some(h), class)
 }
 
 /// Waits until this window has seen Ctrl, Alt and Shift let go. Windows hands an app its posted messages before real
@@ -451,13 +451,15 @@ fn type_text(text: &str, place: &Place) -> Result<(), String> {
         return Err("the person switched to another window, so nothing was typed".into());
     }
     if let Some(to) = page {
-        let rich = class.starts_with("richedit");
+        // Boxes of Windows Forms hear of Enter as a key, as their window may press its own button on it.
+        let forms = class.contains(".edit.");
+        let rich = class.contains("richedit");
         let_go(to);
         let from = selection(to);
         let text = text.replace("\r\n", "\n");
         for (i, u) in text.encode_utf16().enumerate() {
             if stopped() { return Err(STOPPED.into()); }
-            if u == b'\n' as u16 && rich {
+            if u == b'\n' as u16 && (rich || forms) {
                 // The new Notepad takes no line break as a character, only as the key.
                 for (what, l) in [(WM_KEYDOWN, 0x001C_0001isize), (WM_KEYUP, 0xC01C_0001u32 as i32 as isize)] {
                     unsafe { PostMessageW(Some(to), what, WPARAM(VK_RETURN.0 as usize), LPARAM(l)) }.map_err(|e| format!("the text box stopped taking text after {i} characters: {e}"))?;
@@ -473,8 +475,9 @@ fn type_text(text: &str, place: &Place) -> Result<(), String> {
         }
         // The new Notepad takes a word at a time, and is behind while it starts. The next step waits until it has them
         // all, or takes no more.
-        if let (true, Some((from, _))) = (rich, from) {
-            let end = from + text.encode_utf16().count() as u32;
+        if let (true, Some((from, _))) = (rich || forms, from) {
+            // A line end counts as two there.
+            let end = from + (text.encode_utf16().count() + if forms { text.matches('\n').count() } else { 0 }) as u32;
             let (mut last, mut moved) = (None, Instant::now());
             while moved.elapsed() < Duration::from_millis(300) {
                 let now = selection(to);
@@ -1046,11 +1049,11 @@ impl Desk {
 }
 
 impl Tools for Desk {
-    fn prepare(&mut self, window: isize) -> Option<Receiver<String>> {
+    fn prepare(&mut self, window: isize, asked: u32) -> Option<Receiver<String>> {
         self.moved = Arc::default();
         self.fronted = Arc::default();
         self.yielded = Arc::default();
-        self.asked = (window, crate::hands::clock());
+        self.asked = (window, asked);
         self.seen = turn::now(self.id);
         let _ = self.tx.send(Work::Fresh(self.seen));
         if window == 0 { return None; }
@@ -1384,7 +1387,7 @@ unsafe fn pattern<T: Interface>(el: &IUIAutomationElement, id: UIA_PATTERN_ID) -
 }
 
 /// Gives the front to a window without a key, so what the person types next lands there. False if Windows wouldn't.
-fn hand_over(h: HWND) -> bool {
+pub fn hand_over(h: HWND) -> bool {
     unsafe {
         for again in 0..3 {
             // Windows lets the program that sent the last input choose the front. This input does nothing else.
@@ -1457,6 +1460,8 @@ fn wanted(theirs: HWND, typed: &crate::hands::Keep, ours: impl Fn(HWND) -> bool)
 
 fn repay(owed: &Owed, give_back: &impl Fn(HWND), place: &Place) {
     if let Some((h, p, typed, always)) = owed.take() {
+        // A click is dealt with when the app gets to it, and must not find another window there by then.
+        self::taken();
         let to = wanted(h, &typed, |f| place.has(f));
         if always || typed.any() {
             // What they clicked in Flick's own window stays in front.
@@ -1950,6 +1955,9 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     let ids = last.as_ref().unwrap_or(&before_view);
     let before_windows = window_list(w.pid);
     let mut did = vec![];
+    // Lives while steps go on behind the person's window, and never while Flick itself takes the front.
+    let guard = std::cell::RefCell::new(None);
+    let forward = || { drop(guard.take()); forward() };
     for (i, step) in steps.iter().enumerate() {
         if j.over() {
             did.push(format!("Stopped by the user before step {}.", i + 1));
@@ -1964,6 +1972,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
             did.push(format!("Stopped before step {}. {} is no longer in front, so the person may be using the PC. Inspect the visible window before continuing. Do not repeat completed steps.", i + 1, w.app));
             break;
         }
+        if behind && !here() { guard.borrow_mut().get_or_insert_with(|| crate::hands::guard(place.root, w.pid, j.yielded.clone())); }
         let at = Finder { uia, window: &w, ids, start: &before_view, ran: i, agreed: args["_agreed"].as_bool() == Some(true) };
         let mut run = |background: bool| -> Result<String, String> { unsafe {
             // They can have gone to another window while a control was looked for, or its app was busy.
@@ -2197,7 +2206,8 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         // Some apps come to the front by themselves when one of their controls is used. Yours goes straight back there.
         let end = Instant::now() + Duration::from_millis(40);
         loop {
-            if behind && !theirs.is_invalid() && theirs != unsafe { GetForegroundWindow() } && !place.has(theirs) && here() { give_back(theirs); }
+            if behind && !theirs.is_invalid() && theirs != unsafe { GetForegroundWindow() } && !place.has(theirs) && here()
+                && !guard.borrow().as_ref().and_then(|g: &Option<crate::hands::Guard>| g.as_ref()).is_some_and(|g| g.went()) { give_back(theirs); }
             if Instant::now() > end { break; }
             std::thread::sleep(Duration::from_millis(5));
         }

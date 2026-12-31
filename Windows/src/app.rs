@@ -1204,6 +1204,7 @@ impl App {
             private: st.private,
             before: String::new(),
             initial_window: self.front.0 as isize,
+            asked: unsafe { GetMessageTime() } as u32,
             given,
         };
         match self.early.take() {
@@ -1237,6 +1238,7 @@ impl App {
             auto_access: self.settings.auto_access,
             private: st.private,
             initial_window: self.front.0 as isize,
+            asked: unsafe { GetMessageTime() } as u32,
             text: text.clone(),
             ..Default::default()
         };

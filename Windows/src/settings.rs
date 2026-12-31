@@ -195,7 +195,13 @@ impl Settings {
         let tmp = path.with_extension("json.tmp");
         if let Ok(body) = serde_json::to_vec_pretty(self) {
             if std::fs::write(&tmp, body).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
+                // Another program, a virus scanner most often, can hold the old file for a moment.
+                for _ in 0..10 {
+                    match std::fs::rename(&tmp, &path) {
+                        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(32) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                        _ => break,
+                    }
+                }
             }
         }
     }
