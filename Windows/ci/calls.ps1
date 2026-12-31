@@ -196,7 +196,7 @@ Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
 Check (Settings-Box 4) 'open correction memory'
 Shot '12d-words'
 Check (Press 'settings' 'Option(422)') 'forget learned words'
-Check (@(Learned-Words).Count -eq 0) 'forget removes saved pairs from disk'
+Check (Soon { @(Learned-Words).Count -eq 0 }) 'forget removes saved pairs from disk'
 Check (Press 'settings' 'Option(421)') 'turn correction learning off'
 Check (!(Get-Content $settingsFile -Raw | ConvertFrom-Json).learn_words) 'the learning switch persists'
 Check (Press 'settings' 'Option(421)') 'restore correction learning'

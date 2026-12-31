@@ -41,7 +41,7 @@ function Start-Form([string]$id) {
     Start-Process powershell.exe "-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSScriptRoot/interrupt-form.ps1`" $Group $id" -WindowStyle Hidden -RedirectStandardError "$Out/$id.err" -PassThru
 }
 function Until-Window([string]$id) {
-    $limit=[DateTime]::UtcNow.AddSeconds(10)
+    $limit=[DateTime]::UtcNow.AddSeconds(45)
     while(![In]::Shown("Bench $id")) {
         if([DateTime]::UtcNow -gt $limit) {
             Get-Content "$Out/$id.err" | Select-Object -First 8

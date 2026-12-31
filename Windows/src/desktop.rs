@@ -487,7 +487,16 @@ fn type_text(text: &str, place: &Place) -> Result<(), String> {
     }
     let caps = let_go(focused().map_or(HWND::default(), |f| f.0));
     let mut done = 0;
+    // Flick's own click before this is no sign of the person.
+    unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32); }
     let still = |done: usize| {
+        // Their click, or Alt+Tab, takes a moment to bring the other window up. A letter sent in that moment would land there.
+        let hands = || unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) != 0 || [VK_MENU, VK_LWIN, VK_RWIN, VK_CONTROL].iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0) };
+        let end = Instant::now() + Duration::from_secs(2);
+        while hands() && !stopped() {
+            if Instant::now() > end { return Err(format!("the person is holding a key or the mouse button, so typing stopped after {done} characters")); }
+            std::thread::sleep(Duration::from_millis(40));
+        }
         if stopped() { return Err(STOPPED.to_string()); }
         if !place.in_front() { return Err(format!("the person switched to another window after {done} characters, so typing stopped there")); }
         Ok(())
@@ -1155,7 +1164,7 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
         "mark" => {
             let front = if background { None } else { Some(borrow(j, app)?) };
             let r = mark(views, app, &j.args, background);
-            if let Some(f) = front { f.back(false); }
+            if let Some(f) = front { let busy = f.busy; f.back(busy); }
             r
         }
         "guide" => guide(uia, views, app, j),
@@ -1407,17 +1416,18 @@ fn rested(j: &Job) -> Option<crate::hands::Keep> {
 static CHOSEN: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 /// The front, taken from a person who is at work in another window, for a tool that has to have it.
-struct Borrowed<'a> { from: Option<(HWND, crate::hands::Keep)>, j: &'a Job, first: bool, went: bool }
+struct Borrowed<'a> { from: Option<(HWND, crate::hands::Keep)>, j: &'a Job, first: bool, went: bool, busy: bool }
 fn borrow<'a>(j: &'a Job, app: &str) -> Result<Borrowed<'a>, String> {
     let front = unsafe { GetForegroundWindow() };
     let (first, went) = (j.first(), j.first() && j.went());
     let theirs = !front.is_invalid() && (if first { went || j.at_work() } else { j.yielded.load(Ordering::Acquire) || crate::hands::busy() || crate::hands::since() })
         && !find(app).is_some_and(|w| root(front) == root(w.hwnd));
-    if !theirs { return Ok(Borrowed { from: None, j, first, went }); }
+    let busy = first && went && j.at_work();
+    if !theirs { return Ok(Borrowed { from: None, j, first, went, busy }); }
     // Hands that never rest are not waited for any longer: what they type meanwhile is held just the same. Nor is
     // anybody waited for who has just asked for this.
     let typed = match if first { None } else { rested(j) } { Some(t) => t, None if j.over() => return Err(STOPPED.into()), None => crate::hands::keep() };
-    Ok(Borrowed { from: Some((unsafe { GetForegroundWindow() }, typed)), j, first, went })
+    Ok(Borrowed { from: Some((unsafe { GetForegroundWindow() }, typed)), j, first, went, busy })
 }
 impl Borrowed<'_> {
     /// They went to that window themselves, so it is where they are at work. What they have just asked to see comes to the front.
@@ -1819,7 +1829,9 @@ unsafe fn page(e: &IUIAutomationElement) -> Option<String> {
 /// was typed meanwhile went into the note that was already open.
 unsafe fn begin_new(uia: &Uia, keys: &[VIRTUAL_KEY], k: &str) -> Result<String, String> {
     let place = || { let w = GetForegroundWindow(); (w.0 as isize, focused().map_or(0, |f| f.0.0 as isize), describe(w).title) };
-    let here = || uia.a.GetFocusedElement().ok().and_then(|e| page(&e)).map(|t| !t.trim().is_empty());
+    // A box that UI Automation is too slow to tell of is asked itself.
+    let plain = || focused().filter(|(h, c)| c.contains("edit") && GetWindowLongW(*h, GWL_STYLE) & 4 != 0).and_then(|(h, _)| tell(h, WM_GETTEXTLENGTH, 0, 0)).map(|n| n > 0);
+    let here = || uia.a.GetFocusedElement().ok().and_then(|e| page(&e)).map(|t| !t.trim().is_empty()).or_else(plain);
     let (was, full) = (place(), here());
     press(keys);
     let begun = Instant::now();
@@ -1844,6 +1856,19 @@ unsafe fn begin_new(uia: &Uia, keys: &[VIRTUAL_KEY], k: &str) -> Result<String, 
 
 fn window_list(pid: u32) -> Vec<(isize, String)> {
     windows().into_iter().filter(|w| w.pid == pid).map(|w| (w.hwnd.0 as isize, w.title)).collect()
+}
+
+/// Waits a moment until a control, or something inside it, has the keyboard.
+unsafe fn has_keys(uia: &Uia, n: &Node) -> bool {
+    let end = Instant::now() + Duration::from_millis(300);
+    loop {
+        if n.el.CurrentHasKeyboardFocus().is_ok_and(|b| b.as_bool()) { return true; }
+        let at = uia.a.GetFocusedElement().ok().and_then(|e| e.CurrentBoundingRectangle().ok());
+        let r = n.el.CurrentBoundingRectangle().unwrap_or(n.rect);
+        if at.is_some_and(|a| a.right > a.left && a.left >= r.left && a.top >= r.top && a.right <= r.right && a.bottom <= r.bottom) { return true; }
+        if stopped() || Instant::now() > end { return false; }
+        std::thread::sleep(Duration::from_millis(15));
+    }
 }
 
 /// The text of the last typing step, if nothing after it could have changed what was typed.
@@ -2034,8 +2059,13 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 if background {
                     return Err(format!("{} \"{}\" can't be set without the window in front", n.role, n.name));
                 }
+                if matches!(n.role, "Text" | "Button" | "Image" | "Hyperlink" | "CheckBox" | "RadioButton" | "MenuItem" | "TabItem" | "StatusBar" | "ProgressBar") {
+                    return Err(format!("{} \"{}\" is no text box. Nothing was typed", n.role, n.name));
+                }
                 still()?;
                 let _ = n.el.SetFocus();
+                if !has_keys(uia, n) { return Err(format!("{} \"{}\" did not take the keyboard. Nothing was typed", n.role, n.name)); }
+                still()?;
                 press(&[VK_CONTROL, VIRTUAL_KEY('A' as u16)]);
                 if value.is_empty() { press(&[VK_DELETE]); } else { type_text(value, &place)?; }
                 if let Some(p) = pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId) {
@@ -2307,7 +2337,7 @@ fn guide(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, j: &Job) -> Res
     let behind = j.background || j.moved.load(Ordering::Acquire);
     let front = if behind { None } else { Some(borrow(j, app)?) };
     let shown = mark(views, app, &j.args, behind);
-    if let Some(f) = front { f.back(false); }
+    if let Some(f) = front { let busy = f.busy; f.back(busy); }
     let shown = shown?;
     let step = &shown["_marks"][0];
     let Ok(at) = serde_json::from_value::<[i32; 4]>(step["at"].clone()) else { return Err("Nothing was drawn.".into()) };
