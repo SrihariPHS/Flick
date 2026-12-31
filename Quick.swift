@@ -159,6 +159,76 @@ enum Quick:Equatable {
         if name.hasSuffix("s"),installed[String(name.dropLast())] != nil {return String(name.dropLast())}
         return nil
     }
+
+    /// Return a canonical app key only for a self-contained launch request.
+    /// The fast path must be forgiving about speech fillers and small
+    /// transcription errors, while refusing anything that contains a second
+    /// task or a target we cannot resolve unambiguously.
+    static func oneAdjacentSwap(_ a:String,_ b:String)->Bool {
+        let x=Array(a),y=Array(b)
+        guard x.count==y.count else{return false}
+        let differences=(0..<x.count).filter{x[$0] != y[$0]}
+        guard differences.count==2 else{return a==b}
+        let i=differences[0],j=differences[1]
+        return j==i+1 && x[i]==y[j] && x[j]==y[i]
+    }
+    static func near(_ word:String,_ choices:[String],distance:Int=1)->String? {
+        guard !word.isEmpty else{return nil}
+        func edit(_ a:[Character],_ b:[Character])->Int {
+            var row=Array(0...b.count)
+            for (i,ca) in a.enumerated() {
+                var next=[i+1]
+                for (j,cb) in b.enumerated() {next.append(min(next[j]+1,row[j+1]+1,row[j]+(ca==cb ? 0:1)))}
+                row=next
+            }
+            return row.last!
+        }
+        return choices.filter{edit(Array(word),Array($0))<=distance}.min{($0.count,$0)<($1.count,$1)}
+    }
+    static func launchName(_ input:String)->String? {
+        guard !input.contains("\n"), input.count < 160 else{return nil}
+        var text=input.lowercased().trimmingCharacters(in:.whitespacesAndNewlines)
+        text=text.replacingOccurrences(of:"’",with:"'")
+        guard !matches(text,#"^(?:cool\s+i\s+m|your)\b"#) else{return nil}
+        text=clean(text)
+        text=text.replacingOccurrences(of:#"^(?:(?:please|just|hey|hi|okay|ok|um+|uh+|flick)[, ]+)+"#,with:"",options:.regularExpression)
+        text=text.replacingOccurrences(of:#"^(?:can|could) you[, ]+"#,with:"",options:.regularExpression)
+        text=text.replacingOccurrences(of:#"^would you mind (?:if you )?"#,with:"",options:.regularExpression)
+        text=text.trimmingCharacters(in:.whitespacesAndNewlines)
+        let words=text.split(whereSeparator:{$0.isWhitespace}).map(String.init)
+        guard !words.isEmpty else{return nil}
+        var verb=words[0],restStart=1
+        if verb == "bring", words.count>2, words[1] == "up" {verb="bring up";restStart=2}
+        else if ["open","launch","start"].contains(verb), words.count>2, words[1] == "up" {restStart=2}
+        else if !["open","launch","start"].contains(verb),let fixed=["open","launch","start"].first(where:{oneAdjacentSwap(verb,$0)}) {verb=fixed}
+        guard ["open","launch","start","bring up"].contains(verb),words.count>restStart else{return nil}
+        var name=words[restStart...].joined(separator:" ").trimmingCharacters(in:.whitespacesAndNewlines)
+        name=name.replacingOccurrences(of:#"[.!]+$"#,with:"",options:.regularExpression)
+        while true {
+            let before=name
+            name=name.replacingOccurrences(of:#"[, ]+(?:please|pls|thanks|thank you|now)$"#,with:"",options:.regularExpression)
+            let tail=name.split(whereSeparator:{$0.isWhitespace}).map(String.init)
+            if let last=tail.last,near(last,["please"],distance:1)=="please" {
+                name=tail.dropLast().joined(separator:" ")
+                continue
+            }
+            if tail.count>=2,tail.last=="me",
+               (near(tail[tail.count-2],["for"],distance:1)=="for" || oneAdjacentSwap(tail[tail.count-2],"for")) {
+                name=tail.dropLast(2).joined(separator:" ")
+            }
+            if name==before {break}
+        }
+        name=name.trimmingCharacters(in:.whitespacesAndNewlines)
+        name=name.replacingOccurrences(of:#"^(?:the|my)\s+"#,with:"",options:.regularExpression)
+        name=name.replacingOccurrences(of:#"\s+(?:app|application)$"#,with:"",options:.regularExpression)
+        guard !name.isEmpty,
+              !name.contains("?"),
+              name.range(of:#"[,;:]"#,options:.regularExpression)==nil else{return nil}
+        let key=name.replacingOccurrences(of:#"\s+"#,with:" ",options:.regularExpression)
+        let resolved=key=="apple maps" ? "maps" : (appName(key) ?? fullName(key))
+        guard let resolved else{return nil}
+        return resolved
+    }
 }
 extension Agent {
     static func visibleWindow(_ pid:pid_t)->Bool {
@@ -270,6 +340,7 @@ extension Agent {
     // chat, chains, corrections and any fallback to the model.
     static func voiceLaunchCandidate(_ raw:String)->String {
         guard !raw.contains("?"),!raw.contains("\n") else{return raw}
+        if let name=Quick.launchName(raw) {return "open "+name}
         let cleaned=Quick.clean(raw).replacingOccurrences(of:#"^(?:actually|let[’']s|to)[, ]+(?=(?:open|launch|go to|visit) )"#,with:"",options:.regularExpression)
         guard matches(cleaned,#"^(open|launch|go to|visit) "#) else{return raw}
         return cleaned
@@ -293,7 +364,10 @@ extension Agent {
         if let replay=previousSetup(normalized(text)) {return enqueueQuick(replay,text)}
         if let routine=runRoutine(normalized(text)) {return enqueueQuick(routine,text)}
         let raw=text.lowercased().trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"!. ")))
-        let command=conversation ? Self.voiceLaunchCandidate(raw):raw
+        // Keep the launch grammar identical for typed and spoken requests.
+        // Anything that does not match remains unchanged and follows the
+        // ordinary model route.
+        let command=Self.voiceLaunchCandidate(raw)
         if defaults.bool(forKey:"allowComputerUseApps"),let action=fastSite(command),case .site(_,let url)=action {
             activity=["goal":text,"target":url.host ?? "","outcome":"pending"]
             return enqueueQuick([action],text)
@@ -1212,12 +1286,7 @@ extension Agent {
 
 extension Quick {
     static func exactLaunch(_ input:String)->Quick? {
-        let text=input.lowercased().trimmingCharacters(in:.whitespacesAndNewlines)
-        guard let verb=["open ","launch "].first(where:text.hasPrefix) else{return nil}
-        let key=String(text.dropFirst(verb.count))
-        if key=="apple maps" {return .open("maps")}
-        if bundle(key) != nil {return .open(key)}
-        return fullName(key).map{.open($0)}
+        launchName(input).map{.open($0)}
     }
     // People drop the first word of a name. Accept the ending of exactly one
     // installed application's name and nothing looser.
