@@ -84,6 +84,16 @@ class TaskController(private val service: FlickAccessibilityService) {
         service.inspect(pkg)?.screen?.takeIf { it.labels.isNotEmpty() || it.targets.isNotEmpty() }
     } ?: throw Blocked("Can’t read this screen. Check app access in Flick settings.")
 
+    /** An app comes back on the page it was left on. Go up from there, unless something is half written on it. */
+    private suspend fun firstPage(opened: Screen): Screen {
+        var page = stable(opened)
+        repeat(3) {
+            if (!page.leavable() || !service.back()) return page
+            page = awaitScreen { service.inspect(page.packageId)?.screen?.takeIf { it != page } }?.let { stable(it) } ?: return page
+        }
+        return page
+    }
+
     private suspend fun stable(initial: Screen): Screen {
         var previous = initial
         repeat(5) {
@@ -119,7 +129,7 @@ class TaskController(private val service: FlickAccessibilityService) {
             if (before == null) {
                 // An app comes back where it was left, which may be the very place asked for.
                 if (step !is Step.Tap || read(pkg).labels.none { it.equals(step.label, true) }) {
-                    throw Blocked("Check app access and the exact control name.")
+                    throw Blocked(if (step is Step.Tap) "No “${step.label.take(40)}” here. Check the name, or app access in Flick settings." else "Check app access in Flick settings.")
                 }
                 result = "${step.label} is already open"
                 continue
@@ -170,9 +180,10 @@ class TaskController(private val service: FlickAccessibilityService) {
         if (named != null) {
             val current = awaitScreen { service.foreground() }
             // One that shows something Flick must not read is opened again, which takes Settings back to its first page.
-            if (current != named.packageId || service.inspect(named.packageId) == null) open(named.title)
+            val shows = current == named.packageId && service.inspect(named.packageId) != null
+            if (!shows) open(named.title)
             pinned = named.packageId
-            screen = read(named.packageId)
+            screen = read(named.packageId).let { if (shows) it else firstPage(it) }
             last = "${named.title} is open and shown. Use act on its controls."
         }
         val tried = mutableMapOf<Pair<Any?, ModelDecision>, Int>()
@@ -219,13 +230,16 @@ class TaskController(private val service: FlickAccessibilityService) {
                     val launch = service.launchers().singleOrNull { it.title.equals(decision.app, true) }
                         ?: throw Blocked("No matching app.")
                     if (launch.packageId == shown?.packageId) {
-                        last = "$app is already open and shown. Do not open it again. Use act with a key of a control that leads to the goal."
+                        val first = firstPage(shown)
+                        last = if (first == shown) "$app is open already, on the page you see. Use act with one of the keys."
+                            else "This is the first page of $app. Use its controls."
+                        screen = first
                         return@repeat
                     } else {
                         if (mentioned.none { it.packageId == launch.packageId }) ask("Open ${launch.title} and share its screen text?")
                         open(launch.title)
                     }
-                    screen = read(launch.packageId)
+                    screen = firstPage(read(launch.packageId))
                     last = "Opened ${launch.title}. Use its controls."
                 }
                 "read" -> {
@@ -263,7 +277,11 @@ class TaskController(private val service: FlickAccessibilityService) {
                         }
                         val now = target?.let(shown::state)
                         if (step is Step.Tap && now != null && !switched.add(target.path to target.labels)) {
-                            if (left++ > 0) return "$app · $now"
+                            if (left++ > 0) {
+                                // With more than one thing asked, this one alone is not the end of it.
+                                if (ActionPolicy.several(words)) throw Blocked("$now. The rest was not finished.")
+                                return "$app · $now"
+                            }
                             last = "$now. You already switched it, so it was left alone. If that is all that was asked, use done with the quote: $now"
                             return@repeat
                         }

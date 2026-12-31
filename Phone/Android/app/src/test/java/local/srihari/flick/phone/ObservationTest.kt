@@ -30,6 +30,22 @@ class ObservationTest {
         assertNull(ActionPolicy.selectedDestination("Show Timer", "Clock", screen))
     }
 
+    @Test fun aHalfWrittenPageIsNeverLeft() {
+        val up = button("Navigate up")
+        val field = button("First name", "2").copy(field = true, empty = true)
+        assertFalse(page(field).leavable())
+        assertTrue(page(up).copy(targets = listOf(up, field)).leavable())
+        assertFalse(page(up).copy(targets = listOf(up, field.copy(empty = false))).leavable())
+    }
+
+    @Test fun aListSaysHowToScrollIt() {
+        val list = button("").copy(labels = emptyList(), clickable = false, forward = true)
+        assertTrue(page(list).toolText().contains("(more below)"))
+        assertNull(page(list).resolve(ModelAction("e1", "tap")))
+        assertTrue(page(list).offers("e1").contains("\"direction\":\"down\""))
+        assertTrue(page(list.copy(forward = false, backward = true)).offers("e1").contains("\"direction\":\"up\""))
+    }
+
     @Test fun typingGoesToTheFieldWithTheCursorOrTheOnlyOne() {
         val first = button("First name").copy(empty = true)
         val last = button("Last name", "2").copy(empty = true)
@@ -61,6 +77,10 @@ class ObservationTest {
         assertNull(page(button("Battery")).state(button("Battery")))
         assertEquals("8:30 AM alarm is now off", page(off).evidence("The 8:30 AM alarm is now off."))
         assertNull(page(off).evidence("8:30 AM alarm is now on"))
+        for (little in listOf("off", "is now off", "of")) assertNull(page(off).evidence(little))
+        assertTrue(ActionPolicy.several("Turn on Dark theme, then open Battery"))
+        assertTrue(ActionPolicy.several("Turn on Wi-Fi and Bluetooth"))
+        assertFalse(ActionPolicy.several("Hey Flick, turn on the 8:30 alarm in Clock"))
     }
 
     @Test fun anAppNamedLikeItsOwnTabIsNotTheTab() {

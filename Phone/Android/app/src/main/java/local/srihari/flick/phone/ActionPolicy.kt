@@ -93,6 +93,9 @@ object ActionPolicy {
             consequence(target.id.substringAfterLast('/'))
     }
 
+    /** More than one thing was asked for. */
+    fun several(words: String) = Regex("""(?i)\b(?:then|and|after that|also)\b|[,;]\s*\w+\s""").containsMatchIn(Commands.clean(words))
+
     /** The request without the app it is for. Clock has a tab called Clock. */
     fun within(words: String, app: String): String =
         if (app.isEmpty()) words else words.replace(Regex("""(?i)\s+(?:in|on|of) (?:the |my )?${Regex.escape(app)}(?: app)?(?!\w)"""), "")

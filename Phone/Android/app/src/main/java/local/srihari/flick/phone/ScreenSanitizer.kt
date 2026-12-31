@@ -59,7 +59,7 @@ data class Screen(
             val names = if (t.clickable || t.empty) t.labels.take(4) else emptyList()
             covered.addAll(names)
             val key = "e${i + 1}"
-            val name = names.joinToString(" / ").take(150).ifBlank { if (t.forward || t.backward) "(list)" else "(unnamed)" }
+            val name = names.joinToString(" / ").take(150).ifBlank { if (t.forward) "(more below)" else if (t.backward) "(more above)" else "(unnamed)" }
             controls.put(if (controls.has(name)) "$name ($key)" else name,
                 JSONObject().put("key", key).put("action", actions.joinToString(", ")).apply {
                     if (t.checked != null) put("is", "switch, " + if (t.checked) "on" else "off") else if (t.selected) put("is", "open")
@@ -70,6 +70,9 @@ data class Screen(
         return JSONObject().put("controls", controls).put("text", JSONArray(other)).toString()
     }
 
+    /** Below the app's first page, with nothing half written that going back could lose. */
+    fun leavable() = targets.any { it.clickable && "Navigate up" in it.labels } && targets.none { it.field && !it.empty }
+
     /** How a switch stands after a tap, in words. */
     fun state(target: Target): String? = targets.singleOrNull { it.path == target.path && it.id == target.id }
         ?.takeIf { it.checked != null && it.labels == target.labels }
@@ -77,14 +80,16 @@ data class Screen(
 
     /** Why a choice was turned down, in words a model can act on. */
     fun offers(key: String): String = offered.getOrNull((key.removePrefix("e").toIntOrNull() ?: 0) - 1)?.let {
-        if (it.empty) "$key only takes type. Send {\"tool\":\"act\",\"actions\":[{\"kind\":\"type\",\"key\":\"$key\",\"text\":\"the words for this field\"}]}" else if (it.field) "$key is filled in already" else "$key does not do that"
+        if (it.empty) "$key only takes type. Send {\"tool\":\"act\",\"actions\":[{\"kind\":\"type\",\"key\":\"$key\",\"text\":\"the words for this field\"}]}" else if (it.field) "$key is filled in already"
+        else if (!it.clickable) "$key only scrolls. Send {\"tool\":\"act\",\"actions\":[{\"kind\":\"scroll\",\"key\":\"$key\",\"direction\":\"${if (it.forward) "down" else "up"}\"}]}"
+        else "$key does not do that"
     } ?: "There is no $key"
 
     /** What on this screen backs the words: text that is there, or how a switch stands. */
     fun evidence(quote: String): String? {
-        if (quote.length !in 2..160) return null
+        if (quote.length !in 3..160) return null
         return labels.firstOrNull { it.contains(quote, true) }
-            ?: targets.mapNotNull(::state).firstOrNull { it.contains(quote, true) || quote.contains(it, true) }
+            ?: targets.mapNotNull(::state).firstOrNull { quote.contains(it, true) }
     }
 
     fun confirms(step: Step, previous: Screen, target: Target): Boolean {
