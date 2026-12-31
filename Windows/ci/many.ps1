@@ -228,23 +228,24 @@ $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark' })
 # ------------------------------------------------------------------ the pill as a drop
 $script:drop = $true
 foreach ($look in 'dark', 'light') {
-    [In]::Move(10, 700)
     $flick = Start-Flick ($base + @{ FLICK_THEME = $look })
-    Start-Sleep -Seconds 1
+    # Opened by hand it is ready to type. Once you go on with something else, it is a drop.
+    Check ((Pill).width -gt 300) "Flick opens ready to type ($look)"
+    [In]::Click(500, 250); Start-Sleep -Seconds 1
     Check ((Pill).width -le 60) "with nothing going on the pill is a drop ($look), $((Pill).width) wide"
     Shot "50-drop-$look"
     $h = Hit 'pill' 'Composer' 3
     if ($h) { [In]::Move($h.x, $h.y); Start-Sleep -Milliseconds 700 }
     Check ((Pill).width -gt 300) "pointing at it opens the whole pill ($look)"
     Shot "51-drop-open-$look"
-    [In]::Move(10, 700); Start-Sleep -Milliseconds 700
+    [In]::Move(500, 250); Start-Sleep -Milliseconds 700
     Check ((Pill).width -le 60) "and it closes again when you leave ($look)"
     if ($look -eq 'light') {
         $h = Hit 'pill' 'Composer' 3
         [In]::Move($h.x, $h.y); Start-Sleep -Milliseconds 600
         $h = Hit 'pill' 'Composer' 3
         [In]::Drag($h.x, $h.y, -900, 0); Start-Sleep -Milliseconds 500
-        [In]::Move(10, 700); Start-Sleep -Milliseconds 900
+        [In]::Move(500, 250); Start-Sleep -Milliseconds 900
         $h = Hit 'pill' 'Composer' 3
         Check ($h.x -lt 60) "in the left corner the drop stays in the corner, at $($h.x)"
         Shot '54-drop-left-light'
@@ -264,7 +265,7 @@ foreach ($look in 'dark', 'light') {
     Check ((Pill).width -gt 120 -and (Pill).width -lt 400) "a short answer opens a bubble that fits it ($look)"
     Shot "53-drop-answer-$look"
     $end = (Get-Date).AddSeconds(25)
-    while ((Get-Date) -lt $end -and (Pill).width -gt 60) { [In]::Move(10 + (Get-Random 5), 700); [In]::Nudge(); Start-Sleep -Milliseconds 400 }
+    while ((Get-Date) -lt $end -and (Pill).width -gt 60) { [In]::Move(500 + (Get-Random 5), 250); [In]::Nudge(); Start-Sleep -Milliseconds 400 }
     Check ((Pill).width -le 60 -and (Pill).words) "then it is a drop again and keeps the answer ($look)"
 }
 $script:drop = $false

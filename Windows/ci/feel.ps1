@@ -194,6 +194,18 @@ function Smooth($f, [string]$what) {
     Check ($f.moved -and $f.leap -le 0.4) "$what never leaps ($([math]::Round($f.leap * 100))% at most)"
     Check ($f.moved -and $f.gap -le 60) "$what never stands still on the way ($([math]::Round($f.gap)) ms at most)"
 }
+# Where the pill is on the screen has to be where Flick says it is, to the pixel or two.
+function Fits([string]$when) {
+    Start-Sleep -Milliseconds 700
+    $b = (Pill).box; $room = 12
+    [Film]::Floor = 0
+    [Film]::Start($b[0] - $room, $b[1] - $room, $b[2] - $b[0] + 2 * $room, $b[3] - $b[1] + 2 * $room); Start-Sleep -Milliseconds 120; [Film]::Stop()
+    $f = [Film]::Frames[-1]
+    $off = @(($f.L - $room), ($f.T - $room), ($f.R - $room - ($b[2] - $b[0])), ($f.B - $room - ($b[3] - $b[1])))
+    $most = ($off | ForEach-Object { [Math]::Abs($_) } | Measure-Object -Maximum).Maximum
+    if ($most -gt 2) { [Film]::Strip((Join-Path $Out "off-$($when -replace '\W+', '-').png"), -99999, 99999, 1) }
+    Check ($most -le 2) "$when, the pill is as large as it should be and where it should be (off by $($off -join ', '))"
+}
 function Away() { [In]::Move($area.X + 12, $area.Y + 200); Start-Sleep -Milliseconds 700 }
 
 # ------------------------------------------------------------------ the taskbar button
@@ -231,6 +243,7 @@ if (Find-Button) {
     Check ($open.frames -ge 8) "it rises as motion, in $($open.frames) pictures"
     Check ($open.gap -le 60) "it never stands still on the way ($([math]::Round($open.gap)) ms at most)"
     Shot 'opened'
+    Fits 'opened from the taskbar'
     $close = Film 'close' { [In]::Click($bx, $by); [Film]::Mark() }
     Check (-not (Pill).visible -and $close.now.Lit -lt 200) 'a second click puts it away'
     # Faster than it can open: it ends as the last click says.
@@ -249,10 +262,12 @@ Smooth $f 'the open pill turning into a drop'
 Check (LogHas 'task finished' 30) 'the task ends'
 Start-Sleep -Milliseconds 900
 Shot 'answer'
+Fits 'with an answer'
 Away
 for ($i = 0; $i -lt 70 -and (Pill).width -gt 60; $i++) { [In]::Move($area.X + 12 + ($i % 5), $area.Y + 200); [In]::Nudge(); Start-Sleep -Milliseconds 400 }
 Check ((Pill).width -le 60) "the pill rests as a drop, $((Pill).width) wide"
 Shot 'drop'
+Fits 'as a drop'
 # Beside the drop belongs to whatever is under it.
 $h = Hit 'pill' 'Composer' 3
 if ($h) {
@@ -270,6 +285,7 @@ Composer
 [In]::Type('a longer thought that has to go on to a second line because the pill is only so wide and I keep ')
 Start-Sleep -Milliseconds 500
 Shot 'long'
+Fits 'with two lines'
 $f = Film 'grow' { [In]::Type('talking about what I would like it to do for me today and tomorrow'); [Film]::Mark() } 700
 Check ($f.now.T -le $f.was.T -and $f.leap -le 1) "the pill grows upward with the words and stays where it was below ($($f.was.B) -> $($f.now.B))"
 Check ([Math]::Abs($f.now.B - $f.was.B) -le 2) 'its lower edge does not move while it grows'
@@ -278,6 +294,22 @@ Check ([Math]::Abs($f.now.B - $f.was.B) -le 2) 'its lower edge does not move whi
 $f = Film 'to-answer' { [In]::Chord([uint16[]]@(0x0D)); [Film]::Mark() } 2500
 Check ($f.moved -and $f.gap -le 1500 -and $f.leap -le 0.4) "the answer opens without a leap ($([math]::Round($f.leap * 100))% at most)"
 Shot 'answered'
+# Taken somewhere else by its handle, to the top edge, and home again with a double click.
+Composer
+$home1 = (Pill).box
+$g = Hit 'pill' 'Grip' 3
+if ($g) {
+    [In]::Drag($g.x, $g.y, -110, -240)
+    $there = (Pill).box
+    Check ([Math]::Abs($there[0] - $home1[0] + 110) -le 6 -and [Math]::Abs($there[1] - $home1[1] + 240) -le 6) "it goes where it is taken ($($there -join ','))"
+    Fits 'after a drag'; Shot 'dragged'
+    $g = Hit 'pill' 'Grip' 3; [In]::Drag($g.x, $g.y, 60, 20 - $g.y)
+    Fits 'at the top edge'; Shot 'docked'
+    $g = Hit 'pill' 'Grip' 3; [In]::Click($g.x, $g.y); [In]::Click($g.x, $g.y); Start-Sleep -Milliseconds 700
+    $back = (Pill).box
+    Check ([Math]::Abs($back[0] - $home1[0]) -le 2 -and [Math]::Abs($back[3] - $home1[3]) -le 2) "a double click brings it home ($($back -join ','))"
+    Fits 'home again'
+} else { Check $false 'the pill has a handle' }
 Check (LogLacks "the pill's canvas moved") 'the window under the pill never moved while it changed shape'
 
 # ------------------------------------------------------------------ dark, and what it costs
@@ -368,6 +400,7 @@ foreach ($way in $ways) {
         Check ((& $mid $gaps) -le $most) "$n`: it never stands still on the way ($([math]::Round((& $mid $gaps))) ms)"
     }
     Check ($sorted[2] -le $(if ($way.busy) { 400 } else { 150 })) "$n`: it starts at once"
+    [In]::Click($bx, $by); Fits "$n`: open"
     Check ($fine -eq 5) "$n`: the button opened and put away the pill $fine of 5 times"
     Check ($f.now.L -gt 0 -and $f.now.R -lt $fw -and $f.now.T -ge 0 -and $f.now.B -le $fh) "$n`: the whole pill is on the screen"
 }

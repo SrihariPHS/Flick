@@ -1661,11 +1661,8 @@ impl App {
             match id {
                 T_SETTLE_PREFS | T_SETTLE_PILL => {
                     let _=KillTimer(Some(self.host),id);
-                    let win=if id==T_SETTLE_PREFS {&self.prefs} else {&self.pill};
-                    if win.shown && (id!=T_SETTLE_PILL || self.pill_visible) {
-                        if let Some(layer)=&win.layer {let _=layer.settle();}
-                        if id==T_SETTLE_PILL {let r=self.pill.rect();self.pill.cut(&[r]);}
-                    }
+                    // The spring comes to rest by itself. Stopping it here left the pill a little too small on a slow PC.
+                    if id==T_SETTLE_PILL && self.pill.shown && self.pill_visible {let r=self.pill.rect();self.pill.cut(&[r]);}
                 }
                 T_PANEL => {
                     let t = ((now()-self.panel_start)/0.24).clamp(0.,1.) as f32;
@@ -1887,15 +1884,15 @@ impl App {
                 l.motion = if icon.is_some() && low { crate::gfx::Motion::RISE } else { crate::gfx::Motion::PILL };
                 let across = icon.map_or(0.5, |x| ((x - r.left) as f32 / (r.right - r.left).max(1) as f32).clamp(0.0, 1.0));
                 l.from = (across, if low { 1.0 } else { 0.0 });
-                if !self.pill.shown { let _ = l.hidden_pose(&self.theme, s); }
+                if !self.pill.shown { if let Err(e) = l.hidden_pose(&self.theme, s) { log(&format!("the pill can't get ready: {e}")); } }
             }
             self.pill.uncut();
             self.pill.show();
             if let Some(l) = &self.pill.layer {
-                let _ = l.appear(&self.gfx, &self.theme, true, s);
+                if let Err(e) = l.appear(&self.gfx, &self.theme, true, s) { log(&format!("the pill can't come in: {e}")); }
             }
             self.pill.shown = true;
-            unsafe { SetTimer(Some(self.host),T_SETTLE_PILL,450,None); }
+            unsafe { SetTimer(Some(self.host),T_SETTLE_PILL,700,None); }
             self.st.unread = false;
             self.remember_pill(true);
             self.draw_row();
@@ -2427,7 +2424,9 @@ impl App {
             w.hits.iter().filter(|h| h.enabled).map(|h| serde_json::json!({"act": format!("{:?}", h.act), "x": r.left + ((h.r.left + h.r.right) / 2.0) as i32, "y": r.top + ((h.r.top + h.r.bottom) / 2.0) as i32})).collect()
         };
         let size = self.pill.layer.as_ref().map_or((0, 0), |l| (l.w - 2 * l.margin, l.h - 2 * l.margin));
-        let v = serde_json::json!({"pill": list(&self.pill, self.pill_visible), "settings": list(&self.prefs, self.prefs_shown), "phase": self.st.phase(), "stage": if self.prefs_shown && self.st.setup { format!("{:?}", self.stage()) } else { String::new() },
+        // The shape alone, without the room for its shadow, for comparing with what is on the screen.
+        let (r, m) = (self.pill.rect(), self.pill.layer.as_ref().map_or(0, |l| l.margin));
+        let v = serde_json::json!({"box": [r.left + m, r.top + m, r.right - m, r.bottom - m], "pill": list(&self.pill, self.pill_visible), "settings": list(&self.prefs, self.prefs_shown), "phase": self.st.phase(), "stage": if self.prefs_shown && self.st.setup { format!("{:?}", self.stage()) } else { String::new() },
             "title": self.st.pill_title(), "words": self.st.words(), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1,
             "row": self.row_hits(), "flicks": self.kin.len() + 1, "place": self.place + 1, "notes": self.marks.hits(), "note": self.marks.open()});
         let _ = std::fs::write(util::local_dir().join("hits.json"), v.to_string());
