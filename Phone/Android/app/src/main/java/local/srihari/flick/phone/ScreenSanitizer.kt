@@ -25,17 +25,22 @@ data class Screen(
     val labels: List<String>,
     val targets: List<Target>,
 ) {
-    private val unsaved get() = listOf("Save", "Done", "Apply", "OK", "Discard", "Cancel")
     // A key is valid only against this observation. Never look it up in a later tree.
     private val offered get() = targets.filter { it.clickable || it.empty || it.forward || it.backward }.take(64)
 
-    fun resolve(action: ModelAction, goal: String = ""): Pair<Step, Target>? {
+    fun canTap(t: Target, goal: String) = canTap(t, if (t.checked == null) emptySet() else ActionPolicy.mayChange(goal, this))
+
+    private fun canTap(t: Target, changes: Set<Target>) = t.clickable && !t.field &&
+        (t.checked == null || t in changes) && (!ActionPolicy.goesBack(t) || leavable())
+
+    fun resolve(action: ModelAction, goal: String = ""): Pair<Step, Target?>? {
+        if (action.kind == "back") return if (leavable()) Step.Back to null else null
         val index = action.key.removePrefix("e").toIntOrNull() ?: return null
         if (action.key != "e$index") return null
         val t = offered.getOrNull(index - 1) ?: return null
         if (ActionPolicy.namedTarget(goal, this)?.let { it != t } == true) return null
         val step = when {
-            action.kind == "tap" && t.clickable && !t.field -> Step.Tap(t.labels.firstOrNull().orEmpty())
+            action.kind == "tap" && canTap(t, goal) -> Step.Tap(t.labels.firstOrNull().orEmpty())
             action.kind == "type" && t.empty && action.text.isNotBlank() &&
                 action.text.length <= 600 && action.text.none(Char::isISOControl) -> Step.Type(action.text)
             action.kind == "scroll" && action.direction == "down" && t.forward -> Step.Scroll(true)
@@ -47,13 +52,14 @@ data class Screen(
 
     fun toolText(goal: String = ""): String {
         val named = ActionPolicy.namedTarget(goal, this)
+        val changes = ActionPolicy.mayChange(goal, this)
         val controls = JSONObject()
         val covered = mutableSetOf<String>()
         offered.forEachIndexed { i, t ->
             if (named != null && t != named) return@forEachIndexed
             val actions = buildList {
                 // A field only waits for words, so a tap on it would be a wasted step.
-                if (t.empty) add("type") else if (t.clickable && !t.field) add("tap")
+                if (t.empty) add("type") else if (canTap(t, changes)) add("tap")
                 if (t.forward) add("scroll down")
                 if (t.backward) add("scroll up")
             }
@@ -72,9 +78,7 @@ data class Screen(
     }
 
     /** Below the app's first page, with nothing half done that going back could lose. */
-    fun leavable() = targets.any { it.clickable && "Navigate up" in it.labels } && targets.none { t ->
-        t.field && !t.empty || t.clickable && t.labels.any { l -> unsaved.any { l.equals(it, true) } }
-    }
+    fun leavable() = targets.any { it.clickable && "Navigate up" in it.labels } && targets.none(ActionPolicy::mayHaveWork)
 
     /** How a switch stands after a tap, in words. */
     fun state(target: Target): String? = targets.singleOrNull { it.path == target.path && it.id == target.id }
@@ -82,16 +86,22 @@ data class Screen(
         ?.let { "${it.labels.firstOrNull().orEmpty()} is now ${if (it.checked == true) "on" else "off"}" }
 
     /** Why a choice was turned down, in words a model can act on. */
-    fun offers(key: String): String = offered.getOrNull((key.removePrefix("e").toIntOrNull() ?: 0) - 1)?.let {
+    fun offers(key: String, goal: String = ""): String = offered.getOrNull((key.removePrefix("e").toIntOrNull() ?: 0) - 1)?.let {
         if (it.empty) "$key only takes type. Send {\"tool\":\"act\",\"actions\":[{\"kind\":\"type\",\"key\":\"$key\",\"text\":\"the words for this field\"}]}" else if (it.field) "$key is filled in already"
         else if (!it.clickable) "$key only scrolls. Send {\"tool\":\"act\",\"actions\":[{\"kind\":\"scroll\",\"key\":\"$key\",\"direction\":\"${if (it.forward) "down" else "up"}\"}]}"
+        else if (it.checked != null && ActionPolicy.leavesSwitches(goal)) "$key is a switch. Use the row to open the page."
+        else if (it.checked != null) "${state(it)}. Leave it as shown. If the choice is unclear, ask."
         else "$key does not do that"
     } ?: "There is no $key"
+
+    /** A short quote like "sent" must not hide "Message not sent" in the same label. */
+    fun failedEvidence(quote: String) = quote.length in 3..160 &&
+        labels.any { it.contains(quote, true) && ActionPolicy.failed(it) }
 
     /** What on this screen backs the words: text that is there, or how a switch stands. */
     fun evidence(quote: String): String? {
         if (quote.length !in 3..160) return null
-        return labels.firstOrNull { it.contains(quote, true) }
+        return labels.firstOrNull { it.contains(quote, true) && !ActionPolicy.failed(it) }
             ?: targets.mapNotNull(::state).firstOrNull { quote.contains(it, true) }
     }
 

@@ -18,6 +18,33 @@ class ObservationTest {
         assertEquals("Battery", screen.evidence("Battery"))
     }
 
+    @Test fun sentInsideMessageNotSentIsNotProof() {
+        val failed = screen.copy(labels = listOf("Message not sent"))
+        assertNull(failed.evidence("sent"))
+    }
+
+    @Test fun negativeLabelsCannotProveSuccessEvenInPart() {
+        for ((label, quote) in listOf("Not delivered" to "delivered", "Couldn't send" to "send",
+            "Couldn’t send message" to "message", "Sending failed" to "sending", "Tap to retry" to "retry",
+            "Message NOT sent. Try again." to "sent", "Message wasn’t sent" to "sent", "Unable to send" to "send",
+            "Message undelivered" to "delivered", "Delivery unsuccessful" to "Delivery", "Send canceled" to "Send")) {
+            val failed = screen.copy(labels = listOf(label))
+            assertNull(label, failed.evidence(quote))
+            assertNull(label, failed.evidence(label))
+        }
+    }
+
+    @Test fun evidenceKeepsTheWholeLabelAndRejectsAmbiguousQuotes() {
+        val sent = screen.copy(labels = listOf("Message sent", "Tap to retry"))
+        assertEquals("Message sent", sent.evidence("sent"))
+        assertEquals("Message sent", sent.evidence("Message sent"))
+        for (labels in listOf(listOf("Sent", "Message not sent"), listOf("Message not sent", "Sent"))) {
+            val mixed = screen.copy(labels = labels + "Inbox")
+            assertEquals("Sent", mixed.evidence("sent"))
+            assertEquals("Inbox", mixed.evidence("Inbox"))
+        }
+    }
+
     @Test fun navigationDoesNotStartAnUnrelatedTask() {
         val timer = button("Timer")
         val start = button("Start", "1")
@@ -59,6 +86,231 @@ class ObservationTest {
         assertNull("two of one name", ActionPolicy.namedSwitch("Turn on Vibrate", page(button("x")).copy(targets = listOf(switch("Vibrate", "1"), switch("Vibrate", "2")))))
     }
 
+    @Test fun eveningAlarmNeverMatchesMorning() {
+        val morning = button("8:30 AM alarm").copy(checked = false)
+        val goal = ActionPolicy.within("Turn on the 8:30 PM alarm in Clock", "Clock")
+        assertNull(ActionPolicy.namedSwitch(goal, page(morning)))
+    }
+
+    @Test fun alarmTimeKeepsItsPeriodInEitherClockFormat() {
+        val am = button("8:30\u202fAM alarm").copy(checked = true)
+        val pm = button("8:30 PM alarm", "1").copy(checked = false)
+        val both = page(am).copy(targets = listOf(pm, am))
+        for (words in listOf("Turn on the 8:30 PM alarm", "Switch the 8:30 p.m. alarm on",
+            "Enable my 20:30 alarm", "Turn on the 8:30 alarm tonight", "Turn on the 8:30 alarm in the evening")) {
+            assertEquals(words, pm, ActionPolicy.namedSwitch(words, both))
+            assertNull(words, ActionPolicy.namedSwitch(words, page(am)))
+        }
+        for (words in listOf("Turn the 8:30 a.m. alarm off", "Disable the 8:30am alarm",
+            "Turn off the 8:30 alarm in the morning")) {
+            assertEquals(words, am, ActionPolicy.namedSwitch(words, both))
+            assertNull(words, ActionPolicy.namedSwitch(words, page(pm)))
+        }
+        val late = button("20:30 alarm").copy(checked = false)
+        assertEquals(late, ActionPolicy.namedSwitch("Turn on the 8:30 pm alarm", page(late)))
+        assertNull(ActionPolicy.namedSwitch("Turn on the 8:30 alarm", both))
+        assertNull(ActionPolicy.namedSwitch("Turn on the 8:30 AM alarm tonight", both))
+        assertNull(ActionPolicy.namedSwitch("Turn on the 8:30 PM alarm", page(button("8:30 alarm").copy(checked = true))))
+    }
+
+    @Test fun midnightAndNoonAreDifferentAlarms() {
+        val midnight = button("12:00 AM alarm").copy(checked = true)
+        val noon = button("12:00 PM alarm", "1").copy(checked = true)
+        val both = page(noon).copy(targets = listOf(midnight, noon))
+        assertEquals(midnight, ActionPolicy.namedSwitch("Turn off the 00:00 alarm", both))
+        assertEquals(noon, ActionPolicy.namedSwitch("Turn off the 12:00 p.m. alarm", both))
+        assertNull(ActionPolicy.namedSwitch("Turn off the 12:00 alarm", both))
+    }
+
+    @Test fun ambiguityIncludesVisibleSwitchesThatCannotBeTapped() {
+        val am = button("8:30 AM alarm").copy(checked = false)
+        val pm = button("8:30 PM alarm", "1").copy(checked = true, clickable = false)
+        val screen = page(am).copy(targets = listOf(am, pm))
+        assertNull(ActionPolicy.namedSwitch("Turn on the 8:30 alarm", screen))
+        assertNull(ActionPolicy.namedSwitch("Turn off the 8:30 PM alarm", screen))
+        assertEquals(am, ActionPolicy.namedSwitch("Turn on the 8:30 AM alarm", screen))
+    }
+
+    @Test fun eveningCanComeAfterTheDirection() {
+        val alarm = button("8:30 pm alarm").copy(checked = false)
+        for (words in listOf("Turn the 8:30 alarm on tonight", "Switch the 8:30 alarm on in the evening",
+            "Turn on the alarm at 8:30 p.m.", "Enable the alarm for 20:30")) {
+            assertEquals(words, alarm, ActionPolicy.namedSwitch(words, page(alarm)))
+        }
+    }
+
+    @Test fun directOpenCannotFlipTheAlarm() {
+        val alarm = button("8:30 AM alarm").copy(checked = true)
+        val step = Commands.parse("Open Clock then open 8:30 AM alarm")!!.last()
+        assertNull(ActionPolicy.choose(step, listOf(alarm)))
+    }
+
+    @Test fun showingWifiCannotTurnItOff() {
+        val wifi = button("Wi-Fi").copy(checked = true)
+        assertNull(page(wifi).resolve(ModelAction("e1", "tap"), "Show me Wi-Fi in Settings"))
+        assertTrue(page(wifi).offers("e1").contains("switch"))
+    }
+
+    @Test fun aStaleSwitchCannotChangeAfterTheScreenMovesOn() {
+        val alarm = button("8:30 AM alarm").copy(checked = false)
+        val wanted = "Turn on the 8:30 alarm"
+        val first = page(alarm)
+        assertTrue(first.canTap(alarm, wanted))
+        for (latest in listOf(page(alarm.copy(checked = true)), first.copy(targets =
+            listOf(alarm, button("8:30 PM alarm", "1").copy(checked = false))))) {
+            assertFalse(latest.canTap(alarm, wanted))
+        }
+    }
+
+    @Test fun modelActionsNeedTheirCurrentKeyAndDirection() {
+        val wifi = button("Wi-Fi").copy(checked = false)
+        val screen = page(wifi)
+        for (action in listOf(
+            ModelAction("e1", "type", text = "on"),
+            ModelAction("e2", "tap"),
+            ModelAction("1", "tap"))) {
+            assertNull(action.toString(), screen.resolve(action, "Turn on Wi-Fi"))
+        }
+        assertEquals(wifi, screen.resolve(ModelAction("e1", "tap"), "Turn on Wi-Fi")?.second)
+    }
+
+    @Test fun bluetoothDirectionDoesNotAuthorizeWifi() {
+        val wifi = button("Wi-Fi").copy(checked = true)
+        val bluetooth = button("Bluetooth", "1").copy(checked = true)
+        val screen = page(wifi).copy(targets = listOf(wifi, bluetooth))
+        val words = "Turn off Bluetooth but don't touch Wi-Fi"
+        assertNull(screen.resolve(ModelAction("e1", "tap"), words))
+        assertEquals(bluetooth, screen.resolve(ModelAction("e2", "tap"), words)?.second)
+    }
+
+    @Test fun oppositeDirectionsCannotUndoAnAlreadyOnSwitch() {
+        val wifi = button("Wi-Fi").copy(checked = true)
+        val bluetooth = button("Bluetooth", "1").copy(checked = true)
+        val screen = page(wifi).copy(targets = listOf(wifi, bluetooth))
+        val words = "Turn on Wi-Fi and turn off Bluetooth"
+        assertNull(screen.resolve(ModelAction("e1", "tap"), words))
+        assertEquals(bluetooth, screen.resolve(ModelAction("e2", "tap"), words)?.second)
+    }
+
+    @Test fun openOrShowUsesTheRowBesideTheSwitch() {
+        val row = button("Wi-Fi")
+        val wifi = button("Wi-Fi", "1").copy(checked = false)
+        val screen = page(row).copy(targets = listOf(wifi, row))
+        for (words in listOf("Open Settings then open Wi-Fi", "Open Settings then tap Wi-Fi", "Tap on Wi-Fi")) {
+            val step = Commands.parse(words)!!.last()
+            assertNull(ActionPolicy.choose(step, listOf(wifi)))
+            assertEquals(row, ActionPolicy.choose(step, screen.targets))
+        }
+        assertNull(screen.resolve(ModelAction("e1", "tap"), "Show Wi-Fi"))
+        assertEquals(row, screen.resolve(ModelAction("e2", "tap"), "Show Wi-Fi")?.second)
+        assertEquals(wifi, screen.resolve(ModelAction("e1", "tap"), "Switch Wi-Fi on")?.second)
+    }
+
+    @Test fun modelGetsOnlyRequestedChangesInEitherOrder() {
+        val wifi = button("Wi-Fi").copy(checked = false)
+        val bluetooth = button("Bluetooth", "1").copy(checked = true)
+        val screen = page(wifi).copy(targets = listOf(wifi, bluetooth))
+        for (words in listOf("Don't touch Wi-Fi but turn off Bluetooth", "Leave Wi-Fi alone, disable Bluetooth",
+            "Turn Bluetooth off, then show Wi-Fi", "Switch off Bluetooth and don't turn on Wi-Fi")) {
+            assertNull(words, screen.resolve(ModelAction("e1", "tap"), words))
+            assertEquals(words, bluetooth, screen.resolve(ModelAction("e2", "tap"), words)?.second)
+            val controls = JSONObject(screen.toolText(words)).getJSONObject("controls")
+            assertFalse(controls.getJSONObject("Wi-Fi").getString("action").contains("tap"))
+            assertEquals("tap", controls.getJSONObject("Bluetooth").getString("action"))
+        }
+        for (words in listOf("Enable Wi-Fi then disable Bluetooth", "Turn off Bluetooth and switch Wi-Fi on")) {
+            assertEquals(setOf(wifi, bluetooth), ActionPolicy.switchChanges(words, screen))
+            assertTrue(ActionPolicy.switchChanges(words, screen.copy(targets =
+                listOf(wifi.copy(checked = true), bluetooth.copy(checked = false)))).isEmpty())
+        }
+    }
+
+    @Test fun noSwitchForConflictsNegationQuestionsOrLiteralText() {
+        val wifi = button("Wi-Fi").copy(checked = false)
+        for (words in listOf("Tap Wi-Fi", "Open Wi-Fi", "Show Wi-Fi", "How do I turn on Wi-Fi?",
+            "Don't switch Wi-Fi on", "Turn Wi-Fi on then turn Wi-Fi off", "Enable Wi-Fi but leave Wi-Fi alone",
+            "Type hello then turn on Wi-Fi", "Open Notes then type hello then turn on Wi-Fi",
+            "Turn on Wi-Fi calling", "Turn on Wi-Fi if possible",
+            "Turn on Wi-Fi and don't touch Wi-Fi")) {
+            assertNull(words, page(wifi).resolve(ModelAction("e1", "tap"), words))
+        }
+        assertTrue(ActionPolicy.switchChanges("Turn on Wi-Fi and turn off Wi-Fi", page(wifi).copy(
+            targets = listOf(wifi.copy(checked = true)))).isEmpty())
+    }
+
+    @Test fun switchNamesKeepTheWholeNameAndHandleAndroidHyphens() {
+        val wifi = button("Wi‑Fi").copy(checked = false)
+        assertEquals(wifi, ActionPolicy.namedSwitch("Turn on Wi-Fi", page(wifi)))
+        assertNull(ActionPolicy.namedSwitch("Turn on Wi-Fi calling", page(wifi)))
+        assertNull(ActionPolicy.namedSwitch("Turn on Radio", page(button("AM Radio").copy(checked = false))))
+        assertNull(page(wifi).resolve(ModelAction("e1", "tap"), "Turn on Wi-Fi but don't touch Wi-Fi"))
+    }
+
+    @Test fun changeOnlyTheNamedSwitchWhenOneNameContainsTheOther() {
+        val wifi = button("Wi-Fi").copy(checked = false)
+        val calling = button("Wi-Fi calling", "1").copy(checked = true)
+        val screen = page(wifi).copy(targets = listOf(wifi, calling))
+        assertEquals(setOf(wifi), ActionPolicy.switchChanges("Turn on Wi-Fi but don't touch Wi-Fi calling", screen))
+        assertEquals(setOf(calling), ActionPolicy.switchChanges("Leave Wi-Fi alone but turn off Wi-Fi calling", screen))
+    }
+
+    @Test fun modelCannotGuessWhichAlarmOrUndoIt() {
+        val am = button("8:30 AM alarm").copy(checked = false)
+        val pm = button("8:30 PM alarm", "1").copy(checked = false)
+        val screen = page(am).copy(targets = listOf(am, pm))
+        for (key in listOf("e1", "e2")) assertNull(screen.resolve(ModelAction(key, "tap"), "Turn on the 8:30 alarm"))
+        val words = "Open Clock then turn on the 8:30 alarm tonight"
+        assertNull(screen.resolve(ModelAction("e1", "tap"), words))
+        assertEquals(pm, screen.resolve(ModelAction("e2", "tap"), words)?.second)
+        assertNull(screen.copy(targets = listOf(am, pm.copy(checked = true))).resolve(ModelAction("e2", "tap"), words))
+    }
+
+    @Test fun aSwitchIsFoundHoweverItsNameIsSpelt() {
+        for ((said, label) in listOf("wifi" to "Wi‑Fi", "Bluetooth" to "Use Bluetooth", "the Hot spot" to "Hotspot")) {
+            val target = button(label).copy(checked = false)
+            assertEquals(said, target, ActionPolicy.namedSwitch("Turn on $said", page(target)))
+            assertFalse(said, ActionPolicy.needsApproval("Turn on $said", target, page(target)))
+        }
+    }
+
+    @Test fun aSwitchByAnotherNameIsAskedAbout() {
+        val dark = button("Dark theme").copy(checked = false)
+        val words = "Turn on dark mode"
+        assertEquals(dark, page(dark).resolve(ModelAction("e1", "tap"), words)?.second)
+        assertTrue(ActionPolicy.needsApproval(words, dark, page(dark)))
+        // Only the way it was asked for, and never one that something else was said about.
+        assertNull(page(dark.copy(checked = true)).resolve(ModelAction("e1", "tap"), words))
+        val wifi = button("Wi-Fi", "1").copy(checked = false)
+        val both = page(dark).copy(targets = listOf(wifi, dark))
+        for (more in listOf("$words but leave Wi-Fi alone", "$words but don't touch the wifi")) {
+            assertNull(more, both.resolve(ModelAction("e1", "tap"), more))
+            assertEquals(more, dark, both.resolve(ModelAction("e2", "tap"), more)?.second)
+        }
+        for (unclear in listOf("$words and turn off night light", "$words but don't touch the lights", "Show me dark mode")) {
+            assertNull(unclear, both.resolve(ModelAction("e2", "tap"), unclear))
+        }
+    }
+
+    @Test fun aSwitchThatWasAllTheyAskedForEndsTheTask() {
+        val dark = button("Dark theme").copy(checked = false)
+        val on = page(dark.copy(checked = true))
+        for (words in listOf("Turn on dark mode", "Turn on the Dark theme")) {
+            assertEquals("Dark theme is now on", ActionPolicy.finished(words, dark, on))
+            assertNull("it didn't change", ActionPolicy.finished(words, dark, page(dark)))
+            assertNull("something came up instead", ActionPolicy.finished(words, dark, page(button("OK"))))
+        }
+        for (more in listOf("Turn on dark mode and open Battery", "Turn on dark mode, then turn off Wi-Fi")) {
+            assertNull(more, ActionPolicy.finished(more, dark, on))
+        }
+        assertNull(ActionPolicy.finished("Open Battery", button("Battery"), on))
+    }
+
+    @Test fun aNameWithNotInItIsNoFailure() {
+        for (label in listOf("Do Not Disturb", "No alarms", "Never")) {
+            assertEquals(label, screen.copy(labels = listOf(label)).evidence(label))
+        }
+    }
+
     @Test fun aListSaysHowToScrollIt() {
         val list = button("").copy(labels = emptyList(), clickable = false, forward = true)
         assertTrue(page(list).toolText().contains("(more below)"))
@@ -91,7 +343,8 @@ class ObservationTest {
 
     @Test fun aSwitchSaysHowItStandsApartFromWhatCanBeDone() {
         val off = button("8:30 AM alarm").copy(checked = false)
-        val shown = JSONObject(page(off).toolText()).getJSONObject("controls").getJSONObject("8:30 AM alarm")
+        val shown = JSONObject(page(off).toolText("Turn on the 8:30 AM alarm")).getJSONObject("controls").getJSONObject("8:30 AM alarm")
+        assertNull(page(off).resolve(ModelAction("e1", "tap")))
         assertEquals("tap", shown.getString("action"))
         assertEquals("switch, off", shown.getString("is"))
         assertEquals("8:30 AM alarm is now on", page(off.copy(checked = true)).state(off))

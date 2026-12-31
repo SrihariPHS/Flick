@@ -154,6 +154,7 @@ class FlickAccessibilityService : AccessibilityService() {
             node.windowId != live.screen.window || foreground() != live.screen.packageId) return false
         if (step is Step.Type && (!node.isEditable ||
                 (!node.isShowingHintText && !node.text.isNullOrEmpty()))) return false
+        if (step is Step.Tap && (if (node.isCheckable) node.isChecked else null) != target.checked) return false
         return when (step) {
             is Step.Tap -> node.performAction(Node.ACTION_CLICK)
             is Step.Type -> node.performAction(Node.ACTION_SET_TEXT, Bundle().apply {
