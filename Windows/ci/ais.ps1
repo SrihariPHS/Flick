@@ -57,7 +57,7 @@ Check (LogHas 'task finished: answer' 30) 'a question is answered'
 Check (Until { (Pill).words -eq '41' }) "a reply in the wrong form is asked for again, and only the good one shows ($((Pill).words))"
 Shot 'ais-answer' 0
 Composer; [In]::Type('Write Hello from a local model in Notepad'); Mark; [In]::Chord([uint16[]]@(0x0D))
-Check (LogHas 'task finished: done' 60) 'a job on the PC is finished'
+Check (LogHas 'task finished: verified' 60) 'a job on the PC is finished, and Flick looked that it worked'
 Check ((Notepad-Text) -match 'Hello from a local model') 'and the words are in Notepad'
 Shot 'ais-job' 0
 Kill-Notepad
