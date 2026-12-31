@@ -189,6 +189,28 @@ foreach ($hand in 'none', 'slow', 'quick', 'rests', 'mouse') {
 }
 Kill-Notepad
 
+# ------------------------------------------------------------------ shown one step at a time, done by the person
+Set-Content -Path $heard -Value '{}'
+Composer; Mark; [In]::Type('guiding fixture'); [In]::Chord([uint16[]]@(0x0D))
+# Waits for the note of the step, then does it by hand where the control is.
+function Step-Shown() {
+    for ($i = 0; $i -lt 60; $i++) { $p = Pill; if (@($p.notes).Count -eq 1 -and $null -ne $p.note) { return $true }; Start-Sleep -Milliseconds 150 }
+    return $false
+}
+Check (Step-Shown) 'the first step is shown'; Shot '44-step-1'
+[In]::Click(600, 640); Start-Sleep -Milliseconds 900
+Check (@((Pill).notes).Count -eq 1 -and (LogLacks 'task finished')) 'a click elsewhere is not the step'
+[In]::Click(155, 190); Start-Sleep -Milliseconds 1500
+Check ($null -ne (Get-Content $heard -Raw | ConvertFrom-Json).agree) 'the click reached the app itself'
+Check (Step-Shown) 'then comes the second'; Shot '44-step-2'
+[In]::Click(278, 368); Start-Sleep -Milliseconds 1500
+Check (Step-Shown) 'and the third'; Shot '44-step-3'
+Composer; [In]::Type('next'); [In]::Chord([uint16[]]@(0x0D))
+Check (LogHas 'task finished' 20) 'saying next goes on as well'
+Start-Sleep -Milliseconds 500; $p = Pill
+Check ($p.words -match 'They clicked it \| They clicked it \| They have not clicked it, but said something') "each step was noticed as it was done ($($p.words))"
+Check (@($p.notes).Count -eq 0) 'no note is left behind'
+
 # ------------------------------------------------------------------ Esc twice, for those who want it
 # Off, then on, and with what looks like it but isn't.
 function Count-Slowly() {

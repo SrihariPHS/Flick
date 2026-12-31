@@ -883,6 +883,7 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
     }
     match j.native.as_str() {
         "mark" => mark(views, app, &j.args, background),
+        "guide" => guide(uia, views, app, j),
         "apps" => Ok(ok(apps_text())),
         "state" => {
             let w = find(app).ok_or_else(|| format!("No open window matches “{app}”. Use apps to list them, or open to start the app."))?;
@@ -1686,6 +1687,59 @@ fn mark(views: &HashMap<isize, View>, app: &str, args: &Value, background: bool)
     if more > 0 { said.push(format!("Added detail to {more}.")); }
     if !missed.is_empty() { said.push(format!("Left out: {}.", missed.join("; "))); }
     Ok(json!({"success": true, "_marks": out, "contentItems": [{"type": "inputText", "text": said.join(" ")}]}))
+}
+
+/// Shows the one step that is theirs to do, waits until they have done it, and tells what is there now.
+/// Done is: they clicked it, or changed what the field holds and let go of the keys, or it is gone because they got there another way.
+fn guide(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, j: &Job) -> Result<Value, String> {
+    let shown = mark(views, app, &j.args, false)?;
+    let step = &shown["_marks"][0];
+    let Ok(at) = serde_json::from_value::<[i32; 4]>(step["at"].clone()) else { return Err("Nothing was drawn.".into()) };
+    let window = HWND(step["window"].as_i64().unwrap_or(0) as isize as _);
+    let target = j.args["on"].as_str().and_then(|_| views.values().find_map(|v| element(v, &j.args["on"], false))).map(|n| (n.el.clone(), matches!(n.role, "Edit" | "Document" | "ComboBox" | "Spinner")));
+    let holds = |el: &IUIAutomationElement| unsafe { pattern::<IUIAutomationValuePattern>(el, UIA_ValuePatternId).and_then(|p| p.CurrentValue().ok()).map(|b| b.to_string()) };
+    let (field, before) = match &target { Some((el, true)) => (true, holds(el)), _ => (false, None) };
+    let _ = j.done.send(Input::Mark(crate::agent::Mark::Step(at, step["text"].as_str().unwrap_or("").into(), window.0 as isize)));
+    let clear = || { let _ = j.done.send(Input::Mark(crate::agent::Mark::Clear)); };
+    let mut area = RECT { left: at[0], top: at[1], right: at[0] + at[2], bottom: at[1] + at[3] };
+    let end = Instant::now() + Duration::from_secs(15 * 60);
+    let mut down = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
+    let (mut gone, mut tick) = (0, 0u32);
+    let how = loop {
+        std::thread::sleep(Duration::from_millis(20));
+        tick += 1;
+        if j.over() { clear(); return Err("Stopped by the user. Do nothing more.".into()); }
+        if j.added.swap(false, Ordering::AcqRel) { clear(); return Ok(ok("They have not clicked it, but said something. Read it: “next” or “done” means go on from what is there now, anything else may change the plan.".into())); }
+        if Instant::now() > end { clear(); return Err("They have not done it in fifteen minutes. Stop here and say they can ask again.".into()); }
+        let now = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
+        if now && !down && !field {
+            let mut p = POINT::default();
+            unsafe { let _ = GetCursorPos(&mut p); }
+            let room = 6;
+            if p.x >= area.left - room && p.x < area.right + room && p.y >= area.top - room && p.y < area.bottom + room { break "They clicked it."; }
+        }
+        down = now;
+        if tick % 20 != 0 { continue; }
+        if let Some((el, _)) = &target {
+            match unsafe { el.CurrentBoundingRectangle() } {
+                Ok(r) if r.right > r.left => { area = r; gone = 0; }
+                // A window being drawn anew can lose its controls for a moment.
+                _ => { gone += 1; if gone > 3 { break "What it pointed at is gone, so they got there another way."; } }
+            }
+            if field && !crate::hands::busy() && holds(el).is_some_and(|v| !v.is_empty() && Some(&v) != before.as_ref()) { break "They filled it in."; }
+        }
+        if !window.is_invalid() && !unsafe { IsWindow(Some(window)) }.as_bool() { break "Its window was closed."; }
+    };
+    clear();
+    // The app needs a moment to show what comes of it.
+    std::thread::sleep(Duration::from_millis(450));
+    let front = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) };
+    let w = if front.is_invalid() || pid_of(front) == std::process::id() { find(app) } else { Some(describe(front)) };
+    let Some(w) = w else { return Ok(ok(how.into())) };
+    let v = uia.view(&w, "", 450).map_err(|e| format!("{how} But {} can't be read now: {e}", w.app))?;
+    let said = format!("{how} This is there now:\n{}", v.text);
+    views.insert(w.hwnd.0 as isize, v);
+    Ok(ok(said))
 }
 
 // ------------------------------------------------------------------------------- open

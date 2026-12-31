@@ -63,6 +63,9 @@ pub enum Mark {
     Put([i32; 4], String, isize),
     /// More to say in a note that is already there.
     Say(u32, String),
+    /// The one step of a walk-through that is theirs to do now, open and in place of the last one.
+    Step([i32; 4], String, isize),
+    Clear,
 }
 
 /// What the UI asks of the session.
@@ -110,6 +113,8 @@ pub enum Input {
     Server(Option<String>),
     /// A step is waiting for another Flick to finish with the screen.
     Waiting,
+    /// A step of a walk-through is shown, or done with.
+    Mark(Mark),
     ToolDone { rpc: Value, native: String, result: Value, labels: Vec<(String, String)> },
 }
 
@@ -379,6 +384,7 @@ impl<W: Write> Session<W> {
                     (self.emit)(Event::Unavailable("Codex stopped. Flick will reconnect on your next request.".into()));
                     return;
                 }
+                Ok(Input::Mark(m)) => { if self.job.as_ref().is_some_and(|j| !j.stopped) || m == Mark::Clear { (self.emit)(Event::Mark(vec![m])); } }
                 Ok(Input::Waiting) => {
                     if self.job.is_some() { (self.emit)(Event::Status("Waiting for the screen".into())); }
                 }
@@ -690,7 +696,7 @@ impl<W: Write> Session<W> {
             self.reply_error(&rpc, "Tool unavailable in this context");
             return;
         };
-        if !["apps", "state", "act", "screenshot", "open", "point", "mark", "files", "watch", "quit_app", "new_flick", "later"].contains(&native.as_str()) {
+        if !["apps", "state", "act", "screenshot", "open", "point", "mark", "files", "watch", "quit_app", "new_flick", "later", "guide"].contains(&native.as_str()) {
             self.reply_error(&rpc, "Tool unavailable in this context");
             return;
         }
@@ -743,6 +749,16 @@ impl<W: Write> Session<W> {
             if said.is_ok() { (self.emit)(Event::Planned); }
             let ok = said.is_ok();
             self.tool_text(&rpc, ok, &said.unwrap_or_else(|e| e));
+            return;
+        }
+        if native == "guide" {
+            // One step is one note, placed by the same rules.
+            args["notes"] = json!([{"on": args["on"], "box": args["box"], "text": args["text"]}]);
+            if let Err(why) = place_notes(job.picture, &mut args) {
+                self.tool_text(&rpc, false, why);
+                return;
+            }
+            self.dispatch(rpc, native, args, false);
             return;
         }
         if native == "mark" {

@@ -107,6 +107,11 @@ impl Kept {
             self.notes.push(Note { id, text: text.into(), area: area.grow(4.0), label: Area::default(), spot: Spot::At(area), window });
         }
     }
+    /// The step to do now, with its words showing.
+    pub fn step(&mut self, area: Area, text: &str, window: isize) {
+        self.put(area, text, window);
+        self.pinned = Some(1);
+    }
     pub fn rewrite(&mut self, id: u32, text: &str) {
         if let Some(n) = self.notes.iter_mut().find(|n| n.id == id) {
             n.text = text.into();
@@ -204,6 +209,10 @@ impl Marks {
         self.notes.push(Note { id, text: text.into(), area: area.grow(4.0), label: Area::default(), spot: Spot::At(area), window });
         self.arrange();
         self.ask(Ask::Hold(id, area, window));
+    }
+    pub fn step_note(&mut self, area: Area, text: &str, window: isize, hue: usize) {
+        self.add(area, text, window, hue);
+        self.pinned = self.notes.last().map(|n| n.id);
     }
     pub fn rewrite(&mut self, id: u32, text: &str) {
         if let Some(n) = self.notes.iter_mut().find(|n| n.id == id) {

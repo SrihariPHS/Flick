@@ -349,6 +349,11 @@ impl App {
                     let area = Area::new(x as f32, y as f32, w as f32, h as f32);
                     if self.visiting { self.kept.put(area, &text, window) } else { self.marks.add(area, &text, window, self.hue) }
                 }
+                Mark::Step([x, y, w, h], text, window) => {
+                    let area = Area::new(x as f32, y as f32, w as f32, h as f32);
+                    if self.visiting { self.kept = Kept::default(); self.kept.step(area, &text, window) } else { self.marks.clear(); self.marks.step_note(area, &text, window, self.hue) }
+                }
+                Mark::Clear => if self.visiting { self.kept = Kept::default() } else { self.marks.clear() },
                 Mark::Say(n, text) => if self.visiting { self.kept.rewrite(n, &text) } else { self.marks.rewrite(n, &text) },
             }
         }

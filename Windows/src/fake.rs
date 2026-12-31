@@ -13,6 +13,7 @@
 //! * "takeover fixture": works through ci/controls.ps1 for some seconds while a person uses another app.
 //! * "handed fixture": says back what was handed over with the request, and how large each picture is.
 //! * "planning fixture": plans a reminder and a job for the next minute, then reads the list.
+//! * "guiding fixture": walks a person through ci/controls.ps1: a tick, a choice by the keyboard, then a button.
 //! * "notes fixture": reads the app in front, numbers what it finds, then says more in note 1 when asked to.
 //! * anything else: a plain text answer with no tools.
 //!
@@ -237,6 +238,16 @@ impl<W: Write> Fake<W> {
         if request.contains("only look") {
             let Some((ok, said)) = self.tool(thread, turn, "act", json!({"app":"Notepad","steps":[{"type":"must not run"}]})) else { return interrupted(self) };
             return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": said, "quote":"", "goal":"look only"}));
+        }
+        if request.contains("guiding fixture") {
+            let mut told = vec![];
+            for (name, role, text) in [("I agree", "CheckBox", "Step 1: tick this."), ("Report", "Button", "Step 2: press this."), ("Multiply by", "Button", "Step 3: say next when you are ready.")] {
+                let Some((_, seen)) = self.tool(thread, turn, "state", json!({"app": "Flick Controls"})) else { return interrupted(self) };
+                let Some(id) = seen.lines().find(|l| l.contains(&format!("{role} \"{name}\""))).and_then(|l| l.split(' ').next()) else { return self.say(thread, turn, json!({"result": "blocked", "reply": format!("no {name}"), "quote": "", "goal": ""})) };
+                let Some((_, said)) = self.tool(thread, turn, "guide", json!({"app": "Flick Controls", "on": id, "text": text})) else { return interrupted(self) };
+                told.push(said.split(". ").next().unwrap_or("").chars().take(60).collect::<String>());
+            }
+            return self.say(thread, turn, json!({"result": "done", "reply": told.join(" | "), "quote": "", "goal": "guide"}));
         }
         if request.contains("planning fixture") {
             // The time stands in the request, as the model gets it.
