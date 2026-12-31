@@ -413,7 +413,7 @@ foreach ($way in $ways) {
     }
     $load | Stop-Process -Force -ErrorAction SilentlyContinue
     $sorted = @($firsts | Sort-Object)
-    $results.Add("INFO $n`: first change after a click, median $([math]::Round($sorted[2])) ms, worst $([math]::Round($sorted[4])) ms")
+    $results.Add("INFO $n`: first change after a click, median $($sorted[2]) frames, worst $($sorted[4])")
     $mid = { param($all) @($all | Sort-Object)[2] }
     $results.Add("INFO $n`: pictures $($frames -join ' '), longest waits $($gaps -join ' ') frames, biggest leaps $(@($leaps | ForEach-Object { [math]::Round($_ * 100) }) -join ' ')%")
     if ($way.still) { Check ($drift -le 3) "$n`: with reduced motion it does not travel ($drift px)" }
