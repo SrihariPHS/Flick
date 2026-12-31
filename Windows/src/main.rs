@@ -26,6 +26,7 @@ mod snap;
 mod speaker;
 mod swap;
 mod text;
+mod providers;
 
 #[cfg(windows)]
 mod app;
