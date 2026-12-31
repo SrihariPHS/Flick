@@ -326,6 +326,8 @@ impl App {
         }
         let said = notes::say(text, &self.marks.ids(), self.marks.pinned.is_some());
         match said {
+            // With a single note there is no other to turn to. A step someone is shown is such a one: "next" is their answer.
+            Some(Say::Next | Say::Back) if self.marks.ids().len() < 2 => return false,
             Some(Say::Next) => self.marks.step(1),
             Some(Say::Back) => self.marks.step(-1),
             Some(Say::Open(n, _)) => {

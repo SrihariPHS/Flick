@@ -393,14 +393,17 @@ impl<W: Write> Fake<W> {
             return self.say(thread, turn, json!({"result": "done", "reply": "Went through the files.", "quote": "", "goal": "files"}));
         }
         if request.contains("pages fixture") {
-            // A list straight over the words that were there, then a new page. Older Notepads open that one as a window.
-            let first = json!([{"type": "these words go"}, {"key": "ctrl+a"}, {"type": "Milk\nEggs\nBread"}]);
-            let Some((mut ok, mut heard)) = self.tool(thread, turn, "act", json!({"app": "Notepad", "steps": first})) else { return interrupted(self) };
-            let Some((good, said)) = self.tool(thread, turn, "act", json!({"app": "Notepad", "steps": [{"key": "ctrl+n"}, {"type": "A page of its own"}]})) else { return interrupted(self) };
-            ok &= good;
-            heard.push_str(&said);
+            // A new page, then a list straight over its words. The Notepad of a server then asks what to do with the page
+            // before it begins another, and nothing may be typed into that question.
+            let mut heard = String::new();
+            let mut ok = true;
+            for steps in [json!([{"key": "ctrl+n"}, {"type": "A page of its own"}]), json!([{"key": "ctrl+a"}, {"type": "Milk\nEggs\nBread"}]), json!([{"key": "ctrl+n"}, {"type": "Another page"}])] {
+                let Some((good, said)) = self.tool(thread, turn, "act", json!({"app": "Notepad", "steps": steps})) else { return interrupted(self) };
+                ok = good;
+                heard.push_str(&format!("== ok={good}\n{said}\n"));
+            }
             let _ = std::fs::write(std::env::temp_dir().join("flick-pages.log"), heard);
-            return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": "Wrote two pages.", "quote": "", "goal": "write"}));
+            return self.say(thread, turn, json!({"result": if ok { "done" } else { "blocked" }, "reply": if ok { "Wrote three pages." } else { "There is a question first." }, "quote": "", "goal": "write"}));
         }
         if request.contains("saving fixture") {
             let path = std::env::temp_dir().join("flick saved here").join("plum.txt");

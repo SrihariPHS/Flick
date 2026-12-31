@@ -91,7 +91,7 @@ public static class Film {
         thread.Priority = ThreadPriority.AboveNormal; thread.Start();
     }
     public static void Mark() { mark = clock.Elapsed.TotalMilliseconds; }
-    // Every picture's box around what isn't the black behind it, with times counted from the Mark.
+    // Every picture's box around what isn't the black behind it, or the blue light at the edge of the screen while Flick works, with times counted from the Mark.
     public static void Stop() {
         on = false; thread.Join();
         foreach (var f in Frames) {
@@ -101,7 +101,7 @@ public static class Film {
                 int row = 0;
                 for (int x = 0; x < W; x++) {
                     int i = (y * W + x) * 4;
-                    if (f.Px[i] + f.Px[i + 1] + f.Px[i + 2] > 60) { row++; cols[x]++; }
+                    if (f.Px[i + 2] > 26) { row++; cols[x]++; }
                 }
                 f.Lit += row;
                 if (row > 3) { if (y < f.T) f.T = y; f.B = y + 1; }
@@ -203,15 +203,19 @@ function Smooth($f, [string]$what) {
 }
 # Where the pill is on the screen has to be where Flick says it is, to the pixel or two.
 function Fits([string]$when) {
-    Start-Sleep -Milliseconds 1500
     # Less room than there is to the + and to the taskbar, or those would count as the pill.
-    $b = (Pill).box; $room = 6
-    [Film]::Floor = 0
-    [Film]::Start($b[0] - $room, $b[1] - $room, $b[2] - $b[0] + 2 * $room, $b[3] - $b[1] + 2 * $room); Start-Sleep -Milliseconds 120; [Film]::Stop()
-    $f = [Film]::Frames[-1]
-    $off = @(($f.L - $room), ($f.T - $room), ($f.R - $room - ($b[2] - $b[0])), ($f.B - $room - ($b[3] - $b[1])))
-    $most = ($off | ForEach-Object { [Math]::Abs($_) } | Measure-Object -Maximum).Maximum
-    if ($most -gt 2) { $results.Add("INFO $when`: box $($b -join ','), $([Under]::Told('Flick pill'))"); [Film]::Strip((Join-Path $Out "off-$($when -replace '\W+', '-').png"), -99999, 99999, 1) }
+    $room = 6; [Film]::Floor = 0; $clock = [Diagnostics.Stopwatch]::StartNew()
+    # A PC without a graphics card takes some seconds over a large screen, so it may come to rest late, but it has to.
+    do {
+        Start-Sleep -Milliseconds 1500
+        $b = (Pill).box
+        [Film]::Start($b[0] - $room, $b[1] - $room, $b[2] - $b[0] + 2 * $room, $b[3] - $b[1] + 2 * $room); Start-Sleep -Milliseconds 120; [Film]::Stop()
+        $f = [Film]::Frames[-1]
+        $off = @(($f.L - $room), ($f.T - $room), ($f.R - $room - ($b[2] - $b[0])), ($f.B - $room - ($b[3] - $b[1])))
+        $most = ($off | ForEach-Object { [Math]::Abs($_) } | Measure-Object -Maximum).Maximum
+    } while ($most -gt 2 -and $clock.Elapsed.TotalSeconds -lt 6)
+    if ($most -gt 2 -or $clock.Elapsed.TotalSeconds -gt 2.5) { $results.Add("INFO $when`: $([math]::Round($clock.Elapsed.TotalSeconds, 1)) s, off by $($off -join ', '), box $($b -join ','), $([Under]::Told('Flick pill'))") }
+    if ($most -gt 2) { [Film]::Strip((Join-Path $Out "off-$($when -replace '\W+', '-').png"), -99999, 99999, 1) }
     Check ($most -le 2) "$when, the pill is as large as it should be and where it should be (off by $($off -join ', '))"
 }
 function Away() { [In]::Move($area.X + 12, $area.Y + 200); Start-Sleep -Milliseconds 700 }

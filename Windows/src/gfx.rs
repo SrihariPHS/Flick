@@ -111,6 +111,18 @@ impl Gfx {
         a.SetFinalValue(&boxed(to))?;
         Ok(a)
     }
+    fn at_once2(&self, to: Vector2) -> windows::core::Result<Vector2KeyFrameAnimation> {
+        let a = self.compositor.CreateVector2KeyFrameAnimation()?;
+        for t in [0.0, 1.0] { a.InsertKeyFrame(t, to)?; }
+        a.SetDuration(TimeSpan { Duration: 10_000 })?;
+        Ok(a)
+    }
+    fn at_once3(&self, to: Vector3) -> windows::core::Result<Vector3KeyFrameAnimation> {
+        let a = self.compositor.CreateVector3KeyFrameAnimation()?;
+        for t in [0.0, 1.0] { a.InsertKeyFrame(t, to)?; }
+        a.SetDuration(TimeSpan { Duration: 10_000 })?;
+        Ok(a)
+    }
     /// Everything started before the answer's `End` counts as one motion. Its window gets `message` when all of it is over.
     pub fn told_when_still(&self, window: HWND, message: u32, number: usize) -> windows::core::Result<CompositionScopedBatch> {
         let batch = self.compositor.CreateScopedBatch(CompositionBatchTypes::Animation)?;
@@ -167,6 +179,8 @@ impl Motion {
 pub struct Layer {
     _target: DesktopWindowTarget,
     pub root: ContainerVisual,
+    /// Its shape has been moved by a spring before.
+    sprung: bool,
     shadow: SpriteVisual,
     drop: DropShadow,
     pub motion: Motion,
@@ -267,7 +281,7 @@ impl Layer {
             children.InsertAtTop(&outline)?;
             children.InsertAtTop(&body)?;
             Ok(Layer { _target: target, root, shadow, drop, motion: Motion::PILL, mask, mask_brush, backdrop, geometry, outline, edge, line, body, content, surface, before, before_surface,
-                w: 0, h: 0, at: (0, 0), canvas: (0, 0), margin: 0, radius: 0.0, shape: (0.0, 0.0), from: (0.5, 0.0), look: None, beats: vec![], beating: None, bars: vec![], barring: None })
+                w: 0, h: 0, at: (0, 0), canvas: (0, 0), margin: 0, radius: 0.0, shape: (0.0, 0.0), from: (0.5, 0.0), look: None, beats: vec![], beating: None, bars: vec![], barring: None, sprung: false })
         }
     }
 
@@ -311,12 +325,23 @@ impl Layer {
         let (off, siz) = (HSTRING::from("Offset"), HSTRING::from("Size"));
         match spring {
             Some((ms, bounce)) => {
+                self.sprung = true;
                 for (g, p, z) in [(&self.geometry, place, size), (&self.edge, inner, inside)] {
                     g.StartAnimation(&off, &gfx.vec2(ms, bounce, None, p)?)?;
                     g.StartAnimation(&siz, &gfx.vec2(ms, bounce, None, z)?)?;
                 }
                 self.shadow.StartAnimation(&off, &gfx.vec3(ms, bounce, None, deep(place))?)?;
                 self.shadow.StartAnimation(&siz, &gfx.vec2(ms, bounce, None, size)?)?;
+            }
+            // What a spring has moved doesn't take a new value set by hand: the pill's shape stayed where it was while its
+            // window moved. A motion of one instant is taken.
+            None if self.sprung => {
+                for (g, p, z) in [(&self.geometry, place, size), (&self.edge, inner, inside)] {
+                    g.StartAnimation(&off, &gfx.at_once2(p)?)?;
+                    g.StartAnimation(&siz, &gfx.at_once2(z)?)?;
+                }
+                self.shadow.StartAnimation(&off, &gfx.at_once3(deep(place))?)?;
+                self.shadow.StartAnimation(&siz, &gfx.at_once2(size)?)?;
             }
             None => {
                 for (g, p, z) in [(&self.geometry, place, size), (&self.edge, inner, inside)] {

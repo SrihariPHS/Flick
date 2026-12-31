@@ -395,7 +395,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             LRESULT(0)
         }
         WM_FLICK_STILL => {
-            with(|a| if wp.0 == a.motion.get() { a.trim_pill(); });
+            with(|a| if wp.0 == a.motion.get() { log("the pill came to rest"); a.trim_pill(); });
             LRESULT(0)
         }
         WM_FLICK_STOP => {
@@ -1995,7 +1995,7 @@ impl App {
     /// not before: a busy PC takes longer over the same motion. The timer is for a screen that shows nothing just now.
     fn in_motion(&self) -> Option<windows::UI::Composition::CompositionScopedBatch> {
         self.motion.set(self.motion.get() + 1);
-        unsafe { SetTimer(Some(self.host), T_SHRINK, 4000, None); }
+        unsafe { SetTimer(Some(self.host), T_SHRINK, 1500, None); }
         self.gfx.told_when_still(self.host, WM_FLICK_STILL, self.motion.get()).ok()
     }
 

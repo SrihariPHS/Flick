@@ -1266,6 +1266,7 @@ fn press_node(n: &Node, background: bool) -> Result<String, String> {
         if n.flags.contains(&"disabled") {
             return Err(format!("{} \"{}\" is disabled", n.role, n.name));
         }
+        if told(n) { return Ok(format!("pressed {} \"{}\"", n.role, n.name)); }
         if let Some(p) = pattern::<IUIAutomationInvokePattern>(&n.el, UIA_InvokePatternId) {
             if p.Invoke().is_ok() {
                 return Ok(format!("pressed {} \"{}\"", n.role, n.name));
@@ -1332,6 +1333,15 @@ unsafe fn tell(h: HWND, message: u32, w: usize, l: isize) -> Option<isize> {
     (SendMessageTimeoutW(h, message, WPARAM(w), LPARAM(l), SMTO_ABORTIFHUNG, 800, Some(&mut out)).0 != 0).then_some(out as isize)
 }
 
+/// Buttons and boxes of a Windows Forms app press themselves when they are told to, and stay where they are. Asked through
+/// UI Automation, they bring their app to the front first, and what the person types at that moment is lost.
+unsafe fn told(n: &Node) -> bool {
+    const CLICK: u32 = 0xF5;
+    if !matches!(n.role, "Button" | "CheckBox" | "RadioButton") { return false; }
+    // Not waited for: a press can open a box that has to be answered first.
+    classic(n, "windowsforms").filter(|_| classic(n, ".button.").is_some()).is_some_and(|h| PostMessageW(Some(h), CLICK, WPARAM(0), LPARAM(0)).is_ok())
+}
+
 /// Switches an older check box as if it had been clicked, by the message its window would have got.
 unsafe fn tick(n: &Node, on: bool) -> bool {
     const SET_CHECK: u32 = 0xF1;
@@ -1370,6 +1380,11 @@ unsafe fn set_value(uia: &Uia, w: &Window, n: &Node, value: &Value) -> Option<Re
             for _ in 0..3 {
                 if p.CurrentToggleState().is_ok_and(|s| (s == ToggleState_On) == on && s != ToggleState_Indeterminate) { return Some(said(if on { "on" } else { "off" })); }
                 // The usual way brings some older apps to the front. Telling its window directly doesn't.
+                if told(n) {
+                    let end = Instant::now() + Duration::from_millis(600);
+                    while Instant::now() < end && !p.CurrentToggleState().is_ok_and(|s| (s == ToggleState_On) == on) { std::thread::sleep(Duration::from_millis(5)); }
+                    continue;
+                }
                 if tick(n, on) && p.CurrentToggleState().is_ok_and(|s| (s == ToggleState_On) == on) { continue; }
                 if let Err(e) = p.Toggle() { return Some(Err(format!("couldn't switch \"{}\": {e}", n.name))); }
                 std::thread::sleep(Duration::from_millis(60));
@@ -1722,6 +1737,10 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 if background {
                     return Err("Use set with a control ID in the background".into());
                 }
+                // In a question box a letter presses the button it belongs to.
+                if class_of(GetForegroundWindow()) == "#32770" && focused().is_some_and(|f| f.1 == "button") {
+                    return Err(format!("a question came up first (\"{}\"). Nothing was typed. Read it before going on", describe(GetForegroundWindow()).title));
+                }
                 type_text(t)?;
                 return Ok(format!("typed {} characters", t.chars().count()));
             }
@@ -1800,7 +1819,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         let theirs = unsafe { GetForegroundWindow() };
         let mut r = run(behind);
         if behind && theirs != unsafe { GetForegroundWindow() } {
-            crate::util::log(&format!("the front changed during a step behind: {}", step.as_object().and_then(|o| o.keys().next()).map_or("", |k| k)));
+            crate::util::log(&format!("the front changed during a step behind: {}", step.as_object().and_then(|o| o.keys().find(|k| *k != "value")).map_or("", |k| k)));
         }
         // Nothing was done yet when a step says it needs the front.
         if behind && !background && r.as_ref().is_err_and(|e| e.ends_with(IN_FRONT)) && forward() {

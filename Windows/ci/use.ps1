@@ -122,22 +122,24 @@ $typed = Notepad-Text
 $results.Add("INFO Notepad holds: $typed")
 Check ($typed.Trim() -ceq $want) 'every character typed into Notepad is the right one'
 Kill-Notepad
-# A list written over older words keeps its lines, and what belongs on a new page doesn't land in the old one.
-$note = Join-Path $env:TEMP 'flick-list.txt'; Set-Content $note 'old' -NoNewline
+# What belongs on a new page doesn't land in the old one, a list written over older words keeps its lines, and nothing is
+# typed into a question that comes up.
+$note = Join-Path $env:TEMP 'flick-list.txt'; Set-Content $note 'old words' -NoNewline
 Start-Process notepad $note; Start-Sleep -Seconds 2
 Composer; Mark; [In]::Type('pages fixture'); [In]::Chord([uint16[]]@(0x0D))
-Check (LogHas 'task finished' 40) 'the task of two pages ends'
+Check (LogHas 'task finished' 40) 'the task of several pages ends'
 Shot '05b-pages'
-$page = (Notepad-Text).Trim()
-$results.Add("INFO the new page holds: $page")
-Check ($page -ceq 'A page of its own') 'the new page holds its own words and no others'
-$list = @(Get-Process notepad -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match 'flick-list' })
-if ($list.Count) {
-    [In]::Pick($list[0].MainWindowHandle); Start-Sleep -Milliseconds 500
+$pages = Join-Path $env:TEMP 'flick-pages.log'; Copy-Item $pages $Out -ErrorAction SilentlyContinue
+$parts = @((Get-Content $pages -Raw) -split '== ok=' | Where-Object { $_ })
+Check ($parts.Count -eq 3 -and $parts[0] -match 'A page of its own' -and $parts[0] -notmatch 'old words.*A page|A page.*old words') 'the new page holds its own words and no others'
+if ([In]::Front() -eq 'Notepad') {
+    Check ($parts[2] -match 'a question came up first') 'Flick sees the question and types nothing into it'
+    [In]::Chord([uint16[]]@(0x1B)); Start-Sleep -Milliseconds 500
     $kept = (Notepad-Text).Trim() -replace "`r`n?", "`n"
     $results.Add("INFO the list holds: $($kept -replace "`n", ' / ')")
     Check ($kept -ceq "Milk`nEggs`nBread") 'the list keeps its lines and nothing of the older words'
-} else { $results.Add('INFO this Notepad keeps both pages in one window, so the list was not read back') }
+} else { Check ((Notepad-Text).Trim() -ceq 'Another page') 'the next page holds its own words as well' }
+Check ((Get-Content $note -Raw) -ceq 'old words') 'the file they had open is as it was'
 Kill-Notepad
 
 # ------------------------------------------------------------------ for those who want to be asked about each app
