@@ -15,6 +15,7 @@
 //! * "planning fixture": plans a reminder and a job for the next minute, then reads the list.
 //! * "pages fixture": replaces what Notepad holds with a list, then writes on a new page.
 //! * "guiding fixture": walks a person through ci/controls.ps1: a tick, a choice by the keyboard, then a button.
+//! * "late step fixture": opens Notepad, but only after some seconds.
 //! * "notes fixture": reads the app in front, numbers what it finds, then says more in note 1 when asked to.
 //! * anything else: a plain text answer with no tools.
 //!
@@ -269,6 +270,12 @@ impl<W: Write> Fake<W> {
             let given = text.split_once("<attached>\n").and_then(|(_, r)| r.split_once("\n</attached>")).map_or("nothing", |(g, _)| g);
             let short: String = given.lines().map(|l| l.chars().take(160).collect::<String>()).take(24).collect::<Vec<_>>().join("\n");
             return self.say(thread, turn, json!({"result": "done", "reply": format!("Got pictures [{}] and:\n{short}", self.pictures.join(", ")), "quote": "", "goal": "say what was handed over"}));
+        }
+        if request.contains("late step fixture") {
+            // Time to say something before the step comes.
+            if self.pause(4500, turn) { return interrupted(self); }
+            if self.tool(thread, turn, "open", json!({"app": "Notepad"})).is_none() { return interrupted(self); }
+            return self.say(thread, turn, json!({"result": "done", "reply": "Opened Notepad.", "quote": "", "goal": "open"}));
         }
         if request.contains("notepad") {
             let Some((ok, _)) = self.tool(thread, turn, "open", json!({"app": "Notepad"})) else { return interrupted(self) };

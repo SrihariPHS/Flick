@@ -77,6 +77,45 @@ Check (((LogCount 'speech: request') -eq 1) -and (LogLacks 'approval asked')) 'n
 Check ($null -eq (Get-Process notepad -ErrorAction SilentlyContinue)) 'the muted "open notepad" opened nothing'
 Press 'pill' 'EndCall' | Out-Null
 
+# Said while muted, and unmuted by hand before the words are made out: they were not for Flick.
+$flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = 'mute|open notepad|what can you do'; FLICK_TEST_GAP = '1500'; FLICK_TEST_SETTLE = '2500' })
+[In]::Chord([uint16[]]@(0x1B))
+Mark
+CallKey
+Check (LogHas 'call muted' 20) 'saying "mute" mutes before a phrase'
+Start-Sleep -Milliseconds 4100
+Check (Press 'pill' 'Mute') 'Unmute can be pressed while a phrase is being made out'
+Check (LogHas 'speech ignored: said while muted' 8) 'the words said while muted are left out'
+Check ((LogLacks 'speech: request') -and $null -eq (Get-Process notepad -ErrorAction SilentlyContinue)) 'and nothing is done on them'
+Check (LogHas 'task finished: answer' 25) 'the next words are heard as usual'
+Press 'pill' 'EndCall' | Out-Null
+
+# A step that comes while the person is speaking waits for what they say.
+$flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = 'late step fixture|stop'; FLICK_TEST_GAP = '100'; FLICK_TEST_SETTLE = '2500' })
+[In]::Chord([uint16[]]@(0x1B))
+Mark
+CallKey
+Check (LogHas 'speech: stop' 25) '"stop" is heard while a step waits'
+Check (LogHas 'task finished: stopped' 5) 'the task ends'
+Start-Sleep -Seconds 2
+Check ($null -eq (Get-Process notepad -ErrorAction SilentlyContinue)) 'and the step that waited was not done'
+Press 'pill' 'EndCall' | Out-Null
+
+# Going to another Flick in the middle of a phrase. What the first had begun on is over.
+$flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = 'open notepad'; FLICK_TEST_SETTLE = '6000' })
+[In]::Chord([uint16[]]@(0x1B))
+Mark
+CallKey
+Start-Sleep -Milliseconds 3200
+Composer; [In]::Type('new flick'); [In]::Chord([uint16[]]@(0x0D))
+Check (LogHas 'early: dropped' 8) 'going to another Flick takes the early start back'
+Composer; [In]::Chord([uint16[]]@(0x11, 0x31)); Start-Sleep -Milliseconds 700
+Mark
+Composer; [In]::Type('what can you do'); [In]::Chord([uint16[]]@(0x0D))
+Check (LogHas 'task finished: answer' 20) 'back in the first, a new request is what gets done'
+Check ($null -eq (Get-Process notepad -ErrorAction SilentlyContinue)) 'not the one from before'
+Press 'pill' 'EndCall' | Out-Null
+
 # Muted, with "Unmute by voice" off: the microphone is let go until Unmute is pressed.
 Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Set-Setting 'voice_unmute' $false

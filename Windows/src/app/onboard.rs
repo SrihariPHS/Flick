@@ -125,7 +125,10 @@ impl App {
         let worked = self.st.ready || self.first_run.signed_out;
         self.agent = None;
         self.st.ready = false;
+        self.early = None;
         log(&format!("assistant gone: {why}"));
+        // It went while the words were on their way to it.
+        if self.st.busy { self.agent_event(agent::Event::Failed(why.clone())); }
         self.reset_setup_connection();
         if !worked && self.st.who() == "codex" && crate::codex::again() {
             return self.connect();

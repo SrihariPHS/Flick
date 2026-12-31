@@ -140,6 +140,7 @@ pub struct App {
     sessions: u64,
     /// The approval prompt on screen when the current phrase began.
     access_at_phrase: Option<String>,
+    unheard: crate::call::Unheard,
     nook: crate::nook::Link,
     nook_attached: bool,
     prefs_shown: bool,
@@ -188,8 +189,9 @@ pub struct App {
     last_reply: String,
     /// The Flicks that wait beside the open one, whose place in the row is `place`.
     kin: Vec<row::Kin>,
-    /// Words the model is already working from, before the person has finished, and since when.
-    early: Option<(String, Instant)>,
+    /// Words this Flick's model is already working from, before the person has finished: their number, and since when.
+    early: Option<(u64, String, Instant)>,
+    earlies: u64,
     early_revision: u64,
     place: usize,
     me: u32,
@@ -294,6 +296,7 @@ pub fn run(startup: bool, ask: Ask) -> i32 {
             voice_session: 0,
             sessions: 0,
             access_at_phrase: None,
+            unheard: Default::default(),
             nook: crate::nook::Link::default(),
             nook_attached: false,
             prefs_shown: false,
@@ -332,6 +335,7 @@ pub fn run(startup: bool, ask: Ask) -> i32 {
             last_reply: String::new(),
             kin: vec![],
             early: None,
+            earlies: 0,
             early_revision: 0,
             place: 0,
             me: 1,
@@ -1201,9 +1205,9 @@ impl App {
             given,
         };
         match self.early.take() {
-            Some((said, at)) if req.given.is_empty() && crate::call::same_request(&said, &req.text) => {
+            Some((n, said, at)) if req.given.is_empty() && crate::call::same_request(&said, &req.text) => {
                 log(&format!("early: used, {} ms ahead", at.elapsed().as_millis()));
-                self.send(Command::Settle(Some(req)));
+                self.send(Command::Settle(n, Some(req)));
             }
             said => {
                 if said.is_some() { log("early: dropped"); }
@@ -1234,15 +1238,16 @@ impl App {
             text: text.clone(),
             ..Default::default()
         };
-        self.early = Some((text, Instant::now()));
-        self.send(Command::Early(req));
+        self.earlies += 1;
+        self.early = Some((self.earlies, text, Instant::now()));
+        self.send(Command::Early(self.earlies, req));
     }
 
     /// The words changed, or were not for Flick after all.
     pub fn drop_early(&mut self) {
-        if self.early.take().is_some() {
+        if let Some((n, ..)) = self.early.take() {
             log("early: dropped");
-            self.send(Command::Settle(None));
+            self.send(Command::Settle(n, None));
         }
     }
 
@@ -1359,6 +1364,7 @@ impl App {
         self.voice_session = self.sessions;
         let session = self.voice_session;
         self.speech_apps = Default::default();
+        self.unheard = Default::default();
         // Enumerating Start may be slow. Never wait for it to open the mic.
         util::spawn("speech-apps", move || {
             let apps = crate::desktop::speech_apps();
@@ -1428,6 +1434,8 @@ impl App {
         } else if !on && self.voice.is_none() {
             self.st.preparing = true;
             self.listen(true);
+        } else if !on {
+            self.unheard.unmuted(Instant::now());
         }
         self.refresh();
     }
@@ -1461,7 +1469,7 @@ impl App {
                 self.st.mic_warning.clear();
             }
             V::Hearing(text) => {
-                if !self.st.muted {
+                if !self.unheard.hearing(self.st.muted, !self.st.hearing, Instant::now()) {
                     if !self.st.hearing {
                         self.access_at_phrase = self.st.access.as_ref().map(|a| a.key.clone());
                         self.send(Command::Hearing(true));
@@ -1472,25 +1480,26 @@ impl App {
             }
             V::Heard(text) => {
                 let was = self.st.hearing;
-                self.st.hearing = false;
-                if was {
+                let at_start = if was { self.access_at_phrase.take() } else { None };
+                if self.unheard.over(self.st.muted, !was, Instant::now()) {
+                    log("speech ignored: said while muted");
+                    self.drop_early();
+                } else {
+                    if !self.st.muted {
+                        self.st.caption = util::clip(&text, 300);
+                    }
+                    self.heard(session, text, at_start);
+                }
+                // Only now is it known what the words change, so a step that waited for them goes on after that. With
+                // half a sentence it waits for the rest, though never for long (`Session::release_held`).
+                if std::mem::take(&mut self.st.hearing) && !(self.st.busy && self.unfinished.is_some()) {
                     self.send(Command::Hearing(false));
                 }
-                if !self.st.muted {
-                    self.st.caption = util::clip(&text, 300);
-                }
-                let at_start = if was { self.access_at_phrase.take() } else { None };
-                self.heard(session, text, at_start);
             }
-            V::Preview { revision, text } => self.maybe_heard(session, revision, &text),
+            V::Preview { revision, text } => if !self.unheard.going() { self.maybe_heard(session, revision, &text) },
             V::Revoke(revision) => if self.early_revision == revision { self.drop_early() },
             V::Interrupted => {
-                self.drop_early();
-                if self.st.hearing {
-                    self.st.hearing = false;
-                    self.send(Command::Hearing(false));
-                }
-                self.access_at_phrase = None;
+                self.phrase_lost();
                 self.st.listening = false;
                 self.st.preparing = true;
                 log("recognition interrupted; restarting");
@@ -1504,15 +1513,27 @@ impl App {
                 self.st.mic_warning = m.clone();
                 self.st.hint = m;
                 if fatal {
+                    self.phrase_lost();
                     self.st.preparing = false;
                     self.st.listening = false;
                     log("recognition failed");
                 }
             }
             V::Ended => {
+                self.phrase_lost();
                 self.st.listening = false;
                 self.st.preparing = false;
             }
+        }
+    }
+
+    /// The microphone went away in the middle of a phrase, so the rest of it will not come.
+    fn phrase_lost(&mut self) {
+        self.drop_early();
+        self.access_at_phrase = None;
+        self.unheard = Default::default();
+        if std::mem::take(&mut self.st.hearing) {
+            self.send(Command::Hearing(false));
         }
     }
 
@@ -1576,7 +1597,10 @@ impl App {
         match verdict {
             Heard::Ignore => {}
             Heard::Mute => self.set_muted(true),
-            Heard::Unmute => self.set_muted(false),
+            Heard::Unmute => {
+                self.set_muted(false);
+                self.unheard = Default::default();
+            }
             Heard::EndCall => self.end_call(),
             Heard::Stop => self.stop(),
             Heard::Pause => self.pause_work(),

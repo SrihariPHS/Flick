@@ -224,8 +224,19 @@ pub fn claims_action(reply: &str) -> bool {
         .any(|w| r.starts_with(w) || r.contains(&format!(" {w}")))
 }
 
+/// Whether an app will go on refusing to be read: it runs with more rights, or doesn't know the question.
+pub fn for_good(code: i32) -> bool {
+    matches!(code as u32, 0x80070005 | 0x80070057 | 0x80004001 | 0x80040204)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_window_that_may_not_be_read_is_not_asked_again() {
+        for never in [0x80070005u32, 0x80004001] { assert!(super::for_good(never as i32)); }
+        for not_yet in [0x80040201u32, 0x80131505, 0x80004005, 0x80010108] { assert!(!super::for_good(not_yet as i32)); }
+    }
+
     use super::*;
 
     #[test]

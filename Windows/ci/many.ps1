@@ -220,6 +220,13 @@ Composer; Mark; [In]::Type('guiding fixture'); [In]::Chord([uint16[]]@(0x0D))
 Check (Step-Shown 'tick this') 'the first step is shown again'
 Composer; [In]::Type('clear the numbers'); [In]::Chord([uint16[]]@(0x0D))
 Check (Step-Shown 'choose this') 'closing the note of a step is heard by the task'
+# So it is after going to another Flick and back.
+Composer; [In]::Type('new flick'); [In]::Chord([uint16[]]@(0x0D)); Start-Sleep -Milliseconds 900
+Check ((Pill).place -eq 2 -and @((Pill).notes).Count -eq 0) 'another Flick shows no step of the first'
+Composer; [In]::Chord([uint16[]]@(0x11, 0x31))
+Check (Step-Shown 'choose this') 'the step is there again on the way back'
+Composer; [In]::Type('clear the numbers'); [In]::Chord([uint16[]]@(0x0D))
+Check (Step-Shown 'press this') 'and closing its note is still heard by the task'
 
 # ------------------------------------------------------------------ Esc twice, for those who want it
 # Off, then on, and with what looks like it but isn't.

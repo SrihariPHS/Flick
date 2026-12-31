@@ -760,11 +760,12 @@ impl Uia {
     }
 
     /// Reads a window that is there. One that is still opening may refuse for a moment, and looking again changes nothing in it.
-    pub fn read(&self, w: &Window, find: &str, limit: usize) -> windows::core::Result<View> {
+    /// One that may not be read at all says so at once, and nobody waits for a task that is `over`.
+    pub fn read(&self, w: &Window, find: &str, limit: usize, over: impl Fn() -> bool) -> windows::core::Result<View> {
         let since = Instant::now();
         loop {
             match self.view(w, find, limit) {
-                Err(e) if since.elapsed() < Duration::from_millis(2500) && unsafe { IsWindow(Some(w.hwnd)).as_bool() } => {
+                Err(e) if since.elapsed() < Duration::from_millis(2500) && !over() && !crate::outcome::for_good(e.code().0) && unsafe { IsWindow(Some(w.hwnd)).as_bool() } => {
                     util::log(&format!("read again: {} {:#x}", w.app, e.code().0));
                     std::thread::sleep(Duration::from_millis(150));
                 }
@@ -929,11 +930,20 @@ impl Tools for Desk {
         Some(rx)
     }
     fn background(&self) { self.moved.store(true, Ordering::Release); }
+    fn ended(&self) {
+        self.epoch.fetch_add(1, Ordering::AcqRel);
+        turn::leave(self.id);
+    }
     fn nudge(&self) { self.added.store(true, Ordering::Release); }
     fn run(&self, rpc: Value, native: String, args: Value, background: bool, done: Sender<Input>) {
         if native == "files" {
             // Needs no screen and no app, so it never waits for another Flick.
+            let (epoch, mine) = (self.epoch.clone(), self.epoch.load(Ordering::Acquire));
             util::spawn("files", move || {
+                if epoch.load(Ordering::Acquire) != mine {
+                    let _ = done.send(Input::ToolDone { rpc, native, result: fail("Stopped by the user. Do nothing more."), labels: vec![] });
+                    return;
+                }
                 let changes = !crate::filing::LOOKS.contains(&args["do"].as_str().unwrap_or(""));
                 let said = std::panic::catch_unwind(|| crate::filing::places().run(&args)).unwrap_or_else(|_| Err("It failed unexpectedly. Check what is there before going on.".into()));
                 let mut result = match said { Ok(t) => ok(t), Err(e) => fail(&e) };
@@ -1025,7 +1035,7 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
         "state" => {
             let w = find(app).ok_or_else(|| format!("No open window matches “{app}”. Use apps to list them, or open to start the app."))?;
             let limit = if j.args["all"].as_bool() == Some(true) { 900 } else { 450 };
-            let v = uia.read(&w, find_, limit).map_err(|e| format!("Couldn't read {}: {e}", w.app))?;
+            let v = uia.read(&w, find_, limit, || j.over()).map_err(|e| format!("Couldn't read {}: {e}", w.app))?;
             let text = v.text.clone();
             views.insert(w.hwnd.0 as isize, v);
             Ok(ok(text))
@@ -1037,7 +1047,7 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
             j.fronted.store(true, Ordering::Release);
             let page = find_.is_empty() && browser(&w.exe);
             std::thread::sleep(Duration::from_millis(if page { 100 } else { 250 }));
-            let mut v = uia.read(&w, find_, 450).map_err(|e| format!("Opened {}, but couldn't read it: {e}", w.app))?;
+            let mut v = uia.read(&w, find_, 450, || j.over()).map_err(|e| format!("Opened {}, but couldn't read it: {e}", w.app))?;
             if page { v = loaded(uia, &w, v); }
             let text = v.text.clone();
             views.insert(w.hwnd.0 as isize, v);
@@ -1653,7 +1663,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         return Err(format!("Couldn't bring {} to the front. Ask the person to click it, then try again.", w.app));
     }
     started(w.pid);
-    let before_view = uia.read(&w, "", 450).map_err(|e| format!("Couldn't read {}: {e}", w.app))?;
+    let before_view = uia.read(&w, "", 450, || j.over()).map_err(|e| format!("Couldn't read {}: {e}", w.app))?;
     let before = before_view.text.clone();
     // Ids refer to the last read the model saw, when there was one.
     let last = views.remove(&(w.hwnd.0 as isize));
@@ -1911,7 +1921,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     }
     let target = find(&format!("{}", w.pid)).unwrap_or(w.clone());
     let mut whole = String::new();
-    match uia.read(&target, "", 450).map(|v| if page { loaded(uia, &target, v) } else { v }) {
+    match uia.read(&target, "", 450, || j.over()).map(|v| if page { loaded(uia, &target, v) } else { v }) {
         Ok(v) => {
             whole = v.text.clone();
             let diff = crate::outcome::new_lines(&before, &v.text);
@@ -2001,6 +2011,10 @@ fn guide(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, j: &Job) -> Res
     // Held now, or pressed and let go since the last look, as a tap on a touchpad is.
     let button = || { let b = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) }; (b < 0, b & 1 != 0) };
     let (mut down, _) = button();
+    // The click has to land in the window the step is in, not in one that lies over it. What was there just before it
+    // counts, as the click itself may open or close something.
+    let home = if window.is_invalid() { crate::marks::seen_at(((area.left + area.right) / 2) as f32, ((area.top + area.bottom) / 2) as f32) } else { Some(unsafe { GetAncestor(window, GA_ROOTOWNER) }) };
+    let mut open = false;
     let ticked = |el: &IUIAutomationElement| unsafe { pattern::<IUIAutomationTogglePattern>(el, UIA_TogglePatternId).and_then(|p| p.CurrentToggleState().ok()) };
     let was = target.as_ref().and_then(|(el, _)| ticked(el));
     let (mut gone, mut tick) = (0, 0u32);
@@ -2011,11 +2025,14 @@ fn guide(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, j: &Job) -> Res
         if j.added.swap(false, Ordering::AcqRel) { clear(); return Ok(ok("They have not clicked it, but said something. Read it: “next” or “done” means go on from what is there now, anything else may change the plan.".into())); }
         if Instant::now() > end { clear(); return Err("They have not done it in fifteen minutes. Stop here and say they can ask again.".into()); }
         let (now, tapped) = button();
-        if (tapped || now) && !down && !field {
+        if !field {
             let mut p = POINT::default();
             unsafe { let _ = GetCursorPos(&mut p); }
             let room = 6;
-            if p.x >= area.left - room && p.x < area.right + room && p.y >= area.top - room && p.y < area.bottom + room { break "They clicked it."; }
+            let inside = p.x >= area.left - room && p.x < area.right + room && p.y >= area.top - room && p.y < area.bottom + room;
+            let shows = inside && !down && crate::marks::seen_at(p.x as f32, p.y as f32) == home;
+            if (tapped || now) && !down && inside && (open || shows) { break "They clicked it."; }
+            open = shows;
         }
         down = now;
         if tick % 20 != 0 { continue; }
@@ -2037,7 +2054,7 @@ fn guide(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, j: &Job) -> Res
     let front = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) };
     let w = if front.is_invalid() || pid_of(front) == std::process::id() { find(app) } else { Some(describe(front)) };
     let Some(w) = w else { return Ok(ok(how.into())) };
-    let v = uia.read(&w, "", 450).map_err(|e| format!("{how} But {} can't be read now: {e}", w.app))?;
+    let v = uia.read(&w, "", 450, || j.over()).map_err(|e| format!("{how} But {} can't be read now: {e}", w.app))?;
     let said = format!("{how} This is there now:\n{}", v.text);
     views.insert(w.hwnd.0 as isize, v);
     Ok(ok(said))

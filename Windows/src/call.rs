@@ -6,6 +6,8 @@
 //! "unmute" gets through, and only when unmuting by voice is on. An approval said aloud only
 //! counts for the prompt that was already on screen when the person started speaking.
 
+use std::time::{Duration, Instant};
+
 use crate::text::normalized;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -229,15 +231,60 @@ pub fn decide(g: &Gate, p: &Phrase) -> Heard {
     }
 }
 
-/// Whether the final words ask for the same thing as the early ones: only capitals, punctuation and fillers differ.
+/// Whether the final words ask for the same thing as the early ones: only capitals, the marks of a sentence and
+/// sounds of thinking differ. Words that are to be written down have to be the same to the letter.
 pub fn same_request(early: &str, last: &str) -> bool {
+    static WRITES: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let writes = WRITES.get_or_init(|| regex::Regex::new(r"(?i)\b(?:types?|write|say|saying|says|dictate|enter|reply|respond|answer|message|text|e-?mail|tell|post|tweet|comment|caption|name|named|rename|call|called|title|titled|note|remind|add|paste|fill|put|insert|append|replace|spell|exactly|literally)\b").unwrap());
+    if writes.is_match(early) || writes.is_match(last) {
+        let end = |s: &str| s.trim().trim_end_matches('.').to_string();
+        return !end(early).is_empty() && end(early) == end(last);
+    }
+    // A mark inside a word, or one that no sentence needs, is part of what was said: C#, 1.5, -5, me@x.com.
     let words = |s: &str| -> Vec<String> {
-        s.to_lowercase().split(|c: char| !(c.is_alphanumeric() || "'’@.+-%$€£/".contains(c)))
-            .map(|w| w.trim_matches(|c: char| !(c.is_alphanumeric() || "+-%$€£".contains(c))).replace('’', "'"))
-            .filter(|w| !w.is_empty() && !matches!(w.as_str(), "um" | "uh" | "er" | "erm" | "hmm" | "please" | "-")).collect()
+        s.replace('’', "'").split_whitespace()
+            .map(|w| w.trim_matches(|c: char| ".,;:?!…\"'“”‘()–—".contains(c)))
+            .filter(|w| !w.is_empty() && !matches!(w.to_lowercase().as_str(), "um" | "uh" | "erm" | "hmm" | "-"))
+            .map(str::to_lowercase).collect()
     };
     let e = words(early);
     !e.is_empty() && e == words(last)
+}
+
+/// What was said while Flick was muted stays unheard, also when it is unmuted before the words are made out.
+#[derive(Default)]
+pub struct Unheard {
+    /// When a phrase that began while muted was last heard going on.
+    phrase: Option<Instant>,
+    unmuted: Option<Instant>,
+}
+impl Unheard {
+    /// No words of someone who starts to speak come sooner than this after they unmute.
+    const SOONEST: Duration = Duration::from_millis(250);
+    /// Words that come after a gap like this are another phrase.
+    const GAP: Duration = Duration::from_secs(2);
+    /// How long the words of a phrase can take once it is over.
+    const LATEST: Duration = Duration::from_secs(3);
+
+    pub fn unmuted(&mut self, now: Instant) {
+        self.unmuted = Some(now);
+    }
+    /// Words of a phrase that goes on. `fresh` is whether they are the first of it. Returns whether to leave them out.
+    pub fn hearing(&mut self, muted: bool, fresh: bool, now: Instant) -> bool {
+        let goes_on = self.phrase.is_some_and(|t| now - t < Self::GAP);
+        let too_soon = fresh && self.unmuted.is_some_and(|t| now - t < Self::SOONEST);
+        self.phrase = (muted || goes_on || too_soon).then_some(now);
+        self.phrase.is_some()
+    }
+    /// The phrase is over. `fresh` is whether none of its words came before. Returns whether to leave it out.
+    pub fn over(&mut self, muted: bool, fresh: bool, now: Instant) -> bool {
+        let began = self.phrase.take().is_some();
+        // While muted, `decide` lets nothing but “unmute” through.
+        !muted && (began || fresh && self.unmuted.is_some_and(|t| now - t < Self::LATEST))
+    }
+    pub fn going(&self) -> bool {
+        self.phrase.is_some()
+    }
 }
 
 #[cfg(test)]
@@ -245,11 +292,45 @@ mod tests {
     #[test]
     fn early_and_final_words_are_the_same_request() {
         use super::same_request as same;
-        for (a, b) in [("open notepad", "Open Notepad."), ("what's the time", "What’s the time?"), ("open notepad and write hello", "Open Notepad and, um, write hello, please."), ("email me@x.com", "Email me@x.com.")] { assert!(same(a, b), "{a} / {b}"); }
-        for (a, b) in [("open notepad", "open notepad plus plus"), ("set it to 5", "set it to 50"), ("set it to 1.5", "set it to 15"), ("set it to 5", "set it to -5"), ("delete it", "don't delete it"), ("open the first", "open the last"), ("", ""), ("um", "um"), ("send it to ben", "send it to jen")] { assert!(!same(a, b), "{a} / {b}"); }
+        for (a, b) in [("open notepad", "Open Notepad."), ("what's the time", "What’s the time?"), ("open notepad and close paint", "Open Notepad and, um, close Paint."), ("type Hello", "type Hello."), ("read “the plan”", "read the plan"), ("open me@x.com", "Open me@x.com.")] { assert!(same(a, b), "{a} / {b}"); }
+        for (a, b) in [("open notepad", "open notepad plus plus"), ("set it to 5", "set it to 50"), ("set it to 1.5", "set it to 15"), ("set it to 5", "set it to -5"), ("delete it", "don't delete it"), ("open the first", "open the last"), ("", ""), ("um", "um"), ("send it to ben", "send it to jen"),
+            ("search for C", "Search for C#"), ("search for C", "search for C++"), ("find the nearest pediatric", "Find the nearest pediatric ER"), ("Type exactly Help", "Type exactly Help please"), ("type dear sam how are you", "Type Dear Sam, how are you?"), ("rename it to plan", "rename it to Plan"), ("open report", "open report & notes"), ("open the file", "open the *file")] { assert!(!same(a, b), "{a} / {b}"); }
     }
 
     use super::*;
+
+    #[test]
+    fn what_was_said_while_muted_stays_unheard() {
+        let t = Instant::now();
+        let ms = |n| t + Duration::from_millis(n);
+        // Unmuted by hand before the phrase is made out.
+        let mut u = Unheard::default();
+        assert!(u.hearing(true, true, ms(0)));
+        u.unmuted(ms(300));
+        assert!(u.hearing(false, true, ms(500)) && u.going());
+        assert!(u.over(false, true, ms(900)));
+        // The next one counts, however soon it follows.
+        assert!(!u.hearing(false, true, ms(1000)) && !u.over(false, false, ms(1500)));
+        // Its words were not there yet when they unmuted.
+        let mut u = Unheard::default();
+        u.unmuted(ms(0));
+        assert!(u.hearing(false, true, ms(100)) && u.over(false, true, ms(700)));
+        let mut u = Unheard::default();
+        u.unmuted(ms(0));
+        assert!(u.over(false, true, ms(700)), "only the finished phrase came");
+        // Someone who unmutes and then speaks is heard.
+        let mut u = Unheard::default();
+        u.unmuted(ms(0));
+        assert!(!u.hearing(false, true, ms(400)) && !u.hearing(false, false, ms(600)) && !u.over(false, false, ms(1200)));
+        // A noise while muted that never became a phrase doesn't cost the next one.
+        let mut u = Unheard::default();
+        u.hearing(true, true, ms(0));
+        u.unmuted(ms(100));
+        assert!(!u.hearing(false, true, ms(2600)) && !u.over(false, false, ms(3000)));
+        // Muted all along: “unmute” still has to get through.
+        let mut u = Unheard::default();
+        assert!(u.hearing(true, true, ms(0)) && !u.over(true, true, ms(400)));
+    }
 
     fn live() -> Gate {
         Gate { session: 7, voice_unmute: true, ..Default::default() }

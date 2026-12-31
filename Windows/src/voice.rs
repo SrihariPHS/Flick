@@ -137,6 +137,10 @@ impl Ahead {
         if let Some(e) = told { emit(self.session, e); }
         if new { let _ = changed.send(()); }
     }
+    /// Listening broke off, so the words so far go no further.
+    pub fn lost(&self) {
+        self.over("");
+    }
     pub fn over(&self, text: &str) {
         if self.changed.is_none() { return; }
         let mut g = self.guess.lock().unwrap_or_else(|e| e.into_inner());
@@ -201,6 +205,9 @@ fn rehearse(session: u64, script: String, rx: Receiver<Msg>, lv: Arc<std::sync::
         }
         if phrase == "!drop" {
             emit(session, Event::Hearing("half a".into()));
+            ahead.hearing("half a");
+            if stopped(&rx, Duration::from_millis(50)) { return finish(late); }
+            ahead.lost();
             emit(session, Event::Interrupted);
             if stopped(&rx, Duration::from_millis(700)) {
                 return finish(late);
@@ -298,7 +305,7 @@ pub(crate) fn final_words(check: Option<&crate::speaker::Check>, rejected: bool,
     heard
 }
 
-fn prepare(check: Option<crate::speaker::Check>, session: u64, recognizer: &SpeechRecognizer, ended: Sender<Msg>) -> windows::core::Result<SpeechContinuousRecognitionSession> {
+fn prepare(check: Option<crate::speaker::Check>, session: u64, recognizer: &SpeechRecognizer, ended: Sender<Msg>, ahead: Arc<Ahead>) -> windows::core::Result<SpeechContinuousRecognitionSession> {
     let topic = SpeechRecognitionTopicConstraint::Create(SpeechRecognitionScenario::Dictation, &HSTRING::from("dictation"))?;
     recognizer.Constraints()?.Append(&topic)?;
     let compiled = recognizer.CompileConstraintsAsync()?.get()?;
@@ -313,7 +320,6 @@ fn prepare(check: Option<crate::speaker::Check>, session: u64, recognizer: &Spee
     t.SetInitialSilenceTimeout(TimeSpan { Duration: 3_000_000_000 })?;
     let rs = recognizer.ContinuousRecognitionSession()?;
     rs.SetAutoStopSilenceTimeout(TimeSpan { Duration: 36_000_000_000 })?;
-    let ahead = Ahead::new(session);
     let guess = ahead.clone();
     recognizer.HypothesisGenerated(&TypedEventHandler::new(move |_, args: windows::core::Ref<SpeechRecognitionHypothesisGeneratedEventArgs>| {
         if let Some(a) = args.as_ref() {
@@ -378,7 +384,8 @@ fn listen(session: u64, rx: Receiver<Msg>, ended: Sender<Msg>) {
         emit(session, Event::Problem("Voice filtering is unavailable. Check your microphone or forget your voice profile.".into(), true));
         return;
     }
-    let rs = match prepare(capture.as_ref().map(|(_, c)| c.clone()), session, &recognizer, ended).and_then(|rs| rs.StartAsync()?.get().map(|_| rs)) {
+    let ahead = Ahead::new(session);
+    let rs = match prepare(capture.as_ref().map(|(_, c)| c.clone()), session, &recognizer, ended, ahead.clone()).and_then(|rs| rs.StartAsync()?.get().map(|_| rs)) {
         Ok(rs) => rs,
         Err(e) => {
             let _ = recognizer.Close();
@@ -398,6 +405,7 @@ fn listen(session: u64, rx: Receiver<Msg>, ended: Sender<Msg>) {
             Ok(Msg::Stop) | Err(_) => break,
             Ok(Msg::Ended(status)) => {
                 log(&format!("speech session ended: {status:?}"));
+                ahead.lost();
                 // A dropped session may have captured an unfinished phrase.
                 // Discard it before retrying so the next result starts clean.
                 if let Some((_, check)) = &capture {

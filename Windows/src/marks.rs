@@ -95,6 +95,7 @@ pub struct Kept {
     notes: Vec<Note>,
     pinned: Option<u32>,
     pub renew: bool,
+    guiding: bool,
 }
 impl Kept {
     pub fn put(&mut self, area: Area, text: &str, window: isize) {
@@ -111,6 +112,7 @@ impl Kept {
     pub fn step(&mut self, area: Area, text: &str, window: isize) {
         self.put(area, text, window);
         self.pinned = Some(1);
+        self.guiding = true;
     }
     pub fn rewrite(&mut self, id: u32, text: &str) {
         if let Some(n) = self.notes.iter_mut().find(|n| n.id == id) {
@@ -232,7 +234,7 @@ impl Marks {
     }
     /// A Flick that steps aside takes its notes with it, and brings them back.
     pub fn fold(&mut self) -> Kept {
-        let kept = Kept { notes: std::mem::take(&mut self.notes), pinned: self.pinned, renew: self.renew };
+        let kept = Kept { notes: std::mem::take(&mut self.notes), pinned: self.pinned, renew: self.renew, guiding: self.guiding };
         self.clear();
         kept
     }
@@ -242,6 +244,7 @@ impl Marks {
         self.notes = kept.notes;
         self.pinned = kept.pinned;
         self.renew = kept.renew;
+        self.guiding = kept.guiding;
         self.arrange();
         for (id, area, window) in self.notes.iter().map(|n| (n.id, n.area.grow(-4.0), n.window)).collect::<Vec<_>>() {
             self.ask(Ask::Hold(id, area, window));
@@ -587,6 +590,8 @@ struct Hold {
     /// Inside a picture that nothing describes.
     drawn: bool,
     last: Area,
+    /// Where the window was when the note was there.
+    was: Area,
     misses: u32,
     name: String,
     told: Option<Spot>,
@@ -601,7 +606,7 @@ struct Hold {
 
 impl Hold {
     fn new(id: u32, area: Area, window: HWND, home: Area) -> Hold {
-        Hold { id, area, window, home, element: None, start: Area::default(), exact: false, drawn: false, last: area, misses: 0, name: String::new(), told: None, unread: None, covered: None, asked: None, shown: false, tries: 4 }
+        Hold { id, area, window, home, element: None, start: Area::default(), exact: false, drawn: false, last: area, was: home, misses: 0, name: String::new(), told: None, unread: None, covered: None, asked: None, shown: false, tries: 4 }
     }
 }
 
@@ -633,7 +638,7 @@ fn alive(h: HWND) -> bool {
     unsafe { IsWindow(Some(h)).as_bool() }
 }
 /// The window a person sees at a point, leaving out the notes and Flick itself.
-fn seen_at(x: f32, y: f32) -> Option<HWND> {
+pub(crate) fn seen_at(x: f32, y: f32) -> Option<HWND> {
     unsafe {
         let mut next = GetTopWindow(None).ok();
         while let Some(h) = next {
@@ -688,6 +693,8 @@ impl Eyes {
     }
     unsafe fn find(&self, h: &mut Hold) {
         let (x, y) = h.area.middle();
+        // With another window over it, what is there now belongs to that one.
+        if seen_at(x, y) != Some(h.window) { return; }
         let Some(first) = self.hit(x, y) else { return };
         let Some(around) = frame(&first) else { return };
         let mut best = (first.clone(), around, around.alike(&h.area));
@@ -732,7 +739,10 @@ impl Eyes {
         if h.drawn {
             if let Some(p) = pictures.get(&(h.window.0 as isize)) {
                 // What covers the window is not the picture, so nothing was learnt about it since.
-                if (p.moving || p.shift.is_none()) && !on_top(h.window, &home) { return Spot::Behind; }
+                // Nor may the note lie on what covers only its own place.
+                let (x, y) = Area { x: h.last.x + home.x - h.was.x, y: h.last.y + home.y - h.was.y, ..h.last }.middle();
+                let there = !home.has(x, y) || seen_at(x, y) == Some(h.window);
+                if (p.moving || p.shift.is_none()) && !(there && on_top(h.window, &home)) { return Spot::Behind; }
                 if p.moving { return Spot::Moving; }
                 let Some(s) = p.shift else { return Spot::Away };
                 let k = dpi(h.window);
@@ -756,7 +766,7 @@ impl Eyes {
             }
             if e.CurrentIsOffscreen().is_ok_and(|o| o.as_bool()) { h.last = at; return Spot::Away; }
         }
-        h.last = at;
+        (h.last, h.was) = (at, home);
         let (x, y) = at.middle();
         // Wider to leave than to come back, so a note at the edge doesn't blink.
         if at.w < 2.0 || at.h < 2.0 || !home.grow(if h.shown { 8.0 } else { -1.0 }).has(x, y) { return Spot::Away; }
@@ -782,8 +792,9 @@ impl Eyes {
     /// An app that is busy may answer with its whole window at first. The note belongs to the thing itself.
     unsafe fn closer(&self, h: &mut Hold) {
         if h.exact || h.tries == 0 || h.asked.is_some_and(|t| t.elapsed() < Duration::from_millis(250)) || window_area(h.window) != h.home { return; }
-        h.tries -= 1;
         h.asked = Some(Instant::now());
+        if seen_at(h.area.middle().0, h.area.middle().1) != Some(h.window) { return; }
+        h.tries -= 1;
         let mut fresh = Hold::new(h.id, h.area, h.window, h.home);
         self.find(&mut fresh);
         if fresh.exact {

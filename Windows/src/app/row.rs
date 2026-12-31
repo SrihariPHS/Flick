@@ -49,6 +49,7 @@ pub struct Kin {
     hushed: bool,
     wants_call: bool,
     kept: Kept,
+    early: Option<(u64, String, Instant)>,
     pub side: Side,
 }
 
@@ -97,6 +98,7 @@ impl App {
         swap(&mut self.hushed, &mut b.hushed);
         swap(&mut self.wants_call, &mut b.wants_call);
         swap(&mut self.kept, &mut b.kept);
+        swap(&mut self.early, &mut b.early);
     }
 
     /// Works on a waiting Flick. Nothing on screen moves except its own mark, unless it needs you.
@@ -124,6 +126,7 @@ impl App {
 
     /// Steps aside. The call stays up, but the microphone goes to whichever Flick is open.
     fn park(&mut self) {
+        self.drop_early();
         self.st.inline = false;
         self.unfinished = None;
         self.press = None;
@@ -214,7 +217,7 @@ impl App {
         let st = State { effort: self.st.effort, provider: self.st.provider.clone(), server_url: self.st.server_url.clone(), model: self.st.model.clone(), fast: self.st.fast, private: self.st.private, focus: self.st.focus.clone(), ..Default::default() };
         self.kin.push(Kin { id: self.ids, hue, st, ed: Editor::new(20000), agent: None, generation: 0, engine: String::new(), history: String::new(), front: self.front, given: vec![], lately: None,
             sent: String::new(), steering: None, was_busy: false, was_active: false, pausing: false, last_reply: String::new(), scroll: 0.0, reply_scroll: 0.0, hushed: false, wants_call: calling,
-            kept: Kept::default(), side });
+            kept: Kept::default(), early: None, side });
         self.turn_to(self.kin.len());
         self.connect();
         log(&format!("new Flick, {} in the row", self.kin.len() + 1));

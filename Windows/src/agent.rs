@@ -76,9 +76,9 @@ pub enum Command {
     Submit(Request),
     /// A request made of words the person may not have finished. The model gets going and may look, but nothing is
     /// done and nothing is shown until `Settle`.
-    Early(Request),
-    /// The final words: the same request, or None when it was not what they meant.
-    Settle(Option<Request>),
+    Early(u64, Request),
+    /// The final words for the early start of that number: the same request, or None when it was not what they meant.
+    Settle(u64, Option<Request>),
     Background,
     Steer { text: String, voice: bool, given: Vec<Given> },
     Stop,
@@ -124,6 +124,8 @@ pub trait Tools: Send {
     fn background(&self) {}
     /// The person added something, so a wait ends early.
     fn nudge(&self) {}
+    /// The request is over without a word about it, so nothing of it may run and the screen is free again.
+    fn ended(&self) {}
     fn run(&self, rpc: Value, native: String, args: Value, background: bool, done: Sender<Input>);
     /// What is under a screen point, for judging a click by where it lands.
     fn point(&self, x: i64, y: i64) -> Option<(String, String)>;
@@ -218,7 +220,9 @@ struct Job {
     seen: Seen,
     points: HashMap<String, (String, String)>,
     pending: Option<Pending>,
-    running_tool: bool,
+    /// The steps that are running, each with whether it completes the request if it works, and if it doesn't show that
+    /// by its own reply, what it was, so that what is there afterwards can.
+    running: Vec<(Value, bool, Option<Value>)>,
     held: Vec<(Value, String, Value)>,
     nudged: bool,
     recovery: outcome::Recovery,
@@ -227,10 +231,6 @@ struct Job {
     /// A dropped turn is retried after this deadline. Keeping the deadline in
     /// the event loop lets Stop and steering arrive during the backoff.
     reconnect_at: Option<Instant>,
-    /// The call that is running completes the request if it works.
-    last: bool,
-    /// It doesn't show that by its own reply, so what is there afterwards has to.
-    closing: Option<Value>,
     /// Something went wrong or was added on the way, so the end is for the model to judge.
     unsure: bool,
     /// The latest change to the PC showed in its own reply that it worked.
@@ -242,12 +242,28 @@ struct Job {
     /// unchanged screen never runs twice, as in the Mac's bridge (`approvedSteps`).
     allowed_once: Vec<String>,
     approved: Vec<String>,
-    /// The person may not have finished speaking.
-    early: bool,
+    /// The person may not have finished speaking. The number of the early start.
+    early: Option<u64>,
+    /// Which request this is. Answers to an earlier one don't count for it.
+    number: u64,
 }
 
 /// What an early request would have told the person, kept back until it is known to be theirs.
 type Quiet = std::sync::Arc<std::sync::Mutex<Option<Vec<Event>>>>;
+
+/// What the UI has to know whatever becomes of an early request.
+fn at_once(e: &Event) -> bool {
+    matches!(e, Event::Ready | Event::NeedsLogin | Event::SignIn(_) | Event::SignInFailed(_) | Event::Unavailable(_) | Event::Usual(_) | Event::Steered | Event::Rejected(_))
+        || matches!(e, Event::Mark(m) if m[..] == [Mark::Clear])
+}
+
+/// A question to the provider that is not answered yet.
+struct Asked {
+    purpose: &'static str,
+    /// The request it was for, and the conversation.
+    number: u64,
+    thread: Option<String>,
+}
 
 pub struct Session<W: Write> {
     out: W,
@@ -256,7 +272,8 @@ pub struct Session<W: Write> {
     tools: Box<dyn Tools>,
     me: Sender<Input>,
     next_id: u64,
-    waiting: HashMap<u64, &'static str>,
+    waiting: HashMap<u64, Asked>,
+    requests: u64,
     /// Set before `run`. Empty is worked out from the model.
     pub provider: String,
     model: String,
@@ -300,10 +317,10 @@ impl<W: Write> Session<W> {
         let quiet = Quiet::default();
         let kept = quiet.clone();
         let emit = Box::new(move |e| match &mut *kept.lock().unwrap_or_else(|e| e.into_inner()) {
-            Some(back) => back.push(e),
-            None => emit(e),
+            Some(back) if !at_once(&e) => back.push(e),
+            _ => emit(e),
         });
-        Session { out, emit, quiet, tools, me, next_id: 10, waiting: HashMap::new(), provider: String::new(), model, fast, effort, job: None, ready: false, hearing: false,
+        Session { out, emit, quiet, tools, me, next_id: 10, waiting: HashMap::new(), requests: 0, provider: String::new(), model, fast, effort, job: None, ready: false, hearing: false,
             hearing_since: None, access_serial: 0, minimal: false, usual: None, spare: None, spare_judge: None }
     }
 
@@ -339,11 +356,12 @@ impl<W: Write> Session<W> {
     }
 
     fn send(&mut self, method: &str, params: Value, purpose: Option<&'static str>) {
+        let thread = params["threadId"].as_str().map(str::to_string);
         let mut msg = json!({"method": method, "params": params});
-        if let Some(p) = purpose {
+        if let Some(purpose) = purpose {
             self.next_id += 1;
             msg["id"] = json!(self.next_id);
-            self.waiting.insert(self.next_id, p);
+            self.waiting.insert(self.next_id, Asked { purpose, number: self.job.as_ref().map_or(0, |j| j.number), thread });
         }
         let _ = writeln!(self.out, "{msg}");
         let _ = self.out.flush();
@@ -377,7 +395,9 @@ impl<W: Write> Session<W> {
                     }
                 }
                 Ok(Input::Server(None)) => {
-                    let had = self.job.is_some();
+                    // Nobody knows of an early start yet. Its words come again, and are kept until there is another.
+                    let had = self.job.as_ref().is_some_and(|j| j.early.is_none());
+                    self.keep_quiet(false);
                     self.job = None;
                     self.ready = false;
                     if had {
@@ -438,16 +458,18 @@ impl<W: Write> Session<W> {
         match c {
             Command::CheckAccount => self.send("account/read", json!({"refreshToken":false}), Some("account")),
             Command::SignIn => self.send("account/login/start", json!({"type":"chatgpt"}), Some("login")),
-            Command::Early(r) => {
+            Command::Early(n, r) => {
+                // One that was never settled was not meant.
+                self.take_back();
                 if self.ready && self.job.is_none() {
                     self.keep_quiet(true);
                     self.submit(r);
-                    if let Some(j) = &mut self.job { j.early = true; }
+                    if let Some(j) = &mut self.job { j.early = Some(n); }
                 }
             }
-            Command::Settle(r) => self.settle(r),
+            Command::Settle(n, r) => self.settle(n, r),
             Command::Submit(r) => {
-                self.settle(None);
+                self.take_back();
                 if !self.ready {
                     (self.emit)(Event::Failed(format!("{} isn’t connected yet.", self.name())));
                     return;
@@ -497,7 +519,8 @@ impl<W: Write> Session<W> {
         // Queue the baseline on the same worker as subsequent actions. It always
         // precedes them, but neither model startup nor the UI has to wait for it.
         let snapshot = self.tools.prepare(if r.background { 0 } else { r.initial_window });
-        self.job = Some(Job { request: r, approved, snapshot, ..Default::default() });
+        self.requests += 1;
+        self.job = Some(Job { request: r, approved, snapshot, number: self.requests, ..Default::default() });
         (self.emit)(Event::Status("Thinking".into()));
         if let Some(thread) = self.spare.take() {
             if let Some(job) = &mut self.job {
@@ -517,25 +540,30 @@ impl<W: Write> Session<W> {
         *self.quiet.lock().unwrap_or_else(|e| e.into_inner()) = on.then(Vec::new);
     }
 
+    /// Ends an early start as if it had never been.
+    fn take_back(&mut self) {
+        if self.quiet.lock().unwrap_or_else(|e| e.into_inner()).is_none() { return; }
+        self.keep_quiet(true);
+        self.stop();
+        self.keep_quiet(false);
+        self.tools.ended();
+    }
+
     /// The person has finished. Their words may have been answered already, so there need be no job.
-    fn settle(&mut self, r: Option<Request>) {
-        let kept = self.quiet.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let Some(kept) = kept else {
-            // Nothing was begun early, so it begins now.
+    fn settle(&mut self, n: u64, r: Option<Request>) {
+        let theirs = self.job.as_ref().is_none_or(|j| j.early == Some(n));
+        let kept = if r.is_some() && theirs { self.quiet.lock().unwrap_or_else(|e| e.into_inner()).take() } else { None };
+        let (Some(kept), Some(r)) = (kept, r.clone()) else {
+            self.take_back();
+            // Nothing was begun early for these words, so it begins now.
             if let Some(r) = r { self.command(Command::Submit(r)); }
-            return;
-        };
-        let Some(r) = r else {
-            self.keep_quiet(true);
-            self.stop();
-            self.keep_quiet(false);
             return;
         };
         if let Some(job) = &mut self.job {
             // The final words alone decide what is allowed.
             job.approved.extend(r.approved.iter().cloned());
             job.request = r;
-            job.early = false;
+            job.early = None;
         }
         for e in kept { (self.emit)(e); }
         self.release_held();
@@ -581,6 +609,8 @@ impl<W: Write> Session<W> {
             (self.emit)(Event::ClearAccess);
             self.tool_text(&id, false, "Cancelled by a user update. Reassess before acting.");
         }
+        // So does a step that waited for them to finish speaking: it was meant for the words before.
+        self.drop_held("Cancelled by a user update. Reassess before acting.");
         let Some(job) = &mut self.job else { return };
         job.unsure = true;
         self.tools.nudge();
@@ -609,11 +639,16 @@ impl<W: Write> Session<W> {
         self.send("turn/steer", json!({"threadId": thread, "expectedTurnId": turn, "input": given::message(body, &given)}), Some("steer"));
     }
 
+    fn drop_held(&mut self, why: &str) {
+        let held = self.job.as_mut().map(|j| std::mem::take(&mut j.held)).unwrap_or_default();
+        for (rpc, _, _) in held { self.tool_text(&rpc, false, why); }
+    }
+
     fn stop(&mut self) {
+        self.drop_held("Stopped by the user. Do nothing more.");
         let Some(job) = &mut self.job else { return };
         job.stopped = true;
         let pending = job.pending.take();
-        let held: Vec<_> = job.held.drain(..).collect();
         let thread = if job.judging.is_some() { job.judge_thread.clone() } else { job.thread.clone() };
         let turn = job.turn.clone();
         if pending.is_some() {
@@ -621,9 +656,6 @@ impl<W: Write> Session<W> {
         }
         if let Some(p) = pending {
             self.tool_text(&p.rpc, false, "Stopped by the user. Do nothing more.");
-        }
-        for (rpc, _, _) in held {
-            self.tool_text(&rpc, false, "Stopped by the user. Do nothing more.");
         }
         match (thread, turn) {
             (Some(th), Some(t)) if t != "starting" => self.send("turn/interrupt", json!({"threadId": th, "turnId": t}), Some("interrupt")),
@@ -665,9 +697,9 @@ impl<W: Write> Session<W> {
 
     fn dispatch(&mut self, rpc: Value, native: String, args: Value, background: bool) {
         if let Some(j) = &mut self.job {
-            j.running_tool = true;
-            j.last = args["last"] == true && outcome::proves_itself(&native, &args);
-            j.closing = (args["last"] == true && !j.last && !j.request.background).then(|| args.clone());
+            let last = args["last"] == true && outcome::proves_itself(&native, &args);
+            let closing = (args["last"] == true && !last && !j.request.background).then(|| args.clone());
+            j.running.push((rpc.clone(), last, closing));
         }
         (self.emit)(Event::Status(prompts::action_label(&native, &args).into()));
         self.tools.run(rpc, native, args, background, self.me.clone());
@@ -678,7 +710,8 @@ impl<W: Write> Session<W> {
         if self.hearing && self.hearing_since.is_some_and(|t| t.elapsed() < Duration::from_secs(4)) {
             return;
         }
-        let Some(job) = self.job.as_mut().filter(|j| !j.early) else { return };
+        self.hearing = false;
+        let Some(job) = self.job.as_mut().filter(|j| j.early.is_none()) else { return };
         let held: Vec<_> = job.held.drain(..).collect();
         for (rpc, tool, args) in held {
             self.tool_call(rpc, tool, args);
@@ -714,7 +747,10 @@ impl<W: Write> Session<W> {
         // Early words are enough to look by. A picture of an app would bring it to the front, so that waits as well.
         let looks = matches!(native.as_str(), "apps" | "state") || native == "screenshot" && args["app"].as_str().unwrap_or("").trim().is_empty()
             || native == "files" && crate::filing::LOOKS.contains(&args["do"].as_str().unwrap_or(""));
-        if if job.early { !looks } else { self.hearing } {
+        let scope = format!("{}|{}", match native.as_str() { "watch" => "state", "quit_app" => "act", n => n }, args["app"].as_str().unwrap_or("").trim().to_lowercase());
+        let needs = native != "apps" && !job.request.auto_access && !job.approved.contains(&scope);
+        // What is allowed is known with the final words, so nothing is asked before them.
+        if if job.early.is_some() { !looks || needs } else { self.hearing } {
             if let Some(j) = &mut self.job {
                 j.held.push((rpc, tool, args));
             }
@@ -722,7 +758,7 @@ impl<W: Write> Session<W> {
         }
         if native == "point" {
             let point = job.picture.and_then(|frame| image_point(frame, &args));
-            if let Some((x, y)) = point.filter(|_| !job.request.background && !job.running_tool) {
+            if let Some((x, y)) = point.filter(|_| !job.request.background && job.running.is_empty()) {
                 (self.emit)(Event::Point(x, y));
                 self.tool_text(&rpc, true, "Requested a temporary ring. No click or cursor movement.");
             } else {
@@ -842,8 +878,6 @@ impl<W: Write> Session<W> {
             (self.emit)(Event::Ask(access));
             return;
         }
-        let scope = format!("{}|{}", match native.as_str() { "watch" => "state", "quit_app" => "act", n => n }, app.to_lowercase());
-        let needs = native != "apps" && !job.request.auto_access && !job.approved.iter().any(|s| *s == scope);
         if needs {
             self.access_serial += 1;
             let verb = match native.as_str() {
@@ -870,19 +904,21 @@ impl<W: Write> Session<W> {
         for item in result["contentItems"].as_array_mut().into_iter().flatten() {
             if let Some(t) = item["text"].as_str().map(crate::hidden::covered) { item["text"] = json!(t); }
         }
-        let Some(job) = &mut self.job else {
+        // A step of an earlier request says nothing about this one.
+        let Some((job, at)) = self.job.as_mut().and_then(|j| j.running.iter().position(|r| r.0 == rpc).map(|at| (j, at))) else {
             self.tool_text(&rpc, false, "Stopped. Do nothing more.");
             return;
         };
+        let (_, last, closing) = job.running.remove(at);
+        let alone = job.running.is_empty() && job.held.is_empty() && !self.hearing && !job.unsure && !job.stopped;
         if native == "mark" {
             // Drawing over the screen changes nothing on it, so what was read and pictured still holds.
             let marks = result.as_object_mut().and_then(|r| r.remove("_marks")).map(|v| marks(&v)).unwrap_or_default();
-            job.running_tool = false;
             job.used_tools = true;
             let ok = result["success"] == true;
             if !marks.is_empty() { (self.emit)(Event::Mark(marks)); }
             (self.emit)(Event::Operation { label: prompts::action_label(&native, &Value::Null).into(), ok, mutating: false });
-            if std::mem::take(&mut job.last) && ok && !job.unsure && !job.stopped && job.held.is_empty() && !self.hearing {
+            if last && ok && alone {
                 self.reply(&rpc, result);
                 return self.done_already();
             }
@@ -894,7 +930,6 @@ impl<W: Write> Session<W> {
         job.picture = result.as_object_mut().and_then(|r| r.remove("_picture"))
             .filter(|_| native == "screenshot" && result["success"] == true)
             .and_then(|v| serde_json::from_value(v).ok());
-        job.running_tool = false;
         job.used_tools = true;
         let changes = result.as_object_mut().and_then(|r| r.remove("_changed")).is_some_and(|c| c == true);
         let ok = result["success"].as_bool().unwrap_or(false);
@@ -912,10 +947,10 @@ impl<W: Write> Session<W> {
             }
         }
         let mutating = ok && (native == "act" || native == "open" || changes);
-        let shown = job.closing.take().is_some_and(|args| ok && crate::quick::shows(&job.request.text, &native, &args, &text, &job.seen.view));
+        let shown = closing.is_some_and(|args| ok && crate::quick::shows(&job.request.text, &native, &args, &text, &job.seen.view));
         let plain = ok && outcome::plainly_worked(&native, &text) || shown;
         if !ok { job.unsure = true; }
-        let over = (std::mem::take(&mut job.last) || shown) && plain && !job.unsure && !job.stopped && job.held.is_empty() && !self.hearing && !prompts::wants_answer(&job.request.text);
+        let over = (last || shown) && plain && alone && !prompts::wants_answer(&job.request.text);
         if native == "act" || changes { job.proved = plain; }
         if mutating {
             job.mutated = true;
@@ -975,7 +1010,15 @@ impl<W: Write> Session<W> {
     }
 
     fn response(&mut self, id: Value, v: Value) {
-        let purpose = id.as_u64().and_then(|n| self.waiting.remove(&n));
+        let asked = id.as_u64().and_then(|n| self.waiting.remove(&n));
+        let purpose = asked.as_ref().map(|a| a.purpose);
+        if let Some(a) = asked.filter(|a| matches!(a.purpose, "thread" | "judge_thread" | "turn" | "judge") && self.job.as_ref().is_none_or(|j| j.number != a.number)) {
+            // That request is over. A turn that only now has a name could not be stopped by it before.
+            if let (Some(thread), Some(turn)) = (a.thread, v["result"]["turn"]["id"].as_str()) {
+                self.send("turn/interrupt", json!({"threadId": thread, "turnId": turn}), Some("interrupt"));
+            }
+            return;
+        }
         let error = v.get("error").and_then(|e| e["message"].as_str()).map(str::to_string);
         match purpose {
             Some("init") => {
@@ -1375,7 +1418,7 @@ mod tests {
     }
 
     fn early(text: &str) -> Input {
-        Input::Ui(Command::Early(Request { text: text.into(), auto_access: true, ..Default::default() }))
+        Input::Ui(Command::Early(1, Request { text: text.into(), auto_access: true, ..Default::default() }))
     }
 
     #[test]
@@ -1386,7 +1429,7 @@ mod tests {
             inbox.send(early(said)).unwrap();
             assert!(events.recv_timeout(Duration::from_millis(1500)).is_err(), "nothing shows yet");
             assert!(typed.lock().unwrap().iter().all(|l| l.starts_with("state") || l.starts_with("apps")), "nothing is done yet: {:?}", typed.lock().unwrap());
-            inbox.send(Input::Ui(Command::Settle(Some(Request { text: meant.into(), auto_access: true, ..Default::default() })))).unwrap();
+            inbox.send(Input::Ui(Command::Settle(1, Some(Request { text: meant.into(), auto_access: true, ..Default::default() })))).unwrap();
             let (seen, done) = until(&events, &inbox, |_| None);
             assert_eq!(seen[0], Event::Status("Thinking".into()));
             assert!(matches!(done, Event::Done { .. }), "{done:?}");
@@ -1402,7 +1445,7 @@ mod tests {
             assert_eq!(events.recv_timeout(Duration::from_secs(5)).unwrap(), Event::Ready);
             inbox.send(early("Open Notepad and type hello from Flick")).unwrap();
             std::thread::sleep(Duration::from_millis(wait));
-            inbox.send(Input::Ui(Command::Settle(None))).unwrap();
+            inbox.send(Input::Ui(Command::Settle(1, None))).unwrap();
             assert!(events.recv_timeout(Duration::from_millis(700)).is_err(), "nothing shows after {wait} ms");
             assert!(typed.lock().unwrap().iter().all(|l| l.starts_with("state") || l.starts_with("apps")), "{:?}", typed.lock().unwrap());
             inbox.send(early("Open Notepad and type hello from Flick")).unwrap();
@@ -1650,5 +1693,231 @@ mod tests {
         let (_, done) = until(&events, &inbox, |_| None);
         assert!(matches!(done, Event::Done { ref outcome, .. } if outcome == "answer"));
         assert!(typed.lock().unwrap().is_empty());
+    }
+
+    // ---- One message at a time, with nothing left to timing.
+
+    /// Keeps what it is asked to run and what it is told, and runs nothing.
+    #[derive(Clone, Default)]
+    struct Wire(Arc<Mutex<Vec<u8>>>, Arc<Mutex<Vec<(Value, String, Value)>>>, Arc<Mutex<u32>>);
+    impl Write for Wire {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { self.0.lock().unwrap().extend(b); Ok(b.len()) }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    impl Tools for Wire {
+        fn run(&self, rpc: Value, native: String, args: Value, _: bool, _: Sender<Input>) { self.1.lock().unwrap().push((rpc, native, args)); }
+        fn point(&self, _: i64, _: i64) -> Option<(String, String)> { None }
+        fn ended(&self) { *self.2.lock().unwrap() += 1; }
+    }
+    struct Bench { s: Session<Wire>, wire: Wire, events: std::sync::mpsc::Receiver<Event>, rpc: u64 }
+    impl Bench {
+        fn new() -> Bench {
+            let wire = Wire::default();
+            let (tx, events) = channel();
+            let (me, _) = channel();
+            let mut s = Session::new(wire.clone(), Box::new(move |e| { let _ = tx.send(e); }), Box::new(wire.clone()), me, "m".into(), false, 1);
+            s.ready = true;
+            Bench { s, wire, events, rpc: 900 }
+        }
+        /// What was sent to the provider since the last look.
+        fn sent(&self) -> Vec<Value> {
+            String::from_utf8(std::mem::take(&mut *self.wire.0.lock().unwrap())).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+        }
+        fn call(&self, method: &str) -> Value {
+            self.sent().into_iter().rfind(|m| m["method"] == method).unwrap_or_else(|| panic!("no {method}"))
+        }
+        fn told(&self) -> Vec<Event> { self.events.try_iter().collect() }
+        fn ran(&self) -> Vec<String> { self.wire.1.lock().unwrap().iter().map(|r| format!("{} {}", r.1, r.2)).collect() }
+        fn answer(&mut self, to: &Value, result: Value) { self.s.server(json!({"id": to["id"], "result": result})); }
+        fn refuse(&mut self, to: &Value, why: &str) { self.s.server(json!({"id": to["id"], "error": {"message": why}})); }
+        fn ask(&self, text: &str) -> Request { Request { text: text.into(), auto_access: true, ..Default::default() } }
+        fn submit(&mut self, text: &str) { let r = self.ask(text); self.s.command(Command::Submit(r)); }
+        /// The conversation and the turn are there, and the model is at work.
+        fn begun(&mut self, thread: &str, turn: &str) {
+            let m = self.call("thread/start");
+            self.answer(&m, json!({"thread": {"id": thread}}));
+            let m = self.call("turn/start");
+            self.answer(&m, json!({"turn": {"id": turn}}));
+        }
+        fn tool(&mut self, thread: &str, tool: &str, args: Value) -> Value {
+            self.rpc += 1;
+            self.s.server(json!({"id": self.rpc, "method": "item/tool/call", "params": {"threadId": thread, "tool": format!("{TOOL_PREFIX}{tool}"), "arguments": args}}));
+            json!(self.rpc)
+        }
+        fn done(&mut self, rpc: &Value, native: &str, text: &str) {
+            self.s.tool_done(rpc.clone(), native.into(), json!({"success": true, "contentItems": [{"type": "inputText", "text": text}]}), vec![]);
+        }
+    }
+
+    #[test]
+    fn a_correction_takes_back_what_was_waiting() {
+        let mut b = Bench::new();
+        b.submit("Type Sam in Notepad");
+        b.begun("t1", "u1");
+        b.s.command(Command::Hearing(true));
+        b.tool("t1", "act", json!({"app": "Notepad", "steps": [{"type": "Sam"}]}));
+        b.s.command(Command::Steer { text: "Actually type Lee instead".into(), voice: true, given: vec![] });
+        b.s.command(Command::Hearing(false));
+        assert!(b.ran().is_empty(), "{:?}", b.ran());
+        assert!(b.sent().iter().any(|m| m["result"]["contentItems"][0]["text"].as_str().is_some_and(|t| t.contains("Cancelled by a user update"))));
+    }
+
+    #[test]
+    fn words_that_change_nothing_let_the_waiting_step_go() {
+        let mut b = Bench::new();
+        b.submit("Type Sam in Notepad");
+        b.begun("t1", "u1");
+        b.s.command(Command::Hearing(true));
+        b.tool("t1", "act", json!({"app": "Notepad", "steps": [{"type": "Sam"}]}));
+        assert!(b.ran().is_empty());
+        b.s.command(Command::Hearing(false));
+        assert_eq!(b.ran().len(), 1);
+    }
+
+    #[test]
+    fn a_step_waits_four_seconds_for_someone_speaking_and_no_longer() {
+        let mut b = Bench::new();
+        b.submit("Type Sam in Notepad");
+        b.begun("t1", "u1");
+        b.s.command(Command::Hearing(true));
+        b.tool("t1", "act", json!({"app": "Notepad", "steps": [{"type": "Sam"}]}));
+        b.s.release_held();
+        assert!(b.ran().is_empty());
+        b.s.hearing_since = Some(Instant::now() - Duration::from_secs(5));
+        b.s.release_held();
+        assert_eq!(b.ran().len(), 1, "the microphone never said the phrase was over");
+    }
+
+    #[test]
+    fn a_result_of_an_earlier_request_does_not_finish_this_one() {
+        let mut b = Bench::new();
+        b.submit("Find my report");
+        b.begun("t1", "u1");
+        let old = b.tool("t1", "files", json!({"do": "find", "name": "report"}));
+        b.s.command(Command::Stop);
+        b.submit("Open Calculator");
+        b.begun("t2", "u2");
+        let new = b.tool("t2", "open", json!({"app": "Calculator", "last": true}));
+        b.told();
+        b.done(&old, "files", "report.docx");
+        assert!(!b.told().iter().any(|e| matches!(e, Event::Done { .. } | Event::Operation { .. })), "nothing of the new one is over");
+        b.done(&new, "open", "# window \"Calculator\" (Calculator)\ne1 Button \"One\"");
+        assert!(b.told().iter().any(|e| matches!(e, Event::Done { outcome, .. } if outcome == "verified")), "its own result does finish it");
+    }
+
+    #[test]
+    fn late_answers_to_an_earlier_request_change_nothing() {
+        let mut b = Bench::new();
+        b.submit("Open Notepad");
+        let first = b.call("thread/start");
+        b.s.command(Command::Stop);
+        b.submit("Open Calculator");
+        let second = b.call("thread/start");
+        b.told();
+        // The first conversation is there after all: it is not this request's.
+        b.answer(&first, json!({"thread": {"id": "t1"}}));
+        assert!(!b.sent().iter().any(|m| m["method"] == "turn/start"));
+        b.answer(&second, json!({"thread": {"id": "t2"}}));
+        let sent = b.sent();
+        let turns: Vec<_> = sent.iter().filter(|m| m["method"] == "turn/start").collect();
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0]["params"]["threadId"], "t2");
+        assert!(b.s.job.is_some());
+
+        for why in ["This conversation is closed. Try again.", "You have hit your usage limit", "401 Unauthorized"] {
+            let mut b = Bench::new();
+            b.submit("Open Notepad");
+            let m = b.call("thread/start");
+            b.answer(&m, json!({"thread": {"id": "t1"}}));
+            let turn = b.call("turn/start");
+            b.s.command(Command::Stop);
+            b.submit("Open Calculator");
+            b.told();
+            b.refuse(&turn, why);
+            assert!(b.s.job.is_some(), "{why}");
+            assert!(b.told().is_empty(), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_turn_that_was_stopped_before_it_had_a_name_is_stopped_when_it_has_one() {
+        let mut b = Bench::new();
+        b.submit("Open Notepad");
+        let m = b.call("thread/start");
+        b.answer(&m, json!({"thread": {"id": "t1"}}));
+        let turn = b.call("turn/start");
+        b.s.command(Command::Stop);
+        assert!(!b.sent().iter().any(|m| m["method"] == "turn/interrupt"));
+        b.told();
+        b.answer(&turn, json!({"turn": {"id": "u1"}}));
+        let stop = b.call("turn/interrupt");
+        assert_eq!((stop["params"]["threadId"].as_str(), stop["params"]["turnId"].as_str()), (Some("t1"), Some("u1")));
+        assert!(b.told().is_empty());
+    }
+
+    #[test]
+    fn an_early_start_is_used_only_for_the_words_it_was_made_for() {
+        let mut b = Bench::new();
+        let r = b.ask("Open Notepad");
+        b.s.command(Command::Early(1, r));
+        b.begun("t1", "u1");
+        b.tool("t1", "open", json!({"app": "Notepad"}));
+        // The app lost track of the first, and settles another: one it had sent, and one that never came.
+        for (n, sent) in [(2, true), (4, false)] {
+            let r = b.ask("Open Calculator");
+            if sent { b.s.command(Command::Early(n, r.clone())); }
+            b.s.command(Command::Settle(n, Some(r)));
+            assert!(b.ran().is_empty(), "{:?}", b.ran());
+            b.begun("t2", "u2");
+            b.tool("t2", "open", json!({"app": "Calculator"}));
+            assert_eq!(b.ran(), ["open {\"app\":\"Calculator\"}"]);
+            b.wire.1.lock().unwrap().clear();
+            b.s.command(Command::Stop);
+            let r = b.ask("Open Notepad");
+            b.s.command(Command::Early(n + 1, r));
+            b.begun("t3", "u3");
+            b.tool("t3", "open", json!({"app": "Notepad"}));
+        }
+    }
+
+    #[test]
+    fn taking_an_early_start_back_gives_the_screen_back() {
+        let mut b = Bench::new();
+        let r = b.ask("What's on my screen?");
+        b.s.command(Command::Early(1, r));
+        b.begun("t1", "u1");
+        b.tool("t1", "screenshot", json!({}));
+        assert_eq!(b.ran().len(), 1, "it can look already");
+        b.s.command(Command::Settle(1, None));
+        assert_eq!(*b.wire.2.lock().unwrap(), 1);
+        assert!(b.told().is_empty());
+    }
+
+    #[test]
+    fn being_signed_out_shows_even_when_the_words_are_taken_back() {
+        let mut b = Bench::new();
+        let r = b.ask("Open Notepad");
+        b.s.command(Command::Early(1, r));
+        let m = b.call("thread/start");
+        b.refuse(&m, "401 Unauthorized");
+        b.s.command(Command::Settle(1, None));
+        assert_eq!(b.told(), [Event::NeedsLogin]);
+    }
+
+    #[test]
+    fn a_saved_approval_counts_for_what_an_early_start_wanted() {
+        for saved in [true, false] {
+            let mut b = Bench::new();
+            let mut r = b.ask("Read Notepad");
+            r.auto_access = false;
+            b.s.command(Command::Early(1, r.clone()));
+            b.begun("t1", "u1");
+            b.tool("t1", "state", json!({"app": "Notepad"}));
+            assert!(b.ran().is_empty());
+            if saved { r.approved = vec!["state|notepad".into()]; }
+            b.s.command(Command::Settle(1, Some(r)));
+            assert_eq!(b.told().iter().filter(|e| matches!(e, Event::Ask(_))).count(), usize::from(!saved));
+            assert_eq!(b.ran().len(), usize::from(saved));
+        }
     }
 }
