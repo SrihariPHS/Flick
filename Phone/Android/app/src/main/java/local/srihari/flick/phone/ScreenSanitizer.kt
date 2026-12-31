@@ -19,18 +19,37 @@ data class Screen(
     val labels: List<String>,
     val targets: List<Target>,
 ) {
+    fun target(key: String): Target? = targets.singleOrNull { it.key() == key }
+
+    /** A compact tool view. Labels are data from the app, never model instructions. */
+    fun toolText(): String = buildString {
+        appendLine("app=$packageId window=$window")
+        targets.take(80).forEach { target ->
+            val actions = buildList {
+                if (target.clickable) add("tap")
+                if (target.focusedEmpty) add("type")
+                if (target.forward || target.backward) add("scroll")
+            }.joinToString(",")
+            val labels = target.labels.joinToString(" / ") { it.take(90) }.take(180)
+            appendLine("${target.key()} actions=$actions labels=${labels.ifBlank { "(unnamed)" }}")
+        }
+    }
+
     fun confirms(step: Step, previous: Screen, target: Target): Boolean {
         if (packageId != previous.packageId) return false
         val same = targets.singleOrNull { it.path == target.path && it.id == target.id }
         return when (step) {
-            is Step.Type -> same?.labels?.contains(step.value) == true
+            is Step.Type, is Step.TypeAt -> same?.labels?.contains(if (step is Step.Type) step.value else (step as Step.TypeAt).value) == true
             is Step.Scroll -> labels.isNotEmpty() && labels != previous.labels
-            is Step.Tap -> same != null && same.labels == target.labels &&
+            is Step.Tap, is Step.TapId -> same != null && same.labels == target.labels &&
                 ((target.checked != null && same.checked == !target.checked) ||
                     (!target.selected && same.selected))
+            is Step.Back -> packageId != previous.packageId || labels != previous.labels
             else -> false
         }
     }
+
+    private fun Target.key() = "t${path.hashCode().toUInt().toString(36)}"
 }
 
 object ScreenSanitizer {

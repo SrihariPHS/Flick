@@ -136,11 +136,17 @@ class FlickAccessibilityService : AccessibilityService() {
         if (!node.isVisibleToUser || !node.isEnabled || node.isPassword) return false
         return when (step) {
             is Step.Tap -> node.performAction(Node.ACTION_CLICK)
+            is Step.TapId -> node.performAction(Node.ACTION_CLICK)
             is Step.Type -> node.performAction(Node.ACTION_SET_TEXT, Bundle().apply {
+                putCharSequence(Node.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, step.value)
+            })
+            is Step.TypeAt -> node.performAction(Node.ACTION_SET_TEXT, Bundle().apply {
                 putCharSequence(Node.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, step.value)
             })
             is Step.Scroll -> node.performAction(if (step.down) Node.ACTION_SCROLL_FORWARD else Node.ACTION_SCROLL_BACKWARD)
             else -> false
         }
     }
+
+    fun back(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
 }

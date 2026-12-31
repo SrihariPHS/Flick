@@ -21,10 +21,10 @@ class ProviderTest {
     @Test fun requestAndReply() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"content":"open Settings then tap Battery"}}]}"""))
-            val steps = Planner.plan(own(server.url("/v1").newBuilder().host("127.0.0.1").build().toString()), "stub", "show power usage")
+            val steps = Planner.plan(own(server.url("/v1").newBuilder().host("127.0.0.1").build().toString()), "", "show power usage")
             assertEquals(listOf(Step.Open("Settings"), Step.Tap("Battery")), steps)
             val received = server.takeRequest()
-            assertEquals("Bearer stub", received.getHeader("Authorization"))
+            assertNull(received.getHeader("Authorization"))
             val body = JSONObject(received.body.readUtf8())
             assertEquals("show power usage", body.getJSONArray("messages").getJSONObject(1).getString("content"))
             assertFalse(body.has("screen"))
