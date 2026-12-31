@@ -28,6 +28,14 @@ public static class Bench {
         Application.EnableVisualStyles();
         if(which=="C") {
             var c = Window("C", group=="covered" ? 82 : 480, group=="covered" ? 158 : 60);
+            if(group=="picture") {
+                c.Location=new Point(128,130);
+                c.TopMost=true;
+                c.BackColor=Color.Magenta;
+                c.ClientSize=new Size(170,115);
+                Application.Run(c);
+                return;
+            }
             var ec = Editor(c,"C");
             ec.DoubleClick += delegate { Note("oc","double"); };
             var cm = new ContextMenu();
@@ -39,6 +47,12 @@ public static class Bench {
         var a = Window("A",36,60);
         var ea = Editor(a,"A");
         if(group=="result") ea.MaxLength=4;
+        if(group=="newdoc") { ea.Text="existing draft"; ea.SelectionStart=ea.Text.Length; }
+        if(group=="longstop") {
+            ea.TextChanged += delegate {
+                if(ea.Text.Length%40==1) Note("oa","length="+ea.Text.Length);
+            };
+        }
         if(group=="sibling" || group=="shift" || group=="replay") {
             var b = Window("B",group=="replay" ? 60 : 480,group=="replay" ? 390 : 60);
             Editor(b,"B"); b.Show();
@@ -65,6 +79,7 @@ public static class Bench {
             Note("oa","visible");
         };
         a.KeyDown += delegate(object sender, KeyEventArgs args) {
+            if(group=="zoom") Note("oa","key-"+args.KeyCode.ToString());
             if(args.KeyCode==Keys.F8 || args.KeyCode==Keys.F9) {
                 if(late!=null) { late.Dispose(); late=null; }
                 timer.Interval=args.KeyCode==Keys.F9 ? 4650 : 2050;

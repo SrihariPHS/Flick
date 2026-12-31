@@ -48,9 +48,14 @@ Install-Flick
 Set-Setting 'esc_stops' $true
 Set-Setting 'automatic_updates' $false
 $flick=Start-Flick $base
+if($Group -in 'draft','logoff'){ . "$PSScriptRoot/audit-pill.ps1"; return }
 $words='abcdefghijklmno'
 $reply=Join-Path $env:TEMP 'audit-response.txt'
 $trials=switch ($Group) {
+    'zoom'    { 'ctrl++','ctrl+plus','ctrl++' }
+    'newdoc'  { 'ctrl+n','ctrl+t' }
+    'longstop' { 280,500,800,1100,1600,2100,3150 }
+    'picture' { 1,2 }
     'first'   { 60,220,460,720,880,960,1060,1260,1500,2000 }
     'sibling' { 60,300,490,730,1100,1440,1810,2040,2350,2700 }
     'stop'    { 100,310,530,740,1100,1550,1950,2200,2440,2750 }
@@ -71,11 +76,16 @@ foreach($trial in $trials) {
     $pair=$Group -in 'sibling','shift'
     $outsider=$Group -in 'first','covered','menus','past','replay','screen'
     $procs=@()
-    if($outsider){ $procs+=Start-Form C; Until-Window C }
+    if($Group -eq 'picture'){ Remove-Item "$env:TEMP/audit-base64" -ErrorAction SilentlyContinue }
+    if($outsider -or $Group -eq 'picture'){ $procs+=Start-Form C; Until-Window C }
     $procs+=Start-Form A; Until-Window A
     [In]::Click(110,126)
     $calls=@(); $delay=0; $quote=''; $steps=@()
     switch($Group) {
+        'picture' { $calls+=@{tool='screenshot';args=@{app='Bench A'}} }
+        'zoom' { $steps=@(@{key=$trial}) }
+        'newdoc' { $steps=@(@{key=$trial},@{type='NEWPAGE'}) }
+        'longstop' { $steps=@(@{type=('x'*680+'END')}) }
         'first' { $delay=640; $steps=@(@{click='Report'}) }
         'sibling' { $steps=@(@{wait=1550},@{type='AGENT'}) }
         'shift' { $steps=@(@{type=('x'*780+'END')}) }
@@ -126,11 +136,11 @@ foreach($trial in $trials) {
         }
         if($Group -ne 'menus'){ [In]::Hands($words,75) }
         if($trial -eq 'guide'){ Escape-Twice }
-    } elseif($Group -eq 'stop') {
+    } elseif($Group -in 'stop','longstop') {
         Wait-Until $trial
         Escape-Twice
         if(LogHas 'task finished: stopped' 1){ $ack=$clock.ElapsedMilliseconds }
-        Wait-Until 3550
+        Wait-Until $(if($Group -eq 'longstop'){7700}else{3550})
     }
     if($Group -eq 'guard' -and $trial -eq 'click') {
         Wait-Until 1800
@@ -141,10 +151,23 @@ foreach($trial in $trials) {
     Start-Sleep -Milliseconds 230
     $history=([In]::Followed() -replace '\d{10}([.]\d+)? \(','(')
     $tool=if(Test-Path $reply){Get-Content $reply -Raw}else{'-'}
+    $asked=LogCount 'approval asked'
     $finish=[regex]::Match((Fresh),'task finished: (\w+)').Groups[1].Value
     $held=[regex]::Match((Fresh),'passed on (\d+) key').Groups[1].Value
     $notes=@((Pill).notes | Where-Object {$_}).Count
-    Write-Host "ROW $Group $trial at=$at picked=[$picked] ack=$ack done=$done outcome=$finish held=$held notes=$notes A=[$(Field A)] B=[$(Field B)] C=[$(Field C)] Q=[$(Field Q)] events=[$(Events oa)] other=[$(Events oc)] tool=[$tool] history=[$history]"
+    Write-Host "ROW $Group $trial at=$at picked=[$picked] ack=$ack done=$done outcome=$finish asked=$asked held=$held notes=$notes A=[$(Field A)] B=[$(Field B)] C=[$(Field C)] Q=[$(Field Q)] events=[$(Events oa)] other=[$(Events oc)] tool=[$tool] history=[$history]"
+    if($Group -eq 'picture' -and (Test-Path "$env:TEMP/audit-base64")){
+        $data=[Convert]::FromBase64String((Get-Content "$env:TEMP/audit-base64" -Raw))
+        $reader=[IO.MemoryStream]::new($data)
+        $bmp=[Drawing.Bitmap]::new($reader)
+        $magenta=0
+        for($x=0;$x -lt $bmp.Width;$x+=2){for($y=0;$y -lt $bmp.Height;$y+=2){
+            $rgb=$bmp.GetPixel($x,$y)
+            if($rgb.R -gt 245 -and $rgb.G -lt 10 -and $rgb.B -gt 245){ $magenta++ }
+        }}
+        Write-Host "ROW pixel sample named=BenchA overlay=BenchC magenta=$magenta size=$($bmp.Width)x$($bmp.Height)"
+        $bmp.Dispose(); $reader.Dispose()
+    }
     $procs | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 250
 }

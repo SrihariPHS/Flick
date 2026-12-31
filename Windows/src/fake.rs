@@ -198,6 +198,11 @@ impl<W: Write> Fake<W> {
         self.send(json!({"id": call, "method": "item/tool/call", "params": {"threadId": thread, "turnId": turn, "callId": format!("call-{call}"), "tool": format!("flick_pc_{name}"), "arguments": args}}));
         match self.wait_reply(call, turn) {
             Wait::Reply(v) => {
+                if name == "screenshot" && args["app"] == "Bench A" {
+                    if let Some(data) = v["result"]["contentItems"][1]["imageUrl"].as_str().and_then(|u| u.strip_prefix("data:image/png;base64,")) {
+                        let _ = std::fs::write(std::env::temp_dir().join("audit-base64"), data);
+                    }
+                }
                 let ok = v["result"]["success"].as_bool().unwrap_or(false);
                 let text = v["result"]["contentItems"].as_array().map(|a| a.iter().filter_map(|i| i["text"].as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
                 Some((ok, text))
