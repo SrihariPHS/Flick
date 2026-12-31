@@ -115,7 +115,7 @@ object ActionPolicy {
     }
 
     /** "Don't turn on Wi-Fi" and "is Wi-Fi on?" are no reason to switch anything, whatever a model makes of them. */
-    fun leavesSwitches(words: String) = Regex("""(?i)^(?:please )?(?:don[’']?t|do not|never|how|what|why|when|where|which|who|is|are|does|do i|did|should|has|have)\b""")
+    fun leavesSwitches(words: String) = Regex("""(?i)\b(?:don[’']?t|do not(?! disturb)|never)\b[^.,;]*\b(?:on|off|turn|switch|enable|disable)\b|^(?:please )?(?:how|what|why|when|where|which|who|is|are|does|do i|did|should|has|have)\b""")
         .containsMatchIn(Commands.clean(words))
 
     /** More than one thing was asked for. */

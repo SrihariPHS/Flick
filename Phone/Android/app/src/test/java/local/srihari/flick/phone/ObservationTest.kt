@@ -54,8 +54,8 @@ class ObservationTest {
         for (words in listOf("Turn off Wi-Fi", "Hey Flick, could you please switch Wi-Fi off for me?", "disable the Wi-Fi.")) assertNotNull(words, ActionPolicy.namedSwitch(words, wifi))
         for (words in listOf("Don't turn off Wi-Fi", "Do not turn off Wi-Fi", "never turn Wi-Fi off", "How do I turn off Wi-Fi?", "turn off Wi-Fi calling", "turn off Wi-Fi at 10",
             "turn off Wi-Fi if the battery is low", "should I turn off Wi-Fi", "is Wi-Fi turned off", "turn off")) assertNull(words, ActionPolicy.namedSwitch(words, wifi))
-        for (words in listOf("Don't turn on Wi-Fi", "Please don’t turn off Wi-Fi", "do not turn off Wi-Fi", "is Wi-Fi on?", "How do I turn off Wi-Fi?")) assertTrue(words, ActionPolicy.leavesSwitches(words))
-        for (words in listOf("Turn on Wi-Fi", "Can you turn on Wi-Fi", "Turn on Do Not Disturb", "Turn on Wi-Fi but don't touch Bluetooth")) assertFalse(words, ActionPolicy.leavesSwitches(words))
+        for (words in listOf("Don't turn on Wi-Fi", "Please don’t turn off Wi-Fi", "do not turn off Wi-Fi", "is Wi-Fi on?", "How do I turn off Wi-Fi?", "No, don't turn off Wi-Fi", "I don’t want Wi-Fi off", "Never switch Wi-Fi off")) assertTrue(words, ActionPolicy.leavesSwitches(words))
+        for (words in listOf("Turn on Wi-Fi", "Can you turn on Wi-Fi", "Turn on Do Not Disturb", "Turn Do Not Disturb on", "Turn on Wi-Fi but don't touch Bluetooth")) assertFalse(words, ActionPolicy.leavesSwitches(words))
         assertNull("two of one name", ActionPolicy.namedSwitch("Turn on Vibrate", page(button("x")).copy(targets = listOf(switch("Vibrate", "1"), switch("Vibrate", "2")))))
     }
 
