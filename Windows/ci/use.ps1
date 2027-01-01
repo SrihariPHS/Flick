@@ -339,7 +339,7 @@ Start-Sleep -Seconds 1
 Shot '08-working-dark'
 $sizes = foreach ($i in 0..11) { $s = Pill; "$($s.width)x$($s.height) $($s.title)"; Start-Sleep -Milliseconds 250 }
 $results.Add("INFO working pill: $(($sizes | Select-Object -Unique) -join ', ')")
-Check (@($sizes | Select-Object -Unique).Count -eq 1 -and $sizes[0] -match 'x48 Thinking') 'the working pill holds its shape while thinking'
+Check (@($sizes | Select-Object -Unique).Count -eq 1 -and $sizes[0] -eq '344x42 Thinking') 'the working pill holds its shape while thinking'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 function Pill-Name() {
     $byClass = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'Flick.Pill')

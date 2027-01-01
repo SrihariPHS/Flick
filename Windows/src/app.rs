@@ -2390,7 +2390,7 @@ impl App {
         let to = RECT { left: x, top: y, right: x + w, bottom: y + h };
         // All the room it can need from here, so the window under it can stay still.
         let roam = if self.drag.is_some() || self.dock.is_some() { to } else {
-            let full = (pill::WIDTH * s).ceil() as i32 + margin * 2;
+            let full = (pill::WIDE * s).ceil() as i32 + margin * 2;
             let tall = ((reply_limit + 230.0 * s) as i32 + margin * 2).min(wa.bottom - wa.top);
             let (fx, _) = self.pill_origin(full, tall, wa);
             // It can grow up or down, whichever has room where it is taken. With both on the canvas, the window goes along

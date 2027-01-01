@@ -21,9 +21,15 @@ pub const G_UP_CHEVRON: char = '\u{E70E}';
 pub const G_DOWN_CHEVRON: char = '\u{E70D}';
 pub const G_ADD: char = '\u{E710}';
 
-pub const WIDTH: f32 = 408.0;
-pub const ROW: f32 = 48.0;
-pub const RADIUS: f32 = 24.0;
+pub const WIDTH: f32 = 344.0;
+pub const WIDE: f32 = 408.0;
+pub const ROW: f32 = 42.0;
+pub const RADIUS: f32 = ROW / 2.0;
+
+fn width(st: &State) -> f32 {
+    // The clock, six call controls and the step must fit at once.
+    if st.call && (st.working() || st.paused) || st.access.is_some() { WIDE } else { WIDTH }
+}
 /// A waiting Flick, and the button for a new one.
 pub const CELL: f32 = 90.0;
 pub const PLUS: f32 = 36.0;
@@ -227,7 +233,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
     let th = l.th;
     let strip = st.call_strip();
     let speaking = st.call && st.hearing && !st.muted && !st.caption.is_empty() && st.access.is_none();
-    let w = if strip && !speaking { 220.0 * s } else { WIDTH * s };
+    let w = if strip && !speaking { 220.0 * s } else { width(st) * s };
     let quiet = if th.high_contrast { th.text } else { th.text.alpha(if th.dark { 0.70 } else { 0.66 }) };
     let brief = brief(p, st);
     let reads = !st.words().is_empty() && !brief && st.access.is_none();
@@ -471,7 +477,7 @@ fn extras(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, quiet: Rg
     let s = p.s;
     let st = l.st;
     let th = l.th;
-    let w = WIDTH * s;
+    let w = width(st) * s;
     let med = DWRITE_FONT_WEIGHT_MEDIUM;
     let next = !st.queue.is_empty() && !st.busy && st.draft.is_empty();
     if st.attachment.is_empty() && !st.background_next && !next && st.hint.is_empty() {
@@ -489,6 +495,7 @@ fn extras(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, quiet: Rg
                 continue;
             }
             let tw = p.measure(text, text_font(), 12.0, med).min(150.0 * s);
+            if x + tw + 70.0 * s > ox + w { x = ox + 12.0 * s; y += 32.0 * s; }
             let r = rect(x, y, tw + 58.0 * s, 28.0 * s);
             p.fill_round(r, 9.0 * s, th.text.alpha(0.08));
             p.glyph(g, 12.0, rect(x + 7.0 * s, y, 18.0 * s, 28.0 * s), quiet);
@@ -498,7 +505,9 @@ fn extras(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, quiet: Rg
         }
         if next {
             let label = if st.queue.len() == 1 { "Next draft".to_string() } else { format!("Next draft ({})", st.queue.len()) };
-            let r = rect(x, y, p.measure(&label, text_font(), 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD) + 24.0 * s, 28.0 * s);
+            let tw = p.measure(&label, text_font(), 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD) + 24.0 * s;
+            if x + tw + 12.0 * s > ox + w { x = ox + 12.0 * s; y += 32.0 * s; }
+            let r = rect(x, y, tw, 28.0 * s);
             key(hits, r, Act::Next, "Bring back the draft you set aside", true, Some(th.text.alpha(0.08)), th.signal, &|_, _, c| {
                 p.text(&label, text_font(), 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, r, c, Align::Center);
             });
@@ -534,7 +543,7 @@ fn typing(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, field: &m
     let s = p.s;
     let st = l.st;
     let th = l.th;
-    let w = WIDTH * s;
+    let w = width(st) * s;
     let text = l.ed.string();
     // The confirmation gives way to the field as soon as you go to use it.
     let confirming = brief && text.is_empty() && !l.writing;
@@ -546,7 +555,7 @@ fn typing(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, field: &m
     let lay = p.layout(if text.is_empty() { " " } else { &text }, text_font(), TEXT, DWRITE_FONT_WEIGHT_NORMAL, fw, 0, false);
     let content_h = lay.as_ref().map_or(line, |t| Painter::text_size(t).1).max(line);
     let fh = content_h.min(line * 6.0);
-    let row_h = (fh + 28.0 * s).max(ROW * s);
+    let row_h = (fh + (ROW - LINE) * s).max(ROW * s);
     let fy = y + (row_h - fh) / 2.0;
     field.x = fx;
     field.y = fy;
@@ -554,7 +563,7 @@ fn typing(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, field: &m
     field.h = fh;
     field.line = line;
     field.content_h = content_h;
-    let ky = y + row_h - 40.0 * s;
+    let ky = y + row_h - (ROW / 2.0 + 16.0) * s;
     let at = |x: f32| rect(x, ky, 32.0 * s, 32.0 * s);
 
     hits.push(Hit { act: Act::Composer, r: rect(ox, y, w, row_h), tip: String::new(), enabled: true });
