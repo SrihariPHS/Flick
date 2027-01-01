@@ -1,4 +1,4 @@
 # What the install lines fetch. release.sh writes the rows: what, version, release, SHA-256, file.
 # mac-signer is the key every Mac release is signed with. macOS keeps people's permissions only while it stays the same.
 mac-signer 87f4745baa4389d8d8167295eedff0f10fc29764
-windows-x64 0.10.2 windows-native-15 406d99b94a3b3bfb7e71c5549bbab2c442f2a7cf4841e9c9dd1fe56574b8c40e Flick-Windows-x64.exe
+windows-x64 0.10.3 windows-native-16 9a2c285f788e25d2834a22cf5dff2929c10e7bfae971a367031b0197a25b1a86 Flick-Windows-x64.exe
