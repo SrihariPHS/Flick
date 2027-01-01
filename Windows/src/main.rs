@@ -60,6 +60,8 @@ mod codex;
 #[cfg(windows)]
 mod claude;
 #[cfg(windows)]
+mod chromium;
+#[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
 mod gfx;
@@ -121,6 +123,7 @@ fn main() {
 fn main() {
     let has = |flag: &str| std::env::args().any(|a| a == flag);
     if has("--claude-adapter") { claude::serve(); return; }
+    if has("--controls") { claude::controls(); return; }
     if adapter::entry() { return; }
     if has("--fake-codex") {
         fake::serve(std::io::BufReader::new(std::io::stdin()), std::io::stdout(), std::env::var_os("FLICK_FAKE_SIGNED_OUT").is_some());
