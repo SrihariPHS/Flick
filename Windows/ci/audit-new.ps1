@@ -74,7 +74,7 @@ if($Group -eq 'signedout') {
     return
 }
 if($Group -eq 'retract'){
-    foreach($phrase in 'open notepad on the left … … actually stop','open notepad on the right … … never mind','open notepad on the left … … … … … … … … … … … … … … … … … … … … … … … … stop','do not open notepad on the left','open notepad on the right'){
+    foreach($phrase in 'open notepad on the left … … actually stop','open notepad on the right … … never mind','open notepad on the left and … … stop','do not open notepad on the left','open notepad on the right'){
         Kill-Notepad
         $flick=Start-Flick ($base+@{FLICK_TEST_TRANSCRIPT=$phrase;FLICK_TEST_SETTLE='600'})
         Mark; CallKey
@@ -158,11 +158,38 @@ foreach($trial in $trials){
             Send-Spec (Act-A @{type='ABCDEFGHIJ'})
             Observe 'wanted=ABCDEFGHIJ'
         }
+        'stoparrange' {
+            $folder=New-Item -ItemType Directory -Path "$Out/AuditFolder" -Force
+            Set-Content "$folder/Quarterly.txt" 'sample'
+            Send-Spec @{tool='open';args=@{app='explorer';path="$folder\Quarterly.txt";side='right'}}
+            $started=Soon {[In]::Shown('AuditFolder')} 3
+            $before=[Under]::Told('AuditFolder')
+            Escape-Twice
+            $ack=LogHas 'task finished: stopped' 2
+            $at=$clock.ElapsedMilliseconds
+            $when=[Under]::Told('AuditFolder')
+            [In]::Click(70,125)
+            Start-Sleep -Milliseconds 4900
+            $after=[Under]::Told('AuditFolder')
+            $front=[In]::Front()
+            Write-Host "ROW stoparrange opened=$started before=[$before] stopped=$ack at=$at whenStopped=[$when] later=[$after] front=[$front] log=$([regex]::Match((Fresh),'opened [^:]+: its window after [0-9]+ ms, read after [0-9]+ ms').Value)"
+        }
+        'shortpath' {
+            $dir=Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'AuditFolder'
+            $null=New-Item -ItemType Directory -Path $dir -Force
+            Set-Content "$dir/Shortpath.txt" 'fixture'
+            Send-Spec @{tool='open';args=@{app='Notepad';path='Documents/AuditFolder/Shortpath.txt'}}
+            Observe 'open=Documents/AuditFolder/Shortpath.txt'
+            $np=Get-Process notepad -ErrorAction SilentlyContinue|Select-Object -First 1
+            Write-Host "ROW shortpath actualNotepad=$($np.MainWindowTitle -like '*Shortpath*')"
+        }
         'document' {
             $folder=New-Item -ItemType Directory -Path "$Out/AuditFolder" -Force
             Set-Content "$folder/Bench.txt" 'unchanged'
-            Send-Spec @(@{tool='open';args=@{app='File Explorer';path="$folder\Bench.txt"}},(Act-A @{type='AGENT'} 'front' 850))
+            $before=[Under]::Told('Bench A')
+            Send-Spec @(@{tool='open';args=@{app='explorer';path="$folder\Bench.txt";side='right'}},(Act-A @{type='AGENT'} 'front' 80))
             Observe 'open=FileExplorer/Bench.txt'
+            Write-Host "ROW document before=[$before] after=[$([Under]::Told('Bench A'))] actualFolder=[$([Under]::Told('AuditFolder'))]"
         }
         'placement' {
             Send-Spec @{tool='open';args=@{app='Bench A';side=$trial}}
