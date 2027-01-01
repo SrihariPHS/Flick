@@ -356,8 +356,7 @@ final class Codex: Agent {
 
     static let rules: String = {
         let (from, to) = (prompt.range(of: "\nActing\n")!, prompt.range(of: "\nBigger jobs\n")!)
-        let rest = prompt[to.lowerBound...].replacingOccurrences(of: #" Put last:true on .*?see the result first\."#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: "Just press the button: the Mac itself asks the user first, so never ask in words.", with: "Just press the button: Flick itself asks the user first, so never ask in words.")
+        let rest = prompt[to.lowerBound...]
         return prompt[..<from.lowerBound] + """
 
         Acting
@@ -374,6 +373,6 @@ final class Codex: Agent {
         - Where is, show me, how do I, what does this do, about something on their screen: read the app, then one call to the tool mark, with the name of each thing as you read it, in the order to use them. Press none of them. The notes are the explanation, so then answer in one short sentence without repeating them. Asked to do it: do it, and mark nothing.
         - Work that goes in rounds (a game, a queue): make your move, look, move again, until it is over or they stop you. "Play" and "keep playing" mean the whole game. Never stop after one move to report.
 
-        """ + rest + "\n- Leave these to the user and say so: passwords and codes, payments, security warnings of the browser, captchas, accepting terms, giving anyone access."
+        """ + rest + "\n- Approval is unavailable for payments on this provider. Leave them, passwords and codes, browser security warnings, captchas, accepting terms and granting access to the user. Say what remains."
     }()
 }

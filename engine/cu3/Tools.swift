@@ -25,6 +25,26 @@ func state(_ args: [String: Any]) throws -> Reply {
     let find = (args["find"] as? String ?? "").lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
     var options = ReadOptions(allWindows: (args["all"] as? Bool) ?? false, frames: (args["frames"] as? Bool) ?? false)
     options.followFocus = Session.current.host?.front == true && args["window"] == nil  // Flick
+    // A first look for Flick's opening message. Don't queue a slow launch, OCR or
+    // a loading page ahead of the model's own calls. Only a complete view will do.
+    if args["initial"] as? Bool == true {
+        guard sharedLock.withLock({ manualAXDone.contains(pid) }) || !isChromium(pid) else { return Reply(text: "") }
+        let mem = memory(pid), previous = mem.latest, window = mem.window
+        options.budget = 0.09
+        let snap = snapshot(pid, options)
+        let result = "\(app.localizedName ?? "?") pid=\(pid)\n" + snap.lines.joined(separator: "\n")
+        guard !snap.busy, !snap.partial, !snap.unanswered, snap.windows.count == 1,
+              snap.elementCount >= 3, snap.entries.first?.text.hasPrefix("# window \"") == true,
+              !snap.entries.contains(where: { $0.text.contains("…\"") || $0.text.hasPrefix("# showing ") }),
+              result.utf8.count <= 6000, neighbours(pid) == nil else {
+            // act must never use a discarded partial view as its starting point.
+            mem.latest = previous
+            mem.window = window
+            return Reply(text: "")
+        }
+        notePresence(pid)
+        return Reply(text: result)
+    }
     var snap = snapshot(pid, options)
     _ = watch(pid)
     // An app that is only just starting has no window yet.
@@ -219,6 +239,16 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
             // The steps may well have worked and ended where they began (the same sum again), so show what is there.
             let there = after.entries.filter { $0.role == "Text" || $0.focused }.prefix(8).map(\.line)
             out += (change.isEmpty ? "(looks the same as before" + (drew == false ? ", the picture too" : "") : "\n(nothing else changed") + (there.isEmpty ? ")" : "; now on screen:)\n" + there.joined(separator: "\n"))
+        }
+        // TextEdit exposes the unsaved dot on the close button. Include that fact
+        // for the model to judge without reading the file or treating Cmd-S as proof.
+        if failure.isEmpty, case .key(let key, 1)? = steps.last, key.lowercased() == "cmd+s",
+           run.app.bundleIdentifier == "com.apple.TextEdit",
+           !after.busy, !after.partial, !after.unanswered, let window = memory(pid).window,
+           after.windows == [ElementKey(window)], let document = attrString(window, kAXDocumentAttribute),
+           !document.isEmpty, let button = attrElement(window, kAXCloseButtonAttribute),
+           let edited = attr(button, kAXEditedAttribute) as? Bool {
+            out += edited ? "\nnote: TextEdit still shows unsaved changes" : "\nTextEdit reports no unsaved changes."
         }
     }
     var shot: Picture?

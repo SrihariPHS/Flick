@@ -55,7 +55,7 @@ final class Words {
 let plainRules = """
 
 
-Tools, exactly: `app` is always the name of an app, such as "Finder", never empty; call apps if you don't know it. Look with state before you answer about something on the screen, and before act. Write paths as "Documents/name", "Desktop/name" or "Downloads/name", never with a user name. If a tool says no or finds nothing, correct the call and try once more before you give up.
+Use an app name such as "Finder" for `app`. Call apps if you don't know it. Use state before answering about the screen or acting, unless its current result was supplied. Write paths as "Documents/name", "Desktop/name" or "Downloads/name". Correct missing arguments or empty searches and retry once. Never retry a denied action.
 """
 
 func onThisMac(_ url: URL) -> Bool { ["localhost", "127.0.0.1", "::1", "[::1]"].contains(url.host ?? "") }

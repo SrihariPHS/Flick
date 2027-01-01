@@ -9,10 +9,10 @@ final class Kit {
 
     /// The list of them is written when the app is built. Without it there is nothing to offer.
     static let menu = (try? String(contentsOf: here.appendingPathComponent("menu.txt"), encoding: .utf8)) ?? ""
-    static let use: [String: Any] = ["name": "use", "description": "One of Flick's own abilities, as listed in your instructions: reminders and later jobs, weather, saved details, tidying files, paper and PDFs, finding what is wrong with this Mac, its switches, small apps, Undo. Always before driving an app for the same thing.",
+    static let use: [String: Any] = ["name": "use", "description": "Use a listed Flick ability by name and args. Prefer it to driving an app for the same task unless the user names another app.",
         "inputSchema": ["type": "object", "required": ["name"], "properties": ["name": ["type": "string"], "args": ["type": "object", "description": "its arguments by name", "additionalProperties": true],
             "last": ["type": "boolean", "description": "true if the request is complete once this works. Its own words are then the reply"]]]]
-    static let guide: [String: Any] = ["name": "guide", "description": "Walk them through something they do themselves (\"show me how\", \"walk me through it\", \"teach me\"). Flick points at one thing at a time and waits until they did it. Read the app first. Give every step you are sure of, one for each click or field. It answers when they have done them all or need help: then guide them on from there, or finish. Only one thing to point at, or several to explain: use mark instead. Never do the steps for them.",
+    static let guide: [String: Any] = ["name": "guide", "description": "Walk them through steps they do themselves. Read the app, then give all known steps, one per click or field. Flick points and waits for them. Continue if they need help. For static explanations use mark.",
         "inputSchema": ["type": "object", "required": ["app", "steps"], "properties": ["app": ["type": "string"],
             "steps": ["type": "array", "description": "1 to 8, in order", "items": ["type": "object", "required": ["on", "text"], "properties": [
                 "on": ["type": "string", "description": "id of the control, a menu path such as File > Export as PDF…, or the exact name of something an earlier step brings up"],
