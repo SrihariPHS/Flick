@@ -197,6 +197,17 @@ impl Drop for Profile {
 impl Profile {
     fn new() -> Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
+        // What a Flick that was ended by force left behind.
+        static SWEPT: std::sync::Once = std::sync::Once::new();
+        SWEPT.call_once(|| {
+            let day = Duration::from_secs(24 * 60 * 60);
+            for old in fs::read_dir(env::temp_dir()).into_iter().flatten().flatten() {
+                let ours = old.file_name().to_string_lossy().starts_with("flick-acp-");
+                if ours && old.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > day)) {
+                    let _ = fs::remove_dir_all(old.path());
+                }
+            }
+        });
         let path = env::temp_dir().join(format!(
             "flick-acp-{}-{}-{}",
             std::process::id(),
@@ -451,16 +462,25 @@ struct Session {
 }
 impl Session {
     fn new(wire: &mut Wire, stream: Option<&Stream>) -> Result<Self> {
-        let config = wire.call(
-            "session/new",
-            json!({"cwd":wire.profile.0,"mcpServers":[]}),
-            stream,
-        )?;
-        let id = config["sessionId"].as_str().ok_or(LOST)?.to_string();
-        if option(&config, "mode")["currentValue"] != "flick" {
-            return Err(UNSAFE.into());
+        // Just started on a slow PC, OpenCode answers before it has read its settings, and a session from then has its own
+        // tools on. Such a one is thrown away unused, and another is asked for.
+        let end = Instant::now() + Duration::from_secs(45);
+        loop {
+            let config = wire.call(
+                "session/new",
+                json!({"cwd":wire.profile.0,"mcpServers":[]}),
+                stream,
+            )?;
+            let id = config["sessionId"].as_str().ok_or(LOST)?.to_string();
+            if option(&config, "mode")["currentValue"] == "flick" {
+                return Ok(Self { id, config });
+            }
+            let _ = wire.call("session/delete", json!({"sessionId":id}), None);
+            if Instant::now() > end || stream.is_some_and(Stream::stopped) {
+                return Err(UNSAFE.into());
+            }
+            std::thread::sleep(Duration::from_millis(500));
         }
-        Ok(Self { id, config })
     }
     fn select(
         &mut self,
@@ -582,7 +602,8 @@ impl Wire {
             .map_err(|_| LOST)?;
         let deadline = Instant::now()
             + Duration::from_secs(match method {
-                "session/prompt" => 120,
+                // The first start on a PC is slow: a large program, and the virus scanner reads all of it.
+                "session/prompt" | "initialize" | "session/new" => 120,
                 "session/delete" => 2,
                 _ => 15,
             });
@@ -648,7 +669,7 @@ fn proposal(text: &str) -> Result<Value> {
         .trim_start_matches("```json")
         .trim_matches('`')
         .trim();
-    let body: Value = serde_json::from_str(clean).map_err(|_| BAD)?;
+    let (body, clean) = crate::turn::answer(clean).ok_or(BAD)?;
     if let Some(tool) = body.get("tool") {
         if !body["arguments"].is_object() || body.as_object().is_none_or(|m| m.len() != 2) {
             return Err(BAD.into());
@@ -714,6 +735,8 @@ struct Acp {
     // The count is a cursor into the adapter-owned, append-only chat log.
     // A turn token changes on a correction, Stop, check or a new request.
     active: Option<(u64, usize, Session)>,
+    // The model and the thinking last asked for. The next session is set to them before anyone asks.
+    last: (String, String),
 }
 impl Acp {
     fn new(agent: &'static AgentSpec) -> Self {
@@ -722,6 +745,7 @@ impl Acp {
             wire: None,
             spare: None,
             active: None,
+            last: Default::default(),
         }
     }
 
@@ -773,7 +797,22 @@ impl Engine for Acp {
         }
     }
 
+    fn idle(&mut self) {
+        if self.active.is_some() || self.spare.is_some() {
+            return;
+        }
+        let Some(wire) = &mut self.wire else { return };
+        let Ok(mut session) = Session::new(wire, None) else { return };
+        let (model, effort) = &self.last;
+        let _ = session.select(wire, "model", model, None);
+        if options(&session.config, "effort").any(|(id, _)| id == effort) {
+            let _ = session.select(wire, "effort", effort, None);
+        }
+        self.spare = Some(session);
+    }
+
     fn complete(&mut self, chat: &Chat, stream: &Stream) -> Result<Value> {
+        self.last = (chat.model().into(), chat.effort.clone());
         if self
             .active
             .as_ref()

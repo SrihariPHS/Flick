@@ -69,6 +69,8 @@ mod helper;
 #[cfg(windows)]
 mod install;
 #[cfg(windows)]
+mod menu;
+#[cfg(windows)]
 mod marks;
 #[cfg(windows)]
 mod nook;
@@ -161,17 +163,26 @@ fn main() {
         use windows::Win32::System::Threading::CreateMutexW;
         use windows::Win32::UI::WindowsAndMessaging::*;
         let m = CreateMutexW(None, true, w!("Local\\Flick.SingleInstance.v1"));
-        if m.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS {
-            if let Ok(h) = FindWindowW(w!("Flick.Host"), None) {
-                // This copy was just clicked, so it may come to the front. The running one may only if told.
-                if !startup {
-                    let mut pid = 0;
-                    GetWindowThreadProcessId(h, Some(&mut pid));
-                    let _ = AllowSetForegroundWindow(pid);
-                    let _ = PostMessageW(Some(h), app::WM_SHOW_FLICK, WPARAM(ask as usize), LPARAM(0));
+        if let Ok(handle) = &m {
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                if startup { return; }
+                // A double launch can beat creation of the host. Only the second copy waits.
+                // If the first dies before showing anything, this one inherits the mutex.
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                loop {
+                    if let Ok(h) = FindWindowW(w!("Flick.Host"), None) {
+                        let mut pid = 0;
+                        GetWindowThreadProcessId(h, Some(&mut pid));
+                        let _ = AllowSetForegroundWindow(pid);
+                        if PostMessageW(Some(h), app::WM_SHOW_FLICK, WPARAM(ask as usize), LPARAM(0)).is_ok() { return; }
+                    }
+                    match windows::Win32::System::Threading::WaitForSingleObject(*handle, 10) {
+                        WAIT_ABANDONED | WAIT_OBJECT_0 => break,
+                        WAIT_TIMEOUT if std::time::Instant::now() < until => continue,
+                        _ => return,
+                    }
                 }
             }
-            return;
         }
         std::mem::forget(m);
     }

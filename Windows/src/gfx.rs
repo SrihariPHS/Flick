@@ -28,11 +28,35 @@ use crate::theme::{Rgba, Theme};
 // Keep the compositor timings beside the Mac view's current motion values. Windows uses
 // the same visual states, so a longer or larger transition is immediately noticeable.
 /// A row or an answer comes or goes inside the open pill.
-pub const SHAPE: (f32, f32) = (280.0, 0.06);
+pub const SHAPE: Spring = Spring(280.0, 0.06);
 /// A drop, an answer and the open pill turn into each other.
-pub const FORM: (f32, f32) = (340.0, 0.12);
-const EMERGE_MS: f32 = 420.0;
+pub const FORM: Spring = Spring(280.0, 0.06);
+const EMERGE_MS: f32 = 300.0;
 const EMERGE_BOUNCE: f32 = 0.15;
+
+/// SwiftUI's `.spring(duration:bounce:)`.
+#[derive(Clone, Copy)]
+pub struct Spring(pub f32, pub f32);
+impl Spring {
+    /// How much of the way is behind it after `t` seconds, for what has to be moved by hand beside the compositor.
+    pub fn at(self, t: f64) -> f64 {
+        let (w, z) = (std::f64::consts::TAU / (self.0 as f64 / 1000.0), 1.0 - self.1 as f64);
+        let d = w * (1.0 - z * z).max(1e-6).sqrt();
+        1.0 - (-z * w * t).exp() * ((d * t).cos() + z * w / d * (d * t).sin())
+    }
+    /// Seconds until nobody could tell it from standing still.
+    pub fn rests(self) -> f64 { self.0 as f64 / 1000.0 * 1.3 }
+}
+
+/// What Windows calls the period of a spring is the time for one radian of it, not for the whole turn that Apple's
+/// `duration` is. Filmed: 340 ms put in as the period took half a second to be halfway. With 2π between them the two agree.
+fn period(ms: f32) -> TimeSpan { TimeSpan { Duration: (ms * 10_000.0 / std::f32::consts::TAU) as i64 } }
+
+#[test]
+fn a_spring_is_as_quick_as_on_the_mac() {
+    assert_eq!(period(314.16).Duration / 10_000, 50);
+    assert!(FORM.at(0.0).abs() < 1e-6 && FORM.at(0.1) > 0.6 && FORM.at(0.2) > 0.93 && (FORM.at(FORM.rests()) - 1.0).abs() < 0.005);
+}
 
 pub struct Gfx {
     pub d2d: ID2D1Factory1,
@@ -97,7 +121,7 @@ impl Gfx {
     /// interrupted and sent somewhere else on the way.
     pub fn vec3(&self, ms: f32, bounce: f32, from: Option<Vector3>, to: Vector3) -> windows::core::Result<SpringVector3NaturalMotionAnimation> {
         let a = self.compositor.CreateSpringVector3Animation()?;
-        a.SetPeriod(TimeSpan { Duration: (ms * 10_000.0) as i64 })?;
+        a.SetPeriod(period(ms))?;
         a.SetDampingRatio(1.0 - bounce)?;
         if let Some(v) = from { a.SetInitialValue(&boxed(v))?; }
         a.SetFinalValue(&boxed(to))?;
@@ -105,7 +129,7 @@ impl Gfx {
     }
     pub fn vec2(&self, ms: f32, bounce: f32, from: Option<Vector2>, to: Vector2) -> windows::core::Result<SpringVector2NaturalMotionAnimation> {
         let a = self.compositor.CreateSpringVector2Animation()?;
-        a.SetPeriod(TimeSpan { Duration: (ms * 10_000.0) as i64 })?;
+        a.SetPeriod(period(ms))?;
         a.SetDampingRatio(1.0 - bounce)?;
         if let Some(v) = from { a.SetInitialValue(&boxed(v))?; }
         a.SetFinalValue(&boxed(to))?;
@@ -168,7 +192,7 @@ impl Motion {
     /// The Mac pill uses a 0.9 starting scale, a 10 point lift and a 300 ms spring.
     pub const PILL: Motion = Motion { scale: 0.90, offset: 10.0, show_ms: 300.0, bounce: 0.10, hide_ease_in: Some(95.0), shadow: (0.10, 7.0, 3.0), room: 16.0 };
     /// Out of its icon on the taskbar and up to its place.
-    pub const RISE: Motion = Motion { scale: 0.62, offset: 44.0, show_ms: 380.0, bounce: 0.16, hide_ease_in: Some(130.0), ..Motion::PILL };
+    pub const RISE: Motion = Motion { scale: 0.62, offset: 44.0, show_ms: 340.0, bounce: 0.16, hide_ease_in: Some(130.0), ..Motion::PILL };
     /// A short lift, keeping text legible throughout.
     pub const BOX: Motion = Motion { scale: 0.972, offset: 9.0, show_ms: 245.0, bounce: 0.045, hide_ease_in: Some(105.0), shadow: (0.11, 10.0, 4.0), room: 32.0 };
 }
@@ -192,6 +216,7 @@ pub struct Layer {
     edge: CompositionRoundedRectangleGeometry,
     line: CompositionSpriteShape,
     body: ContainerVisual,
+    page: ContainerVisual,
     content: SpriteVisual,
     surface: CompositionDrawingSurface,
     /// What was there before, on its way out.
@@ -273,27 +298,29 @@ impl Layer {
             let (content, surface) = sheet()?;
             let (before, before_surface) = sheet()?;
             before.SetOpacity(0.0)?;
-            body.Children()?.InsertAtTop(&before)?;
-            body.Children()?.InsertAtTop(&content)?;
+            let page = c.CreateContainerVisual()?;
+            body.Children()?.InsertAtTop(&page)?;
+            page.Children()?.InsertAtTop(&before)?;
+            page.Children()?.InsertAtTop(&content)?;
             let children = root.Children()?;
             children.InsertAtTop(&shadow)?;
             children.InsertAtTop(&backdrop)?;
             children.InsertAtTop(&outline)?;
             children.InsertAtTop(&body)?;
-            Ok(Layer { _target: target, root, shadow, drop, motion: Motion::PILL, mask, mask_brush, backdrop, geometry, outline, edge, line, body, content, surface, before, before_surface,
+            Ok(Layer { _target: target, root, shadow, drop, motion: Motion::PILL, mask, mask_brush, backdrop, geometry, outline, edge, line, body, page, content, surface, before, before_surface,
                 w: 0, h: 0, at: (0, 0), canvas: (0, 0), margin: 0, radius: 0.0, shape: (0.0, 0.0), from: (0.5, 0.0), look: None, beats: vec![], beating: None, bars: vec![], barring: None, sprung: false })
         }
     }
 
     /// Takes a new shape and place. With `spring`, everything goes there together from wherever it is now.
-    pub fn shape(&mut self, gfx: &Gfx, theme: &Theme, to: Spot, s: f32, spring: Option<(f32, f32)>) -> windows::core::Result<()> {
+    pub fn shape(&mut self, gfx: &Gfx, theme: &Theme, to: Spot, s: f32, spring: Option<Spring>) -> windows::core::Result<()> {
         let Spot { w: sw, h: sh, radius, margin, at, .. } = to;
         let (w, h) = (sw + margin * 2, sh + margin * 2);
         let canvas = to.canvas.unwrap_or((w, h));
         let v = |x: f32, y: f32| Vector2 { X: x, Y: y };
         if canvas != self.canvas {
             let all = v(canvas.0 as f32, canvas.1 as f32);
-            for c in [&self.root, &self.body] { c.SetSize(all)?; }
+            for c in [&self.root, &self.body, &self.page] { c.SetSize(all)?; }
             self.outline.SetSize(all)?;
             self.backdrop.SetSize(all)?;
             self.canvas = canvas;
@@ -303,7 +330,7 @@ impl Layer {
             unsafe { interop.Resize(SIZE { cx: w, cy: h })?; }
             self.content.SetSize(v(w as f32, h as f32))?;
         }
-        self.content.SetOffset(Vector3 { X: at.0 as f32, Y: at.1 as f32, Z: 0.0 })?;
+        let page = Vector3 { X: at.0 as f32, Y: at.1 as f32, Z: 0.0 };
         if (radius - self.radius).abs() > 0.1 {
             self.draw_mask(radius)?;
         }
@@ -324,12 +351,15 @@ impl Layer {
         let spring = spring.filter(|_| !theme.reduced_motion && self.shape.1 > 0.0);
         let (off, siz) = (HSTRING::from("Offset"), HSTRING::from("Size"));
         match spring {
-            Some((ms, bounce)) => {
+            // One spring for all of it, from wherever each part is and at the speed it has, so a change of mind on the way
+            // is one movement and the words and the microphone never leave the shape they are in.
+            Some(Spring(ms, bounce)) => {
                 self.sprung = true;
                 for (g, p, z) in [(&self.geometry, place, size), (&self.edge, inner, inside)] {
                     g.StartAnimation(&off, &gfx.vec2(ms, bounce, None, p)?)?;
                     g.StartAnimation(&siz, &gfx.vec2(ms, bounce, None, z)?)?;
                 }
+                self.page.StartAnimation(&off, &gfx.vec3(ms, bounce, None, page)?)?;
                 self.shadow.StartAnimation(&off, &gfx.vec3(ms, bounce, None, deep(place))?)?;
                 self.shadow.StartAnimation(&siz, &gfx.vec2(ms, bounce, None, size)?)?;
             }
@@ -340,6 +370,7 @@ impl Layer {
                     g.StartAnimation(&off, &gfx.at_once2(p)?)?;
                     g.StartAnimation(&siz, &gfx.at_once2(z)?)?;
                 }
+                self.page.StartAnimation(&off, &gfx.at_once3(page)?)?;
                 self.shadow.StartAnimation(&off, &gfx.at_once3(deep(place))?)?;
                 self.shadow.StartAnimation(&siz, &gfx.at_once2(size)?)?;
             }
@@ -350,6 +381,7 @@ impl Layer {
                     g.SetOffset(p)?;
                     g.SetSize(z)?;
                 }
+                self.page.SetOffset(page)?;
                 self.shadow.StopAnimation(&off)?;
                 self.shadow.StopAnimation(&siz)?;
                 self.shadow.SetOffset(deep(place))?;
@@ -410,8 +442,8 @@ impl Layer {
         unsafe { interop.Resize(SIZE { cx: self.w.max(1), cy: self.h.max(1) })?; }
         self.content.SetSize(Vector2 { X: self.w as f32, Y: self.h as f32 })?;
         let o = HSTRING::from("Opacity");
-        self.before.StartAnimation(&o, &gfx.fade(None, 0.0, 0.0, 90.0)?)?;
-        self.content.StartAnimation(&o, &gfx.fade(Some(0.0), 1.0, 90.0, 150.0)?)
+        self.before.StartAnimation(&o, &gfx.fade(None, 0.0, 0.0, 70.0)?)?;
+        self.content.StartAnimation(&o, &gfx.fade(Some(0.0), 1.0, 30.0, 110.0)?)
     }
 
     /// Draws the content. `f` gets a context whose origin is the top-left pixel of the shape and its shadow room.
@@ -442,7 +474,7 @@ impl Layer {
         round.SetSize(size)?;
         round.SetCornerRadius(Vector2 { X: w.min(h) / 2.0, Y: w.min(h) / 2.0 })?;
         v.SetClip(&c.CreateGeometricClipWithGeometry(&round)?)?;
-        self.body.Children()?.InsertAtTop(&v)?;
+        self.page.Children()?.InsertAtTop(&v)?;
         Ok(v)
     }
 
@@ -450,7 +482,6 @@ impl Layer {
     /// cost the app nothing, and they carry on undisturbed while the task moves along.
     pub fn beat(&mut self, gfx: &Gfx, at: Option<(f32, f32)>, s: f32, c: Rgba, still: bool) -> windows::core::Result<()> {
         let color = Gfx::color(c);
-        let at = at.map(|(x, y)| (x + self.at.0 as f32, y + self.at.1 as f32));
         let want = at.map(|(x, y)| (x.round() as i32, y.round() as i32, [color.R, color.G, color.B], still));
         if want == self.beating {
             return Ok(());
@@ -459,22 +490,22 @@ impl Layer {
         if let (Some((x, y)), Some(old), Some(new)) = (at, self.beating, want) {
             if (old.2, old.3) == (new.2, new.3) && self.beats.len() == 3 {
                 for (i, dot) in self.beats.iter().enumerate() {
-                    dot.SetOffset(Vector3 { X: x - 2.5 * s + (i as f32 - 1.0) * 7.0 * s, Y: y - 2.5 * s, Z: 0.0 })?;
+                    dot.SetOffset(Vector3 { X: x - 2.5 * s + (i as f32 - 1.0) * 5.5 * s, Y: y - 2.5 * s, Z: 0.0 })?;
                 }
                 self.beating = want;
                 return Ok(());
             }
         }
         for dot in self.beats.drain(..) {
-            self.body.Children()?.Remove(&dot)?;
+            self.page.Children()?.Remove(&dot)?;
         }
         self.beating = want;
         let Some((x, y)) = at else { return Ok(()) };
         let comp = &gfx.compositor;
         for i in 0..3 {
-            let d = 5.0 * s;
+            let d = 3.5 * s;
             let dot = self.piece(gfx, d, d, color)?;
-            dot.SetOffset(Vector3 { X: x - d / 2.0 + (i as f32 - 1.0) * 7.0 * s, Y: y - d / 2.0, Z: 0.0 })?;
+            dot.SetOffset(Vector3 { X: x - d / 2.0 + (i as f32 - 1.0) * 5.5 * s, Y: y - d / 2.0, Z: 0.0 })?;
             dot.SetOpacity(if still { 0.85 } else { 0.3 })?;
             if !still {
                 let ease = comp.CreateCubicBezierEasingFunction(Vector2 { X: 0.42, Y: 0.0 }, Vector2 { X: 0.58, Y: 1.0 })?;
@@ -493,19 +524,19 @@ impl Layer {
     }
 
     /// The five bars of a call, centred on `at`. `level` moves them without drawing anything again.
-    pub fn bars(&mut self, gfx: &Gfx, at: Option<(f32, f32)>, s: f32, c: Rgba, muted: bool, level: f32) -> windows::core::Result<()> {
+    pub fn bars(&mut self, gfx: &Gfx, at: Option<(f32, f32)>, s: f32, c: Rgba, muted: bool, level: f32, wide: bool) -> windows::core::Result<()> {
         let color = Gfx::color(c);
-        let at = at.map(|(x, y)| (x + self.at.0 as f32, y + self.at.1 as f32));
         let want = at.map(|(x, y)| (x.round() as i32, y.round() as i32, [color.A, color.R, color.G, color.B], muted));
-        if want != self.barring {
+        let count = if wide { 9 } else { 5 };
+        if want != self.barring || want.is_some() && self.bars.len() != count {
             for bar in self.bars.drain(..) {
-                self.body.Children()?.Remove(&bar)?;
+                self.page.Children()?.Remove(&bar)?;
             }
             self.barring = want;
             if let Some((x, y)) = at {
-                for i in 0..5 {
+                for i in 0..count {
                     let bar = self.piece(gfx, 2.5 * s, 22.0 * s, color)?;
-                    bar.SetOffset(Vector3 { X: x + (i as f32 * 5.0 - 11.25) * s, Y: y - 11.0 * s, Z: 0.0 })?;
+                    bar.SetOffset(Vector3 { X: x + ((i as f32 - (count / 2) as f32) * 5.0 - 1.25) * s, Y: y - 11.0 * s, Z: 0.0 })?;
                     self.bars.push(bar);
                 }
                 return self.level(gfx, s, if muted { None } else { Some(level) }, false);
@@ -518,14 +549,15 @@ impl Layer {
     pub fn live(&mut self, gfx: &Gfx, mark: Option<crate::pill::Live>, s: f32, th: &Theme, muted: bool, level: f32) -> windows::core::Result<()> {
         use crate::pill::Live::*;
         self.beat(gfx, if let Some(Dots(x, y)) = mark { Some((x, y)) } else { None }, s, th.signal, th.reduced_motion)?;
-        let (at, ink) = if let Some(Bars(x, y, ink)) = mark { (Some((x, y)), ink) } else { (None, th.signal) };
-        self.bars(gfx, at, s, ink, muted, if th.reduced_motion { 0.5 } else { level })
+        let (at, ink) = if let Some(Bars(x, y, ink) | Wave(x, y, ink)) = mark { (Some((x, y)), ink) } else { (None, th.signal) };
+        self.bars(gfx, at, s, ink, muted, level, matches!(mark, Some(Wave(..))))
     }
 
     /// How loud it is, from 0 to 1. None is muted.
     pub fn level(&self, gfx: &Gfx, s: f32, level: Option<f32>, glide: bool) -> windows::core::Result<()> {
-        for (bar, k) in self.bars.iter().zip([8.0, 14.0, 18.0, 13.0, 8.0]) {
-            let h = level.map_or(3.0, |l| 4.0 + l.clamp(0.0, 1.0) * k) * s;
+        let heights = [5.0, 11.0, 8.0, 14.0, 18.0, 13.0, 8.0, 11.0, 5.0];
+        for (bar, k) in self.bars.iter().zip(&heights[(9 - self.bars.len()) / 2..]) {
+            let h = level.map_or(2.5, |l| 2.5 + l.clamp(0.0, 1.0) * k) * s;
             // The clip decides how much of the bar is seen, so its ends stay round.
             let clip: CompositionGeometricClip = bar.Clip()?.cast()?;
             let round: CompositionRoundedRectangleGeometry = clip.Geometry()?.cast()?;
@@ -798,22 +830,6 @@ impl Painter<'_> {
         let (w, _) = Self::text_size(&l);
         self.draw_layout(&l, r.left, r.top, c);
         w.min(r.right - r.left)
-    }
-    /// Text with tabular figures, like SwiftUI's `.monospacedDigit()`, so a ticking clock
-    /// doesn't shuffle. Returns its width.
-    pub fn text_tabular(&self, text: &str, family: &str, size: f32, weight: DWRITE_FONT_WEIGHT, x: f32, cy: f32, c: Rgba) -> f32 {
-        let Some(l) = self.layout(text, family, size, weight, 10_000.0, 1, false) else { return 0.0 };
-        unsafe {
-            if let Ok(t) = self.dw.CreateTypography() {
-                let _ = t.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 });
-                let _ = l.SetTypography(&t, DWRITE_TEXT_RANGE { startPosition: 0, length: text.encode_utf16().count() as u32 });
-            }
-        }
-        let (w, h) = Self::text_size(&l);
-        if self.dc.is_some() {
-            self.draw_layout(&l, x, cy - h / 2.0, c);
-        }
-        w
     }
     /// One line that, when too wide, loses its start rather than its end: `.truncationMode(.head)`.
     pub fn text_head(&self, text: &str, family: &str, size: f32, weight: DWRITE_FONT_WEIGHT, italic: bool, r: D2D_RECT_F, c: Rgba) {

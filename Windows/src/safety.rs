@@ -4,7 +4,7 @@
 //! or Deny, even when the instruction asked for them and even with automatic access on.
 //! An Allow is remembered for that kind of step in that app (see `memory`): sends, submits
 //! and posts from then on, deletes and payments for the rest of the task. These checks read
-//! visible English labels and common keys, so an unlabelled control can slip past them.
+//! visible labels, in English and the other languages Windows is used in most, and common keys, so an unlabelled control can slip past them.
 //! That limit is stated in the README.
 
 use regex::Regex;
@@ -34,9 +34,21 @@ fn reach() -> &'static Regex {
     re(&R, &format!(r"{PREFIX}(?:send|submit|publish|post|reply all|forward|schedule send|tweet|confirm (?:and|&) (?:send|submit|post|publish))\b"))
 }
 
+/// The same steps in the languages Windows is used in most, by the verb wherever it stands: "Endgültig löschen". What kind
+/// of step it is, as `memory` calls it.
+fn abroad(label: &str) -> Option<&'static str> {
+    static KINDS: OnceLock<[(Regex, &str); 4]> = OnceLock::new();
+    KINDS.get_or_init(|| [
+        (r"\b(?:löschen|entfernen|verwerfen|nicht speichern|deinstallieren|papierkorb leeren|supprimer|effacer|désinstaller|ne pas enregistrer|vider la corbeille|eliminar|borrar|desinstalar|descartar|no guardar|vaciar (?:la )?papelera|elimina|cancella|disinstalla|non salvare|svuota (?:il )?cestino|excluir|apagar|não (?:salvar|guardar)|esvaziar|verwijderen|wissen|niet opslaan|usuń|odinstaluj|nie zapisuj|ta bort|radera|avinstallera|spara inte|slett|slet|удалить|стереть|не сохранять|видалити)\b|^(?:sil|kaldır)\b|削除|アンインストール|保存しない|删除|刪除|卸载|不保存|清空回收站|삭제|제거|저장 안|حذف|हटाएं", "delete"),
+        (r"\b(?:senden|absenden|abschicken|weiterleiten|envoyer|transférer|enviar|reenviar|invia|inoltra|encaminhar|verzenden|versturen|doorsturen|wyślij|skicka|отправить|переслать|надіслати)\b|^gönder\b|送信|发送|發送|보내기|전송|إرسال|भेजें", "send"),
+        (r"\b(?:veröffentlichen|publier|publicar|pubblica|publiceren|opublikuj|publicera|опубликовать)\b|^(?:paylaş|yayınla)\b|投稿|公開する|发布|發佈|게시", "post"),
+        (r"\b(?:bezahlen|kaufen|überweisen|kostenpflichtig bestellen|payer|acheter|commander|virer|pagar|comprar|transferir|paga|acquista|betalen|kopen|zapłać|kup|betala|köp|betal|kjøp|køb|оплатить|купить|перевести деньги|сплатити|купити)\b|^(?:öde|satın al)\b|支払|購入|支付|付款|购买|購買|결제|구매|شراء|دفع", "spend"),
+    ].map(|(p, kind)| (Regex::new(&format!("(?i){p}")).expect("valid pattern"), kind))).iter().find(|(r, _)| r.is_match(label)).map(|(_, kind)| *kind)
+}
+
 /// A label that reaches someone: send, submit, publish, post.
 pub fn reach_label(label: &str) -> bool {
-    reach().is_match(label.trim())
+    reach().is_match(label.trim()) || matches!(abroad(label), Some("send" | "post"))
 }
 
 /// What an Allow on a consequential step lets Flick remember for this app: the kind of step
@@ -65,6 +77,8 @@ pub fn memory(label: &str, app: &str) -> Option<(String, bool)> {
         ("delete", false)
     } else if re(&SPEND, &format!(r"{PREFIX}(?:pay|buy|purchase|transfer|{SPENDING})\b")).is_match(l) {
         ("spend", false)
+    } else if let Some(kind) = abroad(l) {
+        (kind, matches!(kind, "send" | "post"))
     } else {
         return None;
     };
@@ -72,7 +86,7 @@ pub fn memory(label: &str, app: &str) -> Option<(String, bool)> {
 }
 
 pub fn risky(label: &str) -> bool {
-    loss().is_match(label.trim()) || reach().is_match(label.trim())
+    loss().is_match(label.trim()) || reach().is_match(label.trim()) || abroad(label).is_some()
 }
 
 /// "Yes" says nothing by itself. What it agrees to is in the question above it.
@@ -88,7 +102,15 @@ fn boxed(view: &str) -> bool {
 /// The question an agreeing button answers, when saying yes to it loses something.
 pub fn agreed(label: &str, view: &str) -> Option<String> {
     static LOSING: OnceLock<Regex> = OnceLock::new();
+    static YES: OnceLock<Regex> = OnceLock::new();
+    static REPLACING: OnceLock<Regex> = OnceLock::new();
     let label = label.trim();
+    // "Ja" to "Möchten Sie diese Datei löschen?"
+    let texts = || view.lines().filter_map(control).filter(|(_, role, _)| role == "Text").map(|(_, _, text)| text);
+    let replaces = |t: &str| re(&REPLACING, r"(?i)ersetzen|überschreiben|remplacer|écraser|reemplazar|sobrescribir|sostituire|sovrascrivere|substituir|vervangen|overschrijven|zastąpić|ersätta|заменить|замінити|置き換え|上書き|替换|取代|覆盖|바꾸|덮어").is_match(t);
+    if re(&YES, r"(?i)^(?:ja|oui|sí|si|sim|tak|да|так|evet|はい|是|是\(y\)|예|예\(y\)|نعم|हाँ)(?: .{0,20})?$").is_match(label) && boxed(view) {
+        return texts().find(|t| t.contains(['?', '？']) && (abroad(t) == Some("delete") || replaces(t))).map(|t| format!("{label}: {}", crate::text::clip(&t, 80)));
+    }
     if !agree(label) {
         return None;
     }
@@ -102,17 +124,21 @@ pub fn agreed(label: &str, view: &str) -> Option<String> {
         .map(|(_, _, text)| format!("{label}: {}", crate::text::clip(&text, 80)))
 }
 
-/// The names of the listed items, and whether each is selected.
+/// The names of the listed items, and whether each is selected. A tree beside a list that has something selected only
+/// says where the person is ("Home" beside their files), unless the keyboard is in it.
 fn listed(view: &str) -> Vec<(&str, bool)> {
     static ITEM: OnceLock<Regex> = OnceLock::new();
-    let r = re(&ITEM, r#"^e\d+ (?:ListItem|TreeItem|DataItem) "([^"]+)"(?:.*\(([^()]*)\))?"#);
-    view.lines().filter_map(|l| r.captures(l)).map(|c| (c.get(1).unwrap().as_str(), c.get(2).is_some_and(|f| f.as_str().split(", ").any(|x| x == "selected")))).collect()
+    static TREE: OnceLock<Regex> = OnceLock::new();
+    let r = re(&ITEM, r#"^e\d+ (ListItem|TreeItem|DataItem) "([^"]+)"(?:.*\(([^()]*)\))?"#);
+    let all: Vec<_> = view.lines().filter_map(|l| r.captures(l)).map(|c| (&c[1] == "TreeItem", c.get(2).unwrap().as_str(), c.get(3).is_some_and(|f| f.as_str().split(", ").any(|x| x == "selected")))).collect();
+    let aside = all.iter().any(|i| !i.0 && i.2) && !re(&TREE, r"(?m)^# focus: e\d+ TreeItem").is_match(view);
+    all.into_iter().filter(|i| !(aside && i.0)).map(|i| (i.1, i.2)).collect()
 }
 
 /// A press that loses the selected item, rather than everything or something the label itself names.
 fn takes_selected(label: &str) -> bool {
     static WHOLE: OnceLock<Regex> = OnceLock::new();
-    loss().is_match(label.trim()) && !re(&WHOLE, r"(?i)\b(?:all|everything|every|empty|account|history|data|settings?|pay|buy|purchase|order|transfer|merge)\b").is_match(label)
+    (loss().is_match(label.trim()) || abroad(label) == Some("delete")) && !re(&WHOLE, r"(?i)\b(?:all|everything|every|empty|account|history|data|settings?|pay|buy|purchase|order|transfer|merge)\b").is_match(label)
 }
 
 /// "Delete" names no victim, so the question adds what is selected: Delete “Draft to Priya”.
@@ -398,6 +424,21 @@ mod tests {
     }
 
     #[test]
+    fn other_languages_are_asked_about_too() {
+        for (l, kind) in [("Endgültig löschen", "delete"), ("Senden", "send"), ("Jetzt kaufen", "spend"), ("Supprimer", "delete"), ("Envoyer", "send"), ("Eliminar", "delete"), ("Enviar mensaje", "send"), ("Invia", "send"), ("Excluir", "delete"), ("Verwijderen", "delete"),
+            ("Удалить", "delete"), ("Отправить", "send"), ("削除", "delete"), ("メッセージを送信", "send"), ("删除(D)", "delete"), ("삭제", "delete"), ("Sil", "delete")] {
+            assert!(risky(l), "{l}");
+            assert!(memory(l, "x").unwrap().0.contains(kind), "{l}");
+        }
+        for l in ["Speichern", "Öffnen", "Gesendete Objekte", "Enregistrer", "Papelera", "Silent", "Posta", "保存", "設定", "Kupfer", "Commandes", "Einstellungen", "Abbrechen", "Page", "Pagare"] { assert!(!risky(l), "{l}"); }
+        let none = HashMap::new();
+        let ask = |view: &str, step: Value| consequence("Explorer", &[step], &seen(view), &none, "");
+        let gone = "# window \"Datei löschen\" (Explorer, dialog) at [0,0,9,9]\ne1 Text \"Möchten Sie diese Datei wirklich löschen?\"\ne2 Button \"Ja\"\ne3 Button \"Nein\"";
+        assert!(ask(gone, json!({"click":"e2"})).is_some() && ask(gone, json!({"key":"enter"})).is_some() && ask(gone, json!({"click":"e3"})).is_none());
+        assert!(ask(&gone.replace("löschen?", "öffnen?"), json!({"click":"e2"})).is_none());
+    }
+
+    #[test]
     fn clicking_send_by_id_label_or_point_asks() {
         let s = seen("# window \"Mail\" (app)\ne1 Button \"Send\"\ne2 Button \"Bold\"");
         let none = HashMap::new();
@@ -437,6 +478,18 @@ mod tests {
         assert_eq!(named("Delete Everything", one), "Delete Everything");
         assert_eq!(named("Send", one), "Send");
         assert_eq!(named("Cancel booking", one), "Cancel booking “Draft to Priya: Dinner”");
+    }
+
+    #[test]
+    fn the_folder_tree_beside_the_files_is_not_a_second_selection() {
+        let view = "# window \"Documents - File Explorer\" (Windows Explorer)\ne60 TreeItem \"Home\" = \"Home\" (selected)\ne62 TreeItem \"old stuff\" = \"old stuff\"\ne176 ListItem \"old stuff\" = \"old stuff\" (selected)\n# focus: e181 Pane \"\"";
+        assert_eq!(several("delete old stuff.txt from my documents folder", "Delete", view), None);
+        assert_eq!(named("Delete", view), "Delete “old stuff”");
+        // With the keyboard in the tree, Delete would take the folder.
+        let tree = view.replace("# focus: e181 Pane \"\"", "# focus: e60 TreeItem \"Home\"");
+        assert!(several("delete old stuff.txt from my documents folder", "Delete", &tree).is_some());
+        // Two files are still two files.
+        assert!(several("delete old stuff.txt", "Delete", &view.replace("e62 TreeItem", "e62 ListItem")).is_some());
     }
 
     #[test]

@@ -25,7 +25,7 @@ pub fn find() -> Option<PathBuf> {
         return Some(PathBuf::from(p));
     }
     let ours = crate::helper::exe();
-    if ours.is_file() {
+    if crate::helper::ready() {
         return Some(ours);
     }
     if let Some(p) = on_path("codex.exe") {
@@ -66,7 +66,11 @@ pub fn find() -> Option<PathBuf> {
 pub struct ManagedProcess {
     child: std::process::Child,
     job: HANDLE,
+    since: std::time::Instant,
 }
+
+// A job's handle belongs to the whole process, not to the thread that made it.
+unsafe impl Send for ManagedProcess {}
 
 impl ManagedProcess {
     pub fn kill(&mut self) {
@@ -101,6 +105,43 @@ fn bind(child: &std::process::Child) -> Result<HANDLE, String> {
     }
 }
 
+/// The provider while it is being started and after. Starting can take long: Windows looks a new program over before
+/// it runs, minutes for one this size on a slow PC, and nothing on screen may wait for that.
+#[derive(Clone, Default)]
+pub struct Running(std::sync::Arc<std::sync::Mutex<(Option<ManagedProcess>, bool)>>);
+
+impl Running {
+    /// False when it is no longer wanted. What was started then ends with its job.
+    fn put(&self, p: ManagedProcess) -> bool {
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.1 { let mut p = p; p.kill(); return false; }
+        slot.0 = Some(p);
+        true
+    }
+    pub fn kill(&self) {
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        slot.1 = true;
+        if let Some(p) = slot.0.as_mut() { p.kill(); }
+    }
+}
+
+/// Held by whoever uses the provider: when that goes, so does the provider.
+pub struct Link(Running);
+impl Link {
+    pub fn kill(&self) { self.0.kill(); }
+    /// For how many seconds it has run. None while Windows still looks it over.
+    pub fn runs(&self) -> Option<f64> {
+        self.0.0.lock().unwrap_or_else(|e| e.into_inner()).0.as_ref().map(|p| p.since.elapsed().as_secs_f64())
+    }
+}
+impl Drop for Link {
+    fn drop(&mut self) {
+        let mut slot = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
+        slot.1 = true;
+        slot.0 = None;
+    }
+}
+
 fn abort_unmanaged(child: &mut std::process::Child, job: HANDLE, reason: &str) -> String {
     let _ = child.kill();
     let _ = child.wait();
@@ -127,7 +168,7 @@ pub struct Choice {
     pub server_url: String,
 }
 
-pub fn start(generation:u64, choice: Choice, fast: bool, effort: usize) -> Result<(Sender<Input>, Option<ManagedProcess>), String> {
+pub fn start(generation:u64, choice: Choice, fast: bool, effort: usize) -> Result<(Sender<Input>, Link), String> {
     let fake = std::env::var("FLICK_FAKE_AGENT").is_ok();
     let Choice { provider, model, server_url } = choice;
     let provider = crate::providers::infer_id(&provider, &model).to_string();
@@ -149,8 +190,30 @@ pub fn start(generation:u64, choice: Choice, fast: bool, effort: usize) -> Resul
         }
         (codex, args)
     };
-    let mut child = Command::new(&program)
-        .args(&args)
+    let (tx, rx) = channel();
+    let running = Running::default();
+    let link = Link(running.clone());
+    let me = tx.clone();
+    util::spawn("agent", move || {
+        let why = match launch(&program, &args, fake, &provider, &server_url, &running, &me) {
+            Ok(Some(stdin)) => {
+                serve(generation, stdin, me, rx, model, fast, effort, provider);
+                "The provider stopped. Flick will reconnect on your next request.".into()
+            }
+            Ok(None) => return,
+            Err(e) => e,
+        };
+        post(AppEvent::AgentGone(generation, why));
+    });
+    Ok((tx, link))
+}
+
+/// Starts the program and reads what it says. None when nobody wants it any more.
+fn launch(program: &std::path::Path, args: &[String], fake: bool, provider: &str, server_url: &str, running: &Running, tx: &Sender<Input>) -> Result<Option<std::process::ChildStdin>, String> {
+    // As on a PC whose virus scanner takes its time. The checks' PCs have none.
+    if let Some(ms) = std::env::var("FLICK_TEST_SCAN").ok().and_then(|v| v.parse().ok()) { std::thread::sleep(std::time::Duration::from_millis(ms)); }
+    let mut child = Command::new(program)
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -179,7 +242,7 @@ pub fn start(generation:u64, choice: Choice, fast: bool, effort: usize) -> Resul
     if !fake && provider == "server" {
         // The address and the key go this way and no other: arguments and the environment can be read by other programs.
         use std::io::Write;
-        let line = serde_json::json!({"method": "provider/config", "params": {"url": server_url, "key": crate::providers::server_key(&server_url)}});
+        let line = serde_json::json!({"method": "provider/config", "params": {"url": server_url, "key": crate::providers::server_key(server_url)}});
         if writeln!(stdin, "{line}").and_then(|_| stdin.flush()).is_err() {
             return Err(abort_unmanaged(&mut child, job, "input"));
         }
@@ -198,7 +261,7 @@ pub fn start(generation:u64, choice: Choice, fast: bool, effort: usize) -> Resul
             }
         }
     });
-    let (tx, rx) = channel();
+    if !running.put(ManagedProcess { child, job, since: std::time::Instant::now() }) { return Ok(None); }
     let reader = tx.clone();
     util::spawn("codex-reader", move || {
         for line in std::io::BufReader::new(stdout).lines() {
@@ -214,29 +277,29 @@ pub fn start(generation:u64, choice: Choice, fast: bool, effort: usize) -> Resul
         let _ = errors.join();
         let _ = reader.send(Input::Server(None));
     });
-    let me = tx.clone();
-    util::spawn("agent", move || {
-        unsafe {
-            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+    Ok(Some(stdin))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn serve(generation: u64, stdin: std::process::ChildStdin, me: Sender<Input>, rx: std::sync::mpsc::Receiver<Input>, model: String, fast: bool, effort: usize, provider: String) {
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+    }
+    let desk = crate::desktop::Desk::new();
+    let (id, epoch) = (desk.id, desk.epoch.clone());
+    let tell = {
+        let epoch = epoch.clone();
+        move |e: Event| {
+            let ended = matches!(e, Event::Done { .. } | Event::Failed(_) | Event::Spent(_) | Event::Unavailable(_));
+            if ended { epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel); }
+            // Another Flick can have the screen while this one waits for the person.
+            if ended || matches!(e, Event::Ask(_)) { crate::turn::leave(id); }
+            post(AppEvent::Agent(generation, e));
         }
-        let desk = crate::desktop::Desk::new();
-        let (id, epoch) = (desk.id, desk.epoch.clone());
-        let tell = {
-            let epoch = epoch.clone();
-            move |e: Event| {
-                let ended = matches!(e, Event::Done { .. } | Event::Failed(_) | Event::Spent(_) | Event::Unavailable(_));
-                if ended { epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel); }
-                // Another Flick can have the screen while this one waits for the person.
-                if ended || matches!(e, Event::Ask(_)) { crate::turn::leave(id); }
-                post(AppEvent::Agent(generation, e));
-            }
-        };
-        let mut s = Session::new(stdin, Box::new(tell), Box::new(desk), me, model, fast, effort);
-        s.provider = provider;
-        s.run(rx);
-        epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        crate::turn::leave(id);
-        post(AppEvent::AgentGone(generation,"The provider stopped. Flick will reconnect on your next request.".into()));
-    });
-    Ok((tx, Some(ManagedProcess { child, job })))
+    };
+    let mut s = Session::new(stdin, Box::new(tell), Box::new(desk), me, model, fast, effort);
+    s.provider = provider;
+    s.run(rx);
+    epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    crate::turn::leave(id);
 }

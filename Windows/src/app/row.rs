@@ -39,7 +39,7 @@ pub struct Kin {
     given: Vec<Given>,
     lately: Option<(Vec<Given>, Instant)>,
     sent: String,
-    steering: Option<(String, bool, Vec<Given>)>,
+    steering: Vec<Correction>,
     was_busy: bool,
     was_active: bool,
     pausing: bool,
@@ -216,7 +216,7 @@ impl App {
         let hue = (0..MOST).find(|h| *h != self.hue && self.kin.iter().all(|k| k.hue != *h)).unwrap_or(0);
         let st = State { effort: self.st.effort, provider: self.st.provider.clone(), server_url: self.st.server_url.clone(), model: self.st.model.clone(), fast: self.st.fast, private: self.st.private, focus: self.st.focus.clone(), ..Default::default() };
         self.kin.push(Kin { id: self.ids, hue, st, ed: Editor::new(20000), agent: None, generation: 0, engine: String::new(), history: String::new(), front: self.front, given: vec![], lately: None,
-            sent: String::new(), steering: None, was_busy: false, was_active: false, pausing: false, last_reply: String::new(), scroll: 0.0, reply_scroll: 0.0, hushed: false, wants_call: calling,
+            sent: String::new(), steering: vec![], was_busy: false, was_active: false, pausing: false, last_reply: String::new(), scroll: 0.0, reply_scroll: 0.0, hushed: false, wants_call: calling,
             kept: Kept::default(), early: None, side });
         self.turn_to(self.kin.len());
         self.connect();
@@ -231,7 +231,9 @@ impl App {
         }
         let asker = self.me;
         if !self.pour(false) { return; }
-        self.dispatch(task, false);
+        // The new session hasn't answered yet. Its own backlog is drained on Ready even
+        // while the asking pill stays open. A failed launch leaves the words to the person.
+        if self.agent.is_some() { self.st.backlog.push((task, false)); } else { self.keep_draft(task, false); }
         if let Some(k) = self.kin.iter().position(|n| n.id == asker) { self.turn_to(notes::order(k, self.place)); }
     }
 
@@ -257,11 +259,9 @@ impl App {
             self.place -= 1;
         }
         self.used.retain(|i| *i != gone.id);
-        if let Some(mut a) = gone.agent.take() {
+        if let Some(a) = gone.agent.take() {
             let _ = a.tx.send(agent::Input::Ui(Command::Quit));
-            if let Some(p) = a._process.as_mut() {
-                let _ = p.kill();
-            }
+            a.process.kill();
         }
         log(&format!("closed a Flick, {} in the row", self.kin.len() + 1));
         unsafe {
@@ -369,7 +369,7 @@ impl App {
         let guiding = self.marks.guiding;
         self.marks.clear();
         if guiding && self.st.underway() {
-            self.send(Command::Steer { text: "They closed the note of this step. Don't show another. Say in one line where they are and that they can ask to go on.".into(), voice: false, given: vec![] });
+            self.send(Command::Steer { update: 0, text: "They closed the note of this step. Don't show another. Say in one line where they are and that they can ask to go on.".into(), voice: false, given: vec![] });
         }
     }
 
@@ -446,7 +446,9 @@ impl App {
         let hwnd = unsafe {
             CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, w!("Flick.Pill"), title, WS_POPUP, 0, 0, 10, 10, None, None, Some(hinstance()), None)
         }.map_err(|e| log(&format!("row window: {e}"))).ok()?;
-        Some(Side { win: Win::new(hwnd, &self.gfx), drawn: String::new(), at: (0, 0), glide: None, shown: false, after: false })
+        let win = Win::new(hwnd, &self.gfx);
+        self.style_tip(win.tip);
+        Some(Side { win, drawn: String::new(), at: (0, 0), glide: None, shown: false, after: false })
     }
 
     /// Room the row needs to the left and right of the pill, in pixels.
@@ -474,7 +476,7 @@ impl App {
     }
 
     fn offered(&self) -> bool {
-        self.kin.len() + 1 < MOST && !self.st.setup && (self.several() || self.near || self.st.underway() || self.writing())
+        self.kin.len() + 1 < MOST && !self.st.setup && self.near
     }
 
     /// Draws the waiting ones and the +, and puts them beside the pill.
@@ -487,9 +489,11 @@ impl App {
         }
         let s = self.pill.scale();
         let margin = self.pill.layer.as_ref().map_or(0, |l| l.margin);
+        let tips = !self.writing() && !self.st.working();
         let place = self.place;
         let (gfx, theme) = (&self.gfx, self.theme);
         for (k, n) in self.kin.iter_mut().enumerate() {
+            n.side.win.tips(tips);
             let th = pill::own(&theme, n.hue);
             let order = notes::order(k, place);
             let tip = pill::parked_title(&n.st, order + 1);
@@ -502,6 +506,7 @@ impl App {
             }
         }
         if let Some(plus) = &mut self.plus {
+            plus.win.tips(tips);
             let (hover, pressed) = (plus.win.hover, plus.win.pressed);
             let key = format!("{s} {} {} {} {hover:?} {pressed:?}", theme.dark, theme.solid, theme.high_contrast);
             if plus.drawn != key {
@@ -547,17 +552,19 @@ impl App {
         }
     }
 
-    /// One frame of the row moving over: a soft spring, a little past its place and back.
+    /// Move the other windows along with the pill, stopping with its edge.
     pub(super) fn step_row(&mut self) -> bool {
         let mut moving = false;
         if !self.kin.iter().map(|n| &n.side).chain(self.plus.as_ref()).any(|s| s.glide.is_some()) { return false; }
         for side in self.kin.iter_mut().map(|n| &mut n.side).chain(self.plus.as_mut()) {
             let Some((start, a, b)) = side.glide else { continue };
             let t = (now() - start).max(0.0);
-            let k = if t > 0.42 { 1.0 } else { 1.0 - (-9.5 * t).exp() * ((13.0 * t).cos() + 9.5 / 13.0 * (13.0 * t).sin()) };
+            // The pill's own spring, so both move as one.
+            let over = t >= crate::gfx::FORM.rests();
+            let k = if over { 1.0 } else { crate::gfx::FORM.at(t) };
             let mix = |a: i32, b: i32| a + ((b - a) as f64 * k).round() as i32;
             side.at = (mix(a.0, b.0), mix(a.1, b.1));
-            if t > 0.42 { side.glide = None } else { moving = true }
+            if over { side.glide = None } else { moving = true }
             side.show();
         }
         if !moving { self.dump_hits(); }
@@ -681,7 +688,7 @@ impl Side {
             self.glide = None;
             self.show();
             if let Some(l) = &self.win.layer {
-                let _ = l.emerge(gfx, th, from, if std::mem::take(&mut self.after) { 140.0 } else { 0.0 });
+                let _ = l.emerge(gfx, th, from, if std::mem::take(&mut self.after) { 110.0 } else { 0.0 });
             }
             return false;
         }

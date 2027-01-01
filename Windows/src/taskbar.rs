@@ -1,19 +1,20 @@
 //! Flick's own button on the taskbar. Windows gives one only to an ordinary window, and the pill is not one, so a
 //! window that is always minimized holds the button. Windows asks a minimized window to open when its button is
-//! clicked. This one never does: it passes the click on, and the pill opens or goes away.
+//! clicked. This one never does: it passes the click on, and the pill opens ready to type.
 use crate::util::log;
 use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicU8, Ordering};
 use windows::core::w;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::UI::Shell::{ITaskbarList, ITaskbarList3, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// What a second copy of Flick, or the taskbar, asks of the running one. Goes along as WM_SHOW_FLICK's wParam.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ask {
-    /// The button was clicked: open, or put away what is open.
+    /// The button was clicked. Rise from its place on the taskbar.
     Click = 0,
     Settings = 1,
     New = 2,
@@ -77,6 +78,12 @@ impl Button {
             log("no taskbar button");
         } else {
             unsafe {
+                // There is no document behind this button. Keep Explorer from making
+                // a large generic preview that covers Stop when the mouse passes over it.
+                let yes = windows::core::BOOL(1);
+                for attr in [DWMWA_FORCE_ICONIC_REPRESENTATION, DWMWA_HAS_ICONIC_BITMAP, DWMWA_DISALLOW_PEEK] {
+                    let _ = DwmSetWindowAttribute(hwnd, attr, &yes as *const _ as _, 4);
+                }
                 let _ = ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
             }
         }
@@ -152,6 +159,16 @@ fn dot(size: i32, color: u32) -> Option<HICON> {
 unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let host = HWND(HOST.load(Ordering::Relaxed) as _);
     match msg {
+        WM_DWMSENDICONICTHUMBNAIL => {
+            // DWM takes a copy. A single transparent pixel leaves only the title.
+            let clear = 0u32;
+            let image = CreateBitmap(1, 1, 1, 32, Some(&clear as *const _ as _));
+            if !image.is_invalid() {
+                let _ = DwmSetIconicThumbnail(hwnd, image, 0);
+                let _ = DeleteObject(image.into());
+            }
+            LRESULT(0)
+        }
         WM_SYSCOMMAND => match (wp.0 & 0xFFF0) as u32 {
             SC_RESTORE | SC_MAXIMIZE => {
                 let _ = PostMessageW(Some(host), crate::app::WM_SHOW_FLICK, WPARAM(Ask::Click as usize), LPARAM(0));
@@ -163,8 +180,11 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             }
             _ => LRESULT(0),
         },
-        // Whatever else asks it to open: no.
-        WM_QUERYOPEN => LRESULT(0),
+        // Some shell paths restore the window directly, without SC_RESTORE.
+        WM_QUERYOPEN => {
+            let _ = PostMessageW(Some(host), crate::app::WM_SHOW_FLICK, WPARAM(Ask::Click as usize), LPARAM(0));
+            LRESULT(0)
+        }
         WM_CLOSE => {
             let _ = PostMessageW(Some(host), WM_CLOSE, WPARAM(0), LPARAM(0));
             LRESULT(0)

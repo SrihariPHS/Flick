@@ -33,6 +33,8 @@ pub enum Event {
     /// The list of what is planned has changed, so the clock has to be set anew.
     Planned,
     Ready,
+    /// It came without the program its tools run in, so it can't touch the PC.
+    Handless,
     NeedsLogin,
     /// The provider's own sign-in page, for the browser.
     SignIn(String),
@@ -48,8 +50,8 @@ pub enum Event {
     Remember(String),
     /// A consequential step went ahead on an earlier Allow for this kind of step and app.
     Reused(String),
-    Steered,
-    Rejected(String),
+    Steered(u64),
+    Rejected(u64, String),
     Delta,
     Done { outcome: String, reply: String, goal: String },
     Failed(String),
@@ -80,10 +82,14 @@ pub enum Command {
     /// The final words for the early start of that number: the same request, or None when it was not what they meant.
     Settle(u64, Option<Request>),
     Background,
-    Steer { text: String, voice: bool, given: Vec<Given> },
+    Steer { update: u64, text: String, voice: bool, given: Vec<Given> },
     Stop,
     Answer { key: String, allow: bool },
+    /// Yes to this one step, and nothing is remembered.
+    AllowOnce { key: String },
     Hearing(bool),
+    /// Someone has started to ask for something. What takes a while to start can start now.
+    Ahead,
     Configure { model: String, fast: bool, effort: usize },
     Quit,
 }
@@ -257,12 +263,14 @@ type Quiet = std::sync::Arc<std::sync::Mutex<Option<Vec<Event>>>>;
 
 /// What the UI has to know whatever becomes of an early request.
 fn at_once(e: &Event) -> bool {
-    matches!(e, Event::Ready | Event::NeedsLogin | Event::SignIn(_) | Event::SignInFailed(_) | Event::Unavailable(_) | Event::Usual(_) | Event::Steered | Event::Rejected(_))
+    matches!(e, Event::Ready | Event::NeedsLogin | Event::SignIn(_) | Event::SignInFailed(_) | Event::Unavailable(_) | Event::Usual(_) | Event::Steered(_) | Event::Rejected(..))
         || matches!(e, Event::Mark(m) if m[..] == [Mark::Clear])
 }
 
 /// A question to the provider that is not answered yet.
 struct Asked {
+    /// Which unsent correction this reply can release. Zero for internal requests.
+    update: u64,
     purpose: &'static str,
     /// The request it was for, and the conversation.
     number: u64,
@@ -295,6 +303,8 @@ pub struct Session<W: Write> {
     usual: Option<String>,
     /// Threads started ahead of time. A new one spends most of a second on setup before its first word.
     spare: Option<String>,
+    /// Someone began to ask before the AI was connected.
+    wanted: bool,
     spare_judge: Option<String>,
 }
 
@@ -327,7 +337,7 @@ impl<W: Write> Session<W> {
             _ => emit(e),
         });
         Session { out, emit, quiet, tools, me, next_id: 10, waiting: HashMap::new(), requests: 0, ahead: None, provider: String::new(), model, fast, effort, job: None, ready: false, hearing: false,
-            hearing_since: None, access_serial: 0, minimal: false, usual: None, spare: None, spare_judge: None }
+            hearing_since: None, access_serial: 0, minimal: false, usual: None, spare: None, wanted: false, spare_judge: None }
     }
 
     /// Everything but Codex comes through an adapter of Flick's own. One holds a single conversation, so only
@@ -342,6 +352,18 @@ impl<W: Write> Session<W> {
         if self.ready && !self.adapted() {
             let o = self.options(judge);
             self.send("thread/start", o, Some(if judge { "spare_judge" } else { "spare" }));
+        }
+    }
+
+    /// Claude starts as a program of its own for every request, which takes longer than its first words. It is started
+    /// while the request is still being written or said, and waits for it. Until the words are sent it is sent nothing.
+    fn ahead(&mut self) {
+        self.wanted = !self.ready;
+        if self.ready && self.job.is_none() && self.spare.is_none() && crate::providers::infer_id(&self.provider, &self.model) == "claude" {
+            let mut o = self.options(false);
+            o["effort"] = json!(LEVELS[self.effort]);
+            o["outputSchema"] = prompts::turn_schema();
+            self.send("thread/start", o, Some("spare"));
         }
     }
 
@@ -369,7 +391,7 @@ impl<W: Write> Session<W> {
         if let Some(purpose) = purpose {
             self.next_id += 1;
             msg["id"] = json!(self.next_id);
-            self.waiting.insert(self.next_id, Asked { purpose, number: self.job.as_ref().map_or(0, |j| j.number), thread });
+            self.waiting.insert(self.next_id, Asked { update: 0, purpose, number: self.job.as_ref().map_or(0, |j| j.number), thread });
         }
         let _ = writeln!(self.out, "{msg}");
         let _ = self.out.flush();
@@ -491,12 +513,12 @@ impl<W: Write> Session<W> {
                     return;
                 }
                 if self.job.is_some() {
-                    (self.emit)(Event::Rejected("A request is already running.".into()));
+                    (self.emit)(Event::Rejected(0, "A request is already running.".into()));
                     return;
                 }
                 self.submit(r);
             }
-            Command::Steer { text, voice, given } => self.steer(text, voice, given),
+            Command::Steer { update, text, voice, given } => self.steer(update, text, voice, given),
             Command::Background => {
                 if let Some(job) = &mut self.job {
                     job.request.background = true;
@@ -505,8 +527,11 @@ impl<W: Write> Session<W> {
                 }
             }
             Command::Stop => self.stop(),
-            Command::Answer { key, allow } => self.answer(key, allow),
+            Command::Answer { key, allow } => self.answer(key, allow, false),
+            Command::AllowOnce { key } => self.answer(key, true, true),
+            Command::Ahead => self.ahead(),
             Command::Hearing(on) => {
+                if on { self.ahead(); }
                 self.hearing = on;
                 self.hearing_since = on.then(Instant::now);
                 if !on {
@@ -514,7 +539,7 @@ impl<W: Write> Session<W> {
                 }
             }
             Command::Configure { model, fast, effort } => {
-                let same = self.model == model && self.fast == fast;
+                let same = self.model == model && self.fast == fast && (self.effort == effort.min(4) || !self.adapted());
                 self.model = model;
                 self.fast = fast;
                 self.effort = effort.min(4);
@@ -613,9 +638,9 @@ impl<W: Write> Session<W> {
         self.send("turn/start", params, Some(purpose));
     }
 
-    fn steer(&mut self, text: String, voice: bool, given: Vec<Given>) {
+    fn steer(&mut self, update: u64, text: String, voice: bool, given: Vec<Given>) {
         let Some(job) = &mut self.job else {
-            (self.emit)(Event::Rejected("That request has ended. Send it as a new one.".into()));
+            (self.emit)(Event::Rejected(update, "That request has ended. Send it as a new one.".into()));
             return;
         };
         // A correction invalidates an outstanding approval.
@@ -634,15 +659,15 @@ impl<W: Write> Session<W> {
         if job.reconnect_at.is_some() {
             // A network retry has no active turn to steer, so the correction goes with it.
             job.added.push((text, given));
-            (self.emit)(Event::Steered);
+            (self.emit)(Event::Steered(update));
             return;
         }
         let (Some(thread), Some(turn)) = (job.thread.clone(), job.turn.clone()) else {
-            (self.emit)(Event::Rejected("That request has ended. Send it as a new one.".into()));
+            (self.emit)(Event::Rejected(update, "That request has ended. Send it as a new one.".into()));
             return;
         };
         if turn == "starting" || job.judging.is_some() {
-            (self.emit)(Event::Rejected("That request is finishing. Send it as a new one.".into()));
+            (self.emit)(Event::Rejected(update, "That request is finishing. Send it as a new one.".into()));
             return;
         }
         let body = if voice {
@@ -652,6 +677,7 @@ impl<W: Write> Session<W> {
         };
         let body = prompts::attached(&given::told(&given)) + &body;
         self.send("turn/steer", json!({"threadId": thread, "expectedTurnId": turn, "input": given::message(body, &given)}), Some("steer"));
+        if let Some(asked) = self.waiting.get_mut(&self.next_id) { asked.update = update; }
     }
 
     fn drop_held(&mut self, why: &str) {
@@ -680,7 +706,7 @@ impl<W: Write> Session<W> {
         (self.emit)(Event::Done { outcome: "stopped".into(), reply: "Stopped. Check the current state before continuing.".into(), goal: String::new() });
     }
 
-    fn answer(&mut self, key: String, allow: bool) {
+    fn answer(&mut self, key: String, allow: bool, once: bool) {
         let Some(job) = &mut self.job else { return };
         let Some(p) = job.pending.take_if(|p| p.access.key == key) else { return };
         (self.emit)(Event::ClearAccess);
@@ -692,11 +718,11 @@ impl<W: Write> Session<W> {
         }
         if let Some(scope) = &p.access.scope {
             job.approved.push(scope.clone());
-            if !job.request.private {
+            if !job.request.private && !once {
                 (self.emit)(Event::Remember(scope.clone()));
             }
         }
-        if let Some((key, lasting)) = &p.memory {
+        if let Some((key, lasting)) = p.memory.as_ref().filter(|_| !once) {
             // This kind of step in this app goes ahead from now on: for good, or for this task.
             job.approved.push(key.clone());
             if *lasting {
@@ -769,6 +795,8 @@ impl<W: Write> Session<W> {
             || native == "files" && crate::filing::LOOKS.contains(&args["do"].as_str().unwrap_or(""));
         let scope = format!("{}|{}", match native.as_str() { "watch" => "state", "quit_app" => "act", n => n }, args["app"].as_str().unwrap_or("").trim().to_lowercase());
         let needs = native != "apps" && !job.request.auto_access && !job.approved.contains(&scope);
+        // The question names one app, so the yes is for that one.
+        if !job.request.auto_access { if let Some(a) = args.as_object_mut() { a.remove("with"); } }
         // What is allowed is known with the final words, so nothing is asked before them.
         if if job.early { !looks || needs } else { self.hearing } {
             if let Some(j) = &mut self.job {
@@ -872,7 +900,7 @@ impl<W: Write> Session<W> {
             }
             // Nothing runs from here on without an Allow, given now or remembered.
             args["_agreed"] = json!(true);
-            let message = format!("{} in {}?", crate::text::clip(&safety::named(&label, &job.seen.view), 90), target);
+            let message = crate::hidden::covered(&format!("{} in {}?", crate::text::clip(&safety::named(&label, &job.seen.view), 90), target));
             let unasked = safety::reach_label(&label) && !safety::sending(&words);
             let step = format!("{native}\n{args}\n{}", job.seen.view);
             if job.allowed_once.contains(&step) {
@@ -1033,6 +1061,7 @@ impl<W: Write> Session<W> {
     fn response(&mut self, id: Value, v: Value) {
         let asked = id.as_u64().and_then(|n| self.waiting.remove(&n));
         let purpose = asked.as_ref().map(|a| a.purpose);
+        let update = asked.as_ref().map_or(0, |a| a.update);
         if let Some(a) = asked.filter(|a| matches!(a.purpose, "thread" | "judge_thread" | "turn" | "judge") && self.job.as_ref().is_none_or(|j| j.number != a.number)) {
             // That request is over. A turn that only now has a name could not be stopped by it before.
             if let (Some(thread), Some(turn)) = (a.thread, v["result"]["turn"]["id"].as_str()) {
@@ -1063,6 +1092,7 @@ impl<W: Write> Session<W> {
                     let first = !self.ready;
                     self.ready = true;
                     (self.emit)(Event::Ready);
+                    if self.wanted { self.ahead(); }
                     if first && self.model.is_empty() {
                         self.send("model/list", json!({}), Some("models"));
                     } else if first {
@@ -1084,6 +1114,8 @@ impl<W: Write> Session<W> {
             }
             Some(kept @ ("spare" | "spare_judge")) => {
                 let thread = v["result"]["thread"]["id"].as_str().map(str::to_string);
+                // An adapter holds one conversation. Once a request has begun without this one, it is gone.
+                if self.adapted() && self.job.is_some() { return; }
                 if kept == "spare" { self.spare = thread } else { self.spare_judge = thread }
             }
             Some("thread") => {
@@ -1150,9 +1182,9 @@ impl<W: Write> Session<W> {
             }
             Some("steer") => {
                 if let Some(e) = error {
-                    (self.emit)(Event::Rejected(e));
+                    (self.emit)(Event::Rejected(update, e));
                 } else {
-                    (self.emit)(Event::Steered);
+                    (self.emit)(Event::Steered(update));
                 }
             }
             _ => {}
@@ -1164,6 +1196,9 @@ impl<W: Write> Session<W> {
             if p["success"] == true { self.command(Command::CheckAccount); }
             else { (self.emit)(Event::SignInFailed(p["error"].as_str().unwrap_or("").into())); }
             return;
+        }
+        if m == "warning" && p["message"].as_str().is_some_and(|w| w.starts_with("Code Mode is unavailable")) {
+            return (self.emit)(Event::Handless);
         }
         let Some(job) = &mut self.job else { return };
         let judge = job.judging.is_some();
@@ -1577,6 +1612,25 @@ mod tests {
     }
 
     #[test]
+    fn allowed_once_is_not_remembered() {
+        let (inbox, events, _) = start();
+        for time in 0..2 {
+            if time == 0 { submit(&inbox, &events, "send it", true); }
+            else { inbox.send(Input::Ui(Command::Submit(Request { text: "send it".into(), auto_access: true, ..Default::default() }))).unwrap(); }
+            let mut asked = 0;
+            loop {
+                match events.recv_timeout(Duration::from_secs(10)).expect("an answer") {
+                    Event::Ask(a) => { asked += 1; inbox.send(Input::Ui(Command::AllowOnce { key: a.key })).unwrap(); }
+                    Event::Remember(k) => panic!("remembered {k}"),
+                    Event::Done { .. } | Event::Failed(_) => break,
+                    _ => {}
+                }
+            }
+            assert_eq!(asked, 1, "asks each time, once");
+        }
+    }
+
+    #[test]
     fn a_draft_request_marks_send_as_unasked() {
         let (inbox, events, _) = start();
         submit(&inbox, &events, "draft a reply but don't send", true);
@@ -1615,11 +1669,11 @@ mod tests {
                 break;
             }
         }
-        inbox.send(Input::Ui(Command::Steer { text: "and faster".into(), voice: false, given: vec![] })).unwrap();
+        inbox.send(Input::Ui(Command::Steer { update: 1, text: "and faster".into(), voice: false, given: vec![] })).unwrap();
         loop {
             match events.recv_timeout(Duration::from_secs(5)).unwrap() {
-                Event::Steered => break,
-                Event::Rejected(r) => panic!("{r}"),
+                Event::Steered(1) => break,
+                Event::Rejected(_, r) => panic!("{r}"),
                 _ => {}
             }
         }
@@ -1771,13 +1825,29 @@ mod tests {
     }
 
     #[test]
+    fn a_late_refusal_belongs_to_the_right_correction() {
+        let mut b = Bench::new();
+        b.submit("Count");
+        b.begun("t1", "u1");
+        let mut calls = vec![];
+        for update in [11, 22] {
+            b.s.command(Command::Steer { update, text: format!("Count to {update}"), voice: false, given: vec![] });
+            calls.push(b.call("turn/steer"));
+        }
+        b.told();
+        b.answer(&calls[1], json!({"turnId":"u1"}));
+        b.refuse(&calls[0], "too late");
+        assert_eq!(b.told(), vec![Event::Steered(22), Event::Rejected(11, "too late".into())]);
+    }
+
+    #[test]
     fn a_correction_takes_back_what_was_waiting() {
         let mut b = Bench::new();
         b.submit("Type Sam in Notepad");
         b.begun("t1", "u1");
         b.s.command(Command::Hearing(true));
         b.tool("t1", "act", json!({"app": "Notepad", "steps": [{"type": "Sam"}]}));
-        b.s.command(Command::Steer { text: "Actually type Lee instead".into(), voice: true, given: vec![] });
+        b.s.command(Command::Steer { update: 1, text: "Actually type Lee instead".into(), voice: true, given: vec![] });
         b.s.command(Command::Hearing(false));
         assert!(b.ran().is_empty(), "{:?}", b.ran());
         assert!(b.sent().iter().any(|m| m["result"]["contentItems"][0]["text"].as_str().is_some_and(|t| t.contains("Cancelled by a user update"))));
@@ -1794,8 +1864,8 @@ mod tests {
         // A step of the turn that broke off comes in late.
         b.tool("t1", "act", json!({"app": "A", "steps": [{"type": "red"}]}));
         assert!(b.ran().is_empty(), "{:?}", b.ran());
-        b.s.command(Command::Steer { text: "Type blue instead".into(), voice: false, given: vec![] });
-        assert!(b.told().iter().any(|e| matches!(e, Event::Steered)));
+        b.s.command(Command::Steer { update: 1, text: "Type blue instead".into(), voice: false, given: vec![] });
+        assert!(b.told().iter().any(|e| matches!(e, Event::Steered(1))));
         b.sent();
         b.s.job.as_mut().unwrap().reconnect_at = Some(Instant::now());
         b.s.retry_reconnect();
@@ -1864,6 +1934,34 @@ mod tests {
         assert!(!b.told().iter().any(|e| matches!(e, Event::Done { .. } | Event::Operation { .. })), "nothing of the new one is over");
         b.done(&new, "open", "# window \"Calculator\" (Calculator)\ne1 Button \"One\"");
         assert!(b.told().iter().any(|e| matches!(e, Event::Done { outcome, .. } if outcome == "verified")), "its own result does finish it");
+    }
+
+    #[test]
+    fn claude_is_started_while_the_request_is_still_being_written() {
+        let mut b = Bench::new();
+        b.s.provider = "claude".into();
+        b.s.model = "claude-sonnet".into();
+        // Not connected yet: it is remembered. Opened twice: one is enough.
+        b.s.ready = false;
+        b.s.command(Command::Ahead);
+        assert!(b.sent().is_empty() && b.s.wanted);
+        b.s.ready = true;
+        b.s.command(Command::Ahead);
+        let m = b.call("thread/start");
+        assert!(m["params"]["effort"].is_string());
+        b.answer(&m, json!({"thread": {"id": "c1"}}));
+        b.s.command(Command::Ahead);
+        assert!(b.sent().is_empty());
+        b.submit("Open Notepad");
+        let sent = b.sent();
+        assert!(!sent.iter().any(|m| m["method"] == "thread/start"));
+        assert_eq!(sent.iter().find(|m| m["method"] == "turn/start").unwrap()["params"]["threadId"], "c1");
+        // Once a request runs there is nothing to start, and other AIs start nothing extra.
+        b.s.command(Command::Ahead);
+        assert!(b.sent().is_empty());
+        let mut b = Bench::new();
+        b.s.command(Command::Ahead);
+        assert!(b.sent().is_empty());
     }
 
     #[test]

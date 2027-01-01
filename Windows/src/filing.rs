@@ -89,6 +89,13 @@ impl Places {
         Ok(out)
     }
 
+    /// A path for opening something, as Windows takes it. Models write "Documents/letter.txt", which means the real one.
+    pub fn full(&self, path: &str) -> String {
+        let p = path.trim().trim_matches('"');
+        if p.is_empty() || p.contains("://") { return p.into(); }
+        self.within(p).map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|_| if cfg!(windows) { p.replace('/', "\\") } else { p.into() })
+    }
+
     pub fn run(&self, a: &Value) -> Said {
         let word = |k: &str| a[k].as_str().unwrap_or("");
         if word("do") == "find" { return self.find(word("text"), a["path"].as_str().unwrap_or("~")); }

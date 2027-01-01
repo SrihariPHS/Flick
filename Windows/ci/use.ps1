@@ -8,6 +8,21 @@ param(
 trap { Shot '99-stopped' 0; break }
 Install-Flick
 Set-Setting 'welcomed' $false
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+function Pill-Element() {
+    $byClass = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'Flick.Pill')
+    $all = [System.Windows.Automation.AutomationElement]::RootElement.FindAll('Children', $byClass)
+    return @($all | Where-Object { $_.Current.ProcessId -eq $flick.Id -and $_.Current.Name -like 'Flick pill*' })[0]
+}
+function Pill-Name() { (Pill-Element).Current.Name }
+function Pill-Children() { (Pill-Element).FindAll('Children', [System.Windows.Automation.Condition]::TrueCondition) }
+function Press-Accessible([string]$name) {
+    $button = @(Pill-Children | Where-Object { $_.Current.Name -eq $name })[0]
+    if (!$button) { return $false }
+    $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    return $true
+}
+
 
 # ------------------------------------------------------------------ text loop, dark
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark' })
@@ -32,6 +47,8 @@ Check ((Focus-Composer) -and (Pill).draft -eq 'half a thought') 'one click goes 
 Check (-not (Pill).visible) 'Escape hides the pill'
 [In]::Chord([uint16[]]@(0x11, 0x12, 0x27)); Start-Sleep -Milliseconds 700
 Check ((Pill).visible -and (Pill).draft -eq 'half a thought' -and [In]::Front() -eq 'Flick pill') 'the shortcut brings it back with the draft'
+[In]::Chord([uint16[]]@(0x11, 0x12, 0x27)); Start-Sleep -Milliseconds 350
+Check ((Pill).visible -and (Pill).draft -eq 'half a thought' -and [In]::Front() -eq 'Flick pill') 'pressing the shortcut again keeps the draft ready to edit'
 Check (Press 'pill' 'Close') 'the close button can be pressed'
 Check (Soon { -not (Pill).visible }) 'one press closes the pill'
 [In]::Chord([uint16[]]@(0x11, 0x12, 0x27))
@@ -181,7 +198,11 @@ Check (LogHas 'approval asked: confirm=true scope=false') 'Send waits for approv
 Start-Sleep -Milliseconds 600
 Shot '06-send-approval-dark'
 Mark
-Check (Press 'pill' 'Deny') 'Deny can be pressed'
+$buttons = @(Pill-Children | ForEach-Object { $_.Current.Name })
+Check ("Don’t" -in $buttons -and 'Allow' -in $buttons -and (Pill).question -in $buttons) 'UI Automation can read the question and both answers'
+$declined = Press-Accessible "Don’t"
+Check $declined 'UI Automation can decline'
+if (!$declined) { Press 'pill' 'Deny' | Out-Null }
 Check (LogHas 'approval answered: allow=false' 5) 'Deny answers the prompt'
 Check (LogHas 'task finished: blocked' 20) 'Deny stops the step and the result says so'
 Shot '07-denied-dark'
@@ -193,7 +214,18 @@ Composer
 Mark
 [In]::Chord([uint16[]]@(0x0D))
 Check (LogHas 'approval asked: confirm=true scope=false') 'a send asks while none is remembered'
-Check (Press 'pill' 'Allow') 'Always allow can be pressed for a send'
+Start-Sleep -Milliseconds 600
+$allowed = Press-Accessible 'Allow'
+Check $allowed 'UI Automation can allow one step'
+if (!$allowed) { Press 'pill' 'Allow' | Out-Null }
+Check (LogHas 'task finished' 20) 'the one-time send finishes'
+Check ((Get-Content $settingsFile -Raw) -notmatch 'allow\|send\|notepad') 'Allow saves no rule'
+Composer
+[In]::Type('send it')
+Mark
+[In]::Chord([uint16[]]@(0x0D))
+Check (LogHas 'approval asked: confirm=true scope=false') 'the next send asks again'
+Check (Press 'pill' 'Always') 'Always allow can be pressed for a send'
 Check (LogHas 'approval answered: allow=true' 5) 'allowing the send answers the prompt'
 Check (LogHas 'task finished' 20) 'the allowed send finishes'
 Check ((Get-Content $settingsFile -Raw) -match 'allow\|send\|notepad') 'the allowed send is saved for Notepad'
@@ -337,7 +369,12 @@ Start-Sleep -Seconds 1
 Shot '08-working-dark'
 $sizes = foreach ($i in 0..11) { $s = Pill; "$($s.width)x$($s.height) $($s.title)"; Start-Sleep -Milliseconds 250 }
 $results.Add("INFO working pill: $(($sizes | Select-Object -Unique) -join ', ')")
-Check (@($sizes | Select-Object -Unique).Count -eq 1 -and $sizes[0] -match 'x48 Working') 'the working pill keeps one shape and says only that it is working'
+Check (@($sizes | Select-Object -Unique).Count -eq 1 -and $sizes[0] -eq '212x32 Thinking') 'the working pill holds its shape while thinking'
+Check ('Stop' -in @(Pill-Children | ForEach-Object { $_.Current.Name })) 'UI Automation finds Stop'
+Check ((Pill-Name) -eq 'Flick pill · Thinking') 'UI Automation can read the same step'
+Check (Soon { (Pill).title -eq 'Still thinking…' } 7) 'a long wait says Still thinking'
+Check ((Pill-Name) -eq 'Flick pill · Still thinking…') 'UI Automation also gets the long wait'
+Shot '08a-still-thinking'
 $grip = Hit 'pill' 'Composer' 2
 if ($grip) { [In]::Drag($grip.x,$grip.y,-145,-174) }
 $moved = Hit 'pill' 'Composer' 2
@@ -349,11 +386,11 @@ Check ($docked -and $docked.y -lt 36 -and $docked.y -gt 18) 'letting go near the
 Shot '08c-docked'
 Check (Press 'pill' 'Composer') 'one click on the working pill opens typing'
 $s = Pill
-Check ($s.typing -and $s.title -match 'Working' -and [In]::Front() -eq 'Flick pill') 'the typing row opens under the task'
+Check ($s.typing -and $s.title -eq 'Still thinking…' -and [In]::Front() -eq 'Flick pill') 'the same pill accepts typing during work'
 Shot '08d-typing-while-working'
 Check (Press 'pill' 'Close') 'close the typing row'
 $s = Pill
-Check ($s.visible -and -not $s.typing -and $s.title -match 'Working') 'closing the row leaves the task and its pill'
+Check ($s.visible -and -not $s.typing -and $s.title -eq 'Still thinking…') 'closing the row leaves the task and its pill'
 Mark
 $pause = Hit 'pill' 'Pause' 3
 if ($pause) { [In]::Drift($pause.x,$pause.y,6,3) }

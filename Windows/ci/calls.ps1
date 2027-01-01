@@ -7,6 +7,7 @@ param(
 # When a run stops early, keep a picture of what was in the way.
 trap { Shot '99-stopped' 0; break }
 Install-Flick
+if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { . "$PSScriptRoot/early.ps1" }
 
 # ------------------------------------------------------------------ call, dark
 # The microphone is replaced by a scripted transcript (FLICK_TEST_TRANSCRIPT). The phrase in
@@ -15,8 +16,12 @@ $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark'; FLICK_TEST_TRANSCRIPT = '
 [In]::Chord([uint16[]]@(0x1B))
 Mark
 CallKey
-Start-Sleep -Milliseconds 900
-Shot '10-call-hearing-dark'
+Check (Soon { (Pill).title -eq 'Listening' }) 'the mic is ready before Flick says Listening'
+Check ((Pill).width -eq 112 -and (Pill).height -eq 32 -and -not (Pill).captions) 'a call starts as a quiet capsule'
+Shot '10a-listening' 250
+Check (Soon { (Pill).title -eq 'Hearing you…' -and (Pill).detail -match 'what' }) 'the first words reach Flick while speaking'
+Check ((Pill).width -eq 112 -and (Pill).height -eq 32) 'speech stays in the meter by default'
+Shot '10-call-hearing-dark' 250
 Check (LogHas 'speech: request' 20) 'a spoken phrase becomes a request'
 Check (LogHas 'task finished: answer' 20) 'a spoken question is answered'
 Start-Sleep -Milliseconds 600
@@ -29,6 +34,17 @@ Start-Sleep -Seconds 2
 Check ((LogLacks 'speech: request') -and (LogLacks 'approval asked')) 'the late transcript starts nothing'
 Check ($null -eq (Get-Process notepad -ErrorAction SilentlyContinue)) 'the late "open notepad" opened nothing'
 Shot '12-call-ended-dark'
+
+# Hold the same shortcut instead of tapping it. The final words can arrive after release.
+$flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = 'what can you do'; FLICK_TEST_SETTLE = '800' })
+[In]::Chord([uint16[]]@(0x1B))
+Mark
+[In]::TalkKey($true)
+try { Check (Soon { (Pill).detail -match 'what can' } 8) 'hold the shortcut through speech' }
+finally { [In]::TalkKey($false) }
+Check (LogHas 'call ended' 5) 'releasing after a hold ends the call'
+Check (LogHas 'task finished: answer' 15) 'the words in progress were delivered'
+Check ((LogCount 'speech: request') -eq 1) 'one request from the hold'
 
 # Half a sentence waits for the rest. Words said to someone else end without a reply.
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark'; FLICK_TEST_TRANSCRIPT = 'look up the|quiet walk near here|I was talking to someone else|yeah ben'; FLICK_TEST_GAP = '3000' })
@@ -69,6 +85,7 @@ Mark
 CallKey
 Check (LogHas 'call muted' 20) 'saying "mute" mutes'
 Start-Sleep -Milliseconds 300
+Check ((Pill).title -eq 'Muted' -and (Pill).detail -match 'unmute') 'muted says how to unmute by voice'
 Shot '20-call-muted-dark'
 Check (LogHas 'call unmuted' 30) 'saying "unmute" unmutes'
 Check ((LogCount 'speech ignored: muted') -ge 2) 'phrases while muted are ignored'
@@ -95,14 +112,18 @@ $flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = 'late step fixture|stop
 [In]::Chord([uint16[]]@(0x1B))
 Mark
 CallKey
+Check (Soon { (Pill).title -eq 'Thinking' -and (Pill).detail -eq 'stop' } 15) 'interrupting words appear while the task is running'
+Shot '10b-interrupt' 0
 Check (LogHas 'speech: stop' 25) '"stop" is heard while a step waits'
 Check (LogHas 'task finished: stopped' 5) 'the task ends'
+Check (Soon { (Pill).title -eq 'Listening' -and (Pill).words -match 'Stopped' }) 'the call stays open after Stop'
+Shot '10c-stopped'
 Start-Sleep -Seconds 2
 Check ($null -eq (Get-Process notepad -ErrorAction SilentlyContinue)) 'and the step that waited was not done'
 Press 'pill' 'EndCall' | Out-Null
 
 # Going to another Flick in the middle of a phrase. What the first had begun on is over.
-$flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = 'open notepad'; FLICK_TEST_SETTLE = '6000' })
+$flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = 'read Notepad'; FLICK_TEST_SETTLE = '6000' })
 [In]::Chord([uint16[]]@(0x1B))
 Mark
 CallKey
@@ -124,6 +145,8 @@ $flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = 'mute|open notepad|unmu
 Mark
 CallKey
 Check (LogHas 'recognition suspended' 20) 'muting without voice unmute stops listening'
+Check (Soon { (Pill).detail -eq 'Mic off' }) 'the pill distinguishes a released mic from voice unmute'
+Shot '20b-mic-off'
 Mark
 Start-Sleep -Seconds 8
 Check ((LogLacks 'speech ignored') -and (LogLacks 'speech: ')) 'nothing is heard while listening is off'
@@ -142,9 +165,24 @@ $flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = '!drop|what can you do'
 Mark
 CallKey
 Check (LogHas 'recognition interrupted; restarting' 20) 'a dropped recognition session is noticed'
+Check (Soon { (Pill).title -eq 'Reconnecting…' }) 'lost speech is not shown as Listening'
+Shot '20c-reconnecting' 0
 Check (LogHas 'task finished: answer' 25) 'the call keeps working after the session comes back'
 Check (-not (LogLacks 'speech: request')) 'the phrase after the drop is heard'
 Press 'pill' 'EndCall' | Out-Null
+
+# A terminal mic failure ends only the call, returns the typing row, and discards late words.
+$flick = Start-Flick ($base + @{ FLICK_THEME = 'light'; FLICK_TEST_TRANSCRIPT = '!mic'; FLICK_TEST_LATE = 'open notepad' })
+Mark
+CallKey
+Check (LogHas 'recognition failed' 12) 'the unavailable mic is reported'
+Check (Soon { (Pill).title -eq 'Call ended' -and (Pill).typing }) 'typing returns without a phantom call'
+Check ($null -ne (Hit 'pill' 'Talk' 3) -and $null -eq (Hit 'pill' 'EndCall' 1)) 'the mic can be tried again'
+Shot '20d-no-mic'
+Check (LogHas 'speech ignored: stale session' 5) 'late words after mic failure start nothing'
+Check (Press 'pill' 'Talk') 'try the mic again'
+Check (Soon { (Pill).title -eq 'Listening' }) 'a fresh session starts'
+Check (Press 'pill' 'EndCall') 'hang up before another failure'
 
 # The test agent echoes the request it receives. Check both ends of the
 # correction, including a restart, without logging or capturing microphone audio.
@@ -180,17 +218,20 @@ Check ($ahead -ge 400) 'and that saves most of the wait'
 Check (LogHas 'task finished: answer' 20) 'it is answered once the phrase is over'
 Check ((LogCount 'task finished') -eq 1) 'and only once'
 Press 'pill' 'EndCall' | Out-Null
-# A pause in the middle of a sentence. What was sent ahead is taken back, and nothing was done on it.
+# An explicit app can open at a pause. The model waits to type until the end.
 Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
-$flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = ('open Notepad ' + [char]0x2026 + ' and type hello from Flick'); FLICK_TEST_SETTLE = '900' })
+$flick = Start-Flick ($base + @{ FLICK_TEST_REQUIRE_EARLY = '1'; FLICK_TEST_TRANSCRIPT = ('open Notepad ' + [char]0x2026 + ' and type hello from Flick'); FLICK_TEST_SETTLE = '900' })
 [In]::Chord([uint16[]]@(0x1B))
 Mark
 CallKey
 Check (LogHas 'early: dropped' 20) 'going on after a pause takes the first words back'
-Check ($null -eq (Get-Process notepad -ErrorAction SilentlyContinue)) 'and nothing was opened on them'
+Check (Soon { (Get-Process notepad -ErrorAction SilentlyContinue).MainWindowHandle -gt 0 } 2) 'the named app opens during the sentence'
+Check ((LogLacks 'speech: request') -and (LogCount 'opened while they spoke') -eq 1) 'one opening before the final words'
+Shot '12e-early' 0
 Check (LogHas 'early: used' 20) 'the whole sentence is what counts'
 Check (LogHas 'task finished: verified' 40) 'and it is done and checked'
 Check ((LogCount 'task finished') -eq 1) 'once'
+Check ((LogCount 'opened while they spoke') -eq 1) 'a repeated hypothesis does not open the app again'
 Press 'pill' 'EndCall' | Out-Null
 Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
 Check (Settings-Box 4) 'open correction memory'
@@ -225,6 +266,8 @@ Check ($grip -and $home2 -and [Math]::Abs($home2.x-$grip.x) -lt 6 -and [Math]::A
 Check (Settings-Box) 'open light settings'
 Shot '13b-settings-light'
 Check (Press 'settings' 'Page(2)') 'open light voice preferences'
+Check (Press 'settings' 'Option(7)') 'turn on live words'
+Check (Soon { (Pill).captions }) 'the Voice switch is on'
 Shot '13c-voice-light'
 Check (Press 'settings' 'Page(3)') 'open light agent preferences'
 Shot '13d-agent-light'
@@ -252,8 +295,8 @@ $flick = Start-Flick ($base + @{ FLICK_THEME = 'light'; FLICK_TEST_TRANSCRIPT = 
 [In]::Chord([uint16[]]@(0x1B))
 Mark
 CallKey
-Start-Sleep -Milliseconds 900
-Shot '17-call-hearing-light'
+Check (Soon { (Pill).title -eq 'Hearing you…' -and (Pill).height -gt 50 }) 'captions appear only after enabling them'
+Shot '17-call-hearing-light' 220
 Check (LogHas 'task finished: answer' 20) 'a spoken question is answered in light theme'
 Start-Sleep -Milliseconds 600
 Shot '18-call-reply-light'

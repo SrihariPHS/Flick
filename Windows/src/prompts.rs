@@ -119,7 +119,7 @@ pub fn tools() -> Value {
           json!({"type": "object", "required": ["app"], "properties": {
               "app": {"type": "string", "description": "app or window name, process name like notepad, or \"front\""},
               "find": {"type": "string"}, "all": {"type": "boolean", "description": "read every window of the app"}}})),
-        t("act", "Run ordered steps on an app window and return `did:` plus the observed screen diff (`+` new, `-` gone). Batch predictable steps. Steps are {click:id|[x,y]}, {double_click:id|[x,y]}, {right_click:id|[x,y]}, {set:id,value} (field, ComboBox option, CheckBox or Slider), {type:text}, {key:\"ctrl+s\"} (also enter, escape, tab, alt+f4, win+d), {select:id}, {toggle:id}, {expand:id}, {scroll:id} or {scroll:id,dy}, {menu:\"File > Save\"}, {wait:ms}, {move:[x,y]}, {size:[w,h]}, {focus:true}. Use ids from the last state, or a control name when it is not yet visible. Open known files with open, not an Open dialog, and type a calculator expression in one step. For drawing, screenshot first, then use {drag:[[x,y],...]} inside the canvas. Group strokes and verify with a screenshot. Flick checks whether each drag changed the picture and stops when one did not. For Excalidraw use p/r/o/l/a/t after keeping the drawing tool selected. A full Save path chooses its folder. Background work may use only named controls and no keyboard input. Clicks by id use UI Automation when supported, otherwise the mouse. Image point [x,y] maps to screen (origin.x+x*scale, origin.y+y*scale). If asked to keep drawing, continue adding detail until stopped and never finish yourself.",
+        t("act", "Run ordered steps on an app window and return `did:` plus the observed screen diff (`+` new, `-` gone). Batch predictable steps. Steps are {click:id|[x,y]}, {double_click:id|[x,y]}, {right_click:id|[x,y]}, {set:id,value} (field, ComboBox option, CheckBox or Slider), {type:text}, {key:\"ctrl+s\"} (also enter, escape, tab, alt+f4, win+d), {select:id}, {toggle:id}, {expand:id}, {scroll:id} or {scroll:id,dy}, {menu:\"File > Save\"}, {wait:ms}, {place:\"left\"} (half of the screen: left, right, top, bottom; a corner like \"top left\"; full), {move:[x,y]}, {size:[w,h]}, {focus:true}. Use ids from the last state, or a control name when it is not yet visible. Open known files with open, not an Open dialog, and type a calculator expression in one step. For drawing, screenshot first, then use {drag:[[x,y],...]} inside the canvas. Group strokes and verify with a screenshot. Flick checks whether each drag changed the picture and stops when one did not. For Excalidraw use p/r/o/l/a/t after keeping the drawing tool selected. A full Save path chooses its folder. Background work may use only named controls and no keyboard input. Clicks by id use UI Automation when supported, otherwise the mouse. Image point [x,y] maps to screen (origin.x+x*scale, origin.y+y*scale). If asked to keep drawing, continue adding detail until stopped and never finish yourself.",
           json!({"type": "object", "required": ["app", "steps"], "properties": {"app": {"type": "string"}, "steps": {"type": "array", "items": {"type": "object"}}, "last": last}})),
         t("mark", "Draw up to 8 numbered notes that stay with what they explain. Use {on:\"e12\",text} for a control from the last state, {box:[x,y,w,h],text} in IMAGE pixels from your latest screenshot, or {note:3,text} to rewrite one. Keep each text as `Short name: one plain sentence`, at most 220 characters. Send the most useful first.",
           json!({"type":"object","required":["app","notes"],"properties":{"app":{"type":"string"},"notes":{"type":"array","items":{"type":"object","required":["text"],"properties":{
@@ -142,17 +142,50 @@ pub fn tools() -> Value {
         t("screenshot", "Capture an app window, or the whole screen when app is empty. Image pixels map to screen pixels as reported. Prefer state, and use this for images, canvases and games.",
           json!({"type": "object", "properties": {"app": {"type": "string"}}})),
         t("open", "Open an installed app by name (Start menu name, for example Notepad, Calculator, Microsoft Edge), or a file or https URL with path. Returns its state, the same as state would.",
-          json!({"type": "object", "required": ["app"], "properties": {"app": {"type": "string"}, "path": {"type": "string"}, "find": {"type": "string"}, "last": last}})),
+          json!({"type": "object", "required": ["app"], "properties": {"app": {"type": "string"}, "path": {"type": "string"}, "find": {"type": "string"}, "with": {"type": "object", "description": "a second installed app to open in the same call, {app, side}. app itself is the one you get the state of, so make it the one you work in next", "properties": {"app": {"type": "string"}, "side": {"type": "string"}}}, "side": {"type": "string", "description": "where on the screen to put it, when they say so: left, right, top, bottom, top left, full"}, "last": last}})),
     ])
 }
 
+/// "app" can also be a document title, a URL or a path. Only show names we
+/// recognise, never copy part of a tool argument onto a shared screen.
+pub fn action_label(native: &str, args: &Value) -> String {
+    let label = action(native, args);
+    let name = args["app"].as_str().unwrap_or("").trim();
+    let app = match name.to_ascii_lowercase().as_str() {
+        "calc" | "calculator" => "Calculator",
+        "notepad" => "Notepad",
+        "paint" | "mspaint" => "Paint",
+        "file explorer" | "explorer" | "windows explorer" => "File Explorer",
+        "microsoft edge" | "msedge" | "edge" => "Edge",
+        "google chrome" | "chrome" => "Chrome",
+        "firefox" | "mozilla firefox" => "Firefox",
+        "microsoft word" | "winword" | "word" => "Word",
+        "microsoft excel" | "excel" => "Excel",
+        "microsoft outlook" | "outlook" => "Outlook",
+        "settings" => "Settings",
+        "visual studio code" | "vs code" => "VS Code",
+        _ => return label.into(),
+    };
+    match label {
+        "Opening app" => format!("Opening {app}"),
+        "Closing an app" => format!("Closing {app}"),
+        "Reading the window" if matches!(app, "Chrome" | "Edge" | "Firefox") => "Reading the page".into(),
+        "Reading the window" => format!("Reading {app}"),
+        "Typing" | "Scrolling" => format!("{label} in {app}"),
+        "Editing a field" => format!("Editing in {app}"),
+        "Clicking a control" => format!("Clicking in {app}"),
+        _ => label.into(),
+    }
+}
+
 /// The words for a running step, shown in the pill. Never typed text or control labels.
-pub fn action_label(native: &str, args: &Value) -> &'static str {
+fn action(native: &str, args: &Value) -> &'static str {
     if native == "act" {
-        let step = args["steps"].get(0).cloned().unwrap_or(json!({}));
+        let steps = args["steps"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let step = steps.iter().find(|step| step.get("wait").is_none()).unwrap_or(&args["steps"][0]);
         for (key, label) in [("click", "Clicking a control"), ("double_click", "Opening an item"), ("right_click", "Opening a menu"), ("set", "Editing a field"), ("type", "Typing"), ("scroll", "Scrolling"),
             ("key", "Using a shortcut"), ("menu", "Using a menu"), ("select", "Selecting an item"), ("toggle", "Switching an option"),
-            ("expand", "Opening a list"), ("wait", "Waiting for the app"), ("move", "Moving a window"), ("size", "Resizing a window")] {
+            ("expand", "Opening a list"), ("wait", "Waiting for the app"), ("place", "Arranging windows"), ("move", "Moving a window"), ("size", "Resizing a window"), ("drag", "Dragging"), ("focus", "Focusing the window")] {
             if step.get(key).is_some() {
                 return label;
             }
@@ -306,5 +339,11 @@ mod tests {
     fn step_labels_never_show_text() {
         assert_eq!(action_label("act", &json!({"steps":[{"type":"secret"}]})), "Typing");
         assert_eq!(action_label("open", &json!({})), "Opening app");
+        assert_eq!(action_label("open", &json!({"app":"calculator"})), "Opening Calculator");
+        assert_eq!(action_label("act", &json!({"app":"Notepad", "steps":[{"type":"secret"}]})), "Typing in Notepad");
+        assert_eq!(action_label("state", &json!({"app":"Microsoft Edge"})), "Reading the page");
+        for name in ["Payroll", "secret.txt", "https://example.org", "Notepad – secret", "Word\nsecret"] {
+            assert_eq!(action_label("open", &json!({"app":name, "path":"private"})), "Opening app");
+        }
     }
 }

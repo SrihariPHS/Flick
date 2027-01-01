@@ -31,7 +31,16 @@ impl Drop for Stop {
 pub fn listen(session: u64, stop: Arc<Stop>) {
     unsafe {
         let init = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let result = init.ok().and_then(|_| run(session, &stop, None));
+        let result = init.ok().and_then(|_| {
+            if std::env::var_os("FLICK_FAKE_AGENT").is_some() {
+                if let Some(path) = std::env::var_os("FLICK_TEST_WAV") {
+                    let mut pcm = std::fs::read(path).ok().and_then(|d| crate::cohere::wav(&d)).ok_or(E_INVALIDARG)?;
+                    pcm.resize(pcm.len() + 24_000, 0.);
+                    return run(session, &stop, Some((&pcm, &mut crate::replay::Replay::default())));
+                }
+            }
+            run(session, &stop, None)
+        });
         if init.is_ok() {
             CoUninitialize()
         }
@@ -80,10 +89,10 @@ unsafe fn run(session: u64, stop: &Stop, mut file: Option<(&[f32], &mut crate::r
     }
     grammar.SetDictationState(SPRS_ACTIVE)?;
     recognizer.SetRecoState(SPRST_ACTIVE)?;
-    if file.is_none() {
+    if session != 0 {
         emit(session, Event::Listening);
     }
-    let ahead = file.is_none().then(|| crate::voice::Ahead::new(session));
+    let ahead = (session != 0).then(|| crate::voice::Ahead::new(session));
     let timeout = if file.is_some() { 15_000 } else { INFINITE };
     'listen: loop {
         match WaitForMultipleObjects(&[HANDLE(stop.0 as _), events], false, timeout).0 {
@@ -111,7 +120,7 @@ unsafe fn run(session: u64, stop: &Stop, mut file: Option<(&[f32], &mut crate::r
                 }
                 return Err(E_FAIL.into());
             }
-            if file.is_some() && kind != SPEI_RECOGNITION {
+            if session == 0 && kind != SPEI_RECOGNITION {
                 continue;
             }
             if kind == SPEI_FALSE_RECOGNITION {
@@ -134,8 +143,8 @@ unsafe fn run(session: u64, stop: &Stop, mut file: Option<(&[f32], &mut crate::r
             result.GetText(0, u32::MAX, true, &mut raw, None)?;
             let text = raw.to_string().unwrap_or_default();
             CoTaskMemFree(Some(raw.0.cast()));
-            if let Some((_, replay)) = &mut file {
-                replay.result(text)?;
+            if session == 0 {
+                if let Some((_, replay)) = &mut file { replay.result(text)?; }
             } else if kind == SPEI_HYPOTHESIS {
                 emit(session, Event::Hearing(text.clone()));
                 if let Some(a) = &ahead { a.hearing(&text); }
@@ -143,6 +152,13 @@ unsafe fn run(session: u64, stop: &Stop, mut file: Option<(&[f32], &mut crate::r
                 if let Some(a) = &ahead { a.over(&text); }
                 let words = crate::voice::final_words(capture.as_ref().map(|(_, check)| check), false, text);
                 emit(session, Event::Heard(words));
+            }
+        }
+    }
+    if session != 0 {
+        if let Some((_, replay)) = file {
+            if let Some(at) = replay.start.get() {
+                crate::util::log(&format!("test: audio started {:.3}", crate::util::now() - at.elapsed().as_secs_f64()));
             }
         }
     }

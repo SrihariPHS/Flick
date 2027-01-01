@@ -116,7 +116,7 @@ fn no_graphics_card() -> bool {
     })
 }
 
-fn build() -> u32 {
+pub fn build() -> u32 {
     let (k, v) = (wide("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"), wide("CurrentBuildNumber"));
     let mut buf = [0u16; 16];
     let mut size = (buf.len() * 2) as u32;
@@ -157,7 +157,7 @@ impl Theme {
                 // frosting of its own, so this carries what Liquid Glass adds, measured from the Mac.
                 tint: Rgba(0.13, 0.17, 0.21, 0.77), solid_fill: Rgba::hex(0x252A30, 1.0), stroke: Rgba::hex(0xFFFFFF, 0.14),
                 hover: Rgba::hex(0xFFFFFF, 0.10), field: Rgba::hex(0xFFFFFF, 0.06), warning: Rgba::hex(0xFFCE60, 1.0),
-                danger: Rgba::hex(0xFF7875, 1.0), on_danger: Rgba::hex(0xFFFFFF, 1.0),
+                danger: Rgba::hex(0xE32130, 1.0), on_danger: Rgba::hex(0xFFFFFF, 1.0),
             }
         } else {
             Theme {

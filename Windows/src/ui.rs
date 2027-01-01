@@ -1,5 +1,7 @@
 //! What the pill and Settings share: a glass window, its clickable areas, hover and press.
 
+pub mod reader;
+
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::UI::Controls::*;
@@ -12,7 +14,7 @@ use crate::util::{pcw, wide};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Act {
     // The pill.
-    Allow, Deny,
+    Allow, Always, Deny,
     Talk, Mute, EndCall,
     Pause, Resume, Discard, Stop,
     /// Goes on with another AI once the allowance of this one ran out.
@@ -20,7 +22,7 @@ pub enum Act {
     /// The words beside the mark: a click types, a drag moves the pill.
     Composer,
     Field, Send, Add, Detach, Background, MoveBehind, TypeMessage, Next, ClearHint, Setup,
-    Fold,
+    Fold, Menu,
     Close,
     // The row. Each number is a place in it, from 0.
     NewFlick, Turn(u8), HangUp(u8), StopFlick(u8), CloseFlick(u8),
@@ -55,7 +57,18 @@ fn pointer() -> POINT {
     p
 }
 
+impl Hit {
+    // The accessible name also serves as the hint for icon-only controls.
+    fn hint(&self) -> String {
+        if matches!(self.act, Act::Body | Act::Field | Act::Option(_) | Act::Page(_) | Act::SetupDone | Act::SetupAgent | Act::Try(_) | Act::Effort | Act::Room | Act::NewRoutine | Act::NewNote) {
+            String::new()
+        } else { self.tip.clone() }
+    }
+}
+
 pub struct Win {
+    reader: std::sync::Arc<std::sync::RwLock<reader::View>>,
+    pub question: Option<String>,
     pub hwnd: HWND,
     pub layer: Option<Layer>,
     pub hits: Vec<Hit>,
@@ -70,6 +83,8 @@ pub struct Win {
     pub tip: HWND,
     tip_text: Vec<u16>,
     tip_now: String,
+    /// Tooltips are useful while pointing, but must leave the pill clear once it owns the keyboard.
+    tip_enabled: bool,
     /// Above other windows. Settings is an ordinary window.
     pub top: bool,
     /// The still window the shape lives on, when it is larger than the shape, and where the shape is. On the screen.
@@ -84,7 +99,7 @@ impl Win {
             CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, None, WINDOW_STYLE(TTS_NOPREFIX | TTS_ALWAYSTIP), CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, Some(hwnd), None, None, None)
                 .unwrap_or_default()
         };
-        let mut w = Win { hwnd, layer, hits: vec![], hover: None, pressed: None, focus: None, keyboard: false, resting: POINT::default(), shown: false, tip, tip_text: wide(""), tip_now: String::new(), top: true, canvas: None, seat: RECT::default() };
+        let mut w = Win { reader: Default::default(), question: None, hwnd, layer, hits: vec![], hover: None, pressed: None, focus: None, keyboard: false, resting: POINT::default(), shown: false, tip, tip_text: wide(""), tip_now: String::new(), tip_enabled: true, top: true, canvas: None, seat: RECT::default() };
         w.add_tool();
         w
     }
@@ -109,6 +124,9 @@ impl Win {
         unsafe {
             SendMessageW(self.tip, TTM_ADDTOOLW, None, Some(LPARAM(&t as *const _ as isize)));
             SendMessageW(self.tip, TTM_SETMAXTIPWIDTH, None, Some(LPARAM(360)));
+            for delay in [TTDT_INITIAL, TTDT_RESHOW] {
+                SendMessageW(self.tip, TTM_SETDELAYTIME, Some(WPARAM(delay as usize)), Some(LPARAM(1500)));
+            }
         }
     }
 
@@ -122,7 +140,7 @@ impl Win {
 
     /// Updates hover. Returns true when it changed.
     pub fn track(&mut self, x: f32, y: f32) -> bool {
-        let now = self.at(x, y).filter(|h| h.enabled).map(|h| (h.act, h.tip.clone()));
+        let now = self.at(x, y).filter(|h| h.enabled).map(|h| (h.act, h.hint()));
         let act = now.as_ref().map(|n| n.0);
         let text = now.map(|n| n.1).unwrap_or_default();
         if act == self.hover && text == self.tip_now {
@@ -142,8 +160,9 @@ impl Win {
         let old_focus = self.focused();
         self.hits = hits;
         self.focus = old_focus.and_then(|act| self.focusable().position(|candidate| candidate == act));
+        self.describe(false);
         let Some(act) = self.hover else { return };
-        let tip = self.hits.iter().find(|h| h.enabled && h.act == act).map(|h| h.tip.clone());
+        let tip = self.hits.iter().find(|h| h.enabled && h.act == act).map(|h| h.hint());
         if tip.is_none() {
             self.hover = None;
         }
@@ -161,11 +180,20 @@ impl Win {
             SendMessageW(self.tip, TTM_NEWTOOLRECTW, None, Some(LPARAM(&t as *const _ as isize)));
             t.lpszText = windows::core::PWSTR(self.tip_text.as_mut_ptr());
             SendMessageW(self.tip, TTM_UPDATETIPTEXTW, None, Some(LPARAM(&t as *const _ as isize)));
-            if !text.is_empty() {
+            if self.tip_enabled && !text.is_empty() {
                 SendMessageW(self.tip, TTM_ACTIVATE, Some(WPARAM(1)), None);
             }
         }
         self.tip_now = text;
+    }
+
+    pub fn tips(&mut self, enabled: bool) {
+        if self.tip_enabled == enabled { return; }
+        self.tip_enabled = enabled;
+        unsafe {
+            if !enabled { SendMessageW(self.tip, TTM_POP, None, None); }
+            SendMessageW(self.tip, TTM_ACTIVATE, Some(WPARAM((enabled && !self.tip_now.is_empty()) as usize)), None);
+        }
     }
 
     pub fn focused(&self) -> Option<Act> {

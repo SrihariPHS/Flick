@@ -126,28 +126,45 @@ fn listen() {
 
 /// The mark on the person's own keys when Flick passes them on.
 const PASSED: usize = OURS + 1;
-/// A step in front can wait some seconds for its control. A keyboard is never held for longer than this.
-const LONGEST: std::time::Duration = std::time::Duration::from_secs(12);
-/// What the person typed since `keep`, and when that was.
-static KEPT: std::sync::Mutex<Option<(std::time::Instant, Vec<INPUT>)>> = std::sync::Mutex::new(None);
+/// A step in front can wait some seconds for its control. A keyboard is never held for longer than this: then the person
+/// gets their window back, with all they typed.
+const LONGEST: std::time::Duration = std::time::Duration::from_secs(5);
+/// What waits for the person's windows and for which of them, since when, the window they were in, and whether they have
+/// typed at all. A key goes to the window they had clicked by then, 0 being the one they were in.
+struct Kept { keys: std::collections::VecDeque<(INPUT, isize)>, since: Option<std::time::Instant>, home: HWND, typed: bool }
+// Windows' own handles may go between threads.
+unsafe impl Send for Kept {}
+static KEPT: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
 /// The window they clicked since `keep`.
 static CLICKED: AtomicIsize = AtomicIsize::new(0);
 
 /// While Flick has the front for a moment, the person may just start typing again. Those keys wait here, and go to
-/// their own window when this is dropped, in the order they were typed.
+/// their own window when this is dropped, in the order they were typed. As long as their window is still the one in
+/// front, their keys go straight to it: an app can take seconds to open.
 pub struct Keep(u32);
 
 pub fn keep() -> Keep {
     let (tx, ready) = std::sync::mpsc::channel();
     CLICKED.store(0, Relaxed);
+    let home = front();
+    let home = home.0 as isize;
     std::thread::spawn(move || unsafe {
         let mut m = MSG::default();
         let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE);
         let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hold), None, 0);
-        if hook.is_ok() { *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), vec![])); }
+        if hook.is_ok() { *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Kept { keys: Default::default(), since: None, home: HWND(home as _), typed: false }); }
         let clicks = SetWindowsHookExW(WH_MOUSE_LL, Some(press), None, 0);
+        SetTimer(None, 0, 200, None);
         let _ = tx.send(GetCurrentThreadId());
-        while GetMessageW(&mut m, None, 0, 0).as_bool() {}
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            let late = m.message == WM_TIMER && KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_mut().is_some_and(|k| {
+                let late = k.since.is_some_and(|t| t.elapsed() > LONGEST);
+                if late { k.since = None; }
+                late
+            });
+            // This thread hears of every key, so it may not wait for a window itself.
+            if late { std::thread::spawn(|| { log("the person's keys waited too long, so their window goes back in front"); deliver(true); }); }
+        }
         for h in [hook, clicks].into_iter().flatten() { let _ = UnhookWindowsHookEx(h); }
     });
     Keep(ready.recv().unwrap_or(0))
@@ -156,7 +173,7 @@ pub fn keep() -> Keep {
 impl Keep {
     /// They have typed since.
     pub fn any(&self) -> bool {
-        KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|k| k.1.iter().any(|i| unsafe { i.Anonymous.ki.dwFlags } & KEYEVENTF_KEYUP == KEYBD_EVENT_FLAGS(0)))
+        KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|k| k.typed)
     }
     /// The window they have clicked since. That is where they want to be.
     pub fn clicked(&self) -> Option<HWND> {
@@ -166,26 +183,56 @@ impl Keep {
 
 impl Drop for Keep {
     fn drop(&mut self) {
-        let mut passed = 0;
-        loop {
-            // What comes while these are passed on waits behind them.
-            let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-            let keys = kept.as_mut().map(|k| std::mem::take(&mut k.1)).unwrap_or_default();
-            if keys.is_empty() { *kept = None; break; }
-            drop(kept);
-            passed += keys.len();
-            unsafe { SendInput(&keys, std::mem::size_of::<INPUT>() as i32); }
-        }
-        if passed > 0 { log(&format!("passed on {passed} key moves to the person's window")); }
+        deliver(false);
         unsafe { let _ = PostThreadMessageW(self.0, WM_QUIT, WPARAM(0), LPARAM(0)); }
     }
+}
+
+/// Gives every key that waits to the window it was typed for, in order. What comes meanwhile waits behind them. `back`: their
+/// window goes in front even if nothing waits, and keys are held again only once it isn't there any more.
+fn deliver(back: bool) {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut passed, mut first) = (0, back);
+    let home = KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|k| k.home);
+    loop {
+        let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((key, to)) = kept.as_mut().and_then(|k| k.keys.pop_front()) else {
+            if back { if let Some(k) = kept.as_mut() { k.since = None; } } else { *kept = None; }
+            break;
+        };
+        drop(kept);
+        let to = if to != 0 { Some(HWND(to as _)) } else { home };
+        if let Some(to) = to.filter(|to| unsafe { IsWindow(Some(*to)).as_bool() && !crate::desktop::shell_window(*to) && GetAncestor(*to, GA_ROOTOWNER) != front() }) { crate::desktop::surely(to); }
+        first = false;
+        passed += 1;
+        pass(key);
+    }
+    if let (true, Some(home)) = (first, home) { crate::desktop::surely(home); }
+    if passed > 0 { log(&format!("passed on {passed} key moves to the person's window")); }
+}
+
+/// The window in front, with all that belongs to it.
+fn front() -> HWND { unsafe { GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) } }
+
+/// One of the person's keys, at the pace of a hand. The new Notepad loses letters that come faster than it takes them,
+/// and most of those that come all at once.
+fn pass(key: INPUT) {
+    let ki = unsafe { key.Anonymous.ki };
+    let letter = ki.dwFlags & KEYEVENTF_KEYUP == KEYBD_EVENT_FLAGS(0) && (ki.wVk.0 == 0 || unsafe { MapVirtualKeyW(ki.wVk.0 as u32, MAPVK_VK_TO_CHAR) } & 0xFFFF >= 32);
+    let was = letter.then(crate::desktop::caret).flatten();
+    unsafe { SendInput(&[key], std::mem::size_of::<INPUT>() as i32); }
+    crate::desktop::taken();
+    // A box that says where its caret is says when it has the letter, too.
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(if was.is_some() { 80 } else { 3 });
+    while std::time::Instant::now() < end && (was.is_none() || crate::desktop::caret() == was) { std::thread::sleep(std::time::Duration::from_millis(2)); }
 }
 
 /// Watches over the person's window while Flick works in an app behind it. Some apps come to the front by themselves
 /// when one of their controls is used, at once or seconds later. Then the person's window goes back in front, and what
 /// they typed in between goes with it. An app they went to themselves is left where it is.
 pub struct Guard(u32);
-struct Watched { app: HWND, pid: u32, home: HWND, keys: Vec<INPUT>, since: Option<std::time::Instant>, went: Option<std::time::Instant>, again: std::sync::mpsc::Sender<()> }
+struct Watched { app: HWND, pid: u32, home: HWND, keys: std::collections::VecDeque<INPUT>, since: Option<std::time::Instant>, went: Option<std::time::Instant>, again: std::sync::mpsc::Sender<()> }
 // Windows' own handles may go between threads.
 unsafe impl Send for Watched {}
 static WATCHED: std::sync::Mutex<Option<Watched>> = std::sync::Mutex::new(None);
@@ -214,7 +261,7 @@ pub fn guard(app: HWND, pid: u32, given: std::sync::Arc<AtomicBool>) -> Option<G
     if front.is_invalid() { return None; }
     let (again, asked) = std::sync::mpsc::channel::<()>();
     let home = unsafe { GetAncestor(front, GA_ROOTOWNER) };
-    *WATCHED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Watched { app, pid, home, keys: vec![], since: None, went: None, again });
+    *WATCHED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Watched { app, pid, home, keys: Default::default(), since: None, went: None, again });
     // Giving the front to a window can take a moment, and the thread that Windows tells of keys may not wait.
     std::thread::spawn(move || {
         for () in asked {
@@ -242,14 +289,17 @@ pub fn guard(app: HWND, pid: u32, given: std::sync::Arc<AtomicBool>) -> Option<G
     Some(Guard(ready.recv().unwrap_or(0)))
 }
 
-/// Passes on what was held, in order. What comes meanwhile waits behind it.
+/// Passes on what was held, in order. What comes meanwhile waits behind it. If the app is in front again by then, the
+/// rest waits for the next time.
 fn flush() {
     let mut passed = 0;
-    loop {
-        let keys = watched(|w| { let k = std::mem::take(&mut w.keys); if k.is_empty() { w.since = None; } k }).unwrap_or_default();
-        if keys.is_empty() { break; }
-        passed += keys.len();
-        unsafe { SendInput(&keys, std::mem::size_of::<INPUT>() as i32); }
+    while let Some(key) = watched(|w| {
+        if w.keys.is_empty() { w.since = None; return None; }
+        if w.intrudes() && w.since.is_some_and(|t| t.elapsed() < LONGEST) { let _ = w.again.send(()); return None; }
+        w.keys.pop_front()
+    }).flatten() {
+        passed += 1;
+        pass(key);
     }
     if passed > 0 { log(&format!("kept {passed} key moves while an app came to the front by itself")); }
 }
@@ -261,8 +311,12 @@ impl Guard {
 impl Drop for Guard {
     fn drop(&mut self) {
         // One that came forward just now is dealt with first.
-        if let Some((home, true)) = watched(|w| (w.home, w.intrudes())) { crate::desktop::hand_over(home); }
-        flush();
+        for _ in 0..40 {
+            if let Some((home, true)) = watched(|w| (w.home, w.intrudes())) { crate::desktop::hand_over(home); }
+            flush();
+            if watched(|w| w.keys.is_empty()) != Some(false) { break; }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
         *WATCHED.lock().unwrap_or_else(|e| e.into_inner()) = None;
         unsafe { let _ = PostThreadMessageW(self.0, WM_QUIT, WPARAM(0), LPARAM(0)); }
     }
@@ -281,7 +335,9 @@ unsafe extern "system" fn came(_: windows::Win32::UI::Accessibility::HWINEVENTHO
 
 unsafe extern "system" fn chose(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && matches!(wp.0 as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) && (*(lp.0 as *const MSLLHOOKSTRUCT)).dwExtraInfo != OURS {
-        watched(|w| w.went = Some(std::time::Instant::now()));
+        // A click in the window they are in anyway takes them nowhere.
+        let to = GetAncestor(WindowFromPoint((*(lp.0 as *const MSLLHOOKSTRUCT)).pt), GA_ROOTOWNER);
+        watched(|w| if to != w.home { w.went = Some(std::time::Instant::now()); });
     }
     CallNextHookEx(None, code, wp, lp)
 }
@@ -293,9 +349,9 @@ unsafe extern "system" fn behind(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         if k.dwExtraInfo != OURS && k.dwExtraInfo != PASSED && vk != VK_ESCAPE {
             let held = watched(|w| {
                 if matches!(vk, VK_LWIN | VK_RWIN | VK_LMENU | VK_RMENU | VK_MENU) { w.went = Some(std::time::Instant::now()); return false; }
-                if w.keys.is_empty() && !w.intrudes() || w.since.is_some_and(|t| t.elapsed() > LONGEST) { return false; }
+                if w.since.is_none() && !w.intrudes() || w.since.is_some_and(|t| t.elapsed() > LONGEST) { return false; }
                 w.since.get_or_insert_with(std::time::Instant::now);
-                w.keys.push(again(k));
+                w.keys.push_back(again(k));
                 let _ = w.again.send(());
                 true
             });
@@ -321,9 +377,15 @@ unsafe extern "system" fn hold(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
         // Esc always gets through, as it stops Flick.
         if k.dwExtraInfo != OURS && k.dwExtraInfo != PASSED && k.vkCode != VK_ESCAPE.0 as u32 {
-            if let Some((since, keys)) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-                if since.elapsed() < LONGEST {
-                    keys.push(again(k));
+            if let Some(kept) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                kept.typed |= k.flags.0 & LLKHF_UP.0 == 0;
+                // Their own window is in front again, and nothing waits that has to come first.
+                // The taskbar brings up a window by itself.
+                let clicked = CLICKED.load(Relaxed);
+                let theirs = if clicked == 0 { front() == kept.home } else { let c = HWND(clicked as _); crate::desktop::shell_window(c) || front() == GetAncestor(c, GA_ROOTOWNER) };
+                if kept.since.is_some() || !kept.keys.is_empty() || !theirs {
+                    kept.since.get_or_insert_with(std::time::Instant::now);
+                    kept.keys.push_back((again(k), clicked));
                     return LRESULT(1);
                 }
             }

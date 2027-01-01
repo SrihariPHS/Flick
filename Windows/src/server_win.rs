@@ -73,10 +73,12 @@ struct Response {
 
 impl Response {
     fn wait(&self, expected: u32) -> io::Result<usize> {
-        // Counted from the last thing heard: a long answer may take as long as it keeps coming.
+        // WinHTTP may withhold SENDREQUEST_COMPLETE until the first response headers, even
+        // after the server has read the whole POST. Connect and write have their own timeouts.
         let end = Instant::now() + self.patience;
         while !self.cancel.load(Ordering::Acquire) {
             if Instant::now() >= end {
+                if self.patience < Duration::from_secs(60) { break; }
                 return Err(io::Error::new(io::ErrorKind::TimedOut, SLOW));
             }
             match self.rx.recv_timeout(Duration::from_millis(20)) {

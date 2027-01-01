@@ -44,7 +44,12 @@ Start-Sleep -Seconds 1
 Check (-not (Pill).visible) 'sign-in startup leaves a hidden pill hidden'
 Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 $flick = Start-Flick $launchTest
-Check ((Pill).visible -and (Pill).typing) 'a deliberate launch opens a hidden pill'
+Check ((Pill).visible -and (Pill).typing -and [In]::Front() -eq 'Flick pill') 'a deliberate launch opens a hidden pill with the keyboard'
+$script:drop = $true
+$flick = Start-Flick $launchTest @('--startup')
+Check ((Pill).visible -and (Pill).width -le 60 -and [In]::Front() -ne 'Flick pill') 'a restart restores the drop without taking the keyboard'
+Shot '00-restored'
+$script:drop = $false
 Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 $raw = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($installed))
 Check (-not ($raw -match 'VCRUNTIME140|MSVCP140|api-ms-win-crt')) 'runs on a PC without the Visual C++ runtime'
@@ -186,8 +191,32 @@ Check (Stage '^SignIn' 20) 'starting over offers a fresh sign-in'
 Check ($null -ne (Hit 'settings' 'Model' 3)) 'the AI picker stays reachable while signed out'
 $held = @(Get-ChildItem (Join-Path $local 'codex') | ForEach-Object Name)
 $results.Add("INFO helper folder: $($held -join ', ')")
-Check ($held.Count -eq 1 -and $held[0] -like 'codex-app-server-*.exe') 'only the helper is kept'
+Check ($held.Count -eq 2 -and @($held -like 'codex-app-server-*.exe').Count -eq 1 -and $held -contains 'codex-code-mode-host.exe') 'both of Codex''s programs are there, and nothing else'
+# A PC that was set up before the second one was known to be needed: without it the AI can talk but do nothing.
+Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 1
+Remove-Item (Join-Path $local 'codex/codex-code-mode-host.exe')
+$flick = Start-Flick @{ FLICK_TEST_HITS = '1'; FLICK_THEME = 'light' }
+Check ((Stage '^SignIn' 120) -and (Test-Path (Join-Path $local 'codex/codex-code-mode-host.exe'))) 'the one that is missing is fetched by itself'
+# Truncation leaves a file in place. Setup must still repair both programs.
+Stop-Process -Id $flick.Id -Force; $null = $flick.WaitForExit(5000)
+$parts = @(Get-FileHash "$local/codex/*.exe")
+foreach ($file in $parts) {
+    Check (Soon { try { [IO.File]::WriteAllBytes($file.Path, [byte[]]@()); return $true } catch { return $false } }) 'a helper was truncated in place'
+}
+$flick = Start-Flick @{ FLICK_TEST_HITS = '1' }
+Check ((Stage '^SignIn' 300) -and $parts.Count -eq 2 -and @($parts | Where-Object { (Get-FileHash $_.Path).Hash -ne $_.Hash }).Count -eq 0) 'setup repaired the truncated app server and host before sign-in'
 Remove-Item Env:CODEX_HOME
+
+# A virus scanner looks a new program over before it runs, for minutes on a slow PC. Flick says so and is not stuck.
+Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Set-Setting 'welcomed' $false
+$flick = Start-Flick @{ FLICK_FAKE_AGENT = '1'; FLICK_TEST_HITS = '1'; FLICK_THEME = 'light'; FLICK_FAKE_SIGNED_OUT = '1'; FLICK_TEST_SCAN = '36000' }
+Check (Stage '^Starting' 8) 'while Windows checks Codex, setup says so'
+Shot '00f-starting-light' 0
+Check ((Get-Process -Id $flick.Id).Responding -and $null -ne (Hit 'settings' 'Model' 3)) 'and Flick still answers'
+Start-Sleep -Seconds 20
+Check ((Pill).stage -match '^Starting') 'it is given the time it needs'
+Check (Stage '^SignIn' 25) 'and setup goes on by itself once it runs'
 
 # The same steps with a stand-in that does sign in, through to a first request.
 foreach ($look in 'dark', 'light') {
@@ -203,6 +232,8 @@ foreach ($look in 'dark', 'light') {
     Check (Stage '^Waiting' 5) "waiting for the browser ($look)"
     Shot "00h-waiting-$look"
     Check (Stage '^Ready' 10) "signing in finishes setup by itself ($look)"
+    [In]::Chord([uint16[]]@(0x09))
+    Check (Soon { (Pill).focus -eq 'SetupDone' }) "the first Tab opens Flick without starting an example ($look)"
     Shot "00i-ready-$look"
     Mark
     Check (Press 'settings' 'Try(0)') "an example can be picked ($look)"

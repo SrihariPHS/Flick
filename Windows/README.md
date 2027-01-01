@@ -29,28 +29,31 @@ one on GitHub. It doesn't prove who built it.
 
 ### What setup fetches
 
-Flick works through OpenAI's Codex. If this PC doesn't have it, Flick downloads OpenAI's own release (77 MB, about 310 MB
-once unpacked) into `%LOCALAPPDATA%\Flick\codex`, checks it against a fixed SHA-256 and uses only that version. Uninstalling
-removes it. If you have the Claude CLI and are signed in to it, setup offers **Use Claude instead**.
+For Codex, Flick downloads two programs from OpenAI into `%LOCALAPPDATA%\Flick\codex` if they’re missing.
+On x64 the download is about 98 MB and takes about 377 MB on disk. Flick checks each program against a fixed SHA-256
+and uses only that version. Uninstalling removes both. If you have the Claude CLI and are signed in to it, setup offers **Use Claude instead**.
 
 ## Use
 
-Flick is one pill. You ask, watch, talk, read, approve and follow up in it. A separate box
-holds the settings.
+Flick starts as a 212 × 32 pill. It widens as you type, up to 344, then grows upward.
+A call takes 112 × 32. The bars follow the microphone and settle into dots in silence.
+Turn on **Voice → Show what I say** for live captions. Answers appear briefly above the controls.
 
-- **Click Flick on the taskbar** and the pill rises out of its button. Click again and it goes back. A dot on the button shows when
+- **Click Flick on the taskbar** and the pill rises out of its button. Click again to return to typing. A dot on the button shows when
   Flick is listening, working or asking. Right-click it for a new chat, a call or Settings.
 - **Ctrl+Alt+→** opens the pill ready to type (Ctrl+Alt+F if another app owns that shortcut).
   Press Enter to send. The keyboard then goes back to the app you were in.
-- **Ctrl+Alt+.** starts or ends a call.
+- Tap **Ctrl+Alt+.** to start or end a call. Hold it while you speak for one request.
+  Flick can open a named app or put it on the left or right while you speak. It waits for your full request before typing or clicking.
+  With a voice profile or app approval required, it waits for the full request before opening an app too.
 - During a call or task, click the **keyboard** or the status text to type to Flick. Press Enter to send. You can type while muted.
-- While a task runs the pill says **Working…** and keeps its size. Pause and Stop stay within reach.
+- The pill shows the current step, such as **Typing in Notepad**, and **Thinking** between steps. Stop stays on the right. Point at the pill or press Tab for Pause and other controls.
 - The pill stays until you dismiss it. **Esc** or **×** closes the typing row over a task or a
   call, and hides the pill at rest. Your draft is kept.
 - Drop files, folders or pictures on the pill, or paste them into it.
-- **＋** adds the clipboard, a text file or the app in front, or runs the request in the background.
+- Point at the pill. **＋** inside it adds the clipboard, a text file or the app in front, or runs the request in the background.
 - Right-click the pill for a new chat, call options, its position, **Settings** (Ctrl+,) and Hide.
-- Drag the pill by its words or its top edge. Double-click the top edge to put it back.
+- Drag the pill by its background or status. Double-click its left edge to put it back.
 - Flick also lives in the notification area, where you can quit it.
 
 Calls use Windows' online speech when you have it turned on, which sends call audio to Microsoft. It is off on a new PC, and
@@ -142,13 +145,12 @@ that sends, posts, submits, deletes or buys something. It never reads password f
 Results say what Flick actually saw change. When it can't confirm something you still get
 its answer, followed by the part it couldn't confirm.
 
-Flick remembers what you allow, so long tasks keep going:
+Choose **Allow** to run the step once or **Don’t** to stop it. A spoken “allow” also
+applies once. Permission to use an app lasts for that task.
 
-- **Opening or using an app**, and **sending, posting or submitting** in an app: after you
-  choose Always allow (or say "allow", or "send it" for a send), Flick does that in that
-  app without asking again.
-- **Deleting or buying**: an Allow covers the rest of that task only. The next task asks
-  again.
+- To remember permission to use an app or to send, post or submit in it, point at the
+  question or press Tab and choose **Always allow**. Only this choice saves a rule.
+- Deleting or buying always needs a separate decision.
 - A “Yes”, “OK” or “Replace” that answers a question about deleting or replacing something
   asks every time.
 - Betting, uninstalling, formatting, resetting, shutting down, closing without saving, cancelling
@@ -157,7 +159,8 @@ Flick remembers what you allow, so long tasks keep going:
 - Private mode neither uses nor saves approvals. **Settings → Agent → Forget approvals**
   clears them all.
 
-During a call, say "mute", "unmute", "stop", "pause", "resume", "repeat that", "allow"
+During a call you can say "stop" while Flick works. The task stops and the call stays open.
+You can also say "mute", "unmute", "pause", "resume", "repeat that", "allow"
 (or "send it" for a send), "deny" or "hang up". A spoken answer only counts for the prompt
 that was on screen when you started speaking. Nothing said after you hang up or while you're muted does anything, apart
 from "unmute" when "Unmute by voice" is on. With that setting off, muting releases the
