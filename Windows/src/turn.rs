@@ -97,12 +97,37 @@ fn one_flick_has_the_screen_at_a_time() {
 }
 /// The one object a model answers with, and its own text. Now and then a model says something first ("I'll close the tip:"),
 /// and that is no reason to fail. Of several only the first counts: what follows a control was made up without its result.
-pub fn answer(text: &str) -> Option<(serde_json::Value, &str)> {
+pub fn answer(text: &str) -> Option<(serde_json::Value, String)> {
+    let meant = |v: &serde_json::Value| v["tool"].is_string() || v["result"].is_string();
     for (at, _) in text.char_indices().filter(|c| c.1 == '{') {
         let mut all = serde_json::Deserializer::from_str(&text[at..]).into_iter::<serde_json::Value>();
         if let Some(Ok(v)) = all.next() {
-            if v["tool"].is_string() || v["result"].is_string() || at == 0 { return Some((v, &text[at..at + all.byte_offset()])); }
+            if meant(&v) || at == 0 { return Some((v, text[at..at + all.byte_offset()].into())); }
         }
+    }
+    let even = closed(&text[text.find('{')?..])?;
+    serde_json::from_str(&even).ok().filter(meant).map(|v| (v, even))
+}
+
+/// The same text without a closing bracket that closes nothing, which a model writes now and then after a long text. What
+/// was cut off stays wrong: half of a request is never made up.
+fn closed(text: &str) -> Option<String> {
+    let (mut open, mut out, mut quoted, mut skip) = (vec![], String::new(), false, false);
+    for c in text.chars() {
+        if quoted {
+            if skip { skip = false } else if c == '\\' { skip = true } else if c == '"' { quoted = false }
+        } else {
+            match c {
+                '"' => quoted = true,
+                '{' => open.push('}'),
+                '[' => open.push(']'),
+                '}' | ']' if open.last() == Some(&c) => { open.pop(); }
+                '}' | ']' => continue,
+                _ => {}
+            }
+        }
+        out.push(c);
+        if open.is_empty() { return Some(out); }
     }
     None
 }
@@ -111,7 +136,11 @@ pub fn answer(text: &str) -> Option<(serde_json::Value, &str)> {
 fn a_few_words_before_the_answer_do_no_harm() {
     let said = ": dismiss the popup first.\n\n{\"tool\":\"flick_pc_act\",\"arguments\":{\"steps\":[{\"click\":\"e189\"}]}}";
     assert_eq!(answer(said).unwrap().0["arguments"]["steps"][0]["click"], "e189");
-    assert_eq!(answer("{\"tool\":\"a\",\"arguments\":{}}\n{\"result\":\"done\"}").unwrap(), (serde_json::json!({"tool":"a","arguments":{}}), "{\"tool\":\"a\",\"arguments\":{}}"));
+    assert_eq!(answer("{\"tool\":\"a\",\"arguments\":{}}\n{\"result\":\"done\"}").unwrap(), (serde_json::json!({"tool":"a","arguments":{}}), "{\"tool\":\"a\",\"arguments\":{}}".to_string()));
+    // One bracket too many at the end of a long text.
+    let stray = r#"{"tool":"flick_pc_act","arguments":{"steps":[{"key":"ctrl+n"},{"type":"He said \"}]\" and left."}]}]}"#;
+    assert_eq!(answer(stray).unwrap().0["arguments"]["steps"][1]["type"], "He said \"}]\" and left.");
+    assert!(answer(r#"{"tool":"flick_pc_act","arguments":{"steps":[{"type":"cut o"#).is_none() && answer(r#"{"tool":"flick_pc_act","arguments":{"steps":[{"type":"a"}"#).is_none());
     assert!(answer("I can't {really} do that").is_none() && answer("").is_none());
 }
 
