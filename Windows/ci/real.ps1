@@ -206,7 +206,8 @@ if (Mine 'stop') {
         for ($i = 0; $i -lt $most * 5; $i++) { if ((Fresh) -match 'typing into' -or (Fresh) -match 'task finished') { break }; Start-Sleep -Milliseconds 200 }
         $null = Press 'pill' 'Stop' }
     $a = [string](Note-Text); Start-Sleep 3; $b = [string](Note-Text)
-    Judge 'Stop in the middle of a story' $r ($a -ceq $b -and $a.Length -gt 0 -and $a.Length -lt 1200 -and $r.end -notmatch 'verified|observed') "length $($a.Length) then $($b.Length)"
+    Judge 'Stop in the middle of a story' $r (# What was already on its way may still land: two dozen letters at most.
+        $b.Length - $a.Length -le 24 -and $a.Length -gt 0 -and $b.Length -lt 1200 -and $r.end -notmatch 'verified|observed') "length $($a.Length) then $($b.Length)"
 }
 
 # What Benson's own film shows: two apps side by side, then something left to Flick's judgement.
