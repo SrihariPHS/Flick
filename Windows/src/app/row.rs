@@ -444,7 +444,9 @@ impl App {
         let hwnd = unsafe {
             CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, w!("Flick.Pill"), title, WS_POPUP, 0, 0, 10, 10, None, None, Some(hinstance()), None)
         }.map_err(|e| log(&format!("row window: {e}"))).ok()?;
-        Some(Side { win: Win::new(hwnd, &self.gfx), drawn: String::new(), at: (0, 0), glide: None, shown: false, after: false })
+        let win = Win::new(hwnd, &self.gfx);
+        self.style_tip(win.tip);
+        Some(Side { win, drawn: String::new(), at: (0, 0), glide: None, shown: false, after: false })
     }
 
     /// Room the row needs to the left and right of the pill, in pixels.

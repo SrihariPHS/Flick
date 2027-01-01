@@ -42,13 +42,23 @@ function Works([string]$when) {
     Check (LogHas 'task finished: answer' 15) "and a request is answered $when"
 }
 
+function Mic-Tip([string]$theme) {
+    $mic = Hit 'pill' 'Talk' 3
+    if (!$mic) { Check $false "the microphone is visible ($theme)"; return }
+    [In]::Move($mic.x, $mic.y)
+    Shot "tip-$theme" 1100
+    [In]::Move(50, 200)
+}
+
 # ------------------------------------------------------------------ the theme
 Set-Look 1
 $flick = Start-Flick $base
 Composer
 $light = Bright; Shot '80-light'
+Mic-Tip 'light'
 Set-Look 0
 $dark = Bright; Shot '81-dark'
+Mic-Tip 'dark'
 Check ($light -gt $dark + 60) "the pill follows Windows from light to dark while it is open ($([int]$light), then $([int]$dark))"
 Set-Look 1
 Check ((Bright) -gt $dark + 60) 'and back'

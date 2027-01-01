@@ -457,7 +457,21 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED | WM_SYSCOLORCHANGE | WM_POWERBROADCAST => {
             with(|a| {
+                let previous = a.theme;
                 a.theme = Theme::current();
+                if (previous.dark, previous.high_contrast) != (a.theme.dark, a.theme.high_contrast) {
+                    a.style_tips();
+                }
+                if !previous.reduced_motion && a.theme.reduced_motion {
+                    a.dock = None;
+                    a.turning = false;
+                    a.st.transition = 1.;
+                    let _ = KillTimer(Some(hwnd), T_CARET);
+                    a.caret_on = true;
+                    for win in [&a.pill, &a.prefs] {
+                        if let Some(layer) = &win.layer { let _ = layer.settle(); }
+                    }
+                }
                 a.refresh();
                 a.show_marks();
                 // The PC may have slept through something.
@@ -551,7 +565,30 @@ fn key_down(vk: VIRTUAL_KEY) -> bool {
 }
 
 impl App {
+    fn style_tip(&self, tip: HWND) {
+        use windows::Win32::UI::Controls::{SetWindowTheme, TTM_SETTIPBKCOLOR, TTM_SETTIPTEXTCOLOR};
+        // Windows ignores tooltip colours while visual styles are active.
+        // Let Windows supply both colours in high contrast and light mode.
+        unsafe {
+            if self.theme.dark && !self.theme.high_contrast {
+                let _ = SetWindowTheme(tip, w!(""), w!(""));
+                SendMessageW(tip, TTM_SETTIPBKCOLOR, Some(WPARAM(0x302A25)), None);
+                SendMessageW(tip, TTM_SETTIPTEXTCOLOR, Some(WPARAM(0xFFFFFF)), None);
+            } else {
+                let _ = SetWindowTheme(tip, PCWSTR::null(), PCWSTR::null());
+            }
+        }
+    }
+
+    fn style_tips(&self) {
+        for win in [&self.pill, &self.prefs].into_iter()
+            .chain(self.kin.iter().map(|n| &n.side.win)).chain(self.plus.iter().map(|n| &n.win)) {
+            self.style_tip(win.tip);
+        }
+    }
+
     fn start(&mut self, startup: bool, ask: Ask) {
+        self.style_tips();
         self.button = Some(Button::new(self.host));
         self.keep_time();
         unsafe {
