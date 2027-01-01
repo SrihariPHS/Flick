@@ -47,6 +47,7 @@ final class Snapshot {
 /// Everything remembered about one app between calls.
 final class AppMemory {
     var latest: Snapshot?
+    var initial: Snapshot?  // state supplied with a request, until the first input or an explicit read
     var asked: Double?   // the request that worked here last
     var idOf: [ElementKey: String] = [:]
     var targets: [String: Entry] = [:]   // every id handed out, so an older id still works while its element lives

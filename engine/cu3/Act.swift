@@ -82,6 +82,26 @@ final class Act {
         stale = true
     }
 
+    /// A supplied view can predate the model's first call by seconds. Check it
+    /// under the app's input lock. A redraw can reuse an ID for a new control.
+    private func verifyInitialView() throws {
+        guard let first = mem.initial else { return }
+        var options = ReadOptions()
+        options.budget = 0.09
+        options.followFocus = true
+        let now = snapshot(pid, options)
+        guard !now.busy, !now.partial, !now.unanswered, neighbours(pid) == nil,
+              now.windows == first.windows, sameWindow(now.focusedWindow, first.focusedWindow),
+              now.lines == first.lines, zip(first.entries, now.entries).allSatisfy({ a, b in
+                  guard a.isControl else { return true }
+                  guard case .element(let old)? = a.target, case .element(let new)? = b.target else { return false }
+                  return same(old, new)
+              }) else {
+            throw CUError("the view changed since the request; read it with state before acting")
+        }
+        mem.initial = nil
+    }
+
     /// Wait for our turn in this app (agents sharing an app alternate) and hold it until a wait or the end.
     private func enter(key: Bool) throws {
         if turn == nil {
@@ -90,6 +110,7 @@ final class Act {
                 throw CUError(session.isCancelled ? "stopped" : "another agent kept this app busy; try again")
             }
             turn = t
+            try verifyInitialView()
             if known == nil { handovers = t.handovers }
             followNewWindow()
             if let own = mem.window, isBehindTab(own, pid) {

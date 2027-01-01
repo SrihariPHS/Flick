@@ -48,6 +48,7 @@ func state(_ args: [String: Any]) throws -> Reply {
             let text = snap.entries.map(\.text).joined(separator: "\n")
             return Reply(text: "# Read only\n\(app.localizedName ?? "?") pid=\(pid)\n" + text)
         }
+        mem.initial = snap
         notePresence(pid)
         return Reply(text: result)
     }
@@ -91,6 +92,7 @@ func state(_ args: [String: Any]) throws -> Reply {
     let head = "\(app.localizedName ?? "?") pid=\(pid)\(isFront(pid) ? " front" : "")"
     let warning = neighbours(pid).map { "\n" + $0 } ?? ""
     notePresence(pid)
+    if !snap.partial && !snap.unanswered && !snap.busy { memory(pid).initial = nil }
     return Reply(text: head + warning + "\n" + lines.joined(separator: "\n") + more)
 }
 
