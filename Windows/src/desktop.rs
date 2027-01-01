@@ -834,14 +834,15 @@ fn browser(exe: &str) -> bool {
 
 /// A web page goes on filling after its window is up or a button on it is pressed. Two reads alike say it has finished.
 /// That costs a moment here, and a whole turn of the model's otherwise.
-fn loaded(uia: &Uia, w: &Window, mut v: View) -> View {
+fn loaded(uia: &Uia, w: &Window, find: &str, mut v: View) -> View {
     let end = Instant::now() + Duration::from_millis(2600);
     while Instant::now() < end {
         std::thread::sleep(Duration::from_millis(150));
-        let Ok(next) = uia.view(w, "", 450) else { break };
+        let Ok(next) = uia.view(w, find, 450) else { break };
         let same = next.text == v.text;
         v = next;
-        if same && v.nodes.len() >= 12 { break; }
+        // What is looked for may be the last thing to come.
+        if same && v.nodes.len() >= 12 && (find.is_empty() || v.text.lines().any(|l| l.starts_with('e'))) { break; }
     }
     v
 }
@@ -859,11 +860,11 @@ fn said(nd: &Node) -> String {
     line
 }
 
-/// The page that was asked for is there and not the one before it: the address of what the window shows now is its.
-fn arrived(v: &View, url: &str) -> bool {
+/// The page that was asked for is there and not the one before it: the address the window shows now is its.
+fn arrived(now: &str, url: &str) -> bool {
     let plain = |s: &str| s.split("://").last().unwrap_or("").trim_start_matches("www.").split('#').next().unwrap_or("").trim_end_matches('/').to_lowercase();
-    let want = plain(url);
-    v.nodes.iter().any(|n| n.role == "Document" && n.value.as_deref().is_some_and(|a| { let a = plain(a); !a.is_empty() && (a.starts_with(&want) || want.starts_with(&a) && a.contains('/')) }))
+    let (want, now) = (plain(url), plain(now));
+    !now.is_empty() && (now.starts_with(&want) || want.starts_with(&now) && now.contains('/'))
 }
 
 /// Closes every tab of the browser in front but the one that shows, and tells `done` how many went. None: that couldn't be
@@ -1136,6 +1137,14 @@ impl Uia {
                 text.push_str(&format!("# other windows ALREADY OPEN (switch with open, do not open another copy): {}\n", others.join(", ")));
             }
             Ok(View { window: w.clone(), nodes, text, at })
+        }
+    }
+
+    /// The address of the page a browser shows. Much less work for it than handing over the page.
+    fn address(&self, w: &Window) -> Option<String> {
+        unsafe {
+            let page = self.a.CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::Win32::System::Variant::VARIANT::from(UIA_DocumentControlTypeId.0)).ok()?;
+            self.node(self.a.ElementFromHandle(w.hwnd).ok()?.FindFirstBuildCache(TreeScope_Descendants, &page, &self.cache).ok()?)?.value
         }
     }
 
@@ -1419,15 +1428,12 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
             // Ready is when the keyboard has a place in it.
             let v = if page {
                 std::thread::sleep(Duration::from_millis(100));
-                let mut v = uia.read(&w, "", 450, || j.over());
-                // Until its address has changed, that is still the page before.
+                // Until its address has changed, that is still the page before. A long page is only read once it is the right one.
                 let end = Instant::now() + Duration::from_millis(2500);
-                while web && Instant::now() < end && !j.over() && v.as_ref().is_ok_and(|v| !arrived(v, &path)) {
-                    std::thread::sleep(Duration::from_millis(100));
-                    v = uia.read(&w, "", 450, || j.over());
+                while web && Instant::now() < end && !j.over() && !uia.address(&w).is_some_and(|a| arrived(&a, &path)) {
+                    std::thread::sleep(Duration::from_millis(60));
                 }
-                let v = v.map(|v| loaded(uia, &w, v));
-                if find_.is_empty() || v.is_err() { v } else { uia.read(&w, find_, 450, || j.over()) }
+                uia.read(&w, find_, 450, || j.over()).map(|v| loaded(uia, &w, find_, v))
             } else {
                 let v = settled(uia, &w, find_, Duration::from_millis(250), |v| behind && !bare(v) || v.nodes.iter().any(|n| n.focused), || j.over());
                 // An app can show its frame long before what is in it. A frame tells the model nothing, and would cost it a whole turn.
@@ -2601,7 +2607,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     };
     let mut failed = did.last().is_some_and(|d| d.contains("failed") || d.starts_with("Stopped"));
     let target = find(&format!("{}", w.pid)).unwrap_or(w.clone());
-    let look = |v: Option<View>| v.map_or_else(|| uia.read(&target, "", 450, || j.over()), Ok).map(|v| if page { loaded(uia, &target, v) } else { v });
+    let look = |v: Option<View>| v.map_or_else(|| uia.read(&target, "", 450, || j.over()), Ok).map(|v| if page { loaded(uia, &target, "", v) } else { v });
     let mut after = look(early.filter(|v| v.window.hwnd == target.hwnd));
     let mut lost = false;
     // A box can take only the start of what is typed into it. One that is only slow has it a moment later.
