@@ -1,25 +1,46 @@
 name: Desktop audit
 on: { push: { branches: [audit] } }
-permissions: { contents: read, actions: read }
+permissions: { contents: read }
 concurrency:
   group: desktop-audit
   cancel-in-progress: false
 jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: Windows }
+      - working-directory: Windows/ci/audit-http
+        run: |
+          python trace.py
+          cargo build --release
+      - uses: actions/upload-artifact@v4
+        with: { name: transport, path: Windows/ci/audit-http/target/release/transport-audit.exe, retention-days: 1 }
   probe:
+    needs: build
     runs-on: windows-latest
     timeout-minutes: 4
     strategy:
       max-parallel: 8
       fail-fast: false
       matrix:
-        group: [explorer, namedfolder, container, stopcheck, retrycheck, gone, ticker, stale, enter, pop, stopopen]
+        group: [baseline, send, headers, body, small, combined, two-minutes]
     steps:
       - uses: actions/checkout@v4
         with: { sparse-checkout: Windows }
       - uses: actions/download-artifact@v4
-        with:
-          name: probe
-          run-id: 53066347833
-          github-token: ${{ github.token }}
+        with: { name: transport }
       - shell: pwsh
-        run: ./Windows/ci/audit.ps1 -Exe "$PWD/probe.exe" -Out "$PWD/out" -Group '${{ matrix.group }}'
+        run: |
+          $group='${{ matrix.group }}'
+          $before=if($group -eq 'body'){0}elseif($group -eq 'two-minutes'){126}else{22}
+          $after=if($group -eq 'body'){22}else{0}
+          if($group -in 'send','combined','two-minutes'){$env:EXTEND_SEND='yes'}
+          if($group -in 'headers','combined','two-minutes'){$env:EXTEND_HEADERS='yes'}
+          $length=if($group -eq 'small'){200}else{23000}
+          $server=Start-Process python -ArgumentList "$PWD/Windows/ci/audit-local.py","$after","$before",0 -RedirectStandardOutput clock.txt -WindowStyle Hidden -PassThru
+          Start-Sleep -Seconds 2
+          Write-Host "ROW group=$group before=$before after=$after bytes=$length"
+          ./transport-audit.exe $length
+          Get-Content clock.txt
