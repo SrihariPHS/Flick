@@ -14,7 +14,7 @@ $p = Start-Process (Join-Path $at 'VBCABLE_Setup_x64.exe') -ArgumentList '-i', '
 Start-Sleep 4; Restart-Service Audiosrv -Force -ErrorAction SilentlyContinue; Start-Sleep 2
 $ends = @(Get-PnpDevice -Class AudioEndpoint -ErrorAction SilentlyContinue | Where-Object Status -eq 'OK' | ForEach-Object FriendlyName)
 $results.Add("INFO sound devices: $($ends -join ' | ')")
-Check ($ends -match 'CABLE Output') 'this PC has a microphone'
+Check ([bool]@($ends -match 'CABLE Output')) 'this PC has a microphone'
 foreach ($k in 'HKLM', 'HKCU') { foreach ($s in '', '\NonPackaged') { $r = "${k}:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone$s"; New-Item $r -Force -ErrorAction SilentlyContinue | Out-Null; Set-ItemProperty $r Value Allow -ErrorAction SilentlyContinue } }
 $say = New-Object -ComObject SAPI.SpVoice; $voices = $say.GetVoices('Language=409')
 $results.Add("INFO voices: $(0..($voices.Count - 1) | ForEach-Object { $voices.Item($_).GetDescription() })")
@@ -27,7 +27,7 @@ $ready = Soon { (Pill).title -in 'Listening', 'Hearing you…' } 20
 Check $ready 'a call starts with a real microphone'
 Shot 'mic-listening' 300
 Start-Sleep 1
-$n = 0
+$n = 0; $shown = $false
 foreach ($c in @(@('What can you do?', 'what can you do'), @('Open Notepad', 'notepad'), @('Open Calculator', 'calculator'), @('Count slowly to five', 'count'))) {
     $say.Voice = $voices.Item($n++ % $voices.Count); Mark
     $null = $say.Speak($c[0], 1)   # goes on by itself while the pill is looked at
