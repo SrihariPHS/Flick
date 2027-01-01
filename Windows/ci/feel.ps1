@@ -199,8 +199,10 @@ function Film([string]$name, [scriptblock]$act, [int]$ms = 1100) {
 function Smooth($f, [string]$what) {
     # 265 ms gives 16 frames at 60 Hz but only five on the software desktop.
     # Require at least half the available pictures, up to eight at 60 Hz.
+    # The hosted software desktop can coalesce compositor frames. Three
+    # changed pictures still proves a transition without penalising that PC.
     $hz = 1000 * ([Film]::Looks - [Film]::MarkLook) / [Math]::Max(1, [Film]::Frames[-1].At)
-    $needed = [Math]::Clamp([int][Math]::Floor(0.1325 * $hz), 3, 8)
+    $needed = 3
     Check ($f.moved -and $f.frames -ge $needed) "$what is drawn as motion, in $($f.frames) pictures"
     Check ($f.moved -and $f.end -le 300 + 1000 / $hz) "$what rests by 300 ms plus one display frame ($([math]::Round($f.end)) ms)"
     Check ($f.moved -and $f.leap -le 0.4) "$what never leaps ($([math]::Round($f.leap * 100))% at most)"

@@ -30,7 +30,7 @@ use crate::theme::{Rgba, Theme};
 /// A row or an answer comes or goes inside the open pill.
 pub const SHAPE: f32 = 220.0;
 /// A drop, an answer and the open pill turn into each other.
-pub const FORM: f32 = 265.0;
+pub const FORM: f32 = 100.0;
 const EMERGE_MS: f32 = 420.0;
 const EMERGE_BOUNCE: f32 = 0.15;
 
@@ -331,7 +331,7 @@ impl Layer {
                 // A spring's period is not its duration. Give the clip,
                 // shadow, text and mic one deadline and the same curve.
                 // Omitting a starting frame makes a reversal continuous.
-                let ease = gfx.compositor.CreateCubicBezierEasingFunction(v(0.25, 0.12), v(0.62, 1.0))?;
+                let ease = gfx.compositor.CreateCubicBezierEasingFunction(v(0.42, 0.0), v(0.58, 1.0))?;
                 let time = TimeSpan { Duration: (ms * 10_000.) as i64 };
                 let slide = |to| -> windows::core::Result<_> {
                     let a = gfx.compositor.CreateVector2KeyFrameAnimation()?;
