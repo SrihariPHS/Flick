@@ -85,6 +85,8 @@ pub enum Command {
     Steer { update: u64, text: String, voice: bool, given: Vec<Given> },
     Stop,
     Answer { key: String, allow: bool },
+    /// Yes to this one step, and nothing is remembered.
+    AllowOnce { key: String },
     Hearing(bool),
     /// Someone has started to ask for something. What takes a while to start can start now.
     Ahead,
@@ -525,7 +527,8 @@ impl<W: Write> Session<W> {
                 }
             }
             Command::Stop => self.stop(),
-            Command::Answer { key, allow } => self.answer(key, allow),
+            Command::Answer { key, allow } => self.answer(key, allow, false),
+            Command::AllowOnce { key } => self.answer(key, true, true),
             Command::Ahead => self.ahead(),
             Command::Hearing(on) => {
                 if on { self.ahead(); }
@@ -703,7 +706,7 @@ impl<W: Write> Session<W> {
         (self.emit)(Event::Done { outcome: "stopped".into(), reply: "Stopped. Check the current state before continuing.".into(), goal: String::new() });
     }
 
-    fn answer(&mut self, key: String, allow: bool) {
+    fn answer(&mut self, key: String, allow: bool, once: bool) {
         let Some(job) = &mut self.job else { return };
         let Some(p) = job.pending.take_if(|p| p.access.key == key) else { return };
         (self.emit)(Event::ClearAccess);
@@ -715,11 +718,11 @@ impl<W: Write> Session<W> {
         }
         if let Some(scope) = &p.access.scope {
             job.approved.push(scope.clone());
-            if !job.request.private {
+            if !job.request.private && !once {
                 (self.emit)(Event::Remember(scope.clone()));
             }
         }
-        if let Some((key, lasting)) = &p.memory {
+        if let Some((key, lasting)) = p.memory.as_ref().filter(|_| !once) {
             // This kind of step in this app goes ahead from now on: for good, or for this task.
             job.approved.push(key.clone());
             if *lasting {
@@ -1604,6 +1607,25 @@ mod tests {
         });
         assert!(asked, "private mode asks");
         assert!(!seen.iter().any(|e| matches!(e, Event::Remember(_))), "private mode saves nothing");
+    }
+
+    #[test]
+    fn allowed_once_is_not_remembered() {
+        let (inbox, events, _) = start();
+        for time in 0..2 {
+            if time == 0 { submit(&inbox, &events, "send it", true); }
+            else { inbox.send(Input::Ui(Command::Submit(Request { text: "send it".into(), auto_access: true, ..Default::default() }))).unwrap(); }
+            let mut asked = 0;
+            loop {
+                match events.recv_timeout(Duration::from_secs(10)).expect("an answer") {
+                    Event::Ask(a) => { asked += 1; inbox.send(Input::Ui(Command::AllowOnce { key: a.key })).unwrap(); }
+                    Event::Remember(k) => panic!("remembered {k}"),
+                    Event::Done { .. } | Event::Failed(_) => break,
+                    _ => {}
+                }
+            }
+            assert_eq!(asked, 1, "asks each time, once");
+        }
     }
 
     #[test]
