@@ -768,6 +768,8 @@ impl App {
             }
             Event::Ask(a) => {
                 log(&format!("approval asked: confirm={} scope={}", a.confirm, a.scope.is_some()));
+                // An Enter intended for an older button must never answer a new question.
+                if !self.visiting { self.pill.focus = None; }
                 st.access = Some(a);
                 show = true;
             }
@@ -1420,10 +1422,11 @@ impl App {
         self.dispatch(text, false);
     }
 
-    fn answer_access(&mut self, allow: bool) {
+    fn answer_access(&mut self, allow: bool, always: bool) {
         if let Some(a) = self.st.access.take() {
             log(&format!("approval answered: allow={allow}"));
-            self.send(Command::Answer { key: a.key, allow });
+            self.send(if allow && !always { Command::AllowOnce { key: a.key } }
+                else { Command::Answer { key: a.key, allow } });
             self.st.start_step(if allow { "Continuing" } else { "Stopping" }.into(), Instant::now());
         }
         self.refresh();
@@ -1772,8 +1775,8 @@ impl App {
                 self.st.seen = false;
                 self.time_reply();
             }
-            Heard::Allow => self.answer_access(true),
-            Heard::Deny => self.answer_access(false),
+            Heard::Allow => self.answer_access(true, false),
+            Heard::Deny => self.answer_access(false, false),
             Heard::Unfinished(t) => {
                 self.unfinished = Some((self.whole(t), now()));
                 self.st.caption = "Go on…".into();
@@ -1867,7 +1870,7 @@ impl App {
                 // Only the question that is on screen. A newer one needs its own answer.
                 if !key.is_empty() && self.st.access.as_ref().is_some_and(|a| a.key == key) {
                     if let Some(allow) = d["allow"].as_bool() {
-                        self.answer_access(allow);
+                        self.answer_access(allow, false);
                     }
                 }
             }
@@ -3096,7 +3099,7 @@ impl App {
                 let fire = press.filter(|(a, r, key)| {
                     x >= r.left - slack && x < r.right + slack && y >= r.top - slack && y < r.bottom + slack
                         && win.hits.iter().any(|h| h.enabled && h.act == *a)
-                        && (!matches!(a, Act::Allow | Act::Deny) || *key == self.st.access.as_ref().map(|a| a.key.clone()))
+                        && (!matches!(a, Act::Allow | Act::Always | Act::Deny) || *key == self.st.access.as_ref().map(|a| a.key.clone()))
                 });
                 match fire {
                     Some((a, ..)) => self.act(a),
@@ -3341,8 +3344,9 @@ impl App {
 
     fn act(&mut self, a: Act) {
         match a {
-            Act::Allow => self.answer_access(true),
-            Act::Deny => self.answer_access(false),
+            Act::Allow => self.answer_access(true, false),
+            Act::Always => self.answer_access(true, true),
+            Act::Deny => self.answer_access(false, false),
             Act::Talk => self.talk(),
             Act::Mute => self.set_muted(!self.st.muted),
             Act::EndCall => self.end_call(),

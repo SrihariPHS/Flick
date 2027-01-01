@@ -35,8 +35,9 @@ and uses only that version. Uninstalling removes both. If you have the Claude CL
 
 ## Use
 
-Flick is one pill. You ask, watch, talk, read, approve and follow up in it. A separate box
-holds the settings.
+Flick starts as a 212 × 32 pill. It widens as you type, up to 344, then grows upward.
+A call takes 112 × 32. The bars follow the microphone and settle into dots in silence.
+Turn on **Voice → Show what I say** for live captions. Answers appear briefly above the controls.
 
 - **Click Flick on the taskbar** and the pill rises out of its button. Click again to return to typing. A dot on the button shows when
   Flick is listening, working or asking. Right-click it for a new chat, a call or Settings.
@@ -46,13 +47,13 @@ holds the settings.
   Flick can open a named app or put it on the left or right while you speak. It waits for your full request before typing or clicking.
   With a voice profile or app approval required, it waits for the full request before opening an app too.
 - During a call or task, click the **keyboard** or the status text to type to Flick. Press Enter to send. You can type while muted.
-- The pill shows the current step, such as **Typing in Notepad**, and **Thinking** between steps. Pause and Stop stay within reach.
+- The pill shows the current step, such as **Typing in Notepad**, and **Thinking** between steps. Stop stays on the right. Point at the pill or press Tab for Pause and other controls.
 - The pill stays until you dismiss it. **Esc** or **×** closes the typing row over a task or a
   call, and hides the pill at rest. Your draft is kept.
 - Drop files, folders or pictures on the pill, or paste them into it.
-- **＋** adds the clipboard, a text file or the app in front, or runs the request in the background.
+- Point at the pill. **＋** inside it adds the clipboard, a text file or the app in front, or runs the request in the background.
 - Right-click the pill for a new chat, call options, its position, **Settings** (Ctrl+,) and Hide.
-- Drag the pill by its words or its top edge. Double-click the top edge to put it back.
+- Drag the pill by its background or status. Double-click its left edge to put it back.
 - Flick also lives in the notification area, where you can quit it.
 
 Calls use Windows' online speech when you have it turned on, which sends call audio to Microsoft. It is off on a new PC, and
@@ -144,13 +145,12 @@ that sends, posts, submits, deletes or buys something. It never reads password f
 Results say what Flick actually saw change. When it can't confirm something you still get
 its answer, followed by the part it couldn't confirm.
 
-Flick remembers what you allow, so long tasks keep going:
+Choose **Allow** to run the step once or **Don’t** to stop it. A spoken “allow” also
+applies once. Permission to use an app lasts for that task.
 
-- **Opening or using an app**, and **sending, posting or submitting** in an app: after you
-  choose Always allow (or say "allow", or "send it" for a send), Flick does that in that
-  app without asking again.
-- **Deleting or buying**: an Allow covers the rest of that task only. The next task asks
-  again.
+- To remember permission to use an app or to send, post or submit in it, point at the
+  question or press Tab and choose **Always allow**. Only this choice saves a rule.
+- Deleting or buying always needs a separate decision.
 - A “Yes”, “OK” or “Replace” that answers a question about deleting or replacing something
   asks every time.
 - Betting, uninstalling, formatting, resetting, shutting down, closing without saving, cancelling

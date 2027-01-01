@@ -279,10 +279,9 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
     }
     if let Some(a) = &st.access {
         let always = (a.scope.is_some() || a.lasting) && !st.private;
-        let allow = if always { "Always allow" } else { "Allow" };
         let mut x = ox + w - 10. * s;
         // Tab lands on the safe choice first. Enter alone cannot answer a new prompt.
-        for (act, label) in [(Act::Deny, "Don’t"), (Act::Allow, allow)] {
+        for (act, label) in [(Act::Deny, "Don’t"), (Act::Allow, "Allow")] {
             let bw = (p.measure(label, text_font(), 13., DWRITE_FONT_WEIGHT_SEMI_BOLD) + 26. * s).max(66. * s);
             let r = rect(x - bw, y, bw, 28. * s);
             let yes = act == Act::Allow;
@@ -290,6 +289,12 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
                 p.text(label, text_font(), 13., DWRITE_FONT_WEIGHT_SEMI_BOLD, r, c, Align::Center);
             });
             x -= bw + 6. * s;
+        }
+        if always && extras_on {
+            let r = rect(ox + if st.call { 40. } else { 10. } * s, y, 124. * s, 28. * s);
+            key(hits, r, Act::Always, "Always allow in this app", true, None, th.signal, &|_,_,c| {
+                p.text("Always allow", text_font(), 12.5, DWRITE_FONT_WEIGHT_MEDIUM, r, c, Align::Center);
+            });
         }
         if st.call && extras_on {
             let r = rect(ox + 10. * s, y + 2. * s, 24. * s, 24. * s);

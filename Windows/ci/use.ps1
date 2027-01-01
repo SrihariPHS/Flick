@@ -195,7 +195,15 @@ Composer
 Mark
 [In]::Chord([uint16[]]@(0x0D))
 Check (LogHas 'approval asked: confirm=true scope=false') 'a send asks while none is remembered'
-Check (Press 'pill' 'Allow') 'Always allow can be pressed for a send'
+Check (Press 'pill' 'Allow') 'Allow runs this step once'
+Check (LogHas 'task finished' 20) 'the one-time send finishes'
+Check ((Get-Content $settingsFile -Raw) -notmatch 'allow\|send\|notepad') 'Allow saves no rule'
+Composer
+[In]::Type('send it')
+Mark
+[In]::Chord([uint16[]]@(0x0D))
+Check (LogHas 'approval asked: confirm=true scope=false') 'the next send asks again'
+Check (Press 'pill' 'Always') 'Always allow can be pressed for a send'
 Check (LogHas 'approval answered: allow=true' 5) 'allowing the send answers the prompt'
 Check (LogHas 'task finished' 20) 'the allowed send finishes'
 Check ((Get-Content $settingsFile -Raw) -match 'allow\|send\|notepad') 'the allowed send is saved for Notepad'
@@ -339,7 +347,7 @@ Start-Sleep -Seconds 1
 Shot '08-working-dark'
 $sizes = foreach ($i in 0..11) { $s = Pill; "$($s.width)x$($s.height) $($s.title)"; Start-Sleep -Milliseconds 250 }
 $results.Add("INFO working pill: $(($sizes | Select-Object -Unique) -join ', ')")
-Check (@($sizes | Select-Object -Unique).Count -eq 1 -and $sizes[0] -eq '344x42 Thinking') 'the working pill holds its shape while thinking'
+Check (@($sizes | Select-Object -Unique).Count -eq 1 -and $sizes[0] -eq '212x32 Thinking') 'the working pill holds its shape while thinking'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 function Pill-Name() {
     $byClass = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'Flick.Pill')
@@ -361,7 +369,7 @@ Check ($docked -and $docked.y -lt 36 -and $docked.y -gt 18) 'letting go near the
 Shot '08c-docked'
 Check (Press 'pill' 'Composer') 'one click on the working pill opens typing'
 $s = Pill
-Check ($s.typing -and $s.title -eq 'Still thinking…' -and [In]::Front() -eq 'Flick pill') 'the typing row opens under the task'
+Check ($s.typing -and $s.title -eq 'Still thinking…' -and [In]::Front() -eq 'Flick pill') 'the same pill accepts typing during work'
 Shot '08d-typing-while-working'
 Check (Press 'pill' 'Close') 'close the typing row'
 $s = Pill

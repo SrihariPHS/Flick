@@ -12,7 +12,7 @@ use crate::util::{pcw, wide};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Act {
     // The pill.
-    Allow, Deny,
+    Allow, Always, Deny,
     Talk, Mute, EndCall,
     Pause, Resume, Discard, Stop,
     /// Goes on with another AI once the allowance of this one ran out.

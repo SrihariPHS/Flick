@@ -17,10 +17,10 @@ $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark'; FLICK_TEST_TRANSCRIPT = '
 Mark
 CallKey
 Check (Soon { (Pill).title -eq 'Listening' }) 'the mic is ready before Flick says Listening'
-Check ((Pill).width -eq 220) 'the idle voice controls take just 220 points'
+Check ((Pill).width -eq 112 -and (Pill).height -eq 32 -and -not (Pill).captions) 'a call starts as a quiet capsule'
 Shot '10a-listening' 250
-Check (Soon { (Pill).title -eq 'Hearing you…' -and (Pill).detail -match 'what' }) 'the first words are visible while speaking'
-Check ((Pill).height -gt 60) 'speech has a large caption above the controls'
+Check (Soon { (Pill).title -eq 'Hearing you…' -and (Pill).detail -match 'what' }) 'the first words reach Flick while speaking'
+Check ((Pill).width -eq 112 -and (Pill).height -eq 32) 'speech stays in the meter by default'
 Shot '10-call-hearing-dark' 250
 Check (LogHas 'speech: request' 20) 'a spoken phrase becomes a request'
 Check (LogHas 'task finished: answer' 20) 'a spoken question is answered'
@@ -266,6 +266,8 @@ Check ($grip -and $home2 -and [Math]::Abs($home2.x-$grip.x) -lt 6 -and [Math]::A
 Check (Settings-Box) 'open light settings'
 Shot '13b-settings-light'
 Check (Press 'settings' 'Page(2)') 'open light voice preferences'
+Check (Press 'settings' 'Option(7)') 'turn on live words'
+Check (Soon { (Pill).captions }) 'the Voice switch is on'
 Shot '13c-voice-light'
 Check (Press 'settings' 'Page(3)') 'open light agent preferences'
 Shot '13d-agent-light'
@@ -293,8 +295,8 @@ $flick = Start-Flick ($base + @{ FLICK_THEME = 'light'; FLICK_TEST_TRANSCRIPT = 
 [In]::Chord([uint16[]]@(0x1B))
 Mark
 CallKey
-Start-Sleep -Milliseconds 900
-Shot '17-call-hearing-light'
+Check (Soon { (Pill).title -eq 'Hearing you…' -and (Pill).height -gt 50 }) 'captions appear only after enabling them'
+Shot '17-call-hearing-light' 220
 Check (LogHas 'task finished: answer' 20) 'a spoken question is answered in light theme'
 Start-Sleep -Milliseconds 600
 Shot '18-call-reply-light'

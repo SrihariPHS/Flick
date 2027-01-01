@@ -11,14 +11,13 @@ pub struct Access {
     /// Sent to Nook as `accessKey` and checked when it answers.
     pub key: String,
     pub message: String,
-    /// A consequential step such as Send or Delete. These never get "Always allow".
+    /// A consequential step such as Send or Delete.
     pub confirm: bool,
     /// `tool|app`, for "Always allow". None for consequential steps.
     pub scope: Option<String>,
     /// The person didn't ask for this step to go out.
     pub unasked: bool,
-    /// An Allow on this consequential step is remembered for this kind of step in this app
-    /// from now on, so the button reads "Always allow".
+    /// Offer a separate option to remember this kind of step for this app.
     pub lasting: bool,
 }
 
