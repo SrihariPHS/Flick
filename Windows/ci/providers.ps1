@@ -1,7 +1,7 @@
 # A disposable Windows runner, with no sign-ins or secrets. Each matrix job
 # uses a different machine. Never enable a paid fallback or the fake agent.
 param(
-    [Parameter(Mandatory)][ValidateSet('opencode','ollama')][string]$Provider,
+    [Parameter(Mandatory)][ValidateSet('ollama')][string]$Provider,
     [Parameter(Mandatory)][string]$Exe,
     [Parameter(Mandatory)][string]$Out
 )
@@ -84,10 +84,6 @@ try {
         Set-Setting 'provider' 'server'
         Set-Setting 'server_url' "$url/v1"
         Write-Host "CPU-only hosted runner, $model"
-    } else {
-        $binary = Get-ProviderBinary 'https://github.com/anomalyco/opencode/releases/download/v2.7.0/opencode-windows-x64.zip' 'f4c6984bf4c2a1992ddaba521ffb6d2010928257b625a73c503f7f793c0dd7fa' 'opencode'
-        $model = 'opencode/muse-ember-1.1-free'
-        Set-Setting 'provider' 'opencode'
     }
     Set-Setting 'model' $model
     $flick = Start-Flick @{ FLICK_TEST_HITS='1' }

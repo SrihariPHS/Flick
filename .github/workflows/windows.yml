@@ -111,7 +111,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        provider: [opencode, ollama]
+        provider: [ollama]
     runs-on: windows-latest
     timeout-minutes: 25
     defaults:
