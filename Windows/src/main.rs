@@ -42,6 +42,7 @@ mod hands;
 mod taskbar;
 mod text;
 mod providers;
+mod login;
 mod keys;
 #[cfg(windows)]
 mod provider_ui;

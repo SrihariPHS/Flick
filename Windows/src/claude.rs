@@ -17,7 +17,22 @@ pub struct Cli {
     script: Option<PathBuf>,
 }
 
+impl Cli {
+    fn command(&self) -> Command {
+        let mut cmd = Command::new(&self.program);
+        cmd.args(&self.script).current_dir(std::env::temp_dir()).creation_flags(CREATE_NO_WINDOW.0);
+        cmd
+    }
+
+    pub fn signed_in(&self) -> Option<bool> {
+        crate::login::signed_in(self.command())
+    }
+}
+
 pub fn find() -> Option<Cli> {
+    if crate::helper::claude_ready() {
+        return Some(Cli { program: crate::helper::claude_exe(), script: None });
+    }
     let native = crate::codex::on_path("claude.exe").or_else(|| {
         std::env::var_os("USERPROFILE")
             .map(|p| PathBuf::from(p).join(".local/bin/claude.exe"))
@@ -67,6 +82,7 @@ fn npm_local_bin_finds_the_installed_program_and_skips_the_placeholder() {
 
 enum Input {
     Host(Value),
+    Login(u64, crate::login::Notice),
     Line(u64, Value),
     Closed(u64),
     /// Claude's side of the controls: who asks, for which conversation, and where the reply goes.
@@ -130,7 +146,7 @@ fn trouble(said: &str) -> String {
     if ["usage limit", "limit reached", "hit your limit", "out of credit", "credit balance"].iter().any(|w| low.contains(w)) {
         return format!("Claude’s usage limit is reached{}.", low.find("reset").map(|i| format!(", it {}", crate::text::clip(said[i..].trim_end_matches('.'), 60))).unwrap_or_default());
     }
-    if ["/login", "log in", "authenticat", "401", "oauth"].iter().any(|w| low.contains(w)) { return "Sign in to Claude again, then ask once more.".into(); }
+    if ["/login", "log in", "not logged in", "authenticat", "401", "oauth", "invalid api key", "sign in again", "token expired"].iter().any(|w| low.contains(w)) { return "Sign in to Claude again, then ask once more.".into(); }
     if ["overloaded", "529", "500", "503"].iter().any(|w| low.contains(w)) { return "Claude is busy right now. Try again in a moment.".into(); }
     "Claude couldn’t answer. Try again.".into()
 }
@@ -222,9 +238,8 @@ fn spawn(exe: &Cli, opts: &Value, params: &Value, door: Option<&Door>, n: u64) -
         "{}\n{}\nFinal answer schema: {}.",
         opts["baseInstructions"], opts["developerInstructions"], params["outputSchema"]
     );
-    let mut command = Command::new(&exe.program);
+    let mut command = exe.command();
     let mut controls: Vec<String> = vec![];
-    command.args(&exe.script);
     if let (Some(door), true) = (door, opts["dynamicTools"].as_array().is_some_and(|a| !a.is_empty())) {
         prompt.push_str("\nThe controls are your tools. Ask for several at once when none of them needs to see what another one did. For a command such as open, type, set, move or make, put last:true on the one call that completes it, also when it is the very first: Flick then sees for itself that it worked and ends the request at once, which saves the user seconds. Not for a question, or when you have to judge what comes back. Otherwise the final answer is one JSON object of that schema and nothing else, with goal left empty and quote only for an answer you read somewhere.");
         let me = std::env::current_exe()?;
@@ -270,8 +285,6 @@ fn spawn(exe: &Cli, opts: &Value, params: &Value, door: Option<&Door>, n: u64) -
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .current_dir(std::env::temp_dir())
-        .creation_flags(CREATE_NO_WINDOW.0)
         .spawn()
 }
 /// Claude as a running program, whose lines come in through `tx`.
@@ -311,6 +324,9 @@ pub fn serve() {
         }
         let _ = input.send(Input::Quit);
     });
+    let mut login: Option<crate::login::Login> = None;
+    let mut login_request = Value::Null;
+    let mut attempt = 0u64;
     let mut config = Value::Null;
     let (mut generation, mut serial) = (0u64, 0u64);
     let (mut thread, mut turn) = (String::new(), String::new());
@@ -345,12 +361,61 @@ pub fn serve() {
         };
         match event {
             Input::Quit => break,
+            Input::Login(n, notice) if n == attempt && login.is_some() => {
+                let key = n.to_string();
+                match notice {
+                    crate::login::Notice::Page(url, opened) => {
+                        send(json!({"id":login_request.take(),"result":{"loginId":key,"authUrl":url,"browserOpened":opened}}));
+                    }
+                    crate::login::Notice::Finished => {
+                        let success = login.take().is_some_and(|mut p| p.success());
+                        if login_request.is_null() {
+                            send(json!({"method":"account/login/completed","params":{"loginId":key,"success":success}}));
+                        } else if success {
+                            // No page was needed. Let the host verify with auth status as usual.
+                            send(json!({"id":login_request.take(),"result":{"checkAccount":true}}));
+                        } else {
+                            send(json!({"id":login_request.take(),"error":{"message":"Sign-in didn’t finish."}}));
+                        }
+                    }
+                }
+            }
             Input::Host(v) => {
                 let id = &v["id"];
                 let params = &v["params"];
                 match v["method"].as_str() {
-                    Some("initialize") | Some("account/read") => {
-                        send(json!({"id":id,"result":{"requiresOpenaiAuth":false}}))
+                    Some("initialize") => send(json!({"id":id,"result":{}})),
+                    Some("account/read") => match exe.signed_in() {
+                        Some(true) => {
+                            login = None;
+                            send(json!({"id":id,"result":{"account":{"type":"claude"},"requiresOpenaiAuth":true}}));
+                        }
+                        Some(false) => send(json!({"id":id,"result":{"account":null,"requiresOpenaiAuth":true}})),
+                        None => send(json!({"id":id,"error":{"message":"Claude couldn’t check your account."}})),
+                    },
+                    Some("account/login/start") => {
+                        // The old model process must not keep a rejected sign-in.
+                        stop(&mut child);
+                        if let Some((_, _, _, mut previous)) = worker.take() { stop(&mut previous); }
+                        attempt += 1;
+                        let (n, output) = (attempt, tx.clone());
+                        login_request = id.clone();
+                        login = crate::login::Login::start(exe.command(), move |notice| {
+                            let _ = output.send(Input::Login(n, notice));
+                        }).ok();
+                        if login.is_none() {
+                            send(json!({"id":login_request.take(),"error":{"message":"Claude couldn’t start."}}));
+                        }
+                    }
+                    Some("account/login/code") => {
+                        if params["loginId"] == attempt.to_string() {
+                            if let (Some(p), Some(code)) = (login.as_mut(), params["code"].as_str()) {
+                                if p.submit(code).is_err() {
+                                    login = None;
+                                    send(json!({"method":"account/login/completed","params":{"loginId":params["loginId"],"success":false}}));
+                                }
+                            }
+                        }
                     }
                     Some("thread/start") => {
                         if let Some((_, _, _, mut previous)) = worker.take() {
@@ -502,7 +567,6 @@ pub fn serve() {
                 }
                 if data["is_error"] == true {
                     let said = data["result"].as_str().unwrap_or("").trim();
-                    crate::util::log(&format!("claude said: {}", crate::text::clip(said, 300)));
                     finish(&thread, &turn, "failed", &trouble(said));
                     turn.clear();
                     continue;

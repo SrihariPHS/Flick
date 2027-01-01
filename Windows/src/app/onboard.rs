@@ -8,10 +8,13 @@ use crate::setup::{Stage, DEMO_END};
 #[derive(Default)]
 pub struct FirstRun {
     fetch: Option<Fetch>,
+    claude_fetch: Option<Fetch>,
+    checked: f64,
     pub signed_out: bool,
     /// Asked for the sign-in page, and what it was.
     asked: bool,
     page: Option<String>,
+    pub device_code: Option<String>,
     note: String,
     /// When the assistant was last started.
     pub opened: f64,
@@ -34,11 +37,13 @@ impl App {
     pub(super) fn reset_setup_connection(&mut self) {
         let f = &mut self.first_run;
         f.page = None;
+        f.device_code = None;
         f.asked = false;
         f.signed_out = false;
         f.note.clear();
         // A helper download can finish while another assistant is active.
         if !matches!(f.fetch, Some(Fetch::Getting(..))) { f.fetch = None; }
+        if !matches!(f.claude_fetch, Some(Fetch::Getting(..))) { f.claude_fetch = None; }
     }
 
     pub(super) fn stage(&self) -> Stage {
@@ -46,12 +51,12 @@ impl App {
         if self.st.ready {
             return Stage::Ready;
         }
-        if self.st.who() != "codex" {
+        if !matches!(self.st.who().as_str(), "codex" | "claude") {
             return if self.agent.is_some() && !f.signed_out { Stage::Opening } else {
                 Stage::Trouble("Can’t connect to this AI. Sign in to it again, or pick another one above.".into())
             };
         }
-        match &f.fetch {
+        match if self.st.who() == "claude" { &f.claude_fetch } else { &f.fetch } {
             Some(Fetch::Getting(p, left)) => return Stage::Getting(*p, left.clone()),
             Some(Fetch::Failed(why)) => return Stage::Trouble(why.clone()),
             _ => {}
@@ -73,28 +78,31 @@ impl App {
     }
 
     fn get_helper(&mut self) {
-        if matches!(self.first_run.fetch, Some(Fetch::Getting(..))) {
-            return;
-        }
-        self.first_run.fetch = Some(Fetch::Getting(0.0, "You only do this once.".into()));
+        let claude = self.st.who() == "claude";
+        let progress = if claude { &mut self.first_run.claude_fetch } else { &mut self.first_run.fetch };
+        if matches!(progress, Some(Fetch::Getting(..))) { return; }
+        *progress = Some(Fetch::Getting(0.0, "You only do this once.".into()));
         self.first_run.signed_out = false;
         log("fetching the helper");
-        helper::fetch();
+        if claude { helper::fetch_claude(); } else { helper::fetch(); }
         self.staged();
     }
     /// Starts by itself the first time. After that it waits for “Try again”.
     pub(super) fn first_get(&mut self) {
-        if self.st.who() == "codex" && self.first_run.fetch.is_none() && !helper::ready() {
+        if (self.st.who() == "codex" && self.first_run.fetch.is_none() && !helper::ready())
+            || (self.st.who() == "claude" && self.first_run.claude_fetch.is_none() && !helper::claude_ready()) {
             self.get_helper();
         }
     }
 
-    pub(super) fn helper_event(&mut self, f: Fetch) {
+    pub(super) fn helper_event(&mut self, provider: &str, f: Fetch) {
         let step = matches!(f, Fetch::Getting(..));
         let done = f == Fetch::Done;
-        self.first_run.fetch = Some(f);
-        if self.st.who() != "codex" || (self.st.ready && !done) {
-            if !step { self.first_run.fetch = None; }
+        let active = self.st.who() == provider;
+        let progress = if provider == "claude" { &mut self.first_run.claude_fetch } else { &mut self.first_run.fetch };
+        *progress = Some(f);
+        if !active || self.st.ready {
+            if !step { *progress = None; }
             return;
         }
         if step {
@@ -102,7 +110,7 @@ impl App {
             return;
         }
         if done {
-            self.first_run.fetch = None;
+            *progress = None;
             self.drop_agent();
             self.connect();
         }
@@ -136,7 +144,7 @@ impl App {
 
     /// The assistant stopped, or never started.
     pub(super) fn lost(&mut self, why: String) {
-        let worked = self.st.ready || self.first_run.signed_out;
+        let worked = self.st.ready || (self.first_run.signed_out && !why.starts_with("This version"));
         self.agent = None;
         self.generation = 0; // AgentGone can follow Unavailable for the same process.
         self.st.ready = false;
@@ -154,7 +162,7 @@ impl App {
         }
         if worked {
             self.st.hint = why;
-        } else if self.st.who() == "codex" && std::env::var_os("FLICK_CODEX").is_none() && std::env::var_os("FLICK_FAKE_AGENT").is_none() {
+        } else if (self.st.who() == "claude" || (self.st.who() == "codex" && std::env::var_os("FLICK_CODEX").is_none())) && std::env::var_os("FLICK_FAKE_AGENT").is_none() {
             // A damaged program may still have the right size.
             self.get_helper();
         }
@@ -163,9 +171,11 @@ impl App {
 
     pub(super) fn signed_out(&mut self) {
         let f = &mut self.first_run;
+        if f.asked { f.note = "Sign-in didn’t finish. Please try again.".into(); }
         f.signed_out = true;
         f.asked = false;
         f.page = None;
+        f.device_code = None;
         log("not signed in");
         if self.visiting {
             self.called = true;
@@ -178,14 +188,16 @@ impl App {
         self.show_prefs();
     }
 
-    pub(super) fn sign_in_page(&mut self, url: String) {
-        if !self.first_run.asked || self.st.who() != "codex" { return; }
+    pub(super) fn sign_in_page(&mut self, url: String, opened: bool, code: Option<String>) {
+        if !self.first_run.asked || self.first_run.page.is_some() { return; }
         log("opening the sign-in page");
         self.first_run.opened = now();
-        if std::env::var_os("FLICK_FAKE_AGENT").is_none() {
+        self.first_run.checked = now();
+        if !opened && std::env::var_os("FLICK_FAKE_AGENT").is_none() {
             util::shell_open(&url);
         }
         self.first_run.page = Some(url);
+        self.first_run.device_code = code;
         self.first_run.note.clear();
         self.staged();
     }
@@ -195,8 +207,26 @@ impl App {
         log("sign-in did not finish");
         self.first_run.asked = false;
         self.first_run.page = None;
+        self.first_run.device_code = None;
         self.first_run.note = "Sign-in didn’t finish. Check your connection and try again.".into();
         self.staged();
+    }
+
+    pub(super) fn enter_login_code(&mut self) {
+        if self.st.who() != "claude" || self.stage() != Stage::Waiting { return; }
+        let generation = self.generation;
+        if let Some(code) = crate::provider_ui::login_code(self.prefs.hwnd) {
+            if generation == self.generation && self.stage() == Stage::Waiting {
+                self.send(Command::LoginCode(code));
+            }
+        }
+    }
+
+    pub(super) fn cancel_login(&mut self) {
+        if self.first_run.asked {
+            self.drop_agent();
+            self.reset_setup_connection();
+        }
     }
 
     /// Abandon the old browser challenge, including its local callback listener.
@@ -211,8 +241,10 @@ impl App {
         let fresh = std::mem::take(&mut self.first_run.signed_out);
         self.first_run.asked = false;
         self.first_run.page = None;
+        self.first_run.device_code = None;
         self.first_run.note.clear();
         if self.st.who() == "codex" { self.first_run.fetch = None; }
+        if self.st.who() == "claude" { self.first_run.claude_fetch = None; }
         if self.visiting || !fresh {
             return self.staged();
         }
@@ -235,7 +267,6 @@ impl App {
         match self.stage() {
             Stage::Ready => self.finish_setup(),
             Stage::Trouble(_) => {
-                self.first_run.fetch = None;
                 self.drop_agent();
                 self.reset_setup_connection();
                 self.connect();
@@ -292,11 +323,18 @@ impl App {
             self.first_run.note = "That sign-in expired. Sign in again to continue.".into();
             return;
         }
-        if self.stage() == Stage::Opening && elapsed > 30. && self.agent.as_ref().and_then(|a| a.process.runs()).is_none_or(|s| s > 30.) {
+        if self.first_run.page.is_some() && now() - self.first_run.checked >= 4. {
+            self.first_run.checked = now();
+            self.send(Command::CheckAccount);
+        }
+        if (self.stage() == Stage::Starting && elapsed > 240.) ||
+            (self.stage() == Stage::Opening && elapsed > 30. && self.agent.as_ref().and_then(|a| a.process.runs()).is_none_or(|s| s > 30.)) {
             log("the assistant didn't answer");
             self.drop_agent();
             self.reset_setup_connection();
-            self.first_get();
+            if std::env::var_os("FLICK_FAKE_AGENT").is_none() && std::env::var_os("FLICK_CODEX").is_none() {
+                self.first_get();
+            }
             return self.staged();
         }
         if !self.first_run.still {

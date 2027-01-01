@@ -37,7 +37,7 @@ pub enum Event {
     Handless,
     NeedsLogin,
     /// The provider's own sign-in page, for the browser.
-    SignIn(String),
+    SignIn { url: String, opened: bool, code: Option<String> },
     SignInFailed(String),
     Unavailable(String),
     /// The model Codex will use while none is chosen.
@@ -75,6 +75,7 @@ pub enum Mark {
 pub enum Command {
     CheckAccount,
     SignIn,
+    LoginCode(String),
     Submit(Request),
     /// A request made of words the person may not have finished. The model gets going and may look, but nothing is
     /// done and nothing is shown until `Settle`.
@@ -305,7 +306,7 @@ type Quiet = std::sync::Arc<std::sync::Mutex<Option<Vec<Event>>>>;
 
 /// What the UI has to know whatever becomes of an early request.
 fn at_once(e: &Event) -> bool {
-    matches!(e, Event::Ready | Event::NeedsLogin | Event::SignIn(_) | Event::SignInFailed(_) | Event::Unavailable(_) | Event::Usual(_) | Event::Steered(_) | Event::Rejected(..))
+    matches!(e, Event::Ready | Event::NeedsLogin | Event::SignIn { .. } | Event::SignInFailed(_) | Event::Unavailable(_) | Event::Usual(_) | Event::Steered(_) | Event::Rejected(..))
         || matches!(e, Event::Mark(m) if m[..] == [Mark::Clear])
 }
 
@@ -368,6 +369,9 @@ pub struct Session<W: Write> {
     effort: usize,
     job: Option<Job>,
     ready: bool,
+    login_id: Option<String>,
+    /// A cached account just rejected a request. Only a new login can clear this.
+    renew: bool,
     hearing: bool,
     hearing_since: Option<Instant>,
     access_serial: u64,
@@ -391,7 +395,7 @@ fn spent(error: &Value) -> bool {
 /// Signing in again is what helps, not another try.
 fn signed_out(error: &Value) -> bool {
     static R: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    R.get_or_init(|| Regex::new(r"(?i)\b401\b|unauthori[sz]ed|(?:log|sign) ?(?:in|out) again|refresh token|token (?:has )?expired|not (?:logged|signed) in").unwrap())
+    R.get_or_init(|| Regex::new(r"(?i)\b401\b|unauthori[sz]ed|(?:log|sign) ?(?:in|out) again|refresh token|token (?:has )?(?:expired|revoked)|not (?:logged|signed) in|sign in to claude again|/login\b|invalid api key|authentication[_ ]error|missing bearer").unwrap())
         .is_match(&format!("{} {}", error["message"].as_str().unwrap_or(""), error["codexErrorInfo"]))
 }
 
@@ -409,7 +413,7 @@ impl<W: Write> Session<W> {
             Some(back) if !at_once(&e) => back.push(e),
             _ => emit(e),
         });
-        Session { clock: Clock::default(), out, emit, quiet, tools, me, next_id: 10, waiting: HashMap::new(), requests: 0, ahead: None, shot: None, provider: String::new(), model, fast, effort, job: None, ready: false, hearing: false,
+        Session { clock: Clock::default(), out, emit, quiet, tools, me, next_id: 10, waiting: HashMap::new(), requests: 0, ahead: None, shot: None, provider: String::new(), model, fast, effort, job: None, ready: false, login_id: None, renew: false, hearing: false,
             hearing_since: None, access_serial: 0, minimal: false, usual: None, spare: None, wanted: false, spare_judge: None }
     }
 
@@ -447,6 +451,10 @@ impl<W: Write> Session<W> {
         self.job = None;
         if signed_out(error) {
             self.ready = false;
+            self.renew = true;
+            self.waiting.retain(|_, a| !matches!(a.purpose, "account" | "poll" | "spare" | "spare_judge"));
+            self.spare = None;
+            self.spare_judge = None;
             // What was begun early must not answer the same words once they are back.
             self.ahead = None;
             (self.emit)(Event::Failed("You’ve been signed out. Sign in again, then send that once more.".into()));
@@ -579,8 +587,21 @@ impl<W: Write> Session<W> {
 
     fn command(&mut self, c: Command) {
         match c {
-            Command::CheckAccount => self.send("account/read", json!({"refreshToken":false}), Some("account")),
-            Command::SignIn => self.send("account/login/start", json!({"type":"chatgpt"}), Some("login")),
+            Command::CheckAccount => {
+                if self.renew || self.waiting.values().any(|a| matches!(a.purpose, "account" | "poll" | "login" | "device")) { return; }
+                let purpose = if self.login_id.is_some() { "poll" } else { "account" };
+                self.send("account/read", json!({"refreshToken":false}), Some(purpose));
+            }
+            Command::SignIn => {
+                if self.ready || self.login_id.is_some() || self.waiting.values().any(|a| matches!(a.purpose, "login" | "device")) { return; }
+                let kind = if self.provider == "claude" { "claude" } else { "chatgpt" };
+                self.send("account/login/start", json!({"type":kind}), Some("login"));
+            }
+            Command::LoginCode(code) => {
+                if self.provider == "claude" && self.login_id.is_some() {
+                    self.send("account/login/code", json!({"loginId":self.login_id,"code":code}), None);
+                }
+            }
             Command::Early(n, r) => {
                 // One that was never settled was not meant.
                 self.take_back();
@@ -1203,32 +1224,62 @@ impl<W: Write> Session<W> {
                 self.send("initialized", json!({}), None);
                 self.command(Command::CheckAccount);
             }
-            Some("account") => {
-                if let Some(e) = error {
+            Some("account" | "poll") => {
+                let account = v["result"]["account"]["type"].as_str().is_some_and(|kind| !kind.is_empty());
+                let present = v["error"].is_null() && (account || v["result"]["requiresOpenaiAuth"] == false);
+                // A poll never dismisses a working page. Only success or the matching
+                // callback can finish an attempt.
+                if purpose == Some("poll") && (!present || self.login_id.is_none()) { return; }
+                if !present {
                     self.ready = false;
-                    (self.emit)(Event::Unavailable(format!("{} can’t be used yet: {e}", self.name())));
+                    if signed_out(&v["error"]) || (v["error"].is_null() && v["result"]["requiresOpenaiAuth"] == true) {
+                        (self.emit)(Event::NeedsLogin);
+                    } else {
+                        let why = if self.adapted() && self.provider != "claude" { error.unwrap_or_default() }
+                            else { "The account check failed. Try again.".into() };
+                        (self.emit)(Event::Unavailable(why));
+                    }
                     return;
                 }
-                if v["result"]["account"].is_null() && v["result"]["requiresOpenaiAuth"] == true {
-                    self.ready = false;
-                    (self.emit)(Event::NeedsLogin);
-                } else {
-                    let first = !self.ready;
-                    self.ready = true;
-                    (self.emit)(Event::Ready);
-                    if self.wanted { self.ahead(); }
-                    if first && self.model.is_empty() {
-                        self.send("model/list", json!({}), Some("models"));
-                    } else if first {
-                        self.warm(false);
-                        self.warm(true);
-                    }
+                self.login_id = None;
+                let first = !self.ready;
+                self.ready = true;
+                (self.emit)(Event::Ready);
+                if self.wanted { self.ahead(); }
+                if first && self.model.is_empty() {
+                    self.send("model/list", json!({}), Some("models"));
+                } else if first {
+                    self.warm(false);
+                    self.warm(true);
                 }
             }
-            Some("login") => match v["result"]["authUrl"].as_str().filter(|u| u.starts_with("https://")) {
-                Some(url) => (self.emit)(Event::SignIn(url.into())),
-                None => (self.emit)(Event::SignInFailed(error.unwrap_or_default())),
-            },
+            Some("login" | "device") => {
+                let result = &v["result"];
+                let reason = error.as_deref().unwrap_or_default().to_ascii_lowercase();
+                if purpose == Some("login") && !self.adapted() && ["already in use", "address in use", "failed to bind", "eaddrinuse"].iter().any(|t| reason.contains(t)) {
+                    return self.send("account/login/start", json!({"type":"chatgptDeviceCode"}), Some("device"));
+                }
+                if self.provider == "claude" && result["checkAccount"] == true && v["error"].is_null() {
+                    self.renew = false;
+                    return self.command(Command::CheckAccount);
+                }
+                let (address, code) = if purpose == Some("device") {
+                    let Some(code) = result["userCode"].as_str().filter(|s| !s.is_empty() && s.len() <= 32) else {
+                        return (self.emit)(Event::SignInFailed(String::new()));
+                    };
+                    ("verificationUrl", Some(code.to_string()))
+                } else { ("authUrl", None) };
+                let link = result[address].as_str().filter(|u| u.starts_with("https://") && u.len() > 8 && !u.contains(char::is_whitespace));
+                match (result["loginId"].as_str(), link) {
+                    (Some(key), Some(url)) if !key.is_empty() && v["error"].is_null() => {
+                        self.login_id = Some(key.into());
+                        let opened = self.provider == "claude" && result["browserOpened"] == true;
+                        (self.emit)(Event::SignIn { url: url.into(), opened, code });
+                    }
+                    _ if v["error"]["code"] == -32601 => (self.emit)(Event::Unavailable("This version can’t sign in. Try again.".into())),
+                    _ => (self.emit)(Event::SignInFailed(String::new())),
+                }
+            }
             Some("models") => {
                 // Codex's own default is a larger model that takes about half as long again over each step.
                 self.usual = v["result"]["data"].as_array().and_then(|m| prompts::MODELS.iter().find(|id| m.iter().any(|m| m["id"] == **id))).map(|id| id.to_string());
@@ -1287,7 +1338,7 @@ impl<W: Write> Session<W> {
                         self.finish_judged(None);
                         return;
                     }
-                    if let Some(job) = self.job.as_mut().filter(|j| j.from_spare && !spent(&v["error"])) {
+                    if let Some(job) = self.job.as_mut().filter(|j| j.from_spare && !spent(&v["error"]) && !signed_out(&v["error"])) {
                         // The thread kept ready was refused. Start a new one, once.
                         job.from_spare = false;
                         job.thread = None;
@@ -1319,8 +1370,13 @@ impl<W: Write> Session<W> {
 
     fn notification(&mut self, m: &str, p: &Value) {
         if m == "account/login/completed" {
-            if p["success"] == true { self.command(Command::CheckAccount); }
-            else { (self.emit)(Event::SignInFailed(p["error"].as_str().unwrap_or("").into())); }
+            if self.login_id.is_none() || p["loginId"].as_str() != self.login_id.as_deref() { return; }
+            self.login_id = None;
+            self.waiting.retain(|_, a| a.purpose != "poll");
+            if p["success"] == true {
+                self.renew = false;
+                self.command(Command::CheckAccount);
+            } else { (self.emit)(Event::SignInFailed(String::new())); }
             return;
         }
         if m == "warning" && p["message"].as_str().is_some_and(|w| w.starts_with("Code Mode is unavailable")) {
@@ -1366,7 +1422,7 @@ impl<W: Write> Session<W> {
                 (self.emit)(Event::Steerable(false));
                 if status != "completed" {
                     let reason = t["error"]["message"].as_str().unwrap_or("").to_string();
-                    if dropped(&reason) && job.reconnects < 3 {
+                    if !signed_out(&t["error"]) && dropped(&reason) && job.reconnects < 3 {
                         job.reconnects += 1;
                         (self.emit)(Event::Status("Reconnecting".into()));
                         job.reconnect_at = Some(Instant::now() + Duration::from_millis(500 << job.reconnects));
@@ -1884,7 +1940,7 @@ mod tests {
         let next = || events.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(next(), Event::NeedsLogin);
         inbox.send(Input::Ui(Command::SignIn)).unwrap();
-        assert!(matches!(next(), Event::SignIn(u) if u.starts_with("https://")));
+        assert!(matches!(next(), Event::SignIn {url, opened:false, code:None} if url.starts_with("https://")));
         assert_eq!(next(), Event::Ready);
         assert!(signed_out(&json!({"message": "unexpected status 401 Unauthorized"})) && !signed_out(&json!({"message": "stream disconnected"})));
     }
@@ -2002,6 +2058,140 @@ mod tests {
             assert_eq!(job.seen.view, view);
             assert_eq!(job.observations.last().unwrap(), "did: pressed a button");
         }
+    }
+
+    #[test]
+    fn signin_needs_an_account_or_an_explicit_exemption() {
+        let mut b = Bench::new();
+        b.s.command(Command::CheckAccount);
+        b.answer(&b.call("account/read"), json!({}));
+        assert!(!b.s.ready && !b.told().contains(&Event::Ready));
+    }
+
+    #[test]
+    fn signin_an_empty_account_is_not_a_login() {
+        let mut b = Bench::new();
+        b.s.command(Command::CheckAccount);
+        b.answer(&b.call("account/read"), json!({"account":{},"requiresOpenaiAuth":true}));
+        assert!(!b.s.ready && !b.told().contains(&Event::Ready));
+    }
+
+    #[test]
+    fn signin_a_callback_can_arrive_during_a_poll() {
+        let mut b = Bench::new();
+        b.s.ready = false;
+        b.s.command(Command::SignIn);
+        b.answer(&b.call("account/login/start"), json!({"loginId":"1","authUrl":"https://sign-in.example/"}));
+        b.told();
+        b.s.command(Command::CheckAccount);
+        let poll = b.call("account/read");
+        b.s.notification("account/login/completed", &json!({"loginId":"1","success":true}));
+        let verify = b.call("account/read");
+        b.answer(&poll, json!({"account":null,"requiresOpenaiAuth":true}));
+        assert!(b.told().is_empty());
+        b.answer(&verify, json!({"account":{"type":"chatgpt"}}));
+        assert_eq!(b.told(), [Event::Ready]);
+    }
+
+    #[test]
+    fn signin_revoked_during_a_check_or_a_claude_request() {
+        let mut b = Bench::new();
+        b.s.command(Command::CheckAccount);
+        b.refuse(&b.call("account/read"), "401 Unauthorized");
+        assert_eq!(b.told(), [Event::NeedsLogin]);
+        assert!(signed_out(&json!({"message":"Sign in to Claude again, then ask once more."})));
+    }
+
+    #[test]
+    fn signin_claude_expired_mid_request() {
+        let mut b = Bench::new();
+        b.s.provider = "claude".into();
+        b.submit("Read Notepad");
+        b.refuse(&b.call("thread/start"), "Sign in to Claude again, then ask once more.");
+        assert!(b.told().contains(&Event::NeedsLogin));
+    }
+
+    #[test]
+    fn signin_does_not_replay_an_expired_request_as_a_network_failure() {
+        let mut b = Bench::new();
+        b.submit("Read Notepad");
+        b.begun("t","u");
+        b.s.notification("turn/completed", &json!({"threadId":"t","turn":{"id":"u","status":"failed","error":{"message":"stream disconnected: 401 Unauthorized"}}}));
+        assert!(b.told().contains(&Event::NeedsLogin));
+        assert!(b.s.job.is_none());
+    }
+
+    #[test]
+    fn signin_stale_account_check_cannot_undo_a_revocation() {
+        let mut b = Bench::new();
+        b.s.command(Command::CheckAccount);
+        let checking = b.call("account/read");
+        b.submit("Read Notepad");
+        b.refuse(&b.call("thread/start"), "401 Unauthorized");
+        b.answer(&checking, json!({"account":{"type":"chatgpt"}}));
+        assert!(!b.s.ready && !b.told().contains(&Event::Ready));
+    }
+
+    #[test]
+    fn signin_one_page_and_only_its_own_callback() {
+        let mut b = Bench::new();
+        b.s.ready = false;
+        b.s.command(Command::SignIn);
+        b.s.command(Command::SignIn);
+        let calls = b.sent();
+        assert_eq!(calls.len(), 1);
+        b.answer(&calls[0], json!({"loginId":"new","authUrl":"https://sign-in.example/"}));
+        assert_eq!(b.told(), [Event::SignIn { url:"https://sign-in.example/".into(), opened:false, code:None }]);
+        b.s.notification("account/login/completed", &json!({"loginId":"old","success":false}));
+        assert!(b.told().is_empty());
+        b.s.notification("account/login/completed", &json!({"loginId":"new","success":true}));
+        b.answer(&b.call("account/read"), json!({"account":null,"requiresOpenaiAuth":true}));
+        assert_eq!(b.told(), [Event::NeedsLogin]);
+    }
+
+    #[test]
+    fn signin_can_recover_elsewhere_without_dismissing_the_page() {
+        let mut b = Bench::new();
+        b.s.ready = false;
+        b.s.command(Command::SignIn);
+        b.answer(&b.call("account/login/start"), json!({"loginId":"1","authUrl":"https://sign-in.example/"}));
+        b.told();
+        b.s.command(Command::CheckAccount);
+        b.answer(&b.call("account/read"), json!({"account":null,"requiresOpenaiAuth":true}));
+        assert!(b.told().is_empty());
+        b.s.command(Command::CheckAccount);
+        b.answer(&b.call("account/read"), json!({"account":{"type":"chatgpt"}}));
+        assert_eq!(b.told(), [Event::Ready]);
+        b.s.notification("account/login/completed", &json!({"loginId":"1","success":false}));
+        assert!(b.told().is_empty());
+    }
+
+    #[test]
+    fn signin_codex_with_a_busy_callback_port() {
+        let mut b = Bench::new();
+        b.s.ready = false;
+        b.s.command(Command::SignIn);
+        b.refuse(&b.call("account/login/start"), "Failed to bind login server");
+        let alternate = b.call("account/login/start");
+        b.answer(&alternate, json!({"loginId":"device","type":"chatgptDeviceCode","verificationUrl":"https://sign-in.example/device","userCode":"TEST-ONLY"}));
+        assert!(matches!(b.told().as_slice(), [Event::SignIn { code: Some(code), .. }] if code == "TEST-ONLY"));
+        b.s.notification("account/login/completed", &json!({"loginId":"device","success":true}));
+        b.answer(&b.call("account/read"), json!({"account":{"type":"chatgpt"}}));
+        assert_eq!(b.told(), [Event::Ready]);
+    }
+
+    #[test]
+    fn signin_retry_after_port_conflict() {
+        let mut b = Bench::new();
+        b.s.ready = false;
+        b.s.command(Command::SignIn);
+        b.refuse(&b.call("account/login/start"), "address already in use");
+        let fallback = b.call("account/login/start");
+        assert_eq!(fallback["params"]["type"], "chatgptDeviceCode");
+        b.refuse(&fallback, "device code unavailable");
+        assert!(matches!(&b.told()[..], [Event::SignInFailed(_)]));
+        b.s.command(Command::SignIn);
+        b.call("account/login/start");
     }
 
     #[test]

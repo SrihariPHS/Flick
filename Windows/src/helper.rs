@@ -197,3 +197,60 @@ pub fn download(host: &str, resource: &str, total: u64, to: &std::path::Path, fr
         if done == total { Ok(()) } else { Err(format!("ended at {done} of {total}")) }
     }
 }
+
+// The official native Claude Code release. Size and SHA-256 come from its manifest.json.
+// Keep it in Flick's own directory. Never replace the person's installation or settings.
+const CLAUDE_VERSION: &str = "2.1.358";
+#[cfg(target_arch = "aarch64")]
+const CLAUDE: (&str, u64, &str) = ("win32-arm64", 348_887_200, "bc9602da2682680a21fdd6452c4abf99551d1cb2b119401a739c87b6fb370c1e");
+#[cfg(not(target_arch = "aarch64"))]
+const CLAUDE: (&str, u64, &str) = ("win32-x64", 328_540_832, "3aa9da6362ba934b2fd096415918aab8281aa8c9d0fd03341477de9fbfaf5454");
+
+pub fn claude_exe() -> PathBuf {
+    util::local_dir().join("claude").join(CLAUDE_VERSION).join("claude.exe")
+}
+pub fn claude_ready() -> bool {
+    claude_exe().metadata().is_ok_and(|m| m.is_file() && m.len() == CLAUDE.1)
+}
+
+pub fn fetch_claude() {
+    util::spawn("claude-helper", || {
+        let result = match get_claude() {
+            Ok(()) => Fetch::Done,
+            Err(why) => Fetch::Failed(why.into()),
+        };
+        post(AppEvent::ClaudeHelper(result));
+    });
+}
+
+fn get_claude() -> Result<(), &'static str> {
+    let (arch, size, sum) = CLAUDE;
+    let to = claude_exe();
+    let part = to.with_extension("part");
+    let save = "Flick couldn’t save Claude. Make some room, then try again.";
+    std::fs::create_dir_all(to.parent().unwrap()).map_err(|_| save)?;
+    if claude_ready() && crate::install::checksum(&to).is_ok_and(|s| s == sum) {
+        return Err("Claude couldn’t start. Try again or choose another AI above.");
+    }
+    let path = format!("/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/{CLAUDE_VERSION}/{arch}/claude.exe");
+    let mut last = OFFLINE;
+    for attempt in 0..3 {
+        if attempt > 0 { std::thread::sleep(Duration::from_secs(attempt)); }
+        let start = Instant::now();
+        let mut told = None;
+        let first = part.metadata().map_or(0, |m| m.len()).min(size);
+        if first < size && download("storage.googleapis.com", &path, size, &part, first, |done| {
+            if told.is_none_or(|t: Instant| t.elapsed() > Duration::from_millis(120)) {
+                told = Some(Instant::now());
+                let left = crate::unpack::left(done.saturating_sub(first), size - first, start.elapsed().as_secs_f64());
+                post(AppEvent::ClaudeHelper(Fetch::Getting(done as f32 / size as f32, left)));
+            }
+        }).is_err() { last = OFFLINE; continue; }
+        if crate::install::checksum(&part).is_ok_and(|s| s == sum) {
+            return std::fs::rename(&part, &to).map_err(|_| save);
+        }
+        std::fs::remove_file(&part).map_err(|_| save)?;
+        last = "The download was damaged. Try again or use another network.";
+    }
+    Err(last)
+}
