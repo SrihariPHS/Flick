@@ -126,6 +126,7 @@ fn tell(link: &std::net::TcpStream, v: Value) {
 /// Why Claude stopped, in plain words. Only a real limit is called one: then Flick keeps the request for later.
 fn trouble(said: &str) -> String {
     let low = said.to_ascii_lowercase();
+    if low.contains("context") { return "That got too long for Claude. Ask for the rest as a new request.".into(); }
     if ["usage limit", "limit reached", "hit your limit", "out of credit", "credit balance"].iter().any(|w| low.contains(w)) {
         return format!("Claude’s usage limit is reached{}.", low.find("reset").map(|i| format!(", it {}", crate::text::clip(said[i..].trim_end_matches('.'), 60))).unwrap_or_default());
     }
@@ -137,12 +138,15 @@ fn trouble(said: &str) -> String {
 fn only_a_limit_is_called_a_limit() {
     assert_eq!(trouble("You've hit your limit · resets 6pm."), "Claude’s usage limit is reached, it resets 6pm.");
     assert!(trouble("Invalid API key · Please run /login").starts_with("Sign in"));
+    assert!(!trouble("Context limit reached").contains("usage"));
     assert!(!trouble("API Error: 400 tools.3: bad schema").contains("limit"));
 }
 /// Flick's controls as Claude reads them.
 fn listed(tools: &Value) -> Value {
     json!({"tools": tools.as_array().into_iter().flatten().map(|t| json!({"name": t["name"], "description": t["description"], "inputSchema": t["inputSchema"]})).collect::<Vec<_>>()})
 }
+const STALE: &str = "Not run: the user said something new, or said no, after you planned this. Think again about what they want now.";
+fn refused(why: &str) -> Value { json!({"content": [{"type": "text", "text": why}], "isError": true}) }
 /// What came of a control, and what the person added meanwhile.
 fn outcome(result: &Value, added: Vec<Value>) -> Value {
     let mut content = vec![];
@@ -224,7 +228,9 @@ fn spawn(exe: &Cli, opts: &Value, params: &Value, door: Option<&Door>, n: u64) -
     if let (Some(door), true) = (door, opts["dynamicTools"].as_array().is_some_and(|a| !a.is_empty())) {
         prompt.push_str("\nThe controls are your tools. Ask for several at once when none of them needs to see what another one did. For a command such as open, type, set, move or make, put last:true on the one call that completes it, also when it is the very first: Flick then sees for itself that it worked and ends the request at once, which saves the user seconds. Not for a question, or when you have to judge what comes back. Otherwise the final answer is one JSON object of that schema and nothing else, with goal left empty and quote only for an answer you read somewhere.");
         let me = std::env::current_exe()?;
-        let servers = json!({"mcpServers": {"pc": {"command": me, "args": ["--controls"], "env": {DOOR: format!("{}:{}-{n}", door.port, door.word)}}}});
+        let servers = json!({"mcpServers": {"pc": {"command": me, "args": ["--controls"], "env": {DOOR: format!("${{{DOOR}}}")}}}});
+        // The word is handed over where other programs cannot read it, unlike a command line.
+        command.env(DOOR, format!("{}:{}-{n}", door.port, door.word));
         controls = vec!["--mcp-config".into(), servers.to_string(), "--allowedTools".into(), "mcp__pc".into()];
     }
     command
@@ -235,6 +241,7 @@ fn spawn(exe: &Cli, opts: &Value, params: &Value, door: Option<&Door>, n: u64) -
         .env("DISABLE_NON_ESSENTIAL_MODEL_CALLS", "1")
         // A control may wait for the person's yes, or for two hours for something to happen on screen.
         .env("MCP_TOOL_TIMEOUT", "7500000")
+        .env("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "7500000")
         .env("MAX_MCP_OUTPUT_TOKENS", "60000")
         .args([
             "-p",
@@ -314,6 +321,12 @@ pub fn serve() {
     // Asked for and not answered yet: the number Flick knows it by, the one Claude does, and where the reply goes.
     let mut pending: Vec<(u64, Value, std::sync::Arc<std::net::TcpStream>)> = vec![];
     let mut tools = Value::Null;
+    // Calls that wait for the one before. Each is judged by what that one came to, and only one can wait for a yes.
+    let mut queue: std::collections::VecDeque<(Value, Value, Value, std::sync::Arc<std::net::TcpStream>)> = Default::default();
+    // They said something, or said no, since Claude last thought: what it had planned before that is off.
+    let mut stale = false;
+    // The message its newest calls came in, and how many there were.
+    let mut batch = (String::new(), 0usize);
     let mut correction: Vec<Value> = vec![];
     let mut again = String::new();
     loop {
@@ -354,6 +367,8 @@ pub fn serve() {
                         config = params.clone();
                         if config["dynamicTools"].as_array().is_some_and(|a| !a.is_empty()) { tools = config["dynamicTools"].clone(); }
                         pending.clear();
+                        for (asked, _, _, link) in queue.drain(..) { tell(&link, json!({"jsonrpc":"2.0","id":asked,"result":refused("Stopped. Do nothing more.")})); }
+                        stale = false;
                         correction.clear();
                         send(json!({"id":id,"result":{"thread":{"id":thread}}}));
                         // Asked for ahead of the request, which then finds it ready.
@@ -398,6 +413,8 @@ pub fn serve() {
                         stop(&mut child);
                         generation += 1;
                         pending.clear();
+                        for (asked, _, _, link) in queue.drain(..) { tell(&link, json!({"jsonrpc":"2.0","id":asked,"result":refused("Stopped. Do nothing more.")})); }
+                        stale = false;
                         finish(&thread, &turn, "interrupted", "Stopped.");
                         turn.clear();
                     }
@@ -414,8 +431,18 @@ pub fn serve() {
                         // Pictures they added wait for the end of the turn, where they fit.
                         let (words, rest) = std::mem::take(&mut correction).into_iter().partition(|c: &Value| c["text"].is_string());
                         correction = rest;
+                        let changed = !words.is_empty();
                         let result = if v["error"].is_object() { json!({"success": false, "contentItems": [{"text": v["error"]["message"]}]}) } else { v["result"].clone() };
+                        let no = result["success"] == false && result["contentItems"][0]["text"].as_str().is_some_and(|t| t.contains("The user denied it"));
                         tell(&link, json!({"jsonrpc":"2.0","id":asked,"result":outcome(&result, words)}));
+                        stale |= changed || no;
+                        if stale {
+                            for (asked, _, _, link) in queue.drain(..) { tell(&link, json!({"jsonrpc":"2.0","id":asked,"result":refused(STALE)})); }
+                        } else if let Some((asked, name, args, link)) = queue.pop_front() {
+                            serial += 1;
+                            pending.push((serial, asked, link));
+                            send(json!({"id":serial,"method":"item/tool/call","params":{"threadId":thread,"turnId":turn,"callId":format!("c{serial}"),"tool":name,"arguments":args}}));
+                        }
                     }
                     _ => {}
                 }
@@ -430,13 +457,18 @@ pub fn serve() {
                     Some("tools/call") => {
                         let (name, args) = (v["params"]["name"].clone(), &v["params"]["arguments"]);
                         if n != generation || turn.is_empty() {
-                            answer(json!({"content":[{"type":"text","text":"Stopped. Do nothing more."}],"isError":true}));
+                            answer(refused("Stopped. Do nothing more."));
                         } else if !tools.as_array().is_some_and(|a| a.iter().any(|x| x["name"] == name)) {
-                            answer(json!({"content":[{"type":"text","text":"There is no such control."}],"isError":true}));
+                            answer(refused("There is no such control."));
+                        } else if stale {
+                            answer(refused(STALE));
                         } else {
+                            let mut args = if args.is_object() { args.clone() } else { json!({}) };
+                            // One of several is not the end of it.
+                            if batch.1 > 1 { if let Some(a) = args.as_object_mut() { a.remove("last"); } }
+                            if !pending.is_empty() { queue.push_back((id.clone(), name, args, link.clone())); continue; }
                             serial += 1;
                             pending.push((serial, id.clone(), link.clone()));
-                            let args = if args.is_object() { args.clone() } else { json!({}) };
                             send(json!({"id":serial,"method":"item/tool/call","params":{"threadId":thread,"turnId":turn,"callId":format!("c{serial}"),"tool":name,"arguments":args}}));
                         }
                     }
@@ -459,12 +491,18 @@ pub fn serve() {
                     turn.clear();
                     continue;
                 }
+                if data["type"] == "assistant" {
+                    let (m, calls) = (&data["message"], data["message"]["content"].as_array().map_or(0, |c| c.iter().filter(|c| c["type"] == "tool_use").count()));
+                    let of = m["id"].as_str().unwrap_or("");
+                    if batch.0 != of { batch = (of.to_string(), 0); stale = false; }
+                    batch.1 += calls;
+                }
                 if data["type"] != "result" {
                     continue;
                 }
                 if data["is_error"] == true {
                     let said = data["result"].as_str().unwrap_or("").trim();
-                    crate::util::log(&format!("claude said: {}", crate::text::clip(&data.to_string(), 1500)));
+                    crate::util::log(&format!("claude said: {}", crate::text::clip(said, 300)));
                     finish(&thread, &turn, "failed", &trouble(said));
                     turn.clear();
                     continue;

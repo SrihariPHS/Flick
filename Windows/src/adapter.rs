@@ -300,7 +300,7 @@ pub fn run(mut engine: impl Engine, reader: impl BufRead + Send + 'static, mut o
                             }
                             if let Some(s) = item["imageUrl"]
                                 .as_str()
-                                .filter(|s| s.starts_with("data:image/png;base64,"))
+                                .filter(|s| s.starts_with("data:image/"))
                             {
                                 images.push(json!({"type":"image_url","image_url":{"url":s}}));
                             }

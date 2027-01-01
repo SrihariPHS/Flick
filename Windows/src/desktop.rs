@@ -1462,7 +1462,7 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
                     std::thread::sleep(Duration::from_millis(60));
                 }
                 let there = Instant::now();
-                if web && there > end { util::log(&format!("the address never came: wanted {path}, it says {:?}", uia.address(&w))); }
+                if web && there > end { util::log("the address never came"); }
                 let v = uia.read(&w, find_, 450, || j.over());
                 let took = there.elapsed();
                 let v = v.map(|v| loaded(uia, &w, find_, v, took));
