@@ -19,17 +19,23 @@ struct Part {
     from: &'static str,
     sum: &'static str,
     size: u64,
+    unpacked: u64,
+    installed_sum: &'static str,
     to: &'static str,
 }
 #[cfg(target_arch = "aarch64")]
 const PARTS: [Part; 2] = [
-    Part { from: "codex-app-server-aarch64-pc-windows-msvc.exe.zst", sum: "0b6ba35a2f2b2b37212de1bfe011afeef9b91674b99989d0a68f97b6a13318d2", size: 71_333_536, to: "codex-app-server-0.179.0.exe" },
-    Part { from: "codex-code-mode-host-aarch64-pc-windows-msvc.exe.zst", sum: "9188a8dc16199e89b8f717538e11181d213aef454ff2d4451223227b11cbe174", size: 19_409_709, to: "codex-code-mode-host.exe" },
+    Part { from: "codex-app-server-aarch64-pc-windows-msvc.exe.zst", sum: "0b6ba35a2f2b2b37212de1bfe011afeef9b91674b99989d0a68f97b6a13318d2", size: 71_333_536,
+        unpacked: 260_933_936, installed_sum: "c1c479c9fe29ca4012ce49cfe90da6e1d0bb234de2d43d9758858f966b4ea358", to: "codex-app-server-0.179.0.exe" },
+    Part { from: "codex-code-mode-host-aarch64-pc-windows-msvc.exe.zst", sum: "9188a8dc16199e89b8f717538e11181d213aef454ff2d4451223227b11cbe174", size: 19_409_709,
+        unpacked: 63_572_272, installed_sum: "8b8ddb7e6cb568dfa9933e60a8bc58c9455ede40df0c6839f9cc46741b7e23c4", to: "codex-code-mode-host.exe" },
 ];
 #[cfg(not(target_arch = "aarch64"))]
 const PARTS: [Part; 2] = [
-    Part { from: "codex-app-server-x86_64-pc-windows-msvc.exe.zst", sum: "899aee261bab474be554e654b8ba1d991aba5f618437d69c426a40ad9588a572", size: 77_254_827, to: "codex-app-server-0.179.0.exe" },
-    Part { from: "codex-code-mode-host-x86_64-pc-windows-msvc.exe.zst", sum: "6a8fa15040cb4c8c1b407fcd8661608f59e89f43254057dfe38579155b476958", size: 20_537_553, to: "codex-code-mode-host.exe" },
+    Part { from: "codex-app-server-x86_64-pc-windows-msvc.exe.zst", sum: "899aee261bab474be554e654b8ba1d991aba5f618437d69c426a40ad9588a572", size: 77_254_827,
+        unpacked: 309_374_768, installed_sum: "0b2fff4f7251cd133b451c667fe49f8e60d3d3f5f5b0b7493f128fa4869f68a1", to: "codex-app-server-0.179.0.exe" },
+    Part { from: "codex-code-mode-host-x86_64-pc-windows-msvc.exe.zst", sum: "6a8fa15040cb4c8c1b407fcd8661608f59e89f43254057dfe38579155b476958", size: 20_537_553,
+        unpacked: 67_982_128, installed_sum: "99dda69333934211bbe36af14bd281dfd9627f82926bb383dd48d40758217cfa", to: "codex-code-mode-host.exe" },
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -46,9 +52,15 @@ pub fn dir() -> PathBuf {
 pub fn exe() -> PathBuf {
     dir().join(PARTS[0].to)
 }
-/// Both programs are there.
+impl Part {
+    fn present(&self) -> bool {
+        dir().join(self.to).metadata().is_ok_and(|m| m.is_file() && m.len() == self.unpacked)
+    }
+}
+
+/// Just metadata on the UI thread, even on a first launch.
 pub fn ready() -> bool {
-    PARTS.iter().all(|p| dir().join(p.to).is_file())
+    PARTS.iter().all(Part::present)
 }
 
 /// Starts fetching it in the background and reports as it goes.
@@ -72,7 +84,15 @@ fn get() -> Result<(), (&'static str, String)> {
         std::thread::sleep(Duration::from_millis(600));
         return Err((OFFLINE, "offline on purpose".into()));
     }
-    let missing: Vec<&Part> = PARTS.iter().filter(|p| !dir().join(p.to).is_file()).collect();
+    let mut missing: Vec<_> = PARTS.iter().filter(|p| !p.present()).collect();
+    // Both files have their full length, but a launch or the tool host failed. Check them
+    // off the UI thread and never redownload an intact program in a loop.
+    if missing.is_empty() {
+        missing.extend(PARTS.iter().filter(|p| !crate::install::checksum(&dir().join(p.to)).is_ok_and(|sum| sum == p.installed_sum)));
+        if missing.is_empty() {
+            return Err(("Both Codex files are intact. Check whether Windows blocked either program, then try again.", "Codex failed with both files intact".into()));
+        }
+    }
     let all: u64 = missing.iter().map(|p| p.size).sum();
     let mut before = 0;
     for part in missing {

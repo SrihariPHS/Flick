@@ -369,7 +369,7 @@ fn launch(exe: &Path) {
     }
 }
 
-fn checksum(path: &Path) -> std::io::Result<String> {
+pub(crate) fn checksum(path: &Path) -> std::io::Result<String> {
     use sha2::Digest;
     let mut hash = sha2::Sha256::new();
     let mut file = std::fs::File::open(path)?;

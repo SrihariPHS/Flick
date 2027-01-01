@@ -111,15 +111,15 @@ impl App {
 
     /// This Codex can talk but not act: it came without the program it runs its tools in. Flick's own copy has both.
     pub(super) fn handless(&mut self) {
-        if helper::ready() { return; }
-        log("this Codex can't run its tools; getting Flick's own");
+        if self.st.who() != "codex" { return; }
+        log("this Codex can't run its tools; checking Flick's own");
         if self.st.busy {
             let words = self.st.question.clone();
             self.send(Command::Stop);
             self.agent_event(agent::Event::Failed("Flick needs one more part before it can use your PC, and is getting it now. Your request is kept.".into()));
             self.keep_draft(words, false);
         }
-        self.first_run.fetch = None;
+        self.drop_agent();
         self.get_helper();
     }
 
@@ -137,6 +137,7 @@ impl App {
     pub(super) fn lost(&mut self, why: String) {
         let worked = self.st.ready || self.first_run.signed_out;
         self.agent = None;
+        self.generation = 0; // AgentGone can follow Unavailable for the same process.
         self.st.ready = false;
         self.early = None;
         log(&format!("assistant gone: {why}"));
@@ -148,9 +149,9 @@ impl App {
         }
         if worked {
             self.st.hint = why;
-        } else if self.st.who() == "codex" && !helper::ready() {
-            // The Codex that was on this PC doesn't work here. Flick's own copy does.
-            self.first_get();
+        } else if self.st.who() == "codex" && std::env::var_os("FLICK_CODEX").is_none() && std::env::var_os("FLICK_FAKE_AGENT").is_none() {
+            // A damaged program may still have the right size.
+            self.get_helper();
         }
         if self.st.setup { self.staged(); }
     }

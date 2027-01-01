@@ -194,10 +194,12 @@ $flick = Start-Flick @{ FLICK_TEST_HITS = '1'; FLICK_THEME = 'light' }
 Check ((Stage '^SignIn' 120) -and (Test-Path (Join-Path $local 'codex/codex-code-mode-host.exe'))) 'the one that is missing is fetched by itself'
 # Truncation leaves a file in place. Setup must still repair both programs.
 Stop-Process -Id $flick.Id -Force; $null = $flick.WaitForExit(5000)
-$parts = @(Get-ChildItem "$local/codex/*.exe")
-foreach ($file in $parts) { [IO.File]::WriteAllBytes($file.FullName, [byte[]]@()) }
+$parts = @(Get-FileHash "$local/codex/*.exe")
+foreach ($file in $parts) {
+    Check (Soon { try { [IO.File]::WriteAllBytes($file.Path, [byte[]]@()); return $true } catch { return $false } }) 'a helper was truncated in place'
+}
 $flick = Start-Flick @{ FLICK_TEST_HITS = '1' }
-Check ((Stage '^SignIn' 300) -and $parts.Count -eq 2 -and @($parts | Where-Object { (Get-Item $_.FullName).Length -ne $_.Length }).Count -eq 0) 'setup repaired the truncated app server and host before sign-in'
+Check ((Stage '^SignIn' 300) -and $parts.Count -eq 2 -and @($parts | Where-Object { (Get-FileHash $_.Path).Hash -ne $_.Hash }).Count -eq 0) 'setup repaired the truncated app server and host before sign-in'
 Remove-Item Env:CODEX_HOME
 
 # A virus scanner looks a new program over before it runs, for minutes on a slow PC. Flick says so and is not stuck.
