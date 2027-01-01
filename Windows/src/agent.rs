@@ -874,7 +874,7 @@ impl<W: Write> Session<W> {
             }
             // Nothing runs from here on without an Allow, given now or remembered.
             args["_agreed"] = json!(true);
-            let message = format!("{} in {}?", crate::text::clip(&safety::named(&label, &job.seen.view), 90), target);
+            let message = crate::hidden::covered(&format!("{} in {}?", crate::text::clip(&safety::named(&label, &job.seen.view), 90), target));
             let unasked = safety::reach_label(&label) && !safety::sending(&words);
             let step = format!("{native}\n{args}\n{}", job.seen.view);
             if job.allowed_once.contains(&step) {

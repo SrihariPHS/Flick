@@ -394,10 +394,14 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
             y += h + 14.0 * s;
         }
         let always = (a.scope.is_some() || a.lasting) && !st.private;
-        let allow = if always { "Always allow" } else { "Allow" };
+        let question = a.message.to_ascii_lowercase();
+        let send = question.contains("send") || question.contains("submit") || question.contains("post");
+        let delete = question.contains("delete") || question.contains("remove") || question.contains("erase");
+        let allow = if send { "Send" } else if delete { "Delete" } else { "Allow" };
+        let deny = if send { "Don’t send" } else if delete { "Don’t delete" } else { "Don’t allow" };
         let bold = DWRITE_FONT_WEIGHT_SEMI_BOLD;
         let mut x = ox + w - 16.0 * s;
-        for (act, label, tip) in [(Act::Allow, allow, if always { "Allow, and remember for this app" } else { "Allow this step" }), (Act::Deny, "Deny", "Don’t let this step run")] {
+        for (act, label, tip) in [(Act::Allow, allow, if always { "Allow, and remember for this app" } else { "Allow this step" }), (Act::Deny, deny, "Keep this step from running")] {
             let bw = (p.measure(label, text_font(), 14.0, bold) + 32.0 * s).max(64.0 * s);
             let r = rect(x - bw, y, bw, 32.0 * s);
             let main = act == Act::Allow;
