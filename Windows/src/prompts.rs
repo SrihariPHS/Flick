@@ -146,13 +146,46 @@ pub fn tools() -> Value {
     ])
 }
 
+/// "app" can also be a document title, a URL or a path. Only show names we
+/// recognise, never copy part of a tool argument onto a shared screen.
+pub fn action_label(native: &str, args: &Value) -> String {
+    let label = action(native, args);
+    let name = args["app"].as_str().unwrap_or("").trim();
+    let app = match name.to_ascii_lowercase().as_str() {
+        "calc" | "calculator" => "Calculator",
+        "notepad" => "Notepad",
+        "paint" | "mspaint" => "Paint",
+        "file explorer" | "explorer" | "windows explorer" => "File Explorer",
+        "microsoft edge" | "msedge" | "edge" => "Edge",
+        "google chrome" | "chrome" => "Chrome",
+        "firefox" | "mozilla firefox" => "Firefox",
+        "microsoft word" | "winword" | "word" => "Word",
+        "microsoft excel" | "excel" => "Excel",
+        "microsoft outlook" | "outlook" => "Outlook",
+        "settings" => "Settings",
+        "visual studio code" | "vs code" => "VS Code",
+        _ => return label.into(),
+    };
+    match label {
+        "Opening app" => format!("Opening {app}"),
+        "Closing an app" => format!("Closing {app}"),
+        "Reading the window" if matches!(app, "Chrome" | "Edge" | "Firefox") => "Reading the page".into(),
+        "Reading the window" => format!("Reading {app}"),
+        "Typing" | "Scrolling" => format!("{label} in {app}"),
+        "Editing a field" => format!("Editing in {app}"),
+        "Clicking a control" => format!("Clicking in {app}"),
+        _ => label.into(),
+    }
+}
+
 /// The words for a running step, shown in the pill. Never typed text or control labels.
-pub fn action_label(native: &str, args: &Value) -> &'static str {
+fn action(native: &str, args: &Value) -> &'static str {
     if native == "act" {
-        let step = args["steps"].get(0).cloned().unwrap_or(json!({}));
+        let steps = args["steps"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let step = steps.iter().find(|step| step.get("wait").is_none()).unwrap_or(&args["steps"][0]);
         for (key, label) in [("click", "Clicking a control"), ("double_click", "Opening an item"), ("right_click", "Opening a menu"), ("set", "Editing a field"), ("type", "Typing"), ("scroll", "Scrolling"),
             ("key", "Using a shortcut"), ("menu", "Using a menu"), ("select", "Selecting an item"), ("toggle", "Switching an option"),
-            ("expand", "Opening a list"), ("wait", "Waiting for the app"), ("move", "Moving a window"), ("size", "Resizing a window")] {
+            ("expand", "Opening a list"), ("wait", "Waiting for the app"), ("move", "Moving a window"), ("size", "Resizing a window"), ("drag", "Dragging"), ("focus", "Focusing the window")] {
             if step.get(key).is_some() {
                 return label;
             }
@@ -306,5 +339,11 @@ mod tests {
     fn step_labels_never_show_text() {
         assert_eq!(action_label("act", &json!({"steps":[{"type":"secret"}]})), "Typing");
         assert_eq!(action_label("open", &json!({})), "Opening app");
+        assert_eq!(action_label("open", &json!({"app":"calculator"})), "Opening Calculator");
+        assert_eq!(action_label("act", &json!({"app":"Notepad", "steps":[{"type":"secret"}]})), "Typing in Notepad");
+        assert_eq!(action_label("state", &json!({"app":"Microsoft Edge"})), "Reading the page");
+        for name in ["Payroll", "secret.txt", "https://example.org", "Notepad – secret", "Word\nsecret"] {
+            assert_eq!(action_label("open", &json!({"app":name, "path":"private"})), "Opening app");
+        }
     }
 }

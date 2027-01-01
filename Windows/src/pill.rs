@@ -137,15 +137,22 @@ fn status(p: &Painter, st: &State, th: &Theme, ix: f32, cy: f32, quiet: Rgba, op
     None
 }
 
-/// The pill while nobody needs it: one mark in a circle.
+/// A circle at rest. During work leave a fixed amount of room for the
+/// current step so the pill never jumps as the words change.
 pub fn drop(p: &Painter, l: &Look, x: f32, y: f32, hits: &mut Vec<Hit>, field: &mut Field) -> (f32, f32) {
     let d = ROW * p.s;
     let (cx, cy) = (x + d / 2.0, y + d / 2.0);
     if p.dc.is_some() {
         if l.st.seen && !l.st.working() { p.fill_circle(cx, cy, 4.0 * p.s, l.th.signal); } else { field.live = status(p, l.st, l.th, cx, cy, l.th.text, false); }
     }
-    hits.push(Hit { act: Act::Composer, r: rect(x, y, d, d), tip: l.st.pill_title(), enabled: true });
-    (d, d)
+    let w = if l.st.working() { 244.0 * p.s } else { d };
+    let title = l.st.pill_title();
+    if l.st.working() && p.dc.is_some() {
+        p.text(&title, text_font(), 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            rect(x + d, y, w - d - 14.0 * p.s, d), l.th.text, Align::Left);
+    }
+    hits.push(Hit { act: Act::Composer, r: rect(x, y, w, d), tip: title, enabled: true });
+    (w, d)
 }
 
 /// The words of an answer and nothing else, beside the mark. At most four lines: the whole pill has the rest.
@@ -308,10 +315,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
         let tx = ox + 48.0 * s;
         let tw = (right - tx).max(1.0);
         let note = st.pill_note();
-        let title = match st.download {
-            Some(d) if st.call => format!("Getting speech · {}%", (d * 100.0).round() as i64),
-            _ => st.pill_title(),
-        };
+        let title = st.pill_title();
         if note.is_empty() {
             p.text(&title, text_font(), 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(tx, cy - 11.0 * s, tw, 22.0 * s), th.text, Align::Left);
         } else {

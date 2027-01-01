@@ -69,6 +69,7 @@ const T_DEMO: usize = 17;
 const T_REST: usize = 18;
 /// The next thing planned for a set time. It runs only while something is planned.
 const T_LATER: usize = 19;
+const T_PROGRESS: usize = 20;
 
 pub enum AppEvent {
     Agent(u64,Event),
@@ -691,7 +692,7 @@ impl App {
                             st.trail.remove(0);
                         }
                     }
-                    st.status = s;
+                    st.start_step(s, Instant::now());
                 }
             }
             Event::Steerable(on) => st.steerable = on,
@@ -1186,7 +1187,7 @@ impl App {
         st.paused = false;
         st.checkpoint.clear();
         st.busy = true;
-        st.status = "Thinking".into();
+        st.start_step("Thinking".into(), Instant::now());
         st.trail.clear();
         st.operation_count = 0;
         st.last_operation.clear();
@@ -1328,7 +1329,7 @@ impl App {
         if let Some(a) = self.st.access.take() {
             log(&format!("approval answered: allow={allow}"));
             self.send(Command::Answer { key: a.key, allow });
-            self.st.status = if allow { "Continuing".into() } else { "Stopping".into() };
+            self.st.start_step(if allow { "Continuing" } else { "Stopping" }.into(), Instant::now());
         }
         self.refresh();
     }
@@ -1876,7 +1877,7 @@ impl App {
                     if t >= 1. || !self.prefs_shown { self.turning = false; self.st.transition=1.; }
                     self.draw_prefs();
                 }
-                T_CLOCK => self.refresh(),
+                T_CLOCK | T_PROGRESS => self.refresh(),
                 T_LEVEL => {
                     if let Some(v) = &self.voice {
                         let l = v.level();
@@ -2001,6 +2002,17 @@ impl App {
         self.sign(at_work);
         self.edges.show(at_work && !self.theme.high_contrast, self.work_area(), self.pill.scale());
         self.st.draft = self.ed.string();
+        // One wake-up for all Flicks. No polling and no timer when idle.
+        let at = Instant::now();
+        let next = std::iter::once(&mut self.st).chain(self.kin.iter_mut().map(|k| &mut k.st))
+            .filter_map(|st| st.update_progress(at)).min();
+        unsafe {
+            if let Some(wait) = next {
+                SetTimer(Some(self.host), T_PROGRESS, wait.as_millis() as u32 + 1, None);
+            } else {
+                let _ = KillTimer(Some(self.host), T_PROGRESS);
+            }
+        }
         if self.pill_visible {
             self.draw_pill();
         }
@@ -3729,6 +3741,13 @@ impl App {
         let w: Vec<u16> = tip.encode_utf16().take(127).collect();
         if self.tray.szTip[..w.len()] == w[..] && self.tray.szTip[w.len()] == 0 {
             return;
+        }
+        // Standard window names give UI Automation the same short status as
+        // the pill, without exposing drafts, transcripts or the answer.
+        unsafe {
+            let name = if self.st.underway() { format!("Flick pill · {}", self.st.pill_title()) } else { "Flick pill".into() };
+            let _ = SetWindowTextW(self.pill.hwnd, pcw(&wide(&name)));
+            if let Some(button) = &self.button { let _ = SetWindowTextW(button.hwnd, pcw(&wide(&tip))); }
         }
         self.tray.szTip = [0; 128];
         self.tray.szTip[..w.len()].copy_from_slice(&w);

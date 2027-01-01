@@ -339,7 +339,17 @@ Start-Sleep -Seconds 1
 Shot '08-working-dark'
 $sizes = foreach ($i in 0..11) { $s = Pill; "$($s.width)x$($s.height) $($s.title)"; Start-Sleep -Milliseconds 250 }
 $results.Add("INFO working pill: $(($sizes | Select-Object -Unique) -join ', ')")
-Check (@($sizes | Select-Object -Unique).Count -eq 1 -and $sizes[0] -match 'x48 Working') 'the working pill keeps one shape and says only that it is working'
+Check (@($sizes | Select-Object -Unique).Count -eq 1 -and $sizes[0] -match 'x48 Thinking') 'the working pill holds its shape while thinking'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+function Pill-Name() {
+    $byClass = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'Flick.Pill')
+    $all = [System.Windows.Automation.AutomationElement]::RootElement.FindAll('Children', $byClass)
+    return @($all | Where-Object { $_.Current.ProcessId -eq $flick.Id -and $_.Current.Name -like 'Flick pill*' })[0].Current.Name
+}
+Check ((Pill-Name) -eq 'Flick pill · Thinking') 'UI Automation can read the same step'
+Check (Soon { (Pill).title -eq 'Still thinking…' } 7) 'a long wait says Still thinking'
+Check ((Pill-Name) -eq 'Flick pill · Still thinking…') 'UI Automation also gets the long wait'
+Shot '08a-still-thinking'
 $grip = Hit 'pill' 'Composer' 2
 if ($grip) { [In]::Drag($grip.x,$grip.y,-145,-174) }
 $moved = Hit 'pill' 'Composer' 2
@@ -351,11 +361,11 @@ Check ($docked -and $docked.y -lt 36 -and $docked.y -gt 18) 'letting go near the
 Shot '08c-docked'
 Check (Press 'pill' 'Composer') 'one click on the working pill opens typing'
 $s = Pill
-Check ($s.typing -and $s.title -match 'Working' -and [In]::Front() -eq 'Flick pill') 'the typing row opens under the task'
+Check ($s.typing -and $s.title -eq 'Still thinking…' -and [In]::Front() -eq 'Flick pill') 'the typing row opens under the task'
 Shot '08d-typing-while-working'
 Check (Press 'pill' 'Close') 'close the typing row'
 $s = Pill
-Check ($s.visible -and -not $s.typing -and $s.title -match 'Working') 'closing the row leaves the task and its pill'
+Check ($s.visible -and -not $s.typing -and $s.title -eq 'Still thinking…') 'closing the row leaves the task and its pill'
 Mark
 $pause = Hit 'pill' 'Pause' 3
 if ($pause) { [In]::Drift($pause.x,$pause.y,6,3) }

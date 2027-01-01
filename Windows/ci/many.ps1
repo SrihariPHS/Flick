@@ -33,7 +33,7 @@ Shot '32-two-answered-dark'
 Check (Press 'row' 'Turn(0)') 'a click on the waiting one opens it'
 Start-Sleep -Milliseconds 700
 $s = Pill
-Check ($s.place -eq 1 -and $s.title -match 'Working') 'it is as it was left, still working'
+Check ($s.place -eq 1 -and $s.title -match 'thinking') 'it is as it was left, still working'
 Check ($null -ne (Hit 'row' 'CloseFlick(1)' 3)) 'the other waits on its other side'
 Shot '33-turned-dark'
 Mark
@@ -162,6 +162,10 @@ foreach ($hand in 'none', 'slow', 'quick', 'rests', 'mouse', 'meets') {
     [In]::Follow()
     $clock = [Diagnostics.Stopwatch]::StartNew()
     [In]::Chord([uint16[]]@(0x0D))
+    if (!$mine) {
+        Check (Soon { (Pill).title -eq 'Editing a field' } 4) 'a running action replaces Thinking'
+        Shot '43-current-step' 0
+    }
     if ($mine) {
         Start-Sleep -Milliseconds 1100
         # The person clicks into their own window and starts.
@@ -299,7 +303,7 @@ foreach ($look in 'dark', 'light') {
     $small = (Pill).width; $phase = Phase
     $results.Add("INFO while working ($look): $small wide, $phase")
     Shot "52-drop-working-$look"
-    Check ($small -le 60) "work goes on in the drop ($look)"
+    Check ($small -gt 150 -and $small -lt 300 -and $phase -eq 'Thinking') "the step fits in the compact pill ($look)"
     Check (LogHas 'task finished' 30) "the task ends ($look)"
     Start-Sleep -Milliseconds 700
     $results.Add("INFO its answer ($look): $((Pill).words) at $((Pill).width) wide")
