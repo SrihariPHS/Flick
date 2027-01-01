@@ -2372,7 +2372,7 @@ impl App {
         self.left_alone() && self.st.at_rest()
     }
     fn left_alone(&self) -> bool {
-        self.settings.pill_drop && !self.pill_over && !self.writing() && self.drag.is_none() && self.pill_press.is_none() && !self.several() && self.ed.text.is_empty()
+        self.settings.pill_drop && !self.st.inline && !self.pill_over && !self.writing() && self.drag.is_none() && self.pill_press.is_none() && !self.several() && self.ed.text.is_empty()
     }
     fn time_reply(&self) {
         if !self.visiting && !self.st.words().is_empty() {
@@ -2567,7 +2567,12 @@ impl App {
                 self.capture_focus();
             }
         }
+        // Present the field at its final width on the first frame, even before
+        // Windows has transferred keyboard focus from the taskbar.
+        let idle = !self.st.underway();
+        if idle { self.st.inline = true; }
         self.present_pill();
+        if idle { self.st.inline = false; }
         self.send(Command::Ahead);
         // An approval keeps its own controls. Tab reaches them, Enter alone
         // can never confirm a question that arrived while someone was typing.
@@ -2903,6 +2908,24 @@ impl App {
     // ---------------------------------------------------------------- input
 
     fn window(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        if msg == WM_NOTIFY && lp.0 != 0 && hwnd != self.prefs.hwnd {
+            use windows::Win32::UI::Controls::{NMHDR, TTN_SHOW};
+            let header = unsafe { &*(lp.0 as *const NMHDR) };
+            if header.code == TTN_SHOW {
+                // The same rule applies to the + and to the other Flicks in this row.
+                let wa = self.pill_area();
+                let r = self.pill.rect();
+                let mut tip = RECT::default();
+                unsafe {
+                    let _ = GetWindowRect(header.hwndFrom, &mut tip);
+                    let (w, h) = (tip.right - tip.left, tip.bottom - tip.top);
+                    let y = if r.top - h >= wa.top { r.top - h } else { r.bottom };
+                    let (x,y) = within(wa, tip.left, y, w, h);
+                    let _ = SetWindowPos(header.hwndFrom, None, x, y, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER);
+                }
+                return Some(LRESULT(1));
+            }
+        }
         if let Some(note)=self.note.as_ref().filter(|n|n.hwnd==hwnd){
             if msg==WM_NCHITTEST {
                 let r=note.rect();

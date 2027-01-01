@@ -7,6 +7,7 @@ use windows::core::w;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::UI::Shell::{ITaskbarList, ITaskbarList3, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -77,6 +78,12 @@ impl Button {
             log("no taskbar button");
         } else {
             unsafe {
+                // There is no document behind this button. Keep Explorer from making
+                // a large generic preview that covers Stop when the mouse passes over it.
+                let yes = windows::core::BOOL(1);
+                for attr in [DWMWA_FORCE_ICONIC_REPRESENTATION, DWMWA_HAS_ICONIC_BITMAP, DWMWA_DISALLOW_PEEK] {
+                    let _ = DwmSetWindowAttribute(hwnd, attr, &yes as *const _ as _, 4);
+                }
                 let _ = ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
             }
         }
@@ -152,6 +159,16 @@ fn dot(size: i32, color: u32) -> Option<HICON> {
 unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let host = HWND(HOST.load(Ordering::Relaxed) as _);
     match msg {
+        WM_DWMSENDICONICTHUMBNAIL => {
+            // DWM takes a copy. A single transparent pixel leaves only the title.
+            let clear = 0u32;
+            let image = CreateBitmap(1, 1, 1, 32, Some(&clear as *const _ as _));
+            if !image.is_invalid() {
+                let _ = DwmSetIconicThumbnail(hwnd, image, 0);
+                let _ = DeleteObject(image.into());
+            }
+            LRESULT(0)
+        }
         WM_SYSCOMMAND => match (wp.0 & 0xFFF0) as u32 {
             SC_RESTORE | SC_MAXIMIZE => {
                 let _ = PostMessageW(Some(host), crate::app::WM_SHOW_FLICK, WPARAM(Ask::Click as usize), LPARAM(0));

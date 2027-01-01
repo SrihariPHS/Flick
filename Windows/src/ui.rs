@@ -111,6 +111,9 @@ impl Win {
         unsafe {
             SendMessageW(self.tip, TTM_ADDTOOLW, None, Some(LPARAM(&t as *const _ as isize)));
             SendMessageW(self.tip, TTM_SETMAXTIPWIDTH, None, Some(LPARAM(360)));
+            for delay in [TTDT_INITIAL, TTDT_RESHOW] {
+                SendMessageW(self.tip, TTM_SETDELAYTIME, Some(WPARAM(delay as usize)), Some(LPARAM(1500)));
+            }
         }
     }
 
@@ -170,19 +173,13 @@ impl Win {
         self.tip_now = text;
     }
 
-    /// Turns hover hints off while the pill is being used as a text field. When they come
-    /// back, restore the hint under the pointer without requiring a mouse move.
     pub fn tips(&mut self, enabled: bool) {
-        if self.tip_enabled == enabled {
-            return;
-        }
+        if self.tip_enabled == enabled { return; }
         self.tip_enabled = enabled;
-        if !enabled {
-            self.set_tip(String::new());
-            return;
+        unsafe {
+            if !enabled { SendMessageW(self.tip, TTM_POP, None, None); }
+            SendMessageW(self.tip, TTM_ACTIVATE, Some(WPARAM((enabled && !self.tip_now.is_empty()) as usize)), None);
         }
-        let text = self.hover.and_then(|act| self.hits.iter().find(|h| h.enabled && h.act == act).map(|h| h.tip.clone())).unwrap_or_default();
-        self.set_tip(text);
     }
 
     pub fn focused(&self) -> Option<Act> {
