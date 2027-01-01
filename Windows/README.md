@@ -61,12 +61,11 @@ then Flick listens with the speech that is on the PC instead. It never switches 
 still go to your assistant. Switch later in **Settings → Voice → Local dictation** between calls.
 
 **Settings → Voice → Sharper dictation** reads each phrase again on this PC with Cohere Transcribe 2 Nano once you
-stop speaking. You still see words as you talk. It is on by default: the first call downloads 500 MB once, and uses
+stop speaking. With **Show what I say** on, live words come from Windows. It is on by default: the first call downloads 500 MB once, and uses
 Windows' own words until that is done. It needs an x64 processor with AVX2; switch it off to skip the download.
 
-In a call Flick sends your words ahead when you pause, so the AI is already at work when you turn out to be done. Nothing is
-done or shown until you are, and more words take back what was sent. With a voice profile this is off, because whose voice it was
-only shows at the end of the phrase.
+When you pause, Flick can send the words so far to the AI. The AI waits for the full request before it acts.
+If you keep talking, Flick discards the early reply. With a voice profile, Flick waits to check who spoke first.
 
 Say “no, I said Priya” and Flick gets that name right from then on. **Settings → Memory → Learn corrections** switches that off and
 forgets what it learned.

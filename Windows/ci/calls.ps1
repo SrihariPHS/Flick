@@ -166,7 +166,7 @@ Mark
 CallKey
 Check (LogHas 'recognition interrupted; restarting' 20) 'a dropped recognition session is noticed'
 Check (Soon { (Pill).title -eq 'Reconnecting…' }) 'lost speech is not shown as Listening'
-Shot '20c-reconnecting' 0
+Shot '20c-reconnecting' 350
 Check (LogHas 'task finished: answer' 25) 'the call keeps working after the session comes back'
 Check (-not (LogLacks 'speech: request')) 'the phrase after the drop is heard'
 Press 'pill' 'EndCall' | Out-Null
