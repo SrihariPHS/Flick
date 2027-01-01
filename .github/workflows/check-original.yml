@@ -1,0 +1,20 @@
+name: Check original Windows behavior
+on:
+  push:
+    branches: [audit-fixes]
+    paths: ['.github/workflows/check-original.yml']
+permissions: { contents: read, actions: read }
+jobs:
+  before:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: Windows }
+      - uses: actions/download-artifact@v4
+        with:
+          name: Flick-Windows-x64
+          run-id: 53069500175
+          github-token: ${{ github.token }}
+      - shell: pwsh
+        run: ./Windows/ci/continuity.ps1 -Exe Flick-Windows-x64.exe -Out shots
