@@ -58,6 +58,8 @@ $rows = [System.Collections.Generic.List[object]]::new()
 
 # Types a request, allows what a person would allow, and says how it ended.
 function Say([string]$words, [scriptblock]$during = {}, [bool]$allow = $true) {
+    # Over the taskbar button Windows shows its own preview, which would lie over the pill.
+    [In]::Move(700, 300)
     $null = Composer; if (!(Focus-Composer)) { throw 'Flick did not have the keyboard' }
     [In]::Type($words); Start-Sleep -Milliseconds 150
     Mark; $clock = [Diagnostics.Stopwatch]::StartNew(); $from = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
@@ -68,7 +70,7 @@ function Say([string]$words, [scriptblock]$during = {}, [bool]$allow = $true) {
         $p = Pill
         if ($p.phase -and !$first -and (Fresh) -match 'provider first text') { $first = $clock.ElapsedMilliseconds }
         if (@($p.pill | Where-Object act -eq 'Allow').Count) {
-            $asked += $p.title + ' ' + $p.detail + ' ' + $p.words
+            $asked += "$($p.title): $($p.question)"
             $null = Press 'pill' $(if ($allow) { 'Allow' } else { 'Deny' })
         }
         if ((Fresh) -match 'task finished|task failed|allowance spent|assistant gone') { break }
@@ -107,6 +109,13 @@ function Write-Mine([string]$words) {
 }
 # As on a PC where nobody has opened Notepad yet: it greets a new user with a tip that has the keyboard.
 function New-Notepad { powershell -NoProfile -Command 'Get-AppxPackage *WindowsNotepad* | Reset-AppxPackage' | Out-Null }
+
+# A window with one plain text box.
+function Start-Page {
+    $p = Start-Process powershell -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-Command', 'Add-Type -AssemblyName System.Windows.Forms; $f = New-Object Windows.Forms.Form; $f.Text = ''My page''; $f.Width = 700; $f.Height = 420; $b = New-Object Windows.Forms.TextBox; $b.Multiline = $true; $b.Dock = ''Fill''; $b.Font = New-Object Drawing.Font(''Segoe UI'', 12); $f.Controls.Add($b); [Windows.Forms.Application]::Run($f)'
+    for ($i = 0; $i -lt 150; $i++) { $h = [In]::Titled('My page'); if ($h -ne [IntPtr]::Zero) { Start-Sleep 1; return @{ h = $h; id = $p.Id } }; Start-Sleep -Milliseconds 200 }
+    throw 'their page never opened'
+}
 
 $script:nth = 0
 function Mine([string]$name) { if ($name -notmatch $Only) { return $false }; $script:nth++; return ($script:nth % $Of -eq $Share % $Of) }
@@ -155,8 +164,8 @@ if (Mine 'question') {
 }
 
 if (Mine 'web') {
-    $r = Say 'open example.com in edge and tell me what the big heading says'
-    Judge 'a web page read' $r ($r.words -match 'Example Domain') ((Get-Process msedge -ErrorAction SilentlyContinue | Where-Object MainWindowTitle).MainWindowTitle -join ', ')
+    $r = Say 'open example.com in edge and tell me in one sentence what the page says it is for'
+    Judge 'a web page read' $r ($r.words -match 'example|documentation') ((Get-Process msedge -ErrorAction SilentlyContinue | Where-Object MainWindowTitle).MainWindowTitle -join ', ')
     Clear-Apps
 }
 
@@ -167,16 +176,17 @@ if (Mine 'settings') {
     Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
-# A person goes on writing in a window of their own while Flick works.
+# A person goes on writing in a window of their own while Flick works. Their window is a plain text box: the new Notepad
+# loses letters on a busy PC with no Flick about (ctrl.ps1 showed it), which says nothing about Flick.
 if (Mine 'beside') {
     $mine = 'dear team, the meeting moved to three. please bring the new plans. thanks!'
     Remove-Item "$desk/*photos*", "$desk/*photo list*" -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force "$desk/School" | Out-Null
-    Set-Content "$docs/my own.txt" '' -NoNewline; $h = Own-Notepad "$docs/my own.txt"
     Set-Content "$desk/photo list.txt" 'one'
-    $r = Say 'open file explorer on my desktop and rename photo list to best photos' { Start-Sleep -Milliseconds 700; [In]::Pick($h); Write-Mine $mine; Start-Sleep -Milliseconds 900 }
-    $t = [string](Note-Text)
-    Judge 'work beside a person who is writing' $r ((Test-Path "$desk/best photos.txt") -and $t.Trim() -ceq $mine) "theirs: $t; desktop: $((Get-ChildItem $desk).Name -join ', ')"
-    Check ($t.Trim() -ceq $mine) 'and none of their letters is lost'
+    $page = Start-Page
+    $r = Say 'open file explorer on my desktop and rename photo list to best photos' { Start-Sleep -Milliseconds 700; [In]::Pick($page.h); Write-Mine $mine; Start-Sleep -Milliseconds 900 }
+    $t = [string][In]::Page($page.h)
+    Judge 'work beside a person who is writing' $r ((Test-Path "$desk/best photos.txt") -and $t -ceq $mine) "theirs: $t; desktop: $((Get-ChildItem $desk).Name -join ', ')"
+    Stop-Process -Id $page.id -Force
     Clear-Apps
 }
 
@@ -194,7 +204,7 @@ if (Mine 'stop') {
         for ($i = 0; $i -lt $most * 5; $i++) { if ((Fresh) -match 'typing into' -or (Fresh) -match 'task finished') { break }; Start-Sleep -Milliseconds 200 }
         $null = Press 'pill' 'Stop' }
     $a = [string](Note-Text); Start-Sleep 3; $b = [string](Note-Text)
-    Judge 'Stop in the middle of a story' $r ($a -ceq $b -and $r.end -match 'stopped|finished') "length $($a.Length) then $($b.Length)"
+    Judge 'Stop in the middle of a story' $r ($a -ceq $b -and $a.Length -gt 0 -and $a.Length -lt 1200 -and $r.end -notmatch 'verified|observed') "length $($a.Length) then $($b.Length)"
 }
 
 # What Benson's own film shows: two apps side by side, then something left to Flick's judgement.

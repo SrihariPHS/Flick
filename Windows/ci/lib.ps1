@@ -129,10 +129,11 @@ public static class In {
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     // The newest visible Notepad window, and what stands on the page it shows, asked of the page itself.
     public static IntPtr Notepad() { IntPtr found = IntPtr.Zero; EnumWindows((h, l) => { var c = new System.Text.StringBuilder(64); GetClassName(h, c, 64); if (c.ToString() == "Notepad" && IsWindowVisible(h)) { found = h; return false; } return true; }, IntPtr.Zero); return found; }
+    public static IntPtr Titled(string title) { return FindWindow(null, title); }
     public static string Page(IntPtr top) {
         string text = null;
         EnumChildWindows(top, (h, l) => { var c = new System.Text.StringBuilder(64); GetClassName(h, c, 64); var n = c.ToString();
-            if ((n == "RichEditD2DPT" || n == "Edit") && IsWindowVisible(h)) { var s = new System.Text.StringBuilder(65536); IntPtr r; if (Ask(h, 0xD, (IntPtr)65536, s, 2, 3000, out r) != IntPtr.Zero) { text = s.ToString(); return false; } } return true; }, IntPtr.Zero);
+            if ((n == "RichEditD2DPT" || n == "Edit" || n.Contains(".EDIT.")) && IsWindowVisible(h)) { var s = new System.Text.StringBuilder(65536); IntPtr r; if (Ask(h, 0xD, (IntPtr)65536, s, 2, 3000, out r) != IntPtr.Zero) { text = s.ToString(); return false; } } return true; }, IntPtr.Zero);
         return text;
     }
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags);
