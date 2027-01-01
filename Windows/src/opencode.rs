@@ -669,7 +669,7 @@ fn proposal(text: &str) -> Result<Value> {
         .trim_start_matches("```json")
         .trim_matches('`')
         .trim();
-    let body: Value = serde_json::from_str(clean).map_err(|_| BAD)?;
+    let (body, clean) = crate::turn::answer(clean).ok_or(BAD)?;
     if let Some(tool) = body.get("tool") {
         if !body["arguments"].is_object() || body.as_object().is_none_or(|m| m.len() != 2) {
             return Err(BAD.into());

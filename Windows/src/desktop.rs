@@ -1310,7 +1310,7 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
         "open" => {
             let mut front = borrow(j, app)?;
             let begun = Instant::now();
-            let w = match open(app, j.args["path"].as_str().unwrap_or("")) { Ok(w) => w, Err(e) => { front.back(false); return Err(e); } };
+            let w = match open(app, &crate::filing::places().full(j.args["path"].as_str().unwrap_or(""))) { Ok(w) => w, Err(e) => { front.back(false); return Err(e); } };
             j.fronted.store(true, Ordering::Release);
             let shown = begun.elapsed();
             let side = j.args["side"].as_str().unwrap_or("");

@@ -347,7 +347,7 @@ pub fn serve() {
                     .trim_start_matches("```json")
                     .trim_matches('`')
                     .trim();
-                let Ok(response) = serde_json::from_str::<Value>(body) else {
+                let Some((response, body)) = crate::turn::answer(body) else {
                     finish(
                         &thread,
                         &turn,
