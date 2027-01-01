@@ -74,8 +74,11 @@ if ($Exe.EndsWith('x64.exe')) {
                 Copy-Item $candidate $OutFile
             } else { throw "Unexpected installer URL $Uri" }
         }
-        $rejected = $false
-        try { & "$PSScriptRoot/../Install.ps1" -NoLaunch } catch { Write-Host $_.Exception.Message; $rejected = $_.Exception.Message -like '*could not be verified*' }
+        # It says so and ends with a code, or throws: both are a refusal, as long as it names the download.
+        $global:LASTEXITCODE = 0
+        $said = try { & "$PSScriptRoot/../Install.ps1" -NoLaunch 6>&1 | Out-String } catch { $global:LASTEXITCODE = 1; $_.Exception.Message }
+        Write-Host $said
+        $rejected = $LASTEXITCODE -ne 0 -and $said -match "could not be verified|didn't arrive in one piece"
         Check $rejected 'script rejects a mismatched SHA-256 before launch'
         Check ($stamp -eq (Get-Item $installed).LastWriteTimeUtc) 'bad checksum leaves the installed file untouched'
         Check ($transport.downloads -eq 2) 'an interrupted transfer is retried from a clean file'
