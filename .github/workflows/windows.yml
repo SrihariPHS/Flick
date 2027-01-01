@@ -40,7 +40,7 @@ jobs:
           name: audit-provider
           path: Windows/ci/audit-provider/target/debug/audit-provider.exe
           retention-days: 1
-  stock:
+  build:
     if: github.ref == 'refs/heads/audit3' && inputs.stock_run == ''
     runs-on: windows-latest
     steps:
@@ -48,6 +48,10 @@ jobs:
         with:
           ref: 874e63bc8ceba1a505061ba2cc79b0a2131b23b4
           persist-credentials: false
+      - shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: Windows
@@ -97,8 +101,8 @@ jobs:
           Write-Host "Adapter binary $((Get-FileHash Flick-Windows-x64.exe).Hash)"
           python -u ci/audit-adapters.py $env:CASE_NAME
   replay:
-    needs: [standin, stock]
-    if: always() && needs.standin.result == 'success' && (needs.stock.result == 'success' || inputs.stock_run != '')
+    needs: [standin, build]
+    if: always() && needs.standin.result == 'success' && (needs.build.result == 'success' || inputs.stock_run != '')
     name: ${{ matrix.what }}
     strategy:
       fail-fast: false
