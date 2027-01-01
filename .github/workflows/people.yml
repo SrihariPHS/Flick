@@ -1,0 +1,48 @@
+name: Boxes
+on: { push: { branches: [people-check] } }
+jobs:
+  build:
+    name: build
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: Windows
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: Windows
+      - name: Build
+        run: |
+          cargo build --release --target x86_64-pc-windows-msvc
+          Copy-Item target/x86_64-pc-windows-msvc/release/Flick.exe Flick-Windows-x64.exe
+          [System.IO.File]::WriteAllText("$PWD/Flick-Windows-x64.exe.sha256", (Get-FileHash Flick-Windows-x64.exe -Algorithm SHA256).Hash.ToLower() + "  Flick-Windows-x64.exe`n")
+          Get-Item Flick-Windows-x64.exe | Format-List Name, Length
+      - name: Exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: Flick-Windows-x64
+          path: |
+            Windows/Flick-Windows-x64.exe
+            Windows/Flick-Windows-x64.exe.sha256
+
+  look:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy: { fail-fast: false, matrix: { what: [boxes, ais, claude-in] } }
+    defaults: { run: { shell: pwsh, working-directory: Windows } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: Flick-Windows-x64, path: Windows }
+      - run: ./ci/${{ matrix.what }}.ps1 -Exe Flick-Windows-x64.exe -Out shots
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "shots-${{ matrix.what }}", path: Windows/shots, retention-days: 3 }
