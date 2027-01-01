@@ -234,3 +234,36 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> i
     }
     1
 }
+
+/// A one-time code goes straight to the waiting login process, never to Settings.
+pub fn login_code(owner: HWND) -> Option<String> {
+    unsafe extern "system" fn code_dialog(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
+        if msg == WM_INITDIALOG {
+            SetWindowLongPtrW(h, GWLP_USERDATA, lp.0);
+            SendDlgItemMessageW(h, KEY, EM_SETLIMITTEXT, WPARAM(4096), LPARAM(0));
+            return 1;
+        }
+        if msg == WM_COMMAND {
+            let id = (wp.0 & 0xffff) as i32;
+            if id == IDOK.0 {
+                let code = value(h, KEY);
+                if !code.is_empty() {
+                    *(GetWindowLongPtrW(h, GWLP_USERDATA) as *mut String) = code;
+                    let _ = EndDialog(h, 1);
+                }
+                return 1;
+            }
+            if id == IDCANCEL.0 {
+                let _ = EndDialog(h, 0);
+                return 1;
+            }
+        }
+        0
+    }
+    let mut code = String::new();
+    let result = unsafe {
+        let instance = GetModuleHandleW(None).ok()?;
+        DialogBoxParamW(Some(instance.into()), PCWSTR(202 as *const u16), Some(owner), Some(code_dialog), LPARAM(&mut code as *mut String as isize))
+    };
+    (result == 1).then_some(code)
+}

@@ -100,7 +100,7 @@ pub fn infer_id<'a>(provider: &'a str, model: &str) -> &'a str {
 pub fn adapter(provider: &str) -> Result<Vec<String>, String> {
     match provider {
         "claude" if crate::claude::find().is_some() => Ok(vec!["--claude-adapter".into()]),
-        "claude" => Err("Install Claude Code and sign in, or pick another AI in Settings.".into()),
+        "claude" => Err("Choose Claude in setup to get it ready.".into()),
         "server" | "ollama" | "lmstudio" => Ok(vec!["--server-adapter".into()]),
         other => crate::opencode::adapter(other),
     }
@@ -127,8 +127,10 @@ pub fn probe(mut command: std::process::Command) -> Option<serde_json::Value> {
         }
     };
     let bytes = bytes?;
-    if !ok || bytes.len() > 65536 { return None; }
-    serde_json::from_slice(&bytes).ok()
+    if bytes.len() > 65536 { return None; }
+    let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    // Claude exits 1 when signed out. An unsuccessful status is never proof of a login.
+    (ok || v["loggedIn"] == false).then_some(v)
 }
 
 /// Looks for every AI this PC can use. It can take seconds, so never on the UI thread.
@@ -140,14 +142,22 @@ pub fn discover(server_url: &str) -> Vec<Found> {
     ];
     found.extend(crate::opencode::discover_all());
     found.extend(crate::server::discover(server_url));
-    found.push(claude());
+    let mut c = claude();
+    if let Some(exe) = crate::claude::find() {
+        c.state = match exe.signed_in() {
+            Some(true) => State::Ready,
+            Some(false) => State::SignedOut,
+            None => State::Offline,
+        };
+    }
+    found.push(c);
     found
 }
 
 /// Quick enough to know from the start.
 #[cfg(windows)]
 pub fn claude() -> Found {
-    Found::new("claude", "Claude", if crate::claude::find().is_some() { State::Ready } else { State::Missing }).models([
+    Found::new("claude", "Claude", if crate::claude::find().is_some() { State::Offline } else { State::Missing }).models([
         Model::new("claude-sonnet", "Sonnet").with_efforts(["low", "medium", "high"]),
         Model::new("claude-haiku", "Haiku, quickest").with_efforts(["low", "medium", "high"]),
         Model::new("claude-opus", "Opus").with_efforts(["low", "medium", "high"]),
@@ -172,6 +182,14 @@ pub fn server_key(url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn signin_status_distinguishes_signed_out_from_an_incompatible_cli() {
+        let mut fake = std::process::Command::new("/bin/sh");
+        fake.args(["-c", r#"echo '{"loggedIn":false}'; exit 1"#]);
+        assert_eq!(probe(fake).and_then(|v| v["loggedIn"].as_bool()), Some(false));
+    }
 
     #[test]
     fn model_and_provider_are_serializable_without_secrets() {
