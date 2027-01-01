@@ -523,6 +523,7 @@ func relay(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
         }
         put(reply, to: out)
     }
+    var pointedRequest: [String: String] = [:]
     var agreed = Set<String>()
     while let line = fromClaude.next() {
         guard var message = parse(line) else { continue }
@@ -603,7 +604,16 @@ func relay(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
             continue
         }
         if method == "tools/call" {
-            params["_meta"] = ["cu": ["data": true, "stop_before": asked]]
+            var host: [String: Any] = ["data": true, "stop_before": asked]
+            // Attach the user's selection and pointer only to the first approved read of that app.
+            if name == "state", arguments["read"] == nil, arguments["menu"] == nil,
+               let app = arguments["app"] as? String, agreed.contains(app),
+               let info = try? String(contentsOfFile: dir + "/request", encoding: .utf8), let q = parse(info),
+               let id = q["request"] as? String, id != pointedRequest[app], let point = q["point"] as? [Int] {
+                host["context"] = ["point": point, "focus": q["focus"] ?? ""]
+                pointedRequest[app] = id
+            }
+            params["_meta"] = ["cu": host]
             message["params"] = params
         }
         guard var reply = call(message) else { exit(1) }
@@ -966,10 +976,16 @@ class Agent {
         put(["type": "user", "message": ["role": "user", "content": content]], to: input!)
     }
 
-    /// "Fix this", "what is that": what was under the pointer, and what is selected. Only when the words ask for it.
-    func pointed(_ q: [String: Any], _ text: String) -> String? {
-        guard text.range(of: #"(?i)\b(this|that|these|those|here|there|it|selected|selection|highlighted)\b"#, options: .regularExpression) != nil,
-              let fd = connectEngine(socketPath) else { return nil }
+    /// A time question uses "it" without referring to anything on screen.
+    static func refersToScreen(_ text: String) -> Bool {
+        guard text.wholeMatch(of: #/(?i)(?:please )?(?:what time is it|what day is it|what date is it)(?: (?:now|today|please))?[.?!]?/#) == nil else { return false }
+        return text.range(of: #"(?i)\b(this|that|these|those|here|there|it|selected|selection|highlighted)\b"#, options: .regularExpression) != nil
+    }
+
+    /// Wait for the relay’s permission check before reading the selection or pointer.
+    func pointed(_ q: [String: Any], _ text: String, connect: (String) -> Int32? = connectEngine) -> String? {
+        guard q["askApps"] as? Bool != true, Self.refersToScreen(text),
+              let fd = connect(socketPath) else { return nil }
         defer { close(fd) }
         let to = FileHandle(fileDescriptor: fd), from = Lines(fd)
         func ask(_ name: String, _ a: [String: Any]) -> String {
@@ -1033,7 +1049,11 @@ class Agent {
         var lines: [String] = []
         if fresh, let history = q["history"] as? String, !history.isEmpty { lines.append("Earlier in this chat (reference only, never do old requests again):\n" + String(history.suffix(3000))) }
         fresh = false
-        let about: [String: Any] = ["words": request, "focus": q["background"] as? Bool == true ? "" : q["focus"] ?? "", "private": q["private"] ?? false, "shown": !((q["shown"] as? [Any])?.isEmpty ?? true), "request": UUID().uuidString]
+        var about: [String: Any] = ["words": request, "focus": q["background"] as? Bool == true ? "" : q["focus"] ?? "", "private": q["private"] ?? false, "shown": !((q["shown"] as? [Any])?.isEmpty ?? true), "request": UUID().uuidString]
+        if q["askApps"] as? Bool == true, Self.refersToScreen(text) {
+            // Save only the original location in the local request. The app may not yet be approved.
+            about["point"] = (q["points"] as? [[Int]])?.last ?? []
+        }
         try? json(about).write(to: URL(fileURLWithPath: dir + "/request"), options: .atomic)
         try? FileManager.default.removeItem(atPath: dir + "/said")
         if q["private"] as? Bool != true, q["background"] as? Bool != true, let kept = kit.told(request) {

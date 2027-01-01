@@ -132,3 +132,30 @@ precondition(!agent.plainlyWorked("did: set e1\n(looks the same as before)"))
 precondition(!agent.plainlyWorked("did: click e1\n+ e4 Dialog"))
 precondition(!Codex.rules.contains("last:true") && Codex.rules.contains("Bigger jobs"))
 print("Waits, unverified shortcuts and dialogs cannot finish a command early.")
+
+// A pronoun alone cannot grant access to the selection or the app under the pointer.
+func checkingPoint(_ words: String, ask: Bool) -> String? {
+    var pair = [Int32](repeating: 0, count: 2)
+    precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+    defer { close(pair[1]) }
+    let output = FileHandle(fileDescriptor: pair[1])
+    for tool in ["selection", "point"] {
+        let result: [String: Any] = ["isError": false, "content": [["type": "text", "text": "sample " + tool]]]
+        put(["id": tool, "result": result], to: output)
+    }
+    var connected = false
+    let text = agent.pointed(["askApps": ask, "focus": "Example", "points": [[40, 40]]], words) { _ in
+        connected = true
+        return pair[0]
+    }
+    if !connected { close(pair[0]) }
+    precondition(connected == (text != nil))
+    return text
+}
+let context = checkingPoint("What is this?", ask: false)!
+precondition(context.contains("sample selection") && context.contains("sample point"))
+precondition(checkingPoint("What is this?", ask: true) == nil)
+precondition(checkingPoint("Read the selection", ask: true) == nil)
+precondition(checkingPoint("What time is it?", ask: false) == nil)
+precondition(checkingPoint("What time is it on this clock?", ask: false) != nil)
+print("Pointer and selection respect app access. Asking the time needs neither.")

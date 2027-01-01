@@ -87,6 +87,7 @@ func state(_ args: [String: Any]) throws -> Reply {
         more = "\n(+\(lines.count - maxLines) more lines: pass find to narrow)"
         lines = Array(lines.prefix(maxLines))
     }
+    if let context = Session.current.host?.context { lines += approvedContext(context, app, snap) }
     let head = "\(app.localizedName ?? "?") pid=\(pid)\(isFront(pid) ? " front" : "")"
     let warning = neighbours(pid).map { "\n" + $0 } ?? ""
     notePresence(pid)

@@ -7,6 +7,7 @@ import Foundation
 
 final class Host {
     let data: Bool, frames: Bool
+    let context: [String: Any]?
     let front: Bool   // Flick: the user watches this work. It is about the window in front, spots are points of the screen, and it ends when they go elsewhere
     let stopBefore: NSRegularExpression?
     let allow: Set<String>
@@ -17,6 +18,7 @@ final class Host {
 
     init?(_ meta: Any?) throws {
         guard let m = (meta as? [String: Any])?["cu"] as? [String: Any] else { return nil }
+        context = m["context"] as? [String: Any]
         data = m["data"] as? Bool ?? false
         frames = m["frames"] as? Bool ?? false
         front = m["front"] as? Bool ?? false
