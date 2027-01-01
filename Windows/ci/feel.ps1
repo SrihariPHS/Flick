@@ -173,19 +173,26 @@ function Film([string]$name, [scriptblock]$act, [int]$ms = 1100) {
     $all | ForEach-Object { "$name,$([math]::Round($_.At,1)),$($_.L),$($_.T),$($_.R),$($_.B),$($_.Lit)" } | Add-Content $csv
     $was = @($all | Where-Object { $_.At -le 0 })[-1]
     $new = @($all | Where-Object { $_.At -gt 0 })
-    [Film]::Strip((Join-Path $Out "film-$name.png"), -1, 700, 16)
+    $until = if ($name -eq 'call-start') { 1050 } else { 700 }
+    [Film]::Strip((Join-Path $Out "film-$name.png"), -1, $until, 16)
     if (-not $new.Count) { $results.Add("INFO $name`: nothing moved"); return [pscustomobject]@{ moved = $false; frames = 0; leap = 1.0; back = 0; first = 9999; begun = 99; end = 9999; was = $was; now = $was } }
     $now = $new[-1]
     # The moving part ends when every edge is within 2 px of its place for good.
     $edges = 'L', 'T', 'R', 'B'
     $end = 0; foreach ($f in $new) { foreach ($e in $edges) { if ([Math]::Abs($f.$e - $now.$e) -gt 2) { $end = $f.At } } }
     $moving = @($new | Where-Object { $_.At -le $end })
-    # The biggest share of the way one edge covers from one picture to the next, against the time between them.
+    # The biggest share of the way one edge covers in a twentieth of a second. This PC now and then takes longer for a picture,
+    # and what moves at the right speed has gone further by then.
     $leap = 0.0; $prev = $was
     foreach ($f in $new) {
-        foreach ($e in $edges) {
-            $way = [Math]::Abs($now.$e - $was.$e)
-            if ($way -ge 24 -and $was.Lit -gt 200) { $share = [Math]::Abs($f.$e - $prev.$e) / $way; if ($share -gt $leap) { $leap = $share } }
+        foreach ($pair in @('L', 'R'), @('T', 'B')) {
+            # The + comes out of the pill and touches it on the way, and then counts as its edge. A pill that grows both ways has
+            # leapt only if both of its ends have.
+            $shares = @(foreach ($e in $pair) {
+                $way = [Math]::Abs($now.$e - $was.$e)
+                if ($way -ge 24 -and $was.Lit -gt 200) { [Math]::Abs($f.$e - $prev.$e) / $way * 50 / [Math]::Max(50, $f.At - $prev.At) }
+            })
+            if ($shares.Count) { $share = ($shares | Measure-Object -Minimum).Minimum; if ($share -gt $leap) { $leap = $share } }
         }
         $prev = $f
     }
@@ -197,8 +204,6 @@ function Film([string]$name, [scriptblock]$act, [int]$ms = 1100) {
     return [pscustomobject]@{ moved = $true; frames = $moving.Count; leap = $leap; first = $new[0].At; begun = $new[0].Look - [Film]::MarkLook; end = $end; gap = $gap; stalls = $stalls; was = $was; now = $now }
 }
 function Smooth($f, [string]$what) {
-    # 265 ms gives 16 frames at 60 Hz but only five on the software desktop.
-    # Require at least half the available pictures, up to eight at 60 Hz.
     # The hosted software desktop can coalesce compositor frames. Three
     # changed pictures still proves a transition without penalising that PC.
     $hz = 1000 * ([Film]::Looks - [Film]::MarkLook) / [Math]::Max(1, [Film]::Frames[-1].At)
@@ -344,7 +349,9 @@ if ($g) {
     Fits 'at the top edge'; Shot 'docked'
     $g = Hit 'pill' 'Grip' 3; [In]::Click($g.x, $g.y); [In]::Click($g.x, $g.y); Start-Sleep -Milliseconds 700
     $back = (Pill).box
-    Check ([Math]::Abs($back[0] - $home1[0]) -le 2 -and [Math]::Abs($back[3] - $home1[3]) -le 2) "a double click brings it home ($($back -join ','))"
+    # The reply can time out during a drag. Home is the bottom centre, whatever its width.
+    $dx = ($back[0] + $back[2] - $home1[0] - $home1[2]) / 2
+    Check ([Math]::Abs($dx) -le 2 -and [Math]::Abs($back[3] - $home1[3]) -le 2) "a double click brings it home ($($back -join ','))"
     Fits 'home again'
     Check (LogLacks "the pill's canvas moved") 'nor was the window laid out anew after a drag'
 } else { Check $false 'the pill has a handle' }
@@ -456,9 +463,9 @@ foreach ($way in $ways) {
     if ($way.still) { Check ($drift -le 3) "$n`: with reduced motion it does not travel ($drift px)" }
     else {
         # A PC with every processor taken may drop pictures, but the pill still has to move and get there.
-        # At 150% the software compositor only supplies three frames on the way up.
-        $least = if ($way.busy -or $way.scale -ge 150) { 3 } else { 4 }; $most = if ($way.busy) { 5 } else { 2 }
-        Check ((& $mid $frames) -ge $least) "$n`: it opens as motion, in $(& $mid $frames) pictures"
+        # Like Smooth, count three moving pictures on this 20 fps desktop. The compact pill settles in about 200 ms.
+        $most = if ($way.busy) { 5 } else { 2 }
+        Check ((& $mid $frames) -ge 3) "$n`: it opens as motion, in $(& $mid $frames) pictures"
         Check ((& $mid $gaps) -le $most) "$n`: it never stands still on the way ($(& $mid $gaps) frames)"
     }
     Check ($sorted[2] -le $(if ($way.busy) { 8 } else { 5 })) "$n`: it starts at once ($($sorted[2]) frames)"

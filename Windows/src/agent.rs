@@ -275,6 +275,8 @@ struct Asked {
     /// The request it was for, and the conversation.
     number: u64,
     thread: Option<String>,
+    /// The model and effort chosen when it was asked. A conversation keeps those it started with.
+    chosen: (String, usize),
 }
 
 pub struct Session<W: Write> {
@@ -359,6 +361,8 @@ impl<W: Write> Session<W> {
     /// while the request is still being written or said, and waits for it. Until the words are sent it is sent nothing.
     fn ahead(&mut self) {
         self.wanted = !self.ready;
+        // One that is on its way is enough.
+        if self.waiting.values().any(|a| a.purpose == "spare") { return; }
         if self.ready && self.job.is_none() && self.spare.is_none() && crate::providers::infer_id(&self.provider, &self.model) == "claude" {
             let mut o = self.options(false);
             o["effort"] = json!(LEVELS[self.effort]);
@@ -391,7 +395,7 @@ impl<W: Write> Session<W> {
         if let Some(purpose) = purpose {
             self.next_id += 1;
             msg["id"] = json!(self.next_id);
-            self.waiting.insert(self.next_id, Asked { update: 0, purpose, number: self.job.as_ref().map_or(0, |j| j.number), thread });
+            self.waiting.insert(self.next_id, Asked { update: 0, purpose, number: self.job.as_ref().map_or(0, |j| j.number), thread, chosen: (self.model.clone(), self.effort) });
         }
         let _ = writeln!(self.out, "{msg}");
         let _ = self.out.flush();
@@ -1062,6 +1066,7 @@ impl<W: Write> Session<W> {
         let asked = id.as_u64().and_then(|n| self.waiting.remove(&n));
         let purpose = asked.as_ref().map(|a| a.purpose);
         let update = asked.as_ref().map_or(0, |a| a.update);
+        let current = asked.as_ref().is_none_or(|a| a.chosen.0 == self.model && (a.chosen.1 == self.effort || !self.adapted()));
         if let Some(a) = asked.filter(|a| matches!(a.purpose, "thread" | "judge_thread" | "turn" | "judge") && self.job.as_ref().is_none_or(|j| j.number != a.number)) {
             // That request is over. A turn that only now has a name could not be stopped by it before.
             if let (Some(thread), Some(turn)) = (a.thread, v["result"]["turn"]["id"].as_str()) {
@@ -1116,6 +1121,8 @@ impl<W: Write> Session<W> {
                 let thread = v["result"]["thread"]["id"].as_str().map(str::to_string);
                 // An adapter holds one conversation. Once a request has begun without this one, it is gone.
                 if self.adapted() && self.job.is_some() { return; }
+                // Another model was chosen while this one started. Codex has been asked for a new one already.
+                if !current { if self.adapted() { self.ahead(); } return; }
                 if kept == "spare" { self.spare = thread } else { self.spare_judge = thread }
             }
             Some("thread") => {
@@ -1949,6 +1956,15 @@ mod tests {
         b.s.command(Command::Ahead);
         let m = b.call("thread/start");
         assert!(m["params"]["effort"].is_string());
+        // Asked for twice before it has started: still one.
+        b.s.command(Command::Ahead);
+        assert!(b.sent().is_empty());
+        // Another model chosen meanwhile: the one on its way is not used, and the right one is started.
+        b.s.command(Command::Configure { model: "claude-opus".into(), fast: false, effort: 2 });
+        b.answer(&m, json!({"thread": {"id": "c0"}}));
+        assert!(b.s.spare.is_none());
+        let m = b.call("thread/start");
+        assert_eq!(m["params"]["model"], "claude-opus");
         b.answer(&m, json!({"thread": {"id": "c1"}}));
         b.s.command(Command::Ahead);
         assert!(b.sent().is_empty());

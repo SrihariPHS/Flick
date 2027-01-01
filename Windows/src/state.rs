@@ -142,7 +142,11 @@ impl State {
     }
     pub fn reading(&self) -> bool {
         !self.working() && self.access.is_none() && !self.folded && !self.simply_done() && !self.words().trim().is_empty()
-            && (!self.seen || self.needs_help() || self.outcome == "ask")
+            && (!self.seen || self.spent() || self.needs_help() || self.outcome == "ask")
+    }
+    /// Something besides the request itself has to be read: a message, or what goes with the next request.
+    pub fn asks_more(&self) -> bool {
+        (!self.mic_warning.is_empty() && !self.call) || !self.hint.is_empty() || !self.attachment.is_empty() || self.background_next
     }
     /// A resting drop never hides a running step, Stop or a question.
     pub fn at_rest(&self) -> bool {
@@ -669,6 +673,8 @@ mod tests {
         assert!(!s.typing());
         s.shelf = "Plan".into();
         s.answer = "Your allowance is spent.".into();
+        s.seen = true;
+        assert!(s.reading(), "the choice to carry on must outlast the reply timer");
         assert_eq!((s.pill_title().as_str(), s.words()), ("Paused · usage limit", "Your allowance is spent."));
         s.question = "Resume this interrupted task in Notepad. Check first. Goal: Plan the trip".into();
         assert_eq!(s.asked(), "Plan the trip");

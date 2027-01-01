@@ -190,7 +190,7 @@ pub fn find(app: &str) -> Option<Window> {
 
 /// The windows a task works in, by the name it calls them: which one, when it last was, and which others there were then.
 #[derive(Default)]
-struct Aim { task: (u64, u64), asked: (isize, u32), at: HashMap<String, (isize, u32, Vec<isize>)> }
+struct Aim { task: (u64, u64), asked: (isize, u32), at: HashMap<String, (isize, u32, Vec<isize>)>, own: Vec<isize> }
 thread_local! { static AIM: std::cell::RefCell<Aim> = std::cell::RefCell::default(); }
 
 fn aim_key(app: &str) -> String { let a = app.trim().to_lowercase(); if a.is_empty() { "front".into() } else { a } }
@@ -203,7 +203,8 @@ fn aim(app: &str, w: &Window) {
 }
 
 /// The window a step is for. "Explorer" means the one this task has worked in, even if the person has gone to another
-/// Explorer window since, and "front" is not wherever they have gone. A window that is new is followed.
+/// Explorer window since, and "front" is not wherever they have gone. A new window is followed if Flick's own step brought it,
+/// or if it belongs to the one worked in. One that came while they used the PC can be theirs.
 fn aimed(app: &str) -> Option<Window> {
     let best = find(app);
     let key = aim_key(app);
@@ -218,7 +219,8 @@ fn aimed(app: &str) -> Option<Window> {
     });
     let Some((h, when, others)) = kept else { return best };
     let h = HWND(h as _);
-    if best.as_ref().is_none_or(|b| b.hwnd == h || !others.contains(&(b.hwnd.0 as isize))) || !crate::hands::after(when) { return best; }
+    let ours = |b: HWND| !others.contains(&(b.0 as isize)) && (root(b) == root(h) || AIM.with(|a| a.borrow().own.contains(&(b.0 as isize))));
+    if best.as_ref().is_none_or(|b| b.hwnd == h || ours(b.hwnd)) || !crate::hands::after(when) { return best; }
     if h.is_invalid() || !unsafe { IsWindowVisible(h) }.as_bool() || cloaked(h) { return best; }
     let w = describe(h);
     if key == "front" || score(&w, app.trim()) > 0 { Some(w) } else { best }
@@ -528,8 +530,9 @@ fn plain_key(u: u16, caps: bool) -> Option<(VIRTUAL_KEY, bool)> {
     }
 }
 
-/// How many letters may be on their way into a text box at once.
+/// How many letters may be on their way into a text box at once, and after how many it is looked at again.
 const AHEAD: usize = 24;
+const LOOK: usize = 8;
 
 /// Types text into the front window. Windows 11's Notepad looks up which character a key event carries only
 /// when it gets to it, and can be seconds behind while it starts, so key events all came out as the last letter.
@@ -564,12 +567,12 @@ fn type_text(text: &str, place: &Place) -> Result<bool, String> {
             unsafe { PostMessageW(Some(to), WM_CHAR, WPARAM(c as usize), LPARAM(1)) }.map_err(|e| format!("the text box stopped taking text after {i} characters: {e}"))?;
             // Whatever waits in the window's queue is typed even after Stop, so it is never far ahead of what has landed.
             sent += 1;
-            if i % AHEAD == AHEAD - 1 {
+            if i % LOOK == LOOK - 1 {
                 let Some((from, _)) = from else { std::thread::sleep(Duration::from_millis(5)); continue };
                 let (mut last, mut moved) = (None, Instant::now());
                 loop {
                     let now = selection(to);
-                    if now.is_some_and(|(_, at)| at + AHEAD as u32 >= from + sent) { break; }
+                    if now.is_some_and(|(_, at)| at + (AHEAD - LOOK) as u32 >= from + sent) { break; }
                     if stopped() { return Err(STOPPED.into()); }
                     if now != last { (last, moved) = (now, Instant::now()); }
                     // A box that changes what is typed, or doesn't say where it is, can't be counted on.
@@ -831,16 +834,66 @@ fn browser(exe: &str) -> bool {
 
 /// A web page goes on filling after its window is up or a button on it is pressed. Two reads alike say it has finished.
 /// That costs a moment here, and a whole turn of the model's otherwise.
-fn loaded(uia: &Uia, w: &Window, mut v: View) -> View {
+fn loaded(uia: &Uia, w: &Window, find: &str, mut v: View) -> View {
     let end = Instant::now() + Duration::from_millis(2600);
     while Instant::now() < end {
         std::thread::sleep(Duration::from_millis(150));
-        let Ok(next) = uia.view(w, "", 450) else { break };
+        let Ok(next) = uia.view(w, find, 450) else { break };
         let same = next.text == v.text;
         v = next;
-        if same && v.nodes.len() >= 12 { break; }
+        // What is looked for may be the last thing to come.
+        if same && v.nodes.len() >= 12 && (find.is_empty() || v.text.lines().any(|l| l.starts_with('e'))) { break; }
     }
     v
+}
+
+/// How a control is written for the model.
+fn said(nd: &Node) -> String {
+    let mut line = format!("e{} {} \"{}\"", nd.id, nd.role, nd.name);
+    // A value that only says the name again, or is empty where nobody could type, costs the model time to read.
+    if let Some(v) = nd.value.as_ref().filter(|v| **v != nd.name && !v.is_empty() || ["Edit", "Document", "ComboBox", "Spinner", "DataItem"].contains(&nd.role)) {
+        line.push_str(&format!(" = \"{v}\""));
+    }
+    if !nd.flags.is_empty() {
+        line.push_str(&format!(" ({})", nd.flags.join(", ")));
+    }
+    line
+}
+
+/// The page that was asked for is there and not the one before it: the address the window shows now is its.
+fn arrived(now: &str, url: &str) -> bool {
+    let plain = |s: &str| s.split("://").last().unwrap_or("").trim_start_matches("www.").split('#').next().unwrap_or("").trim_end_matches('/').to_lowercase();
+    let (want, now) = (plain(url), plain(now));
+    !now.is_empty() && (now.starts_with(&want) || want.starts_with(&now) && now.contains('/'))
+}
+
+/// Closes every tab of the browser in front but the one that shows, and tells `done` how many went. None: that couldn't be
+/// done. False if no browser is in front. A pinned tab has no cross and stays.
+pub fn close_other_tabs(done: impl FnOnce(Option<usize>) + Send + 'static) -> bool {
+    let w = describe(root(unsafe { GetForegroundWindow() }));
+    if !browser(&w.exe) { return false; }
+    let at = w.hwnd.0 as isize;
+    std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let closed = (|| {
+            let w = describe(HWND(at as _));
+            let uia = Uia::new().ok()?;
+            let all = uia.view(&w, "", 120).ok()?;
+            let page = all.nodes.iter().find(|n| n.role == "Document").map(|n| n.rect);
+            let tabs: Vec<&Node> = all.nodes.iter().filter(|n| n.role == "TabItem" && page.is_none_or(|p| n.rect.bottom <= p.top || n.rect.right <= p.left)).collect();
+            if tabs.iter().filter(|t| t.flags.contains(&"selected")).count() != 1 { return None; }
+            let button = uia.a.CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::Win32::System::Variant::VARIANT::from(UIA_ButtonControlTypeId.0)).ok()?;
+            let others: Vec<_> = tabs.iter().filter(|t| !t.flags.contains(&"selected")).filter_map(|t| {
+                let crosses = t.el.FindAll(TreeScope_Descendants, &button).ok()?;
+                let last = crosses.GetElement(crosses.Length().ok()? - 1).ok()?;
+                pattern::<IUIAutomationInvokePattern>(&last, UIA_InvokePatternId)
+            }).collect();
+            if others.is_empty() && tabs.len() > 1 { return None; }
+            Some(others.iter().rev().filter(|p| p.Invoke().is_ok()).count())
+        })();
+        done(closed);
+    });
+    true
 }
 
 /// Nothing but the frame of a window: its title, its menu and the buttons in its corner.
@@ -1010,7 +1063,8 @@ impl Uia {
         }
     }
 
-    /// Reads a window. At most `limit` elements, in tree order.
+    /// Reads a window. At most `limit` elements, in tree order. What is looked for is found past that, and a browser's own tabs
+    /// and buttons are always there, however long the page in it is.
     pub fn view(&self, w: &Window, find: &str, limit: usize) -> windows::core::Result<View> {
         if crate::hidden::keeps_passwords(&w.exe) {
             let text = format!("# window \"{0}\" ({0})\nThis is their password manager. Flick opens and closes it, but never reads it or works in it. That part is theirs.\n", clean(&w.app, 60));
@@ -1030,12 +1084,23 @@ impl Uia {
             let mut nodes: Vec<Node> = vec![];
             let mut ids = self.ids.borrow_mut();
             let mut same: HashMap<(Vec<i32>, &'static str), usize> = HashMap::new();
-            for i in 0..n {
-                if nodes.len() >= limit {
+            let wanted: Vec<String> = find.to_lowercase().split('|').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            let fits = |line: &str| { let line = line.to_lowercase(); wanted.iter().any(|w| line.contains(w)) };
+            let (shell, mut page, mut more) = (browser(&w.exe), None::<RECT>, 0);
+            for i in 0..n.min(6000) {
+                let full = nodes.len() - more >= limit;
+                if full && (more >= limit || wanted.is_empty() && !(shell && page.is_some())) {
                     break;
                 }
                 if let Ok(el) = all.GetElement(i as i32) {
+                    if full && wanted.is_empty() {
+                        let (r, page) = (el.CachedBoundingRectangle().unwrap_or_default(), page.unwrap_or_default());
+                        if r.right <= r.left || r.top >= page.top && r.bottom <= page.bottom && r.left >= page.left && r.right <= page.right { continue; }
+                    }
                     if let Some(mut node) = self.node(el) {
+                        if full && !wanted.is_empty() && !fits(&said(&node)) { continue; }
+                        if full { more += 1; }
+                        if node.role == "Document" && page.is_none() { page = Some(node.rect); }
                         // Apps that give no name, or the same one twice, are told apart by their order.
                         let key = (runtime_id(&node.el), node.role);
                         let nth = same.entry(key.clone()).or_insert(0);
@@ -1050,21 +1115,13 @@ impl Uia {
             let mut r = RECT::default();
             let _ = GetWindowRect(w.hwnd, &mut r);
             let mut text = format!("# window \"{}\" ({}{}) at [{},{},{},{}]\n", clean(&w.title, 120), clean(&w.app, 60), if dialog { ", dialog" } else { "" }, r.left, r.top, r.right - r.left, r.bottom - r.top);
-            let wanted: Vec<String> = find.to_lowercase().split('|').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
             let mut focus_line = None;
             for nd in &nodes {
-                let mut line = format!("e{} {} \"{}\"", nd.id, nd.role, nd.name);
-                // A value that only says the name again, or is empty where nobody could type, costs the model time to read.
-                if let Some(v) = nd.value.as_ref().filter(|v| **v != nd.name && !v.is_empty() || ["Edit", "Document", "ComboBox", "Spinner", "DataItem"].contains(&nd.role)) {
-                    line.push_str(&format!(" = \"{v}\""));
-                }
-                if !nd.flags.is_empty() {
-                    line.push_str(&format!(" ({})", nd.flags.join(", ")));
-                }
+                let line = said(nd);
                 if nd.focused {
                     focus_line = Some(line.clone());
                 }
-                if wanted.is_empty() || wanted.iter().any(|w| line.to_lowercase().contains(w)) {
+                if wanted.is_empty() || fits(&line) {
                     text.push_str(&line);
                     text.push('\n');
                 }
@@ -1072,14 +1129,22 @@ impl Uia {
             if let Some(f) = focus_line {
                 text.push_str(&format!("# focus: {f}\n"));
             }
-            if nodes.len() >= limit {
-                text.push_str(&format!("# showing the first {limit} elements; use find to narrow\n"));
+            if nodes.len() - more >= limit && wanted.is_empty() {
+                text.push_str(&format!("# showing the first {limit} elements; use find for the rest\n"));
             }
             let others: Vec<String> = windows().into_iter().filter(|o| o.hwnd != w.hwnd).take(12).map(|o| format!("\"{}\" ({})", clean(&o.title, 60), clean(&o.app, 40))).collect();
             if !others.is_empty() {
                 text.push_str(&format!("# other windows ALREADY OPEN (switch with open, do not open another copy): {}\n", others.join(", ")));
             }
             Ok(View { window: w.clone(), nodes, text, at })
+        }
+    }
+
+    /// The address of the page a browser shows. Much less work for it than handing over the page.
+    fn address(&self, w: &Window) -> Option<String> {
+        unsafe {
+            let page = self.a.CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::Win32::System::Variant::VARIANT::from(UIA_DocumentControlTypeId.0)).ok()?;
+            self.node(self.a.ElementFromHandle(w.hwnd).ok()?.FindFirstBuildCache(TreeScope_Descendants, &page, &self.cache).ok()?)?.value
         }
     }
 
@@ -1189,6 +1254,8 @@ impl Tools for Desk {
         self.fronted = Arc::default();
         self.yielded = Arc::default();
         self.asked = (window, asked);
+        // From here on, a click is one they made after asking.
+        crate::hands::clicked();
         self.seen = turn::now(self.id);
         let _ = self.tx.send(Work::Fresh(self.seen));
         if window == 0 { return None; }
@@ -1287,7 +1354,7 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
     views.retain(|h, _| unsafe { IsWindow(Some(HWND(*h as _))) }.as_bool());
     AIM.with(|a| {
         let mut a = a.borrow_mut();
-        if a.task != (j.desk, j.mine) { *a = Aim { task: (j.desk, j.mine), asked: j.asked, at: HashMap::new() }; }
+        if a.task != (j.desk, j.mine) { *a = Aim { task: (j.desk, j.mine), asked: j.asked, at: HashMap::new(), own: vec![] }; }
     });
     let app = j.args["app"].as_str().unwrap_or("");
     let find_ = j.args["find"].as_str().unwrap_or("");
@@ -1356,11 +1423,17 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
             let behind = front.typing();
             if behind { front.back(false); }
             let _guard = behind.then(|| crate::hands::guard(root(w.hwnd), w.pid, j.yielded.clone()));
-            let page = find_.is_empty() && browser(&w.exe);
+            let web = path.starts_with("http") && browser(&w.exe);
+            let page = web || find_.is_empty() && browser(&w.exe);
             // Ready is when the keyboard has a place in it.
             let v = if page {
                 std::thread::sleep(Duration::from_millis(100));
-                uia.read(&w, find_, 450, || j.over()).map(|v| loaded(uia, &w, v))
+                // Until its address has changed, that is still the page before. A long page is only read once it is the right one.
+                let end = Instant::now() + Duration::from_millis(2500);
+                while web && Instant::now() < end && !j.over() && !uia.address(&w).is_some_and(|a| arrived(&a, &path)) {
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+                uia.read(&w, find_, 450, || j.over()).map(|v| loaded(uia, &w, find_, v))
             } else {
                 let v = settled(uia, &w, find_, Duration::from_millis(250), |v| behind && !bare(v) || v.nodes.iter().any(|n| n.focused), || j.over());
                 // An app can show its frame long before what is in it. A frame tells the model nothing, and would cost it a whole turn.
@@ -2128,19 +2201,19 @@ fn typed_last(steps: &[Value]) -> Option<String> {
 /// Whether what was typed can be seen now. Where a text is too long to be read whole, or is a password, nobody can tell.
 fn landed(all: &str, before: &View, after: &View) -> bool {
     let said = |v: &View| v.nodes.iter().map(|n| format!("{}\n{}", n.name, n.value.as_deref().unwrap_or(""))).collect::<Vec<_>>();
-    after.nodes.iter().any(|n| n.value.as_deref().is_some_and(|v| v.chars().count() >= 1990 || v.contains("never read")))
+    // Only the box that was typed into counts, where it is known.
+    let known = after.nodes.iter().any(|n| n.focused && n.value.is_some());
+    after.nodes.iter().any(|n| (n.focused || !known) && n.value.as_deref().is_some_and(|v| v.chars().count() >= 1990 || v.contains("never read")))
         || crate::outcome::appeared(all, &said(before), &said(after))
 }
 
 /// What a box holds when it took only the start of what was typed.
 fn took_part(all: &str, before: &View, after: &View) -> Option<String> {
-    let changed: Vec<(&str, &str)> = after.nodes.iter().filter(|n| matches!(n.role, "Edit" | "Document" | "ComboBox")).filter_map(|n| {
+    let changed: Vec<(&str, &str, bool)> = after.nodes.iter().filter(|n| matches!(n.role, "Edit" | "Document" | "ComboBox")).filter_map(|n| {
         let was = before.nodes.iter().find(|b| b.id == n.id).and_then(|b| b.value.as_deref()).unwrap_or("");
-        n.value.as_deref().filter(|now| *now != was).map(|now| (was, now))
+        n.value.as_deref().filter(|now| *now != was).map(|now| (was, now, n.focused))
     }).collect();
-    // A code can go into a row of boxes, one sign in each.
-    let [(was, now)] = changed[..] else { return None };
-    crate::outcome::cut_short(all, was, now).then(|| now.to_string())
+    crate::outcome::part_taken(all, &changed)
 }
 
 fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, background: bool, j: &Job, labels: &mut Vec<(String, String)>) -> Result<Value, String> {
@@ -2192,6 +2265,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         if there { j.fronted.store(true, Ordering::Release); CHOSEN.store(w.hwnd.0 as isize, Ordering::Relaxed); }
         there
     };
+    let unread = !background && here() && !views.contains_key(&(w.hwnd.0 as isize));
     let mut stayed = !background && fits_behind(&steps[0]) && taken();
     if !background && !stayed && !forward() {
         return Err(format!("Couldn't bring {} to the front. Ask the person to click it, then try again.", w.app));
@@ -2199,10 +2273,14 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     started(w.pid);
     let before_view = uia.read(&w, "", 450, || j.over()).map_err(|e| format!("Couldn't read {}: {e}", w.app))?;
     let before = before_view.text.clone();
+    // They clicked in this window after they had asked, and nobody had looked by then. The keyboard may be where they write.
+    let clicked = unread && j.asked.1 != 0 && crate::hands::after(j.asked.1) && crate::hands::clicked();
+    crate::hands::acted();
     // Ids refer to the last read the model saw, when there was one.
     let last = views.remove(&(w.hwnd.0 as isize));
     let ids = last.as_ref().unwrap_or(&before_view);
     let before_windows = window_list(w.pid);
+    aim(app, &w);
     let mut did = vec![];
     // The box has said that it took the last thing typed.
     let sure = std::cell::Cell::new(false);
@@ -2234,14 +2312,19 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         let mut run = |background: bool| -> Result<String, String> { unsafe {
             // They can have gone to another window while a control was looked for, or its app was busy.
             let still = || if stopped() { Err(STOPPED.to_string()) } else if background || here() { Ok(()) } else { Err(format!("nothing more was done, as this needs {IN_FRONT}")) };
+            // What is at a point was judged when the model chose it. It can be something else by the time of the click.
+            let by_now = |found: &Option<(String, String)>| match found {
+                Some((role, name)) if args["_agreed"].as_bool() != Some(true) && crate::safety::presses(role, name) => Err(format!("{role} \"{name}\" is there by now, and that needs the person's say-so. Nothing was pressed. Read the window, then press it as a step of its own")),
+                _ => Ok(()),
+            };
             let find = |t: &Value, setting: bool| { let n = at.find(t, setting)?; still()?; Ok::<Node, String>(n) };
             if let Some(t) = step.get("click") {
                 if let Value::Array(p) = t {
                     let (x, y) = (p.first().and_then(|v| v.as_f64()).unwrap_or(0.0) as i32, p.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0) as i32);
-                    if let Some((role, name)) = uia.point(x, y) {
-                        labels.push((role, name));
-                    }
+                    let found = uia.point(x, y);
                     still()?;
+                    by_now(&found)?;
+                    labels.extend(found);
                     click_at(x, y);
                     return Ok(format!("clicked at {x},{y}"));
                 }
@@ -2253,8 +2336,10 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 let how = if right { "right-clicked" } else { "double-clicked" };
                 let (x, y, what) = if let Value::Array(p) = t {
                     let (x, y) = (p.first().and_then(|v| v.as_f64()).unwrap_or(0.0) as i32, p.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0) as i32);
-                    if let (false, Some(found)) = (right, uia.point(x, y)) { labels.push(found); }
+                    let found = if right { None } else { uia.point(x, y) };
                     still()?;
+                    by_now(&found)?;
+                    labels.extend(found);
                     (x, y, format!("at {x},{y}"))
                 } else {
                     let n = &find(t, false)?;
@@ -2362,7 +2447,12 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                         if Instant::now() > end { return Err(format!("pressed {k}, but the keyboard is still where it was. Nothing was typed. Look before going on")); }
                         pause(15)?;
                     }
-                } else { unmoved(uia, &keyboard.borrow())?; }
+                } else {
+                    unmoved(uia, &keyboard.borrow())?;
+                    if clicked && !steps[..i].iter().any(|s| ["click", "double_click", "set", "select", "key"].iter().any(|k| s.get(*k).is_some())) {
+                        return Err("the person clicked in this window after they asked, so the keyboard may be where they write themselves. Nothing was typed. Look at the window, then click or set the right box first".into());
+                    }
+                }
                 to_page(uia);
                 if t.contains('\n') && uia.a.GetFocusedElement().is_ok_and(|e| one_line(&e) == Some(true)) {
                     return Err("this box takes one line, and a line break would send what is in it. Nothing was typed. Type one line, and press enter as a step of its own".into());
@@ -2433,18 +2523,21 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 pause(ms.clamp(0.0, 5000.0) as u64)?;
                 return Ok(format!("waited {} ms", ms as u64));
             }
+            // A window that one of these steps has just brought is the one meant.
+            let newest = || { let f = root(GetForegroundWindow()); if f != place.root && pid_of(f) == w.pid && !place.old.contains(&(f.0 as isize)) && i > 0 { f } else { w.hwnd } };
             if let Some(side) = step.get("place").and_then(|v| v.as_str()) {
-                return arrange(w.hwnd, side).map(|s| format!("put the window on the screen: {s}"));
+                return arrange(newest(), side).map(|s| format!("put the window on the screen: {s}"));
             }
             if let Some(Value::Array(p)) = step.get("move") {
                 let (x, y) = (p.first().and_then(|v| v.as_f64()).unwrap_or(0.0) as i32, p.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0) as i32);
-                let _ = SetWindowPos(w.hwnd, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                let _ = SetWindowPos(newest(), None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                 return Ok(format!("moved the window to {x},{y}"));
             }
             if let Some(Value::Array(p)) = step.get("size") {
                 let (x, y) = (p.first().and_then(|v| v.as_f64()).unwrap_or(0.0) as i32, p.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0) as i32);
-                let _ = ShowWindow(w.hwnd, SW_RESTORE);
-                let _ = SetWindowPos(w.hwnd, None, 0, 0, x, y, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                let to = newest();
+                let _ = ShowWindow(to, SW_RESTORE);
+                let _ = SetWindowPos(to, None, 0, 0, x, y, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
                 return Ok(format!("resized the window to {x}×{y}"));
             }
             if let Some(Value::Array(pts)) = step.get("drag") {
@@ -2514,7 +2607,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     };
     let mut failed = did.last().is_some_and(|d| d.contains("failed") || d.starts_with("Stopped"));
     let target = find(&format!("{}", w.pid)).unwrap_or(w.clone());
-    let look = |v: Option<View>| v.map_or_else(|| uia.read(&target, "", 450, || j.over()), Ok).map(|v| if page { loaded(uia, &target, v) } else { v });
+    let look = |v: Option<View>| v.map_or_else(|| uia.read(&target, "", 450, || j.over()), Ok).map(|v| if page { loaded(uia, &target, "", v) } else { v });
     let mut after = look(early.filter(|v| v.window.hwnd == target.hwnd));
     let mut lost = false;
     // A box can take only the start of what is typed into it. One that is only slow has it a moment later.
@@ -2540,8 +2633,11 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     }
     if lost { out.push_str("# change: the typed text cannot be seen in the window. Look again before you go on. It is not done until the text is there.\n"); }
     let after_windows = window_list(w.pid);
+    let quiet = !crate::hands::since() || !crate::hands::acted();
     for (h, t) in &after_windows {
         if !before_windows.iter().any(|(b, _)| b == h) {
+            // Only a click or a key of theirs could have opened it, not a hand that moves the mouse.
+            if quiet || place.has(HWND(*h as _)) { AIM.with(|a| a.borrow_mut().own.push(*h)); }
             out.push_str(&format!("# change: a new window opened: \"{}\"\n", clean(t, 80)));
         }
     }
@@ -2819,6 +2915,7 @@ fn a_side_is_half_of_the_room_and_a_corner_a_quarter() {
 
 /// Puts a window on one side of its screen, or over all of it.
 fn arrange(h: HWND, side: &str) -> Result<String, String> {
+    if stopped() { return Err(STOPPED.into()); }
     unsafe {
         let mut about = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         if !GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut about).as_bool() { return Err("its screen could not be measured".into()); }
@@ -2870,9 +2967,11 @@ pub fn open_early(app: &str, side: Option<&str>) -> Option<String> {
     said
 }
 
+fn name_of(named: &Option<String>) -> &str { named.as_deref().unwrap_or("") }
+
 fn open(app: &str, path: &str) -> Result<Window, String> {
     let want = alias(app);
-    let before: Vec<isize> = windows().iter().map(|w| w.hwnd.0 as isize).collect();
+    let before: HashMap<isize, String> = windows().into_iter().map(|w| (w.hwnd.0 as isize, w.title)).collect();
     if path.is_empty() {
         if let Some(w) = find(&want).filter(|w| score(w, &want) >= 2) {
             // Already open: switch to it rather than starting a second copy.
@@ -2905,20 +3004,29 @@ fn open(app: &str, path: &str) -> Result<Window, String> {
     if !launched {
         return Err(format!("No installed app is called “{app}”."));
     }
-    // A document gives its window its name. One that opens as a tab brings no new window.
-    let named = std::path::Path::new(path).file_stem().filter(|_| !path.is_empty() && !path.starts_with("http")).map(|s| s.to_string_lossy().to_lowercase());
+    // A document gives its window its name, and a file shown in its folder has the folder's. One that opens as a tab brings no
+    // new window.
+    let file = std::path::Path::new(path);
+    let in_folder = want == "File Explorer" && file.is_file();
+    let named = if in_folder { file.parent().and_then(|p| p.file_name()) } else { file.file_stem() }.filter(|_| !path.is_empty() && !path.starts_with("http")).map(|s| s.to_string_lossy().to_lowercase());
     let begun = Instant::now();
     let end = begun + Duration::from_secs(10);
     while Instant::now() < end {
+        if stopped() { return Err(STOPPED.into()); }
         std::thread::sleep(Duration::from_millis(30));
         let all = windows();
-        if let (Some(name), true) = (&named, begun.elapsed() < Duration::from_secs(4)) {
-            match all.iter().find(|w| w.title.to_lowercase().contains(name.as_str())) {
+        // Another app's window can have that word in its name, too. This one is new, has changed its name, or is the app's.
+        let fits = |w: &Window| before.get(&(w.hwnd.0 as isize)).is_none_or(|was| *was != w.title) || score(w, &want) >= 2;
+        let new = |w: &Window| !before.contains_key(&(w.hwnd.0 as isize));
+        // File Explorer shows the file in a new window, or in one that had that folder open and comes forward for it.
+        let shows = |w: &Window| if in_folder { score(w, &want) >= 2 && (new(w) || w.title.to_lowercase().contains(name_of(&named)) && (w.hwnd == unsafe { GetForegroundWindow() } || begun.elapsed() > Duration::from_millis(1500))) } else { w.title.to_lowercase().contains(name_of(&named)) && fits(w) };
+        if named.is_some() && begun.elapsed() < Duration::from_secs(4) {
+            match all.iter().find(|w| shows(w)) {
                 Some(w) => { let w = w.clone(); bring(w.hwnd); return Ok(w); }
                 None => continue,
             }
         }
-        let fresh = all.iter().find(|w| !before.contains(&(w.hwnd.0 as isize)) && (path.is_empty() && score(w, &want) > 0 || !path.is_empty()));
+        let fresh = all.iter().find(|w| new(w) && (path.is_empty() && score(w, &want) > 0 || !path.is_empty()));
         if let Some(w) = fresh.or_else(|| all.iter().find(|w| score(w, &want) >= 2)) {
             let w = w.clone();
             bring(w.hwnd);

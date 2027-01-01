@@ -186,15 +186,17 @@ pub struct Motion {
     pub shadow: (f32, f32, f32),
     /// Room left around the shape for the shadow, in points.
     pub room: f32,
+    /// How opaque it is where Windows can't blur what is behind. A box full of words stays whole.
+    pub plain: f32,
 }
 
 impl Motion {
     /// The Mac pill uses a 0.9 starting scale, a 10 point lift and a 300 ms spring.
-    pub const PILL: Motion = Motion { scale: 0.90, offset: 10.0, show_ms: 300.0, bounce: 0.10, hide_ease_in: Some(95.0), shadow: (0.10, 7.0, 3.0), room: 16.0 };
+    pub const PILL: Motion = Motion { scale: 0.90, offset: 10.0, show_ms: 300.0, bounce: 0.10, hide_ease_in: Some(95.0), shadow: (0.10, 7.0, 3.0), room: 16.0, plain: 0.88 };
     /// Out of its icon on the taskbar and up to its place.
     pub const RISE: Motion = Motion { scale: 0.62, offset: 44.0, show_ms: 340.0, bounce: 0.16, hide_ease_in: Some(130.0), ..Motion::PILL };
     /// A short lift, keeping text legible throughout.
-    pub const BOX: Motion = Motion { scale: 0.972, offset: 9.0, show_ms: 245.0, bounce: 0.045, hide_ease_in: Some(105.0), shadow: (0.11, 10.0, 4.0), room: 32.0 };
+    pub const BOX: Motion = Motion { scale: 0.972, offset: 9.0, show_ms: 245.0, bounce: 0.045, hide_ease_in: Some(105.0), shadow: (0.11, 10.0, 4.0), room: 32.0, plain: 1.0 };
 }
 
 /// One glass window: a blurred backdrop clipped to a rounded shape, a soft shadow, and content drawn with Direct2D on
@@ -233,7 +235,7 @@ pub struct Layer {
     shape: (f32, f32),
     /// Where it comes from and goes to when it is shown or hidden: a point on the shape, 0 to 1 each way.
     pub from: (f32, f32),
-    look: Option<(bool, [u8; 4], [u8; 4], [u8; 4], u32)>,
+    look: Option<(bool, bool, [u8; 4], [u8; 4], u32, u32)>,
     beats: Vec<SpriteVisual>,
     beating: Option<(i32, i32, [u8; 3], bool)>,
     bars: Vec<SpriteVisual>,
@@ -340,8 +342,9 @@ impl Layer {
         self.drop.SetOpacity(o)?;
         self.drop.SetBlurRadius(blur * 2.0 * k)?;
         self.drop.SetOffset(Vector3 { X: 0.0, Y: y * k, Z: 0.0 })?;
-        let thick = if theme.high_contrast { 1.4 } else { 0.65 } * s;
-        self.dress(gfx, theme, thick)?;
+        let thick = if theme.high_contrast { 1.4 } else if theme.clear { 1.0 } else { 0.65 } * s;
+        // The shine ends above the first line, however tall the glass is.
+        self.dress(gfx, theme, thick, (11.0 * s / sh.max(1) as f32).min(0.36))?;
         let corner = v(radius, radius);
         self.geometry.SetCornerRadius(corner)?;
         self.edge.SetCornerRadius(v(radius - thick / 2.0, radius - thick / 2.0))?;
@@ -392,22 +395,39 @@ impl Layer {
         Ok(())
     }
 
-    /// Glass or plain fill, its tint and its outline.
-    fn dress(&mut self, gfx: &Gfx, theme: &Theme, thick: f32) -> windows::core::Result<()> {
+    /// Glass or a plain fill, the shine on it and the light along its rim.
+    fn dress(&mut self, gfx: &Gfx, theme: &Theme, thick: f32, shine: f32) -> windows::core::Result<()> {
         let bytes = |c: Rgba| { let c = Gfx::color(c); [c.A, c.R, c.G, c.B] };
-        let look = (theme.solid, bytes(theme.solid_fill), bytes(theme.tint), bytes(theme.stroke), thick.to_bits());
+        let plain = theme.solid_fill.alpha(if theme.clear { self.motion.plain } else { 1.0 });
+        let look = (theme.solid, theme.clear, bytes(plain), bytes(theme.stroke), thick.to_bits(), shine.to_bits());
         if self.look == Some(look) {
             return Ok(());
         }
         let c = &gfx.compositor;
-        if theme.solid {
-            self.backdrop.SetBrush(&c.CreateColorBrushWithColor(Gfx::color(theme.solid_fill))?)?;
-            self.line.SetFillBrush(None)?;
-        } else {
-            self.backdrop.SetBrush(&c.CreateHostBackdropBrush()?)?;
-            self.line.SetFillBrush(&c.CreateColorBrushWithColor(Gfx::color(theme.tint))?)?;
+        let flat = |to: Rgba| -> windows::core::Result<CompositionBrush> { c.CreateColorBrushWithColor(Gfx::color(to))?.cast() };
+        let fall = |stops: &[(f32, crate::glass::Ink)]| -> windows::core::Result<CompositionBrush> {
+            let b = c.CreateLinearGradientBrush()?;
+            b.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
+            b.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
+            for (at, i) in stops {
+                b.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(*at, Gfx::color(Rgba(i[0], i[1], i[2], i[3])))?)?;
+            }
+            b.cast()
+        };
+        // Redrawn for every new height, so the blur behind it is only put in when the glass itself changes.
+        if self.look.is_none_or(|l| (l.0, l.1, l.2) != (look.0, look.1, look.2)) {
+            let tone = if theme.dark { crate::glass::DARK } else { crate::glass::LIGHT };
+            let glass = || crate::glass::tinted(c, &c.CreateHostBackdropBrush()?.cast()?, tone);
+            self.backdrop.SetBrush(&if theme.solid { flat(plain)? } else { glass().or_else(|_| flat(plain))? })?;
         }
-        self.line.SetStrokeBrush(&c.CreateColorBrushWithColor(Gfx::color(theme.stroke))?)?;
+        if theme.clear {
+            let top = crate::glass::shine(theme.dark);
+            self.line.SetFillBrush(&fall(&[(0.0, top), (shine, [top[0], top[1], top[2], 0.0])])?)?;
+            self.line.SetStrokeBrush(&fall(&crate::glass::rim(theme.dark))?)?;
+        } else {
+            self.line.SetFillBrush(None)?;
+            self.line.SetStrokeBrush(&flat(theme.stroke)?)?;
+        }
         self.line.SetStrokeThickness(thick)?;
         self.look = Some(look);
         Ok(())

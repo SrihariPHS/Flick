@@ -583,14 +583,24 @@ impl App {
 
     /// The pointer is on the row, or was a moment ago: long enough to cross the gap to the +.
     pub(super) fn point_at_row(&mut self, on: bool) {
-        unsafe {
-            if on { let _ = KillTimer(Some(self.host), T_NEAR); } else { SetTimer(Some(self.host), T_NEAR, 700, None); }
+        unsafe { let _ = KillTimer(Some(self.host), T_NEAR); }
+        if self.near == on { return; }
+        if !on {
+            // Keep the + reachable across the gap, but let it leave with the pill
+            // when the pointer has already moved outside the whole row.
+            let r = self.pill.rect();
+            let (left, right) = self.beside();
+            let extra = ((GAP + PLUS) * self.pill.scale()) as i32;
+            let mut p = POINT::default();
+            if unsafe { GetCursorPos(&mut p) }.is_ok() && (r.top..r.bottom).contains(&p.y)
+                && (r.left - left - extra..r.right + right + extra).contains(&p.x) {
+                unsafe { SetTimer(Some(self.host), T_NEAR, 700, None); }
+                return;
+            }
         }
-        if on && !self.near {
-            self.near = true;
-            self.draw_row();
-            self.dump_hits();
-        }
+        self.near = on;
+        self.draw_row();
+        self.dump_hits();
     }
 
     pub(super) fn side_window(&mut self, hwnd: HWND, msg: u32, lp: LPARAM) -> Option<LRESULT> {

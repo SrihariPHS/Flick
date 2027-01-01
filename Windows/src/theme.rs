@@ -29,8 +29,10 @@ impl Rgba {
 pub struct Theme {
     pub dark: bool,
     pub reduced_motion: bool,
-    /// Transparency effects off, or high contrast: draw solid surfaces.
+    /// Windows won't blur what is behind, or shouldn't: no glass.
     pub solid: bool,
+    /// The person has nothing against seeing through things. Without the blur, the pill is then only slightly see-through.
+    pub clear: bool,
     pub high_contrast: bool,
     pub accent: Rgba,
     /// The accent as text or fill on the glass, light or dark as the theme needs.
@@ -40,7 +42,6 @@ pub struct Theme {
     pub blue: Rgba,
     pub text: Rgba,
     pub secondary: Rgba,
-    pub tint: Rgba,
     pub solid_fill: Rgba,
     pub stroke: Rgba,
     pub hover: Rgba,
@@ -149,22 +150,22 @@ impl Theme {
         // for the same look. Mint is the signal, system blue sends, red ends a call, orange mutes.
         let accent = Rgba::hex(0x007AFF, 1.0);
         let signal = if dark { Rgba::hex(0x61FFFF, 1.0) } else { Rgba::hex(0x006B63, 1.0) };
+        let ink = |c: crate::glass::Ink| Rgba(c[0], c[1], c[2], c[3]);
+        let clear = !hc && transparency;
+        let quiet = ink(crate::glass::words(dark).1);
         let mut t = if dark {
             Theme {
-                dark, reduced_motion: reduced_motion(), solid, high_contrast: hc, accent, signal,
-                on_accent: Rgba::hex(0xFFFFFF, 1.0), blue: Rgba::hex(0x29B8FF, 1.0), text: Rgba::hex(0xFFFFFF, 1.0), secondary: Rgba::hex(0xFFFFFF, 0.6),
-                // The Mac's dark tint, rgb(0.18, 0.24, 0.29), over its glass. Windows' blur has no
-                // frosting of its own, so this carries what Liquid Glass adds, measured from the Mac.
-                tint: Rgba(0.13, 0.17, 0.21, 0.77), solid_fill: Rgba::hex(0x252A30, 1.0), stroke: Rgba::hex(0xFFFFFF, 0.14),
+                dark, reduced_motion: reduced_motion(), solid, clear, high_contrast: hc, accent, signal,
+                on_accent: Rgba::hex(0xFFFFFF, 1.0), blue: Rgba::hex(0x29B8FF, 1.0), text: Rgba::hex(0xFFFFFF, 1.0), secondary: if clear { quiet } else { Rgba::hex(0xFFFFFF, 0.6) },
+                solid_fill: Rgba::hex(0x252A30, 1.0), stroke: Rgba::hex(0xFFFFFF, 0.14),
                 hover: Rgba::hex(0xFFFFFF, 0.10), field: Rgba::hex(0xFFFFFF, 0.06), warning: Rgba::hex(0xFFCE60, 1.0),
                 danger: Rgba::hex(0xE32130, 1.0), on_danger: Rgba::hex(0xFFFFFF, 1.0),
             }
         } else {
             Theme {
-                dark, reduced_motion: reduced_motion(), solid, high_contrast: hc, accent, signal,
-                on_accent: Rgba::hex(0xFFFFFF, 1.0), blue: Rgba::hex(0x0072E8, 1.0), text: Rgba::hex(0x10151D, 1.0), secondary: Rgba::hex(0x434B56, 1.0),
-                // The Mac's light tint, rgb(0.94, 0.98, 1), with Liquid Glass's frosting.
-                tint: Rgba(0.97, 0.985, 1.0, 0.93), solid_fill: Rgba::hex(0xF5F9FC, 1.0), stroke: Rgba::hex(0x000000, 0.10),
+                dark, reduced_motion: reduced_motion(), solid, clear, high_contrast: hc, accent, signal,
+                on_accent: Rgba::hex(0xFFFFFF, 1.0), blue: Rgba::hex(0x0072E8, 1.0), text: Rgba::hex(0x10151D, 1.0), secondary: if clear { quiet } else { Rgba::hex(0x434B56, 1.0) },
+                solid_fill: Rgba::hex(0xF5F9FC, 1.0), stroke: Rgba::hex(0x000000, 0.10),
                 hover: Rgba::hex(0x000000, 0.07), field: Rgba::hex(0x000000, 0.045), warning: Rgba::hex(0xDE7212, 1.0),
                 danger: Rgba::hex(0xE31F20, 1.0), on_danger: Rgba::hex(0xFFFFFF, 1.0),
             }

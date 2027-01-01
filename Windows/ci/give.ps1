@@ -111,6 +111,14 @@ Check ((Pill).given -eq 'Picture') 'a copied picture is pasted as a picture'; Sh
 Check ((Asked) -match '900x500 png') 'and the model gets it'
 Check ((Asked) -match '900x500 png') 'the next question can still be about it'
 Fresh-Talk
+# Paste and immediately ask, without giving the worker time to finish resizing first.
+$b.Dispose()
+$b = New-Object Drawing.Bitmap 3840,2160
+$g = [Drawing.Graphics]::FromImage($b); $g.Clear([Drawing.Color]::SteelBlue); $g.Dispose()
+[Windows.Forms.Clipboard]::SetImage($b); $b.Dispose()
+Focus-Composer | Out-Null; [In]::Chord([uint16[]]@(0x11, 0x56))
+Check ((Asked) -match '1568x882 png') 'an immediate request includes a 4K clipboard picture'
+Fresh-Talk
 $files = New-Object Collections.Specialized.StringCollection
 Get-ChildItem $dir | ForEach-Object { [void]$files.Add($_.FullName) }
 [Windows.Forms.Clipboard]::SetFileDropList($files); Focus-Composer | Out-Null

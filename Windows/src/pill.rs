@@ -81,10 +81,6 @@ fn placeholder(st: &State) -> &'static str {
 /// hanging up.
 pub fn own(th: &Theme, hue: usize) -> Theme {
     let mut t = *th;
-    if !th.high_contrast {
-        t.tint = t.tint.alpha(if th.dark { 0.68 } else { 0.74 });
-        t.stroke = t.stroke.alpha(if th.dark { 0.23 } else { 0.15 });
-    }
     if hue > 0 && !th.high_contrast {
         let c = [(0x75C4FF, 0x085CB3), (0xC4ADFF, 0x6B47C7), (0xFFA1CC, 0xB8266E), (0xDBE378, 0x666305)][(hue - 1).min(3)];
         t.signal = Rgba::hex(if th.dark { c.0 } else { c.1 }, 1.0);
@@ -189,11 +185,19 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
     let th = l.th;
     let speaking = l.show_words && st.call && st.hearing && !st.muted && !st.caption.is_empty() && st.access.is_none();
     let reads = st.reading();
-    let w = if st.access.is_some() || reads || speaking || !st.mic_warning.is_empty() || !st.hint.is_empty() || !st.attachment.is_empty() || st.background_next {
+    let w = if reads && st.access.is_none() && !speaking && !st.spent() && !st.asks_more() {
+        // A short answer needs no more room than its words.
+        let words = st.words().trim();
+        let least = if st.call { 168. } else { WIDTH };
+        if words.contains('\n') || words.len() > 160 { WIDE * s }
+        else { (p.measure(words, text_font(), TEXT, DWRITE_FONT_WEIGHT_NORMAL) + 30. * s).ceil().clamp(least * s, WIDE * s) }
+    } else if st.access.is_some() || reads || speaking || st.asks_more() {
         WIDE * s
     } else if st.typing() && !st.draft.is_empty() {
         if st.draft.contains('\n') || st.draft.len() > 160 { WIDE * s }
         else { (p.measure(&st.draft, text_font(), TEXT, DWRITE_FONT_WEIGHT_NORMAL) + 106. * s).ceil().clamp(WIDTH*s, WIDE*s) }
+    } else if st.call && !st.mic_warning.is_empty() {
+        (p.measure(&st.mic_warning, text_font(), 13., DWRITE_FONT_WEIGHT_MEDIUM) + 84. * s).ceil().clamp(WIDTH * s, WIDE * s)
     } else if st.call && !st.working() && !st.inline && !st.paused && !st.preparing { 112. * s }
     else { WIDTH * s };
     let quiet = if th.high_contrast { th.text } else { th.text.alpha(if th.dark { 0.76 } else { 0.70 }) };
@@ -331,6 +335,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
         }
         y = bottom;
     } else {
+        if st.asks_more() { y = extras(p, l, ox, y, hits, quiet, &key, w); }
         let cy = y + ROW * s / 2.;
         let call = st.call && !st.working() && !st.paused && !st.preparing && st.mic_warning.is_empty();
         // Stop is always in the same place. Showing more controls never moves it under the pointer.

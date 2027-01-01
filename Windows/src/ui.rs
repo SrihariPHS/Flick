@@ -36,6 +36,10 @@ pub enum Act {
 }
 
 impl Act {
+    pub fn header(self) -> bool {
+        matches!(self, Act::Back | Act::Page(1..=4) | Act::Option(418))
+    }
+
     /// The parts that move the pill when dragged. Controls never do, so a hand that moves
     /// while pressing one still presses it.
     pub fn moves(self, empty_field: bool) -> bool {
@@ -69,6 +73,7 @@ impl Hit {
 pub struct Win {
     reader: std::sync::Arc<std::sync::RwLock<reader::View>>,
     pub question: Option<String>,
+    pub body_clip: Option<(f32, f32)>,
     pub hwnd: HWND,
     pub layer: Option<Layer>,
     pub hits: Vec<Hit>,
@@ -99,7 +104,7 @@ impl Win {
             CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, None, WINDOW_STYLE(TTS_NOPREFIX | TTS_ALWAYSTIP), CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, Some(hwnd), None, None, None)
                 .unwrap_or_default()
         };
-        let mut w = Win { reader: Default::default(), question: None, hwnd, layer, hits: vec![], hover: None, pressed: None, focus: None, keyboard: false, resting: POINT::default(), shown: false, tip, tip_text: wide(""), tip_now: String::new(), tip_enabled: true, top: true, canvas: None, seat: RECT::default() };
+        let mut w = Win { reader: Default::default(), question: None, body_clip: None, hwnd, layer, hits: vec![], hover: None, pressed: None, focus: None, keyboard: false, resting: POINT::default(), shown: false, tip, tip_text: wide(""), tip_now: String::new(), tip_enabled: true, top: true, canvas: None, seat: RECT::default() };
         w.add_tool();
         w
     }
@@ -135,7 +140,8 @@ impl Win {
     }
 
     pub fn at(&self, x: f32, y: f32) -> Option<&Hit> {
-        self.hits.iter().rev().find(|h| x >= h.r.left && x < h.r.right && y >= h.r.top && y < h.r.bottom)
+        self.hits.iter().rev().find(|h| x >= h.r.left && x < h.r.right && y >= h.r.top && y < h.r.bottom
+            && (h.act.header() || self.body_clip.is_none_or(|(top, bottom)| y >= top && y < bottom)))
     }
 
     /// Updates hover. Returns true when it changed.

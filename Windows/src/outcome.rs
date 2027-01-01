@@ -150,6 +150,26 @@ pub fn cut_short(all: &str, was: &str, now: &str) -> bool {
     !new.trim().is_empty() && now.chars().count() < 1900 && new.len() < all.len() && all.starts_with(new)
 }
 
+/// Which box took only the start of what was typed, and what it holds. `boxes` are those that changed: what was in them, what
+/// is now, and whether the keyboard is in it. One changing beside it, a count of the letters for one, doesn't hide that. A
+/// code can go into a row of boxes, one sign in each.
+pub fn part_taken(all: &str, boxes: &[(&str, &str, bool)]) -> Option<String> {
+    let now = match boxes {
+        [(was, now, _)] => Some((*was, *now)),
+        _ if boxes.iter().map(|b| b.1).collect::<String>().contains(all) => None,
+        _ => boxes.iter().find(|b| b.2 && b.1.chars().count() > 1).map(|b| (b.0, b.1)),
+    };
+    now.filter(|(was, now)| cut_short(all, was, now)).map(|(_, now)| now.to_string())
+}
+#[test]
+fn a_count_beside_a_full_box_hides_nothing() {
+    let all = "ABCDEFGHIJ";
+    assert_eq!(part_taken(all, &[("", "ABCD", true), ("", "4", false)]).as_deref(), Some("ABCD"));
+    assert_eq!(part_taken(all, &[("", "ABCD", false)]).as_deref(), Some("ABCD"));
+    assert!(part_taken(all, &[("", all, true), ("", "10", false)]).is_none() && part_taken(all, &[]).is_none());
+    assert!(part_taken("123", &[("", "1", false), ("", "2", false), ("", "3", true)]).is_none(), "a code in a row of boxes");
+}
+
 #[test]
 fn a_box_that_took_only_the_start_is_told_from_one_that_took_it_all() {
     assert!(cut_short("ABCDEFGHIJK", "", "ABCD") && cut_short("ABCDEFGHIJK", "x ", "x ABCD"));

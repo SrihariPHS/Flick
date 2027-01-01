@@ -46,6 +46,8 @@ pub const WM_FLICK_STOP: u32 = WM_APP + 6;
 const WM_FLICK_GIVEN: u32 = WM_APP + 7;
 /// The compositor has finished a motion of the pill: the number it was given.
 const WM_FLICK_STILL: u32 = WM_APP + 8;
+/// The other tabs of a browser are closed: one more than how many, or 0 if that couldn't be done.
+const WM_FLICK_TABS: u32 = WM_APP + 9;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const HK_TYPE: i32 = 1;
 const HK_CALL: i32 = 2;
@@ -173,6 +175,7 @@ pub struct App {
     scroll: f32,
     reply_scroll: f32,
     panel_start: f64,
+    panel_scroll: f32,
     fallback: bool,
     first_run: onboard::FirstRun,
     generation: u64,
@@ -193,6 +196,9 @@ pub struct App {
     sent: String,
     /// Corrections in the order the person sent them, until confirmed.
     steering: Vec<Correction>,
+    /// "Close all tabs but this" while it is being done, and whether the AI is to do it after all.
+    closing: Option<(String, bool)>,
+    no_short_way: bool,
     drag: Option<(i32, i32)>,
     /// The control under the last press: its place then, and the prompt it answered.
     press: Option<(Act, windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F, Option<String>)>,
@@ -332,6 +338,7 @@ pub fn run(startup: bool, ask: Ask) -> i32 {
             scroll: 0.0,
             reply_scroll: 0.0,
             panel_start: 0.,
+            panel_scroll: 0.,
             fallback: false,
             first_run: Default::default(),
             generation: 0,
@@ -345,6 +352,8 @@ pub fn run(startup: bool, ask: Ask) -> i32 {
             looked: None,
             sent: String::new(),
             steering: vec![],
+            closing: None,
+            no_short_way: false,
             drag: None,
             press: None,
             unfinished: None,
@@ -441,6 +450,10 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_FLICK_STILL => {
             with(|a| if wp.0 == a.motion.get() { log("the pill came to rest"); a.trim_pill(); });
+            LRESULT(0)
+        }
+        WM_FLICK_TABS => {
+            with(|a| a.tabs_closed(wp.0.checked_sub(1)));
             LRESULT(0)
         }
         WM_FLICK_STOP => {
@@ -1039,6 +1052,7 @@ impl App {
 
     fn animate_panel(&mut self, changed: Option<Act>) {
         self.panel_start = now();
+        if changed.is_none() { self.panel_scroll = 0.; }
         self.st.changed = changed;
         if changed.is_none() && self.prefs.shown && !self.theme.reduced_motion {
             if let Some(layer)=&self.prefs.layer { let _=layer.transition(&self.gfx); }
@@ -1085,8 +1099,9 @@ impl App {
         use windows::Win32::Graphics::DirectWrite::*;
         use crate::{theme::text_font,gfx::rect};
         self.dismiss_note();
+        let wa = self.work_area();
         let Ok(hwnd)=(unsafe {CreateWindowExW(WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_NOREDIRECTIONBITMAP,
-            w!("Flick.Pill"),w!("Flick note"),WS_POPUP,0,0,10,10,None,None,Some(hinstance()),None)}) else{return false};
+            w!("Flick.Pill"),w!("Flick note"),WS_POPUP,wa.left,wa.top,10,10,None,None,Some(hinstance()),None)}) else{return false};
         let mut note=Win::new(hwnd,&self.gfx);
         let s=note.scale();
         let margin=(20.*s) as i32;
@@ -1098,7 +1113,6 @@ impl App {
         let height=Painter::text_size(&layout).1+72.*s;
         let width=340.*s;
         let radius=21.*s;
-        let wa=self.work_area();
         let pill=self.pill.rect();
         let result=(|| ->windows::core::Result<()> {
             let l=note.layer.as_mut().ok_or_else(windows::core::Error::from_win32)?;
@@ -1199,23 +1213,54 @@ impl App {
         }
     }
 
+    /// An answer that needed no AI.
+    fn say_at_once(&mut self, question: String, result: String) {
+        let st = &mut self.st;
+        st.question = question;
+        st.reply = result.clone();
+        st.answer = result;
+        st.outcome = "reply".into();
+        st.failed = false;
+        st.folded = false;
+        st.seen = false;
+        self.reply_scroll = 0.0;
+        unsafe { SetTimer(Some(self.host), T_REST, (self.st.reading_time() * 1000.0) as u32, None); }
+        self.present_pill();
+        self.refresh();
+    }
+
+    /// The other tabs have been closed, or that couldn't be done and the AI is asked as for anything else.
+    fn tabs_closed(&mut self, closed: Option<usize>) {
+        let Some((text, voice)) = self.closing.take() else { return };
+        let said = match closed {
+            None => {
+                self.no_short_way = true;
+                return self.dispatch(text, voice);
+            }
+            Some(0) => "This is the only tab.".to_string(),
+            Some(1) => "Closed the other tab.".into(),
+            Some(n) => format!("Closed the other {n} tabs."),
+        };
+        log(&format!("closed {} other tabs", closed.unwrap_or(0)));
+        // What the AI is busy with goes on.
+        if self.st.busy || self.st.access.is_some() || self.st.paused { self.confirm(&said); self.refresh(); } else { self.say_at_once(text, said); }
+    }
+
     fn dispatch(&mut self, mut text: String, voice: bool) {
+        if !std::mem::take(&mut self.no_short_way) && self.closing.is_none() && crate::shortcuts::close_other_tabs(&text) {
+            self.capture_focus();
+            self.give_keys_back();
+            let host = self.host.0 as isize;
+            if crate::desktop::close_other_tabs(move |n| unsafe { let _ = PostMessageW(Some(HWND(host as _)), WM_FLICK_TABS, WPARAM(n.map_or(0, |n| n + 1)), LPARAM(0)); }) {
+                self.closing = Some((text, voice));
+                return;
+            }
+        }
         // A saved request goes in as if they had just said it, with the same questions asked on the way.
         if let Some(r) = crate::shortcuts::meant(&text, &self.settings.routines).filter(|r| !r.task.is_empty() && !self.st.private) { text = r.task.clone(); }
         if !self.st.busy && self.st.access.is_none() && !self.st.paused {
             if let Some(result) = self.local_command(&text) {
-                let st = &mut self.st;
-                st.question = text;
-                st.reply = result.clone();
-                st.answer = result;
-                st.outcome = "reply".into();
-                st.failed = false;
-                st.folded = false;
-                st.seen = false;
-                self.reply_scroll = 0.0;
-                unsafe { SetTimer(Some(self.host), T_REST, (self.st.reading_time() * 1000.0) as u32, None); }
-                self.present_pill();
-                self.refresh();
+                self.say_at_once(text, result);
                 return;
             }
         }
@@ -1671,7 +1716,6 @@ impl App {
             V::OnThisPc => {
                 self.settings.offline = true;
                 self.settings.save();
-                self.st.hint = "Listening with speech on this PC. You can change that in Settings, under Voice.".into();
             }
             V::Problem(m, true) => self.finish_call(m),
             V::Problem(m, false) => self.st.mic_warning = m,
@@ -1723,7 +1767,7 @@ impl App {
         use crate::call::{decide, Heard, Phrase};
         self.drop_early();
         // Words that need no model are quick enough as they are.
-        let instant = crate::notes::row(text).is_some() || crate::notes::say(text, &self.marks.ids(), self.marks.pinned.is_some()).is_some() || crate::shortcuts::navigation(text).is_some();
+        let instant = crate::notes::row(text).is_some() || crate::notes::say(text, &self.marks.ids(), self.marks.pinned.is_some()).is_some() || crate::shortcuts::navigation(text).is_some() || crate::shortcuts::close_other_tabs(text);
         if self.gate().strict || instant { return; }
         if let Heard::Request(t) = decide(&self.gate(), &Phrase { session, text, access_at_start: None }) {
             // The same names as the final words will have, or it would look like another request.
@@ -1974,11 +2018,12 @@ impl App {
                 AppEvent::Helper(f) => self.helper_event(f),
                 AppEvent::Cohere(f) => {
                     use crate::helper::Fetch;
-                    self.st.hint = match f {
-                        Fetch::Getting(_, words) | Fetch::Failed(words) => words,
-                        Fetch::Done => { crate::cohere::warm(); "Sharper dictation is ready.".into() }
-                    };
-                    self.draw_prefs();
+                    if matches!(f, Fetch::Done) { crate::cohere::warm(); }
+                    // It comes by itself the first time someone talks. Only Settings, where it can be switched, tells how far it is.
+                    if self.prefs_shown {
+                        self.st.hint = match f { Fetch::Getting(_, words) | Fetch::Failed(words) => words, Fetch::Done => "Sharper dictation is ready.".into() };
+                        self.draw_prefs();
+                    }
                 }
                 AppEvent::AgentGone(id,m) => {
                     let gone=|a:&mut App|a.lost(m);
@@ -2180,7 +2225,19 @@ impl App {
             !st.ready && !st.backlog.is_empty() && st.outcome != "stopped");
         crate::hands::watch(self.host, (at_work || waiting) && self.settings.esc_stops);
         self.sign(at_work);
-        self.edges.show(at_work && !self.theme.high_contrast, self.work_area(), self.pill.scale());
+        // The pointer can be on the other monitor while the task is working.
+        // Until the desktop worker has a target, use the window it started from.
+        use std::sync::atomic::Ordering::Relaxed;
+        let target = HWND(crate::desktop::WORKING_WINDOW.load(Relaxed) as _);
+        if !at_work {
+            crate::desktop::WORKING_WINDOW.store(0, Relaxed);
+            self.edges.show(false, RECT::default(), 1.);
+        } else {
+            let hwnd = [target, self.front, self.pill.hwnd].into_iter()
+                .find(|h| unsafe { IsWindow(Some(*h)).as_bool() }).unwrap_or(self.pill.hwnd);
+            let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) };
+            self.edges.show(!self.theme.high_contrast, area_of(hwnd), dpi.max(96) as f32 / 96.);
+        }
         self.st.draft = self.ed.string();
         // One wake-up for all Flicks. No polling and no timer when idle.
         let at = Instant::now();
@@ -2431,6 +2488,15 @@ impl App {
             self.pill_origin(w, h, wa)
         };
         let to = RECT { left: x, top: y, right: x + w, bottom: y + h };
+        if self.prefs.shown && !still && self.drag.is_none() {
+            // A reply or a question may have grown into Settings since it opened.
+            let r = self.prefs.rect();
+            if r.left < to.right && to.left < r.right && r.top < to.bottom && to.top < r.bottom {
+                let (w, h) = (r.right - r.left, r.bottom - r.top);
+                let (x, y) = panel_position(area_of(self.prefs.hwnd), w, h, Some(to));
+                self.prefs.place(x, y, w, h, false);
+            }
+        }
         // All the room it can need from here, so the window under it can stay still.
         let roam = if self.drag.is_some() || self.dock.is_some() { to } else {
             let full = (pill::WIDE * s).ceil() as i32 + margin * 2;
@@ -2679,6 +2745,10 @@ impl App {
             if !self.ours(fg) {
                 self.back = fg;
             }
+            let wa = self.work_area();
+            // Measure at the scale of the monitor where the window is going to appear.
+            let (x, y) = middle(wa, 10, 10);
+            self.prefs.place(x, y, 10, 10, false);
         }
         self.prefs_shown = true;
         self.run_demo();
@@ -2720,6 +2790,8 @@ impl App {
         self.prefs_shown = false;
         self.prefs.shown = false;
         self.st.panel = 0;
+        // Settings has said it. The pill doesn't say it again.
+        self.st.hint.clear();
         if let Some(l) = &self.prefs.layer {
             let _ = l.appear(&self.gfx, &self.theme, false, self.prefs.scale());
         }
@@ -2801,13 +2873,24 @@ impl App {
             return;
         }
         let wa = if self.prefs.shown { area_of(self.prefs.hwnd) } else { self.work_area() };
-        let s = panel::fit(self.prefs.scale(), wa.right - wa.left, wa.bottom - wa.top);
+        let s = panel::fit(self.prefs.scale(), wa.right - wa.left, wa.bottom - wa.top, self.st.setup);
+        let height = panel::HEIGHT.min((wa.bottom - wa.top) as f32 / s - 64.);
+        if !self.st.setup {
+            if let Some(hit) = self.prefs.focused().and_then(|a| self.prefs.hits.iter().find(|h| h.act == a)) {
+                if !hit.act.header() {
+                    let top = hit.r.top / s - 32.;
+                    let bottom = hit.r.bottom / s - 32.;
+                    self.panel_scroll += (top - panel::HEADER - 3.).min(0.) + (bottom - height + 7.).max(0.);
+                }
+            }
+        }
+        self.panel_scroll = self.panel_scroll.clamp(0., panel::HEIGHT - height);
         let dw = self.gfx.dwrite.clone();
         let (voice_action,voice_title) = if self.st.panel != 2 { (909,"") }
             else if crate::speaker::profile().exists() { (908,"Forget") }
             else if crate::speaker::installed() { (907,"Learn voice") } else { (909,"Get pack") };
         let shortcut=format!("{}    ·    {}",if !self.hotkeys.0 {"Click the pill to type"} else if self.fallback {"Ctrl+Alt+F to type"} else {"Ctrl+Alt+→ to type"},if self.hotkeys.1 {"Ctrl+Alt+. to talk"} else {"Start calls from the pill"});
-        let look = panel::Look { st: &self.st, can_restart: !self.engaged(), ais: &self.ais, nook_available: self.nook_available(), settings:&self.settings, training:self.training, voice_action,voice_title,shortcut:&shortcut, th: &self.theme,
+        let look = panel::Look { height, scroll: self.panel_scroll, st: &self.st, can_restart: !self.engaged(), ais: &self.ais, nook_available: self.nook_available(), settings:&self.settings, training:self.training, voice_action,voice_title,shortcut:&shortcut, th: &self.theme,
             hover: self.prefs.hover, pressed: self.prefs.pressed, focus: self.prefs.focused() };
         let measure = Painter { dc: None, dw: &dw, s };
         let stage = self.stage();
@@ -2829,6 +2912,9 @@ impl App {
             let p = Painter { dc: Some(dc), dw: &dw, s };
             paint(&p, margin as f32, margin as f32, &mut hits);
         });
+        self.prefs.body_clip = (!self.st.setup && height < panel::HEIGHT).then_some(
+            ((panel::HEADER + 32.) * s, (height + 28.) * s)
+        );
         self.prefs.set_hits(hits);
         if old != (w, h) && self.prefs.shown {
             let r = self.prefs.rect();
@@ -3159,6 +3245,13 @@ impl App {
             }
             WM_RBUTTONUP if !is_prefs => {
                 self.more_menu();
+                Some(LRESULT(0))
+            }
+            WM_MOUSEWHEEL if is_prefs && self.prefs.body_clip.is_some() => {
+                self.prefs.keyboard = false;
+                self.prefs.hover = None;
+                self.panel_scroll -= ((wp.0 >> 16) & 0xFFFF) as i16 as f32 / 120. * 54.;
+                self.draw_prefs();
                 Some(LRESULT(0))
             }
             WM_MOUSEWHEEL if !is_prefs => {

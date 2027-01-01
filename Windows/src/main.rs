@@ -25,6 +25,7 @@ mod quick;
 mod safety;
 mod settings;
 mod state;
+mod glass;
 mod shortcuts;
 mod snap;
 #[cfg(windows)]
