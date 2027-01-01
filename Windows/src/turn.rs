@@ -99,21 +99,28 @@ fn one_flick_has_the_screen_at_a_time() {
 /// and that is no reason to fail. Of several only the first counts: what follows a control was made up without its result.
 pub fn answer(text: &str) -> Option<(serde_json::Value, String)> {
     let meant = |v: &serde_json::Value| v["tool"].is_string() || v["result"].is_string();
-    for (at, _) in text.char_indices().filter(|c| c.1 == '{') {
+    let mut at = text.find('{')?;
+    loop {
         let mut all = serde_json::Deserializer::from_str(&text[at..]).into_iter::<serde_json::Value>();
-        if let Some(Ok(v)) = all.next() {
+        let end = if let Some(Ok(v)) = all.next() {
             if meant(&v) || at == 0 { return Some((v, text[at..at + all.byte_offset()].into())); }
-        }
+            all.byte_offset()
+        } else {
+            let (even, end) = closed(&text[at..])?;
+            if let Some(v) = serde_json::from_str(&even).ok().filter(meant) { return Some((v, even)); }
+            end
+        };
+        // What is inside an object belongs to it. An example in there is nothing to do.
+        at += end;
+        at += text[at..].find('{')?;
     }
-    let even = closed(&text[text.find('{')?..])?;
-    serde_json::from_str(&even).ok().filter(meant).map(|v| (v, even))
 }
 
 /// The same text without a closing bracket that closes nothing, which a model writes now and then after a long text. What
-/// was cut off stays wrong: half of a request is never made up.
-fn closed(text: &str) -> Option<String> {
+/// was cut off stays wrong: half of a request is never made up. Also how much of the text that is.
+fn closed(text: &str) -> Option<(String, usize)> {
     let (mut open, mut out, mut quoted, mut skip) = (vec![], String::new(), false, false);
-    for c in text.chars() {
+    for (at, c) in text.char_indices() {
         if quoted {
             if skip { skip = false } else if c == '\\' { skip = true } else if c == '"' { quoted = false }
         } else {
@@ -127,7 +134,7 @@ fn closed(text: &str) -> Option<String> {
             }
         }
         out.push(c);
-        if open.is_empty() { return Some(out); }
+        if open.is_empty() { return Some((out, at + c.len_utf8())); }
     }
     None
 }
@@ -141,6 +148,11 @@ fn a_few_words_before_the_answer_do_no_harm() {
     let stray = r#"{"tool":"flick_pc_act","arguments":{"steps":[{"key":"ctrl+n"},{"type":"He said \"}]\" and left."}]}]}"#;
     assert_eq!(answer(stray).unwrap().0["arguments"]["steps"][1]["type"], "He said \"}]\" and left.");
     assert!(answer(r#"{"tool":"flick_pc_act","arguments":{"steps":[{"type":"cut o"#).is_none() && answer(r#"{"tool":"flick_pc_act","arguments":{"steps":[{"type":"a"}"#).is_none());
+    // An example inside something else is no request, and what comes after it is the answer.
+    let shown = "Example only: {\"example\":{\"tool\":\"flick_pc_act\",\"arguments\":{}}}\n{\"result\":\"blocked\"}";
+    assert_eq!(answer(shown).unwrap().0["result"], "blocked");
+    assert!(answer("See {\"example\":{\"tool\":\"flick_pc_act\",\"arguments\":{}}}").is_none());
+    assert_eq!(answer("In {braces} first. {\"result\":\"done\"}").unwrap().0["result"], "done");
     assert!(answer("I can't {really} do that").is_none() && answer("").is_none());
 }
 

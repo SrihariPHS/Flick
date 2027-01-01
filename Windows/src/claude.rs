@@ -198,7 +198,12 @@ pub fn serve() {
         let event = match rx.recv_timeout(IDLE) {
             Ok(event) => event,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                if turn.is_empty() { stop(&mut child); }
+                if turn.is_empty() {
+                    stop(&mut child);
+                    // The one that waits beside the independent check, too. It is started again if it is needed.
+                    // The end of that program is then no longer the end of its conversation.
+                    if let Some(w) = worker.as_mut() { stop(&mut w.3); w.2 = 0; }
+                }
                 continue;
             }
             Err(_) => break,
@@ -248,10 +253,10 @@ pub fn serve() {
                         // One started ahead may have ended while it waited.
                         if child.as_mut().is_some_and(|c| !matches!(c.try_wait(), Ok(None))) {
                             stop(&mut child);
-                            serial += 1;
-                            generation = serial;
                         }
                         if child.is_none() {
+                            serial += 1;
+                            generation = serial;
                             child = launch(&exe, &config, params, &tx, generation);
                             if child.is_none() {
                                 send(

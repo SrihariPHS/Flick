@@ -75,6 +75,13 @@ pub fn after(tick: u32) -> bool {
     unsafe { GetLastInputInfo(&mut last) }.as_bool() && theirs(last.dwTime, SENT.load(Relaxed)) && last.dwTime.wrapping_sub(tick.wrapping_add(1)) < u32::MAX / 2
 }
 
+/// They have pressed this since it was last asked about. Flick's own presses count too.
+fn pressed(k: VIRTUAL_KEY) -> bool { unsafe { GetAsyncKeyState(k.0 as i32) & 1 != 0 } }
+/// A click since the last time this was asked.
+pub fn clicked() -> bool { pressed(VK_LBUTTON) }
+/// Anything that could open a window, since the last time this was asked.
+pub fn acted() -> bool { [VK_LBUTTON, VK_RETURN, VK_CONTROL, VK_LWIN, VK_RWIN].into_iter().fold(false, |any, k| pressed(k) | any) }
+
 /// Waits for the hands to rest. False if the task ended or they never did.
 pub fn rest(over: impl Fn() -> bool) -> bool {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(8);
@@ -215,9 +222,23 @@ fn deliver(back: bool) {
 /// The window in front, with all that belongs to it.
 fn front() -> HWND { unsafe { GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) } }
 
+/// A click that waited behind keys. The pointer goes back to where the hand has it by now.
+fn pass_click(m: MOUSEINPUT) {
+    let up = m.dwFlags == MOUSEEVENTF_LEFTUP || m.dwFlags == MOUSEEVENTF_RIGHTUP || m.dwFlags == MOUSEEVENTF_MIDDLEUP;
+    let mut now = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut now);
+        let _ = SetCursorPos(m.dx, m.dy);
+        SendInput(&[INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: 0, dy: 0, ..m } } }], std::mem::size_of::<INPUT>() as i32);
+    }
+    crate::desktop::taken();
+    if up { unsafe { let _ = SetCursorPos(now.x, now.y); } }
+}
+
 /// One of the person's keys, at the pace of a hand. The new Notepad loses letters that come faster than it takes them,
 /// and most of those that come all at once.
 fn pass(key: INPUT) {
+    if key.r#type == INPUT_MOUSE { return pass_click(unsafe { key.Anonymous.mi }); }
     let ki = unsafe { key.Anonymous.ki };
     let letter = ki.dwFlags & KEYEVENTF_KEYUP == KEYBD_EVENT_FLAGS(0) && (ki.wVk.0 == 0 || unsafe { MapVirtualKeyW(ki.wVk.0 as u32, MAPVK_VK_TO_CHAR) } & 0xFFFF >= 32);
     let was = letter.then(crate::desktop::caret).flatten();
@@ -232,17 +253,20 @@ fn pass(key: INPUT) {
 /// when one of their controls is used, at once or seconds later. Then the person's window goes back in front, and what
 /// they typed in between goes with it. An app they went to themselves is left where it is.
 pub struct Guard(u32);
-struct Watched { app: HWND, pid: u32, home: HWND, keys: std::collections::VecDeque<INPUT>, since: Option<std::time::Instant>, went: Option<std::time::Instant>, again: std::sync::mpsc::Sender<()> }
+struct Watched { app: HWND, pid: u32, home: HWND, keys: std::collections::VecDeque<INPUT>, since: Option<std::time::Instant>, went: Option<(std::time::Instant, HWND)>, again: std::sync::mpsc::Sender<()> }
 // Windows' own handles may go between threads.
 unsafe impl Send for Watched {}
 static WATCHED: std::sync::Mutex<Option<Watched>> = std::sync::Mutex::new(None);
-/// How soon after a click, Alt or the Windows key a change of window is their own doing.
+/// How soon after a click, Alt or the Windows key a change of window is their own doing. After a click only if it is the
+/// window they clicked: another one that comes up then was not asked for.
 const CHOICE: std::time::Duration = std::time::Duration::from_millis(1500);
 
 fn watched<T>(f: impl FnOnce(&mut Watched) -> T) -> Option<T> {
     WATCHED.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(f)
 }
 impl Watched {
+    /// They went to this window themselves just now.
+    fn chose(&self, root: HWND) -> bool { self.went.is_some_and(|(t, to)| t.elapsed() < CHOICE && (to.is_invalid() || to == root)) }
     /// The app is in front without them having gone there.
     fn intrudes(&self) -> bool {
         unsafe {
@@ -250,7 +274,7 @@ impl Watched {
             let root = GetAncestor(front, GA_ROOTOWNER);
             let mut pid = 0;
             GetWindowThreadProcessId(front, Some(&mut pid));
-            !front.is_invalid() && root != self.home && (root == self.app || pid == self.pid) && !self.went.is_some_and(|t| t.elapsed() < CHOICE)
+            !front.is_invalid() && root != self.home && (root == self.app || pid == self.pid) && !self.chose(root)
         }
     }
 }
@@ -306,7 +330,7 @@ fn flush() {
 
 impl Guard {
     /// Whether the person went to another window themselves just now.
-    pub fn went(&self) -> bool { watched(|w| w.went.is_some_and(|t| t.elapsed() < CHOICE)).unwrap_or(false) }
+    pub fn went(&self) -> bool { watched(|w| w.chose(w.app)).unwrap_or(false) }
 }
 impl Drop for Guard {
     fn drop(&mut self) {
@@ -337,7 +361,9 @@ unsafe extern "system" fn chose(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && matches!(wp.0 as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) && (*(lp.0 as *const MSLLHOOKSTRUCT)).dwExtraInfo != OURS {
         // A click in the window they are in anyway takes them nowhere.
         let to = GetAncestor(WindowFromPoint((*(lp.0 as *const MSLLHOOKSTRUCT)).pt), GA_ROOTOWNER);
-        watched(|w| if to != w.home { w.went = Some(std::time::Instant::now()); });
+        // The taskbar brings up another one.
+        let goes = if crate::desktop::shell_window(to) { HWND::default() } else { to };
+        watched(|w| if to != w.home { w.went = Some((std::time::Instant::now(), goes)); });
     }
     CallNextHookEx(None, code, wp, lp)
 }
@@ -348,7 +374,7 @@ unsafe extern "system" fn behind(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         let vk = VIRTUAL_KEY(k.vkCode as u16);
         if k.dwExtraInfo != OURS && k.dwExtraInfo != PASSED && vk != VK_ESCAPE {
             let held = watched(|w| {
-                if matches!(vk, VK_LWIN | VK_RWIN | VK_LMENU | VK_RMENU | VK_MENU) { w.went = Some(std::time::Instant::now()); return false; }
+                if matches!(vk, VK_LWIN | VK_RWIN | VK_LMENU | VK_RMENU | VK_MENU) { w.went = Some((std::time::Instant::now(), HWND::default())); return false; }
                 if w.since.is_none() && !w.intrudes() || w.since.is_some_and(|t| t.elapsed() > LONGEST) { return false; }
                 w.since.get_or_insert_with(std::time::Instant::now);
                 w.keys.push_back(again(k));
@@ -394,11 +420,31 @@ unsafe extern "system" fn hold(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     CallNextHookEx(None, code, wp, lp)
 }
 
-/// The person's clicks go through as they are. Only the window they were on is kept.
+/// The person's clicks go through as they are, and the window they were on is kept. While keys of theirs wait, a click waits
+/// behind them: those keys were for the box they had before it.
 unsafe extern "system" fn press(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if code == HC_ACTION as i32 && matches!(wp.0 as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
-        let m = &*(lp.0 as *const MSLLHOOKSTRUCT);
-        if m.dwExtraInfo != OURS { CLICKED.store(GetAncestor(WindowFromPoint(m.pt), GA_ROOT).0 as isize, Relaxed); }
+    static BEHIND: AtomicBool = AtomicBool::new(false);
+    let flags = match wp.0 as u32 {
+        WM_LBUTTONDOWN => MOUSEEVENTF_LEFTDOWN, WM_RBUTTONDOWN => MOUSEEVENTF_RIGHTDOWN, WM_MBUTTONDOWN => MOUSEEVENTF_MIDDLEDOWN,
+        WM_LBUTTONUP => MOUSEEVENTF_LEFTUP, WM_RBUTTONUP => MOUSEEVENTF_RIGHTUP, WM_MBUTTONUP => MOUSEEVENTF_MIDDLEUP,
+        _ => return CallNextHookEx(None, code, wp, lp),
+    };
+    let m = &*(lp.0 as *const MSLLHOOKSTRUCT);
+    if code == HC_ACTION as i32 && m.dwExtraInfo != OURS && m.dwExtraInfo != PASSED {
+        let down = matches!(wp.0 as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN);
+        let on = GetAncestor(WindowFromPoint(m.pt), GA_ROOT);
+        let mut pid = 0;
+        GetWindowThreadProcessId(on, Some(&mut pid));
+        if down { CLICKED.store(on.0 as isize, Relaxed); }
+        // Stop on Flick's own pill never waits.
+        let waits = if down { pid != std::process::id() && !crate::desktop::shell_window(on) } else { BEHIND.load(Relaxed) };
+        if let Some(kept) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_mut().filter(|k| waits && !k.keys.is_empty()) {
+            BEHIND.store(down, Relaxed);
+            let click = MOUSEINPUT { dx: m.pt.x, dy: m.pt.y, mouseData: 0, dwFlags: flags, time: 0, dwExtraInfo: PASSED };
+            kept.keys.push_back((INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: click } }, CLICKED.load(Relaxed)));
+            return LRESULT(1);
+        }
+        BEHIND.store(false, Relaxed);
     }
     CallNextHookEx(None, code, wp, lp)
 }
