@@ -301,7 +301,7 @@ fn tap(vk: VIRTUAL_KEY) {
 
 /// Returns once the app in front has taken the keys sent so far. A message is answered only when the app comes
 /// back for its next one, so a few in a row mean the key before them has been dealt with.
-fn taken() {
+pub fn taken() {
     unsafe {
         let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
         let _ = GetGUIThreadInfo(0, &mut info);
@@ -397,16 +397,47 @@ fn selection(h: HWND) -> Option<(u32, u32)> {
     (asked.0 != 0 || b != 0).then_some((a, b))
 }
 
-/// Whether this window has a document of the kind the new Notepad uses.
-fn has_page(window: HWND) -> bool {
+/// Where the caret is in the text box with the keyboard, if it is one that says so.
+pub fn caret() -> Option<(u32, u32)> {
+    let (h, class) = focused()?;
+    (class == "edit" || class.contains(".edit.") || class.contains("richedit")).then(|| selection(h)).flatten()
+}
+
+/// The document of this window, if it is of the kind the new Notepad uses.
+fn page_of(window: HWND) -> Option<HWND> {
     unsafe extern "system" fn look(h: HWND, found: LPARAM) -> windows::core::BOOL {
-        let yes = class_of(h).starts_with("richedit");
-        if yes { unsafe { *(found.0 as *mut bool) = true }; }
+        // Every tab has its own, and only the one in front shows.
+        let yes = class_of(h).starts_with("richedit") && unsafe { IsWindowVisible(h) }.as_bool();
+        if yes { unsafe { *(found.0 as *mut HWND) = h }; }
         (!yes).into()
     }
-    let mut found = false;
-    let _ = unsafe { EnumChildWindows(Some(window), Some(look), LPARAM(&mut found as *mut bool as isize)) };
-    found
+    let mut found = HWND::default();
+    let _ = unsafe { EnumChildWindows(Some(window), Some(look), LPARAM(&mut found as *mut HWND as isize)) };
+    (!found.is_invalid()).then_some(found)
+}
+
+/// Puts the keyboard on the page when something else of the app has it that takes no text, like the tip that the new
+/// Notepad shows a new user. What was typed there went nowhere.
+fn to_page(uia: &Uia) {
+    let Some(page) = focused().filter(|f| f.1 == XAML).and_then(|_| page_of(unsafe { GetForegroundWindow() })) else { return };
+    let box_has_it = || unsafe { uia.a.GetFocusedElement().and_then(|e| e.CurrentControlType()) }.is_ok_and(|t| t == UIA_EditControlTypeId || t == UIA_ComboBoxControlTypeId);
+    let there = || focused().is_some_and(|f| f.0 == page);
+    // A new tab gives it to the page by itself, a moment later.
+    let end = Instant::now() + Duration::from_millis(400);
+    while !there() && !box_has_it() && !stopped() {
+        if Instant::now() > end {
+            unsafe {
+                let (me, them) = (GetCurrentThreadId(), GetWindowThreadProcessId(page, None));
+                if AttachThreadInput(me, them, true).as_bool() {
+                    let _ = SetFocus(Some(page));
+                    let _ = AttachThreadInput(me, them, false);
+                }
+            }
+            util::log("put the keyboard on the page");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
 }
 
 /// What a XAML window's class is. It looks up which character a key event carries only when it gets to it.
@@ -418,7 +449,7 @@ fn text_box() -> (Option<HWND>, String) {
     let end = Instant::now() + Duration::from_millis(1500);
     let (h, class) = loop {
         let Some((h, class)) = focused() else { return (None, String::new()) };
-        if class != XAML || Instant::now() > end || !has_page(unsafe { GetForegroundWindow() }) { break (h, class) }
+        if class != XAML || Instant::now() > end || page_of(unsafe { GetForegroundWindow() }).is_none() { break (h, class) }
         std::thread::sleep(Duration::from_millis(30));
     };
     util::log(&format!("typing into {class}"));
@@ -459,7 +490,8 @@ fn plain_key(u: u16, caps: bool) -> Option<(VIRTUAL_KEY, bool)> {
 /// when it gets to it, and can be seconds behind while it starts, so key events all came out as the last letter.
 /// A text box therefore gets each character as a message of its own. Anything else gets paced key events.
 /// Stops if the person moves to another window: the rest must not land there.
-fn type_text(text: &str, place: &Place) -> Result<(), String> {
+/// Types into whatever has the keyboard. True if the box itself has said that it took everything.
+fn type_text(text: &str, place: &Place) -> Result<bool, String> {
     caught_up();
     let (page, class) = text_box();
     if !place.in_front() || page.is_some_and(|p| !place.has(unsafe { GetAncestor(p, GA_ROOT) })) {
@@ -496,12 +528,12 @@ fn type_text(text: &str, place: &Place) -> Result<(), String> {
             let (mut last, mut moved) = (None, Instant::now());
             while moved.elapsed() < Duration::from_millis(300) {
                 let now = selection(to);
-                if now == Some((end, end)) { break; }
+                if now == Some((end, end)) { return Ok(true); }
                 if now != last { (last, moved) = (now, Instant::now()); }
                 std::thread::sleep(Duration::from_millis(4));
             }
         }
-        return Ok(());
+        return Ok(false);
     }
     let caps = let_go(focused().map_or(HWND::default(), |f| f.0));
     let mut done = 0;
@@ -540,7 +572,7 @@ fn type_text(text: &str, place: &Place) -> Result<(), String> {
             taken();
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 /// "ctrl+shift+s", "enter", "alt+f4", "win+d". On Windows cmd means ctrl.
@@ -749,6 +781,16 @@ fn loaded(uia: &Uia, w: &Window, mut v: View) -> View {
         if same && v.nodes.len() >= 12 { break; }
     }
     v
+}
+
+/// Nothing but the frame of a window: its title, its menu and the buttons in its corner.
+fn bare(v: &View) -> bool {
+    !v.nodes.iter().any(|n| match n.role {
+        "Window" | "TitleBar" | "MenuBar" | "Pane" | "Group" => false,
+        "MenuItem" => n.name != "System",
+        "Button" => !["Minimize", "Maximize", "Restore", "Close"].iter().any(|b| n.name.starts_with(b)),
+        _ => true,
+    })
 }
 
 /// Reads a window once it has settled: when `ready` holds and two reads are alike, and after `most` at the latest. A window
@@ -1182,7 +1224,7 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
         "mark" => {
             let front = if background { None } else { Some(borrow(j, app)?) };
             let r = mark(views, app, &j.args, background);
-            if let Some(f) = front { let busy = f.busy; f.back(busy); }
+            if let Some(mut f) = front { let busy = f.busy; f.back(busy); }
             r
         }
         "guide" => guide(uia, views, app, j),
@@ -1198,27 +1240,40 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
         "screenshot" => {
             let front = if app.trim().is_empty() { None } else { Some(borrow(j, app)?) };
             let r = screenshot(app);
-            if let Some(f) = front { f.back(true); }
+            if let Some(mut f) = front { f.back(true); }
             r
         }
         "open" => {
-            let front = borrow(j, app)?;
+            let mut front = borrow(j, app)?;
+            let begun = Instant::now();
             let w = match open(app, j.args["path"].as_str().unwrap_or("")) { Ok(w) => w, Err(e) => { front.back(false); return Err(e); } };
             j.fronted.store(true, Ordering::Release);
+            let shown = begun.elapsed();
+            let side = j.args["side"].as_str().unwrap_or("");
+            let side = if side.is_empty() { String::new() } else { match arrange(w.hwnd, side) { Ok(s) => format!("# change: put on the screen: {s}\n"), Err(e) => format!("# not put there: {e}\n") } };
+            // Who is typing gets their window back at once. The app goes on filling behind it, and may come forward again.
+            let picked = front.picked();
+            let behind = front.typing();
+            if behind { front.back(false); }
+            let _guard = behind.then(|| crate::hands::guard(root(w.hwnd), w.pid, j.yielded.clone()));
             let page = find_.is_empty() && browser(&w.exe);
             // Ready is when the keyboard has a place in it.
             let v = if page {
                 std::thread::sleep(Duration::from_millis(100));
                 uia.read(&w, find_, 450, || j.over()).map(|v| loaded(uia, &w, v))
             } else {
-                settled(uia, &w, find_, Duration::from_millis(250), |v| v.nodes.iter().any(|n| n.focused), || j.over())
+                let v = settled(uia, &w, find_, Duration::from_millis(250), |v| behind && !bare(v) || v.nodes.iter().any(|n| n.focused), || j.over());
+                // An app can show its frame long before what is in it. A frame tells the model nothing, and would cost it a whole turn.
+                if find_.is_empty() && v.as_ref().is_ok_and(bare) {
+                    settled(uia, &w, find_, Duration::from_millis(1500), |v| !bare(v), || j.over())
+                } else { v }
             };
+            util::log(&format!("opened {}: its window after {} ms, read after {} ms", w.app, shown.as_millis(), begun.elapsed().as_millis()));
             let v = match v { Ok(v) => v, Err(e) => { front.back(false); return Err(format!("Opened {}, but couldn't read it: {e}", w.app)); } };
             note_work(w.pid);
-            let picked = front.picked();
             front.back(picked);
             if !picked { CHOSEN.store(w.hwnd.0 as isize, Ordering::Relaxed); }
-            let text = v.text.clone();
+            let text = format!("{}{side}", v.text);
             views.insert(w.hwnd.0 as isize, v);
             Ok(ok(text))
         }
@@ -1417,6 +1472,14 @@ pub fn hand_over(h: HWND) -> bool {
         false
     }
 }
+/// The same, for a moment longer if it has to be: letters that wait for this window must not land in another.
+fn surely(to: HWND) {
+    let end = Instant::now() + Duration::from_secs(1);
+    while !hand_over(to) {
+        if Instant::now() > end { util::log("the front could not be given back"); return; }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
 /// The person's window, where their pointer was, what they typed since, and whether it goes back even if they typed nothing.
 type Owed = std::cell::Cell<Option<(HWND, POINT, crate::hands::Keep, bool)>>;
 
@@ -1448,17 +1511,19 @@ fn borrow<'a>(j: &'a Job, app: &str) -> Result<Borrowed<'a>, String> {
     Ok(Borrowed { from: Some((unsafe { GetForegroundWindow() }, typed)), j, first, went, busy })
 }
 impl Borrowed<'_> {
+    /// They have gone on typing since.
+    fn typing(&self) -> bool { self.from.as_ref().is_some_and(|(_, typed)| typed.any()) }
     /// They went to that window themselves, so it is where they are at work. What they have just asked to see comes to the front.
     fn picked(&self) -> bool {
         !self.first && self.from.as_ref().is_some_and(|(h, _)| pid_of(*h) != pid_of(HWND(CHOSEN.load(Ordering::Relaxed) as _)))
     }
     /// Gives it back: always, or only if they went on typing.
-    fn back(self, always: bool) {
-        let Some((theirs, typed)) = self.from else { return };
+    fn back(&mut self, always: bool) {
+        let Some((theirs, typed)) = self.from.take() else { return };
         let to = wanted(theirs, &typed, |_| false);
         if (always && (!self.first || self.went) || typed.any()) && unsafe { IsWindow(Some(to)) }.as_bool() {
             self.j.yielded.store(true, Ordering::Release);
-            if !hand_over(to) { util::log("the front could not be given back"); }
+            surely(to);
         }
         drop(typed);
     }
@@ -1898,6 +1963,13 @@ fn typed_last(steps: &[Value]) -> Option<String> {
     steps[at + 1..].iter().all(calm).then(|| body(&lines(steps[at]["type"].as_str().unwrap_or(""))))
 }
 
+/// Whether what was typed can be seen now. Where a text is too long to be read whole, or is a password, nobody can tell.
+fn landed(all: &str, before: &View, after: &View) -> bool {
+    let said = |v: &View| v.nodes.iter().map(|n| format!("{}\n{}", n.name, n.value.as_deref().unwrap_or(""))).collect::<Vec<_>>();
+    after.nodes.iter().any(|n| n.value.as_deref().is_some_and(|v| v.chars().count() >= 1990 || v.contains("never read")))
+        || crate::outcome::appeared(all, &said(before), &said(after))
+}
+
 /// What a box holds when it took only the start of what was typed.
 fn took_part(all: &str, before: &View, after: &View) -> Option<String> {
     let changed: Vec<(&str, &str)> = after.nodes.iter().filter(|n| matches!(n.role, "Edit" | "Document" | "ComboBox")).filter_map(|n| {
@@ -1941,7 +2013,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     let owed = Owed::default();
     let give_back = |to: HWND| {
         j.yielded.store(true, Ordering::Release);
-        if !hand_over(to) { crate::util::log("the front could not be given back"); }
+        surely(to);
     };
     // For what only works in front: between two of the person's own moves, not in the middle of one.
     let forward = || {
@@ -1970,6 +2042,8 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     let ids = last.as_ref().unwrap_or(&before_view);
     let before_windows = window_list(w.pid);
     let mut did = vec![];
+    // The box has said that it took the last thing typed.
+    let sure = std::cell::Cell::new(false);
     // Lives while steps go on behind the person's window, and never while Flick itself takes the front.
     let guard = std::cell::RefCell::new(None);
     let forward = || { drop(guard.take()); forward() };
@@ -2112,7 +2186,8 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     return Err(format!("a question came up first (\"{}\"). Nothing was typed. Read it before going on", describe(GetForegroundWindow()).title));
                 }
                 still()?;
-                type_text(t, &place)?;
+                to_page(uia);
+                sure.set(type_text(t, &place)?);
                 return Ok(format!("typed {} characters", t.chars().count()));
             }
             if let Some(k) = step.get("key").and_then(|v| v.as_str()) {
@@ -2163,6 +2238,9 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
             if let Some(ms) = step.get("wait").and_then(|v| v.as_f64()) {
                 pause(ms.clamp(0.0, 5000.0) as u64)?;
                 return Ok(format!("waited {} ms", ms as u64));
+            }
+            if let Some(side) = step.get("place").and_then(|v| v.as_str()) {
+                return arrange(w.hwnd, side).map(|s| format!("put the window on the screen: {s}"));
             }
             if let Some(Value::Array(p)) = step.get("move") {
                 let (x, y) = (p.first().and_then(|v| v.as_f64()).unwrap_or(0.0) as i32, p.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0) as i32);
@@ -2241,6 +2319,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     let target = find(&format!("{}", w.pid)).unwrap_or(w.clone());
     let look = |v: Option<View>| v.map_or_else(|| uia.read(&target, "", 450, || j.over()), Ok).map(|v| if page { loaded(uia, &target, v) } else { v });
     let mut after = look(early.filter(|v| v.window.hwnd == target.hwnd));
+    let mut lost = false;
     // A box can take only the start of what is typed into it. One that is only slow has it a moment later.
     if let Some(all) = Some(&steps).filter(|_| !failed && !j.over()).and_then(|s| typed_last(s)) {
         if after.as_ref().is_ok_and(|v| took_part(&all, &before_view, v).is_some()) {
@@ -2251,6 +2330,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 did.push(format!("the typing failed in part: the box took only \"{}\"", clean(&holds, 80)));
             }
         }
+        lost = !failed && !sure.get() && after.as_ref().is_ok_and(|v| !landed(&all, &before_view, v));
     }
     // What changed, measured here rather than claimed by anyone.
     let mut out = format!("did: {}\n", did.join("; "));
@@ -2261,6 +2341,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         out.push_str(n);
         out.push('\n');
     }
+    if lost { out.push_str("# change: the typed text cannot be seen in the window. Look again before you go on. It is not done until the text is there.\n"); }
     let after_windows = window_list(w.pid);
     for (h, t) in &after_windows {
         if !before_windows.iter().any(|(b, _)| b == h) {
@@ -2362,7 +2443,7 @@ fn guide(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, j: &Job) -> Res
     let behind = j.background || j.moved.load(Ordering::Acquire);
     let front = if behind { None } else { Some(borrow(j, app)?) };
     let shown = mark(views, app, &j.args, behind);
-    if let Some(f) = front { let busy = f.busy; f.back(busy); }
+    if let Some(mut f) = front { let busy = f.busy; f.back(busy); }
     let shown = shown?;
     let step = &shown["_marks"][0];
     let Ok(at) = serde_json::from_value::<[i32; 4]>(step["at"].clone()) else { return Err("Nothing was drawn.".into()) };
@@ -2428,6 +2509,7 @@ fn guide(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, j: &Job) -> Res
 
 // ------------------------------------------------------------------------------- open
 
+#[derive(Clone)]
 struct Launchable {
     name: String,
     id: String,
@@ -2461,6 +2543,23 @@ fn start_menu() -> Vec<Launchable> {
         }
     }
     out
+}
+
+/// The installed app this name means best. The list is kept for a while, as making it takes longer than opening most apps.
+/// A name that isn't on it is looked for once more: the app can be new.
+fn installed(want: &str) -> Option<Launchable> {
+    static KNOWN: std::sync::Mutex<Option<(Instant, Vec<Launchable>)>> = std::sync::Mutex::new(None);
+    let lower = want.to_lowercase();
+    let pick = |apps: &[Launchable]| {
+        let best = |fits: &dyn Fn(&str) -> bool| apps.iter().filter(|a| fits(&a.name.to_lowercase())).min_by_key(|a| a.name.len()).cloned();
+        best(&|n| n == lower).or_else(|| best(&|n| n.starts_with(&lower))).or_else(|| best(&|n| n.contains(&lower)))
+    };
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(a) = known.as_ref().filter(|k| k.0.elapsed() < Duration::from_secs(300)).and_then(|k| pick(&k.1)) { return Some(a); }
+    let all = start_menu();
+    let found = pick(&all);
+    *known = Some((Instant::now(), all));
+    found
 }
 
 /// Use the application name, never words from a browser tab or document title.
@@ -2502,6 +2601,58 @@ fn shell(target: &str, args: &str) -> bool {
     .unwrap_or(false)
 }
 
+/// Where a window goes on a screen with this much room: a half, a quarter ("top left"), or all of it.
+fn part(room: RECT, side: &str) -> Option<RECT> {
+    let said = side.to_lowercase();
+    let has = |w: &str| said.split(|c: char| !c.is_alphabetic()).any(|x| x == w);
+    let (mid_x, mid_y) = ((room.left + room.right) / 2, (room.top + room.bottom) / 2);
+    let mut r = room;
+    if has("left") { r.right = mid_x; } else if has("right") { r.left = mid_x; }
+    if has("top") { r.bottom = mid_y; } else if has("bottom") { r.top = mid_y; }
+    (r != room || has("full")).then_some(r)
+}
+#[test]
+fn a_side_is_half_of_the_room_and_a_corner_a_quarter() {
+    let room = RECT { left: 0, top: 10, right: 1000, bottom: 810 };
+    let at = |s: &str| part(room, s).map(|r| (r.left, r.top, r.right, r.bottom));
+    assert_eq!((at("left"), at("right")), (Some((0, 10, 500, 810)), Some((500, 10, 1000, 810))));
+    assert_eq!((at("top left"), at("bottom-right")), (Some((0, 10, 500, 410)), Some((500, 410, 1000, 810))));
+    assert_eq!((at("full"), at("there"), at("")), (Some((0, 10, 1000, 810)), None, None));
+}
+
+/// Puts a window on one side of its screen, or over all of it.
+fn arrange(h: HWND, side: &str) -> Result<String, String> {
+    unsafe {
+        let mut about = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut about).as_bool() { return Err("its screen could not be measured".into()); }
+        let to = part(about.rcWork, side).ok_or_else(|| format!("\"{}\" is no place on the screen: use left, right, top, bottom, a corner like \"top left\", or full", clean(side, 40)))?;
+        if to == about.rcWork { let _ = ShowWindow(h, SW_MAXIMIZE); return Ok("full".into()); }
+        if IsZoomed(h).as_bool() || IsIconic(h).as_bool() { let _ = ShowWindow(h, SW_RESTORE); }
+        // Windows counts an edge that cannot be seen. Without this two halves would show a gap.
+        let (mut all, mut seen) = (RECT::default(), RECT::default());
+        let _ = GetWindowRect(h, &mut all);
+        if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut seen as *mut RECT as _, std::mem::size_of::<RECT>() as u32).is_err() { seen = all; }
+        let (l, t, r, b) = (to.left - (seen.left - all.left), to.top - (seen.top - all.top), to.right + (all.right - seen.right), to.bottom + (all.bottom - seen.bottom));
+        SetWindowPos(h, None, l, t, r - l, b - t, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS).map_err(|e| format!("it could not be moved: {}", e.message()))?;
+        Ok(side.trim().to_lowercase())
+    }
+}
+
+/// Opens an app while the person is still speaking, or finds it if it is open, and puts it on that side. Only for a name that
+/// is exactly an app's own. The keyboard stays with someone who is typing.
+pub fn open_early(app: &str, side: Option<&str>) -> Option<String> {
+    let want = alias(app);
+    let own = |w: &str| w.to_lowercase() == want.to_lowercase();
+    if !windows().iter().any(|w| own(&w.app)) && !installed(&want).is_some_and(|a| own(&a.name)) { return None; }
+    let typing = crate::hands::busy().then(|| (unsafe { GetForegroundWindow() }, crate::hands::keep()));
+    let begun = Instant::now();
+    let w = open(&want, "");
+    if let (Ok(w), Some(side)) = (&w, side) { if let Err(e) = arrange(w.hwnd, side) { util::log(&format!("not put on that side: {e}")); } }
+    if let Some((theirs, _typed)) = typing { surely(theirs); }
+    util::log(&format!("opened while they spoke, after {} ms: {}", begun.elapsed().as_millis(), w.is_ok()));
+    w.ok().map(|w| w.app)
+}
+
 fn open(app: &str, path: &str) -> Result<Window, String> {
     let want = alias(app);
     let before: Vec<isize> = windows().iter().map(|w| w.hwnd.0 as isize).collect();
@@ -2529,12 +2680,7 @@ fn open(app: &str, path: &str) -> Result<Window, String> {
             file.is_file() && (crate::files::open_with(path, app) || crate::files::open_with(path, &want)) || shell(path, "")
         }
     } else {
-        let apps = start_menu();
-        let lower = want.to_lowercase();
-        let pick = apps.iter().filter(|a| a.name.to_lowercase() == lower).min_by_key(|a| a.name.len())
-            .or_else(|| apps.iter().filter(|a| a.name.to_lowercase().starts_with(&lower)).min_by_key(|a| a.name.len()))
-            .or_else(|| apps.iter().filter(|a| a.name.to_lowercase().contains(&lower)).min_by_key(|a| a.name.len()));
-        match pick {
+        match installed(&want) {
             Some(a) => shell(&format!("shell:AppsFolder\\{}", a.id), ""),
             None => shell(&format!("{}.exe", app.trim().trim_end_matches(".exe")), ""),
         }
