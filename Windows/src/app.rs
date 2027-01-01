@@ -3572,7 +3572,7 @@ impl App {
             }
             Act::ForgetNote(i) => {
                 let entries=self.settings.library();
-                if i<entries.len() && crate::install::ask("Forget this item?", &entries[i], "Forget", "Cancel") {
+                if i<entries.len() && crate::install::ask_with("Forget this item?", &entries[i], "Forget", "Cancel", None, true).0 {
                     if i<self.settings.memories.len(){self.settings.memories.remove(i);}else{self.settings.routines.remove(i-self.settings.memories.len());}
                     self.st.library_page=self.st.library_page.min(entries.len().saturating_sub(2)/5);
                     self.settings.save();

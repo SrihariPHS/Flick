@@ -26,32 +26,3 @@ BEGIN
     VALUE "Translation", 0x409, 1200
   END
 END
-
-// Server settings use native edit controls and dialog units so Windows handles
-// keyboard navigation, accessibility, text scaling and high contrast.
-201 DIALOGEX 0, 0, 298, 174
-STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "Model server"
-FONT 9, "Segoe UI"
-BEGIN
-    LTEXT "Server &address", -1, 12, 10, 274, 10
-    EDITTEXT 101, 12, 22, 274, 15, ES_AUTOHSCROLL
-    LTEXT "Use HTTPS, or HTTP without a key on your private network.", -1, 12, 40, 274, 15
-    LTEXT "API &key (optional)", -1, 12, 58, 274, 10
-    EDITTEXT 102, 12, 70, 274, 15, ES_PASSWORD | ES_AUTOHSCROLL
-    PUSHBUTTON "&Forget this server", 103, 12, 91, 87, 16
-    LTEXT "Windows stores the key in Credential Manager. Connect checks the models on this server.", 104, 12, 113, 274, 26
-    DEFPUSHBUTTON "&Connect", IDOK, 154, 145, 62, 17
-    PUSHBUTTON "Cancel", IDCANCEL, 224, 145, 62, 17
-END
-
-202 DIALOGEX 0, 0, 252, 78
-STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "Sign in with Claude"
-FONT 9, "Segoe UI"
-BEGIN
-    LTEXT "Paste the &code Claude gave you in your browser.", -1, 12, 10, 228, 12
-    EDITTEXT 102, 12, 24, 228, 15, ES_PASSWORD | ES_AUTOHSCROLL
-    DEFPUSHBUTTON "&Continue", IDOK, 108, 49, 62, 17
-    PUSHBUTTON "Cancel", IDCANCEL, 178, 49, 62, 17
-END

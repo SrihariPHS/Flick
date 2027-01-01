@@ -35,6 +35,8 @@ mod swap;
 #[cfg(windows)]
 mod boxed;
 #[cfg(windows)]
+mod card;
+#[cfg(windows)]
 mod frames;
 #[cfg(windows)]
 mod hands;

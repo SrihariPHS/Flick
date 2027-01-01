@@ -120,7 +120,7 @@ impl Look<'_> {
     }
 }
 
-fn colorref(c: Rgba) -> COLORREF {
+pub fn colorref(c: Rgba) -> COLORREF {
     let b = |v: f32| (v.clamp(0., 1.) * 255.).round() as u32;
     COLORREF(b(c.0) | b(c.1) << 8 | b(c.2) << 16)
 }
