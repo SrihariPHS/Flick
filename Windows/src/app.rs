@@ -2018,11 +2018,12 @@ impl App {
                 AppEvent::Helper(f) => self.helper_event(f),
                 AppEvent::Cohere(f) => {
                     use crate::helper::Fetch;
-                    self.st.hint = match f {
-                        Fetch::Getting(_, words) | Fetch::Failed(words) => words,
-                        Fetch::Done => { crate::cohere::warm(); "Sharper dictation is ready.".into() }
-                    };
-                    self.draw_prefs();
+                    if matches!(f, Fetch::Done) { crate::cohere::warm(); }
+                    // It comes by itself the first time someone talks. Only Settings, where it can be switched, tells how far it is.
+                    if self.prefs_shown {
+                        self.st.hint = match f { Fetch::Getting(_, words) | Fetch::Failed(words) => words, Fetch::Done => "Sharper dictation is ready.".into() };
+                        self.draw_prefs();
+                    }
                 }
                 AppEvent::AgentGone(id,m) => {
                     let gone=|a:&mut App|a.lost(m);
@@ -2789,6 +2790,8 @@ impl App {
         self.prefs_shown = false;
         self.prefs.shown = false;
         self.st.panel = 0;
+        // Settings has said it. The pill doesn't say it again.
+        self.st.hint.clear();
         if let Some(l) = &self.prefs.layer {
             let _ = l.appear(&self.gfx, &self.theme, false, self.prefs.scale());
         }
