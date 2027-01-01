@@ -130,6 +130,8 @@ pub enum Input {
 pub trait Tools: Send {
     fn prepare(&mut self, _window: isize, _asked: u32) -> Option<Receiver<String>> { None }
     fn background(&self) {}
+    /// Starts an app or a page they asked for by name, so that it is there when the model asks for it.
+    fn head_start(&self, _what: &str) {}
     /// The person added something, so a wait ends early.
     fn nudge(&self) {}
     /// The request is over without a word about it, so nothing of it may run and the screen is free again.
@@ -642,6 +644,9 @@ impl<W: Write> Session<W> {
         // Queue the baseline on the same worker as subsequent actions. It always
         // precedes them, but neither model startup nor the UI has to wait for it.
         let snapshot = self.tools.prepare(if r.background { 0 } else { r.initial_window }, r.asked);
+        if r.auto_access && !r.background && !r.look_only {
+            if let Some(what) = crate::quick::first_app(&r.text).or_else(|| crate::quick::first_page(&r.text)) { self.tools.head_start(what); }
+        }
         self.requests += 1;
         self.clock = Clock { asked: Some(Instant::now()), ..Default::default() };
         self.clock.think(false);

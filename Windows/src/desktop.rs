@@ -516,6 +516,17 @@ fn let_go(window: HWND) -> bool {
     }
 }
 
+/// Selects everything in what has the keyboard. A standard text box is told to: the new Notepad hears of Ctrl late while
+/// it is busy, and typed an "a" over the page instead.
+fn select_all() {
+    caught_up();
+    if let Some((h, _)) = focused().filter(|(_, class)| class == "edit" || class.contains(".edit.") || class.contains("richedit")) {
+        let told = unsafe { SendMessageTimeoutW(h, windows::Win32::UI::Controls::EM_SETSEL, WPARAM(0), LPARAM(-1), SMTO_ABORTIFHUNG, 1000, None) }.0 != 0;
+        if told { return; }
+    }
+    press(&[VK_CONTROL, VIRTUAL_KEY('A' as u16)]);
+}
+
 /// The real key for a character on this keyboard, and whether it needs Shift. None where there isn't a plain one.
 fn plain_key(u: u16, caps: bool) -> Option<(VIRTUAL_KEY, bool)> {
     unsafe {
@@ -1285,6 +1296,24 @@ impl Tools for Desk {
         Some(rx)
     }
     fn background(&self) { self.moved.store(true, Ordering::Release); }
+    fn head_start(&self, app: &str) {
+        let web = app.starts_with("http");
+        let want = if web { app.to_string() } else { alias(app) };
+        util::spawn("head start", move || {
+            if web {
+                *STARTED.lock().unwrap_or_else(|e| e.into_inner()) = Some((want.clone(), Instant::now()));
+                shell(&want, "");
+                util::log("started the page ahead");
+                return;
+            }
+            // Only an app that is really called that, and is not open. A browser would get a page nobody asked for.
+            let Some(a) = installed(&want).filter(|a| a.name.eq_ignore_ascii_case(&want)) else { return };
+            if want == "File Explorer" || browser(&a.id) || browser(&a.name) || a.name.contains("Edge") || find(&want).is_some_and(|w| score(&w, &want) >= 2) { return; }
+            *STARTED.lock().unwrap_or_else(|e| e.into_inner()) = Some((want.clone(), Instant::now()));
+            shell(&format!("shell:AppsFolder\\{}", a.id), "");
+            util::log(&format!("started {want} ahead"));
+        });
+    }
     fn ended(&self) {
         self.epoch.fetch_add(1, Ordering::AcqRel);
         turn::leave(self.id);
@@ -1462,7 +1491,7 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
                     std::thread::sleep(Duration::from_millis(60));
                 }
                 let there = Instant::now();
-                if web && there > end { util::log("the address never came"); }
+                if web && there > end { util::log(&format!("the address never came: {}", if uia.address(&w).is_some_and(|a| !a.is_empty()) { "another one is there" } else { "none is there" })); }
                 let v = uia.read(&w, find_, 450, || j.over());
                 let took = there.elapsed();
                 let v = v.map(|v| loaded(uia, &w, find_, v, took));
@@ -2462,7 +2491,8 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 let _ = n.el.SetFocus();
                 if !has_keys(uia, n) { return Err(format!("{} \"{}\" did not take the keyboard. Nothing was typed", n.role, n.name)); }
                 still()?;
-                press(&[VK_CONTROL, VIRTUAL_KEY('A' as u16)]);
+                to_page(uia);
+                select_all();
                 if value.is_empty() { press(&[VK_DELETE]); } else if !type_text(value, &place)? { *unproved.borrow_mut() = Some(body(value)); }
                 if let Some(p) = pattern::<IUIAutomationValuePattern>(&n.el, UIA_ValuePatternId) {
                     // What it says once it has stopped changing. It may write a number or a date in its own way, but not leave some out.
@@ -2525,7 +2555,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 }
                 if opens(&keys) { *opener.borrow_mut() = uia.focus().map(|n| (k.to_string(), runtime_id(&n.el))); }
                 if keys == [VK_CONTROL, VIRTUAL_KEY('N' as u16)] || keys == [VK_CONTROL, VIRTUAL_KEY('T' as u16)] { return begin_new(uia, &keys, k); }
-                press(&keys);
+                if keys == [VK_CONTROL, VIRTUAL_KEY('A' as u16)] { select_all(); } else { press(&keys); }
                 return Ok(format!("pressed {k}"));
             }
             for (name, pid, verb) in [("select", UIA_SelectionItemPatternId, "selected"), ("toggle", UIA_TogglePatternId, "toggled"), ("expand", UIA_ExpandCollapsePatternId, "opened")] {
@@ -3021,6 +3051,15 @@ pub fn open_early(app: &str, side: Option<&str>) -> Option<String> {
 
 fn name_of(named: &Option<String>) -> &str { named.as_deref().unwrap_or("") }
 
+/// An app or a page that is already on its way, so it isn't started a second time.
+static STARTED: std::sync::Mutex<Option<(String, Instant)>> = std::sync::Mutex::new(None);
+
+/// Whether this is what was started ahead. Only once: asked for again, it opens again.
+fn on_its_way(what: &str) -> bool {
+    let plain = |s: &str| s.trim_end_matches('/').to_lowercase();
+    STARTED.lock().unwrap_or_else(|e| e.into_inner()).take_if(|a| plain(&a.0) == plain(what)).is_some_and(|a| a.1.elapsed() < Duration::from_secs(10))
+}
+
 fn open(app: &str, path: &str) -> Result<Window, String> {
     let want = alias(app);
     let before: HashMap<isize, String> = windows().into_iter().map(|w| (w.hwnd.0 as isize, w.title)).collect();
@@ -3032,7 +3071,7 @@ fn open(app: &str, path: &str) -> Result<Window, String> {
         }
     }
     let launched = if !path.is_empty() && (path.starts_with("https://") || path.starts_with("http://")) {
-        shell(path, "")
+        on_its_way(path) || shell(path, "")
     } else if !path.is_empty() {
         if crate::files::runs(path) {
             return Err(format!("{path} would run, not open, so it was left alone. The person can start it themselves."));
@@ -3047,6 +3086,8 @@ fn open(app: &str, path: &str) -> Result<Window, String> {
             // In the app they named, where Windows offers it for this kind of file, else in the usual one.
             file.is_file() && (crate::files::open_with(path, app) || crate::files::open_with(path, &want)) || shell(path, "")
         }
+    } else if on_its_way(&want) {
+        true
     } else {
         match installed(&want) {
             Some(a) => shell(&format!("shell:AppsFolder\\{}", a.id), ""),

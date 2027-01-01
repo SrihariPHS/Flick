@@ -32,7 +32,15 @@ param([switch]$NoLaunch, [switch]$Uninstall)
             }
         }
     }
-    function Get-FlickHash([string]$path) { (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash }
+    function Get-FlickHash([string]$path) {
+        try { (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash } catch {
+            # 225 and 226 are what Windows says of a file its antivirus has blocked or taken away.
+            $code = try { [IO.File]::OpenRead($path).Dispose(); 0 } catch { $_.Exception.GetBaseException().HResult -band 0xFFFF }
+            if ($code -in 225, 226) { throw $blocked }
+            throw
+        }
+    }
+    $blocked = 'The antivirus on this PC blocked Flick, so it is not installed. Open Windows Security, then Protection history, and tell us the name it shows: https://github.com/SrihariPHS/Flick/issues'
     $tls = [Net.ServicePointManager]::SecurityProtocol
     $before = $env:FLICK_NO_LAUNCH
     $dir = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()))
@@ -67,7 +75,8 @@ param([switch]$NoLaunch, [switch]$Uninstall)
             return
         }
         if ($p.ExitCode -ne 0) { throw "Flick setup failed ($($p.ExitCode)). Quit Flick and try again." }
-        if (-not (Test-Path -LiteralPath $installed) -or (Get-FlickHash $installed) -ne $expected) {
+        if (-not (Test-Path -LiteralPath $installed)) { throw $blocked }
+        if ((Get-FlickHash $installed) -ne $expected) {
             throw 'The installed copy could not be verified.'
         }
         Write-Host "Flick $version is installed. Open it from Start any time."
