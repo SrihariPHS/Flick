@@ -2,15 +2,19 @@ name: Real microphone
 on: { push: { branches: [mic] } }
 permissions: { contents: read, actions: read }
 jobs:
-  mic:
+  page:
     runs-on: windows-latest
     timeout-minutes: 25
     defaults: { run: { shell: pwsh, working-directory: Windows } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: Flick-Windows-x64, path: Windows, run-id: "53083533666", github-token: "${{ github.token }}" }
-      - run: ./ci/mic.ps1 -Exe Flick-Windows-x64.exe -Out shots
+        with: { name: Flick-Windows-x64, path: Windows/a, run-id: "53079463521", github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: Flick-Windows-x64, path: Windows/b, run-id: "53083533666", github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: Flick-Windows-x64, path: Windows/c, run-id: "53084982641", github-token: "${{ github.token }}" }
+      - run: ./ci/page.ps1 -Exe c/Flick-Windows-x64.exe -Out shots -Builds @{ '1-before' = 'a/Flick-Windows-x64.exe'; '2-tabs' = 'b/Flick-Windows-x64.exe'; '3-now' = 'c/Flick-Windows-x64.exe' }
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: mic, path: Windows/shots }
