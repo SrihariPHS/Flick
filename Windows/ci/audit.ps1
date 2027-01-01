@@ -50,11 +50,15 @@ Install-Flick
 Set-Setting 'esc_stops' $true
 Set-Setting 'automatic_updates' $false
 Set-Setting 'sharp' $false
+if($Group -eq 'keytrace'){
+    $Group='raise'
+    [IO.File]::WriteAllText("$env:TEMP/audit-keytrace",'1')
+}
 if($Group -in 'explorer','namedfolder'){ . "$PSScriptRoot/audit-explorer.ps1"; return }
 if($Group -in 'longheaders','longbody','headers','body','cancel','listing'){ . "$PSScriptRoot/audit-local.ps1"; return }
 if($Group -in 'stopopen','multi','update','settings','menuvoice','voiceswitch','corrections','menukeys'){ . "$PSScriptRoot/audit-ui.ps1"; return }
 if($Group -in 'scan113','scan12','clean','slowchat','coldmenu','rescan','hostloss'){ . "$PSScriptRoot/audit-start.ps1"; return }
-if ($Group -in 'locale','tree','point','document','placement','onefocus','retract','lag','kidkeys','vanish','guard','proof','longstop','signedout','double','frames','newpeer','actpeer','oldpeer','network','writefault','shortcut','layout','stoparrange','shortpath','selection','newdialog','scale150','doccheck','changedfile') { . "$PSScriptRoot/audit-new.ps1"; return }
+if ($Group -in 'locale','tree','point','document','placement','onefocus','retract','lag','kidkeys','vanish','guard','proof','longstop','signedout','double','frames','newpeer','actpeer','oldpeer','network','writefault','shortcut','layout','stoparrange','shortpath','selection','newdialog','scale150','doccheck','changedfile','pairlaunch') { . "$PSScriptRoot/audit-new.ps1"; return }
 $flick=Start-Flick $base
 if($Group -in 'draft','logoff'){ . "$PSScriptRoot/audit-pill.ps1"; return }
 $words='abcdefghijklmno'
@@ -63,7 +67,10 @@ $trials=switch ($Group) {
  'stale' { 30,170,300,550,710,865,1050,1350,1550 }
  'stopcheck' { 0,65,140,230,360,450,600,850 }
  'outside' { 610,830,1090,1350,1610,1910,2200,2450 }
- 'raise' { 50,300,650,1000,1160,1340,1530,1780,2010,2130,2280,2560 }
+ 'raise' {
+    if(Test-Path "$env:TEMP/audit-keytrace"){1920,1980,2010,2010,2060,2110,2150,2190,2230,2260,2280,2280,2300}
+    else {50,300,650,1000,1160,1340,1530,1780,2010,2130,2280,2560}
+ }
  'pop' { 35,200,420,690,880,1150,1590 }
  'interact' { 100,350,600,850,1000,1350 }
  'split' { 0,130,390,620,990,1350,1850 }
@@ -191,6 +198,9 @@ foreach($trial in $trials) {
     $held=[regex]::Match((Fresh),'passed on (\d+) key').Groups[1].Value
     $notes=@((Pill).notes | Where-Object {$_}).Count
     Write-Host "ROW $Group $trial at=$at picked=[$picked] ack=$ack done=$done outcome=$finish title=[$((Pill).title)] asked=$asked held=$held notes=$notes A=[$(Field A)] B=[$(Field B)] C=[$(Field C)] Q=[$(Field Q)] events=[$(Events oa)] other=[$(Events oc)] B-events=[$(Events ob)] tool=[$tool] history=[$history]"
+    if(Test-Path "$env:TEMP/audit-keytrace"){
+        Write-Host "ROW keytrace $trial sent=abcdefghijklmnopqrstuvwxyz0123456789 A=[$(Field A)] C=[$(Field C)] A-input=[$(Events keysA)] C-input=[$(Events keysC)] guard=[$([regex]::Match((Fresh),'kept [0-9]+ key moves').Value)]"
+    }
     $procs | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 250
 }

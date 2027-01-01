@@ -242,7 +242,7 @@ impl<W: Write> Fake<W> {
                 let line = if name == "act" || name == "mark" { reply.lines().next().unwrap_or("").chars().take(180).collect::<String>() } else { String::new() };
                 if name=="open" || name=="state" {
                     // Record only the synthetic target names and evidence of selection.
-                    let kinds = ["Bench A","Bench B","Bench C","AuditFolder","TreeItem","ListItem","Tree draft","List draft","selected","put on the screen","ReadyEditor"];
+                    let kinds = ["Bench A","Bench B","Bench C","AuditFolder","TreeItem","ListItem","Tree draft","List draft","selected","put on the screen","ReadyEditor","was not opened","also open now"];
                     let flags = kinds.iter().filter(|k|reply.contains(**k)).copied().collect::<Vec<_>>().join(",");
                     report.push(format!("{name}={ok} [{flags}]"));
                 } else {

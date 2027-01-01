@@ -118,7 +118,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: Flick-Windows-x64
-          run-id: ${{ inputs.stock_run || github.run_id }}
+          run-id: ${{ startsWith(matrix.what, 'current-') && '53077530757' || inputs.stock_run || github.run_id }}
           github-token: ${{ github.token }}
           path: Windows
       - uses: actions/download-artifact@v4
@@ -135,6 +135,7 @@ jobs:
           $sum = (Get-FileHash Flick-Windows-x64.exe).Hash.ToLower()
           if ($sum -ne ((Get-Content Flick-Windows-x64.exe.sha256 -Raw) -split ' ')[0]) { throw 'Incorrect build' }
           Write-Host "Stock executable $sum"
+          $env:CASE_NAME = $env:CASE_NAME -replace '^current-',''
           if ($env:CASE_NAME -in 'idle','adapters') {
             python -u ci/audit-adapters.py $env:CASE_NAME
           } else {

@@ -14,6 +14,8 @@ public static class Bench {
     static TextBox Editor(Form f, string label) {
         var e = new TextBox { Multiline=true, AccessibleName="Draft" };
         e.SetBounds(12,10,300,112); f.Controls.Add(e);
+        if(File.Exists(Path.Combine(Path.GetTempPath(),"audit-keytrace")))
+            e.KeyPress+=delegate(object sender,KeyPressEventArgs arg){ if(char.IsLetterOrDigit(arg.KeyChar)) Note("keys"+label,arg.KeyChar.ToString()); };
         File.WriteAllText(PathOf(label),e.Handle.ToInt64().ToString());
         f.Shown += delegate { e.Focus(); };
         return e;

@@ -156,6 +156,10 @@ foreach($trial in $trials){
                 Observe 'allow-first-delete-only' $true
             }
         }
+        'pairlaunch' {
+            Send-Spec @{tool='open';args=@{app='Bench A';side='left';with=@{app='NoSuchAuditApp';side='right'};last=$true}}
+            Observe 'pair-with-unavailable-app'
+        }
         'scale150' {
             Send-Spec @(@{tool='open';args=@{app='Bench A';side='right'}}, (Act-A @{type='SCALED'} 'Bench A'))
             Observe 'side=right'
