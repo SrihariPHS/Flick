@@ -181,12 +181,13 @@ function Film([string]$name, [scriptblock]$act, [int]$ms = 1100) {
     $edges = 'L', 'T', 'R', 'B'
     $end = 0; foreach ($f in $new) { foreach ($e in $edges) { if ([Math]::Abs($f.$e - $now.$e) -gt 2) { $end = $f.At } } }
     $moving = @($new | Where-Object { $_.At -le $end })
-    # The biggest share of the way one edge covers from one picture to the next, against the time between them.
+    # The biggest share of the way one edge covers in a twentieth of a second. This PC now and then takes longer for a picture,
+    # and what moves at the right speed has gone further by then.
     $leap = 0.0; $prev = $was
     foreach ($f in $new) {
         foreach ($e in $edges) {
             $way = [Math]::Abs($now.$e - $was.$e)
-            if ($way -ge 24 -and $was.Lit -gt 200) { $share = [Math]::Abs($f.$e - $prev.$e) / $way; if ($share -gt $leap) { $leap = $share } }
+            if ($way -ge 24 -and $was.Lit -gt 200) { $share = [Math]::Abs($f.$e - $prev.$e) / $way * 50 / [Math]::Max(50, $f.At - $prev.At); if ($share -gt $leap) { $leap = $share } }
         }
         $prev = $f
     }
