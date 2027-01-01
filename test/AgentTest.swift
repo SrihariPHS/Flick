@@ -739,10 +739,12 @@ import SwiftUI
     // A spent allowance pauses the work. Attempts that fail after it never replace it.
     let x=Agent();x.conversation=true;x.question="Plan the trip in Notes";x.updates="\nCorrection: leave earlier";x.failed=true;x.answer="Out of credits. I saved this request."
     x.shelve();precondition(x.paused && !x.failed && x.outcome=="paused" && x.checkpoint=="Plan the trip in Notes\nCorrection: leave earlier" && x.replyText==x.answer && x.phase=="Paused · AI limit reached")
+    precondition(x.trail.last=="AI limit reached" && x.history.contains("AI limit reached"))
     x.paused=false;x.checkpoint="";x.question="Open the map";x.updates="";x.shelve();precondition(x.checkpoint.hasPrefix("Plan the trip"))
     x.clearCheckpoint();x.question="Open the map";x.shelve();precondition(x.checkpoint=="Open the map");x.clearCheckpoint()
     // An AI that can't be used at all isn't called a usage limit, and the offer goes once the task does.
     x.offer="Claude";x.unusable=true;x.shelve();precondition(x.phase=="Paused · AI not available" && x.taskDetail=="This AI can’t be used")
+    precondition(x.trail.last=="AI not available" && x.history.contains("AI not available"))
     x.clearCheckpoint();precondition(x.offer.isEmpty && !x.unusable)
     // Words said to someone else leave no reply, no result and no trace in the conversation.
     x.history="User: Earlier\nUser: Yeah, Ben";x.question="Yeah, Ben";x.hush();x.overheard()

@@ -42,8 +42,8 @@ extension Agent {
     static let noSignal="I can’t hear anything · check your mic"
     /// Paused by the provider, not by the person.
     var spent:Bool {paused && !shelf.isEmpty}
-    /// Why it can’t go on by itself, in two words.
-    var blocked:String {unusable ? "AI not available":"usage limit"}
+    /// Why it can’t go on by itself.
+    var blocked:String {unusable ? "AI not available":"AI limit reached"}
     var taskPhase:String {
         if !accessMessage.isEmpty {return "Needs your OK"}
         if paused {return "Task paused"}
@@ -66,7 +66,7 @@ extension Agent {
     }
     var taskDetail:String {
         if !accessMessage.isEmpty {return "Allow it or not?"}
-        if paused {return spent ? "You’ve reached your AI’s limit":"Press Play to carry on"}
+        if paused {return spent ? (unusable ? "This AI can’t be used":"You’ve reached your AI’s limit"):"Press Play to carry on"}
         if busy || quickRunning {
             if waitingForProgress {return status.isEmpty ? "Nothing new for 10 seconds":status}
             if !micWarning.isEmpty {return micWarning}
@@ -93,7 +93,7 @@ extension Agent {
         if let field=liveField {return "Typing in "+field.name}
         if hearing {return "Hearing you…"}
         if watchNotice && !busy {return "File changed"}
-        if paused {return !draft.isEmpty ? "Paused · ready to send":spent ? "Paused · AI limit reached":"Paused"}
+        if paused {return !draft.isEmpty ? "Paused · ready to send":spent ? "Paused · "+blocked:"Paused"}
         if conversation && !draft.isEmpty && !busy {return "Check it, then send"}
         if mode != "Talk" && !muted {return mode}
         if !waitingPhrase.isEmpty {return "Go on…"}

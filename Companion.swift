@@ -180,15 +180,14 @@ extension Agent {
         if backgroundTurn {backgroundNext=true}
         submit();pickedUp=again
     }
-    /// The provider's allowance ran out. Keep the work as a paused task instead of failing it, and
-    /// keep the first one when more requests fail before the allowance is back.
+    /// Keep the first paused task when more requests fail while the provider is unavailable or out of credit.
     func shelve(){
         returnTyped()
         let work=whole(shelf.isEmpty ? question+updates:shelf+updates)
         failed=false;outcome="paused";paused=true;shelf=work;checkpoint=work;voiceBacklog=[]
-        history=String((history+"\nStopped when the provider allowance ran out. Check current state before resuming.").suffix(8000))
+        history=String((history+"\nPaused. "+blocked+". Check current state before resuming.").suffix(8000))
         if remember && !privateMode && !sensitive(work) {book.checkpoint=work;book.target=focus;saveBook()}
-        event("AI limit reached");record("paused");saveRecent()
+        event(blocked);record("paused");saveRecent()
         unread=true;controller.finished(self);showReply(answer)
     }
     /// Goes on with the other AI, from where the chosen one stopped.
