@@ -866,11 +866,11 @@ fn arrived(v: &View, url: &str) -> bool {
     v.nodes.iter().any(|n| n.role == "Document" && n.value.as_deref().is_some_and(|a| { let a = plain(a); !a.is_empty() && (a.starts_with(&want) || want.starts_with(&a) && a.contains('/')) }))
 }
 
-/// Closes every tab of the browser in front but the one that shows. How many went. A pinned tab has no cross and stays.
-pub fn close_other_tabs() -> Option<usize> {
+/// Closes every tab of the browser in front but the one that shows, and tells `done` how many went. None: that couldn't be
+/// done. False if no browser is in front. A pinned tab has no cross and stays.
+pub fn close_other_tabs(done: impl FnOnce(Option<usize>) + Send + 'static) -> bool {
     let w = describe(root(unsafe { GetForegroundWindow() }));
-    if !browser(&w.exe) { return None; }
-    let (tx, rx) = channel();
+    if !browser(&w.exe) { return false; }
     let at = w.hwnd.0 as isize;
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -890,9 +890,9 @@ pub fn close_other_tabs() -> Option<usize> {
             if others.is_empty() && tabs.len() > 1 { return None; }
             Some(others.iter().rev().filter(|p| p.Invoke().is_ok()).count())
         })();
-        let _ = tx.send(closed);
+        done(closed);
     });
-    rx.recv_timeout(Duration::from_millis(2500)).ok().flatten()
+    true
 }
 
 /// Nothing but the frame of a window: its title, its menu and the buttons in its corner.
@@ -2259,9 +2259,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         if there { j.fronted.store(true, Ordering::Release); CHOSEN.store(w.hwnd.0 as isize, Ordering::Relaxed); }
         there
     };
-    // They clicked in this window after they had asked, and nobody has looked since. The keyboard may be where they write.
-    let clicked = !background && here() && j.asked.1 != 0 && crate::hands::after(j.asked.1) && crate::hands::clicked() && !views.contains_key(&(w.hwnd.0 as isize));
-    crate::hands::acted();
+    let unread = !background && here() && !views.contains_key(&(w.hwnd.0 as isize));
     let mut stayed = !background && fits_behind(&steps[0]) && taken();
     if !background && !stayed && !forward() {
         return Err(format!("Couldn't bring {} to the front. Ask the person to click it, then try again.", w.app));
@@ -2269,6 +2267,9 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     started(w.pid);
     let before_view = uia.read(&w, "", 450, || j.over()).map_err(|e| format!("Couldn't read {}: {e}", w.app))?;
     let before = before_view.text.clone();
+    // They clicked in this window after they had asked, and nobody had looked by then. The keyboard may be where they write.
+    let clicked = unread && j.asked.1 != 0 && crate::hands::after(j.asked.1) && crate::hands::clicked();
+    crate::hands::acted();
     // Ids refer to the last read the model saw, when there was one.
     let last = views.remove(&(w.hwnd.0 as isize));
     let ids = last.as_ref().unwrap_or(&before_view);

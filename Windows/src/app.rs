@@ -46,6 +46,8 @@ pub const WM_FLICK_STOP: u32 = WM_APP + 6;
 const WM_FLICK_GIVEN: u32 = WM_APP + 7;
 /// The compositor has finished a motion of the pill: the number it was given.
 const WM_FLICK_STILL: u32 = WM_APP + 8;
+/// The other tabs of a browser are closed: one more than how many, or 0 if that couldn't be done.
+const WM_FLICK_TABS: u32 = WM_APP + 9;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const HK_TYPE: i32 = 1;
 const HK_CALL: i32 = 2;
@@ -194,6 +196,9 @@ pub struct App {
     sent: String,
     /// Corrections in the order the person sent them, until confirmed.
     steering: Vec<Correction>,
+    /// "Close all tabs but this" while it is being done, and whether the AI is to do it after all.
+    closing: Option<(String, bool)>,
+    no_short_way: bool,
     drag: Option<(i32, i32)>,
     /// The control under the last press: its place then, and the prompt it answered.
     press: Option<(Act, windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F, Option<String>)>,
@@ -347,6 +352,8 @@ pub fn run(startup: bool, ask: Ask) -> i32 {
             looked: None,
             sent: String::new(),
             steering: vec![],
+            closing: None,
+            no_short_way: false,
             drag: None,
             press: None,
             unfinished: None,
@@ -443,6 +450,10 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_FLICK_STILL => {
             with(|a| if wp.0 == a.motion.get() { log("the pill came to rest"); a.trim_pill(); });
+            LRESULT(0)
+        }
+        WM_FLICK_TABS => {
+            with(|a| a.tabs_closed(wp.0.checked_sub(1)));
             LRESULT(0)
         }
         WM_FLICK_STOP => {
@@ -1159,12 +1170,6 @@ impl App {
             }
             return Some("Saved to your memory library.".into());
         }
-        if crate::shortcuts::close_other_tabs(text) {
-            self.capture_focus();
-            self.give_keys_back();
-            // Anything but a browser with tabs in front is for the AI.
-            return match crate::desktop::close_other_tabs()? { 0 => Some("This is the only tab.".into()), 1 => Some("Closed the other tab.".into()), n => Some(format!("Closed the other {n} tabs.")) };
-        }
         if let Some(keys) = crate::shortcuts::navigation(text) {
             self.capture_focus();
             self.give_keys_back();
@@ -1208,23 +1213,54 @@ impl App {
         }
     }
 
+    /// An answer that needed no AI.
+    fn say_at_once(&mut self, question: String, result: String) {
+        let st = &mut self.st;
+        st.question = question;
+        st.reply = result.clone();
+        st.answer = result;
+        st.outcome = "reply".into();
+        st.failed = false;
+        st.folded = false;
+        st.seen = false;
+        self.reply_scroll = 0.0;
+        unsafe { SetTimer(Some(self.host), T_REST, (self.st.reading_time() * 1000.0) as u32, None); }
+        self.present_pill();
+        self.refresh();
+    }
+
+    /// The other tabs have been closed, or that couldn't be done and the AI is asked as for anything else.
+    fn tabs_closed(&mut self, closed: Option<usize>) {
+        let Some((text, voice)) = self.closing.take() else { return };
+        let said = match closed {
+            None => {
+                self.no_short_way = true;
+                return self.dispatch(text, voice);
+            }
+            Some(0) => "This is the only tab.".to_string(),
+            Some(1) => "Closed the other tab.".into(),
+            Some(n) => format!("Closed the other {n} tabs."),
+        };
+        log(&format!("closed {} other tabs", closed.unwrap_or(0)));
+        // What the AI is busy with goes on.
+        if self.st.busy || self.st.access.is_some() || self.st.paused { self.confirm(&said); self.refresh(); } else { self.say_at_once(text, said); }
+    }
+
     fn dispatch(&mut self, mut text: String, voice: bool) {
+        if !std::mem::take(&mut self.no_short_way) && self.closing.is_none() && crate::shortcuts::close_other_tabs(&text) {
+            self.capture_focus();
+            self.give_keys_back();
+            let host = self.host.0 as isize;
+            if crate::desktop::close_other_tabs(move |n| unsafe { let _ = PostMessageW(Some(HWND(host as _)), WM_FLICK_TABS, WPARAM(n.map_or(0, |n| n + 1)), LPARAM(0)); }) {
+                self.closing = Some((text, voice));
+                return;
+            }
+        }
         // A saved request goes in as if they had just said it, with the same questions asked on the way.
         if let Some(r) = crate::shortcuts::meant(&text, &self.settings.routines).filter(|r| !r.task.is_empty() && !self.st.private) { text = r.task.clone(); }
         if !self.st.busy && self.st.access.is_none() && !self.st.paused {
             if let Some(result) = self.local_command(&text) {
-                let st = &mut self.st;
-                st.question = text;
-                st.reply = result.clone();
-                st.answer = result;
-                st.outcome = "reply".into();
-                st.failed = false;
-                st.folded = false;
-                st.seen = false;
-                self.reply_scroll = 0.0;
-                unsafe { SetTimer(Some(self.host), T_REST, (self.st.reading_time() * 1000.0) as u32, None); }
-                self.present_pill();
-                self.refresh();
+                self.say_at_once(text, result);
                 return;
             }
         }
