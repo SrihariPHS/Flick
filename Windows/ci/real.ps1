@@ -2,11 +2,13 @@
 # only when the file, the window or the answer is what the person asked for. The whole screen is filmed throughout.
 # A disposable PC with no sign-ins: OpenCode's free model, or a small model on the PC itself.
 param(
-    [Parameter(Mandatory)][ValidateSet('opencode','ollama')][string]$Provider,
+    [Parameter(Mandatory)][ValidateSet('opencode','ollama','codex')][string]$Provider,
     [Parameter(Mandatory)][string]$Exe,
     [Parameter(Mandatory)][string]$Out
 )
-if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'This check requires a disposable GitHub-hosted runner.' }
+# With a person's own sign-in only on the PC set up for this, never on GitHub.
+$own = $env:COMPUTERNAME -eq 'FLICK-TEST'
+if (($Provider -eq 'codex') -ne $own -or !$own -and ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted')) { throw 'This check requires a disposable GitHub-hosted runner.' }
 . "$PSScriptRoot/lib.ps1"
 trap { Shot '99-stopped' 0; if ($film) { $film | Stop-Process -Force -ErrorAction SilentlyContinue }; $results | Set-Content (Join-Path $Out 'results.txt'); break }
 function Get-ProviderBinary($Uri, $Digest, $Name) {
@@ -18,9 +20,9 @@ function Get-ProviderBinary($Uri, $Digest, $Name) {
     $env:PATH = "$($file.DirectoryName);$env:PATH"
     return $file.FullName
 }
-Install-Flick
+if (!$own) { Install-Flick }
 Set-Setting 'sharp' $false
-Set-Setting 'effort' 0
+if (!$own) { Set-Setting 'effort' 0 }
 if ($Provider -eq 'ollama') {
     $binary = Get-ProviderBinary 'https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-windows-amd64.zip' '29af00634c3e9122d0c48bc4973b96b5a1fd62ce359b0a25043c36c522bfc891' 'ollama'
     $env:OLLAMA_HOST = '127.0.0.1:11434'; $env:OLLAMA_NO_CLOUD = '1'; $env:OLLAMA_CONTEXT_LENGTH = '16384'
@@ -29,19 +31,22 @@ if ($Provider -eq 'ollama') {
     for ($i = 0; $i -lt 30; $i++) { try { Invoke-RestMethod "$url/api/version" | Out-Null; break } catch { Start-Sleep -Seconds 1 } }
     Invoke-RestMethod "$url/api/pull" -Method Post -ContentType 'application/json' -Body (@{model=$model;stream=$false} | ConvertTo-Json) -TimeoutSec 600 | Out-Null
     Set-Setting 'provider' 'server'; Set-Setting 'server_url' "$url/v1"
+} elseif ($own) {
+    # As the person set it up: their AI, their model. Only the way in is watched.
+    $most = 120; $model = 'as set up'
 } else {
     $null = Get-ProviderBinary 'https://github.com/anomalyco/opencode/releases/download/v2.7.0/opencode-windows-x64.zip' 'f4c6984bf4c2a1992ddaba521ffb6d2010928257b625a73c503f7f793c0dd7fa' 'opencode'
     $model = 'opencode/muse-ember-1.1-free'; $most = 120
     Set-Setting 'provider' 'opencode'
 }
-Set-Setting 'model' $model
+if (!$own) { Set-Setting 'model' $model }
 
 # A picture of the screen about twice a second, named by the time, in a process of its own.
 $reel = Join-Path $Out 'film'; New-Item -ItemType Directory -Force $reel | Out-Null
 $film = Start-Process pwsh -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-Command', "Add-Type -AssemblyName System.Drawing, System.Windows.Forms; `$r = [Windows.Forms.Screen]::PrimaryScreen.Bounds; while (`$true) { `$b = [Drawing.Bitmap]::new(`$r.Width, `$r.Height); `$g = [Drawing.Graphics]::FromImage(`$b); try { `$g.CopyFromScreen(0, 0, 0, 0, `$b.Size); `$b.Save((Join-Path '$reel' ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds().ToString() + '.jpg')), [Drawing.Imaging.ImageFormat]::Jpeg) } catch {}; `$g.Dispose(); `$b.Dispose(); Start-Sleep -Milliseconds 450 }"
 
 $flick = Start-Flick @{ FLICK_TEST_HITS = '1' }
-if (!(LogHas 'provider ready' 60) -or (Fresh).Contains('fake agent')) { throw "$Provider failed to start" }
+if (!(LogHas $(if ($own) { 'the pill came to rest' } else { 'provider ready' }) 60) -or (Fresh).Contains('fake agent')) { throw "$Provider failed to start" }
 $docs = [Environment]::GetFolderPath('MyDocuments'); $desk = [Environment]::GetFolderPath('Desktop')
 $rows = [System.Collections.Generic.List[object]]::new()
 
@@ -147,5 +152,5 @@ Judge 'Stop in the middle of a story' $r ($a -ceq $b -and $r.end -match 'stopped
 
 $film | Stop-Process -Force -ErrorAction SilentlyContinue
 $rows | ConvertTo-Json | Set-Content (Join-Path $Out 'rows.json')
-"$Provider, $model`: $(@($rows | Where-Object ok).Count) of $($rows.Count) real requests done right" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY | ForEach-Object { $results.Add("INFO $_") }
+"$Provider, $model`: $(@($rows | Where-Object ok).Count) of $($rows.Count) real requests done right" | ForEach-Object { if ($env:GITHUB_STEP_SUMMARY) { Add-Content $env:GITHUB_STEP_SUMMARY $_ }; $_ } | ForEach-Object { $results.Add("INFO $_") }
 Finish
