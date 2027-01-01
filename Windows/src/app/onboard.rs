@@ -117,7 +117,7 @@ impl App {
             let words = self.st.question.clone();
             self.send(Command::Stop);
             self.agent_event(agent::Event::Failed("Flick is downloading one last thing it needs. Then it does this by itself.".into()));
-            self.unsent = Some((words.clone(), now() + 300.0, false));
+            self.unsent = Some((words.clone(), now() + 300.0, false, self.ahead()));
             self.keep_draft(words, false);
         }
         self.drop_agent();

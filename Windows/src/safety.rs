@@ -104,8 +104,13 @@ fn boxed(view: &str) -> bool {
 }
 
 /// A picture being drawn. What goes from it with the Delete key is a stroke that Ctrl+Z brings back, not a file or a message.
-fn drawing(view: &str) -> bool {
+/// Both the app the step is for and the window that was read must be it, and not its Open box, which lists real files.
+fn drawing(app: &str, seen: &Seen) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
+    static A: OnceLock<Regex> = OnceLock::new();
+    let view = &seen.view;
+    if boxed(view) || ["ListItem", "TreeItem", "DataItem"].iter().any(|r| seen.focus().contains(r)) { return false; }
+    if !re(&A, r"(?i)^(?:ms ?paint|paint|paint ?3d|paint ?\.?(?:dot)?net|(?:adobe )?photoshop|(?:adobe )?illustrator|gimp[\d. -]*|krita|inkscape|affinity[\w ]*)(?:\.exe)?$").is_match(app.trim()) { return false; }
     re(&R, r#"(?i)^# window ".*" \((?:ms ?paint|paint|paint ?3d|paint ?\.?(?:dot)?net|(?:adobe )?photoshop|(?:adobe )?illustrator|gimp[\d. -]*|krita|inkscape|affinity[\w ]*)[,)]"#).is_match(view.lines().next().unwrap_or(""))
 }
 
@@ -308,7 +313,7 @@ pub fn consequence(app: &str, steps: &[Value], seen: &Seen, points: &HashMap<Str
             }
         }
         match key.as_str() {
-            "delete" | "shift+delete" | "ctrl+d" | "del" if !texty && !drawing(&seen.view) => return Some("Delete the selection".into()),
+            "delete" | "shift+delete" | "ctrl+d" | "del" if !texty && !(key == "delete" && drawing(app, seen)) => return Some("Delete the selection".into()),
             "ctrl+enter" | "ctrl+return" => return Some("Press Ctrl+Enter".into()),
             "alt+s" if re(&MESSAGE, r"(?i)outlook|mail|thunderbird").is_match(app) => return Some("Send mail".into()),
             "return" | "enter" => {
@@ -554,6 +559,13 @@ mod tests {
         assert_eq!(consequence("Teams", &[json!({"key":"delete"})], &chat, &none, ""), None);
         let shown = |view: &str| Seen { view: view.into(), ..Default::default() };
         assert_eq!(consequence("mspaint", &[json!({"key":"delete"})], &shown("# window \"Untitled - Paint\" (mspaint) at [0,0,9,9]\ne1 Pane \"\""), &none, ""), None);
+        let paint = "# window \"Untitled - Paint\" (Paint) at [0,0,9,9]\n# focus: e1 Pane \"\"";
+        assert_eq!(consequence("Paint", &[json!({"key":"delete"})], &shown(paint), &none, ""), None);
+        for (app, key, view) in [("File Explorer", "delete", paint), ("Paint", "shift+delete", paint), ("", "delete", paint),
+            ("Paint", "delete", "# window \"Open\" (Paint, dialog) at [0,0,9,9]\ne4 ListItem \"old.png\" (selected)"),
+            ("Paint", "delete", "# window \"Untitled - Paint\" (Paint) at [0,0,9,9]\n# focus: e4 ListItem \"old.png\" (selected)")] {
+            assert!(consequence(app, &[json!({"key":key})], &shown(view), &none, "").is_some(), "{app} {key}");
+        }
         assert!(consequence("Paint", &[json!({"key":"delete"})], &shown("# window \"Paint\" (Windows Explorer) at [0,0,9,9]\ne1 Pane \"\""), &none, "").is_some());
         assert_eq!(consequence("Outlook", &[json!({"key":"ctrl+enter"})], &chat, &none, ""), Some("Press Ctrl+Enter".into()));
         assert_eq!(consequence("Outlook", &[json!({"key":"alt+s"})], &chat, &none, ""), Some("Send mail".into()));

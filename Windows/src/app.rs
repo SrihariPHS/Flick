@@ -199,7 +199,7 @@ pub struct App {
     /// "Close all tabs but this" while it is being done, and whether the AI is to do it after all.
     closing: Option<(String, bool)>,
     /// What goes out by itself once the AI is there, until when, and whether the AI has been started again for it.
-    unsent: Option<(String, f64, bool)>,
+    unsent: Option<(String, f64, bool, HWND)>,
     no_short_way: bool,
     drag: Option<(i32, i32)>,
     /// The control under the last press: its place then, and the prompt it answered.
@@ -1251,6 +1251,7 @@ impl App {
     }
 
     fn dispatch(&mut self, mut text: String, voice: bool) {
+        self.unsent = None;
         if !std::mem::take(&mut self.no_short_way) && self.closing.is_none() && crate::shortcuts::close_other_tabs(&text) {
             self.capture_focus();
             self.give_keys_back();
@@ -1297,8 +1298,9 @@ impl App {
                 self.st.setup = true;
                 return self.show_prefs();
             } else {
-                self.st.hint = "Still connecting. This sends by itself.".into();
-                self.unsent = Some((text.clone(), now() + 120.0, false));
+                // A call goes on by voice, so there it is said again.
+                self.st.hint = if self.st.call { "Still connecting. Say it again in a moment." } else { "Still connecting. This sends by itself." }.into();
+                if !self.st.call { self.unsent = Some((text.clone(), now() + 120.0, false, self.ahead())); }
             }
             self.keep_draft(text, voice);
             if voice {
@@ -1415,6 +1417,12 @@ impl App {
         h.is_invalid() || h == self.pill.hwnd || h == self.prefs.hwnd || h == self.host || self.kin.iter().any(|k| k.side.win.hwnd == h) || self.plus.as_ref().is_some_and(|p| p.win.hwnd == h) || self.marks.owns(h) || self.note.as_ref().is_some_and(|n| n.hwnd == h)
     }
 
+    /// The window the person has in front, behind Flick's own.
+    fn ahead(&self) -> HWND {
+        let fg = unsafe { GetForegroundWindow() };
+        if self.ours(fg) { self.front } else { fg }
+    }
+
     fn capture_focus(&mut self) {
         if self.visiting { return; }
         let fg = unsafe { GetForegroundWindow() };
@@ -1431,6 +1439,7 @@ impl App {
 
     pub fn stop(&mut self) {
         self.unsent = None;
+        self.closing = None;
         if !self.visiting { self.unfinished = None; self.clear_openings(); }
         self.drop_early();
         if self.st.busy {
@@ -2048,10 +2057,10 @@ impl App {
             }
         }
         if self.st.ready && !self.st.setup && !self.st.underway() {
-            // Only if it is still there as they left it, and not long after.
-            if let Some((text, until, _)) = self.unsent.take_if(|(text, ..)| self.ed.string().trim() == text.trim()) {
+            // Only if it is still there as they left it, with the same window in front ("write a reply here"), and not long after.
+            if let Some((text, until, _, front)) = self.unsent.take_if(|(text, ..)| self.ed.string().trim() == text.trim()) {
                 if !text.is_empty() {
-                    if now() < until { self.submit(); } else { self.st.hint = "Ready now. Press Enter to send it.".into(); }
+                    if now() < until && front == self.ahead() { self.submit(); } else { self.st.hint = "Ready now. Press Enter to send it.".into(); }
                 }
             }
         }
@@ -2384,6 +2393,8 @@ impl App {
 
     /// Only you get here: the ×, Escape or the menu. Work and calls carry on.
     pub fn hide_pill(&mut self) {
+        // Put away means not now: the words stay, and nothing sends them but the person.
+        self.unsent = None;
         self.st.inline = false;
         self.st.background_next = false;
         self.st.unread = false;
@@ -3539,7 +3550,7 @@ impl App {
             }
             Act::Background => self.st.background_next = !self.st.background_next,
             Act::ClearHint if !self.st.call && !self.st.mic_warning.is_empty() => self.st.mic_warning.clear(),
-            Act::ClearHint => self.st.hint.clear(),
+            Act::ClearHint => { self.st.hint.clear(); self.unsent = None; }
             Act::Setup => {
                 self.st.setup = true;
                 self.show_prefs();

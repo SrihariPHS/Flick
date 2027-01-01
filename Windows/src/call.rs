@@ -174,18 +174,21 @@ pub fn addressed(text: &str) -> bool {
 fn taken_back(text: &str) -> bool {
     let low = text.to_lowercase();
     if low.split(|c: char| !c.is_alphabetic()).any(|w| matches!(w, "type" | "write" | "say" | "tell" | "text" | "message" | "send" | "reply" | "email" | "note" | "remember" | "search" | "play")) { return false; }
+    static STEPS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    // "Put on Nevermind", and "start it, wait ten seconds, stop", are the request itself.
+    if STEPS.get_or_init(|| regex::Regex::new(r"\b(?:put on|listen to|called|named|song|album|playlist)\b|\b(?:wait|after|for) (?:\S+ ){1,3}(?:second|minute|hour)s?\b").unwrap()).is_match(&low) { return false; }
     // Without a pause before it, only what can't be part of the request itself.
     static END: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    if END.get_or_init(|| regex::Regex::new(r"\w.*\b(?:(?:actually|no wait|oh wait|wait no|wait|sorry),? (?:no,? )?(?:stop(?: it| that)?|cancel(?: it| that)?|don['’]t(?: do (?:it|that))?|never ?mind|forget (?:it|that))|never ?mind|cancel that|forget (?:it|that))[.!]*$").unwrap()).is_match(&low) { return true; }
+    if END.get_or_init(|| regex::Regex::new(r"\w.*\b(?:(?:actually|no wait|oh wait|wait no|wait|sorry),? (?:no,? )?(?:stop(?: it| that)?|cancel(?: it| that)?|don['’]t(?: do (?:it|that))?|never ?mind|forget (?:it|that))|never ?mind|forget (?:it|that))[.!]*$").unwrap()).is_match(&low) { return true; }
     let mut parts = low.split(['.', '!', '?', ',', ';', '…', '—']).map(crate::text::normalized).filter(|p| !p.is_empty()).collect::<Vec<_>>();
     let Some(mut last) = parts.pop().filter(|_| !parts.is_empty()) else { return false };
-    while let Some(rest) = ["actually ", "no ", "wait ", "oh ", "sorry ", "and ", "okay ", "ok "].iter().find_map(|w| last.strip_prefix(w)) { last = rest.to_string(); }
+    while let Some(rest) = ["actually ", "no ", "wait ", "oh ", "sorry ", "okay ", "ok "].iter().find_map(|w| last.strip_prefix(w)) { last = rest.to_string(); }
     matches!(last.as_str(), "stop" | "stop it" | "stop that" | "cancel" | "cancel that" | "never mind" | "nevermind" | "forget it" | "forget that" | "don't" | "don't do that" | "do not do that")
 }
 #[test]
 fn what_they_take_back_at_the_end_is_not_begun() {
     for s in ["open notepad on the left … … actually stop", "Open Notepad on the right. Never mind.", "open notepad on the left and … … stop", "Delete the old file, no wait, cancel that", "open notepad on the left actually stop", "open the calculator never mind"] { assert!(taken_back(s), "{s}"); }
-    for s in ["stop", "open notepad", "Open the file called stop", "open notepad and stop the music", "Text Sam I'm late, never mind", "play music, then stop", "Write: wait, stop."] { assert!(!taken_back(s), "{s}"); }
+    for s in ["stop", "open notepad", "Open the file called stop", "open notepad and stop the music", "Text Sam I'm late, never mind", "play music, then stop", "Write: wait, stop.", "Put on Nevermind.", "Find my Netflix subscription and cancel that.", "Find the dentist appointment, and cancel that.", "Start the recording, wait ten seconds, stop.", "Show me how to cancel that."] { assert!(!taken_back(s), "{s}"); }
 }
 
 pub fn decide(g: &Gate, p: &Phrase) -> Heard {

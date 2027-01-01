@@ -2161,7 +2161,8 @@ fn unmoved(uia: &Uia, kept: &Option<(Vec<i32>, u32)>) -> Result<(), String> {
     let Some((was, _)) = kept.as_ref().filter(|k| !k.0.is_empty() && crate::hands::after(k.1)) else { return Ok(()) };
     match uia.focus() {
         // A surface without a name is nowhere to write, and some apps make a new one all the time: Paint for every shape.
-        Some(n) if n.name.is_empty() && matches!(n.role, "Pane" | "Group" | "Window" | "Custom") => Ok(()),
+        // An editor on a page can be nameless too, but it says that it holds text.
+        Some(n) if n.name.is_empty() && matches!(n.role, "Pane" | "Group" | "Window" | "Custom") && unsafe { n.el.GetCurrentPattern(UIA_TextPatternId) }.is_err() => Ok(()),
         Some(n) if unsafe { runtime_id(&n.el) } != *was => Err(format!("the person has put the keyboard on {} \"{}\" meanwhile. Nothing was typed or pressed. Look again before going on", n.role, n.name)),
         _ => Ok(()),
     }
@@ -2470,7 +2471,8 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 still()?;
                 unmoved(uia, &keyboard.borrow())?;
                 // Enter was judged by what had the keyboard when the model looked. Something else can have it by now.
-                if keys.last().is_some_and(|k| *k == VK_RETURN || *k == VK_SPACE) && args["_agreed"].as_bool() != Some(true) {
+                let listed = keys.last() == Some(&VK_DELETE) && uia.focus().is_some_and(|n| matches!(n.role, "ListItem" | "TreeItem" | "DataItem"));
+                if (listed || keys.last().is_some_and(|k| *k == VK_RETURN || *k == VK_SPACE)) && args["_agreed"].as_bool() != Some(true) {
                     let mut now = before.lines().filter(|l| !l.starts_with("# focus:")).collect::<Vec<_>>().join("\n");
                     let on = uia.focus();
                     if let Some(n) = &on { now.push_str(&format!("\n# focus: e0 {} \"{}\"", n.role, n.name)); }
