@@ -17,6 +17,8 @@ pub enum Stage {
     Getting(f32, String),
     /// Starting up, for a moment.
     Opening,
+    /// Windows is still looking the new program over.
+    Starting,
     Trouble(String),
     /// With a word about the last try, if there was one.
     SignIn(String),
@@ -152,6 +154,10 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             center(left, 409. + dy, 24., 14., med, muted);
         }
         Stage::Opening => center("Connecting…", 364. + dy, 54., 17., bold, muted),
+        Stage::Starting => {
+            center("Starting Codex…", 356. + dy, 30., 17., bold, ink);
+            center("Windows checks it the first time. This can take a minute or two.", 390. + dy, 24., 14., med, muted);
+        }
         Stage::Trouble(why) => {
             if let Some(t) = p.layout(why, text_font(), 15., med, 420. * s, 3, false) {
                 unsafe {

@@ -59,6 +59,7 @@ impl App {
         if f.signed_out {
             return if f.page.is_some() && now() - f.opened >= 300. { Stage::SignIn("That sign-in expired. Sign in again to continue.".into()) } else if f.page.is_some() { Stage::Waiting } else if f.asked { Stage::Opening } else { Stage::SignIn(f.note.clone()) };
         }
+        if self.agent.as_ref().is_some_and(|a| a.process.runs().is_none()) && now() - f.opened > 2. { return Stage::Starting; }
         if self.agent.is_some() { Stage::Opening } else { Stage::Trouble("Something stopped Flick from starting. Trying again usually fixes it.".into()) }
     }
 
@@ -109,11 +110,9 @@ impl App {
     }
 
     fn drop_agent(&mut self) {
-        if let Some(mut a) = self.agent.take() {
+        if let Some(a) = self.agent.take() {
             let _ = a.tx.send(agent::Input::Ui(Command::Quit));
-            if let Some(p) = a._process.as_mut() {
-                let _ = p.kill();
-            }
+            a.process.kill();
         }
         self.st.ready = false;
         // An already queued reply from this process no longer belongs to us.
@@ -234,7 +233,7 @@ impl App {
                     util::shell_open(&url);
                 }
             }
-            Stage::Getting(..) | Stage::Opening => {}
+            Stage::Getting(..) | Stage::Opening | Stage::Starting => {}
         }
     }
 
@@ -259,7 +258,7 @@ impl App {
             if !self.prefs_shown || !self.st.setup { return; }
             if !self.first_run.still {
                 SetTimer(Some(self.host), T_DEMO, 33, None);
-            } else if matches!(self.stage(), Stage::Opening | Stage::Waiting) {
+            } else if matches!(self.stage(), Stage::Opening | Stage::Starting | Stage::Waiting) {
                 SetTimer(Some(self.host), T_DEMO, 1000, None);
             }
         }
@@ -273,7 +272,7 @@ impl App {
             self.first_run.note = "That sign-in expired. Sign in again to continue.".into();
             return;
         }
-        if self.stage() == Stage::Opening && elapsed > 30. {
+        if self.stage() == Stage::Opening && elapsed > 30. && self.agent.as_ref().and_then(|a| a.process.runs()).is_none_or(|s| s > 30.) {
             log("the assistant didn't answer");
             self.drop_agent();
             self.reset_setup_connection();
@@ -286,6 +285,8 @@ impl App {
             self.draw_prefs();
             self.first_run.frame = false;
             if self.first_run.still { self.demo_timer(); }
+        } else if matches!(self.stage(), Stage::Opening | Stage::Starting) {
+            self.draw_prefs();
         }
     }
 }

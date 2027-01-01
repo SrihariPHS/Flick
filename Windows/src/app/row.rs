@@ -257,11 +257,9 @@ impl App {
             self.place -= 1;
         }
         self.used.retain(|i| *i != gone.id);
-        if let Some(mut a) = gone.agent.take() {
+        if let Some(a) = gone.agent.take() {
             let _ = a.tx.send(agent::Input::Ui(Command::Quit));
-            if let Some(p) = a._process.as_mut() {
-                let _ = p.kill();
-            }
+            a.process.kill();
         }
         log(&format!("closed a Flick, {} in the row", self.kin.len() + 1));
         unsafe {

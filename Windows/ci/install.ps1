@@ -189,6 +189,17 @@ $results.Add("INFO helper folder: $($held -join ', ')")
 Check ($held.Count -eq 1 -and $held[0] -like 'codex-app-server-*.exe') 'only the helper is kept'
 Remove-Item Env:CODEX_HOME
 
+# A virus scanner looks a new program over before it runs, for minutes on a slow PC. Flick says so and is not stuck.
+Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Set-Setting 'welcomed' $false
+$flick = Start-Flick @{ FLICK_FAKE_AGENT = '1'; FLICK_TEST_HITS = '1'; FLICK_THEME = 'light'; FLICK_FAKE_SIGNED_OUT = '1'; FLICK_TEST_SCAN = '36000' }
+Check (Stage '^Starting' 8) 'while Windows checks Codex, setup says so'
+Shot '00f-starting-light' 0
+Check ((Get-Process -Id $flick.Id).Responding -and $null -ne (Hit 'settings' 'Model' 3)) 'and Flick still answers'
+Start-Sleep -Seconds 20
+Check ((Pill).stage -match '^Starting') 'it is given the time it needs'
+Check (Stage '^SignIn' 25) 'and setup goes on by itself once it runs'
+
 # The same steps with a stand-in that does sign in, through to a first request.
 foreach ($look in 'dark', 'light') {
     Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue

@@ -117,7 +117,7 @@ thread_local! {
 
 struct AgentLink {
     tx: Sender<agent::Input>,
-    _process: Option<crate::codex::ManagedProcess>,
+    process: crate::codex::Link,
 }
 
 pub struct App {
@@ -591,10 +591,8 @@ impl App {
             let _ = a.tx.send(agent::Input::Ui(Command::Quit));
         }
         self.marks.clear();
-        for mut a in self.agent.take().into_iter().chain(self.kin.iter_mut().filter_map(|k| k.agent.take())) {
-            if let Some(p) = a._process.as_mut() {
-                p.kill();
-            }
+        for a in self.agent.take().into_iter().chain(self.kin.iter_mut().filter_map(|k| k.agent.take())) {
+            a.process.kill();
         }
         unsafe {
             let _ = Shell_NotifyIconW(NIM_DELETE, &self.tray);
@@ -620,7 +618,7 @@ impl App {
         let choice = crate::codex::Choice { provider: self.st.provider.clone(), model: self.st.model.clone(), server_url: self.st.server_url.clone() };
         match crate::codex::start(self.generation, choice, self.st.fast, self.st.effort) {
             Ok((tx, process)) => {
-                self.agent = Some(AgentLink { tx, _process: process });
+                self.agent = Some(AgentLink { tx, process });
                 self.first_run.opened = now();
             }
             Err(e) => {

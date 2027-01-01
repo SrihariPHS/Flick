@@ -73,10 +73,14 @@ struct Response {
 
 impl Response {
     fn wait(&self, expected: u32) -> io::Result<usize> {
+        // One that never took the request is missing, however long an answer may take.
+        let sending = expected == WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE;
+        let patience = if sending { self.patience.min(Duration::from_secs(15)) } else { self.patience };
         // Counted from the last thing heard: a long answer may take as long as it keeps coming.
-        let end = Instant::now() + self.patience;
+        let end = Instant::now() + patience;
         while !self.cancel.load(Ordering::Acquire) {
             if Instant::now() >= end {
+                if sending || patience < Duration::from_secs(60) { break; }
                 return Err(io::Error::new(io::ErrorKind::TimedOut, SLOW));
             }
             match self.rx.recv_timeout(Duration::from_millis(20)) {

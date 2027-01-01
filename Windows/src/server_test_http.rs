@@ -17,6 +17,7 @@ impl Read for Connection {
         let end = Instant::now() + self.2;
         while !self.1.load(Ordering::Acquire) {
             if Instant::now() >= end {
+                if self.2 < Duration::from_secs(60) { break; }
                 return Err(io::Error::new(io::ErrorKind::TimedOut, SLOW));
             }
             match self.0.read(buf) {

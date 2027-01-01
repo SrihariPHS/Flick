@@ -64,7 +64,7 @@ fn get() -> Result<(), (&'static str, String)> {
             download("github.com", &format!("/openai/codex/releases/download/rust-v{VERSION}/{}", FILE.0), FILE.2, &packed, first, |done| {
                 if told.elapsed() > Duration::from_millis(120) {
                     told = Instant::now();
-                    post(AppEvent::Helper(Fetch::Getting(done as f32 / FILE.2 as f32 * 0.97, crate::unpack::left(done.saturating_sub(first), FILE.2 - first, start.elapsed().as_secs_f64()))));
+                    post(AppEvent::Helper(Fetch::Getting(done as f32 / FILE.2 as f32 * 0.8, crate::unpack::left(done.saturating_sub(first), FILE.2 - first, start.elapsed().as_secs_f64()))));
                 }
             })
         };
@@ -73,8 +73,14 @@ fn get() -> Result<(), (&'static str, String)> {
             why = e;
             continue;
         }
-        post(AppEvent::Helper(Fetch::Getting(0.98, "Nearly there.".into())));
-        match crate::unpack::unpack(&packed, FILE.1, &exe()) {
+        // Unpacking takes a slow PC a minute or more: the bar keeps moving.
+        post(AppEvent::Helper(Fetch::Getting(0.8, "Checking the download.".into())));
+        match crate::unpack::unpack(&packed, FILE.1, &exe(), |part| {
+            if told.elapsed() > Duration::from_millis(120) {
+                told = Instant::now();
+                post(AppEvent::Helper(Fetch::Getting(0.8 + part * 0.19, "Nearly there.".into())));
+            }
+        }) {
             Ok(()) => {
                 // Only the one in use is kept.
                 for f in std::fs::read_dir(dir()).into_iter().flatten().flatten().filter(|f| f.path() != exe()) {

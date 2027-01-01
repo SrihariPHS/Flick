@@ -6,7 +6,8 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 /// The file has to be exactly the one that was tested. The result appears under its name only once it is whole.
-pub fn unpack(packed: &Path, sum: &str, to: &Path) -> Result<(), String> {
+/// Tells how much of the download has been gone through, from 0 to 1.
+pub fn unpack(packed: &Path, sum: &str, to: &Path, mut progress: impl FnMut(f32)) -> Result<(), String> {
     let mut file = std::fs::File::open(packed).map_err(|e| format!("open: {e}"))?;
     let (mut hash, mut buf) = (Sha256::new(), vec![0u8; 1 << 20]);
     loop {
@@ -19,7 +20,9 @@ pub fn unpack(packed: &Path, sum: &str, to: &Path) -> Result<(), String> {
         return Err(format!("checksum: {got}"));
     }
     let file = std::fs::File::open(packed).map_err(|e| format!("open: {e}"))?;
-    let mut from = ruzstd::decoding::StreamingDecoder::new(std::io::BufReader::with_capacity(1 << 20, file)).map_err(|e| format!("unpack: {e}"))?;
+    let (all, read) = (file.metadata().map_or(1, |m| m.len().max(1)), std::cell::Cell::new(0u64));
+    let file = Counted(file, &read);
+    let mut from = ruzstd::decoding::StreamingDecoder::new(std::io::BufReader::with_capacity(1 << 18, file)).map_err(|e| format!("unpack: {e}"))?;
     let part = to.with_extension("part");
     let done = (|| {
         let mut out = std::fs::File::create(&part)?;
@@ -27,6 +30,7 @@ pub fn unpack(packed: &Path, sum: &str, to: &Path) -> Result<(), String> {
             let n = from.read(&mut buf)?;
             if n == 0 { break; }
             out.write_all(&buf[..n])?;
+            progress(read.get() as f32 / all as f32);
         }
         out.sync_all()?;
         drop(out);
@@ -34,6 +38,15 @@ pub fn unpack(packed: &Path, sum: &str, to: &Path) -> Result<(), String> {
     })();
     if done.is_err() { let _ = std::fs::remove_file(&part); }
     done.map_err(|e: std::io::Error| format!("write: {e}"))
+}
+
+struct Counted<'a>(std::fs::File, &'a std::cell::Cell<u64>);
+impl Read for Counted<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.0.read(buf)?;
+        self.1.set(self.1.get() + n as u64);
+        Ok(n)
+    }
 }
 
 /// "About 2 minutes left", from what has come so far.
@@ -56,9 +69,11 @@ fn only_the_right_file_is_unpacked() {
     let packed = ruzstd::encoding::compress_to_vec(&body[..], ruzstd::encoding::CompressionLevel::Fastest);
     std::fs::write(&from, &packed).unwrap();
     let sum: String = Sha256::digest(&packed).iter().map(|b| format!("{b:02x}")).collect();
-    assert!(unpack(&from, &"0".repeat(64), &to).unwrap_err().starts_with("checksum"));
+    assert!(unpack(&from, &"0".repeat(64), &to, |_| {}).unwrap_err().starts_with("checksum"));
     assert!(!to.exists());
-    unpack(&from, &sum, &to).unwrap();
+    let mut far = vec![];
+    unpack(&from, &sum, &to, |p| far.push(p)).unwrap();
+    assert!(far.windows(2).all(|w| w[0] <= w[1]) && far.last() == Some(&1.0));
     assert!(std::fs::read(&to).unwrap() == body && !dir.join("a.part").exists());
     let _ = std::fs::remove_dir_all(dir);
     assert_eq!(left(1, 100, 0.5), "You only do this once.");
