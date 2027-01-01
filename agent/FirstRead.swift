@@ -23,8 +23,11 @@ enum FirstRead {
         if let match = words.wholeMatch(of: #/(?i)(?:please )?(?:read|summari[sz]e|(?:add up|sum|total|count) [\w ]{1,64} (?:in|from)) (~/(?:Desktop|Documents|Downloads)/(?:[\w-]+/)*[\w-]+\.(?:csv|tsv|txt|md))[.?!]?/#) {
             return .file(String(match.1))
         }
-        guard let match = words.prefixMatch(of: #/(?i)^(?:please )?in ([\w .+-]{1,48}?),? +(?:please )?(what(?:['’]?s)?|which|how many|how much|read|find|fill|set|type|change|replace|select|click|check|summari[sz]e)\b/#),
-              let names = q["applications"] as? [String: String],
+        // Read only a single named app. Different aliases of one bundle are fine.
+        guard q["background"] as? Bool != true,
+              let names = q["applications"] as? [String: String], Set(names.values).count == 1,
+              words.range(of: #"(?i)\b(?:no wait|wait no|scratch that|never mind|nevermind|i meant|hold on|on second thought)\b"#, options: .regularExpression) == nil,
+              let match = words.prefixMatch(of: #/(?i)^(?:please )?in ([\w .+-]{1,48}?),? +(?:(?:can|could|would) you )?(?:please )?(what(?:['’]?s)?|which|how many|how much|read|find|fill|set|type|change|replace|select|click|check|summari[sz]e|add|put|move|turn|switch|adjust|make|sort|filter|choose|tick|untick|show me|open|expand|hide|scroll|play|pause|rename|save)\b/#),
               let bundle = names.first(where: { $0.key.lowercased() == match.1.lowercased() })?.value,
               let pid = resolve(String(match.1), bundle) else { return nil }
         let verb = match.2.lowercased()

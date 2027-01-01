@@ -93,6 +93,38 @@ for bad in ["Here, what is it?", "In Sample Reader, click four", "In Sample Read
 precondition(!checkLookup(lookup, ["authority":"Something else"]))
 print("Cold reads require a direct named question and an authorized, unambiguous target.")
 
+// A direct action can reuse the linked relay only. No guessing on corrections
+// or competing apps, and no private, delegated or background reads.
+func actionLookup(_ words: String, _ more: [String: Any] = [:]) -> Bool {
+    let q: [String: Any] = ["direct": true, "text": words, "utterance": words,
+                            "applications": ["sample reader": "test.reader", "reader": "test.reader"]]
+    guard case .state(123, false)? = FirstRead.requested(q.merging(more) { $1 }, resolve: { name, bundle in
+        name == "Sample Reader" && bundle == "test.reader" ? 123 : nil
+    }) else { return false }
+    return true
+}
+let turnOn = "In Sample Reader, turn on captions"
+for words in [turnOn, "In Sample Reader, show me my list", "In Sample Reader, please open the details",
+              "In Sample Reader, put the oldest ones first", "Please in Sample Reader, make the type larger",
+              "In Sample Reader, adjust the volume", "In Sample Reader, can you move this to Friday?",
+              "In Sample Reader, switch off alerts", "In Sample Reader, play the next episode"] {
+    precondition(actionLookup(words), words)
+}
+for flag in ["private", "review", "context", "askApps", "recovery", "background"] {
+    precondition(!actionLookup(turnOn, [flag:true]), flag)
+}
+for words in ["Turn on captions", "In Sample Reader, no thanks", "In Sample Reader, turn it on, no wait",
+              "In Sample Reader, add milk, no wait butter", "In Sample Reader, open it tomorrow instead",
+              "In Sample Reader, I might turn it on", "In Sample Reader, never mind", "In Sample Reader, turn it on\nstop",
+              "In Sample Reader, turn it on except on weekends", "In Sample Reader, turn it on? Actually, leave it",
+              "In Sample Reader, what does turn on mean?", "In Sample Reader, put it back, I meant the other one"] {
+    precondition(!actionLookup(words), words)
+}
+precondition(!actionLookup(turnOn, ["applications":["Sample Reader":"test.reader", "Maps":"test.map"]]))
+precondition(!actionLookup(turnOn, ["direct":false]))
+precondition(!actionLookup(turnOn, ["authority":"Different request"]))
+print("Named actions use only one authorized app and a linked relay. Corrections and background requests stay out.")
+
 // A server returning an old protocol, truncated data, or an oversized view
 // must force an ordinary state call. Never give a cold session stale targets.
 func coldReply(_ value: String, error: Bool = false, complete: Bool = true) -> String? {
