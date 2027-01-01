@@ -12,7 +12,7 @@ jobs:
       max-parallel: 8
       fail-fast: false
       matrix:
-        group: [explorer, namedfolder, container, stopcheck, retrycheck, gone, ticker, stale]
+        group: [explorer, namedfolder, container, stopcheck, retrycheck, gone, ticker, stale, enter, pop, stopopen]
     steps:
       - uses: actions/checkout@v4
         with: { sparse-checkout: Windows }

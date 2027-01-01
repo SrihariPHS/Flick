@@ -102,9 +102,9 @@ public static class Bench {
         }
         if(group=="enter" || group=="pop" || group=="interact"){
             var send=Btn(a,"Submit",235,205);
-            send.Click+=delegate {Note("oa","mockSubmit");};
+            send.Click+=delegate {Note("oa","mockSubmit-"+ea.Text.Replace(" ","_"));};
             if(group=="enter") {
-                ea.Multiline=false;
+                ea.Multiline=false; File.WriteAllText(PathOf("A"),ea.Handle.ToInt64().ToString());
                 ea.AccessibleName="Message";
                 a.AcceptButton=send;
             }
@@ -121,10 +121,10 @@ public static class Bench {
                     pulse.Tick+=delegate{
                         pulse.Stop();
                         var q=Window("Session expired",120,145);
-                        var eq=Editor(q,"Q"); eq.Multiline=false; eq.AccessibleName="Account";
+                        var eq=Editor(q,"Q"); eq.Multiline=false; File.WriteAllText(PathOf("Q"),eq.Handle.ToInt64().ToString()); eq.AccessibleName="Account";
                         eq.Text="existing"; eq.TextChanged+=delegate{Note("oa","changed");};
                         var confirm=Btn(q,"Submit",13,115);
-                        confirm.Click+=delegate {Note("oa","mockSubmit");};
+                        confirm.Click+=delegate {Note("oa","mockSubmit-"+eq.Text.Replace(" ","_"));};
                         q.AcceptButton=confirm;
                         Note("oa","question"); q.ShowDialog(a);
                     };

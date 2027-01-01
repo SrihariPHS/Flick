@@ -17,6 +17,26 @@ public static class UIProbe {
  public static void Tray(){PostMessage(FindWindow("Flick.Host","Flick"),0x8002,IntPtr.Zero,new IntPtr(0x0205));}
 }
 '@
+if($Group -eq 'stopopen'){
+    [IO.File]::WriteAllText("$env:TEMP/bench-ms", "1")
+    $a=Start-Form A; Until-Window A
+    foreach($moment in -1,0,600,1050,2000,-1) {
+        Remove-Item "$env:TEMP/bench-oa","$env:TEMP/audit-response.txt" -Force -ErrorAction SilentlyContinue
+        $flick=Start-Flick ($base+@{FLICK_TEST_TRANSCRIPT='stop'; FLICK_TEST_GAP='4000'})
+        @{calls=@(@{tool='act';delay=4550;args=@{app='Bench A';steps=@(@{click='Report'});last=$true}})} | ConvertTo-Json -Depth 10 -Compress | Set-Content "$env:TEMP/audit.json" -Encoding utf8NoBOM
+        [In]::Click(65,115); Start-Sleep -Milliseconds 220
+        Mark; Send-Audit 'in the background, audit fixture'; Start-Sleep -Milliseconds 650; $script:epoch=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); CallKey
+        Start-Sleep -Milliseconds ([Math]::Max(0,$moment))
+        if($moment -ne -1){[UIProbe]::Tray()}
+        Start-Sleep -Milliseconds 4750
+        $was=[UIProbe]::Menu()
+        $stop=LogCount 'task finished: stopped'; $heard=LogCount 'speech: stop'
+        $ran=Events oa
+        [In]::Chord([uint16[]]@(27));Start-Sleep -Milliseconds 900
+        Write-Host "ROW stopopen t=$moment menu=$was action=[$ran] heardBefore=$heard stopBefore=$stop heardAfter=$(LogCount 'speech: stop') stopAfter=$(LogCount 'task finished: stopped') verified=$(LogCount 'task finished: verified')"
+    }
+    return
+}
 if($Group -eq 'multi'){
     foreach($delay in 0,250,900,1600,2350){
         Remove-Item "$env:TEMP/turn-audit-*" -Force -ErrorAction SilentlyContinue
