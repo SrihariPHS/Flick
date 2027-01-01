@@ -57,10 +57,18 @@ impl Given {
         });
         given
     }
-    /// A picture that is not a file yet, such as one just copied.
+    // A clipboard picture has no file name. Own the pixels before returning,
+    // then resize and encode on the same kind of worker used for files.
     #[cfg(windows)]
-    pub fn picture(name: &str, copy: PathBuf) -> Given {
-        Given(Arc::new(Inner { name: name.into(), path: None, got: Got::Picture(copy).into() }))
+    fn picture(make: impl FnOnce() -> windows::core::Result<PathBuf> + Send + 'static) -> Given {
+        let given = Given(Arc::new(Inner { name: "Picture".into(), path: None, got: OnceLock::new() }));
+        let filling = given.0.clone();
+        std::thread::spawn(move || {
+            let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)).ok()
+                .and_then(Result::ok).map(Got::Picture).unwrap_or(Got::Place("The picture could not be read."));
+            let _ = filling.got.set(got);
+        });
+        given
     }
     pub fn name(&self) -> &str { &self.0.name }
     /// Judged by its name, so the pill can show it before it has been read.
@@ -68,7 +76,7 @@ impl Given {
         match &self.0.path {
             Some(p) if p.is_dir() => '\u{E8B7}',
             Some(p) if is_picture(p) => '\u{E91B}',
-            None if matches!(self.0.got.get(), Some(Got::Picture(_))) => '\u{E91B}',
+            None if !matches!(self.0.got.get(), Some(Got::Words(_))) => '\u{E91B}',
             _ => '\u{E8A5}',
         }
     }
@@ -328,22 +336,27 @@ mod shot {
         if let Some(t) = lend(d, format(CF_UNICODETEXT.0, TYMED_HGLOBAL, -1), bytes).map(|b| wide(&b)).filter(|t| !t.trim().is_empty()) {
             return vec![Given::words("Text", &t)];
         }
-        let copy = || -> Result<PathBuf> {
-            unsafe {
+        if let Some(data) = lend(d, format(named(w!("PNG")), TYMED_HGLOBAL, -1), bytes) {
+            return vec![Given::picture(move || unsafe {
                 let f = factory()?;
-                if let Some(data) = lend(d, format(named(w!("PNG")), TYMED_HGLOBAL, -1), bytes) {
-                    let s = f.CreateStream()?;
-                    s.InitializeFromMemory(&data)?;
-                    let frame = f.CreateDecoderFromStream(&s, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?.GetFrame(0)?;
-                    return save(&f, &frame.cast()?, WICBitmapTransformRotate0, false);
-                }
-                let mut m = d.GetData(&format(CF_BITMAP.0, TYMED_GDI, -1))?;
-                let made = f.CreateBitmapFromHBITMAP(HBITMAP(m.u.hBitmap.0), HPALETTE::default(), WICBitmapIgnoreAlpha);
-                ReleaseStgMedium(&mut m);
-                save(&f, &made?.cast()?, WICBitmapTransformRotate0, false)
-            }
-        };
-        copy().map(|p| vec![Given::picture("Picture", p)]).unwrap_or_default()
+                let s = f.CreateStream()?;
+                s.InitializeFromMemory(&data)?;
+                let frame = f.CreateDecoderFromStream(&s, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?.GetFrame(0)?;
+                save(&f, &frame.cast()?, WICBitmapTransformRotate0, false)
+            })];
+        }
+        use windows::Win32::UI::WindowsAndMessaging::{CopyImage, IMAGE_BITMAP, LR_CREATEDIBSECTION};
+        let bitmap = lend(d, format(CF_BITMAP.0, TYMED_GDI, -1), |m| unsafe {
+            CopyImage(HANDLE(m.u.hBitmap.0), IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION).ok().map(|b| b.0 as isize)
+        });
+        let Some(bitmap) = bitmap else { return vec![] };
+        vec![Given::picture(move || unsafe {
+            let bitmap = HBITMAP(bitmap as _);
+            let made = factory().and_then(|f| f.CreateBitmapFromHBITMAP(bitmap, HPALETTE::default(), WICBitmapIgnoreAlpha).map(|b| (f, b)));
+            let _ = windows::Win32::Graphics::Gdi::DeleteObject(bitmap.into());
+            let (f, made) = made?;
+            save(&f, &made.cast()?, WICBitmapTransformRotate0, false)
+        })]
     }
 
     pub enum What { Over, Gone, Here(Vec<Given>) }
