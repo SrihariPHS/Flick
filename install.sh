@@ -154,8 +154,6 @@ swap() {
     rm -rf "${home:?}/previous.new"
     if mv "$old" "$home/previous.new" 2>/dev/null; then rm -rf "${home:?}/previous.app"; mv "$home/previous.new" "$home/previous.app"; else rm -rf "${old:?}" "${home:?}/previous.new"; fi
   fi
-  # Cohere Nano is used for accurate final phrases. Live captions still use Parakeet.
-  model "$models" cohere-transcribe-2.0-nano-Q8_0.gguf cohere-transcribe-2.0-nano-gguf e964315c3683c5c767418452ccce0819f455ac11 2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89
 }
 
 uninstall() {

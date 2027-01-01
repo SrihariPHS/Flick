@@ -455,7 +455,11 @@ struct Picture {
             let x0=max(0,-dx,xs.min()!-r),x1=min(g.w,small.w-dx,xs.max()!+r),y0=max(0,-dy,ys.min()!-r),y1=min(g.h,small.h-dy,ys.max()!+r)
             guard x1-x0>=20,y1-y0>=20 else{return 0}
             var a=[Float](),b=[Float]()
-            for y in y0..<y1 {a+=g.v[(y*g.w+x0)..<(y*g.w+x1)];b+=small.v[((y+dy)*small.w+x0+dx)..<((y+dy)*small.w+x1+dx)]}
+            for y in y0..<y1 {
+                let row=y*g.w,shifted=(y+dy)*small.w+dx
+                a+=g.v[(row+x0)..<(row+x1)]
+                b+=small.v[(shifted+x0)..<(shifted+x1)]
+            }
             guard let a=normal(a),let b=normal(b) else{return 0}
             var dot:Float=0;vDSP_dotpr(a,1,b,1,&dot,vDSP_Length(a.count));return dot
         }
