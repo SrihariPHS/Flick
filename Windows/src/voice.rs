@@ -159,6 +159,8 @@ pub struct Voice {
     meter: Option<IAudioMeterInformation>,
     test: bool,
     level: Arc<std::sync::atomic::AtomicU32>,
+    /// The last peak of the microphone, and how often in a row it was that.
+    held: std::cell::Cell<(f32, u32)>,
 }
 
 fn meter() -> Option<IAudioMeterInformation> {
@@ -258,18 +260,18 @@ impl Voice {
             let script = if resumed { std::env::var("FLICK_TEST_TRANSCRIPT_RESUME").unwrap_or_default() } else { first };
             let lv = level.clone();
             util::spawn("voice-test", move || rehearse(session, script, rx, lv));
-            return Voice { offline:None, stop: tx, meter: None, test: true, level };
+            return Voice { offline:None, stop: tx, meter: None, test: true, level, held: Default::default() };
         }
         if offline {
             let stop=crate::offline::Stop::new().ok();
             if let Some(flag)=stop.clone(){
                 util::spawn("local-dictation",move||crate::offline::listen(session,flag));
             }else{emit(session,Event::Problem("Couldn’t start local dictation.".into(),true));}
-            return Voice{offline:stop,stop:tx,meter:meter(),test:false,level};
+            return Voice{offline:stop,stop:tx,meter:meter(),test:false,level,held:Default::default()};
         }
         let ended = tx.clone();
         util::spawn("voice", move || listen(session, rx, ended));
-        Voice { offline:None, stop: tx, meter: meter(), test: false, level }
+        Voice { offline:None, stop: tx, meter: meter(), test: false, level, held: Default::default() }
     }
 
     pub fn stop(self) {
@@ -282,7 +284,11 @@ impl Voice {
         if self.test {
             return self.level.load(Ordering::Relaxed) as f64 / 1000.0;
         }
-        let peak = self.meter.as_ref().and_then(|m| unsafe { m.GetPeakValue().ok() }).unwrap_or(0.0);
+        let mut peak = self.meter.as_ref().and_then(|m| unsafe { m.GetPeakValue().ok() }).unwrap_or(0.0);
+        // No real sound is equally loud to the last digit for long. That is a device that has stopped telling.
+        let (last, times) = self.held.get();
+        self.held.set((peak, if peak == last { times.saturating_add(1) } else { 0 }));
+        if times > 4 && peak == last { peak = 0.0; }
         ((peak as f64) * 3.0).min(1.0).powf(0.7)
     }
 }

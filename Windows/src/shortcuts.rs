@@ -23,6 +23,17 @@ pub fn navigation(s: &str) -> Option<&'static str> {
     )
 }
 
+/// "Close all tabs but this", in the ways people say it.
+pub fn close_other_tabs(s: &str) -> bool {
+    static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    R.get_or_init(|| regex::Regex::new(r"^(?:close|shut|get rid of) (?:(?:all|every|everything)(?: of)?(?: (?:the|my))?|the|my)? ?(?:(?:other|remaining) tabs?(?: (?:but|except|apart from|besides)(?: for)? (?:this|the current)(?: one| tab)?)?|tabs? (?:but|except|apart from|besides)(?: for)? (?:this|the current)(?: one| tab)?)$").unwrap()).is_match(&spoken(s))
+}
+#[test]
+fn closing_the_other_tabs_is_told_from_closing_something_else() {
+    for s in ["close all tabs but this", "Close all tabs but this one.", "close all the other tabs please", "can you close the other tabs", "close every tab except this one", "close all tabs except for the current tab", "close other tabs", "close my other tabs"] { assert!(close_other_tabs(s), "{s}"); }
+    for s in ["close all tabs", "close this tab", "close all tabs but the youtube one", "close the other window", "close all tabs but this and open gmail", "close everything"] { assert!(!close_other_tabs(s), "{s}"); }
+}
+
 /// The request without the small words around it: “No, I mean go up”, “okay, go down please”.
 fn spoken(s: &str) -> String {
     let lower = s.to_lowercase();

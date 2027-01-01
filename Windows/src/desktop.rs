@@ -846,6 +846,55 @@ fn loaded(uia: &Uia, w: &Window, mut v: View) -> View {
     v
 }
 
+/// How a control is written for the model.
+fn said(nd: &Node) -> String {
+    let mut line = format!("e{} {} \"{}\"", nd.id, nd.role, nd.name);
+    // A value that only says the name again, or is empty where nobody could type, costs the model time to read.
+    if let Some(v) = nd.value.as_ref().filter(|v| **v != nd.name && !v.is_empty() || ["Edit", "Document", "ComboBox", "Spinner", "DataItem"].contains(&nd.role)) {
+        line.push_str(&format!(" = \"{v}\""));
+    }
+    if !nd.flags.is_empty() {
+        line.push_str(&format!(" ({})", nd.flags.join(", ")));
+    }
+    line
+}
+
+/// The page that was asked for is there and not the one before it: the address of what the window shows now is its.
+fn arrived(v: &View, url: &str) -> bool {
+    let plain = |s: &str| s.split("://").last().unwrap_or("").trim_start_matches("www.").split('#').next().unwrap_or("").trim_end_matches('/').to_lowercase();
+    let want = plain(url);
+    v.nodes.iter().any(|n| n.role == "Document" && n.value.as_deref().is_some_and(|a| { let a = plain(a); !a.is_empty() && (a.starts_with(&want) || want.starts_with(&a) && a.contains('/')) }))
+}
+
+/// Closes every tab of the browser in front but the one that shows. How many went. A pinned tab has no cross and stays.
+pub fn close_other_tabs() -> Option<usize> {
+    let w = describe(root(unsafe { GetForegroundWindow() }));
+    if !browser(&w.exe) { return None; }
+    let (tx, rx) = channel();
+    let at = w.hwnd.0 as isize;
+    std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let closed = (|| {
+            let w = describe(HWND(at as _));
+            let uia = Uia::new().ok()?;
+            let all = uia.view(&w, "", 120).ok()?;
+            let page = all.nodes.iter().find(|n| n.role == "Document").map(|n| n.rect);
+            let tabs: Vec<&Node> = all.nodes.iter().filter(|n| n.role == "TabItem" && page.is_none_or(|p| n.rect.bottom <= p.top || n.rect.right <= p.left)).collect();
+            if tabs.iter().filter(|t| t.flags.contains(&"selected")).count() != 1 { return None; }
+            let button = uia.a.CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::Win32::System::Variant::VARIANT::from(UIA_ButtonControlTypeId.0)).ok()?;
+            let others: Vec<_> = tabs.iter().filter(|t| !t.flags.contains(&"selected")).filter_map(|t| {
+                let crosses = t.el.FindAll(TreeScope_Descendants, &button).ok()?;
+                let last = crosses.GetElement(crosses.Length().ok()? - 1).ok()?;
+                pattern::<IUIAutomationInvokePattern>(&last, UIA_InvokePatternId)
+            }).collect();
+            if others.is_empty() && tabs.len() > 1 { return None; }
+            Some(others.iter().rev().filter(|p| p.Invoke().is_ok()).count())
+        })();
+        let _ = tx.send(closed);
+    });
+    rx.recv_timeout(Duration::from_millis(2500)).ok().flatten()
+}
+
 /// Nothing but the frame of a window: its title, its menu and the buttons in its corner.
 fn bare(v: &View) -> bool {
     !v.nodes.iter().any(|n| match n.role {
@@ -1013,7 +1062,8 @@ impl Uia {
         }
     }
 
-    /// Reads a window. At most `limit` elements, in tree order.
+    /// Reads a window. At most `limit` elements, in tree order. What is looked for is found past that, and a browser's own tabs
+    /// and buttons are always there, however long the page in it is.
     pub fn view(&self, w: &Window, find: &str, limit: usize) -> windows::core::Result<View> {
         if crate::hidden::keeps_passwords(&w.exe) {
             let text = format!("# window \"{0}\" ({0})\nThis is their password manager. Flick opens and closes it, but never reads it or works in it. That part is theirs.\n", clean(&w.app, 60));
@@ -1033,12 +1083,23 @@ impl Uia {
             let mut nodes: Vec<Node> = vec![];
             let mut ids = self.ids.borrow_mut();
             let mut same: HashMap<(Vec<i32>, &'static str), usize> = HashMap::new();
-            for i in 0..n {
-                if nodes.len() >= limit {
+            let wanted: Vec<String> = find.to_lowercase().split('|').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            let fits = |line: &str| { let line = line.to_lowercase(); wanted.iter().any(|w| line.contains(w)) };
+            let (shell, mut page, mut more) = (browser(&w.exe), None::<RECT>, 0);
+            for i in 0..n.min(6000) {
+                let full = nodes.len() - more >= limit;
+                if full && (more >= limit || wanted.is_empty() && !(shell && page.is_some())) {
                     break;
                 }
                 if let Ok(el) = all.GetElement(i as i32) {
+                    if full && wanted.is_empty() {
+                        let (r, page) = (el.CachedBoundingRectangle().unwrap_or_default(), page.unwrap_or_default());
+                        if r.right <= r.left || r.top >= page.top && r.bottom <= page.bottom && r.left >= page.left && r.right <= page.right { continue; }
+                    }
                     if let Some(mut node) = self.node(el) {
+                        if full && !wanted.is_empty() && !fits(&said(&node)) { continue; }
+                        if full { more += 1; }
+                        if node.role == "Document" && page.is_none() { page = Some(node.rect); }
                         // Apps that give no name, or the same one twice, are told apart by their order.
                         let key = (runtime_id(&node.el), node.role);
                         let nth = same.entry(key.clone()).or_insert(0);
@@ -1053,21 +1114,13 @@ impl Uia {
             let mut r = RECT::default();
             let _ = GetWindowRect(w.hwnd, &mut r);
             let mut text = format!("# window \"{}\" ({}{}) at [{},{},{},{}]\n", clean(&w.title, 120), clean(&w.app, 60), if dialog { ", dialog" } else { "" }, r.left, r.top, r.right - r.left, r.bottom - r.top);
-            let wanted: Vec<String> = find.to_lowercase().split('|').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
             let mut focus_line = None;
             for nd in &nodes {
-                let mut line = format!("e{} {} \"{}\"", nd.id, nd.role, nd.name);
-                // A value that only says the name again, or is empty where nobody could type, costs the model time to read.
-                if let Some(v) = nd.value.as_ref().filter(|v| **v != nd.name && !v.is_empty() || ["Edit", "Document", "ComboBox", "Spinner", "DataItem"].contains(&nd.role)) {
-                    line.push_str(&format!(" = \"{v}\""));
-                }
-                if !nd.flags.is_empty() {
-                    line.push_str(&format!(" ({})", nd.flags.join(", ")));
-                }
+                let line = said(nd);
                 if nd.focused {
                     focus_line = Some(line.clone());
                 }
-                if wanted.is_empty() || wanted.iter().any(|w| line.to_lowercase().contains(w)) {
+                if wanted.is_empty() || fits(&line) {
                     text.push_str(&line);
                     text.push('\n');
                 }
@@ -1075,8 +1128,8 @@ impl Uia {
             if let Some(f) = focus_line {
                 text.push_str(&format!("# focus: {f}\n"));
             }
-            if nodes.len() >= limit {
-                text.push_str(&format!("# showing the first {limit} elements; use find to narrow\n"));
+            if nodes.len() - more >= limit && wanted.is_empty() {
+                text.push_str(&format!("# showing the first {limit} elements; use find for the rest\n"));
             }
             let others: Vec<String> = windows().into_iter().filter(|o| o.hwnd != w.hwnd).take(12).map(|o| format!("\"{}\" ({})", clean(&o.title, 60), clean(&o.app, 40))).collect();
             if !others.is_empty() {
@@ -1361,11 +1414,20 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
             let behind = front.typing();
             if behind { front.back(false); }
             let _guard = behind.then(|| crate::hands::guard(root(w.hwnd), w.pid, j.yielded.clone()));
-            let page = find_.is_empty() && browser(&w.exe);
+            let web = path.starts_with("http") && browser(&w.exe);
+            let page = web || find_.is_empty() && browser(&w.exe);
             // Ready is when the keyboard has a place in it.
             let v = if page {
                 std::thread::sleep(Duration::from_millis(100));
-                uia.read(&w, find_, 450, || j.over()).map(|v| loaded(uia, &w, v))
+                let mut v = uia.read(&w, "", 450, || j.over());
+                // Until its address has changed, that is still the page before.
+                let end = Instant::now() + Duration::from_millis(2500);
+                while web && Instant::now() < end && !j.over() && v.as_ref().is_ok_and(|v| !arrived(v, &path)) {
+                    std::thread::sleep(Duration::from_millis(100));
+                    v = uia.read(&w, "", 450, || j.over());
+                }
+                let v = v.map(|v| loaded(uia, &w, v));
+                if find_.is_empty() || v.is_err() { v } else { uia.read(&w, find_, 450, || j.over()) }
             } else {
                 let v = settled(uia, &w, find_, Duration::from_millis(250), |v| behind && !bare(v) || v.nodes.iter().any(|n| n.focused), || j.over());
                 // An app can show its frame long before what is in it. A frame tells the model nothing, and would cost it a whole turn.
@@ -2454,18 +2516,21 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 pause(ms.clamp(0.0, 5000.0) as u64)?;
                 return Ok(format!("waited {} ms", ms as u64));
             }
+            // A window that one of these steps has just brought is the one meant.
+            let newest = || { let f = root(GetForegroundWindow()); if f != place.root && pid_of(f) == w.pid && !place.old.contains(&(f.0 as isize)) && i > 0 { f } else { w.hwnd } };
             if let Some(side) = step.get("place").and_then(|v| v.as_str()) {
-                return arrange(w.hwnd, side).map(|s| format!("put the window on the screen: {s}"));
+                return arrange(newest(), side).map(|s| format!("put the window on the screen: {s}"));
             }
             if let Some(Value::Array(p)) = step.get("move") {
                 let (x, y) = (p.first().and_then(|v| v.as_f64()).unwrap_or(0.0) as i32, p.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0) as i32);
-                let _ = SetWindowPos(w.hwnd, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                let _ = SetWindowPos(newest(), None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                 return Ok(format!("moved the window to {x},{y}"));
             }
             if let Some(Value::Array(p)) = step.get("size") {
                 let (x, y) = (p.first().and_then(|v| v.as_f64()).unwrap_or(0.0) as i32, p.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0) as i32);
-                let _ = ShowWindow(w.hwnd, SW_RESTORE);
-                let _ = SetWindowPos(w.hwnd, None, 0, 0, x, y, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                let to = newest();
+                let _ = ShowWindow(to, SW_RESTORE);
+                let _ = SetWindowPos(to, None, 0, 0, x, y, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
                 return Ok(format!("resized the window to {x}×{y}"));
             }
             if let Some(Value::Array(pts)) = step.get("drag") {

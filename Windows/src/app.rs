@@ -1159,6 +1159,12 @@ impl App {
             }
             return Some("Saved to your memory library.".into());
         }
+        if crate::shortcuts::close_other_tabs(text) {
+            self.capture_focus();
+            self.give_keys_back();
+            // Anything but a browser with tabs in front is for the AI.
+            return match crate::desktop::close_other_tabs()? { 0 => Some("This is the only tab.".into()), 1 => Some("Closed the other tab.".into()), n => Some(format!("Closed the other {n} tabs.")) };
+        }
         if let Some(keys) = crate::shortcuts::navigation(text) {
             self.capture_focus();
             self.give_keys_back();
@@ -1726,7 +1732,7 @@ impl App {
         use crate::call::{decide, Heard, Phrase};
         self.drop_early();
         // Words that need no model are quick enough as they are.
-        let instant = crate::notes::row(text).is_some() || crate::notes::say(text, &self.marks.ids(), self.marks.pinned.is_some()).is_some() || crate::shortcuts::navigation(text).is_some();
+        let instant = crate::notes::row(text).is_some() || crate::notes::say(text, &self.marks.ids(), self.marks.pinned.is_some()).is_some() || crate::shortcuts::navigation(text).is_some() || crate::shortcuts::close_other_tabs(text);
         if self.gate().strict || instant { return; }
         if let Heard::Request(t) = decide(&self.gate(), &Phrase { session, text, access_at_start: None }) {
             // The same names as the final words will have, or it would look like another request.
