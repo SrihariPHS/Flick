@@ -1,5 +1,5 @@
 #!/bin/zsh
-# The Python that runs bridge.py. A new Mac has none: its /usr/bin/python3 only offers to install Apple's developer
+# The Python that Flick’s own abilities run on. A new Mac has none: its /usr/bin/python3 only offers to install Apple's developer
 # tools. This unpacks the parts Flick uses from a pinned standalone build.
 set -eu
 cd "${0:A:h}"

@@ -81,7 +81,8 @@ theirs() {
   [[ -e "$1" ]] || return 1
   name=$(defaults read "$1/Contents/Info" CFBundleIdentifier 2>/dev/null) || name=
   if [[ -n "$name" ]]; then [[ "$name" != "$id" && "$name" != "${FLICK_TEST_ID:-}" ]]; return; fi
-  [[ ! -f "$1/Contents/Resources/bridge.py" || ! -f "$1/Contents/Resources/foreground.py" ]]
+  # The newest one has flick-agent, those before it a bridge.
+  [[ ! -f "$1/Contents/Resources/flick-agent" && ( ! -f "$1/Contents/Resources/bridge.py" || ! -f "$1/Contents/Resources/foreground.py" ) ]]
 }
 
 # Where Flick is already, or Applications.

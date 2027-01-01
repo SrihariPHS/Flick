@@ -44,7 +44,7 @@ FLICK_VERSION=$version FLICK_SIGN=${signer:u} FLICK_DEST=$PWD/$app ./build.sh
 codesign --verify --deep --strict $app
 codesign --verify -R="identifier \"local.srihari.Flick\" and certificate leaf = H\"$signer\"" $app || fail "the app isn’t signed with that key"
 [[ $($app/Contents/MacOS/Flick --version) == "Flick $version" ]] || fail "the app doesn’t start"
-for tool in MacOS/Flick Resources/cu Resources/Foreground; do
+for tool in MacOS/Flick Resources/cu Resources/cu3 Resources/flick-agent; do
   [[ $(vtool -show-build $app/Contents/$tool | awk '/minos/{print $2}') == 26.0 ]] || fail "$tool isn’t built for macOS 26.0"
 done
 ditto -c -k --norsrc --keepParent $app $zip

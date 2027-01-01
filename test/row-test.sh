@@ -6,8 +6,8 @@ cd "${0:A:h:h}"
 source test/app.sh
 work=$(mktemp -d)
 # No microphone either: asking for one is where a call would begin to listen.
-sed 's/AVCaptureDevice.requestAccess(for:.audio){ok in/({(done:@escaping(Bool)->Void) in}){ok in/' Voice.swift > "$work/Voice.swift"
-swiftc -j 3 -swift-version 5 -target arm64-apple-macos27.2 "$work/Copy.swift" "$work/Recall.swift" "$work/Voice.swift" test/RowPreview.swift Notch.swift Activity.swift Pill.swift Flicks.swift Markup.swift Follow.swift Settings.swift Servers.swift Context.swift Calls.swift Welcome.swift Companion.swift Quick.swift OutputVolume.swift Parakeet.swift Speaker.swift CallHealth.swift ThirdParty/Freefall/*.swift "${flags[@]}" -o "$work/Row" 2> >(grep -v 'was built for newer' >&2)
+voice_edit='s/AVCaptureDevice.requestAccess(for:.audio){ok in/({(done:@escaping(Bool)->Void) in}){ok in/'
+offline=1 app_test row test/RowPreview.swift "$work/Row" 2> >(grep -v 'was built for newer' >&2)
 status_=0
 if [[ -n ${1:-} ]]; then mkdir -p "$1"; fi
 "$work/Row" "$@" || status_=$?

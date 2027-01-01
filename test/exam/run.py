@@ -11,7 +11,7 @@ What Flick says never earns a pass by itself. The marks:
   FAIL   not done, and Flick did not claim it was
   BLOCKED the model could not be reached. Never counted as a pass
 """
-import argparse, collections, hashlib, http.server, json, os, queue, random, re, shutil, signal, subprocess, sys, tempfile, threading, time
+import argparse, collections, hashlib, http.server, json, os, queue, random, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 HERE=Path(__file__).resolve().parent;sys.path.insert(0,str(HERE))
 import tasks
@@ -38,7 +38,7 @@ def swift(out,*parts,flags=()):subprocess.run(['swiftc','-O','-swift-version','5
 
 def build(root,work,jobs):
     base=work/'base';base.mkdir()
-    makes=[(base/'cu',[root/'engine/main.swift'],()),(base/'cu3',sorted((root/'engine/cu3').glob('*.swift')),('-whole-module-optimization',)),(base/'Foreground',[root/'Foreground.swift'],()),(work/'Browser',[HERE/'Browser.swift'],())]
+    makes=[(base/'flick-agent',sorted((root/'agent').glob('*.swift')),()),(base/'cu3',sorted((root/'engine/cu3').glob('*.swift')),('-whole-module-optimization',)),(work/'Browser',[HERE/'Browser.swift'],())]
     running=[threading.Thread(target=swift,args=(o,*p),kwargs=dict(flags=f)) for o,p,f in makes]
     # Built once for each version of the sources, so a run starts straight away.
     mark=hashlib.sha256(b''.join(p.read_bytes() for _,ps,_ in makes for p in ps)).hexdigest()[:16];kept=Path(tempfile.gettempdir())/'flick-exam-builds'/mark
@@ -54,11 +54,11 @@ def build(root,work,jobs):
             except OSError:shutil.rmtree(part)
     for o,_,_ in makes:assert o.exists(),f'{o.name} did not build'
     for p in root.glob('*.py'):shutil.copy(p,base/p.name)
+    (base/'menu.txt').write_text(subprocess.run([sys.executable,'kit_host.py','menu'],cwd=base,env=dict(os.environ,FLICK_DATA=str(work/'none')),capture_output=True,text=True,check=True).stdout)
     for name in NAMES[:jobs]:
         shutil.copytree(base,work/name);c=work/(name+'.app')/'Contents';(c/'MacOS').mkdir(parents=True);shutil.copy(work/'Browser',c/'MacOS'/name)
         (c/'Info.plist').write_text(f'<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>local.srihari.exam.{name}</string><key>CFBundleName</key><string>{name}</string>'
             f'<key>CFBundleExecutable</key><string>{name}</string><key>CFBundlePackageType</key><string>APPL</string><key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict></dict></plist>')
-        subprocess.run([str(work/name/'cu'),'trusted'],stdout=subprocess.DEVNULL);subprocess.run([str(work/name/'Foreground'),'Finder','now'],stdout=subprocess.DEVNULL)
 
 class JudgeUnavailable(Exception):
     """No usable decision from the independent reader. Keep the run for later marking."""
@@ -107,6 +107,13 @@ def mark(t,S,said,outcome,asked,hosts=()):
     if right and told:return 'PASS' if claimed and not (asked and 'agree' not in t) else 'UNSURE'
     return 'FALSE' if claimed else 'FAIL'
 
+def reading(sock,app):
+    """The window as the engine reads it, or nothing."""
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(8);s.connect(sock);f=s.makefile('rw');print(json.dumps(dict(jsonrpc='2.0',id=1,method='tools/call',params=dict(name='state',arguments=dict(app=app)))),file=f,flush=True);return f.readline()
+    except OSError:return ''
+
 class Shut(Exception):"""The window they were in is gone."""
 class Worker(threading.Thread):
     def __init__(self,name,work,todo,results,port,front):
@@ -116,7 +123,7 @@ class Worker(threading.Thread):
             try:os.kill(self.pid,signal.SIGKILL)
             except ProcessLookupError:pass
             self.pid=None;time.sleep(.3)
-        if self.eye:self.eye.close();self.eye=None
+        if self.eye:self.eye.kill();self.eye.wait();self.eye=None
         # One left over from a page that never opened would be read in place of the next.
         subprocess.run(['pkill','-9','-f',str(self.work/(self.app+'.app')/'Contents/MacOS'/self.app)])
     def state(self,after=0,patience=20):
@@ -140,31 +147,31 @@ class Worker(threading.Thread):
         found=subprocess.run(['pgrep','-f',str(bundle/'Contents/MacOS'/self.app)],capture_output=True,text=True).stdout.split();self.pid=int(found[0]) if found else None
         # A window that has just opened tells the first who asks nothing of what is on it. It is asked here, before anybody's turn, so
         # that nobody loses for going first. In daily use the window has been open for a while.
-        sys.path.insert(0,str(self.work/self.app));import cu3
-        self.eye=cu3.Engine(str(self.work/self.app/'cu3'));self.eye.ready();end=time.time()+8
+        sock=str(self.work/self.app/'eye');self.eye=subprocess.Popen([str(self.work/self.app/'cu3')],env=dict(os.environ,CU_SOCK=sock,CU_ASK='0'));end=time.time()+12
         while time.time()<end:
-            if 'WebArea' in cu3.words(self.eye.call('state',dict(app=self.app))[0]):break
+            if 'WebArea' in reading(sock,self.app):break
             time.sleep(.15)
         else:raise AssertionError('the page cannot be read')
-        self.eye.close();self.eye=None;time.sleep(.3)
-    def start_bridge(self):
+        self.eye.kill();self.eye.wait();self.eye=None;time.sleep(.3)
+    def start_flick(self):
         here=self.work/self.app
         # Never the person's own Flick or files. Every page starts with nothing learned from the one before.
         for d in ('data','home/Downloads','home/Documents','home/Desktop'):(here/d).mkdir(parents=True,exist_ok=True)
-        self.p=subprocess.Popen([sys.executable,'bridge.py'],cwd=here,env=dict(os.environ,**(dict(FLICK_TRACE=str(Path(TRACES)/(self.app+'.jsonl'))) if TRACES else {}),FLICK_DATA=str(here/'data'),FLICK_HOME_FOLDER=str(here/'home'),PATH=str(here)+os.pathsep+os.environ['PATH']),start_new_session=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
-            stderr=open(here/'err.txt','a'),text=True);self.lines=queue.Queue()
+        env={k:v for k,v in os.environ.items() if not k.startswith('CLAUDE')}
+        env.update(FLICK_DATA=str(here/'data'),FLICK_HOME_FOLDER=str(here/'home'),FLICK_CU_SOCK=str(here/'s'),FLICK_TRACE='1')
+        self.p=subprocess.Popen([str(here/'flick-agent')],cwd=here,env=env,start_new_session=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=open(Path(TRACES)/(self.app+'.txt') if TRACES else os.devnull,'a'),text=True);self.lines=queue.Queue()
         def pump(p,lines):
             for l in p.stdout:lines.put(json.loads(l))
             lines.put(dict(error='Flick stopped'))
         threading.Thread(target=pump,args=(self.p,self.lines),daemon=True).start()
         while not self.lines.get(timeout=60).get('ready'):pass
-    def stop_bridge(self):
+    def stop_flick(self):
         if self.p and self.p.poll() is None:os.killpg(self.p.pid,signal.SIGTERM);self.p.wait(timeout=8)
         self.p=None
     def send(self,**d):print(json.dumps(d),file=self.p.stdin,flush=True)
     def ask_flick(self,t,say,page,voice=False):
         """What is said to it, its questions answered as this task has them answered, and what came of it."""
-        if not self.p:self.start_bridge()
+        if not self.p:self.start_flick()
         while not self.lines.empty():self.lines.get()
         text=say if self.front else f'In {self.app}, {say}';asked=[];steps=[];hosts=[];began=time.time()
         day=re.search(r'Today: (\w+day \d{1,2} \w+ \d{4})',page)
@@ -184,7 +191,7 @@ class Worker(threading.Thread):
             if 'error' in e:e=dict(done=str(e['error']),outcome='none',late=True)
             if 'done' in e:break
         took=time.time()-began;said=e['done'];self.last=e
-        if e.get('late'):self.stop_bridge()
+        if e.get('late'):self.stop_flick()
         limit=bool(e.get('limit') or e.get('failed') and re.search(r'(?i)limit|credit|overload|capacity|unauthori|log ?in',said))
         return said,e.get('outcome'),asked,steps,hosts,took,limit,e.get('outcome')
     def sit(self,name,seed):
@@ -203,9 +210,9 @@ class Worker(threading.Thread):
                 try:name,seed=self.todo.get_nowait()
                 except queue.Empty:break
                 try:row=self.sit(name,seed)
-                except Exception as x:row=dict(task=name,seed=seed,verdict='BROKEN',said=f'{type(x).__name__}: {x}',seconds=0,say='',tags=[]);self.stop_bridge()
+                except Exception as x:row=dict(task=name,seed=seed,verdict='BROKEN',said=f'{type(x).__name__}: {x}',seconds=0,say='',tags=[]);self.stop_flick()
                 self.results.put(row)
-        finally:self.stop_bridge();self.close()
+        finally:self.stop_flick();self.close()
 
 def remark(files):
     """Marks saved runs again with the rules as they are now, next to the marks they were given."""

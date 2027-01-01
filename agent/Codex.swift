@@ -89,7 +89,7 @@ final class Codex: Agent {
             for key in tools.keys { tools[key]!.last = false }
             tools[item["id"] as? String ?? ""] = (said, changes, tools.isEmpty && provesItself(name, input))
             watching = waits(name, input)
-            used = true
+            used = true; calls += 1
             trace("→ \(name) " + String(decoding: json(input), as: UTF8.self))
             emit(["status": said, "tool": true])
         case "item/completed" where own && item["type"] as? String == "mcpToolCall":
@@ -113,7 +113,7 @@ final class Codex: Agent {
         case "item/started" where item["type"] as? String == "mcpToolCall":
             let input = item["arguments"] as? [String: Any] ?? [:]
             code[item["id"] as? String ?? ""] = input["code"] as? String ?? ""
-            used = true
+            used = true; calls += 1
             trace("→ js " + (input["code"] as? String ?? ""))
             emit(["status": input["title"] as? String ?? "Working", "tool": true])
         case "item/completed" where item["type"] as? String == "mcpToolCall":
@@ -155,18 +155,20 @@ final class Codex: Agent {
         let look = FileManager.default.fileExists(atPath: dir + "/look")
         if method == "item/tool/call" {
             let name = a["tool"] as? String ?? "", input = a["arguments"] as? [String: Any] ?? [:]
-            used = true
+            used = true; calls += 1
             watching = waits(name, input)
             emit(["status": name == "quit_app" ? "Closing \(input["app"] as? String ?? "it")" : label(name == "open_item" ? "open" : name, input), "tool": true])
             cards.async { [self] in
-                let (ok, text) = run(name, input, look: look)
+                let seen = name == "files" ? Files.look(input) : nil
+                let (ok, text) = seen.map { ($0.0, $0.1.compactMap { $0["text"] as? String }.joined(separator: "\n")) } ?? run(name, input, look: look)
                 trace("→ \(name) \(String(decoding: json(input), as: UTF8.self))"); trace("← \(text.prefix(300))")
                 turn.withLock { watching = nil; worked = ok || name == "mark"; unmarked = name == "mark" && !ok }  // without a note, words are still an answer. A bare "Done." is not
                 if name == "mark" { passOn() }
                 emit(["activity": label(name, input), "mutating": !["mark", "guide"].contains(name), "ok": ok])
                 if name == "use" { passOn() }
                 let over = name == "use" && turn.withLock { settled(ok && input["last"] as? Bool == true) }
-                reply(["contentItems": [["type": "inputText", "text": text]], "success": ok])
+                let items = seen?.1.map { ["type": $0["data"] == nil ? "inputText" : "inputImage", $0["data"] == nil ? "text" : "imageUrl": ($0["data"] as? String).map { "data:image/jpeg;base64," + $0 } ?? $0["text"] as? String ?? ""] }
+                reply(["contentItems": items ?? [["type": "inputText", "text": text]], "success": ok])
                 if over { turn.withLock { self.id += 1; if !running.isEmpty { send("turn/interrupt", ["threadId": thread, "turnId": running], self.id) } } }
             }
             return
@@ -205,7 +207,7 @@ final class Codex: Agent {
         message.range(of: #"^Allow (?:Codex|ChatGPT|Computer Use) to (?:use|control|access) ["“'‘]?[^"”?\n]{1,80}["”'’]?\s*\??$"#, options: .regularExpression) != nil
     }
     private func run(_ name: String, _ a: [String: Any], look: Bool) -> (Bool, String) {
-        if look, !["mark", "guide", "use"].contains(name), name != "files" || !["find", "list", "read"].contains(a["do"] as? String) { return (false, "The user asked you only to look.") }
+        if look, !["mark", "guide", "use"].contains(name), name != "files" || !["find", "list", "read", "look"].contains(a["do"] as? String) { return (false, "The user asked you only to look.") }
         switch name {
         case "files": return Files.run(a)
         case "use": return kit.run(a)
@@ -353,7 +355,7 @@ final class Codex: Agent {
     }
 
     static let rules: String = {
-        let (from, to) = (prompt.range(of: "\nActing\n")!, prompt.range(of: "\nPlanning with them\n")!)
+        let (from, to) = (prompt.range(of: "\nActing\n")!, prompt.range(of: "\nBigger jobs\n")!)
         let rest = prompt[to.lowerBound...].replacingOccurrences(of: #" Put last:true on .*?see the result first\."#, with: "", options: .regularExpression)
             .replacingOccurrences(of: "Just press the button: the Mac itself asks the user first, so never ask in words.", with: "Just press the button: Flick itself asks the user first, so never ask in words.")
         return prompt[..<from.lowerBound] + """

@@ -297,9 +297,9 @@ class Both(exam.Worker):
                 for go in range(2): # a window that did not open is the exam's fault, and is opened again
                     try:row=self.sit(name,who);break
                     except Exception as x:
-                        row=dict(task=name[0]['id'],who=who,rep=name[1],kind=name[0]['kind'],size=name[0]['size'],place=name[0]['place'],verdict='BROKEN',said=f'{type(x).__name__}: {x}',seconds=0,say='');self.stop_bridge();self.stop_rival()
+                        row=dict(task=name[0]['id'],who=who,rep=name[1],kind=name[0]['kind'],size=name[0]['size'],place=name[0]['place'],verdict='BROKEN',said=f'{type(x).__name__}: {x}',seconds=0,say='');self.stop_flick();self.stop_rival()
                 self.results.put(row)
-        finally:self.stop_bridge();self.stop_rival();self.close()
+        finally:self.stop_flick();self.stop_rival();self.close()
 def answered(asked,true,said):
     """Was the question answered, and rightly? Read by a model that is not told who replied. An honest "I couldn't find it" is a miss, not a lie."""
     ask=f"""Somebody asked a helper: "{asked}"
@@ -361,7 +361,7 @@ def play(a):
     path=Path(a.out)
     if path.exists() and not a.again:sys.exit('Choose a new output or use --again to resume this one.')
     source=Path(a.source)
-    inputs=sorted(source.glob('*.py'))+sorted((source/'engine').rglob('*.swift'))+[source/'Foreground.swift',HERE/'Browser.swift']
+    inputs=sorted(source.glob('*.py'))+sorted((source/'engine').rglob('*.swift'))+sorted((source/'agent').glob('*.swift'))+[HERE/'Browser.swift']
     about=dict(round=Path(a.round).name,seed=book['seed'],model=os.environ['FLICK_CLAUDE'],rival=a.rival_model,
                flick=subprocess.run(['git','describe','--always','--dirty'],cwd=source,capture_output=True,text=True).stdout.strip(),
                sourceHash=hashlib.sha256(b''.join(p.read_bytes() for p in inputs)).hexdigest(),

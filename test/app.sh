@@ -18,7 +18,7 @@ app_test() {
   for f in *.swift; do
     edit=
     case $f in
-      Foreground.swift|Hands.swift|Icon.swift|Mend.swift) continue ;; # programs of their own
+      Hands.swift|Icon.swift|Mend.swift) continue ;; # programs of their own
       Flick.swift)
         edit='/^@main struct FlickApp/,$d;s/UserDefaults.standard/UserDefaults(suiteName:ProcessInfo.processInfo.environment["FLICK_TEST_SUITE"]!)!/'
         [[ -z ${offline:-} ]] || edit+=';s/guard connect else{return}/guard connect \&\& false else{return}/' ;;
