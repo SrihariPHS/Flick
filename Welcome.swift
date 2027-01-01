@@ -45,23 +45,26 @@ final class Setup:ObservableObject {
         var out=Set<Stop>()
         if control {out.insert(.control)}
         if mic == .authorized {out.insert(.microphone)}
-        if account.state == .signedIn {out.insert(.account)}
+        if account.state == .signedIn || local {out.insert(.account)}
         return out
     }
     /// What was passed over and is still missing.
     var missing:[Stop] {[.control,.microphone,.account].filter{!met.contains($0)}}
 
     var helper:Fetch {claude ? supplies.claude:supplies.helper}
+    /// They use OpenCode or a server of their own, so there is no account of ours to ask for and no helper to fetch.
+    private(set) var local=false
     private func prepare(renew:Bool=false){
+        if local {return}
         replaced=false;account.reset(claude:claude,renew:renew)
         supplies.getHelper(claude:claude)
         if helper == .done {account.check()}
     }
     func switchProvider(){
-        claude.toggle();controller.a.claude=claude;controller.a.local=false;prepare()
+        claude.toggle();controller.a.claude=claude;controller.a.local=false;local=false;prepare()
     }
-    func open(claude:Bool,at wanted:Stop?=nil,renew:Bool=false){
-        self.claude=claude;passed=false;opening=false;left=false;replaced=false
+    func open(claude:Bool,local:Bool=false,at wanted:Stop?=nil,renew:Bool=false){
+        self.claude=claude;self.local=local;passed=false;opening=false;left=false;replaced=false
         refresh()
         skipped=Set((defaults.array(forKey:"setupSkipped") as? [Int] ?? []).compactMap(Stop.init))
         prepare(renew:renew);supplies.getSpeech()
@@ -105,7 +108,7 @@ final class Setup:ObservableObject {
         note("look")
         guard timer != nil else{return}
         refresh()
-        if account.state == .unknown || account.state == .broken,case .done=helper {
+        if !local,account.state == .unknown || account.state == .broken,case .done=helper {
             if account.state == .unknown {account.check()}
             // Try the pinned copy once, even if it was downloaded on an earlier visit.
             else if !replaced {
@@ -720,7 +723,7 @@ extension Controller {
             w.alphaValue=1;NSApp.activate(ignoringOtherApps:true);w.makeKeyAndOrderFront(nil);w.orderFrontRegardless()
         }
         s.seen={[weak w] in w?.occlusionState.contains(.visible) == true}
-        s.open(claude:a.claude,at:stop,renew:renew)
+        s.open(claude:a.claude,local:a.local,at:stop,renew:renew)
         w.contentView=NSHostingView(rootView:Welcome(a:a))
         w.alphaValue=1;w.center();s.comeBack()
     }

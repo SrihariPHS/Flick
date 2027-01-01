@@ -775,7 +775,12 @@ class Agent {
             while let line = lines.next() { if let event = parse(line) { heard(event) } }
             // Without Claude Code there is nothing to run: stay, to say so when something is asked.
             if !busy && fresh { gone = true; return }
-            if busy || turn.withLock({ next != nil }) { emit(["done": missing, "failed": true, "outcome": "blocked", "setup": true]) }
+            if busy || turn.withLock({ next != nil }) {
+                // Only a Claude that is not there needs setup. One that fell over starts again with the next request.
+                p.waitUntilExit()
+                let absent = p.terminationReason == .exit && p.terminationStatus == 127
+                emit(["done": absent ? missing : "Claude stopped. Ask once more.", "failed": true, "outcome": "blocked", "setup": absent])
+            }
             exit(0)
         }
         Thread.detachNewThread { [self] in watchForQuestions() }
