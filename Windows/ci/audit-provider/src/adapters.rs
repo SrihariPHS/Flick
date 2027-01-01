@@ -49,7 +49,7 @@ pub fn acp() {
                 json!({"sessionId":format!("s{n}"),"configOptions":[{"id":"mode","currentValue":active},{"id":"model","currentValue":"mock/test","options":[{"value":"mock/test","name":"Test"}]}]})
             }
             "session/prompt" => {
-                let text = r#"{"result":"answer","reply":"Ready.","quote":"","goal":"fixture"}"#;
+                let text = r#"{"result":"done","reply":"Ready.","quote":"","goal":"fixture"}"#;
                 println!("{}",json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":p["sessionId"],"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}}}));
                 json!({"stopReason":"end_turn"})
             }

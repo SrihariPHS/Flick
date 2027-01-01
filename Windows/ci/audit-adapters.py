@@ -114,7 +114,9 @@ def run(check_idle):
         h=Host(acp=True)
         t=h.start(acp=True)
         h.turn(t,"first")
-        row("acp",mode,h.result(),notes())
+        first = h.result()
+        row("acp",mode,first,notes())
+        assert first == "completed/done", "First synthetic ACP answer was invalid"
         if mode=="stall":
             time.sleep(.5)
             before=time.monotonic()

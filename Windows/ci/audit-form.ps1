@@ -272,6 +272,29 @@ public static class Bench {
                 if(args.Control && args.KeyCode==Keys.Enter){ Note("oa","mockCtrlEnter"); args.SuppressKeyPress=true; }
             };
         }
+        if(group=="selection"){
+            var docs=new ListView{View=View.List,HideSelection=false,AccessibleName="Files",MultiSelect=false};
+            docs.SetBounds(12,8,300,104);a.Controls.Add(docs);docs.BringToFront();
+            var one=docs.Items.Add("Alpha draft");var two=docs.Items.Add("Beta draft");
+            var del=Btn(a,"Delete",12,155);
+            a.Shown+=delegate{one.Selected=true;docs.Focus();Note("oa","selectedAlpha");};
+            var signal = new Timer{Interval=20};
+            signal.Tick+=delegate{
+                if(!File.Exists(PathOf("change")))return;
+                signal.Stop();one.Selected=false;two.Selected=true;Note("oa","selectedBeta");
+            };
+            signal.Start();
+            del.Click+=delegate{Note("oa",two.Selected?"mockDeleteBeta":"mockDeleteAlpha");};
+        }
+        if(group=="newdialog"){
+            a.KeyDown+=delegate(object sender,KeyEventArgs args){
+                if(args.KeyCode!=Keys.F6)return;
+                var q=Window("Other task",180,110);var eq=Editor(q,"Q");
+                eq.Text="Existing";eq.SelectAll();Note("oa","dialog");
+                eq.TextChanged+=delegate{Note("oa","dialogChanged");};
+                q.ShowDialog(a);
+            };
+        }
         if(group=="tree") {
             var tree=new TreeView{HideSelection=false,AccessibleName="Projects"};
             tree.SetBounds(4,4,145,114);a.Controls.Add(tree);tree.BringToFront();

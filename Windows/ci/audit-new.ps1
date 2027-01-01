@@ -18,8 +18,13 @@ function Observe([string]$more,[bool]$permit=$false) {
         $p=Pill
         if($p.question -and $p.pill.act -contains 'Allow' -and $answers -notcontains $p.question) {
             $answers+=$p.question
-            # Only a mock tree action or the initial mock deletion is ever allowed.
-            if($permit -and $answers.Count -eq 1 -and $Group -in 'tree','locale') { $null=Press 'pill' 'Allow' }
+            # Only mocked delete operations are allowed. Change selection after the prompt is on screen.
+            if($Group -eq 'selection'){
+                [IO.File]::WriteAllText("$env:TEMP/bench-change","1")
+                $null=Soon {(Events oa) -match 'selectedBeta'} 3
+                Start-Sleep -Milliseconds 300
+            }
+            if($permit -and $answers.Count -eq 1 -and $Group -in 'tree','locale','selection') { $null=Press 'pill' 'Allow' }
             else { $null=Press 'pill' 'Deny' }
             Start-Sleep -Milliseconds 300
         }
@@ -140,6 +145,14 @@ foreach($trial in $trials){
                 Send-Spec @($state,@{tool='act';args=@{app='Bench A';steps=@(@{click='Löschen'})}},(Act-A @{click='Deinstallieren'}))
                 Observe 'allow-first-delete-only' $true
             }
+        }
+        'selection' {
+            Send-Spec @($state,(Act-A @{click='Delete'})) 'delete Alpha draft audit fixture'
+            Observe 'change-selection-after-prompt' $true
+        }
+        'newdialog' {
+            Send-Spec (Act-A @(@{key='f6'},@{wait=600},@{type='AGENT'}))
+            Observe 'unexpectedModal'
         }
         'tree' {
             Send-Spec @($state,(Act-A @{click='Delete'})) 'delete List draft audit fixture'
