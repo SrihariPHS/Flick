@@ -85,6 +85,16 @@ Ask-Flick 'have another Flick count'
 Check (Soon { (Pill).flicks -eq 2 }) 'the requested second Flick appeared'
 Check (Soon { (Test-Path $receipt) -and (Get-Content $receipt -Raw) -eq 'count slowly' } 12) 'the second assistant received the assignment without another Enter'
 
+# Stop also applies to a delegated task still waiting for its provider.
+$flick = Start-Flick ($base + @{ FLICK_TEST_SCAN = '2500' })
+Remove-Item $receipt -ErrorAction SilentlyContinue
+Check (Soon { (Pill).phase -eq 'Ready' }) 'the first assistant reconnected'
+Ask-Flick 'have another Flick count'
+Check (Soon { (Pill).flicks -eq 2 }) 'a second assistant is connecting'
+Stop-FlickTask
+Composer; [In]::Chord([uint16[]]@(17,50))
+Check ((Soon { (Pill).place -eq 2 -and (Pill).draft -eq 'count slowly' } 10) -and !(Test-Path $receipt)) 'Stop kept a still connecting assignment as a draft'
+
 # Once the server receives the POST it may spend minutes reading before the first headers.
 $asked = Join-Path $env:TEMP 'flick-late-http.txt'
 $server = Start-Process pwsh -ArgumentList '-NoProfile','-File',"$PSScriptRoot/server.ps1",'-Port','8099','-Log',$asked,'-ListDelay','4000','-ReplyDelay','16500' -WindowStyle Hidden -PassThru

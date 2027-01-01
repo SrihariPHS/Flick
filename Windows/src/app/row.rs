@@ -231,7 +231,9 @@ impl App {
         }
         let asker = self.me;
         if !self.pour(false) { return; }
-        self.dispatch(task, false);
+        // The new session hasn't answered yet. Its own backlog is drained on Ready even
+        // while the asking pill stays open. A failed launch leaves the words to the person.
+        if self.agent.is_some() { self.st.backlog.push((task, false)); } else { self.keep_draft(task, false); }
         if let Some(k) = self.kin.iter().position(|n| n.id == asker) { self.turn_to(notes::order(k, self.place)); }
     }
 

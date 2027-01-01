@@ -1285,6 +1285,9 @@ impl App {
         self.drop_early();
         if self.st.busy {
             self.send(Command::Stop);
+        } else if !self.st.ready && !self.st.backlog.is_empty() {
+            // A new Flick may still be connecting. Hand the task back as a draft on Ready.
+            self.st.outcome = "stopped".into();
         }
     }
 
@@ -1995,7 +1998,9 @@ impl App {
     pub fn refresh(&mut self) {
         if self.visiting { return; }
         let at_work = std::iter::once(&self.st).chain(self.kin.iter().map(|k| &k.st)).any(|st| st.working() && !st.paused && st.access.is_none());
-        crate::hands::watch(self.host, at_work && self.settings.esc_stops);
+        let waiting = std::iter::once(&self.st).chain(self.kin.iter().map(|k| &k.st)).any(|st|
+            !st.ready && !st.backlog.is_empty() && st.outcome != "stopped");
+        crate::hands::watch(self.host, (at_work || waiting) && self.settings.esc_stops);
         self.sign(at_work);
         self.edges.show(at_work && !self.theme.high_contrast, self.work_area(), self.pill.scale());
         self.st.draft = self.ed.string();
