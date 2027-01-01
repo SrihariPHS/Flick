@@ -13,8 +13,8 @@ struct Welcome:View {
     @AppStorage("allowComputerUseApps") var allowApps=true
     let titles=["Say it. Flick does it.","Connect Flick to your Mac","Set up for where you talk"]
     let notes=["Flick turns what you say into clicks and typing. Try it on this practice Mac. Nothing on your real one is touched.",
-               "Approve two things, then pick the model. Flick uses your own sign-in and allowance.",
-               "Sound never leaves this Mac. Your words, and what is in the window Flick is using, go to the model you chose."]
+               "Allow two things, then pick an AI. Flick uses your own account and plan.",
+               "Sound never leaves this Mac. Your words, and what is in the window Flick is using, go to the AI you picked."]
     var body:some View {
         VStack(alignment:.leading,spacing:0){
             VStack(alignment:.leading,spacing:7){
@@ -60,7 +60,7 @@ struct Welcome:View {
 
     var permissions:some View {
         VStack(spacing:0){
-            need("cursorarrow.click.2",ControlPermission.name(),"Allow Flick to read and use controls. Drag the app icon into Settings if it’s missing.",access){
+            need("cursorarrow.click.2",ControlPermission.name(),"Lets Flick read the screen, click and type. If Flick isn’t in the list, drag its icon in.",access){
                 NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
             }
             Divider().padding(.leading,62)
@@ -102,15 +102,15 @@ struct Welcome:View {
                 HStack{
                     Text("Model");Spacer()
                     Picker("Model",selection:Binding(get:{a.runningModel},set:{a.model=$0})){
-                        if !a.offered.contains(where:{$0.id==a.runningModel}) {Text(a.runningModel.isEmpty ? "Codex default":Model.short(a.runningModel)).tag(a.runningModel)}
+                        if !a.offered.contains(where:{$0.id==a.runningModel}) {Text(a.runningModel.isEmpty ? "Codex’s choice":Model.short(a.runningModel)).tag(a.runningModel)}
                         ForEach(a.offered){Text($0.name).tag($0.id)}
                     }.labelsHidden().fixedSize()
                     Picker("Speed",selection:Binding(get:{a.runningFast},set:{a.fast=$0})){Text("Normal").tag(false);Text("Fast").tag(true)}.labelsHidden().pickerStyle(.segmented).fixedSize()
                 }
-                Text(a.offered.first{$0.id==a.runningModel}?.about ?? "Uses the model set in Codex.").foregroundStyle(.secondary)
+                Text(a.offered.first{$0.id==a.runningModel}?.about ?? "Uses the one Codex picked.").foregroundStyle(.secondary)
             }
-            if !Welcome.found("codex") {
-                Label("Flick needs the Codex command-line tool installed and signed in, even with Claude.",systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
+            if !Welcome.found(a.claude ? "claude":"codex") {
+                Label("Install \(a.claude ? "Claude Code":"Codex") and sign in to it first, or pick the other one.",systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
             }
         }
     }

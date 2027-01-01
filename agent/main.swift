@@ -647,7 +647,7 @@ func label(_ tool: String, _ input: [String: Any]) -> String {
     if tool.hasSuffix("act") {
         let step = (input["steps"] as? [[String: Any]])?.first ?? [:]
         for (key, said) in [("click", "Clicking"), ("double_click", "Opening"), ("set", "Filling in"), ("type", "Typing"), ("key", "Using a shortcut"), ("menu", "Using a menu"), ("scroll", "Scrolling"), ("quit", "Closing the app")] where step[key] != nil { return said }
-        return "Using controls"
+        return "Working"
     }
     if tool.hasSuffix("open") { return "Opening" }
     if tool.hasSuffix("screenshot") { return "Looking at the screen" }
@@ -656,7 +656,7 @@ func label(_ tool: String, _ input: [String: Any]) -> String {
 }
 
 class Agent {
-    var missing: String { "Claude stopped. Check that Claude Code is installed and signed in (run claude in Terminal), then try again." }
+    var missing: String { "Claude stopped. Check that Claude Code is installed and you’re signed in (open Terminal and type claude), then try again." }
     let out = FileHandle.standardOutput
     let dir = NSTemporaryDirectory() + "flick-agent-\(getpid())"
     let lock = NSLock()
@@ -892,19 +892,19 @@ class Agent {
             guard busy else { return }
             FileManager.default.createFile(atPath: dir + "/behind", contents: nil)
             say("From now on stay behind the user's windows: no focus steps, show nothing.")
-            emit(["backgroundChanged": true, "status": "Continuing behind your windows"])
+            emit(["backgroundChanged": true, "status": "Working behind your windows"])
             return
         }
         guard let text = q["text"] as? String else { return }
         if q["steer"] as? Bool == true {
-            guard busy else { emit(["rejected": "That turn has ended. Send as a follow-up."]); return }
+            guard busy else { emit(["rejected": "That was already finished. Send it again."]); return }
             steered = true
             FileManager.default.createFile(atPath: dir + "/added", contents: nil)
             say("The user adds, while you work (newest wins, keep what is already done):\n" + text)
             emit(["steered": true, "status": "Got it"])
             return
         }
-        if busy { emit(["rejected": "A request is already running."]); return }
+        if busy { emit(["rejected": "Flick is still busy with the last one."]); return }
         if turn.withLock({ if tail { next = q }; return tail }) { emit(["status": "Thinking"]); return }
         if gone { emit(["done": missing, "failed": true, "outcome": "blocked"]); return }
         for note in ["over", "added"] { try? FileManager.default.removeItem(atPath: dir + "/" + note) }

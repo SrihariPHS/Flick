@@ -1,0 +1,10 @@
+#!/bin/zsh
+# Every Settings page fits its window, with every AI and model. Needs no permission and touches nothing of yours.
+set -eu
+cd "${0:A:h:h}"
+source runtime/flags.sh
+work=$(mktemp -d)
+sed '/^@main struct FlickApp/,$d;s/UserDefaults.standard/UserDefaults(suiteName:"FlickTest-'$$'")!/' Flick.swift > "$work/Copy.swift"
+sed "s|FileManager.default.homeDirectoryForCurrentUser|URL(fileURLWithPath:\"$work\")|" Recall.swift > "$work/Recall.swift"
+swiftc -j 3 -swift-version 5 -target arm64-apple-macos26.0 "$work/Copy.swift" "$work/Recall.swift" test/SettingsTest.swift Voice.swift Notch.swift Activity.swift Pill.swift Flicks.swift Markup.swift Follow.swift Settings.swift Servers.swift Context.swift Calls.swift Welcome.swift Companion.swift Quick.swift OutputVolume.swift Parakeet.swift Speaker.swift CallHealth.swift ThirdParty/Freefall/*.swift "${flags[@]}" -o "$work/SettingsTest"
+"$work/SettingsTest" "$@"

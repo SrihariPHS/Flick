@@ -39,81 +39,81 @@ enum Playing {
 }
 
 extension Agent {
-    static let noSignal="No audio yet · check input"
+    static let noSignal="I can’t hear anything · check your mic"
     /// Paused by the provider, not by the person.
     var spent:Bool {paused && !shelf.isEmpty}
     var taskPhase:String {
-        if !accessMessage.isEmpty {return "Needs approval"}
+        if !accessMessage.isEmpty {return "Needs your OK"}
         if paused {return "Task paused"}
         if busy || quickRunning {
-            if waitingForProgress {return "Waiting for update"}
+            if waitingForProgress {return "Still waiting"}
             if !status.isEmpty && status != "Working" {return status}
-            return backgroundTurn ? "Background task":"Working"
+            return backgroundTurn ? "Working behind your windows":"Working"
         }
-        if failed || ["blocked","retry"].contains(outcome) {return "Needs attention"}
+        if failed || ["blocked","retry"].contains(outcome) {return "Something went wrong"}
         if !micWarning.isEmpty {return micWarning}
-        if preparing {return "Connecting mic"}
-        if !draft.isEmpty {return "Draft ready"}
+        if preparing {return "Turning on the mic"}
+        if !draft.isEmpty {return "Ready to send"}
         if !ready {return "Connecting"}
         switch outcome {
         case "verified","observed":return "Done"
-        case "partial","reported":return "Check result"
+        case "partial","reported":return "Have a look"
         case "ask":return "Your turn"
         default:return !replyText.isEmpty || outcome=="answer" ? "Reply ready":"Ready"
         }
     }
     var taskDetail:String {
-        if !accessMessage.isEmpty {return "Review the request"}
-        if paused {return spent ? "Usage limit reached":"Resume when ready"}
+        if !accessMessage.isEmpty {return "Allow it or not?"}
+        if paused {return spent ? "You’ve reached your AI’s limit":"Press Play to carry on"}
         if busy || quickRunning {
-            if waitingForProgress {return status.isEmpty ? "No update for 10s+":status}
+            if waitingForProgress {return status.isEmpty ? "Nothing new for 10 seconds":status}
             if !micWarning.isEmpty {return micWarning}
             if operationCount>0 && !quickRunning && !lastOperation.isEmpty {
                 return "Step "+String(operationCount)+" · "+lastOperation
             }
-            if backgroundTurn {return "In the background"}
+            if backgroundTurn {return "Behind your windows"}
             if !focus.isEmpty && !privateMode && !taskPhase.localizedCaseInsensitiveContains(focus) {return focus}
             if let previous=trail.reversed().first(where:{$0 != status && $0 != "Working" && !$0.isEmpty}) {return "After "+previous}
-            return backgroundTurn ? "In the background":"Task running"
+            return backgroundTurn ? "Behind your windows":"Working on it"
         }
         if failed || ["blocked","retry","partial","reported"].contains(outcome) {return "Open Flick for details"}
-        if !draft.isEmpty {return "Review before sending"}
-        if preparing || !ready {return "No task running"}
-        if !replyText.isEmpty {return "Reply in text"}
+        if !draft.isEmpty {return "Check it, then send"}
+        if preparing || !ready {return "Nothing to do yet"}
+        if !replyText.isEmpty {return "The answer is on screen"}
         if voiceUnmute && listening {return "Say “unmute” or type"}
         return "Type or tap the mic"
     }
     var phase:String {
         if conversation && (muted || ((busy || quickRunning) && !hearing)) {return taskPhase}
-        if backgroundTurn && busy && mode=="Talk" {return "Background"}
+        if backgroundTurn && busy && mode=="Talk" {return "Behind your windows"}
         if conversation && !micWarning.isEmpty {return micWarning}
         if mode=="Choose chat" {return "Click the message box"}
         if let field=liveField {return "Typing in "+field.name}
         if hearing {return "Hearing you…"}
         if watchNotice && !busy {return "File changed"}
-        if paused {return !draft.isEmpty ? "Paused · draft ready":spent ? "Paused · usage limit":"Paused"}
-        if conversation && !draft.isEmpty && !busy {return "Review draft"}
+        if paused {return !draft.isEmpty ? "Paused · ready to send":spent ? "Paused · AI limit reached":"Paused"}
+        if conversation && !draft.isEmpty && !busy {return "Check it, then send"}
         if mode != "Talk" && !muted {return mode}
         if !waitingPhrase.isEmpty {return "Go on…"}
-        if preparing {return "Starting mic"}
+        if preparing {return "Turning on the mic"}
 
         if busy || quickRunning {return status}
-        if failed {return "Needs attention"}
+        if failed {return "Something went wrong"}
         if unread || !conversation {
             switch outcome {
             case "verified","observed":return "Done"
-            case "reported":return "Check result"
-            case "partial":return "Partial"
+            case "reported":return "Have a look"
+            case "partial":return "Partly done"
             case "stopped":return "Stopped"
             case "reply","answer":return "Reply ready"
             case "ask":return "Your turn"
-            case "retry","blocked":return "Blocked"
+            case "retry","blocked":return "Couldn’t do it"
             default:break
             }
         }
         if muted {return "Muted"}
         if listening {return "Listening"}
-        if failed {return "Needs attention"}
+        if failed {return "Something went wrong"}
         if !ready {return "Connecting"}
         if !answer.isEmpty {return answer.trimmingCharacters(in:.whitespacesAndNewlines).hasSuffix("?") ? "Your turn" : "Reply ready"}
         return "Ready"
@@ -208,7 +208,7 @@ extension Agent {
                 DispatchQueue.main.async {
                     guard self.recording==session,self.conversation,self.muted else{return}
                     self.draft += (self.draft.isEmpty ? "":" ")+text
-                    self.hint="Paused speech · review before sending";self.inline=true
+                    self.hint="You muted while talking. Check your words, then send.";self.inline=true
                 }
             }
             self.recognizer.profile=nil;self.recognizer.training=nil
@@ -259,7 +259,7 @@ extension Agent {
                     if personal {
                         let unavailable:()->Void={ [weak self] in DispatchQueue.main.async {
                             guard let self,self.recording==id else{return}
-                            self.trainingNote="Voice focus unavailable. Standard listening is active."
+                            self.trainingNote="Flick couldn’t use your saved voice, so it’s listening to everyone."
                             self.hint=self.trainingNote
                         }}
                         if self.recognizer.profile != nil {self.recognizer.worker.warm(failed:unavailable)}
@@ -278,8 +278,8 @@ extension Agent {
                         guard let self,self.recording==id,!self.muted else{return}
                         self.hearing=false;self.tellHearing(false)
                         self.cancelPreview()
-                        self.caption="Skipped background speech"
-                        DispatchQueue.main.asyncAfter(deadline:.now()+2){if self.caption=="Skipped background speech" {self.caption=""}}
+                        self.caption="Skipped someone else talking"
+                        DispatchQueue.main.asyncAfter(deadline:.now()+2){if self.caption=="Skipped someone else talking" {self.caption=""}}
                     }}
                     self.recognizer.partial={ [weak self] text in
                         let emitted=ProcessInfo.processInfo.systemUptime
@@ -292,10 +292,10 @@ extension Agent {
                             let intent=Intent.read(self.normalized(Agent.named(text) ?? text))
                             if [.stop,.pause,.hangup,.mute].contains(intent) {self.tellHearing(true,control:true)}
                         }
-                        if self.testingCall {if self.testingRoom {self.roomResult(text,final:false)};self.caption="Speech detected";return}
+                        if self.testingCall {if self.testingRoom {self.roomResult(text,final:false)};self.caption="Heard you";return}
                         if self.mode=="Dictating" {self.previewSpeech(text)}
                         else if self.mode=="Talk" {self.previewOpening(Agent.named(text) ?? text)}
-                        self.caption=sensitive(text) ? "Speech detected":String(text.suffix(65))
+                        self.caption=sensitive(text) ? "Heard you":String(text.suffix(65))
                     }}
                     self.recognizer.began={ [weak self] in DispatchQueue.main.async {
                         guard let self,self.recording==id else{return}
@@ -347,13 +347,13 @@ extension Agent {
             // The system's own voice processing takes this Mac's sound out of the microphone.
             if node.isVoiceProcessingEnabled != echoCancellation {
                 do {try node.setVoiceProcessingEnabled(echoCancellation)}
-                catch {if video {DispatchQueue.main.async {if self.recording==id {self.voiceFailure("This microphone cannot remove the Mac’s playback audio.")}}}}
+                catch {if video {DispatchQueue.main.async {if self.recording==id {self.voiceFailure("This mic can’t ignore sound from the Mac. Turn off “Ignore videos on this Mac”, or use another mic.")}}}}
             }
             let cleaned=node.isVoiceProcessingEnabled
             if video && !cleaned {
                 DispatchQueue.main.async {
                     guard self.recording==id else{return}
-                    self.voiceFailure("This microphone cannot remove the Mac’s playback audio.")
+                    self.voiceFailure("This mic can’t ignore sound from the Mac. Turn off “Ignore videos on this Mac”, or use another mic.")
                 }
                 return
             }
@@ -363,7 +363,7 @@ extension Agent {
             }
             let output=node.outputFormat(forBus:0)
             let format=cleaned ? output:MicStreamer.tapFormat(hardware:node.inputFormat(forBus:0),node:output)
-            guard format.sampleRate>0,format.channelCount>0 else {DispatchQueue.main.async {self.recoverAudio(id,"No microphone available")};return}
+            guard format.sampleRate>0,format.channelCount>0 else {DispatchQueue.main.async {self.recoverAudio(id,"Flick can’t find a microphone.")};return}
             node.installTap(onBus:0,bufferSize:768,format:format){[weak self] audio,_ in
                 guard let self,let source=audio.floatChannelData, audio.frameLength>0,
                       // Cleaned audio can arrive with extra channels. The first one holds the voice.
@@ -439,7 +439,7 @@ extension Agent {
         let watch=Timer(timeInterval:0.5,repeats:true){[weak self] timer in
             guard let self,self.recording==id,self.tapInstalled else {timer.invalidate();return}
             if self.audioWatch.check(now:ProcessInfo.processInfo.systemUptime) {
-                self.recoverAudio(id,"Audio input interrupted")
+                self.recoverAudio(id,"The mic stopped working. Try again.")
             } else if self.listening && !self.muted && !self.signalSeen && Date().timeIntervalSince(self.lastSignal)>6 && self.micWarning.isEmpty {
                 self.micWarning=Agent.noSignal
             }
@@ -476,7 +476,7 @@ extension Agent {
         if muted {handleVoice(text);return}
         if normalized(text).isEmpty {cancelPreview();if attentive {micWarning="Missed that · try again"};return}
         guard attentive || Agent.named(text) != nil || [.stop,.mute,.hangup].contains(Intent.read(normalized(text))) else{cancelPreview();return}
-        micWarning="";caption=sensitive(text) ? "Speech detected":String(text.suffix(65))
+        micWarning="";caption=sensitive(text) ? "Heard you":String(text.suffix(65))
         let current=caption
         DispatchQueue.main.asyncAfter(deadline:.now()+2){if self.caption==current && !self.hearing {self.caption=""}}
         handleVoice(text)
@@ -507,7 +507,7 @@ extension Agent {
         pending=false
         defer {pendingSpeech=nil}
         guard let speech=pendingSpeech,conversation,!muted,!paused,draft==speech,!hasContext else {
-            hint="Not added. Send your draft as a follow-up.";return
+            hint="Too late to add that. Press Return to send it now.";return
         }
         draft="";voiceBacklog.insert(speech,at:0)
         // An explicit rejection means the old turn did not consume the words.
@@ -756,7 +756,7 @@ extension Agent {
         guard let field=liveField else{return}
         guard canTypeLive,field.update(words,final:final) else {
             liveField=nil
-            micWarning="Typing paused · review draft"
+            micWarning="Typing stopped · check your words"
             if final {draft += (draft.isEmpty ? "":" ")+words;inline=true}
             return
         }
@@ -850,7 +850,7 @@ extension Agent {
         }
         guard let message=Agent.popupText(text) else{return false}
         if sensitive(message) {
-            hint="Private text kept out of the popup"
+            hint="That looks private, so it’s not shown here."
             if conversation {showReply(hint)}
             return true
         }

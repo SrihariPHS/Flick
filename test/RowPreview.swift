@@ -126,7 +126,7 @@ import AppKit
         print("Your own model")
         do {
             let own=Agent();own.local=true
-            check(own.engineName=="No model chosen" && own.wordsOnly,"without a model it says so");own.localModel="qwen3"
+            check(own.engineName=="No AI picked" && own.wordsOnly,"without a model it says so");own.localModel="qwen3"
             check(own.engineName=="qwen3" && own.cache.lastPathComponent=="local-recent.json","its chat is kept apart from the others")
             let host=NSHostingView(rootView:ModelSettings(a:own).frame(width:560,height:420).background(Color(nsColor:.windowBackgroundColor)))
             let window=NSWindow(contentRect:NSRect(x:-4000,y:0,width:560,height:420),styleMask:.borderless,backing:.buffered,defer:false)
@@ -168,7 +168,7 @@ import AppKit
         let message=first.input!.fileHandleForReading.availableData
         check((try? JSONSerialization.jsonObject(with:message) as? [String:Bool]) == ["backgroundNow":true] && first.busy,"background command preserves the running task")
         first.backgroundTurn=true;pump(0.3);save([picture()],"1-background")
-        check(first.pillTitle=="Background","background state is visible")
+        check(first.pillTitle=="Behind your windows","background state is visible")
         first.backgroundTurn=false
         film("2-add"){controller.addFlick()}
         let second=controller.a

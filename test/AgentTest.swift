@@ -213,22 +213,22 @@ import SwiftUI
     a.replyText="Existing reply";a.toggleMute()
     precondition(a.muted && a.replyText=="Existing reply" && a.phase=="Reply ready")
     a.replyText="";a.busy=true;a.status="Reading Safari";a.focus="Safari"
-    precondition(a.phase=="Reading Safari" && a.taskDetail=="Task running")
+    precondition(a.phase=="Reading Safari" && a.taskDetail=="Working on it")
     a.waitingForProgress=true
-    precondition(a.phase=="Waiting for update" && a.taskDetail=="Reading Safari")
+    precondition(a.phase=="Still waiting" && a.taskDetail=="Reading Safari")
     a.cancelProgressCheck()
     precondition(a.phase=="Reading Safari")
-    a.accessMessage="Send?";precondition(a.phase=="Needs approval")
+    a.accessMessage="Send?";precondition(a.phase=="Needs your OK")
     a.accessMessage="";a.paused=true;precondition(a.phase=="Task paused")
     a.busy=false;a.paused=false;a.outcome="verified";a.answer="Saved."
     a.presentCallResult()
     precondition(a.phase=="Done" && a.replyText=="Saved.")
-    a.outcome="partial";precondition(a.phase=="Check result")
-    a.outcome="";a.hush();a.failed=true;precondition(a.phase=="Needs attention")
+    a.outcome="partial";precondition(a.phase=="Have a look")
+    a.outcome="";a.hush();a.failed=true;precondition(a.phase=="Something went wrong")
     a.failed=false;precondition(a.phase=="Ready" && a.taskDetail.contains("unmute"))
   }
   do {
-    let a=Agent();a.conversation=true;a.busy=true;a.status="Checking the result"
+    let a=Agent();a.conversation=true;a.busy=true;a.status="Checking it worked"
     for words in ["Did you stop or are you continuing?", "Okay, what happened?", "But continue, do not stop.", "Are you still working?"] {
         a.handleVoice(words)
         precondition(a.busy && a.replyText==a.status && a.draft.isEmpty && a.voiceBacklog.isEmpty && !a.pending)
@@ -237,7 +237,7 @@ import SwiftUI
         precondition(!Agent.checkingProgress(words))
     }
     a.operationCount=3;a.lastOperation="Using a menu";a.focus="Safari";a.hadTool=true
-    precondition(a.phase=="Checking the result" && a.taskDetail=="Step 3 · Using a menu")
+    precondition(a.phase=="Checking it worked" && a.taskDetail=="Step 3 · Using a menu")
     a.replyText="Earlier result"
     // The pill says it is working. The steps stay out of it.
     precondition(a.pillTitle=="Working…" && a.pillNote.isEmpty)
@@ -659,6 +659,18 @@ import SwiftUI
     guard a.outcome=="verified" && a.process==nil else{exit(1)}
     return
   }
+  for text in ["open notes on the left, actually stop","Delete the old file, no wait, cancel that","open notes on the left actually stop","open the calculator. Stop."] {precondition(Agent.takenBack(text)==true,text)}
+  for text in ["Open Notes on the right. Never mind.","open the calculator never mind","open notes, actually don’t"] {precondition(Agent.takenBack(text)==false,text)}
+  for text in ["stop","never mind","wait, never mind","open notes","Open the file called stop","open notes and stop the music","Text Sam I'm late, never mind","play music, then stop","Write: wait, stop.","did it actually stop?","start the timer, wait ten seconds, stop","open the stopwatch and press stop","Put on Nevermind","Open Nevermind","Find my Netflix subscription and cancel that","Find the dentist appointment, and cancel that","Show me how to cancel that","Start the recording, wait ten seconds, stop","don't open notes"] {precondition(Agent.takenBack(text)==nil,text)}
+  do {
+    let call=Agent();call.privateMode=true;call.ready=true;call.input=Pipe();call.conversation=true
+    call.handleVoice("make this window bigger, actually never mind");precondition(!call.busy && call.question.isEmpty && call.draft.isEmpty && call.waitingPhrase.isEmpty)
+    call.handleVoice("make this window bigger and");precondition(!call.waitingPhrase.isEmpty)
+    call.handleVoice("never mind");precondition(!call.busy && call.question.isEmpty && call.waitingPhrase.isEmpty)
+    call.busy=true;call.question="Plan the trip";call.handleVoice("also open the map, never mind");precondition(call.busy && call.question=="Plan the trip")
+    call.busy=false;call.conversation=false
+    print("Requests taken back in the same breath are not carried out")
+  }
   a.conversation=true;a.handleVoice("I was thinking um");precondition(a.replyText.isEmpty && !a.waitingPhrase.isEmpty && a.mode=="Talk" && a.held.isEmpty);a.cancelPhrase();a.conversation=false
   a.conversation=true;a.hearing=true;a.listening=true;a.showReply("Test reply");precondition(a.hearing && a.listening && a.replyText=="Test reply");a.hush();a.hearing=false;a.listening=false;a.conversation=false
   a.focus="Finder";a.ready=true;a.input=Pipe()
@@ -719,7 +731,7 @@ import SwiftUI
   do {
     // A spent allowance pauses the work. Attempts that fail after it never replace it.
     let x=Agent();x.conversation=true;x.question="Plan the trip in Notes";x.updates="\nCorrection: leave earlier";x.failed=true;x.answer="Out of credits. I saved this request."
-    x.shelve();precondition(x.paused && !x.failed && x.outcome=="paused" && x.checkpoint=="Plan the trip in Notes\nCorrection: leave earlier" && x.replyText==x.answer && x.phase=="Paused · usage limit")
+    x.shelve();precondition(x.paused && !x.failed && x.outcome=="paused" && x.checkpoint=="Plan the trip in Notes\nCorrection: leave earlier" && x.replyText==x.answer && x.phase=="Paused · AI limit reached")
     x.paused=false;x.checkpoint="";x.question="Open the map";x.updates="";x.shelve();precondition(x.checkpoint.hasPrefix("Plan the trip"))
     x.clearCheckpoint();x.question="Open the map";x.shelve();precondition(x.checkpoint=="Open the map");x.clearCheckpoint()
     // Words said to someone else leave no reply, no result and no trace in the conversation.
@@ -730,7 +742,7 @@ import SwiftUI
     // Words typed while a task can't take them yet are kept, and never sent by themselves after a stop.
     let x=Agent();x.ready=true;x.busy=true;x.steerable=false;x.input=Pipe();x.privateMode=true
     x.draft="Also check my email";x.holdTyped(x.draft)
-    precondition(x.draft.isEmpty && x.typedBacklog==["Also check my email"] && x.pillNote=="Added · up next")
+    precondition(x.draft.isEmpty && x.typedBacklog==["Also check my email"] && x.pillNote=="Added · this is next")
     x.drainTyped();precondition(x.typedBacklog.count==1)
     x.steerable=true;x.drainTyped();precondition(x.pending && x.draft=="Also check my email" && x.typedBacklog.isEmpty)
     x.pending=false;x.draft="";x.question="Sort files";x.holdTyped("Then empty the list")
@@ -740,7 +752,7 @@ import SwiftUI
     x.busy=false;x.cancelProgressCheck();x.draft=""
     // A short confirmation fits where you type. Anything that needs you gets room.
     x.answer="Opened Safari.";x.outcome="verified";precondition(x.brief && x.pillTitle=="Done")
-    x.outcome="blocked";precondition(!x.brief && x.pillTitle=="Needs attention")
+    x.outcome="blocked";precondition(!x.brief && x.pillTitle=="Something went wrong")
     x.outcome="answer";x.answer=String(repeating:"word ",count:30);precondition(!x.brief && x.reply==x.answer)
     x.outcome="ask";x.answer="Which one?";precondition(!x.brief && x.pillTitle=="Your turn")
     // Drafts of an answer stay hidden until it is finished.

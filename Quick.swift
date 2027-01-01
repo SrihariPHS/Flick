@@ -410,8 +410,8 @@ extension Agent {
         let action=quickQueue.removeFirst()
         switch action {
         case .tile:status="Arranging windows"
-        case .window:status="Controlling window"
-        case .destination:status="Opening destination"
+        case .window:status="Moving the window"
+        case .destination:status="Opening it"
         default:break
         }
         let ws=NSWorkspace.shared
@@ -441,7 +441,7 @@ extension Agent {
         }
         switch action {
         case .thread:
-            guard let front=ws.frontmostApplication,front.bundleIdentifier==Quick.ids["t3"],AXIsProcessTrusted() else{block("Bring T3 forward and enable Accessibility.");return}
+            guard let front=ws.frontmostApplication,front.bundleIdentifier==Quick.ids["t3"],AXIsProcessTrusted() else{block("Open T3, and check that Flick may control your Mac in Settings, under Working");return}
             status="Opening thread"
             let pid=front.processIdentifier
             DispatchQueue.global(qos:.userInitiated).async {
@@ -468,7 +468,7 @@ extension Agent {
                     guard front.isActive,let raw,let now=Quick.attribute(root,kAXFocusedWindowAttribute),CFEqual(raw,now),let button=found ?? picker,AXUIElementPerformAction(button,kAXPressAction as CFString) == .success else{block("Couldn’t press New thread in T3.");return}
                     func verifyComposer(_ retries:Int){
                         guard id==self.quickID else{return}
-                        guard front.isActive else{block("T3 lost focus.");return}
+                        guard front.isActive else{block("You switched away from T3");return}
                         var budget=500
                         func blank(_ field:AXUIElement)->Bool {
                             guard budget>0 else{return false};budget-=1
@@ -481,7 +481,7 @@ extension Agent {
                         if let current=Quick.attribute(root,kAXFocusedWindowAttribute),CFEqual(raw,current),blank(current as! AXUIElement){
                             proceed("Opened a blank thread in T3");return
                         }
-                        guard retries>0 else{block("Couldn’t confirm a blank thread. Check the project picker in T3.");return}
+                        guard retries>0 else{block("I couldn’t check if the new thread opened. Have a look in T3");return}
                         DispatchQueue.main.asyncAfter(deadline:.now()+0.1){verifyComposer(retries-1)}
                     }
                     verifyComposer(12)
@@ -491,36 +491,36 @@ extension Agent {
             status=desired ? "Entering full screen":"Leaving full screen"
             guard AXIsProcessTrusted(),let app=ws.frontmostApplication,app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
                   quickTarget==nil || quickTarget==app.bundleIdentifier,
-                  let raw=Quick.attribute(AXUIElementCreateApplication(app.processIdentifier),kAXFocusedWindowAttribute) else{block("No accessible foreground window.");return}
+                  let raw=Quick.attribute(AXUIElementCreateApplication(app.processIdentifier),kAXFocusedWindowAttribute) else{block("I can’t find a window to change");return}
             let window=raw as! AXUIElement
             let label=app.localizedName ?? "Window"
             func state()->Bool? { Quick.attribute(window,"AXFullScreen") as? Bool }
-            guard let before=state() else{block("Full screen unavailable for "+label);return}
+            guard let before=state() else{block("Full screen doesn’t work in "+label);return}
             let result=label+(desired ? " in full screen":" out of full screen")
             if before==desired {proceed(result);return}
             guard AXUIElementSetAttributeValue(window,"AXFullScreen" as CFString,desired ? kCFBooleanTrue:kCFBooleanFalse) == .success else{block("Couldn’t change full screen for "+label);return}
             func verifySpace(_ remaining:Int) {
                 guard self.quickID==id else{return}
                 if state()==desired {proceed(result);return}
-                guard remaining>0 else{block("Couldn’t confirm full screen for "+label);return}
+                guard remaining>0 else{block("I couldn’t check if full screen worked in "+label);return}
                 DispatchQueue.main.asyncAfter(deadline:.now()+0.08){verifySpace(remaining-1)}
             }
             verifySpace(24)
         case .tile(let side):
             guard let app=ws.frontmostApplication,app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
-                  quickTarget==nil || quickTarget==app.bundleIdentifier else{block("Cannot identify the window to resize.");return}
+                  quickTarget==nil || quickTarget==app.bundleIdentifier else{block("I can’t tell which window to move");return}
             if !AXIsProcessTrusted() {
-                helperWindow(app,side,id){ok in if ok {proceed("Positioned "+(app.localizedName ?? "window")+" "+side)} else {block("Couldn’t tile this window. Check Flick Accessibility access.")}}
+                helperWindow(app,side,id){ok in if ok {proceed("Positioned "+(app.localizedName ?? "window")+" "+side)} else {block("Couldn’t move this window. Check that Flick may control your Mac in Settings, under Working")}}
                 return
             }
             Quick.tileWindow(app,side,preferMenu:windowMethod(app,side)=="Window menu",current:{self.quickID==id}){method in
                 if let method {self.rememberMethod(app,side,method);proceed("Positioned "+(app.localizedName ?? "window")+" "+side)}
-                else {block("Window did not fit. Check full screen, minimum size or Accessibility.")}
+                else {block("The window didn’t fit there. It may be full screen, or unable to get that small")}
             }
         case .site(let bundle,let url):
-            guard let browser=ws.urlForApplication(withBundleIdentifier:bundle) else{block("Browser unavailable");return}
+            guard let browser=ws.urlForApplication(withBundleIdentifier:bundle) else{block("I can’t find that browser");return}
             quickTarget=bundle
-            guard let host=url.host else{block("No browser window");return}
+            guard let host=url.host else{block("That address doesn’t work");return}
             let userChoice=self.browserChoice(self.question)?.0==host
             func checkSite(_ app:NSRunningApplication,_ attempts:Int,reused:Bool){
                 guard self.quickID==id else{return}
@@ -534,7 +534,7 @@ extension Agent {
                     proceed(reused ? "Switched to "+place+", already open":"Opened "+place)
                 } else if attempts>0 {DispatchQueue.main.asyncAfter(deadline:.now()+0.12){checkSite(app,attempts-1,reused:reused)}}
                 else if reused {launch()}
-                else {block("Browser launch accepted but the destination was not verified. No preference learned.")}
+                else {block("The browser opened, but I couldn’t check if the page did")}
             }
             func launch(){
                 ws.open([url],withApplicationAt:browser,configuration:NSWorkspace.OpenConfiguration()){app,error in DispatchQueue.main.async {
@@ -569,7 +569,7 @@ extension Agent {
                 }}
             } else if ws.open(url) {proceed("Opened "+title)} else {block("Couldn’t open "+title)}
         case .minimizeAll:
-            guard AXIsProcessTrusted() else {block("Enable Flick in System Settings → Privacy & Security → Accessibility to minimize windows.");return}
+            guard AXIsProcessTrusted() else {block("Flick isn’t allowed to control your Mac yet. Turn it on in Settings, under Working");return}
             status="Minimizing windows"
             let apps=ws.runningApplications.filter{$0.activationPolicy == .regular && !$0.isHidden}
             var total=0
@@ -596,7 +596,7 @@ extension Agent {
                           candidate.activationPolicy == .regular,!candidate.isHidden else{return nil}
                     return candidate
                 }.first
-                guard let next else {block("No other visible app to bring forward.");return}
+                guard let next else {block("There’s no other app to show");return}
                 next.activate(options:[])
                 if AXIsProcessTrusted() {_=Quick.setMinimized(next,false)}
                 DispatchQueue.main.asyncAfter(deadline:.now()+0.32){
@@ -613,7 +613,7 @@ extension Agent {
                 }
             } else if op=="minimize" {
                 if !AXIsProcessTrusted() {
-                    helperWindow(app,"minimize",id){ok in if ok {proceed("Minimized "+title)} else {block("Couldn’t verify minimize. Check Flick Accessibility access.")}}
+                    helperWindow(app,"minimize",id){ok in if ok {proceed("Minimized "+title)} else {block("I couldn’t check if the window was minimized")}}
                     return
                 }
                 minimizeWindow(app,id){ok in if ok {proceed("Minimized "+title)} else {block("Couldn’t minimize "+title)}}
@@ -621,19 +621,19 @@ extension Agent {
                 if !AXIsProcessTrusted(),let url=app.bundleURL {
                     let config=NSWorkspace.OpenConfiguration();config.activates=true
                     ws.openApplication(at:url,configuration:config){_,_ in DispatchQueue.main.asyncAfter(deadline:.now()+0.3){
-                        if app.isActive && !app.isHidden {proceed("Raised "+title)} else {block("Couldn’t raise "+title)}
+                        if app.isActive && !app.isHidden {proceed("Brought "+title+" to the front")} else {block("Couldn’t bring "+title+" to the front")}
                     }}
                     return
                 }
                 app.unhide();app.activate(options:[.activateAllWindows])
                 if AXIsProcessTrusted() {_=Quick.setMinimized(app,false)}
                 DispatchQueue.main.asyncAfter(deadline:.now()+0.18){
-                    if app.isActive {proceed("Raised "+title)} else {block("Couldn’t raise "+title)}
+                    if app.isActive {proceed("Brought "+title+" to the front")} else {block("Couldn’t bring "+title+" to the front")}
                 }
             }
         case .quit(let name):
             status="Quitting "+name.capitalized
-            guard let bundle=Quick.ids[name] ?? Quick.installed[name] else{block("Unknown application");return}
+            guard let bundle=Quick.ids[name] ?? Quick.installed[name] else{block("I don’t know that app");return}
             guard let running=NSRunningApplication.runningApplications(withBundleIdentifier:bundle).first else{proceed(name.capitalized+" already closed");return}
             if quickTarget==running.bundleIdentifier {quickTarget=nil}
             if !running.isActive || !Self.visibleWindow(running.processIdentifier) {
@@ -644,17 +644,17 @@ extension Agent {
                 guard self.quickID==id else{return}
                 if running.isTerminated {proceed(name.capitalized+" already closed");return}
                 guard running.isActive && Self.visibleWindow(running.processIdentifier) else{
-                    if attempts==0 {block("Bring "+name.capitalized+" into view to quit.");return}
+                    if attempts==0 {block("Open "+name.capitalized+" first, then ask me to quit it");return}
                     DispatchQueue.main.asyncAfter(deadline:.now()+0.1){requestQuit(attempts-1)}
                     return
                 }
-                guard running.terminate() else{block("Couldn’t request quit for "+name.capitalized);return}
+                guard running.terminate() else{block("Couldn’t quit "+name.capitalized);return}
                 checkExit(30)
             }
             func checkExit(_ attempts:Int){
                 guard self.quickID==id else{return}
                 if running.isTerminated {proceed(name.capitalized+" quit");return}
-                if attempts==0 {block(name.capitalized+" is still open. Check for a confirmation.");return}
+                if attempts==0 {block(name.capitalized+" is still open. It may be asking you something");return}
                 DispatchQueue.main.asyncAfter(deadline:.now()+0.1){checkExit(attempts-1)}
             }
             DispatchQueue.main.asyncAfter(deadline:.now()+0.2){requestQuit(15)}
@@ -662,7 +662,7 @@ extension Agent {
             status="Opening "+name.capitalized
             let destination:String?
             if case .openBundle(let id,_) = action {destination=id} else {destination=Quick.ids[name] ?? Quick.installed[name]}
-            guard let bundle=destination else{block("App unavailable");return}
+            guard let bundle=destination else{block("I can’t find that app");return}
             quickTarget=bundle
             let cached=preparedURLs.removeValue(forKey:bundle)
             let valid=cached.flatMap{Bundle(url:$0)?.bundleIdentifier==bundle ? $0:nil}
@@ -693,7 +693,7 @@ extension Agent {
                     } else if remaining>0 {
                         DispatchQueue.main.asyncAfter(deadline:.now()+0.12){verifyLaunch(remaining-1)}
                     } else {
-                        block(name.capitalized+" is running but no foreground window was confirmed. Restore an existing window or open one if none exists.")
+                        block(name.capitalized+" is open, but I can’t see a window of it")
                     }
                 }
                 // A cold launch can finish registration seconds before the first window.
@@ -707,16 +707,16 @@ extension Agent {
             let pid=front.processIdentifier
             guard Quick.gestureFits(action,front.bundleIdentifier),AXIsProcessTrusted(),pid != ProcessInfo.processInfo.processIdentifier else {block("Choose the app again");return}
             if step.hasPrefix("key:"),let (down,up)=Quick.navigationEvents(String(step.dropFirst(4))) {
-                guard ws.frontmostApplication?.processIdentifier==pid else {block("The active app changed");return}
+                guard ws.frontmostApplication?.processIdentifier==pid else {block("You switched apps, so I stopped");return}
                 down.postToPid(pid);up.postToPid(pid)
-                proceed("Sent shortcut · "+label);return
+                proceed("Pressed the keys for “"+label+"”");return
             }
             if step.hasPrefix("desktop:") {
                 // The window server changes desktops, so these keys go to it and not to the app.
                 let key:CGKeyCode=step=="desktop:right" ? 124:123
-                guard let down=CGEvent(keyboardEventSource:nil,virtualKey:key,keyDown:true),let up=CGEvent(keyboardEventSource:nil,virtualKey:key,keyDown:false) else{block("Couldn’t prepare that");return}
+                guard let down=CGEvent(keyboardEventSource:nil,virtualKey:key,keyDown:true),let up=CGEvent(keyboardEventSource:nil,virtualKey:key,keyDown:false) else{block("That didn’t work");return}
                 for event in [down,up] {event.flags=[.maskControl,.maskSecondaryFn,.maskNumericPad];event.post(tap:.cghidEventTap)}
-                proceed("Sent shortcut · "+label);return
+                proceed("Pressed the keys for “"+label+"”");return
             }
             if step.hasPrefix("scroll:") {
                 // Scroll what the pointer is over, or the middle of the front window.
@@ -726,18 +726,18 @@ extension Agent {
                 let mouse=CGEvent(source:nil)?.location ?? .zero,p=rect.contains(mouse) ? mouse:CGPoint(x:rect.midX,y:rect.midY)
                 guard let amount=Int32(step.dropFirst(7)),(-900...900).contains(amount),
                       let wheel=CGEvent(scrollWheelEvent2Source:nil,units:.pixel,wheelCount:1,wheel1:-amount,wheel2:0,wheel3:0),
-                      ws.frontmostApplication?.processIdentifier==pid else {block("The active app changed");return}
+                      ws.frontmostApplication?.processIdentifier==pid else {block("You switched apps, so I stopped");return}
                 wheel.location=p;wheel.postToPid(pid)
-                proceed("Sent scroll · "+(amount>0 ? "down":"up"));return
+                proceed("Scrolling "+(amount>0 ? "down":"up"));return
             } else {steps=[["key":String(step.dropFirst(4))]]}
-            guard let data=try? JSONSerialization.data(withJSONObject:steps),let json=String(data:data,encoding:.utf8) else{block("Couldn’t prepare that");return}
+            guard let data=try? JSONSerialization.data(withJSONObject:steps),let json=String(data:data,encoding:.utf8) else{block("That didn’t work");return}
             let process=Process();process.executableURL=engine
             process.arguments=["act",String(front.processIdentifier),json]
             process.standardOutput=FileHandle.nullDevice;process.standardError=FileHandle.nullDevice
             process.terminationHandler={p in DispatchQueue.main.async {
                 if p.terminationStatus==0 {proceed(label)} else {block("That didn’t work in "+(front.localizedName ?? "this app"))}
             }}
-            do {try process.run()} catch {block("Couldn’t reach the controls")}
+            do {try process.run()} catch {block("That didn’t work. Try again")}
         case .tab:
             status="Opening a tab"
             let target=quickTarget ?? ws.frontmostApplication?.bundleIdentifier
@@ -746,12 +746,12 @@ extension Agent {
                 guard self.quickID==id else{return}
                 guard let front=ws.frontmostApplication,front.bundleIdentifier==target else{
                     if remaining>0 {DispatchQueue.main.asyncAfter(deadline:.now()+0.1){tryTab(remaining-1)}}
-                    else {block("Bring the browser forward to open a tab")}
+                    else {block("Open the browser first, then ask again")}
                     return
                 }
-                guard AXIsProcessTrusted(),let down=CGEvent(keyboardEventSource:nil,virtualKey:17,keyDown:true),let up=CGEvent(keyboardEventSource:nil,virtualKey:17,keyDown:false) else {block("Opening a tab needs Accessibility access for Flick");return}
+                guard AXIsProcessTrusted(),let down=CGEvent(keyboardEventSource:nil,virtualKey:17,keyDown:true),let up=CGEvent(keyboardEventSource:nil,virtualKey:17,keyDown:false) else {block("Flick isn’t allowed to control your Mac yet. Turn it on in Settings, under Working");return}
                 for event in [down,up] {event.flags = .maskCommand;event.postToPid(front.processIdentifier)}
-                proceed("Requested a new tab in "+(front.localizedName ?? "the browser"))
+                proceed("Asked for a new tab in "+(front.localizedName ?? "the browser"))
             }
             tryTab(12)
         }
@@ -1216,7 +1216,7 @@ extension Agent {
     func saveRoutine(_ name:String,_ commands:String,_ scope:String)->Bool {
         let key=normalized(name)
         guard !privateMode,!bookLocked,!key.isEmpty,durable(name),durable(commands),Quick.workflow(commands) != nil else{
-            memoryNotice="Use app launches, Open YouTube or Open a new thread in T3, joined by and.";return false
+            memoryNotice="A shortcut can open apps, YouTube or a new thread in T3. Join them with “and”.";return false
         }
         var fact=Fact(scope:scope,text:name+" → "+commands,kind:"Shortcut")
         fact.trigger=key;fact.commands=commands
@@ -1427,14 +1427,14 @@ extension Agent {
                 }
                 if pid>0,NSWorkspace.shared.frontmostApplication?.processIdentifier==pid {
                     if query != nil,attempt>=3,choices.count>1 {
-                        return finish("Maps shows multiple matches. Which one do you mean? "+choices.prefix(4).joined(separator:" or ")+"?",false)
+                        return finish("Maps found more than one. Which do you mean? "+choices.prefix(4).joined(separator:" or ")+"?",false)
                     }
                     if let q=query,let title=result.title(q) {
                         let zoom=details?.1 ?? 0,needsAddress=details?.2==true
                         let address=needsAddress ? result.address:nil
                         if (!needsAddress || address != nil || attempt>=7) && (zoom==0 || result.buttons.count==1 || attempt>=7) {
                             var report=address.map{"\(title) · \($0)."} ?? "Opened \(title)."
-                            if needsAddress && address==nil {report+=" I couldn’t read an address on the card."}
+                            if needsAddress && address==nil {report+=" I couldn’t find its address."}
                             var count=0
                             if result.buttons.count==1 {
                                 for _ in 0..<zoom {
@@ -1442,7 +1442,7 @@ extension Agent {
                                     count+=1
                                 }
                             }
-                            if zoom>0 {report+=" Sent \(count) of \(zoom) zoom clicks."}
+                            if zoom>0 {report+=" Pressed zoom in \(count) of \(zoom) times."}
                             return finish(report,zoom==0 && (!needsAddress || address != nil))
                         }
                     } else if query==nil,result.route,result.stops.count==2,
@@ -1450,7 +1450,7 @@ extension Agent {
                         return finish("Maps shows a route from "+result.stops[0]+" to "+result.stops[1]+".",true)
                     }
                 }
-                if attempt>=10 {return finish(query==nil ? "Sent the route to Maps. I couldn’t confirm both stops.":"Sent the search to Maps. I couldn’t confirm a single place.",false)}
+                if attempt>=10 {return finish(query==nil ? "Asked Maps for the route. I couldn’t check if both places are right.":"Searched in Maps. I couldn’t tell if it found the right place.",false)}
                 DispatchQueue.main.asyncAfter(deadline:.now()+0.22){self.inspectMap(url,id:id,attempt:attempt+1)}
             }
         }

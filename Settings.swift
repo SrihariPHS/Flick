@@ -5,7 +5,7 @@ import ServiceManagement
 // The small box. It holds preferences and what Flick remembers, never a request.
 
 enum SettingsTab:String,CaseIterable,Identifiable {
-    case general="General",model="Model",voice="Voice",control="Working",memory="Memory",activity="Activity",privacy="Privacy",about="About"
+    case general="General",model="AI",voice="Voice",control="Working",memory="Memory",activity="Activity",privacy="Privacy",about="About"
     var id:String {rawValue}
     var symbol:String {
         switch self {
@@ -88,7 +88,7 @@ struct SettingsView:View {
         }
     }
     private var hidden:some View {
-        ContentUnavailableView("Private session",systemImage:"eye.slash",description:Text("Saved memories and activity are hidden."))
+        ContentUnavailableView("Private session",systemImage:"eye.slash",description:Text("What Flick remembers and what you did are hidden."))
     }
 }
 
@@ -97,14 +97,17 @@ struct SettingRow<Control:View>:View {
     var title:String,about=""
     @ViewBuilder var control:Control
     var body:some View {
-        HStack(alignment:about.isEmpty ? .center:.top,spacing:16){
-            VStack(alignment:.leading,spacing:3){
-                Text(title).font(.system(size:14,weight:.medium))
-                if !about.isEmpty {Text(about).font(.system(size:12)).foregroundStyle(Pill.quiet).fixedSize(horizontal:false,vertical:true)}
-            }
-            Spacer(minLength:0)
-            control
-        }.frame(minHeight:26)
+        // A control too wide to stand beside the words goes under them. Squeezed, they would push the whole page out of the window.
+        ViewThatFits(in:.horizontal){
+            HStack(alignment:about.isEmpty ? .center:.top,spacing:16){words.frame(minWidth:110,idealWidth:110,maxWidth:.infinity,alignment:.leading);control}
+            VStack(alignment:.leading,spacing:8){words;control}
+        }.frame(maxWidth:.infinity,minHeight:26,alignment:.leading)
+    }
+    private var words:some View {
+        VStack(alignment:.leading,spacing:3){
+            Text(title).font(.system(size:14,weight:.medium)).fixedSize(horizontal:false,vertical:true)
+            if !about.isEmpty {Text(about).font(.system(size:12)).foregroundStyle(Pill.quiet).fixedSize(horizontal:false,vertical:true)}
+        }
     }
 }
 struct SettingSwitch:View {
@@ -127,7 +130,7 @@ struct GeneralSettings:View {
     private let keys=[("Ask Flick, or put it away","⌘ →"),("Start or end a call","⌘ ."),("Stop everything","⌃ ⌥ →"),("Send · new line","↩ · ⇧ ↩"),("Close","esc")]
     var body:some View {
         SettingScroll {
-            SettingSwitch(title:"Open at login",about:trouble,value:Binding(get:{login},set:{on in
+            SettingSwitch(title:"Open when I turn on my Mac",about:trouble,value:Binding(get:{login},set:{on in
                 do {
                     if on {try SMAppService.mainApp.register()} else {try SMAppService.mainApp.unregister()}
                     trouble=""
@@ -136,8 +139,8 @@ struct GeneralSettings:View {
             }))
             SettingSwitch(title:"Shrink to a drop",about:"Small when there is nothing to read. Point at it or press ⌘ → to open it.",value:$drop).onChange(of:drop){_,_ in a.objectWillChange.send()}
             SettingSwitch(title:"Stay quiet after simple commands",about:"“Open my downloads” just opens it. Questions still get an answer.",value:$quiet)
-            SettingSwitch(title:"Show Flick in Nook’s notch",about:"Used when Nook is open and you have allowed it.",value:Binding(get:{NotchLink.allowed},set:{a.objectWillChange.send();NotchLink.allowed=$0}))
-            SettingRow(title:"Position",about:"Drag the pill anywhere. It remembers its place on each display."){Button("Reset"){controller.placeActivity(reset:true)}}
+            SettingSwitch(title:"Show Flick in Nook’s notch",about:"Only while Nook is open.",value:Binding(get:{NotchLink.allowed},set:{a.objectWillChange.send();NotchLink.allowed=$0}))
+            SettingRow(title:"Position",about:"Drag Flick anywhere. It stays where you put it on each screen."){Button("Reset"){controller.placeActivity(reset:true)}}
             Divider()
             Text("Keyboard").font(.system(size:14,weight:.semibold))
             VStack(spacing:9){
@@ -145,7 +148,7 @@ struct GeneralSettings:View {
                     HStack{Text(row.0).foregroundStyle(Pill.quiet);Spacer();Text(row.1).font(.system(size:12,weight:.semibold)).padding(.horizontal,8).frame(height:22).background(.primary.opacity(0.08),in:RoundedRectangle(cornerRadius:6,style:.continuous))}
                 }
             }.font(.system(size:13))
-            Text("Right-click the pill for a new chat, recent requests and call options.").font(.system(size:12)).foregroundStyle(Pill.quiet)
+            Text("Right-click Flick for a new chat, recent requests and call options.").font(.system(size:12)).foregroundStyle(Pill.quiet)
             Divider()
             SettingRow(title:"Welcome guide"){Button("Open"){controller.settings.close();controller.welcomeGuide()}}
         }
@@ -159,8 +162,8 @@ struct ModelSettings:View {
     var body:some View {
         SettingScroll {
             VStack(alignment:.leading,spacing:16){
-                SettingRow(title:"Provider"){
-                    Picker("Provider",selection:Binding(get:{a.local ? (Servers.address==Servers.openCode ? 3:2):a.claude ? 1:0},set:{to in
+                SettingRow(title:"Which AI Flick uses"){
+                    Picker("Which AI Flick uses",selection:Binding(get:{a.local ? (Servers.address==Servers.openCode ? 3:2):a.claude ? 1:0},set:{to in
                         if to<2 {a.claude=to==1} else {defaults.set(to==3 ? Servers.openCode:Servers.usual[0].1,forKey:"localURL");a.localModel=""}
                         a.local=to>1;a.recall();a.boot()
                     })){
@@ -178,35 +181,35 @@ struct ModelSettings:View {
                         }.labelsHidden().pickerStyle(.segmented).fixedSize()
                     }
                 } else {
-                    SettingRow(title:"Model",about:a.offered.first{$0.id==a.runningModel}?.about ?? "Uses your Codex default."){
+                    SettingRow(title:"Model",about:a.offered.first{$0.id==a.runningModel}?.about ?? "Uses the one Codex picked."){
                         Picker("Model",selection:Binding(get:{a.runningModel},set:{a.model=$0;a.boot()})){
-                            if !a.offered.contains(where:{$0.id==a.runningModel}) {Text(a.runningModel.isEmpty ? "Codex default":Model.short(a.runningModel)).tag(a.runningModel)}
+                            if !a.offered.contains(where:{$0.id==a.runningModel}) {Text(a.runningModel.isEmpty ? "Codex’s choice":Model.short(a.runningModel)).tag(a.runningModel)}
                             ForEach(a.offered){Text($0.name).tag($0.id)}
                         }.labelsHidden().pickerStyle(.menu).fixedSize()
                     }
-                    SettingRow(title:"Speed",about:a.runningFast && a.offered.first{$0.id==a.runningModel}?.costly != false ? "Fast uses more of your allowance.":""){
+                    SettingRow(title:"Speed",about:a.runningFast && a.offered.first{$0.id==a.runningModel}?.costly != false ? "Fast uses up your plan sooner.":""){
                         Picker("Speed",selection:Binding(get:{a.runningFast},set:{a.fast=$0;a.boot()})){Text("Normal").tag(false);Text("Fast").tag(true)}
                             .labelsHidden().pickerStyle(.segmented).fixedSize()
                     }
-                    SettingRow(title:"Computer use",about:hands ? "Flick’s own hands, the same as with Claude: works behind your windows.":"The one that comes with Codex."){
-                        Picker("Computer use",selection:$hands){Text("Codex").tag(false);Text("CU Core").tag(true)}
+                    SettingRow(title:"Who clicks and types",about:hands ? "Flick does, the same as with Claude. It works behind your windows.":"Codex does, in its own way."){
+                        Picker("Who clicks and types",selection:$hands){Text("Codex").tag(false);Text("Flick").tag(true)}
                             .labelsHidden().pickerStyle(.segmented).fixedSize().onChange(of:hands){_,_ in for f in controller.flock.all where !f.working && !f.conversation {f.boot()}}
                     }
                 }
-                if !a.local {SettingRow(title:"Thinking"){
+                if !a.local {SettingRow(title:"How hard it thinks"){
                     HStack(spacing:10){
-                        Slider(value:$a.effort,in:0...4,step:1).labelsHidden().frame(width:150).accessibilityLabel("Thinking effort")
+                        Slider(value:$a.effort,in:0...4,step:1).labelsHidden().frame(width:150).accessibilityLabel("How hard it thinks")
                         Text(names[Int(a.effort)]).font(.system(size:13)).frame(width:66,alignment:.trailing)
                     }.onChange(of:a.effort){_,_ in if a.claude && !a.working {a.boot()}}
                 }}
             }.disabled(locked)
-            if locked {Text("Finish the current task or call to change the model.").font(.system(size:12)).foregroundStyle(Pill.quiet)}
+            if locked {Text("You can change this once the task or call is over.").font(.system(size:12)).foregroundStyle(Pill.quiet)}
             Divider()
             VStack(alignment:.leading,spacing:8){
-                Text("Standing instructions").font(.system(size:14,weight:.medium))
+                Text("Things Flick should always do").font(.system(size:14,weight:.medium))
                 TextField("For example, keep answers short",text:$a.notes,axis:.vertical).lineLimit(3...6).textFieldStyle(.plain).font(.system(size:13)).padding(10)
                     .background(.primary.opacity(0.09),in:RoundedRectangle(cornerRadius:10,style:.continuous))
-                Text("Included with every request. Saved on this Mac and shared with the model you chose.").font(.system(size:12)).foregroundStyle(Pill.quiet)
+                Text("Flick uses these every time. They’re saved on this Mac and sent to the AI you picked.").font(.system(size:12)).foregroundStyle(Pill.quiet)
             }.disabled(a.privateMode)
         }
     }
@@ -227,26 +230,26 @@ struct ControlSettings:View {
                 if access {Label("Allowed",systemImage:"checkmark.circle.fill").font(.system(size:13,weight:.medium)).foregroundStyle(.green)}
                 else {Button("Allow…"){NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)}}
             }
-            SettingRow(title:"Seeing the screen",about:sees ? "Flick can look at pictures, games and maps.":"Needed only for things without text, such as games and pictures."){
+            SettingRow(title:"Seeing the screen",about:sees ? "Flick can look at pictures, games and maps.":"Only needed for games, pictures and other things without text."){
                 if sees {Label("Allowed",systemImage:"checkmark.circle.fill").font(.system(size:13,weight:.medium)).foregroundStyle(.green)}
                 else {Button("Allow…"){CGRequestScreenCaptureAccess();NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)}}
             }
-            SettingSwitch(title:"Work behind my windows",about:"Keep using your Mac while Flick works. Turn this off to watch it. Not with Codex’s own computer use.",value:$behind)
-            SettingSwitch(title:"Close pages it only looked up",about:"Once Flick has your answer, your own tab comes back. Pages you asked to see stay. Not with Codex’s own computer use.",value:$tidy)
+            SettingSwitch(title:"Work behind my windows",about:"Keep using your Mac while Flick works. Turn this off to watch it. Doesn’t work when Codex does the clicking.",value:$behind)
+            SettingSwitch(title:"Close pages it only looked up",about:"Once Flick has your answer, your own tab comes back. Pages you asked to see stay. Doesn’t work when Codex does the clicking.",value:$tidy)
             SettingSwitch(title:"Notes on the screen",about:"Ask where something is or how to do it, and Flick marks it. Off: it tells you in words.",value:$notes)
                 .onChange(of:notes){if !notes {Markup.shared.clear()}}
             SettingSwitch(title:"Always show what the notes say",about:"Off: only numbers, and a note opens when you point at it.",value:$words).disabled(!notes)
                 .onChange(of:words){Markup.shared.again()}
             SettingSwitch(title:"Use all apps without asking",about:"Deleting, paying and sending still ask, unless you chose Always allow for that app.",value:$allowApps)
-            SettingRow(title:"Saved approvals",about:"What you chose Always allow for."){
+            SettingRow(title:"Things you always allow",about:"Flick asks about these again if you forget them."){
                 Button("Forget all"){defaults.removeObject(forKey:"approvedAppOperations");a.taskApprovals=[];a.objectWillChange.send()}
                     .disabled((defaults.stringArray(forKey:"approvedAppOperations") ?? []).isEmpty)
             }
             Divider()
-            SettingSwitch(title:"Prepare apps while you finish speaking",value:$a.earlyOpen)
-            SettingSwitch(title:"Pause when you take over",about:"Moving to the mouse or keyboard mid-task pauses it.",value:$a.yieldControl)
-            SettingSwitch(title:"Use the pointer for “this” and “here”",value:$a.pointing)
-            SettingSwitch(title:"Only look",about:"Flick explains the steps instead of doing them. Clicking and typing are blocked.",value:$a.reviewOnly).disabled(a.working)
+            SettingSwitch(title:"Get apps ready while you’re still talking",value:$a.earlyOpen)
+            SettingSwitch(title:"Pause when you take over",about:"Flick pauses when you use the mouse or keyboard.",value:$a.yieldControl)
+            SettingSwitch(title:"“This” and “here” mean where I’m pointing",value:$a.pointing)
+            SettingSwitch(title:"Only look",about:"Flick tells you the steps and doesn’t click or type anything.",value:$a.reviewOnly).disabled(a.working)
         }.task{while !Task.isCancelled {access=AXIsProcessTrusted();try? await Task.sleep(for:.seconds(1))}}
     }
 }
@@ -255,12 +258,12 @@ struct PrivacySettings:View {
     @ObservedObject var a:Agent
     var body:some View {
         SettingScroll {
-            SettingSwitch(title:"Private session",about:"Skips local history, memory and activity. Requests still go to the model provider. Switching clears the current draft.",
+            SettingSwitch(title:"Private session",about:"Nothing is saved or remembered on this Mac. What you ask still goes to the AI. Switching clears what you’re typing.",
                           value:Binding(get:{a.privateMode},set:{if $0 != a.privateMode {a.switchPrivacy()}})).disabled(a.working || a.conversation || a.paused)
             SettingSwitch(title:"Remember recent chat on this Mac",about:"Turning this off deletes the saved chat and activity.",value:$a.remember).disabled(a.privateMode)
-            SettingSwitch(title:"Learn from corrections",about:"Saves lasting preferences to Memory, where you can edit or remove them.",value:$a.learn)
+            SettingSwitch(title:"Learn what I like",about:"When you correct Flick, it remembers. You can change or remove that under Memory.",value:$a.learn)
             Divider()
-            Text("Speech is recognised on this Mac. Your words, attachments and what is in the window Flick is using go to the model you chose. Password fields are never read.")
+            Text("Your voice is turned into text on this Mac. Your words, the files you add and what is in the window Flick is using go to the AI you picked. Password fields are never read.")
                 .font(.system(size:12)).foregroundStyle(Pill.quiet).fixedSize(horizontal:false,vertical:true)
         }
     }
@@ -281,10 +284,10 @@ struct AboutSettings:View {
                     Text("Built \(built)").font(.system(size:12)).foregroundStyle(Pill.quiet)
                 }
             }
-            SettingRow(title:"Running",about:a.engineName){EmptyView()}
-            SettingRow(title:"Microphone and speech",about:"Check your input and the speech model."){Button("Open Voice"){a.settingsTab = .voice}}
-            SettingRow(title:"Files",about:"Memory, chat and speech models."){Button("Show in Finder"){NSWorkspace.shared.activateFileViewerSelecting([a.bookPath.deletingLastPathComponent()])}}
-            SettingRow(title:"Source and updates"){Button("Open GitHub"){NSWorkspace.shared.open(URL(string:"https://github.com/SrihariPHS/Flick")!)}}
+            SettingRow(title:"AI in use",about:a.engineName){EmptyView()}
+            SettingRow(title:"Microphone and speech",about:"Check your mic."){Button("Open Voice"){a.settingsTab = .voice}}
+            SettingRow(title:"Files",about:"What Flick remembers, your chat and what it needs to hear you."){Button("Show in Finder"){NSWorkspace.shared.activateFileViewerSelecting([a.bookPath.deletingLastPathComponent()])}}
+            SettingRow(title:"Updates and code"){Button("Open GitHub"){NSWorkspace.shared.open(URL(string:"https://github.com/SrihariPHS/Flick")!)}}
         }
     }
 }
@@ -302,7 +305,7 @@ struct ActivitySettings:View {
                 if !a.trail.isEmpty {Text(a.trail.suffix(4).joined(separator:"  →  ")).font(.system(size:12)).foregroundStyle(Pill.quiet).lineLimit(2)}
             }
             if !a.queue.isEmpty {
-                Text("Queued drafts").font(.system(size:14,weight:.semibold))
+                Text("Saved for later").font(.system(size:14,weight:.semibold))
                 ForEach(Array(a.queue.enumerated()),id:\.offset){i,text in
                     HStack{Text(text).font(.system(size:13)).lineLimit(1);Spacer()
                         Button("Open"){a.draft=a.queue.remove(at:i);controller.show()}.disabled(a.busy || !a.draft.isEmpty)
@@ -318,7 +321,7 @@ struct ActivitySettings:View {
                             VStack(alignment:.leading,spacing:4){
                                 Text(entry.title).font(.system(size:13,weight:.semibold))
                                 Text(entry.detail).font(.system(size:13)).lineLimit(5).textSelection(.enabled)
-                                Text(entry.state.capitalized+" · \(entry.elapsed)s · "+entry.date.formatted(date:.abbreviated,time:.shortened)).font(.system(size:11)).foregroundStyle(Pill.quiet)
+                                Text(Agent.plain(entry.state)+" · \(entry.elapsed)s · "+entry.date.formatted(date:.abbreviated,time:.shortened)).font(.system(size:11)).foregroundStyle(Pill.quiet)
                             }.padding(.vertical,10).frame(maxWidth:.infinity,alignment:.leading)
                             Divider().opacity(0.6)
                         }
@@ -350,7 +353,7 @@ struct MemorySettings:View {
     var body:some View {
         VStack(alignment:.leading,spacing:10){
             HStack(spacing:8){
-                Picker("Type",selection:$kind){Text("Note").tag("Note");Text("Procedure").tag("Procedure");Text("Shortcut").tag("Shortcut")}.labelsHidden().fixedSize()
+                Picker("Type",selection:$kind){Text("Note").tag("Note");Text("How to").tag("Procedure");Text("Shortcut").tag("Shortcut")}.labelsHidden().fixedSize()
                 if kind=="Shortcut" {box("Name",$name).frame(width:92)}
                 box(kind=="Shortcut" ? "Open Safari and open YouTube":"What should Flick remember?",$note)
                 if editing != nil {Button("Cancel"){editing=nil;note=""}}
@@ -360,13 +363,13 @@ struct MemorySettings:View {
                 Toggle("Everywhere",isOn:$anywhere).toggleStyle(.checkbox)
                 if !anywhere {box("Project or app",$a.project).frame(width:150);Text(a.project.isEmpty ? "Only in "+(a.scope.isEmpty ? "this app":a.scope):"").lineLimit(1).foregroundStyle(Pill.quiet)}
                 Spacer()
-                if let f=forgotten {Button("Undo removal"){a.book.facts.insert(f,at:0);a.saveBook();forgotten=nil}}
+                if let f=forgotten {Button("Bring it back"){a.book.facts.insert(f,at:0);a.saveBook();forgotten=nil}}
             }.font(.system(size:12))
-            if !note.isEmpty && !durable(note) {Text("Keep notes short, general and free of sensitive details.").font(.system(size:12)).foregroundStyle(.orange)}
+            if !note.isEmpty && !durable(note) {Text("Keep it short, and leave out passwords and other private details.").font(.system(size:12)).foregroundStyle(.orange)}
             if !a.memoryError.isEmpty {Label(a.memoryError,systemImage:"exclamationmark.triangle").font(.system(size:12)).foregroundStyle(.orange)}
             Divider().opacity(0.6)
             if a.book.facts.isEmpty {
-                ContentUnavailableView("No saved memories",systemImage:"bookmark",description:Text("Say “remember that…”, or add one above. Flick also learns lasting preferences from corrections."))
+                ContentUnavailableView("Nothing remembered yet",systemImage:"bookmark",description:Text("Say “remember that…”, or add one above. Flick also learns when you correct it."))
             } else {
                 HStack {
                     box("Search",$query).frame(width:190);Spacer()
@@ -392,8 +395,9 @@ struct MemorySettings:View {
         note="";a.lastLearned=nil
     }
     private func detail(_ f:Fact)->String {
-        let use=f.trigger.map{"Say “Run \($0)”"} ?? (a.sentFacts.contains(f.id) ? "Included in last request":f.controlApp != nil ? "Verified window method":f.setup != nil ? "Local app setup":f.destination != nil ? "Local shortcut":"")
-        return [use,f.scope,f.kind,f.date.formatted(date:.abbreviated,time:.omitted)].filter{!$0.isEmpty}.joined(separator:" · ")
+        let use=f.trigger.map{"Say “Run \($0)”"} ?? (a.sentFacts.contains(f.id) ? "Used in your last request":f.controlApp != nil ? "A way that works in this app":f.setup != nil ? "Apps you open together":f.destination != nil ? "Shortcut on this Mac":"")
+        let kind=["Inferred":"Noticed","Procedure":"How to","Learned browser":"Browser"][f.kind] ?? f.kind
+        return [use,f.scope,kind,f.date.formatted(date:.abbreviated,time:.omitted)].filter{!$0.isEmpty}.joined(separator:" · ")
     }
     private func row(_ f:Fact)->some View {
         HStack(alignment:.top,spacing:8){

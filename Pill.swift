@@ -8,7 +8,7 @@ import AppKit
 // and only you dismiss it.
 
 extension Agent {
-    static let pausedNote="Paused. Resume will check the current state before continuing."
+    static let pausedNote="Paused. Press Play to carry on."
     static let hiddenReply="Open Flick to read the reply"
     var working:Bool {busy || quickRunning}
     /// Another Flick has the screen. This one starts by itself when it is free. The bridge says so in these words.
@@ -44,27 +44,27 @@ extension Agent {
         return (reply as NSString).size(withAttributes:[.font:NSFont.systemFont(ofSize:15,weight:.medium)]).width<=Pill.width-152
     }
     var pillTitle:String {
-        if !accessMessage.isEmpty {return "Needs approval"}
-        if paused {return spent ? "Paused · usage limit":"Paused"}
-        if busy && backgroundTurn && mode=="Talk" && micWarning.isEmpty {return conversation && muted ? "Background · muted":"Background"}
+        if !accessMessage.isEmpty {return "Needs your OK"}
+        if paused {return spent ? "Paused · AI limit reached":"Paused"}
+        if busy && backgroundTurn && mode=="Talk" && micWarning.isEmpty {return conversation && muted ? "Behind your windows · muted":"Behind your windows"}
         if conversation {
             if preparing {return micWarning.isEmpty ? "Connecting…":micWarning}
             if !micWarning.isEmpty {return micWarning}
             if mode=="Choose chat" {return "Click a message box"}
             if let field=liveField {return "Typing in "+field.name}
-            if mode=="Dictating" {return "Dictating"}
+            if mode=="Dictating" {return "Writing what you say"}
             if mode=="Listen only" {return "Say “go” when ready"}
             if working {return queued ? "Waiting its turn":muted ? "Working · muted":"Working…"}
             if muted {return "Muted"}
             if !replyText.isEmpty && outcome=="ask" {return "Your turn"}
-            if !replyText.isEmpty && needsHelp {return "Needs attention"}
+            if !replyText.isEmpty && needsHelp {return "Something went wrong"}
             return "Listening"
         }
         if working {return queued ? "Waiting its turn":"Working…"}
-        if failed || ["blocked","retry","error"].contains(outcome) {return "Needs attention"}
+        if failed || ["blocked","retry","error"].contains(outcome) {return "Something went wrong"}
         switch outcome {
         case "ask":return "Your turn"
-        case "partial","reported":return "Check the result"
+        case "partial","reported":return "Have a look"
         case "stopped":return "Stopped"
         case "":return watchNotice ? "File changed":answer.isEmpty ? "Ready":"Last reply"
         default:return "Done"
@@ -94,7 +94,7 @@ extension Agent {
     }
     /// Words typed while Flick can't take them yet. They go in at the next safe point.
     func holdTyped(_ text:String){
-        typedBacklog.append(text);draft="";note("Added · up next")
+        typedBacklog.append(text);draft="";note("Added · this is next")
     }
     func drainTyped(){
         guard !typedBacklog.isEmpty,draft.isEmpty,!hasContext,!quickRunning,!pending,ready,accessMessage.isEmpty,!busy || steerable else{return}
@@ -214,7 +214,7 @@ struct PillHandle:NSViewRepresentable {
     }
     func makeNSView(context:Context)->Handle {
         let view=Handle();view.grip=grip
-        if grip {view.toolTip="Drag to move · Double-click to reset"}
+        if grip {view.toolTip="Drag to move · Double-click to put it back"}
         return view
     }
     func updateNSView(_ view:Handle,context:Context){view.tap=tap;view.label=label}
@@ -367,14 +367,14 @@ struct Activity:View {
                     .buttonStyle(PillKey()).help(a.folded ? "Show reply":"Hide reply").accessibilityLabel(a.folded ? "Show reply":"Hide reply")
             }
             if a.paused {
-                Button {controller.resume()} label:{Image(systemName:"play.fill")}.buttonStyle(PillKey()).help("Resume").accessibilityLabel("Resume task")
-                Button {a.clearCheckpoint();if a.answer==Agent.pausedNote {a.answer="";a.outcome=""}} label:{Image(systemName:"stop.fill")}.buttonStyle(PillKey()).help("Discard this task").accessibilityLabel("Discard task")
+                Button {controller.resume()} label:{Image(systemName:"play.fill")}.buttonStyle(PillKey()).help("Carry on").accessibilityLabel("Carry on with the task")
+                Button {a.clearCheckpoint();if a.answer==Agent.pausedNote {a.answer="";a.outcome=""}} label:{Image(systemName:"stop.fill")}.buttonStyle(PillKey()).help("Forget this task").accessibilityLabel("Forget this task")
             }
             if a.busy {
                 Button {a.moveBehind()} label:{Image(systemName:a.backgroundTurn ? "rectangle.on.rectangle.fill":"rectangle.on.rectangle")}
                     .buttonStyle(PillKey()).disabled(a.backgroundTurn)
-                    .help(a.backgroundTurn ? "Working in the background":"Move task to background")
-                    .accessibilityLabel(a.backgroundTurn ? "Working in the background":"Move task to background")
+                    .help(a.backgroundTurn ? "Working behind your windows":"Move it behind my windows")
+                    .accessibilityLabel(a.backgroundTurn ? "Working behind your windows":"Move it behind my windows")
                 Button {a.pauseWork()} label:{Image(systemName:"pause.fill")}.buttonStyle(PillKey()).help("Pause").accessibilityLabel("Pause task")
             }
             if a.working {
@@ -390,7 +390,7 @@ struct Activity:View {
                 .fixedSize(horizontal:false,vertical:true).frame(maxWidth:.infinity,alignment:.leading)
             HStack(spacing:8){
                 Spacer()
-                Button {a.answerAccess(false)} label:{Text("Deny").padding(.horizontal,16)}.buttonStyle(Choice())
+                Button {a.answerAccess(false)} label:{Text("Don’t allow").padding(.horizontal,16)}.buttonStyle(Choice())
                 Button {a.answerAccess(true)} label:{Text(lasting ? "Always allow":"Allow").padding(.horizontal,16)}.buttonStyle(Choice(main:true))
             }
         }.padding(.horizontal,16).padding(.top,2).padding(.bottom,14)
@@ -448,13 +448,13 @@ struct Activity:View {
                     if a.hasContext {
                         Chip(symbol:a.imageURL==nil ? "doc.text":"photo",image:a.imageURL,text:a.attachmentName,remove:"Remove attachment"){a.detach()}.disabled(a.pending)
                     }
-                    if !a.pinned.isEmpty {Chip(symbol:"pin.fill",text:String(a.pinned.prefix(40)),remove:"Unpin selection"){a.pinned="";a.hint=""}}
-                    if a.backgroundNext {Chip(symbol:"rectangle.on.rectangle",text:"In the background",remove:"Run normally"){a.backgroundNext=false}}
+                    if !a.pinned.isEmpty {Chip(symbol:"pin.fill",text:String(a.pinned.prefix(40)),remove:"Remove this text"){a.pinned="";a.hint=""}}
+                    if a.backgroundNext {Chip(symbol:"rectangle.on.rectangle",text:"Behind my windows",remove:"Work in front"){a.backgroundNext=false}}
                     Spacer(minLength:0)
                 }
             }
             if let id=a.lastLearned,a.hint.isEmpty {
-                line(a.memoryNotice.isEmpty ? "Saved to memory":a.memoryNotice,action:"Undo"){a.book.facts.removeAll{$0.id==id};a.lastLearned=nil;a.saveBook()} close:{a.lastLearned=nil}
+                line(a.memoryNotice.isEmpty ? "Got it. I’ll remember that.":a.memoryNotice,action:"Undo"){a.book.facts.removeAll{$0.id==id};a.lastLearned=nil;a.saveBook()} close:{a.lastLearned=nil}
             } else if !a.hint.isEmpty {line(a.hint){a.hint=""}}
         }.padding(.horizontal,12).padding(.top,10).frame(maxWidth:.infinity,alignment:.leading)
     }
@@ -464,14 +464,14 @@ struct Activity:View {
             Spacer(minLength:0)
             if !action.isEmpty {Button(action,action:act).buttonStyle(.plain).font(.system(size:12,weight:.semibold)).foregroundStyle(signal)}
             Button(action:close){Image(systemName:"xmark").font(.system(size:9,weight:.bold)).frame(width:22,height:22).contentShape(Rectangle())}
-                .buttonStyle(.plain).foregroundStyle(Pill.quiet).accessibilityLabel("Clear message")
+                .buttonStyle(.plain).foregroundStyle(Pill.quiet).accessibilityLabel("Close this message")
         }.padding(.leading,6)
     }
     private var prompt:String {
-        if a.backgroundNext {return "Name the app and task…"}
+        if a.backgroundNext {return "Say which app, and what to do…"}
         if a.working {return "Add to this task…"}
         if a.conversation {return "Type a message…"}
-        return a.reply.isEmpty ? "Ask Flick…":"Ask a follow-up…"
+        return a.reply.isEmpty ? "Ask Flick…":"Ask something else…"
     }
     private var sendable:Bool {a.hasContext || !a.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}
     private var field:some View {
@@ -481,7 +481,7 @@ struct Activity:View {
                     Image(systemName:"paperclip").font(.system(size:15,weight:.semibold)).opacity(confirming ? 0:1)
                     Image(systemName:a.pillMark).font(.system(size:16,weight:.semibold)).foregroundStyle(a.outcome=="stopped" ? Color.secondary:signal).opacity(confirming ? 1:0)
                 }
-            }.buttonStyle(PillKey()).disabled(a.pending).help("Add a file, screenshot or selection").accessibilityLabel("Add to request")
+            }.buttonStyle(PillKey()).disabled(a.pending).help("Add a file, a picture of the screen or selected text").accessibilityLabel("Add to request")
             ZStack(alignment:.leading){
                 TextField("",text:$a.draft,prompt:Text(confirming ? "":prompt),axis:.vertical)
                     .textFieldStyle(.plain).font(.system(size:15)).lineLimit(1...8).focused($writing).disabled(a.pending)
@@ -498,7 +498,7 @@ struct Activity:View {
                     .help("Talk hands-free · ⌘.").accessibilityLabel("Talk hands-free")
             }
             Button {controller.dismiss()} label:{Image(systemName:"xmark")}.buttonStyle(PillKey())
-                .help(a.underway ? "Close typing · your draft is kept":controller.flock.several ? "Close this Flick":"Close · your draft is kept").accessibilityLabel(a.underway ? "Close typing":"Close Flick")
+                .help(a.underway ? "Close typing · your words are kept":controller.flock.several ? "Close this Flick":"Close · your words are kept").accessibilityLabel(a.underway ? "Close typing":"Close Flick")
         }.padding(.horizontal,8).padding(.vertical,(Pill.row-32)/2).frame(minHeight:Pill.row)
         .background(PillHandle(){controller.beginInline()})
     }
@@ -564,17 +564,17 @@ extension NSMenu {
 enum PillMenu {
     static func attaching(_ a:Agent)->NSMenu {
         let menu=NSMenu();menu.autoenablesItems=false
-        menu.add("Attach file…","paperclip"){a.chooseFile()}
-        menu.add("Capture screen…","camera.viewfinder",enabled:!a.wordsOnly){a.captureScreen()}
-        menu.add("Use selected text","text.cursor"){a.useSelection()}
-        menu.add("Paste from clipboard","doc.on.clipboard"){a.clipboard()}
+        menu.add("Add a file…","paperclip"){a.chooseFile()}
+        menu.add("Add a picture of the screen…","camera.viewfinder",enabled:!a.wordsOnly){a.captureScreen()}
+        menu.add("Add selected text","text.cursor"){a.useSelection()}
+        menu.add("Add what I copied","doc.on.clipboard"){a.clipboard()}
         let front=a.visibleFront?.localizedName ?? ""
-        menu.add(front.isEmpty ? "Include current app":"Include "+front,"macwindow",enabled:!front.isEmpty){
+        menu.add(front.isEmpty ? "Add the app I’m in":"Add "+front,"macwindow",enabled:!front.isEmpty){
             a.draft+=(a.draft.isEmpty ? "":" ")+"[App: "+front+"]"
         }
         if !a.working {
             menu.addItem(.separator())
-            menu.add("Run in the background","rectangle.on.rectangle",on:a.backgroundNext){a.backgroundNext.toggle()}
+            menu.add("Work behind my windows","rectangle.on.rectangle",on:a.backgroundNext){a.backgroundNext.toggle()}
         }
         return menu
     }
@@ -598,13 +598,13 @@ enum PillMenu {
         if !past.isEmpty {
             menu.sub("Recent","clock"){list in
                 for entry in past {list.add(String(entry.title.prefix(48)),enabled:!a.underway){a.review(entry);controller.presentActivity()}}
-                list.addItem(.separator());list.add("All activity…"){controller.openSettings(.activity)}
+                list.addItem(.separator());list.add("Show all…"){controller.openSettings(.activity)}
             }
         }
         menu.addItem(.separator())
-        if !a.draft.isEmpty {menu.add("Queue draft","tray.and.arrow.down",enabled:!a.hasContext && !a.pending){a.queue.append(a.draft);a.draft=""}}
-        if !a.queue.isEmpty {menu.add("Next draft (\(a.queue.count))","tray.and.arrow.up",enabled:!a.busy && a.draft.isEmpty){a.nextDraft()}}
-        menu.add(a.pinned.isEmpty ? "Pin selected text":"Unpin selection","pin"){if a.pinned.isEmpty {a.pinSelection()} else {a.pinned="";a.hint=""};if a.underway {a.inline=true}}
+        if !a.draft.isEmpty {menu.add("Save this for later","tray.and.arrow.down",enabled:!a.hasContext && !a.pending){a.queue.append(a.draft);a.draft=""}}
+        if !a.queue.isEmpty {menu.add("Use saved text (\(a.queue.count))","tray.and.arrow.up",enabled:!a.busy && a.draft.isEmpty){a.nextDraft()}}
+        menu.add(a.pinned.isEmpty ? "Keep using selected text":"Stop using that text","pin"){if a.pinned.isEmpty {a.pinSelection()} else {a.pinned="";a.hint=""};if a.underway {a.inline=true}}
         if let url=a.watchURL {menu.add("Stop watching "+url.lastPathComponent,"eye.slash"){a.watchURL=nil}}
         else {menu.add("Tell me when a file changes…","eye"){a.watch()}}
         menu.sub("Call options","phone"){list in
@@ -612,10 +612,10 @@ enum PillMenu {
             list.addItem(.separator())
             list.add("Only answer to “Flick”",on:a.onlyNamed){a.onlyNamed.toggle()}
             list.add("Ignore videos on this Mac (beta)",on:a.videoMode){a.videoMode.toggle()}
-            list.add("Say “unmute” to unmute",on:a.voiceUnmute){a.voiceUnmute.toggle()}
+            list.add("Say “unmute” to start again",on:a.voiceUnmute){a.voiceUnmute.toggle()}
         }
         menu.addItem(.separator())
-        menu.add("Reset position","arrow.up.to.line"){controller.placeActivity(reset:true)}
+        menu.add("Put Flick back in its place","arrow.up.to.line"){controller.placeActivity(reset:true)}
         menu.add("Settings…","gearshape",key:","){controller.openSettings()}
         menu.add(a.conversation ? "Hide · call continues":a.working ? "Hide · task continues":"Hide Flick","xmark"){controller.hide()}
         return menu

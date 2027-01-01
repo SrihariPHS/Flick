@@ -147,7 +147,7 @@ final class Parakeet {
     // Runs on the serial speech queue before microphone capture starts.
     private func restoreSpeech(missingModel:Bool) throws {
         guard let script=Bundle.main.url(forResource:"install",withExtension:"sh") else {
-            throw failure("Speech setup is missing. Reinstall Flick to restore it.")
+            throw failure("Flick is missing what it needs to hear you. Install Flick again.")
         }
         let task=Process()
         task.executableURL=URL(fileURLWithPath:"/bin/bash")
@@ -156,7 +156,7 @@ final class Parakeet {
         try task.run()
         task.waitUntilExit()
         guard task.terminationStatus==0 else {
-            throw failure("Couldn’t download speech files. Check your connection and free space, then try the mic again.")
+            throw failure("The download for hearing you didn’t work. Check your internet and free space, then try the mic again.")
         }
     }
 
@@ -197,10 +197,10 @@ final class Parakeet {
             path=Parakeet.find(!large)
             if path != nil {if let decoder {transcribe_session_free(decoder);self.decoder=nil};large.toggle()}
         }
-        guard let path else {throw failure("Couldn’t find Parakeet after speech setup. Try the mic again.")}
+        guard let path else {throw failure("Flick couldn’t get ready to hear you. Try the mic again.")}
         if decoder==nil {
             decoder=open(path,backend:TRANSCRIBE_BACKEND_METAL,threads:4) ?? open(path,backend:TRANSCRIBE_BACKEND_CPU,threads:4)
-            guard decoder != nil else {throw failure("Couldn’t load Parakeet.")}
+            guard decoder != nil else {throw failure("Flick couldn’t get ready to hear you. Try the mic again.")}
         }
         // Nano is deliberately optional. Old installs continue with Parakeet finals.
         if nanoDecoder==nil,let nano=Self.nanoPath {
@@ -208,15 +208,15 @@ final class Parakeet {
             if nanoDecoder != nil { _ = nanoText(Array(repeating:Float(0),count:1600)) }
         }
         if vadModel==nil {
-            guard let vad=Self.detectorPath else {throw failure("Couldn’t find the speech detector after setup.")}
+            guard let vad=Self.detectorPath else {throw failure("Flick couldn’t get ready to hear you. Try the mic again.")}
             var detectorLoad=transcribe_model_load_params();transcribe_model_load_params_init(&detectorLoad)
             detectorLoad.backend=TRANSCRIBE_BACKEND_CPU
-            guard transcribe_model_load_file(vad,&detectorLoad,&vadModel).rawValue==0 else {throw failure("The speech detector is missing. Run Flick’s installer again.")}
+            guard transcribe_model_load_file(vad,&detectorLoad,&vadModel).rawValue==0 else {throw failure("Flick couldn’t get ready to hear you. Install Flick again.")}
         }
         if detector==nil {
             var config=transcribe_vad_session_params()
             transcribe_vad_session_params_init(&config);config.n_threads=1
-            guard transcribe_vad_session_init(vadModel,&config,&detector).rawValue==0 else {throw failure("Couldn’t start speech detection.")}
+            guard transcribe_vad_session_init(vadModel,&config,&detector).rawValue==0 else {throw failure("Flick couldn’t get ready to hear you. Try the mic again.")}
         }
         reset()
     }
@@ -238,7 +238,7 @@ final class Parakeet {
     func accept(_ audio:AVAudioPCMBuffer) {
         if converter?.inputFormat != audio.format {converter=AVAudioConverter(from:audio.format,to:mono)}
         let capacity=AVAudioFrameCount(ceil(Double(audio.frameLength)*16000/audio.format.sampleRate))+32
-        guard let converter,let output=AVAudioPCMBuffer(pcmFormat:mono,frameCapacity:capacity) else {fault("Unsupported microphone format.");return}
+        guard let converter,let output=AVAudioPCMBuffer(pcmFormat:mono,frameCapacity:capacity) else {fault("Flick can’t use this microphone. Try another one.");return}
         var given=false
         var error:NSError?
         converter.convert(to:output,error:&error){_,status in
@@ -267,7 +267,7 @@ final class Parakeet {
         var offset=0
         while pending.count-offset>=512 {
             let block=Array(pending[offset..<(offset+512)]);offset+=512
-            guard transcribe_vad_stream_feed(detector,block,512).rawValue==0,let probability=transcribe_vad_probs(detector) else {fault("Speech detection interrupted.");return}
+            guard transcribe_vad_stream_feed(detector,block,512).rawValue==0,let probability=transcribe_vad_probs(detector) else {fault("Flick stopped hearing you. Try the mic again.");return}
             var energy:Float=0
             for x in block {energy+=x*x}
             let level=(energy/512).squareRoot()
@@ -326,7 +326,7 @@ final class Parakeet {
                     return transcribe_run(decoder,samples,Int32(samples.count),&params)
                 }
                 if final {drop()}
-                guard result.rawValue==0 else {fault("Transcription failed.");return}
+                guard result.rawValue==0 else {fault("Flick couldn’t make out the words. Try again.");return}
                 let text=(transcribe_full_text(decoder).map{String(cString:$0)} ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
                 if final {decoded(text)} else if !text.isEmpty {partial?(text)}
             }

@@ -71,20 +71,20 @@ struct LocalSettings:View {
     private var openCode:Bool {address==Servers.openCode}
     private var custom:Bool {!openCode && !Servers.usual.contains{$0.1==address}}
     private var about:String {
-        if looking {return "Looking for models…"}
+        if looking {return "Looking for AIs…"}
         if openCode {
             guard models != nil else{return "OpenCode didn’t answer. Check that it is signed in, then press Look again."}
-            return a.localModel.hasPrefix("ollama/") ? "Runs on this Mac.":"Through OpenCode. What you ask and what is on the screen goes to the model’s maker."
+            return a.localModel.hasPrefix("ollama/") ? "Runs on this Mac.":"Through OpenCode. What you ask and what is on the screen goes to the company that runs this AI."
         }
-        guard let models else{return custom ? "No model server answers there.":"Not running. Open \(Servers.usual.first{$0.1==address}?.0 ?? "it") on this Mac, then press Look again."}
-        if models.isEmpty {return "It has no models yet. Download one there first."}
+        guard let models else{return custom ? "Nothing answers at that address. Check it, then press Look again.":"Not running. Open \(Servers.usual.first{$0.1==address}?.0 ?? "it") on this Mac, then press Look again."}
+        if models.isEmpty {return "There are no AIs in it yet. Download one there first."}
         if a.localModel.hasSuffix("cloud") {return "This one runs on Ollama’s servers, not on this Mac."}
-        return "Choose one that can use tools. Small ones make more mistakes."
+        return "Pick one that can use tools. Small ones make more mistakes."
     }
     var body:some View {
         Group {
-            if !openCode {SettingRow(title:"Server",about:custom ? "What you ask and what is on the screen goes to this address.":"Runs on this Mac."){
-                Picker("Server",selection:Binding(get:{custom ? "":address},set:{pick($0)})){
+            if !openCode {SettingRow(title:"Where it runs",about:custom ? "What you ask and what is on the screen goes to this address.":"Runs on this Mac."){
+                Picker("Where it runs",selection:Binding(get:{custom ? "":address},set:{pick($0)})){
                     ForEach(Servers.usual,id:\.1){Text($0.0).tag($0.1)}
                     Text("Other").tag("")
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
@@ -98,10 +98,10 @@ struct LocalSettings:View {
                     }
                 }
             }
-            SettingRow(title:"Model",about:about){
+            SettingRow(title:"AI",about:about){
                 HStack(spacing:8){
                     if let models,!models.isEmpty {
-                        Picker("Model",selection:Binding(get:{a.localModel},set:{a.localModel=$0;a.boot()})){
+                        Picker("AI",selection:Binding(get:{a.localModel},set:{a.localModel=$0;a.boot()})){
                             if !models.contains(a.localModel) {Text("Choose").tag(a.localModel)}
                             ForEach(models,id:\.self){Text($0).tag($0)}
                         }.labelsHidden().pickerStyle(.menu).fixedSize()
@@ -118,7 +118,7 @@ struct LocalSettings:View {
     }
     private func use(){
         guard let to=Servers.clean(typed) else{note="Another computer needs an address that starts with https://.";return}
-        if !key.isEmpty,!Servers.keep(key.trimmingCharacters(in:.whitespacesAndNewlines),for:to) {note="Couldn’t save the key in your keychain.";return}
+        if !key.isEmpty,!Servers.keep(key.trimmingCharacters(in:.whitespacesAndNewlines),for:to) {note="Your Mac couldn’t save the key. Try again.";return}
         key="";note="";defaults.set(to,forKey:"localURL");a.localModel="";a.boot()
         if address==to {Task{await look()}} else {address=to}
     }
