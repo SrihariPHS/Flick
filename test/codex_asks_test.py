@@ -1,5 +1,5 @@
 """Codex works the Mac with its own controls. Flick reads the code before it runs: does it ask when it should, and only then?"""
-import os, subprocess, tempfile, unittest
+import json, os, select, shutil, subprocess, tempfile, time, unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TREE = '''Window: "Inbox", App: {}.
 0 standard window Inbox, ID: main, Secondary Actions: Raise
@@ -15,9 +15,25 @@ class Asks(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.dir = tempfile.TemporaryDirectory(); cls.tool = cls.dir.name + '/flick-agent'
-        subprocess.run(['swiftc', '-Onone', '-swift-version', '5', *__import__('glob').glob('agent/*.swift', root_dir=ROOT), '-o', cls.tool], cwd=ROOT, check=True, stderr=subprocess.DEVNULL)
+        subprocess.run(['swiftc', '-Onone', '-swift-version', '5', *__import__('glob').glob(os.path.join(ROOT, 'agent/*.swift')), '-o', cls.tool], cwd=ROOT, check=True, stderr=subprocess.DEVNULL)
     def asks(self, code, app='Notes'):
         return subprocess.run([self.tool, 'asks', app], input=TREE.format(app) + '\n---\n' + code, capture_output=True, text=True).stdout.strip()
+    def test_a_warm_thread_rejected_before_the_first_request(self):
+        with tempfile.TemporaryDirectory() as home:
+            shutil.copy2(os.path.join(ROOT, "test", "fake_codex.py"), os.path.join(home, "codex"))
+            env = dict(HOME=home, CFFIXED_USER_HOME=home, CODEX_HOME=home, CLAUDE_CONFIG_DIR=home,
+                       PATH=home + ":/usr/bin:/bin", FLICK_HANDS="codex", FAKE_CODEX="warm")
+            with subprocess.Popen([self.tool], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as p:
+                self.assertTrue(json.loads(p.stdout.readline())["ready"])
+                time.sleep(.6)
+                p.stdin.write(b'{"text":"Calculate","private":true}\n')
+                while select.select([p.stdout], [], [], 3)[0]:
+                    reply = json.loads(p.stdout.readline())
+                    if "done" in reply:
+                        self.assertTrue(reply.get("failed"))
+                        self.assertIn("401", reply["done"])
+                        return
+                self.fail("the first request was left waiting")
     def test_asks(self):
         for code, app in (('await app.click(1)', 'Mail'), ('await app.click(8)', 'Google Chrome'), ('await app.click(2); await app.getAXState()', 'Notes'), ('await app.click( 3 )', 'Finder'), ('await app.click(7, {clickCount: 1})', 'Safari'),
                           ('await app.performSecondaryAction(3, "Press")', 'Finder'), ('await app.pressKey("super+BackSpace")', 'Finder'), ('await app.pressKey("Return")', 'Messages'),
