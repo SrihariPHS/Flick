@@ -39,6 +39,15 @@ public static class Bench {
                 return;
             }
             var ec = Editor(c,"C");
+            if(group=="raise"){
+                var signal = new Timer{Interval=20};
+                signal.Tick+=delegate{
+                    if(!File.Exists(PathOf("raise")))return;
+                    signal.Stop();
+                    Note("oc",SetForegroundWindow(FindWindow(null,"Bench A"))?"raised":"denied");
+                };
+                signal.Start();
+            }
             if(group=="overlap") {
                 c.TopMost=true; c.Location=new Point(45,218);
                 c.ClientSize=new Size(310,92);
@@ -64,10 +73,10 @@ public static class Bench {
             sibling.Show();
             if(group=="hidden") sibling.Hide();
         }
-        if(group=="closed" || group=="hidden" || group=="later" || group=="delayed"){
+        if(group=="outside" || group=="closed" || group=="hidden" || group=="later" || group=="delayed"){
             a.KeyDown+=delegate(object sender,KeyEventArgs args) {
                 if(args.KeyCode!=Keys.F6) return;
-                Note("oa","start"); clock.Interval=Math.Max(1,ms);
+                Note("oa","start"); clock.Interval=group=="outside"?20:Math.Max(1,ms);
                 clock.Tick+=delegate {
                     clock.Stop();
                     if(group=="closed") a.Hide();
@@ -163,6 +172,7 @@ public static class Bench {
             }
         };
         Btn(a,"Report",12,205).Click += delegate { Note("oa","report");
+            if(group=="raise"){ File.WriteAllText(PathOf("raise"),"1"); }
             if(group=="intrudes"){ a.Activate(); ea.Focus(); Note("oa",SetForegroundWindow(a.Handle)?"front":"denied"); }
             status.Text="Ready " + (++n); };
         Btn(a,"Send",140,205).Click += delegate { Note("oa","mockSend"); status.Text="Recorded " + (++n); };

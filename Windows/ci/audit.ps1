@@ -48,6 +48,7 @@ Install-Flick
 Set-Setting 'esc_stops' $true
 Set-Setting 'automatic_updates' $false
 Set-Setting 'sharp' $false
+if($Group -in 'longheaders','longbody','headers','body','cancel','listing'){ . "$PSScriptRoot/audit-local.ps1"; return }
 if($Group -in 'multi','update','settings','menuvoice','voiceswitch','corrections','menukeys'){ . "$PSScriptRoot/audit-ui.ps1"; return }
 if($Group -in 'clean','slowchat','coldmenu','rescan','hostloss'){ . "$PSScriptRoot/audit-start.ps1"; return }
 $flick=Start-Flick $base
@@ -55,6 +56,8 @@ if($Group -in 'draft','logoff'){ . "$PSScriptRoot/audit-pill.ps1"; return }
 $words='abcdefghijklmno'
 $reply=Join-Path $env:TEMP 'audit-response.txt'
 $trials=switch ($Group) {
+ 'outside' { 610,830,1090,1350,1610,1910,2200,2450 }
+ 'raise' { 50,300,650,1000,1160,1340,1530,1780,2010,2130,2280,2560 }
  'pop' { 35,200,420,690,880,1150,1590 }
  'interact' { 100,350,600,850,1000,1350 }
  'split' { 0,130,390,620,990,1350,1850 }
@@ -72,7 +75,7 @@ foreach($trial in $trials) {
     Remove-Item "$env:TEMP/bench-*",$reply -Force -ErrorAction SilentlyContinue
     $pair=$Group -in 'same','sibling2'
     [IO.File]::WriteAllText("$env:TEMP/bench-ms", [string]$trial)
-    $outsider=$Group -in 'split','wait12','intrudes','overlap','front'
+    $outsider=$Group -in 'raise','split','wait12','intrudes','overlap','front'
     $procs=@()
     if($Group -eq 'picture'){ Remove-Item "$env:TEMP/audit-base64" -ErrorAction SilentlyContinue }
     if($outsider -or $Group -eq 'picture'){ $procs+=Start-Form C; Until-Window C }
@@ -91,6 +94,8 @@ foreach($trial in $trials) {
         'midway' { $steps=@(@{key='home'},@{type='ABCDEFGHIJ'}) }
         'clipped' { $steps=@(@{type='ABCDEFGHIJ'}) }
         'readonly' { $steps=@(@{type='ABCDEFGHIJ'}) }
+        'outside' { $steps=@(@{wait=1550},@{type='AGENT'}) }
+        'raise' { $steps=@(@{wait=1800},@{click='Report'},@{wait=1550}) }
         'intrudes' { $steps=@(@{wait=1800},@{click='Report'},@{wait=1550}) }
         'split' { $steps=@(@{wait=1500},@{key='f9'},@{double_click='Delayed'}) }
         'wait12' { $steps=@(@{wait=1500},@{key='f9'},@{double_click='Delayed'}) }
@@ -103,14 +108,21 @@ foreach($trial in $trials) {
     if($steps.Count){ $calls+=@{tool='act';delay=$delay;args=@{app=$(if($Group -eq 'front'){'front'}else{'Bench A'});steps=$steps;last=($trial -ne 'quote')}} }
     @{calls=$calls;quote=$quote} | ConvertTo-Json -Depth 10 -Compress | Set-Content "$env:TEMP/audit.json" -Encoding utf8NoBOM
     Composer
-    [In]::Type($(if($Group -eq 'intrudes'){'in the background, audit fixture'}else{'audit fixture'}))
+    [In]::Type($(if($Group -in 'intrudes','raise'){'in the background, audit fixture'}else{'audit fixture'}))
     Mark
     [In]::Follow()
     $script:epoch=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $clock=[Diagnostics.Stopwatch]::StartNew()
     [In]::Chord([uint16[]]@(0x0D))
     $picked='-';$at=-1;$ack=-1
-    if($Group -eq 'interact') {
+    if($Group -eq 'outside'){
+        Wait-Until $trial
+        [In]::Chord([uint16[]]@(0x75))
+        Start-Sleep -Milliseconds 180
+        $at=$clock.ElapsedMilliseconds
+        $picked=[In]::Front()
+        if($picked -eq 'Bench B'){[In]::Hands('person',90)}
+    } elseif($Group -eq 'interact') {
         Wait-Until $trial
         [In]::Chord([uint16[]]@(0x75))
         $at=$clock.ElapsedMilliseconds
@@ -135,8 +147,8 @@ foreach($trial in $trials) {
             [In]::Hands('abcdefghijklmnopqrstu',115)
             Wait-Until ($at+15800)
         }
-    } elseif($Group -in 'same','sibling2','front','intrudes'){
-        if($Group -eq 'intrudes'){
+    } elseif($Group -in 'same','sibling2','front','intrudes','raise'){
+        if($Group -in 'intrudes','raise'){
             Wait-Until 75
             [In]::Click(570,136)
         }
@@ -144,7 +156,7 @@ foreach($trial in $trials) {
         if($Group -eq 'same'){ [In]::Click(97,175) } else { [In]::Click(570,136) }
         Start-Sleep -Milliseconds 75
         $picked=[In]::Front(); $at=$clock.ElapsedMilliseconds
-        if($Group -eq 'intrudes'){ [In]::Hands('abcdefghijklmnopqrstuvwxyz0123456789',82) }
+        if($Group -in 'intrudes','raise'){ [In]::Hands('abcdefghijklmnopqrstuvwxyz0123456789',82) }
         else { [In]::Hands('person',90) }
     }
     if($Group -in 'interact','pop','enter' -and (LogHas 'approval asked' 3)){ $null=Press 'pill' 'Deny' }

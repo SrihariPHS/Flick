@@ -1,44 +1,39 @@
 name: Desktop audit
 on: { push: { branches: [audit] } }
-permissions: { contents: read }
+permissions: { contents: read, actions: read }
 concurrency:
   group: desktop-audit
   cancel-in-progress: false
 jobs:
-  build:
-    runs-on: windows-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-        with: { sparse-checkout: Windows }
-      - run: rustc --version
-      - name: Exclude the unused native transcription engine on these scripted desktops
-        shell: bash
-        working-directory: Windows
-        run: |
-          sed -i '/^transcribe-cpp-sys =/d' Cargo.toml
-          sed -i 's/target_arch = "x86_64"/any()/g' src/cohere.rs
-      - uses: Swatinem/rust-cache@v2
-        with: { workspaces: Windows, cache-on-failure: true }
-      - working-directory: Windows
-        run: |
-          cargo build --release --target x86_64-pc-windows-msvc
-          Copy-Item target/x86_64-pc-windows-msvc/release/Flick.exe ../probe.exe
-      - uses: actions/upload-artifact@v4
-        with: { name: probe, path: probe.exe, retention-days: 1 }
   probe:
     runs-on: windows-latest
     timeout-minutes: 4
-    needs: build
     strategy:
       max-parallel: 8
       fail-fast: false
       matrix:
-        group: [multi, update, settings, menuvoice, voiceswitch, corrections, menukeys, enter, pop, interact, samecover]
+        group: [longheaders, longbody, headers, body, cancel, listing, multi, update, menuvoice, outside, raise]
     steps:
       - uses: actions/checkout@v4
         with: { sparse-checkout: Windows }
       - uses: actions/download-artifact@v4
-        with: { name: probe }
+        if: matrix.group != 'outside' && matrix.group != 'raise'
+        with:
+          name: Flick-Windows-x64
+          run-id: 53065992734
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        if: matrix.group == 'outside' || matrix.group == 'raise'
+        with:
+          name: probe
+          run-id: 53066347833
+          github-token: ${{ github.token }}
       - shell: pwsh
-        run: ./Windows/ci/audit.ps1 -Exe "$PWD/probe.exe" -Out "$PWD/out" -Group '${{ matrix.group }}'
+        run: |
+          if(Test-Path "$PWD/probe.exe"){
+            $exe="$PWD/probe.exe"
+          } else {
+            $exe="$PWD/Flick-Windows-x64.exe"
+            if((Get-FileHash $exe).Hash -ne ((Get-Content "$exe.sha256" -Raw) -split ' ')[0]){ throw "bad build" }
+          }
+          ./Windows/ci/audit.ps1 -Exe $exe -Out "$PWD/out" -Group '${{ matrix.group }}'
