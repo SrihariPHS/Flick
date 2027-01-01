@@ -33,6 +33,8 @@ use crate::util::{self, pcw, wide};
 
 /// The last window the person was using before Flick came forward.
 pub static FRONT: AtomicIsize = AtomicIsize::new(0);
+/// The window the task works in now, for the glow on its screen.
+pub static WORKING_WINDOW: AtomicIsize = AtomicIsize::new(0);
 
 // ------------------------------------------------------------------------------- windows
 
@@ -195,6 +197,7 @@ fn aim_key(app: &str) -> String { let a = app.trim().to_lowercase(); if a.is_emp
 
 /// From here on this name means this window, and so does "front".
 fn aim(app: &str, w: &Window) {
+    WORKING_WINDOW.store(w.hwnd.0 as isize, Ordering::Relaxed);
     let now = (w.hwnd.0 as isize, crate::hands::clock(), windows().iter().map(|w| w.hwnd.0 as isize).collect::<Vec<_>>());
     AIM.with(|a| { let at = &mut a.borrow_mut().at; at.insert("front".into(), now.clone()); at.insert(aim_key(app), now); });
 }
