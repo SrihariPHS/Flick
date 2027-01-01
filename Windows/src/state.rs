@@ -123,6 +123,11 @@ impl State {
     pub fn underway(&self) -> bool {
         self.working() || self.call || self.paused || self.access.is_some()
     }
+    pub fn call_strip(&self) -> bool {
+        self.call && !self.working() && !self.paused && self.access.is_none() && !self.inline
+            && self.reply.is_empty() && self.mic_warning.is_empty() && !self.preparing && self.added.is_empty()
+    }
+
     pub fn typing(&self) -> bool {
         self.access.is_none() && (!self.underway() || self.inline)
     }
@@ -550,6 +555,23 @@ mod tests {
         assert_eq!(State { answer: "Done.".into(), outcome: "verified".into(), ..ready() }.reading_time(), 1.8);
         assert_eq!(State { answer: "Yes.".into(), ..ready() }.reading_time(), 8.0);
         assert_eq!(State { answer: "x".repeat(4000), ..ready() }.reading_time(), 60.0);
+    }
+
+    #[test]
+    fn an_idle_call_is_small_but_a_reply_or_question_has_room() {
+        let mut st = State { call: true, listening: true, ..ready() };
+        assert!(st.call_strip());
+        st.hearing = true;
+        st.caption = "Open calculator".into();
+        assert!(st.call_strip());
+        st.reply = "Please check the result.".into();
+        assert!(!st.call_strip());
+        st.reply.clear();
+        st.busy = true;
+        assert!(!st.call_strip());
+        st.busy = false;
+        st.inline = true;
+        assert!(!st.call_strip());
     }
 
     #[test]

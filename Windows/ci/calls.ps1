@@ -17,9 +17,11 @@ $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark'; FLICK_TEST_TRANSCRIPT = '
 Mark
 CallKey
 Check (Soon { (Pill).title -eq 'Listening' }) 'the mic is ready before Flick says Listening'
-Shot '10a-listening' 0
+Check ((Pill).width -eq 220) 'the idle voice controls take just 220 points'
+Shot '10a-listening' 250
 Check (Soon { (Pill).title -eq 'Hearing you…' -and (Pill).detail -match 'what' }) 'the first words are visible while speaking'
-Shot '10-call-hearing-dark' 150
+Check ((Pill).height -gt 60) 'speech has a large caption above the controls'
+Shot '10-call-hearing-dark' 250
 Check (LogHas 'speech: request' 20) 'a spoken phrase becomes a request'
 Check (LogHas 'task finished: answer' 20) 'a spoken question is answered'
 Start-Sleep -Milliseconds 600

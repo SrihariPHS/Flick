@@ -474,7 +474,7 @@ impl App {
     }
 
     fn offered(&self) -> bool {
-        self.kin.len() + 1 < MOST && !self.st.setup && (self.several() || self.near || self.st.underway() || self.writing())
+        self.kin.len() + 1 < MOST && !self.st.setup && (self.several() || self.near || self.st.underway() && !self.st.call_strip() && !self.small() || self.writing())
     }
 
     /// Draws the waiting ones and the +, and puts them beside the pill.

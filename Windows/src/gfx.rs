@@ -493,19 +493,20 @@ impl Layer {
     }
 
     /// The five bars of a call, centred on `at`. `level` moves them without drawing anything again.
-    pub fn bars(&mut self, gfx: &Gfx, at: Option<(f32, f32)>, s: f32, c: Rgba, muted: bool, level: f32) -> windows::core::Result<()> {
+    pub fn bars(&mut self, gfx: &Gfx, at: Option<(f32, f32)>, s: f32, c: Rgba, muted: bool, level: f32, wide: bool) -> windows::core::Result<()> {
         let color = Gfx::color(c);
         let at = at.map(|(x, y)| (x + self.at.0 as f32, y + self.at.1 as f32));
         let want = at.map(|(x, y)| (x.round() as i32, y.round() as i32, [color.A, color.R, color.G, color.B], muted));
-        if want != self.barring {
+        let count = if wide { 9 } else { 5 };
+        if want != self.barring || want.is_some() && self.bars.len() != count {
             for bar in self.bars.drain(..) {
                 self.body.Children()?.Remove(&bar)?;
             }
             self.barring = want;
             if let Some((x, y)) = at {
-                for i in 0..5 {
+                for i in 0..count {
                     let bar = self.piece(gfx, 2.5 * s, 22.0 * s, color)?;
-                    bar.SetOffset(Vector3 { X: x + (i as f32 * 5.0 - 11.25) * s, Y: y - 11.0 * s, Z: 0.0 })?;
+                    bar.SetOffset(Vector3 { X: x + ((i as f32 - (count / 2) as f32) * 5.0 - 1.25) * s, Y: y - 11.0 * s, Z: 0.0 })?;
                     self.bars.push(bar);
                 }
                 return self.level(gfx, s, if muted { None } else { Some(level) }, false);
@@ -518,13 +519,14 @@ impl Layer {
     pub fn live(&mut self, gfx: &Gfx, mark: Option<crate::pill::Live>, s: f32, th: &Theme, muted: bool, level: f32) -> windows::core::Result<()> {
         use crate::pill::Live::*;
         self.beat(gfx, if let Some(Dots(x, y)) = mark { Some((x, y)) } else { None }, s, th.signal, th.reduced_motion)?;
-        let (at, ink) = if let Some(Bars(x, y, ink)) = mark { (Some((x, y)), ink) } else { (None, th.signal) };
-        self.bars(gfx, at, s, ink, muted, if th.reduced_motion { 0.5 } else { level })
+        let (at, ink) = if let Some(Bars(x, y, ink) | Wave(x, y, ink)) = mark { (Some((x, y)), ink) } else { (None, th.signal) };
+        self.bars(gfx, at, s, ink, muted, if th.reduced_motion { 0.5 } else { level }, matches!(mark, Some(Wave(..))))
     }
 
     /// How loud it is, from 0 to 1. None is muted.
     pub fn level(&self, gfx: &Gfx, s: f32, level: Option<f32>, glide: bool) -> windows::core::Result<()> {
-        for (bar, k) in self.bars.iter().zip([8.0, 14.0, 18.0, 13.0, 8.0]) {
+        let heights = [5.0, 11.0, 8.0, 14.0, 18.0, 13.0, 8.0, 11.0, 5.0];
+        for (bar, k) in self.bars.iter().zip(&heights[(9 - self.bars.len()) / 2..]) {
             let h = level.map_or(3.0, |l| 4.0 + l.clamp(0.0, 1.0) * k) * s;
             // The clip decides how much of the bar is seen, so its ends stay round.
             let clip: CompositionGeometricClip = bar.Clip()?.cast()?;

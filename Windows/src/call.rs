@@ -240,9 +240,10 @@ pub fn caption(text: &str, private: bool) -> String {
     static SENSITIVE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     if text.is_empty() { return String::new(); }
     let sensitive = SENSITIVE.get_or_init(|| regex::Regex::new(
-        r"(?i)https?://|@|[a-z]:\\|\b(password|passcode|secret|api.?key|token|pin|credential|otp|bank|card number|address|social security|private key|recovery code)\b|[0-9]{4}|[a-z0-9_-]{32,}"
+        r"(?i)https?://|@|[a-z]:\\|\b(password|passcode|secret|api.?key|token|pin|credential|otp|bank|card number|address|social security|private key|recovery code)\b|[0-9]{6}|\b(?:type|enter|paste|code) (?:is )?[0-9]{4}|[a-z0-9_-]{32,}"
     ).unwrap());
-    if private || sensitive.is_match(text) { return "Speech detected".into(); }
+    let subject = text.to_lowercase().replace("address bar", "").replace("token count", "").replace("pin this app", "");
+    if private || sensitive.is_match(&subject) { return "Speech detected".into(); }
     let start = text.char_indices().rev().nth(79).map_or(0, |(i, _)| i);
     text[start..].into()
 }
@@ -427,7 +428,10 @@ mod tests {
     #[test]
     fn captions_keep_the_newest_words_and_hide_sensitive_speech() {
         assert_eq!(caption("hello", true), "Speech detected");
-        for words in ["the passcode is", "open https://example.org", "type 1945", "a@b", r"open C:\Notes"] {
+        for normal in ["click the address bar", "pin this app", "open the 2026 report", "token count"] {
+            assert_eq!(caption(normal, false), normal);
+        }
+        for words in ["the passcode is", "open https://example.org", "type 1945", "enter 1234", "my PIN is 42", "home address", "a@b", r"open C:\Notes"] {
             assert_eq!(caption(words, false), "Speech detected");
         }
         let tail = caption(&format!("{} done", "é".repeat(100)), false);
