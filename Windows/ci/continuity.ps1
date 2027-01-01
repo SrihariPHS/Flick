@@ -77,6 +77,21 @@ Check (Soon { (Pill).phase -eq 'Thinking' }) 'the task started after restart'
 Stop-FlickTask
 Check (LogHas 'task finished: stopped' 4) 'double Esc works after a restart'
 
+# The newest change must win even when the old file is held across a restart.
+$flick = Start-Flick $base @('--settings')
+$pending = [IO.Path]::ChangeExtension($settingsFile, 'json.pending')
+$hit = Hit 'settings' 'Option(416)'
+$held = [IO.File]::Open($settingsFile,'Open','Read','ReadWrite')
+try {
+    foreach ($value in $false, $true, $false) {
+        [In]::Click($hit.x,$hit.y)
+        Check (Soon { (Test-Path $pending) -and (Get-Content $pending -Raw | ConvertFrom-Json).esc_stops -eq $value }) "the last choice was kept (double Esc=$value)"
+    }
+    $flick = Start-Flick $base
+} finally { $held.Dispose() }
+Check (Soon { !(Test-Path $pending) -and (Get-Content $settingsFile -Raw | ConvertFrom-Json).esc_stops -eq $false }) 'the last change survived a restart during the lock'
+Set-Setting 'esc_stops' $true
+
 # This used to leave "count slowly" as an unsent draft. Wait for the second provider to receive it.
 Remove-Item $receipt -ErrorAction SilentlyContinue
 $flick = Start-Flick ($base + @{ FLICK_TEST_SCAN = '1800' })

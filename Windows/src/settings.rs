@@ -1,6 +1,7 @@
 //! Flick's saved choices, in `%APPDATA%\Flick\settings.json`.
 
 use serde::{Deserialize, Serialize};
+use std::{fs, path::Path, sync::Mutex, time::Duration};
 
 use crate::paths;
 
@@ -155,6 +156,28 @@ impl Default for Settings {
     }
 }
 
+// A reader of settings.json can prevent Windows replacing it. Keep the complete new
+// file beside it, even across a restart. One worker retries the rename, never the
+// original write, so a later change always wins.
+static RETRYING: Mutex<bool> = Mutex::new(false);
+
+fn retry(path: &Path, active: &mut bool) {
+    if *active { return; }
+    *active = true;
+    let path = path.to_owned();
+    std::thread::spawn(move || {
+        let mut delay = 20;
+        loop {
+            std::thread::sleep(Duration::from_millis(delay));
+            let mut active = RETRYING.lock().unwrap_or_else(|e| e.into_inner());
+            match fs::rename(path.with_extension("json.pending"), &path) {
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(32) => delay = (delay * 2).min(500),
+                _ => { *active = false; return; }
+            }
+        }
+    });
+}
+
 impl Settings {
     pub fn library(&self)->Vec<String>{
         self.memories.iter().cloned().chain(self.routines.iter().map(|r|format!("Run {}   ·   {}",r.name,r.about()))).collect()
@@ -163,7 +186,14 @@ impl Settings {
         paths::data_dir().join("settings.json")
     }
     pub fn load() -> Settings {
-        std::fs::read(Self::path()).ok().and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&b)).ok()).map(Self::sane).unwrap_or_default()
+        let path = Self::path();
+        let mut active = RETRYING.lock().unwrap_or_else(|e| e.into_inner());
+        let read = |p: &Path| fs::read(p).ok().and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&b)).ok());
+        if let Some(new) = read(&path.with_extension("json.pending")) {
+            retry(&path, &mut active);
+            return Self::sane(new);
+        }
+        read(&path).map(Self::sane).unwrap_or_default()
     }
     fn sane(mut s: Settings) -> Settings {
         s.routines.retain(|r|crate::shortcuts::Routine::parse(&r.command()).as_ref()==Some(r));
@@ -193,17 +223,12 @@ impl Settings {
     pub fn save(&self) {
         let path = Self::path();
         let tmp = path.with_extension("json.tmp");
-        if let Ok(body) = serde_json::to_vec_pretty(self) {
-            if std::fs::write(&tmp, body).is_ok() {
-                // Another program, a virus scanner most often, can hold the old file for a moment.
-                for _ in 0..10 {
-                    match std::fs::rename(&tmp, &path) {
-                        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(32) => std::thread::sleep(std::time::Duration::from_millis(20)),
-                        _ => break,
-                    }
-                }
-            }
-        }
+        let pending = path.with_extension("json.pending");
+        let Ok(body) = serde_json::to_vec_pretty(self) else { return };
+        let mut active = RETRYING.lock().unwrap_or_else(|e| e.into_inner());
+        if fs::write(&tmp, body).is_err() { return; }
+        if !*active && !pending.exists() && fs::rename(&tmp, &path).is_ok() { return; }
+        if fs::rename(&tmp, &pending).is_ok() { retry(&path, &mut active); }
     }
     /// Fast, unless someone chose otherwise, where the model Flick uses by itself is offered.
     pub fn quick(&self, offered: &[&str]) -> bool {
