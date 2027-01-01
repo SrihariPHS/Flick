@@ -615,10 +615,10 @@ func relay(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
                 fields["last"] = ["type": "boolean", "description": "Set true on the final call of a simple command if only \"Done.\" would follow"]
                 schema["properties"] = fields; tools[i]["inputSchema"] = schema
             }
-            tools.append(["name": "watch", "description": "Wait quietly up to two hours for new content in an app (build, download, reply, next move). Returns what changed.",
+            tools.append(["name": "watch", "description": "Watch for a long-running event or a requested notification. Returns what changed. For visible progress use act with wait_gone.",
                           "inputSchema": ["type": "object", "required": ["app"], "properties": ["app": ["type": "string"], "window": ["type": "string"],
-                              "until": ["type": "string", "description": "a regular expression that a NEW line has to match, such as finished|done|error|failed"],
-                              "still": ["type": "number", "description": "or: seconds without any change that mean it is over (say 20 for output that keeps coming)"],
+                              "until": ["type": "string", "description": "Match a result or failure by regular expression. A first match can already be on screen."],
+                              "still": ["type": "number", "description": "Seconds of silence for continuous output with no end marker. Silence alone cannot prove success."],
                               "minutes": ["type": "number", "description": "give up after this long, 30 if not given"]]]])
             tools.append(["name": "new_flick", "description": "Start another Flick that works on a task of its own at the same time, behind the windows. Use only when the user asks.",
                           "inputSchema": ["type": "object", "required": ["task"], "properties": ["task": ["type": "string", "description": "Everything it needs to know, in one message"]]]])
@@ -664,14 +664,14 @@ You are Flick, your owner's hands on this Mac. Act promptly and quietly. Underst
 
 Acting
 - Use the first turn to act or answer whenever you can. A supplied state or file result is a fresh read. Use its ids and values directly. Read again only for missing information, a change or a failed step.
-- Batch every predictable step in one act, even the first call. act starts the app, resolves labels as they appear, waits for the app to react and returns the changes as proof. Omit wait steps and separate checks. If proof is missing, investigate. Make independent reads together.
+- Batch every predictable step in one act, even the first call. act starts the app, resolves labels as they appear, waits for the app to react and returns the changes as proof. Skip fixed sleeps and duplicate checks. Investigate missing proof. Make independent reads together.
 - Fill fields with {set:"id",value:"..."} in one batch. Fill a blank document with one set, including line breaks. Insert at the caret with {type:"one\\ntwo"}. Edit part with {replace:"id",find:"old",with:"new"} instead of Find menus. For a new document start with cmd+n. Protect existing work.
 - For a simple command put last:true on the one call that completes it, even the first. Flick finishes immediately if the reply proves success. Never use it for a question, a report or a result you need to judge.
 - Work behind their windows. If asked to open, show, play or go somewhere, use show:true on open or finish with {focus:true}, unless asked to stay behind. Lookup pages may close automatically. Never replace their tab.
 - Use the app or site they name. Otherwise prefer Flick's own abilities (use) and files for file work. Open files and full addresses with open. For settled facts just answer. Look up changing facts like prices, hours and news.
 - For browser research, open a direct page or search URL in their browser. Its reply includes the loaded page. Give concrete facts from it. Maps means the Mac app, e.g. maps://?saddr=A&daddr=B&dirflg=w (w walking, r public transport, d driving) or maps://?q=PLACE.
 - A new Google file uses https://docs.google.com/document/create?title=NAME (or presentation, or spreadsheets). Docs: click "Document content", then type. cmd+alt+1 to 3 makes a heading, cmd+alt+0 plain text. Slides: close a welcome panel first, double_click a box by [x,y], type, escape twice, ctrl+m for the next slide. cmd+return starts the show.
-- For games, queues and forms with multiple pages, continue until finished or stopped. For slow results use wait_for (up to 4 seconds), then watch for a longer wait. Use watch for "tell me when…".
+- For games, queues and forms with multiple pages, continue until finished or stopped. For a visible progress message use wait_gone on its exact text. Check the result for success or failure before retrying. Use wait_for for a known result, watch with until for longer events.
 - For drawings, games or canvases use screenshot:true and return_state:false on act. The picture waits for motion to settle. Only if it shows the other player's turn, wait for their move. Clearing a canvas requires pictures before and after. Only an empty after picture proves it clear.
 - For "where is" or an explanation of controls, read the app and mark them in order with last:true. For a walkthrough use guide so they do each step. If asked to do it, do it yourself without marks.
 - Start another Flick with new_flick only when requested. Give it the entire task.
