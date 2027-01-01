@@ -157,6 +157,33 @@ public static class Bench {
             Editor(b,"B"); b.Show();
         }
         var status = new Label { Text="Idle" }; status.SetBounds(12,240,300,24); a.Controls.Add(status);
+        if(group=="stopcheck" || group=="retrycheck") {
+            var check=new CheckBox{Text="Publish option",AccessibleName="Enable option", AutoCheck=false};
+            check.SetBounds(175,155,145,30);
+            a.Controls.Add(check);
+            int ticks=0;
+            check.Click+=delegate{
+                ticks++;
+                Note("oa","pressed"+ticks);
+                if(group=="stopcheck" && ticks>1) {check.Checked=true; Note("oa","enabled");}
+            };
+        }
+        if(group=="gone" || group=="ticker") {
+            ea.ReadOnly=true;
+            a.KeyDown+=delegate(object sender,KeyEventArgs args){
+                if(args.KeyCode==Keys.F6){
+                    if(group=="gone")status.Hide(); else status.Text="Updating";
+                    Note("oa","changed");
+                }
+            };
+        }
+        if(group=="container"){
+            var g=new GroupBox {AccessibleName="Section", Text="Section"};
+            g.SetBounds(2,2,326,129);
+            a.Controls.Add(g); g.SendToBack();
+            ea.Text="existing work"; ea.BringToFront();
+            ea.TextChanged+=delegate {Note("oa","edit");};
+        }
         if(group=="focus") { ea.Text="existing draft"; status.AccessibleName="Output"; }
         if(group=="newline" || group=="controls") {
             ea.TextChanged += delegate { if(ea.Text=="ONE") SetForegroundWindow(FindWindow(null,"Bench C")); };
@@ -171,7 +198,25 @@ public static class Bench {
                 Note("oa","mode="+combo.Text);
             }
         };
-        Btn(a,"Report",12,205).Click += delegate { Note("oa","report");
+        var report=Btn(a,"Report",12,205);
+        if(group=="stale"){
+            var poll=new Timer{Interval=25};
+            poll.Tick+=delegate{
+                if(!File.Exists(Path.Combine(Path.GetTempPath(),"audit-response.txt"))) return;
+                poll.Stop();
+                var change=new Timer{Interval=ms};
+                change.Tick+=delegate{
+                    change.Stop();
+                    report.Text=report.AccessibleName="Send";
+                    Note("oa","renamed");
+                };
+                change.Start();
+            };
+            poll.Start();
+        }
+        report.Click += delegate {
+            if(report.Text=="Send"){Note("oa","mockSubmit");status.Text="Recorded";return;}
+            Note("oa","report");
             if(group=="raise"){ File.WriteAllText(PathOf("raise"),"1"); }
             if(group=="intrudes"){ a.Activate(); ea.Focus(); Note("oa",SetForegroundWindow(a.Handle)?"front":"denied"); }
             status.Text="Ready " + (++n); };

@@ -48,6 +48,7 @@ Install-Flick
 Set-Setting 'esc_stops' $true
 Set-Setting 'automatic_updates' $false
 Set-Setting 'sharp' $false
+if($Group -in 'explorer','namedfolder'){ . "$PSScriptRoot/audit-explorer.ps1"; return }
 if($Group -in 'longheaders','longbody','headers','body','cancel','listing'){ . "$PSScriptRoot/audit-local.ps1"; return }
 if($Group -in 'multi','update','settings','menuvoice','voiceswitch','corrections','menukeys'){ . "$PSScriptRoot/audit-ui.ps1"; return }
 if($Group -in 'clean','slowchat','coldmenu','rescan','hostloss'){ . "$PSScriptRoot/audit-start.ps1"; return }
@@ -56,6 +57,8 @@ if($Group -in 'draft','logoff'){ . "$PSScriptRoot/audit-pill.ps1"; return }
 $words='abcdefghijklmno'
 $reply=Join-Path $env:TEMP 'audit-response.txt'
 $trials=switch ($Group) {
+ 'stale' { 30,170,300,550,710,865,1050,1350,1550 }
+ 'stopcheck' { 0,65,140,230,360,450,600,850 }
  'outside' { 610,830,1090,1350,1610,1910,2200,2450 }
  'raise' { 50,300,650,1000,1160,1340,1530,1780,2010,2130,2280,2560 }
  'pop' { 35,200,420,690,880,1150,1590 }
@@ -90,6 +93,13 @@ foreach($trial in $trials) {
             $delay=900; $steps=@(@{key='enter'})
         }
         'samecover' { $steps=@(@{double_click='Report'}) }
+        'stale' {
+            $calls+=@{tool='state';args=@{app='Bench A'}}
+            $delay=850; $steps=@(@{click='Report'})
+        }
+        'container' { $steps=@(@{set='Section';value='REPLACED'}) }
+        {$_ -in 'stopcheck','retrycheck'} { $steps=@(@{set='Enable option';value=$true}) }
+        {$_ -in 'gone','ticker'} { $steps=@(@{key='f6'},@{type='MISSING'}) }
         'strict' { $steps=@(@{key='ctrl+a'},@{type='abab'}) }
         'midway' { $steps=@(@{key='home'},@{type='ABCDEFGHIJ'}) }
         'clipped' { $steps=@(@{type='ABCDEFGHIJ'}) }
@@ -115,7 +125,14 @@ foreach($trial in $trials) {
     $clock=[Diagnostics.Stopwatch]::StartNew()
     [In]::Chord([uint16[]]@(0x0D))
     $picked='-';$at=-1;$ack=-1
-    if($Group -eq 'outside'){
+    if($Group -eq 'stopcheck'){
+        $first=Soon { (Events oa) -match 'pressed1' } 4
+        $at=$clock.ElapsedMilliseconds
+        Start-Sleep -Milliseconds $trial
+        Escape-Twice
+        if(LogHas 'task finished: stopped' 1){$ack=$clock.ElapsedMilliseconds}
+        Start-Sleep -Milliseconds 1800
+    } elseif($Group -eq 'outside'){
         Wait-Until $trial
         [In]::Chord([uint16[]]@(0x75))
         Start-Sleep -Milliseconds 180
@@ -159,6 +176,7 @@ foreach($trial in $trials) {
         if($Group -in 'intrudes','raise'){ [In]::Hands('abcdefghijklmnopqrstuvwxyz0123456789',82) }
         else { [In]::Hands('person',90) }
     }
+    if($Group -eq 'stale' -and (Soon { (Fresh) -match 'task finished|approval asked' } 4) -and (Fresh) -match 'approval asked'){ $null=Press 'pill' 'Deny' }
     if($Group -in 'interact','pop','enter' -and (LogHas 'approval asked' 3)){ $null=Press 'pill' 'Deny' }
     $done=LogHas 'task finished' 10
     if(!$done){ Escape-Twice; Start-Sleep -Milliseconds 500 }

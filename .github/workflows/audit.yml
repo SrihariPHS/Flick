@@ -12,28 +12,14 @@ jobs:
       max-parallel: 8
       fail-fast: false
       matrix:
-        group: [longheaders, longbody, headers, body, cancel, listing, multi, update, menuvoice, outside, raise]
+        group: [explorer, namedfolder, container, stopcheck, retrycheck, gone, ticker, stale]
     steps:
       - uses: actions/checkout@v4
         with: { sparse-checkout: Windows }
       - uses: actions/download-artifact@v4
-        if: matrix.group != 'outside' && matrix.group != 'raise'
-        with:
-          name: Flick-Windows-x64
-          run-id: 53065992734
-          github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
-        if: matrix.group == 'outside' || matrix.group == 'raise'
         with:
           name: probe
           run-id: 53066347833
           github-token: ${{ github.token }}
       - shell: pwsh
-        run: |
-          if(Test-Path "$PWD/probe.exe"){
-            $exe="$PWD/probe.exe"
-          } else {
-            $exe="$PWD/Flick-Windows-x64.exe"
-            if((Get-FileHash $exe).Hash -ne ((Get-Content "$exe.sha256" -Raw) -split ' ')[0]){ throw "bad build" }
-          }
-          ./Windows/ci/audit.ps1 -Exe $exe -Out "$PWD/out" -Group '${{ matrix.group }}'
+        run: ./Windows/ci/audit.ps1 -Exe "$PWD/probe.exe" -Out "$PWD/out" -Group '${{ matrix.group }}'
