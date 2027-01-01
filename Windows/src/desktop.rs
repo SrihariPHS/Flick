@@ -883,10 +883,12 @@ pub fn close_other_tabs(done: impl FnOnce(Option<usize>) + Send + 'static) -> bo
             let tabs: Vec<&Node> = all.nodes.iter().filter(|n| n.role == "TabItem" && page.is_none_or(|p| n.rect.bottom <= p.top || n.rect.right <= p.left)).collect();
             if tabs.iter().filter(|t| t.flags.contains(&"selected")).count() != 1 { return None; }
             let button = uia.a.CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::Win32::System::Variant::VARIANT::from(UIA_ButtonControlTypeId.0)).ok()?;
+            let last = |t: &Node| { let all = t.el.FindAll(TreeScope_Descendants, &button).ok()?; all.GetElement(all.Length().ok()? - 1).ok() };
+            // The tab that shows always has its cross. On a narrow one the last button can be for its sound.
+            let cross = last(tabs.iter().find(|t| t.flags.contains(&"selected"))?)?.CurrentName().ok()?;
             let others: Vec<_> = tabs.iter().filter(|t| !t.flags.contains(&"selected")).filter_map(|t| {
-                let crosses = t.el.FindAll(TreeScope_Descendants, &button).ok()?;
-                let last = crosses.GetElement(crosses.Length().ok()? - 1).ok()?;
-                pattern::<IUIAutomationInvokePattern>(&last, UIA_InvokePatternId)
+                let b = last(t).filter(|b| b.CurrentName().is_ok_and(|n| n == cross))?;
+                pattern::<IUIAutomationInvokePattern>(&b, UIA_InvokePatternId)
             }).collect();
             if others.is_empty() && tabs.len() > 1 { return None; }
             Some(others.iter().rev().filter(|p| p.Invoke().is_ok()).count())
@@ -2320,6 +2322,13 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                 Some((role, name)) if args["_agreed"].as_bool() != Some(true) && crate::safety::presses(role, name) => Err(format!("{role} \"{name}\" is there by now, and that needs the person's say-so. Nothing was pressed. Read the window, then press it as a step of its own")),
                 _ => Ok(()),
             };
+            // The places were counted from a picture, which is right only while the window is where it was.
+            if ["click", "double_click", "right_click", "drag"].iter().any(|k| step.get(*k).is_some_and(Value::is_array)) {
+                if let Some([h, l, t, r, b]) = args["_shot"].as_array().and_then(|s| <[i64; 5]>::try_from(s.iter().filter_map(Value::as_i64).collect::<Vec<_>>()).ok()) {
+                    let now = frame_of(HWND(h as _));
+                    if [now.left, now.top, now.right, now.bottom].map(i64::from) != [l, t, r, b] { return Err("the window has moved or changed size since that picture, so nothing was pressed. Take a new screenshot".into()); }
+                }
+            }
             let find = |t: &Value, setting: bool| { let n = at.find(t, setting)?; still()?; Ok::<Node, String>(n) };
             if let Some(t) = step.get("click") {
                 if let Value::Array(p) = t {
@@ -2329,7 +2338,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
                     by_now(&found)?;
                     labels.extend(found);
                     click_at(x, y);
-                    return Ok(format!("clicked at {x},{y}"));
+                    return Ok("clicked that place".into());
                 }
                 let n = &find(t, false)?;
                 labels.push((n.role.to_string(), n.name.clone()));
@@ -3154,7 +3163,17 @@ fn cover_passwords(px: &mut [u8], area: RECT) {
     }
 }
 
+/// Where a window is drawn, without the unseen edge Windows keeps around it.
+unsafe fn frame_of(h: HWND) -> RECT {
+    let mut r = RECT::default();
+    if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut RECT as _, std::mem::size_of::<RECT>() as u32).is_err() {
+        let _ = GetWindowRect(h, &mut r);
+    }
+    r
+}
+
 fn screenshot(app: &str) -> Result<Value, String> {
+    let mut window = Value::Null;
     let r = if app.trim().is_empty() {
         unsafe { RECT { left: GetSystemMetrics(SM_XVIRTUALSCREEN), top: GetSystemMetrics(SM_YVIRTUALSCREEN), right: GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN), bottom: GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN) } }
     } else {
@@ -3162,20 +3181,16 @@ fn screenshot(app: &str) -> Result<Value, String> {
         aim(app, &w);
         bring(w.hwnd);
         std::thread::sleep(Duration::from_millis(150));
-        let mut r = RECT::default();
-        unsafe {
-            if DwmGetWindowAttribute(w.hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut RECT as _, std::mem::size_of::<RECT>() as u32).is_err() {
-                let _ = GetWindowRect(w.hwnd, &mut r);
-            }
-        }
+        let r = unsafe { frame_of(w.hwnd) };
+        window = json!([w.hwnd.0 as isize, r.left, r.top, r.right, r.bottom]);
         r
     };
     let (mut px, w, h) = capture(r)?;
     cover_passwords(&mut px, r);
     let (px, nw, nh, f) = shrink(&px, w, h, 1600);
     let data = png(&px, nw, nh)?;
-    let text = format!("Screen area at origin ({},{}), {}×{} pixels. The image is {}×{}; screen pixel = origin + image pixel × {:.3}.", r.left, r.top, w, h, nw, nh, f);
-    Ok(json!({"success": true, "_picture": [r.left, r.top, nw, nh, f], "contentItems": [{"type": "inputText", "text": text}, {"type": "inputImage", "imageUrl": format!("data:image/png;base64,{}", util::base64(&data))}]}))
+    let text = format!("The image is {nw}×{nh}. Every [x,y] you give from now on is a pixel of this image, counted from its top left. Don't convert it.");
+    Ok(json!({"success": true, "_picture": [r.left, r.top, nw, nh, f], "_window": window, "contentItems": [{"type": "inputText", "text": text}, {"type": "inputImage", "imageUrl": format!("data:image/png;base64,{}", util::base64(&data))}]}))
 }
 
 #[cfg(test)]

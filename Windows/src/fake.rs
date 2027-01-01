@@ -320,10 +320,13 @@ impl<W: Write> Fake<W> {
         if request.contains("drawing fixture") {
             let strokes = json!({"app": "Flick Canvas", "steps": [{"drag": [[200, 200], [300, 330], [400, 200]]}, {"drag": [[200, 380], [420, 380]]}]});
             let Some((_, drew)) = self.tool(thread, turn, "act", strokes.clone()) else { return interrupted(self) };
+            // From a picture, places count from its corner. Counted from the screen's, these would miss the window.
+            let Some((true, _)) = self.tool(thread, turn, "screenshot", json!({"app": "Flick Canvas"})) else { return self.say(thread, turn, json!({"result": "blocked", "reply": "no picture", "quote": "", "goal": "draw"})) };
+            let Some((_, seen)) = self.tool(thread, turn, "act", json!({"app": "Flick Canvas", "steps": [{"drag": [[30, 60], [90, 60]]}]})) else { return interrupted(self) };
             let Some(_) = self.tool(thread, turn, "act", json!({"app": "Flick Canvas", "steps": [{"key": "s"}]})) else { return interrupted(self) };
-            let Some((_, blank)) = self.tool(thread, turn, "act", json!({"app": "Flick Canvas", "steps": [{"drag": [[460, 200], [600, 300]]}, {"drag": [[460, 350], [600, 350]]}]})) else { return interrupted(self) };
-            let right = drew.matches("the picture changed there").count() == 2 && blank.contains("drew nothing") && !blank.contains("changed there");
-            return self.say(thread, turn, json!({"result": if right { "done" } else { "blocked" }, "reply": if right { "Drew two lines, then noticed the pen was away.".into() } else { format!("{drew} | {blank}") }, "quote": "", "goal": "draw"}));
+            let Some((_, blank)) = self.tool(thread, turn, "act", json!({"app": "Flick Canvas", "steps": [{"drag": [[340, 200], [480, 210]]}, {"drag": [[340, 260], [480, 260]]}]})) else { return interrupted(self) };
+            let right = drew.matches("the picture changed there").count() == 2 && seen.contains("the picture changed there") && blank.contains("drew nothing") && !blank.contains("changed there");
+            return self.say(thread, turn, json!({"result": if right { "done" } else { "blocked" }, "reply": if right { "Drew two lines, then noticed the pen was away.".into() } else { format!("{drew} | {seen} | {blank}") }, "quote": "", "goal": "draw"}));
         }
         if request.contains("controls fixture") {
             let steps = json!([{"set": "Size", "value": "Extra Large"}, {"set": "I agree", "value": true}, {"set": "Volume", "value": 40},

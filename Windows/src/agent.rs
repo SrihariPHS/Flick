@@ -157,6 +157,44 @@ fn image_point((left, top, w, h, scale): (i32, i32, i32, i32, f64), args: &Value
     Some((left.checked_add((x as f64 * scale).round() as i32)?, top.checked_add((y as f64 * scale).round() as i32)?))
 }
 
+/// The last picture, and the window it shows with where that was: [window, left, top, right, bottom].
+type Shot = ((i32, i32, i32, i32, f64), Value);
+
+/// Places in `act` are pixels of the last picture, as everywhere else. This makes them places on the screen. Before any
+/// picture there is nothing to count from but the screen itself.
+fn place_steps(shot: &Option<Shot>, args: &mut Value) -> Result<(), &'static str> {
+    if let Some(a) = args.as_object_mut() { a.remove("_shot"); }
+    let Some((frame, window)) = shot else { return Ok(()) };
+    let on = |p: &mut Value| -> Result<bool, &'static str> {
+        let Some([x, y]) = p.as_array().and_then(|p| <[f64; 2]>::try_from(p.iter().filter_map(Value::as_f64).collect::<Vec<_>>()).ok()) else { return Ok(false) };
+        let (x, y) = image_point(*frame, &json!({"x": x.round() as i64, "y": y.round() as i64})).ok_or("That place is outside the last picture, so nothing was pressed. Places are pixels of it. Take a new screenshot if it has changed.")?;
+        *p = json!([x, y]);
+        Ok(true)
+    };
+    let mut any = false;
+    for step in args["steps"].as_array_mut().into_iter().flatten() {
+        for how in ["click", "double_click", "right_click"] {
+            if let Some(p) = step.get_mut(how) { any |= on(p)?; }
+        }
+        for p in step.get_mut("drag").and_then(Value::as_array_mut).into_iter().flatten() { any |= on(p)?; }
+    }
+    if any { args["_shot"] = window.clone(); }
+    Ok(())
+}
+#[test]
+fn places_in_steps_are_pixels_of_the_last_picture() {
+    let shot = Some(((120, 90, 800, 500, 1.5), json!([7, 120, 90, 1320, 840])));
+    let mut a = json!({"app": "Paint", "steps": [{"drag": [[10, 20], [30.4, 40]]}, {"click": [0, 0]}, {"click": "e4"}, {"double_click": [2, 2]}, {"move": [5, 5]}, {"size": [300, 200]}]});
+    place_steps(&shot, &mut a).unwrap();
+    assert_eq!(a, json!({"app": "Paint", "_shot": [7, 120, 90, 1320, 840], "steps": [{"drag": [[135, 120], [165, 150]]}, {"click": [120, 90]}, {"click": "e4"}, {"double_click": [123, 93]}, {"move": [5, 5]}, {"size": [300, 200]}]}));
+    assert!(place_steps(&shot, &mut json!({"steps": [{"click": [900, 20]}]})).is_err());
+    for (shot, steps) in [(&shot, json!([{"click": "e4"}])), (&None, json!([{"click": [900, 20]}]))] {
+        let mut a = json!({"steps": steps, "_shot": [1]});
+        place_steps(shot, &mut a).unwrap();
+        assert_eq!(a, json!({"steps": steps}));
+    }
+}
+
 /// Checks the notes the model asked for, and turns boxes in its picture into boxes on the screen.
 fn place_notes(picture: Option<(i32, i32, i32, i32, f64)>, args: &mut Value) -> Result<(), &'static str> {
     let Some(notes) = args["notes"].as_array_mut().filter(|n| !n.is_empty()) else { return Err("Give at least one note.") };
@@ -290,6 +328,8 @@ pub struct Session<W: Write> {
     requests: u64,
     /// The number of the early start that waits for the final words.
     ahead: Option<u64>,
+    /// It outlives the request: "actually squares" is about the same picture.
+    shot: Option<Shot>,
     /// Set before `run`. Empty is worked out from the model.
     pub provider: String,
     model: String,
@@ -338,7 +378,7 @@ impl<W: Write> Session<W> {
             Some(back) if !at_once(&e) => back.push(e),
             _ => emit(e),
         });
-        Session { out, emit, quiet, tools, me, next_id: 10, waiting: HashMap::new(), requests: 0, ahead: None, provider: String::new(), model, fast, effort, job: None, ready: false, hearing: false,
+        Session { out, emit, quiet, tools, me, next_id: 10, waiting: HashMap::new(), requests: 0, ahead: None, shot: None, provider: String::new(), model, fast, effort, job: None, ready: false, hearing: false,
             hearing_since: None, access_serial: 0, minimal: false, usual: None, spare: None, wanted: false, spare_judge: None }
     }
 
@@ -866,6 +906,12 @@ impl<W: Write> Session<W> {
             self.tool_text(&rpc, false, "The user is working elsewhere. Name the original app explicitly. Use state and named controls in the background.");
             return;
         }
+        if native == "act" {
+            if let Err(why) = place_steps(&self.shot, &mut args) {
+                self.tool_text(&rpc, false, why);
+                return;
+            }
+        }
         let steps = args.get("steps").and_then(|s| s.as_array()).cloned().unwrap_or_default();
         // Name what each screen point would press, so it is judged like any other click.
         let mut under = Vec::new();
@@ -983,6 +1029,8 @@ impl<W: Write> Session<W> {
         job.picture = result.as_object_mut().and_then(|r| r.remove("_picture"))
             .filter(|_| native == "screenshot" && result["success"] == true)
             .and_then(|v| serde_json::from_value(v).ok());
+        let window = result.as_object_mut().and_then(|r| r.remove("_window")).unwrap_or_default();
+        if let Some(frame) = job.picture { self.shot = Some((frame, window)); }
         job.used_tools = true;
         let changes = result.as_object_mut().and_then(|r| r.remove("_changed")).is_some_and(|c| c == true);
         let ok = result["success"].as_bool().unwrap_or(false);
