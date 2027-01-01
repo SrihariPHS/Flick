@@ -213,8 +213,13 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
     host?.pid = pid
     // A picture instead of the state was asked for, and pictures are not allowed: then what changed has to do.
     let blind = args["screenshot"] as? Bool == true && !CGPreflightScreenCaptureAccess()
-    if (args["return_state"] as? Bool) == false, !blind {
-        if host?.data == true, !hasQuit(run.app) { _ = run.settle(comparedTo: before) }  // the data is about now, not about before
+    let showState = args["return_state"] as? Bool != false || blind
+    let readState = showState || host?.data == true
+    let after = readState && !hasQuit(run.app) ? run.settle(comparedTo: pid == first || !showState ? before : Snapshot()) : nil
+    if readState, failure.isEmpty, !run.confirmsToggles(steps, in: after) {
+        failure = "The steps ran, but the final view did not confirm every switch or checkbox. Read state before trying again.\n"
+    }
+    if !showState {
         let notes = run.notes.map { "note: \($0)\n" }.joined()
         if failure.isEmpty {
             guard args["screenshot"] as? Bool == true else { return Reply(text: notes.isEmpty ? "ok" : "ok\n" + notes) }
@@ -229,8 +234,7 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
     if let warning = neighbours(pid) { out += warning + "\n" }
     out += run.notes.map { "note: \($0)\n" }.joined()
     var wantsPicture = (args["screenshot"] as? Bool) ?? false
-    if hasQuit(run.app) { out += "\(run.app.localizedName ?? "app") has quit" } else {
-        let after = run.settle(comparedTo: pid == first ? before : Snapshot())
+    if let after {
         var change = pid == first ? diff(before, after, afterClick: run.afterClick) : "(now in \(run.app.localizedName ?? "?"))\n" + after.lines.prefix(120).joined(separator: "\n")
         // A card that was carried, a list that was sorted: the same lines, elsewhere.
         if change.isEmpty {
@@ -259,7 +263,7 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
            let edited = attr(button, kAXEditedAttribute) as? Bool {
             out += edited ? "\nnote: TextEdit still shows unsaved changes" : "\nTextEdit reports no unsaved changes."
         }
-    }
+    } else { out += "\(run.app.localizedName ?? "app") has quit" }
     var shot: Picture?
     if wantsPicture { if run.lookBefore != nil { waitForPicture(pid, since: run.lookBefore) }; do { shot = try withTurn(pid) { try picture(pid, longest: 1024) } } catch { out += "\n(no picture: \(error))" } }
     if !failure.isEmpty { throw CUError(out) }

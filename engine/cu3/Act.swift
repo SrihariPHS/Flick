@@ -954,6 +954,28 @@ final class Act {
 
     // MARK: Setting values
 
+    // A later setting can undo an earlier one. Keep the last request for the
+    // actual element, even when it was already correct or named another way.
+    private var requestedToggles: [ElementKey: String] = [:]
+
+    func confirmsToggles(_ steps: [Step], in final: Snapshot?) -> Bool {
+        // A click or navigation may deliberately close the form.
+        guard !requestedToggles.isEmpty, steps.allSatisfy({
+            if case .set = $0 { return true }
+            return $0.isWait
+        }) else { return true }
+        guard !session.isCancelled, let final, !final.partial, !final.unanswered, !final.busy else { return false }
+        var confirmed = Set<ElementKey>()
+        for entry in final.entries {
+            guard case .element(let element)? = entry.target else { continue }
+            let key = ElementKey(element)
+            guard let want = requestedToggles[key] else { continue }
+            guard toggles.contains(entry.role), entry.value == want else { return false }
+            confirmed.insert(key)
+        }
+        return confirmed.count == requestedToggles.count
+    }
+
     private func number(_ v: Any) -> Double? {
         let n = (v as? NSNumber)?.doubleValue ?? (v as? String).flatMap { Double($0.trimmingCharacters(in: CharacterSet(charactersIn: " %"))) }
         return n.flatMap { $0.isFinite && abs($0) < 1e15 ? $0 : nil }  // no control goes further, and an Int could not hold it
@@ -973,6 +995,7 @@ final class Act {
             let word = "\(value)".lowercased(), on = ["1", "true", "on", "yes", "checked"].contains(word)
             guard on || ["0", "false", "off", "no", "unchecked", ""].contains(word) else { throw CUError("needs true or false") }
             let want = on ? "1" : "0"
+            requestedToggles[ElementKey(e)] = want
             func state() throws -> String {
                 var raw: CFTypeRef?
                 let result = AXUIElementCopyAttributeValue(e, kAXValueAttribute as CFString, &raw)

@@ -4,6 +4,32 @@
 extension Act {
     private func read(_ options: ReadOptions = ReadOptions()) -> Snapshot { mem.latest! }
 
+    func checkFinalToggles() {
+        // References to the test and its runner are identity tokens only. No AX attributes are read.
+        let a = AXUIElementCreateApplication(getpid()), b = AXUIElementCreateApplication(getppid())
+        let steps: [Step] = [.set(.name("e1"), true), .set(.name("e2"), false)]
+        let view = Snapshot()
+        let first = Entry(id: "e1", text: "CheckBox on", role: "CheckBox", target: .element(a), value: "1")
+        let last = Entry(id: "e2", text: "CheckBox off", role: "CheckBox", target: .element(b), value: "0")
+        requestedToggles = [ElementKey(a): "1", ElementKey(b): "0"]
+        view.entries = [first, last]
+        precondition(confirmsToggles(steps, in: view))
+        view.entries[0].value = "0"
+        precondition(!confirmsToggles(steps, in: view))
+        view.entries[0].value = "2"
+        precondition(!confirmsToggles(steps, in: view))
+        view.entries = [first]
+        precondition(!confirmsToggles(steps, in: view))
+        view.entries = [first, last]
+        view.entries[0].target = .element(b)
+        precondition(!confirmsToggles(steps, in: view))
+        view.entries = [first, last]
+        view.unanswered = true
+        precondition(!confirmsToggles(steps, in: view))
+        precondition(confirmsToggles(steps + [.key("cmd+s", times: 1)], in: nil))
+        print("7 checks passed for final toggle evidence.")
+    }
+
     func check(_ step: Step, entries: [Entry]) throws {
         guard case let .expect(ref, value?, gone, timeout) = step else { fatalError("expected a value assertion") }
         let snap = Snapshot()
@@ -73,5 +99,6 @@ enum LabCheckboxTest {
         try check([entry("", role: "TextField", label: "On")], "on", false)
         print("\(count - failures)/\(count) value assertions passed")
         if failures > 0 { exit(1) }
+        act.checkFinalToggles()
     }
 }
