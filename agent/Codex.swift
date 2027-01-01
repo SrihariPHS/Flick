@@ -14,12 +14,14 @@ final class Codex: Agent {
     /// The copy Flick fetched for someone who has no Codex.
     private static let supplied = ProcessInfo.processInfo.environment["FLICK_CODEX"].flatMap { FileManager.default.isExecutableFile(atPath: $0) ? $0 : nil }
     private var starting = false, unmarked = false, thread = "", running = "", said = "", id = 10
+    // A warm thread can be refused before the first request arrives.
+    private var startFailure: String?
     private var early: [[String: Any]] = []  // asked before the thread was there
     private var code: [String: String] = [:], agreed: [String: Bool] = [:], apps = Set<String>(), at = ""
     private var labels: [String: [Int: String]] = [:]  // what each number on screen is called, by app
     private let cards = DispatchQueue(label: "cards")  // one question at a time, and never on the reading thread
 
-    override var missing: String { "Codex stopped. Check that Codex is installed and you’re signed in (open Terminal and type codex), then try again." }
+    override var missing: String { "Codex stopped. Open Flick setup to try again." }
 
     override func launch() -> Process {
         let environment = ProcessInfo.processInfo.environment, p = Process()
@@ -55,6 +57,7 @@ final class Codex: Agent {
     private func send(_ method: String, _ params: [String: Any], _ id: Int) { put(["id": id, "method": method, "params": params], to: input!) }
 
     override func say(_ text: String, image: String = "") {
+        if let startFailure { finish(startFailure, failed: true); return }
         var parts: [[String: Any]] = [["type": "text", "text": text, "text_elements": [] as [Any]]]
         if !image.isEmpty { parts.append(["type": "localImage", "path": image]) }
         if thread.isEmpty || starting { early += parts; return }  // goes along as soon as it can
@@ -68,13 +71,17 @@ final class Codex: Agent {
         let method = e["method"] as? String ?? "", a = e["params"] as? [String: Any] ?? [:], item = a["item"] as? [String: Any] ?? [:]
         if method.isEmpty {
             if let result = e["result"] as? [String: Any], let t = (result["thread"] as? [String: Any])?["id"] as? String, thread.isEmpty {
-                thread = t
+                thread = t; startFailure = nil
                 // Its controls take seconds to start: that need not wait for a request.
                 if !own { send("mcpServer/tool/call", ["threadId": t, "server": "cua_repl", "tool": "js", "arguments": ["code": "await cua.listApps({ emit: false })", "title": "Getting ready"]], 3) }
                 if !early.isEmpty { id += 1; starting = true; send("turn/start", ["threadId": thread, "effort": effort, "input": early], id); early = [] }
             } else if e["id"] as? Int == 3 {
                 trace("ready")  // its manual came with that; what matters of it is in our own rules
-            } else if let error = e["error"] as? [String: Any], busy, e["id"] as? Int != 3 { starting = false; finish(error["message"] as? String ?? missing, failed: true) }
+            } else if let error = e["error"] as? [String: Any] {
+                let reason = error["message"] as? String ?? missing
+                if thread.isEmpty, let id = e["id"] as? Int, id == 1 || id == 2 { startFailure = reason; early = [] }
+                if busy { starting = false; finish(reason, failed: true) }
+            }
             return
         }
         if let ask = e["id"] { return question(method, a, ask) }

@@ -10,9 +10,18 @@ struct Supply {
     let url:URL,sum:String,size:Int64,to:URL
     /// The one program to take out of it, when it comes packed.
     var inside:String?=nil
+    /// A program is ready only at its installed size, with permission to run.
+    var executableSize:Int64?=nil
+    var unpackedSum:String?=nil
     /// Free space to have before starting.
     var room:Int64 {inside==nil ? size+100_000_000:size*5}
-    var ready:Bool {FileManager.default.fileExists(atPath:to.path)}
+    var ready:Bool {
+        let files=FileManager.default
+        guard inside != nil || executableSize != nil else{return files.fileExists(atPath:to.path)}
+        guard files.isExecutableFile(atPath:to.path),let info=try? to.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey]),
+              info.isRegularFile==true,let bytes=info.fileSize,bytes>0 else{return false}
+        return executableSize==nil || Int64(bytes)==executableSize
+    }
 }
 enum Fetch:Equatable {
     case idle,getting(Double,String),done,failed(String)
@@ -36,7 +45,10 @@ final class Fetcher:NSObject,URLSessionDataDelegate {
     private let finished=DispatchSemaphore(value:0)
 
     static func get(_ s:Supply,tries:Int=5,pause:Double=0.5,progress:@escaping(Int64)->Void={_ in}) throws {
-        if s.ready {return}
+        // A failed launch may be a damaged copy with the right length. Check on
+        // this worker, never on the main thread during normal discovery.
+        func intact()->Bool {s.ready && (s.executableSize==nil || sum(s.to)==(s.unpackedSum ?? s.sum))}
+        if s.executableSize==nil && s.ready {return}
         let folder=s.to.deletingLastPathComponent(),part=folder.appendingPathComponent(s.to.lastPathComponent+".part")
         try? FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
         // Two Flicks never write the same file. The second waits, then finds it there.
@@ -44,7 +56,7 @@ final class Fetcher:NSObject,URLSessionDataDelegate {
         guard lock>=0 else{throw Trouble.unsaved}
         defer {flock(lock,LOCK_UN);close(lock)}
         flock(lock,LOCK_EX)
-        if s.ready {return}
+        if intact() {return}
         // What macOS would make room for. Some disks and virtual Macs say 0 to that, so then what is free right now.
         let disk=try? folder.resourceValues(forKeys:[.volumeAvailableCapacityForImportantUsageKey,.volumeAvailableCapacityKey])
         let free=max(disk?.volumeAvailableCapacityForImportantUsage ?? 0,Int64(disk?.volumeAvailableCapacity ?? 0))
@@ -71,7 +83,13 @@ final class Fetcher:NSObject,URLSessionDataDelegate {
     }
     private static func place(_ part:URL,_ s:Supply) throws {
         let files=FileManager.default
-        guard let inside=s.inside else {try files.moveItem(at:part,to:s.to);return}
+        guard let inside=s.inside else {
+            if s.executableSize != nil {
+                try files.setAttributes([.posixPermissions:0o755],ofItemAtPath:part.path)
+                guard rename(part.path,s.to.path)==0 else{throw Trouble.unsaved}
+            } else {try files.moveItem(at:part,to:s.to)}
+            return
+        }
         let work=s.to.deletingLastPathComponent().appendingPathComponent(".unpacking")
         try? files.removeItem(at:work);try files.createDirectory(at:work,withIntermediateDirectories:true)
         defer {try? files.removeItem(at:work)}
@@ -81,7 +99,7 @@ final class Fetcher:NSObject,URLSessionDataDelegate {
         guard tar.terminationStatus==0 else{throw Trouble.unsaved}
         let program=work.appendingPathComponent(inside)
         try files.setAttributes([.posixPermissions:0o755],ofItemAtPath:program.path)
-        try files.moveItem(at:program,to:s.to)
+        guard rename(program.path,s.to.path)==0 else{throw Trouble.unsaved}
         try? files.removeItem(at:part)
     }
     private func download(_ url:URL,to part:URL,from:Int64,size:Int64,_ progress:@escaping(Int64)->Void) throws {
@@ -120,6 +138,7 @@ final class Supplies:ObservableObject {
     static let shared=Supplies()
     static let folder=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Flick")
     @Published private(set) var helper=Fetch.idle
+    @Published private(set) var claude=Fetch.idle
     @Published private(set) var speech=Fetch.idle
     @Published private(set) var better=Fetch.idle
     /// One after the other, so what is needed first gets the whole connection.
@@ -135,9 +154,11 @@ final class Supplies:ObservableObject {
     static var missingSpeech:[Supply] {
         (Parakeet.detectorPath==nil ? [detector]:[])+(Parakeet.find(false)==nil && Parakeet.find(true)==nil ? [small]:[])
     }
-    func getHelper(){run(\.helper,helper,Codex.find()==nil ? [Codex.supply]:[])}
-    /// Flick's own copy, whatever else is on this Mac.
-    func replaceHelper(){defaults.set(true,forKey:"ownCodex");run(\.helper,helper,[Codex.supply])}
+    func getHelper(claude useClaude:Bool,replace:Bool=false){
+        if replace {defaults.set(true,forKey:useClaude ? "ownClaude":"ownCodex")}
+        if useClaude {run(\.claude,claude,replace || Claude.find()==nil ? [Claude.supply]:[])}
+        else {run(\.helper,helper,replace || Codex.find()==nil ? [Codex.supply]:[])}
+    }
     func getSpeech(){run(\.speech,speech,Self.missingSpeech)}
     func getBetter(){run(\.better,better,[Self.large])}
     /// For the start of a call, which waits here until speech can be understood.
@@ -159,9 +180,10 @@ final class Supplies:ObservableObject {
     }
     private func run(_ path:ReferenceWritableKeyPath<Supplies,Fetch>,_ now:Fetch,_ files:[Supply]){
         guard !now.busy else{return}
-        guard files.contains(where:{!$0.ready}) else {self[keyPath:path] = .done;return}
+        guard files.contains(where:{$0.executableSize != nil || !$0.ready}) else {self[keyPath:path] = .done;return}
         self[keyPath:path] = .getting(0,"You only do this once.")
-        line.async {
+        let queue=(path == \.helper || path == \.claude) ? DispatchQueue.global(qos:.utility):line
+        queue.async {
             let all=files.reduce(0){$0+$1.size};var before:Int64=0,result=Fetch.done
             for f in files {
                 let base=before,began=Date();var first:Int64 = -1
@@ -189,56 +211,107 @@ enum Codex {
     static let version="0.179.0"
     static let own=Supplies.folder.appendingPathComponent("codex/codex-app-server-"+version)
     static let supply=Supply(url:URL(string:"https://github.com/openai/codex/releases/download/rust-v\(version)/codex-app-server-aarch64-apple-darwin.tar.gz")!,
-                             sum:"c7e92880aeee66abf06d4f53c00a4ef601601625d4801d3c54d11fbdedf1ed4a",size:90_658_812,to:own,inside:"codex-app-server-aarch64-apple-darwin")
+                             sum:"c7e92880aeee66abf06d4f53c00a4ef601601625d4801d3c54d11fbdedf1ed4a",size:90_658_812,to:own,inside:"codex-app-server-aarch64-apple-darwin",executableSize:228_809_904,unpackedSum:"bdee884d9c391655f9b85034bf39774fe6abcdeb1ad2dc4d47a08524dcd13ef0")
     /// The same places Flick looks when it starts the model.
     static func tool(_ name:String)->String? {
         [NSHomeDirectory()+"/.local/bin","/opt/homebrew/bin","/usr/local/bin"].map{$0+"/"+name}.first{FileManager.default.isExecutableFile(atPath:$0)}
     }
     /// Flick's own copy is only the server, so it has no command to choose.
     static func find()->(path:String,arguments:[String])? {
-        if let path=ProcessInfo.processInfo.environment["FLICK_CODEX"] {return (path,[])}
+        if let path=ProcessInfo.processInfo.environment["FLICK_CODEX"] {return FileManager.default.isExecutableFile(atPath:path) ? (path,[]):nil}
         // The same one that requests go to.
-        if let path=tool("codex"),!(FileManager.default.isExecutableFile(atPath:own.path) && defaults.bool(forKey:"ownCodex")) {return (path,["app-server"])}
-        return FileManager.default.isExecutableFile(atPath:own.path) ? (own.path,[]):nil
+        if let path=tool("codex"),!(supply.ready && defaults.bool(forKey:"ownCodex")) {return (path,["app-server"])}
+        return supply.ready ? (own.path,[]):nil
     }
     /// Copies from earlier versions of Flick.
     static func tidy(){
         let folder=own.deletingLastPathComponent()
         guard FileManager.default.fileExists(atPath:own.path) else{return}
-        for f in (try? FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil)) ?? [] where f.lastPathComponent.hasPrefix("codex-app-server-") && f.lastPathComponent != own.lastPathComponent {
+        for f in (try? FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil)) ?? [] where f.lastPathComponent.hasPrefix("codex-app-server-") && f.lastPathComponent != own.lastPathComponent && f.pathExtension != "part" {
             try? FileManager.default.removeItem(at:f)
         }
     }
     /// The provider turned a request down because nobody is signed in.
     static func signedOut(_ reason:String)->Bool {
-        matches(reason,#"(?i)\b401\b|not (?:logged|signed) in|(?:log|sign) ?in again|(?:access|refresh) token|missing bearer"#)
+        matches(reason,#"(?i)\b401\b|not (?:logged|signed) in|(?:log|sign) ?in again|(?:access|refresh) token|missing bearer|unauthori[sz]ed|/login\b|invalid api key|authentication[_ ]error|(?:login|token) (?:has )?(?:expired|revoked)"#)
     }
 }
 
-/// Signing in happens in the browser, between the person and OpenAI. Flick asks Codex for the page, opens it and is told
-/// when it is done. It never sees or keeps the password or the key.
+/// Anthropic's native Claude Code. A missing or incompatible installation stays untouched.
+/// Size and SHA-256 from the release's manifest.json, just as for Codex above.
+enum Claude {
+    static let supply=Supply(url:URL(string:"https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/2.1.358/darwin-arm64/claude")!,
+        sum:"82c0947e258f28cc8531d6d37fb367f06f2731c9bc06368a54038250c34b8d89",size:339_743_312,
+        to:Supplies.folder.appendingPathComponent("claude/2.1.358/claude"),executableSize:339_743_312)
+    static func find()->String? {
+        if let path=ProcessInfo.processInfo.environment["FLICK_CLAUDE_BIN"] {return FileManager.default.isExecutableFile(atPath:path) ? path:nil}
+        if let path=Codex.tool("claude"),!(supply.ready && defaults.bool(forKey:"ownClaude")) {return path}
+        return supply.ready ? supply.to.path:nil
+    }
+    /// Wait for a complete line. A pipe can break a long address anywhere.
+    static func link(_ output:String)->URL? {
+        let clean=output.replacingOccurrences(of:#"\x1b\[[0-9;]*[a-zA-Z]"#,with:"",options:.regularExpression)
+        guard let r=clean.range(of:#"https://(?:claude\.ai|(?:platform\.)?claude\.com|console\.anthropic\.com)/[^\s\x1b]+(?=\s)"#,options:.regularExpression) else{return nil}
+        return URL(string:String(clean[r]))
+    }
+}
+
+/// Only the provider handles credentials. Each attempt owns its child, callback and timers.
 final class Account:ObservableObject {
     enum State:Equatable {case unknown,signedOut(String),opening,waiting,signedIn,broken}
     @Published private(set) var state=State.unknown
-    private(set) var page:URL?
+    private(set) var page:URL?,deviceCode:String?
     var open:(URL)->Void={NSWorkspace.shared.open($0)}
-    private var process:Process?,input:FileHandle?,turn=0
-    private var wants=false
+    private var process:Process?,probe:Process?,input:FileHandle?,turn=0
+    private var claude=false,wants=false,renew=false,loginID:String?
+    private var checking=false,needsBrowser=false
+    var startupLimit=20.0,loginLimit=300.0
+    private var alarm=0
+    private static let again="That didn’t finish. Press the button to try again."
 
-    /// Asks whether anybody is signed in. Leaves Codex running only while a sign-in may follow.
-    func check(){
-        guard process==nil else {send(2,"account/read",["refreshToken":false]);return}
-        guard let codex=Codex.find() else{return}
-        turn+=1
-        let id=turn,p=Process(),i=Pipe(),o=Pipe()
-        p.executableURL=URL(fileURLWithPath:codex.path);p.arguments=codex.arguments
+    func reset(claude:Bool,renew:Bool=false){
+        stop();self.claude=claude;self.renew=renew;state = .unknown
+    }
+    func restart(){reset(claude:claude,renew:renew)}
+    private func end(_ outcome:State){
+        stop();state=outcome
+    }
+    func stop(){
+        turn+=1;wants=false;page=nil;loginID=nil;deviceCode=nil;checking=false;needsBrowser=false
+        if state == .waiting || state == .opening {state = .unknown}
+        try? input?.close()
+        for p in [process,probe].compactMap({$0}) where p.isRunning {
+            p.terminate()
+            DispatchQueue.global().asyncAfter(deadline:.now()+1){if p.isRunning {kill(p.processIdentifier,SIGKILL)}}
+        }
+        process=nil;probe=nil;input=nil
+    }
+    private func program(_ path:String,_ args:[String])->Process {
+        let p=Process()
+        p.executableURL=URL(fileURLWithPath:path);p.arguments=args
         var env=["PATH":NSHomeDirectory()+"/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin","HOME":NSHomeDirectory(),"USER":NSUserName(),"LANG":"en_US.UTF-8","TMPDIR":NSTemporaryDirectory()]
-        env["CODEX_HOME"]=ProcessInfo.processInfo.environment["CODEX_HOME"]
+        for key in ["CODEX_HOME","CLAUDE_CONFIG_DIR"] {env[key]=ProcessInfo.processInfo.environment[key]}
         p.environment=env;p.currentDirectoryURL=FileManager.default.temporaryDirectory
-        p.standardInput=i;p.standardOutput=o;p.standardError=FileHandle.nullDevice
-        do {try p.run()} catch {state = .broken;return}
-        _=fcntl(i.fileHandleForWriting.fileDescriptor,F_SETNOSIGPIPE,1)
-        process=p;input=i.fileHandleForWriting
+        p.standardInput=FileHandle.nullDevice;p.standardError=FileHandle.nullDevice
+        return p
+    }
+    /// A cold start and a login started on an existing connection both need a deadline.
+    private func deadline(_ seconds:Double,_ expected:State){
+        alarm+=1
+        let id=turn,token=alarm
+        DispatchQueue.main.asyncAfter(deadline:.now()+seconds){[weak self] in
+            guard let self,self.turn==id,self.alarm==token,self.state==expected else{return}
+            self.end(expected == .unknown ? .broken:.signedOut(expected == .waiting ? "That page expired. Sign in again.":Self.again))
+        }
+    }
+    func check(){
+        guard process==nil,probe==nil else{return}
+        if claude {checkClaude();return}
+        guard let codex=Codex.find() else{end(.broken);return}
+        let p=program(codex.path,codex.arguments),i=Pipe(),o=Pipe()
+        p.standardInput=i;p.standardOutput=o
+        guard launch(p,i) else{return}
+        let id=turn
         DispatchQueue.global(qos:.userInitiated).async {
             var buffer=Data()
             while true {
@@ -251,70 +324,180 @@ final class Account:ObservableObject {
                     DispatchQueue.main.async {if self.turn==id {self.heard(d)}}
                 }
             }
-            DispatchQueue.main.async {if self.turn==id {self.ended()}}
+            DispatchQueue.main.async {
+                guard self.turn==id else{return}
+                if self.state == .signedIn {self.stop()}
+                else {self.end(self.state == .unknown ? .broken:.signedOut(Self.again))}
+            }
         }
-        // One that hasn't answered by now isn't going to.
-        DispatchQueue.main.asyncAfter(deadline:.now()+20){[weak self] in if let self,self.turn==id,self.state == .unknown {self.stop();self.state = .broken}}
         send(1,"initialize",["capabilities":["experimentalApi":true],"clientInfo":["name":"flick","title":"Flick","version":"1.0"]])
     }
+    private func launch(_ p:Process,_ i:Pipe)->Bool {
+        do {try p.run()} catch {end(.broken);return false}
+        _=fcntl(i.fileHandleForWriting.fileDescriptor,F_SETNOSIGPIPE,1)
+        process=p;input=i.fileHandleForWriting
+        deadline(startupLimit,state)
+        return true
+    }
     func signIn(){
-        if state == .waiting,let page {open(page);return}
+        if state == .waiting,let page {needsBrowser=false;open(page);return}
         guard state != .opening,state != .signedIn else{return}
         state = .opening
+        if claude {loginClaude();return}
         if process==nil {wants=true;check();return}
         send(3,"account/login/start",["type":"chatgpt"])
+        deadline(startupLimit,.opening)
+    }
+    private func wait(_ url:URL,alreadyOpened:Bool=false){
+        page=url;state = .waiting
+        if !alreadyOpened {open(url)}
+        deadline(loginLimit,.waiting);poll()
+    }
+    /// A login from a different window may have no callback here. A negative poll
+    /// leaves this page usable. Never let a cached, rejected account satisfy a renewal.
+    private func poll(){
         let id=turn
-        DispatchQueue.main.asyncAfter(deadline:.now()+20){[weak self] in if let self,self.turn==id,self.state == .opening {self.state = .signedOut(Self.again)}}
+        DispatchQueue.main.asyncAfter(deadline:.now()+3){[weak self] in
+            guard let self,self.turn==id,self.state == .waiting else{return}
+            if !self.renew {
+                if self.claude {self.checkClaude()}
+                else if !self.checking {self.checking=true;self.send(5,"account/read",["refreshToken":false])}
+            }
+            self.poll()
+        }
     }
-    func stop(){
-        turn+=1;wants=false;page=nil
-        if state == .waiting || state == .opening {state = .unknown}
-        if let p=process,p.isRunning {p.terminate()}
-        process=nil;input=nil
-    }
-    private static let again="That didn’t finish. Press the button to try again."
     private func send(_ id:Int?,_ method:String,_ params:[String:Any]){
         var d:[String:Any]=["method":method,"params":params];d["id"]=id
         guard let data=try? JSONSerialization.data(withJSONObject:d) else{return}
-        try? input?.write(contentsOf:data+Data([10]))
-    }
-    private func ended(){
-        process=nil;input=nil
-        switch state {
-        case .signedIn:break
-        case .waiting,.opening:state = .signedOut(Self.again)
-        default:state = .broken
-        }
+        do {try input?.write(contentsOf:data+Data([10]))} catch {end(.signedOut(Self.again))}
     }
     private func heard(_ d:[String:Any]){
         let result=d["result"] as? [String:Any]
         if d["method"] as? String=="account/login/completed" {
-            page=nil
-            if (d["params"] as? [String:Any])?["success"] as? Bool==true {send(2,"account/read",["refreshToken":false])} else {state = .signedOut(Self.again)}
+            guard state == .waiting,let loginID,let params=d["params"] as? [String:Any],params["loginId"] as? String==loginID else{return}
+            guard params["success"] as? Bool==true else {end(.signedOut(Self.again));return}
+            self.loginID=nil;page=nil;deviceCode=nil;state = .opening;deadline(startupLimit,.opening)
+            send(6,"account/read",["refreshToken":false])
             return
         }
         guard d["method"]==nil,let id=d["id"] as? Int else{return}
         switch id {
         case 1:
-            guard d["error"]==nil else {stop();state = .broken;return}
+            guard d["error"]==nil,result != nil else {end(.broken);return}
             send(nil,"initialized",[:]);send(2,"account/read",["refreshToken":false])
-        case 2:
-            if d["error"]==nil,!(result?["account"] is [String:Any]),result?["requiresOpenaiAuth"] as? Bool != false {
-                if state != .waiting && state != .opening {state = .signedOut("")}
-                if wants {wants=false;state = .signedOut("");signIn()}
-            } else {
-                // The list of models this sign-in has is saved by asking for it, and Flick picks its own from there.
-                state = .signedIn;send(4,"model/list",[:])
-                let id=turn
-                DispatchQueue.main.asyncAfter(deadline:.now()+10){[weak self] in if let self,self.turn==id {self.stop()}}
-            }
-        case 3:
+        case 2,5,6:
+            if id==5 {checking=false;if state != .waiting {return}}
+            let error=d["error"] as? [String:Any],reason=error?["message"] as? String ?? ""
+            let kind=(result?["account"] as? [String:Any])?["type"] as? String
+            let authenticated=d["error"]==nil && (kind?.isEmpty==false || result?["requiresOpenaiAuth"] as? Bool==false)
+            if authenticated && (!renew || id==6) {
+                renew=false;state = .signedIn;page=nil;deviceCode=nil
+                send(4,"model/list",[:])
+                let current=turn
+                DispatchQueue.main.asyncAfter(deadline:.now()+10){[weak self] in if let self,self.turn==current {self.stop()}}
+            } else if id==5 {return}
+            else if id==6 {end(.signedOut(Self.again))}
+            else if d["error"] != nil && !Codex.signedOut(reason) {
+                end(matches(reason,"(?i)offline|network|connection|timed? out") ? .signedOut(Trouble.offline.say):.broken)
+            } else if renew || Codex.signedOut(reason) || result?["account"] is NSNull {
+                state = .signedOut(renew ? "Sign in again to continue.":"")
+                if wants {wants=false;signIn()}
+            } else {end(.broken)}
+        case 3,7:
             guard state == .opening else{return}
-            if let text=result?["authUrl"] as? String,let url=URL(string:text),url.scheme=="https" {page=url;state = .waiting;open(url)}
-            else {state = .signedOut(Self.again)}
+            let error=d["error"] as? [String:Any],reason=error?["message"] as? String ?? ""
+            if id==3,matches(reason,"(?i)already in use|address in use|failed to bind|EADDRINUSE") {
+                // Codex's device flow doesn't need a callback port on this Mac.
+                send(7,"account/login/start",["type":"chatgptDeviceCode"])
+                deadline(startupLimit,.opening);return
+            }
+            guard d["error"]==nil,let key=result?["loginId"] as? String,!key.isEmpty,
+                  let text=result?[id==7 ? "verificationUrl":"authUrl"] as? String,
+                  let url=URL(string:text),url.scheme=="https",url.host != nil else {
+                end(error?["code"] as? Int == -32601 ? .broken:.signedOut("Sign-in didn’t open. Check your connection and try again."));return
+            }
+            if id==7 {
+                guard let code=result?["userCode"] as? String,!code.isEmpty,code.count<=32 else {end(.signedOut(Self.again));return}
+                deviceCode=code
+            }
+            loginID=key;wait(url)
         case 4:stop()
         default:break
         }
+    }
+
+    /// Claude exits with 1 and a valid loggedIn:false on a signed-out machine.
+    private func checkClaude(afterLogin:Bool=false){
+        guard probe==nil else{return}
+        guard let path=Claude.find() else {end(.broken);return}
+        let p=program(path,["auth","status","--json"]),o=Pipe(),id=turn
+        p.standardOutput=o
+        do {try p.run()} catch {end(.broken);return}
+        probe=p
+        DispatchQueue.main.asyncAfter(deadline:.now()+startupLimit){[weak self] in
+            guard let self,self.probe===p else{return}
+            self.end(.broken)
+        }
+        DispatchQueue.global(qos:.userInitiated).async {
+            let bytes=o.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            let reply=try? JSONSerialization.jsonObject(with:bytes) as? [String:Any]
+            DispatchQueue.main.async {
+                guard self.turn==id,self.probe===p else{return}
+                self.probe=nil
+                if reply?["loggedIn"] as? Bool==true,p.terminationStatus==0,(!self.renew || afterLogin) {
+                    self.renew=false;self.end(.signedIn)
+                } else if self.state == .waiting {return}
+                else if afterLogin {self.end(.signedOut(Self.again))}
+                else if reply?["loggedIn"] is Bool {self.state = .signedOut(self.renew ? "Sign in again to continue.":"")}
+                else {self.end(.broken)}
+            }
+        }
+    }
+    private func loginClaude(){
+        guard let path=Claude.find() else{end(.broken);return}
+        let p=program(path,["auth","login"]),i=Pipe(),o=Pipe()
+        p.standardInput=i;p.standardOutput=o;p.standardError=o
+        guard launch(p,i) else{return}
+        let id=turn
+        DispatchQueue.global(qos:.userInitiated).async {
+            var output=Data(),found=false
+            while true {
+                let data=o.fileHandleForReading.availableData
+                if data.isEmpty {break}
+                guard output.count<65536 else{continue}
+                output.append(data)
+                let text=String(decoding:output,as:UTF8.self)
+                let opened=matches(text,"(?i)opening (?:your )?browser|browser (?:did|does)(?:n.t| not) open")
+                if !found,let url=Claude.link(text) {
+                    found=true
+                    DispatchQueue.main.async {
+                        guard self.turn==id else{return}
+                        self.wait(url,alreadyOpened:true)
+                        // Claude can announce the browser after it prints the link.
+                        self.needsBrowser = !opened
+                        DispatchQueue.main.asyncAfter(deadline:.now()+0.6){
+                            guard self.turn==id,self.needsBrowser,self.state == .waiting else{return}
+                            self.needsBrowser=false;self.open(url)
+                        }
+                    }
+                } else if found,opened {
+                    DispatchQueue.main.async {if self.turn==id {self.needsBrowser=false}}
+                }
+            }
+            p.waitUntilExit()
+            DispatchQueue.main.async {
+                guard self.turn==id else{return}
+                self.stop()
+                if p.terminationStatus==0 {self.state = .opening;self.checkClaude(afterLogin:true)}
+                else {self.state = .signedOut("Sign-in didn’t finish. Check your connection and try again.")}
+            }
+        }
+    }
+    func submit(_ code:String){
+        let text=code.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard claude,state == .waiting,!text.isEmpty,text.utf8.count<=4096,!text.contains(where:{$0.isNewline}) else{return}
+        do {try input?.write(contentsOf:Data((text+"\n").utf8))} catch {end(.signedOut(Self.again))}
     }
 }
 

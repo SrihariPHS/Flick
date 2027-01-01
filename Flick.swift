@@ -28,7 +28,8 @@ struct Model:Identifiable,Hashable {
     var costly=false
     /// The models this Codex sign-in offers, as the CLI last saved them.
     static func offered()->[Model] {
-        let url=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/models_cache.json")
+        let folder=ProcessInfo.processInfo.environment["CODEX_HOME"].map{URL(fileURLWithPath:$0)} ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
+        let url=folder.appendingPathComponent("models_cache.json")
         guard let data=try? Data(contentsOf:url),let root=try? JSONSerialization.jsonObject(with:data) as? [String:Any],let rows=root["models"] as? [[String:Any]] else{return []}
         return rows.filter{$0["visibility"] as? String=="list"}.compactMap{row in
             guard let id=row["slug"] as? String else{return nil}
@@ -437,12 +438,13 @@ class Agent:ObservableObject {
         guard let agent=Bundle.main.path(forResource:"flick-agent",ofType:nil) else{answer="Part of Flick is missing. Install it again.";return}
         p.executableURL=URL(fileURLWithPath:agent)
         p.environment=["PATH":home+"/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin","HOME":home,"USER":NSUserName(),"LANG":"en_US.UTF-8","TMPDIR":NSTemporaryDirectory()]
+        for key in ["CODEX_HOME","CLAUDE_CONFIG_DIR"] {p.environment?[key]=ProcessInfo.processInfo.environment[key]}
         if local && Servers.address==Servers.openCode {p.environment?["FLICK_OPENCODE_MODEL"]=localModel}
         else if local {p.environment?["FLICK_LOCAL_URL"]=Servers.address;p.environment?["FLICK_LOCAL_MODEL"]=localModel}
-        else if claude {p.environment?["FLICK_CLAUDE"]=claudeModel;p.environment?["FLICK_EFFORT"]=levels[Int(effort)]}
+        else if claude {p.environment?["FLICK_CLAUDE_BIN"]=Claude.find();p.environment?["FLICK_CLAUDE"]=claudeModel;p.environment?["FLICK_EFFORT"]=levels[Int(effort)]}
         if !local,!runningModel.isEmpty {p.environment?["FLICK_MODEL"]=runningModel}
         // Someone without Codex has the copy Flick fetched for them.
-        if !local,!claude,Codex.supply.ready,Codex.tool("codex")==nil || defaults.bool(forKey:"ownCodex") {p.environment?["FLICK_CODEX"]=Codex.own.path}
+        if !local,!claude,let codex=Codex.find(),codex.arguments.isEmpty {p.environment?["FLICK_CODEX"]=codex.path}
         if !claude,defaults.bool(forKey:Habit.hands) {p.environment?["FLICK_HANDS"]="flick"}
         if fast != nil || runningFast {p.environment?["FLICK_TIER"]=runningFast ? "priority":"default"}
         p.standardInput=i;p.standardOutput=o;p.standardError=FileHandle.nullDevice
@@ -568,7 +570,11 @@ class Agent:ObservableObject {
                             Coach.shared.clear(for:self)
                             self.sendConsent=nil;self.cancelProgressCheck();self.accessID=nil;self.accessMessage="";self.answer=s; self.busy=false;self.clearLine();self.steerable=false;self.cleanImages()
                             self.failed=d["error"] != nil || (d["failed"] as? Bool == true)
-                            if self.failed,!self.claude,Codex.signedOut(s) {self.answer="Flick needs you to sign in again. Nothing was done.";controller.openGuide(at:.account)}
+                            if self.failed,!self.local,Codex.signedOut(s) || d["setup"] as? Bool == true {
+                                let renew=Codex.signedOut(s)
+                                self.answer=renew ? "Sign in again, then ask once more.":"Check your setup, then ask again."
+                                controller.openGuide(at:.account,renew:renew)
+                            }
                             self.outcome=d["outcome"] as? String ?? "reply"
                             self.options=self.outcome=="ask" ? Options(d["options"]):nil
                             if d["limit"] as? Bool == true {self.offer=d["offer"] as? String ?? "";self.unusable=d["unusable"] as? Bool == true;self.shelve();return}
@@ -878,7 +884,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
     private func checkSetup(){
         if AXIsProcessTrusted() {defaults.set(true,forKey:"hadControl")}
         else if defaults.bool(forKey:"hadControl") {openGuide(at:.control);return}
-        if !a.claude,!a.local,Codex.find()==nil {openGuide(at:.account)}
+        if !a.local,a.claude ? Claude.find()==nil:Codex.find()==nil {openGuide(at:.account)}
         DispatchQueue.global(qos:.utility).async {Codex.tidy()}
     }
     /// Opening Flick again from Finder or Spotlight brings the pill to you.
@@ -1010,7 +1016,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         let url=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Flick/access-status")
         try? (AXIsProcessTrusted() ? "enabled":"disabled").write(to:url,atomically:true,encoding:.utf8)
     }
-    func applicationWillTerminate(_ n:Notification){NotchLink.shared.stop();BackgroundView.shared.sync([]);for f in flock.all {f.stopVoice();f.detach();f.cleanImages();if let p=f.process,p.isRunning {kill(-p.processIdentifier,SIGTERM);p.terminate()}}}
+    func applicationWillTerminate(_ n:Notification){Setup.shared.close();NotchLink.shared.stop();BackgroundView.shared.sync([]);for f in flock.all {f.stopVoice();f.detach();f.cleanImages();if let p=f.process,p.isRunning {kill(-p.processIdentifier,SIGTERM);p.terminate()}}}
 }
 let controller=Controller()
 @main struct FlickApp { static func main(){

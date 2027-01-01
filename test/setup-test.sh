@@ -6,6 +6,10 @@ set -eu
 cd "${0:A:h:h}"
 source test/app.sh
 work=$(mktemp -d)
+export HOME="$work/home" CODEX_HOME="$work/codex-home" CLAUDE_CONFIG_DIR="$work/claude-home"
+mkdir -p "$HOME" "$CODEX_HOME" "$CLAUDE_CONFIG_DIR"
+cp test/fake_claude.py "$work/claude"
+export FLICK_CLAUDE_BIN="$work/claude"
 pids=()
 trap 'for p in $pids; do kill $p 2>/dev/null || true; done; rm -rf "${work:?}"; defaults delete "$FLICK_TEST_SUITE" 2>/dev/null || true' EXIT
 app_test setup test/SetupTest.swift "$work/SetupTest" -DSETUP_TEST 2> >(grep -E 'error' >&2)

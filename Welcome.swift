@@ -45,18 +45,26 @@ final class Setup:ObservableObject {
         var out=Set<Stop>()
         if control {out.insert(.control)}
         if mic == .authorized {out.insert(.microphone)}
-        if claude ? Codex.find() != nil:account.state == .signedIn {out.insert(.account)}
+        if account.state == .signedIn {out.insert(.account)}
         return out
     }
     /// What was passed over and is still missing.
     var missing:[Stop] {[.control,.microphone,.account].filter{!met.contains($0)}}
 
-    func open(claude:Bool,at wanted:Stop?=nil){
+    var helper:Fetch {claude ? supplies.claude:supplies.helper}
+    private func prepare(renew:Bool=false){
+        replaced=false;account.reset(claude:claude,renew:renew)
+        supplies.getHelper(claude:claude)
+        if helper == .done {account.check()}
+    }
+    func switchProvider(){
+        claude.toggle();controller.a.claude=claude;controller.a.local=false;prepare()
+    }
+    func open(claude:Bool,at wanted:Stop?=nil,renew:Bool=false){
         self.claude=claude;passed=false;opening=false;left=false;replaced=false
         refresh()
         skipped=Set((defaults.array(forKey:"setupSkipped") as? [Int] ?? []).compactMap(Stop.init))
-        supplies.getHelper();supplies.getSpeech()
-        if Codex.find() != nil {account.check()}
+        prepare(renew:renew);supplies.getSpeech()
         let begun=defaults.bool(forKey:"setupBegun") && !defaults.bool(forKey:"welcomed")
         stop=wanted ?? (begun ? Stop.next(after:.hello,met:met,skipped:skipped):.hello)
         timer?.invalidate()
@@ -82,7 +90,7 @@ final class Setup:ObservableObject {
     var seen:()->Bool={true}
     private func note(_ from:String){
         guard let path=Self.notes else{return}
-        let now="\(stop) \(account.state) passed \(passed) met \(met.map{"\($0)"}.sorted()) helper \(supplies.helper) bar \(PermissionBar.shared.active) active \(NSApp.isActive) seen \(seen()) drawn \(drawn)"
+        let now="\(stop) \(account.state) passed \(passed) met \(met.map{"\($0)"}.sorted()) helper \(helper) bar \(PermissionBar.shared.active) active \(NSApp.isActive) seen \(seen()) drawn \(drawn)"
         guard now != noted else{return}
         noted=now
         if let f=FileHandle(forWritingAtPath:path) ?? {FileManager.default.createFile(atPath:path,contents:nil);return FileHandle(forWritingAtPath:path)}() {
@@ -97,10 +105,13 @@ final class Setup:ObservableObject {
         note("look")
         guard timer != nil else{return}
         refresh()
-        if account.state == .unknown || account.state == .broken,case .done=supplies.helper {
+        if account.state == .unknown || account.state == .broken,case .done=helper {
             if account.state == .unknown {account.check()}
-            // The Codex that was on this Mac doesn't work here. Flick's own copy does.
-            else if !replaced,!Codex.supply.ready {replaced=true;supplies.replaceHelper()}
+            // Try the pinned copy once, even if it was downloaded on an earlier visit.
+            else if !replaced {
+                replaced=true;account.restart()
+                supplies.getHelper(claude:claude,replace:true)
+            }
         }
         // The bar says so itself, then this comes back.
         guard met.contains(stop),!passed,!PermissionBar.shared.active else{return}
@@ -109,11 +120,12 @@ final class Setup:ObservableObject {
     private func advance(after delay:Double){
         let from=stop
         passed=true
-        if from == .account {Model.refreshStandard();comeBack()}
+        if from == .account {if !claude {Model.refreshStandard()};comeBack()}
         note("passed")
         DispatchQueue.main.asyncAfter(deadline:.now()+delay){[self] in if stop==from,passed {go(Stop.next(after:from,met:met,skipped:skipped))}}
     }
     func go(_ to:Stop){
+        if stop == .account,!passed,to != .account {account.stop()}
         let still=NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         // All in one change. With the step on its own after the others, SwiftUI drew the old step without its tick and never the
         // new one: someone who had just signed in was left looking at “Almost ready…”.
@@ -146,10 +158,10 @@ final class Setup:ObservableObject {
         AVCaptureDevice.requestAccess(for:.audio){_ in DispatchQueue.main.async {self.asking=false;self.look()}}
     }
     func signIn(){
-        switch supplies.helper {
-        case .failed:replaced=false;supplies.getHelper()
+        switch helper {
+        case .failed:account.restart();supplies.getHelper(claude:claude,replace:replaced)
         case .getting:break
-        default:if account.state == .broken {supplies.replaceHelper()} else {account.signIn()}
+        default:if account.state == .broken {prepare()} else {account.signIn()}
         }
     }
 }
@@ -166,7 +178,7 @@ extension Setup {
     }
     /// Waiting at the sign-in step, with everything there that it needs.
     func atSignIn(){
-        pretend(.init(stop:.account,helper:.done,speech:.done));account.check()
+        pretend(.init(stop:.account,helper:.done,speech:.done));account.reset(claude:claude);account.check()
         timer=Timer.scheduledTimer(withTimeInterval:0.5,repeats:true){[weak self] _ in self?.look()}
     }
 }
@@ -210,7 +222,7 @@ struct Welcome:View {
         case .hello:"Say it. Flick does it."
         case .control:"Let Flick use your Mac"
         case .microphone:"Let Flick hear you"
-        case .account:s.claude ? "Getting Flick ready":"Sign in with ChatGPT"
+        case .account:s.claude ? "Sign in with Claude":"Sign in with ChatGPT"
         case .ready:s.missing.isEmpty ? "You’re ready. Try one.":"Try one"
         }
     }
@@ -223,7 +235,7 @@ struct Welcome:View {
         case .microphone:
             s.mic == .notDetermined ? "For talking hands-free. What you say is turned into words on this Mac, and the sound never leaves it."
                 : "The microphone is off for Flick. Open System Settings and click the switch beside Flick."
-        case .account:s.claude ? "Flick will use the Claude you are signed in to on this Mac.":"Flick thinks with your ChatGPT account. You sign in on OpenAI’s own page, and Flick never sees your password."
+        case .account:s.claude ? "Flick uses your Claude plan. Sign in on Claude’s own page in your browser.":"Flick thinks with your ChatGPT account. You sign in on OpenAI’s own page, and Flick never sees your password."
         case .ready:"Pick one and watch Flick do it. It asks only before what can’t be undone."
         }
     }
@@ -242,11 +254,13 @@ struct Welcome:View {
             case .account:
                 quiet
                 switch s.account.state {
-                case _ where s.supplies.helper.busy:main("Getting ready…",busy:true){}
+                case _ where s.helper.busy:main("Getting ready…",busy:true){}
                 case _ where trouble != nil:main("Try again"){s.signIn()}
-                case .waiting:Button("Open the page again"){s.signIn()}.controlSize(.large)
+                case .waiting:
+                    Button("Start over"){s.account.restart();s.account.check()}.controlSize(.large)
+                    Button("Open page again"){s.signIn()}.controlSize(.large)
                 case .opening,.unknown:main(s.account.state == .opening ? "Opening the page…":"Almost ready…",busy:true){}
-                default:main("Sign in with ChatGPT"){s.signIn()}
+                default:main(s.claude ? "Sign in with Claude":"Sign in with ChatGPT"){s.signIn()}
                 }
             case .ready:
                 if !s.missing.isEmpty {Button("Back"){s.back()}.controlSize(.large)}
@@ -264,8 +278,8 @@ struct Welcome:View {
         Button(action:act){Text(words).contentTransition(.opacity)}.keyboardShortcut(.defaultAction).controlSize(.large).buttonStyle(.borderedProminent).disabled(busy)
     }
     private var trouble:String? {
-        if case .failed(let why)=s.supplies.helper {return why}
-        return s.account.state == .broken && !s.supplies.helper.busy ? "Something stopped Flick from starting. Trying again usually fixes it.":nil
+        if case .failed(let why)=s.helper {return why}
+        return s.account.state == .broken && !s.helper.busy ? "Something stopped Flick from starting. Trying again usually fixes it.":nil
     }
     private func end(_ then:@escaping()->Void){s.finish();controller.closeWelcome();then()}
 
@@ -300,7 +314,7 @@ struct Welcome:View {
             }
             if s.met.contains(.microphone),s.met.contains(.account) {row("mic.fill","Talk to me instead"){end{controller.talk()}}}
             ForEach(s.missing,id:\.self){m in
-                let (symbol,words)=m == .control ? ("cursorarrow.click.2","Let Flick use your Mac"):m == .microphone ? ("mic","Let Flick hear you"):("person.crop.circle","Sign in with ChatGPT")
+                let (symbol,words)=m == .control ? ("cursorarrow.click.2","Let Flick use your Mac"):m == .microphone ? ("mic","Let Flick hear you"):("person.crop.circle",s.claude ? "Sign in with Claude":"Sign in with ChatGPT")
                 Button {s.fix(m)} label:{
                     HStack(spacing:14){
                         Image(systemName:symbol).font(.system(size:16)).foregroundStyle(.secondary).frame(width:26)
@@ -475,13 +489,14 @@ struct HearingDrawing:View {
 struct SignInStage:View {
     @ObservedObject var s:Setup
     let trouble:String?
+    @State private var code=""
     var body:some View {
-        Paper(width:430,height:168){
+        Paper(width:430,height:216){
             VStack(spacing:12){
                 Image(nsImage:NSWorkspace.shared.icon(forFile:Bundle.main.bundlePath)).resizable().frame(width:54,height:54)
                     .overlay(alignment:.bottomTrailing){if s.passed {Image(systemName:"checkmark.circle.fill").font(.system(size:21,weight:.semibold)).symbolRenderingMode(.palette).foregroundStyle(Color.white,Color.green)}}
                 if s.passed {say("You’re signed in","")}
-                else if case .getting(let part,let left)=s.supplies.helper {
+                else if case .getting(let part,let left)=s.helper {
                     VStack(spacing:9){
                         HStack{Text("Getting Flick ready").fontWeight(.semibold);Spacer();Text("\(Int(part*100))%").fontWeight(.semibold).monospacedDigit().foregroundStyle(.tint)}.font(.system(size:14))
                         ProgressView(value:part).accessibilityLabel("Getting Flick ready")
@@ -491,16 +506,30 @@ struct SignInStage:View {
                 else {
                     switch s.account.state {
                     case .signedOut(let note):say("One sign-in and you’re set",note.isEmpty ? "It opens in your browser. No account yet? You can make one there.":note)
-                    case .waiting:say("Sign in using your browser","Flick carries on by itself when you’re done.")
+                    case .waiting:
+                        if let key=s.account.deviceCode {
+                            Text("Enter this code on the ChatGPT page").font(.callout)
+                            Text(key).font(.system(size:20,weight:.semibold,design:.monospaced)).textSelection(.enabled)
+                        } else {
+                            say("Sign in using your browser",s.claude ? "If Claude gives you a code, paste it here.":"Flick carries on by itself when you’re done.")
+                        }
+                        if s.claude {
+                            HStack {
+                                SecureField("Code from Claude",text:$code).onSubmit{submit()}
+                                Button("Continue"){submit()}.disabled(code.isEmpty)
+                            }.padding(.horizontal,32).onDisappear{code=""}
+                        }
                     default:VStack(spacing:9){Text(s.account.state == .opening ? "Opening the page…":"Almost ready…").font(.system(size:15,weight:.semibold));ProgressView().controlSize(.small)}
                     }
-                    if !s.claude,case .signedOut=s.account.state,Codex.tool("claude") != nil {
-                        Button("Use Claude instead"){controller.a.claude=true;s.claude=true}.buttonStyle(.plain).font(.system(size:12.5,weight:.medium)).foregroundStyle(.tint)
-                    }
+                }
+                if !s.passed {
+                    Button(s.claude ? "Use ChatGPT instead":"Use Claude instead"){s.switchProvider()}
+                        .buttonStyle(.plain).font(.system(size:12.5,weight:.medium)).foregroundStyle(.tint)
                 }
             }.frame(maxWidth:.infinity,maxHeight:.infinity)
         }
     }
+    private func submit(){s.account.submit(code);code=""}
     private func say(_ title:String,_ about:String)->some View {
         VStack(spacing:4){
             Text(title).font(.system(size:16,weight:.semibold))
@@ -673,7 +702,7 @@ struct Practice:View {
 extension Controller {
     @objc func welcomeGuide(){openGuide()}
     /// Opens where it was left, or at the one thing that is needed.
-    func openGuide(at stop:Stop?=nil){
+    func openGuide(at stop:Stop?=nil,renew:Bool=false){
         let s=Setup.shared
         if welcome==nil {
             let w=NSWindow(contentRect:NSRect(origin:.zero,size:Welcome.size),styleMask:[.titled,.closable,.fullSizeContentView],backing:.buffered,defer:false)
@@ -691,7 +720,7 @@ extension Controller {
             w.alphaValue=1;NSApp.activate(ignoringOtherApps:true);w.makeKeyAndOrderFront(nil);w.orderFrontRegardless()
         }
         s.seen={[weak w] in w?.occlusionState.contains(.visible) == true}
-        s.open(claude:a.claude,at:stop)
+        s.open(claude:a.claude,at:stop,renew:renew)
         w.contentView=NSHostingView(rootView:Welcome(a:a))
         w.alphaValue=1;w.center();s.comeBack()
     }

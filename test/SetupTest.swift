@@ -92,6 +92,112 @@ import SwiftUI
         }
         run("already"){a in check(a.state == .signedIn,"somebody already signed in isn’t asked");pump(3){false};check(a.state == .signedIn,"  and stays signed in after Codex has gone")}
         run("broken"){a in check(a.state == .broken,"a Codex that won’t start is noticed","\(a.state)")}
+        for how in ["error","malformed","revoked","empty"] {
+            run(how){a in check(a.state != .signedIn,"an account reply needs proof (\(how))","\(a.state)")}
+        }
+        for how in ["port","died","unconfirmed"] {
+            run(how){a in
+                a.signIn();pump(2){if case .signedOut=a.state {return true};return false}
+                if case .signedOut=a.state {check(a.page==nil,"a failed page is cleared (\(how))")}
+                else {check(false,"can retry after \(how)","\(a.state)")}
+            }
+        }
+        run("device"){a in
+            a.signIn();pump(2){a.state == .waiting}
+            check(a.page?.path=="/device" && a.deviceCode=="TEST-ONLY","a busy callback port falls back to browser sign-in with a code")
+            pump(3){a.state == .signedIn};check(a.state == .signedIn && a.deviceCode==nil,"device sign-in checks the account and clears the code")
+        }
+        run("already"){a in
+            a.reset(claude:false,renew:true);a.check();pump(2){a.state != .unknown}
+            check(a.state != .signedIn,"a rejected Codex account cannot skip sign-in")
+        }
+        run("stale"){a in
+            a.signIn();a.signIn();pump(3){a.state == .signedIn}
+            check(a.state == .signedIn,"a stale callback cannot cancel this attempt")
+        }
+        run("race"){a in
+            a.signIn();pump(6){a.state == .signedIn}
+            check(a.state == .signedIn,"a callback can arrive while checking for sign-in elsewhere")
+        }
+        run("elsewhere"){a in
+            a.signIn();pump(3){a.state == .waiting}
+            FileManager.default.createFile(atPath:codex+".signed",contents:nil)
+            pump(6){a.state == .signedIn};check(a.state == .signedIn,"a sign-in elsewhere is noticed")
+        }
+        try? "silent".write(toFile:codex+".how",atomically:true,encoding:.utf8)
+        let cold=Account();cold.startupLimit=0.5;cold.signIn()
+        pump(2){cold.state != .opening}
+        check(cold.state != .opening,"a cold helper that never answers can be retried")
+        cold.stop()
+        run("never"){a in
+            a.loginLimit=0.4;a.signIn();pump(2){a.state == .waiting}
+            a.signIn();pump(2){a.state != .waiting}
+            check(a.page==nil && a.state != .waiting,"closing a browser cannot hold setup open forever")
+            try? "yes".write(toFile:codex+".how",atomically:true,encoding:.utf8)
+            a.signIn();pump(4){a.state == .signedIn || a.page != nil}
+            a.stop()
+            check(a.page==nil,"a cancelled attempt forgets its page")
+            a.reset(claude:false);a.loginLimit=3;a.signIn();pump(4){a.state == .signedIn}
+            check(a.state == .signedIn,"a second try starts a clean session")
+        }
+        run("stall"){a in
+            a.startupLimit=0.4;a.signIn();pump(2){a.state != .opening}
+            check(a.state != .opening,"a login request with no reply times out")
+        }
+        let setup=Setup.shared
+        setup.claude=true
+        setup.pretend(.init(stop:.account,helper:.done,account:.signedOut("")))
+        check(!setup.met.contains(.account),"having Codex is no proof of a Claude account")
+        let claude=ProcessInfo.processInfo.environment["FLICK_CLAUDE_BIN"]!
+        try? "never".write(toFile:claude+".how",atomically:true,encoding:.utf8)
+        try? "already".write(toFile:codex+".how",atomically:true,encoding:.utf8)
+        setup.account.open={_ in}
+        setup.atSignIn();pump(3){setup.account.state != .unknown}
+        check(setup.account.state == .signedOut(""),"the guide checks Claude even with a signed-in Codex")
+        setup.close()
+        setup.claude=false
+        setup.pretend(.init(stop:.account,helper:.done,account:.signedOut("")))
+        try? "no".write(toFile:codex+".how",atomically:true,encoding:.utf8)
+        setup.atSignIn();pump(3){setup.account.state != .unknown}
+        setup.go(.ready);setup.fix(.account);setup.signIn();pump(2){setup.account.state == .waiting}
+        check(setup.account.state == .waiting,"a skipped account can be opened and signed in again")
+        setup.close()
+        let c=Account();var opened=0;c.open={_ in opened+=1}
+        func mode(_ how:String){
+            try? how.write(toFile:claude+".how",atomically:true,encoding:.utf8)
+            c.reset(claude:true);c.check();pump(3){c.state != .unknown}
+        }
+        mode("old");check(c.state == .broken,"an old Claude cannot pretend to be ready")
+        for how in ["offline","unconfirmed"] {
+            mode(how);c.signIn();pump(3){if case .signedOut=c.state {return true};return false}
+            if case .signedOut=c.state {check(c.page==nil,"Claude can retry after \(how)")}
+            else {check(false,"Claude needs proof after \(how)")}
+        }
+        mode("link-first");c.signIn();pump(1.4){false}
+        check(c.page?.host=="claude.com" && opened==0,"a later browser announcement does not open two pages")
+        opened=0;mode("did-not-open");c.signIn();pump(1.2){false}
+        check(c.page != nil && opened==0,"a browser fallback address does not open a duplicate tab")
+        opened=0;mode("link-only");c.signIn();pump(2){opened>0}
+        check(c.page?.host=="platform.claude.com" && opened==1,"Flick opens a link Claude leaves to it")
+        opened=0
+        mode("code");c.signIn();pump(3){c.state == .waiting}
+        check(c.page?.host=="claude.ai" && opened==0,"Claude opens its own page only once")
+        c.signIn();check(opened==1,"Claude’s page can be opened again")
+        c.submit("wrong");pump(3){c.state != .waiting}
+        check(c.page==nil && c.state != .signedIn,"a wrong code does not count")
+        c.signIn();pump(3){c.state == .waiting};c.submit(" example\n")
+        pump(4){c.state == .signedIn}
+        check(c.state == .signedIn,"Claude receives a code privately and confirms the account")
+        mode("never");check(c.state == .signedIn,"Claude can already be signed in")
+        c.reset(claude:true,renew:true);c.check();pump(3){c.state != .unknown}
+        check(c.state != .signedIn,"a rejected account cannot skip sign-in")
+        c.stop()
+        try? FileManager.default.removeItem(atPath:claude+".signed")
+        mode("never");c.signIn();pump(3){c.state == .waiting}
+        FileManager.default.createFile(atPath:claude+".signed",contents:nil)
+        pump(6){c.state == .signedIn};check(c.state == .signedIn,"Claude signed in elsewhere while waiting")
+        c.stop()
+        check(Codex.signedOut("Invalid API key · Please run /login"),"Claude can ask for a fresh sign-in")
         // The guide itself, with a window: it goes on by itself, and is never seen to stand still.
         setenv("FAKE_CODEX","yes",1);try? "yes".write(toFile:codex+".how",atomically:true,encoding:.utf8)
         let s=Setup.shared,w=NSWindow(contentRect:NSRect(origin:NSPoint(x:-9000,y:-9000),size:Welcome.size),styleMask:[.borderless],backing:.buffered,defer:false)
@@ -137,6 +243,13 @@ import SwiftUI
         let packed=Supply(url:URL(string:base+"/tool.tar.gz")!,sum:try String(contentsOf:URL(string:base+"/tool.sum")!,encoding:.utf8).trimmingCharacters(in:.whitespacesAndNewlines),
                           size:Int64(try Data(contentsOf:URL(string:base+"/tool.tar.gz")!).count),to:work.appendingPathComponent("tool"),inside:"tool")
         check(said(packed)=="ok" && FileManager.default.isExecutableFile(atPath:packed.to.path),"a packed program is taken out and can be run")
+        try Data().write(to:packed.to)
+        check(said(packed)=="ok" && (try? Data(contentsOf:packed.to).count) ?? 0 > 0,"a broken helper is repaired")
+        var native=supply("","native");native.executableSize=native.size
+        try Data(repeating:1,count:real.count).write(to:native.to)
+        try FileManager.default.setAttributes([.posixPermissions:0o755],ofItemAtPath:native.to.path)
+        try Fetcher.get(native)
+        check((try? Data(contentsOf:native.to))==real,"a damaged program at full size can be repaired")
         check((try? FileManager.default.contentsOfDirectory(atPath:work.path).filter{$0.hasSuffix(".part") && !$0.hasPrefix("d") && !$0.hasPrefix("c")})==[],"nothing half done is left")
     }
 
@@ -165,6 +278,9 @@ import SwiftUI
         step("4-offline",.init(stop:.account,helper:.failed(Trouble.offline.say)))
         step("4-sign-in",.init(stop:.account,helper:.done,account:.signedOut("")))
         step("4-waiting",.init(stop:.account,helper:.done,account:.waiting))
+        s.claude=true
+        step("4-claude",.init(stop:.account,helper:.done,account:.waiting))
+        s.claude=false
         step("4-signed-in",.init(stop:.account,helper:.done,account:.signedIn,passed:true))
         step("5-ready",.init(stop:.ready,helper:.done,account:.signedIn,control:true,mic:.authorized))
         step("5-ready-missing",.init(stop:.ready,helper:.done,account:.signedOut("")))

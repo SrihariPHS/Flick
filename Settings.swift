@@ -196,6 +196,11 @@ struct ModelSettings:View {
                             .labelsHidden().pickerStyle(.segmented).fixedSize().onChange(of:hands){_,_ in for f in controller.flock.all where !f.working && !f.conversation {f.boot()}}
                     }
                 }
+                if !a.local {
+                    SettingRow(title:a.claude ? "Claude account":"ChatGPT account"){
+                        Button("Check sign-in"){controller.settings.close();controller.openGuide(at:.account)}
+                    }
+                }
                 if !a.local {SettingRow(title:"How hard it thinks"){
                     HStack(spacing:10){
                         Slider(value:$a.effort,in:0...4,step:1).labelsHidden().frame(width:150).accessibilityLabel("How hard it thinks")

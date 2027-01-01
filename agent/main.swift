@@ -739,7 +739,7 @@ func label(_ tool: String, _ input: [String: Any]) -> String {
 }
 
 class Agent {
-    var missing: String { "Claude stopped. Check that Claude Code is installed and you’re signed in (open Terminal and type claude), then try again." }
+    var missing: String { "Claude stopped. Open Flick setup to try again." }
     let out = FileHandle.standardOutput
     let dir = NSTemporaryDirectory() + "flick-agent-\(getpid())"
     let lock = NSLock()
@@ -772,7 +772,7 @@ class Agent {
         let p = launch(), i = Pipe(), o = Pipe()
         p.currentDirectoryURL = URL(fileURLWithPath: dir)
         p.standardInput = i; p.standardOutput = o; p.standardError = FileHandle.nullDevice
-        do { try p.run() } catch { emit(["done": missing, "failed": true, "outcome": "blocked"]); exit(1) }
+        do { try p.run() } catch { emit(["done": missing, "failed": true, "outcome": "blocked", "setup": true]); exit(1) }
         claude = p; input = i.fileHandleForWriting
         hello()
         Thread.detachNewThread { [self] in
@@ -780,7 +780,7 @@ class Agent {
             while let line = lines.next() { if let event = parse(line) { heard(event) } }
             // Without Claude Code there is nothing to run: stay, to say so when something is asked.
             if !busy && fresh { gone = true; return }
-            if busy || turn.withLock({ next != nil }) { emit(["done": missing, "failed": true, "outcome": "blocked"]) }
+            if busy || turn.withLock({ next != nil }) { emit(["done": missing, "failed": true, "outcome": "blocked", "setup": true]) }
             exit(0)
         }
         Thread.detachNewThread { [self] in watchForQuestions() }
@@ -792,7 +792,7 @@ class Agent {
         let servers: [String: Any] = ["mcpServers": ["cu": ["command": here.appendingPathComponent("flick-agent").path, "args": ["mcp", socketPath, dir, "\(getpid())"]]]]
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        p.arguments = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+        p.arguments = [environment["FLICK_CLAUDE_BIN"] ?? "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                        "--model", environment["FLICK_CLAUDE"] ?? "sonnet", "--effort", environment["FLICK_EFFORT"] ?? "low",
                        "--settings", #"{"fastMode":false}"#, "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence",
                        "--strict-mcp-config", "--mcp-config", String(decoding: json(servers), as: UTF8.self),
@@ -1021,7 +1021,7 @@ class Agent {
         }
         if busy { emit(["rejected": "Flick is still busy with the last one."]); return }
         if turn.withLock({ if tail { next = q }; return tail }) { emit(["status": "Thinking"]); return }
-        if gone { emit(["done": missing, "failed": true, "outcome": "blocked"]); return }
+        if gone { emit(["done": missing, "failed": true, "outcome": "blocked", "setup": true]); return }
         for note in ["over", "added"] { try? FileManager.default.removeItem(atPath: dir + "/" + note) }
         steered = false; stumbled = false; answering = ""
         try? "\(Date().timeIntervalSince1970)".write(toFile: dir + "/asked", atomically: false, encoding: .utf8)
