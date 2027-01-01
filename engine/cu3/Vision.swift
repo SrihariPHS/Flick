@@ -63,7 +63,26 @@ let createImage: CreateImageFn? = dlsym(UnsafeMutableRawPointer(bitPattern: -2),
 
 /// Once, not at every try.
 private let askedForPictures = CGRequestScreenCaptureAccess()
+/// macOS takes pictures and reads text in programs of its own, and when one of those is stuck the call never returns. Flick
+/// then waited with it for good. Now it goes on without the picture, and asks again after a while.
+private let helpers = NSLock()
+private final class Box<T>: @unchecked Sendable { var result: Result<T, Error>? }
+nonisolated(unsafe) private var stuck: [String: Date] = [:]
+func bounded<T>(_ what: String, _ seconds: Double, _ work: @escaping () throws -> T) throws -> T {
+    if let since = helpers.withLock({ stuck[what] }), since.timeIntervalSinceNow > -120 { throw CUError("\(what) is not answering on this Mac right now") }
+    let box = Box<T>(), done = DispatchSemaphore(value: 0)
+    nonisolated(unsafe) let job = work
+    Thread.detachNewThread { box.result = Result { try job() }; done.signal() }
+    guard done.wait(timeout: .now() + seconds) == .success, let result = box.result else {
+        helpers.withLock { stuck[what] = Date() }
+        throw CUError("\(what) is not answering on this Mac right now")
+    }
+    return try result.get()
+}
 func captureImage(_ windowID: CGWindowID?) throws -> CGImage {
+    try bounded("taking pictures", 2.5) { try takeImage(windowID) }
+}
+private func takeImage(_ windowID: CGWindowID?) throws -> CGImage {
     guard CGPreflightScreenCaptureAccess() else {
         // Inside another app the permission is that app's, and it is asked for when a picture is first needed.
         let host = Bundle.main.executablePath.flatMap { $0.components(separatedBy: "/").first { $0.hasSuffix(".app") } }?.dropLast(4) ?? "CuCore"
@@ -219,6 +238,7 @@ func prepareReading() {
     if (try? p.run()) != nil { reader = p }
 }
 func learnToRead() -> Never {
+    alarm(120)  // it takes half a minute. One that is stuck is no use, and nobody else ends it
     let page = CGContext(data: nil, width: 200, height: 60, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
     page.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1)); page.fill(CGRect(x: 0, y: 0, width: 200, height: 60))
     let line = CTLineCreateWithAttributedString(NSAttributedString(string: "Hello there", attributes: [.font: NSFont.systemFont(ofSize: 28)]))
@@ -235,7 +255,9 @@ func ocr(_ pid: pid_t) throws -> [Entry] {
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.usesLanguageCorrection = false
-    try VNImageRequestHandler(cgImage: try captureImage(win.id)).perform([request])
+    let image = try captureImage(win.id)
+    nonisolated(unsafe) let asked = request
+    try bounded("reading text in pictures", 5) { try VNImageRequestHandler(cgImage: image).perform([asked]) }
     var out: [Entry] = []
     for obs in request.results ?? [] {
         guard let s = obs.topCandidates(1).first?.string else { continue }
