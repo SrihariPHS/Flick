@@ -80,6 +80,7 @@ pub enum AppEvent {
     AgentGone(u64,String),
     /// A speech event and the recognition session it came from.
     Voice(u64, crate::voice::Event),
+    StopAll,
     SpeechApps(u64, crate::hearing::Vocabulary),
     Nook(crate::nook::Event),
     /// Where the notes of one set are now. None when their window was closed.
@@ -99,13 +100,14 @@ static HOST: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::ne
 /// Sends an event to the UI thread from anywhere.
 pub fn post(e: AppEvent) {
     if let Some(tx) = OUTBOX.get().and_then(|m| m.lock().ok()).and_then(|g| g.clone()) {
+        let urgent = matches!(e, AppEvent::Voice(_, crate::voice::Event::Hearing(_) | crate::voice::Event::Heard(_)) | AppEvent::StopAll);
         if tx.send(e).is_err() {
             crate::util::log("event lost: the app has gone");
         }
         let h = HOST.load(std::sync::atomic::Ordering::Relaxed);
         if h != 0 {
             unsafe {
-                let _ = PostMessageW(Some(HWND(h as _)), WM_FLICK, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(Some(HWND(h as _)), WM_FLICK, WPARAM(urgent as usize), LPARAM(0));
             }
         }
     }
@@ -387,8 +389,13 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_FLICK => {
             // If the app is busy inside another handler, try again shortly, so an event
             // can't sit in the inbox until something else happens to arrive.
-            if with(|a| a.drain()).is_none() && SetTimer(Some(hwnd), T_DRAIN, 20, None) == 0 {
-                log("events deferred, and the retry timer failed");
+            if with(|a| a.drain()).is_none() {
+                // A popup runs a nested message loop with App borrowed. Let go as soon as
+                // speech begins so the session holds its next step until the words arrive.
+                if wp.0 != 0 { let _ = EndMenu(); }
+                if SetTimer(Some(hwnd), T_DRAIN, 20, None) == 0 {
+                    log("events deferred, and the retry timer failed");
+                }
             }
             LRESULT(0)
         }
@@ -419,7 +426,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             LRESULT(0)
         }
         WM_FLICK_STOP => {
-            with(|a| a.stop_all());
+            if with(|a| a.stop_all()).is_none() { post(AppEvent::StopAll); }
             LRESULT(0)
         }
         WM_SHOW_FLICK => {
@@ -1813,6 +1820,7 @@ impl App {
                     else if let Some(k)=self.kin.iter().position(|k|k.generation==id) {self.visit(k,|a|a.agent_event(e))}
                 }
                 AppEvent::Another(task) => self.start_flick(task),
+                AppEvent::StopAll => self.stop_all(),
                 AppEvent::Found(list) => self.found(list),
                 AppEvent::Marks(serial,spots) => if self.marks.moved(serial,spots) {self.show_marks()},
                 AppEvent::Snap(id) => { if id == self.voice_session && self.st.call && !self.st.muted { crate::extras::highlight(); } }
