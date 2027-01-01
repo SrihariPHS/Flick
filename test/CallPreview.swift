@@ -33,7 +33,7 @@ import SwiftUI
         for dark in [true,false] {
             let scheme:ColorScheme=dark ? .dark:.light
             let preview=VStack(spacing:12){
-                Welcome(a:a,step:1,access:false,mic:.denied).frame(width:650,height:550)
+                Welcome(a:a)
                 FlickCell(a:a,flock:controller.flock,open:true)
                 CallSettings(a:a).frame(width:540,height:610)
             }.padding(20).background(dark ? Color(white:0.12):Color(white:0.95)).environment(\.colorScheme,scheme)

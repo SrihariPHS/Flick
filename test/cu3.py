@@ -4,7 +4,7 @@ It runs a whole batch in one go, waits for what a step brings up, and stops by i
 user's yes, however that button is reached. Flick's first engine still draws, along a path with the real pointer, takes
 the pictures, and does everything when this one is switched off.
 """
-import json, os, re, socket, subprocess, tempfile, threading, time
+import json, math, os, re, socket, subprocess, threading, time
 
 # Both engines number controls from e1. An ID kept from the other one must never press anything, so these are apart.
 BASE=70000
@@ -15,6 +15,14 @@ TARGETS=('click','double_click','right_click','hover','drag','to','set','into','
 LINE=re.compile(r'^((?:[+~-] )?)(\s*)e(\d+)((?:c\d+)?) (\w+)(.*)$')
 BARE=re.compile(r'^((?:- )?)Text (".*)$')
 MARK=re.compile(r'^(.*"|(?:\[[^\]]*\])?) (on|off|mixed)((?: \*?\(?\w[^"]*)?)$')
+
+# A slider rests between two pixels: 5.01397 on a scale to 100 is 5 to anybody.
+SLIDER=re.compile(r'( Slider [^\n]*? = ")(-?\d+\.\d+)(" \[(-?[\d.]+)\.\.(-?[\d.]+)\])')
+def plainly(m):
+    wide=abs(float(m[5])-float(m[4]))
+    if not wide:return m[0]
+    places=max(0,1-math.floor(math.log10(wide/10)));value=f'{float(m[2]):.{places}f}'
+    return m[1]+(value.rstrip('0').rstrip('.') if '.' in value else value)+m[3]
 
 def outward(line):
     """One line as Flick's own engine would write it."""
@@ -45,6 +53,7 @@ def translate(text,data=None):
             continue
         if line=='# open menu':line=OPEN
         # Places in a picture that was not taken. Said here, they are taken for places on the screen.
+        line=SLIDER.sub(plainly,line)
         if line.startswith('# part of this window has no elements'):line=re.sub(r' within \[[^\]]*\] to \[[^\]]*\]','',line)
         if line.startswith('# columns: '):line+=' (name a row by its first column only, also one that is not listed)'
         if re.match(r'^(?:[+~] )?# window "',line):window=len(out)
@@ -105,7 +114,11 @@ def guard_for(stop,yes,steps):
     if not yes or len(steps)!=1:return dict(stop_before=stop)
     # A key is the whole step, whichever button it turns out to press.
     if 'key' in steps[0] or 'drag' in steps[0]:return {}
-    return dict(stop_before=stop,allow=[yes.partition(': ')[0].strip()])
+    # So is text with a line end, when that is the one thing in it that presses anything.
+    if re.fullmatch(r'[^\r\n\t]*(?:\r\n|\r|\n)',str(steps[0].get('type') or '')):return {}
+    # An agreeing button is asked about with its question after a colon, "Replace: “plan.txt” exists". Any other name may have a colon of its own.
+    name=yes.partition(': ')[0].strip()
+    return dict(stop_before=stop,allow=[name if foreground().AGREE.match(name) else yes.strip()])
 
 # What the model reads about acting. Spots are points of the screen, and only while Flick works in front.
 ACT="""Run steps on an app in order and return its state afterwards; that is your check. Batch every step you can predict. A target is an id, a label (found when its step runs, so it may appear during the batch), or [x,y] on the screen. Steps:
@@ -129,36 +142,32 @@ class Engine:
     """One private copy of the engine for this Flick, started along with it."""
     def __init__(self,program,trusted=lambda:True):
         self.program=program;self.trusted=trusted;self.child=self.link=self.lines=None;self.number=0;self.broken=False
-        self.folder=None;self.sending=threading.Lock();self.opener=None;self.shown={};self.starting=threading.RLock()
+        self.sending=threading.Lock();self.opener=None;self.shown={};self.starting=threading.RLock()
     def ready(self):
         with self.starting:return bool(self.link) or self.start()
     def start(self):
         if self.broken or not os.path.isfile(self.program) or not self.trusted():return False
         self.broken=True
-        self.folder=tempfile.TemporaryDirectory(prefix='flick-cu-')
-        path=os.path.join(self.folder.name,'s')
-        self.child=subprocess.Popen([self.program],env=dict(os.environ,CU_SOCK=path,CU_ASK='0'),stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        self.connect(path)
+        # A connected pair rather than a path: nothing else on this Mac can reach the permission this process has.
+        ours,theirs=socket.socketpair()
+        with theirs:
+            self.child=subprocess.Popen([self.program],env=dict(os.environ,CU_FD=str(theirs.fileno()),CU_ASK='0'),pass_fds=[theirs.fileno()],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        self.attach(ours)
         return bool(self.link)
-    def connect(self,path):
-        end=time.monotonic()+4
-        while time.monotonic()<end:
-            link=socket.socket(socket.AF_UNIX)
-            try:
-                link.connect(path);self.link=link;self.lines=link.makefile('r',encoding='utf-8')
-                self.send(dict(jsonrpc='2.0',id=0,method='initialize',params=dict(protocolVersion='2024-11-05',capabilities={},clientInfo=dict(name='Flick',version='1'))))
-                if json.loads(self.lines.readline()).get('id')==0:self.broken=False;return
-            except (OSError,ValueError):pass
-            link.close();self.link=None
-            if self.child and self.child.poll() is not None:return
-            time.sleep(.02)
+    def attach(self,link):
+        self.link=link;self.lines=link.makefile('r',encoding='utf-8');link.settimeout(4)
+        try:
+            self.send(dict(jsonrpc='2.0',id=0,method='initialize',params=dict(protocolVersion='2024-11-05',capabilities={},clientInfo=dict(name='Flick',version='1'))))
+            if json.loads(self.lines.readline()).get('id')==0:self.broken=False;return
+        except (OSError,ValueError):pass
+        self.close()
     def send(self,message):
         with self.sending:self.link.sendall((json.dumps(message)+'\n').encode())
     def call(self,name,args,host=None,held=lambda:False,limit=16):
         """The reply to one call. FLICK_CU3_LOG names a file to note what was asked and answered."""
         began=time.time();out=self.ask(name,args,host,held,limit);path=os.environ.get('FLICK_CU3_LOG')
         if path:
-            with open(path,'a') as f:print(json.dumps(dict(ms=round((time.time()-began)*1000),asked=dict(name=name,arguments=args),answer=words(out[0])[:1500],failed=bool(out[0].get('isError')))),file=f)
+            with open(path,'a') as f:print(json.dumps(dict(at=round(began,3),ms=round((time.time()-began)*1000),asked=dict(name=name,arguments=args),answer=words(out[0])[:1500],failed=bool(out[0].get('isError')))),file=f)
         return out
     def ask(self,name,args,host,held,limit):
         """It ends early, between two steps, when the user speaks or time runs out."""
@@ -196,12 +205,11 @@ class Engine:
             except OSError:pass
         self.link=None
         if self.child and self.child.poll() is None:self.child.terminate()
-        if self.folder:self.folder.cleanup();self.folder=None
 
 def words(result):return '\n'.join(i.get('text','') for i in result.get('content',[]) if i.get('type')=='text')
 
 # It says so when it never got as far as doing anything.
-UNDONE=re.compile(r"(?i)unknown id|nothing labelled|no menu item|unknown key|bad step|disabled|greyed out|is not on screen any more|no window \"|no installed app|which app|"
+UNDONE=re.compile(r"(?i)unknown id|\" fits \d+ things|nothing labelled|no menu item|unknown key|bad step|disabled|greyed out|is not on screen any more|no window \"|no installed app|which app|"
                   r"is not a text field|element has no text|user is typing|another agent|value not settable|needs a number|needs true or false|range is |not pressed: |screen is locked")
 
 def perform(engine,app,steps,stop,held=lambda:False,yes=None,front=False):
@@ -216,6 +224,8 @@ def perform(engine,app,steps,stop,held=lambda:False,yes=None,front=False):
     for i,s in enumerate(steps[:bad[0]] if bad else steps):
         s={k:row(v) if k in PRESSED else v for k,v in s.items()}
         s={k:inward(v) if k in TARGETS else v for k,v in s.items()}
+        # The live lane counts in points and down is up in numbers. The engine turns a wheel: lines of ten points, down below nought.
+        if s.pop('points',False):s['dy']=-(round(s['dy']/40) or (s['dy']>0)-(s['dy']<0))
         if 'key' in s and foreground().keys(s)==['return']:s['key']='return'
         if front and 'focus' in s:s=dict(wait=1)
         # Pressing three times is three presses: the button may have become another one in between.

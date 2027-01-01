@@ -271,6 +271,10 @@ struct PrivacySettings:View {
 
 struct AboutSettings:View {
     @ObservedObject var a:Agent
+    @State private var newer:String?
+    @State private var updating=false
+    @State private var trouble=""
+    private let nested=Release.nested(Bundle.main.bundlePath)
     private var built:String {
         guard let url=Bundle.main.executableURL,let date=try? url.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate else{return "Unknown"}
         return date.formatted(date:.abbreviated,time:.shortened)
@@ -281,7 +285,16 @@ struct AboutSettings:View {
                 Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:56,height:56)
                 VStack(alignment:.leading,spacing:3){
                     Text("Flick").font(.system(size:19,weight:.semibold))
-                    Text("Built \(built)").font(.system(size:12)).foregroundStyle(Pill.quiet)
+                    Text((Release.current.isEmpty ? "":"Version \(Release.current) · ")+"Built \(built)").font(.system(size:12)).foregroundStyle(Pill.quiet)
+                }
+            }
+            if let newer {
+                SettingRow(title:"Flick \(newer) is ready",about:trouble.isEmpty ? "Your settings and permissions stay as they are.":trouble){
+                    Button(updating ? "Updating…":"Update"){
+                        do {try Release.install();updating=true;trouble=""} catch {trouble="That didn’t start. Run the install line on GitHub instead."}
+                        // It quits when the new copy is ready. Still here after this long, it isn't coming.
+                        DispatchQueue.main.asyncAfter(deadline:.now()+180){if updating {updating=false;trouble="The update didn’t finish. Your Flick is unchanged. Try again."}}
+                    }.disabled(updating || a.working || a.conversation)
                 }
             }
             SettingRow(title:"AI in use",about:a.engineName){EmptyView()}
@@ -367,6 +380,10 @@ struct MemorySettings:View {
             }.font(.system(size:12))
             if !note.isEmpty && !durable(note) {Text("Keep it short, and leave out passwords and other private details.").font(.system(size:12)).foregroundStyle(.orange)}
             if !a.memoryError.isEmpty {Label(a.memoryError,systemImage:"exclamationmark.triangle").font(.system(size:12)).foregroundStyle(.orange)}
+            Divider().opacity(0.6)
+            DetailSettings()
+            TaughtSettings()
+            LaterSettings()
             Divider().opacity(0.6)
             if a.book.facts.isEmpty {
                 ContentUnavailableView("Nothing remembered yet",systemImage:"bookmark",description:Text("Say “remember that…”, or add one above. Flick also learns when you correct it."))

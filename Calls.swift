@@ -184,3 +184,22 @@ struct CallSettings:View {
         }.scrollBounceBehavior(.basedOnSize)
     }
 }
+
+/// Which speech model is here, and getting the more accurate one.
+struct SpeechNote:View {
+    @ObservedObject var a:Agent
+    @ObservedObject private var supplies=Supplies.shared
+    private var words:String {
+        if a.conversation {return "End the call to change this."}
+        if a.largeSpeech,case .getting(let part,let left)=supplies.better {return "Getting it · \(Int(part*100))%. \(left)"}
+        if a.largeSpeech,case .failed(let why)=supplies.better {return why}
+        return Parakeet.find(a.largeSpeech) != nil ? "Parakeet, running on this Mac.":"Not on this Mac yet, so Flick uses the other one."
+    }
+    var body:some View {
+        HStack {
+            Text(words).font(.system(size:12)).foregroundStyle(Pill.quiet).fixedSize(horizontal:false,vertical:true)
+            Spacer(minLength:8)
+            if a.largeSpeech,Parakeet.find(true)==nil,!supplies.better.busy {Button("Get it (730 MB)"){supplies.getBetter()}.controlSize(.small)}
+        }
+    }
+}

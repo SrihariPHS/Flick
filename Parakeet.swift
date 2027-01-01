@@ -137,7 +137,7 @@ final class Parakeet {
         let subdirs=(try? FileManager.default.contentsOfDirectory(at:root,includingPropertiesForKeys:nil)) ?? []
         return subdirs.map{$0.appendingPathComponent(name+"-Q8_0.gguf").path}.first{FileManager.default.isReadableFile(atPath:$0)}
     }
-    private static var detectorPath:String? {
+    static var detectorPath:String? {
         let name="silero-vad-v6.2-F32.gguf"
         return [shelf.appendingPathComponent(name).path,
                 "/Applications/Handy.app/Contents/Resources/resources/models/"+name]
@@ -183,9 +183,9 @@ final class Parakeet {
     }
 
     func load(useLarge:Bool=false) throws {
-        let missingModel=Self.find(useLarge)==nil && Self.find(!useLarge)==nil
-        if missingModel || (vadModel==nil && Self.detectorPath==nil) {
-            try restoreSpeech(missingModel:missingModel)
+        // Runs on the serial speech queue before microphone capture starts.
+        if !Supplies.missingSpeech.isEmpty {
+            do {try Supplies.restoreSpeech()} catch {throw failure("Speech isn’t ready yet. "+error.localizedDescription)}
         }
         if wanted != useLarge {
             if let decoder {transcribe_session_free(decoder);self.decoder=nil}

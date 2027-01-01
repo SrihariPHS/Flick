@@ -81,14 +81,20 @@ import SwiftUI
     // An Allow is remembered by kind of step and app: sends for good, deletes and payments for the task.
     precondition(Agent.consequenceMemory(label:"Send",app:"Messages")! == ("allow|send|messages",true))
     precondition(Agent.consequenceMemory(label:"Press Return to send",app:"Slack")! == ("allow|send|slack",true))
+    precondition(Agent.groupMemory(labels:["Send","Send to Alex"],app:"Mail")! == ("allow|send|mail",true))
+    precondition(Agent.goesOut(["Send now"]) && Agent.goesOut(["Submit","Publish quiz"]))
+    precondition(Agent.comesOff(["Remove Parking"],"take off Parking and send it") && Agent.comesOff(["Remove Swedish krona from rate alerts"],"take the swedish krona off my alerts"))
+    for (label,words) in [("Remove Parking","take off the paint"),("Remove all","remove all of it"),("Remove","remove it"),("Delete Parking","delete parking"),("Remove account","remove my account"),("Remove Parking permanently","remove parking")] {precondition(!Agent.comesOff([label],words))}
+    for labels in [[],["Send","Delete"],["Send money"],["Send £20"],["Submit order"],["Pay now"],["Send to everyone"],["Send to Trash"],["Send to Bin"],["Place order"]] {precondition(!Agent.goesOut(labels))}
+    precondition(Agent.groupMemory(labels:["Send","Delete"],app:"Mail")==nil && Agent.groupMemory(labels:["Send","Uninstall"],app:"Mail")==nil && Agent.groupMemory(labels:[],app:"Mail")==nil)
     precondition(Agent.consequenceMemory(label:"Post",app:"Safari")! == ("allow|post|safari",true))
     precondition(Agent.consequenceMemory(label:"Move to Trash",app:"Finder")! == ("allow|delete|finder",false))
     precondition(Agent.consequenceMemory(label:"Place order",app:"Safari")! == ("allow|spend|safari",false))
     precondition(Agent.consequenceMemory(label:"Confirm and Pay",app:"Safari")! == ("allow|spend|safari",false))
     for label in ["Shut Down","Reset All Settings","Close Without Saving","Place bet","Uninstall","Turn off protection","Drag to a consequential destination"] {precondition(Agent.consequenceMemory(label:label,app:"Safari")==nil)}
     precondition(Agent.consequenceMemory(label:"Send",app:"your Mac")==nil)
-    for words in ["send it","reply to Sam","post this on the forum"] {precondition(Agent.sendingAsked(words))}
-    for words in ["draft a reply but don't send","open my messages","write an email to Sam"] {precondition(!Agent.sendingAsked(words))}
+    for words in ["send it","don't forget to send it","reply to Sam","post this on the forum"] {precondition(Agent.sendingAsked(words))}
+    for words in ["draft a reply but don't send","do not under any circumstances send this","don't worry about sending it","open my messages","write an email to Sam"] {precondition(!Agent.sendingAsked(words))}
     for text in ["send it","send","yes send it","send the message please"] {precondition(Agent.plainSend(text))}
     for text in ["send it to Sam","resend it","don't send it"] {precondition(!Agent.plainSend(text))}
     do {
@@ -206,7 +212,7 @@ import SwiftUI
   do {
     let a=Agent();a.conversation=true;a.ready=true;a.listening=true;a.voiceUnmute=true
     a.outcome="verified";a.answer="Opened Clock.";a.presentCallResult()
-    precondition(a.replyText=="Opened Clock." && a.listening && !a.muted)
+    precondition(a.replyText.isEmpty && !a.unread && a.listening && !a.muted) // a confirmed job says nothing
     a.outcome="answer";a.answer="Stopwatch is selected.";a.presentCallResult()
     precondition(a.replyText==a.answer && a.listening)
     a.outcome="";a.hush()
@@ -239,8 +245,9 @@ import SwiftUI
     a.operationCount=3;a.lastOperation="Using a menu";a.focus="Safari";a.hadTool=true
     precondition(a.phase=="Checking it worked" && a.taskDetail=="Step 3 · Using a menu")
     a.replyText="Earlier result"
-    // The pill says it is working. The steps stay out of it.
-    precondition(a.pillTitle=="Working…" && a.pillNote.isEmpty)
+    // The pill says what is really going on, or that it is working while there is nothing better to say.
+    precondition(a.pillTitle==a.live && a.live=="Working…")
+    a.say("Opening Safari");precondition(a.pillTitle=="Opening Safari");a.clearLine();precondition(a.pillTitle=="Working…")
     a.muted=true;precondition(a.pillTitle=="Working · muted");a.muted=false
     a.waitingForProgress=true;precondition(a.pillTitle=="Working…");a.waitingForProgress=false
     a.busy=false;a.answer="The requested change is still unverified.";a.outcome="partial"
@@ -451,11 +458,11 @@ import SwiftUI
   do {
     let probe=Agent()
     probe.conversation=true;probe.listening=true;probe.answer="Finished.";probe.question="Can you open Safari?"
-    for state in ["reported","reply"] {
+    for state in ["reported","reply","verified"] {
       probe.outcome=state;probe.unread=true;probe.presentCallResult()
       precondition(probe.replyText.isEmpty && !probe.unread && probe.listening)
     }
-    for state in ["verified","ask","partial","blocked","error"] {
+    for state in ["ask","partial","blocked","error"] {
       probe.outcome=state;probe.presentCallResult();precondition(probe.replyText==probe.answer);probe.hush()
     }
     probe.outcome="reply"
@@ -734,6 +741,9 @@ import SwiftUI
     x.shelve();precondition(x.paused && !x.failed && x.outcome=="paused" && x.checkpoint=="Plan the trip in Notes\nCorrection: leave earlier" && x.replyText==x.answer && x.phase=="Paused · AI limit reached")
     x.paused=false;x.checkpoint="";x.question="Open the map";x.updates="";x.shelve();precondition(x.checkpoint.hasPrefix("Plan the trip"))
     x.clearCheckpoint();x.question="Open the map";x.shelve();precondition(x.checkpoint=="Open the map");x.clearCheckpoint()
+    // An AI that can't be used at all isn't called a usage limit, and the offer goes once the task does.
+    x.offer="Claude";x.unusable=true;x.shelve();precondition(x.phase=="Paused · AI not available" && x.taskDetail=="This AI can’t be used")
+    x.clearCheckpoint();precondition(x.offer.isEmpty && !x.unusable)
     // Words said to someone else leave no reply, no result and no trace in the conversation.
     x.history="User: Earlier\nUser: Yeah, Ben";x.question="Yeah, Ben";x.hush();x.overheard()
     precondition(x.history=="User: Earlier" && x.replyText.isEmpty && x.answer.isEmpty && x.outcome.isEmpty && x.conversation)

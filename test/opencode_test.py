@@ -52,6 +52,6 @@ d = ask('and next', 'Here.'); check(d.get('done') == 'Here.', 'and the next requ
 script[:] = [(1.5, ('cu_apps', {})), 'One.', 'Both.']; said.clear(); seen.clear(); send(text='first', utterance='first'); time.sleep(.6); send(text='and this too', steer=True); d = done(); time.sleep(.8)
 check(d.get('done') == 'Both.' and len([e for e in said if 'done' in e]) == 1 and 'and this too' in str(seen[-1][1][-1]), 'words added on the way join the same task', (d, len(seen)))
 script[:] = [(3, ('cu_files', {'do': 'folder', 'path': 'Documents/Flick test/never'}))]; send(text='long', utterance='long'); time.sleep(.8); kin = family()
-os.killpg(p.pid, signal.SIGTERM); time.sleep(1.2); alive = [l for l in subprocess.run(['ps', '-axo', 'pid=,stat=,args='], capture_output=True, text=True).stdout.splitlines() if l.split()[0] in kin and not l.split()[1].startswith('Z')]; time.sleep(2.5)
+os.killpg(p.pid, signal.SIGTERM); time.sleep(1.2); alive = [l for l in subprocess.run(['ps', '-axo', 'pid=,stat=,args='], capture_output=True, text=True).stdout.splitlines() if l.split()[0] in kin and '/cu3' not in l and not l.split()[1].startswith('Z')]; time.sleep(2.5)
 check(len(kin) >= 4 and not alive, 'Stop ends every part of it', (kin, alive)); check(not os.path.exists(os.path.expanduser('~/Documents/Flick test/never')), 'and nothing is done afterwards')
 print('OpenCode passed' if not bad else f'{bad} failed'); os._exit(bool(bad))

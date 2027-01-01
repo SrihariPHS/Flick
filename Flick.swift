@@ -20,11 +20,11 @@ enum Habit {
 }
 /// What runs when nothing is chosen here: Terra where this sign-in offers it, otherwise the CLI's own default.
 let standardClaude=false
-let standardModel:(id:String,fast:Bool)=Model.offered().contains{$0.id=="gpt-6.1-terra"} ? ("gpt-6.1-terra",true):("",false)
+var standardModel=Model.standard()
 struct Model:Identifiable,Hashable {
     static let claude=[Model(id:"sonnet",name:"Sonnet",about:"Quick to start and strong at using the screen."),
                        Model(id:"opus",name:"Opus",about:"Best for hard, long tasks. Slower."),
-                       Model(id:"haiku",name:"Haiku",about:"Lightest. For simple steps.")]
+                       Model(id:"haiku",name:"Haiku",about:"Best for simple questions. In tests it sometimes changed the wrong item.")]
     let id:String,name:String,about:String
     /// The provider says its fast tier counts for more.
     var costly=false
@@ -39,6 +39,9 @@ struct Model:Identifiable,Hashable {
             return Model(id:id,name:short(id),about:row["description"] as? String ?? "",costly:costly)
         }
     }
+    static func standard()->(id:String,fast:Bool) {offered().contains{$0.id=="gpt-6.1-terra"} ? ("gpt-6.1-terra",true):("",false)}
+    /// Signing in brings the list of models with it.
+    static func refreshStandard(){standardModel=standard()}
     static func short(_ id:String)->String {
         id.replacingOccurrences(of:"gpt-",with:"").split(separator:"-").map{$0.first?.isNumber==true ? String($0):$0.capitalized}.joined(separator:" ")
     }
@@ -52,7 +55,23 @@ class Agent:ObservableObject {
     /// Started by another Flick for one task, and not opened since.
     var helper=false
     var idleRelease:DispatchWorkItem?
+    /// The app a task behind the windows works in.
+    @Published var backgroundApp=""
     @Published var draft=""; @Published var answer=""; @Published var question=""; @Published var status=""; @Published var focus=""
+    /// The line in the pill while Flick works. See `say`.
+    @Published var doing=""
+    var nextDoing="",doingSince=Date.distantPast,doingWaits=false
+    /// What Undo would take back, until something else is asked for.
+    @Published var undoable=""
+    /// What was found for them to pick from, for as long as that is the question.
+    @Published var options:Options?
+    /// Which change that was. Another Flick may have made one since.
+    var undo=""
+    /// The other AI, when the chosen one can’t go on and this one can. The pill offers it.
+    @Published var offer=""
+    /// The chosen AI can’t be used at all, so waiting won’t help.
+    var unusable=false
+    @Published var accessLines=[String]()
     @Published var busy=false; @Published var listening=false; @Published var ready=false
     @Published var effort=defaults.double(forKey:"effort") { didSet { defaults.set(effort,forKey:"effort") } }
     @Published var notes=defaults.string(forKey:"notes") ?? "" { didSet { defaults.set(notes,forKey:"notes") } }
@@ -92,6 +111,8 @@ class Agent:ObservableObject {
     @Published var queue=[String]()
     @Published var trail=[String]()
     @Published var privateMode=false
+    static let app=String(ProcessInfo.processInfo.processIdentifier)
+    let pillID=UUID().uuidString
     @Published var reviewOnly=false
     @Published var pointing=true
     @Published var yieldControl=defaults.bool(forKey:"yieldControl") {didSet{defaults.set(yieldControl,forKey:"yieldControl")}}
@@ -115,7 +136,7 @@ class Agent:ObservableObject {
     var waitingSince=Date.distantPast
     /// One message at a time, so two long writes can never mix.
     let pipe=DispatchQueue(label:"Flick.pipe")
-    var pointer=CGPoint.zero,pointerEnd=CGPoint.zero
+    var pointer=CGPoint.zero,pointerEnd=CGPoint.zero,rests=Rests(),restTimer:Timer?
     var lastGesture:Quick?,lastGestureAt=Date.distantPast
     var watchStamp=""
     var bookLocked=false
@@ -123,6 +144,12 @@ class Agent:ObservableObject {
     var addressedUntil=Date.distantPast
     /// The request as the person put it, before any saved meaning was applied.
     var ownWords=""
+    /// Whose words count when what is sent was not written by the person: a card from a page, or a job the clock started.
+    var lent:String?
+    /// What they really asked for in this request. Only this can let something go out.
+    var authority=""
+    /// The clock started this one. Nobody is there to have asked for it to go out, so whatever leaves the Mac waits for a yes.
+    var planned=false
     var firstApp=""
     var lastTool=Date.distantPast
     var permissionID:Int?
@@ -179,7 +206,7 @@ class Agent:ObservableObject {
     @Published var excerpt=""
     @Published var hint=""
     @Published var attachmentName=""
-    @Published var accessMessage="" {didSet{if !accessMessage.isEmpty && oldValue.isEmpty {accessShown=Date()}}}
+    @Published var accessMessage="" {didSet{if !accessMessage.isEmpty && oldValue.isEmpty {accessShown=Date()};if accessMessage.isEmpty && !accessLines.isEmpty {accessLines=[]}}}
     var accessShown=Date.distantPast
     var accessID:Any? {didSet{if accessID == nil {permissionKey=nil;pendingSend=false;consequenceKey=nil}}}
     var permissionKey:String?
@@ -230,9 +257,29 @@ class Agent:ObservableObject {
         guard let kind=kinds.first(where:{matches(l,$0.1)}) else{return nil}
         return ("allow|"+kind.0+"|"+app,kind.2)
     }
+    /// Every one of these only sends, submits or posts.
+    static func goesOut(_ labels:[String])->Bool {
+        !labels.isEmpty && labels.allSatisfy{matches($0,#"^(?:yes,? |ok,? |confirm,? )?(?:send|submit|publish|post|reply)\b"#) && !matches($0,#"(?i)\b(?:pay|payment|money|order|transfer|all|everyone|bet|bid|delete|trash|bin|erase|remove|discard|archive|junk|spam)\b|[£$€]"#)}
+    }
+    /// Every one of these takes one named thing off a list, such as "Remove Parking", and they named it.
+    static func comesOff(_ labels:[String],_ words:String)->Bool {
+        !labels.isEmpty && labels.allSatisfy{label in
+            guard let m=label.range(of:#"(?i)^remove (?=\S)"#,options:.regularExpression),!matches(label,#"(?i)\b(?:all|every\w*|account|access|permanent\w*|device|user|member)\b"#) else{return false}
+            let thing=label[m.upperBound...].lowercased().split{!$0.isLetter && !$0.isNumber}.filter{$0.count>2 && !["the","from","and","for"].contains($0)}
+            let said=Set(words.lowercased().split{!$0.isLetter && !$0.isNumber})
+            return !thing.isEmpty && said.contains(thing[0])
+        }
+    }
+    /// One question can cover several steps. It is remembered, and answered from memory, only when every one of them is of
+    /// the same kind, so an allowed “Send” never lets a “Delete” through with it.
+    static func groupMemory(labels:[String],app:String)->(key:String,lasting:Bool)? {
+        let all=labels.map{consequenceMemory(label:$0,app:app)}
+        guard let first=all.first ?? nil,all.allSatisfy({$0?.key==first.key}) else{return nil}
+        return first
+    }
     /// Did the request ask for something to go out?
     static func sendingAsked(_ words:String)->Bool {
-        if matches(words,#"\b(?:don[’']?t|do not|not|never|without|before|no)\s+(?:\w+\s+){0,2}?(?:send|submit|publish|post)(?:ing)?\b"#) {return false}
+        if matches(words,#"\b(?:don[’']?t|do not|not|never|without|before|no)\s+(?!forget|hesitate)(?:\w+\s+){0,5}?(?:send|submit|publish|post)(?:ing)?\b"#) {return false}
         if matches(words,#"\b(?:send|submit|publish|post)(?:ing)?\b"#) {return true}
         let asked=matches(words,#"(?<!this )(?<!that )(?<!the )(?<!my )(?<!an )(?<!a )(?<!your )(?<!last )(?<!new )(?<!open )(?<!read )(?<!of )\b(?:message|text|e-?mail|tell|ask)\s+(?!chat|thread|app|from|window|list|box|field|on\b|in\b|is\b|and\b|that\b|it\b)\w|\b(?:reply|respond)\b|\b(?:start|begin|create|make|launch|kick off)\b.{0,30}\b(?:thread|chat|agent)\b|\bprompt\b"#)
         return asked && !(matches(words,#"\b(?:draft|compose|prepare|write)\b"#) && !matches(words,#"\b(?:thread|chat|prompt|agent)\b"#))
@@ -284,6 +331,11 @@ class Agent:ObservableObject {
         }
         watchdog=check
         DispatchQueue.main.asyncAfter(deadline:.now()+delay,execute:check)
+    }
+    /// One line to the running task, behind anything still being sent.
+    func tellBridge(_ d:[String:Any]){
+        guard let input,let bytes=try? JSONSerialization.data(withJSONObject:d) else{return}
+        pipe.async {try? input.fileHandleForWriting.write(contentsOf:bytes+Data([10]))}
     }
     func answerAccess(_ allow:Bool,manual:Bool=true){
         guard let request=accessID,let input else{return}
@@ -375,7 +427,7 @@ class Agent:ObservableObject {
         let id=generation
         if let p=process,p.isRunning { kill(-p.processIdentifier,SIGTERM);p.terminate() }
         process=nil;input=nil
-        ready=true;busy=false;failed=false
+        ready=true;busy=false;failed=false;clearLine()
         guard connect else{return}
         let p=Process(),i=Pipe(),o=Pipe()
         process=p;input=i
@@ -391,6 +443,8 @@ class Agent:ObservableObject {
         else if local {p.environment?["FLICK_LOCAL_URL"]=Servers.address;p.environment?["FLICK_LOCAL_MODEL"]=localModel}
         else if claude {p.environment?["FLICK_CLAUDE"]=claudeModel;p.environment?["FLICK_EFFORT"]=levels[Int(effort)]}
         if !local,!runningModel.isEmpty {p.environment?["FLICK_MODEL"]=runningModel}
+        // Someone without Codex has the copy Flick fetched for them.
+        if !local,!claude,Codex.supply.ready,Codex.tool("codex")==nil || defaults.bool(forKey:"ownCodex") {p.environment?["FLICK_CODEX"]=Codex.own.path}
         if !claude,defaults.bool(forKey:Habit.hands) {p.environment?["FLICK_HANDS"]="flick"}
         if fast != nil || runningFast {p.environment?["FLICK_TIER"]=runningFast ? "priority":"default"}
         p.standardInput=i;p.standardOutput=o;p.standardError=FileHandle.nullDevice
@@ -424,6 +478,7 @@ class Agent:ObservableObject {
                         if d["backgroundChanged"] as? Bool == true {
                             self.backgroundTurn=true;Markup.shared.clear(for:self)
                         }
+                        if let app=d["backgroundApp"] as? String {self.backgroundApp=app}
                         if let note=d["backgroundError"] as? String {self.hint=note}
                         if d["clearAccess"] as? Bool == true {self.accessID=nil;self.accessMessage="";self.expectProgress(after:30)}
                         if let message=d["accessMessage"] as? String,let request=d["accessID"] {
@@ -439,12 +494,23 @@ class Agent:ObservableObject {
                                self.consumeSendConsent(d,front:self.visibleFront?.localizedName ?? "") {
                                 self.answerAccess(true,manual:false);return
                             }
+                            // They asked for it to go out, a second reader found it is what they asked for, and access is
+                            // automatic. Deleting, paying and the rest still ask.
+                            if d["confirm"] as? Bool == true,d["once"]==nil,d["checked"] as? Bool==true,!self.privateMode,!self.planned,defaults.bool(forKey:"allowComputerUseApps"),
+                               case let labels=d["actionLabels"] as? [String] ?? [d["actionLabel"] as? String ?? ""],
+                               Agent.goesOut(labels) && Agent.sendingAsked(self.authority) || Agent.comesOff(labels,self.authority) {
+                                self.answerAccess(true,manual:false);return
+                            }
+                            // Automatic access asks only about what can't be taken back.
+                            if d["confirm"] as? Bool == true,d["once"]==nil,d["undoable"] as? Bool==true,defaults.bool(forKey:"allowComputerUseApps"),!self.planned {
+                                self.answerAccess(true,manual:false);return
+                            }
                             // An earlier Allow for this kind of step in this app. A send the request
                             // didn't ask for still asks, and private mode neither uses nor saves these.
-                            if d["confirm"] as? Bool == true,!self.privateMode,
+                            if d["confirm"] as? Bool == true,d["once"]==nil,!self.privateMode,
                                let label=d["actionLabel"] as? String,let app=d["actionApp"] as? String,
-                               let memory=Agent.consequenceMemory(label:label,app:app),
-                               !(matches(label,#"^(?:yes,? |ok,? |confirm,? )?(?:send|submit|publish|post|reply all|forward)\b"#) && !Agent.sendingAsked(self.question)) {
+                               let memory=Agent.groupMemory(labels:d["actionLabels"] as? [String] ?? [label],app:app),
+                               !(matches(label,#"^(?:yes,? |ok,? |confirm,? )?(?:send|submit|publish|post|reply all|forward)\b"#) && (self.planned || !Agent.sendingAsked(self.authority))) {
                                 if self.remembers(memory.key) || self.taskApprovals.contains(memory.key) {
                                     self.answerAccess(true,manual:false);return
                                 }
@@ -454,6 +520,7 @@ class Agent:ObservableObject {
                             if d["confirm"] == nil && (defaults.bool(forKey:"allowComputerUseApps") || self.remembers(self.permissionKey)) {
                                 self.answerAccess(true,manual:false);return
                             }
+                            self.accessLines=d["accessLines"] as? [String] ?? []
                             self.accessMessage=message
                             controller.presentActivity()
                         }
@@ -475,6 +542,9 @@ class Agent:ObservableObject {
                             self.expectProgress()
                             Markup.shared.add(CGRect(x:box[0],y:box[1],width:box[2],height:box[3]),d["note"] as? String ?? "",for:self)
                         }
+                        if let next=d["coach"] as? [String:Any],self.busy {self.expectProgress();Markup.shared.clear(for:self);Coach.shared.show(next,for:self)}
+                        if let hint=d["coachHint"] as? String {Coach.shared.nudge(hint,for:self)}
+                        if d["coachEnd"] != nil {Coach.shared.clear(for:self)}
                         if let n=d["renote"] as? Int,self.busy,!self.parked {
                             self.expectProgress();Markup.shared.rewrite(n,d["note"] as? String ?? "",for:self)
                         }
@@ -485,14 +555,25 @@ class Agent:ObservableObject {
                             self.status=self.operationFailed ? "Checking what went wrong":"Checking it worked"
                             self.expectProgress()
                         }
-                        if let s=d["status"] as? String {self.expectProgress(after:d["tool"] != nil ? 30:45);self.status=s;self.event(s);if d["tool"] != nil {self.hadTool=true;self.lastTool=Date()
+                        if let line=d["undoable"] as? String,self.busy {self.undoable=line;self.undo=d["undo"] as? String ?? ""}
+                        if let name=d["detail"] as? String,self.busy {
+                            // Later requests take the chat along, so what they told Flick to keep is not in it.
+                            let said="Save my "+name
+                            self.history=self.history.replacingOccurrences(of:"\nUser: "+self.question,with:"\nUser: "+said)
+                            self.question=said;self.activity.removeAll();self.saveRecent()
+                        }
+                        if let request=d["host"] as? [String:Any] {self.host(request)}
+                        if let s=d["status"] as? String {self.say(s);self.expectProgress(after:d["tool"] != nil ? 30:45);self.status=s;self.event(s);if d["tool"] != nil {self.hadTool=true;self.lastTool=Date()
                         }}
                         if let s=d["part"] as? String {self.expectProgress();self.answer=s}
                         if let s=(d["done"] ?? d["error"]) as? String {
-                            self.sendConsent=nil;self.cancelProgressCheck();self.accessID=nil;self.accessMessage="";self.answer=s; self.busy=false;self.steerable=false;self.cleanImages()
+                            Coach.shared.clear(for:self)
+                            self.sendConsent=nil;self.cancelProgressCheck();self.accessID=nil;self.accessMessage="";self.answer=s; self.busy=false;self.clearLine();self.steerable=false;self.cleanImages()
                             self.failed=d["error"] != nil || (d["failed"] as? Bool == true)
+                            if self.failed,!self.claude,Codex.signedOut(s) {self.answer="Flick needs you to sign in again. Nothing was done.";controller.openGuide(at:.account)}
                             self.outcome=d["outcome"] as? String ?? "reply"
-                            if d["limit"] as? Bool == true {self.shelve();return}
+                            self.options=self.outcome=="ask" ? Options(d["options"]):nil
+                            if d["limit"] as? Bool == true {self.offer=d["offer"] as? String ?? "";self.unusable=d["unusable"] as? Bool == true;self.shelve();return}
                             if self.outcome=="ignored" {self.overheard();return}
                             self.shelf=""
                             let previousSite=self.activity["siteHost"]
@@ -521,7 +602,7 @@ class Agent:ObservableObject {
                             controller.finished(self)
                             self.clearDone()
                             self.presentCallResult()
-                            self.history=String((self.history+"\nAssistant ("+self.outcome+"): "+self.answer).suffix(8000))
+                            self.history=String((self.history+"\nAssistant ("+self.outcome+"): "+self.answer+(self.options?.spoken ?? "")).suffix(8000))
                             self.saveRecent();self.drainSpeech()
                         }
                     }
@@ -531,8 +612,8 @@ class Agent:ObservableObject {
         }
     }
     func reset(){
-        Markup.shared.clear(for:self)
-        activity=[:];sentFacts=[];recentAppActions=[];clearCheckpoint();pinned="";queue=[];trail=[];held="";unread=false;outcome="";typedBacklog=[];stopVoice();detach();cleanImages();clearRecent();history="";answer="";question="";draft="";failed=false;folded=false;boot()
+        Markup.shared.clear(for:self);Watch.shared.clear(for:self);Lookout.shared.clear(for:self)
+        activity=[:];sentFacts=[];recentAppActions=[];clearCheckpoint();pinned="";queue=[];trail=[];held="";unread=false;outcome="";options=nil;typedBacklog=[];stopVoice();detach();cleanImages();clearRecent();history="";answer="";question="";draft="";failed=false;folded=false;boot()
     }
     static func onlyLook(_ text:String)->Bool {
         matches(text,#"(?i)\b(?:only|just)\s+(?:look|read|watch)\b|\blook\s+only\b|\bjust\s+observe\b"#)
@@ -544,9 +625,11 @@ class Agent:ObservableObject {
         guard ready,!text.isEmpty || hasContext else{return}
         if !modelOnly {callLaunch=nil}
         let readOnly=reviewOnly || (!modelOnly && Self.onlyLook(text))
+        // What they say next is about what they just showed, so no shortcut may answer it.
+        let shown=Watch.shared.take(for:self)
         let runBehind=Quick.backgroundRequested(text) || (backgroundNext && !spokenSend) || (modelOnly && backgroundTurn)
-        if !runBehind && !modelOnly && !hasContext && pinned.isEmpty && !readOnly && intercept(text) {return}
-        if !runBehind && !modelOnly && !text.isEmpty && !readOnly && runQuick(text) {draft="";return}
+        if shown.isEmpty && !runBehind && !modelOnly && !hasContext && pinned.isEmpty && !readOnly && intercept(text) {return}
+        if shown.isEmpty && !runBehind && !modelOnly && !text.isEmpty && !readOnly && runQuick(text) {draft="";return}
         if input==nil {boot(connect:true)}
         guard process?.isRunning==true || (process==nil && input != nil) else {input=nil;answer="The AI couldn’t start. Try again.";failed=true;return}
         Markup.shared.beginTurn(for:self)
@@ -555,16 +638,17 @@ class Agent:ObservableObject {
         operationCount=0;lastOperation="";operationFailed=false;taskApprovals=[];pickedUp=false
         lastTool = .distantPast;updates="";trail=[];hadTool=false;started=Date();firstApp=NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
         event("Thinking")
-        unread=false;outcome="";failed=false;folded=false;question=text.isEmpty ? attachmentName:text;draft="";answer="";busy=true;status="Thinking"
+        unread=false;outcome="";failed=false;folded=false;question=text.isEmpty ? attachmentName:text;draft="";answer="";undoable="";options=nil;offer="";unusable=false;busy=true;status="Thinking";clearLine()
         expectProgress()
-        backgroundTurn=runBehind;backgroundNext=false
+        backgroundTurn=runBehind;backgroundApp=runBehind ? (focus.isEmpty ? "":focus):"";backgroundNext=false
         let foreground=visibleFront?.localizedName ?? focus
         if spokenSend && !modelOnly && !hasContext && pinned.isEmpty && !backgroundTurn && !readOnly && conversation && !muted {
             sendConsent=(foreground,Date()+45)
         }
         let facts=selectedFacts,chosen=Set(facts.map(\.id))
+        authority=ownWords.isEmpty || modelOnly ? text:ownWords
         defer {ownWords=""}
-        let obj:[String:Any]=["utterance":text,"authority":ownWords.isEmpty || modelOnly ? text:ownWords,"points":runBehind ? []:points,"applications":[String:String](),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":runBehind,"watch":!runBehind && !Habit.on(Habit.behind),"keepPages":!Habit.on(Habit.tidy),"noNotes":!Habit.on(Habit.notes),"askApps":!defaults.bool(forKey:"allowComputerUseApps"),"activity":activity,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"voice":conversation,"quiet":conversation && !readOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText(using:facts),"review":readOnly,"history":history+(runBehind ? "":Markup.shared.reference(for:self))]
+        let obj:[String:Any]=["utterance":text,"authority":ownWords.isEmpty || modelOnly ? text:ownWords,"points":runBehind ? []:points,"applications":[String:String](),"direct":!hasContext && pinned.isEmpty && UserDefaults.standard.bool(forKey:"allowComputerUseApps"),"background":runBehind,"watch":!runBehind && !Habit.on(Habit.behind),"keepPages":!Habit.on(Habit.tidy),"noNotes":!Habit.on(Habit.notes),"askApps":!defaults.bool(forKey:"allowComputerUseApps"),"activity":activity,"context":hasContext || !pinned.isEmpty,"recovery":modelOnly,"voice":conversation,"quiet":conversation && !readOnly && !wantsAnswer(text),"text":payload,"image":imageURL?.path ?? "","focus":foreground,"effort":levels[Int(effort)],"notes":memoryText(using:facts),"review":readOnly,"private":privateMode,"shown":shown,"history":history+(runBehind ? "":Markup.shared.reference(for:self))]
         do {
             func encode() throws -> Data {
                 var payload=obj
@@ -677,6 +761,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
     @objc func stopAll(){
         stopped=Date()
         for f in flock.all {
+            Watch.shared.clear(for:f);Lookout.shared.clear(for:f)
             if f.quickRunning {f.stopQuick()}
             if f.paused {f.clearCheckpoint()}
             f.stopVoice();f.clearCallContext();if f.busy {f.send()}
@@ -704,6 +789,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
     }
     var stopped=Date.distantPast  // helpers still waiting for a place then are not started
     var hot:EventHotKeyRef?
+    private var quitSignal:DispatchSourceSignal?
     func applicationDidFinishLaunching(_ n:Notification){
         DispatchQueue.global(qos:.userInitiated).async { _=Quick.appNames }
         if !CommandLine.arguments.contains(where:{$0.hasPrefix("--")}) {freshEngine();DispatchQueue.global(qos:.utility).async{self.retireOlderCopies()}}
@@ -727,6 +813,10 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
             }}
             return
         }
+        Handoff.start{self.begin()}
+    }
+    func begin(){
+        Later.shared.begin()
         DistributedNotificationCenter.default().addObserver(self,selector:#selector(reportAccess),name:Notification.Name("local.srihari.Flick.checkAccess"),object:nil)
         if CommandLine.arguments.contains("--request-access") {
             let key=kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
@@ -780,14 +870,27 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         else if CommandLine.arguments.contains("--compose") {show()}
         else if conflict || a.paused || (defaults.bool(forKey:"welcomed") && defaults.object(forKey:"pillOpen") as? Bool ?? true) {presentActivity()}
         NotchLink.shared.start()
+        // The first start of all draws and compiles far more than any later one. What it no longer uses goes back to macOS.
+        DispatchQueue.main.asyncAfter(deadline:.now()+20){malloc_zone_pressure_relief(nil,0)}
         if !defaults.bool(forKey:"welcomed") {welcomeGuide()}
+        else {checkSetup()}
+    }
+    /// Set up before, and something it needs has gone since: a permission taken away, or an update macOS sees as another app.
+    private func checkSetup(){
+        if AXIsProcessTrusted() {defaults.set(true,forKey:"hadControl")}
+        else if defaults.bool(forKey:"hadControl") {openGuide(at:.control);return}
+        if !a.claude,!a.local,Codex.find()==nil {openGuide(at:.account)}
+        DispatchQueue.global(qos:.utility).async {Codex.tidy()}
     }
     /// Opening Flick again from Finder or Spotlight brings the pill to you.
-    func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows:Bool)->Bool {show();return false}
+    func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows:Bool)->Bool {
+        if !defaults.bool(forKey:"welcomed") {if PermissionBar.shared.active {PermissionBar.shared.reopen()} else {welcomeGuide()}} else if !Handoff.again() {show()}
+        return false
+    }
     @objc func settingsAction(){openSettings()}
     @objc func quit(){app.terminate(nil)}
     @objc func newChat(){a.reset();show()}
-    @objc func newFlick(){if NotchLink.shared.attached {return};presentActivity();addFlick()}
+    @objc func newFlick(){if NotchLink.shared.attached && NotchLink.shared.version<2 {return};presentActivity();addFlick()}
     @objc func ask(){show()}
     /// ⌘→ opens the pill, moves the keyboard to it, and puts it away once you're in it.
     @objc func toggle(){
@@ -876,6 +979,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
             fileTimer=Timer.scheduledTimer(withTimeInterval:2,repeats:true){[weak self] _ in self?.flock.all.forEach{$0.pollWatch()}}
         } else if !watching {fileTimer?.invalidate();fileTimer=nil}
         for f in all {release(f)}
+        BackgroundView.shared.sync(all)
         pill.lineUp(flock.width)
         track();updateIndicator();NotchLink.shared.push()
     }
@@ -894,7 +998,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         DispatchQueue.main.asyncAfter(deadline:.now()+(f.claude && !f.local ? 180 : 900),execute:task)
     }
     func captureFocus(){
-        a.pointer=CGEvent(source:nil)?.location ?? .zero;a.pointerEnd = .zero
+        a.pointer=CGEvent(source:nil)?.location ?? .zero;a.pointerEnd = .zero;a.rests=Rests()
         let front=a.visibleFront
         a.icon=front?.icon;a.focus=front?.localizedName ?? "Mac"
     }
@@ -907,8 +1011,10 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         let url=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Flick/access-status")
         try? (AXIsProcessTrusted() ? "enabled":"disabled").write(to:url,atomically:true,encoding:.utf8)
     }
-    func applicationWillTerminate(_ n:Notification){NotchLink.shared.stop();for f in flock.all {f.stopVoice();f.detach();f.cleanImages();if let p=f.process,p.isRunning {kill(-p.processIdentifier,SIGTERM);p.terminate()}}}
+    func applicationWillTerminate(_ n:Notification){NotchLink.shared.stop();BackgroundView.shared.sync([]);for f in flock.all {f.stopVoice();f.detach();f.cleanImages();if let p=f.process,p.isRunning {kill(-p.processIdentifier,SIGTERM);p.terminate()}}}
 }
 let controller=Controller()
-@main struct FlickApp { static func main(){app.delegate=controller
+@main struct FlickApp { static func main(){
+    if CommandLine.arguments.contains("--version") {print("Flick "+Release.current);return}
+    app.delegate=controller
 app.run()}}

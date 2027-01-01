@@ -3,7 +3,7 @@
 # Needs a terminal with Accessibility. Leaves your apps alone and stays behind them.
 set -eu
 cd "${0:A:h:h}"
-work=$(mktemp -d); trap 'pkill -x FlickFixture || true; pkill -f "$work/KeySink" || true; pkill -f "$work/FlickTextEdit" || true; rm -rf "$work"' EXIT
+work=$(mktemp -d); work=${work:A}; trap 'pkill -f "$work/FlickFixture" || true; pkill -f "$work/KeySink" || true; pkill -f "$work/FlickTextEdit" || true; rm -rf "$work"' EXIT
 app="$work/FlickFixture.app/Contents"; mkdir -p "$app/MacOS"
 swiftc -O -swift-version 5 -parse-as-library test/EngineFixture.swift -o "$app/MacOS/FlickFixture"
 cat > "$app/Info.plist" <<'P'

@@ -4,7 +4,15 @@ import AppKit
 /// Codex stops before every step on the Mac and waits for Flick's yes, so the ask-first rule holds here too.
 /// With FLICK_HANDS=flick it gets Flick's own engine instead, through the same relay as Claude, which does the asking itself.
 final class Codex: Agent {
-    private let own = ProcessInfo.processInfo.environment["FLICK_HANDS"] == "flick"
+    /// Flick's own copy of Codex is only its server, without hands. And what Codex reads by itself can't have saved details taken out of it.
+    private let own = ProcessInfo.processInfo.environment["FLICK_HANDS"] == "flick" || Codex.supplied != nil || !Codex.hands || Kit.secrets
+    /// Codex's own computer use comes with its desktop app. The command alone has none.
+    private static var hands: Bool {
+        let environment = ProcessInfo.processInfo.environment
+        return environment["FLICK_HANDS"] != nil || FileManager.default.fileExists(atPath: (environment["CODEX_HOME"] ?? home + "/.codex") + "/plugins/cache/openai-bundled/unified-computer-use")
+    }
+    /// The copy Flick fetched for someone who has no Codex.
+    private static let supplied = ProcessInfo.processInfo.environment["FLICK_CODEX"].flatMap { FileManager.default.isExecutableFile(atPath: $0) ? $0 : nil }
     private var starting = false, unmarked = false, thread = "", running = "", said = "", id = 10
     private var early: [[String: Any]] = []  // asked before the thread was there
     private var code: [String: String] = [:], agreed: [String: Bool] = [:], apps = Set<String>(), at = ""
@@ -25,7 +33,7 @@ final class Codex: Agent {
             hands = ["features.computer_use=false", "features.browser_use=false", "features.plugins=false", "mcp_servers.cu.command=" + quoted(relay), "mcp_servers.cu.args=[" + ["mcp", socketPath, dir, "\(getpid())"].map(quoted).joined(separator: ",") + "]",
                      "mcp_servers.cu.tool_timeout_sec=7500", "mcp_servers.cu.default_tools_approval_mode=\"approve\""].flatMap { ["-c", $0] }
         }
-        p.arguments = ["codex"] + off + hands + ["-c", "web_search=\"disabled\"", "-c", "skills.include_instructions=false", "-c", "include_apps_instructions=false", "-c", "project_doc_max_bytes=0", "app-server"]
+        p.arguments = [Codex.supplied ?? "codex"] + off + hands + ["-c", "web_search=\"disabled\"", "-c", "skills.include_instructions=false", "-c", "include_apps_instructions=false", "-c", "project_doc_max_bytes=0"] + (Codex.supplied == nil ? ["app-server"] : [])
         p.environment = environment
         return p
     }
@@ -40,7 +48,7 @@ final class Codex: Agent {
         let quit: [String: Any] = ["type": "function", "name": "quit_app", "description": "Close an app, as its own Quit command does. It keeps unsaved work: then it stays open and says so.",
                                    "inputSchema": ["type": "object", "required": ["app"], "properties": ["app": ["type": "string"]]] as [String: Any]]
         var start: [String: Any] = ["model": environment["FLICK_MODEL"] ?? "gpt-6-luna", "ephemeral": true, "sandbox": "read-only", "approvalPolicy": "on-request", "cwd": dir,
-                                    "developerInstructions": own ? prompt : Codex.rules, "dynamicTools": own ? [] : [Files.tool.merging(["type": "function"]) { $1 }, open, quit, more, Notes.tool.merging(["type": "function"]) { $1 }]]
+                                    "developerInstructions": own ? prompt : Codex.rules, "dynamicTools": own ? [] : [Files.tool.merging(["type": "function"]) { $1 }, open, quit, more, Notes.tool.merging(["type": "function"]) { $1 }] + Kit.tools.map { $0.merging(["type": "function"]) { $1 } }]
         if let tier = environment["FLICK_TIER"], tier != "default" { start["serviceTier"] = tier }
         send("thread/start", start, 2)
     }
@@ -80,7 +88,7 @@ final class Codex: Agent {
             // Several calls in one go: none of them alone completes the request.
             for key in tools.keys { tools[key]!.last = false }
             tools[item["id"] as? String ?? ""] = (said, changes, tools.isEmpty && provesItself(name, input))
-            watching = name == "watch" ? input["app"] as? String ?? "it" : nil
+            watching = waits(name, input)
             used = true
             trace("→ \(name) " + String(decoding: json(input), as: UTF8.self))
             emit(["status": said, "tool": true])
@@ -93,7 +101,9 @@ final class Codex: Agent {
             if !worked { stumbled = true }
             watching = nil
             emit(["activity": label, "mutating": changes, "ok": worked])
-            if last, worked, busy, !steered, !stumbled, tools.isEmpty, plainlyWorked(came) {
+            let mine = label == "Working on it"
+            if mine, settled(last) { id += 1; if !running.isEmpty { send("turn/interrupt", ["threadId": thread, "turnId": running], id) }; return }
+            if last, !mine, worked, busy, !steered, !stumbled, tools.isEmpty, plainlyWorked(came) {
                 FileManager.default.createFile(atPath: dir + "/over", contents: nil)
                 tail = true
                 finish("Done.", failed: false)
@@ -146,14 +156,18 @@ final class Codex: Agent {
         if method == "item/tool/call" {
             let name = a["tool"] as? String ?? "", input = a["arguments"] as? [String: Any] ?? [:]
             used = true
+            watching = waits(name, input)
             emit(["status": name == "quit_app" ? "Closing \(input["app"] as? String ?? "it")" : label(name == "open_item" ? "open" : name, input), "tool": true])
             cards.async { [self] in
                 let (ok, text) = run(name, input, look: look)
                 trace("→ \(name) \(String(decoding: json(input), as: UTF8.self))"); trace("← \(text.prefix(300))")
-                turn.withLock { worked = ok || name == "mark"; unmarked = name == "mark" && !ok }  // without a note, words are still an answer. A bare "Done." is not
+                turn.withLock { watching = nil; worked = ok || name == "mark"; unmarked = name == "mark" && !ok }  // without a note, words are still an answer. A bare "Done." is not
                 if name == "mark" { passOn() }
-                emit(["activity": label(name, input), "mutating": name != "mark", "ok": ok])
+                emit(["activity": label(name, input), "mutating": !["mark", "guide"].contains(name), "ok": ok])
+                if name == "use" { passOn() }
+                let over = name == "use" && turn.withLock { settled(ok && input["last"] as? Bool == true) }
                 reply(["contentItems": [["type": "inputText", "text": text]], "success": ok])
+                if over { turn.withLock { self.id += 1; if !running.isEmpty { send("turn/interrupt", ["threadId": thread, "turnId": running], self.id) } } }
             }
             return
         }
@@ -191,9 +205,20 @@ final class Codex: Agent {
         message.range(of: #"^Allow (?:Codex|ChatGPT|Computer Use) to (?:use|control|access) ["“'‘]?[^"”?\n]{1,80}["”'’]?\s*\??$"#, options: .regularExpression) != nil
     }
     private func run(_ name: String, _ a: [String: Any], look: Bool) -> (Bool, String) {
-        if look, name != "mark", name != "files" || !["find", "list", "read"].contains(a["do"] as? String) { return (false, "The user asked you only to look.") }
+        if look, !["mark", "guide", "use"].contains(name), name != "files" || !["find", "list", "read"].contains(a["do"] as? String) { return (false, "The user asked you only to look.") }
         switch name {
         case "files": return Files.run(a)
+        case "use": return kit.run(a)
+        case "guide":
+            startEngine(socketPath)
+            guard let fd = connectEngine(socketPath) else { return (false, "It could not be shown. Say it in words.") }
+            defer { close(fd) }
+            let from = Lines(fd), to = FileHandle(fileDescriptor: fd)
+            return kit.walk(a) { tool, ask in
+                put(["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": tool, "arguments": ask]], to: to)
+                let result = from.next().flatMap(parse)?["result"] as? [String: Any]
+                return result?["isError"] as? Bool == true ? nil : (result?["content"] as? [[String: Any]])?.first?["text"] as? String
+            }
         case "mark":
             let app = a["app"] as? String ?? "", names = turn.withLock { labels.first { $0.key.lowercased() == app.lowercased() }?.value ?? [:] }
             return Notes.draw(a, in: dir) { ask in

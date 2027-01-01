@@ -10,6 +10,10 @@ func flickTool(_ tool: String, _ args: [String: Any]) throws -> Reply? {
     switch tool {
     case "point": return Reply(text: try pointed(args))
     case "where":
+        if let path = args["menu"] as? String {
+            guard let app = runningApp(args["app"] as? String ?? "") else { return Reply(text: "") }
+            return Reply(text: menuSpot(app.processIdentifier, path))
+        }
         guard let e = element(args), let f = frame(e.e) else { return Reply(text: "") }
         return Reply(text: "\(Int(f.minX)) \(Int(f.minY)) \(Int(f.width)) \(Int(f.height))")
     case "spots": return Reply(text: try spots(args))
@@ -67,6 +71,22 @@ private func spots(_ args: [String: Any]) throws -> String {
         guard let f = box(on), f.width > 1, f.height > 1 else { return "-" }
         return "\(Int(f.minX)) \(Int(f.minY)) \(Int(f.width)) \(Int(f.height))"
     }.joined(separator: "\n")
+}
+
+/// Where the next part of a menu path is, with its depth and how many parts there are. An item only has a real place
+/// while the menu it is in hangs open, so until then this is the part that opens it.
+private func menuSpot(_ pid: pid_t, _ path: String) -> String {
+    let parts = path.split(separator: ">").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    // Never the way to an item that isn't there.
+    guard !parts.isEmpty, (try? resolveMenu(pid, parts.joined(separator: ">"))) != nil else { return "" }
+    for n in stride(from: parts.count, through: 1, by: -1) {
+        guard let item = try? resolveMenu(pid, parts.prefix(n).joined(separator: ">")), let f = frame(item), f.width > 1, f.height > 1 else { continue }
+        if n > 1 {
+            guard let opener = try? resolveMenu(pid, parts.prefix(n - 1).joined(separator: ">")), attr(opener, kAXSelectedAttribute) as? Bool == true else { continue }
+        }
+        return "\(Int(f.minX)) \(Int(f.minY)) \(Int(f.width)) \(Int(f.height)) \(n - 1) \(parts.count)"
+    }
+    return ""
 }
 
 private func element(_ args: [String: Any]) -> (e: AXUIElement, app: NSRunningApplication)? {

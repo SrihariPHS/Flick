@@ -23,6 +23,7 @@ enum Servers {
     private final class Stay:NSObject,URLSessionTaskDelegate {
         func urlSession(_ s:URLSession,task:URLSessionTask,willPerformHTTPRedirection r:HTTPURLResponse,newRequest:URLRequest,completionHandler:@escaping(URLRequest?)->Void) {completionHandler(nil)}
     }
+    static func free(_ model:String)->Bool {model.hasPrefix("opencode/") && model.hasSuffix("-free")}
     /// The models an address offers. Nil if there is no model server.
     static func models(_ address:String)async->[String]? {
         if address==openCode {
@@ -31,7 +32,8 @@ enum Servers {
                 let p=Process(),o=Pipe();p.executableURL=agent;p.arguments=["opencode-models"];p.standardOutput=o;p.standardError=FileHandle.nullDevice
                 do {try p.run()} catch {done.resume(returning:nil);return}
                 let said=String(decoding:o.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self);p.waitUntilExit()
-                done.resume(returning:p.terminationStatus==0 ? said.split(separator:"\n").map(String.init):nil)
+                // OpenCode gives its free AIs only to its own window.
+                done.resume(returning:p.terminationStatus==0 ? said.split(separator:"\n").map(String.init).filter{!free($0)}:nil)
             }}
         }
         guard let url=URL(string:address+"/models") else{return nil}
@@ -74,6 +76,7 @@ struct LocalSettings:View {
         if looking {return "Looking for AIs…"}
         if openCode {
             guard models != nil else{return "OpenCode didn’t answer. Check that it is signed in, then press Look again."}
+            if models!.isEmpty || Servers.free(a.localModel) {return "OpenCode’s free AIs only work inside OpenCode itself. Connect another AI in OpenCode, or choose ChatGPT or Claude above."}
             return a.localModel.hasPrefix("ollama/") ? "Runs on this Mac.":"Through OpenCode. What you ask and what is on the screen goes to the company that runs this AI."
         }
         guard let models else{return custom ? "Nothing answers at that address. Check it, then press Look again.":"Not running. Open \(Servers.usual.first{$0.1==address}?.0 ?? "it") on this Mac, then press Look again."}

@@ -10,7 +10,7 @@ func save(){try? "\(clicks)\n\(view.string)".write(toFile:CommandLine.arguments[
 let app=NSApplication.shared
 app.setActivationPolicy(.regular)
 let area=NSScreen.main!.visibleFrame
-let window=NSWindow(contentRect:NSRect(x:area.midX-450,y:area.minY+60,width:900,height:area.height-140),styleMask:[.titled],backing:.buffered,defer:false)
+let window=NSWindow(contentRect:NSRect(x:area.minX+40,y:area.minY+60,width:area.width-80,height:area.height-140),styleMask:[.titled],backing:.buffered,defer:false)
 window.title="Pill test · stand-in app"
 view=Sink(frame:window.contentView!.bounds);view.autoresizingMask=[.width,.height];view.font = .systemFont(ofSize:15)
 view.backgroundColor=CommandLine.arguments.contains("dark") ? .black:.white

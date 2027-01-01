@@ -96,7 +96,7 @@ extension Agent {
     func park(){
         guard !parked else{return}
         parked=true;inline=false;pillKey=false;showSteps=false
-        Markup.shared.fold(for:self)
+        Markup.shared.fold(for:self);Coach.shared.fold(for:self)
         guard conversation else{return}
         hushed = !muted
         if muted {disconnectMic()} else {toggleMute()}
@@ -105,7 +105,7 @@ extension Agent {
     func unpark(){
         guard parked else{return}
         parked=false;unread=false
-        Markup.shared.unfold(for:self)
+        Markup.shared.unfold(for:self);Coach.shared.unfold(for:self)
         guard conversation else{hushed=false;return}
         if hushed {hushed=false;if muted {toggleMute()}}
         else if voiceUnmute {startListening()}
@@ -196,7 +196,9 @@ extension Controller {
         if f.paused {f.clearCheckpoint()}
         if f.busy {f.send()}
         withAnimation(motion){flock.remove(f)}
-        forget(f);f.boot();f.detach();f.cleanImages()
+        Watch.shared.clear(for:f);Lookout.shared.clear(for:f);forget(f);f.boot()
+        if f.privateMode {Desk.run(["private-over",Agent.app,f.pillID])}
+        f.detach();f.cleanImages()
         if was {let next=a;next.pillVisible=f.pillVisible;next.unpark();next.pillKey=pill.isKeyWindow;if pill.isKeyWindow && !next.typing {pill.giveBackKeys()}}
         settled()
     }

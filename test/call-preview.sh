@@ -1,7 +1,7 @@
 #!/bin/zsh
 set -eu
 cd "${0:A:h:h}"
-source runtime/flags.sh
+source test/app.sh
 work=$(mktemp -d)
 echo "Test executable: $work/AgentTest"
 sed '/^@main struct FlickApp/,$d;s/UserDefaults.standard/UserDefaults(suiteName:"FlickTest-'$$'")!/' Flick.swift > "$work/Copy.swift"
