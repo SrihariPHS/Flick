@@ -1,0 +1,101 @@
+Build,Model,Job,Run,First model event ms,First text or tool ms,Rounds,Calls in order (ms),Explicit waits,First act starts ms,After last tool ms,Total ms,Correct
+before,claude-haiku-5-5,csv,1,867,867,2,files=3,0,,877,1747,yes
+before,claude-haiku-5-5,csv,2,935,935,2,files=5,0,,849,1789,yes
+before,claude-haiku-5-5,csv,3,882,882,2,files=5,0,,955,1842,yes
+before,claude-haiku-5-5,csv,4,871,871,2,files=4,0,,806,1681,yes
+before,claude-haiku-5-5,csv,5,849,849,2,files=5,0,,1066,1921,yes
+after,claude-haiku-5-5,csv,1,1215,1345,1,files*=4,0,,1291,1355,yes
+after,claude-haiku-5-5,csv,2,1336,1487,1,files*=2,0,,1467,1501,yes
+after,claude-haiku-5-5,csv,3,1148,1299,1,files*=4,0,,1262,1309,yes
+after,claude-haiku-5-5,csv,4,1401,1529,1,files*=5,0,,1463,1540,yes
+after,claude-haiku-5-5,csv,5,1434,1496,1,files*=2,0,,1480,1512,yes
+before,claude-haiku-5-5,edit,1,1461,1622,3,state=18 act=403,0,2469,505,3377,yes
+before,claude-haiku-5-5,edit,2,995,1151,4,state=19 act=2676 act=395,0,2386,481,7635,yes
+before,claude-haiku-5-5,edit,3,1223,1379,3,state=19 act=455,0,2320,533,3308,yes
+before,claude-haiku-5-5,edit,4,1014,1170,3,state=17 act=405,0,2099,459,2963,yes
+before,claude-haiku-5-5,edit,5,1125,1125,2,act=403,0,1125,472,2000,yes
+after,claude-haiku-5-5,edit,1,1393,1725,2,state*=13 act=395,0,1725,474,2594,yes
+after,claude-haiku-5-5,edit,2,1213,1519,2,state*=4 act=420,0,1519,603,2542,yes
+after,claude-haiku-5-5,edit,3,991,991,2,state*=11 act=463,0,991,450,1904,yes
+after,claude-haiku-5-5,edit,4,1391,1723,2,state*=13 act=394,0,1723,546,2663,yes
+after,claude-haiku-5-5,edit,5,1029,1029,2,state*=13 act=477,0,1029,493,1999,yes
+before,claude-haiku-5-5,form,1,834,834,2,state=30 act=93,0,1793,0,1886,yes
+before,claude-haiku-5-5,form,2,735,735,2,state=29 act=93,0,1666,1,1760,yes
+before,claude-haiku-5-5,form,3,1050,1050,2,state=38 act=88,0,1963,1,2052,yes
+before,claude-haiku-5-5,form,4,797,797,2,state=56 act=110,0,1742,0,1852,yes
+before,claude-haiku-5-5,form,5,654,654,2,state=37 act=97,0,1527,1,1625,yes
+after,claude-haiku-5-5,form,1,1338,1684,1,state*=7 act=108,0,1684,1,1793,yes
+after,claude-haiku-5-5,form,2,1051,1051,1,state*=7 act=99,0,1051,0,1150,yes
+after,claude-haiku-5-5,form,3,1224,1573,1,state*=22 act=105,0,1574,1,1680,yes
+after,claude-haiku-5-5,form,4,982,982,1,state*=10 act=113,0,983,1,1097,yes
+after,claude-haiku-5-5,form,5,1024,1024,1,state*=10 act=105,0,1025,0,1130,yes
+before,claude-haiku-5-5,list,1,1796,2162,2,act=661,0,2162,488,3311,yes
+before,claude-haiku-5-5,list,2,1011,1011,3,act!=74 act=538,0,1011,1375,3958,yes
+before,claude-haiku-5-5,list,3,977,977,3,act!=1304 act=523,0,978,469,4206,yes
+before,claude-haiku-5-5,list,4,1021,1021,2,act=525,0,1021,1508,3054,yes
+before,claude-haiku-5-5,list,5,992,992,4,act!=1036 act=570 state=24,0,992,559,6688,yes
+after,claude-haiku-5-5,list,1,1010,1010,2,state*=14 act=544,0,1011,452,2007,yes
+after,claude-haiku-5-5,list,2,1266,1614,2,state*=10 act=530,0,1614,478,2622,yes
+after,claude-haiku-5-5,list,3,1063,1063,2,state*=14 act=640,0,1065,480,2185,yes
+after,claude-haiku-5-5,list,4,921,921,2,state*=33 act=620,0,922,461,2003,yes
+after,claude-haiku-5-5,list,5,1195,1501,2,state*=11 act=526,0,1501,445,2472,yes
+before,claude-haiku-5-5,price,1,788,788,2,state=47,0,,868,1704,yes
+before,claude-haiku-5-5,price,2,759,759,2,state=43,0,,705,1508,yes
+before,claude-haiku-5-5,price,3,690,690,2,state=32,0,,976,1699,yes
+before,claude-haiku-5-5,price,4,735,735,2,state=42,0,,756,1534,yes
+before,claude-haiku-5-5,price,5,992,992,2,state=35,0,,971,1998,yes
+after,claude-haiku-5-5,price,1,932,1113,1,state*=10,0,,1063,1122,yes
+after,claude-haiku-5-5,price,2,963,1113,1,state*=14,0,,1068,1124,yes
+after,claude-haiku-5-5,price,3,806,911,1,state*=14,0,,849,923,yes
+after,claude-haiku-5-5,price,4,635,635,1,state*=5,0,,600,645,yes
+after,claude-haiku-5-5,price,5,1017,1143,1,state*=10,0,,1113,1161,yes
+before,claude-sonnet-5-6,csv,1,1363,1363,2,files=5,0,,1077,2446,yes
+before,claude-sonnet-5-6,csv,2,1166,1166,2,files=3,0,,893,2062,yes
+before,claude-sonnet-5-6,csv,3,1162,1162,2,files=3,0,,1029,2194,yes
+before,claude-sonnet-5-6,csv,4,1169,1169,2,files=5,0,,1113,2287,yes
+before,claude-sonnet-5-6,csv,5,1331,1331,2,files=3,0,,969,2304,yes
+after,claude-sonnet-5-6,csv,1,1180,1180,1,files*=5,0,,1135,1193,yes
+after,claude-sonnet-5-6,csv,2,1095,1137,1,files*=3,0,,1119,1162,yes
+after,claude-sonnet-5-6,csv,3,1122,1122,1,files*=3,0,,1063,1130,yes
+after,claude-sonnet-5-6,csv,4,1195,1275,1,files*=4,0,,1239,1278,yes
+after,claude-sonnet-5-6,csv,5,1127,1127,1,files*=2,0,,1096,1137,yes
+before,claude-sonnet-5-6,edit,1,990,990,3,state=44 act=357,0,2316,988,3661,yes
+before,claude-sonnet-5-6,edit,2,994,994,3,state=51 act=388,0,2415,895,3698,yes
+before,claude-sonnet-5-6,edit,3,957,957,3,state=93 act=414,0,2239,653,3306,yes
+before,claude-sonnet-5-6,edit,4,1003,1003,3,state=26 act=446,0,2363,892,3701,yes
+before,claude-sonnet-5-6,edit,5,994,994,3,state=15 act=412,0,2267,628,3307,yes
+after,claude-sonnet-5-6,edit,1,1525,1525,2,state*=20 act=602,0,1526,808,2936,yes
+after,claude-sonnet-5-6,edit,2,1527,1527,2,state*=13 act=438,0,1527,853,2818,yes
+after,claude-sonnet-5-6,edit,3,1519,1519,2,state*=17 act=395,0,1519,749,2663,yes
+after,claude-sonnet-5-6,edit,4,1578,1578,2,state*=31 act=425,0,1579,801,2805,yes
+after,claude-sonnet-5-6,edit,5,1609,1609,2,state*=20 act=390,0,1610,794,2794,yes
+before,claude-sonnet-5-6,form,1,1074,1074,2,state=37 act=101,0,2429,1,2531,yes
+before,claude-sonnet-5-6,form,2,911,911,2,state=30 act=99,0,2221,0,2320,yes
+before,claude-sonnet-5-6,form,3,1018,1018,2,state=64 act=112,0,2399,2,2513,yes
+before,claude-sonnet-5-6,form,4,953,953,2,state=39 act=124,0,2340,1,2465,yes
+before,claude-sonnet-5-6,form,5,926,926,2,state=39 act=115,0,2229,0,2344,yes
+after,claude-sonnet-5-6,form,1,1535,1535,1,state*=38 act=98,0,1536,1,1635,yes
+after,claude-sonnet-5-6,form,2,1599,1599,1,state*=5 act=133,0,1600,0,1733,yes
+after,claude-sonnet-5-6,form,3,1495,1495,1,state*=13 act=100,0,1496,1,1597,yes
+after,claude-sonnet-5-6,form,4,1555,1555,1,state*=5 act=102,0,1555,0,1657,yes
+after,claude-sonnet-5-6,form,5,1645,1645,1,state*=12 act=146,0,1645,2,1793,yes
+before,claude-sonnet-5-6,list,1,1219,1219,4,state=150 act=1353 state=11,0,2569,788,6250,yes
+before,claude-sonnet-5-6,list,2,994,994,3,state=81 act=423,0,2390,661,3474,yes
+before,claude-sonnet-5-6,list,3,1058,1058,2,state=33 act=535,0,2416,1,2952,yes
+before,claude-sonnet-5-6,list,4,1134,1134,3,state=22 act=418,0,2359,761,3538,yes
+before,claude-sonnet-5-6,list,5,1116,1116,2,state=24 act=578,0,2727,0,3305,yes
+after,claude-sonnet-5-6,list,1,1633,1633,2,state*=12 act=432,0,1633,812,2877,yes
+after,claude-sonnet-5-6,list,2,1445,1445,2,state*=12 act=423,0,1446,731,2600,yes
+after,claude-sonnet-5-6,list,3,1438,1438,2,state*=9 act=374,0,1439,642,2455,yes
+after,claude-sonnet-5-6,list,4,1567,1567,2,state*=16 act=437,0,1567,723,2727,yes
+after,claude-sonnet-5-6,list,5,1450,1450,2,state*=11 act=419,0,1450,826,2695,yes
+before,claude-sonnet-5-6,price,1,1029,1029,3,state=35 state=7,0,,681,3232,yes
+before,claude-sonnet-5-6,price,2,1013,1013,3,state=27 state=22,0,,747,3212,yes
+before,claude-sonnet-5-6,price,3,937,937,3,state=35 state=7,0,,765,3087,yes
+before,claude-sonnet-5-6,price,4,1121,1121,2,state=35,0,,1251,2408,yes
+before,claude-sonnet-5-6,price,5,972,972,2,state=43,0,,1306,2321,yes
+after,claude-sonnet-5-6,price,1,1175,1175,1,state*=7,0,,1112,1186,yes
+after,claude-sonnet-5-6,price,2,1005,1005,1,state*=9,0,,921,1020,yes
+after,claude-sonnet-5-6,price,3,1058,1058,1,state*=6,0,,1016,1067,yes
+after,claude-sonnet-5-6,price,4,1128,1128,1,state*=8,0,,1065,1136,yes
+after,claude-sonnet-5-6,price,5,1101,1101,1,state*=7,0,,1057,1112,yes

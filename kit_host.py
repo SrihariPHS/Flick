@@ -22,9 +22,9 @@ def say(**d):
 HIDDEN={'files.find','files.look','files.folder','files.move','files.gather','web.answer'}
 def menu():
     lines=[l for l in kit.menu().split('\n') if l.split('(')[0].rstrip('*') not in HIDDEN]
-    return ("Each is instant and needs no app, so always take the one that fits before opening anything: name is one of these, args its arguments. * changes something.\n"+'\n'.join(lines)+
-        '\n"Remind me", "every morning", "in ten minutes": later.add, never the Reminders app unless they name it. It starts it by itself while Flick is open and the Mac is awake. Something of theirs that is slow or not working: mend.check first. '
-        'Weather: web.weather. The reply says what was really done: repeat that, never more.')
+    return ("Use the matching ability unless the user names another app or site. * changes something.\n"+'\n'.join(lines)+
+        '\nUse later.add for reminders and scheduled work unless they specify an app. Flick must be open and the Mac awake. '
+        'For a slow or broken Mac try mend.check first. Report only what the reply confirms.')
 
 def standing():
     """What every request may need to know, in a few words. Only names: never a detail itself."""
