@@ -32,7 +32,7 @@ jobs:
         env:
           REQUESTED: ${{ inputs.groups }}
         run: |
-          $names = if ($env:REQUESTED) { $env:REQUESTED } else { '["point","tree","locale","document","onefocus","guard","kidkeys","vanish","stale","stopcheck","retrycheck","interact","pop","enter","stopopen","menuvoice","explorer","namedfolder","front","same","outside","closed","samecover","overlap","raise","split","wait12","delayed","gone","ticker","container","clipped","midway","headers","longheaders","longbody","listing","cancel","clean","hostloss","multi","update","corrections","settings","strict","placement","retract","lag","proof","longstop","signedout","double","frames","newpeer","actpeer","oldpeer","network","writefault","shortcut","layout","stoparrange","shortpath","selection","newdialog"]' }
+          $names = if ($env:REQUESTED) { $env:REQUESTED } else { '["point","tree","locale","document","onefocus","guard","kidkeys","vanish","stale","stopcheck","retrycheck","interact","pop","enter","stopopen","menuvoice","explorer","namedfolder","front","same","outside","closed","samecover","overlap","raise","split","wait12","delayed","gone","ticker","container","clipped","midway","headers","longheaders","longbody","listing","cancel","clean","hostloss","multi","update","corrections","settings","strict","placement","retract","lag","proof","longstop","signedout","double","frames","newpeer","actpeer","oldpeer","network","writefault","shortcut","layout","stoparrange","shortpath","selection","newdialog","scale150","doccheck","changedfile"]' }
           "names=$names" >> $env:GITHUB_OUTPUT
       - run: cargo build --locked --manifest-path Windows/ci/audit-provider/Cargo.toml
       - uses: actions/upload-artifact@v4

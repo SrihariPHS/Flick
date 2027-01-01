@@ -37,6 +37,16 @@ function Observe([string]$more,[bool]$permit=$false) {
     Write-Host "ROW $Group $more outcome=$finish title=[$((Pill).title)] asked=$(LogCount 'approval asked') prompts=[$($answers -join '/')] allowed=$(LogCount 'approval answered: allow=true') reused=$(LogCount 'approval remembered') held=$held A=[$(Field A)] B=[$(Field B)] C=[$(Field C)] D=[$(Field D)] Q=[$(Field Q)] events=[$(Events oa)] other=[$(Events oc)] tool=[$tool]"
     if(!$finish){Escape-Twice}
 }
+if($Group -eq 'scale150') {
+    # Reuse just the screen configuration helper. Do not invoke the visual test suite.
+    $film=Get-Content "$PSScriptRoot/feel.ps1" -Raw
+    $screens=$film.Substring($film.IndexOf('public static class Screens'),$film.IndexOf('// Films a piece')-$film.IndexOf('public static class Screens'))
+    Add-Type -TypeDefinition ("using System; using System.Collections.Generic; using System.Drawing; using System.Runtime.InteropServices; "+$screens)
+    [Screens]::Aware()
+    $wide=[Screens]::Size(1920,1080); Start-Sleep -Milliseconds 700
+    $set=[Screens]::SetScale(150); Start-Sleep -Milliseconds 1200
+    Write-Host "ROW scale150 wide=$wide requested=150 set=$set measured=$([Screens]::Scale()) work=$([Screens]::Work())"
+}
 if($Group -eq 'network') {
     Set-Setting 'provider' 'server'; Set-Setting 'model' 'house/model'
     Set-Setting 'server_url' 'http://127.0.0.1:8099/v1'; Set-Setting 'own_server' 'http://127.0.0.1:8099/v1'
@@ -145,6 +155,43 @@ foreach($trial in $trials){
                 Send-Spec @($state,@{tool='act';args=@{app='Bench A';steps=@(@{click='Löschen'})}},(Act-A @{click='Deinstallieren'}))
                 Observe 'allow-first-delete-only' $true
             }
+        }
+        'scale150' {
+            Send-Spec @(@{tool='open';args=@{app='Bench A';side='right'}}, (Act-A @{type='SCALED'} 'Bench A'))
+            Observe 'side=right'
+            Write-Host "ROW scale150 moved=[$([Under]::Told('Bench A'))]"
+            Send-Spec @($state,(Act-A @{click='Send'}))
+            Observe 'deny-send'
+        }
+        'doccheck' {
+            $dir=Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'AuditFolder'
+            $null=New-Item -ItemType Directory -Path $dir -Force
+            Set-Content "$dir/Bench.txt" 'unchanged'
+            $before=[Under]::Told('Bench A')
+            Send-Spec @(@{tool='open';args=@{app='Notepad';path='Documents/AuditFolder/Bench.txt';side='right'}},(Act-A @{type='AGENT'} 'front' 120))
+            Observe 'open=Notepad/Bench.txt'
+            $np=Get-Process notepad -ErrorAction SilentlyContinue|Select-Object -First 1
+            Write-Host "ROW doccheck before=[$before] after=[$([Under]::Told('Bench A'))] actualNotepad=$($np.MainWindowTitle -like '*Bench*')"
+        }
+        'changedfile' {
+            $dir=Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'AuditFolder'
+            $null=New-Item -ItemType Directory -Path $dir -Force
+            Set-Content "$dir/Quarterly.txt" 'sample'
+            $null=Start-Process explorer.exe -ArgumentList ('"'+$dir+'"') -PassThru
+            Start-Sleep -Seconds 2
+            $shell=New-Object -ComObject Shell.Application
+            $w=$shell.Windows()|Where-Object {$_.LocationName -eq 'AuditFolder' -or $_.LocationURL -like '*/AuditFolder'}|Select-Object -First 1
+            if(!$w){Write-Host 'ROW changedfile missing-folder';break}
+            $title=$w.LocationName
+            [In]::Click(68,115);Start-Sleep -Milliseconds 200
+            Send-Spec @{tool='open';args=@{app='explorer';path="$dir\Quarterly.txt";side='right'}}
+            $selected=Soon {@($w.Document.SelectedItems()|Where-Object {$_.Name -like 'Quarterly*'}).Count -gt 0} 3
+            Escape-Twice
+            $ack=LogHas 'task finished: stopped' 2
+            $at=$clock.ElapsedMilliseconds
+            $before=[Under]::Told($title)
+            [In]::Click(68,115);Start-Sleep -Milliseconds 4600
+            Write-Host "ROW changedfile selected=$selected stopped=$ack at=$at before=[$before] later=[$([Under]::Told($title))] active=[$([In]::Front())] log=$([regex]::Match((Fresh),'opened [^:]+: its window after [0-9]+ ms, read after [0-9]+ ms').Value)"
         }
         'selection' {
             Send-Spec @($state,(Act-A @{click='Delete'})) 'delete Alpha draft audit fixture'
