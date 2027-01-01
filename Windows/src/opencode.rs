@@ -19,12 +19,12 @@ use std::{
 };
 
 const MISSING: &str = "Install OpenCode, then check again.";
-const LOST: &str = "OpenCode stopped. Check that it can start, then resume.";
-const UNSAFE: &str = "OpenCode couldn’t disable its own tools. Update OpenCode before continuing.";
+const LOST: &str = "OpenCode stopped. Try again.";
+const UNSAFE: &str = "This OpenCode is too old to use safely. Update it, then try again.";
 const LIMIT: &str = "OpenCode usage limit reached.";
-const LOGIN: &str = "Sign in to the selected provider in OpenCode, or choose a free model.";
-const MODEL: &str = "That model isn’t available in OpenCode. Choose another in Settings.";
-const TIMEOUT: &str = "OpenCode didn’t answer. Check the provider, then resume.";
+const LOGIN: &str = "Sign in to that AI in OpenCode, or pick a free one.";
+const MODEL: &str = "OpenCode doesn’t have that AI any more. Pick another in Settings.";
+const TIMEOUT: &str = "OpenCode didn’t answer. Try again.";
 
 /// Launch arguments checked against the ACP registry, including its Windows
 /// packages (cdn.agentclientprotocol.com/registry/v1/latest/registry.json).
@@ -88,7 +88,7 @@ impl AgentSpec {
         match self.isolation {
             Isolation::OpenCodeDenyAll => Ok(()),
             Isolation::Unverified => Err(format!(
-                "Flick can’t verify that {} has turned off its own tools.",
+                "Flick can’t be sure {} is safe to use, so it was stopped.",
                 self.name
             )),
         }
@@ -96,7 +96,7 @@ impl AgentSpec {
 }
 
 pub fn adapter(id: &str) -> Result<Vec<String>> {
-    let agent = spec(id).ok_or("Choose a supported assistant in Settings.")?;
+    let agent = spec(id).ok_or("Pick an AI in Settings first.")?;
     agent.allow()?;
     find_named(id).ok_or(MISSING)?;
     Ok(vec!["--acp-adapter".into(), agent.id.into()])
@@ -391,10 +391,10 @@ fn discover_agent(agent: &'static AgentSpec, exe: PathBuf) -> Found {
         State::Ready
     };
     found.models(models).detail(match login {
-        Some(true) => "OpenCode has saved connections. Each model uses its own provider.",
-        Some(false) if free => "Not signed in. Free OpenCode models are available.",
+        Some(true) => "Uses the AIs you’ve added to OpenCode.",
+        Some(false) if free => "Not signed in. The free ones still work.",
         Some(false) => LOGIN,
-        None => "OpenCode listed models. Sign-in could not be verified.",
+        None => "You may need to sign in to some of these.",
     })
 }
 
@@ -430,7 +430,7 @@ fn error(v: &Value) -> String {
     } else if e.contains("model") {
         MODEL
     } else {
-        "OpenCode couldn’t complete this request. Check the selected provider and model."
+        "OpenCode couldn’t finish that. Try again, or pick another AI."
     }
     .into()
 }
@@ -589,7 +589,7 @@ impl Wire {
         if init["protocolVersion"] != 1
             || !init["agentCapabilities"]["sessionCapabilities"]["delete"].is_object()
         {
-            return Err("Update OpenCode to a version with disposable ACP sessions.".into());
+            return Err("Update OpenCode, then try again.".into());
         }
         Ok(wire)
     }
@@ -876,7 +876,7 @@ mod tests {
     fn unverified_agents_never_launch_even_if_selected_in_settings() {
         for agent in &ACP_AGENTS[1..] {
             assert!(agent.allow().is_err());
-            assert!(adapter(agent.id).unwrap_err().contains("tools"));
+            assert!(adapter(agent.id).unwrap_err().contains("safe"));
             assert!(Wire::start(agent.id).is_err());
         }
         assert!(adapter("unknown").is_err());

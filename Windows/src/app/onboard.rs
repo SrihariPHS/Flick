@@ -48,7 +48,7 @@ impl App {
         }
         if self.st.who() != "codex" {
             return if self.agent.is_some() && !f.signed_out { Stage::Opening } else {
-                Stage::Trouble("Can’t connect to this assistant. Check its sign-in or choose another AI above.".into())
+                Stage::Trouble("Can’t connect to this AI. Sign in to it again, or pick another one above.".into())
             };
         }
         match &f.fetch {
@@ -116,7 +116,8 @@ impl App {
         if self.st.busy {
             let words = self.st.question.clone();
             self.send(Command::Stop);
-            self.agent_event(agent::Event::Failed("Flick needs one more part before it can use your PC, and is getting it now. Your request is kept.".into()));
+            self.agent_event(agent::Event::Failed("Flick is downloading one last thing it needs. Then it does this by itself.".into()));
+            self.unsent = Some((words.clone(), now() + 300.0));
             self.keep_draft(words, false);
         }
         self.drop_agent();

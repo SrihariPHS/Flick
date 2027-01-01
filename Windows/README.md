@@ -58,9 +58,9 @@ Turn on **Voice → Show what I say** for live captions. Answers appear briefly 
 
 Calls use Windows' online speech when you have it turned on, which sends call audio to Microsoft. It is off on a new PC, and
 then Flick listens with the speech that is on the PC instead. It never switches from local to online by itself. Requests
-still go to your assistant. Switch later in **Settings → Voice → Local dictation** between calls.
+still go to your assistant. Switch later in **Settings → Voice → Speech on this PC** between calls.
 
-**Settings → Voice → Sharper dictation** reads each phrase again on this PC with Cohere Transcribe 2 Nano once you
+**Settings → Voice → Hear me better** reads each phrase again on this PC with Cohere Transcribe 2 Nano once you
 stop speaking. With **Show what I say** on, live words come from Windows. It is on by default: the first call downloads 500 MB once, and uses
 Windows' own words until that is done. It needs an x64 processor with AVX2; switch it off to skip the download.
 
@@ -72,7 +72,7 @@ forgets what it learned.
 
 ## Choose the AI
 
-**Settings → Agent → Provider and model** lists what is on this PC: Codex, Claude, OpenCode, Ollama and LM Studio, with their
+**Settings → Agent → Which AI Flick uses** lists what is on this PC: Codex, Claude, OpenCode, Ollama and LM Studio, with their
 models. **Model server…** takes the address of one of your own. It has to use HTTPS, or be on your private network and need no key.
 A key is kept in Windows Credential Manager.
 

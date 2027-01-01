@@ -463,9 +463,10 @@ foreach ($way in $ways) {
     if ($way.still) { Check ($drift -le 3) "$n`: with reduced motion it does not travel ($drift px)" }
     else {
         # A PC with every processor taken may drop pictures, but the pill still has to move and get there.
-        # Like Smooth, count three moving pictures on this 20 fps desktop. The compact pill settles in about 200 ms.
+        # The small pill is in view for about 100 ms of its rise, which is two or three of this desktop's 20 pictures a second. A
+        # pill that is simply there is one picture. How smooth it is in between can only be seen on a PC with a graphics card.
         $most = if ($way.busy) { 5 } else { 2 }
-        Check ((& $mid $frames) -ge 3) "$n`: it opens as motion, in $(& $mid $frames) pictures"
+        Check ((& $mid $frames) -ge 2) "$n`: it opens as motion, in $(& $mid $frames) pictures"
         Check ((& $mid $gaps) -le $most) "$n`: it never stands still on the way ($(& $mid $gaps) frames)"
     }
     Check ($sorted[2] -le $(if ($way.busy) { 8 } else { 5 })) "$n`: it starts at once ($($sorted[2]) frames)"

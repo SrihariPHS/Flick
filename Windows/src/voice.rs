@@ -266,7 +266,7 @@ impl Voice {
             let stop=crate::offline::Stop::new().ok();
             if let Some(flag)=stop.clone(){
                 util::spawn("local-dictation",move||crate::offline::listen(session,flag));
-            }else{emit(session,Event::Problem("Couldn’t start local dictation.".into(),true));}
+            }else{emit(session,Event::Problem("Speech on this PC didn’t start.".into(),true));}
             return Voice{offline:stop,stop:tx,meter:meter(),test:false,level,held:Default::default()};
         }
         let ended = tx.clone();
@@ -298,7 +298,7 @@ fn explain(e: &windows::core::Error) -> (String, Option<&'static str>) {
         PRIVACY => ("Turn on Online speech recognition in Settings → Privacy & security → Speech, then start the call again.".into(), Some("ms-settings:privacy-speech")),
         x if x == 0x80070005u32 as i32 => ("Flick can't use the microphone. Allow microphone access for desktop apps in Settings → Privacy & security → Microphone.".into(), Some("ms-settings:privacy-microphone")),
         x if x == 0x800455A0u32 as i32 => ("No speech language is installed. Add English speech in Settings → Time & language → Speech.".into(), Some("ms-settings:speech")),
-        _ => (format!("Speech recognition didn't start: {}", e.message()), None),
+        _ => (format!("Flick couldn’t start listening: {}", e.message()), None),
     }
 }
 
@@ -392,7 +392,7 @@ fn listen(session: u64, rx: Receiver<Msg>, ended: Sender<Msg>) {
     };
     let capture = crate::speaker::start(session);
     if capture.is_none() && crate::speaker::profile().exists() {
-        emit(session, Event::Problem("Voice filtering is unavailable. Check your microphone or forget your voice profile.".into(), true));
+        emit(session, Event::Problem("Flick can’t pick out your voice right now. Check your mic.".into(), true));
         return;
     }
     let ahead = Ahead::new(session);
@@ -449,7 +449,7 @@ fn listen(session: u64, rx: Receiver<Msg>, ended: Sender<Msg>) {
                     }
                 }
                 if !back {
-                    let m = if status == Some(SpeechRecognitionResultStatus::NetworkFailure) { "Speech recognition lost its connection. Check the network, then start the call again." } else { "Speech recognition stopped and didn't come back. Start the call again." };
+                    let m = if status == Some(SpeechRecognitionResultStatus::NetworkFailure) { "The connection dropped. Check your internet, then start the call again." } else { "Flick stopped hearing you. Start the call again." };
                     emit(session, Event::Problem(m.into(), true));
                     emit(session, Event::Ended);
                     break;

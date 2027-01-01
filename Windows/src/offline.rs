@@ -46,7 +46,7 @@ pub fn listen(session: u64, stop: Arc<Stop>) {
         }
         if let Err(e) = result {
             crate::util::log(&format!("local speech: {:#x}", e.code().0));
-            emit(session,Event::Problem("Local dictation unavailable. Check microphone access and install a Windows speech language, or choose online speech in Voice settings.".into(),true));
+            emit(session,Event::Problem("Speech isn’t ready on this PC. Check your mic, or turn off “Speech on this PC” in Settings, under Voice.".into(),true));
         }
     }
 }

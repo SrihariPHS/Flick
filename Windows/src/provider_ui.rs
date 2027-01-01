@@ -78,7 +78,7 @@ unsafe fn status(h: HWND, old: &str) {
             "Connecting to another server removes the previous server’s saved key.",
         );
     } else {
-        note(h, "Windows stores the key in Credential Manager. Connect checks the models on this server.");
+        note(h, "Windows keeps the key safe. Press Connect to see which AIs the server has.");
     }
 }
 
@@ -101,7 +101,7 @@ unsafe fn check(h: HWND, form: *mut Form) -> Result<(), String> {
     for id in [ADDRESS, KEY, FORGET, IDOK.0] {
         enable(h, id, false);
     }
-    note(h, "Checking the server and its models…");
+    note(h, "Checking the server…");
     std::thread::spawn(move || {
         let _ = tx.send(server::check_address(&url, &key).map(|(url, model)| (url, model, entered)));
     });
@@ -110,13 +110,13 @@ unsafe fn check(h: HWND, form: *mut Form) -> Result<(), String> {
 
 fn finish(old: &str, url: &str, key: &str) -> Result<(), String> {
     if !key.is_empty() && !keys::save(url, key) {
-        return Err("Windows couldn’t save this key. Check Credential Manager.".into());
+        return Err("Windows couldn’t save this key. Try again.".into());
     }
     if server::origin(old).is_some()
         && server::origin(old) != server::origin(url)
         && !keys::forget(old)
     {
-        return Err("Windows couldn’t remove the previous key. Check Credential Manager.".into());
+        return Err("Windows couldn’t remove the old key. Try again.".into());
     }
     Ok(())
 }
@@ -188,7 +188,7 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> i
                 } else {
                     note(
                         h,
-                        "Windows couldn’t remove the saved key. Check Credential Manager.",
+                        "Windows couldn’t remove the key. Try again.",
                     );
                 }
             } else if id == IDOK.0 {

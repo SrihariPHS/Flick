@@ -103,6 +103,12 @@ fn boxed(view: &str) -> bool {
     re(&R, r"(?m)^(?:# window .*[(,] ?(?:dialog|modal)\)|e\d+ Window .*\(.*\bdialog\b)").is_match(view)
 }
 
+/// A picture being drawn. What goes from it with the Delete key is a stroke that Ctrl+Z brings back, not a file or a message.
+fn drawing(view: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, r#"(?i)^# window ".*" \((?:ms ?paint|paint|paint ?3d|paint ?\.?(?:dot)?net|(?:adobe )?photoshop|(?:adobe )?illustrator|gimp[\d. -]*|krita|inkscape|affinity[\w ]*)[,)]"#).is_match(view.lines().next().unwrap_or(""))
+}
+
 /// The question an agreeing button answers, when saying yes to it loses something.
 pub fn agreed(label: &str, view: &str) -> Option<String> {
     static LOSING: OnceLock<Regex> = OnceLock::new();
@@ -302,7 +308,7 @@ pub fn consequence(app: &str, steps: &[Value], seen: &Seen, points: &HashMap<Str
             }
         }
         match key.as_str() {
-            "delete" | "shift+delete" | "ctrl+d" | "del" if !texty => return Some("Delete the selection".into()),
+            "delete" | "shift+delete" | "ctrl+d" | "del" if !texty && !drawing(&seen.view) => return Some("Delete the selection".into()),
             "ctrl+enter" | "ctrl+return" => return Some("Press Ctrl+Enter".into()),
             "alt+s" if re(&MESSAGE, r"(?i)outlook|mail|thunderbird").is_match(app) => return Some("Send mail".into()),
             "return" | "enter" => {
@@ -546,6 +552,9 @@ mod tests {
         assert_eq!(consequence("Teams", &[json!({"key":"enter"})], &chat, &none, ""), Some("Press Enter to send".into()));
         assert_eq!(consequence("Explorer", &[json!({"key":"Delete"})], &list, &none, ""), Some("Delete the selection".into()));
         assert_eq!(consequence("Teams", &[json!({"key":"delete"})], &chat, &none, ""), None);
+        let shown = |view: &str| Seen { view: view.into(), ..Default::default() };
+        assert_eq!(consequence("mspaint", &[json!({"key":"delete"})], &shown("# window \"Untitled - Paint\" (mspaint) at [0,0,9,9]\ne1 Pane \"\""), &none, ""), None);
+        assert!(consequence("Paint", &[json!({"key":"delete"})], &shown("# window \"Paint\" (Windows Explorer) at [0,0,9,9]\ne1 Pane \"\""), &none, "").is_some());
         assert_eq!(consequence("Outlook", &[json!({"key":"ctrl+enter"})], &chat, &none, ""), Some("Press Ctrl+Enter".into()));
         assert_eq!(consequence("Outlook", &[json!({"key":"alt+s"})], &chat, &none, ""), Some("Send mail".into()));
         assert_eq!(consequence("Word", &[json!({"key":"alt+s"})], &chat, &none, ""), None);

@@ -22,8 +22,8 @@ pub fn entry() -> bool {
 
 pub type Result<T> = std::result::Result<T, String>;
 pub const BAD: &str =
-    "The model returned an incomplete or unreadable reply. Check the result before resuming.";
-pub const LARGE: &str = "The model’s reply was too large. Try a shorter request.";
+    "The AI’s answer got cut off. Check what was done, then try again.";
+pub const LARGE: &str = "The AI’s answer was too long. Ask for something smaller.";
 pub const MAX: usize = 2 * 1024 * 1024;
 
 pub trait Engine: Send + 'static {
@@ -206,7 +206,7 @@ pub fn run(mut engine: impl Engine, reader: impl BufRead + Send + 'static, mut o
                             if !judge && !model.tools {
                                 emit(error(
                                     id,
-                                    "This model can’t use Flick controls. Choose another model.",
+                                    "This AI can’t use your PC. Pick another one in Settings.",
                                 ));
                                 continue;
                             }
@@ -224,12 +224,12 @@ pub fn run(mut engine: impl Engine, reader: impl BufRead + Send + 'static, mut o
                         let Some(chat) =
                             chats.iter_mut().find(|c| p["threadId"] == c.id.to_string())
                         else {
-                            emit(error(id, "This conversation is closed. Try again."));
+                            emit(error(id, "That chat has ended. Try again."));
                             continue;
                         };
                         chat.effort = p["effort"].as_str().unwrap_or_default().into();
                         let Some(content) = input_content(&p["input"]) else {
-                            emit(error(id, "The request had no readable text or picture."));
+                            emit(error(id, "There was nothing to read in that. Try again."));
                             continue;
                         };
                         chat.messages.push(json!({"role":"user","content":content}));
@@ -317,7 +317,7 @@ pub fn run(mut engine: impl Engine, reader: impl BufRead + Send + 'static, mut o
                     Some("initialized") => {}
                     _ if !id.is_null() => emit(error(
                         id,
-                        "This provider can’t do that now. Check Settings.",
+                        "This AI can’t do that. Pick another one in Settings.",
                     )),
                     _ => {}
                 }
@@ -397,7 +397,7 @@ pub fn run(mut engine: impl Engine, reader: impl BufRead + Send + 'static, mut o
                 active.take().unwrap().finish(
                     &mut emit,
                     "failed",
-                    "Too many steps. Check the result before resuming.",
+                    "That took too many steps, so Flick stopped. Check what was done.",
                 );
                 continue;
             }
@@ -543,10 +543,10 @@ fn validate(chat: &Chat, message: Value) -> Result<Reply> {
                 .as_str()
                 .filter(|s| s.starts_with(crate::prompts::TOOL_PREFIX))
             else {
-                return Err("The model requested a tool outside Flick.".into());
+                return Err("The AI tried something Flick doesn’t allow, so it was stopped.".into());
             };
             let Some(tool) = chat.tools().iter().find(|t| t["name"] == name) else {
-                return Err("The model requested an unavailable Flick control.".into());
+                return Err("The AI got mixed up, so nothing was done. Try again.".into());
             };
             let args = match f["arguments"].as_str() {
                 Some(s) => serde_json::from_str::<Value>(s).map_err(|_| BAD)?,
@@ -561,7 +561,7 @@ fn validate(chat: &Chat, message: Value) -> Result<Reply> {
                     .any(|k| args[k.as_str().unwrap_or("")].is_null())
             {
                 return Err(
-                    "The model supplied invalid control arguments. Nothing was run.".into(),
+                    "The AI got mixed up, so nothing was done. Try again.".into(),
                 );
             }
             checked.push(

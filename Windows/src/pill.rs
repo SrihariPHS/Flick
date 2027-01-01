@@ -69,7 +69,7 @@ fn placeholder(st: &State) -> &'static str {
     if st.over {
         "Drop it here"
     } else if st.background_next {
-        "Name the app and task…"
+        "Say which app, and what to do…"
     } else if st.working() {
         "Add to task"
     } else {
@@ -309,7 +309,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
     if !st.mic_warning.is_empty() && !st.call {
         if let Some(t) = p.layout(&st.mic_warning, text_font(), 13., DWRITE_FONT_WEIGHT_MEDIUM, inner - 28. * s, 0, false) {
             p.draw_layout(&t, ox + 14. * s, y + 10. * s, ink);
-            key(hits, button(0, y + 3. * s), Act::ClearHint, "Dismiss mic message", true, None, quiet, &icon(G_CLOSE, 11.));
+            key(hits, button(0, y + 3. * s), Act::ClearHint, "Close this message", true, None, quiet, &icon(G_CLOSE, 11.));
             y += Painter::text_size(&t).1 + 14. * s;
         }
     }

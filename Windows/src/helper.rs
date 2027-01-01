@@ -90,7 +90,7 @@ fn get() -> Result<(), (&'static str, String)> {
     if missing.is_empty() {
         missing.extend(PARTS.iter().filter(|p| !crate::install::checksum(&dir().join(p.to)).is_ok_and(|sum| sum == p.installed_sum)));
         if missing.is_empty() {
-            return Err(("Both Codex files are intact. Check whether Windows blocked either program, then try again.", "Codex failed with both files intact".into()));
+            return Err(("Windows may be blocking Codex. Check your antivirus, then try again.", "Codex failed with both files intact".into()));
         }
     }
     let all: u64 = missing.iter().map(|p| p.size).sum();

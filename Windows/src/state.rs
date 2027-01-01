@@ -109,7 +109,7 @@ pub struct State {
     pub download: Option<f64>,
 }
 
-pub const PAUSED_NOTE: &str = "Paused. Resume will check the current state before continuing.";
+pub const PAUSED_NOTE: &str = "Paused. Press Play to carry on.";
 
 /// What the pill shows. What Flick is doing (busy, on a call, paused), what is on show (the
 /// typing row, a reply, an approval) and whether the pill is on screen are separate: progress
@@ -194,7 +194,7 @@ impl State {
             return "Needs approval".into();
         }
         if self.paused {
-            return if self.spent() { "Paused · usage limit" } else { "Paused" }.into();
+            return if self.spent() { "Paused · limit reached" } else { "Paused" }.into();
         }
         if self.call {
             if !self.mic_warning.is_empty() {
@@ -202,7 +202,7 @@ impl State {
             }
             if self.muted && !self.working() { return "Muted".into(); }
             if let Some(p) = self.download {
-                return format!("Getting speech · {}%", (p * 100.0).round() as i64);
+                return format!("Downloading · {}%", (p * 100.0).round() as i64);
             }
             if self.preparing {
                 return "Starting mic…".into();
@@ -348,14 +348,14 @@ impl State {
 
     pub fn task_detail(&self) -> String {
         if let Some(a) = &self.access {
-            return if a.unasked { "You didn't ask for this step".into() } else { "Review the request".into() };
+            return if a.unasked { "You didn't ask for this step".into() } else { "Have a look first".into() };
         }
         if self.paused {
-            return if self.spent() { "Usage limit reached" } else { "Resume when ready" }.into();
+            return if self.spent() { "Usage limit reached" } else { "Press Play to carry on" }.into();
         }
         if self.busy || self.quick {
             if self.waiting_for_progress {
-                return if self.status.is_empty() { "No update for 10s+".into() } else { self.status.clone() };
+                return if self.status.is_empty() { "Still going…".into() } else { self.status.clone() };
             }
             if !self.mic_warning.is_empty() {
                 return self.mic_warning.clone();
@@ -400,7 +400,7 @@ impl State {
             return "Hearing you…".into();
         }
         if self.paused {
-            return if !self.draft.is_empty() { "Paused · draft ready" } else if self.spent() { "Paused · usage limit" } else { "Paused" }.into();
+            return if !self.draft.is_empty() { "Paused · draft ready" } else if self.spent() { "Paused · limit reached" } else { "Paused" }.into();
         }
         if self.preparing {
             return "Starting mic".into();
@@ -589,7 +589,7 @@ mod tests {
         s.paused = true;
         assert_eq!(s.phase(), "Paused");
         s.shelf = "Plan the trip".into();
-        assert_eq!(s.phase(), "Paused · usage limit");
+        assert_eq!(s.phase(), "Paused · limit reached");
         assert_eq!(s.task_detail(), "Usage limit reached");
     }
 
@@ -675,7 +675,7 @@ mod tests {
         s.answer = "Your allowance is spent.".into();
         s.seen = true;
         assert!(s.reading(), "the choice to carry on must outlast the reply timer");
-        assert_eq!((s.pill_title().as_str(), s.words()), ("Paused · usage limit", "Your allowance is spent."));
+        assert_eq!((s.pill_title().as_str(), s.words()), ("Paused · limit reached", "Your allowance is spent."));
         s.question = "Resume this interrupted task in Notepad. Check first. Goal: Plan the trip".into();
         assert_eq!(s.asked(), "Plan the trip");
     }
