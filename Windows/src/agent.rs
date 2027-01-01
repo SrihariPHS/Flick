@@ -602,6 +602,7 @@ impl<W: Write> Session<W> {
                     (self.emit)(Event::Rejected(0, "Flick is still on the last one.".into()));
                     return;
                 }
+                self.head_start(&r);
                 self.submit(r);
             }
             Command::Steer { update, text, voice, given } => self.steer(update, text, voice, given),
@@ -641,14 +642,17 @@ impl<W: Write> Session<W> {
         }
     }
 
+    /// What they named first can start while the model thinks. Only once they have finished: half a sentence opens nothing.
+    fn head_start(&self, r: &Request) {
+        if !r.auto_access || r.background || r.look_only { return; }
+        if let Some(what) = crate::quick::first_app(&r.text).or_else(|| crate::quick::first_page(&r.text)) { self.tools.head_start(what); }
+    }
+
     fn submit(&mut self, r: Request) {
         let approved = r.approved.clone();
         // Queue the baseline on the same worker as subsequent actions. It always
         // precedes them, but neither model startup nor the UI has to wait for it.
         let snapshot = self.tools.prepare(if r.background { 0 } else { r.initial_window }, r.asked);
-        if r.auto_access && !r.background && !r.look_only {
-            if let Some(what) = crate::quick::first_app(&r.text).or_else(|| crate::quick::first_page(&r.text)) { self.tools.head_start(what); }
-        }
         self.requests += 1;
         self.clock = Clock { asked: Some(Instant::now()), ..Default::default() };
         self.clock.think(false);
@@ -690,6 +694,8 @@ impl<W: Write> Session<W> {
             if let Some(r) = r { self.command(Command::Submit(r)); }
             return;
         };
+        // A step that is already waiting to run opens it itself.
+        if self.job.as_ref().is_some_and(|j| j.early && j.held.is_empty()) { self.head_start(&r); }
         if let Some(job) = &mut self.job {
             // The final words alone decide what is allowed.
             job.approved.extend(r.approved.iter().cloned());
@@ -1896,7 +1902,7 @@ mod tests {
 
     /// Keeps what it is asked to run and what it is told, and runs nothing.
     #[derive(Clone, Default)]
-    struct Wire(Arc<Mutex<Vec<u8>>>, Arc<Mutex<Vec<(Value, String, Value)>>>, Arc<Mutex<u32>>);
+    struct Wire(Arc<Mutex<Vec<u8>>>, Arc<Mutex<Vec<(Value, String, Value)>>>, Arc<Mutex<u32>>, Arc<Mutex<Vec<String>>>);
     impl Write for Wire {
         fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { self.0.lock().unwrap().extend(b); Ok(b.len()) }
         fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
@@ -1905,6 +1911,7 @@ mod tests {
         fn run(&self, rpc: Value, native: String, args: Value, _: bool, _: Sender<Input>) { self.1.lock().unwrap().push((rpc, native, args)); }
         fn point(&self, _: i64, _: i64) -> Option<(String, String)> { None }
         fn ended(&self) { *self.2.lock().unwrap() += 1; }
+        fn head_start(&self, what: &str) { self.3.lock().unwrap().push(what.into()); }
     }
     struct Bench { s: Session<Wire>, wire: Wire, events: std::sync::mpsc::Receiver<Event>, rpc: u64 }
     impl Bench {
@@ -2219,6 +2226,31 @@ mod tests {
             b.begun("t3", "u3");
             b.tool("t3", "open", json!({"app": "Notepad"}));
         }
+    }
+
+    #[test]
+    fn half_a_sentence_opens_nothing_and_a_whole_one_opens_once() {
+        let started = |b: &Bench| b.wire.3.lock().unwrap().clone();
+        let mut b = Bench::new();
+        let (half, whole) = (b.ask("open notepad and write milk"), b.ask("open notepad and write milk and eggs"));
+        b.s.command(Command::Early(1, half.clone()));
+        b.s.command(Command::Settle(1, None));
+        assert!(started(&b).is_empty(), "the words were dropped");
+        b.s.command(Command::Early(2, half.clone()));
+        b.s.command(Command::Settle(3, Some(whole)));
+        assert_eq!(started(&b), ["notepad"], "other words began anew");
+        let mut b = Bench::new();
+        b.s.command(Command::Early(1, half.clone()));
+        b.s.command(Command::Settle(1, Some(half.clone())));
+        assert_eq!(started(&b), ["notepad"]);
+        // The model was already about to open it.
+        let mut b = Bench::new();
+        b.s.command(Command::Early(1, half.clone()));
+        b.begun("t1", "u1");
+        b.tool("t1", "open", json!({"app": "Notepad"}));
+        b.s.command(Command::Settle(1, Some(half)));
+        assert!(started(&b).is_empty());
+        assert_eq!(b.ran().len(), 1);
     }
 
     #[test]

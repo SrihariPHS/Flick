@@ -10,7 +10,7 @@ pub fn first_page(request: &str) -> Option<&str> {
     static ON: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let on = ON.get_or_init(|| regex::Regex::new(r"(?i)^\s*(?:(?:please|hey flick|flick|ok(?:ay)?|(?:can|could) you)[, ]+)*(?:on|open|go to|visit) (https?://[^\s,]+[^\s,.;:!?])[,:]? +\S").unwrap());
     static OFF: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let off = OFF.get_or_init(|| regex::Regex::new(r"(?i)\b(?:don.?t|do not|without opening|never ?mind|not yet|when|after|later|tomorrow|every|if|private|incognito|background|edge|chrome|firefox|brave|browser|profile)\b").unwrap());
+    let off = OFF.get_or_init(|| regex::Regex::new(r"(?i)\b(?:don.?t|do not|without opening|never ?mind|not yet|when|after|later|tomorrow|every|if|private|incognito|background|edge|chrome|firefox|brave|opera|vivaldi|safari|arc|browser|profile)\b").unwrap());
     let page = on.captures(request)?.get(1)?;
     (!off.is_match(&request[page.end()..])).then_some(page.as_str())
 }
@@ -79,7 +79,7 @@ mod tests {
         }
         assert_eq!(first_page("on http://10.0.2.2:8144/shop which is the cheapest laptop?"), Some("http://10.0.2.2:8144/shop"));
         assert_eq!(first_page("Go to https://a.com/if?x=1, and book a table"), Some("https://a.com/if?x=1"));
-        for request in ["open https://a.com", "open https://a.com in a private window", "open https://a.com in Firefox and read it", "what is on https://a.com today", "don't open https://a.com yet", "on https://a.com tell me when the price drops"] {
+        for request in ["open https://a.com", "open https://a.com in a private window", "open https://a.com in Firefox and read it", "open https://a.com in Opera and log in", "what is on https://a.com today", "don't open https://a.com yet", "on https://a.com tell me when the price drops"] {
             assert_eq!(first_page(request), None, "{request}");
         }
         for request in ["open plan.txt from my documents in Notepad, change Friday to Monday", "open notepad", "don't open notepad and wait", "open https://a.com and read it", "open paint and draw a star when the download is done", "what does open notepad and write mean"] {
