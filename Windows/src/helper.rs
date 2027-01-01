@@ -12,10 +12,25 @@ use crate::app::{post, AppEvent};
 use crate::util::{self, log, pcw, wide};
 
 const VERSION: &str = "0.179.0";
+
+/// Codex is two programs: the one Flick talks to, and the one it runs its tool calls in. Without the second the AI can
+/// talk but not touch the PC. It is looked for next to the first, under this name and no other.
+struct Part {
+    from: &'static str,
+    sum: &'static str,
+    size: u64,
+    to: &'static str,
+}
 #[cfg(target_arch = "aarch64")]
-const FILE: (&str, &str, u64) = ("codex-app-server-aarch64-pc-windows-msvc.exe.zst", "0b6ba35a2f2b2b37212de1bfe011afeef9b91674b99989d0a68f97b6a13318d2", 71_333_536);
+const PARTS: [Part; 2] = [
+    Part { from: "codex-app-server-aarch64-pc-windows-msvc.exe.zst", sum: "0b6ba35a2f2b2b37212de1bfe011afeef9b91674b99989d0a68f97b6a13318d2", size: 71_333_536, to: "codex-app-server-0.179.0.exe" },
+    Part { from: "codex-code-mode-host-aarch64-pc-windows-msvc.exe.zst", sum: "9188a8dc16199e89b8f717538e11181d213aef454ff2d4451223227b11cbe174", size: 19_409_709, to: "codex-code-mode-host.exe" },
+];
 #[cfg(not(target_arch = "aarch64"))]
-const FILE: (&str, &str, u64) = ("codex-app-server-x86_64-pc-windows-msvc.exe.zst", "899aee261bab474be554e654b8ba1d991aba5f618437d69c426a40ad9588a572", 77_254_827);
+const PARTS: [Part; 2] = [
+    Part { from: "codex-app-server-x86_64-pc-windows-msvc.exe.zst", sum: "899aee261bab474be554e654b8ba1d991aba5f618437d69c426a40ad9588a572", size: 77_254_827, to: "codex-app-server-0.179.0.exe" },
+    Part { from: "codex-code-mode-host-x86_64-pc-windows-msvc.exe.zst", sum: "6a8fa15040cb4c8c1b407fcd8661608f59e89f43254057dfe38579155b476958", size: 20_537_553, to: "codex-code-mode-host.exe" },
+];
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Fetch {
@@ -29,7 +44,11 @@ pub fn dir() -> PathBuf {
     util::local_dir().join("codex")
 }
 pub fn exe() -> PathBuf {
-    dir().join(format!("codex-app-server-{VERSION}.exe"))
+    dir().join(PARTS[0].to)
+}
+/// Both programs are there.
+pub fn ready() -> bool {
+    PARTS.iter().all(|p| dir().join(p.to).is_file())
 }
 
 /// Starts fetching it in the background and reports as it goes.
@@ -53,19 +72,38 @@ fn get() -> Result<(), (&'static str, String)> {
         std::thread::sleep(Duration::from_millis(600));
         return Err((OFFLINE, "offline on purpose".into()));
     }
-    let packed = dir().join(FILE.0);
+    let missing: Vec<&Part> = PARTS.iter().filter(|p| !dir().join(p.to).is_file()).collect();
+    let all: u64 = missing.iter().map(|p| p.size).sum();
+    let mut before = 0;
+    for part in missing {
+        fetch_part(part, before as f32 / all as f32, part.size as f32 / all as f32)?;
+        before += part.size;
+    }
+    // Only the ones in use are kept.
+    for f in std::fs::read_dir(dir()).into_iter().flatten().flatten().filter(|f| !PARTS.iter().any(|p| f.file_name().to_str() == Some(p.to))) {
+        let _ = std::fs::remove_file(f.path());
+    }
+    Ok(())
+}
+
+/// One of them: `from` is how far the bar already is, `share` how much of it this one takes.
+fn fetch_part(part: &Part, from: f32, share: f32) -> Result<(), (&'static str, String)> {
+    let (packed, to) = (dir().join(part.from), dir().join(part.to));
     let start = Instant::now();
     let mut told = Instant::now() - Duration::from_secs(1);
+    let mut tell = |far: f32, words: String, always: bool| {
+        if always || told.elapsed() > Duration::from_millis(120) {
+            told = Instant::now();
+            post(AppEvent::Helper(Fetch::Getting(from + far * share * 0.99, words)));
+        }
+    };
     let mut why = String::new();
     for attempt in 0..5 {
         if attempt > 0 { std::thread::sleep(Duration::from_millis(500 << attempt)); }
         let first = std::fs::metadata(&packed).map_or(0, |m| m.len());
-        let r = if first == FILE.2 { Ok(()) } else {
-            download("github.com", &format!("/openai/codex/releases/download/rust-v{VERSION}/{}", FILE.0), FILE.2, &packed, first, |done| {
-                if told.elapsed() > Duration::from_millis(120) {
-                    told = Instant::now();
-                    post(AppEvent::Helper(Fetch::Getting(done as f32 / FILE.2 as f32 * 0.8, crate::unpack::left(done.saturating_sub(first), FILE.2 - first, start.elapsed().as_secs_f64()))));
-                }
+        let r = if first == part.size { Ok(()) } else {
+            download("github.com", &format!("/openai/codex/releases/download/rust-v{VERSION}/{}", part.from), part.size, &packed, first, |done| {
+                tell(done as f32 / part.size as f32 * 0.8, crate::unpack::left(done.saturating_sub(first), part.size - first, start.elapsed().as_secs_f64()), false);
             })
         };
         if let Err(e) = r {
@@ -74,18 +112,10 @@ fn get() -> Result<(), (&'static str, String)> {
             continue;
         }
         // Unpacking takes a slow PC a minute or more: the bar keeps moving.
-        post(AppEvent::Helper(Fetch::Getting(0.8, "Checking the download.".into())));
-        match crate::unpack::unpack(&packed, FILE.1, &exe(), |part| {
-            if told.elapsed() > Duration::from_millis(120) {
-                told = Instant::now();
-                post(AppEvent::Helper(Fetch::Getting(0.8 + part * 0.19, "Nearly there.".into())));
-            }
-        }) {
+        tell(0.8, "Checking the download.".into(), true);
+        match crate::unpack::unpack(&packed, part.sum, &to, |far| tell(0.8 + far * 0.2, "Nearly there.".into(), false)) {
             Ok(()) => {
-                // Only the one in use is kept.
-                for f in std::fs::read_dir(dir()).into_iter().flatten().flatten().filter(|f| f.path() != exe()) {
-                    let _ = std::fs::remove_file(f.path());
-                }
+                let _ = std::fs::remove_file(&packed);
                 return Ok(());
             }
             Err(e) => {

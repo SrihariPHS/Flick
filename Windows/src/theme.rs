@@ -116,7 +116,7 @@ fn no_graphics_card() -> bool {
     })
 }
 
-fn build() -> u32 {
+pub fn build() -> u32 {
     let (k, v) = (wide("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"), wide("CurrentBuildNumber"));
     let mut buf = [0u16; 16];
     let mut size = (buf.len() * 2) as u32;

@@ -84,7 +84,7 @@ impl App {
     }
     /// Starts by itself the first time. After that it waits for “Try again”.
     pub(super) fn first_get(&mut self) {
-        if self.st.who() == "codex" && self.first_run.fetch.is_none() && !helper::exe().is_file() {
+        if self.st.who() == "codex" && self.first_run.fetch.is_none() && !helper::ready() {
             self.get_helper();
         }
     }
@@ -93,7 +93,7 @@ impl App {
         let step = matches!(f, Fetch::Getting(..));
         let done = f == Fetch::Done;
         self.first_run.fetch = Some(f);
-        if self.st.who() != "codex" || self.st.ready {
+        if self.st.who() != "codex" || (self.st.ready && !done) {
             if !step { self.first_run.fetch = None; }
             return;
         }
@@ -107,6 +107,20 @@ impl App {
             self.connect();
         }
         self.staged();
+    }
+
+    /// This Codex can talk but not act: it came without the program it runs its tools in. Flick's own copy has both.
+    pub(super) fn handless(&mut self) {
+        if helper::ready() { return; }
+        log("this Codex can't run its tools; getting Flick's own");
+        if self.st.busy {
+            let words = self.st.question.clone();
+            self.send(Command::Stop);
+            self.agent_event(agent::Event::Failed("Flick needs one more part before it can use your PC, and is getting it now. Your request is kept.".into()));
+            self.keep_draft(words, false);
+        }
+        self.first_run.fetch = None;
+        self.get_helper();
     }
 
     fn drop_agent(&mut self) {
@@ -134,7 +148,7 @@ impl App {
         }
         if worked {
             self.st.hint = why;
-        } else if self.st.who() == "codex" && !helper::exe().is_file() {
+        } else if self.st.who() == "codex" && !helper::ready() {
             // The Codex that was on this PC doesn't work here. Flick's own copy does.
             self.first_get();
         }

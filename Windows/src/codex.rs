@@ -25,7 +25,7 @@ pub fn find() -> Option<PathBuf> {
         return Some(PathBuf::from(p));
     }
     let ours = crate::helper::exe();
-    if ours.is_file() {
+    if crate::helper::ready() {
         return Some(ours);
     }
     if let Some(p) = on_path("codex.exe") {

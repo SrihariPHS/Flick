@@ -647,6 +647,7 @@ impl App {
                 st.carrying = false;
                 return self.signed_out();
             }
+            Event::Handless => return self.handless(),
             Event::SignIn(url) => return self.sign_in_page(url),
             Event::SignInFailed(why) => return self.sign_in_failed(&why),
             Event::NewFlick(task) => { post(AppEvent::Another(task)); return; }
@@ -3229,7 +3230,7 @@ impl App {
                 }
             }
             Act::Room => {
-                let id=self.popup(self.prefs.hwnd,&[(1,"Quiet".into(),self.st.room=="quiet",true),(2,"Normal".into(),self.st.room=="normal",true),(3,"Noisy".into(),self.st.room=="noisy",true)]);
+                let id=self.popup(self.prefs.hwnd,Some(a),&[(1,"Quiet".into(),self.st.room=="quiet",true),(2,"Normal".into(),self.st.room=="normal",true),(3,"Noisy".into(),self.st.room=="noisy",true)]);
                 self.call_choice(id);
             }
             Act::Model | Act::Effort => {
@@ -3237,7 +3238,7 @@ impl App {
                 if a == Act::Model { self.look_for_ais(0); }
                 let section=if a==Act::Model {"Model/"} else {"Thinking/"};
                 let items:Vec<_>=self.engine_items().into_iter().filter_map(|(id,t,c,e)|Some((id,t.strip_prefix(section)?.to_string(),c,e))).collect();
-                let id=self.popup(self.prefs.hwnd,&items);
+                let id=self.popup(self.prefs.hwnd,Some(a),&items);
                 self.engine_choice(id);
             }
             Act::Next => {
@@ -3255,57 +3256,26 @@ impl App {
 
     // ---------------------------------------------------------------- menus
 
-    /// A menu at the pointer. The app you were in gets the keyboard back when it closes.
-    fn popup(&mut self, owner: HWND, items: &[(u32, String, bool, bool)]) -> u32 {
+    /// A menu under the control it belongs to, or at the pointer. The app you were in gets the keyboard back when it
+    /// closes.
+    fn popup(&mut self, owner: HWND, from: Option<Act>, items: &[crate::menu::Item]) -> u32 {
+        let win = if owner == self.prefs.hwnd { Some(&self.prefs) } else if owner == self.pill.hwnd { Some(&self.pill) } else { None };
+        let at = win.zip(from).and_then(|(w, a)| {
+            let (o, h) = (w.rect(), w.hits.iter().find(|h| h.act == a)?);
+            Some(RECT { left: o.left + h.r.left as i32, top: o.top + h.r.top as i32, right: o.left + h.r.right as i32, bottom: o.top + h.r.bottom as i32 })
+        });
+        let scale = win.unwrap_or(&self.pill).scale();
+        // Escape has to reach the menu.
+        self.pill_over = false;
+        self.sync_escape();
         unsafe {
-            let menu = CreatePopupMenu().unwrap_or_default();
-            let mut subs: Vec<(String, HMENU)> = vec![];
-            for (id, label, checked, enabled) in items {
-                if label == "-" {
-                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-                    continue;
-                }
-                // "Group/Item" puts the item in a submenu, and "Group/Part/Item" in one inside it.
-                let (mut target, mut path) = (menu, String::new());
-                let mut parts = label.split('/').peekable();
-                let mut text = String::new();
-                while let Some(part) = parts.next() {
-                    if parts.peek().is_none() { text = part.into(); break; }
-                    path = format!("{path}/{part}");
-                    target = match subs.iter().find(|(g, _)| *g == path) {
-                        Some((_, h)) => *h,
-                        None => {
-                            let h = CreatePopupMenu().unwrap_or_default();
-                            let g = wide(part);
-                            let _ = AppendMenuW(target, MF_POPUP, h.0 as usize, pcw(&g));
-                            subs.push((path.clone(), h));
-                            h
-                        }
-                    };
-                }
-                let t = wide(&text);
-                let mut flags = MF_STRING;
-                if *checked {
-                    flags |= MF_CHECKED;
-                }
-                if !enabled {
-                    flags |= MF_GRAYED;
-                }
-                let _ = AppendMenuW(target, flags, *id as usize, pcw(&t));
-            }
-            let mut p = POINT::default();
-            let _ = GetCursorPos(&mut p);
-            // Escape has to reach the menu.
-            self.pill_over = false;
-            self.sync_escape();
             let before = GetForegroundWindow();
             let _ = SetForegroundWindow(owner);
-            let r = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, p.x, p.y, Some(0), owner, None);
-            let _ = DestroyMenu(menu);
+            let id = crate::menu::show(owner, at, items, &self.theme, &self.gfx, scale);
             if before != owner && GetForegroundWindow() == owner && IsWindow(Some(before)).as_bool() {
                 let _ = SetForegroundWindow(before);
             }
-            r.0 as u32
+            id
         }
     }
 
@@ -3354,7 +3324,7 @@ impl App {
             1 => 0,
             _ => {
                 let items: Vec<_> = list.iter().enumerate().map(|(i, f)| (i as u32 + 1, f.0.replace('/', "∕"), false, true)).collect();
-                self.popup(self.pill.hwnd, &items).wrapping_sub(1) as usize
+                self.popup(self.pill.hwnd, Some(Act::CarryOn), &items).wrapping_sub(1) as usize
             }
         };
         let Some((name, provider, url, model)) = list.into_iter().nth(pick) else { return };
@@ -3546,7 +3516,7 @@ impl App {
             906 => { self.connect(); self.send(Command::CheckAccount); self.open(); }
             912 => {
                 let current = if self.settings.pill_top { "At the top" } else { "Above the taskbar" };
-                let picked = self.popup(self.prefs.hwnd, &[
+                let picked = self.popup(self.prefs.hwnd, Some(Act::Option(912)), &[
                     (1, "Above the taskbar".into(), current == "Above the taskbar", true),
                     (2, "At the top".into(), current == "At the top", true),
                     (3, "Put it back".into(), false, true),
@@ -3600,7 +3570,7 @@ impl App {
         if !self.st.ready { items.push((906, "Reconnect".into(), false, true)); }
         items.push((902, "Uninstall Flick…".into(), false, true));
         items.push((903, "Quit Flick".into(), false, true));
-        let id = self.popup(self.host, &items);
+        let id = self.popup(self.host, None, &items);
         if let Some(name) = id.checked_sub(600).and_then(|i| planned.get(i as usize)) {
             crate::later::remove(name);
             return self.keep_time();
@@ -3640,7 +3610,7 @@ impl App {
             (26, "Settings…\tCtrl+,".into(), false, true),
             (27, if st.call { "Hide · call continues" } else if st.working() { "Hide · task continues" } else { "Hide Flick" }.into(), false, true),
         ]);
-        match self.popup(self.host, &items) {
+        match self.popup(self.host, None, &items) {
             21 => set_clipboard(self.st.words()),
             22 => self.new_chat(),
             23 => {
@@ -3709,7 +3679,7 @@ impl App {
             (0, "-".to_string(), false, true),
             (4, "Run in the background".to_string(), self.st.background_next, !self.st.working()),
         ];
-        match self.popup(self.host, &items) {
+        match self.popup(self.host, None, &items) {
             1 => self.add_clipboard(),
             2 => self.give(pick_files(self.host).into_iter().map(Given::file).collect()),
             3 => {

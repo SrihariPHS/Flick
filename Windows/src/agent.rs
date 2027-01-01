@@ -33,6 +33,8 @@ pub enum Event {
     /// The list of what is planned has changed, so the clock has to be set anew.
     Planned,
     Ready,
+    /// It came without the program its tools run in, so it can't touch the PC.
+    Handless,
     NeedsLogin,
     /// The provider's own sign-in page, for the browser.
     SignIn(String),
@@ -1164,6 +1166,9 @@ impl<W: Write> Session<W> {
             if p["success"] == true { self.command(Command::CheckAccount); }
             else { (self.emit)(Event::SignInFailed(p["error"].as_str().unwrap_or("").into())); }
             return;
+        }
+        if m == "warning" && p["message"].as_str().is_some_and(|w| w.starts_with("Code Mode is unavailable")) {
+            return (self.emit)(Event::Handless);
         }
         let Some(job) = &mut self.job else { return };
         let judge = job.judging.is_some();

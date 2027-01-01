@@ -186,7 +186,12 @@ Check (Stage '^SignIn' 20) 'starting over offers a fresh sign-in'
 Check ($null -ne (Hit 'settings' 'Model' 3)) 'the AI picker stays reachable while signed out'
 $held = @(Get-ChildItem (Join-Path $local 'codex') | ForEach-Object Name)
 $results.Add("INFO helper folder: $($held -join ', ')")
-Check ($held.Count -eq 1 -and $held[0] -like 'codex-app-server-*.exe') 'only the helper is kept'
+Check ($held.Count -eq 2 -and @($held -like 'codex-app-server-*.exe').Count -eq 1 -and $held -contains 'codex-code-mode-host.exe') 'both of Codex''s programs are there, and nothing else'
+# A PC that was set up before the second one was known to be needed: without it the AI can talk but do nothing.
+Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 1
+Remove-Item (Join-Path $local 'codex/codex-code-mode-host.exe')
+$flick = Start-Flick @{ FLICK_TEST_HITS = '1'; FLICK_THEME = 'light' }
+Check ((Stage '^SignIn' 120) -and (Test-Path (Join-Path $local 'codex/codex-code-mode-host.exe'))) 'the one that is missing is fetched by itself'
 Remove-Item Env:CODEX_HOME
 
 # A virus scanner looks a new program over before it runs, for minutes on a slow PC. Flick says so and is not stuck.
