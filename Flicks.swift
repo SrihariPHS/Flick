@@ -278,7 +278,8 @@ struct FlickCell:View {
         self.a=a;self.flock=flock;self.open=open
         _grown=State(initialValue:!a.extra)
     }
-    private var drop:Bool {open && !flock.several && !over && !flock.near && a.atRest}
+    /// Of several, only the first in the row folds to a drop: it sits against the others. Further along it would leave a hole.
+    private var drop:Bool {open && (!flock.several || flock.all.first===a) && !over && !flock.near && a.atRest}
     private var glance:Bool {open && !flock.several && !over && !flock.near && !drop && a.glance}
     private var bubble:CGSize {Glance.size(a)}
     private var room:CGFloat {open ? (drop ? Pill.row:glance ? bubble.width:Pill.width):WaitingFlick.width}
@@ -290,7 +291,8 @@ struct FlickCell:View {
     var body:some View {
         ZStack(alignment:.topTrailing){
             if open {
-                Activity(a:a).opacity(small ? 0:1).allowsHitTesting(!small).accessibilityHidden(small).transition(.asymmetric(insertion:.opacity.animation(.easeOut(duration:0.22).delay(reduce ? 0:0.17)),removal:.opacity.animation(.easeOut(duration:0.09))))
+                // No fade on the way in: a fade that is cut short can leave the open pill bare. Its words are there from the first frame.
+                Activity(a:a).opacity(small ? 0:1).allowsHitTesting(!small).accessibilityHidden(small).transition(.asymmetric(insertion:.identity,removal:.opacity.animation(.easeOut(duration:0.09))))
             } else {
                 WaitingFlick(a:a,over:over).transition(.asymmetric(insertion:.opacity.animation(.easeOut(duration:0.2)),removal:.opacity.animation(.easeOut(duration:0.12))))
             }
@@ -307,8 +309,10 @@ struct FlickCell:View {
             }
         }
         .overlay{if small {PillHandle(label:glance ? "Open Flick. "+a.reply:"Open Flick"){controller.beginInline()}}}
-        .onChange(of:small,initial:true){_,now in if open {ActivityPanel.dropUntil=now ? .distantFuture:Date()+0.35}}
+        .onChange(of:[small,flock.several],initial:true){_,_ in if open {ActivityPanel.dropUntil = !small ? Date()+0.35:flock.several ? .distantPast:.distantFuture}}
         .foregroundStyle(.primary)
+        // While it pours out, the words stay inside the glass.
+        .clipShape(RoundedRectangle(cornerRadius:Pill.radius,style:.continuous))
         .flickSurface(Pill.radius)
         .shadow(color:.black.opacity(0.12),radius:7,y:3)
         // Its place in the row is full size from the start, so it pours out to the left from beside the +.
