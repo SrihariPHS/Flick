@@ -30,7 +30,7 @@ use crate::theme::{Rgba, Theme};
 /// A row or an answer comes or goes inside the open pill.
 pub const SHAPE: f32 = 220.0;
 /// A drop, an answer and the open pill turn into each other.
-pub const FORM: f32 = 265.0;
+pub const FORM: f32 = 180.0;
 const EMERGE_MS: f32 = 420.0;
 const EMERGE_BOUNCE: f32 = 0.15;
 

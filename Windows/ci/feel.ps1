@@ -201,6 +201,7 @@ function Smooth($f, [string]$what) {
     # Require at least half the available pictures, up to eight at 60 Hz.
     # The hosted software desktop can coalesce compositor frames. Three
     # changed pictures still proves a transition without penalising that PC.
+    $hz = 1000 * ([Film]::Looks - [Film]::MarkLook) / [Math]::Max(1, [Film]::Frames[-1].At)
     $needed = 3
     Check ($f.moved -and $f.frames -ge $needed) "$what is drawn as motion, in $($f.frames) pictures"
     Check ($f.moved -and $f.end -le 300 + 1000 / $hz) "$what rests by 300 ms plus one display frame ($([math]::Round($f.end)) ms)"
