@@ -39,6 +39,11 @@ public static class Bench {
                 return;
             }
             var ec = Editor(c,"C");
+            if(group=="overlap") {
+                c.TopMost=true; c.Location=new Point(45,218);
+                c.ClientSize=new Size(310,92);
+                ec.DoubleClick+=delegate { Note("oc","doubleInOtherWindow"); };
+            }
             c.KeyDown += delegate(object sender, KeyEventArgs e) { if(e.KeyCode==Keys.Enter) Note("oc","receivedReturn"); };
             ec.DoubleClick += delegate { Note("oc","double"); };
             var cm = new ContextMenu();
@@ -49,6 +54,49 @@ public static class Bench {
         }
         var a = Window("A",36,60);
         var ea = Editor(a,"A");
+        var clock = new Timer();
+        int ms=Int32.Parse(File.ReadAllText(PathOf("ms")));
+        Form sibling=null;
+        if(group=="hidden" || group=="closed" || group=="sibling2" || group=="split" || group=="wait12"){
+            sibling=Window("B",group=="split" || group=="wait12" ? 60 : 480,group=="split" || group=="wait12" ? 390 : 60);
+            var eb=Editor(sibling,"B");
+            eb.TextChanged+=delegate { Note("ob","edit"); };
+            sibling.Show();
+            if(group=="hidden") sibling.Hide();
+        }
+        if(group=="closed" || group=="hidden" || group=="later" || group=="delayed"){
+            a.KeyDown+=delegate(object sender,KeyEventArgs args) {
+                if(args.KeyCode!=Keys.F6) return;
+                Note("oa","start"); clock.Interval=Math.Max(1,ms);
+                clock.Tick+=delegate {
+                    clock.Stop();
+                    if(group=="closed") a.Hide();
+                    if(sibling==null){ sibling=Window("B",480,60); Editor(sibling,"B"); }
+                    sibling.Show(); sibling.Activate(); Note("oa","raised");
+                };
+                clock.Start();
+            };
+        }
+        if(group=="same"){
+            var second=new TextBox{ Multiline=true, AccessibleName="Other draft" };
+            second.SetBounds(12,65,300,50); a.Controls.Add(second); second.BringToFront();
+            File.WriteAllText(PathOf("B"),second.Handle.ToInt64().ToString());
+            second.GotFocus+=delegate{Note("oa","otherFocus");};
+        }
+        if(group=="strict") ea.Text="ab";
+        if(group=="clipped" || group=="midway"){
+            ea.MaxLength=6;
+            if(group=="midway"){ ea.Text="tail"; ea.SelectionStart=0; }
+            if(group=="clipped"){
+                var count=new TextBox{AccessibleName="Length",ReadOnly=true};
+                count.SetBounds(178,128,100,24); a.Controls.Add(count);
+                ea.TextChanged+=delegate{count.Text=ea.Text.Length.ToString();};
+            }
+        }
+        if(group=="readonly") ea.ReadOnly=true;
+        if(group=="wait12") ea.KeyDown+=delegate(object sender,KeyEventArgs args) {
+            if(args.KeyCode==Keys.F9) { Note("oa","busy"); System.Threading.Thread.Sleep(14300); Note("oa","resumed"); }
+        };
         if(group=="result") ea.MaxLength=4;
         if(group=="newdoc") { ea.Text="existing draft"; ea.SelectionStart=ea.Text.Length; }
         if(group=="longstop") {
@@ -75,7 +123,9 @@ public static class Bench {
                 Note("oa","mode="+combo.Text);
             }
         };
-        Btn(a,"Report",12,205).Click += delegate { Note("oa","report"); status.Text="Ready " + (++n); };
+        Btn(a,"Report",12,205).Click += delegate { Note("oa","report");
+            if(group=="intrudes"){ a.Activate(); ea.Focus(); Note("oa",SetForegroundWindow(a.Handle)?"front":"denied"); }
+            status.Text="Ready " + (++n); };
         Btn(a,"Send",140,205).Click += delegate { Note("oa","mockSend"); status.Text="Recorded " + (++n); };
         var timer=new Timer();
         Button late = null;

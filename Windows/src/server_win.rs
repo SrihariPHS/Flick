@@ -1,6 +1,6 @@
 //! WinHTTP owns TLS, proxy selection and cancellation. Closing an async
 //! request aborts even a pending DNS lookup, send, or first response byte.
-use super::{Endpoint, Result, OFFLINE};
+use super::{why, Endpoint, Result, OFFLINE, SLOW};
 use crate::util::{pcw, wide};
 use std::{
     ffi::c_void,
@@ -68,12 +68,21 @@ struct Response {
     rx: Receiver<(u32, u32)>,
     buf: *mut u8,
     cancel: Arc<AtomicBool>,
-    deadline: Instant,
+    patience: Duration,
 }
 
 impl Response {
     fn wait(&self, expected: u32) -> io::Result<usize> {
-        while !self.cancel.load(Ordering::Acquire) && Instant::now() < self.deadline {
+        // One that never took the request is missing, however long an answer may take.
+        let sending = expected == WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE;
+        let patience = if sending { self.patience.min(Duration::from_secs(15)) } else { self.patience };
+        // Counted from the last thing heard: a long answer may take as long as it keeps coming.
+        let end = Instant::now() + patience;
+        while !self.cancel.load(Ordering::Acquire) {
+            if Instant::now() >= end {
+                if sending || patience < Duration::from_secs(60) { break; }
+                return Err(io::Error::new(io::ErrorKind::TimedOut, SLOW));
+            }
             match self.rx.recv_timeout(Duration::from_millis(20)) {
                 Ok((status, size)) if status == expected => return Ok(size as usize),
                 Err(RecvTimeoutError::Timeout) => continue,
@@ -111,15 +120,7 @@ pub(super) fn request(
     body: Option<Vec<u8>>,
     cancel: Arc<AtomicBool>,
 ) -> Result<(u16, impl Read)> {
-    let chat = path.ends_with("/chat/completions");
-    let timeout = if chat {
-        120000
-    } else if ep.local {
-        2000
-    } else {
-        7000
-    };
-    let deadline = Instant::now() + Duration::from_millis(timeout);
+    let patience = ep.patience(path);
     let access = if ep.local {
         WINHTTP_ACCESS_TYPE_NO_PROXY
     } else {
@@ -150,7 +151,7 @@ pub(super) fn request(
             PCWSTR::null(),
             WINHTTP_FLAG_ASYNC,
         ))?;
-        WinHttpSetTimeouts(session.0, 4000, 5000, 10000, timeout as i32).map_err(|_| OFFLINE)?;
+        WinHttpSetTimeouts(session.0, 4000, 5000, 10000, patience.as_millis() as i32 + 1000).map_err(|_| OFFLINE)?;
         let connection = Handle::new(WinHttpConnect(session.0, pcw(&wide(&ep.host)), ep.port, 0))?;
         let request = Handle::new(WinHttpOpenRequest(
             connection.0,
@@ -203,17 +204,17 @@ pub(super) fn request(
             rx,
             buf,
             cancel,
-            deadline,
+            patience,
         };
         let raw = response.request.0;
         WinHttpSendRequest(raw, Some(&headers), data, len, len, ctx).map_err(|_| OFFLINE)?;
         response
             .wait(WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE)
-            .map_err(|_| OFFLINE)?;
+            .map_err(why)?;
         WinHttpReceiveResponse(raw, null_mut()).map_err(|_| OFFLINE)?;
         response
             .wait(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE)
-            .map_err(|_| OFFLINE)?;
+            .map_err(why)?;
         let mut status = 0u32;
         let mut size = 4;
         WinHttpQueryHeaders(

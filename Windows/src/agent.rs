@@ -33,6 +33,8 @@ pub enum Event {
     /// The list of what is planned has changed, so the clock has to be set anew.
     Planned,
     Ready,
+    /// It came without the program its tools run in, so it can't touch the PC.
+    Handless,
     NeedsLogin,
     /// The provider's own sign-in page, for the browser.
     SignIn(String),
@@ -103,6 +105,8 @@ pub struct Request {
     /// What the window in front showed before anything ran, for verification.
     pub before: String,
     pub initial_window: isize,
+    /// When they asked, on Windows' clock. On a slow PC the session hears of it later.
+    pub asked: u32,
     /// What the person attached. Kept apart from their words, which alone decide what is allowed.
     pub given: Vec<Given>,
 }
@@ -120,7 +124,7 @@ pub enum Input {
 
 /// Runs PC tools off the session thread and posts `Input::ToolDone` when finished.
 pub trait Tools: Send {
-    fn prepare(&mut self, _window: isize) -> Option<Receiver<String>> { None }
+    fn prepare(&mut self, _window: isize, _asked: u32) -> Option<Receiver<String>> { None }
     fn background(&self) {}
     /// The person added something, so a wait ends early.
     fn nudge(&self) {}
@@ -231,6 +235,8 @@ struct Job {
     /// A dropped turn is retried after this deadline. Keeping the deadline in
     /// the event loop lets Stop and steering arrive during the backoff.
     reconnect_at: Option<Instant>,
+    /// What the person said meanwhile.
+    added: Vec<(String, Vec<Given>)>,
     /// Something went wrong or was added on the way, so the end is for the model to judge.
     unsure: bool,
     /// The latest change to the PC showed in its own reply that it worked.
@@ -427,7 +433,14 @@ impl<W: Write> Session<W> {
         if let Some(job) = &mut self.job {
             job.reconnect_at = None;
         }
-        self.start_turn("The connection dropped during this request. Read fresh state, then continue the same request from there. Never repeat a step that already took effect.".into(), &[], prompts::turn_schema(), "turn");
+        let mut say = "The connection dropped during this request. Read fresh state, then continue the same request from there. Never repeat a step that already took effect.".to_string();
+        let added = self.job.as_mut().map(|j| std::mem::take(&mut j.added)).unwrap_or_default();
+        let mut with = vec![];
+        for (text, given) in added {
+            say.push_str(&format!("\n{}User update: {text}", prompts::attached(&given::told(&given))));
+            with.extend(given);
+        }
+        self.start_turn(say, &with, prompts::turn_schema(), "turn");
     }
 
     fn options(&self, judge: bool) -> Value {
@@ -523,7 +536,7 @@ impl<W: Write> Session<W> {
         let approved = r.approved.clone();
         // Queue the baseline on the same worker as subsequent actions. It always
         // precedes them, but neither model startup nor the UI has to wait for it.
-        let snapshot = self.tools.prepare(if r.background { 0 } else { r.initial_window });
+        let snapshot = self.tools.prepare(if r.background { 0 } else { r.initial_window }, r.asked);
         self.requests += 1;
         self.job = Some(Job { request: r, approved, snapshot, number: self.requests, ..Default::default() });
         (self.emit)(Event::Status("Thinking".into()));
@@ -621,8 +634,8 @@ impl<W: Write> Session<W> {
         job.request.text.push_str("\nUpdate: ");
         job.request.text.push_str(&text);
         if job.reconnect_at.is_some() {
-            // A network retry has no active turn to steer. Keep the correction
-            // on the request and let the scheduled retry see it immediately.
+            // A network retry has no active turn to steer, so the correction goes with it.
+            job.added.push((text, given));
             (self.emit)(Event::Steered);
             return;
         }
@@ -731,6 +744,11 @@ impl<W: Write> Session<W> {
             self.tool_text(&rpc, false, "Stopped. Do nothing more.");
             return;
         }
+        if job.reconnect_at.is_some() {
+            // Left over from the turn that broke off. The next one looks first.
+            self.tool_text(&rpc, false, "The connection dropped. This step did not run.");
+            return;
+        }
         let Some(native) = tool.strip_prefix(TOOL_PREFIX).map(str::to_string) else {
             self.reply_error(&rpc, "Tool unavailable in this context");
             return;
@@ -800,7 +818,8 @@ impl<W: Write> Session<W> {
                 self.tool_text(&rpc, false, why);
                 return;
             }
-            self.dispatch(rpc, native, args, false);
+            let background = job.request.background;
+            self.dispatch(rpc, native, args, background);
             return;
         }
         if native == "mark" {
@@ -1147,6 +1166,9 @@ impl<W: Write> Session<W> {
             if p["success"] == true { self.command(Command::CheckAccount); }
             else { (self.emit)(Event::SignInFailed(p["error"].as_str().unwrap_or("").into())); }
             return;
+        }
+        if m == "warning" && p["message"].as_str().is_some_and(|w| w.starts_with("Code Mode is unavailable")) {
+            return (self.emit)(Event::Handless);
         }
         let Some(job) = &mut self.job else { return };
         let judge = job.judging.is_some();
@@ -1764,6 +1786,46 @@ mod tests {
         b.s.command(Command::Hearing(false));
         assert!(b.ran().is_empty(), "{:?}", b.ran());
         assert!(b.sent().iter().any(|m| m["result"]["contentItems"][0]["text"].as_str().is_some_and(|t| t.contains("Cancelled by a user update"))));
+    }
+
+    #[test]
+    fn a_dropped_turn_goes_on_with_what_was_said_meanwhile() {
+        let mut b = Bench::new();
+        b.submit("Type red");
+        b.begun("t1", "u1");
+        b.told();
+        b.sent();
+        b.s.notification("turn/completed", &json!({"threadId": "t1", "turn": {"id": "u1", "status": "failed", "error": {"message": "network timeout"}}}));
+        // A step of the turn that broke off comes in late.
+        b.tool("t1", "act", json!({"app": "A", "steps": [{"type": "red"}]}));
+        assert!(b.ran().is_empty(), "{:?}", b.ran());
+        b.s.command(Command::Steer { text: "Type blue instead".into(), voice: false, given: vec![] });
+        assert!(b.told().iter().any(|e| matches!(e, Event::Steered)));
+        b.sent();
+        b.s.job.as_mut().unwrap().reconnect_at = Some(Instant::now());
+        b.s.retry_reconnect();
+        assert!(b.call("turn/start").to_string().contains("Type blue instead"));
+    }
+
+    #[test]
+    fn only_what_is_there_now_proves_a_step() {
+        let mut b = Bench::new();
+        b.submit("Change the option");
+        b.begun("t1", "u1");
+        let rpc = b.tool("t1", "act", json!({"app": "A", "steps": [{"set": "Mode", "value": "Large"}]}));
+        b.done(&rpc, "act", "did: set ComboBox \"Mode\" to Large\nNo visible change in the window.");
+        let rpc = b.tool("t1", "state", json!({"app": "A"}));
+        b.done(&rpc, "state", "e4 ComboBox \"Mode\" = \"Small\"");
+        b.s.job.as_mut().unwrap().answer = json!({"result": "done", "reply": "Set to Large", "quote": "Large", "goal": "Change the option"}).to_string();
+        b.s.finish_turn();
+        assert!(!b.told().iter().any(|e| matches!(e, Event::Done { outcome, .. } if outcome == "verified")));
+
+        let mut b = Bench::new();
+        b.submit("Set draft");
+        b.begun("t1", "u1");
+        let rpc = b.tool("t1", "act", json!({"app": "A", "steps": [{"type": "correct words"}], "last": true}));
+        b.done(&rpc, "act", "did: typed 13 characters\n# change: the window can no longer be read");
+        assert!(!b.told().iter().any(|e| matches!(e, Event::Done { .. })));
     }
 
     #[test]

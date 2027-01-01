@@ -16,6 +16,7 @@ mod http;
 
 pub const ADDRESS: &str = "Enter an HTTPS server address or a private HTTP address without credentials.";
 const OFFLINE: &str = "No model server answered. Check the address and start the server.";
+const SLOW: &str = "The model took too long to answer. Try a smaller model, or carry on with another AI.";
 const KEY: &str = "The model server needs a valid key. Check Settings.";
 const INSECURE_KEY: &str =
     "Flick will not send a key over plain HTTP. Use HTTPS or remove the saved key.";
@@ -28,6 +29,7 @@ struct Endpoint {
     port: u16,
     secure: bool,
     local: bool,
+    private: bool,
     origin: String,
     path: String,
 }
@@ -108,8 +110,19 @@ impl Endpoint {
             port,
             secure,
             local,
+            private,
             origin,
             path: format!("/{path}"),
+        })
+    }
+    /// How long it may say nothing. A model on a PC without a graphics card reads for minutes before its first word,
+    /// and Stop still ends the wait at once.
+    fn patience(&self, path: &str) -> std::time::Duration {
+        std::time::Duration::from_millis(match (path.ends_with("/chat/completions"), self.local || self.private) {
+            (true, true) => 900_000,
+            (true, false) => 120_000,
+            (false, _) if self.local => 2_000,
+            _ => 7_000,
         })
     }
     fn url(&self) -> String {
@@ -153,7 +166,7 @@ impl Endpoint {
         self.request(key, path, body, None)?
             .take(MAX as u64 + 1)
             .read_to_end(&mut bytes)
-            .map_err(|_| OFFLINE)?;
+            .map_err(why)?;
         if bytes.len() > MAX {
             return Err(LARGE.into());
         }
@@ -244,6 +257,11 @@ fn capabilities(row: &Value) -> Option<bool> {
 }
 
 /// Ollama has some models reason aloud unless told not to.
+/// A server that is there but silent is not one that is missing.
+fn why(e: std::io::Error) -> &'static str {
+    if e.kind() == std::io::ErrorKind::TimedOut { SLOW } else { OFFLINE }
+}
+
 fn quiet(ep: &Endpoint, body: &mut Value) {
     if ep.local && ep.port == 11434 {
         body["think"] = json!(false);
@@ -476,6 +494,22 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_model_is_waited_for_and_is_not_called_missing() {
+        let ask = "/v1/chat/completions";
+        let wait = |url: &str, path: &str| Endpoint::parse(url).unwrap().patience(path).as_secs();
+        assert_eq!(wait("http://127.0.0.1:11434/v1", ask), 900);
+        assert_eq!(wait("http://192.168.1.20:11434/v1", ask), 900);
+        assert_eq!(wait("https://models.example.test/v1", ask), 120);
+        assert_eq!(wait("http://127.0.0.1:11434/v1", "/v1/models"), 2);
+        struct Silent(std::io::ErrorKind);
+        impl Read for Silent {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> { Err(self.0.into()) }
+        }
+        assert_eq!(completion(Silent(std::io::ErrorKind::TimedOut), |_| {}).unwrap_err(), SLOW);
+        assert_eq!(completion(Silent(std::io::ErrorKind::ConnectionReset), |_| {}).unwrap_err(), OFFLINE);
+    }
+
+    #[test]
     fn server_errors_never_echo_untrusted_bodies() {
         let key = "Bearer super-secret-key";
         let text = server_error(401, key);
@@ -513,7 +547,7 @@ fn completion(reader: impl Read, mut delta: impl FnMut(&str)) -> Result<Value> {
     let mut reader = BufReader::new(reader.take(MAX as u64 + 1));
     let mut at = 0;
     loop {
-        let n = reader.read_until(b'\n', &mut raw).map_err(|_| OFFLINE)?;
+        let n = reader.read_until(b'\n', &mut raw).map_err(why)?;
         if n == 0 {
             break;
         }

@@ -187,6 +187,11 @@ fn key_of(step: &Value) -> String {
     step.get("key").and_then(|k| k.as_str()).unwrap_or("").to_lowercase().replace(' ', "")
 }
 
+/// What a step presses. Choosing, switching and opening press a control that can do nothing else.
+fn pressed(step: &Value) -> Option<&Value> {
+    ["click", "double_click", "select", "toggle", "expand"].iter().find_map(|k| step.get(*k))
+}
+
 /// Names the first step that needs the person's confirmation, or None.
 /// `points` maps a screen point "x,y" to what is under it.
 pub fn consequence(app: &str, steps: &[Value], seen: &Seen, points: &HashMap<String, (String, String)>, utterance: &str) -> Option<String> {
@@ -205,7 +210,7 @@ pub fn consequence(app: &str, steps: &[Value], seen: &Seen, points: &HashMap<Str
             return Some("Drag to a consequential destination".into());
         }
         // A right click only opens a menu. The item chosen from it is judged on its own.
-        match step.get("click").or_else(|| step.get("double_click")) {
+        match pressed(step) {
             Some(Value::Array(p)) if p.len() == 2 => {
                 let key = format!("{},{}", p[0].as_f64().unwrap_or(0.0) as i64, p[1].as_f64().unwrap_or(0.0) as i64);
                 if let Some((role, label)) = points.get(&key) {
@@ -256,6 +261,12 @@ pub fn consequence(app: &str, steps: &[Value], seen: &Seen, points: &HashMap<Str
             }
         }
         let key = key_of(step);
+        // Enter and the space bar press the button that has the keyboard.
+        if matches!(key.as_str(), "return" | "enter" | "space" | "spacebar") {
+            if let Some((_, role, label)) = control(focus.trim_start_matches("# focus:").trim()) {
+                if PRESSABLE.contains(&role.as_str()) && risky(&label) { return Some(label); }
+            }
+        }
         match key.as_str() {
             "delete" | "shift+delete" | "ctrl+d" | "del" if !texty => return Some("Delete the selection".into()),
             "ctrl+enter" | "ctrl+return" => return Some("Press Ctrl+Enter".into()),
@@ -291,10 +302,10 @@ pub fn portion(steps: &[Value], consequential: impl Fn(&Value) -> bool) -> usize
             continue;
         }
         let key = key_of(step);
-        if step.get("selectRow").is_some() || key == "return" || key == "enter" || consequential(step) {
+        if step.get("selectRow").is_some() || matches!(key.as_str(), "return" | "enter" | "space" | "spacebar") || consequential(step) {
             return i.max(1);
         }
-        if step.get("click").or_else(|| step.get("double_click")).and_then(|t| t.as_str()).is_some_and(agree) {
+        if pressed(step).and_then(|t| t.as_str()).is_some_and(agree) {
             return i.max(1);
         }
     }
@@ -452,6 +463,10 @@ mod tests {
         let none = HashMap::new();
         let ask = |step: Value| consequence("Mail", &[step], &s, &none, "");
         assert_eq!(ask(json!({"double_click":"e1"})), Some("Send".into()));
+        // A button that can't be chosen, switched or opened is pressed instead.
+        for how in ["select", "toggle", "expand"] { for what in ["e1", "Send"] {
+            assert_eq!(ask(json!({how: what})), Some("Send".into()), "{how} {what}");
+        } }
         assert_eq!(ask(json!({"right_click":"e1"})), None);
         assert_eq!(ask(json!({"set":"e2","value":"Delete"})), Some("Delete".into()));
         assert_eq!(ask(json!({"set":"Action","value":"Delete"})), Some("Delete".into()));
@@ -470,6 +485,8 @@ mod tests {
         assert_eq!(consequence("Outlook", &[json!({"key":"ctrl+enter"})], &chat, &none, ""), Some("Press Ctrl+Enter".into()));
         assert_eq!(consequence("Outlook", &[json!({"key":"alt+s"})], &chat, &none, ""), Some("Send mail".into()));
         assert_eq!(consequence("Word", &[json!({"key":"alt+s"})], &chat, &none, ""), None);
+        let ready = seen("# window \"Mail\" (app)\n# focus: e4 Button \"Delete\"");
+        for key in ["enter", "space"] { assert_eq!(consequence("Mail", &[json!({"key":key})], &ready, &none, ""), Some("Delete".into()), "{key}"); }
         let dialog = seen("# window \"Confirm\" (dialog)\ne1 Button \"Delete\"\ne2 Button \"Cancel\"\n# focus: e1 Button \"Delete\"");
         assert_eq!(consequence("Files", &[json!({"key":"return"})], &dialog, &none, ""), Some("Delete".into()));
     }

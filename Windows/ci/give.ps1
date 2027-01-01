@@ -74,7 +74,8 @@ function Asked([string]$words = 'handed fixture') {
     if (-not (LogHas 'task finished' 25)) { return '' }
     Start-Sleep -Milliseconds 500; return (Pill).words
 }
-function Fresh-Talk() { Focus-Composer | Out-Null; [In]::Chord([uint16[]]@(0x11, 0x4E)); Start-Sleep -Milliseconds 400 }
+# The pill may have gone to rest when something was taken away again. Ctrl+N would then open another window in Explorer.
+function Fresh-Talk() { Composer; if ([In]::Front() -ne 'Flick pill') { return }; [In]::Chord([uint16[]]@(0x11, 0x4E)); Start-Sleep -Milliseconds 400 }
 
 # ------------------------------------------------------------------ dropped by hand, one kind after another
 $kinds = @(

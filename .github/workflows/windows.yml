@@ -77,7 +77,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [feel, install, use, many, calls, give, ais, hear, change, meanwhile]
+        what: [feel, install, use, many, calls, give, ais, hear, change, meanwhile, interrupt 1, interrupt 2, interrupt 3, interrupt 4, interrupt 5, interrupt 6]
     runs-on: windows-latest
     defaults:
       run:
@@ -91,7 +91,10 @@ jobs:
           path: Windows
       - name: Use the real app
         timeout-minutes: 25
-        run: ./ci/${{ matrix.what }}.ps1 -Exe Flick-Windows-x64.exe -Out shots
+        run: |
+          $script, $part = '${{ matrix.what }}' -split ' '
+          $more = if ($part) { @{ Part = $part } } else { @{} }
+          & "./ci/$script.ps1" -Exe Flick-Windows-x64.exe -Out shots @more
       - name: Pictures and logs
         if: always()
         uses: actions/upload-artifact@v4

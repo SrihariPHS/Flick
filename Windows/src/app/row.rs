@@ -257,11 +257,9 @@ impl App {
             self.place -= 1;
         }
         self.used.retain(|i| *i != gone.id);
-        if let Some(mut a) = gone.agent.take() {
+        if let Some(a) = gone.agent.take() {
             let _ = a.tx.send(agent::Input::Ui(Command::Quit));
-            if let Some(p) = a._process.as_mut() {
-                let _ = p.kill();
-            }
+            a.process.kill();
         }
         log(&format!("closed a Flick, {} in the row", self.kin.len() + 1));
         unsafe {
@@ -374,6 +372,9 @@ impl App {
     }
 
     pub(super) fn show_marks(&mut self) {
+        let here = self.marks.ids().last().copied().unwrap_or(0).max(self.kept.highest());
+        let all = self.kin.iter().map(|k| k.kept.highest()).fold(here, u32::max);
+        crate::marks::HIGHEST.store(all, std::sync::atomic::Ordering::Relaxed);
         if !self.visiting {
             let r = if self.pill_visible { self.pill.rect() } else { RECT::default() };
             self.marks.pill = Area::new(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32);

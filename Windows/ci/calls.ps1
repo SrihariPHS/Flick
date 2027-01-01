@@ -196,7 +196,7 @@ Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
 Check (Settings-Box 4) 'open correction memory'
 Shot '12d-words'
 Check (Press 'settings' 'Option(422)') 'forget learned words'
-Check (@(Learned-Words).Count -eq 0) 'forget removes saved pairs from disk'
+Check (Soon { @(Learned-Words).Count -eq 0 }) 'forget removes saved pairs from disk'
 Check (Press 'settings' 'Option(421)') 'turn correction learning off'
 Check (!(Get-Content $settingsFile -Raw | ConvertFrom-Json).learn_words) 'the learning switch persists'
 Check (Press 'settings' 'Option(421)') 'restore correction learning'
@@ -215,7 +215,8 @@ $docked = Hit 'pill' 'Grip' 2
 if ($docked) { [In]::Click($docked.x,$docked.y); [In]::Click($docked.x,$docked.y); Start-Sleep -Milliseconds 700 }
 $grip = Hit 'pill' 'Grip' 2
 if ($grip) { [In]::Drag($grip.x,$grip.y,-120,-300) }
-$low = Hit 'pill' 'Grip' 2
+# The last frame can still be the one from before the pill was let go.
+for ($i = 0; $i -lt 15; $i++) { $low = Hit 'pill' 'Grip' 2; if ($grip -and $low -and [Math]::Abs($low.y-$grip.y+300) -lt 8) { break }; Start-Sleep -Milliseconds 100 }
 Check ($grip -and $low -and [Math]::Abs($low.y-$grip.y+300) -lt 8) 'the grip moves the pill at rest'
 Shot '13a-pill-moved'
 if ($low) { [In]::Click($low.x,$low.y); [In]::Click($low.x,$low.y); Start-Sleep -Milliseconds 700 }

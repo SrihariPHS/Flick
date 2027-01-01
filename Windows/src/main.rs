@@ -69,6 +69,8 @@ mod helper;
 #[cfg(windows)]
 mod install;
 #[cfg(windows)]
+mod menu;
+#[cfg(windows)]
 mod marks;
 #[cfg(windows)]
 mod nook;

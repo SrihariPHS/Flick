@@ -108,7 +108,8 @@ else { Check $false "local dictation probe failed ($localSpeech)" }
 
 # Updates: mark the installed program so it can be told apart from the new one, then make
 # the update fail before and after the swap. The marked program must come back each time.
-Add-Content -Path $installed -Value 'FLICK-CI-OLD-COPY' -Encoding Ascii
+# Windows can still be looking through a program that has just run.
+for ($i = 0; $i -lt 60; $i++) { try { Add-Content -Path $installed -Value 'FLICK-CI-OLD-COPY' -Encoding Ascii -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 500 } }
 $oldHash = (Get-FileHash $installed).Hash
 foreach ($stage in 'staged', 'placed') {
     $code = Run-Exe $Exe @('--quiet') ($quietNoLaunch + @{ FLICK_TEST_INSTALL_FAIL = $stage })
@@ -159,8 +160,10 @@ function Stage([string]$want, [int]$seconds = 20) {
 }
 $env:CODEX_HOME = Join-Path $env:TEMP 'flick-new-pc'
 New-Item -ItemType Directory -Force $env:CODEX_HOME | Out-Null
+# An earlier start on a slow PC may have fetched the helper already. A new PC has none.
+Remove-Item (Join-Path $env:LOCALAPPDATA 'Flick\codex') -Recurse -Force -ErrorAction SilentlyContinue
 $flick = Start-Flick @{ FLICK_TEST_HITS = '1'; FLICK_THEME = 'light'; FLICK_TEST_OFFLINE = '1' }
-Check (Stage '^Trouble' 20) 'with no internet, setup says so'
+Check (Stage '^Trouble' 60) 'with no internet, setup says so'
 Shot '00a-offline-light'
 $began = Get-Date
 Check (Press 'settings' 'SetupAgent') 'try again can be pressed'
@@ -183,8 +186,24 @@ Check (Stage '^SignIn' 20) 'starting over offers a fresh sign-in'
 Check ($null -ne (Hit 'settings' 'Model' 3)) 'the AI picker stays reachable while signed out'
 $held = @(Get-ChildItem (Join-Path $local 'codex') | ForEach-Object Name)
 $results.Add("INFO helper folder: $($held -join ', ')")
-Check ($held.Count -eq 1 -and $held[0] -like 'codex-app-server-*.exe') 'only the helper is kept'
+Check ($held.Count -eq 2 -and @($held -like 'codex-app-server-*.exe').Count -eq 1 -and $held -contains 'codex-code-mode-host.exe') 'both of Codex''s programs are there, and nothing else'
+# A PC that was set up before the second one was known to be needed: without it the AI can talk but do nothing.
+Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 1
+Remove-Item (Join-Path $local 'codex/codex-code-mode-host.exe')
+$flick = Start-Flick @{ FLICK_TEST_HITS = '1'; FLICK_THEME = 'light' }
+Check ((Stage '^SignIn' 120) -and (Test-Path (Join-Path $local 'codex/codex-code-mode-host.exe'))) 'the one that is missing is fetched by itself'
 Remove-Item Env:CODEX_HOME
+
+# A virus scanner looks a new program over before it runs, for minutes on a slow PC. Flick says so and is not stuck.
+Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Set-Setting 'welcomed' $false
+$flick = Start-Flick @{ FLICK_FAKE_AGENT = '1'; FLICK_TEST_HITS = '1'; FLICK_THEME = 'light'; FLICK_FAKE_SIGNED_OUT = '1'; FLICK_TEST_SCAN = '36000' }
+Check (Stage '^Starting' 8) 'while Windows checks Codex, setup says so'
+Shot '00f-starting-light' 0
+Check ((Get-Process -Id $flick.Id).Responding -and $null -ne (Hit 'settings' 'Model' 3)) 'and Flick still answers'
+Start-Sleep -Seconds 20
+Check ((Pill).stage -match '^Starting') 'it is given the time it needs'
+Check (Stage '^SignIn' 25) 'and setup goes on by itself once it runs'
 
 # The same steps with a stand-in that does sign in, through to a first request.
 foreach ($look in 'dark', 'light') {

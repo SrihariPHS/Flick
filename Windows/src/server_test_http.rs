@@ -1,6 +1,6 @@
 //! Loopback transport for running the portable adapter tests off Windows.
 //! Production uses WinHTTP, including for loopback.
-use super::{Endpoint, Result, OFFLINE};
+use super::{why, Endpoint, Result, OFFLINE, SLOW};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::TcpStream,
@@ -11,10 +11,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-struct Connection(TcpStream, Arc<AtomicBool>, Instant);
+struct Connection(TcpStream, Arc<AtomicBool>, Duration);
 impl Read for Connection {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        while !self.1.load(Ordering::Acquire) && Instant::now() < self.2 {
+        let end = Instant::now() + self.2;
+        while !self.1.load(Ordering::Acquire) {
+            if Instant::now() >= end {
+                if self.2 < Duration::from_secs(60) { break; }
+                return Err(io::Error::new(io::ErrorKind::TimedOut, SLOW));
+            }
             match self.0.read(buf) {
                 Err(e)
                     if matches!(
@@ -55,22 +60,17 @@ pub(super) fn request(
     };
     write!(tcp,"{method} {path} HTTP/1.0\r\nHost: {}:{}\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",ep.host,ep.port,body.len())
         .and_then(|_|tcp.write_all(&body)).map_err(|_|OFFLINE)?;
-    let timeout = if path.ends_with("/chat/completions") {
-        120
-    } else {
-        3
-    };
     let mut reader = BufReader::new(Connection(
         tcp,
         cancel,
-        Instant::now() + Duration::from_secs(timeout),
+        ep.patience(path),
     ));
     let mut head = String::new();
     while !head.ends_with("\r\n\r\n") {
         if (&mut reader)
             .take(16385)
             .read_line(&mut head)
-            .map_err(|_| OFFLINE)?
+            .map_err(why)?
             == 0
             || head.len() > 16384
         {

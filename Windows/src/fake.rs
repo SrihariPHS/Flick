@@ -241,6 +241,11 @@ impl<W: Write> Fake<W> {
         if self.pause(300, turn) {
             return interrupted(self);
         }
+        if request.contains("host loss fixture") {
+            self.notify("warning", json!({"message":"Code Mode is unavailable: host did not start"}));
+            if self.pause(500, turn) { return interrupted(self); }
+            return self.say(thread,turn,json!({"result":"blocked","reply":"No tools.","quote":"","goal":"test"}));
+        }
         if request.contains("audit fixture") {
             let dir = std::env::temp_dir();
             let spec: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("audit.json")).unwrap()).unwrap();
@@ -433,6 +438,23 @@ impl<W: Write> Fake<W> {
             }
             let _ = std::fs::write(std::env::temp_dir().join("flick-files.log"), heard);
             return self.say(thread, turn, json!({"result": "done", "reply": "Went through the files.", "quote": "", "goal": "files"}));
+        }
+        if request.contains("interrupt fixture") {
+            let dir = std::env::temp_dir();
+            let spec: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("interrupt.json")).unwrap()).unwrap();
+            let mut report = vec![];
+            let mut passed = true;
+            for action in spec["calls"].as_array().unwrap() {
+                let name = action["tool"].as_str().unwrap();
+                if self.pause(action["delay"].as_u64().unwrap_or(0), turn) { return interrupted(self); }
+                let Some((ok, reply)) = self.tool(thread, turn, name, action["args"].clone()) else { return interrupted(self) };
+                let line = if name == "act" || name == "mark" { reply.lines().next().unwrap_or("").chars().take(180).collect::<String>() } else { String::new() };
+                report.push(format!("{name}={ok} {line}"));
+                let _ = std::fs::write(dir.join("interrupt-reply.txt"), report.join(" / "));
+                passed &= ok;
+            }
+            if self.pause(180, turn) { return interrupted(self); }
+            return self.say(thread, turn, json!({"result": if passed { "done" } else { "blocked" }, "reply":"Fixture returned.", "goal":"interrupt", "quote":spec["quote"].as_str().unwrap_or("")}));
         }
         if request.contains("pages fixture") {
             // A new page, then a list straight over its words. The Notepad of a server then asks what to do with the page

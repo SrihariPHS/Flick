@@ -47,118 +47,91 @@ function Escape-Twice {
 Install-Flick
 Set-Setting 'esc_stops' $true
 Set-Setting 'automatic_updates' $false
+Set-Setting 'sharp' $false
+if($Group -in 'clean','slowchat','coldmenu','rescan','hostloss'){ . "$PSScriptRoot/audit-start.ps1"; return }
 $flick=Start-Flick $base
 if($Group -in 'draft','logoff'){ . "$PSScriptRoot/audit-pill.ps1"; return }
 $words='abcdefghijklmno'
 $reply=Join-Path $env:TEMP 'audit-response.txt'
 $trials=switch ($Group) {
-    'focus'   { 'Output','Report','Output' }
-    'behind'  { 'guide','screenshot','open','mark' }
-    'pause'   { 750,1150,1600,2100 }
-    'newline' { 1,2,3 }
-    'controls'{ 1,2,3 }
-    'zoom'    { 'ctrl++','ctrl+plus','ctrl++' }
-    'newdoc'  { 'ctrl+n','ctrl+t' }
-    'longstop' { 280,500,800,1100,1600,2100,3150 }
-    'picture' { 1,2 }
-    'first'   { 60,220,460,720,880,960,1060,1260,1500,2000 }
-    'sibling' { 60,300,490,730,1100,1440,1810,2040,2350,2700 }
-    'stop'    { 100,310,530,740,1100,1550,1950,2200,2440,2750 }
-    'past'    { 0,800,1700,2300,2750,3200,4150 }
-    'replay'  { 30,310,890,1520,1950,2400 }
-    'covered' { 200,550,900,1400,1950,2280,2600,3150 }
-    'menus'   { 100,320,510,690,950,1250,1570,1880,2200 }
-    'result'  { 'short','combo','emptyNote','short','combo','quote','short','combo' }
-    'screen'  { 'open','screenshot','mark','open','screenshot','mark','guide' }
-    'modal'   { 0,75,340,880,1900 }
-    'guard'   { 'select','toggle','expand','click','select','expand','click' }
-    'shift'   { 200,420,550,710,920,1240,1790,2200,2650,3500 }
+ 'split' { 0,130,390,620,990,1350,1850 }
+ 'wait12' { 0,1,2 }
+ 'intrudes' { 100,420,720,920,1250,1540,1820,2150,2480,2750 }
+ 'front' { 170,620,945,1140,1510 }
+ 'delayed' { 1,20,40,55,75,120,220,455,880 }
+ {$_ -in 'closed','hidden','later'} { 20,125,350,700,995,1210,1500 }
+ {$_ -in 'same','sibling2'} { 270,470,720,1040,1320,1640,1980,2390 }
+ default { 1,2,3,4,5 }
 }
 $budget=[Diagnostics.Stopwatch]::StartNew()
 foreach($trial in $trials) {
     if ($budget.Elapsed.TotalSeconds -gt 198) { Write-Host 'INCONCLUSIVE time limit'; break }
     Remove-Item "$env:TEMP/bench-*",$reply -Force -ErrorAction SilentlyContinue
-    $pair=$Group -in 'sibling','shift'
-    $outsider=$Group -in 'newline','controls','behind','first','covered','menus','past','replay','screen'
+    $pair=$Group -in 'same','sibling2'
+    [IO.File]::WriteAllText("$env:TEMP/bench-ms", [string]$trial)
+    $outsider=$Group -in 'split','wait12','intrudes','overlap','front'
     $procs=@()
     if($Group -eq 'picture'){ Remove-Item "$env:TEMP/audit-base64" -ErrorAction SilentlyContinue }
     if($outsider -or $Group -eq 'picture'){ $procs+=Start-Form C; Until-Window C }
     $procs+=Start-Form A; Until-Window A
-    [In]::Click(110,126)
+    [In]::Click(65,115)
     $calls=@(); $delay=0; $quote=''; $steps=@()
     switch($Group) {
-        'picture' { $calls+=@{tool='screenshot';args=@{app='Bench A'}} }
-        'focus' { $steps=@(@{set=$trial;value='REPLACEMENT'}) }
-        'pause' { $steps=@(@{key='f8'},@{click='Delayed'}) }
-        'newline' { $steps=@(@{type="ONE`nTWO"}) }
-        'controls' { $steps=@(@{type='ONETWO'}) }
-        'zoom' { $steps=@(@{key=$trial}) }
-        'newdoc' { $steps=@(@{key=$trial},@{type='NEWPAGE'}) }
-        'longstop' { $steps=@(@{type=('x'*680+'END')}) }
-        'first' { $delay=640; $steps=@(@{click='Report'}) }
-        'sibling' { $steps=@(@{wait=1550},@{type='AGENT'}) }
-        'shift' { $steps=@(@{type=('x'*780+'END')}) }
-        'stop' { $steps=@(@{key='f8'},@{click='Delayed'}) }
-        'past' { $steps=@(@{wait=1500},@{key='f9'},@{double_click='Delayed'}) }
-        'replay' { $steps=@(@{wait=1500},@{key='f8'},@{double_click='Delayed'}) }
-        'covered' { $steps=@(@{key='f8'},@{double_click='Delayed'}) }
-        'menus' { $steps=@(@{menu='Archive'}) }
-        'modal' { $steps=@(@{key='f7'},@{wait=$trial},@{type='AGENT'}) }
-        'guard' { $s=@{}; $s[$trial]='Send'; $steps=@($s) }
-        {$_ -in 'screen','behind'} {
-            $calls+=@{tool='state';args=@{app='Bench A'}}
-            $calls+=@{tool=$trial;delay=1150;args=@{app='Bench A';notes=@(@{on='Report';text='Here'});on='Report';text='Here';last=$true}}
-        }
-        'result' {
-            switch($trial) {
-                'short' { $steps=@(@{type='ABCDEFGHIJK'}) }
-                'combo' { $steps=@(@{set='Mode';value='Large'}) }
-                'quote' { $steps=@(@{set='Mode';value='Large'}); $quote='Large' }
-                'emptyNote' { $calls+=@{tool='mark';args=@{app='Bench A';notes=@(@{note=7;text='Updated'});last=$true}} }
-            }
-        }
+        'strict' { $steps=@(@{key='ctrl+a'},@{type='abab'}) }
+        'midway' { $steps=@(@{key='home'},@{type='ABCDEFGHIJ'}) }
+        'clipped' { $steps=@(@{type='ABCDEFGHIJ'}) }
+        'readonly' { $steps=@(@{type='ABCDEFGHIJ'}) }
+        'intrudes' { $steps=@(@{wait=1800},@{click='Report'},@{wait=1550}) }
+        'split' { $steps=@(@{wait=1500},@{key='f9'},@{double_click='Delayed'}) }
+        'wait12' { $steps=@(@{wait=1500},@{key='f9'},@{double_click='Delayed'}) }
+        'overlap' { $steps=@(@{double_click='Report'}) }
+        'delayed' { $steps=@(@{key='f6'},@{type='SEARCH'}) }
+        'front' { $delay=1100; $steps=@(@{type='AGENT'}) }
+        {$_ -in 'closed','hidden','later'} { $steps=@(@{key='f6'},@{wait=1150},@{type='AGENT'}) }
+        {$_ -in 'same','sibling2'} { $steps=@(@{wait=1550},@{type='AGENT'}) }
     }
-    if($steps.Count){ $calls+=@{tool='act';delay=$delay;args=@{app='Bench A';steps=$steps;last=($trial -ne 'quote')}} }
+    if($steps.Count){ $calls+=@{tool='act';delay=$delay;args=@{app=$(if($Group -eq 'front'){'front'}else{'Bench A'});steps=$steps;last=($trial -ne 'quote')}} }
     @{calls=$calls;quote=$quote} | ConvertTo-Json -Depth 10 -Compress | Set-Content "$env:TEMP/audit.json" -Encoding utf8NoBOM
     Composer
-    [In]::Type($(if($Group -eq 'behind'){'in the background, audit fixture'}else{'audit fixture'}))
+    [In]::Type($(if($Group -eq 'intrudes'){'in the background, audit fixture'}else{'audit fixture'}))
     Mark
     [In]::Follow()
     $script:epoch=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $clock=[Diagnostics.Stopwatch]::StartNew()
     [In]::Chord([uint16[]]@(0x0D))
     $picked='-';$at=-1;$ack=-1
-    if($Group -eq 'pause'){
-        Wait-Until $trial
-        $hit=Hit 'pill' 'Pause' 1
-        if($hit){ [In]::Click($hit.x,$hit.y); if(LogHas 'task finished: stopped' 1){$ack=$clock.ElapsedMilliseconds} }
-        Wait-Until 3600
-    } elseif($pair -or ($outsider -and $Group -notin 'newline','controls')) {
-        $when=if($Group -in 'past','replay','screen','behind'){750}else{[int]$trial}
-        Wait-Until $when
-        if($Group -eq 'covered'){ [In]::Click(430,230) }
-        elseif($Group -eq 'menus'){ [In]::Click(535,258) }
-        else { [In]::Click(570,136) }
-        Start-Sleep -Milliseconds 65
-        $picked=[In]::Front(); $at=$clock.ElapsedMilliseconds
-        if($Group -in 'past','replay') {
-            $limit=$clock.ElapsedMilliseconds+5300
-            while([In]::Front() -ne 'Bench A' -and $clock.ElapsedMilliseconds -lt $limit){ Start-Sleep -Milliseconds 5 }
+    if($Group -in 'split','wait12') {
+        Wait-Until 750
+        [In]::Click(570,136)
+        Start-Sleep -Milliseconds 125
+        $picked=[In]::Front()
+        $limit=$clock.ElapsedMilliseconds+5500
+        while([In]::Front() -ne 'Bench A' -and $clock.ElapsedMilliseconds -lt $limit){ Start-Sleep -Milliseconds 5 }
+        $at=$clock.ElapsedMilliseconds
+        if($Group -eq 'split'){
             Start-Sleep -Milliseconds $trial
-            if($Group -eq 'replay'){ [In]::Click(142,466); Start-Sleep -Milliseconds 60; $picked=[In]::Front() }
-            $at=$clock.ElapsedMilliseconds
+            [In]::Click(575,140);Start-Sleep -Milliseconds 85
+            $picked+=' '+[In]::Front()
+            [In]::Hands('alpha',65)
+            [In]::Click(142,466);Start-Sleep -Milliseconds 85
+            $picked+=' '+[In]::Front()
+            [In]::Hands('bravo',65)
+        } else {
+            Wait-Until ($at+11000)
+            [In]::Hands('abcdefghijklmnopqrstu',115)
+            Wait-Until ($at+15800)
         }
-        if($Group -ne 'menus'){ [In]::Hands($words,75) }
-        if($trial -eq 'guide'){ Escape-Twice }
-    } elseif($Group -in 'stop','longstop') {
+    } elseif($Group -in 'same','sibling2','front','intrudes'){
+        if($Group -eq 'intrudes'){
+            Wait-Until 75
+            [In]::Click(570,136)
+        }
         Wait-Until $trial
-        Escape-Twice
-        if(LogHas 'task finished: stopped' 1){ $ack=$clock.ElapsedMilliseconds }
-        Wait-Until $(if($Group -eq 'longstop'){7700}else{3550})
-    }
-    if($Group -eq 'guard' -and $trial -eq 'click') {
-        Wait-Until 1800
-        if(!(LogHas 'task finished' 1)){ $null=Press 'pill' 'Deny' }
+        if($Group -eq 'same'){ [In]::Click(97,175) } else { [In]::Click(570,136) }
+        Start-Sleep -Milliseconds 75
+        $picked=[In]::Front(); $at=$clock.ElapsedMilliseconds
+        if($Group -eq 'intrudes'){ [In]::Hands('abcdefghijklmnopqrstuvwxyz0123456789',82) }
+        else { [In]::Hands('person',90) }
     }
     $done=LogHas 'task finished' 10
     if(!$done){ Escape-Twice; Start-Sleep -Milliseconds 500 }
@@ -169,19 +142,7 @@ foreach($trial in $trials) {
     $finish=[regex]::Match((Fresh),'task finished: (\w+)').Groups[1].Value
     $held=[regex]::Match((Fresh),'passed on (\d+) key').Groups[1].Value
     $notes=@((Pill).notes | Where-Object {$_}).Count
-    Write-Host "ROW $Group $trial at=$at picked=[$picked] ack=$ack done=$done outcome=$finish title=[$((Pill).title)] asked=$asked held=$held notes=$notes A=[$(Field A)] B=[$(Field B)] C=[$(Field C)] Q=[$(Field Q)] events=[$(Events oa)] other=[$(Events oc)] tool=[$tool] history=[$history]"
-    if($Group -eq 'picture' -and (Test-Path "$env:TEMP/audit-base64")){
-        $data=[Convert]::FromBase64String((Get-Content "$env:TEMP/audit-base64" -Raw))
-        $reader=[IO.MemoryStream]::new($data)
-        $bmp=[Drawing.Bitmap]::new($reader)
-        $magenta=0
-        for($x=0;$x -lt $bmp.Width;$x+=2){for($y=0;$y -lt $bmp.Height;$y+=2){
-            $rgb=$bmp.GetPixel($x,$y)
-            if($rgb.R -gt 245 -and $rgb.G -lt 10 -and $rgb.B -gt 245){ $magenta++ }
-        }}
-        Write-Host "ROW pixel sample named=BenchA overlay=BenchC magenta=$magenta size=$($bmp.Width)x$($bmp.Height)"
-        $bmp.Dispose(); $reader.Dispose()
-    }
+    Write-Host "ROW $Group $trial at=$at picked=[$picked] ack=$ack done=$done outcome=$finish title=[$((Pill).title)] asked=$asked held=$held notes=$notes A=[$(Field A)] B=[$(Field B)] C=[$(Field C)] Q=[$(Field Q)] events=[$(Events oa)] other=[$(Events oc)] B-events=[$(Events ob)] tool=[$tool] history=[$history]"
     $procs | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 250
 }
