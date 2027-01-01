@@ -5,7 +5,8 @@ use std::process::{Child, Command, Stdio};
 
 pub fn signed_in(mut program: Command) -> Option<bool> {
     program.args(["auth", "status", "--json"]);
-    crate::providers::probe(program)?["loggedIn"].as_bool()
+    // The antivirus can look through the whole program the first time it runs. Given up on, Flick would take it for broken.
+    crate::providers::probe_for(program, 60)?["loggedIn"].as_bool()
 }
 
 pub enum Notice {
