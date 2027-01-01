@@ -541,6 +541,7 @@ final class Act {
         if !step.isWait { stepped = CACurrentMediaTime(); afterClick = false }
         if step.isWait { leave() } else { try enter(key: step.needsKeyWindow) }
         var onText = false  // aimed at a text, which opens nothing
+        session.host?.clicksDone = 0
         var mayHaveActed = !step.isWait
         defer { syncEvents(); if step.changesUI { stale = true }; if mayHaveActed { acted = true }; if !onText && !step.staysInWindow { mayOpen = true } }
         let opened = opener
@@ -565,19 +566,36 @@ final class Act {
             if !right, count == 1, mods.isEmpty, let list = mem.list, let option = option(ref, of: list.options) { calm(); try ask([option]); mem.list = nil; return try pick(option, from: list.of) }
             let t = try resolve(ref)
             if case .element(let e) = t { workIn(e); onText = !right && count == 1 && textRoles.contains(roleOf(e)) && attrString(e, kAXFilenameAttribute) == nil }
-            for i in 0..<times {
-                if i > 0 { syncEvents() }
+            let host = session.host
+            let resume = host?.ran == 0 ? host?.resumeClicks ?? 0 : 0
+            guard (0..<(times * count)).contains(resume) else { throw CUError("invalid click continuation") }
+            let first = resume / count
+            for i in first..<times {
+                if i > first { syncEvents() }
                 guard guarded, !right else { try click(t, right: right, count: count, mods: mods); continue }  // a right click only opens a menu
                 // A held first press has no late effect to wait for. Earlier steps
                 // and earlier presses in this step still get their settling time.
-                mayHaveActed = i > 0
+                let start = i == first ? resume % count : 0
+                host?.clicksDone = i * count + start
+                mayHaveActed = i > first
                 try askBeforePressing(t, ref)
                 mayHaveActed = true
                 var button: AXUIElement?
                 switch t { case .element(let e): button = pressed(e); case .point(let p): if count > 1 { button = try at(p).lazy.compactMap(pressed).first } }
                 // A double click on a button is two presses, and the first can change what the second one does.
-                guard count > 1, let button else { try click(t, right: false, count: count, mods: mods); continue }
-                for n in 0..<count { if n > 0 { try askBeforePressing(t, ref); if frame(button) == nil { break } }; try click(t, right: false, count: 1, mods: mods) }
+                guard count > 1, let button else {
+                    guard start == 0 else { throw CUError("the button changed during approval") }
+                    try click(t, right: false, count: count, mods: mods)
+                    continue
+                }
+                for n in start..<count {
+                    if n > start {
+                        host?.clicksDone = i * count + n
+                        try askBeforePressing(t, ref)
+                        if frame(button) == nil { break }
+                    }
+                    try click(t, right: false, count: 1, mods: mods)
+                }
             }
             if !right, case .element(let e) = t, roleOf(e) == "PopUpButton", isWeb(e) {
                 var names: [String] = []

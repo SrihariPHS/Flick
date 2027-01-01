@@ -13,11 +13,16 @@ final class Host {
     let allow: Set<String>
     private var press = 0, allowed: Int?    // a yes is for one press, though one press can be asked about under several names
     var held: (step: Int, label: String)?   // where an act stopped for a yes
+    // A repeated click can stop partway through one step. Only a host
+    // continuing that step knows how many presses already reached the app.
+    let resumeClicks: Int
+    var clicksDone = 0
     var ran = 0, of = 0
     var pid: pid_t?
 
     init?(_ meta: Any?) throws {
         guard let m = (meta as? [String: Any])?["cu"] as? [String: Any] else { return nil }
+        resumeClicks = m["clicks_done"] as? Int ?? 0
         context = m["context"] as? [String: Any]
         data = m["data"] as? Bool ?? false
         frames = m["frames"] as? Bool ?? false
@@ -44,7 +49,11 @@ final class Host {
     func reply() -> [String: Any] {
         var out: [String: Any] = [:]
         if of > 0 { out["act"] = ["ran": ran, "of": of] as [String: Any] }
-        if let held { out["needs_yes"] = ["step": held.step, "label": held.label] as [String: Any] }
+        if let held {
+            var need: [String: Any] = ["step": held.step, "label": held.label]
+            if clicksDone > 0 { need["clicks_done"] = clicksDone }
+            out["needs_yes"] = need
+        }
         guard data, let pid, let snap = memory(pid).latest else { return out }
         out["pid"] = Int(pid)
         out["front"] = isFront(pid)

@@ -651,7 +651,9 @@ func relay(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
                 var again = params["arguments"] as? [String: Any] ?? arguments; again["steps"] = steps; again["app"] = app
                 var next = message
                 next["id"] = "\(message["id"]!)-\(round)"
-                next["params"] = ["name": "act", "arguments": again, "_meta": ["cu": ["data": true, "stop_before": asked, "allow": label]]]
+                var consent: [String: Any] = ["data": true, "stop_before": asked, "allow": label]
+                if let sent = need["clicks_done"] as? Int { consent["clicks_done"] = sent }
+                next["params"] = ["name": "act", "arguments": again, "_meta": ["cu": consent]]
                 guard let after = call(next)?["result"] as? [String: Any] else { break }
                 result = after
             }
