@@ -891,7 +891,8 @@ class Agent {
                 trace("← \(came.count) chars " + came.prefix(700))
                 worked = !(part["is_error"] as? Bool ?? false)
                 if changes, worked { changed = true }
-                if !worked { stumbled = true }
+                // Refused before it began, with a fresh view to plan from: no part of the request is missing.
+                if !worked, !came.hasPrefix("The view changed since the request, so nothing was done.") { stumbled = true }
                 turn.withLock { watching = nil }
                 emit(["activity": said, "mutating": changes, "ok": worked])
                 if own, settled(last) { continue }

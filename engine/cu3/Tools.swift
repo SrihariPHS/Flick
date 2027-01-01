@@ -195,13 +195,14 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
     run.behind = args["quiet"] as? Bool ?? false
     run.asked = args["asked"] as? Double
     var done: [String] = []
-    var failure = ""
+    var failure = "", fresh: String?
     let host = Session.current.host
     host?.of = steps.count; host?.pid = first
     for (i, step) in steps.enumerated() {
         let began = CACurrentMediaTime()
         defer { if tracing { fputs("\(Int((CACurrentMediaTime() - began) * 1000)) ms  \(describe(step, memory(run.app.processIdentifier)))\n", stderr) } }
         do { try run.run(step); done.append(describe(step, memory(run.app.processIdentifier))); host?.ran = done.count } catch {
+            if let changed = error as? ViewChanged, done.isEmpty { fresh = changed.now }
             if let stop = error as? NeedsYes { host?.held = (i + 1, stop.label) }
             let left = steps.count - i - 1
             failure = "step \(i + 1) (\(describe(step, memory(run.app.processIdentifier)))) failed: \(error)" + (left > 0 ? "\n\(left) later step\(left == 1 ? "" : "s") not run" : "") + "\n"
@@ -209,6 +210,11 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
         }
     }
     defer { run.leave(); notePresence(run.app.processIdentifier) }
+    if let fresh {
+        // Nothing ran, so there is nothing to wait for. Its ids are current: it counts as the read that was asked for.
+        mem.initial = nil
+        throw CUError("The view changed since the request, so nothing was done. Plan again from how it is now:\n\(app.localizedName ?? "?") pid=\(first)\n" + fresh)
+    }
     let pid = run.app.processIdentifier
     host?.pid = pid
     // A picture instead of the state was asked for, and pictures are not allowed: then what changed has to do.

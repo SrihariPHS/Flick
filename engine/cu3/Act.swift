@@ -16,6 +16,12 @@ private let sameName: [Set<String>] = [
     ["×", "✕", "x", "close"], ["…", "⋯", "•••", "more", "more options"], ["←", "‹", "back"], ["save as", "save as:", "export as", "export as:"], ["→", "›", "forward"],
 ]
 
+/// The view supplied with a request was out of date. Thrown before any step of ours touched the app.
+struct ViewChanged: Error, CustomStringConvertible {
+    let now: String
+    var description: String { "the view changed since the request; read it with state before acting" }
+}
+
 /// What does something when it is pressed; a row or a field is only chosen.
 private let presses: Set<String> = ["Button", "MenuItem", "MenuButton", "Link", "PopUpButton", "RadioButton", "CheckBox", "Tab", "MenuBarItem", "Switch", "Toggle"]
 
@@ -85,20 +91,25 @@ final class Act {
 
     /// A supplied view can predate the model's first call by seconds. Check it
     /// under the app's input lock. A redraw can reuse an ID for a new control.
+    /// The same window, read whole, goes back with the refusal: that is the read the model would ask for next.
     private func verifyInitialView() throws {
         guard let first = mem.initial else { return }
         var options = ReadOptions()
         options.budget = 0.09
         options.followFocus = true
         let now = snapshot(pid, options)
-        guard !now.busy, !now.partial, !now.unanswered, neighbours(pid) == nil,
-              now.windows == first.windows, sameWindow(now.focusedWindow, first.focusedWindow),
-              now.lines == first.lines, zip(first.entries, now.entries).allSatisfy({ a, b in
+        let whole = !now.busy && !now.partial && !now.unanswered && neighbours(pid) == nil
+            && now.windows == first.windows && sameWindow(now.focusedWindow, first.focusedWindow)
+        guard whole, now.lines == first.lines, zip(first.entries, now.entries).allSatisfy({ a, b in
                   guard a.isControl else { return true }
                   guard case .element(let old)? = a.target, case .element(let new)? = b.target else { return false }
                   return same(old, new)
               }) else {
-            throw CUError("the view changed since the request; read it with state before acting")
+            let shown = now.lines.joined(separator: "\n")
+            guard whole, shown.utf8.count <= 6000, !now.entries.contains(where: { $0.text.contains("…\"") || $0.text.hasPrefix("# showing ") }) else {
+                throw CUError("the view changed since the request; read it with state before acting")
+            }
+            throw ViewChanged(now: shown)
         }
         mem.initial = nil
     }
