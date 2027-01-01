@@ -80,7 +80,8 @@ jobs:
           zsh test/agent-test.sh > agent.txt 2>&1 & one=$!
           zsh test/row-test.sh > row.txt 2>&1 & two=$!
           failed=0; for p in $one $two; do wait $p || failed=1; done
-          tail -40 agent.txt row.txt; exit $failed
+          zsh test/settings-test.sh > settings.txt 2>&1 || failed=1
+          tail -40 agent.txt row.txt settings.txt; exit $failed
       - name: Pictures of every step
         run: zsh test/setup-test.sh shots "$PWD/shots"
       - uses: actions/upload-artifact@v4

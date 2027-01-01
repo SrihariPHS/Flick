@@ -97,14 +97,17 @@ struct SettingRow<Control:View>:View {
     var title:String,about=""
     @ViewBuilder var control:Control
     var body:some View {
-        HStack(alignment:about.isEmpty ? .center:.top,spacing:16){
-            VStack(alignment:.leading,spacing:3){
-                Text(title).font(.system(size:14,weight:.medium))
-                if !about.isEmpty {Text(about).font(.system(size:12)).foregroundStyle(Pill.quiet).fixedSize(horizontal:false,vertical:true)}
-            }
-            Spacer(minLength:0)
-            control
-        }.frame(minHeight:26)
+        // A control too wide to stand beside the words goes under them. Squeezed, they would push the whole page out of the window.
+        ViewThatFits(in:.horizontal){
+            HStack(alignment:about.isEmpty ? .center:.top,spacing:16){words.frame(minWidth:110,idealWidth:110,maxWidth:.infinity,alignment:.leading);control}
+            VStack(alignment:.leading,spacing:8){words;control}
+        }.frame(maxWidth:.infinity,minHeight:26,alignment:.leading)
+    }
+    private var words:some View {
+        VStack(alignment:.leading,spacing:3){
+            Text(title).font(.system(size:14,weight:.medium)).fixedSize(horizontal:false,vertical:true)
+            if !about.isEmpty {Text(about).font(.system(size:12)).foregroundStyle(Pill.quiet).fixedSize(horizontal:false,vertical:true)}
+        }
     }
 }
 struct SettingSwitch:View {
@@ -162,7 +165,7 @@ struct ModelSettings:View {
                 if a.claude {
                     SettingRow(title:"Model",about:(Model.claude.first{$0.id==a.claudeModel}?.about ?? "")+" Uses your Claude plan."){
                         Picker("Model",selection:Binding(get:{a.claudeModel},set:{a.claudeModel=$0;a.boot()})){
-                            ForEach(Model.claude){Text($0.id=="haiku" ? "Haiku · use with care":$0.name).tag($0.id)}
+                            ForEach(Model.claude){Text($0.name).tag($0.id)}
                         }.labelsHidden().pickerStyle(.segmented).fixedSize()
                     }
                 } else {
