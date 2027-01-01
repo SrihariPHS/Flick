@@ -224,6 +224,8 @@ foreach ($look in 'dark', 'light') {
     Check (Stage '^Waiting' 5) "waiting for the browser ($look)"
     Shot "00h-waiting-$look"
     Check (Stage '^Ready' 10) "signing in finishes setup by itself ($look)"
+    [In]::Chord([uint16[]]@(0x09))
+    Check (Soon { (Pill).focus -eq 'SetupDone' }) "the first Tab opens Flick without starting an example ($look)"
     Shot "00i-ready-$look"
     Mark
     Check (Press 'settings' 'Try(0)') "an example can be picked ($look)"

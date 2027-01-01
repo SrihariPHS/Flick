@@ -269,7 +269,7 @@ impl App {
     fn demo_timer(&self) {
         unsafe {
             let _ = KillTimer(Some(self.host), T_DEMO);
-            if !self.prefs_shown || !self.st.setup { return; }
+            if !self.prefs_shown || !self.st.setup || self.st.ready { return; }
             if !self.first_run.still {
                 SetTimer(Some(self.host), T_DEMO, 33, None);
             } else if matches!(self.stage(), Stage::Opening | Stage::Starting | Stage::Waiting) {
@@ -279,7 +279,7 @@ impl App {
     }
 
     pub(super) fn step_demo(&mut self) {
-        if !self.prefs_shown || !self.st.setup { return self.demo_timer(); }
+        if !self.prefs_shown || !self.st.setup || self.st.ready { return self.demo_timer(); }
         let elapsed = now() - self.first_run.opened;
         if self.first_run.page.is_some() && elapsed >= 300. {
             self.setup_retry_login();
