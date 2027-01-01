@@ -110,7 +110,9 @@ foreach ($look in 'dark', 'light') {
 
 # ------------------------------------------------------------------ files, waiting, closing, and ending at once
 Remove-Item (Join-Path $env:TEMP 'flick-filing.log') -Force -ErrorAction SilentlyContinue
-Start-Process notepad; Start-Sleep -Seconds 2
+$longNote = Join-Path $env:TEMP 'flick-long-note.txt'
+Set-Content -Path $longNote -Value (("Another row of the timetable.`r`n" * 300) + 'Last departure at 20:45')
+Start-Process notepad -ArgumentList "`"$longNote`""; Start-Sleep -Seconds 2
 Composer
 [In]::Type('filing fixture')
 Mark
@@ -124,8 +126,11 @@ Check ((Test-Path "$docs\Flick test\list.txt") -and (Get-Content "$docs\Flick te
 Check ((Test-Path "$desk\Flick test.zip") -and (Test-Path "$desk\Flick test\LIST two.txt")) 'it is zipped, unzipped and renamed on the Desktop'
 Check ($filing -match 'already has list.txt, so nothing was done') 'nothing that is there is replaced'
 Check ($filing -match 'Only files in Desktop, Documents and Downloads') 'a file elsewhere is refused'
+Check ($filing -match 'CheckBox "I agree"' -and $filing -match 'ok=false\r?\nNothing matched in that time') 'a checkbox already seen is not a new event and a timeout fails the watch'
 Check ($filing -match 'No change for 2 s') 'it can wait for a window to come to rest'
+Check ($filing -match 'Last departure at 20:45') 'one page read finds the last row of a long Notepad document without scrolling'
 Check ($filing -match '(?i)notepad has closed|notepad is still open') 'an app is closed, or says why not'
+Remove-Item $longNote -ErrorAction SilentlyContinue
 Remove-Item "$docs\Flick test", "$desk\Flick test", "$desk\Flick test.zip" -Recurse -Force -ErrorAction SilentlyContinue
 Composer
 [In]::Type('quick fixture in the controls')

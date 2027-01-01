@@ -19,6 +19,7 @@ mod turn;
 mod hidden;
 mod later;
 mod outcome;
+mod page;
 mod watching;
 mod prompts;
 mod quick;

@@ -822,6 +822,8 @@ pub struct View {
     pub text: String,
     /// When it was read, on Windows' own clock.
     pub at: u32,
+    /// A filtered or partial read would make old text look new at the next watch.
+    watchable: bool,
 }
 
 fn clean(s: &str, n: usize) -> String {
@@ -1097,7 +1099,7 @@ impl Uia {
     pub fn view(&self, w: &Window, find: &str, limit: usize) -> windows::core::Result<View> {
         if crate::hidden::keeps_passwords(&w.exe) {
             let text = format!("# window \"{0}\" ({0})\nThis is their password manager. Flick opens and closes it, but never reads it or works in it. That part is theirs.\n", clean(&w.app, 60));
-            return Ok(View { window: w.clone(), nodes: vec![], text, at: crate::hands::clock() });
+            return Ok(View { window: w.clone(), nodes: vec![], text, at: crate::hands::clock(), watchable: false });
         }
         unsafe {
             let (at, began) = (crate::hands::clock(), Instant::now());
@@ -1168,7 +1170,8 @@ impl Uia {
             if !others.is_empty() {
                 text.push_str(&format!("# other windows ALREADY OPEN (switch with open, do not open another copy): {}\n", others.join(", ")));
             }
-            Ok(View { window: w.clone(), nodes, text, at })
+            let watchable = wanted.is_empty() && nodes.len() - more < limit && n <= 6000;
+            Ok(View { window: w.clone(), nodes, text, at, watchable })
         }
     }
 
@@ -1369,10 +1372,15 @@ fn worker(rx: Receiver<Work>) {
         }
     };
     let mut views: HashMap<isize, View> = HashMap::new();
+    let mut watched = None;
     let mut seen = 0;
     for w in rx {
         match w {
-            Work::Fresh(n) => seen = n,
+            Work::Fresh(n) => {
+                seen = n;
+                watched = None;
+                for v in views.values_mut() { v.watchable = false; }
+            }
             Work::Glance(hwnd, tx) => {
                 let _ = tx.send(glance(&uia, HWND(hwnd as _)));
             }
@@ -1380,9 +1388,10 @@ fn worker(rx: Receiver<Work>) {
                 let _ = tx.send(uia.point(x, y));
             }
             Work::Run(j) => {
+                if j.native != "watch" { watched = None; }
                 let mut labels = vec![];
                 TASK.with(|t| *t.borrow_mut() = Some((j.epoch.clone(), j.mine)));
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&uia, &mut views, &j, &mut seen, &mut labels)));
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&uia, &mut views, &j, &mut seen, &mut labels, &mut watched)));
                 let result = match r {
                     Ok(Ok(v)) => v,
                     Ok(Err(e)) => fail(&e),
@@ -1401,10 +1410,10 @@ fn fail(text: &str) -> Value {
     json!({"success": false, "contentItems": [{"type": "inputText", "text": text}]})
 }
 
-/// What the last watch waited for.
-static AWAITED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// Never publish a watch's unnumbered observations as targets for the next press.
+type Watched = Option<(isize, u32, Vec<String>)>;
 
-fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, labels: &mut Vec<(String, String)>) -> Result<Value, String> {
+fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, labels: &mut Vec<(String, String)>, watched: &mut Watched) -> Result<Value, String> {
     if j.over() { return Err(STOPPED.into()); }
     // A window that was closed holds nothing to point at any more.
     views.retain(|h, _| unsafe { IsWindow(Some(HWND(*h as _))) }.as_bool());
@@ -1436,6 +1445,12 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
         "apps" => Ok(ok(apps_text())),
         "state" => {
             let w = aimed(app).ok_or_else(|| format!("No open window matches “{app}”. Use apps to list them, or open to start the app."))?;
+            if j.args["page"] == true {
+                let mut reply = ok(crate::page::read(&uia.a, &w, find_)?);
+                reply["_page"] = json!(true);
+                aim(app, &w);
+                return Ok(reply);
+            }
             let limit = if j.args["all"].as_bool() == Some(true) { 900 } else { 450 };
             let v = uia.read(&w, find_, limit, || j.over()).map_err(|e| format!("Couldn't read {}: {e}", w.app))?;
             aim(app, &w);
@@ -1518,24 +1533,32 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
         }
         "act" => act(uia, views, app, &j.args, background, j, labels),
         "watch" => {
-            let w = find(app).ok_or_else(|| format!("No open window matches “{app}”."))?;
+            let w = aimed(app).ok_or_else(|| format!("No open window matches “{app}”."))?;
+            let h = w.hwnd.0 as isize;
             let look = || uia.view(&w, "", 900).map(|v| crate::watching::lines(&v.text));
-            let word = j.args["until"].as_str().unwrap_or("");
-            let mut watch = crate::watching::Watch::new(&w.app, word, j.args["still"].as_f64().unwrap_or(0.0), j.args["minutes"].as_f64().unwrap_or(0.0), look().map_err(|e| format!("{} cannot be read: {e}", w.app))?)?;
-            // The second wait for the same thing is for a new one.
-            let same = format!("{app}\n{word}");
-            let again = AWAITED.lock().map(|mut a| a.replace(same.clone()) == Some(same)).unwrap_or(false);
-            if let (false, Some(there)) = (again, watch.there()) { return Ok(ok(there)); }
+            let now = look().map_err(|e| format!("{} cannot be read: {e}", w.app))?;
+            let earlier = views.get_mut(&h).filter(|v| v.watchable && v.window.pid == w.pid).map(|v| {
+                v.watchable = false;
+                crate::watching::lines(&v.text)
+            }).or_else(|| watched.take().filter(|(old, pid, _)| *old == h && *pid == w.pid).map(|(_, _, lines)| lines));
+            let (mut watch, mut ready) = crate::watching::Watch::start(&w.app, &j.args, earlier, now)?;
             let (began, mut unread) = (Instant::now(), 0);
             loop {
-                for _ in 0..15 {
-                    std::thread::sleep(Duration::from_millis(100));
-                    if j.over() { return Err("Stopped by the user. Do nothing more.".into()); }
-                    if j.added.swap(false, Ordering::AcqRel) { return Ok(ok("Not over yet, but the user has added something. Read it, then watch again if that is still wanted.".into())); }
+                if j.over() { return Err(STOPPED.into()); }
+                if j.added.swap(false, Ordering::AcqRel) { return Err("The user has added something. Read it before continuing.".into()); }
+                if let Some(said) = ready {
+                    *watched = Some((h, w.pid, watch.last));
+                    return said.map(ok);
                 }
-                if !unsafe { IsWindow(Some(w.hwnd)) }.as_bool() { return Err(format!("{} can no longer be read: it was closed.", w.app)); }
+                let ticks = if began.elapsed() < Duration::from_secs(4) { 3 } else { 15 };
+                for _ in 0..ticks {
+                    std::thread::sleep(Duration::from_millis(100));
+                    if j.over() || j.added.load(Ordering::Acquire) { break; }
+                }
+                if j.over() || j.added.load(Ordering::Acquire) { continue; }
+                if !unsafe { IsWindow(Some(w.hwnd)) }.as_bool() || pid_of(w.hwnd) != w.pid { return Err(format!("{} can no longer be read: it was closed.", w.app)); }
                 match look() {
-                    Ok(now) => { unread = 0; if let Some(said) = watch.look(now, began.elapsed().as_secs_f64()) { return Ok(ok(said)); } }
+                    Ok(now) => { unread = 0; ready = watch.look(now, began.elapsed().as_secs_f64()); }
                     Err(e) => { unread += 1; if unread > 4 { return Err(format!("{} can no longer be read: {e}", w.app)); } }
                 }
             }

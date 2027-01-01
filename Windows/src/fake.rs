@@ -398,7 +398,10 @@ impl<W: Write> Fake<W> {
                 ("files", json!({"do": "move", "path": "Desktop/Flick test/list.txt", "to": "Desktop/Flick test/LIST two.txt"})),
                 ("files", json!({"do": "find", "path": "~", "text": "list two"})),
                 ("files", json!({"do": "read", "path": "C:\\Windows\\win.ini"})),
+                ("state", json!({"app": "Flick Controls"})),
+                ("watch", json!({"app": "Flick Controls", "until": "I agree", "minutes": 0.01})),
                 ("watch", json!({"app": "Flick Controls", "still": 2})),
+                ("state", json!({"app": "Notepad", "page": true, "find": "departure"})),
                 ("quit_app", json!({"app": "Notepad"})),
             ] {
                 let Some((ok, said)) = self.tool(thread, turn, name, args.clone()) else { return interrupted(self) };
