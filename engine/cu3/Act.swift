@@ -967,13 +967,13 @@ final class Act {
 
     // A later setting can undo an earlier one. Keep the last request for the
     // actual element, even when it was already correct or named another way.
-    struct Setting { let role: String?, value: String }
+    struct Setting { let role: String?, value: String, near: Double? }
     private var requested: [ElementKey: Setting] = [:]
 
-    private func remember(_ e: AXUIElement, _ value: String) {
+    private func remember(_ e: AXUIElement, _ value: String, near: Double? = nil) {
         // An app can reuse an element for another kind of control.
         let role = mem.latest?.entries.first { if case .element(let x)? = $0.target { return same(x, e) }; return false }?.role
-        requested[ElementKey(e)] = Setting(role: role, value: value)
+        requested[ElementKey(e)] = Setting(role: role, value: value, near: near)
     }
 
     /// A field may tidy what it was given once it is left: spaces around it, 1000 as $1,000. Nothing looser counts,
@@ -997,11 +997,30 @@ final class Act {
             let key = ElementKey(element)
             guard let want = requested[key] else { continue }
             guard want.role == nil || entry.role == want.role else { return false }
-            guard toggles.contains(entry.role) ? entry.value == want.value : tidied(entry.value) == tidied(want.value) else { return false }
+            guard holds(entry.value, want, toggle: toggles.contains(entry.role)) else { return false }
             confirmed.insert(key)
         }
-        return confirmed.count == requested.count
+        // A table row swallows the line of a field in it. Ask that field itself. Anything else that had a line and lost it is gone.
+        return requested.allSatisfy { key, want in
+            if confirmed.contains(key) { return true }
+            guard want.role == nil || textRoles.contains(want.role!), inRow(key.element) else { return false }
+            return attr(key.element, kAXValueAttribute).map { holds(text($0), want, toggle: toggles.contains(roleOf(key.element))) } ?? false
+        }
     }
+
+    private func holds(_ now: String, _ want: Setting, toggle: Bool) -> Bool {
+        if toggle { return now == want.value }
+        if let near = want.near { return Double(now).flatMap { n in Double(want.value).map { abs(n - $0) <= near } } ?? false }
+        return tidied(now) == tidied(want.value)
+    }
+
+    /// The table or list row that `e` lies in.
+    private func row(of e: AXUIElement) -> AXUIElement? {
+        var node = attrElement(e, kAXParentAttribute)
+        for _ in 0..<6 { guard let n = node else { return nil }; if roleOf(n) == "Row" { return n }; node = attrElement(n, kAXParentAttribute) }
+        return nil
+    }
+    private func inRow(_ e: AXUIElement) -> Bool { row(of: e) != nil }
 
     private func number(_ v: Any) -> Double? {
         let n = (v as? NSNumber)?.doubleValue ?? (v as? String).flatMap { Double($0.trimmingCharacters(in: CharacterSet(charactersIn: " %"))) }
@@ -1043,7 +1062,10 @@ final class Act {
             if try !settled({ try state() == want }) {
                 throw CUError("pressed, but could not confirm it is \(on ? "on" : "off")")
             }
-        case "PopUpButton", "MenuButton": try choose(e, "\(value)")
+        case "PopUpButton", "MenuButton":
+            try choose(e, "\(value)")
+            // A menu of commands shows no choice, and a slow one not yet: nothing to hold it to.
+            if let now = attrString(e, kAXValueAttribute), now.lowercased().contains("\(value)".lowercased()), !"\(value)".isEmpty { remember(e, now) }
         case "Row": try rename(e, "\(value)")
         // A file in Finder's icon or column view.
         case _ where ["Image", "TextField"].contains(role) && attrString(e, kAXFilenameAttribute) != nil && beingEdited(e) != nil: try finishName(beingEdited(e)!, "\(value)")
@@ -1057,6 +1079,11 @@ final class Act {
         case "Slider", "Incrementor", "Stepper", "ValueIndicator", "ScrollBar":
             guard let want = number(value) else { throw CUError("needs a number") }
             try setNumber(e, want)
+            // Where a scroll bar stands follows from the content, and it has no line of its own.
+            if role != "ScrollBar", role != "ValueIndicator", let now = (attr(e, kAXValueAttribute) as? NSNumber) {
+                let lo = (attr(e, kAXMinValueAttribute) as? NSNumber)?.doubleValue ?? 0, hi = (attr(e, kAXMaxValueAttribute) as? NSNumber)?.doubleValue ?? 1
+                remember(e, now.stringValue, near: role == "Slider" ? max((hi - lo) * 0.01, 1e-6) : 1e-6)  // a knob may snap, a count may not
+            }
         default:
             var s = value as? String ?? "\(value)"
             // A full path as the name in a Save panel: go to the folder, then set the name.

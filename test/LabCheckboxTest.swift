@@ -11,7 +11,7 @@ extension Act {
         let view = Snapshot()
         let first = Entry(id: "e1", text: "CheckBox on", role: "CheckBox", target: .element(a), value: "1")
         let last = Entry(id: "e2", text: "CheckBox off", role: "CheckBox", target: .element(b), value: "0")
-        requested = [ElementKey(a): Setting(role: "CheckBox", value: "1"), ElementKey(b): Setting(role: "CheckBox", value: "0")]
+        requested = [ElementKey(a): Setting(role: "CheckBox", value: "1", near: nil), ElementKey(b): Setting(role: "CheckBox", value: "0", near: nil)]
         view.entries = [first, last]
         precondition(confirmsSettings(steps, in: view))
         view.entries[0].value = "0"
@@ -29,7 +29,7 @@ extension Act {
         precondition(confirmsSettings(steps + [.key("cmd+s", times: 1)], in: nil))
         let field: [Step] = [.set(.name("e1"), "x")]
         func holds(_ sent: String, _ shown: String, role: String = "TextField") -> Bool {
-            requested = [ElementKey(a): Setting(role: "TextField", value: sent)]
+            requested = [ElementKey(a): Setting(role: "TextField", value: sent, near: nil)]
             view.unanswered = false
             view.entries = [Entry(id: "e1", text: "", role: role, target: .element(a), value: shown)]
             return confirmsSettings(field, in: view)
