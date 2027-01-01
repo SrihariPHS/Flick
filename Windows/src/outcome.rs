@@ -124,6 +124,24 @@ fn a_last_step_is_believed_only_when_its_reply_shows_it() {
     }
 }
 
+/// Whether typed text is there more often than before. Only letters and digits count: an app may set "47*19=" as "47 × 19=".
+pub fn appeared(all: &str, before: &[String], after: &[String]) -> bool {
+    let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let all = plain(all);
+    let times = |v: &[String]| v.iter().map(|s| plain(s).matches(&all).count()).sum::<usize>();
+    all.is_empty() || times(after) > times(before)
+}
+
+#[test]
+fn text_has_landed_only_when_it_is_there() {
+    let v = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert!(appeared("Milk\nEggs\nBread", &v(&[""]), &v(&["Milk  Eggs  Bread"])) && appeared("47*19=", &v(&["Display is 0"]), &v(&["Expression is 47 × 19="])));
+    assert!(appeared("ab", &v(&["ab"]), &v(&["abab"])) && appeared("…", &[], &[]));
+    for after in ["d", "", "Milk Eggs"] { assert!(!appeared("Milk\nEggs\nBread", &v(&["Milk Eggs"]), &v(&[after])), "{after}"); }
+    assert!(!appeared("ABCDEFGHIJ", &v(&[""]), &v(&["ABCDEF", "6 of 6"])));
+    assert!(!plainly_worked("act", "did: typed 15 characters\n# change: the typed text cannot be seen in the window.\n+ e1 Document = \"d\""));
+}
+
 /// Whether a box that held `was` and holds `now` took only the start of `all`, as one with room for a few letters does.
 pub fn cut_short(all: &str, was: &str, now: &str) -> bool {
     let new = now.strip_prefix(was).unwrap_or(now);
