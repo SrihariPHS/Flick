@@ -21,11 +21,12 @@ foreach ($r in 1..$Rounds) { foreach ($b in $(if ($r % 2) { $Builds.Keys | Sort-
     foreach ($p in $pages) {
         $null = Composer; if (!(Focus-Composer)) { continue }
         [In]::Type("page $($p.n)"); Mark; Set-Content $asked ''
-        [In]::Chord([uint16[]]@(0x0D)); $null = LogHas 'task finished|task failed' 60
+        [In]::Chord([uint16[]]@(0x0D)); $null = Soon { (Fresh) -match 'task finished|task failed' } 40
         $m = [regex]::Match((Fresh), 'its window after (\d+) ms, read after (\d+) ms')
         $line = (Get-Content $asked -Raw) -split '\\n' | Where-Object { $_ -match '^e\d+ ' -and $_ -match $p.f }
         $rows += [pscustomobject]@{ b = $b; n = $p.n; r = $r; window = [int]$m.Groups[1].Value; read = [int]$m.Groups[2].Value - [int]$m.Groups[1].Value; found = @($line).Count }
         $x = $rows[-1]; $results.Add("INFO $r $b $($p.n): window $($x.window) ms, then read $($x.read) ms, found $($x.found)")
+        $results | Set-Content (Join-Path $Out 'results.txt')
         if ($r -eq 1) { Shot "page-$b-$($p.n)" 200 }
         Start-Sleep 1
     }
