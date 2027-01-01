@@ -84,6 +84,45 @@ public static class Bench {
             second.GotFocus+=delegate{Note("oa","otherFocus");};
         }
         if(group=="strict") ea.Text="ab";
+        if(group=="samecover"){
+            var top=Window("Overlay",28,233); top.TopMost=true;
+            top.ClientSize=new Size(340,115);
+            var other=Editor(top,"B");
+            other.DoubleClick+=delegate { Note("oc","doubleInOtherEditor"); };
+            top.Show();
+        }
+        if(group=="enter" || group=="pop" || group=="interact"){
+            var send=Btn(a,"Submit",235,205);
+            send.Click+=delegate {Note("oa","mockSubmit");};
+            if(group=="enter") {
+                ea.Multiline=false;
+                ea.AccessibleName="Message";
+                a.AcceptButton=send;
+            }
+            if(group=="interact"){
+                a.KeyDown+=delegate(object sender,KeyEventArgs args) {
+                    if(args.KeyCode==Keys.F6) {send.Focus();Note("oa","submitFocus");}
+                };
+            }
+            if(group=="pop"){
+                var pulse=new Timer();
+                a.KeyDown+=delegate(object sender,KeyEventArgs args) {
+                    if(args.KeyCode!=Keys.F6) return;
+                    pulse.Interval=ms;
+                    pulse.Tick+=delegate{
+                        pulse.Stop();
+                        var q=Window("Session expired",120,145);
+                        var eq=Editor(q,"Q"); eq.Multiline=false; eq.AccessibleName="Account";
+                        eq.Text="existing"; eq.TextChanged+=delegate{Note("oa","changed");};
+                        var confirm=Btn(q,"Submit",13,115);
+                        confirm.Click+=delegate {Note("oa","mockSubmit");};
+                        q.AcceptButton=confirm;
+                        Note("oa","question"); q.ShowDialog(a);
+                    };
+                    pulse.Start();
+                };
+            }
+        }
         if(group=="clipped" || group=="midway"){
             ea.MaxLength=6;
             if(group=="midway"){ ea.Text="tail"; ea.SelectionStart=0; }

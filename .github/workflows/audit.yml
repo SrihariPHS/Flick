@@ -34,7 +34,7 @@ jobs:
       max-parallel: 8
       fail-fast: false
       matrix:
-        group: [clean, slowchat, coldmenu, split, intrudes, later, hidden, closed, sibling2, overlap, midway, delayed, readonly, same, clipped, strict, wait12, front, rescan, hostloss]
+        group: [multi, update, settings, menuvoice, voiceswitch, corrections, menukeys, enter, pop, interact, samecover]
     steps:
       - uses: actions/checkout@v4
         with: { sparse-checkout: Windows }

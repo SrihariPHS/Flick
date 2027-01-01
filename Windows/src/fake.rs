@@ -134,6 +134,12 @@ impl<W: Write> Fake<W> {
                 self.notify("turn/started", json!({"threadId": thread, "turn": {"id": tid}}));
                 self.script(&thread, &tid, &text);
             }
+            "turn/steer" if std::env::var_os("FLICK_TEST_REJECT").is_some() => {
+                let n=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros();
+                let _=std::fs::write(std::env::temp_dir().join(format!("turn-audit-steer-{n}")),v["params"]["input"][0]["text"].as_str().unwrap_or_default());
+                std::thread::sleep(Duration::from_millis(2200));
+                self.send(json!({"id":id, "error":{"message":"cannot steer"}}));
+            }
             "turn/steer" => self.send(json!({"id": id, "result": {"turnId": v["params"]["expectedTurnId"]}})),
             "turn/interrupt" => {
                 self.send(json!({"id": id, "result": {}}));
@@ -235,6 +241,7 @@ impl<W: Write> Fake<W> {
             return;
         }
         let request = text.rsplit("CURRENT USER REQUEST (takes priority): ").next().unwrap_or(text).to_lowercase();
+        let _=std::fs::write(std::env::temp_dir().join(format!("turn-audit-{}-{}",std::process::id(),self.next)),&request);
         let interrupted = |f: &mut Self| {
             f.complete(thread, turn, "interrupted");
         };

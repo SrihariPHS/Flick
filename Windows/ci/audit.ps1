@@ -48,12 +48,15 @@ Install-Flick
 Set-Setting 'esc_stops' $true
 Set-Setting 'automatic_updates' $false
 Set-Setting 'sharp' $false
+if($Group -in 'multi','update','settings','menuvoice','voiceswitch','corrections','menukeys'){ . "$PSScriptRoot/audit-ui.ps1"; return }
 if($Group -in 'clean','slowchat','coldmenu','rescan','hostloss'){ . "$PSScriptRoot/audit-start.ps1"; return }
 $flick=Start-Flick $base
 if($Group -in 'draft','logoff'){ . "$PSScriptRoot/audit-pill.ps1"; return }
 $words='abcdefghijklmno'
 $reply=Join-Path $env:TEMP 'audit-response.txt'
 $trials=switch ($Group) {
+ 'pop' { 35,200,420,690,880,1150,1590 }
+ 'interact' { 100,350,600,850,1000,1350 }
  'split' { 0,130,390,620,990,1350,1850 }
  'wait12' { 0,1,2 }
  'intrudes' { 100,420,720,920,1250,1540,1820,2150,2480,2750 }
@@ -77,6 +80,13 @@ foreach($trial in $trials) {
     [In]::Click(65,115)
     $calls=@(); $delay=0; $quote=''; $steps=@()
     switch($Group) {
+        'enter' { $steps=@(@{type="first line`nsecond line"}) }
+        'pop' { $steps=@(@{key='f6'},@{wait=950},@{type="notes only`nsecond line"}) }
+        'interact' {
+            $calls+=@{tool='state';args=@{app='Bench A'}}
+            $delay=900; $steps=@(@{key='enter'})
+        }
+        'samecover' { $steps=@(@{double_click='Report'}) }
         'strict' { $steps=@(@{key='ctrl+a'},@{type='abab'}) }
         'midway' { $steps=@(@{key='home'},@{type='ABCDEFGHIJ'}) }
         'clipped' { $steps=@(@{type='ABCDEFGHIJ'}) }
@@ -100,7 +110,11 @@ foreach($trial in $trials) {
     $clock=[Diagnostics.Stopwatch]::StartNew()
     [In]::Chord([uint16[]]@(0x0D))
     $picked='-';$at=-1;$ack=-1
-    if($Group -in 'split','wait12') {
+    if($Group -eq 'interact') {
+        Wait-Until $trial
+        [In]::Chord([uint16[]]@(0x75))
+        $at=$clock.ElapsedMilliseconds
+    } elseif($Group -in 'split','wait12') {
         Wait-Until 750
         [In]::Click(570,136)
         Start-Sleep -Milliseconds 125
@@ -133,6 +147,7 @@ foreach($trial in $trials) {
         if($Group -eq 'intrudes'){ [In]::Hands('abcdefghijklmnopqrstuvwxyz0123456789',82) }
         else { [In]::Hands('person',90) }
     }
+    if($Group -in 'interact','pop','enter' -and (LogHas 'approval asked' 3)){ $null=Press 'pill' 'Deny' }
     $done=LogHas 'task finished' 10
     if(!$done){ Escape-Twice; Start-Sleep -Milliseconds 500 }
     Start-Sleep -Milliseconds 230
