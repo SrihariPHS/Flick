@@ -883,10 +883,12 @@ pub fn close_other_tabs(done: impl FnOnce(Option<usize>) + Send + 'static) -> bo
             let tabs: Vec<&Node> = all.nodes.iter().filter(|n| n.role == "TabItem" && page.is_none_or(|p| n.rect.bottom <= p.top || n.rect.right <= p.left)).collect();
             if tabs.iter().filter(|t| t.flags.contains(&"selected")).count() != 1 { return None; }
             let button = uia.a.CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::Win32::System::Variant::VARIANT::from(UIA_ButtonControlTypeId.0)).ok()?;
+            let last = |t: &Node| { let all = t.el.FindAll(TreeScope_Descendants, &button).ok()?; all.GetElement(all.Length().ok()? - 1).ok() };
+            // The tab that shows always has its cross. On a narrow one the last button can be for its sound.
+            let cross = last(tabs.iter().find(|t| t.flags.contains(&"selected"))?)?.CurrentName().ok()?;
             let others: Vec<_> = tabs.iter().filter(|t| !t.flags.contains(&"selected")).filter_map(|t| {
-                let crosses = t.el.FindAll(TreeScope_Descendants, &button).ok()?;
-                let last = crosses.GetElement(crosses.Length().ok()? - 1).ok()?;
-                pattern::<IUIAutomationInvokePattern>(&last, UIA_InvokePatternId)
+                let b = last(t).filter(|b| b.CurrentName().is_ok_and(|n| n == cross))?;
+                pattern::<IUIAutomationInvokePattern>(&b, UIA_InvokePatternId)
             }).collect();
             if others.is_empty() && tabs.len() > 1 { return None; }
             Some(others.iter().rev().filter(|p| p.Invoke().is_ok()).count())

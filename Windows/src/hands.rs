@@ -142,6 +142,8 @@ struct Kept { keys: std::collections::VecDeque<(INPUT, isize)>, since: Option<st
 // Windows' own handles may go between threads.
 unsafe impl Send for Kept {}
 static KEPT: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
+/// What waited is being given back now, so what comes meanwhile goes behind it even when nothing is left in the line.
+static GIVING: AtomicBool = AtomicBool::new(false);
 /// The window they clicked since `keep`.
 static CLICKED: AtomicIsize = AtomicIsize::new(0);
 
@@ -201,10 +203,15 @@ fn deliver(back: bool) {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let (mut passed, mut first) = (0, back);
-    let home = KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|k| k.home);
+    let home = {
+        let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        GIVING.store(true, Relaxed);
+        kept.as_ref().map(|k| k.home)
+    };
     loop {
         let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
         let Some((key, to)) = kept.as_mut().and_then(|k| k.keys.pop_front()) else {
+            GIVING.store(false, Relaxed);
             if back { if let Some(k) = kept.as_mut() { k.since = None; } } else { *kept = None; }
             break;
         };
@@ -438,7 +445,7 @@ unsafe extern "system" fn press(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         if down { CLICKED.store(on.0 as isize, Relaxed); }
         // Stop on Flick's own pill never waits.
         let waits = if down { pid != std::process::id() && !crate::desktop::shell_window(on) } else { BEHIND.load(Relaxed) };
-        if let Some(kept) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_mut().filter(|k| waits && !k.keys.is_empty()) {
+        if let Some(kept) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_mut().filter(|k| waits && (!k.keys.is_empty() || GIVING.load(Relaxed))) {
             BEHIND.store(down, Relaxed);
             let click = MOUSEINPUT { dx: m.pt.x, dy: m.pt.y, mouseData: 0, dwFlags: flags, time: 0, dwExtraInfo: PASSED };
             kept.keys.push_back((INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: click } }, CLICKED.load(Relaxed)));
