@@ -39,6 +39,7 @@ final class Act {
     private var commanded = false     // the last step gave a command that should show, by its shortcut or in the menu
     private var waitedInVain = false  // a wait ran out, so there is no point in giving the app still more time
     private var menuPressed = false
+    private(set) var afterClick = false
     private var stale = false      // a step ran since the last read
     private var opener: (step: String, focus: AXUIElement?, sure: Bool)?  // the step just before this one, if it may open a place to type
     private(set) var notes: [String] = []
@@ -537,7 +538,7 @@ final class Act {
         // However it is asked to quit, it is waited for in the same way.
         if case .key(let k, 1) = step, k.lowercased() == "cmd+q" { return try run(.quit) }
         if case .menu(let path) = step, path.split(separator: ">").last.map({ $0.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("quit ") }) == true { return try run(.quit) }
-        if !step.isWait { stepped = CACurrentMediaTime() }
+        if !step.isWait { stepped = CACurrentMediaTime(); afterClick = false }
         if step.isWait { leave() } else { try enter(key: step.needsKeyWindow) }
         var onText = false  // aimed at a text, which opens nothing
         defer { syncEvents(); if step.changesUI { stale = true }; if !step.isWait { acted = true }; if !onText && !step.staysInWindow { mayOpen = true } }
@@ -559,6 +560,7 @@ final class Act {
         if step.mayOnlyShowInPixels && lookBefore == nil { lookBefore = thumbnail(pid) }
         switch step {
         case .click(let ref, let right, let count, let times, let mods):
+            afterClick = !right
             if !right, count == 1, mods.isEmpty, let list = mem.list, let option = option(ref, of: list.options) { calm(); try ask([option]); mem.list = nil; return try pick(option, from: list.of) }
             let t = try resolve(ref)
             if case .element(let e) = t { workIn(e); onText = !right && count == 1 && textRoles.contains(roleOf(e)) && attrString(e, kAXFilenameAttribute) == nil }
@@ -1505,7 +1507,7 @@ final class Act {
         leave()
         let start = CACurrentMediaTime()
         // A new page whose title came before its content.
-        let title = { let d = diff(before, snap); return !d.isEmpty && d.split(separator: "\n").allSatisfy { $0.hasPrefix("#") } }
+        let title = { let d = diff(before, snap, afterClick: self.afterClick); return !d.isEmpty && d.split(separator: "\n").allSatisfy { $0.hasPrefix("#") } }
         while title() && CACurrentMediaTime() - start < 1.2 && CACurrentMediaTime() < deadline { Thread.sleep(forTimeInterval: 0.05); snap = read() }
         // Adverts can keep a page loading for ever: one that was at it before these steps, and is still the same page, is not waited for.
         let page = { (s: Snapshot) in s.entries.first { $0.text.hasPrefix("# window") }?.text }
@@ -1517,7 +1519,7 @@ final class Act {
         while snap.entries.contains(where: { $0.text == "# open menu" }) && menuPressed && CACurrentMediaTime() - start < 0.6 { Thread.sleep(forTimeInterval: 0.05); snap = read() }
         // Only input can have a late effect, like a file turning up after a paste.
         // A wait or assertion has already waited for its own condition.
-        while acted && !waitedInVain && diff(before, snap).isEmpty && CACurrentMediaTime() - start < (commanded ? 1.6 : 0.5) {
+        while acted && !waitedInVain && diff(before, snap, afterClick: afterClick).isEmpty && CACurrentMediaTime() - start < (commanded ? 1.6 : 0.5) {
             Thread.sleep(forTimeInterval: 0.05)
             if lastChange(pid) > snap.takenAt || CACurrentMediaTime() - start > 0.4 { snap = read() }
         }

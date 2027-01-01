@@ -231,7 +231,7 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
     var wantsPicture = (args["screenshot"] as? Bool) ?? false
     if hasQuit(run.app) { out += "\(run.app.localizedName ?? "app") has quit" } else {
         let after = run.settle(comparedTo: pid == first ? before : Snapshot())
-        var change = pid == first ? diff(before, after) : "(now in \(run.app.localizedName ?? "?"))\n" + after.lines.prefix(120).joined(separator: "\n")
+        var change = pid == first ? diff(before, after, afterClick: run.afterClick) : "(now in \(run.app.localizedName ?? "?"))\n" + after.lines.prefix(120).joined(separator: "\n")
         // A card that was carried, a list that was sorted: the same lines, elsewhere.
         if change.isEmpty {
             let ids = { (s: Snapshot) in s.entries.compactMap(\.id) }

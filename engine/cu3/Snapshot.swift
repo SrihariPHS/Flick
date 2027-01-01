@@ -592,8 +592,15 @@ private func assignIds(_ snap: Snapshot, _ mem: AppMemory) {
 }
 
 /// What changed between two reads. Elements are followed by id, so a changed value is one "~" line, not two.
-func diff(_ before: Snapshot, _ after: Snapshot) -> String {
-    let old = Dictionary(before.entries.compactMap { e in e.id.map { ($0, e.text) } }, uniquingKeysWith: { a, _ in a })
+func diff(_ before: Snapshot, _ after: Snapshot, afterClick: Bool = false) -> String {
+    // A button can take focus well before its action finishes. A focus change
+    // alone cannot end the wait or prove a click worked. Keep it for keyboard navigation.
+    func content(_ entry: Entry) -> String {
+        let mark = " *focused"
+        guard afterClick, entry.role == "Button", entry.focused, entry.text.hasSuffix(mark) else { return entry.text }
+        return String(entry.text.dropLast(mark.count))
+    }
+    let old = Dictionary(before.entries.compactMap { e in e.id.map { ($0, content(e)) } }, uniquingKeysWith: { a, _ in a })
     let ids = Set(after.entries.compactMap(\.id))
     var oldNotes = Set(before.entries.filter { $0.id == nil }.map(\.text))
     var out: [String] = []
@@ -603,7 +610,7 @@ func diff(_ before: Snapshot, _ after: Snapshot) -> String {
     for e in before.entries where sameWindows { if let id = e.id, !ids.contains(id) { gone.append("- " + e.line) } }
     for e in after.entries {
         guard let id = e.id else { if oldNotes.remove(e.text) == nil && !e.text.hasPrefix("# rows") { out.append(e.text) }; continue }
-        if let was = old[id] { if was != e.text { out.append("~ " + e.line) } } else { out.append("+ " + e.line) }
+        if let was = old[id] { if was != content(e) { out.append("~ " + e.line) } } else { out.append("+ " + e.line) }
     }
     if out.isEmpty && gone.isEmpty { return "" }
     if out.count > 80 {
