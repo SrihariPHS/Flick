@@ -1299,30 +1299,9 @@ impl Tools for Desk {
         Some(rx)
     }
     fn background(&self) { self.moved.store(true, Ordering::Release); }
-    fn head_start(&self, app: &str) {
-        let web = app.starts_with("http");
-        let want = if web { app.to_string() } else { alias(app) };
-        util::spawn("head start", move || {
-            // Held until it is decided, as finding an app can take seconds on a PC that has just started. `open` waits for it.
-            let mut started = STARTED.lock().unwrap_or_else(|e| e.into_inner());
-            if web {
-                shell(&want, "");
-                util::log("started the page ahead");
-            } else {
-                // Only an app that is really called that, and is not open. A browser would get a page nobody asked for.
-                let Some(a) = installed(&want).filter(|a| a.name.eq_ignore_ascii_case(&want)) else { return };
-                if want == "File Explorer" || browser(&a.id) || browser(&a.name) || a.name.contains("Edge") || find(&want).is_some_and(|w| score(&w, &want) >= 2) { return; }
-                shell(&format!("shell:AppsFolder\\{}", a.id), "");
-                util::log(&format!("started {want} ahead"));
-            }
-            *started = Some((want, Instant::now()));
-        });
-    }
     fn ended(&self) {
         self.epoch.fetch_add(1, Ordering::AcqRel);
         turn::leave(self.id);
-        // Asked for anew, it opens anew. One that is still being decided is for a request to come.
-        if let Ok(mut s) = STARTED.try_lock() { *s = None; }
     }
     fn nudge(&self) { self.added.store(true, Ordering::Release); }
     fn run(&self, rpc: Value, native: String, args: Value, background: bool, done: Sender<Input>) {
@@ -3077,29 +3056,18 @@ pub fn open_early(app: &str, side: Option<&str>) -> Option<String> {
 
 fn name_of(named: &Option<String>) -> &str { named.as_deref().unwrap_or("") }
 
-/// An app or a page that is already on its way, so it isn't started a second time.
-static STARTED: std::sync::Mutex<Option<(String, Instant)>> = std::sync::Mutex::new(None);
-
-/// Whether this is what was started ahead. Only once: asked for again, it opens again.
-fn on_its_way(what: &str) -> bool {
-    let plain = |s: &str| s.trim_end_matches('/').to_lowercase();
-    STARTED.lock().unwrap_or_else(|e| e.into_inner()).take_if(|a| plain(&a.0) == plain(what)).is_some_and(|a| a.1.elapsed() < Duration::from_secs(10))
-}
-
 fn open(app: &str, path: &str) -> Result<Window, String> {
     let want = alias(app);
-    drop(STARTED.lock()); // an early start that is still being decided
     let before: HashMap<isize, String> = windows().into_iter().map(|w| (w.hwnd.0 as isize, w.title)).collect();
     if path.is_empty() {
         if let Some(w) = find(&want).filter(|w| score(w, &want) >= 2) {
             // Already open: switch to it rather than starting a second copy.
-            on_its_way(&want);
             bring(w.hwnd);
             return Ok(w);
         }
     }
     let launched = if !path.is_empty() && (path.starts_with("https://") || path.starts_with("http://")) {
-        on_its_way(path) || shell(path, "")
+        shell(path, "")
     } else if !path.is_empty() {
         if crate::files::runs(path) {
             return Err(format!("{path} would run, not open, so it was left alone. The person can start it themselves."));
@@ -3114,8 +3082,6 @@ fn open(app: &str, path: &str) -> Result<Window, String> {
             // In the app they named, where Windows offers it for this kind of file, else in the usual one.
             file.is_file() && (crate::files::open_with(path, app) || crate::files::open_with(path, &want)) || shell(path, "")
         }
-    } else if on_its_way(&want) {
-        true
     } else {
         match installed(&want) {
             Some(a) => shell(&format!("shell:AppsFolder\\{}", a.id), ""),

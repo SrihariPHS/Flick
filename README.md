@@ -8,7 +8,7 @@ Tell your computer what to do, by typing or by voice. Flick does the clicking an
 
 ### Mac
 
-[**Download Flick for Windows**](https://github.com/SrihariPHS/Flick/releases/download/windows-native-16/Flick-Windows-x64.exe) · [Windows guide](Windows/README.md)
+[**Download Flick for Windows**](https://github.com/SrihariPHS/Flick/releases/download/windows-native-17/Flick-Windows-x64.exe) · [Windows guide](Windows/README.md)
 
 1. Open the file you downloaded and choose **Install**. If Windows says it protected your PC, choose **More info**, then **Run anyway**. Windows says this about any app whose maker hasn’t bought a signing certificate.
 2. Flick opens and gets itself ready. Press **Sign in with ChatGPT** and sign in using your browser.
@@ -19,7 +19,7 @@ After that, open **Flick** from your desktop, or press **Ctrl+Alt+→** to type 
 To install from PowerShell instead, paste this. It checks the download before running it.
 
 ```powershell
-irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-16/Windows/Install.ps1 | iex
+irm https://raw.githubusercontent.com/SrihariPHS/Flick/windows-native-17/Windows/Install.ps1 | iex
 ```
 
 Flick opens and takes it from there, one step at a time:

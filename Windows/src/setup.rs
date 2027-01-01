@@ -38,6 +38,8 @@ pub struct Look<'a> {
     pub t: f32,
     pub shortcut: &'a str,
     pub choice: String,
+    pub claude: bool,
+    pub device_code: Option<&'a str>,
     pub hover: Option<Act>,
     pub pressed: Option<Act>,
     pub focus: Option<Act>,
@@ -147,7 +149,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
     match l.stage {
         Stage::Getting(f, left) => {
             let f = f.clamp(0., 1.);
-            p.text("Getting Codex ready", text_font(), 16., bold, r(32., 350. + dy, 300., 26.), ink, Align::Left);
+            p.text(if l.claude { "Getting Claude ready" } else { "Getting Codex ready" }, text_font(), 16., bold, r(32., 350. + dy, 300., 26.), ink, Align::Left);
             p.text(&format!("{}%", (f * 100.).round()), text_font(), 16., bold, r(368., 350. + dy, 100., 26.), ink, Align::Right);
             p.fill_round(r(30., 387. + dy, 440., 8.), 4. * s, ink.alpha(0.15));
             if f > 0. {
@@ -157,7 +159,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         }
         Stage::Opening => center("Connecting…", 364. + dy, 54., 17., bold, muted),
         Stage::Starting => {
-            center("Starting Codex…", 356. + dy, 30., 17., bold, ink);
+            center(if l.claude { "Starting Claude…" } else { "Starting Codex…" }, 356. + dy, 30., 17., bold, ink);
             center("Windows checks it the first time. This can take a minute or two.", 390. + dy, 24., 14., med, muted);
         }
         Stage::Trouble(why) => {
@@ -172,14 +174,24 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             main(hits, Act::SetupAgent, "Try again", 420. + dy);
         }
         Stage::SignIn(note) => {
-            main(hits, Act::SetupAgent, "Sign in with ChatGPT", 368. + dy);
+            main(hits, Act::SetupAgent, if l.claude { "Sign in with Claude" } else { "Sign in with ChatGPT" }, 368. + dy);
             center(if note.is_empty() { "Your browser will open. Come back here when you’re done." } else { note }, 438. + dy, 24., 14., med, muted);
         }
         Stage::Waiting => {
-            center("Sign in using your browser", 346. + dy, 28., 17., bold, ink);
-            center("Flick will come back when you’re done.", 374. + dy, 24., 14., med, muted);
+            if let Some(code) = l.device_code {
+                center("Enter this code on the ChatGPT page", 344. + dy, 26., 15., med, muted);
+                center(code, 370. + dy, 32., 21., bold, ink);
+            } else {
+                center("Sign in using your browser", 346. + dy, 28., 17., bold, ink);
+                center("Flick will come back when you’re done.", 374. + dy, 24., 14., med, muted);
+            }
             main(hits, Act::SetupAgent, "Open browser again", 410. + dy);
-            let area = r(175., 472. + dy, 150., 30.);
+            if l.claude {
+                let code = r(75., 472. + dy, 175., 30.);
+                hot(hits, Act::Option(423), code, 15., "Enter a code from Claude");
+                p.text("Enter a code", text_font(), 14., bold, code, th.signal, Align::Center);
+            }
+            let area = r(if l.claude { 270. } else { 175. }, 472. + dy, 150., 30.);
             hot(hits, Act::Option(419), area, 15., "Start over");
             p.text("Start over", text_font(), 14., bold, area, th.signal, Align::Center);
         }

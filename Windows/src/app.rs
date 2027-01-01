@@ -79,6 +79,7 @@ pub enum AppEvent {
     Agent(u64,Event),
     /// How fetching what Flick needs is going.
     Helper(crate::helper::Fetch),
+    ClaudeHelper(crate::helper::Fetch),
     Cohere(crate::helper::Fetch),
     Snap(u64),
     Enrolled(bool),
@@ -699,12 +700,6 @@ impl App {
         self.generations += 1;
         self.generation = self.generations;
         self.engine = self.st.who();
-        if self.engine == "claude" && std::env::var_os("FLICK_FAKE_AGENT").is_none() && crate::claude::find().is_none() {
-            // It was taken off this PC.
-            self.st.provider.clear();
-            self.st.model.clear();
-            self.engine = self.st.who();
-        }
         let choice = crate::codex::Choice { provider: self.st.provider.clone(), model: self.st.model.clone(), server_url: self.st.server_url.clone() };
         match crate::codex::start(self.generation, choice, self.st.fast, self.st.effort) {
             Ok((tx, process)) => {
@@ -738,7 +733,7 @@ impl App {
                 return self.signed_out();
             }
             Event::Handless => return self.handless(),
-            Event::SignIn(url) => return self.sign_in_page(url),
+            Event::SignIn { url, opened, code } => return self.sign_in_page(url, opened, code),
             Event::SignInFailed(why) => return self.sign_in_failed(&why),
             Event::NewFlick(task) => { post(AppEvent::Another(task)); return; }
             Event::Planned => { self.keep_time(); return; }
@@ -2011,6 +2006,10 @@ impl App {
             self.new_chat();
             self.st.hint.clear();
             self.connect();
+            if self.agent.is_none() && self.engine == "claude" && !self.visiting {
+                self.st.setup = true;
+                self.show_prefs();
+            }
         }
         self.send(Command::Configure { model: self.st.model.clone(), fast: self.st.fast, effort: self.st.effort });
     }
@@ -2030,7 +2029,8 @@ impl App {
                 AppEvent::Marks(serial,spots) => if self.marks.moved(serial,spots) {self.show_marks()},
                 AppEvent::Snap(id) => { if id == self.voice_session && self.st.call && !self.st.muted { crate::extras::highlight(); } }
                 AppEvent::Enrolled(ok) => { self.training = false; self.st.hint = if ok { "Done. Flick knows your voice now." } else { "Couldn’t learn your voice. Check your mic and try again." }.into(); self.refresh(); }
-                AppEvent::Helper(f) => self.helper_event(f),
+                AppEvent::Helper(f) => self.helper_event("codex", f),
+                AppEvent::ClaudeHelper(f) => self.helper_event("claude", f),
                 AppEvent::Cohere(f) => {
                     use crate::helper::Fetch;
                     if matches!(f, Fetch::Done) { crate::cohere::warm(); }
@@ -2827,6 +2827,7 @@ impl App {
             }
         }
         if std::mem::take(&mut self.st.setup) {
+            self.cancel_login();
             // Setup can wait. The pill says what is missing when it matters.
             self.present_pill();
         }
@@ -2920,7 +2921,7 @@ impl App {
         let measure = Painter { dc: None, dw: &dw, s };
         let stage = self.stage();
         let first = if self.st.setup { Some(crate::setup::Look { stage: &stage, th: &self.theme, at: self.demo_at(), t: self.st.transition, shortcut: &shortcut,
-            choice: self.setup_choice(), hover: self.prefs.hover, pressed: self.prefs.pressed, focus: self.prefs.focused() }) } else { None };
+            choice: self.setup_choice(), device_code: self.first_run.device_code.as_deref(), claude: self.st.who() == "claude", hover: self.prefs.hover, pressed: self.prefs.pressed, focus: self.prefs.focused() }) } else { None };
         let paint = |p: &Painter, x: f32, y: f32, hits: &mut Vec<ui::Hit>| match &first {
             Some(l) => crate::setup::draw(p, l, x, y, hits),
             None => panel::draw(p, &look, x, y, hits),
@@ -3658,7 +3659,7 @@ impl App {
 
     /// Every model of the other AIs, in the order the menu shows them.
     fn ai_models(&self) -> impl Iterator<Item = (&crate::providers::Found, &crate::providers::Model)> {
-        self.ais.iter().filter(|f| f.id != "codex" && f.state == crate::providers::State::Ready).flat_map(|f| f.models.iter().take(400).map(move |m| (f, m)))
+        self.ais.iter().filter(|f| f.id != "codex" && (f.id == "claude" || f.state == crate::providers::State::Ready)).flat_map(|f| f.models.iter().take(400).map(move |m| (f, m)))
     }
 
     /// Starting some of them is the only way to know what they offer, so this happens away from everything else.
@@ -3814,6 +3815,7 @@ impl App {
                 self.st.hint = "The update couldn’t start. Your current version is still running.".into();
             }
             419 => self.setup_retry_login(),
+            423 => self.enter_login_code(),
             421 | 422 => {
                 if id == 421 { self.settings.learn_words = !self.settings.learn_words; }
                 else { self.settings.learned_words.clear(); }
