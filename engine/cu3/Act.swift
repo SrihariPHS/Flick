@@ -1055,6 +1055,11 @@ final class Act {
     }
 
     private func set(_ e: AXUIElement, _ value: Any) throws {
+        // e12c2 names the cell. What takes a value is the one field in it.
+        if roleOf(e) == "Cell", !canSet(e, kAXValueAttribute) {
+            let fields = attrList(e, kAXChildrenAttribute).filter { textRoles.contains(roleOf($0)) }
+            if fields.count == 1, attrString(fields[0], kAXFilenameAttribute) == nil { return try set(fields[0], value) }
+        }
         let role = roleOf(e), subrole = (attrString(e, kAXSubroleAttribute) ?? "")
         switch role {
         case "CheckBox", "RadioButton", "Switch", "Toggle":
@@ -1249,8 +1254,9 @@ final class Act {
     private func setNumber(_ e: AXUIElement, _ want: Double) throws {
         let read = { (attr(e, kAXValueAttribute) as? NSNumber)?.doubleValue ?? 0 }
         let lo = (attr(e, kAXMinValueAttribute) as? NSNumber)?.doubleValue ?? 0, hi = (attr(e, kAXMaxValueAttribute) as? NSNumber)?.doubleValue ?? 1
-        let near = max((hi - lo) * 0.004, 1e-6)
         let isSlider = roleOf(e) == "Slider"
+        // A knob lands near enough. A count is the number asked for: on a stepper to 10000, 10 is not 14.
+        let near = isSlider ? max((hi - lo) * 0.004, 1e-6) : max(abs(want) * 1e-9, 1e-6)
         if isSlider && (want < lo || want > hi) { throw CUError("range is \(lo)..\(hi)") }
         if setAttr(e, kAXValueAttribute, want as CFNumber), settled({ abs(read() - want) <= near }) { return }
         // One step up or down shows how far a step goes: if whole steps land on the value, step there.
@@ -1264,6 +1270,9 @@ final class Act {
             let step = nudge(), left = step > 0 ? abs(read() - want) / step : .infinity
             if left <= 100, abs(left - left.rounded()) < 0.02 {
                 for _ in 0..<Int(left.rounded()) where nudge() == 0 { break }
+            } else if !isSlider, left > 100, left.isFinite {
+                _ = perform(e, read() < want ? kAXDecrementAction : kAXIncrementAction)
+                throw CUError("it moves by \(step) at a time and is too far from \(want); it was left at \(read()). Set the field beside it instead")
             }
         }
         if abs(read() - want) <= near { return }
