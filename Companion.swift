@@ -324,6 +324,12 @@ extension Agent {
         if mode=="Talk",busy,Quick.moveBehind(text) {moveBehind();return}
         if mode=="Talk",rowCommand(text) {return}
         if intent == .stop {clearCallContext();voiceBacklog=[];cancelPhrase();held="";mode="Talk";hush();if busy || quickRunning {controller.stop()} else if paused {clearCheckpoint()};return}
+        if mode=="Talk",let halt=Agent.takenBack(waitingPhrase.isEmpty || Date().timeIntervalSince(waitingSince)>30 ? text:waitingPhrase+", "+text) {
+            cancelPhrase();caption="Listening"
+            // "Never mind" drops only the new request. "Stop" also stops what Flick is doing.
+            if halt,busy || quickRunning {clearCallContext();voiceBacklog=[];hush();controller.stop()}
+            return
+        }
         if intent == .hangup {stopVoice();return}
         if intent == .mute {toggleMute();return}
         if mode=="Dictating" || mode=="Choose chat" {
@@ -412,6 +418,23 @@ extension Agent {
         if ["the","an","my","your","our","their"].contains(last) {return true}
         if last=="if" {return !["what","as"].contains(before)}
         return last=="a" && !["letter","option","press","key","type","grade","section","part","column","row","answer","choose","select","pick","click","plan","team","group","vitamin","shift","control","command"].contains(before)
+    }
+    /// "Open Notes on the left, actually stop." The last words take back the rest. nil: nothing was taken back. true: they said stop.
+    /// Not where the words may be meant for somebody else ("text Sam I'm late, never mind") or are a step of their own.
+    static func takenBack(_ text:String)->Bool? {
+        let low=text.lowercased().replacingOccurrences(of:"’",with:"'")
+        guard matches(low,#"\b(?:stop|cancel|don't|never ?mind|forget)\b"#) else{return nil}
+        if matches(low,#"\b(?:type|write|say|says|saying|tell|text|message|send|reply|email|note|remember|remind|reminder|search|play|call|called|name|named|rename|title|add|insert|until|then|after|seconds?|minutes?|timer|how|listen|put)\b|^\W*(?:why|what|when|how|if|is|did|does|do)\b|\?\s*$"#) {return nil}
+        let end=#"(?:stop(?: it| that)?|cancel(?: it| that)?|don't(?: do (?:it|that))?|never ?mind|forget (?:it|that))"#
+        let filler=#"(?:actually|no|oh|wait|sorry|okay|ok|um|uh)"#
+        // Without a pause before it, only what can't be part of the request itself.
+        let run=#"\b(?:(?:actually|no wait|oh wait|wait no|wait|sorry),? (?:no,? )?"#+end+#"|never mind|forget (?:it|that))[\s.!]*$"#
+        let apart=#"[.!,;…—]\s*(?:"#+filler+#"[\s,]+)*"#+end+#"[\s.!]*$"#
+        guard let r=low.range(of:run,options:.regularExpression) ?? low.range(of:apart,options:.regularExpression) else{return nil}
+        // Only small words before it: there is no request to take back.
+        let before=low[..<r.lowerBound].split{!$0.isLetter && !$0.isNumber && $0 != "'"}
+        guard before.contains(where:{!matches(String($0),"^"+filler+"$") && !["and","please","flick","hey"].contains(String($0))}) else{return nil}
+        return matches(String(low[r]),#"\b(?:stop|cancel)\b"#)
     }
     /// "Sorry, I was talking to someone else" needs no reply and no task.
     static func aside(_ cmd:String)->Bool {

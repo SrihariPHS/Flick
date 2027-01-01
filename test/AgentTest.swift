@@ -659,6 +659,18 @@ import SwiftUI
     guard a.outcome=="verified" && a.process==nil else{exit(1)}
     return
   }
+  for text in ["open notes on the left, actually stop","Delete the old file, no wait, cancel that","open notes on the left actually stop","open the calculator. Stop."] {precondition(Agent.takenBack(text)==true,text)}
+  for text in ["Open Notes on the right. Never mind.","open the calculator never mind","open notes, actually don’t"] {precondition(Agent.takenBack(text)==false,text)}
+  for text in ["stop","never mind","wait, never mind","open notes","Open the file called stop","open notes and stop the music","Text Sam I'm late, never mind","play music, then stop","Write: wait, stop.","did it actually stop?","start the timer, wait ten seconds, stop","open the stopwatch and press stop","Put on Nevermind","Open Nevermind","Find my Netflix subscription and cancel that","Find the dentist appointment, and cancel that","Show me how to cancel that","Start the recording, wait ten seconds, stop","don't open notes"] {precondition(Agent.takenBack(text)==nil,text)}
+  do {
+    let call=Agent();call.privateMode=true;call.ready=true;call.input=Pipe();call.conversation=true
+    call.handleVoice("make this window bigger, actually never mind");precondition(!call.busy && call.question.isEmpty && call.draft.isEmpty && call.waitingPhrase.isEmpty)
+    call.handleVoice("make this window bigger and");precondition(!call.waitingPhrase.isEmpty)
+    call.handleVoice("never mind");precondition(!call.busy && call.question.isEmpty && call.waitingPhrase.isEmpty)
+    call.busy=true;call.question="Plan the trip";call.handleVoice("also open the map, never mind");precondition(call.busy && call.question=="Plan the trip")
+    call.busy=false;call.conversation=false
+    print("Requests taken back in the same breath are not carried out")
+  }
   a.conversation=true;a.handleVoice("I was thinking um");precondition(a.replyText.isEmpty && !a.waitingPhrase.isEmpty && a.mode=="Talk" && a.held.isEmpty);a.cancelPhrase();a.conversation=false
   a.conversation=true;a.hearing=true;a.listening=true;a.showReply("Test reply");precondition(a.hearing && a.listening && a.replyText=="Test reply");a.hush();a.hearing=false;a.listening=false;a.conversation=false
   a.focus="Finder";a.ready=true;a.input=Pipe()
