@@ -40,6 +40,7 @@ $flick = Start-Flick ($base + @{ FLICK_TEST_REJECT = '1' })
 Mark; Ask-Flick 'count slowly'
 Check (Soon { (Test-Path $receipt) -and (Pill).phase -eq 'Thinking' }) 'the running task can take a correction'
 Ask-Flick 'first correction'
+Check (Soon { [In]::Front() -ne 'Flick pill' -and !(Pill).typing }) 'the first correction left the composer'
 Ask-Flick 'second correction'
 Check (Soon { Test-Path $refusal } 10) 'the provider turned down both corrections'
 Stop-FlickTask

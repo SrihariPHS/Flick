@@ -117,6 +117,13 @@ thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
 }
 
+struct Correction {
+    id: u64,
+    text: String,
+    voice: bool,
+    given: Vec<Given>,
+}
+
 struct AgentLink {
     tx: Sender<agent::Input>,
     process: crate::codex::Link,
@@ -176,8 +183,8 @@ pub struct App {
     looked: Option<Instant>,
     /// The whole of the running request, kept so a pause can carry on with it.
     sent: String,
-    /// An addition the task hasn't confirmed yet.
-    steering: Option<(String, bool, Vec<Given>)>,
+    /// Corrections in the order the person sent them, until confirmed.
+    steering: Vec<Correction>,
     drag: Option<(i32, i32)>,
     /// The control under the last press: its place then, and the prompt it answered.
     press: Option<(Act, windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F, Option<String>)>,
@@ -325,7 +332,7 @@ pub fn run(startup: bool, ask: Ask) -> i32 {
             ais: vec![crate::providers::claude()],
             looked: None,
             sent: String::new(),
-            steering: None,
+            steering: vec![],
             drag: None,
             press: None,
             unfinished: None,
@@ -715,22 +722,17 @@ impl App {
                 }
             }
             Event::Reused(key) => log(&format!("approval remembered: {key}")),
-            Event::Steered => {
-                st.hint.clear();
-                self.steering = None;
+            Event::Steered(id) => {
+                if let Some(i) = self.steering.iter().position(|c| id != 0 && c.id == id) {
+                    self.steering.remove(i);
+                    st.hint.clear();
+                }
             }
-            // The task was already finishing. The words wait and go in next.
-            Event::Rejected(r) => {
-                st.steerable = false;
-                match self.steering.take() {
-                    Some((text, voice, given)) => {
-                        st.backlog.insert(0, (text, voice));
-                        if self.given.is_empty() && !given.is_empty() {
-                            st.attachment = crate::given::title(&given);
-                            self.given = given;
-                        }
-                    }
-                    None => st.hint = r,
+            Event::Rejected(id, why) => {
+                if id == 0 { st.hint = why; }
+                else if let Some(c) = self.steering.iter_mut().find(|c| c.id == id) {
+                    c.id = 0;
+                    st.steerable = false;
                 }
             }
             Event::Delta => {}
@@ -810,6 +812,27 @@ impl App {
                     st.reply = m;
                 }
                 self.pausing = false;
+            }
+        }
+        // Replies can arrive out of order. Recover only the updates still owed, in
+        // submission order, ahead of anything typed after the first refusal.
+        if !self.steering.is_empty() && (!self.st.busy || self.steering.iter().all(|c| c.id == 0)) {
+            let mut back = vec![];
+            let mut files = vec![];
+            let mut uncertain = false;
+            for c in self.steering.drain(..) {
+                uncertain |= c.id != 0;
+                back.push((c.text, c.voice));
+                files.extend(c.given);
+            }
+            self.given.splice(..0, files);
+            self.st.attachment = crate::given::title(&self.given);
+            if uncertain {
+                // The task ended before a reply. Never act twice on an unconfirmed update.
+                let text = back.into_iter().map(|(t, _)| t).collect::<Vec<_>>().join("\n");
+                if self.ed.text.is_empty() { self.keep_draft(text, false); } else { self.st.queue.push(text); }
+            } else {
+                self.st.backlog.splice(..0, back);
             }
         }
         if show {
@@ -1141,10 +1164,12 @@ impl App {
                 self.confirm("Added · up next");
             } else {
                 let given = self.take_given();
-                self.steering = Some((text.clone(), voice, given.clone()));
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                let update = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.steering.push(Correction { id: update, text: text.clone(), voice, given: given.clone() });
                 self.sent.push('\n');
                 self.sent.push_str(&text);
-                self.send(Command::Steer { text, voice, given });
+                self.send(Command::Steer { update, text, voice, given });
                 self.confirm("Added");
             }
             self.refresh();

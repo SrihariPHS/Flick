@@ -39,7 +39,7 @@ pub struct Kin {
     given: Vec<Given>,
     lately: Option<(Vec<Given>, Instant)>,
     sent: String,
-    steering: Option<(String, bool, Vec<Given>)>,
+    steering: Vec<Correction>,
     was_busy: bool,
     was_active: bool,
     pausing: bool,
@@ -216,7 +216,7 @@ impl App {
         let hue = (0..MOST).find(|h| *h != self.hue && self.kin.iter().all(|k| k.hue != *h)).unwrap_or(0);
         let st = State { effort: self.st.effort, provider: self.st.provider.clone(), server_url: self.st.server_url.clone(), model: self.st.model.clone(), fast: self.st.fast, private: self.st.private, focus: self.st.focus.clone(), ..Default::default() };
         self.kin.push(Kin { id: self.ids, hue, st, ed: Editor::new(20000), agent: None, generation: 0, engine: String::new(), history: String::new(), front: self.front, given: vec![], lately: None,
-            sent: String::new(), steering: None, was_busy: false, was_active: false, pausing: false, last_reply: String::new(), scroll: 0.0, reply_scroll: 0.0, hushed: false, wants_call: calling,
+            sent: String::new(), steering: vec![], was_busy: false, was_active: false, pausing: false, last_reply: String::new(), scroll: 0.0, reply_scroll: 0.0, hushed: false, wants_call: calling,
             kept: Kept::default(), early: None, side });
         self.turn_to(self.kin.len());
         self.connect();
@@ -369,7 +369,7 @@ impl App {
         let guiding = self.marks.guiding;
         self.marks.clear();
         if guiding && self.st.underway() {
-            self.send(Command::Steer { text: "They closed the note of this step. Don't show another. Say in one line where they are and that they can ask to go on.".into(), voice: false, given: vec![] });
+            self.send(Command::Steer { update: 0, text: "They closed the note of this step. Don't show another. Say in one line where they are and that they can ask to go on.".into(), voice: false, given: vec![] });
         }
     }
 
