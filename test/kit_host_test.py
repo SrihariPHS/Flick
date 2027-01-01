@@ -65,7 +65,17 @@ class Host(unittest.TestCase):
             elif 'text' in d:break
         self.assertIn('Click Format',d['text']);self.assertTrue(d['broke'])
     def test_two_at_once_and_an_unknown_one(self):
-        self.send(id=1,do='use',name='files.space',args={});self.send(id=2,do='use',name='no.such',args={});d=self.end();self.assertEqual(d['id'],2);self.assertIn('no tool called',d['text']);self.assertEqual(self.end()['id'],1)
+        # Hold the first request at the app until the second finishes. A disk scan can finish before the second even starts.
+        self.send(id=1,do='use',name='later.list',args={})
+        pending=self.next()
+        while 'tell' in pending:pending=self.next()
+        self.assertEqual((pending['id'],pending['app']['op']),(1,'list'))
+        self.send(id=2,do='use',name='no.such',args={});d=self.end()
+        self.assertEqual(d['id'],2);self.assertFalse(d['ok']);self.assertIn('no tool called',d['text'])
+        self.send(id=1,hosted=pending['key'],result=dict(ok=True,said='Stretch at noon'))
+        d=self.end();self.assertEqual((d['id'],d['ok'],d['text']),(1,True,'Stretch at noon'))
+        self.send(id=3,do='use',name='files.space',args={});d=self.end()
+        self.assertEqual(d['id'],3);self.assertTrue(d['ok'],d)
     def test_the_list_is_short_and_has_what_matters(self):
         said=subprocess.run([sys.executable,str(ROOT/'kit_host.py'),'menu'],capture_output=True,text=True,env=dict(PATH='/usr/bin:/bin',HOME=str(self.home),FLICK_DATA=str(self.home/'data'))).stdout
         for name in ('later.add','web.weather','mend.check','me.ask','undo','make.app','mac.set','papers.fill','files.sort'):self.assertIn(name,said)
