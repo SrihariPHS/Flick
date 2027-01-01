@@ -303,6 +303,16 @@ import SwiftUI
   for text in ["Continue in the background","Can you keep working in the background?","Move this to the background"] {precondition(Quick.moveBehind(text),text)}
   for text in ["Don't work in the background","Type continue in the background","What is in the background?"] {precondition(!Quick.moveBehind(text),text)}
   precondition(Quick.backgroundRequested("Open Notes in the background."))
+  for text in ["In Safari, click Expand in the background", "Please in Clock check the timer in the background.",
+               "In Finder, could you please open Downloads in the background?"] {
+    precondition(Quick.backgroundRequested(text),text)
+  }
+  for text in ["In Safari, do not click Expand in the background", "In Clock, never open it in the background",
+               "In Safari, type click Expand in the background", "In Safari, click Expand in the background?",
+               "In Safari, click the button in the background image", "In Safari, click Expand, not in the background",
+               "In a photo, find the bird in the background", "In Safari, click Expand in the foreground"] {
+    precondition(!Quick.backgroundRequested(text),text)
+  }
   for (said,want) in [("allow",true),("click allow",true),("you hit allow",true),("yes",true),("deny",false),("no",false)] {precondition(Agent.spokenAnswer(said)==want,said)}
   for said in ["unmute","Unmute.","unmute yourself","Unmewed.","on mute","please unmute","unmute the microphone","hey flick unmute"] {precondition(Agent.unmuted(said),said)}
   for said in ["on mute, open Safari","unmute and delete it","unmute the video","on Monday","mute","you are on mute","and more"] {precondition(!Agent.unmuted(said),said)}
