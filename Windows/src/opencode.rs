@@ -582,7 +582,8 @@ impl Wire {
             .map_err(|_| LOST)?;
         let deadline = Instant::now()
             + Duration::from_secs(match method {
-                "session/prompt" => 120,
+                // The first start on a PC is slow: a large program, and the virus scanner reads all of it.
+                "session/prompt" | "initialize" | "session/new" => 120,
                 "session/delete" => 2,
                 _ => 15,
             });

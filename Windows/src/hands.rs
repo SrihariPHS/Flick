@@ -126,10 +126,12 @@ fn listen() {
 
 /// The mark on the person's own keys when Flick passes them on.
 const PASSED: usize = OURS + 1;
-/// A step in front can wait some seconds for its control. A keyboard is never held for longer than this.
-const LONGEST: std::time::Duration = std::time::Duration::from_secs(12);
-/// What waits for the person's window, since when, the window they were in, and whether they have typed at all.
-struct Kept { keys: std::collections::VecDeque<INPUT>, since: Option<std::time::Instant>, home: HWND, typed: bool }
+/// A step in front can wait some seconds for its control. A keyboard is never held for longer than this: then the person
+/// gets their window back, with all they typed.
+const LONGEST: std::time::Duration = std::time::Duration::from_secs(5);
+/// What waits for the person's windows and for which of them, since when, the window they were in, and whether they have
+/// typed at all. A key goes to the window they had clicked by then, 0 being the one they were in.
+struct Kept { keys: std::collections::VecDeque<(INPUT, isize)>, since: Option<std::time::Instant>, home: HWND, typed: bool }
 // Windows' own handles may go between threads.
 unsafe impl Send for Kept {}
 static KEPT: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
@@ -152,8 +154,17 @@ pub fn keep() -> Keep {
         let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hold), None, 0);
         if hook.is_ok() { *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Kept { keys: Default::default(), since: None, home: HWND(home as _), typed: false }); }
         let clicks = SetWindowsHookExW(WH_MOUSE_LL, Some(press), None, 0);
+        SetTimer(None, 0, 200, None);
         let _ = tx.send(GetCurrentThreadId());
-        while GetMessageW(&mut m, None, 0, 0).as_bool() {}
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            let late = m.message == WM_TIMER && KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_mut().is_some_and(|k| {
+                let late = k.since.is_some_and(|t| t.elapsed() > LONGEST);
+                if late { k.since = None; }
+                late
+            });
+            // This thread hears of every key, so it may not wait for a window itself.
+            if late { std::thread::spawn(|| { log("the person's keys waited too long, so their window goes back in front"); deliver(true); }); }
+        }
         for h in [hook, clicks].into_iter().flatten() { let _ = UnhookWindowsHookEx(h); }
     });
     Keep(ready.recv().unwrap_or(0))
@@ -172,18 +183,33 @@ impl Keep {
 
 impl Drop for Keep {
     fn drop(&mut self) {
-        let mut passed = 0;
-        loop {
-            // What comes while these are passed on waits behind them.
-            let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(key) = kept.as_mut().and_then(|k| k.keys.pop_front()) else { *kept = None; break };
-            drop(kept);
-            passed += 1;
-            pass(key);
-        }
-        if passed > 0 { log(&format!("passed on {passed} key moves to the person's window")); }
+        deliver(false);
         unsafe { let _ = PostThreadMessageW(self.0, WM_QUIT, WPARAM(0), LPARAM(0)); }
     }
+}
+
+/// Gives every key that waits to the window it was typed for, in order. What comes meanwhile waits behind them. `back`: their
+/// window goes in front even if nothing waits, and keys are held again only once it isn't there any more.
+fn deliver(back: bool) {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut passed, mut first) = (0, back);
+    let home = KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|k| k.home);
+    loop {
+        let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((key, to)) = kept.as_mut().and_then(|k| k.keys.pop_front()) else {
+            if back { if let Some(k) = kept.as_mut() { k.since = None; } } else { *kept = None; }
+            break;
+        };
+        drop(kept);
+        let to = if to != 0 { Some(HWND(to as _)) } else { home };
+        if let Some(to) = to.filter(|to| unsafe { IsWindow(Some(*to)).as_bool() && !crate::desktop::shell_window(*to) && GetAncestor(*to, GA_ROOTOWNER) != front() }) { crate::desktop::surely(to); }
+        first = false;
+        passed += 1;
+        pass(key);
+    }
+    if let (true, Some(home)) = (first, home) { crate::desktop::surely(home); }
+    if passed > 0 { log(&format!("passed on {passed} key moves to the person's window")); }
 }
 
 /// The window in front, with all that belongs to it.
@@ -309,7 +335,9 @@ unsafe extern "system" fn came(_: windows::Win32::UI::Accessibility::HWINEVENTHO
 
 unsafe extern "system" fn chose(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && matches!(wp.0 as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) && (*(lp.0 as *const MSLLHOOKSTRUCT)).dwExtraInfo != OURS {
-        watched(|w| w.went = Some(std::time::Instant::now()));
+        // A click in the window they are in anyway takes them nowhere.
+        let to = GetAncestor(WindowFromPoint((*(lp.0 as *const MSLLHOOKSTRUCT)).pt), GA_ROOTOWNER);
+        watched(|w| if to != w.home { w.went = Some(std::time::Instant::now()); });
     }
     CallNextHookEx(None, code, wp, lp)
 }
@@ -351,8 +379,13 @@ unsafe extern "system" fn hold(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         if k.dwExtraInfo != OURS && k.dwExtraInfo != PASSED && k.vkCode != VK_ESCAPE.0 as u32 {
             if let Some(kept) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                 kept.typed |= k.flags.0 & LLKHF_UP.0 == 0;
-                if (kept.since.is_some() || front() != kept.home) && kept.since.get_or_insert_with(std::time::Instant::now).elapsed() < LONGEST {
-                    kept.keys.push_back(again(k));
+                // Their own window is in front again, and nothing waits that has to come first.
+                // The taskbar brings up a window by itself.
+                let clicked = CLICKED.load(Relaxed);
+                let theirs = if clicked == 0 { front() == kept.home } else { let c = HWND(clicked as _); crate::desktop::shell_window(c) || front() == GetAncestor(c, GA_ROOTOWNER) };
+                if kept.since.is_some() || !kept.keys.is_empty() || !theirs {
+                    kept.since.get_or_insert_with(std::time::Instant::now);
+                    kept.keys.push_back((again(k), clicked));
                     return LRESULT(1);
                 }
             }
