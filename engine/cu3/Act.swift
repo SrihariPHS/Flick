@@ -213,6 +213,10 @@ final class Act {
         return partial.isEmpty ? (rows.first.map { .one($0) } ?? .none) : (partial.count == 1 ? .one(partial[0]) : .many(partial))
     }
 
+    private static func isId(_ name: String) -> Bool {
+        name.range(of: #"^[et]\d+(c\d+)?$"#, options: .regularExpression) != nil
+    }
+
     func resolve(_ ref: Ref) throws -> Target {
         switch ref {
         case .point(let p):
@@ -226,7 +230,7 @@ final class Act {
             guard windows.contains(where: { $0.bounds.contains(at) }) else { throw CUError("\(ref) is outside the window") }
             return .point(at)
         case .name(let name):
-            if name.range(of: #"^[et]\d+(c\d+)?$"#, options: .regularExpression) != nil { return try resolveId(name) }
+            if Act.isId(name) { return try resolveId(name) }
             return try resolveLabel(name)
         }
     }
@@ -1377,30 +1381,35 @@ final class Act {
     private func expect(_ ref: Ref, _ value: Any?, gone: Bool, timeout: Double) throws {
         guard case .name(let name) = ref else { throw CUError("expect takes an id, a label or text") }
         guard let value else { return try waitFor(name, gone: gone, timeout: timeout) }
-        let want: [String]
-        switch value {
-        case let n as NSNumber where CFGetTypeID(n) == CFBooleanGetTypeID(): want = [n.boolValue ? "1" : "0"]
-        case let n as NSNumber: want = [n.stringValue]
-        default: want = ["\(value)"]
-        }
+        let want = (value as? NSNumber)?.stringValue ?? "\(value)"
+        let byId = Act.isId(name)
         let stop = min(deadline, CACurrentMediaTime() + timeout)
         var was = "", found = false, several: [Entry] = []
         repeat {
             let entries = read().entries
             several = []
             var entry = entries.first { $0.id == name }
-            if entry == nil { switch Act.match(name, in: entries) { case .one(let e): entry = e; case .many(let all): several = all; case .none: break } }
+            if entry == nil, !byId { switch Act.match(name, in: entries) { case .one(let e): entry = e; case .many(let all): several = all; case .none: break } }
             if let entry, entry.target != nil {
                 found = true
                 was = entry.value
-                if was.isEmpty, !Act.valueRoles.contains(entry.role) || entry.role == "Image" { was = entry.label }  // an empty field is empty, whatever it is called
-                if want.contains(where: { $0.lowercased() == was.lowercased() }) { return }
-                if let a = Double(was), let b = Double(want[0]), abs(a - b) < 1e-6 { return }
+                if toggles.contains(entry.role) {
+                    // Use the same exact states as the snapshot. A label, mixed value or near-zero number proves neither.
+                    switch want.lowercased() {
+                    case "on", "true", "1": if was == "1" { return }
+                    case "off", "false", "0": if was == "0" { return }
+                    default: if was.lowercased() == want.lowercased() { return }
+                    }
+                } else {
+                    if was.isEmpty, !Act.valueRoles.contains(entry.role) || entry.role == "Image" { was = entry.label }  // an empty field is empty, whatever it is called
+                    if was.lowercased() == want.lowercased() { return }
+                    if let a = Double(was), let b = Double(want), abs(a - b) < 1e-6 { return }
+                }
             }
             Thread.sleep(forTimeInterval: 0.05)
         } while CACurrentMediaTime() < stop && !session.isCancelled
         if !several.isEmpty { throw CUError("\"\(name)\" fits \(several.count) things, use the id of the one you mean: " + choices(several)) }
-        throw CUError(found ? "expected \(name) to be \"\(want[0])\" but it is \(was.isEmpty ? "empty" : "\"\(clip(was, 120))\"")" : "expected \(name) to be \"\(want[0])\" but it is not on screen")
+        throw CUError(found ? "expected \(name) to be \"\(want)\" but it is \(was.isEmpty ? "empty" : "\"\(clip(was, 120))\"")" : "expected \(name) to be \"\(want)\" but it is not on screen")
     }
 
     /// Is this in a row that a long table or list has scrolled out of view?
