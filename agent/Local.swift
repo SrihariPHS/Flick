@@ -4,7 +4,7 @@ import Foundation
 /// Everything but the model is the Claude side's. `flick-agent local` stands in for the claude command, so the relay with
 /// its questions, Stop, what is added on the way and the early "Done." are the same code.
 final class Local: Agent {
-    override var missing: String { "The local model stopped. Try again." }
+    override var missing: String { "The AI stopped. Try again." }
     override func launch() -> Process {
         startEngine(socketPath)
         let p = Process()
@@ -98,8 +98,8 @@ func local(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
     var plain = base.map(onThisMac) ?? false
     /// The model's next message, or in words why there is none.
     func next(_ chat: [[String: Any]]) -> (message: [String: Any]?, why: String) {
-        guard let base, base.scheme == "https" || base.scheme == "http" && onThisMac(base) else { return (nil, "Choose a model server in Settings. Another computer needs an https address.") }
-        guard !model.isEmpty else { return (nil, "Choose a model in Settings.") }
+        guard let base, base.scheme == "https" || base.scheme == "http" && onThisMac(base) else { return (nil, "Pick where your AI runs in Settings. An address on another computer must start with https://.") }
+        guard !model.isEmpty else { return (nil, "Pick an AI in Settings first.") }
         var r = URLRequest(url: base.appendingPathComponent("chat/completions"))
         r.httpMethod = "POST"; r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let key = words.key
@@ -113,12 +113,12 @@ func local(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
         done.wait()
         let place = onThisMac(base) ? "on this Mac" : "at " + (base.host ?? "that address")
         guard let status = (got.1 as? HTTPURLResponse)?.statusCode else {
-            return (nil, (got.2 as? URLError)?.code == .timedOut ? "The model took too long to answer." : "No model server answers \(place). \(onThisMac(base) ? "Open Ollama or LM Studio, then try again." : "Check the address in Settings.")")
+            return (nil, (got.2 as? URLError)?.code == .timedOut ? "The AI took too long to answer. Try again." : "No AI answers \(place). \(onThisMac(base) ? "Open Ollama or LM Studio, then try again." : "Check the address in Settings.")")
         }
         if status == 400, plain { plain = false; return next(chat) }
         let reply = got.0.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
         if status == 200, let message = (reply?["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any] { return (message, "") }
-        if status == 401 || status == 403 { return (nil, "The model server did not accept the key. Check it in Settings.") }
+        if status == 401 || status == 403 { return (nil, "That key didn’t work. Check it in Settings.") }
         let said = (reply?["error"] as? [String: Any])?["message"] as? String ?? reply?["error"] as? String ?? "error \(status)"
         return (nil, "The model server said: " + said.prefix(200))
     }
@@ -180,7 +180,7 @@ func local(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
                 for _ in 0..<10 where !FileManager.default.fileExists(atPath: dir + "/over") { usleep(15_000) }
                 if FileManager.default.fileExists(atPath: dir + "/over") { chat.append(["role": "assistant", "content": "Done."]); said = "Done."; break }
             }
-            if steps > 70 { said = "I stopped: it took too many steps."; failed = true; break work }
+            if steps > 70 { said = "That took too many steps, so I stopped. Check what was done."; failed = true; break work }
         }
         if failed { chat.append(["role": "assistant", "content": "(That did not work: \(said))"]) }
         result(said, failed)

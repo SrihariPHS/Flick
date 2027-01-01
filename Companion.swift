@@ -79,7 +79,7 @@ extension Agent {
     func loadBook(){
         guard FileManager.default.fileExists(atPath:bookPath.path) else{return}
         do {book=try JSONDecoder().decode(Book.self,from:Data(contentsOf:bookPath))}
-        catch {bookLocked=true;memoryError="Memory file could not be read. Saving is paused.";hint="Couldn’t read memory. Saving paused to protect the original."}
+        catch {bookLocked=true;memoryError="Flick can’t open what it remembered, so it isn’t saving anything new.";hint="Flick can’t open what it remembered. Nothing new is saved, so the old file stays safe."}
     }
     func saveBook(){
         guard !privateMode,!bookLocked else{return}
@@ -90,14 +90,14 @@ extension Agent {
             try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:bookPath.path)
             memoryError=""
             controller.flock.share(book,from:self)
-        } catch {memoryError="Couldn’t save changes to disk.";hint=memoryError}
+        } catch {memoryError="Couldn’t save that on your Mac.";hint=memoryError}
     }
     func addFact(_ content:String,scope:String,kind:String){
         let text=content.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !privateMode,!text.isEmpty,durable(text) else {hint="Kept out of long-term memory.";return}
+        guard !privateMode,!text.isEmpty,durable(text) else {hint="Flick won’t remember that one.";return}
         book.facts.removeAll{$0.scope==scope && $0.text.lowercased()==text.lowercased()}
         let fact=Fact(scope:scope,text:text,kind:kind)
-        book.facts.insert(fact,at:0);lastLearned=fact.id;saveBook();memoryNotice=memoryError.isEmpty ? "Saved to "+scope:""
+        book.facts.insert(fact,at:0);lastLearned=fact.id;saveBook();memoryNotice=memoryError.isEmpty ? "Got it. I’ll remember that ("+scope+")":""
     }
     var scope:String {project.isEmpty ? focus:project}
     var selectedFacts:[Fact] {
@@ -186,7 +186,7 @@ extension Agent {
         failed=false;outcome="paused";paused=true;shelf=work;checkpoint=work;voiceBacklog=[]
         history=String((history+"\nStopped when the provider allowance ran out. Check current state before resuming.").suffix(8000))
         if remember && !privateMode && !sensitive(work) {book.checkpoint=work;book.target=focus;saveBook()}
-        event("Out of allowance");record("paused");saveRecent()
+        event("AI limit reached");record("paused");saveRecent()
         unread=true;controller.finished(self);showReply(answer)
     }
     /// Words the model judged were said to someone else. Go back to listening without a reply.
@@ -211,14 +211,14 @@ extension Agent {
         pinned=String(text.prefix(4000));hint=""
     }
     func selectedText()->String? {
-        guard AXIsProcessTrusted() else {hint="Selections need Accessibility access. Copy the text and paste it instead.";return nil}
+        guard AXIsProcessTrusted() else {hint="Flick isn’t allowed to read other apps yet. Turn it on in Settings, under Working, or copy the text and add that.";return nil}
         guard let app=NSWorkspace.shared.frontmostApplication else{return nil}
         let element=AXUIElementCreateApplication(app.processIdentifier)
         var focused:CFTypeRef?,selected:CFTypeRef?,sub:CFTypeRef?
         guard AXUIElementCopyAttributeValue(element,kAXFocusedUIElementAttribute as CFString,&focused) == .success,let focused else {hint="Nothing is selected. Highlight some text first.";return nil}
         let field=focused as! AXUIElement
         AXUIElementCopyAttributeValue(field,kAXSubroleAttribute as CFString,&sub)
-        guard sub as? String != "AXSecureTextField",AXUIElementCopyAttributeValue(field,kAXSelectedTextAttribute as CFString,&selected) == .success,let text=selected as? String,!text.isEmpty,!sensitive(text) else {hint="Nothing Flick can read is selected. Copy it and paste it instead.";return nil}
+        guard sub as? String != "AXSecureTextField",AXUIElementCopyAttributeValue(field,kAXSelectedTextAttribute as CFString,&selected) == .success,let text=selected as? String,!text.isEmpty,!sensitive(text) else {hint="Flick can’t read what you selected. Copy it and add that.";return nil}
         return String(text.prefix(20000))
     }
     func watch(){
@@ -263,6 +263,10 @@ extension Agent {
         }
         return false
     }
+    /// How something ended, in everyday words.
+    static func plain(_ outcome:String)->String {
+        ["verified":"Done","observed":"Done","reported":"Have a look","partial":"Partly done","blocked":"Couldn’t do it","retry":"Couldn’t do it","error":"Something went wrong","ask":"Your turn","reply":"Answered","answer":"Answered"][outcome] ?? outcome.capitalized
+    }
     func finishCheck(){
         // A generic model verdict is not evidence. Report only a recorded attempt.
         let verdict=answer.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -270,11 +274,11 @@ extension Agent {
             outcome="partial"
             let whereText=focus.isEmpty || privateMode ? "the app":focus
             if operationCount>0 && !lastOperation.isEmpty {
-                answer="Last step in "+whereText+" — "+lastOperation.lowercased()+". "+(operationFailed ? "That step returned an error.":"I couldn’t confirm the result. Check before repeating it.")
+                answer="The last thing I did in "+whereText+" was "+lastOperation.lowercased()+". "+(operationFailed ? "It didn’t work.":"I couldn’t check if it worked. Have a look before you try again.")
             } else if hadTool {
-                answer="I couldn’t confirm the result in "+whereText+". Check the screen before trying again."
+                answer="I couldn’t check if it worked in "+whereText+". Have a look before you try again."
             } else {
-                answer="I couldn’t confirm a change in "+whereText+". I have no recorded action to show."
+                answer="I couldn’t see that anything changed in "+whereText+"."
             }
         }
         if failed {outcome="error";return}
@@ -282,13 +286,13 @@ extension Agent {
             if hadTool {
                 outcome="partial"
                 let detail=answer.trimmingCharacters(in:.whitespacesAndNewlines)
-                let caution="I couldn’t confirm this on screen."
+                let caution="I couldn’t check if it worked."
                 answer=["","Done.","Reported complete. Check the result."].contains(detail) ? caution : detail+"\n\n"+caution
             }
             else {outcome="reply"}
         }
         if outcome=="retry" {outcome="partial"}
-        if outcome=="ask" || outcome=="blocked" || outcome=="partial" {event(outcome.capitalized)}
+        if outcome=="ask" || outcome=="blocked" || outcome=="partial" {event(Agent.plain(outcome))}
     }
     static func checkingProgress(_ cmd:String)->Bool {
         matches(cmd,#"^(?:(?:ok|okay|hey|so|but) )*(?:what happened|what are you up to(?: and tell me what you re at)?|where are you (?:at|up to)|how(?: s| is) it going|are you (?:still )?(?:working(?: on it)?|going|continuing|done)|did you stop(?: or are you continuing)?|have you stopped|what s (?:the |your )?status|any (?:update|updates|progress)|keep (?:working|going)|continue(?: do not stop| don t stop)?)$"#)
@@ -346,18 +350,18 @@ extension Agent {
         // A check-in must not interrupt the provider or replace the active goal.
         // Match the whole utterance so a correction after the question still gets through.
         if mode=="Talk",busy,waitingPhrase.isEmpty,Agent.checkingProgress(cmd) {
-            showReply(!accessMessage.isEmpty ? "Waiting for approval" : waitingForProgress ? "Waiting for an update" : status)
+            showReply(!accessMessage.isEmpty ? "Waiting for your OK" : waitingForProgress ? "Still waiting for the AI" : status)
             return
         }
         if mode=="Talk",popupCommand(text) {return}
         if callSetting(cmd) {return}
         if ["talk me through it","read out results","tell me when you re done"].contains(cmd) {
-            showReply(busy ? status:"Results will appear here.");return
+            showReply(busy ? status:"Answers show up here.");return
         }
         if cmd=="just the result" {hush();return}
         switch intent {
         case .quiet:return
-        case .silence,.audible:showReply("Replies are text only.");return
+        case .silence,.audible:showReply("I answer in writing, not out loud.");return
         case .repeatReply:showReply(answer);return
         case .status:showReply(paused ? phase : busy ? status : answer.isEmpty ? "Ready":answer);return
         case .collect:clearCallContext();if !waitingPhrase.isEmpty {held += " "+waitingPhrase};mode="Listen only";cancelPhrase();return
@@ -366,7 +370,7 @@ extension Agent {
         case .show:controller.show();return
         case .hide:controller.hide();return
         case .slower,.faster:
-            showReply("Replies are text only.");return
+            showReply("I answer in writing, not out loud.");return
         case .ignore:return
         case .resume where paused && mode != "Listen only":resumeWork();return
         case .commit,.resume:
@@ -442,9 +446,9 @@ extension Agent {
         // Deleting and paying are confirmed at that exact step. Only spoken secrets wait here.
         if matches(text,#"(?i)\b(password|passcode|one.time code|recovery code|private key|card number|api.?key|my pin)\b"#) {
             if busy {pauseWork()}
-            holdForReview(text,"Review voice request · press Return to send");return
+            holdForReview(text,"This sounds private · check it, then press Return");return
         }
-        if paused {holdForReview(text,"Paused · review your follow-up");return}
+        if paused {holdForReview(text,"Paused · check your words, then press Return");return}
         if rememberLocally(text) || continueLaunch(text) {return}
         if (quickRunning || pending || (busy && !steerable)) && voiceBacklog.count<8 {
             voiceBacklog.append(text);return
@@ -452,7 +456,7 @@ extension Agent {
         if !ready && !busy && draft.isEmpty && accessMessage.isEmpty && Quick.gesture(text) != nil && runQuick(text) {return}
         if pending || !ready || !draft.isEmpty || (busy && !steerable) || quickRunning {
             if pending {queue.append(text);return}
-            holdForReview(text,"Voice draft · review and send");return
+            holdForReview(text,"Check your words, then press Return");return
         }
         let updating=busy
         draft=spokenSend ? normalized(text).replacingOccurrences(of:#" (?:and )?(?:click )?allow(?: it)?(?: please)?$"#,with:"",options:.regularExpression):text
@@ -550,7 +554,7 @@ extension Agent {
         fact.browserID=browserID;fact.destination=link
         book.facts.insert(fact,at:0);saveBook()
         if !memoryError.isEmpty {book=old;return false}
-        lastLearned=fact.id;memoryNotice="Saved to "+area
+        lastLearned=fact.id;memoryNotice="Got it. I’ll remember that ("+area+")"
         return true
     }
 }

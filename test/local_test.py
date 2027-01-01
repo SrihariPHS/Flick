@@ -62,6 +62,6 @@ f.ask('no key', 401); d = f.until('done'); check('key' in d.get('done', ''), 'a 
 f.ask('long', slow([('files', {'do': 'folder', 'path': 'Documents/Flick test/never'})], 3)); time.sleep(.8); kin = f.family()
 os.killpg(f.p.pid, signal.SIGTERM); time.sleep(1); left = f.family(); time.sleep(2.5)
 check(len(kin) >= 2 and not left, 'Stop ends every part of it at once', (kin, left)); check(not os.path.exists(os.path.expanduser('~/Documents/Flick test/never')), 'and nothing is done afterwards')
-f = Flick('http://127.0.0.1:9/v1'); f.ask('hello'); d = f.until('done'); check('No model server' in d.get('done', ''), 'no server is said in words', d); f.p.kill()
+f = Flick('http://127.0.0.1:9/v1'); f.ask('hello'); d = f.until('done'); check('No AI answers' in d.get('done', ''), 'no server is said in words', d); f.p.kill()
 f = Flick('http://example.com/v1'); f.ask('hello'); d = f.until('done'); check('https' in d.get('done', ''), 'without https only this Mac is used', d); f.p.kill()
 print('Local passed' if not bad else f'{bad} failed'); os._exit(bool(bad))

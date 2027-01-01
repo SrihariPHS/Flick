@@ -74,7 +74,7 @@ class Agent:ObservableObject {
     var runningModel:String {model.isEmpty ? fileModel["model"] ?? "":model}
     var runningFast:Bool {fast ?? (fileModel["serviceTier"]=="priority")}
     var engineName:String {
-        if local {return localModel.isEmpty ? "No model chosen":localModel}
+        if local {return localModel.isEmpty ? "No AI picked":localModel}
         if claude {return (Model.claude.first{$0.id==claudeModel}?.name ?? "Claude")+" · "+names[Int(effort)]}
         return (runningModel.isEmpty ? "Codex":Model.short(runningModel))+(runningFast ? " · Fast · ":" · ")+names[Int(effort)]
     }
@@ -271,15 +271,15 @@ class Agent:ObservableObject {
             // One silence is usually a dropped connection. Pick the task up again by itself, once.
             if !self.pickedUp,self.paused,!self.hearing {
                 let goal=self.checkpoint
-                self.note("No response · picking it back up")
+                self.note("The AI went quiet · trying again")
                 self.resumeWork(again:true)
                 if self.busy {return}
                 self.checkpoint=goal;self.paused=true;self.failed=false
             }
-            self.answer="Paused after no response during “"+step+"”. Resume to check the current screen and continue."
-            self.hint="No response · progress saved"
+            self.answer="The AI stopped answering during “"+step+"”, so this is paused. Press Play to carry on."
+            self.hint="The AI stopped answering · paused"
             self.event("No response during "+step)
-            self.showReply("No response · paused. Press Play to resume.")
+            self.showReply("The AI stopped answering. Press Play to carry on.")
             self.saveRecent()
         }
         watchdog=check
@@ -319,7 +319,7 @@ class Agent:ObservableObject {
                 book.samples=nil;book.browserEvidence=nil;book.choiceCounts=nil;clearRecent();book.entries=[];book.checkpoint="";book.target="";saveBook()
                 for name in ["luna-recent.json","sonnet-recent.json","local-recent.json"] {
                     let other=cache.deletingLastPathComponent().appendingPathComponent(name)
-                    if FileManager.default.fileExists(atPath:other.path) {do {try FileManager.default.removeItem(at:other)} catch {hint="Couldn’t remove the saved chat."}}
+                    if FileManager.default.fileExists(atPath:other.path) {do {try FileManager.default.removeItem(at:other)} catch {hint="Couldn’t delete the saved chat."}}
                 }
             }
         }
@@ -384,7 +384,7 @@ class Agent:ObservableObject {
         try? FileManager.default.createDirectory(at:work,withIntermediateDirectories:true)
         p.currentDirectoryURL=work
         // Claude and Codex both run through Flick's own agent. Which one it starts follows from FLICK_CLAUDE.
-        guard let agent=Bundle.main.path(forResource:"flick-agent",ofType:nil) else{answer="Flick is not complete. Install it again.";return}
+        guard let agent=Bundle.main.path(forResource:"flick-agent",ofType:nil) else{answer="Part of Flick is missing. Install it again.";return}
         p.executableURL=URL(fileURLWithPath:agent)
         p.environment=["PATH":home+"/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin","HOME":home,"USER":NSUserName(),"LANG":"en_US.UTF-8","TMPDIR":NSTemporaryDirectory()]
         if local && Servers.address==Servers.openCode {p.environment?["FLICK_OPENCODE_MODEL"]=localModel}
@@ -482,7 +482,7 @@ class Agent:ObservableObject {
                             if d["mutating"] as? Bool == true {self.sendConsent=nil;Markup.shared.stir()}
                             self.operationCount+=1;self.lastOperation=operation
                             self.operationFailed=d["ok"] as? Bool != true
-                            self.status=self.operationFailed ? "Checking a problem":"Checking the result"
+                            self.status=self.operationFailed ? "Checking what went wrong":"Checking it worked"
                             self.expectProgress()
                         }
                         if let s=d["status"] as? String {self.expectProgress(after:d["tool"] != nil ? 30:45);self.status=s;self.event(s);if d["tool"] != nil {self.hadTool=true;self.lastTool=Date()
@@ -503,7 +503,7 @@ class Agent:ObservableObject {
                                 if self.outcome=="planned" {
                                     let saved=self.learnDecision(plan)
                                     self.outcome=saved ? "verified":"blocked"
-                                    self.answer=saved ? "Saved. "+(plan["choice"] ?? ""):"I couldn’t save that preference."
+                                    self.answer=saved ? "Saved. "+(plan["choice"] ?? ""):"I couldn’t remember that."
                                 } else if self.outcome=="verified" {self.learnDecision(plan)}
                                 self.activity["outcome"]=self.outcome;self.activity["lastResult"]=self.answer
                             }
@@ -527,7 +527,7 @@ class Agent:ObservableObject {
                     }
                 }
             }
-            DispatchQueue.main.async {if self.generation==id { self.input=nil;self.process=nil;self.ready=true;self.busy=false;self.failed=true;self.cancelProgressCheck();if self.answer.isEmpty {self.answer="Disconnected. Start a new chat to retry."} }}
+            DispatchQueue.main.async {if self.generation==id { self.input=nil;self.process=nil;self.ready=true;self.busy=false;self.failed=true;self.cancelProgressCheck();if self.answer.isEmpty {self.answer="The AI disconnected. Just ask again."} }}
         }
     }
     func reset(){
@@ -548,7 +548,7 @@ class Agent:ObservableObject {
         if !runBehind && !modelOnly && !hasContext && pinned.isEmpty && !readOnly && intercept(text) {return}
         if !runBehind && !modelOnly && !text.isEmpty && !readOnly && runQuick(text) {draft="";return}
         if input==nil {boot(connect:true)}
-        guard process?.isRunning==true || (process==nil && input != nil) else {input=nil;answer="Couldn’t start the agent.";failed=true;return}
+        guard process?.isRunning==true || (process==nil && input != nil) else {input=nil;answer="The AI couldn’t start. Try again.";failed=true;return}
         Markup.shared.beginTurn(for:self)
         let payload=requestText
         let kept=shelf;if paused {clearCheckpoint()};shelf=kept
@@ -661,7 +661,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         let idle = !a.underway && !a.unread && !a.listening && !a.preparing
         item.button?.title=idle ? "" : " "+phase
         item.button?.image=(idle ? menuIcon:nil) ?? NSImage(systemSymbolName:a.mark,accessibilityDescription:"Flick")
-        item.button?.toolTip="Flick · "+phase+(a.muted ? " · Microphone muted":"")+(flock.several ? " · \(flock.all.count) Flicks":"")
+        item.button?.toolTip="Flick · "+phase+(a.muted ? " · Muted":"")+(flock.several ? " · \(flock.all.count) Flicks":"")
         item.menu?.item(at:1)?.title=a.conversation ? "End call   ⌘." : "Talk hands-free   ⌘."
         item.menu?.item(at:2)?.isHidden = !a.working
     }
@@ -761,12 +761,12 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         let voiceCode=RegisterEventHotKey(UInt32(kVK_ANSI_Period),UInt32(cmdKey),EventHotKeyID(signature:0x464c4943,id:2),GetApplicationEventTarget(),0,&voiceHot)
         let stopCode=RegisterEventHotKey(UInt32(kVK_RightArrow),UInt32(optionKey | controlKey),EventHotKeyID(signature:0x464c4943,id:3),GetApplicationEventTarget(),0,&stopHot)
         RegisterEventHotKey(UInt32(kVK_ANSI_Period),UInt32(cmdKey | optionKey),EventHotKeyID(signature:0x464c4943,id:5),GetApplicationEventTarget(),0,&addHot)
-        if stopCode != noErr {a.answer="Stop shortcut unavailable. Use the stop button."}
-        if voiceCode != noErr {a.answer="Voice shortcut unavailable. Use the microphone."}
+        if stopCode != noErr {a.answer="Another app uses the stop keys. Use the stop button."}
+        if voiceCode != noErr {a.answer="Another app uses ⌘. so use the mic button to talk."}
         NotificationCenter.default.addObserver(forName:NSMenu.didBeginTrackingNotification,object:nil,queue:.main){_ in self.trackingMenu=true;self.syncEscape()}
         NotificationCenter.default.addObserver(forName:NSMenu.didEndTrackingNotification,object:nil,queue:.main){_ in self.trackingMenu=false;self.syncEscape()}
         follow(a)
-        if code != noErr {a.answer="Command–Right Arrow is in use. Open Flick from the menu bar."}
+        if code != noErr {a.answer="Another app uses ⌘ →. Open Flick from the menu bar."}
         NSEvent.addLocalMonitorForEvents(matching:.keyDown){self.pillKeyDown($0)}
         let conflict = !a.answer.isEmpty
         a.loadBook()

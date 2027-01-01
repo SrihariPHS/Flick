@@ -88,16 +88,16 @@ final class SpeakerTraining {
         if audio.count%4096==0 {progress(vectors.count*8+audio.count/4096)}
         guard audio.count>=32768 else{return}
         if model==nil {model=SpeakerModel()}
-        guard let vector=model?.extract(audio) else {finished=true;complete(nil,"Couldn’t load the voice model. Try again.");return}
+        guard let vector=model?.extract(audio) else {finished=true;complete(nil,"Couldn’t learn your voice. Try again.");return}
         audio.removeAll(keepingCapacity:true)
         if vectors.contains(where:{SpeakerModel.similarity($0,vector)<0.32}) {
-            finished=true;complete(nil,"The samples sounded different. Try again with the TV turned down.");return
+            finished=true;complete(nil,"That sounded like more than one voice. Turn the TV down and try again.");return
         }
         vectors.append(vector)
         if vectors.count==3 {
             finished=true
             let sum=vectors.reduce([Float](repeating:0,count:512)){zip($0,$1).map(+)}
-            complete(SpeakerModel.unit(sum),"Voice profile saved on this Mac.")
+            complete(SpeakerModel.unit(sum),"Done. Flick knows your voice now.")
         }
     }
 }
@@ -118,19 +118,19 @@ extension Agent {
             self.trainingNote=note
             if let vector {
                 do {try SpeakerProfile.save(vector);self.hasVoiceProfile=true;self.useVoiceProfile=true}
-                catch {self.trainingNote="Couldn’t save this voice profile."}
+                catch {self.trainingNote="Couldn’t save your voice. Try again."}
             }
         }}
         fallbackInput=false
         startListening()
         DispatchQueue.main.asyncAfter(deadline:.now()+45){[weak self,weak session] in
             guard let self,let session,self.training===session else{return}
-            self.endTraining();self.trainingNote="I didn’t hear enough clear speech. Try again closer to the mic."
+            self.endTraining();self.trainingNote="I couldn’t hear you well enough. Move closer to the mic and try again."
         }
     }
     private func openMicPermission(){
         AVCaptureDevice.requestAccess(for:.audio){[weak self] ok in DispatchQueue.main.async {
-            self?.trainingNote=ok ? "Microphone ready. Start setup when you’re ready.":"Enable microphone access in System Settings."
+            self?.trainingNote=ok ? "The mic is ready. Start when you are.":"Let Flick use the microphone in System Settings, then try again."
             if !ok {Agent.openMicrophoneSettings()}
         }}
     }
@@ -141,8 +141,8 @@ extension Agent {
     func forgetSpeaker(){
         do {
             if FileManager.default.fileExists(atPath:SpeakerProfile.file.path) {try FileManager.default.removeItem(at:SpeakerProfile.file)}
-            hasVoiceProfile=false;useVoiceProfile=false;trainingNote="Voice profile deleted."
-        } catch {trainingNote="Couldn’t delete this voice profile."}
+            hasVoiceProfile=false;useVoiceProfile=false;trainingNote="Flick has forgotten your voice."
+        } catch {trainingNote="Couldn’t forget your voice. Try again."}
     }
 }
 
@@ -151,9 +151,9 @@ struct VoiceSetup:View {
     var body:some View {
         VStack(alignment:.leading,spacing:8){
             HStack {
-                Label("Personal voice focus",systemImage:"waveform").fontWeight(.medium)
+                Label("Only listen to my voice",systemImage:"waveform").fontWeight(.medium)
                 Spacer()
-                if a.hasVoiceProfile {Toggle("Use voice profile",isOn:$a.useVoiceProfile).labelsHidden().toggleStyle(.switch).controlSize(.small).disabled(a.training != nil || a.conversation)}
+                if a.hasVoiceProfile {Toggle("Only listen to my voice",isOn:$a.useVoiceProfile).labelsHidden().toggleStyle(.switch).controlSize(.small).disabled(a.training != nil || a.conversation)}
             }
             if a.training != nil {
                 Text(a.listening ? "Read aloud at your usual volume.":"Preparing the microphone…").foregroundStyle(.secondary)
@@ -163,10 +163,10 @@ struct VoiceSetup:View {
                     Button("Cancel"){a.endTraining()}
                 }
             } else {
-                Text(a.hasVoiceProfile ? "Filters voices that sound different from yours. Short or uncertain phrases still get through.":"Turn the TV down for setup. Read a short passage aloud. Only a voice profile is saved on this Mac, never the recording.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                Text(a.hasVoiceProfile ? "Skips voices that don’t sound like yours. Short phrases may still get through.":"Turn the TV down and read a few lines aloud. Flick learns your voice on this Mac and keeps no recording.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 HStack {
                     Button(a.hasVoiceProfile ? "Record again":"Set up my voice"){a.beginTraining()}
-                    if a.hasVoiceProfile {Button("Delete profile",role:.destructive){a.forgetSpeaker()}}
+                    if a.hasVoiceProfile {Button("Forget my voice",role:.destructive){a.forgetSpeaker()}}
                     if a.conversation {Text("End the call first.").font(.caption)}
                 }.disabled(a.conversation || a.busy || a.quickRunning || a.preparing)
             }

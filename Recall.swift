@@ -22,7 +22,7 @@ extension Agent {
             try FileManager.default.createDirectory(at:cache.deletingLastPathComponent(),withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
             try data.write(to:cache,options:.atomic)
             try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:cache.path)
-        } catch {hint="Couldn’t save recent chat on this Mac."}
+        } catch {hint="Couldn’t save this chat on your Mac."}
     }
     func clearRecent(){
         guard !privateMode,!extra else{return}

@@ -30,7 +30,7 @@ struct OutputVolume {
         return id
     }
     static func run(_ action:Action)->(String,Bool){
-        let unavailable=("I couldn’t read the current Mac output volume.",false)
+        let unavailable=("I couldn’t check the volume.",false)
         guard let id=device() else{return unavailable}
         var a=AudioObjectPropertyAddress(mSelector:kAudioHardwareServiceDeviceProperty_VirtualMainVolume,mScope:kAudioDevicePropertyScopeOutput,mElement:0)
         func read()->Int? {
@@ -47,13 +47,13 @@ struct OutputVolume {
         }
         if target != before {
             var value=Float(target)/100
-            guard device()==id,AudioObjectSetPropertyData(id,&a,0,nil,4,&value)==0 else{return ("This output didn’t accept the volume change.",false)}
+            guard device()==id,AudioObjectSetPropertyData(id,&a,0,nil,4,&value)==0 else{return ("I couldn’t change the volume.",false)}
         }
         guard let actual=read() else{return unavailable}
         var mute=AudioObjectPropertyAddress(mSelector:kAudioDevicePropertyMute,mScope:kAudioDevicePropertyScopeOutput,mElement:0)
         var muted:UInt32=0,size:UInt32=4
         let silent=AudioObjectGetPropertyData(id,&mute,0,nil,&size,&muted)==0 && muted != 0
-        let message="Mac output is at \(actual)%"+(silent ? " and muted.":".")
-        return (message+(actual==target ? "":" I couldn’t confirm \(target)%."),actual==target)
+        let message="The volume is at \(actual)%"+(silent ? " and muted.":".")
+        return (message+(actual==target ? "":" It didn’t go to \(target)%."),actual==target)
     }
 }

@@ -24,49 +24,49 @@ extension Agent {
         do {
             let size=try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
             if ["jpg","jpeg","png"].contains(url.pathExtension.lowercased()) {
-                guard !wordsOnly,size<=10_000_000,NSImage(contentsOf:url) != nil else {hint="Use a PNG or JPEG up to 10 MB, with a Codex model.";return}
+                guard !wordsOnly,size<=10_000_000,NSImage(contentsOf:url) != nil else {hint="Flick can’t add this picture. Use a PNG or JPEG under 10 MB, and an AI that can see pictures.";return}
                 detach();imageURL=url
             } else {
-                guard size<=60_000 else {hint="Choose a text file under 60 KB.";return}
+                guard size<=60_000 else {hint="That file is too long. Pick a shorter one.";return}
                 let text=try String(contentsOf:url,encoding:.utf8)
                 guard !text.isEmpty else {hint="The file is empty.";return}
                 detach();excerpt=text
             }
             attachmentName=url.lastPathComponent
-        } catch {hint="Couldn’t read this file. Choose UTF-8 text, PNG or JPEG."}
+        } catch {hint="Flick can’t read this file. Pick plain text, a PNG or a JPEG."}
     }
     func clipboard(){
         let board=NSPasteboard.general
         if let image=NSImage(pasteboard:board),!wordsOnly,let bytes=image.tiffRepresentation,let data=NSBitmapImageRep(data:bytes)?.representation(using:.png,properties:[:]) {
-            guard data.count<=10_000_000 else {hint="Choose an image under 10 MB.";return}
+            guard data.count<=10_000_000 else {hint="That picture is too big. Pick one under 10 MB.";return}
             let path=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".png")
-            do {try data.write(to:path,options:.atomic);tempImages.append(path);detach();imageURL=path;attachmentName="Clipboard image"}
-            catch {hint="Couldn’t prepare that image."}
+            do {try data.write(to:path,options:.atomic);tempImages.append(path);detach();imageURL=path;attachmentName="Copied picture"}
+            catch {hint="Couldn’t add that picture. Try again."}
         } else if let value=board.string(forType:.string),!value.isEmpty,value.utf8.count<=60000 {
-            detach();excerpt=value;attachmentName="Clipboard · "+String(value.prefix(44)).replacingOccurrences(of:"\n",with:" ")
-        } else {hint="Copy some text under 60 KB, or an image with a Codex model."}
+            detach();excerpt=value;attachmentName="Copied · "+String(value.prefix(44)).replacingOccurrences(of:"\n",with:" ")
+        } else {hint="Nothing here Flick can add. Copy some text or a picture first. Very long text won’t fit."}
     }
     /// Drag out a region, or press Space for a window. The pill steps out of the picture.
     func captureScreen(){
         guard CGPreflightScreenCaptureAccess() else {
-            CGRequestScreenCaptureAccess();hint="Allow Flick under Screen Recording, then try again.";return
+            CGRequestScreenCaptureAccess();hint="Turn on Flick in the Screen Recording list, then try again.";return
         }
         let path=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".png")
         let shot=Process();shot.executableURL=URL(fileURLWithPath:"/usr/sbin/screencapture");shot.arguments=["-i","-x","-o",path.path]
         shot.terminationHandler={ _ in DispatchQueue.main.async {
             controller.pill.alphaValue=1;controller.choosingFile=false
             let size=(try? path.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0
-            if size>10_000_000 {self.hint="That’s over 10 MB. Capture a smaller area.";try? FileManager.default.removeItem(at:path)}
+            if size>10_000_000 {self.hint="That picture is too big. Pick a smaller area.";try? FileManager.default.removeItem(at:path)}
             else if size>0 {self.tempImages.append(path);self.detach();self.imageURL=path;self.attachmentName="Screenshot"}
             controller.beginInline()
         }}
         controller.choosingFile=true;controller.syncEscape();controller.pill.alphaValue=0
-        do {try shot.run()} catch {controller.pill.alphaValue=1;controller.choosingFile=false;hint="Couldn’t start a screenshot."}
+        do {try shot.run()} catch {controller.pill.alphaValue=1;controller.choosingFile=false;hint="Couldn’t take a picture of the screen. Try again."}
     }
     /// What you have highlighted, for this request only.
     func useSelection(){
         guard let text=selectedText() else{return}
-        detach();excerpt=text;attachmentName="Selection · "+String(text.prefix(40)).replacingOccurrences(of:"\n",with:" ")
+        detach();excerpt=text;attachmentName="Selected · "+String(text.prefix(40)).replacingOccurrences(of:"\n",with:" ")
     }
     func cleanImages(){
         for url in tempImages where url != imageURL {try? FileManager.default.removeItem(at:url)}
@@ -78,7 +78,7 @@ extension Agent {
         let ticket=generation
         pipe.async {
             do {try input.fileHandleForWriting.write(contentsOf:data)}
-            catch {DispatchQueue.main.async {if self.generation==ticket {self.hint="Couldn’t move this task to the background."}}}
+            catch {DispatchQueue.main.async {if self.generation==ticket {self.hint="Couldn’t move this behind your windows."}}}
         }
     }
     func submit(spokenSend:Bool=false){
@@ -94,7 +94,7 @@ extension Agent {
         // The bridge stops the old plan and does the newest words first, so a
         // request about another app needs no restart.
         let obj:[String:Any]=["steer":true,"authority":ownWords,"points":points,"applications":[String:String](),"background":backgroundTurn || Quick.backgroundRequested(draft),"focus":visibleFront?.localizedName ?? focus,"voice":conversation,"text":requestText,"image":imageURL?.path ?? ""]
-        pending=true;hint="Adding context…"
+        pending=true;hint="Adding this…"
         let channel=input,text=draft,ticket=generation
         pipe.async {
             do {
@@ -102,7 +102,7 @@ extension Agent {
                 payload["applications"]=Quick.aliases(in:text)
                 try channel?.fileHandleForWriting.write(contentsOf:JSONSerialization.data(withJSONObject:payload)+Data([10]))
             } catch {DispatchQueue.main.async {
-                if self.generation==ticket {self.pending=false;self.hint="Couldn’t send. Your draft is still here."}
+                if self.generation==ticket {self.pending=false;self.hint="That didn’t send. Your words are still here, so try again."}
             }}
         }
     }
@@ -145,7 +145,7 @@ struct Attachment:View {
             } else if a.hasContext {Image(systemName:"doc.text")}
             Text(a.hint.isEmpty ? a.attachmentName : a.hint).lineLimit(1).truncationMode(.middle)
             Spacer()
-            Button {a.detach()} label:{Image(systemName:"xmark.circle.fill")}.disabled(a.pending).help("Remove attachment")
+            Button {a.detach()} label:{Image(systemName:"xmark.circle.fill")}.disabled(a.pending).help("Remove this")
         }.font(.system(size:12,weight:.medium)).padding(8).background(.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:11))
     }
 }

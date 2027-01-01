@@ -11,7 +11,7 @@ final class Codex: Agent {
     private var labels: [String: [Int: String]] = [:]  // what each number on screen is called, by app
     private let cards = DispatchQueue(label: "cards")  // one question at a time, and never on the reading thread
 
-    override var missing: String { "Codex stopped. Check that the Codex CLI is installed and signed in (run codex in Terminal), then try again." }
+    override var missing: String { "Codex stopped. Check that Codex is installed and you’re signed in (open Terminal and type codex), then try again." }
 
     override func launch() -> Process {
         let environment = ProcessInfo.processInfo.environment, p = Process()
@@ -105,7 +105,7 @@ final class Codex: Agent {
             code[item["id"] as? String ?? ""] = input["code"] as? String ?? ""
             used = true
             trace("→ js " + (input["code"] as? String ?? ""))
-            emit(["status": input["title"] as? String ?? "Using controls", "tool": true])
+            emit(["status": input["title"] as? String ?? "Working", "tool": true])
         case "item/completed" where item["type"] as? String == "mcpToolCall":
             let came = ((item["result"] as? [String: Any])?["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
             learn(came)
@@ -113,7 +113,7 @@ final class Codex: Agent {
             if came.isEmpty { trace("← " + String(decoding: json(item), as: UTF8.self).suffix(600)) }
             trace("← \(came.count) chars " + came.suffix(500))
             code[item["id"] as? String ?? ""] = nil
-            emit(["activity": (item["arguments"] as? [String: Any])?["title"] as? String ?? "Using controls", "mutating": true, "ok": worked])
+            emit(["activity": (item["arguments"] as? [String: Any])?["title"] as? String ?? "Working", "mutating": true, "ok": worked])
         case "item/completed" where item["type"] as? String == "agentMessage":
             let text = (item["text"] as? String ?? "").replacingOccurrences(of: #"::[a-z-]+\{[^}]*\}"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty { said = text }

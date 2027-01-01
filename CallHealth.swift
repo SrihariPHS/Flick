@@ -31,8 +31,8 @@ extension Agent {
         NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
     }
     func waitForMicrophone(_ id:Int){
-        guard conversation else {voiceFailure("Microphone permission is off.");return}
-        micWarning="Allow Flick in Microphone settings"
+        guard conversation else {voiceFailure("Flick isn’t allowed to use the microphone. Turn it on in System Settings, under Privacy & Security.");return}
+        micWarning="Turn on Flick in the Microphone list"
         Agent.openMicrophoneSettings()
         Timer.scheduledTimer(withTimeInterval:0.7,repeats:true){[weak self] timer in
             guard let self,self.recording==id,self.conversation else {timer.invalidate();return}
@@ -42,7 +42,7 @@ extension Agent {
     }
     func transportFailure(_ message:String){
         failed=true;answer=message;busy=false
-        if conversation {showReply("The connection dropped. I’m still listening. Check the last action before retrying.")}
+        if conversation {showReply("The AI disconnected. I’m still listening. Check what was done, then ask again.")}
         else {controller.presentActivity()}
     }
     func recoverAudio(_ id:Int,_ reason:String){

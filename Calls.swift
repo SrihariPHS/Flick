@@ -170,14 +170,14 @@ struct CallSettings:View {
                     Text(a.room.about).font(.system(size:12)).foregroundStyle(Pill.quiet)
                 }
                 Divider()
-                row("Only answer to “Flick”","Start with its name, like “Flick, scroll down”. Anything else stays on this Mac and uses no allowance. It then keeps listening for 12 seconds.",Binding(get:{a.onlyNamed},set:{a.onlyNamed=$0}))
-                row("Ignore videos on this Mac","Follows your voice over a quieter video, takes this Mac’s own sound out of the microphone, and turns it down while you talk.",Binding(get:{a.videoMode},set:{a.videoMode=$0}),beta:true)
-                row("Say “unmute” to unmute","While muted, the microphone stays on and Flick listens on this Mac for that word only. Turn off to switch the microphone off completely.",Binding(get:{a.voiceUnmute},set:{a.voiceUnmute=$0}))
+                row("Only answer to “Flick”","Start with its name, like “Flick, scroll down”. Anything else stays on this Mac. After that it keeps listening for 12 seconds.",Binding(get:{a.onlyNamed},set:{a.onlyNamed=$0}))
+                row("Ignore videos on this Mac","Follows your voice over a quieter video, ignores this Mac’s own sound, and turns it down while you talk.",Binding(get:{a.videoMode},set:{a.videoMode=$0}),beta:true)
+                row("Say “unmute” to start again","While muted, the mic stays on, but only to hear that word, and nothing leaves this Mac. Turn this off and muting turns the mic off.",Binding(get:{a.voiceUnmute},set:{a.voiceUnmute=$0}))
                 Divider()
                 VStack(alignment:.leading,spacing:8){
-                    Text("Speech recognition").font(.system(size:14,weight:.medium))
-                    Picker("Speech recognition",selection:$a.largeSpeech){Text("0.6B · Most accurate").tag(true);Text("110M · Fastest").tag(false)}.labelsHidden().pickerStyle(.segmented).disabled(a.conversation)
-                    Text(a.conversation ? "End the call to change this.":(Parakeet.find(a.largeSpeech) == nil ? "Not on this Mac yet, so Flick uses the other one. Run the installer again to add it.":"Parakeet, running on this Mac.")).font(.system(size:12)).foregroundStyle(Pill.quiet)
+                    Text("How Flick hears you").font(.system(size:14,weight:.medium))
+                    Picker("How Flick hears you",selection:$a.largeSpeech){Text("Most accurate").tag(true);Text("Fastest").tag(false)}.labelsHidden().pickerStyle(.segmented).disabled(a.conversation)
+                    Text(a.conversation ? "End the call to change this.":(Parakeet.find(a.largeSpeech) == nil ? "Not on this Mac yet, so Flick uses the other one. Install Flick again to add it.":"Runs on this Mac.")).font(.system(size:12)).foregroundStyle(Pill.quiet)
                 }
                 Text("By voice: “mute”, “unmute”, “video mode on”, “noisy mode”, “only listen when I say Flick”.").font(.system(size:12)).foregroundStyle(Pill.quiet)
             }.padding(.trailing,8).padding(.bottom,8)

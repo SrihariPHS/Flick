@@ -3,7 +3,7 @@ import Foundation
 /// OpenCode with the models you use there. It speaks the Agent Client Protocol; `flick-agent opencode` turns that into
 /// the lines the claude command would write, so Stop, the questions and the early "Done." are the same code.
 final class OpenCode: Agent {
-    override var missing: String { "OpenCode stopped. Check that it is installed and signed in, then try again." }
+    override var missing: String { "OpenCode stopped. Check that it’s installed and you’re signed in, then try again." }
     override func launch() -> Process {
         startEngine(socketPath)
         let p = Process()
@@ -116,7 +116,7 @@ func openCode(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
         for _ in 0..<400 where !linked() { usleep(25_000) }
         usleep(200_000)
         if let id = begun.result?["sessionId"] { _ = wire.call("session/delete", ["sessionId": id]) }
-        begun = linked() ? wire.open(folder) : (nil, "Flick's controls could not be connected.")
+        begun = linked() ? wire.open(folder) : (nil, "Flick couldn’t connect to it. Try again.")
     }
     let session = begun.result?["sessionId"] as? String ?? ""
     var wrong = begun.why

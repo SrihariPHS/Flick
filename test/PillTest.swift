@@ -282,7 +282,7 @@ import AppKit
         idle();a.busy=true;a.status="Planning";save("04-working")
         a.inline=true;a.draft="Also check my email";save("05-working-add")
         a.inline=false;a.draft="";a.note("Added to this task");save("06-added")
-        a.showSteps=true;a.trail=["Thinking","Reading Safari","Opening Mail","Checking the result"];save("07-steps")
+        a.showSteps=true;a.trail=["Thinking","Reading Safari","Opening Mail","Checking it worked"];save("07-steps")
         idle();a.paused=true;a.checkpoint="x";save("08-paused")
         idle();a.conversation=true;a.listening=true;a.meter.level=0.7;a.callStarted=Date().addingTimeInterval(-134);save("09-call")
         a.caption="what’s the weather like this afternoon";save("10-hearing")
