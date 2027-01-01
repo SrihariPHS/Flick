@@ -933,7 +933,11 @@ impl App {
         }
         self.ed.set("");
         self.st.draft.clear();
-        self.close_row();
+        // Dispatch draws the new state. An intermediate refresh here turns
+        // the empty field into a drop for one frame and clips both edges.
+        self.st.inline = false;
+        self.st.background_next = false;
+        self.give_keys_back();
         self.dispatch(text, false);
     }
 
@@ -2402,13 +2406,13 @@ impl App {
         let dress = (self.theme.dark, self.theme.solid, self.theme.high_contrast, s.to_bits());
         let Some(layer) = self.pill.layer.as_mut() else { return };
         if turned && shown { let _ = layer.turn_over(&self.gfx, &self.theme); }
-        let spring = (shown && !moved && (turned || to != was)).then_some(if turned { crate::gfx::FORM } else { crate::gfx::SHAPE });
-        let gliding = spring.is_some() && !self.theme.reduced_motion;
+        let duration = (shown && !moved && (turned || to != was)).then_some(if turned { crate::gfx::FORM } else { crate::gfx::SHAPE });
+        let gliding = duration.is_some() && !self.theme.reduced_motion;
         let done = if gliding { self.in_motion() } else { None };
         let Some(layer) = self.pill.layer.as_mut() else { return };
-        if spring.is_some() || !shown || moved || to != was || turned || self.dressed != dress {
+        if duration.is_some() || !shown || moved || to != was || turned || self.dressed != dress {
             self.dressed = dress;
-            let _ = layer.shape(&self.gfx, &self.theme, crate::gfx::Spot { w: w - margin * 2, h: h - margin * 2, radius, margin, at, canvas: Some(canvas) }, s, spring);
+            let _ = layer.shape(&self.gfx, &self.theme, crate::gfx::Spot { w: w - margin * 2, h: h - margin * 2, radius, margin, at, canvas: Some(canvas) }, s, duration);
         }
         if let Some(b) = done { let _ = b.End(); }
         let mut hits = vec![];

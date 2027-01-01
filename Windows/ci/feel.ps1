@@ -197,7 +197,12 @@ function Film([string]$name, [scriptblock]$act, [int]$ms = 1100) {
     return [pscustomobject]@{ moved = $true; frames = $moving.Count; leap = $leap; first = $new[0].At; begun = $new[0].Look - [Film]::MarkLook; end = $end; gap = $gap; stalls = $stalls; was = $was; now = $now }
 }
 function Smooth($f, [string]$what) {
-    Check ($f.moved -and $f.frames -ge 8) "$what is drawn as motion, in $($f.frames) pictures"
+    # 265 ms gives 16 frames at 60 Hz but only five on the software desktop.
+    # Require at least half the available pictures, up to eight at 60 Hz.
+    $hz = 1000 * ([Film]::Looks - [Film]::MarkLook) / [Math]::Max(1, [Film]::Frames[-1].At)
+    $needed = [Math]::Clamp([int][Math]::Floor(0.1325 * $hz), 3, 8)
+    Check ($f.moved -and $f.frames -ge $needed) "$what is drawn as motion, in $($f.frames) pictures"
+    Check ($f.moved -and $f.end -le 300 + 1000 / $hz) "$what rests by 300 ms plus one display frame ($([math]::Round($f.end)) ms)"
     Check ($f.moved -and $f.leap -le 0.4) "$what never leaps ($([math]::Round($f.leap * 100))% at most)"
     Check ($f.moved -and $f.gap -le 2 -and $f.stalls -le 2) "$what never stands still on the way ($($f.gap) frames at most, $($f.stalls) times)"
 }
@@ -274,7 +279,7 @@ Composer
 Mark
 [In]::Type('slowly count')
 $f = Film 'to-working' { [In]::Chord([uint16[]]@(0x0D)); [Film]::Mark() }
-Smooth $f 'the open pill turning into a drop'
+Smooth $f 'the field turning into the current step'
 Check (LogHas 'task finished' 30) 'the task ends'
 Start-Sleep -Milliseconds 900
 Shot 'answer'
