@@ -121,7 +121,8 @@ impl Endpoint {
         std::time::Duration::from_millis(match (path.ends_with("/chat/completions"), self.local || self.private) {
             (true, true) => 900_000,
             (true, false) => 120_000,
-            (false, _) if self.local => 2_000,
+            // Loading the model list can take seconds even on loopback. Keep optional probes short.
+            (false, _) if self.local && path.strip_prefix(&self.path) != Some("/models") => 2_000,
             _ => 7_000,
         })
     }
@@ -500,7 +501,8 @@ mod tests {
         assert_eq!(wait("http://127.0.0.1:11434/v1", ask), 900);
         assert_eq!(wait("http://192.168.1.20:11434/v1", ask), 900);
         assert_eq!(wait("https://models.example.test/v1", ask), 120);
-        assert_eq!(wait("http://127.0.0.1:11434/v1", "/v1/models"), 2);
+        assert_eq!(wait("http://127.0.0.1:11434/v1", "/v1/models"), 7);
+        assert_eq!(wait("http://127.0.0.1:11434/v1", "/api/show"), 2);
         struct Silent(std::io::ErrorKind);
         impl Read for Silent {
             fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> { Err(self.0.into()) }
