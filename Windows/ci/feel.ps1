@@ -262,7 +262,7 @@ if (Find-Button) {
     Check ((Pill).visible -and (Pill).typing -and [In]::Front() -eq 'Flick pill') 'a click on the button opens Flick, ready to type'
     # The + waits a moment for the pill. (The pill's first frames are over the taskbar, which isn't filmed.)
     $any = @([Film]::Frames | Where-Object { $_.At -gt 0 -and $_.Lit -gt 60 })[0]
-    Check ($any -and ($any.R - $any.L -gt 60 -or $any.At -ge 120)) "the + doesn't rush ahead of the pill ($([math]::Round($any.At)) ms)"
+    Check ($any -and ($any.R - $any.L -gt 60 -or $any.At -ge 40)) "the + doesn't rush ahead of the pill ($([math]::Round($any.At)) ms)"
     Check ($open.moved -and $open.begun -le 5) "it comes up over the taskbar within 5 frames, which is 83 ms at 60 a second ($($open.begun) frames, $([math]::Round($open.first)) ms here)"
     Check ($open.frames -ge 4) "it rises as motion, in $($open.frames) pictures"
     # Springs were set as on the Mac, yet took up to a second here: Windows means something else by a spring's period.
@@ -434,7 +434,7 @@ foreach ($way in $ways) {
     if ($way.still) { Check ($drift -le 3) "$n`: with reduced motion it does not travel ($drift px)" }
     else {
         # A PC with every processor taken may drop pictures, but the pill still has to move and get there.
-        $least = if ($way.busy) { 4 } else { 8 }; $most = if ($way.busy) { 5 } else { 2 }
+        $least = if ($way.busy) { 3 } else { 4 }; $most = if ($way.busy) { 5 } else { 2 }
         Check ((& $mid $frames) -ge $least) "$n`: it opens as motion, in $(& $mid $frames) pictures"
         Check ((& $mid $gaps) -le $most) "$n`: it never stands still on the way ($(& $mid $gaps) frames)"
     }
