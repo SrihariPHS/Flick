@@ -1,5 +1,7 @@
 param([string]$Exe,[string]$Out,[string]$Group)
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:AUDIT_HOST -ne 'github-hosted') { throw 'Use only a disposable hosted runner' }
 . "$PSScriptRoot/lib.ps1"
+$base = @{ FLICK_CODEX = (Resolve-Path ./audit-provider.exe).Path; FLICK_TEST_HITS = '1' }
 Add-Type -TypeDefinition @'
 using System;
 using System.Text;
@@ -52,6 +54,7 @@ if($Group -in 'explorer','namedfolder'){ . "$PSScriptRoot/audit-explorer.ps1"; r
 if($Group -in 'longheaders','longbody','headers','body','cancel','listing'){ . "$PSScriptRoot/audit-local.ps1"; return }
 if($Group -in 'stopopen','multi','update','settings','menuvoice','voiceswitch','corrections','menukeys'){ . "$PSScriptRoot/audit-ui.ps1"; return }
 if($Group -in 'scan113','scan12','clean','slowchat','coldmenu','rescan','hostloss'){ . "$PSScriptRoot/audit-start.ps1"; return }
+if ($Group -in 'locale','tree','point','document','placement','onefocus','retract','lag','kidkeys','vanish','guard','proof','longstop','signedout','double','frames','newpeer','actpeer','oldpeer','network','writefault','shortcut','layout') { . "$PSScriptRoot/audit-new.ps1"; return }
 $flick=Start-Flick $base
 if($Group -in 'draft','logoff'){ . "$PSScriptRoot/audit-pill.ps1"; return }
 $words='abcdefghijklmno'

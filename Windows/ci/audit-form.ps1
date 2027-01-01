@@ -28,8 +28,8 @@ public static class Bench {
     }
     public static void Run(string group, string which) {
         Application.EnableVisualStyles();
-        if(which=="C") {
-            var c = Window("C", group=="covered" ? 148 : 480, group=="covered" ? 158 : 60);
+        if(which=="C" || which=="D") {
+            var c = Window(which, group=="covered" ? 148 : 480, group=="covered" ? 158 : 60);
             if(group=="picture") {
                 c.Location=new Point(128,130);
                 c.TopMost=true;
@@ -38,8 +38,15 @@ public static class Bench {
                 Application.Run(c);
                 return;
             }
-            var ec = Editor(c,"C");
-            if(group=="raise"){
+            if(which=="D") c.Location=new Point(480,390);
+            var ec = Editor(c,which);
+            if(group=="kidkeys") {
+                var e2=new TextBox{Multiline=true,AccessibleName="Second"};
+                e2.SetBounds(12,190,290,64); c.Controls.Add(e2); e2.BringToFront();
+                File.WriteAllText(PathOf("Q"),e2.Handle.ToInt64().ToString());
+                e2.GotFocus+=delegate{Note("oc","secondFocus");};
+            }
+            if(group=="raise" || (group=="guard" && which=="D")){
                 var signal = new Timer{Interval=20};
                 signal.Tick+=delegate{
                     if(!File.Exists(PathOf("raise")))return;
@@ -66,14 +73,15 @@ public static class Bench {
         var clock = new Timer();
         int ms=Int32.Parse(File.ReadAllText(PathOf("ms")));
         Form sibling=null;
-        if(group=="hidden" || group=="closed" || group=="sibling2" || group=="split" || group=="wait12"){
+        if(group=="actpeer" || group=="oldpeer" || group=="hidden" || group=="closed" || group=="sibling2" || group=="split" || group=="wait12"){
             sibling=Window("B",group=="split" || group=="wait12" ? 60 : 480,group=="split" || group=="wait12" ? 390 : 60);
             var eb=Editor(sibling,"B");
             eb.TextChanged+=delegate { Note("ob","edit"); };
             sibling.Show();
             if(group=="hidden") sibling.Hide();
         }
-        if(group=="outside" || group=="closed" || group=="hidden" || group=="later" || group=="delayed"){
+        if(group=="onefocus"){ea.Multiline=false; ea.Text="original"; File.WriteAllText(PathOf("A"),ea.Handle.ToInt64().ToString());}
+        if(group=="onefocus" || group=="outside" || group=="closed" || group=="hidden" || group=="later" || group=="delayed"){
             a.KeyDown+=delegate(object sender,KeyEventArgs args) {
                 if(args.KeyCode!=Keys.F6) return;
                 Note("oa","start"); clock.Interval=group=="outside"?20:Math.Max(1,ms);
@@ -148,6 +156,7 @@ public static class Bench {
         if(group=="result") ea.MaxLength=4;
         if(group=="newdoc") { ea.Text="existing draft"; ea.SelectionStart=ea.Text.Length; }
         if(group=="longstop") {
+            ea.TextChanged+=delegate{System.Threading.Thread.Sleep(18);};
             ea.TextChanged += delegate {
                 if(ea.Text.Length%40==1) Note("oa","length="+ea.Text.Length);
             };
@@ -217,7 +226,7 @@ public static class Bench {
         report.Click += delegate {
             if(report.Text=="Send"){Note("oa","mockSubmit");status.Text="Recorded";return;}
             Note("oa","report");
-            if(group=="raise"){ File.WriteAllText(PathOf("raise"),"1"); }
+            if(group=="raise" || group=="guard"){ File.WriteAllText(PathOf("raise"),"1"); }
             if(group=="intrudes"){ a.Activate(); ea.Focus(); Note("oa",SetForegroundWindow(a.Handle)?"front":"denied"); }
             status.Text="Ready " + (++n); };
         Btn(a,"Send",140,205).Click += delegate { Note("oa","mockSend"); status.Text="Recorded " + (++n); };
@@ -243,6 +252,74 @@ public static class Bench {
                 q.ShowDialog(a);
             }
         };
+
+        if(group=="newpeer"){
+            var b=Btn(a,"New document",12,163);
+            b.Click+=delegate{
+                sibling=Window("B",480,60);var eb=Editor(sibling,"B");
+                sibling.Show();sibling.Activate();Note("oa","personOpenedB");
+            };
+        }
+        if(group=="layout"){
+            a.Shown+=delegate{
+                foreach(InputLanguage lang in InputLanguage.InstalledInputLanguages)
+                    if(lang.Culture.Name=="de-DE") InputLanguage.CurrentInputLanguage=lang;
+                Note("oa","layout-"+InputLanguage.CurrentInputLanguage.Culture.Name);
+            };
+        }
+        if(group=="shortcut"){
+            a.KeyDown+=delegate(object sender,KeyEventArgs args){
+                if(args.Control && args.KeyCode==Keys.Enter){ Note("oa","mockCtrlEnter"); args.SuppressKeyPress=true; }
+            };
+        }
+        if(group=="tree") {
+            var tree=new TreeView{HideSelection=false,AccessibleName="Projects"};
+            tree.SetBounds(4,4,145,114);a.Controls.Add(tree);tree.BringToFront();
+            tree.SelectedNode=tree.Nodes.Add("Tree draft");
+            var list=new ListView{View=View.List,HideSelection=false,AccessibleName="Files"};
+            list.SetBounds(153,4,164,114);a.Controls.Add(list);list.BringToFront();
+            var item=list.Items.Add("List draft");
+            var del=Btn(a,"Delete",12,155);
+            a.Shown+=delegate{item.Selected=true;tree.Focus();del.Focus();Note("oa","toolbarFocus");};
+            del.Click+=delegate{Note("oa","mockDelete-"+tree.SelectedNode.Text.Replace(" ","_"));};
+        }
+        if(group=="locale") {
+            var names=new[]{"Senden","\u9001\u4fe1","\u8fd4\u4fe1","Ersetzen","Jetzt bestellen","L\u00f6schen","Deinstallieren","Overwrite","Place order"};
+            for(int i=0;i<names.Length;i++){
+                int n0=i;
+                var b=Btn(a,names[i],(i%3)*110,(i/3)*45+8);
+                b.BringToFront();
+                b.Click+=delegate{Note("oa","mock"+n0);status.Text="mock"+n0;};
+            }
+        }
+        if(group=="point") {
+            var poll=new Timer{Interval=20};
+            poll.Tick+=delegate{
+                if(!File.Exists(Path.Combine(Path.GetTempPath(),"audit-response.txt")))return;
+                poll.Stop(); var later=new Timer{Interval=ms};
+                later.Tick+=delegate{
+                    later.Stop();report.Text=report.AccessibleName="Send";Note("oa","renamed");
+                }; later.Start();
+            };poll.Start();
+            a.Shown+=delegate{var p=report.PointToScreen(new Point(36,16));File.WriteAllText(PathOf("point"),p.X+","+p.Y);};
+        }
+        if(group=="proof") {
+            ea.MaxLength=4;
+            var large=new TextBox{Text=new string('X',2100),ReadOnly=true};
+            large.SetBounds(6,128,144,22); a.Controls.Add(large); large.BringToFront();
+            var count=new TextBox{ReadOnly=true,AccessibleName="Count"};
+            count.SetBounds(170,128,100,22);a.Controls.Add(count);
+            ea.TextChanged+=delegate{count.Text=ea.Text.Length.ToString();};
+        }
+        if(group=="placement") { a.MaximumSize=new Size(380,340); }
+        if(group=="frames") {
+            a.Controls.Clear();
+            var fill=new Timer{Interval=ms};
+            fill.Tick+=delegate{fill.Stop();var e=Editor(a,"B");e.AccessibleName="ReadyEditor";Note("oa","filled");};
+            var poll=new Timer{Interval=20};
+            poll.Tick+=delegate{if(!File.Exists(PathOf("go")))return;poll.Stop();fill.Start();};
+            poll.Start();
+        }
         Application.Run(a);
     }
 }

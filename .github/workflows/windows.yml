@@ -1,135 +1,138 @@
 name: Windows
-
 on:
-  push:
-    branches: [main, cu-core-3]
-    paths: ['Windows/**', '.github/workflows/windows.yml']
-  pull_request:
-    paths: ['Windows/**', '.github/workflows/windows.yml']
   workflow_dispatch:
     inputs:
-      providers:
-        description: Also ask a real OpenCode and Ollama. Both depend on services outside this repo.
-        type: boolean
-        default: false
-
+      stock_run:
+        description: Reuse an existing audit3 stock build, if supplied
+        type: string
+        default: ''
+      groups:
+        description: JSON array of audit groups (optional)
+        type: string
+        default: ''
 permissions:
   contents: read
-
+  actions: read
 concurrency:
   group: windows-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
-
-# Built once, then used on several PCs at the same time.
+  cancel-in-progress: true
 jobs:
-  build:
-    name: build
+  standin:
+    if: github.ref == 'refs/heads/audit3'
     runs-on: windows-latest
-    defaults:
-      run:
-        shell: pwsh
-        working-directory: Windows
+    outputs:
+      groups: ${{ steps.groups.outputs.names }}
     steps:
       - uses: actions/checkout@v4
-      - name: Rust
+        with:
+          persist-credentials: false
+      - name: Select test groups
+        id: groups
+        shell: pwsh
+        env:
+          REQUESTED: ${{ inputs.groups }}
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-          rustc --version
+          $names = if ($env:REQUESTED) { $env:REQUESTED } else { '["point","tree","locale","document","onefocus","guard","kidkeys","vanish","stale","stopcheck","retrycheck","interact","pop","enter","stopopen","menuvoice","explorer","namedfolder","front","same","outside","closed","samecover","overlap","raise","split","wait12","delayed","gone","ticker","container","clipped","midway","headers","longheaders","longbody","listing","cancel","clean","hostloss","multi","update","corrections","settings","strict","placement","retract","lag","proof","longstop","signedout","double","frames","newpeer","actpeer","oldpeer","network","writefault","shortcut","layout"]' }
+          "names=$names" >> $env:GITHUB_OUTPUT
+      - run: cargo build --locked --manifest-path Windows/ci/audit-provider/Cargo.toml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: audit-provider
+          path: Windows/ci/audit-provider/target/debug/audit-provider.exe
+          retention-days: 1
+  stock:
+    if: github.ref == 'refs/heads/audit3' && inputs.stock_run == ''
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 874e63bc8ceba1a505061ba2cc79b0a2131b23b4
+          persist-credentials: false
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: Windows
-      - name: Build
+      - shell: pwsh
+        working-directory: Windows
         run: |
-          cargo build --release --target x86_64-pc-windows-msvc
+          git rev-parse HEAD
+          cargo build --locked --release --target x86_64-pc-windows-msvc
           Copy-Item target/x86_64-pc-windows-msvc/release/Flick.exe Flick-Windows-x64.exe
-          [System.IO.File]::WriteAllText("$PWD/Flick-Windows-x64.exe.sha256", (Get-FileHash Flick-Windows-x64.exe -Algorithm SHA256).Hash.ToLower() + "  Flick-Windows-x64.exe`n")
-          Get-Item Flick-Windows-x64.exe | Format-List Name, Length
-      - name: Exe
-        uses: actions/upload-artifact@v4
+          [System.IO.File]::WriteAllText("$PWD/Flick-Windows-x64.exe.sha256", (Get-FileHash Flick-Windows-x64.exe).Hash.ToLower() + "  Flick-Windows-x64.exe`n")
+      - uses: actions/upload-artifact@v4
         with:
           name: Flick-Windows-x64
-          path: |
-            Windows/Flick-Windows-x64.exe
-            Windows/Flick-Windows-x64.exe.sha256
-
-  tests:
-    name: unit tests
+          path: Windows/Flick-Windows-x64.exe*
+          retention-days: 3
+  protocols:
+    needs: standin
+    if: inputs.groups == '' || contains(inputs.groups, 'adapters') || contains(inputs.groups, 'idle')
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [adapters, idle]
+    name: ${{ matrix.what }}
     runs-on: windows-latest
-    defaults:
-      run:
-        shell: pwsh
-        working-directory: Windows
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@v4
-      - name: Rust
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-      - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: Windows
-      - run: cargo test --target x86_64-pc-windows-msvc
-
-  use:
+          persist-credentials: false
+      # Unchanged adapters from the original stock run. This lets the idle clock start during the rebuild.
+      - uses: actions/download-artifact@v4
+        with:
+          name: Flick-Windows-x64
+          run-id: 53075451847
+          github-token: ${{ github.token }}
+          path: Windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: audit-provider
+          path: Windows
+      - shell: pwsh
+        working-directory: Windows
+        env:
+          CASE_NAME: ${{ matrix.what }}
+          AUDIT_HOST: ${{ runner.environment }}
+        run: |
+          Write-Host "Adapter binary $((Get-FileHash Flick-Windows-x64.exe).Hash)"
+          python -u ci/audit-adapters.py $env:CASE_NAME
+  replay:
+    needs: [standin, stock]
+    if: always() && needs.standin.result == 'success' && (needs.stock.result == 'success' || inputs.stock_run != '')
     name: ${{ matrix.what }}
-    needs: build
     strategy:
       fail-fast: false
       max-parallel: 8
       matrix:
-        what: [continuity, install, feel, use, many, calls, give, ais, hear, change, meanwhile, interrupt 1, interrupt 2, interrupt 3, interrupt 4, interrupt 5, interrupt 6]
+        what: ${{ fromJSON(needs.standin.outputs.groups) }}
     runs-on: windows-latest
-    defaults:
-      run:
-        shell: pwsh
-        working-directory: Windows
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: Flick-Windows-x64
+          run-id: ${{ inputs.stock_run || github.run_id }}
+          github-token: ${{ github.token }}
           path: Windows
-      - name: Use the real app
-        timeout-minutes: 25
+      - uses: actions/download-artifact@v4
+        with:
+          name: audit-provider
+          path: Windows
+      - name: Observe the stock executable on a disposable desktop
+        shell: pwsh
+        working-directory: Windows
+        env:
+          CASE_NAME: ${{ matrix.what }}
+          AUDIT_HOST: ${{ runner.environment }}
         run: |
-          $script, $part = '${{ matrix.what }}' -split ' '
-          $more = if ($part) { @{ Part = $part } } else { @{} }
-          & "./ci/$script.ps1" -Exe Flick-Windows-x64.exe -Out shots @more
-      - name: Pictures and logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: shots-${{ matrix.what }}
-          path: Windows/shots
-          if-no-files-found: warn
-
-  providers:
-    name: Real provider (${{ matrix.provider }})
-    if: inputs.providers
-    needs: build
-    strategy:
-      fail-fast: false
-      matrix:
-        provider: [opencode, ollama]
-    runs-on: windows-latest
-    timeout-minutes: 25
-    defaults:
-      run:
-        shell: pwsh
-        working-directory: Windows
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: Flick-Windows-x64
-          path: Windows
-      - name: Ask twice from the pill
-        run: ./ci/providers.ps1 -Provider ${{ matrix.provider }} -Exe Flick-Windows-x64.exe -Out shots
-      - name: Provider timings and pill frames
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: provider-${{ matrix.provider }}
-          path: Windows/shots
-          if-no-files-found: warn
+          $sum = (Get-FileHash Flick-Windows-x64.exe).Hash.ToLower()
+          if ($sum -ne ((Get-Content Flick-Windows-x64.exe.sha256 -Raw) -split ' ')[0]) { throw 'Incorrect build' }
+          Write-Host "Stock executable $sum"
+          if ($env:CASE_NAME -in 'idle','adapters') {
+            python -u ci/audit-adapters.py $env:CASE_NAME
+          } else {
+            ./ci/audit.ps1 -Exe Flick-Windows-x64.exe -Out shots -Group $env:CASE_NAME
+          }

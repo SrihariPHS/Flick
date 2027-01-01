@@ -30,6 +30,12 @@ class Local(BaseHTTPRequestHandler):
         time.sleep(headers)
         self.begin(len(data),'text/event-stream')
         note('headers')
+        if delay < 0:
+            self.wfile.write(data[:len(data)//2])
+            self.wfile.flush()
+            note('dropped')
+            self.close_connection=True
+            return
         time.sleep(delay)
         self.wfile.write(data)
         self.wfile.flush()
