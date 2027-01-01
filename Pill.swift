@@ -295,7 +295,7 @@ struct Activity:View {
 
     var body:some View {
         VStack(alignment:.leading,spacing:0){
-            if showsHeader {header.transition(.opacity)}
+            if showsHeader {header.transition(.identity)} // the words and the field never fade in: see FlickCell
             if !a.accessMessage.isEmpty {approval.transition(.opacity)}
             else if a.mode=="Listen only" && a.conversation {collecting.transition(.opacity)}
             else if showsReply {
@@ -306,7 +306,7 @@ struct Activity:View {
             if a.typing {
                 if showsHeader {Divider().opacity(0.6).padding(.horizontal,14)}
                 if chips {extras.transition(.opacity)}
-                field.transition(.opacity)
+                field.transition(.identity)
             }
         }
         .frame(width:Pill.width,alignment:.topLeading)
