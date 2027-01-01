@@ -3,31 +3,42 @@ import AppKit
 /// Do a read the request already specifies, so the first model turn can answer or act.
 /// No guesses from the pointer, history or attached material. Never launch anything here.
 enum FirstRead {
-    case state(pid_t), file(String)
+    case state(pid_t, question: Bool = false), file(String)
 
     var tool: String { if case .file = self { return "files" }; return "state" }
 
-    static func requested(_ q: [String: Any]) -> FirstRead? {
+    var coldQuestion: Bool {
+        if case .state(_, let question) = self { return question }
+        return false
+    }
+
+    static func requested(_ q: [String: Any], resolve: (String, String) -> pid_t? = runningApp) -> FirstRead? {
         guard q["direct"] as? Bool == true, let words = q["utterance"] as? String, words == q["text"] as? String,
               (q["authority"] as? String ?? words) == words, (q["image"] as? String ?? "").isEmpty,
-              (q["shown"] as? [Any] ?? []).isEmpty, words.count <= 500,
+              (q["shown"] as? [Any] ?? []).isEmpty, words.count <= 500, !words.contains(where: \.isNewline),
               !["askApps", "private", "review", "recovery", "context"].contains(where: { q[$0] as? Bool == true }),
-              words.range(of: #"(?i)\b(?:don.?t|do not|not|never|without|instead|actually|unless|later|if|before|after|when|ignore|except|cancel)\b|[\r\n]"#, options: .regularExpression) == nil else { return nil }
+              words.range(of: #"(?i)\b(?:don.?t|do not|not|never|without|instead|actually|unless|later|if|before|after|when|ignore|except|cancel)\b"#, options: .regularExpression) == nil else { return nil }
 
         // One literal file, requested for its contents. No search, glob or directory walk.
         if let match = words.wholeMatch(of: #/(?i)(?:please )?(?:read|summari[sz]e|(?:add up|sum|total|count) [\w ]{1,64} (?:in|from)) (~/(?:Desktop|Documents|Downloads)/(?:[\w-]+/)*[\w-]+\.(?:csv|tsv|txt|md))[.?!]?/#) {
             return .file(String(match.1))
         }
-        guard let match = words.prefixMatch(of: #/(?i)^(?:please )?in ([\w .+-]{1,48}?),? +(?:please )?(?:what|which|how many|read|find|fill|set|type|change|replace|select|click|check|summari[sz]e)\b/#),
+        guard let match = words.prefixMatch(of: #/(?i)^(?:please )?in ([\w .+-]{1,48}?),? +(?:please )?(what(?:['’]?s)?|which|how many|how much|read|find|fill|set|type|change|replace|select|click|check|summari[sz]e)\b/#),
               let names = q["applications"] as? [String: String],
-              let bundle = names.first(where: { $0.key.lowercased() == match.1.lowercased() })?.value else { return nil }
-        let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
-        guard running.count == 1, let target = running.first, target.localizedName?.lowercased() == match.1.lowercased(),
-              target.isFinishedLaunching, !target.isTerminated, target.activationPolicy == .regular else { return nil }
-        return .state(target.processIdentifier)
+              let bundle = names.first(where: { $0.key.lowercased() == match.1.lowercased() })?.value,
+              let pid = resolve(String(match.1), bundle) else { return nil }
+        let verb = match.2.lowercased()
+        return .state(pid, question: verb.hasPrefix("what") || verb == "which" || verb.hasPrefix("how "))
     }
 
-    func read(in dir: String) -> String? {
+    private static func runningApp(_ name: String, _ bundle: String) -> pid_t? {
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
+        guard running.count == 1, let target = running.first, target.localizedName?.lowercased() == name.lowercased(),
+              target.isFinishedLaunching, !target.isTerminated, target.activationPolicy == .regular else { return nil }
+        return target.processIdentifier
+    }
+
+    func read(in dir: String, engine: String? = nil) -> String? {
         switch self {
         case .file(let path):
             guard let full = try? Files.within(path), full == (path as NSString).expandingTildeInPath,
@@ -36,10 +47,15 @@ enum FirstRead {
                   let size = attrs.fileSize, (1...6000).contains(size) else { return nil }
             let (ok, text) = Files.run(["do": "read", "path": path])
             return ok ? text : nil
-        case .state(let pid):
+        case .state(let pid, _):
             // Only the already-connected relay has the right element ids. A per-request pipe
             // keeps screen text off disk and a late reply out of the next request.
-            guard FileManager.default.fileExists(atPath: dir + "/linked") else { return nil }
+            guard FileManager.default.fileExists(atPath: dir + "/linked") else {
+                guard coldQuestion, let engine, !FileManager.default.fileExists(atPath: dir + "/askapps"),
+                      let fd = connectEngine(engine) else { return nil }
+                defer { close(fd) }
+                return Self.readQuestion(pid, from: fd)
+            }
             let id = UUID().uuidString, pipe = dir + "/read-" + id
             guard mkfifo(pipe, 0o600) == 0 else { return nil }
             defer { unlink(pipe) }
@@ -54,6 +70,31 @@ enum FirstRead {
             guard n > 1, bytes[n - 1] == 0 else { return nil }
             return String(decoding: bytes.prefix(n - 1), as: UTF8.self)
         }
+    }
+
+    /// A cold question can be answered while Claude starts. This temporary connection
+    /// must never supply action targets. Use the same completeness checks as a warm read.
+    static func readQuestion(_ pid: pid_t, from fd: Int32) -> String? {
+        let args: [String: Any] = ["app": "\(pid)", "initial": true, "textOnly": true]
+        put(["jsonrpc": "2.0", "id": "first", "method": "tools/call",
+             "params": ["name": "state", "arguments": args]], to: FileHandle(fileDescriptor: fd))
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.16
+        var bytes = Data(), chunk = [UInt8](repeating: 0, count: 8192)
+        while bytes.count < 40_000 {
+            var watch = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let left = Int32(1000 * (deadline - ProcessInfo.processInfo.systemUptime))
+            guard left > 0, poll(&watch, 1, left) > 0 else { return nil }
+            let count = recv(fd, &chunk, chunk.count, MSG_DONTWAIT)
+            guard count > 0 else { return nil }
+            bytes.append(chunk, count: count)
+            guard bytes.last == 10 else { continue }
+            guard let reply = parse(String(decoding: bytes, as: UTF8.self)), reply["id"] as? String == "first",
+                  let result = reply["result"] as? [String: Any], result["isError"] as? Bool == false,
+                  let content = result["content"] as? [[String: Any]], let text = content.first?["text"] as? String,
+                  text.hasPrefix("# Read only\n"), text.utf8.count <= 6000 else { return nil }
+            return text
+        }
+        return nil
     }
 
     /// Called by the relay's existing directory observer, on the same connection as act.

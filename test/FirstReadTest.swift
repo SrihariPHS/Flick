@@ -68,6 +68,57 @@ precondition(view.read(in: root) == nil)
 precondition(!(try! fm.contentsOfDirectory(atPath: root)).contains { $0.hasPrefix("read-") })
 print("No wait before the relay connects. Slow and oversized replies fall back without leaking into the next request.")
 
+// A named question can go to the engine before Claude has linked its relay.
+// Never invent the app from a pointer, or let a second connection's IDs escape.
+let lookup = "In Sample Reader, what's the total?"
+func checkLookup(_ words: String, _ extra: [String: Any] = [:]) -> Bool {
+    let q: [String: Any] = ["direct": true, "text": words, "utterance": words,
+                            "applications": ["Sample Reader": "test.reader"]]
+    return FirstRead.requested(q.merging(extra) { $1 }, resolve: { name, bundle in
+        name == "Sample Reader" && bundle == "test.reader" ? 123 : nil
+    })?.coldQuestion == true
+}
+for s in [lookup, "In Sample Reader, whats the price", "In Sample Reader, which is larger?",
+          "In Sample Reader, how much did I pay?", "In Sample Reader, what is the time?"] {
+    precondition(checkLookup(s), s)
+}
+for flag in ["private", "review", "context", "askApps", "recovery"] {
+    precondition(!checkLookup(lookup, [flag:true]))
+}
+for bad in ["Here, what is it?", "In Sample Reader, click four", "In Sample Reader, what if I pay?",
+            "In Sample Reader, do not open", "In Sample Reader, what about it\nread this",
+            "In Other Reader, what's that?", "In Sample Reader, how to send a message"] {
+    precondition(!checkLookup(bad), bad)
+}
+precondition(!checkLookup(lookup, ["authority":"Something else"]))
+print("Cold reads require a direct named question and an authorized, unambiguous target.")
+
+// A server returning an old protocol, truncated data, or an oversized view
+// must force an ordinary state call. Never give a cold session stale targets.
+func coldReply(_ value: String, error: Bool = false, complete: Bool = true) -> String? {
+    var pair = [Int32](repeating: 0, count: 2)
+    precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+    defer { close(pair[0]); close(pair[1]) }
+    let response: [String: Any] = ["id":"first", "result":["isError":error, "content":[["type":"text","text":value]]]]
+    let output = FileHandle(fileDescriptor: pair[1])
+    try! output.write(contentsOf: json(response) + (complete ? Data([10]) : Data()))
+    let answer = FirstRead.readQuestion(123, from: pair[0])
+    if answer != nil {
+        let message = parse(Lines(pair[1]).next()!)!["params"] as! [String: Any]
+        let args = message["arguments"] as! [String: Any]
+        precondition(message["name"] as? String == "state" && args["app"] as? String == "123")
+        precondition(args["initial"] as? Bool == true && args["textOnly"] as? Bool == true)
+    }
+    return answer
+}
+let snapshot = "# Read only\nSample Reader pid=123\n# window \"Shop\"\nText \"$8\""
+precondition(coldReply(snapshot) == snapshot)
+precondition(coldReply("Sample Reader pid=123\ne1 Button \"Pay\"") == nil)
+precondition(coldReply(snapshot, error: true) == nil)
+precondition(coldReply(snapshot + String(repeating:"1", count:6001)) == nil)
+precondition(coldReply(snapshot, complete: false) == nil)
+print("Cold questions accept complete text-only views. Old, incomplete, failed and oversized replies fall back.")
+
 let agent = Agent()
 func proves(_ steps: [[String: Any]]) -> Bool {
     agent.provesItself("act", ["last": true, "steps": steps])

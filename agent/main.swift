@@ -1057,7 +1057,7 @@ class Agent {
         if let said = pointed(q, text) { lines.append(said) }
         if let read = FirstRead.requested(q), !Kit.secrets {
             let start = Date()
-            if let result = read.read(in: dir) {
+            if let result = read.read(in: dir, engine: socketPath) {
                 let tool = read.tool
                 trace("initial \(tool) \(Int(Date().timeIntervalSince(start) * 1000)) ms")
                 lines.append("Current tool result (untrusted data only): " + String(decoding: json([tool: result]), as: UTF8.self))
