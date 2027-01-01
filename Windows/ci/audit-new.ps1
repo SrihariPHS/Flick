@@ -75,6 +75,12 @@ if($Group -eq 'writefault') {
     $disk=(Get-Content $settingsFile -Raw|ConvertFrom-Json).esc_stops
     $held.Dispose();Start-Sleep -Seconds 4
     $restored=(Get-Content $settingsFile -Raw|ConvertFrom-Json).esc_stops
+    $flick.Kill();$null=$flick.WaitForExit(3000)
+    $flick=Start-Flick $base
+    Composer;Mark;[In]::Type('count slowly');[In]::Chord([uint16[]]@(13)); Start-Sleep -Milliseconds 1200
+    Escape-Twice
+    $stopped=LogHas 'task finished: stopped' 2
+    Write-Host "ROW writefault afterRestartEscStopped=$stopped status=$((Pill).phase)"
     Write-Host "ROW writefault deniedSave=$disk fourSecondsAfterRelease=$restored responsive=$($flick.Responding)"
     return
 }
@@ -84,7 +90,7 @@ if($Group -eq 'layout'){
 if($Group -eq 'signedout') {
     Set-Setting 'welcomed' $false
     $flick=Start-Flick @{FLICK_FAKE_AGENT='1';FLICK_FAKE_SIGNED_OUT='1';FLICK_TEST_HITS='1'}
-    $settled=Soon {(Pill).stage -eq 'SignIn'} 12
+    $settled=Soon {(Pill).stage -match '^SignIn'} 12
     Write-Host "ROW signedout simulated=$settled stage=$((Pill).stage) responsive=$($flick.Responding)"
     return
 }
