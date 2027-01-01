@@ -1716,7 +1716,6 @@ impl App {
             V::OnThisPc => {
                 self.settings.offline = true;
                 self.settings.save();
-                self.st.hint = "Listening with speech on this PC. You can change that in Settings, under Voice.".into();
             }
             V::Problem(m, true) => self.finish_call(m),
             V::Problem(m, false) => self.st.mic_warning = m,

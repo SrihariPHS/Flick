@@ -144,6 +144,10 @@ impl State {
         !self.working() && self.access.is_none() && !self.folded && !self.simply_done() && !self.words().trim().is_empty()
             && (!self.seen || self.spent() || self.needs_help() || self.outcome == "ask")
     }
+    /// Something besides the request itself has to be read: a message, or what goes with the next request.
+    pub fn asks_more(&self) -> bool {
+        (!self.mic_warning.is_empty() && !self.call) || !self.hint.is_empty() || !self.attachment.is_empty() || self.background_next
+    }
     /// A resting drop never hides a running step, Stop or a question.
     pub fn at_rest(&self) -> bool {
         !self.setup && !self.underway() && self.mic_warning.is_empty() && !self.over && !self.background_next && !self.needs_help() && self.outcome != "ask"
