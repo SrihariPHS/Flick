@@ -185,9 +185,14 @@ function Film([string]$name, [scriptblock]$act, [int]$ms = 1100) {
     # and what moves at the right speed has gone further by then.
     $leap = 0.0; $prev = $was
     foreach ($f in $new) {
-        foreach ($e in $edges) {
-            $way = [Math]::Abs($now.$e - $was.$e)
-            if ($way -ge 24 -and $was.Lit -gt 200) { $share = [Math]::Abs($f.$e - $prev.$e) / $way * 50 / [Math]::Max(50, $f.At - $prev.At); if ($share -gt $leap) { $leap = $share } }
+        foreach ($pair in @('L', 'R'), @('T', 'B')) {
+            # The + comes out of the pill and touches it on the way, and then counts as its edge. A pill that grows both ways has
+            # leapt only if both of its ends have.
+            $shares = @(foreach ($e in $pair) {
+                $way = [Math]::Abs($now.$e - $was.$e)
+                if ($way -ge 24 -and $was.Lit -gt 200) { [Math]::Abs($f.$e - $prev.$e) / $way * 50 / [Math]::Max(50, $f.At - $prev.At) }
+            })
+            if ($shares.Count) { $share = ($shares | Measure-Object -Minimum).Minimum; if ($share -gt $leap) { $leap = $share } }
         }
         $prev = $f
     }
