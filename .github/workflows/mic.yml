@@ -2,19 +2,18 @@ name: Real microphone
 on: { push: { branches: [mic] } }
 permissions: { contents: read, actions: read }
 jobs:
-  page:
+  speed:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     defaults: { run: { shell: pwsh, working-directory: Windows } }
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: Flick-Windows-x64, path: Windows/a, run-id: "53079463521", github-token: "${{ github.token }}" }
-      - uses: actions/download-artifact@v4
-        with: { name: Flick-Windows-x64, path: Windows/b, run-id: "53083533666", github-token: "${{ github.token }}" }
-      - uses: actions/download-artifact@v4
-        with: { name: Flick-Windows-x64, path: Windows/c, run-id: "53084982641", github-token: "${{ github.token }}" }
-      - run: ./ci/page.ps1 -Exe c/Flick-Windows-x64.exe -Out shots -Builds @{ '1-before' = 'a/Flick-Windows-x64.exe'; '2-tabs' = 'b/Flick-Windows-x64.exe'; '3-now' = 'c/Flick-Windows-x64.exe' }
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with: { name: mic, path: Windows/shots }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: Windows }
+      - run: cargo test --no-run 2>&1 | Select-Object -Last 30
+      - run: |
+          New-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' -Force | Out-Null; Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' HideFirstRunExperience 1
+          foreach ($u in 'https://en.wikipedia.org/wiki/History_of_Australia', 'https://www.youtube.com/results?search_query=imagine+dragons') {
+            Start-Process msedge $u; Start-Sleep 12; "PAGE $u"
+            cargo test of_reading_a_page -- --ignored --nocapture 2>&1 | Select-String 'SPEED|panicked|error'
+          }

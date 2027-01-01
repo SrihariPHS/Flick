@@ -3222,3 +3222,43 @@ pub fn launch_routine(apps: &[String]) -> String {
     }
     format!("Sent launch requests for {}.",apps.join(", "))
 }
+
+#[cfg(all(test, windows))]
+mod speed {
+    use super::*;
+    #[test]
+    #[ignore]
+    fn of_reading_a_page() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let w = windows().into_iter().find(|w| browser(&w.exe)).expect("a browser");
+            let uia = Uia::new().unwrap();
+            let root = uia.a.ElementFromHandle(w.hwnd).unwrap();
+            let all = [UIA_NamePropertyId, UIA_ControlTypePropertyId, UIA_BoundingRectanglePropertyId, UIA_IsOffscreenPropertyId, UIA_IsEnabledPropertyId,
+                UIA_IsPasswordPropertyId, UIA_HasKeyboardFocusPropertyId, UIA_ValueValuePropertyId, UIA_ToggleToggleStatePropertyId,
+                UIA_SelectionItemIsSelectedPropertyId, UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_IsValuePatternAvailablePropertyId, UIA_IsTogglePatternAvailablePropertyId];
+            let cached = |ps: &[UIA_PROPERTY_ID]| { let c = uia.a.CreateCacheRequest().unwrap(); for p in ps { c.AddProperty(*p).unwrap(); } c };
+            let ctl = uia.a.ControlViewCondition().unwrap();
+            let text = |s: &str| windows::Win32::System::Variant::VARIANT::from(s);
+            let sub = |p, s: &str| uia.a.CreatePropertyConditionEx(p, &text(s), PropertyConditionFlags(3)).unwrap();
+            let named = uia.a.CreateOrCondition(&sub(UIA_NamePropertyId, "Gold rush"), &sub(UIA_NamePropertyId, "Federation")).unwrap();
+            let named = uia.a.CreateAndCondition(&ctl, &named).unwrap();
+            let shown = uia.a.CreateAndCondition(&ctl, &uia.a.CreatePropertyCondition(UIA_IsOffscreenPropertyId, &windows::Win32::System::Variant::VARIANT::from(false)).unwrap()).unwrap();
+            let doc = uia.a.CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::Win32::System::Variant::VARIANT::from(UIA_DocumentControlTypeId.0)).unwrap();
+            let few = [UIA_NamePropertyId, UIA_ControlTypePropertyId, UIA_BoundingRectanglePropertyId];
+            for round in 0..3 {
+                for (what, cond, ps) in [("everything", &ctl, &all[..]), ("everything, 3 properties", &ctl, &few[..]), ("everything, 1 property", &ctl, &few[..1]), ("what is looked for", &named, &all[..]), ("what is shown", &shown, &all[..])] {
+                    let c = cached(ps); let t = Instant::now();
+                    let n = root.FindAllBuildCache(TreeScope_Descendants, cond, &c).and_then(|a| a.Length());
+                    println!("SPEED {round} {what}: {} ms, {n:?}", t.elapsed().as_millis());
+                }
+                let t = Instant::now(); let a = uia.address(&w); println!("SPEED {round} address: {} ms {a:?}", t.elapsed().as_millis());
+                let t = Instant::now(); let _ = root.FindFirst(TreeScope_Descendants, &doc); println!("SPEED {round} first document: {} ms", t.elapsed().as_millis());
+                for (find, limit) in [("", 450), ("gold rush|federation", 450), ("", 120)] {
+                    let t = Instant::now(); let v = uia.view(&w, find, limit).unwrap();
+                    println!("SPEED {round} view({find:?}, {limit}): {} ms, {} nodes", t.elapsed().as_millis(), v.nodes.len());
+                }
+            }
+        }
+    }
+}
