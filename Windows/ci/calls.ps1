@@ -7,6 +7,7 @@ param(
 # When a run stops early, keep a picture of what was in the way.
 trap { Shot '99-stopped' 0; break }
 Install-Flick
+if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { . "$PSScriptRoot/early.ps1" }
 
 # ------------------------------------------------------------------ call, dark
 # The microphone is replaced by a scripted transcript (FLICK_TEST_TRANSCRIPT). The phrase in
