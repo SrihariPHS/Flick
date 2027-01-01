@@ -9,18 +9,21 @@ use crate::{
 use windows::Win32::Graphics::DirectWrite::*;
 
 pub const RADIUS: f32 = 27.0;
-const HEIGHT: f32 = 526.;
+pub const HEIGHT: f32 = 526.;
+pub const HEADER: f32 = 114.;
 
-// Keep the whole panel, including both shadow margins, inside the current work area.
-pub fn fit(dpi: f32, width: i32, height: i32) -> f32 {
+// Keep the chosen text scale. Only very narrow screens and the fixed setup card need a smaller size.
+pub fn fit(dpi: f32, width: i32, height: i32, setup: bool) -> f32 {
     let scale = if std::env::var_os("FLICK_TEST_HITS").is_some() {
         std::env::var("FLICK_TEST_PANEL_DPI").ok().and_then(|x| x.parse::<u32>().ok())
             .map_or(dpi, |x| x.clamp(96, 192) as f32 / 96.)
     } else { dpi };
-    scale.min(width.max(1) as f32 / 564.).min(height.max(1) as f32 / (HEIGHT + 64.))
+    scale.min(width.max(1) as f32 / 564.).min(height.max(1) as f32 / if setup { HEIGHT + 64. } else { 304. })
 }
 
 pub struct Look<'a> {
+    pub height: f32,
+    pub scroll: f32,
     pub st: &'a State,
     pub settings: &'a crate::settings::Settings,
     pub ais: &'a [crate::providers::Found],
@@ -39,12 +42,15 @@ pub struct Look<'a> {
 pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f32, f32) {
     let s = p.s;
     let st = l.st;
-    let size = (500. * s, HEIGHT * s);
+    let size = (500. * s, l.height * s);
     if p.dc.is_none() { return size; }
     let th = l.th;
     let ink = th.text;
     let muted = if th.dark && !th.high_contrast { ink.alpha(0.75) } else { th.secondary };
-    let r = |x: f32, y: f32, w: f32, h: f32| rect(ox + x * s, oy + y * s, w * s, h * s);
+    let r = |x: f32, y: f32, w: f32, h: f32| {
+        let top = if y >= HEADER { y - l.scroll } else { y };
+        rect(ox + x * s, oy + top * s, w * s, h * s)
+    };
     let label = |t: &str, x, y, w, h, size, weight, c, align| {
         p.text(t, text_font(), size, weight, r(x, y, w, h), c, align);
     };
@@ -118,6 +124,21 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             center,
         );
     }
+    // The tabs stay put while the list scrolls. The same offset applies to each hit.
+    let clip = rect(ox, oy + HEADER * s, size.0, (l.height - HEADER - 4.) * s);
+    let dc = p.dc.unwrap();
+    unsafe { dc.PushAxisAlignedClip(&clip, windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED); }
+    let oy = oy - l.scroll * s;
+    let finish = || {
+        unsafe { dc.PopAxisAlignedClip(); }
+        if l.height < HEIGHT {
+            let room = l.height - HEADER - 16.;
+            let thumb = room * room / (HEIGHT - HEADER - 16.);
+            let offset = (room - thumb) * l.scroll / (HEIGHT - l.height);
+            p.fill_round(rect(ox + 489.*s, clip.top + (offset+4.)*s, 3.*s, thumb*s), 1.5*s, muted.alpha(0.44));
+        }
+        size
+    };
     if page == 4 {
         label(
             "Notes go with your requests, except in private sessions.",
@@ -237,7 +258,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         );
         hot(Act::NewNote, title, 288., 454., 181., 41., 20., can);
         label(title, 288., 454., 181., 41., 14., bold, th.on_accent, center);
-        return size;
+        return finish();
     }
     let prefs = l.settings;
     let model = crate::settings::model_label_from(&st.provider, &st.model, &st.server_url, l.ais);
@@ -535,5 +556,5 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         }
         p.draw_layout(&layout, ox + 24. * s, oy + 484. * s, if st.hint.is_empty() || th.high_contrast { muted } else { th.signal });
     }
-    size
+    finish()
 }
