@@ -134,6 +134,13 @@ impl<W: Write> Fake<W> {
                 self.notify("turn/started", json!({"threadId": thread, "turn": {"id": tid}}));
                 self.script(&thread, &tid, &text);
             }
+            "turn/steer" if std::env::var_os("FLICK_TEST_REJECT").is_some() => {
+                std::thread::sleep(Duration::from_millis(2200));
+                self.send(json!({"id":id, "error":{"message":"cannot steer"}}));
+                if v["params"]["input"][0]["text"].as_str().is_some_and(|s| s.ends_with("second correction")) {
+                    let _ = std::fs::write(std::env::temp_dir().join("flick-rejected.txt"), "second");
+                }
+            }
             "turn/steer" => self.send(json!({"id": id, "result": {"turnId": v["params"]["expectedTurnId"]}})),
             "turn/interrupt" => {
                 self.send(json!({"id": id, "result": {}}));
@@ -471,6 +478,9 @@ impl<W: Write> Fake<W> {
         if request.contains("forget threads") {
             self.pause(300, turn);
             self.forgotten = self.threads;
+        }
+        if request == "count slowly" {
+            let _ = std::fs::write(std::env::temp_dir().join("flick-delegated.txt"), &request);
         }
         if request.contains("slowly") {
             self.notify("item/started", json!({"threadId": thread, "turnId": turn, "item": {"type": "agentMessage", "id": "m0", "phase": "commentary"}}));

@@ -1,5 +1,5 @@
 # A tiny model server with fixed answers, for ais.ps1. It keeps every request it gets.
-param([int]$Port, [string]$Log)
+param([int]$Port, [string]$Log, [int]$ListDelay = 0, [int]$ReplyDelay = 0)
 $web = New-Object Net.HttpListener
 $web.Prefixes.Add("http://127.0.0.1:$Port/")
 $web.Start()
@@ -10,10 +10,12 @@ while ($true) {
     $body = (New-Object IO.StreamReader $c.Request.InputStream, ([Text.Encoding]::UTF8)).ReadToEnd()
     Add-Content $Log "$($c.Request.HttpMethod) $($c.Request.Url.AbsolutePath) $body"
     if ($c.Request.Url.AbsolutePath -eq '/v1/models') {
+        if ($ListDelay) { Start-Sleep -Milliseconds $ListDelay }
         $text = @{ data = @(@{ id = 'words-only'; capabilities = @('embedding') }, @{ id = 'house/model'; capabilities = @('tools') }) } | ConvertTo-Json -Depth 5
     } elseif ($c.Request.Url.AbsolutePath -ne '/v1/chat/completions') {
         $c.Response.StatusCode = 404; $text = '{}'
     } else {
+        if ($ReplyDelay) { Start-Sleep -Milliseconds $ReplyDelay }
         $messages = @(($body | ConvertFrom-Json).messages)
         # What was asked last, and how far that request has come.
         $asked = ''; $steps = 0
