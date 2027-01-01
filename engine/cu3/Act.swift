@@ -926,12 +926,27 @@ final class Act {
         case "CheckBox", "RadioButton", "Switch", "Toggle":
             let word = "\(value)".lowercased(), on = ["1", "true", "on", "yes", "checked"].contains(word)
             guard on || ["0", "false", "off", "no", "unchecked", ""].contains(word) else { throw CUError("needs true or false") }
-            let now = { text(attr(e, kAXValueAttribute)) == "1" }
-            if now() == on { return }
+            let want = on ? "1" : "0"
+            func state() throws -> String {
+                var raw: CFTypeRef?
+                let result = AXUIElementCopyAttributeValue(e, kAXValueAttribute as CFString, &raw)
+                if result == .invalidUIElement { throw CUError("the control disappeared; check the new state before pressing again") }
+                return result == .success ? text(raw) : ""
+            }
+            let before = try state()
+            if before == want { return }
+            // Mixed is not off. A press can select all, so do not use it to clear a mixed group.
+            guard before == (on ? "0" : "1") || (on && before == "2") else {
+                throw CUError("the control is mixed or unreadable; nothing was pressed")
+            }
             calm()
             try ask(names(e))
-            guard perform(e, kAXPressAction) else { throw CUError("could not press it") }
-            if !settled({ now() == on }) { throw CUError("pressed, but it is still \(on ? "off" : "on")") }
+            let ready = try state()
+            if ready == want { return }
+            guard !session.isCancelled, ready == before, perform(e, kAXPressAction) else { throw CUError("could not press it") }
+            if try !settled({ try state() == want }) {
+                throw CUError("pressed, but could not confirm it is \(on ? "on" : "off")")
+            }
         case "PopUpButton", "MenuButton": try choose(e, "\(value)")
         case "Row": try rename(e, "\(value)")
         // A file in Finder's icon or column view.
@@ -1081,8 +1096,8 @@ final class Act {
         return (try? goToFolder(file.pathComponents.count > 2 ? "/" : NSHomeDirectory())) != nil && (try? goToFolder(file.path, orFile: true)) != nil
     }
 
-    private func settled(_ ok: () -> Bool) -> Bool {
-        for _ in 0..<20 { if ok() { return true }; Thread.sleep(forTimeInterval: 0.015) }
+    private func settled(_ ok: () throws -> Bool) rethrows -> Bool {
+        for _ in 0..<20 { if try ok() { return true }; Thread.sleep(forTimeInterval: 0.015) }
         return false
     }
 

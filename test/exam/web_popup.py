@@ -1,4 +1,4 @@
-"""Exercise a real WebKit select in a disposable Mac test desktop, without a provider.
+"""Exercise WebKit selects and checkboxes in a disposable Mac test desktop, without a provider.
 Run python3 test/exam/web_popup.py there. Optional argument names a prebuilt
 exam directory containing Pemba.app and Pemba/{cu3,flick-agent}.
 """
@@ -31,8 +31,24 @@ box.onchange=()=>{
 document.getElementById('apply').onclick=()=>S.saved=document.querySelectorAll('select')[1].value;
 </script>"""
 
+CHECKBOX = """<!doctype html><meta charset=utf-8><title>Preferences</title>
+<label><input id=width type=checkbox aria-label="Width" checked>Width</label>
+<button id=apply>Apply settings</button>
+<script>
+let LOG=[], S={changes:[],saved:null,other:false}, mode=MODE;
+const box=document.getElementById('width');
+box.indeterminate=mode==='mixed';
+box.onchange=()=>{
+  S.changes.push(box.checked);
+  if(mode==='remove')box.remove();
+  if(mode==='off-mixed')box.indeterminate=true;
+};
+document.getElementById('apply').onclick=()=>S.saved=box.checked;
+</script>"""
+
 def exercise(folder, work, server, mode, value, expected, changes, approval=None):
-    run.PAGES['settings'] = PAGE.replace('MODE', json.dumps(mode))
+    checkbox = isinstance(value, bool)
+    run.PAGES['settings'] = (CHECKBOX if checkbox else PAGE).replace('MODE', json.dumps(mode))
     worker = run.Worker('Pemba', work, None, None, server.server_port, True)
     worker.file = work / 'state'
     worker.file.unlink(missing_ok=True)
@@ -62,7 +78,7 @@ def exercise(folder, work, server, mode, value, expected, changes, approval=None
                 assert initial == dict(other=False,changes=[],saved=None)
                 for _ in range(20):
                     view = call('state')['content'][0]['text']
-                    target = re.search(r'(e\d+) PopUpButton "Width"',view)
+                    target = re.search(r'(e\d+) (?:PopUpButton|CheckBox) "Width"',view)
                     if target: break
                     time.sleep(.1)
                 assert target, view[:200]
@@ -89,6 +105,8 @@ def main():
     cases += [('same',v,None,[]) for v in ['Missing','Wid','Duplicate','Grey']]
     cases += [('same',v,None,[],'no') for v in ['Delete','Send','Publish','Pay','Submit']]
     cases.append(('same','Send','Send',['Send'],'yes'))
+    cases += [('same',False,False,[False]), ('same',True,True,[]),
+              ('mixed',False,None,[]), ('off-mixed',False,None,[False]), ('remove',False,None,[False])]
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp).resolve()
         folder = Path(sys.argv[1]).resolve() if len(sys.argv)>1 else work
