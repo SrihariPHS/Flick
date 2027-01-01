@@ -2,20 +2,67 @@
 //! All actions return to the same Session approval and verification path as Codex.
 use serde_json::{json, Value};
 use std::{
-    io::{BufRead, Write},
+    io::{BufRead, Read, Write},
+    path::{Path, PathBuf},
     os::windows::process::CommandExt,
     process::{Child, Command, Stdio},
     sync::mpsc::channel,
 };
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
-pub fn find() -> Option<std::path::PathBuf> {
-    crate::codex::on_path("claude.exe").or_else(|| {
-        std::env::var_os("USERPROFILE")
-            .map(|p| std::path::PathBuf::from(p).join(".local/bin/claude.exe"))
-            .filter(|p| p.is_file())
-    })
+pub struct Cli {
+    program: PathBuf,
+    script: Option<PathBuf>,
 }
+
+pub fn find() -> Option<Cli> {
+    let native = crate::codex::on_path("claude.exe").or_else(|| {
+        std::env::var_os("USERPROFILE")
+            .map(|p| PathBuf::from(p).join(".local/bin/claude.exe"))
+            .filter(|p| p.is_file())
+    });
+    if let Some(program) = native { return Some(Cli { program, script: None }); }
+    let shim = crate::codex::on_path("claude.cmd").unwrap_or_else(|| crate::util::roaming_app_data().join("npm/claude.cmd"));
+    npm(&shim)
+}
+
+// Never pass the system prompt through cmd.exe. Look up what npm installed behind its
+// shim, keeping the prompt and the two empty arguments intact even on long requests.
+fn npm(shim: &Path) -> Option<Cli> {
+    if !shim.is_file() { return None; }
+    let dir = shim.parent()?;
+    let modules = if dir.ends_with(".bin") { dir.parent()?.to_path_buf() } else { dir.join("node_modules") };
+    let package = modules.join("@anthropic-ai/claude-code");
+    let program = package.join("bin/claude.exe");
+    // The package starts with a text placeholder until its install script has run.
+    let mut magic = [0; 2];
+    if std::fs::File::open(&program).and_then(|mut f| f.read_exact(&mut magic)).is_ok() && &magic == b"MZ" {
+        return Some(Cli { program, script: None });
+    }
+    let script = package.join("cli.js");
+    if !script.is_file() { return None; }
+    let node = dir.join("node.exe");
+    let program = if node.is_file() { node } else { crate::codex::on_path("node.exe")? };
+    Some(Cli { program, script: Some(script) })
+}
+
+#[test]
+fn npm_local_bin_finds_the_installed_program_and_skips_the_placeholder() {
+    let root = std::env::temp_dir().join(format!("flick-claude-{}", std::process::id()));
+    let shim = root.join(".bin/claude.cmd");
+    let exe = root.join("@anthropic-ai/claude-code/bin/claude.exe");
+    for p in [&shim, &exe] {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, b"placeholder").unwrap();
+    }
+    assert!(npm(&shim).is_none());
+    std::fs::write(&exe, b"MZ").unwrap();
+    let cli = npm(&shim).unwrap();
+    assert_eq!(cli.program, exe);
+    assert!(cli.script.is_none());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 enum Input {
     Host(Value),
     Line(u64, Value),
@@ -48,7 +95,7 @@ fn write(child: &mut Option<Child>, content: Value) -> bool {
     .is_ok()
         && stdin.flush().is_ok()
 }
-fn spawn(exe: &std::path::Path, opts: &Value, params: &Value) -> std::io::Result<Child> {
+fn spawn(exe: &Cli, opts: &Value, params: &Value) -> std::io::Result<Child> {
     let model = match opts["model"].as_str() {
         Some("claude-opus") => "opus",
         _ => "sonnet",
@@ -69,7 +116,8 @@ fn spawn(exe: &std::path::Path, opts: &Value, params: &Value) -> std::io::Result
         prompt.push_str("\nTo use a control, return exactly one JSON object with keys tool (full flick_pc_ name) and arguments (object), in place of a final answer. Wait for an observation. Never invent the result. Available controls: ");
         prompt.push_str(&opts["dynamicTools"].to_string());
     }
-    Command::new(exe)
+    Command::new(&exe.program)
+        .args(&exe.script)
         .env("CLAUDE_CODE_DISABLE_FAST_MODE", "1")
         .args([
             "-p",
@@ -165,7 +213,7 @@ pub fn serve() {
                         if child.is_none() {
                             let Ok(mut process) = spawn(&exe, &config, params) else {
                                 send(
-                                    json!({"id":id,"error":{"message":"Claude could not start. Check the native CLI."}}),
+                                    json!({"id":id,"error":{"message":"Claude could not start. Check the Claude CLI installation."}}),
                                 );
                                 continue;
                             };
