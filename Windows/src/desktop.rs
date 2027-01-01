@@ -1303,18 +1303,19 @@ impl Tools for Desk {
         let web = app.starts_with("http");
         let want = if web { app.to_string() } else { alias(app) };
         util::spawn("head start", move || {
+            // Held until it is decided, as finding an app can take seconds on a PC that has just started. `open` waits for it.
+            let mut started = STARTED.lock().unwrap_or_else(|e| e.into_inner());
             if web {
-                *STARTED.lock().unwrap_or_else(|e| e.into_inner()) = Some((want.clone(), Instant::now()));
                 shell(&want, "");
                 util::log("started the page ahead");
-                return;
+            } else {
+                // Only an app that is really called that, and is not open. A browser would get a page nobody asked for.
+                let Some(a) = installed(&want).filter(|a| a.name.eq_ignore_ascii_case(&want)) else { return };
+                if want == "File Explorer" || browser(&a.id) || browser(&a.name) || a.name.contains("Edge") || find(&want).is_some_and(|w| score(&w, &want) >= 2) { return; }
+                shell(&format!("shell:AppsFolder\\{}", a.id), "");
+                util::log(&format!("started {want} ahead"));
             }
-            // Only an app that is really called that, and is not open. A browser would get a page nobody asked for.
-            let Some(a) = installed(&want).filter(|a| a.name.eq_ignore_ascii_case(&want)) else { return };
-            if want == "File Explorer" || browser(&a.id) || browser(&a.name) || a.name.contains("Edge") || find(&want).is_some_and(|w| score(&w, &want) >= 2) { return; }
-            *STARTED.lock().unwrap_or_else(|e| e.into_inner()) = Some((want.clone(), Instant::now()));
-            shell(&format!("shell:AppsFolder\\{}", a.id), "");
-            util::log(&format!("started {want} ahead"));
+            *started = Some((want, Instant::now()));
         });
     }
     fn ended(&self) {
@@ -3085,10 +3086,12 @@ fn on_its_way(what: &str) -> bool {
 
 fn open(app: &str, path: &str) -> Result<Window, String> {
     let want = alias(app);
+    drop(STARTED.lock()); // an early start that is still being decided
     let before: HashMap<isize, String> = windows().into_iter().map(|w| (w.hwnd.0 as isize, w.title)).collect();
     if path.is_empty() {
         if let Some(w) = find(&want).filter(|w| score(w, &want) >= 2) {
             // Already open: switch to it rather than starting a second copy.
+            on_its_way(&want);
             bring(w.hwnd);
             return Ok(w);
         }
