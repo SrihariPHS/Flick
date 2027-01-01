@@ -58,7 +58,7 @@ if($Group -in 'explorer','namedfolder'){ . "$PSScriptRoot/audit-explorer.ps1"; r
 if($Group -in 'longheaders','longbody','headers','body','cancel','listing'){ . "$PSScriptRoot/audit-local.ps1"; return }
 if($Group -in 'stopopen','multi','update','settings','menuvoice','voiceswitch','corrections','menukeys'){ . "$PSScriptRoot/audit-ui.ps1"; return }
 if($Group -in 'scan113','scan12','clean','slowchat','coldmenu','rescan','hostloss'){ . "$PSScriptRoot/audit-start.ps1"; return }
-if ($Group -in 'locale','tree','point','document','placement','onefocus','retract','lag','kidkeys','vanish','guard','proof','longstop','signedout','double','frames','newpeer','actpeer','oldpeer','network','writefault','shortcut','layout','stoparrange','shortpath','selection','newdialog','scale150','doccheck','changedfile','pairlaunch') { . "$PSScriptRoot/audit-new.ps1"; return }
+if ($Group -in 'locale','tree','point','document','placement','onefocus','retract','lag','proofshort','kidkeys','vanish','guard','proof','longstop','signedout','double','frames','newpeer','actpeer','oldpeer','network','writefault','shortcut','layout','stoparrange','shortpath','selection','newdialog','scale150','doccheck','changedfile','pairlaunch') { . "$PSScriptRoot/audit-new.ps1"; return }
 $flick=Start-Flick $base
 if($Group -in 'draft','logoff'){ . "$PSScriptRoot/audit-pill.ps1"; return }
 $words='abcdefghijklmno'

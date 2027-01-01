@@ -218,7 +218,7 @@ foreach($trial in $trials){
             Send-Spec (Act-A @(@{key='f6'},@{type='SEARCH'}))
             Observe "delay=$trial"
         }
-        'proof' {
+        {$_ -in 'proof','proofshort'} {
             Send-Spec (Act-A @{type='ABCDEFGHIJ'})
             Observe 'wanted=ABCDEFGHIJ'
         }

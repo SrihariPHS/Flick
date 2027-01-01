@@ -328,9 +328,9 @@ public static class Bench {
             };poll.Start();
             a.Shown+=delegate{var p=report.PointToScreen(new Point(36,16));File.WriteAllText(PathOf("point"),p.X+","+p.Y);};
         }
-        if(group=="proof") {
+        if(group=="proof" || group=="proofshort") {
             ea.MaxLength=4;
-            var large=new TextBox{Text=new string('X',2100),ReadOnly=true};
+            var large=new TextBox{Text=new string('X',group=="proofshort" ? 10 : 2100),ReadOnly=true};
             large.SetBounds(6,128,144,22); a.Controls.Add(large); large.BringToFront();
             var count=new TextBox{ReadOnly=true,AccessibleName="Count"};
             count.SetBounds(170,128,100,22);a.Controls.Add(count);
