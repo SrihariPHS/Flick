@@ -829,6 +829,7 @@ fn bare(v: &View) -> bool {
     !v.nodes.iter().any(|n| match n.role {
         "Window" | "TitleBar" | "MenuBar" | "Pane" | "Group" => false,
         "MenuItem" => n.name != "System",
+        "Text" => n.name != v.window.title && !n.name.is_empty(),
         "Button" => !["Minimize", "Maximize", "Restore", "Close"].iter().any(|b| n.name.starts_with(b)),
         _ => true,
     })
@@ -1034,7 +1035,8 @@ impl Uia {
             let mut focus_line = None;
             for nd in &nodes {
                 let mut line = format!("e{} {} \"{}\"", nd.id, nd.role, nd.name);
-                if let Some(v) = &nd.value {
+                // A value that only says the name again, or is empty where nobody could type, costs the model time to read.
+                if let Some(v) = nd.value.as_ref().filter(|v| **v != nd.name && !v.is_empty() || ["Edit", "Document", "ComboBox", "Spinner", "DataItem"].contains(&nd.role)) {
                     line.push_str(&format!(" = \"{v}\""));
                 }
                 if !nd.flags.is_empty() {
@@ -1327,7 +1329,7 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
                 let v = settled(uia, &w, find_, Duration::from_millis(250), |v| behind && !bare(v) || v.nodes.iter().any(|n| n.focused), || j.over());
                 // An app can show its frame long before what is in it. A frame tells the model nothing, and would cost it a whole turn.
                 if find_.is_empty() && v.as_ref().is_ok_and(bare) {
-                    settled(uia, &w, find_, Duration::from_millis(1500), |v| !bare(v), || j.over())
+                    settled(uia, &w, find_, Duration::from_millis(4000), |v| !bare(v), || j.over())
                 } else { v }
             };
             util::log(&format!("opened {}: its window after {} ms, read after {} ms", w.app, shown.as_millis(), begun.elapsed().as_millis()));

@@ -148,6 +148,28 @@ fn spawn(exe: &Cli, opts: &Value, params: &Value) -> std::io::Result<Child> {
         .creation_flags(CREATE_NO_WINDOW.0)
         .spawn()
 }
+/// Claude as a running program, whose lines come in through `tx`.
+fn launch(exe: &Cli, config: &Value, params: &Value, tx: &std::sync::mpsc::Sender<Input>, current: u64) -> Option<Child> {
+    let mut process = spawn(exe, config, params).ok()?;
+    let stdout = process.stdout.take()?;
+    let output = tx.clone();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+        {
+            if let Ok(data) = serde_json::from_str(&line) {
+                if output.send(Input::Line(current, data)).is_err() {
+                    return;
+                }
+            }
+        }
+        let _ = output.send(Input::Closed(current));
+    });
+    Some(process)
+}
+/// How long a Claude with nothing to do is kept.
+const IDLE: std::time::Duration = std::time::Duration::from_secs(600);
 pub fn serve() {
     let Some(exe) = find() else { return };
     let (tx, rx) = channel();
@@ -171,7 +193,15 @@ pub fn serve() {
     let mut worker: Option<(String, Value, u64, Option<Child>)> = None;
     let mut pending = None;
     let mut correction: Vec<Value> = vec![];
-    while let Ok(event) = rx.recv() {
+    loop {
+        let event = match rx.recv_timeout(IDLE) {
+            Ok(event) => event,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if turn.is_empty() { stop(&mut child); }
+                continue;
+            }
+            Err(_) => break,
+        };
         match event {
             Input::Quit => break,
             Input::Host(v) => {
@@ -197,6 +227,10 @@ pub fn serve() {
                         pending = None;
                         correction.clear();
                         send(json!({"id":id,"result":{"thread":{"id":thread}}}));
+                        // Asked for ahead of the request, which then finds it ready.
+                        if params["effort"].is_string() {
+                            child = launch(&exe, &config, params, &tx, generation);
+                        }
                     }
                     Some("turn/start") => {
                         if params["threadId"] != thread {
@@ -210,30 +244,20 @@ pub fn serve() {
                         }
                         serial += 1;
                         turn = format!("t{serial}");
+                        // One started ahead may have ended while it waited.
+                        if child.as_mut().is_some_and(|c| !matches!(c.try_wait(), Ok(None))) {
+                            stop(&mut child);
+                            serial += 1;
+                            generation = serial;
+                        }
                         if child.is_none() {
-                            let Ok(mut process) = spawn(&exe, &config, params) else {
+                            child = launch(&exe, &config, params, &tx, generation);
+                            if child.is_none() {
                                 send(
                                     json!({"id":id,"error":{"message":"Claude could not start. Check the Claude CLI installation."}}),
                                 );
                                 continue;
-                            };
-                            let stdout = process.stdout.take().unwrap();
-                            child = Some(process);
-                            let output = tx.clone();
-                            let current = generation;
-                            std::thread::spawn(move || {
-                                for line in std::io::BufReader::new(stdout)
-                                    .lines()
-                                    .map_while(Result::ok)
-                                {
-                                    if let Ok(data) = serde_json::from_str(&line) {
-                                        if output.send(Input::Line(current, data)).is_err() {
-                                            return;
-                                        }
-                                    }
-                                }
-                                let _ = output.send(Input::Closed(current));
-                            });
+                            }
                         }
                         send(json!({"id":id,"result":{"turn":{"id":turn}}}));
                         if !write(&mut child, crate::given::for_claude(&params["input"])) {

@@ -86,6 +86,8 @@ pub enum Command {
     Stop,
     Answer { key: String, allow: bool },
     Hearing(bool),
+    /// Someone has started to ask for something. What takes a while to start can start now.
+    Ahead,
     Configure { model: String, fast: bool, effort: usize },
     Quit,
 }
@@ -299,6 +301,8 @@ pub struct Session<W: Write> {
     usual: Option<String>,
     /// Threads started ahead of time. A new one spends most of a second on setup before its first word.
     spare: Option<String>,
+    /// Someone began to ask before the AI was connected.
+    wanted: bool,
     spare_judge: Option<String>,
 }
 
@@ -331,7 +335,7 @@ impl<W: Write> Session<W> {
             _ => emit(e),
         });
         Session { out, emit, quiet, tools, me, next_id: 10, waiting: HashMap::new(), requests: 0, ahead: None, provider: String::new(), model, fast, effort, job: None, ready: false, hearing: false,
-            hearing_since: None, access_serial: 0, minimal: false, usual: None, spare: None, spare_judge: None }
+            hearing_since: None, access_serial: 0, minimal: false, usual: None, spare: None, wanted: false, spare_judge: None }
     }
 
     /// Everything but Codex comes through an adapter of Flick's own. One holds a single conversation, so only
@@ -346,6 +350,18 @@ impl<W: Write> Session<W> {
         if self.ready && !self.adapted() {
             let o = self.options(judge);
             self.send("thread/start", o, Some(if judge { "spare_judge" } else { "spare" }));
+        }
+    }
+
+    /// Claude starts as a program of its own for every request, which takes longer than its first words. It is started
+    /// while the request is still being written or said, and waits for it. Until the words are sent it is sent nothing.
+    fn ahead(&mut self) {
+        self.wanted = !self.ready;
+        if self.ready && self.job.is_none() && self.spare.is_none() && crate::providers::infer_id(&self.provider, &self.model) == "claude" {
+            let mut o = self.options(false);
+            o["effort"] = json!(LEVELS[self.effort]);
+            o["outputSchema"] = prompts::turn_schema();
+            self.send("thread/start", o, Some("spare"));
         }
     }
 
@@ -510,7 +526,9 @@ impl<W: Write> Session<W> {
             }
             Command::Stop => self.stop(),
             Command::Answer { key, allow } => self.answer(key, allow),
+            Command::Ahead => self.ahead(),
             Command::Hearing(on) => {
+                if on { self.ahead(); }
                 self.hearing = on;
                 self.hearing_since = on.then(Instant::now);
                 if !on {
@@ -518,7 +536,7 @@ impl<W: Write> Session<W> {
                 }
             }
             Command::Configure { model, fast, effort } => {
-                let same = self.model == model && self.fast == fast;
+                let same = self.model == model && self.fast == fast && (self.effort == effort.min(4) || !self.adapted());
                 self.model = model;
                 self.fast = fast;
                 self.effort = effort.min(4);
@@ -1069,6 +1087,7 @@ impl<W: Write> Session<W> {
                     let first = !self.ready;
                     self.ready = true;
                     (self.emit)(Event::Ready);
+                    if self.wanted { self.ahead(); }
                     if first && self.model.is_empty() {
                         self.send("model/list", json!({}), Some("models"));
                     } else if first {
@@ -1090,6 +1109,8 @@ impl<W: Write> Session<W> {
             }
             Some(kept @ ("spare" | "spare_judge")) => {
                 let thread = v["result"]["thread"]["id"].as_str().map(str::to_string);
+                // An adapter holds one conversation. Once a request has begun without this one, it is gone.
+                if self.adapted() && self.job.is_some() { return; }
                 if kept == "spare" { self.spare = thread } else { self.spare_judge = thread }
             }
             Some("thread") => {
@@ -1889,6 +1910,34 @@ mod tests {
         assert!(!b.told().iter().any(|e| matches!(e, Event::Done { .. } | Event::Operation { .. })), "nothing of the new one is over");
         b.done(&new, "open", "# window \"Calculator\" (Calculator)\ne1 Button \"One\"");
         assert!(b.told().iter().any(|e| matches!(e, Event::Done { outcome, .. } if outcome == "verified")), "its own result does finish it");
+    }
+
+    #[test]
+    fn claude_is_started_while_the_request_is_still_being_written() {
+        let mut b = Bench::new();
+        b.s.provider = "claude".into();
+        b.s.model = "claude-sonnet".into();
+        // Not connected yet: it is remembered. Opened twice: one is enough.
+        b.s.ready = false;
+        b.s.command(Command::Ahead);
+        assert!(b.sent().is_empty() && b.s.wanted);
+        b.s.ready = true;
+        b.s.command(Command::Ahead);
+        let m = b.call("thread/start");
+        assert!(m["params"]["effort"].is_string());
+        b.answer(&m, json!({"thread": {"id": "c1"}}));
+        b.s.command(Command::Ahead);
+        assert!(b.sent().is_empty());
+        b.submit("Open Notepad");
+        let sent = b.sent();
+        assert!(!sent.iter().any(|m| m["method"] == "thread/start"));
+        assert_eq!(sent.iter().find(|m| m["method"] == "turn/start").unwrap()["params"]["threadId"], "c1");
+        // Once a request runs there is nothing to start, and other AIs start nothing extra.
+        b.s.command(Command::Ahead);
+        assert!(b.sent().is_empty());
+        let mut b = Bench::new();
+        b.s.command(Command::Ahead);
+        assert!(b.sent().is_empty());
     }
 
     #[test]

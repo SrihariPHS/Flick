@@ -1465,6 +1465,7 @@ impl App {
         self.st.reply.clear();
         self.st.mic_warning.clear();
         self.st.call_started = now();
+        self.send(Command::Ahead);
         self.listen(false);
         self.present_pill();
         self.refresh();
@@ -2568,6 +2569,7 @@ impl App {
             }
         }
         self.present_pill();
+        self.send(Command::Ahead);
         // An approval keeps its own controls. Tab reaches them, Enter alone
         // can never confirm a question that arrived while someone was typing.
         self.take_keys();

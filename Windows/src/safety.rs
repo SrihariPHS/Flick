@@ -124,11 +124,15 @@ pub fn agreed(label: &str, view: &str) -> Option<String> {
         .map(|(_, _, text)| format!("{label}: {}", crate::text::clip(&text, 80)))
 }
 
-/// The names of the listed items, and whether each is selected.
+/// The names of the listed items, and whether each is selected. A tree beside a list that has something selected only
+/// says where the person is ("Home" beside their files), unless the keyboard is in it.
 fn listed(view: &str) -> Vec<(&str, bool)> {
     static ITEM: OnceLock<Regex> = OnceLock::new();
-    let r = re(&ITEM, r#"^e\d+ (?:ListItem|TreeItem|DataItem) "([^"]+)"(?:.*\(([^()]*)\))?"#);
-    view.lines().filter_map(|l| r.captures(l)).map(|c| (c.get(1).unwrap().as_str(), c.get(2).is_some_and(|f| f.as_str().split(", ").any(|x| x == "selected")))).collect()
+    static TREE: OnceLock<Regex> = OnceLock::new();
+    let r = re(&ITEM, r#"^e\d+ (ListItem|TreeItem|DataItem) "([^"]+)"(?:.*\(([^()]*)\))?"#);
+    let all: Vec<_> = view.lines().filter_map(|l| r.captures(l)).map(|c| (&c[1] == "TreeItem", c.get(2).unwrap().as_str(), c.get(3).is_some_and(|f| f.as_str().split(", ").any(|x| x == "selected")))).collect();
+    let aside = all.iter().any(|i| !i.0 && i.2) && !re(&TREE, r"(?m)^# focus: e\d+ TreeItem").is_match(view);
+    all.into_iter().filter(|i| !(aside && i.0)).map(|i| (i.1, i.2)).collect()
 }
 
 /// A press that loses the selected item, rather than everything or something the label itself names.
@@ -474,6 +478,18 @@ mod tests {
         assert_eq!(named("Delete Everything", one), "Delete Everything");
         assert_eq!(named("Send", one), "Send");
         assert_eq!(named("Cancel booking", one), "Cancel booking “Draft to Priya: Dinner”");
+    }
+
+    #[test]
+    fn the_folder_tree_beside_the_files_is_not_a_second_selection() {
+        let view = "# window \"Documents - File Explorer\" (Windows Explorer)\ne60 TreeItem \"Home\" = \"Home\" (selected)\ne62 TreeItem \"old stuff\" = \"old stuff\"\ne176 ListItem \"old stuff\" = \"old stuff\" (selected)\n# focus: e181 Pane \"\"";
+        assert_eq!(several("delete old stuff.txt from my documents folder", "Delete", view), None);
+        assert_eq!(named("Delete", view), "Delete “old stuff”");
+        // With the keyboard in the tree, Delete would take the folder.
+        let tree = view.replace("# focus: e181 Pane \"\"", "# focus: e60 TreeItem \"Home\"");
+        assert!(several("delete old stuff.txt from my documents folder", "Delete", &tree).is_some());
+        // Two files are still two files.
+        assert!(several("delete old stuff.txt", "Delete", &view.replace("e62 TreeItem", "e62 ListItem")).is_some());
     }
 
     #[test]

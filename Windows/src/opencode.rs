@@ -735,6 +735,8 @@ struct Acp {
     // The count is a cursor into the adapter-owned, append-only chat log.
     // A turn token changes on a correction, Stop, check or a new request.
     active: Option<(u64, usize, Session)>,
+    // The model and the thinking last asked for. The next session is set to them before anyone asks.
+    last: (String, String),
 }
 impl Acp {
     fn new(agent: &'static AgentSpec) -> Self {
@@ -743,6 +745,7 @@ impl Acp {
             wire: None,
             spare: None,
             active: None,
+            last: Default::default(),
         }
     }
 
@@ -794,7 +797,22 @@ impl Engine for Acp {
         }
     }
 
+    fn idle(&mut self) {
+        if self.active.is_some() || self.spare.is_some() {
+            return;
+        }
+        let Some(wire) = &mut self.wire else { return };
+        let Ok(mut session) = Session::new(wire, None) else { return };
+        let (model, effort) = &self.last;
+        let _ = session.select(wire, "model", model, None);
+        if options(&session.config, "effort").any(|(id, _)| id == effort) {
+            let _ = session.select(wire, "effort", effort, None);
+        }
+        self.spare = Some(session);
+    }
+
     fn complete(&mut self, chat: &Chat, stream: &Stream) -> Result<Value> {
+        self.last = (chat.model().into(), chat.effort.clone());
         if self
             .active
             .as_ref()

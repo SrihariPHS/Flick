@@ -28,6 +28,8 @@ pub const MAX: usize = 2 * 1024 * 1024;
 
 pub trait Engine: Send + 'static {
     fn end(&mut self) {}
+    /// An answer has been given. What the next request needs can be made ready.
+    fn idle(&mut self) {}
     fn check(&mut self, config: &Value) -> Result<Vec<crate::providers::Model>>;
     fn complete(&mut self, chat: &Chat, stream: &Stream) -> Result<Value>;
 }
@@ -130,8 +132,12 @@ pub fn run(mut engine: impl Engine, reader: impl BufRead + Send + 'static, mut o
                     Input::Answer(stream.serial, engine.complete(&chat, &stream))
                 }
             };
+            let answered = matches!(event, Input::Answer(..));
             if result.send(event).is_err() {
                 break;
+            }
+            if answered {
+                engine.idle();
             }
         }
     });
