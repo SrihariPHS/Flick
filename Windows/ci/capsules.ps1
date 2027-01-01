@@ -27,12 +27,17 @@ foreach ($scale in 100,150) {
         Capsule 'idle'
         $s = [Screens]::Scale()
         Check ((Pill).width -eq [int](212*$s) -and (Pill).height -eq [int](32*$s)) "idle capsule ($theme $scale%)"
+        [In]::Click($area.X + 50, $area.Y + 180)
+        Away; Capsule 'drop'
+        Check ((Pill).width -eq [int](32*$s)) "resting drop ($theme $scale%)"
+        Composer
         [In]::Type('Open Calculator')
         Capsule 'type'
         [In]::Type(' and place it on the left while I work on the right')
         Capsule 'lines'
         Check ((Pill).width -eq [int](344*$s) -and (Pill).height -gt [int](32*$s)) "long draft grows upward ($theme $scale%)"
-        [In]::Chord([uint16[]]@(0x11,0x41)); [In]::Chord([uint16[]]@(0x2E))
+        [In]::Chord([uint16[]]@(0x11,0x41)); [In]::Chord([uint16[]]@(0x08))
+        Check (Soon { (Pill).draft -eq '' }) "draft cleared before the call ($theme $scale%)"
         Mark; CallKey
         Capsule 'listen' 170
         Check (Soon { (Pill).title -eq 'Hearing you…' }) "voice begins ($theme $scale%)"
@@ -44,7 +49,6 @@ foreach ($scale in 100,150) {
         Check (Press 'pill' 'Mute') "mute ($theme $scale%)"
         Away; Capsule 'mute'
         CallKey; Away
-        Capsule 'drop'
         Composer; [In]::Type('slowly count'); [In]::Chord([uint16[]]@(0x0D))
         Capsule 'working' 700
         $stop = Hit 'pill' 'Stop' 3
