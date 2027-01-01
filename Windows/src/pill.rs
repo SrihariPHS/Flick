@@ -1,8 +1,8 @@
 //! The pill is all of Flick: ask, watch, talk, read, approve and follow up. Settings has its
 //! own box. A port of the Mac's `Activity` view.
 //!
-//! The width never changes and neither does the row that says what Flick is doing. Only a
-//! reply, an approval or the typing row adds height.
+//! An idle call leaves just the mic, wave and hang-up. Live words and answers
+//! have the full width of the pill.
 
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED;
@@ -21,9 +21,15 @@ pub const G_UP_CHEVRON: char = '\u{E70E}';
 pub const G_DOWN_CHEVRON: char = '\u{E70D}';
 pub const G_ADD: char = '\u{E710}';
 
-pub const WIDTH: f32 = 408.0;
-pub const ROW: f32 = 48.0;
-pub const RADIUS: f32 = 24.0;
+pub const WIDTH: f32 = 344.0;
+pub const WIDE: f32 = 408.0;
+pub const ROW: f32 = 42.0;
+pub const RADIUS: f32 = ROW / 2.0;
+
+fn width(st: &State) -> f32 {
+    // The clock, six call controls and the step must fit at once.
+    if st.call && (st.working() || st.paused) || st.access.is_some() { WIDE } else { WIDTH }
+}
 /// A waiting Flick, and the button for a new one.
 pub const CELL: f32 = 90.0;
 pub const PLUS: f32 = 36.0;
@@ -112,6 +118,7 @@ pub fn own(th: &Theme, hue: usize) -> Theme {
 pub enum Live {
     Dots(f32, f32),
     Bars(f32, f32, Rgba),
+    Wave(f32, f32, Rgba),
 }
 
 /// What a Flick is doing, as one mark. One that moves is returned and not drawn.
@@ -119,7 +126,9 @@ fn status(p: &Painter, st: &State, th: &Theme, ix: f32, cy: f32, quiet: Rgba, op
     let s = p.s;
     if st.access.is_some() {
         icons::hand(p, ix, cy, if open { th.signal } else { th.warning });
-    } else if st.working() {
+    } else if st.call && st.hearing && !st.muted && open {
+        return Some(Live::Bars(ix, cy, th.signal));
+    } else if st.working() || (st.call && st.preparing && !st.muted) {
         return Some(Live::Dots(ix, cy));
     } else if st.call && !st.paused && (open || !st.unread) {
         return Some(Live::Bars(ix, cy, if !st.muted { th.signal } else if open { quiet } else { th.signal.alpha(0.75) }));
@@ -137,15 +146,22 @@ fn status(p: &Painter, st: &State, th: &Theme, ix: f32, cy: f32, quiet: Rgba, op
     None
 }
 
-/// The pill while nobody needs it: one mark in a circle.
+/// A circle at rest. During work leave a fixed amount of room for the
+/// current step so the pill never jumps as the words change.
 pub fn drop(p: &Painter, l: &Look, x: f32, y: f32, hits: &mut Vec<Hit>, field: &mut Field) -> (f32, f32) {
     let d = ROW * p.s;
     let (cx, cy) = (x + d / 2.0, y + d / 2.0);
     if p.dc.is_some() {
         if l.st.seen && !l.st.working() { p.fill_circle(cx, cy, 4.0 * p.s, l.th.signal); } else { field.live = status(p, l.st, l.th, cx, cy, l.th.text, false); }
     }
-    hits.push(Hit { act: Act::Composer, r: rect(x, y, d, d), tip: l.st.pill_title(), enabled: true });
-    (d, d)
+    let w = if l.st.working() { 244.0 * p.s } else { d };
+    let title = l.st.pill_title();
+    if l.st.working() && p.dc.is_some() {
+        p.text(&title, text_font(), 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            rect(x + d, y, w - d - 14.0 * p.s, d), l.th.text, Align::Left);
+    }
+    hits.push(Hit { act: Act::Composer, r: rect(x, y, w, d), tip: title, enabled: true });
+    (w, d)
 }
 
 /// The words of an answer and nothing else, beside the mark. At most four lines: the whole pill has the rest.
@@ -215,7 +231,9 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
     let s = p.s;
     let st = l.st;
     let th = l.th;
-    let w = WIDTH * s;
+    let strip = st.call_strip();
+    let speaking = st.call && st.hearing && !st.muted && !st.caption.is_empty() && st.access.is_none();
+    let w = if strip && !speaking { 220.0 * s } else { width(st) * s };
     let quiet = if th.high_contrast { th.text } else { th.text.alpha(if th.dark { 0.70 } else { 0.66 }) };
     let brief = brief(p, st);
     let reads = !st.words().is_empty() && !brief && st.access.is_none();
@@ -241,8 +259,43 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
     let icon = |g: char, size: f32| move |cx: f32, cy: f32, ink: Rgba| p.glyph(g, size, rect(cx - 16.0 * s, cy - 16.0 * s, 32.0 * s, 32.0 * s), ink);
 
     // ---------------------------------------------------------------- what Flick is doing
+    // Keep the newest two lines. Speech stays in this window, so it follows
+    // the mic, never covers another app on its own and takes no extra focus.
+    if speaking {
+        let words = st.caption.replace(['\r', '\n'], " ");
+        if let Some(t) = p.layout(&words, text_font(), 19.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, w - 36.0 * s, 0, false) {
+            let (tw, full) = Painter::text_size(&t);
+            let h = full.min(50.0 * s);
+            let r = rect(ox + 18.0 * s, y + 11.0 * s, w - 36.0 * s, h);
+            clipped(p, r, || p.draw_layout(&t, ox + (w - tw).max(36.0 * s) / 2.0, r.top + h - full, th.text));
+            y += h + 11.0 * s;
+        }
+    }
     let header = st.underway() || reads;
-    if header {
+    if strip {
+        let cy = y + ROW * s / 2.0;
+        let cx = ox + w / 2.0;
+        let over = l.hover.is_some() || l.focus.is_some();
+        let button = |x: f32, width: f32| rect(cx + x * s, cy - 16.0 * s, width * s, 32.0 * s);
+        hits.push(Hit { act: Act::Composer, r: rect(ox, y, w, ROW * s), tip: "Type to Flick".into(), enabled: true });
+        let fill = if st.muted { th.warning } else { th.text.alpha(0.10) };
+        key(hits, button(-101., 32.), Act::Mute, if st.muted { "Unmute" } else { "Mute, or say “mute”" }, true, Some(fill),
+            if st.muted { Rgba(0., 0., 0., 1.) } else { th.text }, &|x, y, ink| icons::mic(p, x, y, ink, st.muted.then_some(fill)));
+        key(hits, button(62., 40.), Act::EndCall, "End call", true, Some(th.danger), th.on_danger, &|x, y, ink| icons::phone_down(p, x, y, ink));
+        if over {
+            key(hits, button(26., 32.), Act::TypeMessage, "Type to Flick", true, None, th.text, &icon('\u{E765}', 16.));
+            p.text(&clock(l.now - st.call_started), text_font(), 12., DWRITE_FONT_WEIGHT_MEDIUM, button(-66., 48.), quiet, Align::Center);
+            field.live = Some(Live::Bars(cx + 5. * s, cy, if st.muted { quiet } else { th.signal }));
+        } else if st.muted || st.only_named && !speaking {
+            let (title, note) = if st.muted { ("Muted", if st.voice_unmute && st.listening { "Say “unmute”" } else { "Mic off" }) } else { ("Listening", "Say “Flick” first") };
+            p.text(title, text_font(), 14., DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(cx - 62. * s, cy - 18. * s, 120. * s, 20. * s), th.text, Align::Center);
+            p.text(note, text_font(), 12., DWRITE_FONT_WEIGHT_NORMAL, rect(cx - 62. * s, cy + s, 120. * s, 17. * s), quiet, Align::Center);
+        } else {
+            field.live = Some(Live::Wave(cx - if speaking { 3. } else { 41. } * s, cy, th.signal));
+            if !speaking { p.text("Listening", text_font(), 14., DWRITE_FONT_WEIGHT_SEMI_BOLD, button(-18., 77.), th.text, Align::Center); }
+        }
+        y += ROW * s;
+    } else if header {
         let row = ROW * s;
         let cy = y + row / 2.0;
         hits.push(Hit { act: if st.access.is_some() { Act::Body } else { Act::Composer }, r: rect(ox, y, w, row), tip: String::new(), enabled: true });
@@ -297,26 +350,29 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
             }
             x += (kw + 4.0) * s;
         }
+        // While several controls share the row put the clock on the
+        // quieter line. The current step can use the full first line.
+        let mut note_right = right;
         if st.call {
             let t = clock(l.now - st.call_started);
             let measure = Painter { dc: None, dw: p.dw, s };
             let tw = measure.text_tabular(&t, text_font(), 12.0, DWRITE_FONT_WEIGHT_MEDIUM, 0.0, 0.0, quiet);
-            p.text_tabular(&t, text_font(), 12.0, DWRITE_FONT_WEIGHT_MEDIUM, right - tw, cy, quiet);
-            right -= tw + 8.0 * s;
+            let stacked = st.working() || st.paused;
+            p.text_tabular(&t, text_font(), 12.0, DWRITE_FONT_WEIGHT_MEDIUM, right - tw, if stacked { cy + 9.0 * s } else { cy }, quiet);
+            note_right = right - tw - 8.0 * s;
+            if !stacked { right = note_right; }
         }
 
         let tx = ox + 48.0 * s;
         let tw = (right - tx).max(1.0);
-        let note = st.pill_note();
-        let title = match st.download {
-            Some(d) if st.call => format!("Getting speech · {}%", (d * 100.0).round() as i64),
-            _ => st.pill_title(),
-        };
-        if note.is_empty() {
+        let note = if speaking { String::new() } else { st.pill_note() };
+        let title = st.pill_title();
+        if note.is_empty() && !(st.call && (st.working() || st.paused)) {
             p.text(&title, text_font(), 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(tx, cy - 11.0 * s, tw, 22.0 * s), th.text, Align::Left);
         } else {
-            p.text(&title, text_font(), 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(tx, cy - 18.0 * s, tw, 20.0 * s), th.text, Align::Left);
-            let r = rect(tx, cy + 1.0 * s, tw, 17.0 * s);
+            let size = if st.call && st.working() { 13.0 } else { 14.0 };
+            p.text(&title, text_font(), size, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(tx, cy - 18.0 * s, tw, 20.0 * s), th.text, Align::Left);
+            let r = rect(tx, cy + 1.0 * s, (note_right - tx).max(1.0), 17.0 * s);
             let note = note.replace(['\r', '\n'], " ");
             if st.call && st.added.is_empty() {
                 // What was heard loses its start, so the newest words stay in view.
@@ -382,6 +438,16 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
         }
     }
 
+    // Keep a failed call separate from the task's answer and approvals.
+    if !st.call && !st.mic_warning.is_empty() && st.access.is_none() {
+        let h = if let Some(t) = p.layout(&st.mic_warning, text_font(), 13.0, DWRITE_FONT_WEIGHT_MEDIUM, inner - 32.0 * s, 4, false) {
+            let h = Painter::text_size(&t).1;
+            p.draw_layout(&t, ox + 18.0 * s, y + 12.0 * s, th.text);
+            h + 24.0 * s
+        } else { ROW * s };
+        key(hits, rect(ox + w - 40.0 * s, y + 6.0 * s, 32.0 * s, 32.0 * s), Act::ClearHint, "Dismiss mic message", true, None, quiet, &icon(G_CLOSE, 12.0));
+        y += h;
+    }
     // ---------------------------------------------------------------- where you type
     if st.typing() {
         if header {
@@ -411,7 +477,7 @@ fn extras(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, quiet: Rg
     let s = p.s;
     let st = l.st;
     let th = l.th;
-    let w = WIDTH * s;
+    let w = width(st) * s;
     let med = DWRITE_FONT_WEIGHT_MEDIUM;
     let next = !st.queue.is_empty() && !st.busy && st.draft.is_empty();
     if st.attachment.is_empty() && !st.background_next && !next && st.hint.is_empty() {
@@ -429,6 +495,7 @@ fn extras(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, quiet: Rg
                 continue;
             }
             let tw = p.measure(text, text_font(), 12.0, med).min(150.0 * s);
+            if x + tw + 70.0 * s > ox + w { x = ox + 12.0 * s; y += 32.0 * s; }
             let r = rect(x, y, tw + 58.0 * s, 28.0 * s);
             p.fill_round(r, 9.0 * s, th.text.alpha(0.08));
             p.glyph(g, 12.0, rect(x + 7.0 * s, y, 18.0 * s, 28.0 * s), quiet);
@@ -438,7 +505,9 @@ fn extras(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, quiet: Rg
         }
         if next {
             let label = if st.queue.len() == 1 { "Next draft".to_string() } else { format!("Next draft ({})", st.queue.len()) };
-            let r = rect(x, y, p.measure(&label, text_font(), 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD) + 24.0 * s, 28.0 * s);
+            let tw = p.measure(&label, text_font(), 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD) + 24.0 * s;
+            if x + tw + 12.0 * s > ox + w { x = ox + 12.0 * s; y += 32.0 * s; }
+            let r = rect(x, y, tw, 28.0 * s);
             key(hits, r, Act::Next, "Bring back the draft you set aside", true, Some(th.text.alpha(0.08)), th.signal, &|_, _, c| {
                 p.text(&label, text_font(), 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, r, c, Align::Center);
             });
@@ -474,7 +543,7 @@ fn typing(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, field: &m
     let s = p.s;
     let st = l.st;
     let th = l.th;
-    let w = WIDTH * s;
+    let w = width(st) * s;
     let text = l.ed.string();
     // The confirmation gives way to the field as soon as you go to use it.
     let confirming = brief && text.is_empty() && !l.writing;
@@ -486,7 +555,7 @@ fn typing(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, field: &m
     let lay = p.layout(if text.is_empty() { " " } else { &text }, text_font(), TEXT, DWRITE_FONT_WEIGHT_NORMAL, fw, 0, false);
     let content_h = lay.as_ref().map_or(line, |t| Painter::text_size(t).1).max(line);
     let fh = content_h.min(line * 6.0);
-    let row_h = (fh + 28.0 * s).max(ROW * s);
+    let row_h = (fh + (ROW - LINE) * s).max(ROW * s);
     let fy = y + (row_h - fh) / 2.0;
     field.x = fx;
     field.y = fy;
@@ -494,7 +563,7 @@ fn typing(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, field: &m
     field.h = fh;
     field.line = line;
     field.content_h = content_h;
-    let ky = y + row_h - 40.0 * s;
+    let ky = y + row_h - (ROW / 2.0 + 16.0) * s;
     let at = |x: f32| rect(x, ky, 32.0 * s, 32.0 * s);
 
     hits.push(Hit { act: Act::Composer, r: rect(ox, y, w, row_h), tip: String::new(), enabled: true });
@@ -550,7 +619,7 @@ fn typing(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, field: &m
     if sendable || st.underway() {
         key(hits, at(send_x), Act::Send, if st.working() { "Add to this task · Enter" } else { "Send · Enter" }, sendable && !st.pending, Some(th.accent), th.on_accent, &|cx, cy, c| icons::arrow_up(p, cx, cy, c));
     } else {
-        key(hits, at(send_x), Act::Talk, "Talk hands-free · Ctrl+Alt+.", st.ready, None, th.text, &|cx, cy, c| icons::mic(p, cx, cy, c, None));
+        key(hits, at(send_x), Act::Talk, if st.mic_warning.is_empty() { "Talk hands-free · Ctrl+Alt+." } else { "Try the call again · Ctrl+Alt+." }, st.ready, None, th.text, &|cx, cy, c| icons::mic(p, cx, cy, c, None));
     }
     key(hits, at(close_x), Act::Close, if st.underway() { "Close typing · your draft is kept" } else { "Close · your draft is kept" }, true, None, th.text, &|cx, cy, c| {
         p.glyph(G_CLOSE, 12.0, rect(cx - 16.0 * s, cy - 16.0 * s, 32.0 * s, 32.0 * s), c)

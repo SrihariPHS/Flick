@@ -27,7 +27,7 @@ pub enum Stage {
 }
 
 /// What the three rows at the end do. The last one starts a call.
-pub const TRY: [&str; 3] = ["Write a short shopping list in Notepad", "What’s on my screen?", "Talk to me instead"];
+pub const TRY: [&str; 3] = ["Write a short shopping list in Notepad", "What’s on my screen?", "Start a voice call"];
 
 pub struct Look<'a> {
     pub stage: &'a Stage,
@@ -63,6 +63,9 @@ fn demo(p: &Painter, l: &Look, r: &dyn Fn(f32, f32, f32, f32) -> D2D_RECT_F) {
     let regular = DWRITE_FONT_WEIGHT_NORMAL;
     let bold = DWRITE_FONT_WEIGHT_SEMI_BOLD;
     p.fill_round(r(24.0, 24.0, 452.0, 174.0), 20.0 * s, th.signal.alpha(if th.dark { 0.13 } else { 0.12 }));
+
+    // This is an example, even when reduced motion shows only its last frame.
+    p.text("Example", text_font(), 12.0, bold, r(40.0, 40.0, 65.0, 36.0), th.signal, Align::Left);
 
     // Notepad comes up once Flick starts on it, and fills in by itself.
     let up = smooth((at - 2.7) / 0.4) * show;
@@ -101,7 +104,7 @@ fn demo(p: &Painter, l: &Look, r: &dyn Fn(f32, f32, f32, f32) -> D2D_RECT_F) {
             let beat = ((at * 4.6 - i as f32 * 0.8).sin() * 0.5 + 0.5) * 0.7 + 0.3;
             p.fill_circle(cx + (i as f32 - 1.0) * 7.0 * s, cy, 2.5 * s, th.signal.alpha(beat));
         }
-        words("Working…", 1.0);
+        words(if at < 3.3 { "Opening Notepad" } else { "Typing in Notepad" }, 1.0);
     } else {
         p.glyph(crate::state::glyph("checkmark.circle.fill"), 16.0, r(115.0, 40.0, 28.0, 36.0), th.signal.alpha(show));
         words("Done. Your list is ready.", show);
@@ -134,11 +137,10 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         hits.push(Hit { act: a, r: r(30.0, y, 440.0, 54.0), tip: String::new(), enabled: true });
     };
 
-    demo(p, l, &r);
-
     let ready = *l.stage == Stage::Ready;
-    center(if ready { "You’re ready. Try one." } else { "Tell your PC what to do" }, 206., 38., 25., bold, ink);
     if !ready {
+        demo(p, l, &r);
+        center("Tell your PC what to do", 206., 38., 25., bold, ink);
         center("Type or speak. Flick asks before sending or deleting.", 245., 24., 14., med, muted);
     }
     let dy = 6. * (1. - l.t);
@@ -174,18 +176,23 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             center(if note.is_empty() { "Your browser will open. Come back here when you’re done." } else { note }, 438. + dy, 24., 14., med, muted);
         }
         Stage::Waiting => {
-            center("Sign in using your browser", 348. + dy, 28., 17., bold, ink);
-            center("Flick will continue automatically.", 378. + dy, 24., 14., med, muted);
-            for (a, x, title) in [(Act::SetupAgent, 30., "Reopen browser"), (Act::Option(419), 258., "Start over")] {
-                let area = r(x, 423. + dy, 212., 46.);
-                p.fill_round(area, 14. * s, ink.alpha(0.08));
-                hot(hits, a, area, 14., "");
-                p.text(title, text_font(), 15., bold, area, ink, Align::Center);
-            }
+            center("Sign in using your browser", 346. + dy, 28., 17., bold, ink);
+            center("Flick will come back when you’re done.", 374. + dy, 24., 14., med, muted);
+            main(hits, Act::SetupAgent, "Open browser again", 410. + dy);
+            let area = r(175., 472. + dy, 150., 30.);
+            hot(hits, Act::Option(419), area, 15., "");
+            p.text("Start over", text_font(), 14., bold, area, th.signal, Align::Center);
         }
         Stage::Ready => {
+            // Enter and the first Tab target both open an empty composer.
+            // Only choosing an example can start a request or turn on the mic.
+            center("Flick is ready", 35., 40., 26., bold, ink);
+            center("Click Flick on the taskbar any time to type or talk.", 78., 24., 14., med, muted);
+            main(hits, Act::SetupDone, "Open Flick", 120. + dy);
+            center(l.shortcut, 183. + dy, 22., 13., med, muted);
+            p.text("Or try it now", text_font(), 15., bold, r(32., 229., 430., 26.), ink, Align::Left);
             for (i, words) in TRY.iter().enumerate() {
-                let y = 305. + i as f32 * 49. + dy;
+                let y = 264. + i as f32 * 51. + dy;
                 let area = r(30., y, 440., 44.);
                 p.fill_round(area, 12. * s, ink.alpha(0.055));
                 hot(hits, Act::Try(i as u8), area, 12., "");
@@ -193,19 +200,15 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 p.text(words, text_font(), 15., bold, r(84., y, 340., 44.), ink, Align::Left);
                 p.glyph('\u{E76C}', 11., r(432., y, 28., 44.), muted);
             }
-            let area = r(165., 455., 170., 30.);
-            hot(hits, Act::SetupDone, area, 15., "");
-            p.text("Just open Flick", text_font(), 14., bold, area, if th.high_contrast { ink } else { th.signal }, Align::Center);
-            center(l.shortcut, 488., 20., 12.5, med, muted);
         }
     }
     // Put the main action first in the tab order. Use the same picker as Settings.
-    let y = if ready { 250. } else { 285. };
+    let y = if ready { 444. } else { 285. };
     let area = r(30., y, 440., 44.);
     p.stroke_round(area, 12. * s, th.stroke, s);
     hot(hits, Act::Model, area, 12., &l.choice);
-    p.text("AI", text_font(), 14., bold, r(46., y, 32., 44.), muted, Align::Left);
-    p.text(&l.choice, text_font(), 14., med, r(80., y, 340., 44.), ink, Align::Right);
+    p.text("AI and model", text_font(), 14., bold, r(46., y, 100., 44.), muted, Align::Left);
+    p.text(&l.choice, text_font(), 14., med, r(150., y, 270., 44.), ink, Align::Right);
     p.glyph('\u{E70D}', 12., r(430., y, 30., 44.), muted);
     hot(hits, Act::Back, r(432., 30., 38., 38.), 19., "Close");
     p.glyph(G_CLOSE, 12., r(432., 30., 38., 38.), ink);

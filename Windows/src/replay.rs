@@ -108,7 +108,7 @@ impl IStream_Impl for Paced_Impl {
 
 #[derive(Default)]
 pub struct Replay {
-    start: Arc<OnceLock<Instant>>,
+    pub(crate) start: Arc<OnceLock<Instant>>,
     pub phrases: Vec<(Duration, String)>,
 }
 

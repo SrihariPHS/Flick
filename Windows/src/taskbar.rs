@@ -1,6 +1,6 @@
 //! Flick's own button on the taskbar. Windows gives one only to an ordinary window, and the pill is not one, so a
 //! window that is always minimized holds the button. Windows asks a minimized window to open when its button is
-//! clicked. This one never does: it passes the click on, and the pill opens or goes away.
+//! clicked. This one never does: it passes the click on, and the pill opens ready to type.
 use crate::util::log;
 use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicU8, Ordering};
 use windows::core::w;
@@ -13,7 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 /// What a second copy of Flick, or the taskbar, asks of the running one. Goes along as WM_SHOW_FLICK's wParam.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ask {
-    /// The button was clicked: open, or put away what is open.
+    /// The button was clicked. Rise from its place on the taskbar.
     Click = 0,
     Settings = 1,
     New = 2,
@@ -163,8 +163,11 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             }
             _ => LRESULT(0),
         },
-        // Whatever else asks it to open: no.
-        WM_QUERYOPEN => LRESULT(0),
+        // Some shell paths restore the window directly, without SC_RESTORE.
+        WM_QUERYOPEN => {
+            let _ = PostMessageW(Some(host), crate::app::WM_SHOW_FLICK, WPARAM(Ask::Click as usize), LPARAM(0));
+            LRESULT(0)
+        }
         WM_CLOSE => {
             let _ = PostMessageW(Some(host), WM_CLOSE, WPARAM(0), LPARAM(0));
             LRESULT(0)

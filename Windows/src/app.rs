@@ -69,6 +69,10 @@ const T_DEMO: usize = 17;
 const T_REST: usize = 18;
 /// The next thing planned for a set time. It runs only while something is planned.
 const T_LATER: usize = 19;
+const T_PROGRESS: usize = 20;
+const T_CAPTION: usize = 21;
+const T_OPEN: usize = 22;
+const T_TALK: usize = 23;
 
 pub enum AppEvent {
     Agent(u64,Event),
@@ -141,6 +145,11 @@ pub struct App {
     /// The approval prompt on screen when the current phrase began.
     access_at_phrase: Option<String>,
     unheard: crate::call::Unheard,
+    openings: crate::call::early::Openings,
+    live_words: String,
+    wait_for_speaker: bool,
+    talk_key: Option<Instant>,
+    released: bool,
     nook: crate::nook::Link,
     nook_attached: bool,
     prefs_shown: bool,
@@ -216,9 +225,8 @@ pub struct App {
     plus: Option<row::Side>,
     near: bool,
     marks: crate::marks::Marks,
-    /// Flick's place on the taskbar, and when the pill last had the keyboard.
+    /// Flick's place on the taskbar.
     button: Option<Button>,
-    left: f64,
     /// Where the taskbar icon was clicked, for the pill to come up from.
     rise: Option<i32>,
     form: u8,
@@ -297,6 +305,11 @@ pub fn run(startup: bool, ask: Ask) -> i32 {
             sessions: 0,
             access_at_phrase: None,
             unheard: Default::default(),
+            openings: Default::default(),
+            live_words: String::new(),
+            wait_for_speaker: false,
+            talk_key: None,
+            released: false,
             nook: crate::nook::Link::default(),
             nook_attached: false,
             prefs_shown: false,
@@ -355,7 +368,6 @@ pub fn run(startup: bool, ask: Ask) -> i32 {
             marks: Default::default(),
             tray: NOTIFYICONDATAW::default(),
             button: None,
-            left: 0.0,
             rise: None,
             form: 0,
             dressed: (false, false, false, 0),
@@ -425,8 +437,8 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_HOTKEY => {
             with(|a| match wp.0 as i32 {
-                HK_TYPE => a.toggle(),
-                HK_CALL => a.talk(),
+                HK_TYPE => a.open(),
+                HK_CALL => a.talk_shortcut(),
                 HK_ESCAPE => a.close(),
                 _ => {}
             });
@@ -457,7 +469,21 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED | WM_SYSCOLORCHANGE | WM_POWERBROADCAST => {
             with(|a| {
+                let previous = a.theme;
                 a.theme = Theme::current();
+                if (previous.dark, previous.high_contrast) != (a.theme.dark, a.theme.high_contrast) {
+                    a.style_tips();
+                }
+                if !previous.reduced_motion && a.theme.reduced_motion {
+                    a.dock = None;
+                    a.turning = false;
+                    a.st.transition = 1.;
+                    let _ = KillTimer(Some(hwnd), T_CARET);
+                    a.caret_on = true;
+                    for win in [&a.pill, &a.prefs] {
+                        if let Some(layer) = &win.layer { let _ = layer.settle(); }
+                    }
+                }
                 a.refresh();
                 a.show_marks();
                 // The PC may have slept through something.
@@ -471,7 +497,15 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             LRESULT(0)
         }
         WM_DISPLAYCHANGE => {
-            with(|a| a.refresh());
+            with(|a| {
+                // Windows can move the canvas independently when a display goes away.
+                a.dock = None;
+                a.refresh();
+                if a.pill_visible {
+                    let r = a.pill.rect();
+                    a.pill.place(r.left, r.top, r.right - r.left, r.bottom - r.top, false);
+                }
+            });
             LRESULT(0)
         }
         // Signing out was called off, by another app or the person.
@@ -543,7 +577,30 @@ fn key_down(vk: VIRTUAL_KEY) -> bool {
 }
 
 impl App {
+    fn style_tip(&self, tip: HWND) {
+        use windows::Win32::UI::Controls::{SetWindowTheme, TTM_SETTIPBKCOLOR, TTM_SETTIPTEXTCOLOR};
+        // Windows ignores tooltip colours while visual styles are active.
+        // Let Windows supply both colours in high contrast and light mode.
+        unsafe {
+            if self.theme.dark && !self.theme.high_contrast {
+                let _ = SetWindowTheme(tip, w!(""), w!(""));
+                SendMessageW(tip, TTM_SETTIPBKCOLOR, Some(WPARAM(0x302A25)), None);
+                SendMessageW(tip, TTM_SETTIPTEXTCOLOR, Some(WPARAM(0xFFFFFF)), None);
+            } else {
+                let _ = SetWindowTheme(tip, PCWSTR::null(), PCWSTR::null());
+            }
+        }
+    }
+
+    fn style_tips(&self) {
+        for win in [&self.pill, &self.prefs].into_iter()
+            .chain(self.kin.iter().map(|n| &n.side.win)).chain(self.plus.iter().map(|n| &n.win)) {
+            self.style_tip(win.tip);
+        }
+    }
+
     fn start(&mut self, startup: bool, ask: Ask) {
+        self.style_tips();
         self.button = Some(Button::new(self.host));
         self.keep_time();
         unsafe {
@@ -573,8 +630,9 @@ impl App {
                 self.show_prefs();
             }
         } else if startup {
-            // Sign-in startup keeps the user's last hidden state and never steals
-            // the keyboard. A deliberate launch is handled below.
+            // At sign-in restore the resting pill, unless it was put away.
+            // present_pill leaves the keyboard with the app in front.
+            if self.settings.pill_open { self.present_pill(); }
         } else {
             // A click on Start or the taskbar is an explicit request. Open the
             // pill even when the user hid it before quitting.
@@ -684,7 +742,7 @@ impl App {
                             st.trail.remove(0);
                         }
                     }
-                    st.status = s;
+                    st.start_step(s, Instant::now());
                 }
             }
             Event::Steerable(on) => st.steerable = on,
@@ -838,6 +896,7 @@ impl App {
         self.learn_correction(&text, true);
         // A hint was about the words being written, and they are on their way.
         self.st.hint.clear();
+        if !self.st.call { self.st.mic_warning.clear(); }
         if self.given.is_empty() && self.quick_words(&text) {
             // The row may have turned, so the words are taken out where they were written.
             for ed in std::iter::once(&mut self.ed).chain(self.kin.iter_mut().map(|k| k.words())) {
@@ -874,7 +933,11 @@ impl App {
         }
         self.ed.set("");
         self.st.draft.clear();
-        self.close_row();
+        // Dispatch draws the new state. An intermediate refresh here turns
+        // the empty field into a drop for one frame and clips both edges.
+        self.st.inline = false;
+        self.st.background_next = false;
+        self.give_keys_back();
         self.dispatch(text, false);
     }
 
@@ -1179,7 +1242,7 @@ impl App {
         st.paused = false;
         st.checkpoint.clear();
         st.busy = true;
-        st.status = "Thinking".into();
+        st.start_step("Thinking".into(), Instant::now());
         st.trail.clear();
         st.operation_count = 0;
         st.last_operation.clear();
@@ -1188,7 +1251,8 @@ impl App {
         st.background = crate::shortcuts::background(&text);
         // The next notes are about something new. The ones on screen stay until then.
         if self.visiting { self.kept.renew = true } else { self.marks.renew = true }
-        let history = self.told();
+        let mut history = self.told();
+        if voice && !self.visiting { history.push_str(&self.openings.context()); }
         let st = &mut self.st;
         let req = Request {
             background: st.background,
@@ -1233,7 +1297,7 @@ impl App {
             look_only: crate::prompts::only_look(&text),
             focus: st.focus.clone(),
             voice: true,
-            history: self.told(),
+            history: self.told() + &self.openings.context(),
             auto_access: self.settings.auto_access,
             private: st.private,
             initial_window: self.front.0 as isize,
@@ -1279,6 +1343,7 @@ impl App {
     }
 
     pub fn stop(&mut self) {
+        if !self.visiting { self.unfinished = None; self.clear_openings(); }
         self.drop_early();
         if self.st.busy {
             self.send(Command::Stop);
@@ -1321,12 +1386,20 @@ impl App {
         if let Some(a) = self.st.access.take() {
             log(&format!("approval answered: allow={allow}"));
             self.send(Command::Answer { key: a.key, allow });
-            self.st.status = if allow { "Continuing".into() } else { "Stopping".into() };
+            self.st.start_step(if allow { "Continuing" } else { "Stopping" }.into(), Instant::now());
         }
         self.refresh();
     }
 
     // ---------------------------------------------------------------- voice
+
+    fn talk_shortcut(&mut self) {
+        self.talk();
+        if self.st.call {
+            self.talk_key = Some(Instant::now());
+            unsafe { SetTimer(Some(self.host), T_TALK, 40, None); }
+        }
+    }
 
     pub fn talk(&mut self) {
         if self.training { return; }
@@ -1365,6 +1438,7 @@ impl App {
         self.sessions += 1;
         self.voice_session = self.sessions;
         let session = self.voice_session;
+        self.wait_for_speaker = crate::speaker::profile().exists();
         self.speech_apps = Default::default();
         self.unheard = Default::default();
         // Enumerating Start may be slow. Never wait for it to open the mic.
@@ -1388,6 +1462,11 @@ impl App {
             v.stop();
         }
         self.voice_session = 0;
+        self.clear_openings();
+        self.talk_key = None;
+        self.released = false;
+        unsafe { let _ = KillTimer(Some(self.host), T_TALK); }
+        self.unfinished = None;
         self.access_at_phrase = None;
         if self.st.hearing {
             self.send(Command::Hearing(false));
@@ -1398,6 +1477,10 @@ impl App {
     }
 
     fn end_call(&mut self) {
+        self.finish_call(String::new());
+    }
+
+    fn finish_call(&mut self, problem: String) {
         if !self.st.call {
             return;
         }
@@ -1409,7 +1492,11 @@ impl App {
         st.muted = false;
         st.caption.clear();
         st.reply.clear();
-        st.mic_warning.clear();
+        st.mic_warning = problem;
+        if !st.mic_warning.is_empty() {
+            log("recognition failed");
+            self.present_pill();
+        }
         log("call ended");
         self.refresh();
     }
@@ -1422,6 +1509,8 @@ impl App {
             return self.refresh();
         }
         self.st.muted = on;
+        self.clear_openings();
+        self.unfinished = None;
         self.drop_early();
         if self.st.hearing {
             self.st.hearing = false;
@@ -1431,6 +1520,7 @@ impl App {
         self.access_at_phrase = None;
         log(if on { "call muted" } else { "call unmuted" });
         if on && !self.st.voice_unmute {
+            self.st.preparing = false;
             self.quiet();
             log("recognition suspended");
         } else if !on && self.voice.is_none() {
@@ -1452,6 +1542,23 @@ impl App {
                 log("recognition suspended");
             }
         }
+    }
+
+    fn clear_openings(&mut self) {
+        self.openings = Default::default();
+        self.live_words.clear();
+        unsafe { let _ = KillTimer(Some(self.host), T_OPEN); }
+    }
+
+    /// The only work allowed on unfinished speech is to open or place an
+    /// exact app. Don't guess before speaker verification or an approval.
+    fn open_spoken(&mut self, still: bool) {
+        if self.wait_for_speaker || self.released || !self.settings.auto_access || !self.st.ready
+            || self.st.working() || self.st.paused || self.st.access.is_some() || self.st.muted
+            || self.st.room == "noisy" || self.st.video_mode || self.unheard.going()
+            || !self.given.is_empty() || self.unfinished.is_some()
+            || self.st.only_named && !crate::call::addressed(&self.live_words) { return; }
+        self.openings.hear(&self.live_words, still);
     }
 
     fn voice_event(&mut self, session: u64, e: crate::voice::Event) {
@@ -1477,10 +1584,17 @@ impl App {
                         self.send(Command::Hearing(true));
                     }
                     self.st.hearing = true;
-                    self.st.caption = util::clip(&text, 300);
+                    self.st.caption = crate::call::caption(&text, self.st.private);
+                    if self.live_words != text {
+                        self.live_words = text;
+                        self.open_spoken(false);
+                        unsafe { SetTimer(Some(self.host), T_OPEN, 250, None); }
+                    }
                 }
             }
             V::Heard(text) => {
+                unsafe { let _ = KillTimer(Some(self.host), T_OPEN); }
+                self.live_words.clear();
                 let was = self.st.hearing;
                 let at_start = if was { self.access_at_phrase.take() } else { None };
                 if self.unheard.over(self.st.muted, !was, Instant::now()) {
@@ -1488,10 +1602,15 @@ impl App {
                     self.drop_early();
                 } else {
                     if !self.st.muted {
-                        self.st.caption = util::clip(&text, 300);
+                        self.st.caption = crate::call::caption(&text, self.st.private);
                     }
                     self.heard(session, text, at_start);
+                    if !self.st.caption.is_empty() {
+                        unsafe { SetTimer(Some(self.host), T_CAPTION, 2400, None); }
+                    }
                 }
+                if self.unfinished.is_none() { self.clear_openings(); }
+                if self.released { self.end_call(); }
                 // Only now is it known what the words change, so a step that waited for them goes on after that. With
                 // half a sentence it waits for the rest, though never for long (`Session::release_held`).
                 if std::mem::take(&mut self.st.hearing) && !(self.st.busy && self.unfinished.is_some()) {
@@ -1504,6 +1623,7 @@ impl App {
                 self.phrase_lost();
                 self.st.listening = false;
                 self.st.preparing = true;
+                self.st.mic_warning = "Reconnecting…".into();
                 log("recognition interrupted; restarting");
             }
             V::OnThisPc => {
@@ -1511,26 +1631,17 @@ impl App {
                 self.settings.save();
                 self.st.hint = "Listening with speech on this PC. You can change that in Settings, under Voice.".into();
             }
-            V::Problem(m, fatal) => {
-                self.st.mic_warning = m.clone();
-                self.st.hint = m;
-                if fatal {
-                    self.phrase_lost();
-                    self.st.preparing = false;
-                    self.st.listening = false;
-                    log("recognition failed");
-                }
-            }
-            V::Ended => {
-                self.phrase_lost();
-                self.st.listening = false;
-                self.st.preparing = false;
-            }
+            V::Problem(m, true) => self.finish_call(m),
+            V::Problem(m, false) => self.st.mic_warning = m,
+            V::Ended => self.finish_call("The mic stopped. Try starting the call again.".into()),
         }
     }
 
     /// The microphone went away in the middle of a phrase, so the rest of it will not come.
     fn phrase_lost(&mut self) {
+        self.unfinished = None;
+        self.clear_openings();
+        self.st.caption.clear();
         self.drop_early();
         self.access_at_phrase = None;
         self.unheard = Default::default();
@@ -1577,6 +1688,7 @@ impl App {
             let t = self.speech_apps.apply(&t,
                 if self.st.private { &[] } else { &self.settings.memories },
                 if !self.st.private && self.settings.learn_words { &self.settings.learned_words } else { &[] });
+            if self.live_words == text { self.open_spoken(true); }
             self.think_ahead(&t);
             self.early_revision = revision;
         }
@@ -1589,6 +1701,7 @@ impl App {
         let gate = self.gate();
         let verdict = decide(&gate, &Phrase { session, text: &text, access_at_start: access_at_start.as_deref() });
         if verdict == Heard::Ignore {
+            self.st.caption.clear();
             if !text.trim().is_empty() {
                 log(if self.st.muted { "speech ignored: muted" } else { "speech ignored" });
             }
@@ -1632,7 +1745,7 @@ impl App {
                 if remember {
                     self.st.recent_speech = crate::hearing::Recent::new(&original, &t, self.st.private);
                 }
-                if t != original { self.st.caption = util::clip(&t, 300); }
+                self.st.caption = crate::call::caption(&t, self.st.private);
                 if self.quick_words(&t) { return self.drop_early(); }
                 self.st.reply.clear();
                 self.dispatch(crate::shortcuts::dictation(&t), true);
@@ -1869,7 +1982,31 @@ impl App {
                     if t >= 1. || !self.prefs_shown { self.turning = false; self.st.transition=1.; }
                     self.draw_prefs();
                 }
-                T_CLOCK => self.refresh(),
+                T_CLOCK | T_PROGRESS => self.refresh(),
+                T_OPEN => {
+                    let _ = KillTimer(Some(self.host), T_OPEN);
+                    if self.st.hearing && !self.live_words.is_empty() { self.open_spoken(true); }
+                }
+                T_TALK => {
+                    // A tap toggles hands-free. For a hold, let Windows finish
+                    // the words already in progress and then release the mic.
+                    if self.released { return self.end_call(); }
+                    if GetAsyncKeyState(VK_OEM_PERIOD.0 as i32) >= 0 {
+                        let _ = KillTimer(Some(self.host), T_TALK);
+                        if self.talk_key.take().is_some_and(|at| at.elapsed().as_millis() >= 450) {
+                            if !self.st.hearing { return self.end_call(); }
+                            self.released = true;
+                            SetTimer(Some(self.host), T_TALK, 2500, None);
+                        }
+                    }
+                }
+                T_CAPTION => {
+                    let _ = KillTimer(Some(self.host), T_CAPTION);
+                    if !self.st.hearing && !self.st.caption.is_empty() {
+                        self.st.caption.clear();
+                        self.refresh();
+                    }
+                }
                 T_LEVEL => {
                     if let Some(v) = &self.voice {
                         let l = v.level();
@@ -1978,7 +2115,7 @@ impl App {
     fn sign(&self, at_work: bool) {
         use crate::taskbar::Sign;
         let mut all = std::iter::once(&self.st).chain(self.kin.iter().map(|k| &k.st));
-        let sign = if all.any(|st| st.access.is_some()) { Sign::Asks } else if at_work { Sign::Working } else if self.st.call && !self.st.muted { Sign::Listening } else { Sign::None };
+        let sign = if all.any(|st| st.access.is_some()) { Sign::Asks } else if at_work { Sign::Working } else if self.st.call && self.st.listening && !self.st.muted { Sign::Listening } else { Sign::None };
         if let Some(b) = &self.button { b.sign(sign); }
     }
 
@@ -1994,6 +2131,17 @@ impl App {
         self.sign(at_work);
         self.edges.show(at_work && !self.theme.high_contrast, self.work_area(), self.pill.scale());
         self.st.draft = self.ed.string();
+        // One wake-up for all Flicks. No polling and no timer when idle.
+        let at = Instant::now();
+        let next = std::iter::once(&mut self.st).chain(self.kin.iter_mut().map(|k| &mut k.st))
+            .filter_map(|st| st.update_progress(at)).min();
+        unsafe {
+            if let Some(wait) = next {
+                SetTimer(Some(self.host), T_PROGRESS, wait.as_millis() as u32 + 1, None);
+            } else {
+                let _ = KillTimer(Some(self.host), T_PROGRESS);
+            }
+        }
         if self.pill_visible {
             self.draw_pill();
         }
@@ -2242,7 +2390,7 @@ impl App {
         let to = RECT { left: x, top: y, right: x + w, bottom: y + h };
         // All the room it can need from here, so the window under it can stay still.
         let roam = if self.drag.is_some() || self.dock.is_some() { to } else {
-            let full = (pill::WIDTH * s).ceil() as i32 + margin * 2;
+            let full = (pill::WIDE * s).ceil() as i32 + margin * 2;
             let tall = ((reply_limit + 230.0 * s) as i32 + margin * 2).min(wa.bottom - wa.top);
             let (fx, _) = self.pill_origin(full, tall, wa);
             // It can grow up or down, whichever has room where it is taken. With both on the canvas, the window goes along
@@ -2258,13 +2406,13 @@ impl App {
         let dress = (self.theme.dark, self.theme.solid, self.theme.high_contrast, s.to_bits());
         let Some(layer) = self.pill.layer.as_mut() else { return };
         if turned && shown { let _ = layer.turn_over(&self.gfx, &self.theme); }
-        let spring = (shown && !moved && (turned || to != was)).then_some(if turned { crate::gfx::FORM } else { crate::gfx::SHAPE });
-        let gliding = spring.is_some() && !self.theme.reduced_motion;
+        let duration = (shown && !moved && (turned || to != was)).then_some(if turned { crate::gfx::FORM } else { crate::gfx::SHAPE });
+        let gliding = duration.is_some() && !self.theme.reduced_motion;
         let done = if gliding { self.in_motion() } else { None };
         let Some(layer) = self.pill.layer.as_mut() else { return };
-        if spring.is_some() || !shown || moved || to != was || turned || self.dressed != dress {
+        if duration.is_some() || !shown || moved || to != was || turned || self.dressed != dress {
             self.dressed = dress;
-            let _ = layer.shape(&self.gfx, &self.theme, crate::gfx::Spot { w: w - margin * 2, h: h - margin * 2, radius, margin, at, canvas: Some(canvas) }, s, spring);
+            let _ = layer.shape(&self.gfx, &self.theme, crate::gfx::Spot { w: w - margin * 2, h: h - margin * 2, radius, margin, at, canvas: Some(canvas) }, s, duration);
         }
         if let Some(b) = done { let _ = b.End(); }
         let mut hits = vec![];
@@ -2322,8 +2470,6 @@ impl App {
     fn asked(&mut self, ask: Ask) {
         log(&format!("asked: {ask:?}"));
         match ask {
-            // The click itself takes the keyboard from the pill, so having had it a moment ago counts as having it.
-            Ask::Click if self.pill_visible && !self.prefs_shown && (self.writing() || now() - self.left < 0.6) => self.close(),
             Ask::Click | Ask::Open => {
                 let mut p = POINT::default();
                 unsafe { let _ = GetCursorPos(&mut p); }
@@ -2342,15 +2488,7 @@ impl App {
         }
     }
 
-    /// The shortcut opens Flick ready to type, and puts it away when it's already there.
-    pub fn toggle(&mut self) {
-        if self.pill_visible && self.writing() {
-            self.close();
-        } else {
-            self.open();
-        }
-    }
-
+    /// Asking for Flick twice still means type here. Only Escape, Close and Hide put it away.
     pub fn open(&mut self) {
         self.connect();
         if self.nook_attached && !self.st.setup {
@@ -2358,6 +2496,16 @@ impl App {
         } else if self.st.setup {
             self.show_prefs();
         } else {
+            // Show Desktop, a full-screen window or a display change can bury an
+            // already visible pill. Raise it on explicit requests, never on progress.
+            if self.pill_visible {
+                unsafe {
+                    if IsIconic(self.pill.hwnd).as_bool() { let _ = ShowWindow(self.pill.hwnd, SW_RESTORE); }
+                }
+                self.pill.show();
+            }
+            self.pill.keyboard = false;
+            self.pill.focus = None;
             self.begin_typing();
         }
     }
@@ -2377,9 +2525,9 @@ impl App {
             }
         }
         self.present_pill();
-        if self.st.access.is_none() {
-            self.take_keys();
-        }
+        // An approval keeps its own controls. Tab reaches them, Enter alone
+        // can never confirm a question that arrived while someone was typing.
+        self.take_keys();
         self.refresh();
     }
 
@@ -2651,7 +2799,7 @@ impl App {
         // The shape alone, without the room for its shadow, for comparing with what is on the screen.
         let (r, m) = (self.pill.rect(), self.pill.layer.as_ref().map_or(0, |l| l.margin));
         let v = serde_json::json!({"box": [r.left + m, r.top + m, r.right - m, r.bottom - m], "pill": list(&self.pill, self.pill_visible), "settings": list(&self.prefs, self.prefs_shown), "focus": self.prefs.focused().map(|a|format!("{:?}", a)), "phase": self.st.phase(), "stage": if self.prefs_shown && self.st.setup { format!("{:?}", self.stage()) } else { String::new() },
-            "title": self.st.pill_title(), "given": self.st.attachment, "over": self.st.over, "words": self.st.words(), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1,
+            "title": self.st.pill_title(), "detail": self.st.pill_note(), "given": self.st.attachment, "over": self.st.over, "words": self.st.words(), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1,
             "row": self.row_hits(), "flicks": self.kin.len() + 1, "place": self.place + 1, "notes": self.marks.hits(), "note": self.marks.open()});
         // Only the checks read this. One that is reading it just now holds it for a moment.
         let (to, text) = (util::local_dir().join("hits.json"), v.to_string());
@@ -2934,7 +3082,6 @@ impl App {
                 } else {
                     // Looking elsewhere leaves the pill, the draft and the row as they are.
                     if !on {
-                        self.left = now();
                         self.pill.keyboard = false;
                         self.pill.focus = None;
                         self.activatable(false);
@@ -3173,6 +3320,7 @@ impl App {
                 }
             }
             Act::Background => self.st.background_next = !self.st.background_next,
+            Act::ClearHint if !self.st.call && !self.st.mic_warning.is_empty() => self.st.mic_warning.clear(),
             Act::ClearHint => self.st.hint.clear(),
             Act::Setup => {
                 self.st.setup = true;
@@ -3545,7 +3693,7 @@ impl App {
     fn tray_menu(&mut self) {
         let hot = |ok: bool, k: &str| if ok { format!("\t{k}") } else { String::new() };
         let mut items = vec![
-            (900, format!("Type to Flick{}", hot(self.hotkeys.0, "Ctrl+Alt+→")), false, true),
+            (900, format!("Type to Flick{}", hot(self.hotkeys.0, if self.fallback { "Ctrl+Alt+F" } else { "Ctrl+Alt+→" })), false, true),
             (901, format!("{}{}", if self.st.call { "End call" } else { "Start a call" }, hot(self.hotkeys.1, "Ctrl+Alt+.")), false, true),
             (0, "-".into(), false, true),
         ];
@@ -3723,6 +3871,13 @@ impl App {
         let w: Vec<u16> = tip.encode_utf16().take(127).collect();
         if self.tray.szTip[..w.len()] == w[..] && self.tray.szTip[w.len()] == 0 {
             return;
+        }
+        // Standard window names give UI Automation the same short status as
+        // the pill, without exposing drafts, transcripts or the answer.
+        unsafe {
+            let name = if self.st.underway() || !self.st.mic_warning.is_empty() { format!("Flick pill · {}", self.st.pill_title()) } else { "Flick pill".into() };
+            let _ = SetWindowTextW(self.pill.hwnd, pcw(&wide(&name)));
+            if let Some(button) = &self.button { let _ = SetWindowTextW(button.hwnd, pcw(&wide(&tip))); }
         }
         self.tray.szTip = [0; 128];
         self.tray.szTip[..w.len()].copy_from_slice(&w);

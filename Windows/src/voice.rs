@@ -203,6 +203,11 @@ fn rehearse(session: u64, script: String, rx: Receiver<Msg>, lv: Arc<std::sync::
         if stopped(&rx, Duration::from_millis(1500)) {
             return finish(late);
         }
+        if phrase == "!mic" {
+            emit(session, Event::Problem("No microphone found. Connect a mic, then try the call again.".into(), true));
+            emit(session, Event::Ended);
+            return finish(late);
+        }
         if phrase == "!drop" {
             emit(session, Event::Hearing("half a".into()));
             ahead.hearing("half a");

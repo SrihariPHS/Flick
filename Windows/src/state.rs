@@ -2,6 +2,7 @@
 //! The wording follows the Mac app's `Voice.swift`, so both platforms say the same thing.
 
 use serde_json::{json, Value};
+use std::time::{Duration, Instant};
 
 use crate::settings::{Model, LEVEL_NAMES};
 
@@ -28,6 +29,9 @@ pub struct State {
     pub answer: String,
     pub reply: String,
     pub status: String,
+    /// The step timer belongs to this Flick, even when another one comes forward.
+    pub step_started: Option<Instant>,
+    pub progress: String,
     pub focus: String,
     pub caption: String,
     pub setup: bool,
@@ -119,6 +123,11 @@ impl State {
     pub fn underway(&self) -> bool {
         self.working() || self.call || self.paused || self.access.is_some()
     }
+    pub fn call_strip(&self) -> bool {
+        self.call && !self.working() && !self.paused && self.access.is_none() && !self.inline
+            && self.reply.is_empty() && self.mic_warning.is_empty() && !self.preparing && self.added.is_empty()
+    }
+
     pub fn typing(&self) -> bool {
         self.access.is_none() && (!self.underway() || self.inline)
     }
@@ -138,12 +147,12 @@ impl State {
     }
     /// Nothing to read, answer or finish typing, so the pill can be a drop until you go to it. Quiet work counts.
     pub fn at_rest(&self) -> bool {
-        !self.setup && !self.call && !self.paused && !self.over && self.access.is_none() && !self.inline && !self.background_next && !self.needs_help() && self.outcome != "ask"
+        !self.setup && !self.call && self.mic_warning.is_empty() && !self.paused && !self.over && self.access.is_none() && !self.inline && !self.background_next && !self.needs_help() && self.outcome != "ask"
             && self.draft.trim().is_empty() && self.attachment.is_empty() && self.added.is_empty() && (self.working() || self.words().is_empty() || self.seen || self.simply_done())
     }
     /// An answer nobody has gone to yet: only its words, in a bubble that fits them. Pointing at it opens the whole pill.
     pub fn glance(&self) -> bool {
-        !self.at_rest() && !self.over && !self.setup && !self.underway() && !self.inline && !self.background_next && !self.needs_help() && !self.words().trim().is_empty()
+        !self.at_rest() && self.mic_warning.is_empty() && !self.over && !self.setup && !self.underway() && !self.inline && !self.background_next && !self.needs_help() && !self.words().trim().is_empty()
             && ["answer", "observed", "verified", "reported"].contains(&self.outcome.as_str())
             && self.draft.trim().is_empty() && self.attachment.is_empty() && self.added.is_empty() && self.hint.is_empty()
     }
@@ -158,6 +167,36 @@ impl State {
     pub fn may_be_brief(&self) -> bool {
         !self.underway() && !self.needs_help() && self.outcome != "ask" && !self.words().is_empty() && !self.words().trim().contains('\n')
     }
+    pub fn start_step(&mut self, status: String, at: Instant) {
+        self.status = status;
+        self.step_started = Some(at);
+        self.progress.clear();
+    }
+
+    /// Delay only the label, never the action. A short step stays under “Thinking”.
+    /// Returns the next time the display can change without another agent event.
+    pub fn update_progress(&mut self, at: Instant) -> Option<Duration> {
+        if !self.working() || self.paused || self.access.is_some() { return None; }
+        let elapsed = at.saturating_duration_since(self.step_started?);
+        let show = Duration::from_millis(300);
+        let long = Duration::from_secs(8);
+        if elapsed < show && self.status != "Thinking" { return Some(show - elapsed); }
+        if elapsed < long {
+            if self.progress.is_empty() { self.progress.clone_from(&self.status); }
+            return Some(long - elapsed);
+        }
+        if !self.status.is_empty() && self.status != "Your turn" && !self.progress.starts_with("Still ") {
+            let mut words = self.status.clone();
+            if let Some(first) = words.get_mut(..1) { first.make_ascii_lowercase(); }
+            self.progress = format!("Still {words}…");
+        }
+        None
+    }
+
+    fn step_title(&self) -> String {
+        if self.progress.is_empty() { "Thinking".into() } else { self.progress.clone() }
+    }
+
     pub fn pill_title(&self) -> String {
         if self.access.is_some() {
             return "Needs approval".into();
@@ -165,22 +204,21 @@ impl State {
         if self.paused {
             return if self.spent() { "Paused · usage limit" } else { "Paused" }.into();
         }
-        if self.busy && self.background && self.mic_warning.is_empty() {
-            return if self.call && self.muted { "Background · muted" } else { "Background" }.into();
-        }
         if self.call {
             if !self.mic_warning.is_empty() {
                 return self.mic_warning.clone();
             }
+            if self.muted && !self.working() { return "Muted".into(); }
+            if let Some(p) = self.download {
+                return format!("Getting speech · {}%", (p * 100.0).round() as i64);
+            }
             if self.preparing {
-                return "Connecting…".into();
+                return "Starting mic…".into();
             }
             if self.working() {
-                return if self.muted { "Working · muted" } else { "Working…" }.into();
+                return self.step_title();
             }
-            if self.muted {
-                return "Muted".into();
-            }
+            if self.hearing { return "Hearing you…".into(); }
             if !self.reply.is_empty() && self.outcome == "ask" {
                 return "Your turn".into();
             }
@@ -190,8 +228,9 @@ impl State {
             return "Listening".into();
         }
         if self.working() {
-            return "Working…".into();
+            return self.step_title();
         }
+        if !self.mic_warning.is_empty() { return "Call ended".into(); }
         if self.failed || ["blocked", "retry", "error"].contains(&self.outcome.as_str()) {
             return "Needs attention".into();
         }
@@ -213,11 +252,24 @@ impl State {
         if let Some(a) = &self.access {
             return if a.unasked { "You didn’t ask for this step".into() } else { String::new() };
         }
-        if self.paused || self.working() {
-            return String::new();
+        if self.call && !self.muted && !self.caption.is_empty() {
+            return self.caption.clone();
         }
+        if self.working() {
+            return match (self.background, self.call && self.muted) {
+                (true, true) => "Background · muted",
+                (true, false) => "In the background",
+                (false, true) => "Muted",
+                _ => "",
+            }.into();
+        }
+        if self.paused { return String::new(); }
         if self.call {
-            return if self.muted { String::new() } else { self.caption.clone() };
+            if self.muted {
+                return if self.voice_unmute && self.listening { "Say “unmute” or tap the mic" } else { "Mic off" }.into();
+            }
+            if self.preparing { return String::new(); }
+            return if self.only_named { "Say “Flick” first" } else { "" }.into();
         }
         self.asked().to_string()
     }
@@ -275,13 +327,7 @@ impl State {
             return "Task paused".into();
         }
         if self.busy || self.quick {
-            if self.waiting_for_progress {
-                return "Waiting for update".into();
-            }
-            if !self.status.is_empty() && self.status != "Working" {
-                return self.status.clone();
-            }
-            return if self.background { "Background task" } else { "Working" }.into();
+            return self.step_title();
         }
         if self.failed || ["blocked", "retry"].contains(&self.outcome.as_str()) {
             return "Needs attention".into();
@@ -355,17 +401,8 @@ impl State {
     }
 
     pub fn phase(&self) -> String {
-        if self.call && (self.muted || ((self.busy || self.quick) && !self.hearing)) {
-            return self.task_phase();
-        }
-        if self.background && self.busy {
-            return "Background".into();
-        }
-        if self.call && !self.mic_warning.is_empty() {
-            return self.mic_warning.clone();
-        }
-        if let Some(p) = self.download {
-            return format!("Getting speech · {}%", (p * 100.0).round() as i64);
+        if self.access.is_some() || self.working() || self.call || !self.mic_warning.is_empty() {
+            return self.pill_title();
         }
         if self.hearing {
             return "Hearing you…".into();
@@ -373,14 +410,8 @@ impl State {
         if self.paused {
             return if !self.draft.is_empty() { "Paused · draft ready" } else if self.spent() { "Paused · usage limit" } else { "Paused" }.into();
         }
-        if self.call && !self.draft.is_empty() && !self.busy {
-            return "Review draft".into();
-        }
         if self.preparing {
             return "Starting mic".into();
-        }
-        if self.busy || self.quick {
-            return if self.status.is_empty() { "Working".into() } else { self.status.clone() };
         }
         if self.failed {
             return "Needs attention".into();
@@ -527,11 +558,30 @@ mod tests {
     }
 
     #[test]
+    fn an_idle_call_is_small_but_a_reply_or_question_has_room() {
+        let mut st = State { call: true, listening: true, ..ready() };
+        assert!(st.call_strip());
+        st.hearing = true;
+        st.caption = "Open calculator".into();
+        assert!(st.call_strip());
+        st.reply = "Please check the result.".into();
+        assert!(!st.call_strip());
+        st.reply.clear();
+        st.busy = true;
+        assert!(!st.call_strip());
+        st.busy = false;
+        st.inline = true;
+        assert!(!st.call_strip());
+    }
+
+    #[test]
     fn phases_follow_the_mac() {
         let mut s = ready();
         assert_eq!(s.phase(), "Ready");
         s.busy = true;
-        s.status = "Opening app".into();
+        let start = Instant::now();
+        s.start_step("Opening app".into(), start);
+        s.update_progress(start + Duration::from_millis(300));
         assert_eq!(s.phase(), "Opening app");
         s.access = Some(Access { key: "1".into(), message: "Send in Mail?".into(), confirm: true, scope: None, unasked: false, lasting: false });
         assert_eq!(s.task_phase(), "Needs approval");
@@ -560,10 +610,10 @@ mod tests {
         s.busy = true;
         s.operation_count = 2;
         s.last_operation = "Typing".into();
-        assert_eq!(s.phase(), "Working");
+        assert_eq!(s.phase(), "Thinking");
         assert_eq!(s.task_detail(), "Step 2 · Typing");
         s.hearing = true;
-        assert_eq!(s.phase(), "Hearing you…");
+        assert_eq!(s.phase(), s.pill_title());
     }
 
     #[test]
@@ -580,28 +630,33 @@ mod tests {
         assert_eq!(v["engine"], "Codex · Medium");
     }
 
-    /// Steps, retries and status changes must not move the pill or put planning on screen.
     #[test]
-    fn progress_never_changes_the_pill() {
-        let mut s = ready();
-        s.question = "Open Notepad".into();
-        s.busy = true;
-        let look = |s: &State| (s.pill_title(), s.pill_note(), s.typing(), s.words().to_string());
-        let first = look(&s);
-        assert_eq!(first, ("Working…".into(), String::new(), false, String::new()));
-        for (status, steps, last) in [("Opening app", 1, "Opening app"), ("Using your PC", 4, "Typing"), ("Checking the result", 9, "Reading the window (failed)")] {
-            s.status = status.into();
-            s.operation_count = steps;
-            s.last_operation = last.into();
-            s.waiting_for_progress = steps == 9;
-            s.trail.push(status.into());
-            assert_eq!(look(&s), first);
-        }
-        // Opening the typing row is the person's doing, and progress leaves it open.
+    fn steps_have_time_to_settle_and_never_move_the_pill() {
+        let mut s = State { busy: true, ..ready() };
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        s.start_step("Opening Calculator".into(), start);
+        assert_eq!(s.update_progress(at(299)), Some(Duration::from_millis(1)));
+        assert_eq!(s.pill_title(), "Thinking");
+        s.start_step("Typing in Notepad".into(), at(299));
+        s.update_progress(at(310));
+        assert_eq!(s.pill_title(), "Thinking", "the short step never appeared");
+        s.update_progress(at(599));
+        assert_eq!(s.pill_title(), "Typing in Notepad");
+        s.call = true;
         s.inline = true;
-        s.status = "Thinking".into();
-        assert!(s.typing());
-        assert_eq!(s.pill_title(), "Working…");
+        assert_eq!(s.phase(), s.pill_title());
+        assert_eq!(s.update_progress(at(8299)), None);
+        assert_eq!(s.pill_title(), "Still typing in Notepad…");
+        s.start_step("Thinking".into(), at(8300));
+        s.update_progress(at(8500));
+        assert_eq!(s.pill_title(), "Thinking");
+        s.update_progress(at(16300));
+        assert_eq!(s.phase(), "Still thinking…");
+        assert!(s.typing() && s.words().is_empty());
+        s.busy = false;
+        assert_eq!(s.update_progress(at(17000)), None);
+        assert_eq!(s.pill_title(), "Listening");
     }
 
     #[test]
@@ -634,7 +689,7 @@ mod tests {
         let mut s = ready();
         s.call = true;
         s.preparing = true;
-        assert_eq!(s.pill_title(), "Connecting…");
+        assert_eq!(s.pill_title(), "Starting mic…");
         s.preparing = false;
         s.listening = true;
         s.caption = "what is on".into();
@@ -642,15 +697,36 @@ mod tests {
         s.answer = "From before the call.".into();
         assert_eq!(s.words(), "");
         s.busy = true;
-        assert_eq!((s.pill_title().as_str(), s.pill_note().as_str()), ("Working…", ""));
+        assert_eq!((s.pill_title().as_str(), s.pill_note().as_str()), ("Thinking", "what is on"));
         s.muted = true;
-        assert_eq!(s.pill_title(), "Working · muted");
+        assert_eq!((s.pill_title().as_str(), s.pill_note().as_str()), ("Thinking", "Muted"));
         s.busy = false;
         assert_eq!(s.pill_title(), "Muted");
         s.access = Some(Access { key: "1".into(), message: "Send in Mail?".into(), confirm: true, scope: None, unasked: false, lasting: false });
         s.inline = true;
         assert_eq!(s.pill_title(), "Needs approval");
         assert!(!s.typing(), "an approval takes the place of typing");
+    }
+
+    #[test]
+    fn a_call_shows_when_speech_is_getting_through() {
+        let mut s = State { call: true, listening: true, hearing: true, caption: "wait a moment".into(), ..ready() };
+        assert_eq!((s.pill_title().as_str(), s.pill_note().as_str()), ("Hearing you…", "wait a moment"));
+        s.busy = true;
+        s.progress = "Typing in Notepad".into();
+        assert_eq!((s.phase().as_str(), s.pill_note().as_str()), ("Typing in Notepad", "wait a moment"));
+        s.busy = false;
+        s.muted = true;
+        s.hearing = false;
+        s.voice_unmute = true;
+        assert_eq!((s.pill_title().as_str(), s.pill_note().as_str()), ("Muted", "Say “unmute” or tap the mic"));
+        s.voice_unmute = false;
+        s.listening = false;
+        s.preparing = true;
+        assert_eq!((s.pill_title().as_str(), s.pill_note().as_str()), ("Muted", "Mic off"));
+        s.call = false;
+        s.mic_warning = "Check microphone access.".into();
+        assert!(!s.at_rest(), "a call failure stays readable");
     }
 
     #[test]

@@ -29,22 +29,24 @@ one on GitHub. It doesn't prove who built it.
 
 ### What setup fetches
 
-Flick works through OpenAI's Codex. If this PC doesn't have it, Flick downloads OpenAI's own release (77 MB, about 310 MB
-once unpacked) into `%LOCALAPPDATA%\Flick\codex`, checks it against a fixed SHA-256 and uses only that version. Uninstalling
-removes it. If you have the Claude CLI and are signed in to it, setup offers **Use Claude instead**.
+For Codex, Flick downloads two programs from OpenAI into `%LOCALAPPDATA%\Flick\codex` if they’re missing.
+On x64 the download is about 98 MB and takes about 377 MB on disk. Flick checks each program against a fixed SHA-256
+and uses only that version. Uninstalling removes both. If you have the Claude CLI and are signed in to it, setup offers **Use Claude instead**.
 
 ## Use
 
 Flick is one pill. You ask, watch, talk, read, approve and follow up in it. A separate box
 holds the settings.
 
-- **Click Flick on the taskbar** and the pill rises out of its button. Click again and it goes back. A dot on the button shows when
+- **Click Flick on the taskbar** and the pill rises out of its button. Click again to return to typing. A dot on the button shows when
   Flick is listening, working or asking. Right-click it for a new chat, a call or Settings.
 - **Ctrl+Alt+→** opens the pill ready to type (Ctrl+Alt+F if another app owns that shortcut).
   Press Enter to send. The keyboard then goes back to the app you were in.
-- **Ctrl+Alt+.** starts or ends a call.
+- Tap **Ctrl+Alt+.** to start or end a call. Hold it while you speak for one request.
+  Flick can open a named app or put it on the left or right while you speak. It waits for your full request before typing or clicking.
+  With a voice profile or app approval required, it waits for the full request before opening an app too.
 - During a call or task, click the **keyboard** or the status text to type to Flick. Press Enter to send. You can type while muted.
-- While a task runs the pill says **Working…** and keeps its size. Pause and Stop stay within reach.
+- The pill shows the current step, such as **Typing in Notepad**, and **Thinking** between steps. Pause and Stop stay within reach.
 - The pill stays until you dismiss it. **Esc** or **×** closes the typing row over a task or a
   call, and hides the pill at rest. Your draft is kept.
 - Drop files, folders or pictures on the pill, or paste them into it.
@@ -157,7 +159,8 @@ Flick remembers what you allow, so long tasks keep going:
 - Private mode neither uses nor saves approvals. **Settings → Agent → Forget approvals**
   clears them all.
 
-During a call, say "mute", "unmute", "stop", "pause", "resume", "repeat that", "allow"
+During a call you can say "stop" while Flick works. The task stops and the call stays open.
+You can also say "mute", "unmute", "pause", "resume", "repeat that", "allow"
 (or "send it" for a send), "deny" or "hang up". A spoken answer only counts for the prompt
 that was on screen when you started speaking. Nothing said after you hang up or while you're muted does anything, apart
 from "unmute" when "Unmute by voice" is on. With that setting off, muting releases the
