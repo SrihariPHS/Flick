@@ -9,7 +9,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: Flick-Windows-x64, path: Windows, run-id: "53082187778", github-token: "${{ github.token }}" }
+        with: { name: Flick-Windows-x64, path: Windows, run-id: "53083533666", github-token: "${{ github.token }}" }
       - run: ./ci/mic.ps1 -Exe Flick-Windows-x64.exe -Out shots
       - if: always()
         uses: actions/upload-artifact@v4
