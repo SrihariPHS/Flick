@@ -81,10 +81,6 @@ fn placeholder(st: &State) -> &'static str {
 /// hanging up.
 pub fn own(th: &Theme, hue: usize) -> Theme {
     let mut t = *th;
-    if !th.high_contrast {
-        t.tint = t.tint.alpha(if th.dark { 0.68 } else { 0.74 });
-        t.stroke = t.stroke.alpha(if th.dark { 0.23 } else { 0.15 });
-    }
     if hue > 0 && !th.high_contrast {
         let c = [(0x75C4FF, 0x085CB3), (0xC4ADFF, 0x6B47C7), (0xFFA1CC, 0xB8266E), (0xDBE378, 0x666305)][(hue - 1).min(3)];
         t.signal = Rgba::hex(if th.dark { c.0 } else { c.1 }, 1.0);
