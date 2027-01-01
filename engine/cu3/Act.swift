@@ -1130,6 +1130,8 @@ final class Act {
         try beforeMenu()
         AXUIElementSetMessagingTimeout(e, 0.06)  // the app answers only once its menu has closed again: don't wait for that
         defer { AXUIElementSetMessagingTimeout(e, 0) }
+        let web = WebPopup(e)
+        guard web?.menus.isEmpty != false else { throw CUError("a menu is already open over this field") }
         let opened = perform(e, kAXPressAction) || perform(e, kAXShowMenuAction)
         guard opened else { throw CUError("popup did not open") }
         func menu() -> AXUIElement? {
@@ -1138,9 +1140,11 @@ final class Act {
         // Web pages list a popup's options directly under it, native menus inside an AXMenu; names can arrive late.
         // So wait for the one wanted, or until the list has stopped growing.
         var items: [AXUIElement] = [], titles: [String] = [], since = CACurrentMediaTime()
+        var overlay: AXUIElement?
         let q = title.lowercased()
         func wanted() -> Int? { let low = titles.map { $0.lowercased() }; return low.firstIndex(of: q) ?? low.firstIndex { $0.hasPrefix(q) } ?? low.firstIndex { $0.contains(q) } }
         _ = settledFor(1.2) {
+            if let found = web?.menus.first { overlay = found; return true }
             for list in [menu().map { attrList($0, kAXChildrenAttribute) } ?? [], attrList(e, kAXChildrenAttribute).filter { roleOf($0) == "MenuItem" }] {
                 let names = list.map(nameOf)
                 guard names.contains(where: { !$0.isEmpty }) else { continue }
@@ -1150,6 +1154,9 @@ final class Act {
             }
             return false
         }
+        if let overlay, let web {
+            return try chooseWebOption(title, in: overlay, for: web)
+        }
         guard let i = wanted() else {
             if let m = menu() { _ = perform(m, kAXCancelAction) }
             if items.isEmpty { try ask([title]); if setAttr(e, kAXValueAttribute, title as CFString), settledFor(0.5, { text(attr(e, kAXValueAttribute)).lowercased() == q }) { return } }
@@ -1158,6 +1165,27 @@ final class Act {
         do { try ask([titles[i]]) } catch { if let m = menu() { _ = perform(m, kAXCancelAction) }; throw error }
         guard perform(items[i], kAXPressAction) else { throw CUError("option did not press") }
         _ = settledFor(0.5) { menu() == nil && text(attr(e, kAXValueAttribute)).lowercased() == titles[i].lowercased() }
+    }
+
+    private func chooseWebOption(_ title: String, in menu: AXUIElement, for field: WebPopup) throws {
+        var pressed = false
+        defer { if !pressed { _ = perform(menu, kAXCancelAction) } }
+        let options = attrList(menu, kAXChildrenAttribute).filter { roleOf($0) == "MenuItem" }
+        let labels = options.map(nameOf)
+        let matches = labels.indices.filter { labels[$0].lowercased() == title.lowercased() }
+        guard !title.isEmpty, matches.count == 1, let i = matches.first else {
+            throw CUError("no unique option \"\(title)\"; options: " + labels.prefix(40).joined(separator: ", "))
+        }
+        let item = options[i]
+        try ask([labels[i]])
+        let open = field.menus
+        guard !session.isCancelled, open.count == 1, same(open.first, menu),
+              nameOf(item) == labels[i], attr(item, kAXEnabledAttribute) as? Bool != false,
+              perform(item, kAXPressAction) else { throw CUError("option did not press") }
+        pressed = true
+        guard settledFor(0.8, { field.menus.isEmpty && field.shows(labels[i], hit: top) }) else {
+            throw CUError("could not confirm the selection")
+        }
     }
 
     // MARK: What web pages have of their own
