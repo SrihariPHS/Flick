@@ -1,114 +1,89 @@
-# Installs or updates Flick for this Windows account. No administrator needed. Paste this into PowerShell:
-#
-#   irm https://raw.githubusercontent.com/SrihariPHS/Flick/main/Windows/Install.ps1 | iex
-#
-# The same line again updates it. Your settings, sign-in and what you allowed are kept. To remove it, use
-# Settings > Apps > Installed apps, or run this file with -Uninstall. To go back to the one you had before the last
-# update, run it with -Previous.
-#
-# Plain ASCII, and nothing newer than PowerShell 5.1, which is the one every PC has.
-param([switch]$NoLaunch, [switch]$Uninstall, [switch]$Previous)
-# In a block of its own, so pasting it leaves your PowerShell window as it was.
+# Install or update Flick for this Windows account, without administrator rights.
+# Paste the install line again to update. Settings and sign-in are kept.
+# The block keeps preferences local when pasted into Windows PowerShell 5.1.
+param([switch]$NoLaunch, [switch]$Uninstall)
 & {
-    param($NoLaunch, $Uninstall, $AsFile, $Previous)
+    param($NoLaunch, $Uninstall)
     $ErrorActionPreference = 'Stop'
-    # Its progress bar makes Windows PowerShell download many times slower.
     $ProgressPreference = 'SilentlyContinue'
-    # Older PCs don't offer GitHub the kind of connection it needs until asked to.
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-
-    $list = if ($env:FLICK_LATEST) { $env:FLICK_LATEST } else { 'https://raw.githubusercontent.com/SrihariPHS/Flick/main/latest.txt' }
-    $downloads = if ($env:FLICK_DOWNLOADS) { $env:FLICK_DOWNLOADS } else { 'https://github.com/SrihariPHS/Flick/releases/download' }
     $installed = Join-Path $env:LOCALAPPDATA 'Programs\Flick\Flick.exe'
-    $dir = $null
+    if ($Uninstall) {
+        if (-not (Test-Path -LiteralPath $installed)) { Write-Host 'Flick is not installed for this account.'; return }
+        $p = Start-Process -FilePath $installed -ArgumentList '--uninstall' -PassThru
+        $null = $p.Handle
+        $p.WaitForExit()
+        if ($p.ExitCode -gt 1) { throw "Could not uninstall Flick ($($p.ExitCode))." }
+        return
+    }
+    if (-not [Environment]::Is64BitOperatingSystem) { throw 'Flick needs 64-bit Windows.' }
+    if ([Environment]::OSVersion.Version.Build -lt 17763) { throw 'Flick needs Windows 10 version 1809 or newer.' }
 
-    # What went wrong, in words for whoever is reading. Anything else is unexpected and shown as it is.
-    function Stop-Flick([string]$why) { throw (New-Object System.OperationCanceledException $why) }
-    function Get-File([string]$url, [string]$to) {
+    function Get-FlickDownload([string]$url, [string]$to) {
+        $part = "$to.part"
         for ($try = 1; ; $try++) {
-            try { return Invoke-WebRequest $url -UseBasicParsing -OutFile $to } catch {
-                $status = try { [int]$_.Exception.Response.StatusCode } catch { 0 }
-                if ($status -ge 400 -and $status -lt 500) { Stop-Flick "GitHub doesn't have that download right now. Try again in a little while." }
-                if ($try -ge 3) { Stop-Flick "Couldn't reach GitHub. Check your internet connection, then paste the line again." }
+            try {
+                Invoke-WebRequest $url -UseBasicParsing -OutFile $part -TimeoutSec 120
+                Move-Item -LiteralPath $part -Destination $to -Force
+                return
+            } catch {
+                Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
+                if ($try -ge 3) { throw "Couldn't reach GitHub. Check your internet connection, then try again." }
                 Start-Sleep -Seconds $try
             }
         }
     }
-    function Get-Sum([string]$path) { (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLower() }
-    function Start-Program([string]$path, [string]$with) {
-        $before = $env:FLICK_NO_LAUNCH
+    function Get-FlickHash([string]$path) {
+        try { (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash } catch {
+            # 225 and 226 are what Windows says of a file its antivirus has blocked or taken away.
+            $code = try { [IO.File]::OpenRead($path).Dispose(); 0 } catch { $_.Exception.GetBaseException().HResult -band 0xFFFF }
+            if ($code -in 225, 226) { throw $blocked }
+            throw
+        }
+    }
+    $blocked = 'The antivirus on this PC blocked Flick, so it is not installed. Open Windows Security, then Protection history, and tell us the name it shows: https://github.com/SrihariPHS/Flick/issues'
+    $tls = [Net.ServicePointManager]::SecurityProtocol
+    $before = $env:FLICK_NO_LAUNCH
+    $dir = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()))
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = $tls -bor [Net.SecurityProtocolType]::Tls12
+        $list = if ($env:FLICK_LATEST) { $env:FLICK_LATEST } else { 'https://raw.githubusercontent.com/SrihariPHS/Flick/main/latest.txt' }
+        $downloads = if ($env:FLICK_DOWNLOADS) { $env:FLICK_DOWNLOADS } else { 'https://github.com/SrihariPHS/Flick/releases/download' }
+        $file = Join-Path $dir.FullName 'latest.txt'
+        Get-FlickDownload $list $file
+        $rows = @(Get-Content -LiteralPath $file | Where-Object { $_ -cmatch '^windows-x64 ' })
+        if ($rows.Count -ne 1 -or $rows[0] -cnotmatch '^windows-x64 (\d+\.\d+\.\d+) (windows-native-\d+) ([a-fA-F0-9]{64}) (Flick-Windows-x64\.exe)$') {
+            throw 'The Flick download list could not be verified. Nothing was installed.'
+        }
+        $version, $tag, $expected, $name = $Matches[1], $Matches[2], $Matches[3], $Matches[4]
+        if ((Test-Path -LiteralPath $installed) -and (Get-FlickHash $installed) -eq $expected) {
+            Write-Host "Flick $version is already installed."
+            if (-not $NoLaunch -and -not $before) { Start-Process -FilePath $installed }
+            return
+        }
+        Write-Host "Getting Flick $version..."
+        $exe = Join-Path $dir.FullName $name
+        Get-FlickDownload "$downloads/$tag/$name" $exe
+        if (-not (Test-Path -LiteralPath $exe)) { throw $blocked }
+        if ((Get-FlickHash $exe) -ne $expected) { throw 'Flick could not be verified. Nothing was installed.' }
         if ($NoLaunch) { $env:FLICK_NO_LAUNCH = '1' }
         try {
-            $p = Start-Process -FilePath $path -ArgumentList $with -PassThru
-            $null = $p.Handle   # so the exit code is still there once it has ended
+            $p = Start-Process -FilePath $exe -ArgumentList '--quiet' -PassThru
+            $null = $p.Handle
             $p.WaitForExit()
-            return $p.ExitCode
-        } catch {
-            $smart = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -ErrorAction SilentlyContinue).VerifiedAndReputablePolicyState
-            if ($smart -eq 1) { Stop-Flick "Smart App Control on this PC only opens apps Microsoft already knows, and Flick isn't one of them yet. Nothing was changed." }
-            Stop-Flick "Windows didn't let Flick's installer open. If your antivirus says why, allow Flick there, then paste the line again."
-        } finally { $env:FLICK_NO_LAUNCH = $before }
-    }
-
-    try {
-        if ($Uninstall) {
-            if (-not (Test-Path -LiteralPath $installed)) { Write-Host 'Flick is not installed for this account.'; return }
-            $code = Start-Program $installed '--uninstall'
-            if ($code -gt 1) { Stop-Flick "Couldn't remove Flick ($code). Quit it from the icons beside the clock, then try again." }
+        } catch { throw "Windows couldn't start Flick. Check Windows Security for a blocked app, then try again." }
+        if ($p.ExitCode -eq 5) {
+            Write-Host 'Flick is busy. The update will finish the next time you open Flick.'
             return
         }
-        if ($Previous) {
-            $last = Join-Path $env:LOCALAPPDATA 'Flick\previous\Flick.exe'
-            if (-not (Test-Path -LiteralPath $last)) { Stop-Flick 'There is no earlier Flick on this PC to go back to.' }
-            # It is its own installer. It works from a copy, because the one it replaces is kept in its place.
-            $dir = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('flick-' + [guid]::NewGuid()))).FullName
-            $exe = Join-Path $dir 'Flick-Setup.exe'
-            Copy-Item -LiteralPath $last $exe
-            $code = Start-Program $exe '--quiet'
-            if ($code -ne 0 -or (Get-Sum $installed) -ne (Get-Sum $exe)) { Stop-Flick "The earlier Flick couldn't be put back ($code). The one you had is still there." }
-            Write-Host 'Done. The Flick you had before is back, with your settings. Paste the install line to return to the newest.'
-            return
+        if ($p.ExitCode -ne 0) { throw "Flick setup failed ($($p.ExitCode)). Quit Flick and try again." }
+        if (-not (Test-Path -LiteralPath $installed)) { throw $blocked }
+        if ((Get-FlickHash $installed) -ne $expected) {
+            throw 'The installed copy could not be verified.'
         }
-        if (-not [Environment]::Is64BitOperatingSystem) { Stop-Flick 'Flick needs a 64-bit PC, and this one is 32-bit.' }
-        if ([Environment]::OSVersion.Version.Build -lt 17763) { Stop-Flick 'Flick needs Windows 10 version 1809 or newer. Run Windows Update, then paste the line again.' }
-
-        $dir = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('flick-' + [guid]::NewGuid()))).FullName
-        $file = Join-Path $dir 'latest.txt'
-        Get-File $list $file
-        $rows = @{}
-        foreach ($line in Get-Content -LiteralPath $file) {
-            if ($line -match '^windows-(x64|arm64) (\d+\.\d+\.\d+) ([\w.-]+) ([0-9a-f]{64}) ([\w.-]+\.exe)$') {
-                $rows[$Matches[1]] = @{ Version = $Matches[2]; Release = $Matches[3]; Sum = $Matches[4]; File = $Matches[5] }
-            }
-        }
-        # Asked of the PC itself, because PowerShell can be running as another kind of program.
-        $kind = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').PROCESSOR_ARCHITECTURE
-        $new = if ($kind -eq 'ARM64' -and $rows['arm64']) { $rows['arm64'] } else { $rows['x64'] }
-        if (-not $new) { Stop-Flick "GitHub's list of downloads can't be read right now. Try again in a little while." }
-
-        if ((Test-Path -LiteralPath $installed) -and (Get-Sum $installed) -eq $new.Sum) {
-            Write-Host "Flick $($new.Version) is already on this PC, and it's the newest."
-            if (-not $NoLaunch) { Start-Process -FilePath $installed }
-            return
-        }
-        $updating = Test-Path -LiteralPath $installed
-        Write-Host "Getting Flick $($new.Version)..."
-        $exe = Join-Path $dir 'Flick-Setup.exe'
-        Get-File "$downloads/$($new.Release)/$($new.File)" $exe
-        if ((Get-Sum $exe) -ne $new.Sum) { Stop-Flick "The download didn't arrive in one piece, so it wasn't used. Nothing was changed. Paste the line again." }
-        $code = Start-Program $exe '--quiet'
-        if ($code -ne 0 -or -not (Test-Path -LiteralPath $installed) -or (Get-Sum $installed) -ne $new.Sum) {
-            Stop-Flick "Flick couldn't be put in place ($code). $(if ($updating) { 'The one you had is still there. ' })Quit Flick if it's open, then paste the line again."
-        }
-        $next = if ($NoLaunch) { '' } elseif ($updating) { ' and is open again.' } else { ' and opening now. It shows you the rest.' }
-        if ($next) { Write-Host "Done. Flick is on your desktop$next" } else { Write-Host 'Done. Flick is on your desktop.' }
-    } catch [System.OperationCanceledException] {
-        Write-Host ''
-        Write-Host $_.Exception.Message -ForegroundColor Yellow
-        # A script can end with a code. A pasted line must not close the window it was pasted in.
-        if ($AsFile) { exit 1 }
-        $global:LASTEXITCODE = 1
+        Write-Host "Flick $version is installed. Open it from Start any time."
     } finally {
-        if ($dir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+        $env:FLICK_NO_LAUNCH = $before
+        [Net.ServicePointManager]::SecurityProtocol = $tls
+        Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue
     }
-} $NoLaunch.IsPresent $Uninstall.IsPresent ([bool]$PSCommandPath) $Previous.IsPresent
+} $NoLaunch.IsPresent $Uninstall.IsPresent
