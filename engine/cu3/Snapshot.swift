@@ -52,6 +52,7 @@ final class AppMemory {
     var idOf: [ElementKey: String] = [:]
     var targets: [String: Entry] = [:]   // every id handed out, so an older id still works while its element lives
     var nextId = 0
+    var heldRow: String?                 // what the row said that the last yes was asked about
     var examined = Set<ElementKey>()     // windows already checked for parts that are only a picture
     var list: (of: AXUIElement, options: [String])?  // the drop-down of a web page that was opened last, and what it offers
     /// The page in front was only opened to read it, and what was in front before the first of those. Also looked at by

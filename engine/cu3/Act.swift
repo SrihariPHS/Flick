@@ -372,9 +372,29 @@ final class Act {
     private var guarded: Bool { session.host?.stopBefore != nil }
 
     /// Stops before a press that the program behind this agent wants a yes for, by all that one control is called now.
-    private func ask(_ labels: [String]) throws {
-        guard guarded, let l = session.host?.minds(labels) else { return }
+    /// The answer can take minutes. In a list the same button may by then belong to another row: that needs a yes of its own.
+    private func ask(_ labels: [String], of e: AXUIElement? = nil) throws {
+        guard guarded, let host = session.host else { return }
+        if host.ran == 0, let was = mem.heldRow, let l = labels.first(where: host.allow.contains), rowWords(e) != was {
+            mem.heldRow = rowWords(e)
+            throw NeedsYes(label: l)
+        }
+        guard let l = host.minds(labels) else { return }
+        mem.heldRow = rowWords(e)
         throw NeedsYes(label: l)
+    }
+
+    private func rowWords(_ e: AXUIElement?) -> String? {
+        guard let e, let row = row(of: e) else { return nil }
+        var words: [String] = [], left = 80
+        func add(_ n: AXUIElement, _ depth: Int) {
+            guard left > 0 else { return }
+            left -= 1
+            if ["StaticText", "TextField", "Link"].contains(roleOf(n)) { words.append(nameOf(n)) }
+            if depth > 0 { for child in attrList(n, kAXChildrenAttribute) { add(child, depth - 1) } }
+        }
+        add(row, 4)
+        return words.joined(separator: "\n")
     }
 
     /// What is on screen, or nothing is pressed: a button that was not read cannot be asked about.
@@ -451,7 +471,7 @@ final class Act {
     /// A row, a file or a field is only chosen by a press; anything else may do something.
     private func askAbout(_ e: AXUIElement) throws {
         let role = roleOf(e)
-        if let b = pressed(e) { return try ask(names(b) + (same(b, e) ? [] : names(e))) }
+        if let b = pressed(e) { return try ask(names(b) + (same(b, e) ? [] : names(e)), of: b) }
         // A choice in a list of commands on a page: pressing it does it. In an app's own list it only becomes the chosen one.
         if ["Row", "Cell", "ListItem"].contains(role), isWeb(e), actions(e).contains(kAXPressAction) { try ask(names(e)) }
         if textRoles.contains(role) || attrString(e, kAXFilenameAttribute) != nil { return }
@@ -1055,7 +1075,7 @@ final class Act {
                 throw CUError("the control is mixed or unreadable; nothing was pressed")
             }
             calm()
-            try ask(names(e))
+            try ask(names(e), of: e)
             let ready = try state()
             if ready == want { return }
             guard !session.isCancelled, ready == before, perform(e, kAXPressAction) else { throw CUError("could not press it") }
