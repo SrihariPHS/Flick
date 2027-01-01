@@ -95,3 +95,23 @@ fn one_flick_has_the_screen_at_a_time() {
     assert!(take(2, &mut b, true, still, || ()).is_ok());
     leave(2);
 }
+/// The one object a model answers with, and its own text. Now and then a model says something first ("I'll close the tip:"),
+/// and that is no reason to fail. Of several only the first counts: what follows a control was made up without its result.
+pub fn answer(text: &str) -> Option<(serde_json::Value, &str)> {
+    for (at, _) in text.char_indices().filter(|c| c.1 == '{') {
+        let mut all = serde_json::Deserializer::from_str(&text[at..]).into_iter::<serde_json::Value>();
+        if let Some(Ok(v)) = all.next() {
+            if v["tool"].is_string() || v["result"].is_string() || at == 0 { return Some((v, &text[at..at + all.byte_offset()])); }
+        }
+    }
+    None
+}
+
+#[test]
+fn a_few_words_before_the_answer_do_no_harm() {
+    let said = ": dismiss the popup first.\n\n{\"tool\":\"flick_pc_act\",\"arguments\":{\"steps\":[{\"click\":\"e189\"}]}}";
+    assert_eq!(answer(said).unwrap().0["arguments"]["steps"][0]["click"], "e189");
+    assert_eq!(answer("{\"tool\":\"a\",\"arguments\":{}}\n{\"result\":\"done\"}").unwrap(), (serde_json::json!({"tool":"a","arguments":{}}), "{\"tool\":\"a\",\"arguments\":{}}"));
+    assert!(answer("I can't {really} do that").is_none() && answer("").is_none());
+}
+
