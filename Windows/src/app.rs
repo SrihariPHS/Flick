@@ -401,8 +401,11 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_FLICK_BUSY => {
             let busy = with(|a| a.engaged()).unwrap_or(true);
             if !busy && wp.0 == 1 {
-                let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
-                return LRESULT(2);
+                // Check again at closing time in case work arrived between the two messages.
+                return LRESULT(if PostMessageW(Some(hwnd), WM_FLICK_BUSY, WPARAM(2), LPARAM(0)).is_ok() { 2 } else { 1 });
+            }
+            if !busy && wp.0 == 2 {
+                PostQuitMessage(0);
             }
             LRESULT(busy as isize)
         }
@@ -1982,9 +1985,11 @@ impl App {
         if let Some(b) = &self.button { b.sign(sign); }
     }
 
-    /// Any Flick has a task, a question or a call going on.
+    /// Restarting would interrupt work or discard something in any of the pills.
     pub fn engaged(&self) -> bool {
-        std::iter::once(&self.st).chain(self.kin.iter().map(|k| &k.st)).any(|st| st.underway())
+        !self.ed.text.is_empty() || !self.given.is_empty() ||
+            std::iter::once(&self.st).chain(self.kin.iter().map(|k| &k.st)).any(|st|
+                st.underway() || st.pending || !st.draft.is_empty() || !st.attachment.is_empty() || !st.queue.is_empty() || !st.backlog.is_empty())
     }
 
     pub fn refresh(&mut self) {
