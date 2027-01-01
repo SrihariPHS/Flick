@@ -216,9 +216,8 @@ pub struct App {
     plus: Option<row::Side>,
     near: bool,
     marks: crate::marks::Marks,
-    /// Flick's place on the taskbar, and when the pill last had the keyboard.
+    /// Flick's place on the taskbar.
     button: Option<Button>,
-    left: f64,
     /// Where the taskbar icon was clicked, for the pill to come up from.
     rise: Option<i32>,
     form: u8,
@@ -355,7 +354,6 @@ pub fn run(startup: bool, ask: Ask) -> i32 {
             marks: Default::default(),
             tray: NOTIFYICONDATAW::default(),
             button: None,
-            left: 0.0,
             rise: None,
             form: 0,
             dressed: (false, false, false, 0),
@@ -425,7 +423,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_HOTKEY => {
             with(|a| match wp.0 as i32 {
-                HK_TYPE => a.toggle(),
+                HK_TYPE => a.open(),
                 HK_CALL => a.talk(),
                 HK_ESCAPE => a.close(),
                 _ => {}
@@ -471,7 +469,15 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             LRESULT(0)
         }
         WM_DISPLAYCHANGE => {
-            with(|a| a.refresh());
+            with(|a| {
+                // Windows can move the canvas independently when a display goes away.
+                a.dock = None;
+                a.refresh();
+                if a.pill_visible {
+                    let r = a.pill.rect();
+                    a.pill.place(r.left, r.top, r.right - r.left, r.bottom - r.top, false);
+                }
+            });
             LRESULT(0)
         }
         // Signing out was called off, by another app or the person.
@@ -573,8 +579,9 @@ impl App {
                 self.show_prefs();
             }
         } else if startup {
-            // Sign-in startup keeps the user's last hidden state and never steals
-            // the keyboard. A deliberate launch is handled below.
+            // At sign-in restore the resting pill, unless it was put away.
+            // present_pill leaves the keyboard with the app in front.
+            if self.settings.pill_open { self.present_pill(); }
         } else {
             // A click on Start or the taskbar is an explicit request. Open the
             // pill even when the user hid it before quitting.
@@ -2322,8 +2329,6 @@ impl App {
     fn asked(&mut self, ask: Ask) {
         log(&format!("asked: {ask:?}"));
         match ask {
-            // The click itself takes the keyboard from the pill, so having had it a moment ago counts as having it.
-            Ask::Click if self.pill_visible && !self.prefs_shown && (self.writing() || now() - self.left < 0.6) => self.close(),
             Ask::Click | Ask::Open => {
                 let mut p = POINT::default();
                 unsafe { let _ = GetCursorPos(&mut p); }
@@ -2342,15 +2347,7 @@ impl App {
         }
     }
 
-    /// The shortcut opens Flick ready to type, and puts it away when it's already there.
-    pub fn toggle(&mut self) {
-        if self.pill_visible && self.writing() {
-            self.close();
-        } else {
-            self.open();
-        }
-    }
-
+    /// Asking for Flick twice still means type here. Only Escape, Close and Hide put it away.
     pub fn open(&mut self) {
         self.connect();
         if self.nook_attached && !self.st.setup {
@@ -2358,6 +2355,16 @@ impl App {
         } else if self.st.setup {
             self.show_prefs();
         } else {
+            // Show Desktop, a full-screen window or a display change can bury an
+            // already visible pill. Raise it on explicit requests, never on progress.
+            if self.pill_visible {
+                unsafe {
+                    if IsIconic(self.pill.hwnd).as_bool() { let _ = ShowWindow(self.pill.hwnd, SW_RESTORE); }
+                }
+                self.pill.show();
+            }
+            self.pill.keyboard = false;
+            self.pill.focus = None;
             self.begin_typing();
         }
     }
@@ -2377,9 +2384,9 @@ impl App {
             }
         }
         self.present_pill();
-        if self.st.access.is_none() {
-            self.take_keys();
-        }
+        // An approval keeps its own controls. Tab reaches them, Enter alone
+        // can never confirm a question that arrived while someone was typing.
+        self.take_keys();
         self.refresh();
     }
 
@@ -2934,7 +2941,6 @@ impl App {
                 } else {
                     // Looking elsewhere leaves the pill, the draft and the row as they are.
                     if !on {
-                        self.left = now();
                         self.pill.keyboard = false;
                         self.pill.focus = None;
                         self.activatable(false);
@@ -3545,7 +3551,7 @@ impl App {
     fn tray_menu(&mut self) {
         let hot = |ok: bool, k: &str| if ok { format!("\t{k}") } else { String::new() };
         let mut items = vec![
-            (900, format!("Type to Flick{}", hot(self.hotkeys.0, "Ctrl+Alt+→")), false, true),
+            (900, format!("Type to Flick{}", hot(self.hotkeys.0, if self.fallback { "Ctrl+Alt+F" } else { "Ctrl+Alt+→" })), false, true),
             (901, format!("{}{}", if self.st.call { "End call" } else { "Start a call" }, hot(self.hotkeys.1, "Ctrl+Alt+.")), false, true),
             (0, "-".into(), false, true),
         ];

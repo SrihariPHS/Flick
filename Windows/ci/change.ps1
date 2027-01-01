@@ -78,11 +78,21 @@ Works 'with the new taskbar'
 Shot '83-new-taskbar'
 
 # ------------------------------------------------------------------ opened again while it runs
+Composer
 [In]::Chord([uint16[]]@(0x1B)); Start-Sleep -Milliseconds 500
+Check (-not (Pill).visible) 'the pill is hidden before relaunch'
 $second = Start-Process -FilePath $installed -PassThru
 $end = (Get-Date).AddSeconds(8)
 while ((Get-Date) -lt $end -and -not $second.HasExited) { Start-Sleep -Milliseconds 100 }
 Check ($second.HasExited -and -not $flick.HasExited) 'opening Flick again leaves the one that runs'
 Start-Sleep -Milliseconds 700
+Check ((Pill).visible -and [In]::Front() -eq 'Flick pill') 'a second launch restores focus without a helping click'
+[In]::Type('still here')
+Start-Process -FilePath $menuLink
+Start-Sleep -Seconds 1
+Check ((Pill).visible -and [In]::Front() -eq 'Flick pill' -and (Pill).draft -eq 'still here') 'the installed shortcut finds the same open draft'
+Shot '84-reopened'
+Composer
+[In]::Chord([uint16[]]@(0x11, 0x41)); [In]::Chord([uint16[]]@(0x2E))
 Works 'after it was opened again'
 Finish

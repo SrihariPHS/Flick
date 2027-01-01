@@ -44,7 +44,12 @@ Start-Sleep -Seconds 1
 Check (-not (Pill).visible) 'sign-in startup leaves a hidden pill hidden'
 Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 $flick = Start-Flick $launchTest
-Check ((Pill).visible -and (Pill).typing) 'a deliberate launch opens a hidden pill'
+Check ((Pill).visible -and (Pill).typing -and [In]::Front() -eq 'Flick pill') 'a deliberate launch opens a hidden pill with the keyboard'
+$script:drop = $true
+$flick = Start-Flick $launchTest @('--startup')
+Check ((Pill).visible -and (Pill).width -le 60 -and [In]::Front() -ne 'Flick pill') 'a restart restores the drop without taking the keyboard'
+Shot '00-restored'
+$script:drop = $false
 Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 $raw = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($installed))
 Check (-not ($raw -match 'VCRUNTIME140|MSVCP140|api-ms-win-crt')) 'runs on a PC without the Visual C++ runtime'

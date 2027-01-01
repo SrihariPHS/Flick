@@ -244,10 +244,11 @@ function Find-Button() {
     return $true
 }
 if (Find-Button) {
-    # Begin from put away, however Flick opened.
-    if ((Pill).visible) { [In]::Click($bx, $by); Start-Sleep -Milliseconds 900 }
-    if ((Pill).visible) { [In]::Click($bx, $by); Start-Sleep -Milliseconds 900 }
-    Check (-not (Pill).visible) 'a click on the button puts the open pill away'
+    # A second click is another request to type. Escape still hides the pill.
+    [In]::Click($bx, $by); Start-Sleep -Milliseconds 700
+    Check ((Pill).visible -and [In]::Front() -eq 'Flick pill') 'a click keeps the open pill ready to type'
+    [In]::Chord([uint16[]]@(0x1B)); Start-Sleep -Milliseconds 900
+    Check (-not (Pill).visible) 'Escape puts it away'
     Mark
     $open = Film 'open' { [In]::Click($bx, $by); [Film]::Mark() }
     Check ((Pill).visible -and (Pill).typing -and [In]::Front() -eq 'Flick pill') 'a click on the button opens Flick, ready to type'
@@ -259,12 +260,12 @@ if (Find-Button) {
     Check ($open.gap -le 2 -and $open.stalls -le 2) "it never stands still on the way ($($open.gap) frames at most, $($open.stalls) times)"
     Shot 'opened'
     Fits 'opened from the taskbar'
-    $close = Film 'close' { [In]::Click($bx, $by); [Film]::Mark() }
-    Check (-not (Pill).visible -and $close.now.Lit -lt 200) 'a second click puts it away'
+    $close = Film 'close' { [In]::Chord([uint16[]]@(0x1B)); [Film]::Mark() }
+    Check (-not (Pill).visible -and $close.now.Lit -lt 200) 'Escape leaves no part of the pill behind'
     # Faster than it can open: it ends as the last click says.
-    foreach ($i in 1..5) { [In]::Click($bx, $by); Start-Sleep -Milliseconds 90 }
+    foreach ($i in 1..4) { [In]::Click($bx, $by); Start-Sleep -Milliseconds 90 }
     Start-Sleep -Milliseconds 1200
-    Check ((Pill).visible) 'five quick clicks end with it open'
+    Check ((Pill).visible -and [In]::Front() -eq 'Flick pill') 'four quick clicks keep the keyboard in the pill'
     Shot 'after-quick-clicks'
 }
 Composer
@@ -399,7 +400,7 @@ foreach ($way in $ways) {
     $flick = Start-Flick ($base + $more)
     Away
     if (-not (Find-Button)) { Check $false "$n`: Flick is on the taskbar"; continue }
-    if ((Pill).visible) { [In]::Click($bx, $by); Start-Sleep -Milliseconds 900 }
+    if ((Pill).visible) { [In]::Chord([uint16[]]@(0x1B)); Start-Sleep -Milliseconds 900 }
     $load = @(); if ($way.busy) { $load = 1..([Environment]::ProcessorCount) | ForEach-Object { Start-Process pwsh -ArgumentList '-NoProfile', '-Command', 'while ($true) { [math]::Sqrt(2) | Out-Null }' -WindowStyle Hidden -PassThru }; Start-Sleep -Seconds 3 }
     # Several times: once says little.
     $firsts = @(); $fine = 0; $frames = @(); $gaps = @(); $leaps = @(); $drift = 0
@@ -410,7 +411,7 @@ foreach ($way in $ways) {
         # With reduced motion it may fade, but not travel: as soon as most of it shows, it is where it stays.
         if ($way.still) { foreach ($p in [Film]::Frames) { if ($p.At -gt 0 -and $p.Lit -gt $f.now.Lit * 0.9) { $drift = [Math]::Max($drift, [Math]::Max([Math]::Abs($p.T - $f.now.T), [Math]::Abs($p.L - $f.now.L))) } } }
         if ($t -eq 1) { Shot "way-$n" 0 }
-        [In]::Click($bx, $by); Start-Sleep -Milliseconds 900
+        [In]::Chord([uint16[]]@(0x1B)); Start-Sleep -Milliseconds 900
         # Whether it went, not how fast: that is filmed on the way in. This PC may be slow to say so.
         for ($w = 0; $w -lt 10 -and (Pill).visible; $w++) { Start-Sleep -Milliseconds 200 }
         if ((Pill).visible) { $fine-- }
