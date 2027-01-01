@@ -70,7 +70,9 @@ public static class In {
             var a = Key((ushort)(k & 0xFF), false, false); a.u.k.wScan = (ushort)MapVirtualKey((uint)(k & 0xFF), 0);
             var b = a; b.u.k.dwFlags = 2;
             var keys = (k & 0x100) != 0 ? new[] { Key(0x10, false, false), a, b, Key(0x10, true, false) } : new[] { a, b };
-            SendInput((uint)keys.Length, keys, Marshal.SizeOf(typeof(INPUT)));
+            // A finger stays on its key for a moment. The new Notepad loses letters that are let go of at once.
+            SendInput((uint)keys.Length - 1, keys, Marshal.SizeOf(typeof(INPUT))); System.Threading.Thread.Sleep(25);
+            SendInput(1, new[] { keys[keys.Length - 1] }, Marshal.SizeOf(typeof(INPUT)));
             System.Threading.Thread.Sleep(pause);
         }
     }
@@ -119,6 +121,20 @@ public static class In {
     public static void Nudge() { var i = new INPUT(); i.u.m.dwFlags = 1; i.u.m.dx = 1; SendInput(1, new[] { i }, Marshal.SizeOf(typeof(INPUT))); }
     // Clicks into a window as a person does, in the middle of what shows of it at its lower right.
     public static void Pick(IntPtr h) { RECT r; if (GetWindowRect(h, out r)) Click(r.R - 60, r.B - 60); }
+    delegate bool Each(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Each f, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, Each f, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", CharSet = CharSet.Unicode)] static extern IntPtr Ask(IntPtr h, uint m, IntPtr w, System.Text.StringBuilder l, uint flags, uint ms, out IntPtr r);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    // The newest visible Notepad window, and what stands on the page it shows, asked of the page itself.
+    public static IntPtr Notepad() { IntPtr found = IntPtr.Zero; EnumWindows((h, l) => { var c = new System.Text.StringBuilder(64); GetClassName(h, c, 64); if (c.ToString() == "Notepad" && IsWindowVisible(h)) { found = h; return false; } return true; }, IntPtr.Zero); return found; }
+    public static string Page(IntPtr top) {
+        string text = null;
+        EnumChildWindows(top, (h, l) => { var c = new System.Text.StringBuilder(64); GetClassName(h, c, 64); var n = c.ToString();
+            if ((n == "RichEditD2DPT" || n == "Edit") && IsWindowVisible(h)) { var s = new System.Text.StringBuilder(65536); IntPtr r; if (Ask(h, 0xD, (IntPtr)65536, s, 2, 3000, out r) != IntPtr.Zero) { text = s.ToString(); return false; } } return true; }, IntPtr.Zero);
+        return text;
+    }
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags);
     public static void Shift(string title, int dx, int dy) { RECT r; var h = FindWindow(null, title); if (GetWindowRect(h, out r)) SetWindowPos(h, IntPtr.Zero, r.L + dx, r.T + dy, 0, 0, 0x15); }
     public static bool Shown(string title) { return FindWindow(null, title) != IntPtr.Zero; }
