@@ -956,11 +956,26 @@ final class Act {
 
     // A later setting can undo an earlier one. Keep the last request for the
     // actual element, even when it was already correct or named another way.
-    private var requestedToggles: [ElementKey: String] = [:]
+    struct Setting { let role: String?, value: String }
+    private var requested: [ElementKey: Setting] = [:]
 
-    func confirmsToggles(_ steps: [Step], in final: Snapshot?) -> Bool {
+    private func remember(_ e: AXUIElement, _ value: String) {
+        // An app can reuse an element for another kind of control.
+        let role = mem.latest?.entries.first { if case .element(let x)? = $0.target { return same(x, e) }; return false }?.role
+        requested[ElementKey(e)] = Setting(role: role, value: value)
+    }
+
+    /// A field may tidy what it was given once it is left: spaces around it, 1000 as $1,000. Nothing looser counts,
+    /// because 1.5 and 15, or bob and Bob, can also be the old text coming back.
+    private func tidied(_ s: String) -> String {
+        let s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard s.contains(where: \.isNumber), !s.contains(where: \.isLetter) else { return s }
+        return s.filter { !$0.isWhitespace && $0 != "," && !$0.isCurrencySymbol }
+    }
+
+    func confirmsSettings(_ steps: [Step], in final: Snapshot?) -> Bool {
         // A click or navigation may deliberately close the form.
-        guard !requestedToggles.isEmpty, steps.allSatisfy({
+        guard !requested.isEmpty, steps.allSatisfy({
             if case .set = $0 { return true }
             return $0.isWait
         }) else { return true }
@@ -969,11 +984,12 @@ final class Act {
         for entry in final.entries {
             guard case .element(let element)? = entry.target else { continue }
             let key = ElementKey(element)
-            guard let want = requestedToggles[key] else { continue }
-            guard toggles.contains(entry.role), entry.value == want else { return false }
+            guard let want = requested[key] else { continue }
+            guard want.role == nil || entry.role == want.role else { return false }
+            guard toggles.contains(entry.role) ? entry.value == want.value : tidied(entry.value) == tidied(want.value) else { return false }
             confirmed.insert(key)
         }
-        return confirmed.count == requestedToggles.count
+        return confirmed.count == requested.count
     }
 
     private func number(_ v: Any) -> Double? {
@@ -995,7 +1011,7 @@ final class Act {
             let word = "\(value)".lowercased(), on = ["1", "true", "on", "yes", "checked"].contains(word)
             guard on || ["0", "false", "off", "no", "unchecked", ""].contains(word) else { throw CUError("needs true or false") }
             let want = on ? "1" : "0"
-            requestedToggles[ElementKey(e)] = want
+            remember(e, want)
             func state() throws -> String {
                 var raw: CFTypeRef?
                 let result = AXUIElementCopyAttributeValue(e, kAXValueAttribute as CFString, &raw)
@@ -1059,12 +1075,14 @@ final class Act {
                 if !settled({ attrString(e, kAXValueAttribute) == s }) {
                     guard let raw = attr(e, kAXValueAttribute) else { notes.append("this field does not say what it reads: check the picture"); break }
                     let now = text(raw)
-                    if subrole == "AXSecureTextField" { if now.count == s.count { break } }
+                    if subrole == "AXSecureTextField" { if now.count == s.count { remember(e, now); break } }
                     // An empty field can show its hint as if it were its text.
                     else if !took(now, s), !(s.isEmpty && now != old) { throw CUError("the field did not take it: it reads \"\(clip(now, 60))\"") }
                     notes.append("the field now reads \"\(clip(now, 60))\"")
                 }
             }
+            // What it reads now, which is not always what was sent. A field that does not say left a note above.
+            if let now = attr(e, kAXValueAttribute) { remember(e, text(now)) }
             // A search field searches when confirmed, as if Return was pressed.
             if subrole == "AXSearchField" || role == "SearchField" { _ = perform(e, "AXConfirm") }
             // A box such as the font size shows the new value and applies it only when confirmed.

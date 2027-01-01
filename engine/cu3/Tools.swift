@@ -216,8 +216,8 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
     let showState = args["return_state"] as? Bool != false || blind
     let readState = showState || host?.data == true
     let after = readState && !hasQuit(run.app) ? run.settle(comparedTo: pid == first || !showState ? before : Snapshot()) : nil
-    if readState, failure.isEmpty, !run.confirmsToggles(steps, in: after) {
-        failure = "The steps ran, but the final view did not confirm every switch or checkbox. Read state before trying again.\n"
+    if readState, failure.isEmpty, !run.confirmsSettings(steps, in: after) {
+        failure = "The steps ran, but the final view did not confirm every value that was set. Read state before trying again.\n"
     }
     if !showState {
         let notes = run.notes.map { "note: \($0)\n" }.joined()

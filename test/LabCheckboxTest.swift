@@ -4,30 +4,42 @@
 extension Act {
     private func read(_ options: ReadOptions = ReadOptions()) -> Snapshot { mem.latest! }
 
-    func checkFinalToggles() {
+    func checkFinalSettings() {
         // References to the test and its runner are identity tokens only. No AX attributes are read.
         let a = AXUIElementCreateApplication(getpid()), b = AXUIElementCreateApplication(getppid())
         let steps: [Step] = [.set(.name("e1"), true), .set(.name("e2"), false)]
         let view = Snapshot()
         let first = Entry(id: "e1", text: "CheckBox on", role: "CheckBox", target: .element(a), value: "1")
         let last = Entry(id: "e2", text: "CheckBox off", role: "CheckBox", target: .element(b), value: "0")
-        requestedToggles = [ElementKey(a): "1", ElementKey(b): "0"]
+        requested = [ElementKey(a): Setting(role: "CheckBox", value: "1"), ElementKey(b): Setting(role: "CheckBox", value: "0")]
         view.entries = [first, last]
-        precondition(confirmsToggles(steps, in: view))
+        precondition(confirmsSettings(steps, in: view))
         view.entries[0].value = "0"
-        precondition(!confirmsToggles(steps, in: view))
+        precondition(!confirmsSettings(steps, in: view))
         view.entries[0].value = "2"
-        precondition(!confirmsToggles(steps, in: view))
+        precondition(!confirmsSettings(steps, in: view))
         view.entries = [first]
-        precondition(!confirmsToggles(steps, in: view))
+        precondition(!confirmsSettings(steps, in: view))
         view.entries = [first, last]
         view.entries[0].target = .element(b)
-        precondition(!confirmsToggles(steps, in: view))
+        precondition(!confirmsSettings(steps, in: view))
         view.entries = [first, last]
         view.unanswered = true
-        precondition(!confirmsToggles(steps, in: view))
-        precondition(confirmsToggles(steps + [.key("cmd+s", times: 1)], in: nil))
-        print("7 checks passed for final toggle evidence.")
+        precondition(!confirmsSettings(steps, in: view))
+        precondition(confirmsSettings(steps + [.key("cmd+s", times: 1)], in: nil))
+        let field: [Step] = [.set(.name("e1"), "x")]
+        func holds(_ sent: String, _ shown: String, role: String = "TextField") -> Bool {
+            requested = [ElementKey(a): Setting(role: "TextField", value: sent)]
+            view.unanswered = false
+            view.entries = [Entry(id: "e1", text: "", role: role, target: .element(a), value: shown)]
+            return confirmsSettings(field, in: view)
+        }
+        let same = [("new", "new"), ("", ""), ("new ", "new"), ("1000", "1,000"), ("1000", "€1 000"), ("••••", "••••"), ("a\nb", "a\nb")]
+        for (sent, shown) in same { precondition(holds(sent, shown), "\(sent) then \(shown)") }
+        let changed = [("new", "old"), ("new", ""), ("", "old"), ("new", "newest"), ("1", "10"), ("1.5", "15"), ("-5", "5"), ("bob", "Bob"), ("a b", "ab"), ("••••", "•••"), ("v1,2", "v12")]
+        for (sent, shown) in changed { precondition(!holds(sent, shown), "\(sent) then \(shown)") }
+        precondition(!holds("new", "new", role: "PopUpButton"))
+        print("\(8 + same.count + changed.count) checks passed for final setting evidence.")
     }
 
     func check(_ step: Step, entries: [Entry]) throws {
@@ -99,6 +111,6 @@ enum LabCheckboxTest {
         try check([entry("", role: "TextField", label: "On")], "on", false)
         print("\(count - failures)/\(count) value assertions passed")
         if failures > 0 { exit(1) }
-        act.checkFinalToggles()
+        act.checkFinalSettings()
     }
 }
