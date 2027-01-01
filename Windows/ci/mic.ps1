@@ -26,6 +26,7 @@ CallKey
 $ready = Soon { (Pill).title -in 'Listening', 'Hearing you…' } 20
 Check $ready 'a call starts with a real microphone'
 Shot 'mic-listening' 300
+Check ((Pill).width -eq 112) "while it listens the pill is only as wide as its bars and Stop ($((Pill).width))"
 Start-Sleep 1
 $n = 0; $shown = $false
 foreach ($c in @(@('What can you do?', 'what can you do'), @('Open Notepad', 'notepad'), @('Open Calculator', 'calculator'), @('Count slowly to five', 'count'))) {
