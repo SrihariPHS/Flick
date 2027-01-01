@@ -2160,6 +2160,8 @@ unsafe fn has_keys(uia: &Uia, n: &Node) -> bool {
 fn unmoved(uia: &Uia, kept: &Option<(Vec<i32>, u32)>) -> Result<(), String> {
     let Some((was, _)) = kept.as_ref().filter(|k| !k.0.is_empty() && crate::hands::after(k.1)) else { return Ok(()) };
     match uia.focus() {
+        // A surface without a name is nowhere to write, and some apps make a new one all the time: Paint for every shape.
+        Some(n) if n.name.is_empty() && matches!(n.role, "Pane" | "Group" | "Window" | "Custom") => Ok(()),
         Some(n) if unsafe { runtime_id(&n.el) } != *was => Err(format!("the person has put the keyboard on {} \"{}\" meanwhile. Nothing was typed or pressed. Look again before going on", n.role, n.name)),
         _ => Ok(()),
     }

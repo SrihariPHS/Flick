@@ -198,6 +198,8 @@ pub struct App {
     steering: Vec<Correction>,
     /// "Close all tabs but this" while it is being done, and whether the AI is to do it after all.
     closing: Option<(String, bool)>,
+    /// What goes out by itself once the AI is there, and until when.
+    unsent: Option<(String, f64)>,
     no_short_way: bool,
     drag: Option<(i32, i32)>,
     /// The control under the last press: its place then, and the prompt it answered.
@@ -353,6 +355,7 @@ pub fn run(startup: bool, ask: Ask) -> i32 {
             sent: String::new(),
             steering: vec![],
             closing: None,
+            unsent: None,
             no_short_way: false,
             drag: None,
             press: None,
@@ -941,6 +944,7 @@ impl App {
         if self.st.pending || (text.is_empty() && self.given.is_empty()) {
             return;
         }
+        self.unsent = None;
         self.learn_correction(&text, true);
         // A hint was about the words being written, and they are on their way.
         self.st.hint.clear();
@@ -1007,7 +1011,7 @@ impl App {
                 // Its moment may have passed, so it is only laid ready.
                 self.ed.set(&plan.task);
                 self.st.draft = plan.task;
-                self.st.hint = format!("“{}” was planned for earlier. Send it if you still want it.", plan.say);
+                self.st.hint = format!("You planned “{}” for earlier. Press Enter if you still want it.", plan.say);
                 self.present_pill();
                 self.refresh();
             } else {
@@ -1161,14 +1165,14 @@ impl App {
             if self.st.private { return Some("Private sessions don’t save notes.".into()); }
             let note = text[14..].trim().to_string();
             if note.is_empty() || note.chars().count() > 300 || self.settings.memories.len() >= 20 {
-                return Some("Keep notes under 301 characters. The library holds 20 notes.".into());
+                return Some("Notes can be 300 letters long, and there’s room for 20.".into());
             }
             if !self.settings.memories.contains(&note) {
                 self.settings.memories.push(note);
                 self.settings.save();
                 if !settings::Settings::load().memories.contains(self.settings.memories.last().unwrap()) { self.settings.memories.pop(); return Some("Couldn’t save the note.".into()); }
             }
-            return Some("Saved to your memory library.".into());
+            return Some("Got it. I’ll remember that.".into());
         }
         if let Some(keys) = crate::shortcuts::navigation(text) {
             self.capture_focus();
@@ -1184,28 +1188,28 @@ impl App {
         match cmd {
             "show my cursor" | "where is my cursor" | "show my pointer" => {
                 crate::extras::highlight();
-                Some("Pointer highlighted.".into())
+                Some("Here’s your pointer.".into())
             }
             "what is this button" | "what am i pointing at" => {
                 let mut pt = POINT::default();
                 unsafe { GetCursorPos(&mut pt).ok()?; }
                 let label = crate::desktop::Uia::new().ok().and_then(|u| u.point(pt.x, pt.y));
-                Some(label.map(|(role,name)| format!("{role} · {name}")).unwrap_or_else(|| "No readable control under the pointer.".into()))
+                Some(label.map(|(role,name)| format!("{role} · {name}")).unwrap_or_else(|| "I can’t tell what that is.".into()))
             }
             "startup apps" | "show startup apps" | "open startup apps" => {
-                util::shell_open("ms-settings:startupapps"); Some("Requested Startup Apps in Settings.".into())
+                util::shell_open("ms-settings:startupapps"); Some("Opening Startup Apps.".into())
             }
             "help me fix my pc" | "help me fix windows" => {
-                util::shell_open("ms-settings:troubleshoot"); Some("Requested Windows troubleshooting.".into())
+                util::shell_open("ms-settings:troubleshoot"); Some("Opening the Windows troubleshooter.".into())
             }
             "dismiss popup" | "dismiss the popup" => {
-                self.dismiss_note(); Some("Popup dismissed.".into())
+                self.dismiss_note(); Some("Closed.".into())
             }
             _ => {
                 for prefix in ["show a popup saying ", "show popup saying ", "show a popup ", "show popup "] {
                     if lower.starts_with(prefix) {
-                        if !self.show_note(&text[prefix.len()..]) { return Some("Couldn’t display the note.".into()); }
-                        return Some("Say “dismiss popup” to close the note.".into());
+                        if !self.show_note(&text[prefix.len()..]) { return Some("Couldn’t show that.".into()); }
+                        return Some("Say “dismiss popup” to close it.".into());
                     }
                 }
                 None
@@ -1293,7 +1297,8 @@ impl App {
                 self.st.setup = true;
                 return self.show_prefs();
             } else {
-                self.st.hint = "Still connecting. Your words are kept.".into();
+                self.st.hint = "Still connecting. This sends by itself.".into();
+                self.unsent = Some((text.clone(), now() + 60.0));
             }
             self.keep_draft(text, voice);
             if voice {
@@ -1425,6 +1430,7 @@ impl App {
     }
 
     pub fn stop(&mut self) {
+        self.unsent = None;
         if !self.visiting { self.unfinished = None; self.clear_openings(); }
         self.drop_early();
         if self.st.busy {
@@ -2014,14 +2020,14 @@ impl App {
                 AppEvent::Found(list) => self.found(list),
                 AppEvent::Marks(serial,spots) => if self.marks.moved(serial,spots) {self.show_marks()},
                 AppEvent::Snap(id) => { if id == self.voice_session && self.st.call && !self.st.muted { crate::extras::highlight(); } }
-                AppEvent::Enrolled(ok) => { self.training = false; self.st.hint = if ok { "Voice filter enabled." } else { "Could not learn your voice. Check the voice pack and microphone, then try again." }.into(); self.refresh(); }
+                AppEvent::Enrolled(ok) => { self.training = false; self.st.hint = if ok { "Done. Flick knows your voice now." } else { "Couldn’t learn your voice. Check your mic and try again." }.into(); self.refresh(); }
                 AppEvent::Helper(f) => self.helper_event(f),
                 AppEvent::Cohere(f) => {
                     use crate::helper::Fetch;
                     if matches!(f, Fetch::Done) { crate::cohere::warm(); }
                     // It comes by itself the first time someone talks. Only Settings, where it can be switched, tells how far it is.
                     if self.prefs_shown {
-                        self.st.hint = match f { Fetch::Getting(_, words) | Fetch::Failed(words) => words, Fetch::Done => "Sharper dictation is ready.".into() };
+                        self.st.hint = match f { Fetch::Getting(_, words) | Fetch::Failed(words) => words, Fetch::Done => "Ready. Flick will hear you better now.".into() };
                         self.draw_prefs();
                     }
                 }
@@ -2039,6 +2045,14 @@ impl App {
         for k in 0..self.kin.len() {
             if self.kin.get(k).is_some_and(|n| !n.st.backlog.is_empty()) {
                 self.visit(k, |a| a.drain_held());
+            }
+        }
+        if self.st.ready && !self.st.setup && !self.st.underway() {
+            // Only if it is still there as they left it, and not long after.
+            if let Some((text, until)) = self.unsent.take_if(|(text, _)| self.ed.string().trim() == text.trim()) {
+                if !text.is_empty() {
+                    if now() < until { self.submit(); } else { self.st.hint = "Ready now. Press Enter to send it.".into(); }
+                }
             }
         }
         if self.wants_call && self.st.ready && !self.st.call {
@@ -2967,7 +2981,7 @@ impl App {
         self.given.extend(more);
         if self.given.len() > crate::given::MOST {
             self.given.truncate(crate::given::MOST);
-            self.st.hint = format!("{} things can go with one request. The rest were left out.", crate::given::MOST);
+            self.st.hint = format!("Only {} things fit at once. The rest were left out.", crate::given::MOST);
         }
         self.st.attachment = crate::given::title(&self.given);
         self.st.attached = if let [one] = &self.given[..] { one.sign() } else { '\u{E8A5}' };
@@ -3838,20 +3852,20 @@ impl App {
             408 => {
                 // Asked for by name, so ask even if Windows' box was answered No before.
                 self.st.hint = match crate::install::ask_to_pin() {
-                    Ok(true) => { self.settings.taskbar_asked = true; self.settings.save(); "Answer Yes in the Windows box. No box means it is already there." }
-                    _ => "Windows won’t take the pin now. Right-click Flick in Start, then Pin to taskbar.",
+                    Ok(true) => { self.settings.taskbar_asked = true; self.settings.save(); "Press Yes when Windows asks. If it doesn’t ask, Flick is already there." }
+                    _ => "Windows won’t pin it. Right-click Flick in Start, then choose Pin to taskbar.",
                 }.into();
                 self.draw_prefs();
             }
             907 if !self.training && !self.st.call => {
                 self.training = true;
-                self.st.hint = "Speak naturally for seven seconds. Flick saves a voice profile on this PC, not a recording.".into();
+                self.st.hint = "Talk normally for seven seconds. Flick learns your voice on this PC and keeps no recording.".into();
                 self.st.panel = 2;
                 self.show_prefs();
                 util::spawn("speaker-enroll", || post(AppEvent::Enrolled(crate::speaker::enroll())));
             }
             908 => {
-                self.st.hint = if std::fs::remove_file(crate::speaker::profile()).is_ok() { "Voice profile removed." } else { "Could not remove the voice profile." }.into();
+                self.st.hint = if std::fs::remove_file(crate::speaker::profile()).is_ok() { "Flick has forgotten your voice." } else { "Couldn’t forget your voice. Try again." }.into();
                 self.st.panel = 2;
                 self.show_prefs();
             }
@@ -3905,7 +3919,7 @@ impl App {
         if self.marks.shown() { items.push((914, "Clear notes from the screen".into(), false, true)); }
         items.push((911,"Settings…".into(),false,true));
         items.push((0, "-".into(), false, true));
-        if self.note.is_some() { items.push((910, "Dismiss popup".into(), false, true)); }
+        if self.note.is_some() { items.push((910, "Close popup".into(), false, true)); }
         if cfg!(target_arch = "x86_64") {
             if crate::speaker::installed() {
                 items.push((907, "Learn my voice (7 seconds)…".into(), false, !self.st.call && !self.training && !self.st.private));
@@ -3955,7 +3969,7 @@ impl App {
             (5, "Call options/Ignore videos on this PC".into(), st.video_mode, true),
             (6, "Call options/Say “unmute” to unmute".into(), st.voice_unmute, true),
             (31, "Notes on the screen/Show notes".into(), self.settings.notes, true),
-            (33, "Small while there is nothing to read".into(), self.settings.pill_drop, true),
+            (33, "Shrink to a dot when idle".into(), self.settings.pill_drop, true),
             (32, "Notes on the screen/Always show what they say".into(), self.settings.note_words, self.settings.notes),
             (0, "-".into(), false, true),
             (25, "Reset position".into(), false, true),
@@ -4028,7 +4042,7 @@ impl App {
         let items = vec![
             (1, "Paste from clipboard".to_string(), false, true),
             (2, "File or picture…".to_string(), false, true),
-            (3, if app.is_empty() { "Include current app".to_string() } else { format!("Include {app}") }, false, !app.is_empty() && !self.st.private),
+            (3, if app.is_empty() { "Add the app I’m in".to_string() } else { format!("Include {app}") }, false, !app.is_empty() && !self.st.private),
             (0, "-".to_string(), false, true),
             (4, "Run in the background".to_string(), self.st.background_next, !self.st.working()),
         ];

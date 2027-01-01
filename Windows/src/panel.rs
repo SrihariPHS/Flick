@@ -141,7 +141,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
     };
     if page == 4 {
         label(
-            "Notes go with your requests, except in private sessions.",
+            "Flick uses these every time, except in a private session.",
             31.,
             117. + dy,
             440.,
@@ -151,7 +151,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             muted,
             left,
         );
-        let learn = if l.settings.learn_words { "Learn corrections  ·  On" } else { "Learn corrections  ·  Off" };
+        let learn = if l.settings.learn_words { "Learn words I fix  ·  On" } else { "Learn words I fix  ·  Off" };
         hot(Act::Option(421), learn, 19., 406., 215., 38., 18., true);
         label(learn, 31., 406., 203., 38., 14., med, ink, left);
         let saved = !l.settings.learned_words.is_empty();
@@ -266,11 +266,11 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         2 => vec![
             (
                 Act::Option(406),
-                "Local dictation",
+                "Speech on this PC",
                 if prefs.offline {
-                    "Use Windows speech on this PC"
+                    "Your voice stays on this PC"
                 } else {
-                    "Call audio goes to Microsoft"
+                    "Your voice goes to Microsoft"
                 },
                 Some(prefs.offline),
                 "",
@@ -278,15 +278,15 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             ),
             (
                 Act::Option(407),
-                "Sharper dictation",
+                "Hear me better",
                 if !crate::cohere::supported() {
-                    "Needs a newer x64 processor"
+                    "Needs a newer PC"
                 } else if crate::cohere::fetching() {
                     "Downloading"
                 } else if crate::cohere::downloaded() {
-                    "Read each phrase again on this PC"
+                    "Double-checks what you said"
                 } else {
-                    "Read again on this PC, 500 MB once"
+                    "Double-checks what you said, 500 MB once"
                 },
                 Some(prefs.sharp),
                 "",
@@ -307,7 +307,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             (
                 Act::Option(7),
                 "Show what I say",
-                "Show live words above the mic",
+                "Your words appear as you talk",
                 Some(prefs.show_words),
                 "",
                 true,
@@ -315,7 +315,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             (
                 Act::Option(4),
                 "Require “Flick”",
-                "Ignore requests without the wake word",
+                "Only listens after you say “Flick”",
                 Some(st.only_named),
                 "",
                 true,
@@ -323,7 +323,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             (
                 Act::Option(5),
                 "Video mode",
-                "Filter background voices more strictly",
+                "Ignores other voices in the room",
                 Some(st.video_mode),
                 "",
                 true,
@@ -331,7 +331,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             (
                 Act::Option(6),
                 "Unmute by voice",
-                "Keep listening for “unmute” while muted",
+                "Say “unmute” to start again",
                 Some(st.voice_unmute),
                 "",
                 true,
@@ -339,7 +339,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             (
                 Act::Option(l.voice_action),
                 "Voice filter",
-                "Optional speaker matching on this PC",
+                "Only listens to your voice",
                 None,
                 l.voice_title,
                 !st.call && !st.private && !l.training,
@@ -348,7 +348,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         3 => vec![
             (
                 Act::Model,
-                "Provider and model",
+                "Which AI Flick uses",
                 model.as_str(),
                 None,
                 "",
@@ -357,7 +357,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             (
                 Act::Effort,
                 "Thinking",
-                "Change the reasoning effort",
+                "How hard it thinks",
                 None,
                 crate::settings::LEVEL_NAMES[st.effort.min(4)],
                 !st.busy && !st.call,
@@ -373,7 +373,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             (
                 Act::Option(400),
                 "Allow access to all apps",
-                "Action approvals still apply",
+                "Still asks before sending or deleting",
                 Some(prefs.auto_access),
                 "",
                 !st.busy,
@@ -381,7 +381,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             (
                 Act::Option(401),
                 "Forget approvals",
-                "Ask again before using apps and sending",
+                "Ask me again about everything",
                 None,
                 if prefs.approved.is_empty() {
                     "None saved"
@@ -395,7 +395,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             (
                 Act::Option(405),
                 "Start at sign-in",
-                "Keep Flick ready when Windows starts",
+                "Opens when you turn on your PC",
                 Some(prefs.start_with_windows),
                 "",
                 true,
@@ -427,7 +427,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             (
                 Act::Option(403),
                 "Private session",
-                "Skip history, saved notes and approvals",
+                "Nothing is saved or remembered",
                 Some(st.private),
                 "",
                 !st.busy,
@@ -443,7 +443,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             (
                 Act::Option(417),
                 "Automatic updates",
-                "Download now and install on next launch",
+                "Installs next time Flick opens",
                 Some(prefs.automatic_updates),
                 "",
                 true,

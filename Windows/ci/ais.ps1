@@ -39,7 +39,7 @@ Check ($null -ne (Hit 'settings' 'SetupAgent' 30)) 'a PC with no AI starts at th
 Check (Open-Box -Setup) 'the AI menu ends with a box for a model server of your own'
 Shot 'ais-box'
 Address 'http://models.example.com/v1'
-Check (Until { (Says) -match 'private HTTP' }) 'an open address outside your network is turned down, and the box says why'
+Check (Until { (Says) -match 'home network' }) 'an open address outside your network is turned down, and the box says why'
 Address 'http://127.0.0.1:8098'
 Check (Until { (Says) -match 'No model server answered' } 25) 'so is one where nothing answers'
 Shot 'ais-box-nothing-there'

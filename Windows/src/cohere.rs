@@ -93,7 +93,7 @@ mod windows_only {
             let r = get(|done| {
                 if told.elapsed() > Duration::from_millis(500) {
                     told = Instant::now();
-                    post(AppEvent::Cohere(Fetch::Getting(done as f32 / SIZE as f32, format!("Getting sharper dictation, {}%.", done * 100 / SIZE))));
+                    post(AppEvent::Cohere(Fetch::Getting(done as f32 / SIZE as f32, format!("Downloading, {}%.", done * 100 / SIZE))));
                 }
             });
             FETCHING.store(false, Ordering::SeqCst);
@@ -101,7 +101,7 @@ mod windows_only {
                 Ok(()) => Fetch::Done,
                 Err(e) => {
                     log(&format!("cohere download: {e}"));
-                    Fetch::Failed("Couldn’t download sharper dictation. Check your connection and free space, then turn it on again.".into())
+                    Fetch::Failed("The download didn’t work. Check your internet and free space, then turn it on again.".into())
                 }
             }));
         });

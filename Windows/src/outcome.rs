@@ -13,15 +13,15 @@ pub struct Turn {
 /// Reads the model's final JSON. Anything malformed is a partial result that is never replayed.
 pub fn parse(raw: &str) -> Result<Turn, String> {
     let trimmed = raw.trim().trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim();
-    let v: Value = serde_json::from_str(trimmed).map_err(|_| "The response was incomplete. No action will be repeated automatically.".to_string())?;
+    let v: Value = serde_json::from_str(trimmed).map_err(|_| "The AI’s answer got cut off. Nothing will be done twice.".to_string())?;
     let get = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
     let result = get("result").unwrap_or_default();
     if !["done", "partial", "ask", "retry", "blocked", "ignore"].contains(&result.as_str()) {
-        return Err("The response was incomplete. No action will be repeated automatically.".into());
+        return Err("The AI’s answer got cut off. Nothing will be done twice.".into());
     }
     let reply = get("reply").unwrap_or_default();
     if reply.chars().count() > 60000 {
-        return Err("The response was too long.".into());
+        return Err("The AI’s answer was too long.".into());
     }
     Ok(Turn { result, reply, quote: get("quote").unwrap_or_default(), goal: get("goal").unwrap_or_default() })
 }
@@ -272,7 +272,7 @@ pub fn noted(reply: &str, verdict: &str, gap: &str) -> String {
     if gap.is_empty() || reply == gap {
         return reply.to_string();
     }
-    let label = if verdict == "incomplete" { "Not finished: " } else { "Not confirmed: " };
+    let label = if verdict == "incomplete" { "Not finished: " } else { "Couldn’t check: " };
     if reply.is_empty() { gap.to_string() } else { format!("{reply}\n\n{label}{gap}") }
 }
 
@@ -324,7 +324,7 @@ mod tests {
     #[test]
     fn the_agents_own_words_survive_the_check() {
         assert_eq!(noted("Wrote the plan.", "incomplete", "No dates."), "Wrote the plan.\n\nNot finished: No dates.");
-        assert_eq!(noted("Wrote the plan.", "uncertain", "The train times."), "Wrote the plan.\n\nNot confirmed: The train times.");
+        assert_eq!(noted("Wrote the plan.", "uncertain", "The train times."), "Wrote the plan.\n\nCouldn’t check: The train times.");
         assert_eq!(noted("Wrote the plan.", "uncertain", " "), "Wrote the plan.");
     }
 

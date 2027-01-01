@@ -14,13 +14,13 @@ mod http;
 #[path = "server_test_http.rs"]
 mod http;
 
-pub const ADDRESS: &str = "Enter an HTTPS server address or a private HTTP address without credentials.";
+pub const ADDRESS: &str = "Flick can’t use that address safely. Use one that starts with https, or one on your home network.";
 const OFFLINE: &str = "No model server answered. Check the address and start the server.";
 const SLOW: &str = "The model took too long to answer. Try a smaller model, or carry on with another AI.";
-const KEY: &str = "The model server needs a valid key. Check Settings.";
+const KEY: &str = "The server needs a key, or this one is wrong. Check Settings.";
 const INSECURE_KEY: &str =
-    "Flick will not send a key over plain HTTP. Use HTTPS or remove the saved key.";
-const TOOLS: &str = "This model can’t use Flick controls. Choose one with tool support.";
+    "This address isn’t safe for a key. Use one that starts with https, or remove the key.";
+const TOOLS: &str = "This AI can’t use your PC. Pick one that can use tools.";
 const OLLAMA: &str = "http://127.0.0.1:11434/v1";
 const STUDIO: &str = "http://127.0.0.1:1234/v1";
 
@@ -144,7 +144,7 @@ impl Endpoint {
         }
         let bytes = body.map(|v| v.to_string().into_bytes());
         if bytes.as_ref().is_some_and(|b| b.len() > 32 * 1024 * 1024) {
-            return Err("The conversation is too large. Start a new request.".into());
+            return Err("This chat is too long. Start a new one.".into());
         }
         let (status, reader) = http::request(
             self,
@@ -221,7 +221,7 @@ impl Endpoint {
             models.push(Model::new(id, id).tools(known_chat && supported != Some(false)));
         }
         if models.is_empty() {
-            return Err("No models listed. Load a model in the server first.".into());
+            return Err("That server has no AI loaded yet. Load one first.".into());
         }
         Ok((models, verified))
     }
@@ -274,17 +274,17 @@ fn server_error(status: u16, raw: &str) -> String {
     let msg = raw.to_ascii_lowercase();
     match status {
         401 | 403 => KEY.into(),
-        402 => "The model server is out of credits.".into(),
+        402 => "The server is out of credits.".into(),
         300..=399 => {
-            "The model server redirected the request. Enter its final address in Settings.".into()
+            "The server has moved. Put its new address in Settings.".into()
         }
         400 | 422 if msg.contains("tool") || msg.contains("function") => TOOLS.into(),
         429 if msg.contains("quota") || msg.contains("credit") || msg.contains("balance") => {
-            "Model server usage limit reached.".into()
+            "Usage limit reached on that server.".into()
         }
-        429 => "The model server is busy. Try again shortly.".into(),
-        404 => "The model or API path was not found. Check Settings.".into(),
-        _ => format!("The model server returned HTTP {status}. Check the model and address."),
+        429 => "The server is busy. Try again shortly.".into(),
+        404 => "The server doesn’t have that AI. Check Settings.".into(),
+        _ => format!("The server had a problem ({status}). Check that it’s working."),
     }
 }
 
@@ -327,7 +327,7 @@ pub fn discover(address: &str) -> Vec<Found> {
                             if models.iter().any(|m| m.tools) {
                                 f.state = State::Ready;
                                 f.detail = if ep.local {
-                                    "On this PC. The server controls where the model runs."
+                                    "On this PC, unless that server passes it on."
                                 } else {
                                     "Connected"
                                 }
@@ -378,7 +378,7 @@ impl Engine for Server {
             .models
             .iter()
             .find(|m| m.id == chat.model() || chat.model().is_empty() && m.tools)
-            .ok_or("Choose an available server model in Settings.")?;
+            .ok_or("Pick one of the server’s AIs in Settings.")?;
         if !model.tools {
             return Err(TOOLS.into());
         }
@@ -518,11 +518,11 @@ mod tests {
         assert!(!text.contains("super-secret"));
         assert_eq!(
             server_error(429, "quota exceeded"),
-            "Model server usage limit reached."
+            "Usage limit reached on that server."
         );
         assert_eq!(
             server_error(500, "provider returned private stack trace"),
-            "The model server returned HTTP 500. Check the model and address."
+            "The server had a problem (500). Check that it’s working."
         );
     }
 

@@ -244,7 +244,7 @@ pub fn serve() {
                                 stop(&mut child);
                                 (thread, config, generation, child) = worker.take().unwrap();
                             } else {
-                                send(json!({"id":id,"error":{"message":"The original Claude session closed."}}));
+                                send(json!({"id":id,"error":{"message":"Claude disconnected. Just ask again."}}));
                                 continue;
                             }
                         }
@@ -260,7 +260,7 @@ pub fn serve() {
                             child = launch(&exe, &config, params, &tx, generation);
                             if child.is_none() {
                                 send(
-                                    json!({"id":id,"error":{"message":"Claude could not start. Check the Claude CLI installation."}}),
+                                    json!({"id":id,"error":{"message":"Claude couldn’t start. Try installing Claude Code again."}}),
                                 );
                                 continue;
                             }
@@ -321,7 +321,7 @@ pub fn serve() {
                         &thread,
                         &turn,
                         "failed",
-                        "Flick stopped Claude because fast mode was enabled.",
+                        "Claude’s fast mode costs extra, so Flick stopped. Turn it off in Claude, then try again.",
                     );
                     turn.clear();
                     continue;
@@ -334,7 +334,7 @@ pub fn serve() {
                         &thread,
                         &turn,
                         "failed",
-                        "Claude failed. Check your CLI sign-in and allowance.",
+                        "Claude couldn’t answer. Check that you’re signed in and haven’t hit your limit.",
                     );
                     turn.clear();
                     continue;
@@ -363,7 +363,7 @@ pub fn serve() {
                         &thread,
                         &turn,
                         "failed",
-                        "Claude returned an unreadable response.",
+                        "Claude’s answer got garbled. Try again.",
                     );
                     turn.clear();
                     continue;
@@ -378,7 +378,7 @@ pub fn serve() {
                             &thread,
                             &turn,
                             "failed",
-                            "Claude requested an unsupported control.",
+                            "Claude got mixed up, so nothing was done. Try again.",
                         );
                         turn.clear();
                         continue;
@@ -406,7 +406,7 @@ pub fn serve() {
                         &thread,
                         &turn,
                         "failed",
-                        "Claude stopped. Check that the CLI is signed in.",
+                        "Claude stopped. Check that you’re signed in to it.",
                     );
                     turn.clear();
                 }

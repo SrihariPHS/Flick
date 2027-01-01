@@ -100,7 +100,7 @@ pub fn infer_id<'a>(provider: &'a str, model: &str) -> &'a str {
 pub fn adapter(provider: &str) -> Result<Vec<String>, String> {
     match provider {
         "claude" if crate::claude::find().is_some() => Ok(vec!["--claude-adapter".into()]),
-        "claude" => Err("Install the Claude CLI and sign in, or select Codex in Settings.".into()),
+        "claude" => Err("Install Claude Code and sign in, or pick another AI in Settings.".into()),
         "server" | "ollama" | "lmstudio" => Ok(vec!["--server-adapter".into()]),
         other => crate::opencode::adapter(other),
     }
