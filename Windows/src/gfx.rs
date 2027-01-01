@@ -28,11 +28,35 @@ use crate::theme::{Rgba, Theme};
 // Keep the compositor timings beside the Mac view's current motion values. Windows uses
 // the same visual states, so a longer or larger transition is immediately noticeable.
 /// A row or an answer comes or goes inside the open pill.
-pub const SHAPE: f32 = 220.0;
+pub const SHAPE: Spring = Spring(280.0, 0.06);
 /// A drop, an answer and the open pill turn into each other.
-pub const FORM: f32 = 100.0;
-const EMERGE_MS: f32 = 420.0;
+pub const FORM: Spring = Spring(280.0, 0.06);
+const EMERGE_MS: f32 = 300.0;
 const EMERGE_BOUNCE: f32 = 0.15;
+
+/// SwiftUI's `.spring(duration:bounce:)`.
+#[derive(Clone, Copy)]
+pub struct Spring(pub f32, pub f32);
+impl Spring {
+    /// How much of the way is behind it after `t` seconds, for what has to be moved by hand beside the compositor.
+    pub fn at(self, t: f64) -> f64 {
+        let (w, z) = (std::f64::consts::TAU / (self.0 as f64 / 1000.0), 1.0 - self.1 as f64);
+        let d = w * (1.0 - z * z).max(1e-6).sqrt();
+        1.0 - (-z * w * t).exp() * ((d * t).cos() + z * w / d * (d * t).sin())
+    }
+    /// Seconds until nobody could tell it from standing still.
+    pub fn rests(self) -> f64 { self.0 as f64 / 1000.0 * 1.3 }
+}
+
+/// What Windows calls the period of a spring is the time for one radian of it, not for the whole turn that Apple's
+/// `duration` is. Filmed: 340 ms put in as the period took half a second to be halfway. With 2π between them the two agree.
+fn period(ms: f32) -> TimeSpan { TimeSpan { Duration: (ms * 10_000.0 / std::f32::consts::TAU) as i64 } }
+
+#[test]
+fn a_spring_is_as_quick_as_on_the_mac() {
+    assert_eq!(period(314.16).Duration / 10_000, 50);
+    assert!(FORM.at(0.0).abs() < 1e-6 && FORM.at(0.1) > 0.6 && FORM.at(0.2) > 0.93 && (FORM.at(FORM.rests()) - 1.0).abs() < 0.005);
+}
 
 pub struct Gfx {
     pub d2d: ID2D1Factory1,
@@ -97,7 +121,7 @@ impl Gfx {
     /// interrupted and sent somewhere else on the way.
     pub fn vec3(&self, ms: f32, bounce: f32, from: Option<Vector3>, to: Vector3) -> windows::core::Result<SpringVector3NaturalMotionAnimation> {
         let a = self.compositor.CreateSpringVector3Animation()?;
-        a.SetPeriod(TimeSpan { Duration: (ms * 10_000.0) as i64 })?;
+        a.SetPeriod(period(ms))?;
         a.SetDampingRatio(1.0 - bounce)?;
         if let Some(v) = from { a.SetInitialValue(&boxed(v))?; }
         a.SetFinalValue(&boxed(to))?;
@@ -105,7 +129,7 @@ impl Gfx {
     }
     pub fn vec2(&self, ms: f32, bounce: f32, from: Option<Vector2>, to: Vector2) -> windows::core::Result<SpringVector2NaturalMotionAnimation> {
         let a = self.compositor.CreateSpringVector2Animation()?;
-        a.SetPeriod(TimeSpan { Duration: (ms * 10_000.0) as i64 })?;
+        a.SetPeriod(period(ms))?;
         a.SetDampingRatio(1.0 - bounce)?;
         if let Some(v) = from { a.SetInitialValue(&boxed(v))?; }
         a.SetFinalValue(&boxed(to))?;
@@ -168,7 +192,7 @@ impl Motion {
     /// The Mac pill uses a 0.9 starting scale, a 10 point lift and a 300 ms spring.
     pub const PILL: Motion = Motion { scale: 0.90, offset: 10.0, show_ms: 300.0, bounce: 0.10, hide_ease_in: Some(95.0), shadow: (0.10, 7.0, 3.0), room: 16.0 };
     /// Out of its icon on the taskbar and up to its place.
-    pub const RISE: Motion = Motion { scale: 0.62, offset: 44.0, show_ms: 380.0, bounce: 0.16, hide_ease_in: Some(130.0), ..Motion::PILL };
+    pub const RISE: Motion = Motion { scale: 0.62, offset: 44.0, show_ms: 340.0, bounce: 0.16, hide_ease_in: Some(130.0), ..Motion::PILL };
     /// A short lift, keeping text legible throughout.
     pub const BOX: Motion = Motion { scale: 0.972, offset: 9.0, show_ms: 245.0, bounce: 0.045, hide_ease_in: Some(105.0), shadow: (0.11, 10.0, 4.0), room: 32.0 };
 }
@@ -288,8 +312,8 @@ impl Layer {
         }
     }
 
-    /// Takes a new shape and place. With `duration`, everything goes there together from wherever it is now.
-    pub fn shape(&mut self, gfx: &Gfx, theme: &Theme, to: Spot, s: f32, duration: Option<f32>) -> windows::core::Result<()> {
+    /// Takes a new shape and place. With `spring`, everything goes there together from wherever it is now.
+    pub fn shape(&mut self, gfx: &Gfx, theme: &Theme, to: Spot, s: f32, spring: Option<Spring>) -> windows::core::Result<()> {
         let Spot { w: sw, h: sh, radius, margin, at, .. } = to;
         let (w, h) = (sw + margin * 2, sh + margin * 2);
         let canvas = to.canvas.unwrap_or((w, h));
@@ -324,33 +348,20 @@ impl Layer {
         let (place, size) = (v((at.0 + margin) as f32, (at.1 + margin) as f32), v(sw as f32, sh as f32));
         let (inner, inside) = (v(place.X + thick / 2.0, place.Y + thick / 2.0), v(size.X - thick, size.Y - thick));
         let deep = |p: Vector2| Vector3 { X: p.X, Y: p.Y, Z: 0.0 };
-        let duration = duration.filter(|_| !theme.reduced_motion && self.shape.1 > 0.0);
+        let spring = spring.filter(|_| !theme.reduced_motion && self.shape.1 > 0.0);
         let (off, siz) = (HSTRING::from("Offset"), HSTRING::from("Size"));
-        match duration {
-            Some(ms) => {
-                // A spring's period is not its duration. Give the clip,
-                // shadow, text and mic one deadline and the same curve.
-                // Omitting a starting frame makes a reversal continuous.
-                let ease = gfx.compositor.CreateCubicBezierEasingFunction(v(0.42, 0.0), v(0.58, 1.0))?;
-                let time = TimeSpan { Duration: (ms * 10_000.) as i64 };
-                let slide = |to| -> windows::core::Result<_> {
-                    let a = gfx.compositor.CreateVector2KeyFrameAnimation()?;
-                    a.InsertKeyFrameWithEasingFunction(1., to, &ease)?;
-                    a.SetDuration(time)?;
-                    Ok(a)
-                };
+        match spring {
+            // One spring for all of it, from wherever each part is and at the speed it has, so a change of mind on the way
+            // is one movement and the words and the microphone never leave the shape they are in.
+            Some(Spring(ms, bounce)) => {
                 self.sprung = true;
                 for (g, p, z) in [(&self.geometry, place, size), (&self.edge, inner, inside)] {
-                    g.StartAnimation(&off, &slide(p)?)?;
-                    g.StartAnimation(&siz, &slide(z)?)?;
+                    g.StartAnimation(&off, &gfx.vec2(ms, bounce, None, p)?)?;
+                    g.StartAnimation(&siz, &gfx.vec2(ms, bounce, None, z)?)?;
                 }
-                for (item, target) in [(self.shadow.cast::<Visual>()?, deep(place)), (self.page.cast::<Visual>()?, page)] {
-                    let a = gfx.compositor.CreateVector3KeyFrameAnimation()?;
-                    a.InsertKeyFrameWithEasingFunction(1., target, &ease)?;
-                    a.SetDuration(time)?;
-                    item.StartAnimation(&off, &a)?;
-                }
-                self.shadow.StartAnimation(&siz, &slide(size)?)?;
+                self.page.StartAnimation(&off, &gfx.vec3(ms, bounce, None, page)?)?;
+                self.shadow.StartAnimation(&off, &gfx.vec3(ms, bounce, None, deep(place))?)?;
+                self.shadow.StartAnimation(&siz, &gfx.vec2(ms, bounce, None, size)?)?;
             }
             // What a spring has moved doesn't take a new value set by hand: the pill's shape stayed where it was while its
             // window moved. A motion of one instant is taken.
@@ -431,8 +442,8 @@ impl Layer {
         unsafe { interop.Resize(SIZE { cx: self.w.max(1), cy: self.h.max(1) })?; }
         self.content.SetSize(Vector2 { X: self.w as f32, Y: self.h as f32 })?;
         let o = HSTRING::from("Opacity");
-        self.before.StartAnimation(&o, &gfx.fade(None, 0.0, 0.0, 55.0)?)?;
-        self.content.StartAnimation(&o, &gfx.fade(Some(0.0), 1.0, 15.0, 85.0)?)
+        self.before.StartAnimation(&o, &gfx.fade(None, 0.0, 0.0, 70.0)?)?;
+        self.content.StartAnimation(&o, &gfx.fade(Some(0.0), 1.0, 30.0, 110.0)?)
     }
 
     /// Draws the content. `f` gets a context whose origin is the top-left pixel of the shape and its shadow room.

@@ -2450,13 +2450,13 @@ impl App {
         let dress = (self.theme.dark, self.theme.solid, self.theme.high_contrast, s.to_bits());
         let Some(layer) = self.pill.layer.as_mut() else { return };
         if turned && shown { let _ = layer.turn_over(&self.gfx, &self.theme); }
-        let duration = (shown && !moved && (turned || to != was)).then_some(if turned { crate::gfx::FORM } else { crate::gfx::SHAPE });
-        let gliding = duration.is_some() && !self.theme.reduced_motion;
+        let spring = (shown && !moved && (turned || to != was)).then_some(if turned { crate::gfx::FORM } else { crate::gfx::SHAPE });
+        let gliding = spring.is_some() && !self.theme.reduced_motion;
         let done = if gliding { self.in_motion() } else { None };
         let Some(layer) = self.pill.layer.as_mut() else { return };
-        if duration.is_some() || !shown || moved || to != was || turned || self.dressed != dress {
+        if spring.is_some() || !shown || moved || to != was || turned || self.dressed != dress {
             self.dressed = dress;
-            let _ = layer.shape(&self.gfx, &self.theme, crate::gfx::Spot { w: w - margin * 2, h: h - margin * 2, radius, margin, at, canvas: Some(canvas) }, s, duration);
+            let _ = layer.shape(&self.gfx, &self.theme, crate::gfx::Spot { w: w - margin * 2, h: h - margin * 2, radius, margin, at, canvas: Some(canvas) }, s, spring);
         }
         if let Some(b) = done { let _ = b.End(); }
         let mut hits = vec![];

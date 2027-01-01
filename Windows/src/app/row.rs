@@ -556,11 +556,12 @@ impl App {
         for side in self.kin.iter_mut().map(|n| &mut n.side).chain(self.plus.as_mut()) {
             let Some((start, a, b)) = side.glide else { continue };
             let t = (now() - start).max(0.0);
-            let u = (t * 1000.0 / crate::gfx::FORM as f64).min(1.0);
-            let k = u * (0.6 + u * (1.8 - 1.4 * u));
+            // The pill's own spring, so both move as one.
+            let over = t >= crate::gfx::FORM.rests();
+            let k = if over { 1.0 } else { crate::gfx::FORM.at(t) };
             let mix = |a: i32, b: i32| a + ((b - a) as f64 * k).round() as i32;
             side.at = (mix(a.0, b.0), mix(a.1, b.1));
-            if u >= 1.0 { side.glide = None } else { moving = true }
+            if over { side.glide = None } else { moving = true }
             side.show();
         }
         if !moving { self.dump_hits(); }
@@ -684,7 +685,7 @@ impl Side {
             self.glide = None;
             self.show();
             if let Some(l) = &self.win.layer {
-                let _ = l.emerge(gfx, th, from, if std::mem::take(&mut self.after) { 140.0 } else { 0.0 });
+                let _ = l.emerge(gfx, th, from, if std::mem::take(&mut self.after) { 110.0 } else { 0.0 });
             }
             return false;
         }
