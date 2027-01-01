@@ -2183,7 +2183,19 @@ impl App {
             !st.ready && !st.backlog.is_empty() && st.outcome != "stopped");
         crate::hands::watch(self.host, (at_work || waiting) && self.settings.esc_stops);
         self.sign(at_work);
-        self.edges.show(at_work && !self.theme.high_contrast, self.work_area(), self.pill.scale());
+        // The pointer can be on the other monitor while the task is working.
+        // Until the desktop worker has a target, use the window it started from.
+        use std::sync::atomic::Ordering::Relaxed;
+        let target = HWND(crate::desktop::WORKING_WINDOW.load(Relaxed) as _);
+        if !at_work {
+            crate::desktop::WORKING_WINDOW.store(0, Relaxed);
+            self.edges.show(false, RECT::default(), 1.);
+        } else {
+            let hwnd = [target, self.front, self.pill.hwnd].into_iter()
+                .find(|h| unsafe { IsWindow(Some(*h)).as_bool() }).unwrap_or(self.pill.hwnd);
+            let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) };
+            self.edges.show(!self.theme.high_contrast, area_of(hwnd), dpi.max(96) as f32 / 96.);
+        }
         self.st.draft = self.ed.string();
         // One wake-up for all Flicks. No polling and no timer when idle.
         let at = Instant::now();

@@ -3,20 +3,23 @@ use windows::core::w;
 use windows::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 
 #[derive(Default)]
-pub struct Edges(Vec<HWND>);
+pub struct Edges {
+    strips: Vec<HWND>,
+    area: Option<(RECT, i32)>,
+}
 impl Edges {
     pub fn show(&mut self, active: bool, area: RECT, scale: f32) {
-        if active == !self.0.is_empty() {
-            return;
-        }
+        let n = (14. * scale).round() as i32;
+        let next = active.then_some((area, n));
+        if next == self.area { return; }
+        self.area = next;
         unsafe {
-            for hwnd in self.0.drain(..) {
+            for hwnd in self.strips.drain(..) {
                 let _ = DestroyWindow(hwnd);
             }
             if !active {
                 return;
             }
-            let n = (14. * scale).round() as i32;
             let (l, t, r, b) = (area.left, area.top, area.right, area.bottom);
             for (x, y, cx, cy) in [
                 (l, t, r - l, n),
@@ -97,7 +100,7 @@ impl Edges {
                     let _ = DeleteObject(bmp.into());
                 }
                 let _ = DeleteDC(dc);
-                self.0.push(hwnd);
+                self.strips.push(hwnd);
             }
         }
     }
