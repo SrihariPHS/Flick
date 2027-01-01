@@ -269,6 +269,10 @@ foreach ($case in @(@('light', 96), @('dark', 144), @('contrast', 192))) {
     [In]::Move(512, 300); Start-Sleep -Milliseconds 300
     Check (-not (Pill).focus) "a pointer that moves takes over from the keys ($look)"
     [In]::Chord([uint16[]]@(0x23))
+    Check (Soon { (Pill).focus -eq 'Option(904)' }) "End reaches the last setting ($look)"
+    $last = Hit 'settings' 'Option(904)' 2
+    Check ($last -and $last.y -lt [In]::GetSystemMetrics(1)) "the last setting scrolls into view ($look)"
+    Shot "01-end-$look-$dpi" 100
     [In]::Chord([uint16[]]@(0x20))
     Check (Stage '^Ready' 8) "End and Space reopen setup with the existing assistant ($look)"
     Shot "02-ready-$look-$dpi"
