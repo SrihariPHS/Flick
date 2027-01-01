@@ -185,7 +185,9 @@ pub fn decide(g: &Gate, p: &Phrase) -> Heard {
     match cmd.as_str() {
         "mute" | "mute yourself" => return Heard::Mute,
         "hang up" | "end call" | "end the call" | "goodbye" => return Heard::EndCall,
-        "stop" | "stop that" | "cancel" | "never mind" if g.busy => return Heard::Stop,
+        // A final transcript can arrive just after the task finished. Never
+        // start a new task or append this to a half-finished sentence.
+        "stop" | "stop it" | "stop that" | "stop the task" | "no stop" | "cancel" | "cancel that" | "never mind" => return Heard::Stop,
         _ if g.busy && crate::shortcuts::move_behind(&cmd) => return Heard::MoveBehind,
         "pause" | "pause that" if g.busy => return Heard::Pause,
         "resume" | "continue" | "carry on" if g.paused && !g.busy => return Heard::Resume,
@@ -229,6 +231,19 @@ pub fn decide(g: &Gate, p: &Phrase) -> Heard {
     } else {
         Heard::Request(request)
     }
+}
+
+/// Only the latest words belong in a live caption. Like the Mac, don't put
+/// private details on screen. This never changes the words sent to the agent.
+pub fn caption(text: &str, private: bool) -> String {
+    static SENSITIVE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    if text.is_empty() { return String::new(); }
+    let sensitive = SENSITIVE.get_or_init(|| regex::Regex::new(
+        r"(?i)https?://|@|[a-z]:\\|\b(password|passcode|secret|api.?key|token|pin|credential|otp|bank|card number|address|social security|private key|recovery code)\b|[0-9]{4}|[a-z0-9_-]{32,}"
+    ).unwrap());
+    if private || sensitive.is_match(text) { return "Speech detected".into(); }
+    let start = text.char_indices().rev().nth(79).map_or(0, |(i, _)| i);
+    text[start..].into()
 }
 
 /// Whether the final words ask for the same thing as the early ones: only capitals, the marks of a sentence and
@@ -409,9 +424,24 @@ mod tests {
     }
 
     #[test]
+    fn captions_keep_the_newest_words_and_hide_sensitive_speech() {
+        assert_eq!(caption("hello", true), "Speech detected");
+        for words in ["the passcode is", "open https://example.org", "type 1945", "a@b", r"open C:\Notes"] {
+            assert_eq!(caption(words, false), "Speech detected");
+        }
+        let tail = caption(&format!("{} done", "é".repeat(100)), false);
+        assert!(tail.ends_with(" done") && tail.chars().count() == 80);
+    }
+
+    #[test]
     fn controls_follow_the_task() {
         let idle = live();
-        assert_eq!(decide(&idle, &said(7, "stop")), Heard::Request("stop".into()));
+        // A task can finish while the recognizer is settling. A late stop must never become a new request.
+        assert_eq!(decide(&idle, &said(7, "stop")), Heard::Stop);
+        for words in ["Flick, stop it.", "No, stop.", "cancel that", "please stop now"] {
+            assert_eq!(decide(&Gate { busy: true, ..live() }, &said(7, words)), Heard::Stop);
+        }
+        assert_eq!(decide(&idle, &said(7, "type stop now")), Heard::Request("type stop now".into()));
         let busy = Gate { busy: true, ..live() };
         assert_eq!(decide(&busy, &said(7, "Stop.")), Heard::Stop);
         assert_eq!(decide(&busy,&said(7,"Are you still working?")),Heard::Status);

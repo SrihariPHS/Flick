@@ -70,6 +70,7 @@ const T_REST: usize = 18;
 /// The next thing planned for a set time. It runs only while something is planned.
 const T_LATER: usize = 19;
 const T_PROGRESS: usize = 20;
+const T_CAPTION: usize = 21;
 
 pub enum AppEvent {
     Agent(u64,Event),
@@ -846,6 +847,7 @@ impl App {
         self.learn_correction(&text, true);
         // A hint was about the words being written, and they are on their way.
         self.st.hint.clear();
+        if !self.st.call { self.st.mic_warning.clear(); }
         if self.given.is_empty() && self.quick_words(&text) {
             // The row may have turned, so the words are taken out where they were written.
             for ed in std::iter::once(&mut self.ed).chain(self.kin.iter_mut().map(|k| k.words())) {
@@ -1287,6 +1289,7 @@ impl App {
     }
 
     pub fn stop(&mut self) {
+        if !self.visiting { self.unfinished = None; }
         self.drop_early();
         if self.st.busy {
             self.send(Command::Stop);
@@ -1396,6 +1399,7 @@ impl App {
             v.stop();
         }
         self.voice_session = 0;
+        self.unfinished = None;
         self.access_at_phrase = None;
         if self.st.hearing {
             self.send(Command::Hearing(false));
@@ -1406,6 +1410,10 @@ impl App {
     }
 
     fn end_call(&mut self) {
+        self.finish_call(String::new());
+    }
+
+    fn finish_call(&mut self, problem: String) {
         if !self.st.call {
             return;
         }
@@ -1417,7 +1425,11 @@ impl App {
         st.muted = false;
         st.caption.clear();
         st.reply.clear();
-        st.mic_warning.clear();
+        st.mic_warning = problem;
+        if !st.mic_warning.is_empty() {
+            log("recognition failed");
+            self.present_pill();
+        }
         log("call ended");
         self.refresh();
     }
@@ -1430,6 +1442,7 @@ impl App {
             return self.refresh();
         }
         self.st.muted = on;
+        self.unfinished = None;
         self.drop_early();
         if self.st.hearing {
             self.st.hearing = false;
@@ -1439,6 +1452,7 @@ impl App {
         self.access_at_phrase = None;
         log(if on { "call muted" } else { "call unmuted" });
         if on && !self.st.voice_unmute {
+            self.st.preparing = false;
             self.quiet();
             log("recognition suspended");
         } else if !on && self.voice.is_none() {
@@ -1485,7 +1499,7 @@ impl App {
                         self.send(Command::Hearing(true));
                     }
                     self.st.hearing = true;
-                    self.st.caption = util::clip(&text, 300);
+                    self.st.caption = crate::call::caption(&text, self.st.private);
                 }
             }
             V::Heard(text) => {
@@ -1496,9 +1510,12 @@ impl App {
                     self.drop_early();
                 } else {
                     if !self.st.muted {
-                        self.st.caption = util::clip(&text, 300);
+                        self.st.caption = crate::call::caption(&text, self.st.private);
                     }
                     self.heard(session, text, at_start);
+                    if !self.st.caption.is_empty() {
+                        unsafe { SetTimer(Some(self.host), T_CAPTION, 2400, None); }
+                    }
                 }
                 // Only now is it known what the words change, so a step that waited for them goes on after that. With
                 // half a sentence it waits for the rest, though never for long (`Session::release_held`).
@@ -1512,6 +1529,7 @@ impl App {
                 self.phrase_lost();
                 self.st.listening = false;
                 self.st.preparing = true;
+                self.st.mic_warning = "Reconnecting…".into();
                 log("recognition interrupted; restarting");
             }
             V::OnThisPc => {
@@ -1519,26 +1537,16 @@ impl App {
                 self.settings.save();
                 self.st.hint = "Listening with speech on this PC. You can change that in Settings, under Voice.".into();
             }
-            V::Problem(m, fatal) => {
-                self.st.mic_warning = m.clone();
-                self.st.hint = m;
-                if fatal {
-                    self.phrase_lost();
-                    self.st.preparing = false;
-                    self.st.listening = false;
-                    log("recognition failed");
-                }
-            }
-            V::Ended => {
-                self.phrase_lost();
-                self.st.listening = false;
-                self.st.preparing = false;
-            }
+            V::Problem(m, true) => self.finish_call(m),
+            V::Problem(m, false) => self.st.mic_warning = m,
+            V::Ended => self.finish_call("The mic stopped. Try starting the call again.".into()),
         }
     }
 
     /// The microphone went away in the middle of a phrase, so the rest of it will not come.
     fn phrase_lost(&mut self) {
+        self.unfinished = None;
+        self.st.caption.clear();
         self.drop_early();
         self.access_at_phrase = None;
         self.unheard = Default::default();
@@ -1597,6 +1605,7 @@ impl App {
         let gate = self.gate();
         let verdict = decide(&gate, &Phrase { session, text: &text, access_at_start: access_at_start.as_deref() });
         if verdict == Heard::Ignore {
+            self.st.caption.clear();
             if !text.trim().is_empty() {
                 log(if self.st.muted { "speech ignored: muted" } else { "speech ignored" });
             }
@@ -1640,7 +1649,7 @@ impl App {
                 if remember {
                     self.st.recent_speech = crate::hearing::Recent::new(&original, &t, self.st.private);
                 }
-                if t != original { self.st.caption = util::clip(&t, 300); }
+                self.st.caption = crate::call::caption(&t, self.st.private);
                 if self.quick_words(&t) { return self.drop_early(); }
                 self.st.reply.clear();
                 self.dispatch(crate::shortcuts::dictation(&t), true);
@@ -1878,6 +1887,13 @@ impl App {
                     self.draw_prefs();
                 }
                 T_CLOCK | T_PROGRESS => self.refresh(),
+                T_CAPTION => {
+                    let _ = KillTimer(Some(self.host), T_CAPTION);
+                    if !self.st.hearing && !self.st.caption.is_empty() {
+                        self.st.caption.clear();
+                        self.refresh();
+                    }
+                }
                 T_LEVEL => {
                     if let Some(v) = &self.voice {
                         let l = v.level();
@@ -1986,7 +2002,7 @@ impl App {
     fn sign(&self, at_work: bool) {
         use crate::taskbar::Sign;
         let mut all = std::iter::once(&self.st).chain(self.kin.iter().map(|k| &k.st));
-        let sign = if all.any(|st| st.access.is_some()) { Sign::Asks } else if at_work { Sign::Working } else if self.st.call && !self.st.muted { Sign::Listening } else { Sign::None };
+        let sign = if all.any(|st| st.access.is_some()) { Sign::Asks } else if at_work { Sign::Working } else if self.st.call && self.st.listening && !self.st.muted { Sign::Listening } else { Sign::None };
         if let Some(b) = &self.button { b.sign(sign); }
     }
 
@@ -2670,7 +2686,7 @@ impl App {
         // The shape alone, without the room for its shadow, for comparing with what is on the screen.
         let (r, m) = (self.pill.rect(), self.pill.layer.as_ref().map_or(0, |l| l.margin));
         let v = serde_json::json!({"box": [r.left + m, r.top + m, r.right - m, r.bottom - m], "pill": list(&self.pill, self.pill_visible), "settings": list(&self.prefs, self.prefs_shown), "focus": self.prefs.focused().map(|a|format!("{:?}", a)), "phase": self.st.phase(), "stage": if self.prefs_shown && self.st.setup { format!("{:?}", self.stage()) } else { String::new() },
-            "title": self.st.pill_title(), "given": self.st.attachment, "over": self.st.over, "words": self.st.words(), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1,
+            "title": self.st.pill_title(), "detail": self.st.pill_note(), "given": self.st.attachment, "over": self.st.over, "words": self.st.words(), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1,
             "row": self.row_hits(), "flicks": self.kin.len() + 1, "place": self.place + 1, "notes": self.marks.hits(), "note": self.marks.open()});
         // Only the checks read this. One that is reading it just now holds it for a moment.
         let (to, text) = (util::local_dir().join("hits.json"), v.to_string());
@@ -3191,6 +3207,7 @@ impl App {
                 }
             }
             Act::Background => self.st.background_next = !self.st.background_next,
+            Act::ClearHint if !self.st.call && !self.st.mic_warning.is_empty() => self.st.mic_warning.clear(),
             Act::ClearHint => self.st.hint.clear(),
             Act::Setup => {
                 self.st.setup = true;
@@ -3745,7 +3762,7 @@ impl App {
         // Standard window names give UI Automation the same short status as
         // the pill, without exposing drafts, transcripts or the answer.
         unsafe {
-            let name = if self.st.underway() { format!("Flick pill · {}", self.st.pill_title()) } else { "Flick pill".into() };
+            let name = if self.st.underway() || !self.st.mic_warning.is_empty() { format!("Flick pill · {}", self.st.pill_title()) } else { "Flick pill".into() };
             let _ = SetWindowTextW(self.pill.hwnd, pcw(&wide(&name)));
             if let Some(button) = &self.button { let _ = SetWindowTextW(button.hwnd, pcw(&wide(&tip))); }
         }

@@ -119,7 +119,9 @@ fn status(p: &Painter, st: &State, th: &Theme, ix: f32, cy: f32, quiet: Rgba, op
     let s = p.s;
     if st.access.is_some() {
         icons::hand(p, ix, cy, if open { th.signal } else { th.warning });
-    } else if st.working() {
+    } else if st.call && st.hearing && !st.muted && open {
+        return Some(Live::Bars(ix, cy, th.signal));
+    } else if st.working() || (st.call && st.preparing && !st.muted) {
         return Some(Live::Dots(ix, cy));
     } else if st.call && !st.paused && (open || !st.unread) {
         return Some(Live::Bars(ix, cy, if !st.muted { th.signal } else if open { quiet } else { th.signal.alpha(0.75) }));
@@ -304,23 +306,29 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
             }
             x += (kw + 4.0) * s;
         }
+        // While several controls share the row put the clock on the
+        // quieter line. The current step can use the full first line.
+        let mut note_right = right;
         if st.call {
             let t = clock(l.now - st.call_started);
             let measure = Painter { dc: None, dw: p.dw, s };
             let tw = measure.text_tabular(&t, text_font(), 12.0, DWRITE_FONT_WEIGHT_MEDIUM, 0.0, 0.0, quiet);
-            p.text_tabular(&t, text_font(), 12.0, DWRITE_FONT_WEIGHT_MEDIUM, right - tw, cy, quiet);
-            right -= tw + 8.0 * s;
+            let stacked = st.working() || st.paused;
+            p.text_tabular(&t, text_font(), 12.0, DWRITE_FONT_WEIGHT_MEDIUM, right - tw, if stacked { cy + 9.0 * s } else { cy }, quiet);
+            note_right = right - tw - 8.0 * s;
+            if !stacked { right = note_right; }
         }
 
         let tx = ox + 48.0 * s;
         let tw = (right - tx).max(1.0);
         let note = st.pill_note();
         let title = st.pill_title();
-        if note.is_empty() {
+        if note.is_empty() && !(st.call && (st.working() || st.paused)) {
             p.text(&title, text_font(), 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(tx, cy - 11.0 * s, tw, 22.0 * s), th.text, Align::Left);
         } else {
-            p.text(&title, text_font(), 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(tx, cy - 18.0 * s, tw, 20.0 * s), th.text, Align::Left);
-            let r = rect(tx, cy + 1.0 * s, tw, 17.0 * s);
+            let size = if st.call && st.working() { 13.0 } else { 14.0 };
+            p.text(&title, text_font(), size, DWRITE_FONT_WEIGHT_SEMI_BOLD, rect(tx, cy - 18.0 * s, tw, 20.0 * s), th.text, Align::Left);
+            let r = rect(tx, cy + 1.0 * s, (note_right - tx).max(1.0), 17.0 * s);
             let note = note.replace(['\r', '\n'], " ");
             if st.call && st.added.is_empty() {
                 // What was heard loses its start, so the newest words stay in view.
@@ -386,6 +394,16 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
         }
     }
 
+    // Keep a failed call separate from the task's answer and approvals.
+    if !st.call && !st.mic_warning.is_empty() && st.access.is_none() {
+        let h = if let Some(t) = p.layout(&st.mic_warning, text_font(), 13.0, DWRITE_FONT_WEIGHT_MEDIUM, inner - 32.0 * s, 4, false) {
+            let h = Painter::text_size(&t).1;
+            p.draw_layout(&t, ox + 18.0 * s, y + 12.0 * s, th.text);
+            h + 24.0 * s
+        } else { ROW * s };
+        key(hits, rect(ox + w - 40.0 * s, y + 6.0 * s, 32.0 * s, 32.0 * s), Act::ClearHint, "Dismiss mic message", true, None, quiet, &icon(G_CLOSE, 12.0));
+        y += h;
+    }
     // ---------------------------------------------------------------- where you type
     if st.typing() {
         if header {
@@ -554,7 +572,7 @@ fn typing(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, field: &m
     if sendable || st.underway() {
         key(hits, at(send_x), Act::Send, if st.working() { "Add to this task · Enter" } else { "Send · Enter" }, sendable && !st.pending, Some(th.accent), th.on_accent, &|cx, cy, c| icons::arrow_up(p, cx, cy, c));
     } else {
-        key(hits, at(send_x), Act::Talk, "Talk hands-free · Ctrl+Alt+.", st.ready, None, th.text, &|cx, cy, c| icons::mic(p, cx, cy, c, None));
+        key(hits, at(send_x), Act::Talk, if st.mic_warning.is_empty() { "Talk hands-free · Ctrl+Alt+." } else { "Try the call again · Ctrl+Alt+." }, st.ready, None, th.text, &|cx, cy, c| icons::mic(p, cx, cy, c, None));
     }
     key(hits, at(close_x), Act::Close, if st.underway() { "Close typing · your draft is kept" } else { "Close · your draft is kept" }, true, None, th.text, &|cx, cy, c| {
         p.glyph(G_CLOSE, 12.0, rect(cx - 16.0 * s, cy - 16.0 * s, 32.0 * s, 32.0 * s), c)

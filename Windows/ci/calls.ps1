@@ -15,8 +15,10 @@ $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark'; FLICK_TEST_TRANSCRIPT = '
 [In]::Chord([uint16[]]@(0x1B))
 Mark
 CallKey
-Start-Sleep -Milliseconds 900
-Shot '10-call-hearing-dark'
+Check (Soon { (Pill).title -eq 'Listening' }) 'the mic is ready before Flick says Listening'
+Shot '10a-listening' 0
+Check (Soon { (Pill).title -eq 'Hearing you…' -and (Pill).detail -match 'what' }) 'the first words are visible while speaking'
+Shot '10-call-hearing-dark' 150
 Check (LogHas 'speech: request' 20) 'a spoken phrase becomes a request'
 Check (LogHas 'task finished: answer' 20) 'a spoken question is answered'
 Start-Sleep -Milliseconds 600
@@ -69,6 +71,7 @@ Mark
 CallKey
 Check (LogHas 'call muted' 20) 'saying "mute" mutes'
 Start-Sleep -Milliseconds 300
+Check ((Pill).title -eq 'Muted' -and (Pill).detail -match 'unmute') 'muted says how to unmute by voice'
 Shot '20-call-muted-dark'
 Check (LogHas 'call unmuted' 30) 'saying "unmute" unmutes'
 Check ((LogCount 'speech ignored: muted') -ge 2) 'phrases while muted are ignored'
@@ -95,8 +98,12 @@ $flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = 'late step fixture|stop
 [In]::Chord([uint16[]]@(0x1B))
 Mark
 CallKey
+Check (Soon { (Pill).title -eq 'Thinking' -and (Pill).detail -eq 'stop' } 15) 'interrupting words appear while the task is running'
+Shot '10b-interrupt' 0
 Check (LogHas 'speech: stop' 25) '"stop" is heard while a step waits'
 Check (LogHas 'task finished: stopped' 5) 'the task ends'
+Check (Soon { (Pill).title -eq 'Listening' -and (Pill).words -match 'Stopped' }) 'the call stays open after Stop'
+Shot '10c-stopped'
 Start-Sleep -Seconds 2
 Check ($null -eq (Get-Process notepad -ErrorAction SilentlyContinue)) 'and the step that waited was not done'
 Press 'pill' 'EndCall' | Out-Null
@@ -124,6 +131,8 @@ $flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = 'mute|open notepad|unmu
 Mark
 CallKey
 Check (LogHas 'recognition suspended' 20) 'muting without voice unmute stops listening'
+Check (Soon { (Pill).detail -eq 'Mic off' }) 'the pill distinguishes a released mic from voice unmute'
+Shot '20b-mic-off'
 Mark
 Start-Sleep -Seconds 8
 Check ((LogLacks 'speech ignored') -and (LogLacks 'speech: ')) 'nothing is heard while listening is off'
@@ -142,9 +151,24 @@ $flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = '!drop|what can you do'
 Mark
 CallKey
 Check (LogHas 'recognition interrupted; restarting' 20) 'a dropped recognition session is noticed'
+Check (Soon { (Pill).title -eq 'Reconnecting…' }) 'lost speech is not shown as Listening'
+Shot '20c-reconnecting' 0
 Check (LogHas 'task finished: answer' 25) 'the call keeps working after the session comes back'
 Check (-not (LogLacks 'speech: request')) 'the phrase after the drop is heard'
 Press 'pill' 'EndCall' | Out-Null
+
+# A terminal mic failure ends only the call, returns the typing row, and discards late words.
+$flick = Start-Flick ($base + @{ FLICK_THEME = 'light'; FLICK_TEST_TRANSCRIPT = '!mic'; FLICK_TEST_LATE = 'open notepad' })
+Mark
+CallKey
+Check (LogHas 'recognition failed' 12) 'the unavailable mic is reported'
+Check (Soon { (Pill).title -eq 'Call ended' -and (Pill).typing }) 'typing returns without a phantom call'
+Check ($null -ne (Hit 'pill' 'Talk' 3) -and $null -eq (Hit 'pill' 'EndCall' 1)) 'the mic can be tried again'
+Shot '20d-no-mic'
+Check (LogHas 'speech ignored: stale session' 5) 'late words after mic failure start nothing'
+Check (Press 'pill' 'Talk') 'try the mic again'
+Check (Soon { (Pill).title -eq 'Listening' }) 'a fresh session starts'
+Check (Press 'pill' 'EndCall') 'hang up before another failure'
 
 # The test agent echoes the request it receives. Check both ends of the
 # correction, including a restart, without logging or capturing microphone audio.
