@@ -28,7 +28,9 @@ import SwiftUI
         let key="allowComputerUseApps"
         Setup.trust(false);check(defaults.object(forKey:key)==nil,"without control, nothing about apps is decided")
         Setup.trust(true);check(defaults.bool(forKey:key),"allowing control lets Flick use apps without a question for each")
-        defaults.set(false,forKey:key);Setup.trust(true);check(!defaults.bool(forKey:key),"someone who turned that off keeps it off");defaults.removeObject(forKey:key)
+        Setup.trust(false);check(defaults.bool(forKey:key),"a saved yes survives a missing permission")
+        defaults.set(false,forKey:key);Setup.trust(true);check(defaults.object(forKey:key) as? Bool == false,"someone who turned that off keeps it off")
+        defaults.removeObject(forKey:key)
     }
     @MainActor static func places(){
         print("Where the bar rests")

@@ -42,12 +42,12 @@ until("the pill's own words"){$0["title"] as? String=="Ready" && ($0["row"] as? 
 say(["do":"submit","text":"begin","number":1])
 say(["do":"draft","text":"begin","number":2]);until("working"){$0["title"] as? String=="Working…" && $0["busy"] as? Bool==true}
 say(["do":"steps"]);until("its steps, once asked for"){($0["steps"] as? [String])?.last=="Moved 3 files"}
-say(["do":"submit","text":"and empty the bin","number":3]);until("words for a busy Flick wait"){$0["note"] as? String=="Added · up next" && $0["draft"] as? String==""}
+say(["do":"submit","text":"and empty the bin","number":3]);until("words for a busy Flick wait"){$0["note"] as? String=="Added · this is next" && $0["draft"] as? String==""}
 say(["do":"add"]);until("a second Flick, open"){($0["row"] as? [Any])?.count==2 && $0["busy"] as? Bool==false}
 let first=row()[0]["id"] as! String,second=row()[1]["id"] as! String
 until("the first works on beside it"){_ in row()[0]["working"] as? Bool==true && row()[0]["open"] as? Bool==false}
 say(["do":"close","id":"nobody"]);say(["do":"turn","id":first]);until("back to the first"){$0["busy"] as? Bool==true}
-say(["do":"draft","text":"ask","number":4]);until("a permission"){$0["title"] as? String=="Needs approval" && $0["access"] as? String=="Let Flick use Mail?" && $0["accessLines"] as? [String]==["To Sarah"]}
+say(["do":"draft","text":"ask","number":4]);until("a permission"){$0["title"] as? String=="Needs your OK" && $0["access"] as? String=="Let Flick use Mail?" && $0["accessLines"] as? [String]==["To Sarah"]}
 if state["lasting"] as? Bool != false {print("FAIL  claims this answer is kept");bad+=1}
 say(["do":"answer","key":"6","allow":true]);usleep(300_000);say(["do":"behindNext","on":true]);until("an answer to another question does nothing"){$0["behindNext"] as? Bool==true && $0["access"] as? String != ""}
 say(["do":"close","id":second]);until("the other one closed"){($0["row"] as? [Any])?.count==1}

@@ -9,7 +9,7 @@ inside="$work/Nook.app/Contents/Helpers/Flick.app/Contents" outside="$work/Else.
 mkdir -p "$inside/MacOS" "$work/Nook.app/Contents/MacOS" "$outside/MacOS"
 offline=1 app_test link test/LinkTest.swift "$inside/MacOS/Flick" 2> >(grep -E 'error:' >&2)
 swiftc test/LinkPeer.swift -o "$work/Nook.app/Contents/MacOS/Nook"; wait
-plist(){ print -r -- "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>$1</string><key>CFBundleExecutable</key><string>$2</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>"; }
+plist(){ print -r -- "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>$1</string><key>CFBundleExecutable</key><string>$2</string><key>CFBundleShortVersionString</key><string>2.2.0</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>"; }
 plist test.flick.Flick Flick > "$inside/Info.plist"; plist app.nook.Nook Nook > "$work/Nook.app/Contents/Info.plist"; plist app.nook.Nook Nook > "$outside/Info.plist"
 cp "$work/Nook.app/Contents/MacOS/Nook" "$outside/MacOS/Nook"
 codesign -fs - "$inside/.." 2>/dev/null; codesign -fs - "$work/Nook.app" 2>/dev/null; codesign -fs - "$work/Else.app" 2>/dev/null

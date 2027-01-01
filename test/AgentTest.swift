@@ -485,7 +485,7 @@ import SwiftUI
     probe.finishPhrase("Open Safari and open YouTube and find the latest video")
     precondition(probe.busy && probe.question=="Open Safari and open YouTube and find the latest video")
     precondition(Quick.exactLaunch("open calculator")==Quick.open("calculator"))
-    let own=FileManager.default.homeDirectoryForCurrentUser
+    let own=URL(fileURLWithPath:ProcessInfo.processInfo.environment["FLICK_TEST_WORK"]!)
     for text in ["open my downloads","Open downloads","can you open up my downloads please","show me the downloads folder","go to downloads."] {precondition(Quick.folder(text)==Quick.destination("downloads"),text)}
     precondition(Quick.folder("open my desktop")==Quick.destination(own.appendingPathComponent("Desktop")))
     for text in ["open the newest picture on my desktop","open my downloads and delete the old ones","open desktop pictures","downloads","open my downloads in the terminal"] {precondition(Quick.folder(text)==nil,text)}

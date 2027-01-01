@@ -28,7 +28,7 @@ final class Wire {
         // Its own shell, files and web tools, and the servers set up in it, are not there for the model. Only Flick's are,
         // and those ask before what can't be undone. Everything not named is refused, also what a later version adds.
         // The last rule that fits counts, so they are written in order, "*" first.
-        let rules: [String: Any] = ["*": "deny", "cu_*": "allow", "skill": "deny"]
+        let rules: [String: Any] = ["*": "deny", "cu_*": "allow"]
         var settings: [String: Any] = ["permission": rules, "share": "disabled", "autoupdate": false, "default_agent": "flick",
                                        "agent": ["flick": ["mode": "primary", "prompt": prompt, "permission": rules]]]
         // Its own setup stays out: a plugin from there would run without asking. The sign-in is kept elsewhere, and which

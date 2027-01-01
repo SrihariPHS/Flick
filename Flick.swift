@@ -6,10 +6,8 @@ import AVFoundation
 
 let levels = ["low","medium","high","xhigh","max"]
 let names = ["Low","Medium","High","Extra high","Max"]
-let defaults:UserDefaults = {
-    // Using an app needs no question. Sending, paying and deleting still ask.
-    UserDefaults.standard.register(defaults:["allowComputerUseApps":true]);return .standard
-}()
+// Setup.trust enables app access after control is granted, unless the user already chose otherwise.
+let defaults = UserDefaults.standard
 /// How loud it is. On its own, so that a sound redraws five small bars and not the whole pill, twenty times a second.
 final class Meter:ObservableObject {@Published var level=0.0}
 

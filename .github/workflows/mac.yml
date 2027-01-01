@@ -89,7 +89,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tests: ['agent later watch', 'row coach options link']
+        tests: ['agent later watch link', 'row coach options']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache/restore@v4
@@ -112,8 +112,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install OpenCode for the local test server
         run: |
-          curl -fsSL --retry 3 https://github.com/anomalyco/opencode/releases/download/v2.2.6/opencode-darwin-arm64.zip -o opencode.zip
-          echo "15491608f6b0bc4debe5eac35eab629a2b07ea9a1fbac68ad53bcea59fcc4b45  opencode.zip" | shasum -a 256 -c -
+          curl -fsSL --retry 3 https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-darwin-arm64.zip -o opencode.zip
+          echo "d9e33dc8611784f98bfdf290a43fa3cd08c6c3da81e241bea583fe09c728ce51  opencode.zip" | shasum -a 256 -c -
           ditto -x -k opencode.zip "$HOME/.opencode/bin"
           "$HOME/.opencode/bin/opencode" --version
       - name: The Swift agent with a local model server and OpenCode

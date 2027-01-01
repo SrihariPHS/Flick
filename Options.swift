@@ -94,7 +94,7 @@ struct OptionRow:View {
                         if !item.note.isEmpty {Text(item.note).font(.system(size:12)).foregroundStyle(Pill.quiet).lineLimit(2).fixedSize(horizontal:false,vertical:true)}
                         Text(item.price.isEmpty ? "Price on their page":item.price).font(.system(size:13,weight:item.price.isEmpty ? .regular:.semibold)).foregroundStyle(item.price.isEmpty ? Pill.quiet:Color.primary)
                     }.frame(maxWidth:.infinity,alignment:.leading)
-                }.padding(.leading,8).padding(.vertical,8).contentShape(Rectangle())
+                }.padding(.leading,8).padding(.vertical,6).contentShape(Rectangle())
             }.buttonStyle(.plain)
                 .accessibilityLabel("Option \(n+1). \(item.name). \(item.price). \(item.note)").accessibilityAddTraits(chosen ? .isSelected:[])
             if let url=item.url {Button {NSWorkspace.shared.open(url)} label:{Image(systemName:"arrow.up.right")}
