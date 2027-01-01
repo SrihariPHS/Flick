@@ -54,7 +54,7 @@ extension Agent {
     var live:String {doing.isEmpty || doing=="Thinking" ? "Working…":doing}
     var pillTitle:String {
         if !accessMessage.isEmpty {return "Needs your OK"}
-        if paused {return spent ? "Paused · AI limit reached":"Paused"}
+        if paused {return spent ? "Paused · "+blocked:"Paused"}
         if busy && backgroundTurn && mode=="Talk" && micWarning.isEmpty {return conversation && muted ? "Behind your windows · muted":"Behind your windows"}
         if conversation {
             if preparing {return micWarning.isEmpty ? "Connecting…":micWarning}
