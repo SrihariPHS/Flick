@@ -145,7 +145,7 @@ fn only_a_limit_is_called_a_limit() {
 fn listed(tools: &Value) -> Value {
     json!({"tools": tools.as_array().into_iter().flatten().map(|t| json!({"name": t["name"], "description": t["description"], "inputSchema": t["inputSchema"]})).collect::<Vec<_>>()})
 }
-const STALE: &str = "Not run: the user said something new, or said no, after you planned this. Think again about what they want now.";
+const STALE: &str = "Not run. A wait failed or the user corrected or denied a step. Check the result and the current request. Never retry a denied step.";
 fn refused(why: &str) -> Value { json!({"content": [{"type": "text", "text": why}], "isError": true}) }
 /// What came of a control, and what the person added meanwhile.
 fn outcome(result: &Value, added: Vec<Value>) -> Value {
@@ -318,8 +318,8 @@ pub fn serve() {
     // The independent check has no tools. Keep the original CLI session for
     // the next turn, including its history, instead of sending work to the judge.
     let mut worker: Option<(String, Value, u64, Option<Child>)> = None;
-    // Asked for and not answered yet: the number Flick knows it by, the one Claude does, and where the reply goes.
-    let mut pending: Vec<(u64, Value, std::sync::Arc<std::net::TcpStream>)> = vec![];
+    // Flick's number, Claude's, where the reply goes, and whether later steps depend on a wait.
+    let mut pending: Vec<(u64, Value, std::sync::Arc<std::net::TcpStream>, bool)> = vec![];
     let mut tools = Value::Null;
     // Calls that wait for the one before. Each is judged by what that one came to, and only one can wait for a yes.
     let mut queue: std::collections::VecDeque<(Value, Value, Value, std::sync::Arc<std::net::TcpStream>)> = Default::default();
@@ -427,7 +427,7 @@ pub fn serve() {
                     }
                     None => {
                         let Some(at) = pending.iter().position(|p| Some(p.0) == id.as_u64()) else { continue };
-                        let (_, asked, link) = pending.remove(at);
+                        let (_, asked, link, watch) = pending.remove(at);
                         // Pictures they added wait for the end of the turn, where they fit.
                         let (words, rest) = std::mem::take(&mut correction).into_iter().partition(|c: &Value| c["text"].is_string());
                         correction = rest;
@@ -435,12 +435,12 @@ pub fn serve() {
                         let result = if v["error"].is_object() { json!({"success": false, "contentItems": [{"text": v["error"]["message"]}]}) } else { v["result"].clone() };
                         let no = result["success"] == false && result["contentItems"][0]["text"].as_str().is_some_and(|t| t.contains("The user denied it"));
                         tell(&link, json!({"jsonrpc":"2.0","id":asked,"result":outcome(&result, words)}));
-                        stale |= changed || no;
+                        stale |= changed || no || watch && result["success"] != true;
                         if stale {
                             for (asked, _, _, link) in queue.drain(..) { tell(&link, json!({"jsonrpc":"2.0","id":asked,"result":refused(STALE)})); }
                         } else if let Some((asked, name, args, link)) = queue.pop_front() {
                             serial += 1;
-                            pending.push((serial, asked, link));
+                            pending.push((serial, asked, link, name == "flick_pc_watch"));
                             send(json!({"id":serial,"method":"item/tool/call","params":{"threadId":thread,"turnId":turn,"callId":format!("c{serial}"),"tool":name,"arguments":args}}));
                         }
                     }
@@ -468,7 +468,7 @@ pub fn serve() {
                             if batch.1 > 1 { if let Some(a) = args.as_object_mut() { a.remove("last"); } }
                             if !pending.is_empty() { queue.push_back((id.clone(), name, args, link.clone())); continue; }
                             serial += 1;
-                            pending.push((serial, id.clone(), link.clone()));
+                            pending.push((serial, id.clone(), link.clone(), name == "flick_pc_watch"));
                             send(json!({"id":serial,"method":"item/tool/call","params":{"threadId":thread,"turnId":turn,"callId":format!("c{serial}"),"tool":name,"arguments":args}}));
                         }
                     }

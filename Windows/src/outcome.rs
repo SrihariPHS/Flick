@@ -200,6 +200,64 @@ fn a_step_that_never_began_is_told_from_one_that_may_have() {
     }
 }
 
+/// Catch a loop during a turn, before the final check ever gets a chance to run.
+/// Inspired by BUA Dive's route_watch.rs (MIT, see LICENSE-BUADive.txt). A route must
+/// revisit the same results, too. "Next" through different records is useful work.
+#[derive(Default)]
+pub struct Progress {
+    read: Option<u64>,
+    route: Vec<u64>,
+}
+
+impl Progress {
+    pub fn note(&mut self, tool: &str, view: &str, pressed: &[(String, String)]) -> Option<&'static str> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        if !matches!(tool, "state" | "act") || !view.starts_with("# window ")
+            || tool == "act" && (pressed.is_empty() || pressed.iter().any(|(_, name)| name.trim().is_empty())) {
+            *self = Self::default();
+            return None;
+        }
+        // Only bounded fingerprints survive this call. Ignore changing control ids, focus and clocks.
+        let mut key = DefaultHasher::new();
+        view.lines().next().hash(&mut key);
+        crate::watching::stable(&crate::watching::lines(view)).hash(&mut key);
+        if tool == "state" {
+            let now = key.finish();
+            return (self.read.replace(now) == Some(now)).then_some(
+                "This view is unchanged. For a pending result use watch. For off-screen text use state with page:true. Otherwise use a different source of evidence.");
+        }
+        self.read = None;
+        pressed.hash(&mut key);
+        if self.route.len() == 12 { self.route.remove(0); }
+        self.route.push(key.finish());
+        let n = self.route.len();
+        let looping = (1..=n / 2).any(|width| {
+            let (before, lap) = self.route.split_at(n - width);
+            if width == 1 { before.ends_with(&[lap[0], lap[0]]) }
+            else { before.ends_with(lap) }
+        });
+        if !looping { return None; }
+        self.route.clear();
+        Some("The same controls led back to the same results. Check the first unmet step and take a different route within the request. Look for missing fields, off-screen text or an error. Preserve completed work. Never repeat a submission, denied or uncertain action.")
+    }
+}
+
+#[test]
+fn progress_distinguishes_more_work_from_the_same_work() {
+    let mut p = Progress::default();
+    let next = [("Button".into(), "Next".into())];
+    let page = |i| format!("# window \"Records\"\ne{i} Text \"Record {i}\"");
+    for i in 0..50 { assert!(p.note("act", &page(i), &next).is_none()); }
+    let last = "# window \"Records\"\ne77 Text \"Record 49\"\ne78 Text \"12:00\"\n# focus: e5";
+    assert!(p.note("act", last, &next).is_none());
+    assert!(p.note("act", last, &next).is_some());
+    assert!(p.note("state", last, &[]).is_none());
+    assert!(p.note("state", &page(49), &[]).unwrap().contains("watch"));
+    assert!(p.note("watch", "", &[]).is_none());
+    assert!(p.note("state", last, &[]).is_none());
+    for _ in 0..5 { assert!(p.note("act", last, &[]).is_none()); }
+}
+
 /// Same stall rule as the Mac Recovery loop. Keep bounded fingerprints, never screen text.
 #[derive(Default)]
 pub struct Recovery {
