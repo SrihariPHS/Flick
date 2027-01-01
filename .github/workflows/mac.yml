@@ -22,10 +22,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
-        with:
+        with: &runtime
           path: |
             runtime/build
-            runtime/transcribe-cpp-sys-0.4.2
+            runtime/transcribe-cpp-sys-0.6.0
           key: runtime-${{ runner.arch }}-${{ hashFiles('speech-runtime.sh', 'speaker-runtime.sh', 'python-runtime.sh', 'blood-runtime.sh', 'sizes/*.blood', 'runtime/*.sh') }}
       # Two versions signed with one key, made here and thrown away with the runner.
       - name: Build two versions the way a release is built
@@ -59,29 +59,22 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
-        with:
-          path: |
-            runtime/build
-            runtime/transcribe-cpp-sys-0.4.2
-          key: runtime-${{ runner.arch }}-${{ hashFiles('speech-runtime.sh', 'speaker-runtime.sh', 'python-runtime.sh', 'blood-runtime.sh', 'sizes/*.blood', 'runtime/*.sh') }}
-      - run: zsh speech-runtime.sh
-      - run: zsh blood-runtime.sh
-      - name: Setting up, installing and the bridge
+      - uses: actions/cache/restore@v4
+        with: *runtime
+      - name: Install, test the Python abilities and build the speech library
         run: |
-          zsh test/setup-test.sh > setup.txt 2>&1 & one=$!
-          bash test/install-test.sh > install.txt 2>&1 & two=$!
-          # Each file on its own, three at a time.
-          ls test/*_test.py | xargs -n1 basename | xargs -P 3 -I{} sh -c 'python3 -W ignore -m unittest discover -s test -p {} > {}.txt 2>&1 || { echo "FAIL {}"; tail -30 {}.txt; exit 1; }' > python.txt & three=$!
-          failed=0; for p in $one $two $three; do wait $p || failed=1; done
-          cat setup.txt install.txt python.txt; exit $failed
-      - name: The app itself
-        run: |
-          zsh test/agent-test.sh > agent.txt 2>&1 & one=$!
-          zsh test/row-test.sh > row.txt 2>&1 & two=$!
-          failed=0; for p in $one $two; do wait $p || failed=1; done
-          zsh test/settings-test.sh > settings.txt 2>&1 || failed=1
-          tail -40 agent.txt row.txt settings.txt; exit $failed
+          bash test/install-test.sh > install.txt 2>&1 & one=$!
+          # all.sh leaves local_test.py and opencode_test.py to ais-test.sh, which supplies the agent and socket.
+          (zsh blood-runtime.sh && zsh test/all.sh) > python.txt 2>&1 & two=$!
+          failed=0
+          zsh speech-runtime.sh || failed=1
+          for p in $one $two; do wait "$p" || failed=1; done
+          cat install.txt python.txt
+          exit "$failed"
+      - name: Setup
+        run: zsh test/setup-test.sh
+      - name: Settings
+        run: zsh test/settings-test.sh
       - name: Pictures of every step
         run: zsh test/setup-test.sh shots "$PWD/shots"
       - uses: actions/upload-artifact@v4
@@ -89,6 +82,42 @@ jobs:
         with:
           name: steps
           path: shots
+
+  app:
+    runs-on: macos-26
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        tests: ['agent later watch', 'row coach options link']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with: *runtime
+      - run: zsh speech-runtime.sh
+      - name: Test the app
+        run: |
+          failed=0
+          for suite in ${{ matrix.tests }}; do
+            echo "::group::$suite"
+            zsh "test/$suite-test.sh" || { echo "::error::$suite failed"; failed=1; }
+            echo "::endgroup::"
+          done
+          exit "$failed"
+
+  ais:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install OpenCode for the local test server
+        run: |
+          curl -fsSL --retry 3 https://github.com/anomalyco/opencode/releases/download/v2.2.6/opencode-darwin-arm64.zip -o opencode.zip
+          echo "15491608f6b0bc4debe5eac35eab629a2b07ea9a1fbac68ad53bcea59fcc4b45  opencode.zip" | shasum -a 256 -c -
+          ditto -x -k opencode.zip "$HOME/.opencode/bin"
+          "$HOME/.opencode/bin/opencode" --version
+      - name: The Swift agent with a local model server and OpenCode
+        run: zsh test/ais-test.sh
 
   new-mac:
     name: a new Mac
