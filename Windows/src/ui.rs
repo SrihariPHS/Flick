@@ -20,7 +20,7 @@ pub enum Act {
     /// The words beside the mark: a click types, a drag moves the pill.
     Composer,
     Field, Send, Add, Detach, Background, MoveBehind, TypeMessage, Next, ClearHint, Setup,
-    Fold,
+    Fold, Menu,
     Close,
     // The row. Each number is a place in it, from 0.
     NewFlick, Turn(u8), HangUp(u8), StopFlick(u8), CloseFlick(u8),

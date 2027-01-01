@@ -51,7 +51,6 @@ const HK_TYPE: i32 = 1;
 const HK_CALL: i32 = 2;
 /// Escape, held only while the pointer rests on a pill that doesn't have the keyboard.
 const HK_ESCAPE: i32 = 3;
-const T_CLOCK: usize = 1;
 const T_CARET: usize = 2;
 const T_HIDE_PILL: usize = 3;
 const T_NOTE: usize = 4;
@@ -895,6 +894,7 @@ impl App {
         }
         if show {
             self.st.folded = false;
+            self.st.seen = false;
             self.reply_scroll = 0.0;
             self.present_pill();
         }
@@ -1763,10 +1763,14 @@ impl App {
             Heard::Status => {
                 self.st.reply = self.st.task_phase();
                 self.st.folded = false;
+                self.st.seen = false;
+                self.time_reply();
             }
             Heard::Repeat => {
                 self.st.reply = self.last_reply.clone();
                 self.st.folded = false;
+                self.st.seen = false;
+                self.time_reply();
             }
             Heard::Allow => self.answer_access(true),
             Heard::Deny => self.answer_access(false),
@@ -2022,7 +2026,7 @@ impl App {
                     if t >= 1. || !self.prefs_shown { self.turning = false; self.st.transition=1.; }
                     self.draw_prefs();
                 }
-                T_CLOCK | T_PROGRESS => self.refresh(),
+                T_PROGRESS => self.refresh(),
                 T_OPEN => {
                     let _ = KillTimer(Some(self.host), T_OPEN);
                     if self.st.hearing && !self.live_words.is_empty() { self.open_spoken(true); }
@@ -2050,11 +2054,11 @@ impl App {
                 T_LEVEL => {
                     if let Some(v) = &self.voice {
                         let l = v.level();
-                        if (l - self.st.level).abs() > 0.02 {
+                        if (l - self.st.level).abs() > 0.02 || l == 0.0 && self.st.level != 0.0 {
                             self.st.level = l;
                             // The compositor moves the bars. Nothing is drawn again for a voice.
                             if let Some(layer) = &self.pill.layer {
-                                let _ = layer.level(&self.gfx, self.pill.scale(), Some(l as f32), true);
+                                let _ = layer.level(&self.gfx, self.pill.scale(), Some(l as f32), !self.theme.reduced_motion);
                             }
                         }
                     }
@@ -2137,9 +2141,9 @@ impl App {
         if self.st.busy && !self.was_busy {
             self.st.started = now();
         }
-        if active { self.st.seen = false; }
-        if self.was_active && !active {
-            unsafe { SetTimer(Some(self.host), T_REST, (self.st.reading_time() * 1000.0) as u32, None); }
+        if self.st.working() { self.st.seen = false; }
+        if self.was_active && !active || self.was_busy && !self.st.busy {
+            self.time_reply();
         }
         if active && !self.was_active {
             self.present_pill();
@@ -2192,14 +2196,8 @@ impl App {
         if self.prefs_shown {
             self.draw_prefs();
         }
-        let clock = self.pill_visible && self.st.call;
         unsafe {
-            if clock {
-                SetTimer(Some(self.host), T_CLOCK, 1000, None);
-            } else {
-                let _ = KillTimer(Some(self.host), T_CLOCK);
-            }
-            if self.st.call && self.st.listening && self.pill_visible && !self.st.muted && !self.theme.reduced_motion {
+            if self.st.call && self.st.listening && self.pill_visible && !self.st.muted {
                 SetTimer(Some(self.host), T_LEVEL, 50, None);
             } else {
                 let _ = KillTimer(Some(self.host), T_LEVEL);
@@ -2370,23 +2368,19 @@ impl App {
     fn small(&self) -> bool {
         self.left_alone() && self.st.at_rest()
     }
-    /// It is only an answer to be read.
-    fn glancing(&self) -> bool {
-        self.left_alone() && self.st.glance()
-    }
     fn left_alone(&self) -> bool {
         self.settings.pill_drop && !self.pill_over && !self.writing() && self.drag.is_none() && self.pill_press.is_none() && !self.several() && self.ed.text.is_empty()
     }
-    /// An answer was there long enough. Not while you are at it, and not before someone is back to read it.
+    fn time_reply(&self) {
+        if !self.visiting && !self.st.words().is_empty() {
+            unsafe { SetTimer(Some(self.host), T_REST, (self.st.reading_time() * 1000.0) as u32, None); }
+        }
+    }
+
     fn rest(&mut self) {
         unsafe { let _ = KillTimer(Some(self.host), T_REST); }
-        if self.st.underway() || self.st.words().is_empty() { return; }
-        let idle = unsafe {
-            let mut l = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
-            let _ = GetLastInputInfo(&mut l);
-            windows::Win32::System::SystemInformation::GetTickCount().wrapping_sub(l.dwTime) as f64 / 1000.0
-        };
-        if !self.st.simply_done() && (self.pill_over || self.writing() || idle > self.st.reading_time()) {
+        if self.st.working() || self.st.words().is_empty() || self.st.needs_help() || self.st.outcome == "ask" { return; }
+        if !self.st.simply_done() && self.pill_over {
             unsafe { SetTimer(Some(self.host), T_REST, 2000, None); }
             return;
         }
@@ -2396,18 +2390,20 @@ impl App {
 
     fn draw_pill(&mut self) {
         if self.visiting { return; }
+        self.pill.tips(!self.writing() && !self.st.working());
         let s = self.pill.scale();
         let theme = pill::own(&self.theme, self.hue);
         let wa = self.pill_area();
         let reply_limit = ((wa.bottom - wa.top) as f32 * 0.4).max(160.0 * s).min(420.0 * s);
         let mut look = pill::Look { st: &self.st, th: &theme, ed: &self.ed, hover: self.pill.hover, pressed: self.pill.pressed, focus: self.pill.focused(),
-            writing: self.writing(), caret_on: self.caret_on, scroll: self.scroll, reply_scroll: self.reply_scroll, reply_limit, now: now() };
+            writing: self.writing(), caret_on: self.caret_on, scroll: self.scroll, reply_scroll: self.reply_scroll, reply_limit,
+            controls: self.pill_over || self.pill.keyboard, show_words: self.settings.show_words };
         let dw = self.gfx.dwrite.clone();
         let measure = Painter { dc: None, dw: &dw, s };
         let mut hits = vec![];
         let mut field = Field::default();
-        let (drop, glance) = (self.small(), self.glancing());
-        let (sw, sh) = if drop { pill::drop(&measure, &look, 0.0, 0.0, &mut hits, &mut field) } else if glance { pill::glance(&measure, &look, 0.0, 0.0, &mut hits, &mut field) } else { pill::pill(&measure, &look, 0.0, 0.0, &mut hits, &mut field) };
+        let drop = self.small();
+        let (sw, sh) = if drop { pill::drop(&measure, &look, 0.0, 0.0, &mut hits) } else { pill::pill(&measure, &look, 0.0, 0.0, &mut hits, &mut field) };
         // Keep the caret in view when there are more lines than fit, before drawing them.
         let caret_top = field.caret.1 - field.y;
         if caret_top + field.line > field.h + 0.5 {
@@ -2442,7 +2438,7 @@ impl App {
             RECT { left: fx, top: to.top.min(to.bottom - tall), right: fx + full, bottom: to.bottom.max(to.top + tall) }
         };
         // 0 a drop, 1 an answer, 2 the open pill. Turning into another one crosses over; growing within one doesn't.
-        let form = if drop { 0 } else if glance { 1 } else { 2 };
+        let form = if drop { 0 } else if self.st.reading() { 1 } else { 2 };
         let turned = std::mem::replace(&mut self.form, form) != form;
         let shown = self.pill.shown;
         let (at, canvas, moved) = self.pill.sit(to, roam);
@@ -2464,7 +2460,7 @@ impl App {
         let r = layer.draw(|dc| {
             let p = Painter { dc: Some(dc), dw: &dw, s };
             let m = margin as f32;
-            if drop { pill::drop(&p, &look, m, m, &mut hits, &mut field); } else if glance { pill::glance(&p, &look, m, m, &mut hits, &mut field); } else { pill::pill(&p, &look, m, m, &mut hits, &mut field); }
+            if drop { pill::drop(&p, &look, m, m, &mut hits); } else { pill::pill(&p, &look, m, m, &mut hits, &mut field); }
         });
         if let Err(e) = r {
             log(&format!("draw pill: {e}"));
@@ -2625,7 +2621,7 @@ impl App {
         if self.visiting { return; }
         self.pill.keyboard = false;
         self.pill.focus = None;
-        self.pill.tips(true);
+        self.pill.tips(!self.st.working());
         self.activatable(false);
         unsafe {
             let _ = KillTimer(Some(self.host), T_CARET);
@@ -2846,7 +2842,7 @@ impl App {
         // The shape alone, without the room for its shadow, for comparing with what is on the screen.
         let (r, m) = (self.pill.rect(), self.pill.layer.as_ref().map_or(0, |l| l.margin));
         let v = serde_json::json!({"box": [r.left + m, r.top + m, r.right - m, r.bottom - m], "pill": list(&self.pill, self.pill_visible), "settings": list(&self.prefs, self.prefs_shown), "focus": self.prefs.focused().map(|a|format!("{:?}", a)), "phase": self.st.phase(), "stage": if self.prefs_shown && self.st.setup { format!("{:?}", self.stage()) } else { String::new() },
-            "title": self.st.pill_title(), "detail": self.st.pill_note(), "given": self.st.attachment, "over": self.st.over, "words": self.st.words(), "question": self.st.access.as_ref().map(|a| a.message.clone()), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1,
+            "captions": self.settings.show_words, "title": self.st.pill_title(), "detail": self.st.pill_note(), "given": self.st.attachment, "over": self.st.over, "words": self.st.words(), "question": self.st.access.as_ref().map(|a| a.message.clone()), "draft": self.ed.string(), "visible": self.pill_visible, "typing": self.st.typing(), "width": size.0, "height": size.1,
             "row": self.row_hits(), "flicks": self.kin.len() + 1, "place": self.place + 1, "notes": self.marks.hits(), "note": self.marks.open()});
         // Only the checks read this. One that is reading it just now holds it for a moment.
         let (to, text) = (util::local_dir().join("hits.json"), v.to_string());
@@ -2963,11 +2959,12 @@ impl App {
                     let _ = TrackMouseEvent(&mut tme);
                 }
                 if !is_prefs && !self.pill_over {
-                    let was = self.small() || self.glancing();
+                    let was = self.small();
                     self.pill_over = true;
                     self.sync_escape();
                     self.point_at_row(true);
-                    if was { self.draw_pill(); return Some(LRESULT(0)); }
+                    self.draw_pill();
+                    if was { return Some(LRESULT(0)); }
                 }
                 if let Some((ox, oy)) = self.pill_press {
                     // Only the parts that aren't controls get here, and only a real drag moves them.
@@ -3003,15 +3000,17 @@ impl App {
                 } else if self.pill.track(x, y) {
                     self.draw_pill();
                 }
-                // A tooltip that was useful before focus is distracting once the pill is
-                // the active text field. Restore it when focus returns elsewhere.
-                self.pill.tips(!self.writing());
                 Some(LRESULT(0))
             }
             WM_CAPTURECHANGED => {
                 self.pill_press = None;
                 if self.drag.take().is_some() && !is_prefs { self.drop_pill(false); }
                 self.selecting = false;
+                self.press = None;
+                let win = if is_prefs { &mut self.prefs } else { &mut self.pill };
+                if win.pressed.take().is_some() {
+                    if is_prefs { self.draw_prefs(); } else { self.draw_pill(); }
+                }
                 None
             }
             WM_MOUSELEAVE => {
@@ -3023,9 +3022,8 @@ impl App {
                     self.pill_over = false;
                     self.sync_escape();
                     self.point_at_row(false);
-                    if self.pill.hover.take().is_some() || self.small() || self.glancing() {
-                        self.draw_pill();
-                    }
+                    self.pill.hover = None;
+                    self.draw_pill();
                 }
                 Some(LRESULT(0))
             }
@@ -3134,7 +3132,7 @@ impl App {
                     if !on {
                         self.pill.keyboard = false;
                         self.pill.focus = None;
-                        self.pill.tips(true);
+                        self.pill.tips(!self.st.working());
                         self.activatable(false);
                         unsafe {
                             let _ = KillTimer(Some(self.host), T_CARET);
@@ -3216,6 +3214,12 @@ impl App {
                     }
                     VK_RETURN => self.ed.insert("\n"),
                     VK_TAB => {
+                        // Reveal the same controls as a hover before looking up the first Tab target.
+                        if !self.pill.keyboard {
+                            self.pill.keyboard = true;
+                            self.pill.focus = None;
+                            self.draw_pill();
+                        }
                         self.pill.tab(shift);
                         edited = false;
                     }
@@ -3355,8 +3359,11 @@ impl App {
             Act::Stop => self.stop(),
             Act::TypeMessage | Act::Composer | Act::Field => self.begin_typing(),
             Act::Close => self.close(),
+            Act::Menu => self.more_menu(),
             Act::Fold => {
-                self.st.folded = !self.st.folded;
+                self.st.folded = self.st.reading();
+                self.st.seen = false;
+                if !self.st.folded { self.time_reply(); }
                 self.reply_scroll = 0.0;
             }
             Act::Add => self.add_menu(),
@@ -3423,7 +3430,7 @@ impl App {
             Act::Back => self.hide_prefs(),
             Act::Option(id) => {
                 self.animate_panel(Some(a));
-                if id <= 6 { self.call_choice(id); }
+                if id <= 7 { self.call_choice(id); }
                 else if id==201 && self.st.fast {self.engine_choice(200);}
                 else {
                     self.engine_choice(id);
@@ -3859,6 +3866,7 @@ impl App {
             4 => self.st.only_named = !self.st.only_named,
             5 => self.st.video_mode = !self.st.video_mode,
             6 => self.st.voice_unmute = !self.st.voice_unmute,
+            7 => self.settings.show_words = !self.settings.show_words,
             _ => return,
         }
         self.settings.only_named = self.st.only_named;

@@ -490,7 +490,7 @@ impl Layer {
         if let (Some((x, y)), Some(old), Some(new)) = (at, self.beating, want) {
             if (old.2, old.3) == (new.2, new.3) && self.beats.len() == 3 {
                 for (i, dot) in self.beats.iter().enumerate() {
-                    dot.SetOffset(Vector3 { X: x - 2.5 * s + (i as f32 - 1.0) * 7.0 * s, Y: y - 2.5 * s, Z: 0.0 })?;
+                    dot.SetOffset(Vector3 { X: x - 2.5 * s + (i as f32 - 1.0) * 5.5 * s, Y: y - 2.5 * s, Z: 0.0 })?;
                 }
                 self.beating = want;
                 return Ok(());
@@ -503,9 +503,9 @@ impl Layer {
         let Some((x, y)) = at else { return Ok(()) };
         let comp = &gfx.compositor;
         for i in 0..3 {
-            let d = 5.0 * s;
+            let d = 3.5 * s;
             let dot = self.piece(gfx, d, d, color)?;
-            dot.SetOffset(Vector3 { X: x - d / 2.0 + (i as f32 - 1.0) * 7.0 * s, Y: y - d / 2.0, Z: 0.0 })?;
+            dot.SetOffset(Vector3 { X: x - d / 2.0 + (i as f32 - 1.0) * 5.5 * s, Y: y - d / 2.0, Z: 0.0 })?;
             dot.SetOpacity(if still { 0.85 } else { 0.3 })?;
             if !still {
                 let ease = comp.CreateCubicBezierEasingFunction(Vector2 { X: 0.42, Y: 0.0 }, Vector2 { X: 0.58, Y: 1.0 })?;
@@ -550,14 +550,14 @@ impl Layer {
         use crate::pill::Live::*;
         self.beat(gfx, if let Some(Dots(x, y)) = mark { Some((x, y)) } else { None }, s, th.signal, th.reduced_motion)?;
         let (at, ink) = if let Some(Bars(x, y, ink) | Wave(x, y, ink)) = mark { (Some((x, y)), ink) } else { (None, th.signal) };
-        self.bars(gfx, at, s, ink, muted, if th.reduced_motion { 0.5 } else { level }, matches!(mark, Some(Wave(..))))
+        self.bars(gfx, at, s, ink, muted, level, matches!(mark, Some(Wave(..))))
     }
 
     /// How loud it is, from 0 to 1. None is muted.
     pub fn level(&self, gfx: &Gfx, s: f32, level: Option<f32>, glide: bool) -> windows::core::Result<()> {
         let heights = [5.0, 11.0, 8.0, 14.0, 18.0, 13.0, 8.0, 11.0, 5.0];
         for (bar, k) in self.bars.iter().zip(&heights[(9 - self.bars.len()) / 2..]) {
-            let h = level.map_or(3.0, |l| 4.0 + l.clamp(0.0, 1.0) * k) * s;
+            let h = level.map_or(2.5, |l| 2.5 + l.clamp(0.0, 1.0) * k) * s;
             // The clip decides how much of the bar is seen, so its ends stay round.
             let clip: CompositionGeometricClip = bar.Clip()?.cast()?;
             let round: CompositionRoundedRectangleGeometry = clip.Geometry()?.cast()?;
@@ -830,22 +830,6 @@ impl Painter<'_> {
         let (w, _) = Self::text_size(&l);
         self.draw_layout(&l, r.left, r.top, c);
         w.min(r.right - r.left)
-    }
-    /// Text with tabular figures, like SwiftUI's `.monospacedDigit()`, so a ticking clock
-    /// doesn't shuffle. Returns its width.
-    pub fn text_tabular(&self, text: &str, family: &str, size: f32, weight: DWRITE_FONT_WEIGHT, x: f32, cy: f32, c: Rgba) -> f32 {
-        let Some(l) = self.layout(text, family, size, weight, 10_000.0, 1, false) else { return 0.0 };
-        unsafe {
-            if let Ok(t) = self.dw.CreateTypography() {
-                let _ = t.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 });
-                let _ = l.SetTypography(&t, DWRITE_TEXT_RANGE { startPosition: 0, length: text.encode_utf16().count() as u32 });
-            }
-        }
-        let (w, h) = Self::text_size(&l);
-        if self.dc.is_some() {
-            self.draw_layout(&l, x, cy - h / 2.0, c);
-        }
-        w
     }
     /// One line that, when too wide, loses its start rather than its end: `.truncationMode(.head)`.
     pub fn text_head(&self, text: &str, family: &str, size: f32, weight: DWRITE_FONT_WEIGHT, italic: bool, r: D2D_RECT_F, c: Rgba) {

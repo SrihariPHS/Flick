@@ -288,6 +288,14 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 true,
             ),
             (
+                Act::Option(7),
+                "Show what I say",
+                "Show live words above the mic",
+                Some(prefs.show_words),
+                "",
+                true,
+            ),
+            (
                 Act::Option(4),
                 "Require “Flick”",
                 "Ignore requests without the wake word",
