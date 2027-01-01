@@ -1321,6 +1321,8 @@ impl Tools for Desk {
     fn ended(&self) {
         self.epoch.fetch_add(1, Ordering::AcqRel);
         turn::leave(self.id);
+        // Asked for anew, it opens anew. One that is still being decided is for a request to come.
+        if let Ok(mut s) = STARTED.try_lock() { *s = None; }
     }
     fn nudge(&self) { self.added.store(true, Ordering::Release); }
     fn run(&self, rpc: Value, native: String, args: Value, background: bool, done: Sender<Input>) {

@@ -63,6 +63,7 @@ param([switch]$NoLaunch, [switch]$Uninstall)
         Write-Host "Getting Flick $version..."
         $exe = Join-Path $dir.FullName $name
         Get-FlickDownload "$downloads/$tag/$name" $exe
+        if (-not (Test-Path -LiteralPath $exe)) { throw $blocked }
         if ((Get-FlickHash $exe) -ne $expected) { throw 'Flick could not be verified. Nothing was installed.' }
         if ($NoLaunch) { $env:FLICK_NO_LAUNCH = '1' }
         try {
