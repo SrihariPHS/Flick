@@ -134,6 +134,7 @@ New-Item -ItemType Directory -Path $package -Force | Out-Null
 Set-Content "$prefix/claude.cmd" '@node "%~dp0\node_modules\@anthropic-ai\claude-code\cli.js" %*'
 Set-Content "$package/cli.js" @'
 const args = process.argv.slice(2);
+if (args.join(' ') === 'auth status --json') { console.log('{"loggedIn":true}'); process.exit(0); }
 const get = k => args[args.indexOf(k)+1];
 require('readline').createInterface({input: process.stdin}).on('line', line => {
   const ok = get('--tools') === '' && get('--setting-sources') === '' &&
