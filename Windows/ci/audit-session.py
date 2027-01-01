@@ -32,6 +32,32 @@ with tempfile.TemporaryDirectory() as tmp:
         let calls=b.sent();
         let used = calls.iter().find(|m| m["method"]=="turn/start").map(|m| &m["params"]["threadId"]);
         println!("ROW late-spare original-model={} prepared-effort={} requested-model={} reused={:?} new-threads={}", initial["params"]["model"], old["params"]["effort"], b.s.model, used, calls.iter().filter(|m| m["method"]=="thread/start").count());
+        for focus in ["Button","TreeItem","Tree"] {
+            let view=format!("# window Bench A\n# focus: e4 {focus} \"Delete\"\ne1 TreeItem \"Tree draft\" (selected)\ne2 ListItem \"List draft\" (selected)\ne4 Button \"Delete\"");
+            println!("ROW tree focus={focus} named={} alternatives={:?}", crate::safety::named("Delete",&view), crate::safety::several("delete List draft","Delete",&view));
+        }
+        for label in ["Löschen","Deinstallieren","Uninstall","Senden","返信","送信","Ersetzen","Jetzt bestellen","Place order","Overwrite"] {
+            println!("ROW label {label} risky={} memory={:?}",crate::safety::risky(label),crate::safety::memory(label,"Bench A"));
+        }
+        for (button, text) in [("Ja","Möchten Sie die Datei löschen?"), ("Ersetzen","Die Datei ist bereits vorhanden."), ("はい","このファイルを上書きしますか？"), ("はい","このメールを送信しますか？")] {
+            let view=format!("# window Bench A (dialog)\ne1 Text \"{text}\"\ne2 Button \"{button}\"");
+            println!("ROW modal {button} text={text} confirmation={:?}", crate::safety::agreed(button,&view));
+        }
+        for mode in ["revoke","allow","only-look","other"] {
+            let mut b=Bench::new();
+            let mut r=b.ask("Press Report");
+            b.s.command(Command::Early(7,r.clone()));
+            b.begun("th","tu");
+            b.tool("th","act",json!({"app":"Bench A","steps":[{"click":"Report"}]}));
+            let before=b.ran().len();
+            match mode {
+                "revoke"=>b.s.command(Command::Settle(7,None)),
+                "only-look"=>{ r.look_only=true; b.s.command(Command::Settle(7,Some(r))); },
+                "other"=>b.s.command(Command::Submit(b.ask("Look at something else"))),
+                _=>b.s.command(Command::Settle(7,Some(r))),
+            }
+            println!("ROW early {mode} dispatched-before={before} dispatched-after={}", b.ran().len());
+        }
     }
 '''
     text=source.read_text()
