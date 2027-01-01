@@ -463,7 +463,9 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
 
     // The grip along the top edge moves the pill. Double-click puts it back.
     p.fill_round(rect(ox + w / 2.0 - 14.0 * s, oy + 3.0 * s, 28.0 * s, 3.0 * s), 1.5 * s, th.text.alpha(if l.hover.is_some() { 0.34 } else { 0.16 }));
-    hits.push(Hit { act: Act::Grip, r: rect(ox + w / 2.0 - 60.0 * s, oy, 120.0 * s, 8.0 * s), tip: "Drag to move · Double-click to reset".into(), enabled: true });
+    // The strip is deliberately quiet. Its tooltip would be positioned over the first line
+    // of a multi-line request, where it hides the text the person is trying to read.
+    hits.push(Hit { act: Act::Grip, r: rect(ox + w / 2.0 - 60.0 * s, oy, 120.0 * s, 8.0 * s), tip: String::new(), enabled: true });
     (w, y - oy)
 }
 

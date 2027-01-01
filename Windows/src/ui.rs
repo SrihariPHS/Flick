@@ -70,6 +70,8 @@ pub struct Win {
     pub tip: HWND,
     tip_text: Vec<u16>,
     tip_now: String,
+    /// Tooltips are useful while pointing, but must leave the pill clear once it owns the keyboard.
+    tip_enabled: bool,
     /// Above other windows. Settings is an ordinary window.
     pub top: bool,
     /// The still window the shape lives on, when it is larger than the shape, and where the shape is. On the screen.
@@ -84,7 +86,7 @@ impl Win {
             CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, None, WINDOW_STYLE(TTS_NOPREFIX | TTS_ALWAYSTIP), CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, Some(hwnd), None, None, None)
                 .unwrap_or_default()
         };
-        let mut w = Win { hwnd, layer, hits: vec![], hover: None, pressed: None, focus: None, keyboard: false, resting: POINT::default(), shown: false, tip, tip_text: wide(""), tip_now: String::new(), top: true, canvas: None, seat: RECT::default() };
+        let mut w = Win { hwnd, layer, hits: vec![], hover: None, pressed: None, focus: None, keyboard: false, resting: POINT::default(), shown: false, tip, tip_text: wide(""), tip_now: String::new(), tip_enabled: true, top: true, canvas: None, seat: RECT::default() };
         w.add_tool();
         w
     }
@@ -161,11 +163,26 @@ impl Win {
             SendMessageW(self.tip, TTM_NEWTOOLRECTW, None, Some(LPARAM(&t as *const _ as isize)));
             t.lpszText = windows::core::PWSTR(self.tip_text.as_mut_ptr());
             SendMessageW(self.tip, TTM_UPDATETIPTEXTW, None, Some(LPARAM(&t as *const _ as isize)));
-            if !text.is_empty() {
+            if self.tip_enabled && !text.is_empty() {
                 SendMessageW(self.tip, TTM_ACTIVATE, Some(WPARAM(1)), None);
             }
         }
         self.tip_now = text;
+    }
+
+    /// Turns hover hints off while the pill is being used as a text field. When they come
+    /// back, restore the hint under the pointer without requiring a mouse move.
+    pub fn tips(&mut self, enabled: bool) {
+        if self.tip_enabled == enabled {
+            return;
+        }
+        self.tip_enabled = enabled;
+        if !enabled {
+            self.set_tip(String::new());
+            return;
+        }
+        let text = self.hover.and_then(|act| self.hits.iter().find(|h| h.enabled && h.act == act).map(|h| h.tip.clone())).unwrap_or_default();
+        self.set_tip(text);
     }
 
     pub fn focused(&self) -> Option<Act> {

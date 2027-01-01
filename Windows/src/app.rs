@@ -2610,6 +2610,7 @@ impl App {
             self.back = fg;
         }
         self.activatable(true);
+        self.pill.tips(false);
         unsafe {
             let _ = SetForegroundWindow(self.pill.hwnd);
             let _ = SetFocus(Some(self.pill.hwnd));
@@ -2624,6 +2625,7 @@ impl App {
         if self.visiting { return; }
         self.pill.keyboard = false;
         self.pill.focus = None;
+        self.pill.tips(true);
         self.activatable(false);
         unsafe {
             let _ = KillTimer(Some(self.host), T_CARET);
@@ -3001,6 +3003,9 @@ impl App {
                 } else if self.pill.track(x, y) {
                     self.draw_pill();
                 }
+                // A tooltip that was useful before focus is distracting once the pill is
+                // the active text field. Restore it when focus returns elsewhere.
+                self.pill.tips(!self.writing());
                 Some(LRESULT(0))
             }
             WM_CAPTURECHANGED => {
@@ -3129,6 +3134,7 @@ impl App {
                     if !on {
                         self.pill.keyboard = false;
                         self.pill.focus = None;
+                        self.pill.tips(true);
                         self.activatable(false);
                         unsafe {
                             let _ = KillTimer(Some(self.host), T_CARET);
@@ -3305,6 +3311,7 @@ impl App {
     }
 
     fn typed(&mut self) {
+        self.pill.tips(false);
         if self.ed.text.is_empty() { self.ed.voice_draft = None; }
         self.st.draft = self.ed.string();
         if self.st.underway() && self.st.access.is_none() {
