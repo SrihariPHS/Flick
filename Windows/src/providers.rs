@@ -107,7 +107,9 @@ pub fn adapter(provider: &str) -> Result<Vec<String>, String> {
 }
 
 /// Limit both time and output for local CLI account probes.
-pub fn probe(mut command: std::process::Command) -> Option<serde_json::Value> {
+pub fn probe(command: std::process::Command) -> Option<serde_json::Value> { probe_for(command, 8) }
+
+pub fn probe_for(mut command: std::process::Command, seconds: u64) -> Option<serde_json::Value> {
     use std::{io::Read, process::Stdio, time::{Duration, Instant}};
     let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let pipe = child.stdout.take()?;
@@ -117,8 +119,8 @@ pub fn probe(mut command: std::process::Command) -> Option<serde_json::Value> {
         let _ = pipe.take(65537).read_to_end(&mut bytes);
         let _ = tx.send(bytes);
     });
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let bytes = rx.recv_timeout(Duration::from_secs(8)).ok();
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let bytes = rx.recv_timeout(Duration::from_secs(seconds)).ok();
     let ok = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status.success(),
