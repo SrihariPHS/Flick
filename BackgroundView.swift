@@ -17,6 +17,9 @@ final class BackgroundView: NSObject, ObservableObject {
     }
     @Published private(set) var jobs=[Job]()
     @Published var folded=false
+    /// Jobs whose card was closed. They carry on, and the next job gets a card again.
+    private var closed=Set<UUID>()
+    func close(_ agents:[Agent]?=nil){closed.formUnion(jobs.map(\.id));sync(agents ?? jobs.compactMap(\.agent))}
     private var panel:BackgroundPanel?
     private var timer:DispatchSourceTimer?
     private var generation=0
@@ -32,7 +35,8 @@ final class BackgroundView: NSObject, ObservableObject {
     static func shouldShow(_ a:Agent)->Bool {a.busy && a.backgroundTurn}
     static func captureAllowed()->Bool {CGPreflightScreenCaptureAccess()}
     func sync(_ agents:[Agent]){
-        let active=agents.filter{Self.shouldShow($0)}
+        closed.formIntersection(agents.filter{Self.shouldShow($0)}.map(\.ident))
+        let active=agents.filter{Self.shouldShow($0) && !closed.contains($0.ident)}
         let ids=Set(active.map(\.ident))
         for old in jobs where !ids.contains(old.id) {hashes[old.id]=nil}
         jobs=active.map{job(for:$0)}
@@ -155,6 +159,7 @@ struct BackgroundCard:View {
                     Text(first.app+" · "+first.line).font(.system(size:13,weight:.medium)).foregroundStyle(.white).lineLimit(1)
                     Spacer()
                     Button{manager.toggleFold()} label:{Image(systemName:manager.folded ? "chevron.down":"chevron.up")}.buttonStyle(.plain).foregroundStyle(.white.opacity(0.75)).help(manager.folded ? "Show live view":"Fold live view").accessibilityLabel(manager.folded ? "Show live view":"Fold live view")
+                    Button{manager.close()} label:{Image(systemName:"xmark")}.buttonStyle(.plain).foregroundStyle(.white.opacity(0.75)).help("Hide · Flick carries on").accessibilityLabel("Hide this card")
                     if manager.folded {Button("Stop"){manager.stop(first)}.buttonStyle(CoachKey(tint:.white.opacity(0.86))).accessibilityLabel("Stop \(first.app)")}
                 }
                 if !manager.folded {

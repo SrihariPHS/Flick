@@ -330,16 +330,20 @@ struct Activity:View {
     /// The label is told how much room the controls take, so it never moves them.
     private var controlsWidth:CGFloat {
         var parts=[CGFloat]()
-        if a.underway && a.accessMessage.isEmpty {parts.append(32)}
+        if a.conversation && a.accessMessage.isEmpty {parts.append(32)}
         if !a.reply.isEmpty && !a.brief && a.accessMessage.isEmpty {parts.append(32)}
         if undoes {parts.append(62)}
         if clears {parts.append(98)}
         if offers {parts.append(104)}
         if a.paused {parts+=[32,32]}
-        if a.busy {parts+=[32,32,32]} else if a.quickRunning {parts.append(32)}
+        if a.busy || a.paused {parts.append(32)}
+        if a.working {parts.append(32)}
+        if closes {parts.append(32)}
         if a.conversation {parts+=[32,40]}
         return parts.reduce(0,+)+CGFloat(max(0,parts.count-1))*4
     }
+    /// Nothing else here would close it: the ✕ of the typing row isn't shown. A call has its own way to end.
+    private var closes:Bool {a.underway && !a.conversation && !a.inline && a.accessMessage.isEmpty}
     private var undoes:Bool {!a.undoable.isEmpty && !a.working && !a.paused && a.accessMessage.isEmpty}
     private var offers:Bool {!a.offer.isEmpty && a.paused && !a.working}
     private var clears:Bool {a.marked && !a.working && a.accessMessage.isEmpty}
@@ -351,7 +355,7 @@ struct Activity:View {
     }
     private var controls:some View {
         HStack(spacing:4){
-            if a.underway && a.accessMessage.isEmpty {
+            if a.conversation && a.accessMessage.isEmpty {
                 Button {controller.beginInline()} label:{Image(systemName:a.inline ? "keyboard.fill":"keyboard")}
                     .buttonStyle(PillKey()).help("Type to Flick").accessibilityLabel("Type to Flick")
             }
@@ -362,19 +366,19 @@ struct Activity:View {
             if undoes {undo}
             if clears {clear}
             if offers {Button("Use "+a.offer){a.useOffer()}.buttonStyle(PillKey(fill:.primary.opacity(0.12),width:104)).help("Carry on with "+a.offer).accessibilityLabel("Carry on with "+a.offer)}
+            if a.busy || a.paused {
+                Button {PillMenu.more(a).popUp(positioning:nil,at:NSEvent.mouseLocation,in:nil)} label:{Image(systemName:"ellipsis")}
+                    .buttonStyle(PillKey()).help("More").accessibilityLabel("More")
+            }
             if a.paused {
                 Button {controller.resume()} label:{Image(systemName:"play.fill")}.buttonStyle(PillKey()).help("Resume").accessibilityLabel("Resume task")
                 Button {a.clearCheckpoint();if a.answer==Agent.pausedNote {a.answer="";a.outcome=""}} label:{Image(systemName:"stop.fill")}.buttonStyle(PillKey()).help("Discard this task").accessibilityLabel("Discard task")
             }
-            if a.busy {
-                Button {a.moveBehind()} label:{Image(systemName:a.backgroundTurn ? "rectangle.on.rectangle.fill":"rectangle.on.rectangle")}
-                    .buttonStyle(PillKey()).disabled(a.backgroundTurn)
-                    .help(a.backgroundTurn ? "Working in the background":"Move task to background")
-                    .accessibilityLabel(a.backgroundTurn ? "Working in the background":"Move task to background")
-                Button {a.pauseWork()} label:{Image(systemName:"pause.fill")}.buttonStyle(PillKey()).help("Pause").accessibilityLabel("Pause task")
-            }
             if a.working {
                 Button {controller.stop()} label:{Image(systemName:"stop.fill")}.buttonStyle(PillKey()).help(a.conversation ? "Stop the task and stay on the call":"Stop").accessibilityLabel("Stop task")
+            }
+            if closes {
+                Button {controller.hide()} label:{Image(systemName:"xmark")}.buttonStyle(PillKey()).help(a.working ? "Hide · Flick carries on":"Hide").accessibilityLabel("Hide Flick")
             }
         }
     }
@@ -589,6 +593,12 @@ enum PillMenu {
     /// Everything used less often, one right-click away.
     static func more(_ a:Agent)->NSMenu {
         let menu=NSMenu();menu.autoenablesItems=false
+        if a.busy || a.paused {menu.add("Add something…","keyboard"){controller.beginInline()}}
+        if a.busy {
+            menu.add("Pause","pause.fill"){a.pauseWork()}
+            menu.add(a.backgroundTurn ? "Working in the background":"Work in the background","rectangle.on.rectangle",enabled:!a.backgroundTurn){a.moveBehind()}
+            menu.addItem(.separator())
+        }
         if !a.reply.isEmpty {menu.add("Copy reply","doc.on.doc"){
             NSPasteboard.general.clearContents();NSPasteboard.general.setString(a.conversation && a.replyText != Agent.hiddenReply ? a.replyText:a.answer,forType:.string)
         }}

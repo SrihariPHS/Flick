@@ -14,6 +14,10 @@ macos=${FLICK_MACOS:-26.0} version=${FLICK_VERSION:-1.0.0} id=${FLICK_ID:-local.
 target=(-target arm64-apple-macos$macos)
 # macOS ties Accessibility to the signature. An ad hoc signature changes with every
 # build, so use a "Flick Local Signing" certificate when this Mac has one.
+# The one in the login keychain signs without asking. Another keychain with the same certificate name would stop the
+# build at a password box.
+login=$HOME/Library/Keychains/login.keychain-db
+if [[ -z ${FLICK_KEYCHAIN:-}${FLICK_SIGN:-} ]] && security find-identity -p codesigning "$login" 2>/dev/null | grep -q '"Flick Local Signing"'; then FLICK_KEYCHAIN=$login; fi
 sign=$(security find-identity -p codesigning ${FLICK_KEYCHAIN:-} 2>/dev/null | awk '/"Flick Local Signing"/{print $2; exit}')
 chain=()
 if [[ -n ${FLICK_KEYCHAIN:-} ]]; then

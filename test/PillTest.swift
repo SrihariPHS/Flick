@@ -211,13 +211,17 @@ import Vision
         click(centre);pump(0.3);a.draft="also check my email";key(36);pump(0.3)
         check(a.typedBacklog==["also check my email"] && a.draft.isEmpty && !a.inline,"words typed too early are held, not dropped")
         a.typedBacklog=[]
-        var paused=0
+        var hidden=0
         for i in 0..<20 {
             a.busy=true;a.paused=false;a.question="Task";pump(0.32)
-            click(control(1),drift:i%2==0 ? 0:7);if a.paused && !a.busy {paused+=1}
+            if !a.pillVisible {controller.show();controller.closeInline();pump(0.3)}
+            click(control(0),drift:i%2==0 ? 0:7);if !a.pillVisible && a.busy {hidden+=1}
         }
-        check(paused==20,"pause works first time, even if your hand moves","\(paused)/20")
-        a.paused=true;a.checkpoint="Task";pump(0.4);click(control(0));pump(0.2)
+        check(hidden==20,"× hides it while it works, even if your hand moves, and the task carries on","\(hidden)/20")
+        controller.show();controller.closeInline();a.busy=true;pump(0.4)
+        let menu=PillMenu.more(a).items.map(\.title)
+        check(menu.starts(with:["Add something…","Pause","Work in the background"]),"the rest is under …","\(menu)")
+        a.busy=false;a.paused=true;a.checkpoint="Task";pump(0.4);click(control(1));pump(0.2)
         check(!a.paused && a.checkpoint.isEmpty,"stop discards a paused task")
 
         if tries != 30 {print(failures.isEmpty ? "Clicks passed":"Clicks FAILED");exit(failures.isEmpty ? 0:1)}

@@ -18,6 +18,7 @@ enum Quick:Equatable {
             (#"(?:scroll|go) (?:all the way )?(?:down )?(?:to the )?(?:very )?bottom(?: of (?:the|this) page)?"#,"Went to the bottom","end"),
             (#"(?:go )?back(?: a page)?|previous page"#,"Went back","cmd+["),(#"(?:go )?forward(?: a page)?"#,"Went forward","cmd+]"),
             (#"(?:reload|refresh)(?: (?:the|this) (?:page|tab))?"#,"Reloaded","cmd+r"),
+            (#"close (?:(?:this|the|that|current|the current) )?tab"#,"Closed the tab","cmd+w"),
             (#"(?:go to )?(?:the )?next tab"#,"Next tab","ctrl+tab"),(#"(?:go to )?(?:the )?(?:previous|last) tab"#,"Previous tab","ctrl+shift+tab"),
             (#"(?:reopen|bring back) (?:the |that )?(?:last |closed |last closed )?tab"#,"Reopened the tab","cmd+shift+t"),
             (#"(?:find|search) (?:on |in )?(?:(?:this|the) )?page"#,"Find on page","cmd+f"),
@@ -61,7 +62,7 @@ enum Quick:Equatable {
     static func gestureFits(_ action:Quick,_ bundle:String?)->Bool {
         guard case .gesture(_,let step)=action else{return false}
         let browser=["com.apple.Safari","com.google.Chrome","company.thebrowser.Browser","com.microsoft.edgemac","com.brave.Browser","org.mozilla.firefox"].contains(bundle ?? "")
-        return browser || !["key:cmd+f","key:cmd+0","key:cmd+[","key:cmd+]","key:cmd+r","key:ctrl+tab","key:ctrl+shift+tab","key:cmd+shift+t"].contains(step)
+        return browser || !["key:cmd+f","key:cmd+0","key:cmd+[","key:cmd+]","key:cmd+r","key:ctrl+tab","key:ctrl+shift+tab","key:cmd+shift+t","key:cmd+w"].contains(step)
     }
     // Fixed navigation keys only. No arbitrary keystrokes, Return or Send.
     static func navigationEvents(_ key:String)->(CGEvent,CGEvent)? {
@@ -99,6 +100,21 @@ enum Quick:Equatable {
         return index.compactMapValues{$0.count==1 ? $0.first:nil}
     }()
     static let ids=["chrome":"com.google.Chrome","safari":"com.apple.Safari","finder":"com.apple.finder","t3":"com.t3tools.t3code"]
+    /// Greetings and thanks, answered at once and by nobody else. hello.py is the same.
+    static func hello(_ text:String,typed:Bool=false)->String? {
+        let said=text.trimmingCharacters(in:CharacterSet(charactersIn:".!?…").union(.whitespacesAndNewlines))
+        guard !said.isEmpty,said.count<=60 else{return nil}
+        let to=#"(?:[\s,]+(?:there|again|flick|mate|bro|man|dude|buddy|everyone|a lot|so much|heaps|very much|for that))*"#
+        let says=[
+            (typed ? #"(?:hu+h?|h+m+|um+|uh+|er+m*|eh+|ah+|oh+|[a-z])"#:"(?!)","I didn’t catch that. What do you need?"),
+            (typed ? #"(?:(?:lol|haha+|hehe+|wow|omg|nice(?: one| work| job)?|cool|great(?: work| job)?|good (?:job|work|one)|well done|awesome|amazing|perfect|sweet|legend|love (?:it|you|this)|(?:you['’]?re|you are|ur|that['’]?s|this is) (?:so |really |the )?(?:awesome|amazing|great|good|cool|best|nice|perfect|a legend))[\s,!]*)+"#:"(?!)","Glad to help! What’s next?"),
+            (#"(?:y+o+|h+i+|h+e+y+(?:a|o)*|hiya|h+e+l+o+|howdy|g['’]?day|good (?:morning|afternoon|evening)|w?h?[ao]?ss?up|what['’]?s up)(?:[\s,]+(?:y+o+|h+i+|h+e+y+|what['’]?s up))*"#,"Hey! What do you need?"),
+            (#"(?:are )?(?:you|u) (?:there|here|awake|on|listening|working)|(?:is )?(?:this|it) (?:on|working)|test(?:ing)?(?:[\s,]+(?:test(?:ing)?|1|2|3|one|two|three))*"#,"I’m here. What do you need?"),
+            (#"(?:hey |hi |yo )?how(?:['’]?s it going|['’]?re you| are (?:you|u)|s things)(?: (?:today|going|doing))?"#,"Good, thanks! What do you need?"),
+            (#"(?:ok |okay |cool |great |nice |perfect |awesome |yay )?(?:thanks|thank you|thankyou|thx|ty|cheers|ta)"#,"Anytime!"),
+            (#"(?:good ?night|bye(?: ?bye)?|see (?:you|ya)|cya|later)"#,"See you!")]
+        return says.first{said.range(of:"(?i)^(?:"+$0.0+")"+to+"$",options:.regularExpression) != nil}?.1
+    }
     static func clean(_ text:String)->String {
         text.replacingOccurrences(of:#"(?i)^(?:(?:yo|hey|cool|i m|your(?= open )|and then|um+|uh+|yeah|okay|ok|so|alright|please|flick|can you|could you|like|how about this|let s see|let[’']s see)\b[\s,.!?]+)+"#,with:"",options:.regularExpression)
     }
@@ -277,6 +293,11 @@ extension Agent {
     func runQuick(_ text:String)->Bool {
         guard !Quick.backgroundRequested(text),!reviewOnly,!paused,!hasContext,pinned.isEmpty,!pending else{return false}
         guard !busy,!quickRunning else{return false}
+        if outcome != "ask",let hello=Quick.hello(text,typed:!conversation) {
+            question=text;started=Date();trail=[];callLaunch=nil
+            answer=hello;failed=false;outcome="answer";undoable="";options=nil
+            unread=true;record(outcome);controller.finished(self);presentCallResult();drainSpeech();return true
+        }
         if defaults.bool(forKey:"allowComputerUseApps"),let action=OutputVolume.parse(text) {
             question=text;started=Date();trail=[];callLaunch=nil
             let result=OutputVolume.run(action)
