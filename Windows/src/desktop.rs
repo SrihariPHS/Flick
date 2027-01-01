@@ -2634,23 +2634,43 @@ fn arrange(h: HWND, side: &str) -> Result<String, String> {
         if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut seen as *mut RECT as _, std::mem::size_of::<RECT>() as u32).is_err() { seen = all; }
         let (l, t, r, b) = (to.left - (seen.left - all.left), to.top - (seen.top - all.top), to.right + (all.right - seen.right), to.bottom + (all.bottom - seen.bottom));
         SetWindowPos(h, None, l, t, r - l, b - t, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS).map_err(|e| format!("it could not be moved: {}", e.message()))?;
+        // An app can keep its own size, but its corner has to be where it was sent.
+        let end = Instant::now() + Duration::from_millis(600);
+        while !GetWindowRect(h, &mut all).is_ok_and(|_| (all.left - l).abs() <= 2 && (all.top - t).abs() <= 2 || (all.right - r).abs() <= 2 && (all.bottom - b).abs() <= 2) {
+            if Instant::now() > end { return Err("it stayed where it was".into()); }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         Ok(side.trim().to_lowercase())
     }
 }
 
 /// Opens an app while the person is still speaking, or finds it if it is open, and puts it on that side. Only for a name that
-/// is exactly an app's own. The keyboard stays with someone who is typing.
+/// is exactly an app's own. The keyboard stays with someone who is typing. Tells what is there now: "Calculator", or
+/// "Calculator (left)" once it really is on the left.
 pub fn open_early(app: &str, side: Option<&str>) -> Option<String> {
-    let want = alias(app);
-    let own = |w: &str| w.to_lowercase() == want.to_lowercase();
-    if !windows().iter().any(|w| own(&w.app)) && !installed(&want).is_some_and(|a| own(&a.name)) { return None; }
+    let want = alias(app).to_lowercase();
+    let open = || windows().into_iter().find(|w| w.app.to_lowercase() == want);
+    let there = open();
+    let app = if there.is_some() { None } else { Some(installed(&want).filter(|a| a.name.to_lowercase() == want)?) };
     let typing = crate::hands::busy().then(|| (unsafe { GetForegroundWindow() }, crate::hands::keep()));
     let begun = Instant::now();
-    let w = open(&want, "");
-    if let (Ok(w), Some(side)) = (&w, side) { if let Err(e) = arrange(w.hwnd, side) { util::log(&format!("not put on that side: {e}")); } }
+    if let Some(a) = &app { shell(&format!("shell:AppsFolder\\{}", a.id), ""); }
+    let w = there.or_else(|| loop {
+        if let Some(w) = open() { break Some(w); }
+        if begun.elapsed() > Duration::from_secs(10) { break None; }
+        std::thread::sleep(Duration::from_millis(30));
+    });
+    let said = w.map(|w| {
+        bring(w.hwnd);
+        match side.map(|s| arrange(w.hwnd, s)) {
+            Some(Ok(s)) => format!("{} ({s})", w.app),
+            Some(Err(e)) => { util::log(&format!("not put on that side: {e}")); w.app }
+            None => w.app,
+        }
+    });
     if let Some((theirs, _typed)) = typing { surely(theirs); }
-    util::log(&format!("opened while they spoke, after {} ms: {}", begun.elapsed().as_millis(), w.is_ok()));
-    w.ok().map(|w| w.app)
+    util::log(&format!("opened while they spoke, after {} ms: {}", begun.elapsed().as_millis(), said.is_some()));
+    said
 }
 
 fn open(app: &str, path: &str) -> Result<Window, String> {
