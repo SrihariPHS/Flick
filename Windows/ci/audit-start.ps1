@@ -85,3 +85,20 @@ if($Group -eq 'coldmenu'){
         Stop-Process -Id $flick.Id -Force
     }
 }
+
+if($Group -in 'scan113','scan12'){
+    $scan=if($Group -eq 'scan113'){113000}else{12000}
+    Set-Setting 'welcomed' $true
+    $flick=Start-Flick @{FLICK_FAKE_AGENT='1'; FLICK_TEST_HITS='1'; FLICK_TEST_SCAN="$scan"}
+    Composer; [In]::Type('What is 17 plus 24?'); Mark; [In]::Chord([uint16[]]@(13))
+    Start-Sleep -Milliseconds 480
+    Write-Host "ROW scan=$scan initial=$((Pill).phase) draft=[$((Pill).draft)] responsive=$($flick.Responding)"
+    $ok=Wait-Audit {(Pill).phase -eq 'Ready' -or (Fresh) -match 'task finished|task failed'} ([int]($scan/1000)+3)
+    Start-Sleep -Milliseconds 1200
+    Write-Host "ROW scan=$scan ready=$ok phase=$((Pill).phase) draft=[$((Pill).draft)] tasks=$(LogCount 'task finished') responsive=$($flick.Responding)"
+    if((Pill).draft -eq 'What is 17 plus 24?') {
+        Composer; [In]::Chord([uint16[]]@(13))
+        $done=LogHas 'task finished' 6
+        Write-Host "ROW scan=$scan resend=$done phase=$((Pill).phase) answer=[$((Pill).words)] tasks=$(LogCount 'task finished')"
+    }
+}

@@ -59,7 +59,14 @@ if($Group -eq 'update'){
         $flick=Start-Flick ($base+@{FLICK_TEST_TRANSCRIPT='what is two and two'; FLICK_TEST_SETTLE='10000'})
         Composer; [In]::Type('unsent content'); Start-Sleep -Milliseconds 350
         $draft=(Pill).draft
-        if($variant -eq 'elsewhere'){Hot 84}
+        if($variant -eq 'elsewhere'){
+            Hot 84
+            Write-Host "ROW switched count=$((Pill).flicks) place=$((Pill).place)"
+            Hot 49
+            Write-Host "ROW returned count=$((Pill).flicks) place=$((Pill).place) draft=[$((Pill).draft)]"
+            Hot 50
+            Write-Host "ROW other count=$((Pill).flicks) place=$((Pill).place) draft=[$((Pill).draft)]"
+        }
         if($variant -eq 'call'){CallKey}
         if($variant -eq 'busy'){ [In]::Chord([uint16[]]@(17,65)); [In]::Type('count slowly'); [In]::Chord([uint16[]]@(13));Start-Sleep -Milliseconds 700 }
         $phase=(Pill).phase
