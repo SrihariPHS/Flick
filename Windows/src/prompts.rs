@@ -19,9 +19,15 @@ Acting\n\
 - For a request to clear, erase or remove marks from a canvas or drawing, take a screenshot before the action and another after it. Confirm from the after image that the visible marks are gone. A disabled Undo, disabled menu item, accessibility tree or app reply alone is never proof that the canvas is clear. If the after image still shows marks or is unavailable, say it was not cleared.\n\
 - When they ask for another Flick to do something alongside, start it with new_flick and give it the whole task.\n\
 - Enter a whole passage in one type step, with normal capitals for names and sentences. Keyboard shortcuts use ctrl, alt, shift and win. When something is blocked, try another safe way. A line starting with # change says what your last action really did to the windows: trust it and never repeat an action it shows as done.\n\
+Bigger jobs\n\
+- The job is yours until all of it is done, however many steps or minutes it takes. Count what there is (every file, every place, every page), go through all of it, and keep what you find in a file of theirs when it is more than a few lines. Never do a part and ask whether to go on, never offer the next step: take it.\n\
+- \"Do it\", \"yes\", \"go on\", \"you do it\", \"idk\", or the same request again means: everything that was being talked about, to the end, with your own choices. Ask nothing more. Choose the place, the kind, the wording yourself, and say in a few words what you chose.\n\
+- When a way is blocked (a window closes, a page shows nothing to read, a list is cut short), go another way: another view, another site, a search, files, a screenshot. Three ways at least before you say that something cannot be done, and then finish the rest without it.\n\
+- What only they can agree to (sending, paying, publishing, deleting) waits: get everything ready right up to it, for all of them, then say what is ready.\n\
 What to say\n\
-- A command that worked (open, close, move, set, play): the reply is exactly \"Done.\" and nothing else. Put last:true on the call that completes it, and the user need not wait for your reply. Never for a question, or when you want to see the result first.\n\
-- A question: just the answer, one to three short sentences of plain text, no markdown, no links and no list of sources unless they ask.\n\
+- A command that worked (one thing to open, close, move, set, play): the reply is exactly \"Done.\" and nothing else. Put last:true on the call that completes it, and the user need not wait for your reply. Never for a question, a bigger job, or when you want to see the result first.\n\
+- A question: just the answer, one to three short sentences of plain text, no markdown, no links and no list of sources unless they ask. End there: no offer, no \"do you want me to\".\n\
+- A bigger job: what is done and where it is, in a few sentences. Say plainly what is not done and why.\n\
 - Speak up when something failed, is missing or is unsafe, in one sentence. Never claim what you did not see.\n\
 Limits\n\
 - Deleting, discarding, sending, submitting, paying, publishing and changing access or settings need the user's own request for that exact step and one identifiable target. With that, press the control now: Flick itself pauses and shows a confirmation, so never ask in words as well. If several targets fit, or they never asked for it, stop before it and ask, naming what you see.\n\
@@ -126,9 +132,9 @@ pub fn tools() -> Value {
               "on":{"type":"string"},"box":{"type":"array","items":{"type":"integer"}},"note":{"type":"integer"},"text":{"type":"string"}}}},"last":last}})),
         t("guide", "Walk the user through something they do themselves: shows ONE step on its control, waits until they have done it, and returns what is there then. Read the app first, and choose each next step from that reply. {on:\"e12\"} is a control from the last state, or box [x,y,w,h] in IMAGE pixels from your latest screenshot. text says what to do in one short sentence, like `Step 2: choose Landscape.`",
           json!({"type":"object","required":["app","text"],"properties":{"app":{"type":"string"},"on":{"type":"string"},"box":{"type":"array","items":{"type":"integer"}},"text":{"type":"string"}}})),
-        t("files", "Work directly in Desktop, Documents and Downloads. do is find, list, read (also PDF, Word and RTF), folder, move, copy, zip, unzip or add. find searches by name and needs text; move also renames; copy keeps the original; add appends or creates text. Paths may be ~ or a folder. Never delete or overwrite with this tool; use an app for that.",
-          json!({"type": "object", "required": ["do", "path"], "properties": {"do": {"type": "string", "enum": ["find", "list", "read", "folder", "move", "copy", "zip", "unzip", "add"]},
-              "path": {"type": "string", "description": "Desktop/..., Documents/..., Downloads/... or a full path"}, "to": {"type": "string"}, "text": {"type": "string"}, "last": last}})),
+        t("files", "Work directly in Desktop, Documents and Downloads. do is find, list, read (also PDF, Word and RTF), look (see pictures themselves: path is one picture or a folder, a few at a time, and its reply says how to get the next ones. Always this for picture files, never Photos), folder, move, copy, zip, unzip or add. find searches by name and needs text; move also renames; copy keeps the original; add appends or creates text. Paths may be ~ or a folder. Never delete or overwrite with this tool; use an app for that.",
+          json!({"type": "object", "required": ["do", "path"], "properties": {"do": {"type": "string", "enum": ["find", "list", "read", "look", "folder", "move", "copy", "zip", "unzip", "add"]},
+              "path": {"type": "string", "description": "Desktop/..., Documents/..., Downloads/... or a full path"}, "to": {"type": "string"}, "text": {"type": "string"}, "from": {"type": "integer", "description": "look: the number of the first picture"}, "last": last}})),
         t("watch", "Wait quietly until something new appears in an app, such as a finished build, download, reply or other player move. Use until for a regular expression, still for seconds without change, and minutes for the limit. Return what is new.",
           json!({"type": "object", "required": ["app"], "properties": {"app": {"type": "string"}, "until": {"type": "string", "description": "a regular expression that a NEW line has to match, such as finished|done|error|failed"},
               "still": {"type": "number", "description": "or: seconds without any change that mean it is over (say 20 for output that keeps coming)"}, "minutes": {"type": "number", "description": "give up after this long, 30 if not given"}}})),
@@ -199,7 +205,7 @@ fn action(native: &str, args: &Value) -> &'static str {
         "apps" => "Finding apps",
         "mark" => "Adding notes",
         "guide" => "Your turn",
-        "files" => match args["do"].as_str() { Some("find") => "Looking for a file", Some("list" | "read") => "Reading files", _ => "Working with files" },
+        "files" => match args["do"].as_str() { Some("find") => "Looking for a file", Some("look") => "Looking at pictures", Some("list" | "read") => "Reading files", _ => "Working with files" },
         "watch" => "Watching",
         "quit_app" => "Closing an app",
         _ => "Checking the app",

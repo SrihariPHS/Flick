@@ -317,7 +317,34 @@ struct Asked {
     chosen: (String, usize),
 }
 
+/// Where the time of a request goes, for the log: the AI, each kind of step, and the check afterwards.
+#[derive(Default)]
+struct Clock { asked: Option<Instant>, thinking: Option<(Instant, bool)>, ai: Duration, first: Option<Duration>, rounds: u32, check: Duration, open: HashMap<String, (String, Instant)>, steps: std::collections::BTreeMap<String, (u32, Duration)> }
+impl Clock {
+    fn think(&mut self, checking: bool) { if self.asked.is_some() && self.thinking.is_none() { self.thinking = Some((Instant::now(), checking)); } }
+    fn thought(&mut self) {
+        let Some((at, checking)) = self.thinking.take() else { return };
+        if checking { self.check += at.elapsed(); return; }
+        self.ai += at.elapsed(); self.rounds += 1;
+        self.first.get_or_insert(at.elapsed());
+    }
+    fn step(&mut self, id: &Value, tool: &str) { self.thought(); self.open.insert(id.to_string(), (tool.trim_start_matches(TOOL_PREFIX).to_string(), Instant::now())); }
+    fn stepped(&mut self, id: &Value) {
+        let Some((tool, at)) = self.open.remove(&id.to_string()) else { return };
+        let of = self.steps.entry(tool).or_default(); of.0 += 1; of.1 += at.elapsed();
+        if self.open.is_empty() { self.think(false); }
+    }
+    fn told(&mut self) -> Option<String> {
+        self.thought();
+        let it = std::mem::take(self);
+        let s = |d: Duration| format!("{:.1} s", d.as_secs_f32());
+        let steps: Vec<String> = it.steps.iter().map(|(k, (n, d))| format!("{k} ×{n} {}", s(*d))).collect();
+        Some(format!("took {}: AI {} in {} rounds (first {}), check {}; {}", s(it.asked?.elapsed()), s(it.ai), it.rounds, s(it.first.unwrap_or_default()), s(it.check), if steps.is_empty() { "no steps".into() } else { steps.join(", ") }))
+    }
+}
+
 pub struct Session<W: Write> {
+    clock: Clock,
     out: W,
     emit: Box<dyn Fn(Event) + Send>,
     quiet: Quiet,
@@ -378,7 +405,7 @@ impl<W: Write> Session<W> {
             Some(back) if !at_once(&e) => back.push(e),
             _ => emit(e),
         });
-        Session { out, emit, quiet, tools, me, next_id: 10, waiting: HashMap::new(), requests: 0, ahead: None, shot: None, provider: String::new(), model, fast, effort, job: None, ready: false, hearing: false,
+        Session { clock: Clock::default(), out, emit, quiet, tools, me, next_id: 10, waiting: HashMap::new(), requests: 0, ahead: None, shot: None, provider: String::new(), model, fast, effort, job: None, ready: false, hearing: false,
             hearing_since: None, access_serial: 0, minimal: false, usual: None, spare: None, wanted: false, spare_judge: None }
     }
 
@@ -440,11 +467,22 @@ impl<W: Write> Session<W> {
         let _ = writeln!(self.out, "{msg}");
         let _ = self.out.flush();
     }
+    fn over(&mut self, done: Event) {
+        if let Some(line) = self.clock.told() {
+            #[cfg(windows)]
+            crate::util::log(&line);
+            #[cfg(not(windows))]
+            let _ = line;
+        }
+        (self.emit)(done);
+    }
     fn reply(&mut self, id: &Value, result: Value) {
+        self.clock.stepped(id);
         let _ = writeln!(self.out, "{}", json!({"id": id, "result": result}));
         let _ = self.out.flush();
     }
     fn reply_error(&mut self, id: &Value, message: &str) {
+        self.clock.stepped(id);
         let _ = writeln!(self.out, "{}", json!({"id": id, "error": {"code": -32601, "message": message}}));
         let _ = self.out.flush();
     }
@@ -605,6 +643,8 @@ impl<W: Write> Session<W> {
         // precedes them, but neither model startup nor the UI has to wait for it.
         let snapshot = self.tools.prepare(if r.background { 0 } else { r.initial_window }, r.asked);
         self.requests += 1;
+        self.clock = Clock { asked: Some(Instant::now()), ..Default::default() };
+        self.clock.think(false);
         self.job = Some(Job { request: r, approved, snapshot, number: self.requests, ..Default::default() });
         (self.emit)(Event::Status("Thinking".into()));
         if let Some(thread) = self.spare.take() {
@@ -679,6 +719,7 @@ impl<W: Write> Session<W> {
             j.answer.clear();
             j.turn = Some("starting".into());
         }
+        self.clock.think(purpose == "judge");
         self.send("turn/start", params, Some(purpose));
     }
 
@@ -747,7 +788,7 @@ impl<W: Write> Session<W> {
             _ => {}
         }
         self.job = None;
-        (self.emit)(Event::Done { outcome: "stopped".into(), reply: "Stopped. Some of it may already be done.".into(), goal: String::new() });
+        self.over(Event::Done { outcome: "stopped".into(), reply: "Stopped. Some of it may already be done.".into(), goal: String::new() });
     }
 
     fn answer(&mut self, key: String, allow: bool, once: bool) {
@@ -1081,7 +1122,7 @@ impl<W: Write> Session<W> {
         if let (Some(thread), Some(turn)) = (job.thread, job.turn.filter(|t| t != "starting")) {
             self.send("turn/interrupt", json!({"threadId": thread, "turnId": turn}), Some("interrupt"));
         }
-        (self.emit)(Event::Done { outcome: "verified".into(), reply: "Done.".into(), goal: crate::text::clip(&job.request.text, 120) });
+        self.over(Event::Done { outcome: "verified".into(), reply: "Done.".into(), goal: crate::text::clip(&job.request.text, 120) });
     }
 
     fn server(&mut self, v: Value) {
@@ -1099,6 +1140,7 @@ impl<W: Write> Session<W> {
                     }
                     let tool = p["tool"].as_str().unwrap_or("").to_string();
                     let args = if p["arguments"].is_object() { p["arguments"].clone() } else { json!({}) };
+                    self.clock.step(&id, &tool);
                     self.tool_call(id, tool, args);
                 } else {
                     // Shell and file approvals: Flick never runs code.
@@ -1321,7 +1363,7 @@ impl<W: Write> Session<W> {
             Err(e) => {
                 let mutated = job.mutated;
                 self.job = None;
-                (self.emit)(Event::Done { outcome: "partial".into(), reply: if mutated { format!("{e} Some of it was done, so have a look.") } else { e }, goal: String::new() });
+                self.over(Event::Done { outcome: "partial".into(), reply: if mutated { format!("{e} Some of it was done, so have a look.") } else { e }, goal: String::new() });
                 return;
             }
         };
@@ -1330,7 +1372,7 @@ impl<W: Write> Session<W> {
             let (outcome, reply) = if job.request.voice && !job.used_tools { ("ignored", String::new()) }
                 else { ("ask", if turn.reply.trim().is_empty() { "What would you like me to do?".into() } else { turn.reply }) };
             self.job = None;
-            (self.emit)(Event::Done { outcome: outcome.into(), reply, goal: turn.goal });
+            self.over(Event::Done { outcome: outcome.into(), reply, goal: turn.goal });
             return;
         }
         // A reply that claims PC work when no tool ran gets one chance to actually do it.
@@ -1346,13 +1388,15 @@ impl<W: Write> Session<W> {
         };
         if job.recovery.inspecting && !job.fresh_read {
             self.job=None;
-            (self.emit)(Event::Done { outcome:"partial".into(), reply:"I couldn’t check if it worked.".into(), goal:turn.goal });
+            self.over(Event::Done { outcome:"partial".into(), reply:"I couldn’t check if it worked.".into(), goal:turn.goal });
             return;
         }
         if settled == "reported" || (matches!(settled, "retry" | "partial" | "blocked" | "ask") && job.fresh_read
             && !job.recovery.blocked && job.allowed_once.is_empty() && !job.request.background) {
             // A separate check on a fresh thread, with no tools, from observations only.
             job.judging = Some((turn, settled));
+            self.clock.thought();
+            self.clock.think(true);
             (self.emit)(Event::Status("Checking it worked".into()));
             if let Some(thread) = self.spare_judge.take() {
                 job.judge_thread = Some(thread);
@@ -1367,7 +1411,7 @@ impl<W: Write> Session<W> {
         }
         let goal = turn.goal.clone();
         self.job = None;
-        (self.emit)(Event::Done { outcome: settled.into(), reply: turn.reply, goal });
+        self.over(Event::Done { outcome: settled.into(), reply: turn.reply, goal });
     }
 
     fn finish_judged(&mut self, verdict: Option<Value>) {
@@ -1392,7 +1436,7 @@ impl<W: Write> Session<W> {
         self.job=None;
         if matches!(fallback, "ask" | "blocked") {
             // A real question or a real wall. The person needs those words as they are.
-            (self.emit)(Event::Done { outcome: fallback.into(), reply: turn.reply, goal: turn.goal });
+            self.over(Event::Done { outcome: fallback.into(), reply: turn.reply, goal: turn.goal });
             return;
         }
         let outcome = match verdict.as_ref().and_then(|v| v["verdict"].as_str()) {
@@ -1404,7 +1448,7 @@ impl<W: Write> Session<W> {
         let judged = |k: &str| verdict.as_ref().and_then(|v| v[k].as_str()).unwrap_or("");
         let reply = if outcome == "verified" { turn.reply } else { outcome::noted(&turn.reply, judged("verdict"), judged("remaining")) };
         let outcome = if answered && matches!(outcome, "partial" | "reported") { "answer" } else { outcome };
-        (self.emit)(Event::Done { outcome: outcome.into(), reply, goal: turn.goal });
+        self.over(Event::Done { outcome: outcome.into(), reply, goal: turn.goal });
     }
 }
 

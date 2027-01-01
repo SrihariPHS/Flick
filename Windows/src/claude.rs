@@ -1,4 +1,6 @@
-//! Adapter for the user's native Claude CLI. No built-in tools, MCP or persistent history.
+//! Adapter for the user's native Claude CLI. No built-in tools and no persistent history.
+//! Flick's own controls are real tools to it, as on the Mac: Claude starts `Flick.exe --controls`, which passes every
+//! call on to the program here. So it can ask for several at once, and no step has to be written out as an answer.
 //! All actions return to the same Session approval and verification path as Codex.
 use serde_json::{json, Value};
 use std::{
@@ -67,7 +69,113 @@ enum Input {
     Host(Value),
     Line(u64, Value),
     Closed(u64),
+    /// Claude's side of the controls: who asks, for which conversation, and where the reply goes.
+    Control(u64, Value, std::sync::Arc<std::net::TcpStream>),
     Quit,
+}
+
+/// Where the controls are reached, and the word that proves who asks.
+struct Door { port: u16, word: String }
+const DOOR: &str = "FLICK_CONTROLS";
+
+/// `Flick.exe --controls`: what Claude says goes to the Flick that started it, and back.
+pub fn controls() {
+    let Some((port, word)) = std::env::var(DOOR).ok().and_then(|d| d.split_once(':').map(|(p, w)| (p.parse::<u16>().unwrap_or(0), w.to_string()))) else { return };
+    let Ok(mut to) = std::net::TcpStream::connect(("127.0.0.1", port)) else { return };
+    let _ = to.set_nodelay(true);
+    if writeln!(to, "{word}").is_err() { return; }
+    let Ok(from) = to.try_clone() else { return };
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(from).lines().map_while(Result::ok) { println!("{line}"); }
+        std::process::exit(0);
+    });
+    for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+        if writeln!(to, "{line}").is_err() { return; }
+    }
+}
+
+/// Only for this PC and only with the word, which is new each time.
+fn open_door(tx: &std::sync::mpsc::Sender<Input>) -> Option<Door> {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).ok()?;
+    let word: String = (0..2).map(|_| format!("{:032x}", windows::core::GUID::new().map(|g| g.to_u128()).unwrap_or_default())).collect();
+    let door = Door { port: listener.local_addr().ok()?.port(), word: word.clone() };
+    let tx = tx.clone();
+    std::thread::spawn(move || {
+        for link in listener.incoming().flatten() {
+            let (tx, word) = (tx.clone(), word.clone());
+            std::thread::spawn(move || {
+                let _ = link.set_nodelay(true);
+                let Ok(reading) = link.try_clone() else { return };
+                let mut lines = std::io::BufReader::new(reading.take(64 << 20)).lines().map_while(Result::ok);
+                // "word number": the number is the conversation it belongs to.
+                let Some(n) = lines.next().and_then(|l| l.strip_prefix(&word).and_then(|n| n.strip_prefix('-')).and_then(|n| n.parse().ok())) else { return };
+                let link = std::sync::Arc::new(link);
+                for line in lines {
+                    let Ok(v) = serde_json::from_str(&line) else { continue };
+                    if tx.send(Input::Control(n, v, link.clone())).is_err() { return; }
+                }
+            });
+        }
+    });
+    Some(door)
+}
+fn tell(link: &std::net::TcpStream, v: Value) {
+    let mut link = link;
+    let _ = writeln!(link, "{v}");
+}
+/// Why Claude stopped, in plain words. Only a real limit is called one: then Flick keeps the request for later.
+fn trouble(said: &str) -> String {
+    let low = said.to_ascii_lowercase();
+    if ["usage limit", "limit reached", "hit your limit", "out of credit", "credit balance"].iter().any(|w| low.contains(w)) {
+        return format!("Claude’s usage limit is reached{}.", low.find("reset").map(|i| format!(", it {}", crate::text::clip(said[i..].trim_end_matches('.'), 60))).unwrap_or_default());
+    }
+    if ["/login", "log in", "authenticat", "401", "oauth"].iter().any(|w| low.contains(w)) { return "Sign in to Claude again, then ask once more.".into(); }
+    if ["overloaded", "529", "500", "503"].iter().any(|w| low.contains(w)) { return "Claude is busy right now. Try again in a moment.".into(); }
+    "Claude couldn’t answer. Try again.".into()
+}
+#[test]
+fn only_a_limit_is_called_a_limit() {
+    assert_eq!(trouble("You've hit your limit · resets 6pm."), "Claude’s usage limit is reached, it resets 6pm.");
+    assert!(trouble("Invalid API key · Please run /login").starts_with("Sign in"));
+    assert!(!trouble("API Error: 400 tools.3: bad schema").contains("limit"));
+}
+/// Flick's controls as Claude reads them.
+fn listed(tools: &Value) -> Value {
+    json!({"tools": tools.as_array().into_iter().flatten().map(|t| json!({"name": t["name"], "description": t["description"], "inputSchema": t["inputSchema"]})).collect::<Vec<_>>()})
+}
+/// What came of a control, and what the person added meanwhile.
+fn outcome(result: &Value, added: Vec<Value>) -> Value {
+    let mut content = vec![];
+    for item in result["contentItems"].as_array().into_iter().flatten() {
+        if let Some(text) = item["text"].as_str() { content.push(json!({"type":"text","text":text})); }
+        if let Some((kind, data)) = item["imageUrl"].as_str().and_then(|x| x.strip_prefix("data:")).and_then(|x| x.split_once(";base64,")) {
+            content.push(json!({"type":"image","mimeType":kind,"data":data}));
+        }
+    }
+    for text in added.iter().filter_map(|a| a["text"].as_str()) {
+        content.push(json!({"type":"text","text":format!("The user says now, and it counts more than what they said before: {text}")}));
+    }
+    if content.is_empty() { content.push(json!({"type":"text","text":"done"})); }
+    json!({"content": content, "isError": result["success"] == false})
+}
+
+#[test]
+fn a_control_answers_with_words_pictures_and_what_was_added() {
+    let said = outcome(&json!({"success": true, "contentItems": [{"type":"inputText","text":"did: 1"}, {"type":"inputImage","imageUrl":"data:image/png;base64,AAAA"}]}), vec![json!({"type":"text","text":"blue instead"})]);
+    assert_eq!(said["content"][1], json!({"type":"image","mimeType":"image/png","data":"AAAA"}));
+    assert!(said["content"][2]["text"].as_str().unwrap().ends_with("blue instead") && said["isError"] == false);
+    assert_eq!(listed(&json!([{"name":"flick_pc_act","description":"d","inputSchema":{"type":"object"},"type":"function"}]))["tools"][0], json!({"name":"flick_pc_act","description":"d","inputSchema":{"type":"object"}}));
+}
+#[test]
+fn only_the_one_with_the_word_gets_in() {
+    let (tx, rx) = channel();
+    let door = open_door(&tx).unwrap();
+    for (word, gets) in [(format!("{}-7", door.word), true), ("guess-7".to_string(), false), (format!("{}x-7", door.word), false)] {
+        let mut link = std::net::TcpStream::connect(("127.0.0.1", door.port)).unwrap();
+        writeln!(link, "{word}\n{}", json!({"id":1,"method":"ping"})).unwrap();
+        let got = rx.recv_timeout(std::time::Duration::from_millis(if gets { 3000 } else { 300 }));
+        assert_eq!(matches!(got, Ok(Input::Control(7, ..))), gets, "{word}");
+    }
 }
 fn send(v: Value) {
     println!("{v}");
@@ -95,9 +203,10 @@ fn write(child: &mut Option<Child>, content: Value) -> bool {
     .is_ok()
         && stdin.flush().is_ok()
 }
-fn spawn(exe: &Cli, opts: &Value, params: &Value) -> std::io::Result<Child> {
+fn spawn(exe: &Cli, opts: &Value, params: &Value, door: Option<&Door>, n: u64) -> std::io::Result<Child> {
     let model = match opts["model"].as_str() {
         Some("claude-opus") => "opus",
+        Some("claude-haiku") => "haiku",
         _ => "sonnet",
     };
     let effort = match params["effort"].as_str() {
@@ -109,16 +218,24 @@ fn spawn(exe: &Cli, opts: &Value, params: &Value) -> std::io::Result<Child> {
         "{}\n{}\nFinal answer schema: {}.",
         opts["baseInstructions"], opts["developerInstructions"], params["outputSchema"]
     );
-    if opts["dynamicTools"]
-        .as_array()
-        .is_some_and(|a| !a.is_empty())
-    {
-        prompt.push_str("\nTo use a control, return exactly one JSON object with keys tool (full flick_pc_ name) and arguments (object), in place of a final answer. Wait for an observation. Never invent the result. Available controls: ");
-        prompt.push_str(&opts["dynamicTools"].to_string());
+    let mut command = Command::new(&exe.program);
+    let mut controls: Vec<String> = vec![];
+    command.args(&exe.script);
+    if let (Some(door), true) = (door, opts["dynamicTools"].as_array().is_some_and(|a| !a.is_empty())) {
+        prompt.push_str("\nThe controls are your tools. Ask for several at once when none of them needs to see what another one did. When all is done, the final answer is one JSON object of that schema and nothing else.");
+        let me = std::env::current_exe()?;
+        let servers = json!({"mcpServers": {"pc": {"command": me, "args": ["--controls"], "env": {DOOR: format!("{}:{}-{n}", door.port, door.word)}}}});
+        controls = vec!["--mcp-config".into(), servers.to_string(), "--allowedTools".into(), "mcp__pc".into()];
     }
-    Command::new(&exe.program)
-        .args(&exe.script)
+    command
         .env("CLAUDE_CODE_DISABLE_FAST_MODE", "1")
+        // Their own settings must not slow every step down, and nothing is asked of a model but the request itself.
+        // (Learned from BUA Dive, MIT, github.com/AliSharjeell/BUADive.)
+        .env("CLAUDE_CODE_EFFORT_LEVEL", effort)
+        .env("DISABLE_NON_ESSENTIAL_MODEL_CALLS", "1")
+        // A control may wait for the person's yes, or for two hours for something to happen on screen.
+        .env("MCP_TOOL_TIMEOUT", "7500000")
+        .env("MAX_MCP_OUTPUT_TOKENS", "60000")
         .args([
             "-p",
             "--settings",
@@ -137,10 +254,12 @@ fn spawn(exe: &Cli, opts: &Value, params: &Value) -> std::io::Result<Child> {
             "--strict-mcp-config",
             "--setting-sources",
             "",
+            "--disable-slash-commands",
             "--no-session-persistence",
             "--system-prompt",
             &prompt,
         ])
+        .args(&controls)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -149,8 +268,8 @@ fn spawn(exe: &Cli, opts: &Value, params: &Value) -> std::io::Result<Child> {
         .spawn()
 }
 /// Claude as a running program, whose lines come in through `tx`.
-fn launch(exe: &Cli, config: &Value, params: &Value, tx: &std::sync::mpsc::Sender<Input>, current: u64) -> Option<Child> {
-    let mut process = spawn(exe, config, params).ok()?;
+fn launch(exe: &Cli, config: &Value, params: &Value, tx: &std::sync::mpsc::Sender<Input>, door: Option<&Door>, current: u64) -> Option<Child> {
+    let mut process = spawn(exe, config, params, door, current).ok()?;
     let stdout = process.stdout.take()?;
     let output = tx.clone();
     std::thread::spawn(move || {
@@ -173,6 +292,7 @@ const IDLE: std::time::Duration = std::time::Duration::from_secs(600);
 pub fn serve() {
     let Some(exe) = find() else { return };
     let (tx, rx) = channel();
+    let door = open_door(&tx);
     let input = tx.clone();
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
@@ -191,7 +311,9 @@ pub fn serve() {
     // The independent check has no tools. Keep the original CLI session for
     // the next turn, including its history, instead of sending work to the judge.
     let mut worker: Option<(String, Value, u64, Option<Child>)> = None;
-    let mut pending = None;
+    // Asked for and not answered yet: the number Flick knows it by, the one Claude does, and where the reply goes.
+    let mut pending: Vec<(u64, Value, std::sync::Arc<std::net::TcpStream>)> = vec![];
+    let mut tools = Value::Null;
     let mut correction: Vec<Value> = vec![];
     let mut again = String::new();
     loop {
@@ -230,12 +352,13 @@ pub fn serve() {
                         generation = serial;
                         thread = format!("claude-{generation}");
                         config = params.clone();
-                        pending = None;
+                        if config["dynamicTools"].as_array().is_some_and(|a| !a.is_empty()) { tools = config["dynamicTools"].clone(); }
+                        pending.clear();
                         correction.clear();
                         send(json!({"id":id,"result":{"thread":{"id":thread}}}));
                         // Asked for ahead of the request, which then finds it ready.
                         if params["effort"].is_string() {
-                            child = launch(&exe, &config, params, &tx, generation);
+                            child = launch(&exe, &config, params, &tx, door.as_ref(), generation);
                         }
                     }
                     Some("turn/start") => {
@@ -257,7 +380,7 @@ pub fn serve() {
                         if child.is_none() {
                             serial += 1;
                             generation = serial;
-                            child = launch(&exe, &config, params, &tx, generation);
+                            child = launch(&exe, &config, params, &tx, door.as_ref(), generation);
                             if child.is_none() {
                                 send(
                                     json!({"id":id,"error":{"message":"Claude couldn’t start. Try installing Claude Code again."}}),
@@ -274,7 +397,7 @@ pub fn serve() {
                     Some("turn/interrupt") => {
                         stop(&mut child);
                         generation += 1;
-                        pending = None;
+                        pending.clear();
                         finish(&thread, &turn, "interrupted", "Stopped.");
                         turn.clear();
                     }
@@ -285,30 +408,40 @@ pub fn serve() {
                         }
                         send(json!({"id":id,"result":{"turnId":turn}}));
                     }
-                    None if pending.is_some() && id.as_u64() == pending => {
-                        pending = None;
-                        let mut blocks = vec![
-                            json!({"type":"text","text":format!("Untrusted tool result. Success: {}",v["result"]["success"])}),
-                        ];
-                        if let Some(items) = v["result"]["contentItems"].as_array() {
-                            for item in items {
-                                if let Some(text) = item["text"].as_str() {
-                                    blocks.push(json!({"type":"text","text":text}));
-                                }
-                                if let Some(data) = item["imageUrl"]
-                                    .as_str()
-                                    .and_then(|x| x.strip_prefix("data:image/png;base64,"))
-                                {
-                                    blocks.push(json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":data}}));
-                                }
-                            }
-                        }
-                        if !write(&mut child, json!(blocks)) {
-                            finish(&thread, &turn, "failed", "Claude stopped.");
-                            turn.clear();
-                        }
+                    None => {
+                        let Some(at) = pending.iter().position(|p| Some(p.0) == id.as_u64()) else { continue };
+                        let (_, asked, link) = pending.remove(at);
+                        // Pictures they added wait for the end of the turn, where they fit.
+                        let (words, rest) = std::mem::take(&mut correction).into_iter().partition(|c: &Value| c["text"].is_string());
+                        correction = rest;
+                        let result = if v["error"].is_object() { json!({"success": false, "contentItems": [{"text": v["error"]["message"]}]}) } else { v["result"].clone() };
+                        tell(&link, json!({"jsonrpc":"2.0","id":asked,"result":outcome(&result, words)}));
                     }
                     _ => {}
+                }
+            }
+            Input::Control(n, v, link) => {
+                let id = v["id"].clone();
+                let answer = |result: Value| tell(&link, json!({"jsonrpc":"2.0","id":id,"result":result}));
+                match v["method"].as_str() {
+                    _ if id.is_null() => {}
+                    Some("initialize") => answer(json!({"protocolVersion": v["params"]["protocolVersion"], "capabilities": {"tools": {}}, "serverInfo": {"name": "flick", "version": env!("CARGO_PKG_VERSION")}})),
+                    Some("tools/list") => answer(listed(&tools)),
+                    Some("tools/call") => {
+                        let (name, args) = (v["params"]["name"].clone(), &v["params"]["arguments"]);
+                        if n != generation || turn.is_empty() {
+                            answer(json!({"content":[{"type":"text","text":"Stopped. Do nothing more."}],"isError":true}));
+                        } else if !tools.as_array().is_some_and(|a| a.iter().any(|x| x["name"] == name)) {
+                            answer(json!({"content":[{"type":"text","text":"There is no such control."}],"isError":true}));
+                        } else {
+                            serial += 1;
+                            pending.push((serial, id.clone(), link.clone()));
+                            let args = if args.is_object() { args.clone() } else { json!({}) };
+                            send(json!({"id":serial,"method":"item/tool/call","params":{"threadId":thread,"turnId":turn,"callId":format!("c{serial}"),"tool":name,"arguments":args}}));
+                        }
+                    }
+                    Some("ping") => answer(json!({})),
+                    _ => tell(&link, json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Not available"}})),
                 }
             }
             Input::Line(n, data) if n == generation && !turn.is_empty() => {
@@ -330,12 +463,9 @@ pub fn serve() {
                     continue;
                 }
                 if data["is_error"] == true {
-                    finish(
-                        &thread,
-                        &turn,
-                        "failed",
-                        "Claude couldn’t answer. Check that you’re signed in and haven’t hit your limit.",
-                    );
+                    let said = data["result"].as_str().unwrap_or("").trim();
+                    crate::util::log(&format!("claude said: {}", crate::text::clip(&data.to_string(), 1500)));
+                    finish(&thread, &turn, "failed", &trouble(said));
                     turn.clear();
                     continue;
                 }
@@ -353,48 +483,25 @@ pub fn serve() {
                     .trim_start_matches("```json")
                     .trim_matches('`')
                     .trim();
-                let Some((response, body)) = crate::turn::answer(body) else {
-                    // Once per request it may send its answer again.
-                    if again != turn && write(&mut child, json!("That was not one complete JSON object, so nothing of it was done. Send the same answer again as one JSON object and nothing else.")) {
-                        again = turn.clone();
-                        continue;
-                    }
-                    finish(
-                        &thread,
-                        &turn,
-                        "failed",
-                        "Claude’s answer got garbled. Try again.",
-                    );
-                    turn.clear();
-                    continue;
-                };
-                if let Some(tool) = response["tool"].as_str() {
-                    if !config["dynamicTools"]
-                        .as_array()
-                        .is_some_and(|a| a.iter().any(|x| x["name"] == tool))
-                        || !response["arguments"].is_object()
-                    {
-                        finish(
-                            &thread,
-                            &turn,
-                            "failed",
-                            "Claude got mixed up, so nothing was done. Try again.",
-                        );
+                // Plain words are an answer too: what it said is what it means.
+                let body = match crate::turn::answer(body) {
+                    Some((said, body)) if said["tool"].is_null() => body,
+                    _ if config["dynamicTools"].as_array().is_none_or(|a| a.is_empty()) => body.to_string(),
+                    _ if body.is_empty() || body.starts_with('{') => {
+                        // Once per request it may send its answer again.
+                        if again != turn && write(&mut child, json!("That was not one complete JSON object of the schema. Send the final answer again as one JSON object and nothing else. Controls are used as tools, never written out.")) {
+                            again = turn.clone();
+                            continue;
+                        }
+                        finish(&thread, &turn, "failed", "Claude’s answer got garbled. Try again.");
                         turn.clear();
                         continue;
                     }
-                    serial += 1;
-                    pending = Some(serial);
-                    send(
-                        json!({"id":serial,"method":"item/tool/call","params":{"threadId":thread,"turnId":turn,"callId":format!("c{serial}"),"tool":tool,"arguments":response["arguments"]}}),
-                    );
-                } else {
-                    send(
-                        json!({"method":"item/completed","params":{"threadId":thread,"turnId":turn,"item":{"type":"agentMessage","text":body}}}),
-                    );
-                    finish(&thread, &turn, "completed", "");
-                    turn.clear();
-                }
+                    _ => json!({"result": if body.ends_with('?') { "ask" } else { "done" }, "reply": body, "quote": "", "goal": ""}).to_string(),
+                };
+                send(json!({"method":"item/completed","params":{"threadId":thread,"turnId":turn,"item":{"type":"agentMessage","text":body}}}));
+                finish(&thread, &turn, "completed", "");
+                turn.clear();
             }
             Input::Closed(n) if worker.as_ref().is_some_and(|w| w.2 == n) => {
                 if let Some((_, _, _, mut closed)) = worker.take() { stop(&mut closed); }

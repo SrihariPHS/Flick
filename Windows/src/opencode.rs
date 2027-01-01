@@ -23,7 +23,8 @@ const LOST: &str = "OpenCode stopped. Try again.";
 const UNSAFE: &str = "This OpenCode is too old to use safely. Update it, then try again.";
 const SLOW: &str = "OpenCode is taking too long to start. Try again.";
 const LIMIT: &str = "OpenCode usage limit reached.";
-const LOGIN: &str = "Sign in to that AI in OpenCode, or pick a free one.";
+const LOGIN: &str = "Sign in to that AI in OpenCode first.";
+const FREE: &str = "OpenCode’s free AIs only work inside OpenCode. Choose another AI in Settings.";
 const MODEL: &str = "OpenCode doesn’t have that AI any more. Pick another in Settings.";
 const TIMEOUT: &str = "OpenCode didn’t answer. Try again.";
 
@@ -380,27 +381,19 @@ fn discover_agent(agent: &'static AgentSpec, exe: PathBuf) -> Found {
                 .collect();
         }
     }
-    let free = models
-        .iter()
-        .any(|m| m.id.starts_with("opencode/") && m.id.ends_with("-free"));
-    if login == Some(false) {
-        models.retain(|m| m.id.starts_with("opencode/") && m.id.ends_with("-free"));
-    }
-    found.state = if login == Some(false) && !free {
-        State::SignedOut
-    } else {
-        State::Ready
-    };
+    // OpenCode answers with its free AIs only inside OpenCode itself. Anyone else is told that a limit is reached.
+    models.retain(|m| !(m.id.starts_with("opencode/") && m.id.ends_with("-free")));
+    found.state = if login == Some(false) || models.is_empty() { State::SignedOut } else { State::Ready };
     found.models(models).detail(match login {
         Some(true) => "Uses the AIs you’ve added to OpenCode.",
-        Some(false) if free => "Not signed in. The free ones still work.",
-        Some(false) => LOGIN,
+        Some(false) => "Add an AI in OpenCode first. Its free ones only work inside OpenCode.",
         None => "You may need to sign in to some of these.",
     })
 }
 
 fn error(v: &Value) -> String {
     let e = v.to_string().to_ascii_lowercase();
+    if e.contains("free usage limit") { return FREE.into(); }
     if [
         "usage limit",
         "quota",

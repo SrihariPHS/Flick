@@ -834,7 +834,9 @@ fn browser(exe: &str) -> bool {
 
 /// A web page goes on filling after its window is up or a button on it is pressed. Two reads alike say it has finished.
 /// That costs a moment here, and a whole turn of the model's otherwise.
-fn loaded(uia: &Uia, w: &Window, find: &str, mut v: View) -> View {
+/// `took` is how long the look at it took. On a slow PC that is longer than the page needs, and looking again would only repeat it.
+fn loaded(uia: &Uia, w: &Window, find: &str, mut v: View, took: Duration) -> View {
+    if took > Duration::from_millis(600) && v.nodes.len() >= 40 && find.is_empty() { return v; }
     let end = Instant::now() + Duration::from_millis(2600);
     while Instant::now() < end {
         std::thread::sleep(Duration::from_millis(150));
@@ -957,10 +959,24 @@ impl Ids {
 
 /// Windows' own name for a control. Empty where the app gives none.
 unsafe fn runtime_id(el: &IUIAutomationElement) -> Vec<i32> {
-    use windows::Win32::System::Ole::{SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound, SafeArrayUnaccessData};
+    // It came along with the rest of a reading. Asking each control again is a trip to the other program for every one of them.
+    if let Ok(v) = el.GetCachedPropertyValue(UIA_RuntimeIdPropertyId) {
+        let it = &v.Anonymous.Anonymous;
+        if it.vt.0 == 0x2003 { // a list of numbers
+            let got = numbers(it.Anonymous.parray);
+            if !got.is_empty() { return got; }
+        }
+    }
     let Ok(list) = el.GetRuntimeId() else { return vec![] };
     if list.is_null() { return vec![]; }
+    let out = numbers(list);
+    let _ = windows::Win32::System::Ole::SafeArrayDestroy(list);
+    out
+}
+unsafe fn numbers(list: *const windows::Win32::System::Com::SAFEARRAY) -> Vec<i32> {
+    use windows::Win32::System::Ole::{SafeArrayAccessData, SafeArrayGetLBound, SafeArrayGetUBound, SafeArrayUnaccessData};
     let mut out = vec![];
+    if list.is_null() { return out; }
     if let (Ok(from), Ok(to)) = (SafeArrayGetLBound(list, 1), SafeArrayGetUBound(list, 1)) {
         let mut data = std::ptr::null_mut();
         if to >= from && SafeArrayAccessData(list, &mut data).is_ok() {
@@ -968,7 +984,6 @@ unsafe fn runtime_id(el: &IUIAutomationElement) -> Vec<i32> {
             let _ = SafeArrayUnaccessData(list);
         }
     }
-    let _ = SafeArrayDestroy(list);
     out
 }
 
@@ -977,7 +992,7 @@ impl Uia {
         unsafe {
             let a: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
             let cache = a.CreateCacheRequest()?;
-            for p in [UIA_NamePropertyId, UIA_ControlTypePropertyId, UIA_BoundingRectanglePropertyId, UIA_IsOffscreenPropertyId, UIA_IsEnabledPropertyId,
+            for p in [UIA_RuntimeIdPropertyId, UIA_NamePropertyId, UIA_ControlTypePropertyId, UIA_BoundingRectanglePropertyId, UIA_IsOffscreenPropertyId, UIA_IsEnabledPropertyId,
                 UIA_IsPasswordPropertyId, UIA_HasKeyboardFocusPropertyId, UIA_ValueValuePropertyId, UIA_ToggleToggleStatePropertyId,
                 UIA_SelectionItemIsSelectedPropertyId, UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_IsValuePatternAvailablePropertyId, UIA_IsTogglePatternAvailablePropertyId] {
                 cache.AddProperty(p)?;
@@ -1054,6 +1069,7 @@ impl Uia {
     /// One that may not be read at all says so at once, and nobody waits for a task that is `over`.
     pub fn read(&self, w: &Window, find: &str, limit: usize, over: impl Fn() -> bool) -> windows::core::Result<View> {
         let since = Instant::now();
+        crate::chromium::wake(w.hwnd);
         loop {
             match self.view(w, find, limit) {
                 Err(e) if since.elapsed() < Duration::from_millis(2500) && !over() && !crate::outcome::for_good(e.code().0) && unsafe { IsWindow(Some(w.hwnd)).as_bool() } => {
@@ -1073,16 +1089,17 @@ impl Uia {
             return Ok(View { window: w.clone(), nodes: vec![], text, at: crate::hands::clock() });
         }
         unsafe {
-            let at = crate::hands::clock();
+            let (at, began) = (crate::hands::clock(), Instant::now());
             let root = self.a.ElementFromHandle(w.hwnd)?;
             let cache = self.a.CreateCacheRequest()?;
-            for p in [UIA_NamePropertyId, UIA_ControlTypePropertyId, UIA_BoundingRectanglePropertyId, UIA_IsOffscreenPropertyId, UIA_IsEnabledPropertyId,
+            for p in [UIA_RuntimeIdPropertyId, UIA_NamePropertyId, UIA_ControlTypePropertyId, UIA_BoundingRectanglePropertyId, UIA_IsOffscreenPropertyId, UIA_IsEnabledPropertyId,
                 UIA_IsPasswordPropertyId, UIA_HasKeyboardFocusPropertyId, UIA_ValueValuePropertyId, UIA_ToggleToggleStatePropertyId,
                 UIA_SelectionItemIsSelectedPropertyId, UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_IsValuePatternAvailablePropertyId, UIA_IsTogglePatternAvailablePropertyId] {
                 cache.AddProperty(p)?;
             }
             let all = root.FindAllBuildCache(TreeScope_Descendants, &self.a.ControlViewCondition()?, &cache)?;
             let n = all.Length()?.max(0) as usize;
+            let found = began.elapsed();
             let mut nodes: Vec<Node> = vec![];
             let mut ids = self.ids.borrow_mut();
             let mut same: HashMap<(Vec<i32>, &'static str), usize> = HashMap::new();
@@ -1113,6 +1130,8 @@ impl Uia {
                 }
             }
             drop(ids);
+            // Where a slow look spends its time, to be found in the log.
+            if began.elapsed() > Duration::from_millis(400) { util::log(&format!("a slow look at {}: {n} controls in {} ms, sorting them {} ms", w.app, found.as_millis(), (began.elapsed() - found).as_millis())); }
             let dialog = (GetWindowLongW(w.hwnd, GWL_STYLE) as u32 & WS_POPUP.0) != 0 && (GetWindowLongW(w.hwnd, GWL_EXSTYLE) as u32 & WS_EX_DLGMODALFRAME.0) != 0;
             let mut r = RECT::default();
             let _ = GetWindowRect(w.hwnd, &mut r);
@@ -1281,6 +1300,12 @@ impl Tools for Desk {
                     return;
                 }
                 let changes = !crate::filing::LOOKS.contains(&args["do"].as_str().unwrap_or(""));
+                let seen = std::panic::catch_unwind(|| crate::filing::places().look(&args)).unwrap_or(None);
+                if let Some(seen) = seen {
+                    let result = match seen { Ok(items) => json!({"success": true, "contentItems": items}), Err(e) => fail(&e) };
+                    let _ = done.send(Input::ToolDone { rpc, native, result, labels: vec![] });
+                    return;
+                }
                 let said = std::panic::catch_unwind(|| crate::filing::places().run(&args)).unwrap_or_else(|_| Err("It failed unexpectedly. Check what is there before going on.".into()));
                 let mut result = match said { Ok(t) => ok(t), Err(e) => fail(&e) };
                 result["_changed"] = json!(changes && result["success"] == true);
@@ -1427,6 +1452,7 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
             let _guard = behind.then(|| crate::hands::guard(root(w.hwnd), w.pid, j.yielded.clone()));
             let web = path.starts_with("http") && browser(&w.exe);
             let page = web || find_.is_empty() && browser(&w.exe);
+            crate::chromium::wake(w.hwnd);
             // Ready is when the keyboard has a place in it.
             let v = if page {
                 std::thread::sleep(Duration::from_millis(100));
@@ -1435,7 +1461,12 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
                 while web && Instant::now() < end && !j.over() && !uia.address(&w).is_some_and(|a| arrived(&a, &path)) {
                     std::thread::sleep(Duration::from_millis(60));
                 }
-                uia.read(&w, find_, 450, || j.over()).map(|v| loaded(uia, &w, find_, v))
+                let there = Instant::now();
+                let v = uia.read(&w, find_, 450, || j.over());
+                let took = there.elapsed();
+                let v = v.map(|v| loaded(uia, &w, find_, v, took));
+                util::log(&format!("the page: its address after {} ms, one look {} ms, the rest {} ms", (there - begun).as_millis().saturating_sub(shown.as_millis()), took.as_millis(), (there.elapsed() - took).as_millis()));
+                v
             } else {
                 let v = settled(uia, &w, find_, Duration::from_millis(250), |v| behind && !bare(v) || v.nodes.iter().any(|n| n.focused), || j.over());
                 // An app can show its frame long before what is in it. A frame tells the model nothing, and would cost it a whole turn.
@@ -2620,7 +2651,12 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
     };
     let mut failed = did.last().is_some_and(|d| d.contains("failed") || d.starts_with("Stopped"));
     let target = find(&format!("{}", w.pid)).unwrap_or(w.clone());
-    let look = |v: Option<View>| v.map_or_else(|| uia.read(&target, "", 450, || j.over()), Ok).map(|v| if page { loaded(uia, &target, "", v) } else { v });
+    let look = |v: Option<View>| {
+        let began = Instant::now();
+        let v = v.map_or_else(|| uia.read(&target, "", 450, || j.over()), Ok);
+        let took = began.elapsed();
+        v.map(|v| if page { loaded(uia, &target, "", v, took) } else { v })
+    };
     let mut after = look(early.filter(|v| v.window.hwnd == target.hwnd));
     let mut lost = false;
     // A box can take only the start of what is typed into it. One that is only slow has it a moment later.

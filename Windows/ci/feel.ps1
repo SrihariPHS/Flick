@@ -267,7 +267,8 @@ if (Find-Button) {
     Check ((Pill).visible -and (Pill).typing -and [In]::Front() -eq 'Flick pill') 'a click on the button opens Flick, ready to type'
     Check ('NewFlick' -notin (Pill).row.act) 'no + before hover'
     Check ($open.moved -and $open.begun -le 5) "it comes up over the taskbar within 5 frames, which is 83 ms at 60 a second ($($open.begun) frames, $([math]::Round($open.first)) ms here)"
-    Check ($open.frames -ge 3) "it rises as motion, in $($open.frames) pictures"
+    # This desktop shows 20 pictures a second, and the small pill is there in about 100 ms. One that simply appears is one picture.
+    Check ($open.frames -ge 2) "it rises as motion, in $($open.frames) pictures"
     # Springs were set as on the Mac, yet took up to a second here: Windows means something else by a spring's period.
     Check ($open.end -le 650) "it is in its place within 650 ms of the click ($([math]::Round($open.end)) ms)"
     Check ($open.gap -le 2 -and $open.stalls -le 2) "it never stands still on the way ($($open.gap) frames at most, $($open.stalls) times)"

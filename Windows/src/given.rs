@@ -135,7 +135,17 @@ pub fn for_claude(input: &Value) -> Value {
 }
 
 fn ending(p: &Path) -> String { p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default() }
-fn is_picture(p: &Path) -> bool { PICTURES.contains(&ending(p).as_str()) }
+/// A picture as a model can take it: small enough, the right way up, and what kind it is.
+#[cfg(windows)]
+pub fn small(p: &Path) -> Option<(&'static str, Vec<u8>)> {
+    let copy = shot::copy(p).ok()?;
+    let data = std::fs::read(&copy).ok();
+    let _ = std::fs::remove_file(&copy);
+    Some((if ending(&copy) == "jpg" { "image/jpeg" } else { "image/png" }, data?))
+}
+#[cfg(not(windows))]
+pub fn small(p: &Path) -> Option<(&'static str, Vec<u8>)> { Some(("image/png", std::fs::read(p).ok()?)) }
+pub fn is_picture(p: &Path) -> bool { PICTURES.contains(&ending(p).as_str()) }
 
 fn read(path: &Path) -> Got {
     if path.is_dir() { return Got::Place("a folder. The files tool can look inside."); }

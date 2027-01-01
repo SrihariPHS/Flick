@@ -149,6 +149,7 @@ pub fn discover(server_url: &str) -> Vec<Found> {
 pub fn claude() -> Found {
     Found::new("claude", "Claude", if crate::claude::find().is_some() { State::Ready } else { State::Missing }).models([
         Model::new("claude-sonnet", "Sonnet").with_efforts(["low", "medium", "high"]),
+        Model::new("claude-haiku", "Haiku, quickest").with_efforts(["low", "medium", "high"]),
         Model::new("claude-opus", "Opus").with_efforts(["low", "medium", "high"]),
     ])
 }
