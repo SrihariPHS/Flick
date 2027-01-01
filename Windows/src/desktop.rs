@@ -1326,8 +1326,25 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
         "open" => {
             let mut front = borrow(j, app)?;
             let begun = Instant::now();
-            let w = match open(app, &crate::filing::places().full(j.args["path"].as_str().unwrap_or(""))) { Ok(w) => w, Err(e) => { front.back(false); return Err(e); } };
+            let path = crate::filing::places().full(j.args["path"].as_str().unwrap_or(""));
+            let also = || j.args["with"]["app"].as_str().map(str::trim).filter(|a| !a.is_empty()).map(|a| {
+                let (name, side) = (a.to_string(), j.args["with"]["side"].as_str().filter(|s| !s.trim().is_empty()).map(str::to_string));
+                let what = name.clone();
+                (name, std::thread::spawn(move || unsafe {
+                    if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() { return None; }
+                    let said = open_early(&what, side.as_deref());
+                    CoUninitialize();
+                    said
+                }))
+            });
+            // Two apps asked for in one breath start together. A file is known by the new window it brings, so that goes first.
+            let other = if path.is_empty() { also() } else { None };
+            let w = match open(app, &path) { Ok(w) => w, Err(e) => { front.back(false); return Err(e); } };
             j.fronted.store(true, Ordering::Release);
+            let other = other.or_else(|| if path.is_empty() { None } else { also() }).map(|(name, o)| match o.join().ok().flatten() {
+                Some(said) => { bring(w.hwnd); format!("# also open now: {said}\n") }
+                None => format!("# \"{name}\" was not opened. Open it by itself.\n"),
+            }).unwrap_or_default();
             let shown = begun.elapsed();
             let side = j.args["side"].as_str().unwrap_or("");
             let side = if side.is_empty() { String::new() } else { match arrange(w.hwnd, side) { Ok(s) => format!("# change: put on the screen: {s}\n"), Err(e) => format!("# not put there: {e}\n") } };
@@ -1356,7 +1373,7 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
             aim(app, &w);
             front.back(picked);
             if !picked { CHOSEN.store(w.hwnd.0 as isize, Ordering::Relaxed); }
-            let text = format!("{}{side}", v.text);
+            let text = format!("{}{side}{other}", v.text);
             views.insert(w.hwnd.0 as isize, v);
             Ok(ok(text))
         }
