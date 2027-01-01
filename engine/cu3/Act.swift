@@ -541,7 +541,8 @@ final class Act {
         if !step.isWait { stepped = CACurrentMediaTime(); afterClick = false }
         if step.isWait { leave() } else { try enter(key: step.needsKeyWindow) }
         var onText = false  // aimed at a text, which opens nothing
-        defer { syncEvents(); if step.changesUI { stale = true }; if !step.isWait { acted = true }; if !onText && !step.staysInWindow { mayOpen = true } }
+        var mayHaveActed = !step.isWait
+        defer { syncEvents(); if step.changesUI { stale = true }; if mayHaveActed { acted = true }; if !onText && !step.staysInWindow { mayOpen = true } }
         let opened = opener
         opener = nil
         switch step {
@@ -567,7 +568,11 @@ final class Act {
             for i in 0..<times {
                 if i > 0 { syncEvents() }
                 guard guarded, !right else { try click(t, right: right, count: count, mods: mods); continue }  // a right click only opens a menu
+                // A held first press has no late effect to wait for. Earlier steps
+                // and earlier presses in this step still get their settling time.
+                mayHaveActed = i > 0
                 try askBeforePressing(t, ref)
+                mayHaveActed = true
                 var button: AXUIElement?
                 switch t { case .element(let e): button = pressed(e); case .point(let p): if count > 1 { button = try at(p).lazy.compactMap(pressed).first } }
                 // A double click on a button is two presses, and the first can change what the second one does.
