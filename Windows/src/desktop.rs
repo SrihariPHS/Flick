@@ -525,6 +525,9 @@ fn plain_key(u: u16, caps: bool) -> Option<(VIRTUAL_KEY, bool)> {
     }
 }
 
+/// How many letters may be on their way into a text box at once.
+const AHEAD: usize = 24;
+
 /// Types text into the front window. Windows 11's Notepad looks up which character a key event carries only
 /// when it gets to it, and can be seconds behind while it starts, so key events all came out as the last letter.
 /// A text box therefore gets each character as a message of its own. Anything else gets paced key events.
@@ -543,6 +546,7 @@ fn type_text(text: &str, place: &Place) -> Result<bool, String> {
         let_go(to);
         let from = selection(to);
         let text = text.replace("\r\n", "\n");
+        let mut sent = 0;
         for (i, u) in text.encode_utf16().enumerate() {
             if stopped() { return Err(STOPPED.into()); }
             if u == b'\n' as u16 && (rich || forms) {
@@ -550,13 +554,25 @@ fn type_text(text: &str, place: &Place) -> Result<bool, String> {
                 for (what, l) in [(WM_KEYDOWN, 0x001C_0001isize), (WM_KEYUP, 0xC01C_0001u32 as i32 as isize)] {
                     unsafe { PostMessageW(Some(to), what, WPARAM(VK_RETURN.0 as usize), LPARAM(l)) }.map_err(|e| format!("the text box stopped taking text after {i} characters: {e}"))?;
                 }
+                sent += if forms { 2 } else { 1 };
                 continue;
             }
             let c = if u == b'\n' as u16 { b'\r' as u16 } else { u };
             unsafe { PostMessageW(Some(to), WM_CHAR, WPARAM(c as usize), LPARAM(1)) }.map_err(|e| format!("the text box stopped taking text after {i} characters: {e}"))?;
-            // A window's queue holds 10,000 messages.
-            if i % 500 == 499 {
-                std::thread::sleep(Duration::from_millis(60));
+            // Whatever waits in the window's queue is typed even after Stop, so it is never far ahead of what has landed.
+            sent += 1;
+            if i % AHEAD == AHEAD - 1 {
+                let Some((from, _)) = from else { std::thread::sleep(Duration::from_millis(5)); continue };
+                let (mut last, mut moved) = (None, Instant::now());
+                loop {
+                    let now = selection(to);
+                    if now.is_some_and(|(_, at)| at + AHEAD as u32 >= from + sent) { break; }
+                    if stopped() { return Err(STOPPED.into()); }
+                    if now != last { (last, moved) = (now, Instant::now()); }
+                    // A box that changes what is typed, or doesn't say where it is, can't be counted on.
+                    if moved.elapsed() > Duration::from_millis(300) { break; }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
             }
         }
         // The new Notepad takes a word at a time, and is behind while it starts. The next step waits until it has them
