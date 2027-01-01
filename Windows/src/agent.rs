@@ -50,8 +50,8 @@ pub enum Event {
     Remember(String),
     /// A consequential step went ahead on an earlier Allow for this kind of step and app.
     Reused(String),
-    Steered,
-    Rejected(String),
+    Steered(u64),
+    Rejected(u64, String),
     Delta,
     Done { outcome: String, reply: String, goal: String },
     Failed(String),
@@ -82,7 +82,7 @@ pub enum Command {
     /// The final words for the early start of that number: the same request, or None when it was not what they meant.
     Settle(u64, Option<Request>),
     Background,
-    Steer { text: String, voice: bool, given: Vec<Given> },
+    Steer { update: u64, text: String, voice: bool, given: Vec<Given> },
     Stop,
     Answer { key: String, allow: bool },
     Hearing(bool),
@@ -259,12 +259,14 @@ type Quiet = std::sync::Arc<std::sync::Mutex<Option<Vec<Event>>>>;
 
 /// What the UI has to know whatever becomes of an early request.
 fn at_once(e: &Event) -> bool {
-    matches!(e, Event::Ready | Event::NeedsLogin | Event::SignIn(_) | Event::SignInFailed(_) | Event::Unavailable(_) | Event::Usual(_) | Event::Steered | Event::Rejected(_))
+    matches!(e, Event::Ready | Event::NeedsLogin | Event::SignIn(_) | Event::SignInFailed(_) | Event::Unavailable(_) | Event::Usual(_) | Event::Steered(_) | Event::Rejected(..))
         || matches!(e, Event::Mark(m) if m[..] == [Mark::Clear])
 }
 
 /// A question to the provider that is not answered yet.
 struct Asked {
+    /// Which unsent correction this reply can release. Zero for internal requests.
+    update: u64,
     purpose: &'static str,
     /// The request it was for, and the conversation.
     number: u64,
@@ -371,7 +373,7 @@ impl<W: Write> Session<W> {
         if let Some(purpose) = purpose {
             self.next_id += 1;
             msg["id"] = json!(self.next_id);
-            self.waiting.insert(self.next_id, Asked { purpose, number: self.job.as_ref().map_or(0, |j| j.number), thread });
+            self.waiting.insert(self.next_id, Asked { update: 0, purpose, number: self.job.as_ref().map_or(0, |j| j.number), thread });
         }
         let _ = writeln!(self.out, "{msg}");
         let _ = self.out.flush();
@@ -493,12 +495,12 @@ impl<W: Write> Session<W> {
                     return;
                 }
                 if self.job.is_some() {
-                    (self.emit)(Event::Rejected("A request is already running.".into()));
+                    (self.emit)(Event::Rejected(0, "A request is already running.".into()));
                     return;
                 }
                 self.submit(r);
             }
-            Command::Steer { text, voice, given } => self.steer(text, voice, given),
+            Command::Steer { update, text, voice, given } => self.steer(update, text, voice, given),
             Command::Background => {
                 if let Some(job) = &mut self.job {
                     job.request.background = true;
@@ -615,9 +617,9 @@ impl<W: Write> Session<W> {
         self.send("turn/start", params, Some(purpose));
     }
 
-    fn steer(&mut self, text: String, voice: bool, given: Vec<Given>) {
+    fn steer(&mut self, update: u64, text: String, voice: bool, given: Vec<Given>) {
         let Some(job) = &mut self.job else {
-            (self.emit)(Event::Rejected("That request has ended. Send it as a new one.".into()));
+            (self.emit)(Event::Rejected(update, "That request has ended. Send it as a new one.".into()));
             return;
         };
         // A correction invalidates an outstanding approval.
@@ -636,15 +638,15 @@ impl<W: Write> Session<W> {
         if job.reconnect_at.is_some() {
             // A network retry has no active turn to steer, so the correction goes with it.
             job.added.push((text, given));
-            (self.emit)(Event::Steered);
+            (self.emit)(Event::Steered(update));
             return;
         }
         let (Some(thread), Some(turn)) = (job.thread.clone(), job.turn.clone()) else {
-            (self.emit)(Event::Rejected("That request has ended. Send it as a new one.".into()));
+            (self.emit)(Event::Rejected(update, "That request has ended. Send it as a new one.".into()));
             return;
         };
         if turn == "starting" || job.judging.is_some() {
-            (self.emit)(Event::Rejected("That request is finishing. Send it as a new one.".into()));
+            (self.emit)(Event::Rejected(update, "That request is finishing. Send it as a new one.".into()));
             return;
         }
         let body = if voice {
@@ -654,6 +656,7 @@ impl<W: Write> Session<W> {
         };
         let body = prompts::attached(&given::told(&given)) + &body;
         self.send("turn/steer", json!({"threadId": thread, "expectedTurnId": turn, "input": given::message(body, &given)}), Some("steer"));
+        if let Some(asked) = self.waiting.get_mut(&self.next_id) { asked.update = update; }
     }
 
     fn drop_held(&mut self, why: &str) {
@@ -1035,6 +1038,7 @@ impl<W: Write> Session<W> {
     fn response(&mut self, id: Value, v: Value) {
         let asked = id.as_u64().and_then(|n| self.waiting.remove(&n));
         let purpose = asked.as_ref().map(|a| a.purpose);
+        let update = asked.as_ref().map_or(0, |a| a.update);
         if let Some(a) = asked.filter(|a| matches!(a.purpose, "thread" | "judge_thread" | "turn" | "judge") && self.job.as_ref().is_none_or(|j| j.number != a.number)) {
             // That request is over. A turn that only now has a name could not be stopped by it before.
             if let (Some(thread), Some(turn)) = (a.thread, v["result"]["turn"]["id"].as_str()) {
@@ -1152,9 +1156,9 @@ impl<W: Write> Session<W> {
             }
             Some("steer") => {
                 if let Some(e) = error {
-                    (self.emit)(Event::Rejected(e));
+                    (self.emit)(Event::Rejected(update, e));
                 } else {
-                    (self.emit)(Event::Steered);
+                    (self.emit)(Event::Steered(update));
                 }
             }
             _ => {}
@@ -1620,11 +1624,11 @@ mod tests {
                 break;
             }
         }
-        inbox.send(Input::Ui(Command::Steer { text: "and faster".into(), voice: false, given: vec![] })).unwrap();
+        inbox.send(Input::Ui(Command::Steer { update: 1, text: "and faster".into(), voice: false, given: vec![] })).unwrap();
         loop {
             match events.recv_timeout(Duration::from_secs(5)).unwrap() {
-                Event::Steered => break,
-                Event::Rejected(r) => panic!("{r}"),
+                Event::Steered(1) => break,
+                Event::Rejected(_, r) => panic!("{r}"),
                 _ => {}
             }
         }
@@ -1776,13 +1780,29 @@ mod tests {
     }
 
     #[test]
+    fn a_late_refusal_belongs_to_the_right_correction() {
+        let mut b = Bench::new();
+        b.submit("Count");
+        b.begun("t1", "u1");
+        let mut calls = vec![];
+        for update in [11, 22] {
+            b.s.command(Command::Steer { update, text: format!("Count to {update}"), voice: false, given: vec![] });
+            calls.push(b.call("turn/steer"));
+        }
+        b.told();
+        b.answer(&calls[1], json!({"turnId":"u1"}));
+        b.refuse(&calls[0], "too late");
+        assert_eq!(b.told(), vec![Event::Steered(22), Event::Rejected(11, "too late".into())]);
+    }
+
+    #[test]
     fn a_correction_takes_back_what_was_waiting() {
         let mut b = Bench::new();
         b.submit("Type Sam in Notepad");
         b.begun("t1", "u1");
         b.s.command(Command::Hearing(true));
         b.tool("t1", "act", json!({"app": "Notepad", "steps": [{"type": "Sam"}]}));
-        b.s.command(Command::Steer { text: "Actually type Lee instead".into(), voice: true, given: vec![] });
+        b.s.command(Command::Steer { update: 1, text: "Actually type Lee instead".into(), voice: true, given: vec![] });
         b.s.command(Command::Hearing(false));
         assert!(b.ran().is_empty(), "{:?}", b.ran());
         assert!(b.sent().iter().any(|m| m["result"]["contentItems"][0]["text"].as_str().is_some_and(|t| t.contains("Cancelled by a user update"))));
@@ -1799,8 +1819,8 @@ mod tests {
         // A step of the turn that broke off comes in late.
         b.tool("t1", "act", json!({"app": "A", "steps": [{"type": "red"}]}));
         assert!(b.ran().is_empty(), "{:?}", b.ran());
-        b.s.command(Command::Steer { text: "Type blue instead".into(), voice: false, given: vec![] });
-        assert!(b.told().iter().any(|e| matches!(e, Event::Steered)));
+        b.s.command(Command::Steer { update: 1, text: "Type blue instead".into(), voice: false, given: vec![] });
+        assert!(b.told().iter().any(|e| matches!(e, Event::Steered(1))));
         b.sent();
         b.s.job.as_mut().unwrap().reconnect_at = Some(Instant::now());
         b.s.retry_reconnect();

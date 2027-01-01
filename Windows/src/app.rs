@@ -84,6 +84,7 @@ pub enum AppEvent {
     AgentGone(u64,String),
     /// A speech event and the recognition session it came from.
     Voice(u64, crate::voice::Event),
+    StopAll,
     SpeechApps(u64, crate::hearing::Vocabulary),
     Nook(crate::nook::Event),
     /// Where the notes of one set are now. None when their window was closed.
@@ -103,13 +104,14 @@ static HOST: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::ne
 /// Sends an event to the UI thread from anywhere.
 pub fn post(e: AppEvent) {
     if let Some(tx) = OUTBOX.get().and_then(|m| m.lock().ok()).and_then(|g| g.clone()) {
+        let urgent = matches!(e, AppEvent::Voice(_, crate::voice::Event::Hearing(_) | crate::voice::Event::Heard(_)) | AppEvent::StopAll);
         if tx.send(e).is_err() {
             crate::util::log("event lost: the app has gone");
         }
         let h = HOST.load(std::sync::atomic::Ordering::Relaxed);
         if h != 0 {
             unsafe {
-                let _ = PostMessageW(Some(HWND(h as _)), WM_FLICK, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(Some(HWND(h as _)), WM_FLICK, WPARAM(urgent as usize), LPARAM(0));
             }
         }
     }
@@ -117,6 +119,13 @@ pub fn post(e: AppEvent) {
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+struct Correction {
+    id: u64,
+    text: String,
+    voice: bool,
+    given: Vec<Given>,
 }
 
 struct AgentLink {
@@ -183,8 +192,8 @@ pub struct App {
     looked: Option<Instant>,
     /// The whole of the running request, kept so a pause can carry on with it.
     sent: String,
-    /// An addition the task hasn't confirmed yet.
-    steering: Option<(String, bool, Vec<Given>)>,
+    /// Corrections in the order the person sent them, until confirmed.
+    steering: Vec<Correction>,
     drag: Option<(i32, i32)>,
     /// The control under the last press: its place then, and the prompt it answered.
     press: Option<(Act, windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F, Option<String>)>,
@@ -336,7 +345,7 @@ pub fn run(startup: bool, ask: Ask) -> i32 {
             ais: vec![crate::providers::claude()],
             looked: None,
             sent: String::new(),
-            steering: None,
+            steering: vec![],
             drag: None,
             press: None,
             unfinished: None,
@@ -399,8 +408,13 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_FLICK => {
             // If the app is busy inside another handler, try again shortly, so an event
             // can't sit in the inbox until something else happens to arrive.
-            if with(|a| a.drain()).is_none() && SetTimer(Some(hwnd), T_DRAIN, 20, None) == 0 {
-                log("events deferred, and the retry timer failed");
+            if with(|a| a.drain()).is_none() {
+                // A popup runs a nested message loop with App borrowed. Let go as soon as
+                // speech begins so the session holds its next step until the words arrive.
+                if wp.0 != 0 { let _ = EndMenu(); }
+                if SetTimer(Some(hwnd), T_DRAIN, 20, None) == 0 {
+                    log("events deferred, and the retry timer failed");
+                }
             }
             LRESULT(0)
         }
@@ -413,8 +427,11 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_FLICK_BUSY => {
             let busy = with(|a| a.engaged()).unwrap_or(true);
             if !busy && wp.0 == 1 {
-                let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
-                return LRESULT(2);
+                // Check again at closing time in case work arrived between the two messages.
+                return LRESULT(if PostMessageW(Some(hwnd), WM_FLICK_BUSY, WPARAM(2), LPARAM(0)).is_ok() { 2 } else { 1 });
+            }
+            if !busy && wp.0 == 2 {
+                PostQuitMessage(0);
             }
             LRESULT(busy as isize)
         }
@@ -428,7 +445,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             LRESULT(0)
         }
         WM_FLICK_STOP => {
-            with(|a| a.stop_all());
+            if with(|a| a.stop_all()).is_none() { post(AppEvent::StopAll); }
             LRESULT(0)
         }
         WM_SHOW_FLICK => {
@@ -763,22 +780,17 @@ impl App {
                 }
             }
             Event::Reused(key) => log(&format!("approval remembered: {key}")),
-            Event::Steered => {
-                st.hint.clear();
-                self.steering = None;
+            Event::Steered(id) => {
+                if let Some(i) = self.steering.iter().position(|c| id != 0 && c.id == id) {
+                    self.steering.remove(i);
+                    st.hint.clear();
+                }
             }
-            // The task was already finishing. The words wait and go in next.
-            Event::Rejected(r) => {
-                st.steerable = false;
-                match self.steering.take() {
-                    Some((text, voice, given)) => {
-                        st.backlog.insert(0, (text, voice));
-                        if self.given.is_empty() && !given.is_empty() {
-                            st.attachment = crate::given::title(&given);
-                            self.given = given;
-                        }
-                    }
-                    None => st.hint = r,
+            Event::Rejected(id, why) => {
+                if id == 0 { st.hint = why; }
+                else if let Some(c) = self.steering.iter_mut().find(|c| c.id == id) {
+                    c.id = 0;
+                    st.steerable = false;
                 }
             }
             Event::Delta => {}
@@ -858,6 +870,27 @@ impl App {
                     st.reply = m;
                 }
                 self.pausing = false;
+            }
+        }
+        // Replies can arrive out of order. Recover only the updates still owed, in
+        // submission order, ahead of anything typed after the first refusal.
+        if !self.steering.is_empty() && (!self.st.busy || self.steering.iter().all(|c| c.id == 0)) {
+            let mut back = vec![];
+            let mut files = vec![];
+            let mut uncertain = false;
+            for c in self.steering.drain(..) {
+                uncertain |= c.id != 0;
+                back.push((c.text, c.voice));
+                files.extend(c.given);
+            }
+            self.given.splice(..0, files);
+            self.st.attachment = crate::given::title(&self.given);
+            if uncertain {
+                // The task ended before a reply. Never act twice on an unconfirmed update.
+                let text = back.into_iter().map(|(t, _)| t).collect::<Vec<_>>().join("\n");
+                if self.ed.text.is_empty() { self.keep_draft(text, false); } else { self.st.queue.push(text); }
+            } else {
+                self.st.backlog.splice(..0, back);
             }
         }
         if show {
@@ -1194,10 +1227,12 @@ impl App {
                 self.confirm("Added · up next");
             } else {
                 let given = self.take_given();
-                self.steering = Some((text.clone(), voice, given.clone()));
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                let update = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.steering.push(Correction { id: update, text: text.clone(), voice, given: given.clone() });
                 self.sent.push('\n');
                 self.sent.push_str(&text);
-                self.send(Command::Steer { text, voice, given });
+                self.send(Command::Steer { update, text, voice, given });
                 self.confirm("Added");
             }
             self.refresh();
@@ -1347,6 +1382,9 @@ impl App {
         self.drop_early();
         if self.st.busy {
             self.send(Command::Stop);
+        } else if !self.st.ready && !self.st.backlog.is_empty() {
+            // A new Flick may still be connecting. Hand the task back as a draft on Ready.
+            self.st.outcome = "stopped".into();
         }
     }
 
@@ -1920,6 +1958,7 @@ impl App {
                     else if let Some(k)=self.kin.iter().position(|k|k.generation==id) {self.visit(k,|a|a.agent_event(e))}
                 }
                 AppEvent::Another(task) => self.start_flick(task),
+                AppEvent::StopAll => self.stop_all(),
                 AppEvent::Found(list) => self.found(list),
                 AppEvent::Marks(serial,spots) => if self.marks.moved(serial,spots) {self.show_marks()},
                 AppEvent::Snap(id) => { if id == self.voice_session && self.st.call && !self.st.muted { crate::extras::highlight(); } }
@@ -2119,15 +2158,19 @@ impl App {
         if let Some(b) = &self.button { b.sign(sign); }
     }
 
-    /// Any Flick has a task, a question or a call going on.
+    /// Restarting would interrupt work or discard something in any of the pills.
     pub fn engaged(&self) -> bool {
-        std::iter::once(&self.st).chain(self.kin.iter().map(|k| &k.st)).any(|st| st.underway())
+        !self.ed.text.is_empty() || !self.given.is_empty() ||
+            std::iter::once(&self.st).chain(self.kin.iter().map(|k| &k.st)).any(|st|
+                st.underway() || st.pending || !st.draft.is_empty() || !st.attachment.is_empty() || !st.queue.is_empty() || !st.backlog.is_empty())
     }
 
     pub fn refresh(&mut self) {
         if self.visiting { return; }
         let at_work = std::iter::once(&self.st).chain(self.kin.iter().map(|k| &k.st)).any(|st| st.working() && !st.paused && st.access.is_none());
-        crate::hands::watch(self.host, at_work && self.settings.esc_stops);
+        let waiting = std::iter::once(&self.st).chain(self.kin.iter().map(|k| &k.st)).any(|st|
+            !st.ready && !st.backlog.is_empty() && st.outcome != "stopped");
+        crate::hands::watch(self.host, (at_work || waiting) && self.settings.esc_stops);
         self.sign(at_work);
         self.edges.show(at_work && !self.theme.high_contrast, self.work_area(), self.pill.scale());
         self.st.draft = self.ed.string();

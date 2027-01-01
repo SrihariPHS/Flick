@@ -76,8 +76,9 @@ jobs:
     needs: build
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
-        what: [feel, install, use, many, calls, give, ais, hear, change, meanwhile, interrupt 1, interrupt 2, interrupt 3, interrupt 4, interrupt 5, interrupt 6]
+        what: [continuity, install, feel, use, many, calls, give, ais, hear, change, meanwhile, interrupt 1, interrupt 2, interrupt 3, interrupt 4, interrupt 5, interrupt 6]
     runs-on: windows-latest
     defaults:
       run:
