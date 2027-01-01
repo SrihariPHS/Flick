@@ -222,7 +222,7 @@ fn spawn(exe: &Cli, opts: &Value, params: &Value, door: Option<&Door>, n: u64) -
     let mut controls: Vec<String> = vec![];
     command.args(&exe.script);
     if let (Some(door), true) = (door, opts["dynamicTools"].as_array().is_some_and(|a| !a.is_empty())) {
-        prompt.push_str("\nThe controls are your tools. Ask for several at once when none of them needs to see what another one did. When all is done, the final answer is one JSON object of that schema and nothing else.");
+        prompt.push_str("\nThe controls are your tools. Ask for several at once when none of them needs to see what another one did. For a command such as open, type, set, move or make, put last:true on the one call that completes it, also when it is the very first: Flick then sees for itself that it worked and ends the request at once, which saves the user seconds. Not for a question, or when you have to judge what comes back. Otherwise the final answer is one JSON object of that schema and nothing else, with goal left empty and quote only for an answer you read somewhere.");
         let me = std::env::current_exe()?;
         let servers = json!({"mcpServers": {"pc": {"command": me, "args": ["--controls"], "env": {DOOR: format!("{}:{}-{n}", door.port, door.word)}}}});
         controls = vec!["--mcp-config".into(), servers.to_string(), "--allowedTools".into(), "mcp__pc".into()];

@@ -1462,6 +1462,7 @@ fn run(uia: &Uia, views: &mut HashMap<isize, View>, j: &Job, seen: &mut u64, lab
                     std::thread::sleep(Duration::from_millis(60));
                 }
                 let there = Instant::now();
+                if web && there > end { util::log(&format!("the address never came: wanted {path}, it says {:?}", uia.address(&w))); }
                 let v = uia.read(&w, find_, 450, || j.over());
                 let took = there.elapsed();
                 let v = v.map(|v| loaded(uia, &w, find_, v, took));
@@ -2600,6 +2601,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
         } };
         let theirs = unsafe { GetForegroundWindow() };
         if !step.as_object().is_some_and(|o| o.contains_key("wait") || o.contains_key("type")) { opener.take(); }
+        let stepped = Instant::now();
         let mut r = run(behind);
         // They left the app in the middle of this step: it goes on behind their window, as one that starts now would.
         if !behind && !background && fits_behind(step) && r.as_ref().is_err_and(|e| e.ends_with(IN_FRONT)) && taken() {
@@ -2617,6 +2619,7 @@ fn act(uia: &Uia, views: &mut HashMap<isize, View>, app: &str, args: &Value, bac
             r = run(false);
         }
         stayed |= behind && !background;
+        if stepped.elapsed() > Duration::from_millis(300) { util::log(&format!("a slow step: {} {} ms", step.as_object().and_then(|o| o.keys().find(|k| *k != "value")).map_or("", |k| k), stepped.elapsed().as_millis())); }
         match r {
             Ok(s) => {
                 let blank = s == BLANK;
