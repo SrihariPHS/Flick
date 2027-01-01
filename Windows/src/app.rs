@@ -71,6 +71,8 @@ const T_REST: usize = 18;
 const T_LATER: usize = 19;
 const T_PROGRESS: usize = 20;
 const T_CAPTION: usize = 21;
+const T_OPEN: usize = 22;
+const T_TALK: usize = 23;
 
 pub enum AppEvent {
     Agent(u64,Event),
@@ -143,6 +145,11 @@ pub struct App {
     /// The approval prompt on screen when the current phrase began.
     access_at_phrase: Option<String>,
     unheard: crate::call::Unheard,
+    openings: crate::call::early::Openings,
+    live_words: String,
+    wait_for_speaker: bool,
+    talk_key: Option<Instant>,
+    released: bool,
     nook: crate::nook::Link,
     nook_attached: bool,
     prefs_shown: bool,
@@ -298,6 +305,11 @@ pub fn run(startup: bool, ask: Ask) -> i32 {
             sessions: 0,
             access_at_phrase: None,
             unheard: Default::default(),
+            openings: Default::default(),
+            live_words: String::new(),
+            wait_for_speaker: false,
+            talk_key: None,
+            released: false,
             nook: crate::nook::Link::default(),
             nook_attached: false,
             prefs_shown: false,
@@ -426,7 +438,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_HOTKEY => {
             with(|a| match wp.0 as i32 {
                 HK_TYPE => a.open(),
-                HK_CALL => a.talk(),
+                HK_CALL => a.talk_shortcut(),
                 HK_ESCAPE => a.close(),
                 _ => {}
             });
@@ -1235,7 +1247,8 @@ impl App {
         st.background = crate::shortcuts::background(&text);
         // The next notes are about something new. The ones on screen stay until then.
         if self.visiting { self.kept.renew = true } else { self.marks.renew = true }
-        let history = self.told();
+        let mut history = self.told();
+        if voice && !self.visiting { history.push_str(&self.openings.context()); }
         let st = &mut self.st;
         let req = Request {
             background: st.background,
@@ -1280,7 +1293,7 @@ impl App {
             look_only: crate::prompts::only_look(&text),
             focus: st.focus.clone(),
             voice: true,
-            history: self.told(),
+            history: self.told() + &self.openings.context(),
             auto_access: self.settings.auto_access,
             private: st.private,
             initial_window: self.front.0 as isize,
@@ -1326,7 +1339,7 @@ impl App {
     }
 
     pub fn stop(&mut self) {
-        if !self.visiting { self.unfinished = None; }
+        if !self.visiting { self.unfinished = None; self.clear_openings(); }
         self.drop_early();
         if self.st.busy {
             self.send(Command::Stop);
@@ -1376,6 +1389,14 @@ impl App {
 
     // ---------------------------------------------------------------- voice
 
+    fn talk_shortcut(&mut self) {
+        self.talk();
+        if self.st.call {
+            self.talk_key = Some(Instant::now());
+            unsafe { SetTimer(Some(self.host), T_TALK, 40, None); }
+        }
+    }
+
     pub fn talk(&mut self) {
         if self.training { return; }
         if self.st.call {
@@ -1413,6 +1434,7 @@ impl App {
         self.sessions += 1;
         self.voice_session = self.sessions;
         let session = self.voice_session;
+        self.wait_for_speaker = crate::speaker::profile().exists();
         self.speech_apps = Default::default();
         self.unheard = Default::default();
         // Enumerating Start may be slow. Never wait for it to open the mic.
@@ -1436,6 +1458,10 @@ impl App {
             v.stop();
         }
         self.voice_session = 0;
+        self.clear_openings();
+        self.talk_key = None;
+        self.released = false;
+        unsafe { let _ = KillTimer(Some(self.host), T_TALK); }
         self.unfinished = None;
         self.access_at_phrase = None;
         if self.st.hearing {
@@ -1479,6 +1505,7 @@ impl App {
             return self.refresh();
         }
         self.st.muted = on;
+        self.clear_openings();
         self.unfinished = None;
         self.drop_early();
         if self.st.hearing {
@@ -1513,6 +1540,23 @@ impl App {
         }
     }
 
+    fn clear_openings(&mut self) {
+        self.openings = Default::default();
+        self.live_words.clear();
+        unsafe { let _ = KillTimer(Some(self.host), T_OPEN); }
+    }
+
+    /// The only work allowed on unfinished speech is to open or place an
+    /// exact app. Don't guess before speaker verification or an approval.
+    fn open_spoken(&mut self, still: bool) {
+        if self.wait_for_speaker || self.released || !self.settings.auto_access || !self.st.ready
+            || self.st.working() || self.st.paused || self.st.access.is_some() || self.st.muted
+            || self.st.room == "noisy" || self.st.video_mode || self.unheard.going()
+            || !self.given.is_empty() || self.unfinished.is_some()
+            || self.st.only_named && !crate::call::addressed(&self.live_words) { return; }
+        self.openings.hear(&self.live_words, still);
+    }
+
     fn voice_event(&mut self, session: u64, e: crate::voice::Event) {
         use crate::voice::Event as V;
         if session == 0 || session != self.voice_session || !self.st.call {
@@ -1537,9 +1581,16 @@ impl App {
                     }
                     self.st.hearing = true;
                     self.st.caption = crate::call::caption(&text, self.st.private);
+                    if self.live_words != text {
+                        self.live_words = text;
+                        self.open_spoken(false);
+                        unsafe { SetTimer(Some(self.host), T_OPEN, 250, None); }
+                    }
                 }
             }
             V::Heard(text) => {
+                unsafe { let _ = KillTimer(Some(self.host), T_OPEN); }
+                self.live_words.clear();
                 let was = self.st.hearing;
                 let at_start = if was { self.access_at_phrase.take() } else { None };
                 if self.unheard.over(self.st.muted, !was, Instant::now()) {
@@ -1554,6 +1605,8 @@ impl App {
                         unsafe { SetTimer(Some(self.host), T_CAPTION, 2400, None); }
                     }
                 }
+                if self.unfinished.is_none() { self.clear_openings(); }
+                if self.released { self.end_call(); }
                 // Only now is it known what the words change, so a step that waited for them goes on after that. With
                 // half a sentence it waits for the rest, though never for long (`Session::release_held`).
                 if std::mem::take(&mut self.st.hearing) && !(self.st.busy && self.unfinished.is_some()) {
@@ -1583,6 +1636,7 @@ impl App {
     /// The microphone went away in the middle of a phrase, so the rest of it will not come.
     fn phrase_lost(&mut self) {
         self.unfinished = None;
+        self.clear_openings();
         self.st.caption.clear();
         self.drop_early();
         self.access_at_phrase = None;
@@ -1630,6 +1684,7 @@ impl App {
             let t = self.speech_apps.apply(&t,
                 if self.st.private { &[] } else { &self.settings.memories },
                 if !self.st.private && self.settings.learn_words { &self.settings.learned_words } else { &[] });
+            if self.live_words == text { self.open_spoken(true); }
             self.think_ahead(&t);
             self.early_revision = revision;
         }
@@ -1924,6 +1979,23 @@ impl App {
                     self.draw_prefs();
                 }
                 T_CLOCK | T_PROGRESS => self.refresh(),
+                T_OPEN => {
+                    let _ = KillTimer(Some(self.host), T_OPEN);
+                    if self.st.hearing && !self.live_words.is_empty() { self.open_spoken(true); }
+                }
+                T_TALK => {
+                    // A tap toggles hands-free. For a hold, let Windows finish
+                    // the words already in progress and then release the mic.
+                    if self.released { return self.end_call(); }
+                    if GetAsyncKeyState(VK_OEM_PERIOD.0 as i32) >= 0 {
+                        let _ = KillTimer(Some(self.host), T_TALK);
+                        if self.talk_key.take().is_some_and(|at| at.elapsed().as_millis() >= 450) {
+                            if !self.st.hearing { return self.end_call(); }
+                            self.released = true;
+                            SetTimer(Some(self.host), T_TALK, 2500, None);
+                        }
+                    }
+                }
                 T_CAPTION => {
                     let _ = KillTimer(Some(self.host), T_CAPTION);
                     if !self.st.hearing && !self.st.caption.is_empty() {

@@ -279,7 +279,11 @@ impl<W: Write> Fake<W> {
             return self.say(thread, turn, json!({"result": "done", "reply": "Opened Notepad.", "quote": "", "goal": "open"}));
         }
         if request.contains("notepad") {
-            let Some((ok, _)) = self.tool(thread, turn, "open", json!({"app": "Notepad"})) else { return interrupted(self) };
+            let already = text.contains("Already done while the user was speaking: opened Notepad");
+            if !already && std::env::var_os("FLICK_TEST_REQUIRE_EARLY").is_some() {
+                return self.say(thread, turn, json!({"result":"blocked","reply":"Missing confirmation that Notepad opened.","quote":"","goal":"type hello"}));
+            }
+            let Some((ok, _)) = self.tool(thread, turn, if already { "state" } else { "open" }, json!({"app": "Notepad"})) else { return interrupted(self) };
             if !ok {
                 return self.say(thread, turn, json!({"result": "blocked", "reply": "I couldn't open Notepad.", "quote": "", "goal": "type hello in Notepad"}));
             }

@@ -42,7 +42,9 @@ holds the settings.
   Flick is listening, working or asking. Right-click it for a new chat, a call or Settings.
 - **Ctrl+Alt+→** opens the pill ready to type (Ctrl+Alt+F if another app owns that shortcut).
   Press Enter to send. The keyboard then goes back to the app you were in.
-- **Ctrl+Alt+.** starts or ends a call.
+- Tap **Ctrl+Alt+.** to start or end a call. Hold it while you speak for one request.
+  Flick can open a named app or put it on the left or right while you speak. It waits for your full request before typing or clicking.
+  With a voice profile or app approval required, it waits for the full request before opening an app too.
 - During a call or task, click the **keyboard** or the status text to type to Flick. Press Enter to send. You can type while muted.
 - The pill shows the current step, such as **Typing in Notepad**, and **Thinking** between steps. Pause and Stop stay within reach.
 - The pill stays until you dismiss it. **Esc** or **×** closes the typing row over a task or a

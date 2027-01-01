@@ -33,6 +33,17 @@ Check ((LogLacks 'speech: request') -and (LogLacks 'approval asked')) 'the late 
 Check ($null -eq (Get-Process notepad -ErrorAction SilentlyContinue)) 'the late "open notepad" opened nothing'
 Shot '12-call-ended-dark'
 
+# Hold the same shortcut instead of tapping it. The final words can arrive after release.
+$flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = 'what can you do'; FLICK_TEST_SETTLE = '800' })
+[In]::Chord([uint16[]]@(0x1B))
+Mark
+[In]::TalkKey($true)
+try { Check (Soon { (Pill).detail -match 'what can' } 8) 'hold the shortcut through speech' }
+finally { [In]::TalkKey($false) }
+Check (LogHas 'call ended' 5) 'releasing after a hold ends the call'
+Check (LogHas 'task finished: answer' 15) 'the words in progress were delivered'
+Check ((LogCount 'speech: request') -eq 1) 'one request from the hold'
+
 # Half a sentence waits for the rest. Words said to someone else end without a reply.
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark'; FLICK_TEST_TRANSCRIPT = 'look up the|quiet walk near here|I was talking to someone else|yeah ben'; FLICK_TEST_GAP = '3000' })
 [In]::Chord([uint16[]]@(0x1B))
@@ -110,7 +121,7 @@ Check ($null -eq (Get-Process notepad -ErrorAction SilentlyContinue)) 'and the s
 Press 'pill' 'EndCall' | Out-Null
 
 # Going to another Flick in the middle of a phrase. What the first had begun on is over.
-$flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = 'open notepad'; FLICK_TEST_SETTLE = '6000' })
+$flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = 'read Notepad'; FLICK_TEST_SETTLE = '6000' })
 [In]::Chord([uint16[]]@(0x1B))
 Mark
 CallKey
@@ -205,17 +216,20 @@ Check ($ahead -ge 400) 'and that saves most of the wait'
 Check (LogHas 'task finished: answer' 20) 'it is answered once the phrase is over'
 Check ((LogCount 'task finished') -eq 1) 'and only once'
 Press 'pill' 'EndCall' | Out-Null
-# A pause in the middle of a sentence. What was sent ahead is taken back, and nothing was done on it.
+# An explicit app can open at a pause. The model waits to type until the end.
 Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
-$flick = Start-Flick ($base + @{ FLICK_TEST_TRANSCRIPT = ('open Notepad ' + [char]0x2026 + ' and type hello from Flick'); FLICK_TEST_SETTLE = '900' })
+$flick = Start-Flick ($base + @{ FLICK_TEST_REQUIRE_EARLY = '1'; FLICK_TEST_TRANSCRIPT = ('open Notepad ' + [char]0x2026 + ' and type hello from Flick'); FLICK_TEST_SETTLE = '900' })
 [In]::Chord([uint16[]]@(0x1B))
 Mark
 CallKey
 Check (LogHas 'early: dropped' 20) 'going on after a pause takes the first words back'
-Check ($null -eq (Get-Process notepad -ErrorAction SilentlyContinue)) 'and nothing was opened on them'
+Check (Soon { (Get-Process notepad -ErrorAction SilentlyContinue).MainWindowHandle -gt 0 } 2) 'the named app opens during the sentence'
+Check ((LogLacks 'speech: request') -and (LogCount 'opened while they spoke') -eq 1) 'one opening before the final words'
+Shot '12e-early' 0
 Check (LogHas 'early: used' 20) 'the whole sentence is what counts'
 Check (LogHas 'task finished: verified' 40) 'and it is done and checked'
 Check ((LogCount 'task finished') -eq 1) 'once'
+Check ((LogCount 'opened while they spoke') -eq 1) 'a repeated hypothesis does not open the app again'
 Press 'pill' 'EndCall' | Out-Null
 Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
 Check (Settings-Box 4) 'open correction memory'

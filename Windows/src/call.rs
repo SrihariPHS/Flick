@@ -9,6 +9,7 @@
 use std::time::{Duration, Instant};
 
 use crate::text::normalized;
+pub mod early;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Heard {

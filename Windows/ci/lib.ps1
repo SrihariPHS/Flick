@@ -44,6 +44,11 @@ public static class In {
         if (pid != AppPid || Front() != "Flick pill" || h != GetForegroundWindow())
             throw new InvalidOperationException("Stopped test input because Flick lost focus to '" + Front() + "' (process " + pid + ").");
     }
+    public static void TalkKey(bool down) {
+        var keys = down ? new[] { Key(0x11, false, false), Key(0x12, false, false), Key(0xBE, false, false) }
+                        : new[] { Key(0xBE, true, false), Key(0x12, true, false), Key(0x11, true, false) };
+        SendInput(3, keys, Marshal.SizeOf(typeof(INPUT)));
+    }
     public static void Chord(ushort[] keys) {
         if (keys.Length == 1 && keys[0] == 0x0D) RequirePill();
         var l = new System.Collections.Generic.List<INPUT>();
