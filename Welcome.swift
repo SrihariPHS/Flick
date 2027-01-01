@@ -72,7 +72,9 @@ final class Setup:ObservableObject {
     /// Over for good. It opens by itself no more.
     /// Allowing Flick to use this Mac is the yes to using its apps, and the step before it says what still asks. A choice made in Settings stays.
     static func trust(_ allowed:Bool){if allowed,defaults.object(forKey:"allowComputerUseApps") == nil {defaults.set(true,forKey:"allowComputerUseApps")}}
-    func finish(){Self.trust(control);defaults.set(true,forKey:"welcomed");defaults.removeObject(forKey:"setupSkipped");defaults.removeObject(forKey:"setupBegun")}
+    /// Until 2.2 Flick used apps without a question for each unless told otherwise, and saved nothing. Who had that keeps it.
+    static func carryOver(){if defaults.bool(forKey:"welcomed"),!defaults.bool(forKey:"decidedAtSetup"),defaults.object(forKey:"allowComputerUseApps") == nil {defaults.set(true,forKey:"allowComputerUseApps")}}
+    func finish(){Self.trust(control);defaults.set(true,forKey:"decidedAtSetup");defaults.set(true,forKey:"welcomed");defaults.removeObject(forKey:"setupSkipped");defaults.removeObject(forKey:"setupBegun")}
 
     /// What the guide knows, for `test/mac` to compare with what is on the screen. Nothing is written otherwise.
     private static let notes=ProcessInfo.processInfo.environment["FLICK_SETUP_NOTES"]

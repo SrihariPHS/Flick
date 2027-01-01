@@ -29,6 +29,12 @@ import SwiftUI
         Setup.trust(false);check(defaults.object(forKey:key)==nil,"without control, nothing about apps is decided")
         Setup.trust(true);check(defaults.bool(forKey:key),"allowing control lets Flick use apps without a question for each")
         Setup.trust(false);check(defaults.bool(forKey:key),"a saved yes survives a missing permission")
+        let was=(defaults.object(forKey:"welcomed"),defaults.object(forKey:"decidedAtSetup"))
+        for (welcomed,decided,saved,now) in [(true,false,nil,true),(true,false,false,false),(true,true,nil,nil),(false,false,nil,nil)] as [(Bool,Bool,Bool?,Bool?)] {
+            defaults.set(welcomed,forKey:"welcomed");defaults.set(decided,forKey:"decidedAtSetup");defaults.set(saved,forKey:key)
+            Setup.carryOver();check(defaults.object(forKey:key) as? Bool == now,"an update keeps what was chosen or was so before (\(welcomed),\(decided),\(String(describing:saved)))")
+        }
+        defaults.set(was.0,forKey:"welcomed");defaults.set(was.1,forKey:"decidedAtSetup")
         defaults.set(false,forKey:key);Setup.trust(true);check(defaults.object(forKey:key) as? Bool == false,"someone who turned that off keeps it off")
         defaults.removeObject(forKey:key)
     }

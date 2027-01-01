@@ -862,6 +862,7 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
 
         if !conflict {a.recall()}
         // Prepare the provider at login without submitting a turn or opening the mic.
+        Setup.carryOver()
         a.boot(connect:defaults.bool(forKey:"welcomed") && !conflict && !a.paused && !a.claude)
         // The pill comes back the way you left it. It waits quietly and doesn't take the keyboard.
         if CommandLine.arguments.contains("--voice-setup") {openSettings(.voice)}

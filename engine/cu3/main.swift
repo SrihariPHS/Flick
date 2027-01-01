@@ -54,6 +54,21 @@ let mayAsk = ProcessInfo.processInfo.environment["CU_ASK"] != "0"
 _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": mayAsk] as CFDictionary)
 if mayAsk, !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }  // or CuCore is not even in that list
 
+// An update puts another file in this one's place. macOS then turns away what runs from the old one, which went on asking
+// for the screen for ever, at a sixth of a processor. The next Flick starts the new one.
+let serving = NSLock()
+var callers = 0
+Thread.detachNewThread {
+    func file() -> [Int] { var s = stat(); return stat(Bundle.main.executablePath ?? CommandLine.arguments[0], &s) == 0 ? [Int(s.st_ino), s.st_mtimespec.tv_sec] : [] }
+    let mine = file()
+    while true {
+        sleep(20)
+        serving.lock()
+        if callers == 0, file() != mine { unlink(sockPath); exit(0) }
+        serving.unlock()
+    }
+}
+
 Thread.detachNewThread {
     var number = 0
     while true {
@@ -61,7 +76,8 @@ Thread.detachNewThread {
         if client < 0 { usleep(10000); continue }
         number += 1
         let n = number
-        Thread.detachNewThread { serve(client, n) }
+        serving.lock(); callers += 1; serving.unlock()
+        Thread.detachNewThread { serve(client, n); serving.lock(); callers -= 1; serving.unlock() }
     }
 }
 
