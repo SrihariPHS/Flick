@@ -21,6 +21,7 @@ use std::{
 const MISSING: &str = "Install OpenCode, then check again.";
 const LOST: &str = "OpenCode stopped. Try again.";
 const UNSAFE: &str = "This OpenCode is too old to use safely. Update it, then try again.";
+const SLOW: &str = "OpenCode is taking too long to start. Try again.";
 const LIMIT: &str = "OpenCode usage limit reached.";
 const LOGIN: &str = "Sign in to that AI in OpenCode, or pick a free one.";
 const MODEL: &str = "OpenCode doesn’t have that AI any more. Pick another in Settings.";
@@ -235,7 +236,7 @@ impl Profile {
         let local_appdata = env::var_os("LOCALAPPDATA");
         #[cfg(windows)]
         let userprofile = env::var_os("USERPROFILE");
-        fs::write(self.0.join("opencode.json"), config.to_string()).map_err(|_| UNSAFE)?;
+        fs::write(self.0.join("opencode.json"), config.to_string()).map_err(|_| "Flick couldn’t save a file it needs. Try again.")?;
         cmd.env_clear();
         // Keep OpenCode's own credential database in place. Do not inherit
         // project config, plugins, MCP, shell flags or provider API keys.
@@ -464,7 +465,7 @@ impl Session {
     fn new(wire: &mut Wire, stream: Option<&Stream>) -> Result<Self> {
         // Just started on a slow PC, OpenCode answers before it has read its settings, and a session from then has its own
         // tools on. Such a one is thrown away unused, and another is asked for.
-        let end = Instant::now() + Duration::from_secs(45);
+        let end = Instant::now() + Duration::from_secs(30);
         loop {
             let config = wire.call(
                 "session/new",
@@ -477,7 +478,7 @@ impl Session {
             }
             let _ = wire.call("session/delete", json!({"sessionId":id}), None);
             if Instant::now() > end || stream.is_some_and(Stream::stopped) {
-                return Err(UNSAFE.into());
+                return Err(SLOW.into());
             }
             std::thread::sleep(Duration::from_millis(500));
         }

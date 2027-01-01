@@ -198,8 +198,8 @@ pub struct App {
     steering: Vec<Correction>,
     /// "Close all tabs but this" while it is being done, and whether the AI is to do it after all.
     closing: Option<(String, bool)>,
-    /// What goes out by itself once the AI is there, and until when.
-    unsent: Option<(String, f64)>,
+    /// What goes out by itself once the AI is there, until when, and whether the AI has been started again for it.
+    unsent: Option<(String, f64, bool)>,
     no_short_way: bool,
     drag: Option<(i32, i32)>,
     /// The control under the last press: its place then, and the prompt it answered.
@@ -1298,7 +1298,7 @@ impl App {
                 return self.show_prefs();
             } else {
                 self.st.hint = "Still connecting. This sends by itself.".into();
-                self.unsent = Some((text.clone(), now() + 60.0));
+                self.unsent = Some((text.clone(), now() + 120.0, false));
             }
             self.keep_draft(text, voice);
             if voice {
@@ -2049,7 +2049,7 @@ impl App {
         }
         if self.st.ready && !self.st.setup && !self.st.underway() {
             // Only if it is still there as they left it, and not long after.
-            if let Some((text, until)) = self.unsent.take_if(|(text, _)| self.ed.string().trim() == text.trim()) {
+            if let Some((text, until, _)) = self.unsent.take_if(|(text, ..)| self.ed.string().trim() == text.trim()) {
                 if !text.is_empty() {
                     if now() < until { self.submit(); } else { self.st.hint = "Ready now. Press Enter to send it.".into(); }
                 }

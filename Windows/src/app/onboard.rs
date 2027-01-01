@@ -117,7 +117,7 @@ impl App {
             let words = self.st.question.clone();
             self.send(Command::Stop);
             self.agent_event(agent::Event::Failed("Flick is downloading one last thing it needs. Then it does this by itself.".into()));
-            self.unsent = Some((words.clone(), now() + 300.0));
+            self.unsent = Some((words.clone(), now() + 300.0, false));
             self.keep_draft(words, false);
         }
         self.drop_agent();
@@ -146,6 +146,10 @@ impl App {
         if self.st.busy { self.agent_event(agent::Event::Failed(why.clone())); }
         self.reset_setup_connection();
         if !worked && self.st.who() == "codex" && crate::codex::again() {
+            return self.connect();
+        }
+        // A request waits for it. An AI that was too slow the first time is usually quick the second.
+        if !worked && self.unsent.as_mut().is_some_and(|u| !std::mem::replace(&mut u.2, true)) {
             return self.connect();
         }
         if worked {
