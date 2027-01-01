@@ -795,6 +795,8 @@ impl<W: Write> Session<W> {
             || native == "files" && crate::filing::LOOKS.contains(&args["do"].as_str().unwrap_or(""));
         let scope = format!("{}|{}", match native.as_str() { "watch" => "state", "quit_app" => "act", n => n }, args["app"].as_str().unwrap_or("").trim().to_lowercase());
         let needs = native != "apps" && !job.request.auto_access && !job.approved.contains(&scope);
+        // The question names one app, so the yes is for that one.
+        if !job.request.auto_access { if let Some(a) = args.as_object_mut() { a.remove("with"); } }
         // What is allowed is known with the final words, so nothing is asked before them.
         if if job.early { !looks || needs } else { self.hearing } {
             if let Some(j) = &mut self.job {

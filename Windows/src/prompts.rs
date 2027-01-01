@@ -142,7 +142,7 @@ pub fn tools() -> Value {
         t("screenshot", "Capture an app window, or the whole screen when app is empty. Image pixels map to screen pixels as reported. Prefer state, and use this for images, canvases and games.",
           json!({"type": "object", "properties": {"app": {"type": "string"}}})),
         t("open", "Open an installed app by name (Start menu name, for example Notepad, Calculator, Microsoft Edge), or a file or https URL with path. Returns its state, the same as state would.",
-          json!({"type": "object", "required": ["app"], "properties": {"app": {"type": "string"}, "path": {"type": "string"}, "find": {"type": "string"}, "side": {"type": "string", "description": "where on the screen to put it, when they say so: left, right, top, bottom, top left, full"}, "last": last}})),
+          json!({"type": "object", "required": ["app"], "properties": {"app": {"type": "string"}, "path": {"type": "string"}, "find": {"type": "string"}, "with": {"type": "object", "description": "a second installed app to open in the same call, {app, side}. app itself is the one you get the state of, so make it the one you work in next", "properties": {"app": {"type": "string"}, "side": {"type": "string"}}}, "side": {"type": "string", "description": "where on the screen to put it, when they say so: left, right, top, bottom, top left, full"}, "last": last}})),
     ])
 }
 

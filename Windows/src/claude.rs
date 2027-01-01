@@ -193,6 +193,7 @@ pub fn serve() {
     let mut worker: Option<(String, Value, u64, Option<Child>)> = None;
     let mut pending = None;
     let mut correction: Vec<Value> = vec![];
+    let mut again = String::new();
     loop {
         let event = match rx.recv_timeout(IDLE) {
             Ok(event) => event,
@@ -348,6 +349,11 @@ pub fn serve() {
                     .trim_matches('`')
                     .trim();
                 let Some((response, body)) = crate::turn::answer(body) else {
+                    // Once per request it may send its answer again.
+                    if again != turn && write(&mut child, json!("That was not one complete JSON object, so nothing of it was done. Send the same answer again as one JSON object and nothing else.")) {
+                        again = turn.clone();
+                        continue;
+                    }
                     finish(
                         &thread,
                         &turn,
