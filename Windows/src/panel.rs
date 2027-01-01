@@ -65,11 +65,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         hits.push(Hit {
             act: a,
             r: area,
-            tip: if matches!(a, Act::Back | Act::ForgetNote(_) | Act::ViewNote(_) | Act::Model) {
-                title.into()
-            } else {
-                String::new()
-            },
+            tip: title.into(),
             enabled,
         });
     };
@@ -449,7 +445,10 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
     let compact = pitch < 50.;
     for (i, (a, title, sub, on, value, enabled)) in values.into_iter().enumerate() {
         let y = 119. + i as f32 * pitch + dy;
-        hot(a, if a == Act::Model { sub } else { title }, 17., y, 466., pitch - 1., 14., enabled);
+        let name = if let Some(on) = on { format!("{title}, {}", if on { "on" } else { "off" }) }
+            else if a == Act::Model { format!("{title}, {sub}") }
+            else if !value.is_empty() { format!("{title}, {value}") } else { title.to_owned() };
+        hot(a, &name, 17., y, 466., pitch - 1., 14., enabled);
         let alpha = if enabled { 1. } else { 0.46 };
         let title_y = y + pitch / 2. - if compact { 19. } else { 23. };
         let sub_y = y + pitch / 2.;

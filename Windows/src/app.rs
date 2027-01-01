@@ -2474,6 +2474,11 @@ impl App {
         self.scroll = scroll;
         self.reply_scroll = reply_scroll;
         self.field = field;
+        let question = self.st.access.as_ref().map(|a| a.key.clone());
+        if self.pill.question != question {
+            self.pill.focus = None;
+            self.pill.question = question;
+        }
         self.pill.set_hits(hits);
         if shown {
             if gliding {
@@ -2908,6 +2913,27 @@ impl App {
     // ---------------------------------------------------------------- input
 
     fn window(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        if matches!(msg, WM_GETOBJECT | ui::reader::REQUEST) {
+            let prefs = hwnd == self.prefs.hwnd;
+            let pill = hwnd == self.pill.hwnd;
+            let win = if prefs { &mut self.prefs } else if pill { &mut self.pill } else { &mut self.beside_pill(hwnd)?.win };
+            if msg == WM_GETOBJECT { return win.read(wp, lp); }
+            if unsafe { IsWindowVisible(hwnd).as_bool() } {
+                if let Some(a) = win.requested(wp.0 as i32) {
+                    if lp.0 != 0 {
+                        self.act(a);
+                    } else if prefs {
+                        self.prefs.focus_action(a);
+                        self.draw_prefs();
+                    } else if pill {
+                        self.take_keys();
+                        self.pill.focus_action(a);
+                        self.draw_pill();
+                    }
+                }
+            }
+            return Some(LRESULT(0));
+        }
         if msg == WM_NOTIFY && lp.0 != 0 && hwnd != self.prefs.hwnd {
             use windows::Win32::UI::Controls::{NMHDR, TTN_SHOW};
             let header = unsafe { &*(lp.0 as *const NMHDR) };
@@ -3335,7 +3361,6 @@ impl App {
                 }
                 Some(LRESULT(0))
             }
-            WM_GETOBJECT => None,
             _ => None,
         }
     }

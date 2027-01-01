@@ -1,5 +1,7 @@
 //! What the pill and Settings share: a glass window, its clickable areas, hover and press.
 
+pub mod reader;
+
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::UI::Controls::*;
@@ -55,7 +57,18 @@ fn pointer() -> POINT {
     p
 }
 
+impl Hit {
+    // The accessible name also serves as the hint for icon-only controls.
+    fn hint(&self) -> String {
+        if matches!(self.act, Act::Body | Act::Field | Act::Option(_) | Act::Page(_) | Act::SetupDone | Act::SetupAgent | Act::Try(_) | Act::Effort | Act::Room | Act::NewRoutine | Act::NewNote) {
+            String::new()
+        } else { self.tip.clone() }
+    }
+}
+
 pub struct Win {
+    reader: std::sync::Arc<std::sync::RwLock<reader::View>>,
+    pub question: Option<String>,
     pub hwnd: HWND,
     pub layer: Option<Layer>,
     pub hits: Vec<Hit>,
@@ -86,7 +99,7 @@ impl Win {
             CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, None, WINDOW_STYLE(TTS_NOPREFIX | TTS_ALWAYSTIP), CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, Some(hwnd), None, None, None)
                 .unwrap_or_default()
         };
-        let mut w = Win { hwnd, layer, hits: vec![], hover: None, pressed: None, focus: None, keyboard: false, resting: POINT::default(), shown: false, tip, tip_text: wide(""), tip_now: String::new(), tip_enabled: true, top: true, canvas: None, seat: RECT::default() };
+        let mut w = Win { reader: Default::default(), question: None, hwnd, layer, hits: vec![], hover: None, pressed: None, focus: None, keyboard: false, resting: POINT::default(), shown: false, tip, tip_text: wide(""), tip_now: String::new(), tip_enabled: true, top: true, canvas: None, seat: RECT::default() };
         w.add_tool();
         w
     }
@@ -127,7 +140,7 @@ impl Win {
 
     /// Updates hover. Returns true when it changed.
     pub fn track(&mut self, x: f32, y: f32) -> bool {
-        let now = self.at(x, y).filter(|h| h.enabled).map(|h| (h.act, h.tip.clone()));
+        let now = self.at(x, y).filter(|h| h.enabled).map(|h| (h.act, h.hint()));
         let act = now.as_ref().map(|n| n.0);
         let text = now.map(|n| n.1).unwrap_or_default();
         if act == self.hover && text == self.tip_now {
@@ -147,8 +160,9 @@ impl Win {
         let old_focus = self.focused();
         self.hits = hits;
         self.focus = old_focus.and_then(|act| self.focusable().position(|candidate| candidate == act));
+        self.describe(false);
         let Some(act) = self.hover else { return };
-        let tip = self.hits.iter().find(|h| h.enabled && h.act == act).map(|h| h.tip.clone());
+        let tip = self.hits.iter().find(|h| h.enabled && h.act == act).map(|h| h.hint());
         if tip.is_none() {
             self.hover = None;
         }

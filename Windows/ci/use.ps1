@@ -8,6 +8,21 @@ param(
 trap { Shot '99-stopped' 0; break }
 Install-Flick
 Set-Setting 'welcomed' $false
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+function Pill-Element() {
+    $byClass = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'Flick.Pill')
+    $all = [System.Windows.Automation.AutomationElement]::RootElement.FindAll('Children', $byClass)
+    return @($all | Where-Object { $_.Current.ProcessId -eq $flick.Id -and $_.Current.Name -like 'Flick pill*' })[0]
+}
+function Pill-Name() { (Pill-Element).Current.Name }
+function Pill-Children() { (Pill-Element).FindAll('Children', [System.Windows.Automation.Condition]::TrueCondition) }
+function Press-Accessible([string]$name) {
+    $button = @(Pill-Children | Where-Object { $_.Current.Name -eq $name })[0]
+    if (!$button) { return $false }
+    $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    return $true
+}
+
 
 # ------------------------------------------------------------------ text loop, dark
 $flick = Start-Flick ($base + @{ FLICK_THEME = 'dark' })
@@ -183,7 +198,11 @@ Check (LogHas 'approval asked: confirm=true scope=false') 'Send waits for approv
 Start-Sleep -Milliseconds 600
 Shot '06-send-approval-dark'
 Mark
-Check (Press 'pill' 'Deny') 'Deny can be pressed'
+$buttons = @(Pill-Children | ForEach-Object { $_.Current.Name })
+Check ("Don’t" -in $buttons -and 'Allow' -in $buttons -and (Pill).question -in $buttons) 'UI Automation can read the question and both answers'
+$declined = Press-Accessible "Don’t"
+Check $declined 'UI Automation can decline'
+if (!$declined) { Press 'pill' 'Deny' | Out-Null }
 Check (LogHas 'approval answered: allow=false' 5) 'Deny answers the prompt'
 Check (LogHas 'task finished: blocked' 20) 'Deny stops the step and the result says so'
 Shot '07-denied-dark'
@@ -195,7 +214,10 @@ Composer
 Mark
 [In]::Chord([uint16[]]@(0x0D))
 Check (LogHas 'approval asked: confirm=true scope=false') 'a send asks while none is remembered'
-Check (Press 'pill' 'Allow') 'Allow runs this step once'
+Start-Sleep -Milliseconds 600
+$allowed = Press-Accessible 'Allow'
+Check $allowed 'UI Automation can allow one step'
+if (!$allowed) { Press 'pill' 'Allow' | Out-Null }
 Check (LogHas 'task finished' 20) 'the one-time send finishes'
 Check ((Get-Content $settingsFile -Raw) -notmatch 'allow\|send\|notepad') 'Allow saves no rule'
 Composer
@@ -348,12 +370,7 @@ Shot '08-working-dark'
 $sizes = foreach ($i in 0..11) { $s = Pill; "$($s.width)x$($s.height) $($s.title)"; Start-Sleep -Milliseconds 250 }
 $results.Add("INFO working pill: $(($sizes | Select-Object -Unique) -join ', ')")
 Check (@($sizes | Select-Object -Unique).Count -eq 1 -and $sizes[0] -eq '212x32 Thinking') 'the working pill holds its shape while thinking'
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-function Pill-Name() {
-    $byClass = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'Flick.Pill')
-    $all = [System.Windows.Automation.AutomationElement]::RootElement.FindAll('Children', $byClass)
-    return @($all | Where-Object { $_.Current.ProcessId -eq $flick.Id -and $_.Current.Name -like 'Flick pill*' })[0].Current.Name
-}
+Check ('Stop' -in @(Pill-Children | ForEach-Object { $_.Current.Name })) 'UI Automation finds Stop'
 Check ((Pill-Name) -eq 'Flick pill · Thinking') 'UI Automation can read the same step'
 Check (Soon { (Pill).title -eq 'Still thinking…' } 7) 'a long wait says Still thinking'
 Check ((Pill-Name) -eq 'Flick pill · Still thinking…') 'UI Automation also gets the long wait'

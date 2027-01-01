@@ -262,7 +262,7 @@ pub fn pill(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>, field:
             let at = l.reply_scroll.clamp(0., content - h);
             let area = rect(ox, y, w, h);
             clipped(p, area, || p.draw_layout(&t, ox + 14. * s, y - at, ink));
-            hits.push(Hit { act: Act::Body, r: area, tip: String::new(), enabled: true });
+            hits.push(Hit { act: Act::Body, r: area, tip: words.to_owned(), enabled: true });
             if content > h + 1. {
                 let thumb = (h * h / content).max(24. * s);
                 p.fill_round(rect(ox + w - 7. * s, y + (h - thumb) * at / (content - h), 3. * s, thumb), 1.5 * s, ink.alpha(0.35));
@@ -469,7 +469,7 @@ fn typing(p: &Painter, l: &Look, ox: f32, y: f32, hits: &mut Vec<Hit>, field: &m
     field.line = line;
     field.content_h = content_h;
     hits.push(Hit { act: Act::Composer, r: rect(ox, y, w - 32.*s, row_h), tip: String::new(), enabled: true });
-    hits.push(Hit { act: Act::Field, r: rect(fx - 2.*s, y, fw + 6.*s, row_h), tip: String::new(), enabled: true });
+    hits.push(Hit { act: Act::Field, r: rect(fx - 2.*s, y, fw + 6.*s, row_h), tip: placeholder(st).into(), enabled: true });
     if text.is_empty() {
         let free = w - if l.controls { 126. } else { 48. } * s;
         p.text(placeholder(st), text_font(), TEXT, DWRITE_FONT_WEIGHT_MEDIUM, rect(fx, fy, free, line), quiet, Align::Left);
