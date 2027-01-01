@@ -112,7 +112,7 @@ function New-Notepad { powershell -NoProfile -Command 'Get-AppxPackage *WindowsN
 
 # A window with one plain text box.
 function Start-Page {
-    $p = Start-Process powershell -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-Command', 'Add-Type -AssemblyName System.Windows.Forms; $f = New-Object Windows.Forms.Form; $f.Text = ''My page''; $f.Width = 700; $f.Height = 420; $b = New-Object Windows.Forms.TextBox; $b.Multiline = $true; $b.Dock = ''Fill''; $b.Font = New-Object Drawing.Font(''Segoe UI'', 12); $f.Controls.Add($b); [Windows.Forms.Application]::Run($f)'
+    $p = Start-Process powershell -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-Command', 'Add-Type -AssemblyName System.Windows.Forms; $f = New-Object Windows.Forms.Form; $f.Text = ''My page''; $f.Width = 700; $f.Height = 420; $b = New-Object Windows.Forms.TextBox; $b.Multiline = $true; $b.Dock = ''Fill''; $b.Font = New-Object Drawing.Font(''Segoe UI'', 12); $f.Controls.Add($b); $f.Show(); $f.Hide(); [Windows.Forms.Application]::Run($f)'
     for ($i = 0; $i -lt 150; $i++) { $h = [In]::Titled('My page'); if ($h -ne [IntPtr]::Zero) { Start-Sleep 1; return @{ h = $h; id = $p.Id } }; Start-Sleep -Milliseconds 200 }
     throw 'their page never opened'
 }
@@ -121,6 +121,8 @@ $script:nth = 0
 function Mine([string]$name) { if ($name -notmatch $Only) { return $false }; $script:nth++; return ($script:nth % $Of -eq $Share % $Of) }
 
 for ($round = 1; $round -le $Times; $round++) {
+# Every round starts from the same place, or what the round before left there makes Flick ask, and rightly.
+Clear-Apps; Remove-Item "$docs/*.txt", "$desk/*.txt", "$desk/School" -Recurse -Force -ErrorAction SilentlyContinue
 if (Mine 'shopping') {
     if ($own) { New-Notepad }
     $r = Say 'open notepad and write a shopping list with milk, eggs and bread, each on its own line'
