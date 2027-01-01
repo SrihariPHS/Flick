@@ -275,13 +275,13 @@ $script:drop = $true
 foreach ($look in 'dark', 'light') {
     $flick = Start-Flick ($base + @{ FLICK_THEME = $look })
     # Opened by hand it is ready to type. Once you go on with something else, it is a drop.
-    Check ((Pill).width -gt 300) "Flick opens ready to type ($look)"
+    Check ((Pill).width -eq 212) "Flick opens ready to type ($look)"
     [In]::Click(500, 250); Start-Sleep -Seconds 1
     Check ((Pill).width -le 60) "with nothing going on the pill is a drop ($look), $((Pill).width) wide"
     Shot "50-drop-$look"
     $h = Hit 'pill' 'Composer' 3
     if ($h) { [In]::Move($h.x, $h.y); Start-Sleep -Milliseconds 700 }
-    Check ((Pill).width -gt 300) "pointing at it opens the whole pill ($look)"
+    Check ((Pill).width -eq 212) "pointing at it opens the whole pill ($look)"
     Shot "51-drop-open-$look"
     [In]::Move(500, 250); Start-Sleep -Milliseconds 700
     Check ((Pill).width -le 60) "and it closes again when you leave ($look)"
@@ -296,7 +296,7 @@ foreach ($look in 'dark', 'light') {
         Shot '54-drop-left-light'
     }
     Composer
-    Check ((Pill).width -gt 300) "the shortcut opens it to type ($look)"
+    Check ((Pill).width -eq 212) "the shortcut opens it to type ($look)"
     [In]::Type('slowly count')
     Mark
     [In]::Chord([uint16[]]@(0x0D)); Start-Sleep -Milliseconds 900

@@ -476,7 +476,7 @@ impl App {
     }
 
     fn offered(&self) -> bool {
-        self.kin.len() + 1 < MOST && !self.st.setup && (self.several() || self.near || self.st.underway() && !self.st.call_strip() && !self.small() || self.writing())
+        self.kin.len() + 1 < MOST && !self.st.setup && self.near
     }
 
     /// Draws the waiting ones and the +, and puts them beside the pill.
@@ -489,9 +489,11 @@ impl App {
         }
         let s = self.pill.scale();
         let margin = self.pill.layer.as_ref().map_or(0, |l| l.margin);
+        let tips = !self.writing() && !self.st.working();
         let place = self.place;
         let (gfx, theme) = (&self.gfx, self.theme);
         for (k, n) in self.kin.iter_mut().enumerate() {
+            n.side.win.tips(tips);
             let th = pill::own(&theme, n.hue);
             let order = notes::order(k, place);
             let tip = pill::parked_title(&n.st, order + 1);
@@ -504,6 +506,7 @@ impl App {
             }
         }
         if let Some(plus) = &mut self.plus {
+            plus.win.tips(tips);
             let (hover, pressed) = (plus.win.hover, plus.win.pressed);
             let key = format!("{s} {} {} {} {hover:?} {pressed:?}", theme.dark, theme.solid, theme.high_contrast);
             if plus.drawn != key {

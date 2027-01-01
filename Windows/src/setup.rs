@@ -92,7 +92,7 @@ fn demo(p: &Painter, l: &Look, r: &dyn Fn(f32, f32, f32, f32) -> D2D_RECT_F) {
     if at < 2.5 {
         let ask = "Write my shopping list";
         let line = typed(ask, at - 0.5, 14.0);
-        if line.is_empty() { words("Ask Flick…", 0.55 * show); } else { words(&line, 1.0); }
+        if line.is_empty() { words("Talk or type", 0.55 * show); } else { words(&line, 1.0); }
         p.glyph('\u{E710}', 12.0, r(113.0, 40.0, 32.0, 36.0), ink.alpha(0.8));
         let ready = line.len() == ask.len();
         let push = if at > 2.25 { 0.86 } else { 1.0 };
@@ -134,7 +134,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
         p.fill_round(area, 27.0 * s, if l.hover == Some(a) && !th.high_contrast { th.accent.mix(Rgba(1.0, 1.0, 1.0, th.accent.3), 0.10) } else { th.accent });
         if l.focus == Some(a) { p.stroke_round(area, 27.0 * s, ink, 2.0 * s); }
         p.text(label, text_font(), 17.0, bold, area, th.on_accent, Align::Center);
-        hits.push(Hit { act: a, r: r(30.0, y, 440.0, 54.0), tip: String::new(), enabled: true });
+        hits.push(Hit { act: a, r: r(30.0, y, 440.0, 54.0), tip: label.into(), enabled: true });
     };
 
     let ready = *l.stage == Stage::Ready;
@@ -180,7 +180,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
             center("Flick will come back when you’re done.", 374. + dy, 24., 14., med, muted);
             main(hits, Act::SetupAgent, "Open browser again", 410. + dy);
             let area = r(175., 472. + dy, 150., 30.);
-            hot(hits, Act::Option(419), area, 15., "");
+            hot(hits, Act::Option(419), area, 15., "Start over");
             p.text("Start over", text_font(), 14., bold, area, th.signal, Align::Center);
         }
         Stage::Ready => {
@@ -195,7 +195,7 @@ pub fn draw(p: &Painter, l: &Look, ox: f32, oy: f32, hits: &mut Vec<Hit>) -> (f3
                 let y = 264. + i as f32 * 51. + dy;
                 let area = r(30., y, 440., 44.);
                 p.fill_round(area, 12. * s, ink.alpha(0.055));
-                hot(hits, Act::Try(i as u8), area, 12., "");
+                hot(hits, Act::Try(i as u8), area, 12., words);
                 p.glyph(['\u{E70F}', '\u{E7F4}', G_MIC][i], 17., r(38., y, 40., 44.), th.signal);
                 p.text(words, text_font(), 15., bold, r(84., y, 340., 44.), ink, Align::Left);
                 p.glyph('\u{E76C}', 11., r(432., y, 28., 44.), muted);

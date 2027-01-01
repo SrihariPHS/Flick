@@ -206,6 +206,13 @@ function LogLacks([string]$text) { -not ((Fresh) -match [regex]::Escape($text)) 
 # frame drawn after that click, so a button from before can't be pressed twice.
 function Hit([string]$surface, [string]$act, [int]$seconds = 15, [datetime]$after = [datetime]::MinValue) {
     $end = (Get-Date).AddSeconds($seconds)
+    # Reveal secondary controls as a person would, without clicking the primary button.
+    if ($surface -eq 'pill' -and $act -in 'Close','Always','Pause','MoveBehind','Mute','TypeMessage','Fold','Add','EndCall') {
+        $state = Pill
+        if ($state.visible -and $act -notin $state.pill.act) {
+            [In]::Move(($state.box[0] + 20), ($state.box[3] - 16))
+        }
+    }
     while ((Get-Date) -lt $end) {
         if ((Test-Path $hits) -and ((Get-Item $hits).LastWriteTime -gt $after)) {
             try {

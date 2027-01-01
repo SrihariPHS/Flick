@@ -104,6 +104,7 @@ pub struct Settings {
     pub sharp: bool,
     pub room: String,
     pub only_named: bool,
+    pub show_words: bool,
     pub video_mode: bool,
     /// Numbered notes may be drawn on the screen, and always show their words.
     pub notes: bool,
@@ -145,6 +146,7 @@ impl Default for Settings {
             sharp: true,
             room: "normal".into(),
             only_named: false,
+            show_words: false,
             video_mode: false,
             notes: true,
             pill_drop: true,
@@ -332,7 +334,7 @@ mod tests {
     #[test]
     fn new_general_choices_default_off_and_migrate() {
         let old: Settings = serde_json::from_str(r#"{"welcomed":true}"#).unwrap();
-        assert!(!old.pill_top && !old.esc_stops && old.automatic_updates);
+        assert!(!old.pill_top && !old.esc_stops && old.automatic_updates && !old.show_words);
         let chosen: Settings = serde_json::from_str(r#"{"pill_top":true,"esc_stops":true}"#).unwrap();
         assert!(chosen.pill_top && chosen.esc_stops);
     }

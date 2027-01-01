@@ -11,14 +11,13 @@ pub struct Access {
     /// Sent to Nook as `accessKey` and checked when it answers.
     pub key: String,
     pub message: String,
-    /// A consequential step such as Send or Delete. These never get "Always allow".
+    /// A consequential step such as Send or Delete.
     pub confirm: bool,
     /// `tool|app`, for "Always allow". None for consequential steps.
     pub scope: Option<String>,
     /// The person didn't ask for this step to go out.
     pub unasked: bool,
-    /// An Allow on this consequential step is remembered for this kind of step in this app
-    /// from now on, so the button reads "Always allow".
+    /// Offer a separate option to remember this kind of step for this app.
     pub lasting: bool,
 }
 
@@ -123,11 +122,6 @@ impl State {
     pub fn underway(&self) -> bool {
         self.working() || self.call || self.paused || self.access.is_some()
     }
-    pub fn call_strip(&self) -> bool {
-        self.call && !self.working() && !self.paused && self.access.is_none() && !self.inline
-            && self.reply.is_empty() && self.mic_warning.is_empty() && !self.preparing && self.added.is_empty()
-    }
-
     pub fn typing(&self) -> bool {
         self.access.is_none() && (!self.underway() || self.inline)
     }
@@ -141,31 +135,25 @@ impl State {
             &self.answer
         }
     }
-    /// It worked and there is nothing to read.
+    /// A check is only for a confirmed result. A question or a problem needs its words.
     pub fn simply_done(&self) -> bool {
-        !self.needs_help() && self.outcome != "ask" && !self.underway() && self.words().trim() == "Done."
+        !self.working() && !self.paused && !self.failed && matches!(self.outcome.as_str(), "verified" | "observed")
+            && !self.words().is_empty()
     }
-    /// Nothing to read, answer or finish typing, so the pill can be a drop until you go to it. Quiet work counts.
+    pub fn reading(&self) -> bool {
+        !self.working() && self.access.is_none() && !self.folded && !self.simply_done() && !self.words().trim().is_empty()
+            && (!self.seen || self.needs_help() || self.outcome == "ask")
+    }
+    /// A resting drop never hides a running step, Stop or a question.
     pub fn at_rest(&self) -> bool {
-        !self.setup && !self.call && self.mic_warning.is_empty() && !self.paused && !self.over && self.access.is_none() && !self.inline && !self.background_next && !self.needs_help() && self.outcome != "ask"
-            && self.draft.trim().is_empty() && self.attachment.is_empty() && self.added.is_empty() && (self.working() || self.words().is_empty() || self.seen || self.simply_done())
+        !self.setup && !self.underway() && self.mic_warning.is_empty() && !self.over && !self.background_next && !self.needs_help() && self.outcome != "ask"
+            && self.draft.is_empty() && self.attachment.is_empty() && self.added.is_empty() && self.hint.is_empty() && !self.reading()
     }
-    /// An answer nobody has gone to yet: only its words, in a bubble that fits them. Pointing at it opens the whole pill.
-    pub fn glance(&self) -> bool {
-        !self.at_rest() && self.mic_warning.is_empty() && !self.over && !self.setup && !self.underway() && !self.inline && !self.background_next && !self.needs_help() && !self.words().trim().is_empty()
-            && ["answer", "observed", "verified", "reported"].contains(&self.outcome.as_str())
-            && self.draft.trim().is_empty() && self.attachment.is_empty() && self.added.is_empty() && self.hint.is_empty()
-    }
-    /// Seconds: long enough to read it, then the pill is a drop again and keeps the answer.
     pub fn reading_time(&self) -> f64 {
-        if self.simply_done() { 1.8 } else { (5.0 + self.words().chars().count() as f64 / 13.0).clamp(8.0, 60.0) }
+        if self.simply_done() { 1.1 } else { (5.0 + self.words().chars().count() as f64 / 13.0).clamp(8.0, 60.0) }
     }
     pub fn needs_help(&self) -> bool {
         self.failed || ["blocked", "retry", "error", "partial"].contains(&self.outcome.as_str())
-    }
-    /// A one-line result such as "Opened Notepad." can sit where you type, if it fits there.
-    pub fn may_be_brief(&self) -> bool {
-        !self.underway() && !self.needs_help() && self.outcome != "ask" && !self.words().is_empty() && !self.words().trim().contains('\n')
     }
     pub fn start_step(&mut self, status: String, at: Instant) {
         self.status = status;
@@ -539,10 +527,10 @@ mod tests {
     #[test]
     fn the_pill_is_a_drop_unless_you_are_needed() {
         assert!(ready().at_rest(), "nothing going on");
-        assert!(State { busy: true, ..ready() }.at_rest(), "quiet work goes on in the drop");
+        assert!(!State { busy: true, ..ready() }.at_rest(), "the stop button stays available");
         assert!(State { answer: "Done.".into(), outcome: "verified".into(), ..ready() }.at_rest(), "Done stays a drop");
         let told = State { answer: "Reykjavik.".into(), outcome: "answer".into(), ..ready() };
-        assert!(told.glance() && !State { seen: true, ..told.clone() }.glance() && !State { outcome: "ask".into(), ..told.clone() }.glance() && !State { busy: true, ..told.clone() }.glance(), "an unread answer is a bubble, a question opens the pill");
+        assert!(told.reading() && !State { seen: true, ..told.clone() }.reading() && State { outcome: "ask".into(), seen: true, ..told.clone() }.reading());
         assert!(!told.at_rest() && State { seen: true, ..told.clone() }.at_rest(), "an answer opens, and rests once read");
         for s in [State { call: true, ..ready() }, State { paused: true, ..ready() }, State { failed: true, answer: "Done.".into(), ..ready() }, State { draft: "hi".into(), ..ready() },
             State { answer: "Which one?".into(), outcome: "ask".into(), seen: true, ..ready() }, State { answer: "I could not.".into(), outcome: "blocked".into(), seen: true, ..ready() }, State { setup: true, ..ready() }] {
@@ -552,26 +540,27 @@ mod tests {
 
     #[test]
     fn there_is_time_to_read_an_answer() {
-        assert_eq!(State { answer: "Done.".into(), outcome: "verified".into(), ..ready() }.reading_time(), 1.8);
+        assert_eq!(State { answer: "Done.".into(), outcome: "verified".into(), ..ready() }.reading_time(), 1.1);
         assert_eq!(State { answer: "Yes.".into(), ..ready() }.reading_time(), 8.0);
         assert_eq!(State { answer: "x".repeat(4000), ..ready() }.reading_time(), 60.0);
     }
 
     #[test]
-    fn an_idle_call_is_small_but_a_reply_or_question_has_room() {
-        let mut st = State { call: true, listening: true, ..ready() };
-        assert!(st.call_strip());
-        st.hearing = true;
-        st.caption = "Open calculator".into();
-        assert!(st.call_strip());
-        st.reply = "Please check the result.".into();
-        assert!(!st.call_strip());
-        st.reply.clear();
-        st.busy = true;
-        assert!(!st.call_strip());
-        st.busy = false;
-        st.inline = true;
-        assert!(!st.call_strip());
+    fn calls_only_open_a_card_for_words_to_read() {
+        let mut s = State { call: true, listening: true, hearing: true, caption: "Open Calculator".into(), ..ready() };
+        assert!(!s.reading());
+        s.reply = "Opened Calculator.".into();
+        s.outcome = "verified".into();
+        assert!(s.simply_done() && !s.reading());
+        s.reply = "Four.".into();
+        s.outcome = "answer".into();
+        assert!(s.reading());
+        s.seen = true;
+        assert!(!s.reading());
+        s.outcome = "blocked".into();
+        assert!(s.reading());
+        s.busy = true;
+        assert!(!s.reading());
     }
 
     #[test]
@@ -667,9 +656,10 @@ mod tests {
         s.answer = "Opened Notepad.".into();
         s.outcome = "verified".into();
         assert_eq!((s.pill_title().as_str(), s.pill_note().as_str(), s.words()), ("Done", "Open Notepad", "Opened Notepad."));
-        assert!(s.typing() && s.may_be_brief());
+        assert!(s.typing() && s.simply_done());
         s.answer = "One.\nTwo.".into();
-        assert!(!s.may_be_brief());
+        s.outcome = "answer".into();
+        assert!(s.reading());
         s.outcome = "blocked".into();
         assert_eq!(s.pill_title(), "Needs attention");
         s.outcome = "paused".into();
