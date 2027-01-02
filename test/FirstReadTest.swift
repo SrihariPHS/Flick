@@ -84,14 +84,16 @@ for words in ["In Sample Reader, turn on captions", "In Sample Reader, what's th
               "In Sample Reader, don't send it, only save it", "In Sample Reader, turn it on\nand close the help"] {
     precondition(window(words) == 123, words)
 }
-precondition(window("make this shorter", nothingNamed) == 123 && window("make this shorter", nothingNamed.merging(["focus": ""]) { $1 }) == nil)
+precondition(window("fill in this form", nothingNamed) == 123 && window("fill in this form", nothingNamed.merging(["focus": ""]) { $1 }) == nil)
 // Reading is harmless on the Mac, but it also sends what is there to the AI. So only what the words are about, and never against them.
-for words in ["What is 6 + 5?", "what time is it", "will it rain this weekend", "what time is it here", "remind me to call Sam this evening", "tell me a joke that is clean", "turn the music down"] {
+for words in ["What is 6 + 5?", "what time is it", "will it rain this weekend", "what time is it here", "remind me to call Sam this evening", "tell me a joke that is clean", "turn the music down",
+              "Translate this into Spanish: good morning", "make this shorter", "is this a good time to call Spain"] {
     precondition(window(words, nothingNamed) == nil, words)
 }
-for words in ["what does this mean", "fill these in for me", "what's on my screen", "summarise the page", "delete that one"] { precondition(window(words, nothingNamed) == 123, words) }
+for words in ["what's on my screen", "summarise the page", "fill in this form", "make the text on this page larger"] { precondition(window(words, nothingNamed) == 123, words) }
 for words in ["Do not read Sample Reader. What is 6 + 5?", "Without looking at Sample Reader, what is this?", "don’t look at my screen, what is this song", "Dont open Sample Reader yet",
-              "ignore Sample Reader, add milk to my list", "no need to check Sample Reader, just save this", "leave Sample Reader alone", "Never use Sample Reader for this", "Sample Reader is private, don't even peek at it"] {
+              "ignore Sample Reader, add milk to my list", "no need to check Sample Reader, just save this", "leave Sample Reader alone", "Never use Sample Reader for this", "Sample Reader is private, don't even peek at it",
+              "Keep my screen private. What is the capital of Spain?", "You may not share my screen with the AI. What is 4 + 2?", "Sample Reader is confidential. What is on this page?"] {
     precondition(window(words) == nil && window(words, nothingNamed) == nil, words)
 }
 precondition(window("In notes, what is on my list?", notes) == 7)

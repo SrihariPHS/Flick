@@ -27,11 +27,11 @@ enum FirstRead {
 
     /// They asked not to look, or to leave something alone. Too many words here cost a moment. One too few sends what must not go.
     static func withheld(_ words: String) -> Bool {
-        words.range(of: #"(?i)\b(?:don.?t|do not|never|not|no|without|avoid|stop)\b[^.;!?]{0,30}\b(?:look|read|see|view|peek|glance|open|touch|us(?:e|ing)|check|access|inspect|scan|screenshot|capture|includ|send(?:ing)? (?:my|the) screen)|\b(?:ignor(?:e|ing)|except|keep out|stay out|hands off|eyes off|leave [^.;!?]{1,40} alone)\b"#, options: .regularExpression) != nil
+        words.range(of: #"(?i)\b(?:don.?t|do not|never|not|no|without|avoid|stop)\b[^.;!?]{0,30}\b(?:look|read|see|view|peek|glance|open|touch|us(?:e|ing)|check|access|inspect|scan|screenshot|capture|includ|shar(?:e|ing)|upload|send(?:ing)? (?:my|the) (?:screen|page|window))|\b(?:ignor(?:e|ing)|except|private(?:ly)?|secret|confidential|keep out|stay out|hands off|eyes off|leave [^.;!?]{1,40} alone)\b"#, options: .regularExpression) != nil
     }
 
     private static func pointsAtWindow(_ words: String) -> Bool {
-        words.range(of: #"(?i)\b(?:this|these|those)\b(?!\s+(?:morning|afternoon|evening|night|week|weekend|month|year|time|day|monday|tuesday|wednesday|thursday|friday|saturday|sunday|summer|autumn|winter|spring)\b)|\bthat one\b|\b(?:my|the|on) screen\b|\b(?:the|current) (?:page|window|tab|form)\b|\b(?:selected|selection|highlighted)\b"#, options: .regularExpression) != nil
+        words.range(of: #"(?i)\b(?:this|the|my|current)(?: whole| entire| web)? (?:page|window|tab|form|screen|app|website|site)\b|\bon screen\b"#, options: .regularExpression) != nil
     }
 
     private static func runningApp(_ name: String, _ bundle: String?) -> pid_t? {
