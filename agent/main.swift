@@ -665,7 +665,7 @@ func relay(_ socketPath: String, _ dir: String, _ agent: pid_t, early: Bool = fa
             tools.append(Files.tool); tools.append(Notes.tool)
             for i in tools.indices where ["act", "open", "files", "mark"].contains(tools[i]["name"] as? String) {
                 guard var schema = tools[i]["inputSchema"] as? [String: Any], var fields = schema["properties"] as? [String: Any] else { continue }
-                fields["last"] = ["type": "boolean", "description": "Set true on the final call of a simple command if only \"Done.\" would follow"]
+                fields["last"] = ["type": "boolean", "description": "Set true when these steps finish what was asked and no question was asked. Flick checks the reply, says Done. if it worked and hands it back to you if not. Not when a page, menu or form you have not seen yet may need another step."]
                 schema["properties"] = fields; tools[i]["inputSchema"] = schema
             }
             tools.append(["name": "watch", "description": "Watch for a long-running event or a requested notification. Returns what changed. For visible progress use act with wait_gone.",
@@ -733,7 +733,7 @@ Acting
 - Use the first turn to act or answer whenever you can. A supplied state or file result is a fresh read. Use its ids and values directly. Read again only for missing information, a change or a failed step.
 - Batch every predictable step in one act, even the first call. act starts the app, resolves labels as they appear, waits for the app to react and returns the changes as proof. Skip fixed sleeps and duplicate checks. Investigate missing proof. Make independent reads together.
 - Fill fields with {set:"id",value:"..."} in one batch. Fill a blank document with one set, including line breaks. Insert at the caret with {type:"one\\ntwo"}. Edit part with {replace:"id",find:"old",with:"new"} instead of Find menus. For a new document start with cmd+n. Protect existing work.
-- For a simple command put last:true on the one call that completes it, even the first. Flick finishes immediately if the reply proves success. Never use it for a question, a report or a result you need to judge.
+- Put last:true on the call whose steps finish what was asked, even the first. Flick checks the reply, says Done. if it worked and hands it back to you if not, so never keep a turn just to look or confirm. Leave it out for a question, and while a page, menu or form you have not seen yet may need another step.
 - Work behind their windows. If asked to open, show, play or go somewhere, use show:true on open or finish with {focus:true}, unless asked to stay behind. Lookup pages may close automatically. Never replace their tab.
 - Use the app or site they name. Otherwise prefer Flick's own abilities (use) and files for file work. Open files and full addresses with open. For settled facts just answer. Look up changing facts like prices, hours and news.
 - For browser research, open a direct page or search URL in their browser. Its reply includes the loaded page. Give concrete facts from it. Maps means the Mac app, e.g. maps://?saddr=A&daddr=B&dirflg=w (w walking, r public transport, d driving) or maps://?q=PLACE.
