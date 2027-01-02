@@ -1092,7 +1092,7 @@ final class Act {
     // actual element, even when it was already correct or named another way.
     struct Setting { let role: String?, value: String, near: Double?; var home: Home? = nil }
     /// Where a text field stands, when its name is the only one of its kind there.
-    struct Home { let label: String, title: String?, page: AXUIElement?, address: URL? }
+    struct Home { let label: String, titles: [String?], page: AXUIElement?, address: URL? }
     private var requested: [ElementKey: Setting] = [:]
 
     private var dates: [ElementKey: () -> Bool] = [:]  // a date has parts or a value of its own kind, so each field is asked itself
@@ -1114,10 +1114,12 @@ final class Act {
             if role == "Window" { break }
             node = attrElement(n, kAXParentAttribute)
         }
-        return Home(label: label, title: all.first { $0.text.hasPrefix("# window") }?.text, page: page, address: page.flatMap { attr($0, "AXURL") as? URL })
+        // A window can keep its own name while the page in it takes another.
+        let titles = [all.first { $0.text.hasPrefix("# window") }?.text] + [kAXTitleAttribute, kAXDescriptionAttribute].map { a in page.flatMap { attrString($0, a) } }
+        return Home(label: label, titles: titles, page: page, address: page.flatMap { attr($0, "AXURL") as? URL })
     }
     private func alike(_ a: Home, _ b: Home) -> Bool {
-        guard a.label == b.label, a.title == b.title, a.address == b.address else { return false }
+        guard a.label == b.label, a.titles == b.titles, a.address == b.address else { return false }
         guard let x = a.page, let y = b.page else { return a.page == nil && b.page == nil }
         return same(x, y)
     }
