@@ -68,6 +68,11 @@ import SwiftUI
     a.privateMode=true;precondition(!a.remembers(scope))
     a.accessID=13;a.permissionKey="state|Mail";a.answerAccess(true)
     a.privateMode=false;precondition(!a.remembers("state|Mail"))
+    // "Allow all" is for this task and this kind of step, and is never kept. A plain Allow is for one.
+    a.accessID=15;a.taskKey="allow|send|mail";a.answerAccess(true);precondition(a.taskApprovals.isEmpty && a.taskKey==nil)
+    a.accessID=16;a.taskKey="allow|send|mail";a.answerAccess(false,all:true);precondition(a.taskApprovals.isEmpty)
+    a.accessID=17;a.taskKey="allow|send|mail";a.answerAccess(true,all:true);precondition(a.taskApprovals==["allow|send|mail"] && !a.remembers("allow|send|mail"))
+    a.taskApprovals=[]
     a.accessID=14;a.permissionKey="state|Mail";a.answerAccess(false)
     precondition(!a.remembers("state|Mail"))
     precondition(Agent.spokenAnswer("click accept")==true && Agent.spokenAnswer("click the link")==nil && Agent.spokenAnswer("don t click")==nil)
@@ -720,13 +725,13 @@ import SwiftUI
   a.handleVoice("Sort by size")
   precondition(a.voiceBacklog==["Use the other window","Sort by size"])
   a.steerable=true;a.drainSpeech()
-  precondition(a.pending && a.draft=="Use the other window\nSort by size" && a.voiceBacklog.isEmpty)
+  precondition(a.pending && a.draft.isEmpty && a.adding=="Use the other window\nSort by size" && a.voiceBacklog.isEmpty)
   a.rejectUpdate()
   precondition(!a.pending && !a.steerable && a.draft.isEmpty && a.voiceBacklog==["Use the other window\nSort by size"])
   a.busy=false;a.drainSpeech()
   precondition(a.busy && a.question=="Use the other window\nSort by size" && a.voiceBacklog.isEmpty)
   a.cancelProgressCheck()
-  a.pending=false;a.draft="";a.voiceBacklog=[]
+  a.pending=false;a.draft="";a.adding="";a.voiceBacklog=[]
   a.busy=false;a.handleVoice("Mute");precondition(a.muted)
   a.muted=false;a.mode="Dictating";a.handleVoice("A test sentence");precondition(a.draft=="A test sentence" && !a.busy)
   a.question="Open Finder";a.hadTool=true;a.outcome="done";a.finishCheck();precondition(a.outcome=="partial");a.hadTool=false
@@ -756,7 +761,9 @@ import SwiftUI
     x.draft="Also check my email";x.holdTyped(x.draft)
     precondition(x.draft.isEmpty && x.typedBacklog==["Also check my email"] && x.pillNote=="Added · this is next")
     x.drainTyped();precondition(x.typedBacklog.count==1)
-    x.steerable=true;x.drainTyped();precondition(x.pending && x.draft=="Also check my email" && x.typedBacklog.isEmpty)
+    x.steerable=true;x.drainTyped();precondition(x.pending && x.draft.isEmpty && x.adding=="Also check my email" && x.typedBacklog.isEmpty)
+    // What is typed meanwhile stays, and an addition that came too late goes back in front of it.
+    x.draft="and reply to Lee";x.rejectUpdate();precondition(x.draft=="Also check my email\nand reply to Lee" && x.adding.isEmpty)
     x.pending=false;x.draft="";x.question="Sort files";x.holdTyped("Then empty the list")
     x.pauseWork();precondition(x.paused && x.draft=="Then empty the list" && x.typedBacklog.isEmpty && x.inline && x.reply.isEmpty)
     // Resuming doesn't trip over the unsent words, or lose them.

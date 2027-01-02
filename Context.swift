@@ -108,13 +108,15 @@ extension Agent {
         let obj:[String:Any]=["steer":true,"authority":ownWords,"points":points,"applications":[String:String](),"background":backgroundTurn || Quick.backgroundRequested(draft),"focus":visibleFront?.localizedName ?? focus,"voice":conversation,"text":requestText,"image":imageURL?.path ?? ""]
         pending=true;hint="Adding this…"
         let channel=input,text=draft,ticket=generation
+        // The box is free at once for what comes next.
+        adding=text;draft=""
         pipe.async {
             do {
                 var payload=obj
                 payload["applications"]=Quick.aliases(in:text)
                 try channel?.fileHandleForWriting.write(contentsOf:JSONSerialization.data(withJSONObject:payload)+Data([10]))
             } catch {DispatchQueue.main.async {
-                if self.generation==ticket {self.pending=false;self.hint="That didn’t send. Your words are still here, so try again."}
+                if self.generation==ticket {self.pending=false;self.returnAdding();self.hint="That didn’t send. Your words are still here, so try again."}
             }}
         }
     }

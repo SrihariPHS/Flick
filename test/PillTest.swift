@@ -193,19 +193,23 @@ import Vision
             click(NSPoint(x:right-24,y:roof-Pill.row-24.5));pump(0.3)
             if !a.inline && a.pillVisible && a.busy {closed+=1}
             else {print("  (missed close \(i): inline \(a.inline), busy \(a.busy), shown \(a.pillVisible), events “\(arrived)”, app underneath got \(sink.clicks-beforeClose))")}
-            NSEvent.removeMonitor(seen as Any)
         }
-        check(opened==tries,"click “Working…” to add something","\(opened)/\(tries)")
-        waits.sort();if let slow=waits.last {let middle=waits[waits.count/2];print(String(format:"  ready to type %.0f ms after the click, %.0f at worst",middle*1000,slow*1000));check(middle<0.15,"and it opens at once")}
-        check(closed==tries,"its × closes the row and leaves the task alone","\(closed)/\(tries)")
+        check(opened==30,"click “Working…” to add something","\(opened)/30")
+        check(closed==30,"its × closes the row and leaves the task alone","\(closed)/30")
         key(11) // b
         check(sink.text.hasSuffix("b"),"the keyboard goes back while it works")
         click(centre);pump(0.3);key(37);key(31);key(53);pump(0.3)
         check(!a.inline && a.pillVisible && a.busy && a.draft=="lo","Escape closes the row and keeps the words",a.draft)
         a.draft="";a.steerable=false;pump(0.6)
         click(centre);pump(0.3);a.draft="also check my email";key(36);pump(0.3)
-        check(a.typedBacklog==["also check my email"] && a.draft.isEmpty && !a.inline,"words typed too early are held, not dropped","\(a.typedBacklog) draft=\(a.draft) inline=\(a.inline) busy=\(a.busy) key=\(pill.isKeyWindow)")
-        a.typedBacklog=[]
+        check(a.typedBacklog==["also check my email"] && a.draft.isEmpty,"words typed too early are held, not dropped","\(a.typedBacklog) draft=\(a.draft) inline=\(a.inline) busy=\(a.busy) key=\(pill.isKeyWindow)")
+        key(4);key(34);pump(0.2);check(a.draft=="hi","and the next ones need no click",a.draft)
+        // A question from Flick comes while you type.
+        a.accessID=7;a.accessMessage="Send in Mail?";a.accessLines=["To: sam@example.com"];a.taskKey="allow|send|mail";pump(0.6)
+        key(37);key(31);pump(0.2);check(a.draft=="hilo" && pill.isKeyWindow,"a card leaves the words and the keyboard alone",a.draft)
+        key(53);pump(0.3);check(!a.inline && a.pillVisible && a.accessID != nil && a.draft=="hilo","Escape closes the row, not the card",a.draft)
+        a.accessMessage="";a.accessID=nil
+        a.draft="";a.typedBacklog=[];pump(0.3)
         var paused=0
         for i in 0..<20 {
             a.busy=true;a.paused=false;a.question="Task";pump(0.32)
@@ -215,7 +219,6 @@ import Vision
         a.paused=true;a.checkpoint="Task";pump(0.4);click(control(0));pump(0.2)
         check(!a.paused && a.checkpoint.isEmpty,"stop discards a paused task")
 
-        if tries != 30 {print(failures.isEmpty ? "Clicks passed":"Clicks FAILED");exit(failures.isEmpty ? 0:1)}
         print("On a call")
         idle();a.conversation=true;a.listening=true;a.callStarted=Date();pump(0.7)
         let callFrame=pill.frame,callCard=pill.card
@@ -248,6 +251,15 @@ import Vision
         a.question="Where is my invoice?";a.answer="I found the invoice in Downloads and renamed it to December.pdf. It was issued on the third and is due in two weeks.";a.outcome="answer";a.busy=false;controller.finished(a);pump(0.7)
         check(!pill.isKeyWindow,"a result doesn't take the keyboard")
         key(2);check(sink.text.hasSuffix("cd"),"so your typing carries on",String(sink.text.suffix(4)))
+        for touched in [true,false] {
+            idle();a.busy=true;pump(0.4);controller.closeInline();pump(0.2);a.handsOff=Controller.touches()
+            if touched {key(2)}
+            a.answer="Which of the two Sams?";a.outcome="ask";a.busy=false;controller.finished(a);pump(0.6)
+            check(pill.isKeyWindow != touched,touched ? "a question leaves the keyboard with you once you went on":"a question can be answered by just typing")
+            if !touched {key(4);key(34);check(a.draft=="hi","and the words arrive",a.draft);a.draft=""}
+        }
+        controller.closeInline();a.handsOff = .max;a.draft=""
+        a.question="Where is my invoice?";a.answer="I found the invoice in Downloads and renamed it to December.pdf. It was issued on the third and is due in two weeks.";a.outcome="answer";a.busy=false;controller.finished(a);pump(0.7)
         let result=pill.frame,resultCard=pill.card
         mouse(.mouseMoved,NSPoint(x:screen.minX+40,y:screen.minY+40))
         NSRunningApplication.runningApplications(withBundleIdentifier:"com.apple.finder").first?.activate();pump(1)

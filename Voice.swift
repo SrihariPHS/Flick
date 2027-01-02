@@ -517,10 +517,11 @@ extension Agent {
     func rejectUpdate(){
         pending=false
         defer {pendingSpeech=nil}
-        guard let speech=pendingSpeech,conversation,!muted,!paused,draft==speech,!hasContext else {
+        guard let speech=pendingSpeech,conversation,!muted,!paused,adding==speech,!hasContext else {
+            returnAdding()
             hint="Too late to add that. Press Return to send it now.";return
         }
-        draft="";voiceBacklog.insert(speech,at:0)
+        adding="";voiceBacklog.insert(speech,at:0)
         // An explicit rejection means the old turn did not consume the words.
         // Wait for completion instead of steering the same turn repeatedly.
         steerable=false

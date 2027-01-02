@@ -224,6 +224,7 @@ struct ControlSettings:View {
     @ObservedObject var a:Agent
     @AppStorage("allowComputerUseApps") private var allowApps=false
     @AppStorage(Habit.behind) private var behind=true
+    @AppStorage(Habit.keys) private var keys=true
     @AppStorage(Habit.tidy) private var tidy=true
     @AppStorage(Habit.notes) private var notes=true
     @AppStorage(Habit.words) private var words=true
@@ -240,6 +241,7 @@ struct ControlSettings:View {
                 else {Button("Allow…"){CGRequestScreenCaptureAccess();NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)}}
             }
             SettingSwitch(title:"Work behind my windows",about:"Keep using your Mac while Flick works. Turn this off to watch it. Doesn’t work when Codex does the clicking.",value:$behind)
+            SettingSwitch(title:"Keep the typing box ready",about:"Type again without clicking: after an addition, and when an answer comes and you touched nothing since. Off: every Return gives the keyboard back.",value:$keys)
             SettingSwitch(title:"Close pages it only looked up",about:"Once Flick has your answer, your own tab comes back. Pages you asked to see stay. Doesn’t work when Codex does the clicking.",value:$tidy)
             SettingSwitch(title:"Notes on the screen",about:"Ask where something is or how to do it, and Flick marks it. Off: it tells you in words.",value:$notes)
                 .onChange(of:notes){if !notes {Markup.shared.clear()}}

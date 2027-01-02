@@ -11,7 +11,7 @@ final class Host {
     let stopBefore: NSRegularExpression?
     let allow: Set<String>
     private var press = 0, allowed: Int?    // a yes is for one press, though one press can be asked about under several names
-    var held: (step: Int, label: String)?   // where an act stopped for a yes
+    var held: (step: Int, label: String, about: [String])?   // where an act stopped for a yes
     var ran = 0, of = 0
     var pid: pid_t?
 
@@ -29,12 +29,13 @@ final class Host {
 
     /// The name that needs a yes among all the names of one control; a yes for one of them is a yes for the control.
     func minds(_ names: [String]) -> String? {
-        let held = names.filter { l in
-            let s = l.trimmingCharacters(in: .whitespacesAndNewlines)
-            return !s.isEmpty && stopBefore?.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
-        }
+        let held = names.filter(stops)
         if ran == 0, held.contains(where: allow.contains), allowed == nil || allowed == press { allowed = press; return nil }
         return held.first
+    }
+    func stops(_ name: String) -> Bool {
+        let s = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !s.isEmpty && stopBefore?.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
     }
     func nextPress() { press += 1 }
 
@@ -42,7 +43,11 @@ final class Host {
     func reply() -> [String: Any] {
         var out: [String: Any] = [:]
         if of > 0 { out["act"] = ["ran": ran, "of": of] as [String: Any] }
-        if let held { out["needs_yes"] = ["step": held.step, "label": held.label] as [String: Any] }
+        if let held {
+            var need: [String: Any] = ["step": held.step, "label": held.label]
+            if !held.about.isEmpty { need["about"] = held.about }
+            out["needs_yes"] = need
+        }
         guard data, let pid, let snap = memory(pid).latest else { return out }
         out["pid"] = Int(pid)
         out["front"] = isFront(pid)
@@ -74,5 +79,6 @@ final class Host {
 /// Thrown before the press, so nothing has happened yet.
 struct NeedsYes: Error, CustomStringConvertible {
     let label: String
+    var about: [String] = []  // who it goes to and what it says it is about
     var description: String { "not pressed: \"\(clip(label, 60))\" needs the user's yes first" }
 }

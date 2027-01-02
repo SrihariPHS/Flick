@@ -13,7 +13,7 @@ final class Meter:ObservableObject {@Published var level=0.0}
 
 /// Choices that are on until someone turns them off.
 enum Habit {
-    static let drop="pillDrop",quiet="quietDone",behind="workBehind",tidy="closeLookups",notes="screenNotes",words="noteWords",hands="codexUsesFlickHands"
+    static let drop="pillDrop",quiet="quietDone",behind="workBehind",tidy="closeLookups",notes="screenNotes",keys="keepKeyboard",words="noteWords",hands="codexUsesFlickHands"
     static func on(_ key:String)->Bool {defaults.object(forKey:key) as? Bool ?? true}
 }
 /// What runs when nothing is chosen here: Terra where this sign-in offers it, otherwise the CLI's own default.
@@ -207,11 +207,17 @@ class Agent:ObservableObject {
     @Published var attachmentName=""
     @Published var accessMessage="" {didSet{if !accessMessage.isEmpty && oldValue.isEmpty {accessShown=Date()};if accessMessage.isEmpty && !accessLines.isEmpty {accessLines=[]}}}
     var accessShown=Date.distantPast
-    var accessID:Any? {didSet{if accessID == nil {permissionKey=nil;pendingSend=false;consequenceKey=nil}}}
+    var accessID:Any? {didSet{if accessID == nil {permissionKey=nil;pendingSend=false;consequenceKey=nil;taskKey=nil}}}
     var permissionKey:String?
     /// What an Allow on the consequential step showing now is remembered as: that kind of
     /// step in that app, and whether beyond this task. See `consequenceMemory`.
     var consequenceKey:(key:String,lasting:Bool)?
+    /// The same kind of step in that app, for the rest of this task only. Offered where an Allow is not remembered.
+    @Published var taskKey:String?
+    /// What was typed for the running task, until the task has taken it.
+    var adding=""
+    /// Presses counted when the request was sent.
+    var handsOff=UInt64.max
     /// Deletes and payments allowed during this task. The next task asks again.
     var taskApprovals=Set<String>()
     var pendingSend=false
@@ -336,9 +342,10 @@ class Agent:ObservableObject {
         guard let input,let bytes=try? JSONSerialization.data(withJSONObject:d) else{return}
         pipe.async {try? input.fileHandleForWriting.write(contentsOf:bytes+Data([10]))}
     }
-    func answerAccess(_ allow:Bool,manual:Bool=true){
+    func answerAccess(_ allow:Bool,manual:Bool=true,all:Bool=false){
         guard let request=accessID,let input else{return}
         let scope=permissionKey,memory=consequenceKey
+        if allow && all,let taskKey {taskApprovals.insert(taskKey)}
         accessID=nil;accessMessage="";expectProgress(after:30)
         do {
             let response:[String:Any]=["accessID":request,"allow":allow],ticket=generation
@@ -422,7 +429,7 @@ class Agent:ObservableObject {
     func newRecording(){Agent.recordings+=1;recording=Agent.recordings}
     func boot(connect:Bool=false){
         sendConsent=nil
-        pendingSpeech=nil;cancelProgressCheck();accessID=nil;accessMessage="";generation+=1;steerable=false;pending=false
+        pendingSpeech=nil;cancelProgressCheck();accessID=nil;accessMessage="";generation+=1;steerable=false;pending=false;returnAdding()
         let id=generation
         if let p=process,p.isRunning { kill(-p.processIdentifier,SIGTERM);p.terminate() }
         process=nil;input=nil
@@ -509,12 +516,14 @@ class Agent:ObservableObject {
                             // didn't ask for still asks, and private mode neither uses nor saves these.
                             if d["confirm"] as? Bool == true,d["once"]==nil,!self.privateMode,
                                let label=d["actionLabel"] as? String,let app=d["actionApp"] as? String,
-                               let memory=Agent.groupMemory(labels:d["actionLabels"] as? [String] ?? [label],app:app),
-                               !(matches(label,#"^(?:yes,? |ok,? |confirm,? )?(?:send|submit|publish|post|reply all|forward)\b"#) && (self.planned || !Agent.sendingAsked(self.authority))) {
-                                if self.remembers(memory.key) || self.taskApprovals.contains(memory.key) {
-                                    self.answerAccess(true,manual:false);return
+                               let memory=Agent.groupMemory(labels:d["actionLabels"] as? [String] ?? [label],app:app) {
+                                if self.taskApprovals.contains(memory.key) {self.answerAccess(true,manual:false);return}
+                                if matches(label,#"^(?:yes,? |ok,? |confirm,? )?(?:send|submit|publish|post|reply all|forward)\b"#) && (self.planned || !Agent.sendingAsked(self.authority)) {
+                                    self.taskKey=memory.key
+                                } else {
+                                    if self.remembers(memory.key) {self.answerAccess(true,manual:false);return}
+                                    self.consequenceKey=memory
                                 }
-                                self.consequenceKey=memory
                             }
                             // Ordinary grants never authorize consequential steps.
                             if d["confirm"] == nil && (defaults.bool(forKey:"allowComputerUseApps") || self.remembers(self.permissionKey)) {
@@ -527,11 +536,11 @@ class Agent:ObservableObject {
                         if let enabled=d["steerable"] as? Bool {self.steerable=enabled;if enabled {self.drainSpeech()}}
                         if d["steered"] != nil {
                             self.pending=false;self.pendingSpeech=nil
-                            self.updates+="\nCorrection: "+self.draft
-                            self.history=String((self.history+"\nUser update: "+self.draft).suffix(8000))
-                            self.draft="";self.detach()
+                            self.updates+="\nCorrection: "+self.adding
+                            self.history=String((self.history+"\nUser update: "+self.adding).suffix(8000))
+                            self.adding="";self.detach()
                             self.note("Added to this task")
-                            if self.inline {if controller.a===self {controller.closeInline()} else {self.inline=false}}
+                            if controller.a !== self {self.inline=false} else if self.inline,self.draft.isEmpty,!Habit.on(Habit.keys) {controller.closeInline()}
                             self.drainSpeech()
                         }
                         if d["rejected"] != nil {self.rejectUpdate()}
@@ -617,7 +626,7 @@ class Agent:ObservableObject {
     }
     func reset(){
         Markup.shared.clear(for:self);Watch.shared.clear(for:self);Lookout.shared.clear(for:self)
-        activity=[:];sentFacts=[];recentAppActions=[];clearCheckpoint();pinned="";queue=[];trail=[];held="";unread=false;outcome="";options=nil;typedBacklog=[];stopVoice();detach();cleanImages();clearRecent();history="";answer="";question="";draft="";failed=false;folded=false;boot()
+        activity=[:];sentFacts=[];recentAppActions=[];clearCheckpoint();pinned="";queue=[];trail=[];held="";unread=false;outcome="";options=nil;typedBacklog=[];adding="";stopVoice();detach();cleanImages();clearRecent();history="";answer="";question="";draft="";failed=false;folded=false;boot()
     }
     static func onlyLook(_ text:String)->Bool {
         matches(text,#"(?i)\b(?:only|just)\s+(?:look|read|watch)\b|\blook\s+only\b|\bjust\s+observe\b"#)
@@ -716,6 +725,9 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
     var trackingMenu=false
     var resultID=0
     /// A result stays until you dismiss it or ask for something else.
+    private var pillVisibleAndQuiet:Bool {a.pillVisible && !a.conversation && !a.simplyDone && !a.reply.isEmpty}
+    /// Keys and buttons pressed by a hand, ever. What Flick sends to an app is not counted.
+    static func touches()->UInt64 {[CGEventType.keyDown,.leftMouseDown,.rightMouseDown].reduce(0){$0+UInt64(CGEventSource.counterForEventType(.hidSystemState,eventType:$1))}}
     func finished(_ f:Agent){
         guard f===a else {
             // One that is waiting says so in its place in the row. It opens by itself only if you aren't using the one that is.
@@ -729,6 +741,8 @@ class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
         lastPhase="";a.folded=false
         presentActivity()
         if pill.isKeyWindow {a.unread=false}
+        // Nobody touched anything since Return: what they type next is for Flick. After "Done." it is for what was done.
+        else if Habit.on(Habit.keys),pillVisibleAndQuiet,a.handsOff==Controller.touches() {beginInline()}
         if !a.conversation && !a.failed && ["answer","reply","reported","verified"].contains(a.outcome) {NSSound(named:"Pop")?.play()}
         // On a call the menu bar goes back to “Listening”. The reply itself stays in the pill.
         DispatchQueue.main.asyncAfter(deadline:.now()+8){

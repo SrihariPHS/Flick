@@ -8,7 +8,7 @@ source test/app.sh
 work=$(mktemp -d)
 # No model, no microphone: the test sets what Flick is doing.
 swiftc -swift-version 5 test/KeySink.swift -o "$work/KeySink"
-swiftc -j 3 -swift-version 5 -target arm64-apple-macos27.2 "$work/Copy.swift" "$work/Recall.swift" test/PillTest.swift Voice.swift Notch.swift Activity.swift Pill.swift Flicks.swift Markup.swift Follow.swift Settings.swift Servers.swift Context.swift Calls.swift Welcome.swift Companion.swift Quick.swift OutputVolume.swift Parakeet.swift Speaker.swift CallHealth.swift ThirdParty/Freefall/*.swift "${flags[@]}" -o "$work/PillTest" 2> >(grep -v 'was built for newer' >&2)
+app_test pill test/PillTest.swift "$work/PillTest"
 status_=0
 if [[ ${1:-} == shots ]]; then
   export PILL_SHOTS=${2:?folder}; mkdir -p "$PILL_SHOTS"
