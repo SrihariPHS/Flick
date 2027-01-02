@@ -390,24 +390,27 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
             }
             noteSearch(node, of: table.total)
             // A page's sheet has a cell that is chosen. Without this the model takes a picture, or double-clicks and edits what was there.
-            if snap.hasWebContent, rows.contains(where: { $0.children.contains { $0.role == "Cell" && ($0[.selected] as? Bool) == true } }) {
-                note("# cells of a row, from c1: {set:\"e15c2\",value:\"x\"} types into the 2nd and confirms it")
-            }
+            // Each cell has its number beside it: counted by the model, one in five went into the wrong column.
+            let sheet = snap.hasWebContent && rows.contains { $0.children.contains { $0.role == "Cell" && ($0[.selected] as? Bool) == true } }
+            if sheet { note("# {set:\"e15c2\",value:\"x\"} types into cell c2 of row e15 and confirms it") }
             for (i, r) in rows.enumerated() {
                 let number = number(r, i)
                 let slot = snap.entries.count
                 snap.entries.append(Entry(id: "", text: "", role: "Row", target: .element(r.element), cells: r.children.map(\.element), place: options.frames ? frame(r.element) : nil))
                 let collected = RowText()
+                var named: [String] = []
                 for (c, cell) in r.children.enumerated() {
                     let held = snap.entries.count
                     show(cell, cell: "[r\(number),c\(c + 1)]", row: collected)
                     // A page's sheet: the cell to fill in is an empty one, and two alike are two.
                     guard snap.hasWebContent else { continue }
                     if collected.columns.count == collected.start, snap.entries.count == held { collected.columns.append("") }
+                    if sheet { named.append(("c\(c + 1) " + collected.columns[collected.start...].joined(separator: " ")).trimmingCharacters(in: .whitespaces)) }
                     collected.start = collected.columns.count
                 }
                 let joined = collected.columns.allSatisfy(\.isEmpty) ? "" : collected.columns.joined(separator: " | ")
-                var line = "Row[r\(number)]" + (joined.isEmpty ? "" : " \"\(joined)\"")
+                let shown = sheet ? named.joined(separator: " | ") : joined
+                var line = "Row[r\(number)]" + (shown.isEmpty ? "" : " \"\(shown)\"")
                 if (r[.selected] as? Bool) == true { line += " *selected" }
                 if (r[.disclosing] as? Bool) == true { line += " (expanded)" }
                 snap.entries[slot].text = line

@@ -73,6 +73,7 @@ func leaveIfLost() {
 let socketFolder = folder < 0 ? nil : DispatchSource.makeFileSystemObjectSource(fileDescriptor: folder, eventMask: [.write, .delete, .rename, .revoke], queue: .global())
 socketFolder?.setEventHandler { leaveIfLost() }
 socketFolder?.resume()
+leaveIfLost()  // it may have gone before anyone watched
 Thread.detachNewThread {
     func file() -> [Int] { var s = stat(); return stat(Bundle.main.executablePath ?? CommandLine.arguments[0], &s) == 0 ? [Int(s.st_ino), s.st_mtimespec.tv_sec] : [] }
     let mine = file()

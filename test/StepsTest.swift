@@ -505,6 +505,52 @@ func stopped() {
     check("repeat: Stop between two presses stops", !ok && b.presses.count == 1, "\(r.error) \(b.presses)")
 }
 
+/// Found by an independent reader of the rule.
+func swapped() throws {
+    do {
+        let old = El("Button","→"), next = El("Button","→")
+        old.help = "Next page"; next.help = "Submit application"
+        var log = [String]()
+        old.press = { log.append("next"); old.replace(with: next) }; next.press = { log.append("submit") }
+        let r = Run { $0.add(old) }
+        r.go([["click": r.id("→"), "times": 2]])
+        check("repeat: not into a Submit", log == ["next"], "\(log) \(r.error)")
+    }
+    do {
+        let go = El("Button", "Update"), field = El("TextField","Billing",value:"Pending")
+        go.press = { field.replace(with: El("TextField","Shipping",value:"Approved")) }
+        let r = Run { $0.add(go); $0.add(field) }
+        check("expect: not of another field", !r.go([["click":r.id("Update")],["expect":r.id("Billing"),"value":"Approved","timeout":0]]))
+    }
+    for numeric in [true, false] {
+        let first = El("Button", numeric ? "10:00" : "Reserve", value: numeric ? "" : "Morning")
+        let next = El("Button", numeric ? "14:00" : "Reserve", value: numeric ? "" : "Evening")
+        var log = [String]()
+        first.press = { log.append("morning"); first.replace(with: next) }
+        next.press = { log.append("evening") }
+        let r = Run { $0.add(first) }
+        r.go([["click": r.id(first.label), "times": 2]])
+        check(numeric ? "repeat: 10:00 is not 14:00" : "repeat: another value on the button", log == ["morning"], "\(log) \(r.error)")
+    }
+    let first = El("StaticText", "#4521"), second = El("StaticText", "#9999")
+    let limit = El("TextField", "Limit", value: "10"), other = El("TextField", "Limit", value: "90")
+    let r = Run { $0.add(first); $0.add(limit); $0.add(second); $0.add(other) }
+    let steps: [[String: Any]] = [["set": r.id("Limit"), "value": "90"]]
+    let ok = r.go(steps)
+    check("field: takes the value", ok && limit.value == "90", r.error)
+    first.replace(with: El("StaticText", "#9999")); limit.replace(with: El("TextField", "Limit", value: "90"))
+    second.replace(with: El("StaticText", "#4521")); other.replace(with: El("TextField", "Limit", value: "10"))
+    check("field: another order has that value", !r.act.confirmsSettings(try steps.map { try Step($0) }, in: r.act.read()))
+    let field = El("TextField", "Recipient")
+    let mail = Run { $0.add(field); outer.add(El("Toolbar", "Message", [El("Button","Back"), El("MenuButton","Reply"), El("Button","Forward"), El("Button","Reload"), El("Button","Archive")])) }
+    Session.current.host = try! Host(["cu": ["data": true, "stop_before": "^(delete|send|pay|forward)"]])
+    holder = field
+    var asked = false
+    do { try mail.act.beforeReturn() } catch is NeedsYes { asked = true }
+    holder = nil
+    check("return: Forward beside a mail's Reply menu", asked)
+}
+
 @main
 enum StepsTest {
     static func main() throws {
@@ -513,7 +559,7 @@ enum StepsTest {
         try session.use {
             session.begin("run")
             defer { session.end() }
-            popups(); try toggled(); cells(); repeats(); counted(); rows(); try others(); stopped()
+            popups(); try toggled(); cells(); repeats(); counted(); rows(); try others(); try swapped(); stopped()
         }
         print("\(checks - failures)/\(checks) step checks passed")
         exit(failures == 0 ? 0 : 1)

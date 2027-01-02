@@ -310,29 +310,33 @@ final class Act {
         guard let snap = mem.latest, !snap.narrowed, !snap.partial, !snap.unanswered else { return nil }
         let page = all(snap)
         guard let at = page.firstIndex(where: { if case .element(let x)? = $0.target { return same(x, e) }; return false }) else { return nil }
-        // Each of these is pressed by itself, with its own yes.
-        let risky = (names(e) + [page[at].label]).contains { name in
+        return Spot(element: e, window: topWindow(attrElement(e, kAXWindowAttribute)), page: page, at: at, risky: isRisky(e))
+    }
+
+    /// Each of these is pressed by itself, with its own yes.
+    private func isRisky(_ e: AXUIElement) -> Bool {
+        names(e).contains { name in
             name.range(of: #"\b(delete|pay|send|post|submit)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
                 || session.host?.stopBefore?.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
         }
-        return Spot(element: e, window: topWindow(attrElement(e, kAXWindowAttribute)), page: page, at: at, risky: risky)
     }
 
-    /// What now stands where a control stood that is gone: the same thing if every word around it is still the same.
-    /// Only numbers may have changed, and what these steps filled in themselves.
-    private func redrawn(_ was: Spot, in snap: Snapshot?) -> Entry? {
+    /// What now stands where a control stood that is gone: the same thing if its name and all around it still read the same,
+    /// but for what these steps filled in. `counting`: a press was to change a number, so numbers around it may differ.
+    private func redrawn(_ was: Spot, in snap: Snapshot?, counting: Bool = false) -> Entry? {
         guard let snap, !snap.narrowed, !snap.partial, !snap.unanswered, isGone(was.element) else { return nil }
         let page = all(snap)
         guard page.count == was.page.count, case .element(let new)? = page[was.at].target, sameWindow(was.window, topWindow(attrElement(new, kAXWindowAttribute))) else { return nil }
         let filled = Set(requested.values.compactMap { $0.spot?.at })
         func number(_ s: String) -> Bool { s.contains(where: \.isNumber) && !s.contains(where: \.isLetter) }
-        func alike(_ a: String, _ b: String) -> Bool { a == b || number(a) && number(b) }
+        func alike(_ a: String, _ b: String) -> Bool { a == b || counting && number(a) && number(b) }
         for (i, now) in page.enumerated() {
             let old = was.page[i], own = i == was.at
             guard now.role == old.role else { return nil }
             if now.id == nil, now.text != old.text { return nil }
-            if own, ["Text", "StaticText"].contains(now.role) { continue }
-            guard alike(old.label, now.label), own || filled.contains(i) || alike(old.value, now.value) else { return nil }
+            // Its own value is for the caller to judge. A text is its value.
+            if own { guard now.label == old.label || ["Text", "StaticText"].contains(now.role) else { return nil }; continue }
+            guard alike(old.label, now.label), filled.contains(i) || toggles.contains(now.role) || alike(old.value, now.value) else { return nil }
         }
         return page[was.at]
     }
@@ -342,7 +346,12 @@ final class Act {
         waitQuiet(pid, atMost: 0.3)
         guard isGone(was.element) else { return .element(was.element) }
         var new: Target?
-        if !was.risky { _ = settledFor(0.5) { new = redrawn(was, in: read())?.target; return new != nil || session.isCancelled } }
+        if !was.risky {
+            _ = settledFor(0.5) {
+                if let now = redrawn(was, in: read(), counting: true), now.value == was.page[was.at].value, case .element(let e)? = now.target, !isRisky(e) { new = now.target }
+                return new != nil || session.isCancelled
+            }
+        }
         guard !session.isCancelled else { throw CUError("stopped") }
         guard let new else { throw CUError("\(done), then the page drew \"\(clip(was.page[was.at].label, 60))\" again" + (was.risky ? "" : " and something around it has changed") + ": look before pressing on") }
         return new
@@ -606,10 +615,9 @@ final class Act {
 
     /// In a bar that holds the buttons of a browser and nothing else, or in a browser itself, and called nothing else.
     private func isBrowsersForward(_ e: AXUIElement) -> Bool {
-        let own = names(e).filter { !$0.isEmpty }
-        guard !isWeb(e), own.allSatisfy({ $0 == "Forward" || session.host?.stops($0) != true }), let bar = attrElement(e, kAXParentAttribute) else { return false }
+        guard !isWeb(e), names(e).allSatisfy({ $0 == "Forward" || session.host?.stops($0) != true }), let bar = attrElement(e, kAXParentAttribute) else { return false }
         // Between Back and Reload, as no other Forward stands. What else is in the same bar or window says nothing.
-        let buttons = attrList(bar, kAXChildrenAttribute).filter { roleOf($0) == "Button" }
+        let buttons = attrList(bar, kAXChildrenAttribute)
         guard let at = buttons.firstIndex(where: { same($0, e) }), at > 0, at + 1 < buttons.count else { return false }
         return nameOf(buttons[at - 1]) == "Back" && ["Reload", "Reload page", "Reload this page", "Stop"].contains(nameOf(buttons[at + 1]))
     }
@@ -1791,7 +1799,7 @@ final class Act {
             let entries = read().entries
             several = []
             var entry = entries.first { $0.id == name }
-            if entry == nil, let was = expected[name] { entry = redrawn(was, in: mem.latest) }
+            if entry == nil, let was = expected[name] { entry = redrawn(was, in: mem.latest, counting: true) }
             if entry == nil, !byId { switch Act.match(name, in: entries) { case .one(let e): entry = e; case .many(let all): several = all; case .none: break } }
             if let entry, entry.target != nil {
                 found = true
