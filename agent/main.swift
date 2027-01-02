@@ -19,6 +19,13 @@ let here = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPat
 let home = NSHomeDirectory()
 signal(SIGPIPE, SIG_IGN)
 
+/// What comes after this line in the engine's reply is the whole window, and no news.
+let wholeWindow = "\nnow on screen:\n"
+/// What the steps before a question did, and what that changed.
+func soFar(_ reply: String) -> String {
+    reply.components(separatedBy: wholeWindow)[0].split(separator: "\n").filter { l in ["did: ", "- ", "+ ", "~ "].contains { l.hasPrefix($0) } }.joined(separator: "\n")
+}
+
 // MARK: - The ask-first rule
 
 let asked = #"^[\p{S}\p{P}\p{Cf}\p{M}\s]*(?:yes,? |ok,? |confirm,? |permanently )?(?:(?:invite|give access|grant access|share with|share publicly|make (?:it |this )?public|donate|subscribe(?! to)|clear (?:conversation|chat|messages)|disable protection|disable security|allow full access|turn off protection|place bet|bet now|cash out|deposit|buy in|leave table|forfeit|delete|erase|remove|uninstall|discard|don[’']t save|move .{0,60}\b(?:trash|bin)\b|empty .{0,20}\b(?:trash|bin)\b|pay|buy|purchase|transfer|place (?:your |my )?(?:order|bid)|(?:complete|confirm) (?:your |my |the |this )?(?:purchase|order|payment|booking|bid|transfer)|confirm (?:and|&) (?:pay|buy)|agree (?:and|&) (?:pay|buy|subscribe)|(?:close|quit|exit|leave) without saving|clear (?:all )?(?:browsing |your |search )?(?:history|data)|(?:factory )?reset (?:all|this|your|to factory|to default|settings?)|factory reset|revert (?:to|all|changes)|deactivate|close (?:my |your |this )?account|cancel (?:my |your |this )?(?:order|subscription|booking|membership|plan)|forget this|shut down|restart now|revoke|(?:squash and |rebase and )?merge pull request|(?:squash|rebase) and merge|confirm (?:squash and |rebase and )?merge|leave (?:group|server|team|organi[sz]ation)|replace(?: all)?|overwrite)\b|(?:send|reply all|forward|שלח|שליחה|מחק|מחיקה|שלם|إرسال|حذف|دفع|enviar|eliminar|pagar|envoyer|supprimer|payer|senden|löschen|bezahlen|送信|削除|支付|发送|删除|submit|publish|post(?! (?:the )?(?:big |small )?blind)|schedule send|tweet|confirm (?:and|&) (?:send|submit|post|publish))\b)"#
@@ -682,7 +689,8 @@ func relay(_ socketPath: String, _ dir: String, _ agent: pid_t, early: Bool = fa
                 // The rest goes on in the app the steps had moved to by then.
                 app = steps.prefix(ran).compactMap { $0["app"] as? String }.last ?? app
                 steps = Array(steps.dropFirst(ran))
-                if ran > 0, let did = (text(result).first?["text"] as? String)?.split(separator: "\n").last(where: { $0.hasPrefix("did: ") }) { said.append(["type": "text", "text": String(did)]) }
+                // With what changed, or the model has to look again at what the steps before this one did.
+                if ran > 0, let reply = text(result).first?["text"] as? String, case let told = soFar(reply), !told.isEmpty { said.append(["type": "text", "text": told]) }
                 if yes(label, app) { said.append(["type": "text", "text": "The user said yes to \"\(label)\". Then:"]) } else {
                     refused = true
                     said.append(["type": "text", "text": "The user said no to \"\(label)\". That step and the rest did not run. Do not try another way."])
@@ -993,7 +1001,7 @@ class Agent {
     /// A note, "looks the same" or a new dialog is for Claude to judge.
     func plainlyWorked(_ reply: String) -> Bool {
         // The rest is the whole window, and no news.
-        let lines = (reply.range(of: "\nnow on screen:\n").map { reply[..<$0.lowerBound] } ?? reply[...]).split(separator: "\n")
+        let lines = (reply.range(of: wholeWindow).map { reply[..<$0.lowerBound] } ?? reply[...]).split(separator: "\n")
         if let site = wanted {
             wanted = nil
             // What a page says of itself, not a button that has nothing to offer just now ("Flights not available").
