@@ -336,8 +336,35 @@ final class Act {
 
     /// Stops before a press that the program behind this agent wants a yes for, by all that one control is called now.
     private func ask(_ labels: [String]) throws {
-        guard guarded, let l = session.host?.minds(labels) else { return }
-        throw NeedsYes(label: l)
+        guard guarded, let host = session.host else { return }
+        if !mem.addresses.isEmpty, labels.contains(where: host.stops) {
+            let shown = letter().text
+            let lost = mem.addresses.filter { !shown.contains($0) }
+            mem.addresses = []
+            if let one = lost.sorted().first { throw CUError("\(one) was typed but is not on screen now, so an app may have put somebody else there. Nothing was pressed. Check who this goes to first") }
+        }
+        guard let l = host.minds(labels) else { return }
+        throw NeedsYes(label: l, about: letter().head)
+    }
+
+    /// Who the message in front goes to and its subject, for the card, and everything that is written there.
+    private func letter() -> (head: [String], text: String) {
+        let entries = (stale || mem.latest == nil || mem.latest!.narrowed ? read() : mem.latest!).entries
+        func said(_ x: Entry) -> String {
+            guard x.value.isEmpty, textRoles.contains(x.role), case .element(let e)? = x.target else { return x.value }
+            return attrList(e, kAXChildrenAttribute).map { c in let v = text(attr(c, kAXValueAttribute)); return v.isEmpty ? nameOf(c) : v }.filter { !$0.isEmpty }.joined(separator: ", ")
+        }
+        let head = entries.compactMap { x -> String? in
+            guard textRoles.contains(x.role) || x.role == "ComboBox", let name = x.label.range(of: #"(?i)^(?:to|cc|bcc|subject)\b"#, options: .regularExpression), x.label.count < 20, case let v = said(x), !v.isEmpty else { return nil }
+            return x.label[name].capitalized + ": " + clip(v, 120)
+        }
+        return (head, entries.map { $0.label + " " + said($0) }.joined(separator: "\n").lowercased())
+    }
+
+    /// An address these steps write has to be there still when the message goes out: apps complete what is typed.
+    private func address(_ s: String) {
+        var rest = s[...]
+        while let r = rest.range(of: #"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"#, options: .regularExpression) { mem.addresses.insert(rest[r].lowercased()); rest = rest[r.upperBound...] }
     }
 
     /// What is on screen, or nothing is pressed: a button that was not read cannot be asked about.
@@ -592,6 +619,7 @@ final class Act {
             workIn(e)
             onText = textRoles.contains(roleOf(e)) && attrString(e, kAXFilenameAttribute) == nil
             try set(e, value)
+            address("\(value)")
         case .type(let s, let into):
             if let into {
                 let t = try resolve(into), was = focusedElement(pid)
@@ -605,6 +633,7 @@ final class Act {
             if into == nil, let opened { awaitField(opened) }
             takeWholeName(s)
             try typeGuarded(s)
+            address(s)
         case .key(let combo, let times):
             try confirmCaret()
             noteOpener(combo)

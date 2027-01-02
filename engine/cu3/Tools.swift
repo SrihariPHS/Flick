@@ -193,7 +193,7 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
         let began = CACurrentMediaTime()
         defer { if tracing { fputs("\(Int((CACurrentMediaTime() - began) * 1000)) ms  \(describe(step, memory(run.app.processIdentifier)))\n", stderr) } }
         do { try run.run(step); done.append(describe(step, memory(run.app.processIdentifier))); host?.ran = done.count } catch {
-            if let stop = error as? NeedsYes { host?.held = (i + 1, stop.label) }
+            if let stop = error as? NeedsYes { host?.held = (i + 1, stop.label, stop.about) }
             let left = steps.count - i - 1
             failure = "step \(i + 1) (\(describe(step, memory(run.app.processIdentifier)))) failed: \(error)" + (left > 0 ? "\n\(left) later step\(left == 1 ? "" : "s") not run" : "") + "\n"
             break
@@ -298,7 +298,7 @@ func launch(_ name: String, _ document: String?, show: Bool = false) throws -> N
     let finish = { (a: NSRunningApplication?, e: Error?) in app = a; failure = e; done.signal() }
     if let document {
         let item: URL
-        if document.contains("://") || document.hasPrefix("data:") || document.hasPrefix("x-apple.systempreferences:") { guard let u = URL(string: document) else { throw CUError("bad url \(document)") }; item = u }
+        if document.contains("://") || ["data:", "mailto:", "x-apple.systempreferences:"].contains(where: document.hasPrefix) { guard let u = URL(string: document) else { throw CUError("bad url \(document)") }; item = u }
         else {
             item = URL(fileURLWithPath: (document as NSString).expandingTildeInPath)
             guard FileManager.default.fileExists(atPath: item.path) else { throw CUError("no file at \(item.path)") }
@@ -577,7 +577,7 @@ private func open(_ app: String, _ document: String?, _ before: [AXUIElement], _
         waitQuiet(pid, atMost: page ? 0.1 : 1)
         let name = URL(fileURLWithPath: document).lastPathComponent.lowercased(), bare = (name as NSString).deletingPathExtension
         // An app that is only starting first brings back every window it had when it was last closed.
-        let starting = app.launchDate.map { Date().timeIntervalSince($0) < 10 } ?? false, local = !document.contains("://") && !document.hasPrefix("data:") && !document.hasPrefix("x-apple.")
+        let starting = app.launchDate.map { Date().timeIntervalSince($0) < 10 } ?? false, letter = document.hasPrefix("mailto:"), local = !letter && !document.contains("://") && !document.hasPrefix("data:") && !document.hasPrefix("x-apple.")
         let stop = Date().addingTimeInterval(starting ? 8 : page ? 0.15 : 1.5)
         var found: AXUIElement?, note = ""
         // Not every app says which document a window shows: stop looking once it has a window and nothing happens any more.
@@ -588,6 +588,7 @@ private func open(_ app: String, _ document: String?, _ before: [AXUIElement], _
             let mute = windows.filter { !bare.isEmpty && shows($0, document, local: local) == nil && title($0).lowercased().hasPrefix(bare) }
             let new = mute.filter { w in !before.contains { same($0, w) } }
             found = windows.first { shows($0, document, local: local) == true } ?? new.first ?? (mute.count == 1 && !local ? mute[0] : nil)
+            if letter, found == nil { found = windows.first { w in !before.contains { same($0, w) } } }
             // It was open already, in an app that does not say so.
             if found == nil, mute.count == 1, CACurrentMediaTime() - max(opened, lastChange(pid)) > 0.7 { found = mute[0]; note = "note: \"\(title(mute[0]))\" was open already and is taken for this file by its name: check that it is\n" }
             // It may have come as a tab behind another.

@@ -15,7 +15,7 @@ extension Agent {
     var queued:Bool {busy && status=="Waiting for the screen"}
     /// Something is going on, so typing opens a row beneath it instead of being the pill itself.
     var underway:Bool {working || conversation || paused || !accessMessage.isEmpty}
-    var typing:Bool {accessMessage.isEmpty && (!underway || inline)}
+    var typing:Bool {!underway || inline}
     /// The words worth showing. While a task runs, its drafts and steps stay out of the way.
     var reply:String {
         if conversation {return replyText}
@@ -420,6 +420,9 @@ struct Activity:View {
             HStack(spacing:8){
                 Spacer()
                 Button {a.answerAccess(false)} label:{Text("Don’t allow").padding(.horizontal,16)}.buttonStyle(Choice())
+                if a.taskKey != nil {
+                    Button {a.answerAccess(true,all:true)} label:{Text("Allow all").padding(.horizontal,16)}.buttonStyle(Choice()).help("Don’t ask again for this until the task is done")
+                }
                 Button {a.answerAccess(true)} label:{Text(a.lasting ? "Always allow":"Allow").padding(.horizontal,16)}.buttonStyle(Choice(main:true))
             }
         }.padding(.horizontal,16).padding(.top,2).padding(.bottom,14)
@@ -515,7 +518,7 @@ struct Activity:View {
             }.buttonStyle(PillKey()).disabled(a.pending).help("Add a file, a picture of the screen or selected text").accessibilityLabel("Add to request")
             ZStack(alignment:.leading){
                 TextField("",text:$a.draft,prompt:Text(confirming ? "":"\u{2009}"+prompt),axis:.vertical) // a sliver of room, so the caret isn’t on the first letter
-                    .textFieldStyle(.plain).font(.system(size:15)).lineLimit(1...8).focused($writing).disabled(a.pending)
+                    .textFieldStyle(.plain).font(.system(size:15)).lineLimit(1...8).focused($writing)
                     .accessibilityLabel(prompt)
                 if confirming {
                     Text(a.reply).font(.system(size:15,weight:.medium)).lineLimit(1).allowsHitTesting(false)
@@ -662,7 +665,7 @@ extension Controller {
     /// Opens the typing row, ready for the keyboard, wherever the pill already is.
     func beginInline(){
         if NotchLink.shared.attached {show();return}
-        guard a.accessMessage.isEmpty else{presentActivity();return}
+        guard a.accessMessage.isEmpty || a.inline else{presentActivity();return}
         if a.underway {a.inline=true}
         presentActivity();pill.takesKeys=true;pill.makeKeyAndOrderFront(nil);a.ticket+=1
         // SwiftUI can miss a focus change while the panel is still becoming key.
@@ -682,27 +685,31 @@ extension Controller {
     }
     /// Escape. Over a call or a task it closes the typing row and nothing else.
     func close(){
-        if a.underway && a.inline && a.accessMessage.isEmpty {closeInline()} else {hide()}
+        if a.underway && a.inline {closeInline()} else {hide()}
     }
     func sendInline(){
         let text=a.draft.trimmingCharacters(in:.whitespacesAndNewlines)
         if a.busy && !a.pending && !a.hasContext && Quick.moveBehind(text) {
             a.draft="";a.moveBehind();closeInline();return
         }
-        if a.working && (a.quickRunning || !a.steerable) && !a.pending {
+        if a.working && (a.quickRunning || !a.steerable || a.pending) {
             let intent=Intent.read(a.normalized(text))
             if intent == .stop {a.draft="";stop();closeInline();return}
             if intent == .pause && a.busy {a.draft="";a.pauseWork();closeInline();return}
             guard !a.hasContext else{a.hint="Flick will be ready for this in a moment. Send it again then.";return}
-            if !text.isEmpty {a.holdTyped(text);closeInline()}
+            if !text.isEmpty {a.holdTyped(text);stayOrClose()}
             return
         }
         guard a.canSubmit else{return}
         a.folded=false
         a.hint="" // it was about the words being written
+        let adds=a.busy
         a.submit()
-        // An addition to a running task keeps its row until the task has taken it.
-        if !a.pending && a.draft.isEmpty {closeInline()}
+        if adds {stayOrClose()} else if a.draft.isEmpty {closeInline();a.handsOff=Self.touches()}
+    }
+    /// After an addition the box stays for the next one. The first request gives the keyboard back to the app it is about.
+    private func stayOrClose(){
+        if !Habit.on(Habit.keys),!a.pending,a.draft.isEmpty {closeInline()}
     }
     func resume(){
         guard a.paused else{return}

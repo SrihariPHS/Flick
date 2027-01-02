@@ -158,6 +158,11 @@ extension Agent {
         guard !typedBacklog.isEmpty else{return}
         draft=(typedBacklog+(draft.isEmpty ? []:[draft])).joined(separator:"\n");typedBacklog=[];inline=true
     }
+    /// The task did not take the addition: it goes back in front of what was typed since.
+    func returnAdding(){
+        guard !adding.isEmpty else{return}
+        draft=adding+(draft.isEmpty ? "":"\n"+draft);adding=""
+    }
     func pauseWork(){
         guard busy else{return}
         returnTyped()

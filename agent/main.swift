@@ -27,7 +27,7 @@ let asked = #"^(?:yes,? |ok,? |confirm,? |permanently )?(?:(?:invite|give access
 func risky(_ tool: String, _ a: [String: Any]) -> String? {
     if tool == "open", let to = (a["file"] ?? a["url"]) as? String, !to.hasPrefix("/"), !to.hasPrefix("~"),
        let scheme = to.range(of: #"^[A-Za-z][A-Za-z0-9+.-]*:"#, options: .regularExpression).map({ to[$0].dropLast().lowercased() }),
-       !["http", "https", "file", "x-apple.systempreferences", "maps"].contains(scheme) { return "Open \(to.prefix(80))" }
+       !["http", "https", "file", "x-apple.systempreferences", "maps", "mailto"].contains(scheme) { return "Open \(to.prefix(80))" }
     if tool == "open", let to = (a["file"] ?? a["url"]) as? String, to.range(of: #"(?i)\.(command|sh|zsh|bash|tool|terminal|workflow|scpt|scptd|applescript|jar|pkg)/?$"#, options: .regularExpression) != nil, !to.hasPrefix("http") { return "Run \(to.suffix(80))" }
     guard tool == "act", let steps = a["steps"] as? [[String: Any]] else { return nil }
     // An app can also be given by its number.
@@ -47,12 +47,13 @@ func risky(_ tool: String, _ a: [String: Any]) -> String? {
 }
 
 /// Shows the app's own Allow card and waits for the answer.
-func allowed(_ dir: String, _ label: String, _ app: String, ordinary: Bool = false, lines: [String]? = nil) -> Bool {
+func allowed(_ dir: String, _ label: String, _ app: String, ordinary: Bool = false, lines: [String]? = nil, about: [String] = []) -> Bool {
     let request = dir + "/ask", answer = dir + "/answer"
     try? FileManager.default.removeItem(atPath: answer)
     let app = pid_t(app).flatMap { NSRunningApplication(processIdentifier: $0)?.localizedName } ?? app
     var ask: [String: Any] = ["label": label, "app": app, "ordinary": ordinary]
     if let lines { ask["lines"] = lines }
+    if !about.isEmpty { ask["about"] = about }
     try? json(ask).write(to: URL(fileURLWithPath: request), options: .atomic)
     for _ in 0..<12_000 {
         if let said = try? String(contentsOfFile: answer, encoding: .utf8) {
@@ -454,7 +455,7 @@ func relay(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
         return nil
     }
     /// Shows the app's own Allow card and waits for the answer.
-    func yes(_ label: String, _ app: String, ordinary: Bool = false) -> Bool { allowed(dir, label, app, ordinary: ordinary) }
+    func yes(_ label: String, _ app: String, ordinary: Bool = false, about: [String] = []) -> Bool { allowed(dir, label, app, ordinary: ordinary, about: about) }
     // When a request is over, the agent leaves a note here and the pages that were only looked up are closed.
     let folder = open(dir, O_EVTONLY)
     let notes = DispatchSource.makeFileSystemObjectSource(fileDescriptor: folder, eventMask: .write, queue: .global())
@@ -626,14 +627,14 @@ func relay(_ socketPath: String, _ dir: String, _ agent: pid_t) -> Never {
         }
         if method == "tools/call", name == "act", var steps = arguments["steps"] as? [[String: Any]] {
             var said: [[String: Any]] = [], refused = false, round = 0, app = arguments["app"] as? String ?? ""
-            while round < 4, let data = result?["structuredContent"] as? [String: Any], let need = data["needs_yes"] as? [String: Any], let label = need["label"] as? String {
+            while round < 40, let data = result?["structuredContent"] as? [String: Any], let need = data["needs_yes"] as? [String: Any], let label = need["label"] as? String {
                 round += 1
                 let ran = (data["act"] as? [String: Any])?["ran"] as? Int ?? 0
                 // The rest goes on in the app the steps had moved to by then.
                 app = steps.prefix(ran).compactMap { $0["app"] as? String }.last ?? app
                 steps = Array(steps.dropFirst(ran))
                 if ran > 0, let did = (text(result).first?["text"] as? String)?.split(separator: "\n").last(where: { $0.hasPrefix("did: ") }) { said.append(["type": "text", "text": String(did)]) }
-                if yes(label, app) { said.append(["type": "text", "text": "The user said yes to \"\(label)\". Then:"]) } else {
+                if yes(label, app, about: need["about"] as? [String] ?? []) { said.append(["type": "text", "text": "The user said yes to \"\(label)\". Then:"]) } else {
                     refused = true
                     said.append(["type": "text", "text": "The user said no to \"\(label)\". That step and the rest did not run. Do not try another way."])
                     break
@@ -670,6 +671,7 @@ Acting
 - Work behind their windows. If asked to open, show, play or go somewhere, use show:true on open or finish with {focus:true}, unless asked to stay behind. Lookup pages may close automatically. Never replace their tab.
 - Use the app or site they name. Otherwise prefer Flick's own abilities (use) and files for file work. Open files and full addresses with open. For settled facts just answer. Look up changing facts like prices, hours and news.
 - For browser research, open a direct page or search URL in their browser. Its reply includes the loaded page. Give concrete facts from it. Maps means the Mac app, e.g. maps://?saddr=A&daddr=B&dirflg=w (w walking, r public transport, d driving) or maps://?q=PLACE.
+- A new email: open with app Mail (or the mail app they use) and url mailto:ADDRESS?subject=...&body=... (percent-encoded, %0A for a new line). It is then written in full and the address is exact. Nothing is sent yet: check From if they named one, then press Send. For several, do them one after another in the same way.
 - A new Google file uses https://docs.google.com/document/create?title=NAME (or presentation, or spreadsheets). Docs: click "Document content", then type. cmd+alt+1 to 3 makes a heading, cmd+alt+0 plain text. Slides: close a welcome panel first, double_click a box by [x,y], type, escape twice, ctrl+m for the next slide. cmd+return starts the show.
 - For games, queues and forms with multiple pages, continue until finished or stopped. For slow results use wait_for (up to 4 seconds), then watch for a longer wait. Use watch for "tell me when…".
 - For drawings, games or canvases use screenshot:true and return_state:false on act. The picture waits for motion to settle. Only if it shows the other player's turn, wait for their move. Clearing a canvas requires pictures before and after. Only an empty after picture proves it clear.
@@ -832,7 +834,7 @@ class Agent {
                 if ask["ordinary"] as? Bool == true { emit(["accessID": waiting!, "permissionApp": app, "permissionTool": "act", "accessMessage": "Let Flick use \(app)?"]) }
                 // One of Flick's own abilities asks: in its own words, and every time.
                 else if let lines = ask["lines"] { emit(["accessID": waiting!, "confirm": true, "once": true, "actionLabel": name, "actionApp": app, "accessMessage": name, "accessLines": lines]) }
-                else { emit(["accessID": waiting!, "confirm": true, "actionLabel": name, "actionApp": app, "accessMessage": "\(name.prefix(110)) in \(app)?"]) }
+                else { emit(["accessID": waiting!, "confirm": true, "actionLabel": name, "actionApp": app, "accessMessage": "\(name.prefix(110)) in \(app)?", "accessLines": ask["about"] as? [String] ?? []]) }
             }
             passOn()
             usleep(60_000)
