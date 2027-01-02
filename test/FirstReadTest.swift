@@ -96,6 +96,13 @@ for words in ["Do not read Sample Reader. What is 6 + 5?", "Without looking at S
               "Keep my screen private. What is the capital of Spain?", "You may not share my screen with the AI. What is 4 + 2?", "Sample Reader is confidential. What is on this page?"] {
     precondition(window(words) == nil && window(words, nothingNamed) == nil, words)
 }
+for words in ["Nothing from Sample Reader may leave this computer. What is 6 + 5?", "Do not send anything from Sample Reader to the AI. What is 6 + 5?",
+              "In Sample Reader... actually scratch that. Tell me the capital of Spain.", "How do you pronounce Sample Reader?", "Translate the phrase 'open Sample Reader' into French.",
+              "What does \"in Sample Reader\" mean?", "I did not say in Sample Reader", "Look at everything except Sample Reader"] { precondition(window(words) == nil, words) }
+precondition(window("Explain what the screen resolution 1920 by 1080 means.", nothingNamed) == nil)
+for words in ["Can you see when my next delivery arrives in Sample Reader?", "I can't see clearly. In Sample Reader, increase text size.", "In Sample Reader, stop everything here except reminders",
+              "In Sample Reader, leave the other ones alone and delete this", "In Sample Reader, make my profile private"] { precondition(window(words) == 123, words) }
+precondition(window("Which tab is active in this window?", nothingNamed) == 123)
 precondition(window("In notes, what is on my list?", notes) == 7)
 precondition(window("Save this, but don't touch notes", notes) == nil, "Named to be left alone, and not in front.")
 let both: [String: Any] = ["applications": ["sample reader": "test.reader", "notes": "test.notes"]]
