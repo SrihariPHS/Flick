@@ -1090,13 +1090,36 @@ final class Act {
 
     // A later setting can undo an earlier one. Keep the last request for the
     // actual element, even when it was already correct or named another way.
-    struct Setting { let role: String?, value: String, near: Double? }
+    struct Setting { let role: String?, value: String, near: Double?; var home: Home? = nil }
+    /// Where a text field stands, when its name is the only one of its kind there.
+    struct Home { let label: String, title: String?, page: AXUIElement?, address: URL? }
     private var requested: [ElementKey: Setting] = [:]
+
+    private var dates: [ElementKey: () -> Bool] = [:]  // a date has parts or a value of its own kind, so each field is asked itself
 
     private func remember(_ e: AXUIElement, _ value: String, near: Double? = nil) {
         // An app can reuse an element for another kind of control.
-        let role = mem.latest?.entries.first { if case .element(let x)? = $0.target { return same(x, e) }; return false }?.role
-        requested[ElementKey(e)] = Setting(role: role, value: value, near: near)
+        let all = mem.latest?.entries ?? [], entry = all.first { if case .element(let x)? = $0.target { return same(x, e) }; return false }
+        let named = entry.map { it in textRoles.contains(it.role) && !it.label.isEmpty && all.filter { $0.role == it.role && $0.label == it.label }.count == 1 } ?? false
+        requested[ElementKey(e)] = Setting(role: entry?.role, value: value, near: near, home: named ? home(e, entry!.label, all) : nil)
+    }
+
+    private func home(_ e: AXUIElement, _ label: String, _ all: [Entry]) -> Home? {
+        var node = attrElement(e, kAXParentAttribute), page: AXUIElement?
+        for _ in 0..<60 {
+            guard let n = node else { break }
+            let role = roleOf(n)
+            if role == "Row" { return nil }  // rows move: the same words elsewhere prove nothing
+            if role == "WebArea" { page = n; break }
+            if role == "Window" { break }
+            node = attrElement(n, kAXParentAttribute)
+        }
+        return Home(label: label, title: all.first { $0.text.hasPrefix("# window") }?.text, page: page, address: page.flatMap { attr($0, "AXURL") as? URL })
+    }
+    private func alike(_ a: Home, _ b: Home) -> Bool {
+        guard a.label == b.label, a.title == b.title, a.address == b.address else { return false }
+        guard let x = a.page, let y = b.page else { return a.page == nil && b.page == nil }
+        return same(x, y)
     }
 
     /// A page can draw a control again when it is pressed. It is the same one only if it was and is the one control of
@@ -1133,7 +1156,7 @@ final class Act {
 
     func confirmsSettings(_ steps: [Step], in final: Snapshot?) -> Bool {
         // A click or navigation may deliberately close the form.
-        guard !requested.isEmpty, steps.allSatisfy({
+        guard !requested.isEmpty || !dates.isEmpty, steps.allSatisfy({
             if case .set = $0 { return true }
             return $0.isWait
         }) else { return true }
@@ -1148,8 +1171,15 @@ final class Act {
             confirmed.insert(key)
         }
         // A table row swallows the line of a field in it. Ask that field itself. Anything else that had a line and lost it is gone.
+        guard dates.values.allSatisfy({ $0() }) else { return false }
         return requested.allSatisfy { key, want in
             if confirmed.contains(key) { return true }
+            // A page may draw a field anew once it is filled. The only one of that name on the same page, showing exactly the text asked for, is it.
+            if let was = want.home, !tidied(want.value).isEmpty, attr(key.element, kAXRoleAttribute) == nil {
+                let now = final.entries.filter { $0.role == want.role && $0.label == was.label }
+                guard now.count == 1, case .element(let new)? = now[0].target, let at = home(new, was.label, final.entries) else { return false }
+                return alike(was, at) && holds(now[0].value, want, toggle: false)
+            }
             guard want.role == nil || textRoles.contains(want.role!), inRow(key.element) else { return false }
             return attr(key.element, kAXValueAttribute).map { holds(text($0), want, toggle: toggles.contains(roleOf(key.element))) } ?? false
         }
@@ -1616,8 +1646,17 @@ final class Act {
         guard let date = ["yyyy-MM-dd", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd HH:mm", "HH:mm", "HH:mm:ss", "h:mm a", "h:mma"].lazy.compactMap(read).first ?? local.date(from: s)
             ?? (try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue))?.firstMatch(in: s, range: whole).flatMap({ $0.range == whole ? $0.date : nil })
         else { throw CUError("cannot read \"\(s)\" as a date or time: write 2027-03-14 or 14:30") }
-        if attr(e, kAXValueAttribute) is Date, setAttr(e, kAXValueAttribute, date as CFDate) { return }
-        let parts = dateParts(e), c = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        let held = { attr(e, kAXValueAttribute) as? Date }
+        let parts = dateParts(e)
+        // A web page says yes to a whole date and ignores it. Its parts take keys.
+        if held() != nil, parts.count < 2 || !isWeb(e), setAttr(e, kAXValueAttribute, date as CFDate) {
+            // It may round to the day or the minute, or refuse a day outside its range.
+            let near = { (d: Date?) in d.map { abs($0.timeIntervalSince(date)) < 60 || s.count == 10 && Calendar.current.isDate($0, inSameDayAs: date) } ?? false }
+            guard settled({ near(held()) }) else { throw CUError("the date field did not take \(s); check what it shows") }
+            dates[ElementKey(e)] = { near(held()) }
+            return
+        }
+        let c = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
         guard !parts.isEmpty else { throw CUError("this date field cannot be set; click it and type") }
         let half = parts.contains { nameOf($0).uppercased().hasPrefix("AM") }
         // In a language we cannot read, the parts of a date are at least in the order that is usual there.
@@ -1641,6 +1680,7 @@ final class Act {
         // Not every page gives the value of the whole field, but its parts say what they hold.
         let took = { typed.allSatisfy { Int(text(attr($0.part, kAXValueAttribute))) == $0.number } }
         if typed.isEmpty || !settledFor(0.6, took) { throw CUError("the field did not take it: it reads " + parts.map { "\(nameOf($0)) \"\(text(attr($0, kAXValueAttribute)))\"" }.joined(separator: ", ")) }
+        dates[ElementKey(e)] = took
     }
 
     private func settledFor(_ seconds: Double, _ ok: () -> Bool) -> Bool {
