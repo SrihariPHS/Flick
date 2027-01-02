@@ -44,6 +44,8 @@ let mask = umask(0o177)  // nobody else's from the start
 let bound = atSocket(bind, server)
 umask(mask)
 guard bound == 0, listen(server, 32) == 0 else { stop("cannot bind \(sockPath)") }
+func socketFile() -> [UInt64]? { var s = stat(); return lstat(sockPath, &s) == 0 ? [UInt64(s.st_ino), UInt64(s.st_birthtimespec.tv_sec), UInt64(s.st_birthtimespec.tv_nsec)] : errno == ENOENT || errno == ENOTDIR ? [] : nil }
+let ownSocket = socketFile()
 prepareReading()
 
 // Ask once (shows the system prompt naming CuCore when launched as the app).
@@ -56,6 +58,7 @@ if mayAsk, !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess(
 
 // An update puts another file in this one's place. macOS then turns away what runs from the old one, which went on asking
 // for the screen for ever, at a sixth of a processor. The next Flick starts the new one.
+// Nobody can reach one whose socket is gone or is another's by now, so that one goes as well.
 let serving = NSLock()
 var callers = 0
 Thread.detachNewThread {
@@ -64,7 +67,11 @@ Thread.detachNewThread {
     while true {
         sleep(20)
         serving.lock()
-        if callers == 0, file() != mine { unlink(sockPath); exit(0) }
+        if callers == 0 {
+            let now = socketFile(), lost = now != nil && now != ownSocket
+            if lost { exit(0) }  // and leaves the other one's socket alone
+            if file() != mine { unlink(sockPath); exit(0) }
+        }
         serving.unlock()
     }
 }
