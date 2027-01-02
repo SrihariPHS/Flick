@@ -35,7 +35,6 @@ func AXUIElementCopyAttributeValue(_ e: AXUIElement, _ name: CFString, _ out: Un
     if n.gone { return .invalidUIElement }
     var area = n.area
     switch name as String {
-    case kAXSubroleAttribute where n.label == "STATUS": out.pointee = "AXApplicationStatus" as CFString
     case kAXHelpAttribute where n.help != nil: out.pointee = n.help! as CFString
     case kAXRoleAttribute: out.pointee = ("AX" + n.role) as CFString
     case kAXTitleAttribute: out.pointee = n.label as CFString
@@ -207,37 +206,6 @@ func repeats() {
         let (b, r, _) = run(false, name: name)
         check("repeat: \"\(name)\" is never followed", b.presses.count == 1, "\(r.error) \(b.presses)")
     }
-}
-
-/// A calendar: each press changes the month beside the button and draws both again. It is in no row, so its place is enough.
-func calendar() {
-    let months = ["January", "February", "March", "April"], bar = El("Group")
-    var at = 0
-    func draw() {
-        bar.children.forEach { $0.remove() }
-        let next = El("Button", "Next month")
-        next.press = { at += 1; draw() }
-        [El("Button", "Previous month"), El("Heading", months[at]), next].forEach(bar.add)
-    }
-    let r = Run { draw(); $0.add(bar) }
-    check("repeat: three months on", r.go([["click": r.id("Next month"), "times": 3]]) && at == 3, "\(r.error) \(at)")
-}
-
-/// An item of a list that a press moves up: the same button, in the same place in its item.
-func moved() {
-    var presses = 0, order = ["Post", "Water", "Ring"]
-    let list = El("List")
-    func draw() {
-        list.children.forEach { $0.remove() }
-        for name in order {
-            let up = El("Button", "Move \(name) up")
-            up.press = { presses += 1; let at = order.firstIndex(of: name)!; order.swapAt(at, at - 1); draw() }
-            list.add(El("Group", "", [El("StaticText", name), up]))
-        }
-    }
-    let r = Run { draw(); $0.add(list) }
-    let ok = r.go([["click": r.id("Move Ring up"), "times": 2]])
-    check("repeat: followed to where its list item went", ok && presses == 2 && order.first == "Ring", "\(r.error) \(order)")
 }
 
 // MARK: Several rows with the same button
@@ -457,7 +425,7 @@ func others() throws {
         let ok = r.go([["click": r.id("One less")], ["expect": r.id("3"), "value": "2", "timeout": 0.2]])
         check("expect: the number of \(what)", ok == want, r.error)
     }
-    for (was, now, want) in [("Alice", "Bob", false), ("May", "June", false), ("Order 123", "Order 456", false), ("Alice", "Alice", true), ("Off", "On", true)] {
+    for (was, now, want) in [("Alice", "Bob", false), ("May", "June", false), ("Order 123", "Order 456", false), ("Alice", "Alice", true), ("Off", "On", false)] {
         let title = El("Heading", was), box = El("CheckBox", "Notifications", value: "0")
         box.press = { title.label = now; box.replace(with: El("CheckBox", "Notifications", value: "1")) }
         let r = Run { $0.add(title); $0.add(box) }
@@ -470,32 +438,24 @@ func others() throws {
     let id = r.id("Sam | 10")
     row1.0.remove(); row2.0.replace(with: three.0); r.act.read()
     check("rows: one of two alike is gone and the other drawn again", !r.go([["set": id + "c1", "value": "90"]]) && three.1.value == "10", r.error)
-    for (mode, was, now, presses) in [("plain", "Green tea", "Coffee", 1), ("status around a heading", "Green tea", "Coffee", 1), ("link", "Green tea", "Coffee", 1), ("nested", "Green tea", "Coffee", 1), ("long page", "Green tea", "Coffee", 1),
-                                      ("group", "Green tea", "Coffee", 1), ("reuse", "Green tea", "Coffee", 1), ("separate", "Green tea", "Coffee", 1), ("item", "Item 123", "Item 456", 1), ("size", "128 GB", "256 GB", 1),
-                                      ("size", "128", "256", 1), ("number", "#4521", "#9999", 1), ("time", "10:00", "14:00", 1), ("value", "Alice", "Bob", 1), ("degrees", "20.5°", "21°", 2),
-                                      ("count", "3", "2", 2), ("quantity", "Qty: 3", "Qty: 2", 2), ("total", "Total $9.00", "Total $6.00", 2), ("status", "upside down", "on its side", 2), ("separate count", "3", "2", 2)] {
+    // A button that is drawn again is followed past numbers only. One that stays is itself, whatever changes beside it.
+    for (mode, was, now, presses) in [("plain", "Green tea", "Coffee", 1), ("link", "Green tea", "Coffee", 1), ("nested", "Green tea", "Coffee", 1), ("long page", "Green tea", "Coffee", 1), ("group", "Green tea", "Coffee", 1),
+                                      ("separate", "Green tea", "Coffee", 1), ("item", "Item 123", "Item 456", 1), ("size", "128 GB", "256 GB", 1), ("value", "Alice", "Bob", 1), ("month", "January", "February", 1), ("sign", "+", "−", 1),
+                                      ("count", "3", "2", 2), ("price", "$9.00", "$6.00", 2), ("degrees", "20.5°", "21", 2), ("separate count", "3", "2", 2), ("stays", "Green tea", "Coffee", 2), ("stays, separate", "January", "February", 2)] {
         var log = [String]()
-        let name = mode == "value" ? El("TextField", "Name", value: was) : El(mode == "link" ? "Link" : mode == "status" ? "StaticText" : "Heading", was), all = El("Group", mode == "group" ? was : ""), inner = El("Group")
+        let name = mode == "value" ? El("TextField", "Name", value: was) : El(mode == "link" ? "Link" : "Heading", was), all = El("Group", mode == "group" ? was : ""), inner = El("Group")
         if mode == "long page" { for _ in 0..<300 { all.add(El("StaticText", "x")) } }
-        if mode.hasPrefix("status") { all.add(El("Group", "STATUS", [name])) } else if mode != "group" { all.add(name) }
+        if mode != "group" { all.add(name) }
         if mode == "nested" { inner.add(El("StaticText", "Quantity")); all.add(inner) }
         func button() -> El {
             let b = El("Button", "One less")
-            b.press = { log.append(name.label); if mode == "value" { name.value = now } else { name.label = now }; if mode == "group" { all.label = now }; if mode != "reuse" { b.replace(with: button()) } }
+            b.press = { log.append(name.label); if mode == "value" { name.value = now } else { name.label = now }; if mode == "group" { all.label = now }; if !mode.hasPrefix("stays") { b.replace(with: button()) } }
             return b
         }
         (mode == "nested" ? inner : all).add(button())
         let r = Run { $0.add(all) }, id = r.id("One less")
-        r.go(mode.hasPrefix("separate") ? [["click": id], ["click": id]] : [["click": id, "times": 2]])
+        r.go(mode.contains("separate") ? [["click": id], ["click": id]] : [["click": id, "times": 2]])
         check("repeat: \(was) then \(now), \(mode)", log.count == presses, "\(r.error) \(log)")
-    }
-    for label in ["×", "Vote up", "Sign up", "Back up", "Reply later", "Next", "Next page"] {
-        var log = 0
-        let name = El("Heading", "Green tea"), b = El("Button", label)
-        b.press = { log += 1; name.label = "Coffee" }
-        let r = Run { $0.add(name); $0.add(b) }
-        r.go([["click": r.id(label), "times": 2]], guarded: false)
-        check("repeat: a button that stays, \(label)", log == (label.hasPrefix("Next") ? 2 : 1), r.error)
     }
     for (other, want) in [("Bob", false), ("Alice", true)] {
         let who = El("TextField", "Name", value: "Alice"), limit = El("TextField", "Limit", value: "10"), note = El("TextField", "Note", value: "")
@@ -552,7 +512,7 @@ enum StepsTest {
         try session.use {
             session.begin("run")
             defer { session.end() }
-            popups(); try toggled(); cells(); repeats(); calendar(); counted(); moved(); rows(); try others(); stopped()
+            popups(); try toggled(); cells(); repeats(); counted(); rows(); try others(); stopped()
         }
         print("\(checks - failures)/\(checks) step checks passed")
         exit(failures == 0 ? 0 : 1)
