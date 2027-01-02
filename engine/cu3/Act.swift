@@ -348,7 +348,14 @@ final class Act {
     /// How far `presses` can move a count: by one each, or by the number the button says, like "+15 min".
     private static func steps(_ label: String, _ presses: Int) -> [Double] {
         let own = label.range(of: #"\d+(?:\.\d+)?"#, options: .regularExpression).flatMap { Double(label[$0]) }
-        return (1...max(1, presses)).flatMap { n in [Double(n), Double(n) / 2] + (own.map { [$0 * Double(n)] } ?? []) }
+        var all: [Double] = []
+        for n in 1...max(1, presses) {
+            let times = Double(n)
+            all.append(times)
+            all.append(times / 2)
+            if let own { all.append(own * times) }
+        }
+        return all
     }
 
     private static func isCalendar(_ label: String) -> Bool { label.range(of: #"(?i)\b(?:next|previous|prev)\W+(?:month|year)\b"#, options: .regularExpression) != nil }
@@ -371,17 +378,23 @@ final class Act {
         guard was.role == now.role, was.title == now.title, sameWindow(was.window, now.window) else { return false }
         let steps = presses > 0 ? Act.steps(was.label, presses) : [], calendar = Act.isCalendar(was.label)
         func named(_ a: String, _ b: String) -> Bool {
-            toggled && [a, b].allSatisfy { ["on", "off"].contains($0.lowercased()) } || Act.namesMatch(a, b, steps: steps, calendar: calendar)
+            let states: Set<String> = ["on", "off"]
+            if toggled, states.contains(a.lowercased()), states.contains(b.lowercased()) { return true }
+            return Act.namesMatch(a, b, steps: steps, calendar: calendar)
         }
         if let a = was.item, let b = now.item { return a.count == b.count && zip(a, b).allSatisfy(named) && was.path == now.path }
         guard was.item == nil, now.item == nil else { return false }
         // Only a field these steps filled may hold something else.
         let filled = Set(requested.values.compactMap { $0.home?.label })
         func fits(_ page: [Entry], _ at: Int) -> Bool {
-            page.count == was.page.count && at == was.at && zip(was.page, page).enumerated().allSatisfy { i, pair in
-                let (a, b) = pair
-                return i == at || a.role == b.role && (named(a.label, b.label) || isStatus(b)) && (toggles.contains(a.role) || filled.contains(b.label) || a.value == a.label && b.value == b.label || named(a.value, b.value))
+            guard page.count == was.page.count, at == was.at else { return false }
+            for (i, b) in page.enumerated() where i != at {
+                let a = was.page[i]
+                guard a.role == b.role, named(a.label, b.label) || isStatus(b) else { return false }
+                if toggles.contains(a.role) || filled.contains(b.label) || a.value == a.label && b.value == b.label { continue }
+                guard named(a.value, b.value) else { return false }
             }
+            return true
         }
         if fits(now.page, now.at) { return true }
         // "Saved" may have come.
