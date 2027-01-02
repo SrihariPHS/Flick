@@ -10,7 +10,6 @@ use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::*;
-use windows::Win32::UI::Controls::*;
 use windows::Win32::Storage::EnhancedStorage::{PKEY_AppUserModel_ID, PKEY_Title};
 use windows::Win32::UI::Shell::PropertiesSystem::*;
 use windows::Win32::UI::Shell::Common::{IObjectArray, IObjectCollection};
@@ -44,58 +43,25 @@ pub fn is_installed_copy() -> bool {
 }
 
 pub fn message(text: &str) {
+    if crate::card::tell(text) { return; }
     let t = wide(text);
     unsafe {
         MessageBoxW(None, pcw(&t), w!("Flick"), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
     }
 }
 
-/// Keep installer questions in front of the downloaded file's Explorer window. A task
-/// dialog that opens behind Explorer is indistinguishable from a hung installer.
-unsafe extern "system" fn on_top(h: HWND, what: TASKDIALOG_NOTIFICATIONS, _: WPARAM, _: LPARAM, _: isize) -> windows::core::HRESULT {
-    if what == TDN_CREATED {
-        unsafe {
-            let _ = SetForegroundWindow(h);
-        }
-    }
-    windows::core::HRESULT(0)
-}
-
-/// A task dialog with two named buttons. True for the first.
+/// A question with two named buttons. True for the first.
 pub fn ask(title: &str, body: &str, yes: &str, no: &str) -> bool {
-    ask_with(title, body, yes, no, None).0
+    ask_with(title, body, yes, no, None, false).0
 }
 
-pub fn ask_with(title: &str, body: &str, yes: &str, no: &str, check: Option<&str>) -> (bool, bool) {
-    let (t, b, y, n) = (wide(title), wide(body), wide(yes), wide(no));
-    let c = check.map(wide);
-    let buttons = [TASKDIALOG_BUTTON { nButtonID: 100, pszButtonText: pcw(&y) }, TASKDIALOG_BUTTON { nButtonID: 101, pszButtonText: pcw(&n) }];
-    let cfg = TASKDIALOGCONFIG {
-        cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
-        dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW,
-        pszWindowTitle: w!("Flick"),
-        pszMainInstruction: pcw(&t),
-        pszContent: pcw(&b),
-        cButtons: 2,
-        pButtons: buttons.as_ptr(),
-        nDefaultButton: 100,
-        pfCallback: Some(on_top),
-        pszVerificationText: c.as_ref().map(|c| pcw(c)).unwrap_or(PCWSTR::null()),
-        ..Default::default()
-    };
-    let mut pressed = 0;
-    let mut checked = BOOL(0);
-    let r = unsafe { TaskDialogIndirect(&cfg, Some(&mut pressed), None, Some(&mut checked)) };
-    if r.is_err() {
-        // Without the v6 common controls, fall back to a plain box.
+pub fn ask_with(title: &str, body: &str, yes: &str, no: &str, check: Option<&str>, danger: bool) -> (bool, bool) {
+    crate::card::ask(title, body, yes, no, check, danger).unwrap_or_else(|| {
         let text = wide(&format!("{title}\n\n{body}"));
         let answer = unsafe { MessageBoxW(None, pcw(&text), w!("Flick"), MB_OKCANCEL | MB_ICONQUESTION | MB_SETFOREGROUND) };
-        return (answer == IDOK, false);
-    }
-    (pressed == 100, checked.as_bool())
+        (answer == IDOK, false)
+    })
 }
-
-use windows::core::BOOL;
 
 fn set_string(root: HKEY, key: &str, name: &str, value: &str) -> bool {
     let (k, n, v) = (wide(key), wide(name), wide(value));
@@ -680,7 +646,7 @@ pub fn uninstall(quiet: bool) -> i32 {
     }
     let mut wipe = false;
     if !quiet {
-        let (yes, check) = ask_with("Remove Flick?", "This removes Flick from this PC, with its Start menu entry and its start at sign-in.", "Remove", "Cancel", Some("Also delete my Flick settings"));
+        let (yes, check) = ask_with("Remove Flick?", "This removes Flick from this PC, with its Start menu entry and its start at sign-in.", "Remove", "Cancel", Some("Also delete my Flick settings"), true);
         if !yes {
             return 1;
         }
