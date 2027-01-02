@@ -1074,6 +1074,28 @@ final class Act {
         requested[ElementKey(e)] = Setting(role: role, value: value, near: near)
     }
 
+    /// A page can draw a control again when it is pressed. It is the same one only if it was and is the one control of
+    /// its role and name, and it keeps the id, so that a following step still finds it. It is never pressed again.
+    private func drawnAgain(_ e: AXUIElement, in before: Snapshot, of window: AXUIElement?, showing want: String) -> AXUIElement? {
+        guard let was = before.entries.first(where: { if case .element(let x)? = $0.target { return same(x, e) }; return false }),
+              let id = was.id, !was.label.isEmpty else { return nil }
+        func alike(_ s: Snapshot) -> [Entry] { s.entries.filter { $0.id != nil && $0.role == was.role && $0.label == was.label } }
+        guard alike(before).count == 1 else { return nil }
+        var found: AXUIElement?
+        _ = settledFor(0.5) {
+            let now = read(), all = alike(now)
+            guard !now.partial, !now.unanswered, all.count == 1, case .element(let new)? = all[0].target, !same(new, e),
+                  sameWindow(topWindow(attrElement(new, kAXWindowAttribute)), window),
+                  all[0].value == want, let at = now.entries.firstIndex(where: { $0.id == all[0].id }) else { return session.isCancelled }
+            found = new
+            now.entries[at].id = id
+            mem.idOf[ElementKey(new)] = id
+            mem.targets[id] = now.entries[at]
+            return true
+        }
+        return found
+    }
+
     /// A field may tidy what it was given once it is left: spaces around it, 1000 as $1,000. Nothing looser counts,
     /// because 1.5 and 15, or bob and Bob, can also be the old text coming back.
     private func tidied(_ s: String) -> String {
@@ -1157,13 +1179,19 @@ final class Act {
             guard before == (on ? "0" : "1") || (on && before == "2") else {
                 throw CUError("the control is mixed or unreadable; nothing was pressed")
             }
+            let shown = mem.latest, window = topWindow(attrElement(e, kAXWindowAttribute))
             calm()
             try ask(names(e), of: e)
             let ready = try state()
             if ready == want { return }
             guard !session.isCancelled, ready == before, perform(e, kAXPressAction) else { throw CUError("could not press it") }
-            if try !settled({ try state() == want }) {
-                throw CUError("pressed, but could not confirm it is \(on ? "on" : "off")")
+            if (try? settled({ try state() == want })) != true {
+                guard let new = shown.flatMap({ drawnAgain(e, in: $0, of: window, showing: want) }) else {
+                    _ = try state()
+                    throw CUError("pressed, but could not confirm it is \(on ? "on" : "off")")
+                }
+                requested[ElementKey(e)] = nil
+                remember(new, want)
             }
         case "PopUpButton", "MenuButton":
             try choose(e, "\(value)")

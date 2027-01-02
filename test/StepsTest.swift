@@ -57,7 +57,11 @@ func AXUIElementCopyActionNames(_ e: AXUIElement, _ out: UnsafeMutablePointer<CF
     out.pointee = (El.all[ElementKey(e)]?.press == nil ? [] : [kAXPressAction]) as CFArray
     return .success
 }
-func AXUIElementSetAttributeValue(_ e: AXUIElement, _ name: CFString, _ value: CFTypeRef) -> AXError { .failure }
+func AXUIElementSetAttributeValue(_ e: AXUIElement, _ name: CFString, _ value: CFTypeRef) -> AXError {
+    guard let n = El.all[ElementKey(e)], n.role == "TextField", name as String == kAXValueAttribute, let text = value as? String else { return .failure }
+    n.value = text
+    return .success
+}
 func AXUIElementIsAttributeSettable(_ e: AXUIElement, _ name: CFString, _ out: UnsafeMutablePointer<DarwinBoolean>) -> AXError { out.pointee = false; return .success }
 func AXUIElementSetMessagingTimeout(_ e: AXUIElement, _ seconds: Float) -> AXError { .success }
 func AXUIElementCopyElementAtPosition(_ app: AXUIElement, _ x: Float, _ y: Float, _ out: UnsafeMutablePointer<AXUIElement?>) -> AXError { .noValue }
@@ -275,6 +279,55 @@ func popups() {
     check("popup: and is chosen after the yes", ok && field.value == "Delete all" && log == ["popup", "Delete all"], "\(r.held) \(r.error) \(log)")
 }
 
+// MARK: A checkbox that the page draws again
+
+func toggle(_ log: @escaping () -> Void, shows: String = "1", label: String = "Joan", twin: Bool = false, away: Bool = false) -> El {
+    let box = El("CheckBox", "Joan", value: "0")
+    box.press = { [unowned box] in
+        log()
+        if away { box.remove(); return }
+        let new = box.replace(with: El("CheckBox", label, value: shows))
+        if twin { new.parent!.add(El("CheckBox", label, value: shows)) }
+    }
+    return box
+}
+
+func toggled() throws {
+    var presses = 0
+    var r = Run { $0.add(toggle({ presses += 1 })); $0.add(El("CheckBox", "Edith", value: "0")) }
+    var id = r.id("Joan")
+    var ok = r.go([["set": id, "value": true], ["expect": id, "value": "on", "timeout": 0]])
+    check("checkbox: confirmed on the one drawn again, and the id stays", ok && presses == 1, r.error)
+    check("checkbox: the final view confirms it", r.act.confirmsSettings([try Step(["set": id, "value": true])], in: r.act.read()))
+    for (name, build) in [("still off", { toggle({ presses += 1 }, shows: "0") }), ("renamed", { toggle({ presses += 1 }, label: "Send to all") }),
+                          ("two alike", { toggle({ presses += 1 }, twin: true) }), ("gone", { toggle({ presses += 1 }, away: true) })] {
+        presses = 0
+        r = Run { $0.add(build()) }
+        id = r.id("Joan")
+        ok = r.go([["set": id, "value": true]])
+        check("checkbox: \(name) after the redraw is a failure, pressed once", !ok && presses == 1, "\(presses) \(r.error)")
+    }
+    r = Run { $0.add(El("CheckBox", "Joan", value: "1")) }
+    ok = r.go([["expect": r.id("Joan"), "value": "on", "timeout": 0]])
+    check("checkbox: \"on\" matches 1", ok, r.error)
+}
+
+// MARK: A table cell
+
+func cells() {
+    let field = El("TextField", "", value: "old")
+    let r = Run { $0.add(El("Row", "", [El("Cell", "", [field])])) }
+    let mem = memory(NSRunningApplication.current.processIdentifier)
+    mem.targets["e99"] = Entry(id: "e99", text: "Row", role: "Row", target: .element(field.parent!.parent!.element), cells: [field.parent!.element])
+    let ok = r.go([["set": "e99c1", "value": "new"]])
+    check("cell: a cell with a field in it takes the field's value", ok && field.value == "new", r.error)
+    let bare = El("Cell")
+    let s = Run { $0.add(bare) }
+    mem.targets["e99"] = Entry(id: "e99", text: "Row", role: "Row", target: .element(bare.element), cells: [bare.element])
+    s.go([["set": "e99c1", "value": "48"]])
+    check("cell: a drawn grid cell with no field is still refused", s.error == "value not settable; try click + type", s.error)
+}
+
 /// Last, as a stopped run stays stopped.
 func stopped() {
     let b = Basket()
@@ -292,7 +345,7 @@ enum StepsTest {
         try session.use {
             session.begin("run")
             defer { session.end() }
-            popups(); repeats(); moved(); rows(); stopped()
+            popups(); try toggled(); cells(); repeats(); moved(); rows(); stopped()
         }
         print("\(checks - failures)/\(checks) step checks passed")
         exit(failures == 0 ? 0 : 1)
