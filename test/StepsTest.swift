@@ -162,7 +162,7 @@ func repeats() {
         let b = Basket()
         b.name = name
         b.then = then
-        let r = Run { b.draw(); $0.add(b.list) }
+        let r = Run { b.draw(); $0.add(El("List", "", [b.list])) }
         let ok = r.go([["click": by ?? r.id(name), "times": 2]], guarded: guarded)
         return (b, r, ok)
     }
@@ -188,6 +188,20 @@ func repeats() {
         let (b, r, _) = run(false, name: name)
         check("repeat: \"\(name)\" is never followed", b.presses.count == 1, "\(r.error) \(b.presses)")
     }
+}
+
+/// A calendar: each press changes the month beside the button and draws both again. It is in no row, so its place is enough.
+func calendar() {
+    let months = ["January", "February", "March", "April"], bar = El("Group")
+    var at = 0
+    func draw() {
+        bar.children.forEach { $0.remove() }
+        let next = El("Button", "Next month")
+        next.press = { at += 1; draw() }
+        [El("Button", "Previous month"), El("Heading", months[at]), next].forEach(bar.add)
+    }
+    let r = Run { draw(); $0.add(bar) }
+    check("repeat: three months on", r.go([["click": r.id("Next month"), "times": 3]]) && at == 3, "\(r.error) \(at)")
 }
 
 /// An item of a list that a press moves up: the same button, in the same place in its item.
@@ -271,6 +285,14 @@ func popups() {
     ok = r.go([["click": r.id("Extra large")]])
     check("popup: the option by id in the next act", ok && field.value == "Extra large" && log == ["popup", "Extra large"], "\(r.error) \(log)")
 
+    let printers = ["Ask me", "Kitchen printer, ready", "Hall printer, ready", "Hall printer, old"]
+    for (said, got) in [("Kitchen", "Kitchen printer, ready"), ("Kit", nil), ("Hall printer", nil)] as [(String, String?)] {
+        log = []
+        r = Run { field = select({ log.append($0) }, options: printers); $0.add(field) }
+        ok = r.go([["set": r.id("Text size"), "value": said]])
+        check("popup: the start of one option, \(said)", ok == (got != nil) && field.value == got ?? "Ask me", "\(r.error) \(log)")
+    }
+
     log = []
     r = Run { field = select({ log.append($0) }); $0.add(field) }
     ok = r.go([["click": r.id("Text size")], ["click": "Delete all"]])
@@ -345,7 +367,7 @@ enum StepsTest {
         try session.use {
             session.begin("run")
             defer { session.end() }
-            popups(); try toggled(); cells(); repeats(); moved(); rows(); stopped()
+            popups(); try toggled(); cells(); repeats(); calendar(); moved(); rows(); stopped()
         }
         print("\(checks - failures)/\(checks) step checks passed")
         exit(failures == 0 ? 0 : 1)

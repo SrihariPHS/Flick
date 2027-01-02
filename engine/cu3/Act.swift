@@ -311,8 +311,8 @@ final class Act {
                     only: mem.latest!.entries.filter { $0.role == entry.role && $0.label == entry.label }.count == 1, risky: risky)
     }
 
-    /// Where a control is in its row or list item (else in its window), and what it is about: the words of that row,
-    /// or those just before it. Numbers are left out, as a count is what such a press changes.
+    /// Where a control is in its row or list item, and the words of that row. Numbers are left out, as a count is what such
+    /// a press changes. Outside a row it is the place in the window alone: Next month changes the month beside it.
     private func place(of e: AXUIElement) -> (path: [String], about: String) {
         var left = 80
         func words(_ n: AXUIElement, _ depth: Int) -> String {
@@ -321,19 +321,16 @@ final class Act {
             let own = ["StaticText", "Heading", "Link", "TextField"].contains(roleOf(n)) ? nameOf(n) : ""
             return (depth > 0 ? attrList(n, kAXChildrenAttribute).reduce(own) { $0 + words($1, depth - 1) } : own).filter(\.isLetter)
         }
-        var node = e, path: [String] = [], before = ""
+        var node = e, path: [String] = []
         for _ in 0..<60 {
             guard let up = attrElement(node, kAXParentAttribute) else { break }
             if roleOf(node) == "Row" || roleOf(up) == "List" { return (path, words(node, 6)) }
-            let siblings = attrList(up, kAXChildrenAttribute), role = roleOf(node)
-            path.append("\(role) \(siblings.filter { roleOf($0) == role }.firstIndex { same($0, node) } ?? -1)")
-            if before.isEmpty, path.count <= 3, let at = siblings.firstIndex(where: { same($0, node) }) {
-                before = siblings[..<at].reversed().lazy.map { words($0, 2) }.first { !$0.isEmpty } ?? ""
-            }
+            let role = roleOf(node)
+            path.append("\(role) \(attrList(up, kAXChildrenAttribute).filter { roleOf($0) == role }.firstIndex { same($0, node) } ?? -1)")
             if roleOf(up) == "Window" { break }
             node = up
         }
-        return (path, before)
+        return (path, "")
     }
 
     /// The next of several presses. A page may have drawn the button again: the one element that took its place gets it.
@@ -1472,7 +1469,10 @@ final class Act {
         defer { if !pressed { _ = perform(menu, kAXCancelAction) } }
         let options = attrList(menu, kAXChildrenAttribute).filter { roleOf($0) == "MenuItem" }
         let labels = options.map(nameOf)
-        let matches = labels.indices.filter { labels[$0].lowercased() == title.lowercased() }
+        let wanted = title.lowercased()
+        var matches = labels.indices.filter { labels[$0].lowercased() == wanted }
+        // "Kitchen" for "Kitchen printer, ready": the start of one option only, up to the end of a word.
+        if matches.isEmpty { matches = labels.indices.filter { let l = labels[$0].lowercased(); return l.hasPrefix(wanted) && l.dropFirst(wanted.count).first.map { !$0.isLetter && !$0.isNumber } == true } }
         guard !title.isEmpty, matches.count == 1, let i = matches.first else {
             throw CUError("no unique option \"\(title)\"; options: " + labels.prefix(40).joined(separator: ", "))
         }
@@ -1617,8 +1617,12 @@ final class Act {
             guard CACurrentMediaTime() < deadline, !session.isCancelled else { throw CUError("stopped after the last \(done) of \(found.count) places; read the text before going on") }
             try setSelection(e, r)
             // Replacing the selection keeps the surrounding formatting; typing is the fallback.
-            if insertText(with, into: e) { continue }
             let before = attrString(e, kAXValueAttribute)
+            if insertText(with, into: e) {
+                // A page may say yes and change nothing. The words are then still selected, so they are typed over.
+                if with == find || settledFor(0.3, { attrString(e, kAXValueAttribute) != before }) { continue }
+                guard attrString(e, kAXSelectedTextAttribute) == find else { throw CUError("the app did not take it: the text is as before") }
+            }
             if with.isEmpty { try pressKey("delete", pid, keys: true) } else { try typeOver(with) }
             if all { syncEvents(); _ = settledFor(0.3) { attrString(e, kAXValueAttribute) != before } }
         }

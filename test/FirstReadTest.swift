@@ -151,6 +151,7 @@ precondition(proves([["key": "cmd+q"]]))
 precondition(!proves([["wait": 1]]))
 precondition(!agent.plainlyWorked("did: set e1\n(looks the same as before)"))
 precondition(!agent.plainlyWorked("did: click e1\n+ e4 Dialog"))
+precondition(agent.plainlyWorked("did: click e1\n+ e4 Text \"Saved\"\nnow on screen:\n# window \"Form\"\ne4 Text \"Saved\"\ne7 Text \"We can't post on Sundays\"\ne9 Dialog"))
 precondition(!Codex.rules.contains("last:true") && Codex.rules.contains("Bigger jobs"))
 print("Waits, unverified shortcuts and dialogs cannot finish a command early.")
 

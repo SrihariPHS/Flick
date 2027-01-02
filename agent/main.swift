@@ -992,7 +992,8 @@ class Agent {
     }
     /// A note, "looks the same" or a new dialog is for Claude to judge.
     func plainlyWorked(_ reply: String) -> Bool {
-        let lines = reply.split(separator: "\n")
+        // The rest is the whole window, and no news.
+        let lines = (reply.range(of: "\nnow on screen:\n").map { reply[..<$0.lowerBound] } ?? reply[...]).split(separator: "\n")
         if let site = wanted {
             wanted = nil
             // What a page says of itself, not a button that has nothing to offer just now ("Flights not available").

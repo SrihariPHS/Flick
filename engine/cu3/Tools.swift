@@ -264,6 +264,12 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
         // Changes that carry no content ("the field area moved") do not answer what the agent wants to know.
         let says = change.split(separator: "\n").contains { l in !l.hasPrefix("~ ") || [" = \"", "Text", " on", " off", "*", "expanded", "disabled"].contains { l.contains($0) } }
         if !change.isEmpty { out += change }
+        // A next page can keep its controls and change only what they are for. They have not changed, so they would go
+        // unsaid, and asking for them costs a turn of the model.
+        if pid == first, change.hasPrefix("+ ") || change.contains("\n+ "), after.entries.contains(where: { e in e.isControl && e.id.map { !change.contains($0 + " ") } == true }) {
+            let all = after.lines.joined(separator: "\n")
+            if all.utf8.count <= 2500 { out += "\n" + nowOnScreen + "\n" + all }
+        }
         let drew = run.lookBefore.flatMap { was in thumbnail(pid).map { looksDifferent(was, $0) } }
         if change.isEmpty, drew == true {
             out += "(the UI tree did not change but the picture did: see it below)"
@@ -289,6 +295,9 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
     if !failure.isEmpty { throw CUError(out) }
     return Reply(text: out, picture: shot)
 }
+
+/// What comes after this line in a reply was there before too, or has been said above it.
+let nowOnScreen = "now on screen:"
 
 // MARK: - open (LaunchServices and the app's own menu: no Apple Events, so no "wants to control <App>" prompts)
 
