@@ -302,15 +302,20 @@ final class Act {
     // MARK: A control that a page draws again
 
     /// A control and everything that was on screen with it.
-    fileprivate struct Spot { let element: AXUIElement, window: AXUIElement?, page: [Entry], at: Int, risky: Bool }
+    fileprivate struct Spot { let element: AXUIElement, window: AXUIElement?, address: URL?, page: [Entry], at: Int, risky: Bool }
 
     private func all(_ snap: Snapshot) -> [Entry] { snap.entries.filter { $0.id != nil || $0.text.hasPrefix("# window \"") } }
+
+    private func address(_ page: [Entry]) -> URL? {
+        guard case .element(let web)? = page.first(where: { $0.role == "WebArea" })?.target else { return nil }
+        return attr(web, "AXURL") as? URL
+    }
 
     private func spot(_ e: AXUIElement) -> Spot? {
         guard let snap = mem.latest, !snap.narrowed, !snap.partial, !snap.unanswered else { return nil }
         let page = all(snap)
         guard let at = page.firstIndex(where: { if case .element(let x)? = $0.target { return same(x, e) }; return false }) else { return nil }
-        return Spot(element: e, window: topWindow(attrElement(e, kAXWindowAttribute)), page: page, at: at, risky: isRisky(e))
+        return Spot(element: e, window: topWindow(attrElement(e, kAXWindowAttribute)), address: address(page), page: page, at: at, risky: isRisky(e))
     }
 
     /// Each of these is pressed by itself, with its own yes.
@@ -326,7 +331,7 @@ final class Act {
     private func redrawn(_ was: Spot, in snap: Snapshot?, counting: Bool = false) -> Entry? {
         guard let snap, !snap.narrowed, !snap.partial, !snap.unanswered, isGone(was.element) else { return nil }
         let page = all(snap)
-        guard page.count == was.page.count, case .element(let new)? = page[was.at].target, sameWindow(was.window, topWindow(attrElement(new, kAXWindowAttribute))) else { return nil }
+        guard page.count == was.page.count, case .element(let new)? = page[was.at].target, sameWindow(was.window, topWindow(attrElement(new, kAXWindowAttribute))), address(page) == was.address else { return nil }
         let filled = Set(requested.values.compactMap { $0.spot?.at })
         func number(_ s: String) -> Bool { s.contains(where: \.isNumber) && !s.contains(where: \.isLetter) }
         func alike(_ a: String, _ b: String) -> Bool { a == b || counting && number(a) && number(b) }

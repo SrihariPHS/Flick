@@ -6,7 +6,7 @@ final class El {
     let element: AXUIElement
     var role: String, label: String, value = "", children: [El] = [], gone = false
     weak var parent: El?
-    var press: (() -> Void)?, selected: Bool?, help: String?
+    var press: (() -> Void)?, selected: Bool?, help: String?, address: URL?
     var area = CGRect(x: 10, y: 10, width: 100, height: 20)
     init(_ role: String, _ label: String = "", value: String = "", _ children: [El] = []) {
         El.next += 1
@@ -35,6 +35,7 @@ func AXUIElementCopyAttributeValue(_ e: AXUIElement, _ name: CFString, _ out: Un
     if n.gone { return .invalidUIElement }
     var area = n.area
     switch name as String {
+    case "AXURL" where n.address != nil: out.pointee = n.address! as CFURL
     case kAXHelpAttribute where n.help != nil: out.pointee = n.help! as CFString
     case kAXRoleAttribute: out.pointee = ("AX" + n.role) as CFString
     case kAXTitleAttribute: out.pointee = n.label as CFString
@@ -99,6 +100,7 @@ extension Act {
         func show(_ n: El) {
             if n.role == "Group", !n.label.isEmpty { snap.entries.append(Entry(id: "", text: "Group \"\(n.label)\"", role: "Group", label: n.label, target: .element(n.element))) }
             if n.role == "Row", !n.label.isEmpty { snap.entries.append(Entry(id: "", text: "Row[r\((n.parent?.children.firstIndex { $0 === n } ?? 0) + 1)] \"\(n.label)\"", role: "Row", label: n.label, target: .element(n.element), cells: n.children.map(\.element))) }
+            if n.address != nil { snap.entries.append(Entry(id: "", text: "WebArea", role: "WebArea", target: .element(n.element))) }
             if !["Group", "WebArea", "Window", "Menu", "Row"].contains(n.role) {
                 var line = "\(n.role) \"\(n.label)\""
                 if toggles.contains(n.role) { line += n.value == "1" ? " on" : n.value == "0" ? " off" : "" }
@@ -541,6 +543,15 @@ func swapped() throws {
     first.replace(with: El("StaticText", "#9999")); limit.replace(with: El("TextField", "Limit", value: "90"))
     second.replace(with: El("StaticText", "#4521")); other.replace(with: El("TextField", "Limit", value: "10"))
     check("field: another order has that value", !r.act.confirmsSettings(try steps.map { try Step($0) }, in: r.act.read()))
+    for other in ["record/1", "record/2"] {
+        let limit = El("TextField", "Limit", value: "10")
+        let r = Run { $0.address = URL(string: "https://a.test/record/1"); $0.add(limit) }
+        let steps: [[String: Any]] = [["set": r.id("Limit"), "value": "90"]]
+        r.go(steps)
+        let now = El("WebArea", "", [El("TextField", "Limit", value: "90")])
+        now.address = URL(string: "https://a.test/" + other); page.replace(with: now)
+        check("field: drawn again on \(other)", r.act.confirmsSettings(try steps.map { try Step($0) }, in: r.act.read()) == (other == "record/1"), r.error)
+    }
     let field = El("TextField", "Recipient")
     let mail = Run { $0.add(field); outer.add(El("Toolbar", "Message", [El("Button","Back"), El("MenuButton","Reply"), El("Button","Forward"), El("Button","Reload"), El("Button","Archive")])) }
     Session.current.host = try! Host(["cu": ["data": true, "stop_before": "^(delete|send|pay|forward)"]])
