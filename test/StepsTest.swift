@@ -1,0 +1,253 @@
+#sourceLocation(file: "StepsTest.swift", line: 3)
+// Compiled behind Act by steps-test.sh. The page is made up: every accessibility call and every input ends here.
+final class El {
+    static var all: [ElementKey: El] = [:]
+    static var next: pid_t = 900_000
+    let element: AXUIElement
+    var role: String, label: String, value = "", children: [El] = [], gone = false
+    weak var parent: El?
+    var press: (() -> Void)?
+    var area = CGRect(x: 10, y: 10, width: 100, height: 20)
+    init(_ role: String, _ label: String = "", value: String = "", _ children: [El] = []) {
+        El.next += 1
+        element = AXUIElementCreateApplication(El.next)  // only a token: nothing is asked of it
+        self.role = role; self.label = label; self.value = value
+        El.all[ElementKey(element)] = self
+        children.forEach(add)
+    }
+    func add(_ n: El) { n.parent = self; children.append(n) }
+    func remove() { parent?.children.removeAll { $0 === self }; forget() }
+    private func forget() { gone = true; children.forEach { $0.forget() } }
+    /// What a page that redraws does: another element in the same place.
+    @discardableResult func replace(with n: El) -> El {
+        let up = parent!, at = up.children.firstIndex { $0 === self }!
+        n.parent = up; up.children[at] = n; forget()
+        return n
+    }
+}
+
+func AXUIElementCopyAttributeValue(_ e: AXUIElement, _ name: CFString, _ out: UnsafeMutablePointer<CFTypeRef?>) -> AXError {
+    guard let n = El.all[ElementKey(e)] else { return .noValue }
+    if n.gone { return .invalidUIElement }
+    var area = n.area
+    switch name as String {
+    case kAXRoleAttribute: out.pointee = ("AX" + n.role) as CFString
+    case kAXTitleAttribute: out.pointee = n.label as CFString
+    case kAXValueAttribute: out.pointee = n.value as CFString
+    case kAXEnabledAttribute: out.pointee = kCFBooleanTrue
+    case kAXFocusedAttribute: out.pointee = (n.role == "TextField") as CFBoolean
+    case kAXWindowAttribute:
+        var up = n.parent
+        while let p = up, p.role != "Window" { up = p.parent }
+        guard let up else { return .noValue }; out.pointee = up.element
+    case kAXParentAttribute: guard let p = n.parent else { return .noValue }; out.pointee = p.element
+    case kAXChildrenAttribute: out.pointee = n.children.map(\.element) as CFArray
+    case kAXPositionAttribute: out.pointee = AXValueCreate(.cgPoint, &area.origin)!
+    case kAXSizeAttribute: out.pointee = AXValueCreate(.cgSize, &area.size)!
+    default: return .noValue
+    }
+    return .success
+}
+func AXUIElementPerformAction(_ e: AXUIElement, _ action: CFString) -> AXError {
+    guard let n = El.all[ElementKey(e)], !n.gone else { return .invalidUIElement }
+    n.press?()
+    return .success
+}
+func AXUIElementCopyActionNames(_ e: AXUIElement, _ out: UnsafeMutablePointer<CFArray?>) -> AXError {
+    out.pointee = (El.all[ElementKey(e)]?.press == nil ? [] : [kAXPressAction]) as CFArray
+    return .success
+}
+func AXUIElementSetAttributeValue(_ e: AXUIElement, _ name: CFString, _ value: CFTypeRef) -> AXError { .failure }
+func AXUIElementIsAttributeSettable(_ e: AXUIElement, _ name: CFString, _ out: UnsafeMutablePointer<DarwinBoolean>) -> AXError { out.pointee = false; return .success }
+func AXUIElementSetMessagingTimeout(_ e: AXUIElement, _ seconds: Float) -> AXError { .success }
+func AXUIElementCopyElementAtPosition(_ app: AXUIElement, _ x: Float, _ y: Float, _ out: UnsafeMutablePointer<AXUIElement?>) -> AXError { .noValue }
+
+func hasQuit(_ app: NSRunningApplication) -> Bool { false }
+func waitQuiet(_ pid: pid_t, atMost limit: Double) {}
+func syncEvents() {}
+func beforeMenu() throws {}
+func post(_ event: CGEvent?, _ pid: pid_t) { fatalError("input from a test") }
+func postKey(_ code: CGKeyCode, _ flags: CGEventFlags, _ to: (pid: pid_t, window: UInt32), chars: String? = nil) { fatalError("input from a test") }
+func clickAt(_ p: CGPoint, _ pid: pid_t, right: Bool = false, count: Int = 1, flags: CGEventFlags = []) { fatalError("a click on the screen from a test") }
+@discardableResult func pressKey(_ combo: String, _ pid: pid_t, keys: Bool) throws -> String? { fatalError("a key from a test: \(combo)") }
+
+var page = El("WebArea")
+var outer = El("Group")
+
+extension Act {
+    @discardableResult
+    fileprivate func read(_ options: ReadOptions = ReadOptions()) -> Snapshot {
+        let snap = Snapshot()
+        func show(_ n: El) {
+            if !["Group", "WebArea", "Window", "Menu", "Row"].contains(n.role) {
+                var line = "\(n.role) \"\(n.label)\""
+                if toggles.contains(n.role) { line += n.value == "1" ? " on" : n.value == "0" ? " off" : "" }
+                else if !n.value.isEmpty { line += " = \"\(n.value)\"" }
+                snap.entries.append(Entry(id: "", text: line, role: n.role, label: n.label, target: .element(n.element), value: n.value))
+            }
+            n.children.forEach(show)
+        }
+        show(outer)
+        assignIds(snap, memory(NSRunningApplication.current.processIdentifier))
+        return snap
+    }
+}
+
+var failures = 0, checks = 0
+func check(_ name: String, _ ok: Bool, _ detail: String = "") {
+    checks += 1
+    if !ok { failures += 1 }
+    print(ok ? "PASS" : "FAIL", name, ok ? "" : detail)
+}
+
+/// A fresh page under a window, and one act on it. `first` is read before, as a model does.
+final class Run {
+    let act = Act(.current)
+    var error = "", held = ""
+    init(_ build: (El) -> Void) {
+        let mem = memory(NSRunningApplication.current.processIdentifier)
+        mem.latest = nil; mem.targets = [:]; mem.idOf = [:]; mem.nextId = 0; mem.list = nil; mem.heldRow = nil; mem.window = nil
+        page = El("WebArea"); outer = El("Group", "", [page])
+        _ = El("Window", "", [outer])
+        build(page)
+        act.read()
+    }
+    func id(_ label: String, _ at: Int = 0) -> String { memory(NSRunningApplication.current.processIdentifier).latest!.entries.filter { $0.label == label }.dropFirst(at).first?.id ?? "e0" }
+    @discardableResult
+    func go(_ steps: [[String: Any]], guarded: Bool = true, allow: String? = nil) -> Bool {
+        var meta: [String: Any] = ["data": true]
+        if guarded { meta["stop_before"] = "^(delete|send|pay)" }
+        if let allow { meta["allow"] = allow }
+        Session.current.host = try! Host(["cu": meta])
+        error = ""; held = ""
+        do {
+            for s in steps { try act.run(try Step(s)); Session.current.host!.ran += 1 }
+        } catch let e as NeedsYes { held = e.label } catch let e { error = "\(e)" }
+        act.leave()
+        return error.isEmpty && held.isEmpty
+    }
+}
+
+// MARK: A page that draws its buttons again after every press
+
+/// A basket as a shop draws it: a press puts new elements where the button and the count were. `then` changes the page after the first press.
+final class Basket {
+    var presses: [String] = [], count = 3, words = "Green tea", name = "One less Green tea"
+    let list = El("Group")
+    var then: ((Basket) -> Void)?
+    var extra: [El] = []
+    var first = false  // something else now stands before the button
+
+    func draw() {
+        list.children.forEach { $0.remove() }
+        let less = El("Button", name)
+        less.press = { [unowned self, unowned less] in
+            presses.append(less.label); count -= 1
+            if presses.count == 1 { then?(self) }
+            draw()
+        }
+        if first { list.add(El("Button", "Undo")) }
+        var all = [El("StaticText", words)]
+        if !name.isEmpty { all.append(less) }
+        (all + [El("StaticText", "\(count)"), El("Button", "One more")] + extra).forEach(list.add)
+    }
+}
+
+func repeats() {
+    func run(_ guarded: Bool = true, by: String? = nil, name: String = "One less Green tea", _ then: ((Basket) -> Void)? = nil) -> (Basket, Run, Bool) {
+        let b = Basket()
+        b.name = name
+        b.then = then
+        let r = Run { b.draw(); $0.add(b.list) }
+        let ok = r.go([["click": by ?? r.id(name), "times": 2]], guarded: guarded)
+        return (b, r, ok)
+    }
+    for (what, guarded, by) in [("asking", true, nil), ("free", false, nil), ("by name", true, "One less Green tea")] as [(String, Bool, String?)] {
+        let (b, r, ok) = run(guarded, by: by)
+        check("repeat: two presses on a button drawn again, \(what)", ok && b.presses.count == 2 && b.count == 1, "\(r.error) \(b.presses)")
+    }
+    let refusals: [(String, (Basket) -> Void)] = [
+        ("it became another thing", { $0.name = "Pay now" }),
+        ("only a longer name is left", { $0.name = "One less Green tea for good" }),
+        ("it is gone", { $0.name = "" }),
+        ("there are two of it", { $0.extra = [El("Button", "One less Green tea")] }),
+        ("the row is about something else", { $0.words = "Black tea" }),
+        ("it moved within its row", { $0.first = true }),
+    ]
+    for (what, change) in refusals {
+        for guarded in [true, false] {
+            let (b, r, ok) = run(guarded, change)
+            check("repeat: one press only when \(what) (\(guarded ? "asking" : "free"))", !ok && b.presses.count == 1, "\(r.held) \(r.error) \(b.presses)")
+        }
+    }
+    for name in ["Delete one", "Send one", "Post again", "Submit again", "Pay 5"] {
+        let (b, r, _) = run(false, name: name)
+        check("repeat: \"\(name)\" is never followed", b.presses.count == 1, "\(r.error) \(b.presses)")
+    }
+}
+
+/// An item of a list that a press moves up: the same button, in the same place in its item.
+func moved() {
+    var presses = 0, order = ["Post", "Water", "Ring"]
+    let list = El("List")
+    func draw() {
+        list.children.forEach { $0.remove() }
+        for name in order {
+            let up = El("Button", "Move \(name) up")
+            up.press = { presses += 1; let at = order.firstIndex(of: name)!; order.swapAt(at, at - 1); draw() }
+            list.add(El("Group", "", [El("StaticText", name), up]))
+        }
+    }
+    let r = Run { draw(); $0.add(list) }
+    let ok = r.go([["click": r.id("Move Ring up"), "times": 2]])
+    check("repeat: followed to where its list item went", ok && presses == 2 && order.first == "Ring", "\(r.error) \(order)")
+}
+
+// MARK: Several rows with the same button
+
+func rows() {
+    var log: [String] = []
+    func inbox(_ page: El) {
+        var names = ["Prize", "Library", "Doctor", "Fortune"]
+        let list = El("Group")
+        func draw() {
+            list.children.forEach { $0.remove() }
+            for name in names {
+                list.add(El("Heading", name))
+                let b = El("Button", "Delete")
+                b.press = { log.append(name); names.removeAll { $0 == name }; draw() }
+                list.add(b)
+            }
+        }
+        draw()
+        page.add(list)
+    }
+    let r = Run(inbox)
+    let first = r.id("Delete", 0), last = r.id("Delete", 3)
+    let ok = r.go([["click": first], ["click": last]], allow: "Delete")
+    check("rows: a second Delete among alike ones is refused after the redraw", !ok && log == ["Prize"], "\(r.held) \(r.error) \(log)")
+}
+
+/// Last, as a stopped run stays stopped.
+func stopped() {
+    let b = Basket()
+    b.then = { _ in Session.current.cancel("run") }
+    let r = Run { b.draw(); $0.add(b.list) }
+    let ok = r.go([["click": r.id("One less Green tea"), "times": 2]])
+    check("repeat: Stop between two presses stops", !ok && b.presses.count == 1, "\(r.error) \(b.presses)")
+}
+
+@main
+enum StepsTest {
+    static func main() throws {
+        setbuf(stdout, nil)
+        let session = Session(id: 1, name: "offline")
+        try session.use {
+            session.begin("run")
+            defer { session.end() }
+            repeats(); moved(); rows(); stopped()
+        }
+        print("\(checks - failures)/\(checks) step checks passed")
+        exit(failures == 0 ? 0 : 1)
+    }
+}

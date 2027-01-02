@@ -276,8 +276,7 @@ final class Act {
             return .element(entry.cells[c - 1])
         }
         if case .element(let e) = target {
-            var role: CFTypeRef?
-            if AXUIElementCopyAttributeValue(e, kAXRoleAttribute as CFString, &role) == .invalidUIElement {
+            if isGone(e) {
                 // The app rebuilt this part of its UI: find the element that took its place. One of several with that name
                 // may be the wrong one, also when it is the only one left.
                 func alike(_ s: Snapshot?) -> [Entry] { (s?.entries ?? []).filter { $0.id != nil && $0.role == entry.role && $0.label == entry.label } }
@@ -288,6 +287,73 @@ final class Act {
             }
         }
         return target
+    }
+
+    private func isGone(_ e: AXUIElement) -> Bool {
+        var role: CFTypeRef?
+        return AXUIElementCopyAttributeValue(e, kAXRoleAttribute as CFString, &role) == .invalidUIElement
+    }
+
+    // MARK: A button that is drawn again between two presses
+
+    private struct Spot { let role: String, label: String, window: AXUIElement?, path: [String], about: String, only: Bool, risky: Bool }
+
+    private func spot(_ t: Target) -> Spot? {
+        guard case .element(let e) = t, let entry = mem.latest?.entries.first(where: { if case .element(let x)? = $0.target { return same(x, e) }; return false }),
+              entry.isControl, !entry.label.isEmpty else { return nil }
+        let place = place(of: e)
+        // Each of these is pressed by itself, with its own yes.
+        let risky = (names(e) + [entry.label]).contains { name in
+            name.range(of: #"\b(delete|pay|send|post|submit)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+                || session.host?.stopBefore?.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
+        }
+        return Spot(role: entry.role, label: entry.label, window: topWindow(attrElement(e, kAXWindowAttribute)), path: place.path, about: place.about,
+                    only: mem.latest!.entries.filter { $0.role == entry.role && $0.label == entry.label }.count == 1, risky: risky)
+    }
+
+    /// Where a control is in its row or list item (else in its window), and what it is about: the words of that row,
+    /// or those just before it. Numbers are left out, as a count is what such a press changes.
+    private func place(of e: AXUIElement) -> (path: [String], about: String) {
+        var left = 80
+        func words(_ n: AXUIElement, _ depth: Int) -> String {
+            guard left > 0, !presses.contains(roleOf(n)) else { return "" }
+            left -= 1
+            let own = ["StaticText", "Heading", "Link", "TextField"].contains(roleOf(n)) ? nameOf(n) : ""
+            return (depth > 0 ? attrList(n, kAXChildrenAttribute).reduce(own) { $0 + words($1, depth - 1) } : own).filter(\.isLetter)
+        }
+        var node = e, path: [String] = [], before = ""
+        for _ in 0..<60 {
+            guard let up = attrElement(node, kAXParentAttribute) else { break }
+            if roleOf(node) == "Row" || roleOf(up) == "List" { return (path, words(node, 6)) }
+            let siblings = attrList(up, kAXChildrenAttribute), role = roleOf(node)
+            path.append("\(role) \(siblings.filter { roleOf($0) == role }.firstIndex { same($0, node) } ?? -1)")
+            if before.isEmpty, path.count <= 3, let at = siblings.firstIndex(where: { same($0, node) }) {
+                before = siblings[..<at].reversed().lazy.map { words($0, 2) }.first { !$0.isEmpty } ?? ""
+            }
+            if roleOf(up) == "Window" { break }
+            node = up
+        }
+        return (path, before)
+    }
+
+    /// The next of several presses. A page may have drawn the button again: the one element that took its place gets it.
+    private func follow(_ was: Spot, _ t: Target, done: Int) throws -> Target {
+        waitQuiet(pid, atMost: 0.3)
+        guard case .element(let old) = t, isGone(old) else { return t }
+        func refuse(_ why: String) -> CUError { CUError("pressed \(done) time\(done == 1 ? "" : "s"), then the page drew it again and \(why): look before pressing on") }
+        if was.risky { throw refuse("\"\(clip(was.label, 60))\" is pressed one at a time") }
+        var found: [Entry] = []
+        _ = settledFor(0.5) {
+            let now = read()
+            found = now.partial || now.unanswered ? [] : now.entries.filter { $0.role == was.role && $0.label == was.label && $0.target != nil }
+            return !found.isEmpty || session.isCancelled
+        }
+        guard !session.isCancelled else { throw CUError("stopped") }
+        guard was.only, found.count == 1, case .element(let new)? = found[0].target else { throw refuse(found.isEmpty ? "it is gone" : "more than one is called that") }
+        let place = place(of: new)
+        guard sameWindow(topWindow(attrElement(new, kAXWindowAttribute)), was.window), place.path == was.path else { throw refuse("it is somewhere else") }
+        guard place.about == was.about else { throw refuse("what is around it has changed") }
+        return .element(new)
     }
 
     private var setting = false  // a label is being looked up to be given a value
@@ -595,14 +661,19 @@ final class Act {
         case .click(let ref, let right, let count, let times, let mods):
             afterClick = !right
             if !right, count == 1, mods.isEmpty, let list = mem.list, let option = option(ref, of: list.options) { calm(); try ask([option]); mem.list = nil; return try pick(option, from: list.of) }
-            let t = try resolve(ref)
+            var t = try resolve(ref)
             if case .element(let e) = t { workIn(e); onText = !right && count == 1 && textRoles.contains(roleOf(e)) && attrString(e, kAXFilenameAttribute) == nil }
             let host = session.host
             let resume = host?.ran == 0 ? host?.resumeClicks ?? 0 : 0
             guard (0..<(times * count)).contains(resume) else { throw CUError("invalid click continuation") }
             let first = resume / count
+            let was = times > 1 ? spot(t) : nil
             for i in first..<times {
-                if i > first { syncEvents() }
+                if i > first {
+                    syncEvents()
+                    guard !session.isCancelled else { throw CUError("stopped") }
+                    if let was { t = try follow(was, t, done: i) }
+                }
                 guard guarded, !right else { try click(t, right: right, count: count, mods: mods); continue }  // a right click only opens a menu
                 // A held first press has no late effect to wait for. Earlier steps
                 // and earlier presses in this step still get their settling time.
