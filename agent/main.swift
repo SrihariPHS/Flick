@@ -1010,7 +1010,19 @@ class Agent {
         }
         if lines.contains(where: { $0.range(of: #"^e\d+ (Sheet|Dialog)|\(modal|(?i)\balert\b"#, options: .regularExpression) != nil }) { return false }
         if lines.first?.hasPrefix("did: ") == true, !lines.dropFirst().contains(where: { $0.hasPrefix("~ ") || $0.hasPrefix("+ ") || $0.hasPrefix("- ") || $0.hasSuffix(" has quit") }) { return false }
+        if offersChoices(lines) { return false }
         return !lines.contains { l in ["note:", "(", "# another agent"].contains { l.hasPrefix($0) } || l.hasPrefix("+ ") && l.range(of: #"(?i)sheet|dialog|alert|error|can.t|couldn.t|failed|not "#, options: .regularExpression) != nil }
+    }
+
+    /// A press that only brings up what to choose from next has not done anything yet. After something was filled in or chosen,
+    /// other buttons are what a saved form leaves behind.
+    private func offersChoices(_ lines: [Substring]) -> Bool {
+        guard let did = lines.first, did.range(of: #"(?:^did: |; )(?:set|type|replace|select|paste)\b|MenuItem"#, options: .regularExpression) == nil else { return false }
+        func control(_ l: Substring) -> String? {
+            l.range(of: #"(?:Button|MenuItem|RadioButton|CheckBox|PopUpButton|ComboBox|TextField|TextArea|MenuButton|Switch|Slider) "[^"]*""#, options: .regularExpression).map { String(l[$0]) }
+        }
+        let gone = Set(lines.filter { $0.hasPrefix("- ") }.compactMap(control))
+        return lines.filter { $0.hasPrefix("+ ") }.compactMap(control).filter { !gone.contains($0) }.count > 1
     }
 
     func finish(_ text: String, failed: Bool, options: Any? = nil) {
