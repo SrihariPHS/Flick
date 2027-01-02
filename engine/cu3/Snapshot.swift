@@ -390,7 +390,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
             noteSearch(node, of: table.total)
             // A page's sheet has a cell that is chosen. Without this the model takes a picture, or double-clicks and edits what was there.
             if snap.hasWebContent, rows.contains(where: { $0.children.contains { $0.role == "Cell" && ($0[.selected] as? Bool) == true } }) {
-                note("# cells of a row, from c1: {set:\"e15c2\",value:\"…\"} types into the 2nd and confirms it")
+                note("# cells of a row, from c1: {set:\"e15c2\",value:\"x\"} types into the 2nd and confirms it")
             }
             for (i, r) in rows.enumerated() {
                 let number = number(r, i)

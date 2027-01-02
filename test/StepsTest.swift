@@ -358,19 +358,20 @@ func cells() {
     check("cell: a cell with a field in it takes the field's value", ok && field.value == "new", r.error)
     for (name, kind, want) in [("fills two", "sheet", ["48", "62.50"]), ("a list of mail gets no keys", "mail", ["", "26.50"]), ("a grid that does nothing gets one key", "deaf", ["", "26.50"])] {
         var values = ["", "26.50"], chosen = -1, editing: String?, keys: [String] = []
-        let grid = El("Group")
+        let holder0 = El("Group"); var grid = El("Table")
         func draw() {
-            grid.children.forEach { $0.remove() }
+            grid.remove(); grid = El("Table")
             for i in 0..<2 {
                 let shown = i == chosen && editing != nil ? editing! + "|" : values[i]
                 let cell = El("Cell", "C\(i + 3), \(shown.isEmpty ? "empty" : shown)")
-                cell.area.origin.y = Double(10 + 40 * i)
+                cell.area.origin.y = Double(10 + 40 * i); cell.area.size.width += Double(10 * shown.count)
                 if kind != "mail" { cell.selected = i == chosen }
                 cell.press = { chosen = i; draw() }
-                grid.add(cell)
+                grid.add(El("Row", "", [cell]))
             }
+            holder0.add(grid)
         }
-        let r = Run { outer.add(El("Button", "Send")); draw(); $0.add(grid) }
+        let r = Run { outer.add(El("Button", "Send")); draw(); $0.add(holder0) }
         holder = page
         keyboard = { k in
             keys.append(k)

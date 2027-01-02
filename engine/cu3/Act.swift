@@ -273,7 +273,12 @@ final class Act {
         guard let entry = mem.targets[String(parts[0])], let target = entry.target else { throw CUError("unknown id \(id): call state again") }
         if parts.count == 2, let c = Int(parts[1]) {
             guard c >= 1, c <= entry.cells.count else { throw CUError("\(parts[0]) has \(entry.cells.count) columns") }
-            return .element(entry.cells[c - 1])
+            guard isGone(entry.cells[c - 1]) else { return .element(entry.cells[c - 1]) }
+            // A page draws its sheet again after every cell. The row is the one with the same words, if no other has them.
+            func alike(_ s: Snapshot?) -> [Entry] { (s?.entries ?? []).filter { $0.role == "Row" && $0.label == entry.label } }
+            let were = alike(mem.latest).count; _ = read(); let are = alike(mem.latest)
+            guard !entry.label.isEmpty, were <= 1, are.count == 1, are[0].cells.count == entry.cells.count else { throw CUError("\(id) (\(entry.text)) is gone from the screen") }
+            return .element(are[0].cells[c - 1])
         }
         if case .element(let e) = target {
             if isGone(e) {
@@ -1278,32 +1283,38 @@ final class Act {
     /// takes keys, and only one that shows the first of them gets the rest.
     private func fillCell(_ e: AXUIElement, _ s: String) throws {
         let refused = CUError("value not settable; try click + type")
-        guard let area = frame(e), !area.isEmpty, !s.isEmpty, !s.contains(where: \.isNewline), !s.contains("\t") else { throw refused }
+        func rows(_ table: AXUIElement) -> [AXUIElement] { attrList(table, kAXChildrenAttribute).filter { roleOf($0) == "Row" } }
+        guard let area = frame(e), !area.isEmpty, !s.isEmpty, !s.contains(where: \.isNewline), !s.contains("\t"),
+              let row = attrElement(e, kAXParentAttribute), let table = attrElement(row, kAXParentAttribute),
+              let r = rows(table).firstIndex(where: { same($0, row) }), let c = attrList(row, kAXChildrenAttribute).firstIndex(where: { same($0, e) }) else { throw refused }
+        let kind = roleOf(table)
+        // Columns get wider while something is typed, so not by the cell's own edges.
         func here() -> AXUIElement? {
-            var n = top(at: CGPoint(x: area.midX, y: area.midY))
-            for _ in 0..<6 { guard let x = n else { return nil }; if roleOf(x) == "Cell" { return frame(x) == area ? x : nil }; n = attrElement(x, kAXParentAttribute) }
-            return nil
+            var n = isGone(table) ? top(at: CGPoint(x: area.midX, y: area.midY)) : table
+            for _ in 0..<8 { guard let x = n, roleOf(x) != kind else { break }; n = attrElement(x, kAXParentAttribute) }
+            guard let now = n, roleOf(now) == kind, case let all = rows(now), all.indices.contains(r), case let cells = attrList(all[r], kAXChildrenAttribute), cells.indices.contains(c) else { return nil }
+            return cells[c]
         }
-        func words() -> String {
-            guard let cell = here() else { return "" }
+        func words() -> String? {
+            guard let cell = here() else { return nil }
             return ([cell] + attrList(cell, kAXChildrenAttribute)).flatMap { names($0) + [text(attr($0, kAXValueAttribute))] }.joined(separator: "\n")
         }
         try askAbout(e)
         try click(.element(e), right: false, count: 1, mods: [])
         guard settledFor(0.4, { here().map { attrBool($0, kAXSelectedAttribute) } == true }) else { throw refused }
-        let before = words(), first = String(s.prefix(1))
+        guard let before = words() else { throw refused }
+        let first = String(s.prefix(1))
         try typeGuarded(first)
         syncEvents()
-        guard settledFor(0.4, { words() != before || focusedElement(pid).map { textRoles.contains(roleOf($0)) && attrString($0, kAXValueAttribute) == first } == true }) else {
+        guard settledFor(0.4, { words().map { $0 != before } == true || focusedElement(pid).map { textRoles.contains(roleOf($0)) && attrString($0, kAXValueAttribute) == first } == true }) else {
             throw CUError("the cell did not take what was typed; look before going on")
         }
         if s.count > 1 { try typeGuarded(String(s.dropFirst())) }
         try askBeforeKey("return")
         try pressKey("return", pid, keys: focus.reaches(pid))
         syncEvents()
-        if settledFor(0.5, { words().contains(s) && (before.contains(s) || here().map { attrBool($0, kAXSelectedAttribute) } != true) }) { return }
-        let now = words()
-        guard now != before else { throw CUError("the cell did not keep the value; look before going on") }
+        if settledFor(0.5, { words()?.contains(s) == true && (before.contains(s) || here().map { attrBool($0, kAXSelectedAttribute) } != true) }) { return }
+        guard let now = words(), now != before else { throw CUError("the cell did not keep the value; look before going on") }
         notes.append("the cell now reads \"\(clip(now.split(separator: "\n").first.map(String.init) ?? "", 60))\"")
     }
 
