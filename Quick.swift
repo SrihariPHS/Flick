@@ -783,7 +783,13 @@ extension Quick {
         let phrase=text.lowercased().trimmingCharacters(in:.whitespacesAndNewlines)
         if matches(phrase,#"^(?:(?:please|can you|could you) )?(?:in the background|while i (?:keep )?work|without (?:taking focus|interrupting me))[, :]+\S"#) {return true}
         if matches(phrase,#"^(?:can|could|would) you (?:please )?(?:check|read|find|search|open|look|use) .+ in the background[?.!]?$"#) {return true}
-        guard !phrase.contains("?"),!matches(phrase,#"\b(?:not|never|don.t|avoid|without|instead|unless|whether|example|quote|say|type|write|explain|ask|why|what|how)\b"#) else{return false}
+        guard !matches(phrase,#"\b(?:not|never|don.t|avoid|without|instead|unless|whether|example|quote|say|type|write|explain|ask|why|what|how)\b"#) else{return false}
+        // “In Safari, click Details in the background” has the app before the verb.
+        // Require a known app so descriptions like “in a photo” stay literal.
+        if phrase.contains(" in the background"),
+           let m=phrase.wholeMatch(of:#/^(?:please )?in ([\w .+-]{1,48}?),? +((?:can|could|would) you )?(?:please )?(?:click|check|read|find|search|open|look|use|select|scroll|expand|tick|untick|update|play|pause|save) [^?\n]+ in the background[.?!]?/#),
+           !phrase.hasSuffix("?") || m.2 != nil,bundle(String(m.1)) != nil {return true}
+        guard !phrase.contains("?") else{return false}
         return matches(phrase,#"^(?:please |can you |could you )?(?:(?:do (?:this|it) |run (?:this|it) )?in the background[, :]+\S|(?:open|launch|run|check|read|find|do|use|look|search|update|work|keep|play|perform|switch|go|close|quit)\b.+ in the background[.!]?$)"#)
     }
     static let replayPhrases=["repeat my last setup","open my last setup","reopen my last setup"]

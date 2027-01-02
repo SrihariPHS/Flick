@@ -7,16 +7,25 @@ import Foundation
 
 final class Host {
     let data: Bool, frames: Bool
+    let context: [String: Any]?
     let front: Bool   // Flick: the user watches this work. It is about the window in front, spots are points of the screen, and it ends when they go elsewhere
     let stopBefore: NSRegularExpression?
     let allow: Set<String>
     private var press = 0, allowed: Int?    // a yes is for one press, though one press can be asked about under several names
     var held: (step: Int, label: String)?   // where an act stopped for a yes
+    // A repeated click can stop partway through one step. Only a host
+    // continuing that step knows how many presses already reached the app.
+    let preparedPID: pid_t?
+    let resumeClicks: Int
+    var clicksDone = 0
     var ran = 0, of = 0
     var pid: pid_t?
 
     init?(_ meta: Any?) throws {
         guard let m = (meta as? [String: Any])?["cu"] as? [String: Any] else { return nil }
+        preparedPID = m["preparedPID"] as? pid_t
+        resumeClicks = m["clicks_done"] as? Int ?? 0
+        context = m["context"] as? [String: Any]
         data = m["data"] as? Bool ?? false
         frames = m["frames"] as? Bool ?? false
         front = m["front"] as? Bool ?? false
@@ -29,12 +38,13 @@ final class Host {
 
     /// The name that needs a yes among all the names of one control; a yes for one of them is a yes for the control.
     func minds(_ names: [String]) -> String? {
-        let held = names.filter { l in
-            let s = l.trimmingCharacters(in: .whitespacesAndNewlines)
-            return !s.isEmpty && stopBefore?.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
-        }
+        let held = names.filter(stops)
         if ran == 0, held.contains(where: allow.contains), allowed == nil || allowed == press { allowed = press; return nil }
         return held.first
+    }
+    func stops(_ name: String) -> Bool {
+        let s = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !s.isEmpty && stopBefore?.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
     }
     func nextPress() { press += 1 }
 
@@ -42,7 +52,11 @@ final class Host {
     func reply() -> [String: Any] {
         var out: [String: Any] = [:]
         if of > 0 { out["act"] = ["ran": ran, "of": of] as [String: Any] }
-        if let held { out["needs_yes"] = ["step": held.step, "label": held.label] as [String: Any] }
+        if let held {
+            var need: [String: Any] = ["step": held.step, "label": held.label]
+            if clicksDone > 0 { need["clicks_done"] = clicksDone }
+            out["needs_yes"] = need
+        }
         guard data, let pid, let snap = memory(pid).latest else { return out }
         out["pid"] = Int(pid)
         out["front"] = isFront(pid)

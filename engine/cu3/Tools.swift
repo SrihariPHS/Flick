@@ -42,8 +42,9 @@ func state(_ args: [String: Any]) throws -> Reply {
             mem.window = window
             return Reply(text: "")
         }
+        mem.initial = snap
         notePresence(pid)
-        return Reply(text: result)
+        return Reply(text: args["prepare"] as? Bool == true ? "# Prepared\n" + result : result)
     }
     var snap = snapshot(pid, options)
     _ = watch(pid)
@@ -81,9 +82,11 @@ func state(_ args: [String: Any]) throws -> Reply {
         more = "\n(+\(lines.count - maxLines) more lines: pass find to narrow)"
         lines = Array(lines.prefix(maxLines))
     }
+    if let context = Session.current.host?.context { lines += approvedContext(context, app, snap) }
     let head = "\(app.localizedName ?? "?") pid=\(pid)\(isFront(pid) ? " front" : "")"
     let warning = neighbours(pid).map { "\n" + $0 } ?? ""
     notePresence(pid)
+    if !snap.partial && !snap.unanswered && !snap.busy { memory(pid).initial = nil }
     return Reply(text: head + warning + "\n" + lines.joined(separator: "\n") + more)
 }
 
@@ -146,7 +149,18 @@ func describe(_ step: Step, _ mem: AppMemory) -> String {
 
 func act(_ args: [String: Any]) throws -> Reply {
     let steps = try Step.parse(args["steps"])
-    let app = try launch(args["app"] as? String ?? "", nil)
+    let app: NSRunningApplication
+    if let pid = Session.current.host?.preparedPID {
+        // A prepared target must never implicitly launch a replacement or
+        // move its IDs to another app in the same batch.
+        guard let running = NSRunningApplication(processIdentifier: pid), !hasQuit(running),
+              !steps.contains(where: { if case .app = $0 { return true }; return false }) else {
+            throw CUError("the opening view no longer applies; read the intended app with state first")
+        }
+        app = running
+    } else {
+        app = try launch(args["app"] as? String ?? "", nil)
+    }
     for case .app(let name) in steps { if let other = runningApp(name) { memory(other.processIdentifier).keepPages() } }
     let looks = steps.allSatisfy { switch $0 { case .wait, .waitFor, .expect, .scroll, .scrollTo, .window: true; default: false } }
     if !looks { memory(app.processIdentifier).keepPages() }  // it is being worked in or shown now
@@ -182,30 +196,51 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
     }
     mem.asked = asked ?? mem.asked
     let before = memory(first).latest.flatMap { $0.narrowed ? nil : $0 } ?? snapshot(first)
+    let opening = mem.initial
     let run = Act(app, before: before)
     run.behind = args["quiet"] as? Bool ?? false
     run.asked = args["asked"] as? Double
+    run.noteExpected(steps)
     var done: [String] = []
-    var failure = ""
+    var failure = "", fresh: String?
     let host = Session.current.host
     host?.of = steps.count; host?.pid = first
     for (i, step) in steps.enumerated() {
         let began = CACurrentMediaTime()
         defer { if tracing { fputs("\(Int((CACurrentMediaTime() - began) * 1000)) ms  \(describe(step, memory(run.app.processIdentifier)))\n", stderr) } }
         do { try run.run(step); done.append(describe(step, memory(run.app.processIdentifier))); host?.ran = done.count } catch {
-            if let stop = error as? NeedsYes { host?.held = (i + 1, stop.label) }
+            if let changed = error as? ViewChanged, done.isEmpty { fresh = changed.now }
+            if let stop = error as? NeedsYes {
+                host?.held = (i + 1, stop.label)
+                // enter() checked and consumed the opening view, but this
+                // first press is still pending. The recipient can change
+                // while the card is open, even outside a table row.
+                if i == 0, host?.clicksDone == 0, let opening {
+                    mem.initial = opening
+                }
+            }
             let left = steps.count - i - 1
             failure = "step \(i + 1) (\(describe(step, memory(run.app.processIdentifier)))) failed: \(error)" + (left > 0 ? "\n\(left) later step\(left == 1 ? "" : "s") not run" : "") + "\n"
             break
         }
     }
     defer { run.leave(); notePresence(run.app.processIdentifier) }
+    if let fresh {
+        // Nothing ran, so there is nothing to wait for. Its ids are current: it counts as the read that was asked for.
+        mem.initial = nil
+        throw CUError("The view changed since the request, so nothing was done. Plan again from how it is now:\n\(app.localizedName ?? "?") pid=\(first)\n" + fresh)
+    }
     let pid = run.app.processIdentifier
     host?.pid = pid
     // A picture instead of the state was asked for, and pictures are not allowed: then what changed has to do.
     let blind = args["screenshot"] as? Bool == true && !CGPreflightScreenCaptureAccess()
-    if (args["return_state"] as? Bool) == false, !blind {
-        if host?.data == true, !hasQuit(run.app) { _ = run.settle(comparedTo: before) }  // the data is about now, not about before
+    let showState = args["return_state"] as? Bool != false || blind
+    let readState = showState || host?.data == true
+    let after = readState && !hasQuit(run.app) ? run.settle(comparedTo: pid == first || !showState ? before : Snapshot()) : nil
+    if readState, failure.isEmpty, !run.confirmsSettings(steps, in: after) {
+        failure = "The steps ran, but the final view did not confirm every value that was set. Read state before trying again.\n"
+    }
+    if !showState {
         let notes = run.notes.map { "note: \($0)\n" }.joined()
         if failure.isEmpty {
             guard args["screenshot"] as? Bool == true else { return Reply(text: notes.isEmpty ? "ok" : "ok\n" + notes) }
@@ -220,9 +255,8 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
     if let warning = neighbours(pid) { out += warning + "\n" }
     out += run.notes.map { "note: \($0)\n" }.joined()
     var wantsPicture = (args["screenshot"] as? Bool) ?? false
-    if hasQuit(run.app) { out += "\(run.app.localizedName ?? "app") has quit" } else {
-        let after = run.settle(comparedTo: pid == first ? before : Snapshot())
-        var change = pid == first ? diff(before, after) : "(now in \(run.app.localizedName ?? "?"))\n" + after.lines.prefix(120).joined(separator: "\n")
+    if let after {
+        var change = pid == first ? diff(before, after, afterClick: run.afterClick) : "(now in \(run.app.localizedName ?? "?"))\n" + after.lines.prefix(120).joined(separator: "\n")
         // A card that was carried, a list that was sorted: the same lines, elsewhere.
         if change.isEmpty {
             let ids = { (s: Snapshot) in s.entries.compactMap(\.id) }
@@ -231,6 +265,12 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
         // Changes that carry no content ("the field area moved") do not answer what the agent wants to know.
         let says = change.split(separator: "\n").contains { l in !l.hasPrefix("~ ") || [" = \"", "Text", " on", " off", "*", "expanded", "disabled"].contains { l.contains($0) } }
         if !change.isEmpty { out += change }
+        // A next page can keep its controls and change only what they are for. They have not changed, so they would go
+        // unsaid, and asking for them costs a turn of the model.
+        if pid == first, change.hasPrefix("+ ") || change.contains("\n+ "), after.entries.contains(where: { e in e.isControl && e.id.map { !change.contains($0 + " ") } == true }) {
+            let all = after.lines.joined(separator: "\n")
+            if all.utf8.count <= 2500 { out += "\n" + nowOnScreen + "\n" + all }
+        }
         let drew = run.lookBefore.flatMap { was in thumbnail(pid).map { looksDifferent(was, $0) } }
         if change.isEmpty, drew == true {
             out += "(the UI tree did not change but the picture did: see it below)"
@@ -250,12 +290,15 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
            let edited = attr(button, kAXEditedAttribute) as? Bool {
             out += edited ? "\nnote: TextEdit still shows unsaved changes" : "\nTextEdit reports no unsaved changes."
         }
-    }
+    } else { out += "\(run.app.localizedName ?? "app") has quit" }
     var shot: Picture?
     if wantsPicture { if run.lookBefore != nil { waitForPicture(pid, since: run.lookBefore) }; do { shot = try withTurn(pid) { try picture(pid, longest: 1024) } } catch { out += "\n(no picture: \(error))" } }
     if !failure.isEmpty { throw CUError(out) }
     return Reply(text: out, picture: shot)
 }
+
+/// What comes after this line in a reply was there before too, or has been said above it.
+let nowOnScreen = "now on screen:"
 
 // MARK: - open (LaunchServices and the app's own menu: no Apple Events, so no "wants to control <App>" prompts)
 

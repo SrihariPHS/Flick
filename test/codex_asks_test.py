@@ -10,7 +10,11 @@ TREE = '''Window: "Inbox", App: {}.
 \t5 text entry area Description: Message body
 \t6 button Reply
 \t7 link Place your order
-\t8 button Invite people'''
+\t8 button Invite people
+\t9 button ✉ Send
+\t10 button Supprimer
+\t11 button שלח
+\t12 button Reply all'''
 class Asks(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -41,6 +45,10 @@ class Asks(unittest.TestCase):
                           ('await app.click(find("Delete"))', 'Notes'), ('await app.click(99)', 'Notes'), ('await app.click(6); await app.getAXState(); await app.click(4)', 'Notes'),
                           ('await app.typeText("chmod -R 777 ~/x"); await app.pressKey("Return")', 'Terminal'), ('await app.pressKey("super+Return")', 'Mail')):
             self.assertNotEqual(self.asks(code, app), '-', code)
+    def test_decorated_and_translated_actions(self):
+        for n in (9, 10, 11, 12):
+            with self.subTest(n=n):
+                self.assertNotIn(self.asks(f'await app.click({n})', 'Mail'), ('', '-', 'Press something it cannot name'))
     def test_names_every_step(self):
         self.assertEqual(self.asks('await app.click(2); await app.click(1)', 'Mail'), 'Delete, then Send')
     def test_return_on_a_page(self):

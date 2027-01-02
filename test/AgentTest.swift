@@ -93,8 +93,8 @@ import SwiftUI
     precondition(Agent.consequenceMemory(label:"Confirm and Pay",app:"Safari")! == ("allow|spend|safari",false))
     for label in ["Shut Down","Reset All Settings","Close Without Saving","Place bet","Uninstall","Turn off protection","Drag to a consequential destination"] {precondition(Agent.consequenceMemory(label:label,app:"Safari")==nil)}
     precondition(Agent.consequenceMemory(label:"Send",app:"your Mac")==nil)
-    for words in ["send it","don't forget to send it","reply to Sam","post this on the forum"] {precondition(Agent.sendingAsked(words))}
-    for words in ["draft a reply but don't send","do not under any circumstances send this","don't worry about sending it","open my messages","write an email to Sam"] {precondition(!Agent.sendingAsked(words))}
+    for words in ["Read the draft and send it to Ava","Show the invoice, then send it to Lee","Find the PDF then send it to Sam","Cancel the booking and send Mia the receipt","Stop the timer and send Lee the result","Send Lee the nearest bus stop","Send Pat the read receipt","Send me what you find","Send Rita the show times","send it","don't forget to send it","reply to Sam","post this on the forum"] {precondition(Agent.sendingAsked(words))}
+    for words in ["Find the Send icon","Stop sending it","Cancel the send","Send it, stop","Send this, actually cancel","Show me the send and reply buttons","Don’t reply to Lee","Don’t text Alex","Read the reply","Send it, actually don’t","Show me the Send button","draft a reply but don't send","do not under any circumstances send this","don't worry about sending it","open my messages","write an email to Sam"] {precondition(!Agent.sendingAsked(words))}
     for text in ["send it","send","yes send it","send the message please"] {precondition(Agent.plainSend(text))}
     for text in ["send it to Sam","resend it","don't send it"] {precondition(!Agent.plainSend(text))}
     do {
@@ -303,6 +303,16 @@ import SwiftUI
   for text in ["Continue in the background","Can you keep working in the background?","Move this to the background"] {precondition(Quick.moveBehind(text),text)}
   for text in ["Don't work in the background","Type continue in the background","What is in the background?"] {precondition(!Quick.moveBehind(text),text)}
   precondition(Quick.backgroundRequested("Open Notes in the background."))
+  for text in ["In Safari, click Expand in the background", "Please in Clock check the timer in the background.",
+               "In Finder, could you please open Downloads in the background?"] {
+    precondition(Quick.backgroundRequested(text),text)
+  }
+  for text in ["In Safari, do not click Expand in the background", "In Clock, never open it in the background",
+               "In Safari, type click Expand in the background", "In Safari, click Expand in the background?",
+               "In Safari, click the button in the background image", "In Safari, click Expand, not in the background",
+               "In a photo, find the bird in the background", "In Safari, click Expand in the foreground"] {
+    precondition(!Quick.backgroundRequested(text),text)
+  }
   for (said,want) in [("allow",true),("click allow",true),("you hit allow",true),("yes",true),("deny",false),("no",false)] {precondition(Agent.spokenAnswer(said)==want,said)}
   for said in ["unmute","Unmute.","unmute yourself","Unmewed.","on mute","please unmute","unmute the microphone","hey flick unmute"] {precondition(Agent.unmuted(said),said)}
   for said in ["on mute, open Safari","unmute and delete it","unmute the video","on Monday","mute","you are on mute","and more"] {precondition(!Agent.unmuted(said),said)}

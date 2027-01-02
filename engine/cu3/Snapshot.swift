@@ -25,6 +25,7 @@ struct Entry {
     var enabled = true
     var value = ""             // as the app gives it, whole
     var focused = false, selected = false
+    var twin = false           // when last seen, something else had this role and name
     var place: CGRect?  // on screen, when asked for: never part of `text`, or a mere read would look like a change
     var line: String { id.map { "\($0) \(text)" } ?? text }
     var isControl: Bool { actionable.contains(role) }
@@ -47,10 +48,12 @@ final class Snapshot {
 /// Everything remembered about one app between calls.
 final class AppMemory {
     var latest: Snapshot?
+    var initial: Snapshot?  // state supplied with a request, until the first input or an explicit read
     var asked: Double?   // the request that worked here last
     var idOf: [ElementKey: String] = [:]
     var targets: [String: Entry] = [:]   // every id handed out, so an older id still works while its element lives
     var nextId = 0
+    var heldRow: String?                 // what the row said that the last yes was asked about
     var examined = Set<ElementKey>()     // windows already checked for parts that are only a picture
     var list: (of: AXUIElement, options: [String])?  // the drop-down of a web page that was opened last, and what it offers
     /// The page in front was only opened to read it, and what was in front before the first of those. Also looked at by
@@ -306,7 +309,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
     func note(_ line: String) { snap.entries.append(Entry(id: nil, text: line)) }
 
     /// `row` collects the plain text of a table row, printed as one line instead of one per cell.
-    final class RowText { var columns: [String] = [] }
+    final class RowText { var columns: [String] = []; var start = 0 }
 
     func noteSearch(_ node: Node, of total: Int) {
         if node.searched > 0, node.searched < total { note("# window note: searched only the first \(node.searched) of \(total) rows; for the rest use the app's own search or scroll") }
@@ -346,7 +349,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
         // Inside a table row plain text joins the row's own line; anything you can operate keeps its own id.
         if let row, !isFocused || role == "StaticText", ["StaticText", "Image", "Cell"].contains(role) || (role == "TextField" && !(value.isEmpty && label.isEmpty)) {
             let s = value.isEmpty ? label : value
-            if role != "Cell", !s.isEmpty, row.columns.last != s { row.columns.append(clip(s, 80)) }
+            if role != "Cell", !s.isEmpty, row.columns.count == row.start || row.columns.last != s { row.columns.append(clip(s, 80)) }
             for child in node.children { show(child, cell: cell, row: row) }
             return
         }
@@ -386,14 +389,28 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
                 note("# rows \(number(a, 0))-\(number(b, rows.count - 1)) of \(table.total) in view (state with find searches all)")
             }
             noteSearch(node, of: table.total)
+            // A page's sheet has a cell that is chosen. Without this the model takes a picture, or double-clicks and edits what was there.
+            // Each cell has its number beside it: counted by the model, one in five went into the wrong column.
+            let sheet = snap.hasWebContent && rows.contains { $0.children.contains { $0.role == "Cell" && ($0[.selected] as? Bool) == true } }
+            if sheet { note("# {set:\"e15c2\",value:\"x\"} types into cell c2 of row e15 and confirms it") }
             for (i, r) in rows.enumerated() {
                 let number = number(r, i)
                 let slot = snap.entries.count
                 snap.entries.append(Entry(id: "", text: "", role: "Row", target: .element(r.element), cells: r.children.map(\.element), place: options.frames ? frame(r.element) : nil))
                 let collected = RowText()
-                for (c, cell) in r.children.enumerated() { show(cell, cell: "[r\(number),c\(c + 1)]", row: collected) }
-                let joined = collected.columns.joined(separator: " | ")
-                var line = "Row[r\(number)]" + (joined.isEmpty ? "" : " \"\(joined)\"")
+                var named: [String] = []
+                for (c, cell) in r.children.enumerated() {
+                    let held = snap.entries.count
+                    show(cell, cell: "[r\(number),c\(c + 1)]", row: collected)
+                    // A page's sheet: the cell to fill in is an empty one, and two alike are two.
+                    guard snap.hasWebContent else { continue }
+                    if collected.columns.count == collected.start, snap.entries.count == held { collected.columns.append("") }
+                    if sheet { named.append(("c\(c + 1) " + collected.columns[collected.start...].joined(separator: " ")).trimmingCharacters(in: .whitespaces)) }
+                    collected.start = collected.columns.count
+                }
+                let joined = collected.columns.allSatisfy(\.isEmpty) ? "" : collected.columns.joined(separator: " | ")
+                let shown = sheet ? named.joined(separator: " | ") : joined
+                var line = "Row[r\(number)]" + (shown.isEmpty ? "" : " \"\(shown)\"")
                 if (r[.selected] as? Bool) == true { line += " *selected" }
                 if (r[.disclosing] as? Bool) == true { line += " (expanded)" }
                 snap.entries[slot].text = line
@@ -578,6 +595,9 @@ private func assignIds(_ snap: Snapshot, _ mem: AppMemory) {
         // there are more or fewer of them.
         let counts = Dictionary(pending.map { (snap.entries[$0].text, 1) }, uniquingKeysWith: +)
         for (text, ids) in byText where ids.count != counts[text] ?? 0 && (ids.count > 1 || counts[text] ?? 0 > 1) { byText[text] = nil }
+        // Rows also say their number, and the next one of the same words moves up into it.
+        let rows = Dictionary((mem.latest?.entries ?? []).filter { $0.role == "Row" && $0.id != nil }.map { ($0.label, 1) }, uniquingKeysWith: +)
+        for old in mem.latest?.entries ?? [] where old.role == "Row" && rows[old.label] ?? 0 > 1 { byText[old.text] = nil }
         for i in pending {
             let id: String
             if var ids = byText[snap.entries[i].text], !ids.isEmpty { id = ids.removeFirst(); byText[snap.entries[i].text] = ids }
@@ -586,13 +606,27 @@ private func assignIds(_ snap: Snapshot, _ mem: AppMemory) {
             if case .element(let e)? = snap.entries[i].target { mem.idOf[ElementKey(e)] = id }
         }
     }
-    for e in snap.entries { if let id = e.id { mem.targets[id] = e } }
+    // A search or a slow app shows only some of what is there.
+    let whole = !snap.narrowed && !snap.partial && !snap.unanswered
+    let names = Dictionary(snap.entries.filter { $0.id != nil }.map { ($0.role + "\n" + $0.label, 1) }, uniquingKeysWith: +)
+    for i in snap.entries.indices {
+        guard let id = snap.entries[i].id else { continue }
+        snap.entries[i].twin = names[snap.entries[i].role + "\n" + snap.entries[i].label]! > 1 || !whole && mem.targets[id]?.twin ?? true
+        mem.targets[id] = snap.entries[i]
+    }
     mem.latest = snap
 }
 
 /// What changed between two reads. Elements are followed by id, so a changed value is one "~" line, not two.
-func diff(_ before: Snapshot, _ after: Snapshot) -> String {
-    let old = Dictionary(before.entries.compactMap { e in e.id.map { ($0, e.text) } }, uniquingKeysWith: { a, _ in a })
+func diff(_ before: Snapshot, _ after: Snapshot, afterClick: Bool = false) -> String {
+    // A button can take focus well before its action finishes. A focus change
+    // alone cannot end the wait or prove a click worked. Keep it for keyboard navigation.
+    func content(_ entry: Entry) -> String {
+        let mark = " *focused"
+        guard afterClick, entry.role == "Button", entry.focused, entry.text.hasSuffix(mark) else { return entry.text }
+        return String(entry.text.dropLast(mark.count))
+    }
+    let old = Dictionary(before.entries.compactMap { e in e.id.map { ($0, content(e)) } }, uniquingKeysWith: { a, _ in a })
     let ids = Set(after.entries.compactMap(\.id))
     var oldNotes = Set(before.entries.filter { $0.id == nil }.map(\.text))
     var out: [String] = []
@@ -602,7 +636,7 @@ func diff(_ before: Snapshot, _ after: Snapshot) -> String {
     for e in before.entries where sameWindows { if let id = e.id, !ids.contains(id) { gone.append("- " + e.line) } }
     for e in after.entries {
         guard let id = e.id else { if oldNotes.remove(e.text) == nil && !e.text.hasPrefix("# rows") { out.append(e.text) }; continue }
-        if let was = old[id] { if was != e.text { out.append("~ " + e.line) } } else { out.append("+ " + e.line) }
+        if let was = old[id] { if was != content(e) { out.append("~ " + e.line) } } else { out.append("+ " + e.line) }
     }
     if out.isEmpty && gone.isEmpty { return "" }
     if out.count > 80 {

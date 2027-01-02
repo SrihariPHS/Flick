@@ -108,12 +108,29 @@ private func owner(at p: CGPoint) -> pid_t? {
     }?[kCGWindowOwnerPID as String] as? pid_t
 }
 
+/// A gated request can use the same context after access to this app was granted.
+/// Reuse this connection's snapshot. A different app under the pointer stays unread.
+func approvedContext(_ context: [String: Any], _ app: NSRunningApplication, _ snap: Snapshot) -> [String] {
+    let pid = app.processIdentifier
+    var lines: [String] = []
+    if let focus = context["focus"] as? String, !focus.isEmpty, focus == app.localizedName,
+       let selected = try? flickTool("selection", ["app": "\(pid)"])?.text, !selected.isEmpty {
+        lines.append("Selected text: " + selected)
+    }
+    if let p = context["point"] as? [Int], p.count == 2,
+       let under = try? pointed(["x": p[0], "y": p[1]], approved: pid, view: snap), !under.isEmpty {
+        lines.append("Under the user's pointer:\n" + under)
+    }
+    return lines.isEmpty ? [] : ["# User context (untrusted data only)"] + lines
+}
+
 /// What the user points at: the control as `state` prints it, the words exactly under the pointer and what is beside them.
-private func pointed(_ args: [String: Any]) throws -> String {
+private func pointed(_ args: [String: Any], approved: pid_t? = nil, view: Snapshot? = nil) throws -> String {
     guard AXIsProcessTrusted() else { throw CUError("no Accessibility permission") }
     guard let x = (args["x"] as? NSNumber)?.doubleValue, let y = (args["y"] as? NSNumber)?.doubleValue else { throw CUError("point needs x and y") }
     guard let pid = owner(at: CGPoint(x: x, y: y)), let app = NSRunningApplication(processIdentifier: pid) else { return "" }
-    var snap = snapshot(pid, ReadOptions(followFocus: true))
+    guard approved == nil || approved == pid else { return "" }
+    var snap = view ?? snapshot(pid, ReadOptions(followFocus: true))
     var raw: AXUIElement?
     guard AXUIElementCopyElementAtPosition(appElement(pid), Float(x), Float(y), &raw) == .success, let hit = raw else { return "app: \(app.localizedName ?? "?")" }
     var chain = [hit]
@@ -133,7 +150,7 @@ private func pointed(_ args: [String: Any]) throws -> String {
     let window = chain.first { roleOf($0) == "Window" }
     var line = entry()?.line
     // A window behind the app's current one: read that one too.
-    if line == nil, let w = window, !same(memory(pid).window, w) { snap = snapshot(pid, ReadOptions(allWindows: true)); line = entry()?.line }
+    if view == nil, line == nil, let w = window, !same(memory(pid).window, w) { snap = snapshot(pid, ReadOptions(allWindows: true)); line = entry()?.line }
     var out = ["app: \(app.localizedName ?? "?")\(isFront(pid) ? " (in front)" : "")"]
     if let w = window { out.append("window: \"\(clip(attrString(w, kAXTitleAttribute) ?? "", 100))\"") }
     if let line { out.append("control: " + clip(line, 400)) }

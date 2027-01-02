@@ -30,6 +30,9 @@ _ = withUnsafeMutableBytes(of: &addr.sun_path) { strlcpy($0.baseAddress!.assumin
 func atSocket(_ call: (Int32, UnsafePointer<sockaddr>, socklen_t) -> Int32, _ fd: Int32) -> Int32 {
     withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { call(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
 }
+// One at a time. Two that started together each took the other's new socket for an old one and removed it, and both stayed.
+let folder = open((sockPath as NSString).deletingLastPathComponent, O_RDONLY | O_CLOEXEC)
+for _ in 0..<400 { if flock(folder, LOCK_EX | LOCK_NB) == 0 || errno != EWOULDBLOCK { break }; usleep(5_000) }
 let server = socket(AF_UNIX, SOCK_STREAM, 0)
 var there = stat()
 if lstat(sockPath, &there) == 0 {
@@ -44,6 +47,9 @@ let mask = umask(0o177)  // nobody else's from the start
 let bound = atSocket(bind, server)
 umask(mask)
 guard bound == 0, listen(server, 32) == 0 else { stop("cannot bind \(sockPath)") }
+func socketFile() -> [UInt64]? { var s = stat(); return lstat(sockPath, &s) == 0 ? [UInt64(s.st_ino), UInt64(s.st_birthtimespec.tv_sec), UInt64(s.st_birthtimespec.tv_nsec)] : errno == ENOENT || errno == ENOTDIR ? [] : nil }
+let ownSocket = socketFile()
+flock(folder, LOCK_UN)
 prepareReading()
 
 // Ask once (shows the system prompt naming CuCore when launched as the app).
@@ -58,11 +64,22 @@ if mayAsk, !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess(
 // for the screen for ever, at a sixth of a processor. The next Flick starts the new one.
 let serving = NSLock()
 var callers = 0
+/// Nobody can reach one whose socket is gone or is another's by now, so it goes as soon as its last caller has. macOS tells
+/// programs that take pictures apart by their file: two engines of one file keep throwing each other out, for ever.
+func leaveIfLost() {
+    serving.lock(); defer { serving.unlock() }
+    if callers == 0, let now = socketFile(), now != ownSocket { exit(0) }  // another's socket is left alone
+}
+let socketFolder = folder < 0 ? nil : DispatchSource.makeFileSystemObjectSource(fileDescriptor: folder, eventMask: [.write, .delete, .rename, .revoke], queue: .global())
+socketFolder?.setEventHandler { leaveIfLost() }
+socketFolder?.resume()
+leaveIfLost()  // it may have gone before anyone watched
 Thread.detachNewThread {
     func file() -> [Int] { var s = stat(); return stat(Bundle.main.executablePath ?? CommandLine.arguments[0], &s) == 0 ? [Int(s.st_ino), s.st_mtimespec.tv_sec] : [] }
     let mine = file()
     while true {
         sleep(20)
+        leaveIfLost()
         serving.lock()
         if callers == 0, file() != mine { unlink(sockPath); exit(0) }
         serving.unlock()
@@ -77,7 +94,7 @@ Thread.detachNewThread {
         number += 1
         let n = number
         serving.lock(); callers += 1; serving.unlock()
-        Thread.detachNewThread { serve(client, n); serving.lock(); callers -= 1; serving.unlock() }
+        Thread.detachNewThread { serve(client, n); serving.lock(); callers -= 1; serving.unlock(); leaveIfLost() }
     }
 }
 
